@@ -2,7 +2,8 @@ import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
 import { ok, SMOKE_TENANT_ID, type ShopManagementKey, type TenantSecretKey } from '#core/domain/index.js';
-import { shopManagementKeyHash, startPurchaseSmokeCheckout } from '#core/server/index.js';
+import { shopManagementKeyCapabilities, shopManagementKeyHash, startPurchaseSmokeCheckout, type Ctx } from '#core/server/index.js';
+import { operatorIdentity } from '#core/server/testing/operator-tenant-fakes.js';
 import type { PurchaseSmokeDeps } from '#core/server/usecases/purchase-smoke.js';
 
 import { createApiKeyCrypto } from '../auth/api-key-crypto.js';
@@ -31,7 +32,12 @@ const paymentCreate = vi.fn(async () => ok({ sessionId: 'cs_test_fixture', url: 
 const setSecret = (name: TenantSecretKey, value: string) => createTenantSecretRepository(database.db).upsert(SMOKE_TENANT_ID, {
   id: randomUUID(), tenantId: SMOKE_TENANT_ID, key: name, ...secretCrypto.encrypt(value), maskedPreview: 'fixture', updatedAt: NOW,
 });
-const start = () => startPurchaseSmokeCheckout(key, { runId: 'transaction', scenario: 'digital-course' }, deps);
+const keyCtx = (): Ctx => ({
+  identity: { ...operatorIdentity, userId: key.issuedByUserId, tenantAccess: 'staff', tenantId: SMOKE_TENANT_ID, staffRole: 'owner' },
+  capabilities: shopManagementKeyCapabilities(key),
+  machineActor: { kind: 'shop_management_key', apiKeyId: key.id, mode: key.mode },
+});
+const start = () => startPurchaseSmokeCheckout(keyCtx(), { runId: 'transaction', scenario: 'digital-course' }, deps);
 
 beforeAll(async () => {
   database = await createTestDatabase('together_purchase_transaction', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/postgres');
@@ -94,7 +100,7 @@ it.each([false, true])('uses one pooled connection including checkout cleanup (f
   const payment = { ...fake, createCheckoutSession: vi.fn(createCheckoutSession), expireCheckoutSession: vi.fn(fake.expireCheckoutSession) };
   const transaction = createPurchaseSmokeTransaction(single, { payment, secretCrypto, ids, clock });
   try {
-    const result = startPurchaseSmokeCheckout(key, { runId: 'single-pool', scenario: 'digital-course' }, {
+    const result = startPurchaseSmokeCheckout(keyCtx(), { runId: 'single-pool', scenario: 'digital-course' }, {
       ...deps,
       purchaseSmokeTransaction: failOrderWrite ? {
         run: (operationTenantId, operation) => transaction.run(operationTenantId, (repositories) => operation({

@@ -313,12 +313,20 @@ describe('purchase-smoke shop management keys', () => {
     keyHash: shopManagementKeyHash(stubCrypto, SECRET, 'purchase-smoke'),
   });
 
-  it('grants no capabilities even though the issuer is an owner', async () => {
+  it('grants exactly the fixture capability, which the owner issuer does not hold', async () => {
     const result = await authenticate(harness({ tenant, keys: [row] }), null, tenant);
     if (!result.ok) throw new Error(result.error.message);
     expect(result.value.ctx.identity.staffRole).toBe('owner');
-    expect(result.value.ctx.capabilities).toEqual([]);
+    expect(result.value.ctx.capabilities).toEqual(['purchase-smoke:run']);
+    expect(capabilitiesForPrincipal('owner')).not.toContain('purchase-smoke:run');
     expect(shopManagementKeyCapabilities({ purpose: 'purchase-smoke', scopes: ['shop:catalog:read'], mode: 'direct' })).toEqual([]);
+    expect(shopManagementKeyCapabilities({ purpose: 'purchase-smoke', scopes: [], mode: 'propose' })).toEqual([]);
+  });
+
+  it('never grants the fixture capability to an ordinary key in any mode', () => {
+    for (const mode of ['direct', 'propose'] as const) {
+      expect(shopManagementKeyCapabilities({ scopes: [...shopManagementScopeSchema.options], mode })).not.toContain('purchase-smoke:run');
+    }
   });
 
   it('rejects an otherwise valid key at and after its purpose expiry', async () => {

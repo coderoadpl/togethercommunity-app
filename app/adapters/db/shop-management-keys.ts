@@ -6,7 +6,7 @@ import type { ShopManagementKeyRateLimitRepository, ShopManagementKeyRepository 
 import { deleteEmptyGroupsOfKey } from './change-proposal-groups.js';
 import { withdrawPendingChangeProposalsOfKey } from './change-proposals.js';
 import type { Db } from './client.js';
-import { lockSmokeFixture } from './smoke-fixture-lock.js';
+import { lockSmokeFixture, withSmokeFixtureLock } from './smoke-fixture-lock.js';
 import { shopManagementKeyRateLimitBuckets, shopManagementKeys } from './schema.js';
 import { insertShopManagementKeyEvent } from './shop-management-key-events.js';
 
@@ -102,8 +102,7 @@ const storedWindowIsOlder = (windowStartedAt: string): SQL =>
   sql`${shopManagementKeyRateLimitBuckets.windowStartedAt} < ${windowStartedAt}::timestamptz`;
 
 export const createShopManagementKeyRateLimitRepository = (db: Db): ShopManagementKeyRateLimitRepository => ({
-  claim: async (tenantId, input) => db.transaction(async (tx) => {
-    await lockSmokeFixture(tx, tenantId);
+  claim: async (tenantId, input) => withSmokeFixtureLock(db, tenantId, async (tx) => {
     if (input.limit < 1 || !await ownsKey(tx, tenantId, input.apiKeyId)) return false;
     const [row] = await tx.insert(shopManagementKeyRateLimitBuckets).values({
       apiKeyId: input.apiKeyId,
@@ -123,8 +122,7 @@ export const createShopManagementKeyRateLimitRepository = (db: Db): ShopManageme
     }).returning({ count: shopManagementKeyRateLimitBuckets.count });
     return row !== undefined;
   }),
-  release: async (tenantId, input) => db.transaction(async (tx) => {
-    await lockSmokeFixture(tx, tenantId);
+  release: async (tenantId, input) => withSmokeFixtureLock(db, tenantId, async (tx) => {
     if (!await ownsKey(tx, tenantId, input.apiKeyId)) return;
     await tx
       .update(shopManagementKeyRateLimitBuckets)

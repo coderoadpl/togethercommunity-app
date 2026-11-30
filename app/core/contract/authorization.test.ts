@@ -49,6 +49,11 @@ describe('authorization contract', () => {
     expect(new Set(Object.values(ROLE_CAPABILITIES).flat())).toEqual(new Set(CAPABILITIES));
   });
 
+  it('grants the fixture purchase capability to its own key principal only', () => {
+    expect(PRINCIPALS.filter((principal) => capabilitiesForPrincipal(principal).includes('purchase-smoke:run'))).toEqual(['purchase-smoke-key']);
+    expect(capabilitiesForPrincipal('purchase-smoke-key')).toEqual(['purchase-smoke:run']);
+  });
+
   it('expands owner and admin roles without collapsing their owner-only difference', () => {
     expect(capabilitiesForPrincipal('owner')).toContain('tenant:settings:write');
     expect(capabilitiesForPrincipal('admin')).not.toContain('tenant:settings:write');

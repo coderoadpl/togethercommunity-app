@@ -509,6 +509,15 @@ configuration path, including provider-managed webhook registration. Without
 this variable, the normal smoke seed is unchanged. A malformed key is ignored
 with a warning. The reseed response includes `testPayments`: `configured`,
 `not-configured`, or `failed`; check this field before running purchases.
+A provider refusal is `failed`, and the audit detail names only its error code.
+
+Configuration runs after the reseed transaction commits, so the reseed writes
+its `reseed-acme` audit row first with the detail `test payments pending`, then
+a second row with `test payments configured` or `test payments failed: <code>`.
+A thrown failure while storing the payment secrets removes the new webhook
+endpoint and reaches the server error seam: the route answers a bare `internal`
+error, and the pending row is the only audit record. The reseeded workspace
+stays in place; reseed again once the cause is fixed.
 
 A verified owner of `tenant-acme` issues a shop management key with
 `purpose: "purchase-smoke"`, `scopes: []`, `mode: "direct"`, a name and

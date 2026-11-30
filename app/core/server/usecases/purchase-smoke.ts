@@ -9,6 +9,8 @@ import {
   type PurchaseSmokeScenario, type Result, type ShopManagementKey,
 } from '#core/domain/index.js';
 
+import { authorizeTenant } from '../authorize.js';
+import type { Ctx } from '../context.js';
 import type { Clock } from '../ports.js';
 import type { PurchaseSmokeRepository, PurchaseSmokeTransaction, PurchaseSmokeWriteDeps } from '../purchase-smoke-ports.js';
 import { getPaymentConfig, startCheckoutSession, validateCheckoutSelection, type CheckoutSelection } from './checkout.js';
@@ -60,14 +62,13 @@ const fixtureSelectionMatches = (selection: CheckoutSelection, scenario: Purchas
 };
 
 const startLocked = async (
-  key: ShopManagementKey,
+  keyId: string,
   input: { runId: string; scenario: PurchaseSmokeScenario },
   baseUrl: string,
   deps: PurchaseSmokeWriteDeps,
 ): Promise<Result<PurchaseSmokeCheckout, AppError>> => {
-  const current = await deps.shopManagementKeys.findByHash(SMOKE_TENANT_ID, key.keyHash);
-  if (current === null || current.id !== key.id || !permitsFixture(current, deps.clock.nowIso()) || current.revokedAt !== null
-    || Date.parse(current.expiresAt) <= Date.parse(deps.clock.nowIso())) return err(forbidden('Purchase smoke key is no longer active'));
+  const current = (await deps.shopManagementKeys.listByTenant(SMOKE_TENANT_ID)).find((candidate) => candidate.id === keyId);
+  if (current === undefined || !permitsFixture(current, deps.clock.nowIso())) return err(forbidden('Purchase smoke key is no longer active'));
   const tenant = await deps.tenants.findById(SMOKE_TENANT_ID);
   if (tenant === null || tenant.slug !== SMOKE_TENANT_SLUG) return err(validation('Purchase fixture workspace is unavailable'));
   const liveSlots = await Promise.all((['stripe.restrictedKey', 'stripe.webhookSecret', 'stripe.webhookEndpointId'] as const).map((name) => deps.tenantSecrets.findByKey(SMOKE_TENANT_ID, name)));
@@ -107,7 +108,7 @@ const startLocked = async (
   if (!fixtureSelectionMatches(selection.value, input.scenario)) return err(validation('Purchase fixture products or prices do not match'));
   const consent = await validateTermsConsent(SMOKE_TENANT_ID, true, deps.tenants, { requireLegalUrls: true });
   if (!consent.ok) return consent;
-  const existing = await deps.purchaseSmoke.findRun(SMOKE_TENANT_ID, key.id, input);
+  const existing = await deps.purchaseSmoke.findRun(SMOKE_TENANT_ID, keyId, input);
   if (existing !== null) return ok(existing);
   const now = deps.clock.nowIso();
   const since = new Date(Math.floor(Date.parse(now) / 86_400_000) * 86_400_000).toISOString();
@@ -132,27 +133,40 @@ const startLocked = async (
   if (!checkout.ok) return checkout;
   const parsed = purchaseSmokeCheckoutSchema.safeParse({ ...input, reference, sessionId: checkout.value.sessionId, url: checkout.value.url });
   if (!parsed.success) return err(validation('Provider returned an invalid test checkout'));
-  await deps.purchaseSmoke.create(SMOKE_TENANT_ID, key.id, parsed.data, now);
+  await deps.purchaseSmoke.create(SMOKE_TENANT_ID, keyId, parsed.data, now);
   return ok(parsed.data);
 };
 
+const fixtureKeyId = (ctx: Ctx, tenantId: string): Result<string, AppError> => {
+  const keyId = ctx.machineActor?.apiKeyId;
+  return tenantId === SMOKE_TENANT_ID && keyId !== undefined
+    ? ok(keyId)
+    : err(forbidden('An exclusive fixture purchase key is required'));
+};
+
 export const startPurchaseSmokeCheckout = async (
-  key: ShopManagementKey,
+  ctx: Ctx,
   input: unknown,
   deps: PurchaseSmokeDeps,
 ): Promise<Result<PurchaseSmokeCheckout, AppError>> => {
-  if (!permitsFixture(key, deps.clock.nowIso())) return err(forbidden('An exclusive fixture purchase key is required'));
+  const tenant = authorizeTenant(ctx, 'purchase-smoke:run');
+  if (!tenant.ok) return tenant;
+  const keyId = fixtureKeyId(ctx, tenant.value);
+  if (!keyId.ok) return keyId;
   const parsed = purchaseSmokeStartSchema.safeParse(input);
   if (!parsed.success) return err(validation('Invalid purchase smoke scenario', parsed.error.flatten()));
-  return deps.purchaseSmokeTransaction.run(SMOKE_TENANT_ID, (transaction) => startLocked(key, parsed.data, deps.fixtureBaseUrl, transaction));
+  return deps.purchaseSmokeTransaction.run(SMOKE_TENANT_ID, (transaction) => startLocked(keyId.value, parsed.data, deps.fixtureBaseUrl, transaction));
 };
 
 export const getPurchaseSmokeResult = async (
-  key: ShopManagementKey,
+  ctx: Ctx,
   reference: string,
-  deps: Pick<PurchaseSmokeDeps, 'purchaseSmoke' | 'clock'>,
+  deps: Pick<PurchaseSmokeDeps, 'purchaseSmoke'>,
 ): Promise<Result<PurchaseSmokeResult, AppError>> => {
-  if (!permitsFixture(key, deps.clock.nowIso())) return err(forbidden('An exclusive fixture purchase key is required'));
-  const result = await deps.purchaseSmoke.result(SMOKE_TENANT_ID, key.id, reference);
+  const tenant = authorizeTenant(ctx, 'purchase-smoke:run');
+  if (!tenant.ok) return tenant;
+  const keyId = fixtureKeyId(ctx, tenant.value);
+  if (!keyId.ok) return keyId;
+  const result = await deps.purchaseSmoke.result(SMOKE_TENANT_ID, keyId.value, reference);
   return result === null ? err(notFound('Purchase smoke checkout not found')) : ok(result);
 };

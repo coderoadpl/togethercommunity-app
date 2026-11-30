@@ -174,7 +174,9 @@ const claimShopKeyRateLimit = async (
 };
 
 export const shopManagementKeyCapabilities = (apiKey: Pick<ShopManagementKey, 'scopes' | 'mode' | 'purpose'>): Capability[] => {
-  if (apiKey.purpose === 'purchase-smoke') return [];
+  if (apiKey.purpose === 'purchase-smoke') {
+    return apiKey.mode === 'direct' && apiKey.scopes.length === 0 ? [...capabilitiesForPrincipal('purchase-smoke-key')] : [];
+  }
   const ownerCapabilities = capabilitiesForPrincipal('owner');
   return shopManagementCapabilities(apiKey.scopes, apiKey.mode).filter((capability) => ownerCapabilities.includes(capability));
 };

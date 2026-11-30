@@ -7,7 +7,7 @@ import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { shopManagementKeys, shopManagementKeyEvents, tenants } from '#adapters/db/schema.js';
 import { API_PATHS, PURCHASE_SMOKE_ROUTES } from '#core/contract/index.js';
 import { ok, purchaseSmokeCheckoutSchema, purchaseSmokeScenarioSchema, SMOKE_TENANT_ID, SMOKE_TENANT_MEMBER_EMAIL, type PurchaseSmokeCheckout, type ShopManagementKey, type TenantSecretKey } from '#core/domain/index.js';
-import { authenticateShopManagementKey, createShopManagementKey, fulfillStripeWebhook, getPurchaseSmokeResult, shopManagementKeyHash, startPurchaseSmokeCheckout, type StripeWebhookDeps } from '#core/server/index.js';
+import { authenticateShopManagementKey, createShopManagementKey, fulfillStripeWebhook, getPurchaseSmokeResult, shopManagementKeyCapabilities, shopManagementKeyHash, startPurchaseSmokeCheckout, type Ctx, type StripeWebhookDeps } from '#core/server/index.js';
 import type { PaymentWebhookEvent } from '#core/server/ports.js';
 import type { PurchaseSmokeDeps } from '#core/server/usecases/purchase-smoke.js';
 
@@ -34,6 +34,7 @@ const baseUrl = 'http://localhost:48730';
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let deps: ReturnType<typeof createDeps>;
 let key: ShopManagementKey;
+let keyCtx: Ctx;
 let sequence = 0;
 const paymentCreate = vi.fn(async () => ok({ sessionId: `cs_test_${++sequence}`, url: `https://checkout.stripe.com/test-${sequence}` }));
 
@@ -74,7 +75,14 @@ const configuredTestSlot = async () => {
   await setSecret('stripe.testWebhookSecret', 'whsec_fixture');
   await setSecret('stripe.testWebhookEndpointId', 'we_fixture');
 };
-const start = (input: unknown = { runId: 'run-1', scenario: 'digital-course' }, candidate = key) => startPurchaseSmokeCheckout(candidate, input, smokeDeps());
+const authenticatedCtx = async (secret = SECRET): Promise<Ctx> => {
+  const tenant = await deps.tenants.findById(SMOKE_TENANT_ID);
+  if (tenant === null) throw new Error('Missing tenant');
+  const authenticated = await authenticateShopManagementKey(tenant, secret, null, deps);
+  if (!authenticated.result.ok) throw new Error(JSON.stringify(authenticated.result.error));
+  return authenticated.result.value.ctx;
+};
+const start = (input: unknown = { runId: 'run-1', scenario: 'digital-course' }, ctx = keyCtx) => startPurchaseSmokeCheckout(ctx, input, smokeDeps());
 const checkout = async (runId = 'run-1'): Promise<PurchaseSmokeCheckout> => {
   const result = await start({ runId, scenario: 'digital-course' });
   if (!result.ok) throw new Error(JSON.stringify(result.error));
@@ -97,6 +105,7 @@ beforeEach(async () => {
   await seed();
   await configuredTestSlot();
   key = await createKey(randomUUID());
+  keyCtx = await authenticatedCtx();
   paymentCreate.mockClear();
 });
 
@@ -122,12 +131,35 @@ describe('exclusive purchase smoke use cases', () => {
     expect(paymentCreate).not.toHaveBeenCalled();
   });
 
+  const ordinaryScopes: ShopManagementKey['scopes'] = ['shop:catalog:read', 'shop:catalog:write', 'shop:orders:read', 'shop:settings:write'];
   it.each([
-    { tenantId: 'tenant-other' }, { purpose: undefined }, { mode: 'propose' as const },
-    { scopes: ['shop:catalog:read' as const] }, { expiresAt: NOW }, { revokedAt: NOW },
-  ])('refuses a key outside the exclusive purpose %j', async (overrides) => {
-    expect((await start(undefined, { ...key, ...overrides })).ok).toBe(false);
+    { purpose: undefined }, { mode: 'propose' as const }, { scopes: ['shop:catalog:read' as const] },
+    { purpose: undefined, scopes: ordinaryScopes },
+  ])('refuses a key whose stored fields grant no fixture capability %j', async (overrides) => {
+    const ctx = { ...keyCtx, capabilities: shopManagementKeyCapabilities({ ...key, ...overrides }) };
+    expect(await start(undefined, ctx)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(await getPurchaseSmokeResult(ctx, 'any', deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
     expect(paymentCreate).not.toHaveBeenCalled();
+  });
+
+  it('refuses an owner session, another workspace and a capability without a key actor', async () => {
+    const withoutActor: Ctx = { identity: keyCtx.identity, capabilities: shopManagementKeyCapabilities(key) };
+    for (const ctx of [
+      { identity: keyCtx.identity },
+      { ...keyCtx, identity: { ...keyCtx.identity, tenantId: 'tenant-other' } },
+      withoutActor,
+    ]) {
+      expect(await start(undefined, ctx)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+      expect(await getPurchaseSmokeResult(ctx, 'any', deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    }
+    expect(paymentCreate).not.toHaveBeenCalled();
+  });
+
+  it.each([{ purposeExpiresAt: NOW }, { revokedAt: NOW }])('refuses under the fixture lock a key changed after authentication %j', async (change) => {
+    await database.db.update(shopManagementKeys).set(change);
+    expect(await start()).toMatchObject({ ok: false, error: { code: 'forbidden', message: 'Purchase smoke key is no longer active' } });
+    expect(paymentCreate).not.toHaveBeenCalled();
+    await expect(authenticatedCtx()).rejects.toThrow();
   });
 
   it('refuses a live slot, missing test slot, and changed fixture before provider writes', async () => {
@@ -168,8 +200,8 @@ describe('exclusive purchase smoke use cases', () => {
     expect(results[0]).toEqual(results[1]);
     expect(paymentCreate).toHaveBeenCalledTimes(1);
     for (let index = 1; index < 39; index++) await checkout(`run-${index + 1}`);
-    const other = await createKey(randomUUID(), 'other-secret');
-    expect(await start({ runId: 'run-40', scenario: 'digital-course' }, other)).toMatchObject({ ok: true });
+    await createKey(randomUUID(), 'other-secret');
+    expect(await start({ runId: 'run-40', scenario: 'digital-course' }, await authenticatedCtx('other-secret'))).toMatchObject({ ok: true });
     expect((await start({ runId: 'over-cap', scenario: 'digital-course' }))).toMatchObject({ ok: false, error: { code: 'rate_limited' } });
     expect(await start()).toEqual(results[0]);
     expect(paymentCreate).toHaveBeenCalledTimes(40);
@@ -180,9 +212,9 @@ describe('exclusive purchase smoke use cases', () => {
 
   it('binds result reads to the creating key', async () => {
     const created = await checkout();
-    const other = await createKey(randomUUID(), 'other-secret');
-    expect(await getPurchaseSmokeResult(other, created.reference, deps)).toMatchObject({ ok: false, error: { code: 'not_found' } });
-    expect(await getPurchaseSmokeResult(key, created.reference, deps)).toMatchObject({ ok: true, value: { paid: false, refundState: 'none', receipts: [] } });
+    await createKey(randomUUID(), 'other-secret');
+    expect(await getPurchaseSmokeResult(await authenticatedCtx('other-secret'), created.reference, deps)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(await getPurchaseSmokeResult(keyCtx, created.reference, deps)).toMatchObject({ ok: true, value: { paid: false, refundState: 'none', receipts: [] } });
   });
 
   it('keeps the normal seed unchanged without fixture enablement', async () => {
@@ -194,14 +226,10 @@ describe('exclusive purchase smoke use cases', () => {
 
 describe('purchase key issuance, rollback and reseed', () => {
   it('issues only from an owner session and refuses mixed scopes, other workspaces, propose mode and long expiry', async () => {
-    const tenant = await deps.tenants.findById(SMOKE_TENANT_ID);
-    if (tenant === null) throw new Error('Missing tenant');
-    const authenticated = await authenticateShopManagementKey(tenant, SECRET, null, deps);
-    if (!authenticated.result.ok) throw new Error('Missing key authentication');
-    const owner = { identity: authenticated.result.value.ctx.identity };
+    const owner = { identity: keyCtx.identity };
     const input = { name: 'Purchase key', purpose: 'purchase-smoke' as const, scopes: [], mode: 'direct' as const, expiresAt: EXPIRES };
     expect((await createShopManagementKey(owner, input, deps)).ok).toBe(true);
-    expect((await createShopManagementKey(authenticated.result.value.ctx, input, deps)).ok).toBe(false);
+    expect((await createShopManagementKey(keyCtx, input, deps)).ok).toBe(false);
     expect((await createShopManagementKey(owner, { ...input, scopes: ['shop:orders:read'] }, deps)).ok).toBe(false);
     expect((await createShopManagementKey(owner, { ...input, mode: 'propose' }, deps)).ok).toBe(false);
     expect((await createShopManagementKey({ identity: { ...owner.identity, tenantId: 'other' } }, input, deps)).ok).toBe(false);
@@ -273,7 +301,7 @@ const paidCheckout = async () => {
   const payment = paidEvent(created, snapshot.id);
   const apply = (event: PaymentWebhookEvent) => fulfillStripeWebhook(tenant, event, { ...deps, exposeMagicLinks: false });
   expect(await apply(payment)).toMatchObject({ ok: true, value: { processed: true } });
-  return { created, payment, apply, result: () => getPurchaseSmokeResult(key, created.reference, deps) };
+  return { created, payment, apply, result: () => getPurchaseSmokeResult(keyCtx, created.reference, deps) };
 };
 
 it('reseed removes ordinary keys and orders but retains the purchase-smoke key and receipts', async () => {
@@ -311,10 +339,10 @@ it('records paid and partial/full refund evidence only after successful applicat
     method: 'POST', headers: { host: 'acme.localhost:48730', 'stripe-signature': 'invalid', 'content-type': 'application/json' }, body: '{}',
   });
   expect(invalidSignature.status).toBe(400);
-  expect(await getPurchaseSmokeResult(key, created.reference, deps)).toMatchObject({ ok: true, value: { paid: false, receipts: [] } });
+  expect(await getPurchaseSmokeResult(keyCtx, created.reference, deps)).toMatchObject({ ok: true, value: { paid: false, receipts: [] } });
   const changedBuyer = event.checkoutSession === null ? event : { ...event, checkoutSession: { ...event.checkoutSession, email: 'outside@example.test' } };
   expect(await fulfillStripeWebhook(tenant, changedBuyer, { ...deps, exposeMagicLinks: false })).toMatchObject({ ok: true, value: { processed: false } });
-  expect(await getPurchaseSmokeResult(key, created.reference, deps)).toMatchObject({ ok: true, value: { paid: false, receipts: [] } });
+  expect(await getPurchaseSmokeResult(keyCtx, created.reference, deps)).toMatchObject({ ok: true, value: { paid: false, receipts: [] } });
   const transaction = deps.paymentTransaction;
   const failedTransaction: StripeWebhookDeps = {
     ...deps, exposeMagicLinks: false,
@@ -329,19 +357,19 @@ it('records paid and partial/full refund evidence only after successful applicat
   };
   const failed = await fulfillStripeWebhook(tenant, event, failedTransaction);
   expect(failed.ok).toBe(false);
-  expect(await getPurchaseSmokeResult(key, created.reference, deps)).toMatchObject({ ok: true, value: { paid: false, receipts: [] } });
+  expect(await getPurchaseSmokeResult(keyCtx, created.reference, deps)).toMatchObject({ ok: true, value: { paid: false, receipts: [] } });
   const ignored = await fulfillStripeWebhook(tenant, { ...event, type: 'unhandled.event' }, { ...deps, exposeMagicLinks: false });
   expect(ignored).toMatchObject({ ok: true, value: { processed: false } });
-  expect(await getPurchaseSmokeResult(key, created.reference, deps)).toMatchObject({ ok: true, value: { paid: false, receipts: [] } });
+  expect(await getPurchaseSmokeResult(keyCtx, created.reference, deps)).toMatchObject({ ok: true, value: { paid: false, receipts: [] } });
   expect(await fulfillStripeWebhook(tenant, { ...event, mode: 'live', livemode: true }, { ...deps, exposeMagicLinks: false })).toMatchObject({ ok: true, value: { processed: false } });
   expect(await fulfillStripeWebhook(tenant, event, { ...deps, exposeMagicLinks: false })).toMatchObject({ ok: true, value: { processed: true } });
-  expect(await getPurchaseSmokeResult(key, created.reference, deps)).toMatchObject({ ok: true, value: {
+  expect(await getPurchaseSmokeResult(keyCtx, created.reference, deps)).toMatchObject({ ok: true, value: {
     paid: true, receipts: [expect.objectContaining({ eventId: event.id, type: event.type, apiVersion: event.apiVersion })],
   } });
   for (const [amount, state] of [[100, 'partial'], [9900, 'full']] as const) {
     const refund = refundEvent(created, `evt_refund_${amount}`, amount);
     expect(await fulfillStripeWebhook(tenant, refund, { ...deps, exposeMagicLinks: false })).toMatchObject({ ok: true, value: { processed: true } });
-    expect(await getPurchaseSmokeResult(key, created.reference, deps)).toMatchObject({ ok: true, value: {
+    expect(await getPurchaseSmokeResult(keyCtx, created.reference, deps)).toMatchObject({ ok: true, value: {
       paid: true, refundState: state, refundedAmountCents: amount,
       receipts: expect.arrayContaining([expect.objectContaining({ eventId: refund.id, type: 'charge.refunded', refundedAmountCents: amount })]),
     } });

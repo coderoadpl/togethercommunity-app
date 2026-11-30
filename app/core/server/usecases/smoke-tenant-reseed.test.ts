@@ -191,11 +191,10 @@ describe('reseedSmokeTenant test payments', () => {
       { tenantId: SMOKE_TENANT_ID, key: 'stripe.testRestrictedKey', ciphertext: 'encrypted:rk_test_purchase' },
       { tenantId: SMOKE_TENANT_ID, key: 'stripe.testWebhookEndpointId', ciphertext: 'encrypted:we_test' },
     ]);
-    expect(harness.recorded).toEqual([expect.objectContaining({
-      action: 'reseed-acme',
-      status: 'succeeded',
-      detail: 'test payments configured',
-    })]);
+    expect(harness.recorded).toEqual([
+      expect.objectContaining({ action: 'reseed-acme', status: 'succeeded', detail: 'test payments pending' }),
+      expect.objectContaining({ action: 'reseed-acme', status: 'succeeded', detail: 'test payments configured' }),
+    ]);
   });
 
   it('reports a provider failure by its code without its text and keeps the reseed', async () => {
@@ -216,26 +215,27 @@ describe('reseedSmokeTenant test payments', () => {
       },
     });
     expect(JSON.stringify(result)).not.toContain('Stripe rejected');
-    expect(harness.recorded).toEqual([expect.objectContaining({
-      status: 'succeeded',
-      detail: 'test payments failed: validation',
-    })]);
+    expect(harness.recorded).toEqual([
+      expect.objectContaining({ status: 'succeeded', detail: 'test payments pending' }),
+      expect.objectContaining({ status: 'succeeded', detail: 'test payments failed: validation' }),
+    ]);
     expect(payments.tenantSecrets.rows).toEqual([]);
   });
 
-  it('removes the new endpoint and keeps the reseed when storing the secrets fails', async () => {
+  it('removes the new endpoint and lets a thrown store failure propagate after recording the committed reseed', async () => {
     const payments = testPaymentsHarness(async () => ok({ webhookEndpointId: 'we_test', webhookSecret: 'whsec_test' }));
     payments.tenantSecrets.failNextBatchAt(1);
     const harness = deps(reseeded);
 
-    const result = await reseedSmokeTenant({ ...harness.deps, testPayments: payments.testPayments });
+    await expect(reseedSmokeTenant({ ...harness.deps, testPayments: payments.testPayments }))
+      .rejects.toThrow('tenant secret batch failed at 1');
 
-    expect(result).toMatchObject({ ok: true, value: { testPayments: 'failed' } });
     expect(payments.deleted).toEqual([{ restrictedKey: 'rk_test_purchase', webhookEndpointId: 'we_test' }]);
     expect(payments.tenantSecrets.rows).toEqual([]);
     expect(harness.recorded).toEqual([expect.objectContaining({
+      action: 'reseed-acme',
       status: 'succeeded',
-      detail: 'test payments failed: internal',
+      detail: 'test payments pending',
     })]);
   });
 
@@ -245,7 +245,7 @@ describe('reseedSmokeTenant test payments', () => {
     const warn = vi.fn<(message: string) => void>();
     const harness = deps(reseeded);
 
-    const result = await reseedSmokeTenant({
+    const result = reseedSmokeTenant({
       ...harness.deps,
       testPayments: {
         ...payments.testPayments,
@@ -260,7 +260,7 @@ describe('reseedSmokeTenant test payments', () => {
       },
     });
 
-    expect(result).toMatchObject({ ok: true, value: { testPayments: 'failed' } });
+    await expect(result).rejects.toThrow('tenant secret batch failed at 1');
     expect(warn).toHaveBeenCalledExactlyOnceWith('[stripe] Could not remove the test webhook endpoint after its secrets failed to store');
   });
 

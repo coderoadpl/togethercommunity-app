@@ -13,7 +13,7 @@ export const purchaseSmokeRoutes = (deps: AppDeps): readonly ShopMachineRoute[] 
   {
     ...PURCHASE_SMOKE_ROUTES.start, scope: null, proposeMode: { kind: 'purchase-smoke' }, recordsResourceId: false,
     handler: async (c, request) => {
-      return respond(await startPurchaseSmokeCheckout(request.apiKey, await readJson(c.req.raw), {
+      return respond(await startPurchaseSmokeCheckout(request.ctx, await readJson(c.req.raw), {
         purchaseSmoke: deps.purchaseSmoke,
         clock: deps.clock,
         purchaseSmokeTransaction: deps.purchaseSmokeTransaction,
@@ -26,7 +26,7 @@ export const purchaseSmokeRoutes = (deps: AppDeps): readonly ShopMachineRoute[] 
     handler: async (c, request) => {
       const parsed = purchaseSmokeContracts.result.input.safeParse({ reference: c.req.param('reference') });
       if (!parsed.success) return respond(err(validation('Invalid checkout reference')));
-      return respond(await getPurchaseSmokeResult(request.apiKey, parsed.data.reference, deps));
+      return respond(await getPurchaseSmokeResult(request.ctx, parsed.data.reference, deps));
     },
   },
 ];

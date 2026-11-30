@@ -23,7 +23,7 @@ export interface PurchaseSmokeWriteDeps {
   checkoutSnapshots: CheckoutSnapshotRepository;
   tenants: TenantRepository;
   members: MemberRepository;
-  shopManagementKeys: Pick<ShopManagementKeyRepository, 'findByHash'>;
+  shopManagementKeys: Pick<ShopManagementKeyRepository, 'listByTenant'>;
   purchaseSmoke: PurchaseSmokeRepository;
   checkoutConsentCaptures: CheckoutConsentCaptureRepository;
   ids: IdGenerator;

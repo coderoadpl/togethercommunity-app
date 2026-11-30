@@ -34,9 +34,7 @@ export const SHOP_MANAGEMENT_KEY_PRINCIPAL = 'shop-management-key (scope interse
 
 export const SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL = 'shop-management-key in propose mode (read scopes and proposal submission intersect issuing owner)';
 
-const PURCHASE_SMOKE_PRINCIPAL = 'purchase-smoke key (exclusive fixture purpose)';
-
-type InventoryPrincipal = Principal | typeof PURCHASE_SMOKE_PRINCIPAL | typeof SHOP_MANAGEMENT_KEY_PRINCIPAL | typeof SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL;
+type InventoryPrincipal = Principal | typeof SHOP_MANAGEMENT_KEY_PRINCIPAL | typeof SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL;
 
 export interface PermissionModeRow {
   principal: InventoryPrincipal;
@@ -50,7 +48,7 @@ export interface PermissionModeRow {
 
 export interface PermissionRow {
   subject: string;
-  capability: Capability | 'purpose:purchase-smoke' | null;
+  capability: Capability | null;
   before: readonly InventoryPrincipal[];
   after: readonly InventoryPrincipal[];
   derivable: boolean;
@@ -96,6 +94,7 @@ const authenticated = ['authenticated'] as const;
 const platformOwner = ['platform-owner'] as const;
 const shopManagementKey = [SHOP_MANAGEMENT_KEY_PRINCIPAL, SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL] as const;
 const directShopManagementKey = [SHOP_MANAGEMENT_KEY_PRINCIPAL] as const;
+const purchaseSmokeKey = ['purchase-smoke-key'] as const;
 const proposeShopManagementKey = [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL] as const;
 
 const principalsForCapability = (capability: Capability): readonly Principal[] =>
@@ -558,9 +557,9 @@ const routeRows = (): PermissionRow[] =>
     .map((route): PermissionRow => {
       if (Object.values(PURCHASE_SMOKE_ROUTES).some((allowed) => allowed.method === route.method && allowed.path === route.path)) {
         return {
-          subject: `${route.method} ${route.path}`, capability: 'purpose:purchase-smoke',
-          before: [PURCHASE_SMOKE_PRINCIPAL], after: [PURCHASE_SMOKE_PRINCIPAL], derivable: false,
-          evidence: 'Exclusive purpose + exact registrar allow-list + fixed test fixture + own-key checkout binding',
+          subject: `${route.method} ${route.path}`, capability: 'purchase-smoke:run',
+          before: purchaseSmokeKey, after: effectiveAfter(purchaseSmokeKey, 'purchase-smoke:run'), derivable: true,
+          evidence: 'Exact registrar allow-list + purchase-smoke key principal + fixed test fixture + own-key checkout binding',
         };
       }
       const keyModes = KEY_MODE_ROUTES[`${route.method} ${route.path}`];
@@ -907,6 +906,7 @@ const beforeForUseCase = (
   if (file === 'shop-course-reads.ts') return shopManagementKey;
   if (['marketing-contact-audience.ts', 'marketing-contact-campaigns.ts', 'marketing-outbox.ts', 'marketing-dispatch.ts', 'marketing-sns-inbox.ts', 'marketing-contacts.ts', 'marketing-lists.ts', 'marketing-contact-imports.ts', 'marketing-member-contacts.ts'].includes(file)) return principalsForCapability(capability);
   if (file === 'activity-reports.ts') return reportApiKey;
+  if (file === 'purchase-smoke.ts') return purchaseSmokeKey;
   if (file === 'marketing-email.ts') {
     return marketingTenantContextUseCases.has(name) ? allHumans : staff;
   }
@@ -994,7 +994,7 @@ const useCaseRows = (): PermissionRow[] =>
     }
     const before = beforeForUseCase(file, name, capability);
     const directory = ['marketing-contact-audience.ts', 'marketing-contact-campaigns.ts', 'marketing-outbox.ts', 'marketing-dispatch.ts', 'marketing-sns-inbox.ts', 'marketing-contacts.ts', 'marketing-lists.ts', 'marketing-contact-imports.ts', 'marketing-member-contacts.ts'].includes(file);
-    const reachable = directory || before === reportApiKey || before === operatorSecret || before === proposeShopManagementKey || before === directShopManagementKey || before === shopManagementKey ? before : before === allHumans
+    const reachable = directory || before === reportApiKey || before === purchaseSmokeKey || before === operatorSecret || before === proposeShopManagementKey || before === directShopManagementKey || before === shopManagementKey ? before : before === allHumans
       ? allHumans
       : before === platformOwner
         ? platformOwner
@@ -1144,7 +1144,9 @@ export const renderPermissionTable = (inventory: PermissionInventory): string =>
     '',
     'The workspace `owner` and `admin` principals in the rows below include organization-derived roles. In a workspace linked to an active organization, an organization `owner` holds the workspace `owner` principal and an organization `admin` the workspace `admin` principal; `findStaffGrant` returns the higher of the direct and the derived role with its source (`direct` or `organization`, a tie keeps `direct`), read on every request. A suspended organization derives no workspace role, and `authorizeOrganization` refuses every `organization:*` capability outside the read allow-list in `core/domain/authorization.ts` while the organization is suspended. Staff notification recipients and the team list\'s members come from direct grants only.',
     '',
-    `\`${SHOP_MANAGEMENT_KEY_PRINCIPAL}\` is the principal of every \`/api/m2m/shop\` route. Owner sessions are refused there; the caller is a shop management key acting as the owner who issued it, with the capabilities of its scopes (\`core/domain/shop-management-key.ts\`) intersected with that owner's capabilities, re-read on every request.`,
+    `\`${SHOP_MANAGEMENT_KEY_PRINCIPAL}\` is the principal of every \`/api/m2m/shop\` route except the two \`/api/m2m/shop/purchase-smoke\` routes. Owner sessions are refused there; the caller is a shop management key acting as the owner who issued it, with the capabilities of its scopes (\`core/domain/shop-management-key.ts\`) intersected with that owner's capabilities, re-read on every request.`,
+    '',
+    '`purchase-smoke-key` is the only principal of the two `/api/m2m/shop/purchase-smoke` routes and of `purchase-smoke.ts#startPurchaseSmokeCheckout` and `purchase-smoke.ts#getPurchaseSmokeResult`. It is a shop management key created with the `purchase-smoke` purpose in the fixed test workspace, in direct mode and with no scopes; `shopManagementKeyCapabilities` gives such a key exactly the capabilities of this principal, `purchase-smoke:run`, without intersecting them with its issuing owner, and gives every other key, purpose or not, no capability that this principal holds. No role, session or other key principal lists `purchase-smoke:run`, so these rows are derived like the others: BEFORE is the principal, AFTER is the matrix holders of the capability, and the generator fails when they differ. The registrar refuses this key on every other route and refuses every other key on these two routes; both use-cases authorize `purchase-smoke:run` in the fixed test workspace, re-read the key under the fixture lock before a checkout starts, and read a result only for the key that started the checkout.',
     '',
     `\`${SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL}\` is a shop management key created in propose mode. Its read scopes grant the same read capabilities, so it is listed on the \`GET /api/m2m/shop\` routes; its \`shop:catalog:write\` and \`shop:settings:write\` scopes grant only \`proposal:submit:catalog\` and \`proposal:submit:settings\`, each with \`proposal:asset:upload\`, instead of the live write capabilities; its \`shop:integrations:write\` scope grants only \`proposal:submit:integrations\` and \`integration:settings:read\`, never \`tenant:secret:read\` or \`tenant:secret:write\`, and cannot be held together with \`shop:integrations:read\`; and \`shop:fulfilment:write\` cannot be granted to it. It is therefore never listed with a live write such as \`product:write\`, \`tenant:settings:write\` or \`tenant:secret:write\`. A propose-mode key that calls a catalogue, sales-link or settings write route reaches the route but never its live handler: the request becomes a stored change proposal (\`docs/change-proposals.md\`) that only the owner can approve, so these rows list only the direct-mode key, whose live handler runs. On the four \`/api/m2m/shop/image-assets\` routes and the five \`/api/m2m/shop/downloads\` routes it reaches the handler, and \`POST /api/m2m/shop/products/access\`, the three product file routes (\`POST /api/m2m/shop/products/downloads\` and its \`replace\` and \`remove\` routes) and \`POST /api/m2m/shop/integrations/shipx/sender\` it reaches only as a proposal; each of these routes, and \`GET /api/m2m/shop/integrations/shipx/sender\`, has one row per key mode, its subject ending in \`(direct-mode key)\` or \`(propose-mode key)\`, whose evidence names every capability that mode needs and what the request does. Only a propose-mode key succeeds on the \`/api/m2m/shop/proposals\` routes, which refuse a direct-mode key, and on \`POST /api/m2m/shop/products/access\` and \`GET /api/m2m/shop/integrations/shipx/sender\`, whose direct-mode rows list no principal.`,
     '',

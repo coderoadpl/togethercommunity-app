@@ -911,9 +911,10 @@ scopes on every shop key.
   bound and nothing is applied. Approval runs in one transaction: it locks the
   pending, unexpired proposal row, re-reads the clock (a proposal that expired
   during the wait is recorded as expired and not applied), re-validates the
-  stored input strictly (an unknown operation, or an unknown key at any depth
-  such as a retired field or a settings field outside the key's allow-list,
-  makes it `stale` without running anything), locks the target and re-reads
+  stored input strictly (an unknown operation, a stored target kind other than
+  the one its operation changes, or an unknown key at any depth such as a
+  retired field or a settings field outside the key's allow-list, makes it
+  `stale` without running anything), locks the target and re-reads
   the clock again, runs the live use-case as the approving owner inside a
   savepoint, recomputes the effect and commits the change only when it equals
   the stored effect the owner saw; otherwise the savepoint is rolled back and
@@ -1034,8 +1035,8 @@ scopes on every shop key.
   resource, never to a live id, and anything else is refused with `400`.
   Submitting an item replays the group's earlier items and the new item in
   one transaction that always rolls back and keeps only the new item's
-  effect, so it leaves nothing behind; an earlier item that no longer applies
-  answers `409` and stores nothing. Created ids appear in stored effects only
+  effect, so it leaves nothing behind; an earlier item that no longer applies,
+  or that this release cannot apply, answers `409` and stores nothing. Created ids appear in stored effects only
   in their reference form, which names the creating item, so swapping
   references between items changes the effect. The owner's approval names
   the ordered item ids they were shown; any other list answers `409`, so an

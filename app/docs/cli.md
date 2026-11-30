@@ -140,7 +140,8 @@ changes before the correction is saved, it exits with code 38
 `order shipx create <orderId>` creates and pays for the label, stores the
 tracking number and leaves the order **to pack** without e-mailing the buyer.
 `order shipx create <orderId> --mark-shipped` buys the label and marks the
-order as shipped in one step.
+order as shipped in one step (a test-mode order is marked shipped without an
+e-mail).
 The shop management key command has the same opt-in:
 `shop orders shipx create <orderId> --mark-shipped`.
 
@@ -362,7 +363,9 @@ outcome first: `applied` exits `0` and names the resource by the operation
 `applied: file <id>` for an attached file, `applied: settings`); `stale` (the live state changed since the
 proposal was made, or an image or file it attaches is no longer available, in
 which case it prints that reason from the proposal's history without its code,
-`stale: The proposed file <id> is no longer available, …`) and `failed` (the live use-case refused the stored change,
+`stale: The proposed file <id> is no longer available, …`, or this version
+cannot apply the proposal, in which case it prints why, `stale: This release
+does not know the operation …`, and that the change needs a new proposal) and `failed` (the live use-case refused the stored change,
 with its error code and message) apply nothing and exit `6`, the conflict exit
 code, as does approving a proposal that is no longer pending.
 Proposals that depend on each other go into a
@@ -380,10 +383,18 @@ effects and, for an item that attaches a staged file, the same file lines as
 `proposals show`: the file, whether it is a copy of a version of another
 product, whether the item still holds it and the `proposals file` command; then
 the items digest and the exact approve command; `itemsDigest` and
-`approveCommand` with `--json`),
+`approveCommand` with `--json`; for a group that holds an item this version
+cannot apply, that item instead of the approve command and, while the group is
+open, the command that rejects it, otherwise the group's status,
+`notApplicableItem` and, for an open group, `rejectCommand` with `--json`),
 `proposals group approve <id> --items-digest <digest>` (the digest that `show`
-printed is required; the command reads the group again and, when its items
-changed since, prints the current items with their new digest and exits `6`
+printed is required; the command reads the group again and, when it holds an
+item this version cannot apply, sends nothing and exits `6`: in text output it
+prints the group, and with `--json` it answers a `conflict` error with the item
+(`changeProposalGroupItem`) and, for an open group, the reject command
+(`rejectCommand`), otherwise the group's status (`changeProposalGroupStatus`);
+when its items
+changed since, it prints the current items with their new digest and exits `6`
 without sending anything; otherwise it prints those items with the same file
 lines and approves exactly them: `0` when every item was applied, `6` when the
 group ends `stale` or `failed`, as for a single approval, with
@@ -391,6 +402,16 @@ group ends `stale` or `failed`, as for a single approval, with
 `proposals group reject <id> [--note <text>]`; `proposals list --group <id>`
 lists one group and `proposals list` shows the group and position of each
 grouped item. A grouped item cannot be approved, rejected or withdrawn alone.
+`proposals list`, `proposals show` and `proposals group show` mark a proposal
+this version cannot apply after its operation: `(unknown to this version,
+cannot be applied)` when the operation is one it does not know, and
+`(cannot be applied by this version)` when the operation is stored with a
+target kind other than the one it changes. In their text output, and in the
+scopes of `api-keys shop-management list`, a stored operation, target kind,
+target id, event note, decision note or key scope shows any control, direction
+or line separator character and any backslash as an escape (`\u001b`, `\\`);
+so do the stored operation, target kind and target id in the key's proposal
+lists, receipts and group receipts. `--json` prints the stored values.
 
 Supply the secret through an environment variable, using the same
 `--api-key-env <name>` mechanism as marketing commands. Reports default to
@@ -572,9 +593,10 @@ pnpm --silent run cli org secret delete smtp.password --org holding
 ```
 
 The generic setter accepts the iFirma, KSeF, SES, SMTP, Resend and ShipX keys.
-The Stripe keys and the telemetry connection are stored only through their
-dedicated flows, and webhook secrets, endpoint ids, storage, video and Meta
-conversions credentials stay per workspace, so these are `validation` errors.
+It refuses the Stripe keys and the telemetry connection, and no command or
+route stores an organization's Stripe key yet; webhook secrets, endpoint ids,
+storage, video and Meta conversions credentials stay per workspace. Each
+refusal is a `validation` error.
 Deleting a secret is a `conflict` while a workspace of the organization takes
 that key's group from the organization. Each change is recorded as `secret.set`
 or `secret.deleted` with the key name and its configuration group, never any

@@ -118,6 +118,7 @@ jobs:
           SLOT4: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_4 }}
           SLOT5: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_5 }}
           SLOT6: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_6 }}
+          SLOT7: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_7 }}
         run: |
           [ -n "$SLOT1" ] && echo "has_slot_1=true" >> "$GITHUB_OUTPUT" || echo "has_slot_1=false" >> "$GITHUB_OUTPUT"
           [ -n "$SLOT2" ] && echo "has_slot_2=true" >> "$GITHUB_OUTPUT" || echo "has_slot_2=false" >> "$GITHUB_OUTPUT"
@@ -125,6 +126,7 @@ jobs:
           [ -n "$SLOT4" ] && echo "has_slot_4=true" >> "$GITHUB_OUTPUT" || echo "has_slot_4=false" >> "$GITHUB_OUTPUT"
           [ -n "$SLOT5" ] && echo "has_slot_5=true" >> "$GITHUB_OUTPUT" || echo "has_slot_5=false" >> "$GITHUB_OUTPUT"
           [ -n "$SLOT6" ] && echo "has_slot_6=true" >> "$GITHUB_OUTPUT" || echo "has_slot_6=false" >> "$GITHUB_OUTPUT"
+          [ -n "$SLOT7" ] && echo "has_slot_7=true" >> "$GITHUB_OUTPUT" || echo "has_slot_7=false" >> "$GITHUB_OUTPUT"
 
       - name: Report draft
         if: ${{ steps.target.outputs.draft == 'true' }}
@@ -132,9 +134,9 @@ jobs:
           echo "::notice::AI review not run for a draft PR; merge remains blocked."
 
       - name: Report missing review capacity
-        if: ${{ steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && steps.preflight.outputs.has_slot_1 == 'false' && steps.preflight.outputs.has_slot_2 == 'false' && steps.preflight.outputs.has_slot_3 == 'false' && steps.preflight.outputs.has_slot_4 == 'false' && steps.preflight.outputs.has_slot_5 == 'false' && steps.preflight.outputs.has_slot_6 == 'false' }}
+        if: ${{ steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && steps.preflight.outputs.has_slot_1 == 'false' && steps.preflight.outputs.has_slot_2 == 'false' && steps.preflight.outputs.has_slot_3 == 'false' && steps.preflight.outputs.has_slot_4 == 'false' && steps.preflight.outputs.has_slot_5 == 'false' && steps.preflight.outputs.has_slot_6 == 'false' && steps.preflight.outputs.has_slot_7 == 'false' }}
         run: |
-          echo "::notice::AI review not run: no CLAUDE_CODE_OAUTH_TOKEN_1/2/3/4/5/6 is available; no verdict; merge remains blocked."
+          echo "::notice::AI review not run: no CLAUDE_CODE_OAUTH_TOKEN_1/2/3/4/5/6/7 is available; no verdict; merge remains blocked."
 
       - name: Clear the execution log
         if: ${{ steps.prepare.outputs.prepared == 'true' }}
@@ -1076,9 +1078,165 @@ jobs:
           MAX_TURNS: ${{ steps.prepare.outputs.max_turns }}
         run: bash "$GITHUB_WORKSPACE/.github/scripts/failure-reason.sh"
 
+      - name: AI review — slot 7 primary
+        id: try7p
+        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_7 == 'true' && steps.trusted.outputs.attempt_list == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' }}
+        continue-on-error: true
+        timeout-minutes: ${{ fromJSON(vars.AI_REVIEW_TIMEOUT_MINUTES || '90') }}
+        uses: anthropics/claude-code-action/base-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc
+        env:
+          CLAUDE_WORKING_DIR: ${{ runner.temp }}/ai-review-input
+          AI_REVIEW_INPUT_ROOT: ${{ runner.temp }}/ai-review-input
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_7 }}
+          prompt: ${{ steps.prepare.outputs.prompt }}
+          settings: ${{ steps.prepare.outputs.settings_file }}
+          show_full_output: false
+          use_node_cache: false
+          plugins: ''
+          plugin_marketplaces: ''
+          claude_args: >-
+            --model ${{ steps.prepare.outputs.primary_model }}
+            --max-turns ${{ steps.prepare.outputs.max_turns }}
+            --tools "Read,Grep,Glob"
+            --allowedTools "Read,Grep,Glob"
+            --setting-sources ""
+            --strict-mcp-config
+            --mcp-config '{"mcpServers":{}}'
+            --no-session-persistence
+            --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["PASS","FAIL"]},"summary":{"type":"string"},"tldr":{"type":"string"},"blocking_issues":{"type":"array","items":{"type":"string"}},"safe_to_merge":{"type":"boolean"},"blast_radius":{"type":"object","properties":{"scope":{"type":"string","enum":["isolated","contained","broad"]},"note":{"type":"string"}},"required":["scope","note"]}},"required":["verdict","summary","safe_to_merge","blast_radius"]}'
+
+      - name: Classify slot 7 primary
+        id: classify7p
+        if: ${{ always() }}
+        env:
+          RAW: ${{ steps.try7p.outputs.structured_output }}
+          TRY_OUTCOME: ${{ steps.try7p.outcome }}
+          OUTPUT_EXEC_FILE: ${{ steps.try7p.outputs.execution_file }}
+          REVIEW_MODE: ${{ steps.prepare.outputs.review_mode }}
+          DEST_LOG: ${{ runner.temp }}/ai-review-try7p.json
+        run: |
+          rm -f "$DEST_LOG"
+          source_file="$OUTPUT_EXEC_FILE"
+          if [ -z "$source_file" ] || [ ! -s "$source_file" ]; then
+            source_file="$RUNNER_TEMP/claude-execution-output.json"
+          fi
+          if [ -s "$source_file" ]; then
+            cp -- "$source_file" "$DEST_LOG"
+            echo "log=$DEST_LOG" >> "$GITHUB_OUTPUT"
+            export EXEC_LOG="$DEST_LOG"
+          else
+            echo "log=" >> "$GITHUB_OUTPUT"
+            export EXEC_LOG=""
+          fi
+          rm -f "$RUNNER_TEMP/claude-execution-output.json"
+          if [ -z "${RAW//[[:space:]]/}" ] && [ -n "$EXEC_LOG" ]; then
+            RAW="$(jq -crs '
+              [ .[] | if type == "array" then .[] else . end ]
+              | last | select(type == "object")
+              | select(.type == "result" and .is_error != true
+                  and (.subtype == null or .subtype == "success"))
+              | .structured_output | select(type == "object")
+            ' "$EXEC_LOG" 2>/dev/null || true)"
+          fi
+          export RAW
+          bash "$GITHUB_WORKSPACE/.github/scripts/classify-review.sh"
+          raw_json="$(printf '%s' "$RAW" | jq -cse 'select(length == 1) | .[0]' 2>/dev/null || true)"
+          printf 'raw=%s\n' "$raw_json" >> "$GITHUB_OUTPUT"
+
+      - name: Diagnose slot 7 primary
+        if: ${{ steps.classify7p.outputs.outcome == 'infra' }}
+        continue-on-error: true
+        env:
+          EXEC_LOG: ${{ steps.classify7p.outputs.log }}
+          MODEL: ${{ steps.prepare.outputs.primary_model }}
+          SLOT: '7'
+          ATTEMPT: try7p
+          REASON: ${{ steps.classify7p.outputs.reason }}
+          MAX_TURNS: ${{ steps.prepare.outputs.max_turns }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/failure-reason.sh"
+
+      - name: AI review — slot 7 primary cold-start retry
+        id: try7pr
+        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_7 == 'true' && steps.trusted.outputs.attempt_list == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify7p.outputs.outcome != 'pass' && steps.classify7p.outputs.outcome != 'fail' && steps.classify7p.outputs.cold_start == 'true' }}
+        continue-on-error: true
+        timeout-minutes: ${{ fromJSON(vars.AI_REVIEW_TIMEOUT_MINUTES || '90') }}
+        uses: anthropics/claude-code-action/base-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc
+        env:
+          CLAUDE_WORKING_DIR: ${{ runner.temp }}/ai-review-input
+          AI_REVIEW_INPUT_ROOT: ${{ runner.temp }}/ai-review-input
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_7 }}
+          prompt: ${{ steps.prepare.outputs.prompt }}
+          settings: ${{ steps.prepare.outputs.settings_file }}
+          show_full_output: false
+          use_node_cache: false
+          plugins: ''
+          plugin_marketplaces: ''
+          claude_args: >-
+            --model ${{ steps.prepare.outputs.primary_model }}
+            --max-turns ${{ steps.prepare.outputs.max_turns }}
+            --tools "Read,Grep,Glob"
+            --allowedTools "Read,Grep,Glob"
+            --setting-sources ""
+            --strict-mcp-config
+            --mcp-config '{"mcpServers":{}}'
+            --no-session-persistence
+            --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["PASS","FAIL"]},"summary":{"type":"string"},"tldr":{"type":"string"},"blocking_issues":{"type":"array","items":{"type":"string"}},"safe_to_merge":{"type":"boolean"},"blast_radius":{"type":"object","properties":{"scope":{"type":"string","enum":["isolated","contained","broad"]},"note":{"type":"string"}},"required":["scope","note"]}},"required":["verdict","summary","safe_to_merge","blast_radius"]}'
+
+      - name: Classify slot 7 primary cold-start retry
+        id: classify7pr
+        if: ${{ always() }}
+        env:
+          RAW: ${{ steps.try7pr.outputs.structured_output }}
+          TRY_OUTCOME: ${{ steps.try7pr.outcome }}
+          OUTPUT_EXEC_FILE: ${{ steps.try7pr.outputs.execution_file }}
+          REVIEW_MODE: ${{ steps.prepare.outputs.review_mode }}
+          DEST_LOG: ${{ runner.temp }}/ai-review-try7pr.json
+        run: |
+          rm -f "$DEST_LOG"
+          source_file="$OUTPUT_EXEC_FILE"
+          if [ -z "$source_file" ] || [ ! -s "$source_file" ]; then
+            source_file="$RUNNER_TEMP/claude-execution-output.json"
+          fi
+          if [ -s "$source_file" ]; then
+            cp -- "$source_file" "$DEST_LOG"
+            echo "log=$DEST_LOG" >> "$GITHUB_OUTPUT"
+            export EXEC_LOG="$DEST_LOG"
+          else
+            echo "log=" >> "$GITHUB_OUTPUT"
+            export EXEC_LOG=""
+          fi
+          rm -f "$RUNNER_TEMP/claude-execution-output.json"
+          if [ -z "${RAW//[[:space:]]/}" ] && [ -n "$EXEC_LOG" ]; then
+            RAW="$(jq -crs '
+              [ .[] | if type == "array" then .[] else . end ]
+              | last | select(type == "object")
+              | select(.type == "result" and .is_error != true
+                  and (.subtype == null or .subtype == "success"))
+              | .structured_output | select(type == "object")
+            ' "$EXEC_LOG" 2>/dev/null || true)"
+          fi
+          export RAW
+          bash "$GITHUB_WORKSPACE/.github/scripts/classify-review.sh"
+          raw_json="$(printf '%s' "$RAW" | jq -cse 'select(length == 1) | .[0]' 2>/dev/null || true)"
+          printf 'raw=%s\n' "$raw_json" >> "$GITHUB_OUTPUT"
+
+      - name: Diagnose slot 7 primary cold-start retry
+        if: ${{ steps.classify7pr.outputs.outcome == 'infra' }}
+        continue-on-error: true
+        env:
+          EXEC_LOG: ${{ steps.classify7pr.outputs.log }}
+          MODEL: ${{ steps.prepare.outputs.primary_model }}
+          SLOT: '7'
+          ATTEMPT: try7pr
+          REASON: ${{ steps.classify7pr.outputs.reason }}
+          MAX_TURNS: ${{ steps.prepare.outputs.max_turns }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/failure-reason.sh"
+
       - name: AI review — slot 1 fallback
         id: try1f
-        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_1 == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' }}
+        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_1 == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify7p.outputs.outcome != 'pass' && steps.classify7p.outputs.outcome != 'fail' && steps.classify7pr.outputs.outcome != 'pass' && steps.classify7pr.outputs.outcome != 'fail' }}
         continue-on-error: true
         timeout-minutes: ${{ fromJSON(vars.AI_REVIEW_TIMEOUT_MINUTES || '90') }}
         uses: anthropics/claude-code-action/base-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc
@@ -1156,7 +1314,7 @@ jobs:
 
       - name: AI review — slot 1 fallback cold-start retry
         id: try1fr
-        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_1 == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1f.outputs.cold_start == 'true' }}
+        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_1 == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify7p.outputs.outcome != 'pass' && steps.classify7p.outputs.outcome != 'fail' && steps.classify7pr.outputs.outcome != 'pass' && steps.classify7pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1f.outputs.cold_start == 'true' }}
         continue-on-error: true
         timeout-minutes: ${{ fromJSON(vars.AI_REVIEW_TIMEOUT_MINUTES || '90') }}
         uses: anthropics/claude-code-action/base-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc
@@ -1234,7 +1392,7 @@ jobs:
 
       - name: AI review — slot 2 fallback
         id: try2f
-        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_2 == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' }}
+        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_2 == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify7p.outputs.outcome != 'pass' && steps.classify7p.outputs.outcome != 'fail' && steps.classify7pr.outputs.outcome != 'pass' && steps.classify7pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' }}
         continue-on-error: true
         timeout-minutes: ${{ fromJSON(vars.AI_REVIEW_TIMEOUT_MINUTES || '90') }}
         uses: anthropics/claude-code-action/base-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc
@@ -1312,7 +1470,7 @@ jobs:
 
       - name: AI review — slot 2 fallback cold-start retry
         id: try2fr
-        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_2 == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' && steps.classify2f.outputs.outcome != 'pass' && steps.classify2f.outputs.outcome != 'fail' && steps.classify2f.outputs.cold_start == 'true' }}
+        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_2 == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify7p.outputs.outcome != 'pass' && steps.classify7p.outputs.outcome != 'fail' && steps.classify7pr.outputs.outcome != 'pass' && steps.classify7pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' && steps.classify2f.outputs.outcome != 'pass' && steps.classify2f.outputs.outcome != 'fail' && steps.classify2f.outputs.cold_start == 'true' }}
         continue-on-error: true
         timeout-minutes: ${{ fromJSON(vars.AI_REVIEW_TIMEOUT_MINUTES || '90') }}
         uses: anthropics/claude-code-action/base-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc
@@ -1390,7 +1548,7 @@ jobs:
 
       - name: AI review — slot 3 fallback
         id: try3f
-        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_3 == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' && steps.classify2f.outputs.outcome != 'pass' && steps.classify2f.outputs.outcome != 'fail' && steps.classify2fr.outputs.outcome != 'pass' && steps.classify2fr.outputs.outcome != 'fail' }}
+        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_3 == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify7p.outputs.outcome != 'pass' && steps.classify7p.outputs.outcome != 'fail' && steps.classify7pr.outputs.outcome != 'pass' && steps.classify7pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' && steps.classify2f.outputs.outcome != 'pass' && steps.classify2f.outputs.outcome != 'fail' && steps.classify2fr.outputs.outcome != 'pass' && steps.classify2fr.outputs.outcome != 'fail' }}
         continue-on-error: true
         timeout-minutes: ${{ fromJSON(vars.AI_REVIEW_TIMEOUT_MINUTES || '90') }}
         uses: anthropics/claude-code-action/base-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc
@@ -1468,7 +1626,7 @@ jobs:
 
       - name: AI review — slot 3 fallback cold-start retry
         id: try3fr
-        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_3 == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' && steps.classify2f.outputs.outcome != 'pass' && steps.classify2f.outputs.outcome != 'fail' && steps.classify2fr.outputs.outcome != 'pass' && steps.classify2fr.outputs.outcome != 'fail' && steps.classify3f.outputs.outcome != 'pass' && steps.classify3f.outputs.outcome != 'fail' && steps.classify3f.outputs.cold_start == 'true' }}
+        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_3 == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify7p.outputs.outcome != 'pass' && steps.classify7p.outputs.outcome != 'fail' && steps.classify7pr.outputs.outcome != 'pass' && steps.classify7pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' && steps.classify2f.outputs.outcome != 'pass' && steps.classify2f.outputs.outcome != 'fail' && steps.classify2fr.outputs.outcome != 'pass' && steps.classify2fr.outputs.outcome != 'fail' && steps.classify3f.outputs.outcome != 'pass' && steps.classify3f.outputs.outcome != 'fail' && steps.classify3f.outputs.cold_start == 'true' }}
         continue-on-error: true
         timeout-minutes: ${{ fromJSON(vars.AI_REVIEW_TIMEOUT_MINUTES || '90') }}
         uses: anthropics/claude-code-action/base-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc
@@ -1546,7 +1704,7 @@ jobs:
 
       - name: AI review — slot 4 fallback
         id: try4f
-        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_4 == 'true' && steps.trusted.outputs.attempt_list == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' && steps.classify2f.outputs.outcome != 'pass' && steps.classify2f.outputs.outcome != 'fail' && steps.classify2fr.outputs.outcome != 'pass' && steps.classify2fr.outputs.outcome != 'fail' && steps.classify3f.outputs.outcome != 'pass' && steps.classify3f.outputs.outcome != 'fail' && steps.classify3fr.outputs.outcome != 'pass' && steps.classify3fr.outputs.outcome != 'fail' }}
+        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_4 == 'true' && steps.trusted.outputs.attempt_list == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify7p.outputs.outcome != 'pass' && steps.classify7p.outputs.outcome != 'fail' && steps.classify7pr.outputs.outcome != 'pass' && steps.classify7pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' && steps.classify2f.outputs.outcome != 'pass' && steps.classify2f.outputs.outcome != 'fail' && steps.classify2fr.outputs.outcome != 'pass' && steps.classify2fr.outputs.outcome != 'fail' && steps.classify3f.outputs.outcome != 'pass' && steps.classify3f.outputs.outcome != 'fail' && steps.classify3fr.outputs.outcome != 'pass' && steps.classify3fr.outputs.outcome != 'fail' }}
         continue-on-error: true
         timeout-minutes: ${{ fromJSON(vars.AI_REVIEW_TIMEOUT_MINUTES || '90') }}
         uses: anthropics/claude-code-action/base-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc
@@ -1624,7 +1782,7 @@ jobs:
 
       - name: AI review — slot 4 fallback cold-start retry
         id: try4fr
-        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_4 == 'true' && steps.trusted.outputs.attempt_list == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' && steps.classify2f.outputs.outcome != 'pass' && steps.classify2f.outputs.outcome != 'fail' && steps.classify2fr.outputs.outcome != 'pass' && steps.classify2fr.outputs.outcome != 'fail' && steps.classify3f.outputs.outcome != 'pass' && steps.classify3f.outputs.outcome != 'fail' && steps.classify3fr.outputs.outcome != 'pass' && steps.classify3fr.outputs.outcome != 'fail' && steps.classify4f.outputs.outcome != 'pass' && steps.classify4f.outputs.outcome != 'fail' && steps.classify4f.outputs.cold_start == 'true' }}
+        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_4 == 'true' && steps.trusted.outputs.attempt_list == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify7p.outputs.outcome != 'pass' && steps.classify7p.outputs.outcome != 'fail' && steps.classify7pr.outputs.outcome != 'pass' && steps.classify7pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' && steps.classify2f.outputs.outcome != 'pass' && steps.classify2f.outputs.outcome != 'fail' && steps.classify2fr.outputs.outcome != 'pass' && steps.classify2fr.outputs.outcome != 'fail' && steps.classify3f.outputs.outcome != 'pass' && steps.classify3f.outputs.outcome != 'fail' && steps.classify3fr.outputs.outcome != 'pass' && steps.classify3fr.outputs.outcome != 'fail' && steps.classify4f.outputs.outcome != 'pass' && steps.classify4f.outputs.outcome != 'fail' && steps.classify4f.outputs.cold_start == 'true' }}
         continue-on-error: true
         timeout-minutes: ${{ fromJSON(vars.AI_REVIEW_TIMEOUT_MINUTES || '90') }}
         uses: anthropics/claude-code-action/base-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc
@@ -1702,7 +1860,7 @@ jobs:
 
       - name: AI review — slot 5 fallback
         id: try5f
-        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_5 == 'true' && steps.trusted.outputs.attempt_list == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' && steps.classify2f.outputs.outcome != 'pass' && steps.classify2f.outputs.outcome != 'fail' && steps.classify2fr.outputs.outcome != 'pass' && steps.classify2fr.outputs.outcome != 'fail' && steps.classify3f.outputs.outcome != 'pass' && steps.classify3f.outputs.outcome != 'fail' && steps.classify3fr.outputs.outcome != 'pass' && steps.classify3fr.outputs.outcome != 'fail' && steps.classify4f.outputs.outcome != 'pass' && steps.classify4f.outputs.outcome != 'fail' && steps.classify4fr.outputs.outcome != 'pass' && steps.classify4fr.outputs.outcome != 'fail' }}
+        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_5 == 'true' && steps.trusted.outputs.attempt_list == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify7p.outputs.outcome != 'pass' && steps.classify7p.outputs.outcome != 'fail' && steps.classify7pr.outputs.outcome != 'pass' && steps.classify7pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' && steps.classify2f.outputs.outcome != 'pass' && steps.classify2f.outputs.outcome != 'fail' && steps.classify2fr.outputs.outcome != 'pass' && steps.classify2fr.outputs.outcome != 'fail' && steps.classify3f.outputs.outcome != 'pass' && steps.classify3f.outputs.outcome != 'fail' && steps.classify3fr.outputs.outcome != 'pass' && steps.classify3fr.outputs.outcome != 'fail' && steps.classify4f.outputs.outcome != 'pass' && steps.classify4f.outputs.outcome != 'fail' && steps.classify4fr.outputs.outcome != 'pass' && steps.classify4fr.outputs.outcome != 'fail' }}
         continue-on-error: true
         timeout-minutes: ${{ fromJSON(vars.AI_REVIEW_TIMEOUT_MINUTES || '90') }}
         uses: anthropics/claude-code-action/base-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc
@@ -1780,7 +1938,7 @@ jobs:
 
       - name: AI review — slot 5 fallback cold-start retry
         id: try5fr
-        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_5 == 'true' && steps.trusted.outputs.attempt_list == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' && steps.classify2f.outputs.outcome != 'pass' && steps.classify2f.outputs.outcome != 'fail' && steps.classify2fr.outputs.outcome != 'pass' && steps.classify2fr.outputs.outcome != 'fail' && steps.classify3f.outputs.outcome != 'pass' && steps.classify3f.outputs.outcome != 'fail' && steps.classify3fr.outputs.outcome != 'pass' && steps.classify3fr.outputs.outcome != 'fail' && steps.classify4f.outputs.outcome != 'pass' && steps.classify4f.outputs.outcome != 'fail' && steps.classify4fr.outputs.outcome != 'pass' && steps.classify4fr.outputs.outcome != 'fail' && steps.classify5f.outputs.outcome != 'pass' && steps.classify5f.outputs.outcome != 'fail' && steps.classify5f.outputs.cold_start == 'true' }}
+        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_5 == 'true' && steps.trusted.outputs.attempt_list == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify7p.outputs.outcome != 'pass' && steps.classify7p.outputs.outcome != 'fail' && steps.classify7pr.outputs.outcome != 'pass' && steps.classify7pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' && steps.classify2f.outputs.outcome != 'pass' && steps.classify2f.outputs.outcome != 'fail' && steps.classify2fr.outputs.outcome != 'pass' && steps.classify2fr.outputs.outcome != 'fail' && steps.classify3f.outputs.outcome != 'pass' && steps.classify3f.outputs.outcome != 'fail' && steps.classify3fr.outputs.outcome != 'pass' && steps.classify3fr.outputs.outcome != 'fail' && steps.classify4f.outputs.outcome != 'pass' && steps.classify4f.outputs.outcome != 'fail' && steps.classify4fr.outputs.outcome != 'pass' && steps.classify4fr.outputs.outcome != 'fail' && steps.classify5f.outputs.outcome != 'pass' && steps.classify5f.outputs.outcome != 'fail' && steps.classify5f.outputs.cold_start == 'true' }}
         continue-on-error: true
         timeout-minutes: ${{ fromJSON(vars.AI_REVIEW_TIMEOUT_MINUTES || '90') }}
         uses: anthropics/claude-code-action/base-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc
@@ -1858,7 +2016,7 @@ jobs:
 
       - name: AI review — slot 6 fallback
         id: try6f
-        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_6 == 'true' && steps.trusted.outputs.attempt_list == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' && steps.classify2f.outputs.outcome != 'pass' && steps.classify2f.outputs.outcome != 'fail' && steps.classify2fr.outputs.outcome != 'pass' && steps.classify2fr.outputs.outcome != 'fail' && steps.classify3f.outputs.outcome != 'pass' && steps.classify3f.outputs.outcome != 'fail' && steps.classify3fr.outputs.outcome != 'pass' && steps.classify3fr.outputs.outcome != 'fail' && steps.classify4f.outputs.outcome != 'pass' && steps.classify4f.outputs.outcome != 'fail' && steps.classify4fr.outputs.outcome != 'pass' && steps.classify4fr.outputs.outcome != 'fail' && steps.classify5f.outputs.outcome != 'pass' && steps.classify5f.outputs.outcome != 'fail' && steps.classify5fr.outputs.outcome != 'pass' && steps.classify5fr.outputs.outcome != 'fail' }}
+        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_6 == 'true' && steps.trusted.outputs.attempt_list == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify7p.outputs.outcome != 'pass' && steps.classify7p.outputs.outcome != 'fail' && steps.classify7pr.outputs.outcome != 'pass' && steps.classify7pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' && steps.classify2f.outputs.outcome != 'pass' && steps.classify2f.outputs.outcome != 'fail' && steps.classify2fr.outputs.outcome != 'pass' && steps.classify2fr.outputs.outcome != 'fail' && steps.classify3f.outputs.outcome != 'pass' && steps.classify3f.outputs.outcome != 'fail' && steps.classify3fr.outputs.outcome != 'pass' && steps.classify3fr.outputs.outcome != 'fail' && steps.classify4f.outputs.outcome != 'pass' && steps.classify4f.outputs.outcome != 'fail' && steps.classify4fr.outputs.outcome != 'pass' && steps.classify4fr.outputs.outcome != 'fail' && steps.classify5f.outputs.outcome != 'pass' && steps.classify5f.outputs.outcome != 'fail' && steps.classify5fr.outputs.outcome != 'pass' && steps.classify5fr.outputs.outcome != 'fail' }}
         continue-on-error: true
         timeout-minutes: ${{ fromJSON(vars.AI_REVIEW_TIMEOUT_MINUTES || '90') }}
         uses: anthropics/claude-code-action/base-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc
@@ -1936,7 +2094,7 @@ jobs:
 
       - name: AI review — slot 6 fallback cold-start retry
         id: try6fr
-        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_6 == 'true' && steps.trusted.outputs.attempt_list == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' && steps.classify2f.outputs.outcome != 'pass' && steps.classify2f.outputs.outcome != 'fail' && steps.classify2fr.outputs.outcome != 'pass' && steps.classify2fr.outputs.outcome != 'fail' && steps.classify3f.outputs.outcome != 'pass' && steps.classify3f.outputs.outcome != 'fail' && steps.classify3fr.outputs.outcome != 'pass' && steps.classify3fr.outputs.outcome != 'fail' && steps.classify4f.outputs.outcome != 'pass' && steps.classify4f.outputs.outcome != 'fail' && steps.classify4fr.outputs.outcome != 'pass' && steps.classify4fr.outputs.outcome != 'fail' && steps.classify5f.outputs.outcome != 'pass' && steps.classify5f.outputs.outcome != 'fail' && steps.classify5fr.outputs.outcome != 'pass' && steps.classify5fr.outputs.outcome != 'fail' && steps.classify6f.outputs.outcome != 'pass' && steps.classify6f.outputs.outcome != 'fail' && steps.classify6f.outputs.cold_start == 'true' }}
+        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_6 == 'true' && steps.trusted.outputs.attempt_list == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify7p.outputs.outcome != 'pass' && steps.classify7p.outputs.outcome != 'fail' && steps.classify7pr.outputs.outcome != 'pass' && steps.classify7pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' && steps.classify2f.outputs.outcome != 'pass' && steps.classify2f.outputs.outcome != 'fail' && steps.classify2fr.outputs.outcome != 'pass' && steps.classify2fr.outputs.outcome != 'fail' && steps.classify3f.outputs.outcome != 'pass' && steps.classify3f.outputs.outcome != 'fail' && steps.classify3fr.outputs.outcome != 'pass' && steps.classify3fr.outputs.outcome != 'fail' && steps.classify4f.outputs.outcome != 'pass' && steps.classify4f.outputs.outcome != 'fail' && steps.classify4fr.outputs.outcome != 'pass' && steps.classify4fr.outputs.outcome != 'fail' && steps.classify5f.outputs.outcome != 'pass' && steps.classify5f.outputs.outcome != 'fail' && steps.classify5fr.outputs.outcome != 'pass' && steps.classify5fr.outputs.outcome != 'fail' && steps.classify6f.outputs.outcome != 'pass' && steps.classify6f.outputs.outcome != 'fail' && steps.classify6f.outputs.cold_start == 'true' }}
         continue-on-error: true
         timeout-minutes: ${{ fromJSON(vars.AI_REVIEW_TIMEOUT_MINUTES || '90') }}
         uses: anthropics/claude-code-action/base-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc
@@ -2012,6 +2170,162 @@ jobs:
           MAX_TURNS: ${{ steps.prepare.outputs.max_turns }}
         run: bash "$GITHUB_WORKSPACE/.github/scripts/failure-reason.sh"
 
+      - name: AI review — slot 7 fallback
+        id: try7f
+        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_7 == 'true' && steps.trusted.outputs.attempt_list == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify7p.outputs.outcome != 'pass' && steps.classify7p.outputs.outcome != 'fail' && steps.classify7pr.outputs.outcome != 'pass' && steps.classify7pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' && steps.classify2f.outputs.outcome != 'pass' && steps.classify2f.outputs.outcome != 'fail' && steps.classify2fr.outputs.outcome != 'pass' && steps.classify2fr.outputs.outcome != 'fail' && steps.classify3f.outputs.outcome != 'pass' && steps.classify3f.outputs.outcome != 'fail' && steps.classify3fr.outputs.outcome != 'pass' && steps.classify3fr.outputs.outcome != 'fail' && steps.classify4f.outputs.outcome != 'pass' && steps.classify4f.outputs.outcome != 'fail' && steps.classify4fr.outputs.outcome != 'pass' && steps.classify4fr.outputs.outcome != 'fail' && steps.classify5f.outputs.outcome != 'pass' && steps.classify5f.outputs.outcome != 'fail' && steps.classify5fr.outputs.outcome != 'pass' && steps.classify5fr.outputs.outcome != 'fail' && steps.classify6f.outputs.outcome != 'pass' && steps.classify6f.outputs.outcome != 'fail' && steps.classify6fr.outputs.outcome != 'pass' && steps.classify6fr.outputs.outcome != 'fail' }}
+        continue-on-error: true
+        timeout-minutes: ${{ fromJSON(vars.AI_REVIEW_TIMEOUT_MINUTES || '90') }}
+        uses: anthropics/claude-code-action/base-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc
+        env:
+          CLAUDE_WORKING_DIR: ${{ runner.temp }}/ai-review-input
+          AI_REVIEW_INPUT_ROOT: ${{ runner.temp }}/ai-review-input
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_7 }}
+          prompt: ${{ steps.prepare.outputs.prompt }}
+          settings: ${{ steps.prepare.outputs.settings_file }}
+          show_full_output: false
+          use_node_cache: false
+          plugins: ''
+          plugin_marketplaces: ''
+          claude_args: >-
+            --model ${{ steps.prepare.outputs.fallback_model }}
+            --max-turns ${{ steps.prepare.outputs.max_turns }}
+            --tools "Read,Grep,Glob"
+            --allowedTools "Read,Grep,Glob"
+            --setting-sources ""
+            --strict-mcp-config
+            --mcp-config '{"mcpServers":{}}'
+            --no-session-persistence
+            --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["PASS","FAIL"]},"summary":{"type":"string"},"tldr":{"type":"string"},"blocking_issues":{"type":"array","items":{"type":"string"}},"safe_to_merge":{"type":"boolean"},"blast_radius":{"type":"object","properties":{"scope":{"type":"string","enum":["isolated","contained","broad"]},"note":{"type":"string"}},"required":["scope","note"]}},"required":["verdict","summary","safe_to_merge","blast_radius"]}'
+
+      - name: Classify slot 7 fallback
+        id: classify7f
+        if: ${{ always() }}
+        env:
+          RAW: ${{ steps.try7f.outputs.structured_output }}
+          TRY_OUTCOME: ${{ steps.try7f.outcome }}
+          OUTPUT_EXEC_FILE: ${{ steps.try7f.outputs.execution_file }}
+          REVIEW_MODE: ${{ steps.prepare.outputs.review_mode }}
+          DEST_LOG: ${{ runner.temp }}/ai-review-try7f.json
+        run: |
+          rm -f "$DEST_LOG"
+          source_file="$OUTPUT_EXEC_FILE"
+          if [ -z "$source_file" ] || [ ! -s "$source_file" ]; then
+            source_file="$RUNNER_TEMP/claude-execution-output.json"
+          fi
+          if [ -s "$source_file" ]; then
+            cp -- "$source_file" "$DEST_LOG"
+            echo "log=$DEST_LOG" >> "$GITHUB_OUTPUT"
+            export EXEC_LOG="$DEST_LOG"
+          else
+            echo "log=" >> "$GITHUB_OUTPUT"
+            export EXEC_LOG=""
+          fi
+          rm -f "$RUNNER_TEMP/claude-execution-output.json"
+          if [ -z "${RAW//[[:space:]]/}" ] && [ -n "$EXEC_LOG" ]; then
+            RAW="$(jq -crs '
+              [ .[] | if type == "array" then .[] else . end ]
+              | last | select(type == "object")
+              | select(.type == "result" and .is_error != true
+                  and (.subtype == null or .subtype == "success"))
+              | .structured_output | select(type == "object")
+            ' "$EXEC_LOG" 2>/dev/null || true)"
+          fi
+          export RAW
+          bash "$GITHUB_WORKSPACE/.github/scripts/classify-review.sh"
+          raw_json="$(printf '%s' "$RAW" | jq -cse 'select(length == 1) | .[0]' 2>/dev/null || true)"
+          printf 'raw=%s\n' "$raw_json" >> "$GITHUB_OUTPUT"
+
+      - name: Diagnose slot 7 fallback
+        if: ${{ steps.classify7f.outputs.outcome == 'infra' }}
+        continue-on-error: true
+        env:
+          EXEC_LOG: ${{ steps.classify7f.outputs.log }}
+          MODEL: ${{ steps.prepare.outputs.fallback_model }}
+          SLOT: '7'
+          ATTEMPT: try7f
+          REASON: ${{ steps.classify7f.outputs.reason }}
+          MAX_TURNS: ${{ steps.prepare.outputs.max_turns }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/failure-reason.sh"
+
+      - name: AI review — slot 7 fallback cold-start retry
+        id: try7fr
+        if: ${{ steps.prepare.outputs.prepared == 'true' && steps.target.outputs.draft == 'false' && steps.target.outputs.invoke == 'true' && !cancelled() && steps.preflight.outputs.has_slot_7 == 'true' && steps.trusted.outputs.attempt_list == 'true' && steps.classify1p.outputs.outcome != 'pass' && steps.classify1p.outputs.outcome != 'fail' && steps.classify1pr.outputs.outcome != 'pass' && steps.classify1pr.outputs.outcome != 'fail' && steps.classify2p.outputs.outcome != 'pass' && steps.classify2p.outputs.outcome != 'fail' && steps.classify2pr.outputs.outcome != 'pass' && steps.classify2pr.outputs.outcome != 'fail' && steps.classify3p.outputs.outcome != 'pass' && steps.classify3p.outputs.outcome != 'fail' && steps.classify3pr.outputs.outcome != 'pass' && steps.classify3pr.outputs.outcome != 'fail' && steps.classify4p.outputs.outcome != 'pass' && steps.classify4p.outputs.outcome != 'fail' && steps.classify4pr.outputs.outcome != 'pass' && steps.classify4pr.outputs.outcome != 'fail' && steps.classify5p.outputs.outcome != 'pass' && steps.classify5p.outputs.outcome != 'fail' && steps.classify5pr.outputs.outcome != 'pass' && steps.classify5pr.outputs.outcome != 'fail' && steps.classify6p.outputs.outcome != 'pass' && steps.classify6p.outputs.outcome != 'fail' && steps.classify6pr.outputs.outcome != 'pass' && steps.classify6pr.outputs.outcome != 'fail' && steps.classify7p.outputs.outcome != 'pass' && steps.classify7p.outputs.outcome != 'fail' && steps.classify7pr.outputs.outcome != 'pass' && steps.classify7pr.outputs.outcome != 'fail' && steps.classify1f.outputs.outcome != 'pass' && steps.classify1f.outputs.outcome != 'fail' && steps.classify1fr.outputs.outcome != 'pass' && steps.classify1fr.outputs.outcome != 'fail' && steps.classify2f.outputs.outcome != 'pass' && steps.classify2f.outputs.outcome != 'fail' && steps.classify2fr.outputs.outcome != 'pass' && steps.classify2fr.outputs.outcome != 'fail' && steps.classify3f.outputs.outcome != 'pass' && steps.classify3f.outputs.outcome != 'fail' && steps.classify3fr.outputs.outcome != 'pass' && steps.classify3fr.outputs.outcome != 'fail' && steps.classify4f.outputs.outcome != 'pass' && steps.classify4f.outputs.outcome != 'fail' && steps.classify4fr.outputs.outcome != 'pass' && steps.classify4fr.outputs.outcome != 'fail' && steps.classify5f.outputs.outcome != 'pass' && steps.classify5f.outputs.outcome != 'fail' && steps.classify5fr.outputs.outcome != 'pass' && steps.classify5fr.outputs.outcome != 'fail' && steps.classify6f.outputs.outcome != 'pass' && steps.classify6f.outputs.outcome != 'fail' && steps.classify6fr.outputs.outcome != 'pass' && steps.classify6fr.outputs.outcome != 'fail' && steps.classify7f.outputs.outcome != 'pass' && steps.classify7f.outputs.outcome != 'fail' && steps.classify7f.outputs.cold_start == 'true' }}
+        continue-on-error: true
+        timeout-minutes: ${{ fromJSON(vars.AI_REVIEW_TIMEOUT_MINUTES || '90') }}
+        uses: anthropics/claude-code-action/base-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc
+        env:
+          CLAUDE_WORKING_DIR: ${{ runner.temp }}/ai-review-input
+          AI_REVIEW_INPUT_ROOT: ${{ runner.temp }}/ai-review-input
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_7 }}
+          prompt: ${{ steps.prepare.outputs.prompt }}
+          settings: ${{ steps.prepare.outputs.settings_file }}
+          show_full_output: false
+          use_node_cache: false
+          plugins: ''
+          plugin_marketplaces: ''
+          claude_args: >-
+            --model ${{ steps.prepare.outputs.fallback_model }}
+            --max-turns ${{ steps.prepare.outputs.max_turns }}
+            --tools "Read,Grep,Glob"
+            --allowedTools "Read,Grep,Glob"
+            --setting-sources ""
+            --strict-mcp-config
+            --mcp-config '{"mcpServers":{}}'
+            --no-session-persistence
+            --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["PASS","FAIL"]},"summary":{"type":"string"},"tldr":{"type":"string"},"blocking_issues":{"type":"array","items":{"type":"string"}},"safe_to_merge":{"type":"boolean"},"blast_radius":{"type":"object","properties":{"scope":{"type":"string","enum":["isolated","contained","broad"]},"note":{"type":"string"}},"required":["scope","note"]}},"required":["verdict","summary","safe_to_merge","blast_radius"]}'
+
+      - name: Classify slot 7 fallback cold-start retry
+        id: classify7fr
+        if: ${{ always() }}
+        env:
+          RAW: ${{ steps.try7fr.outputs.structured_output }}
+          TRY_OUTCOME: ${{ steps.try7fr.outcome }}
+          OUTPUT_EXEC_FILE: ${{ steps.try7fr.outputs.execution_file }}
+          REVIEW_MODE: ${{ steps.prepare.outputs.review_mode }}
+          DEST_LOG: ${{ runner.temp }}/ai-review-try7fr.json
+        run: |
+          rm -f "$DEST_LOG"
+          source_file="$OUTPUT_EXEC_FILE"
+          if [ -z "$source_file" ] || [ ! -s "$source_file" ]; then
+            source_file="$RUNNER_TEMP/claude-execution-output.json"
+          fi
+          if [ -s "$source_file" ]; then
+            cp -- "$source_file" "$DEST_LOG"
+            echo "log=$DEST_LOG" >> "$GITHUB_OUTPUT"
+            export EXEC_LOG="$DEST_LOG"
+          else
+            echo "log=" >> "$GITHUB_OUTPUT"
+            export EXEC_LOG=""
+          fi
+          rm -f "$RUNNER_TEMP/claude-execution-output.json"
+          if [ -z "${RAW//[[:space:]]/}" ] && [ -n "$EXEC_LOG" ]; then
+            RAW="$(jq -crs '
+              [ .[] | if type == "array" then .[] else . end ]
+              | last | select(type == "object")
+              | select(.type == "result" and .is_error != true
+                  and (.subtype == null or .subtype == "success"))
+              | .structured_output | select(type == "object")
+            ' "$EXEC_LOG" 2>/dev/null || true)"
+          fi
+          export RAW
+          bash "$GITHUB_WORKSPACE/.github/scripts/classify-review.sh"
+          raw_json="$(printf '%s' "$RAW" | jq -cse 'select(length == 1) | .[0]' 2>/dev/null || true)"
+          printf 'raw=%s\n' "$raw_json" >> "$GITHUB_OUTPUT"
+
+      - name: Diagnose slot 7 fallback cold-start retry
+        if: ${{ steps.classify7fr.outputs.outcome == 'infra' }}
+        continue-on-error: true
+        env:
+          EXEC_LOG: ${{ steps.classify7fr.outputs.log }}
+          MODEL: ${{ steps.prepare.outputs.fallback_model }}
+          SLOT: '7'
+          ATTEMPT: try7fr
+          REASON: ${{ steps.classify7fr.outputs.reason }}
+          MAX_TURNS: ${{ steps.prepare.outputs.max_turns }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/failure-reason.sh"
+
       - name: Revalidate the pinned target
         id: current
         if: ${{ always() && steps.prepare.outputs.prepared == 'true' && !cancelled() }}
@@ -2039,7 +2353,7 @@ jobs:
           HEAD_SHA: ${{ steps.prepare.outputs.head_sha || steps.target.outputs.head_sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           MAX_TURNS: ${{ steps.prepare.outputs.max_turns }}
-          AI_REVIEW_ATTEMPTS: try1p try1pr try2p try2pr try3p try3pr try4p try4pr try5p try5pr try6p try6pr try1f try1fr try2f try2fr try3f try3fr try4f try4fr try5f try5fr try6f try6fr
+          AI_REVIEW_ATTEMPTS: try1p try1pr try2p try2pr try3p try3pr try4p try4pr try5p try5pr try6p try6pr try7p try7pr try1f try1fr try2f try2fr try3f try3fr try4f try4fr try5f try5fr try6f try6fr try7f try7fr
           O_1P: ${{ steps.classify1p.outputs.outcome }}
           R_1P: ${{ steps.classify1p.outputs.reason }}
           RAW_1P: ${{ steps.classify1p.outputs.raw }}
@@ -2160,6 +2474,26 @@ jobs:
           RAW_6FR: ${{ steps.classify6fr.outputs.raw }}
           LOG_6FR: ${{ steps.classify6fr.outputs.log }}
           MODEL_6FR: ${{ steps.prepare.outputs.fallback_model }}
+          O_7P: ${{ steps.classify7p.outputs.outcome }}
+          R_7P: ${{ steps.classify7p.outputs.reason }}
+          RAW_7P: ${{ steps.classify7p.outputs.raw }}
+          LOG_7P: ${{ steps.classify7p.outputs.log }}
+          MODEL_7P: ${{ steps.prepare.outputs.primary_model }}
+          O_7PR: ${{ steps.classify7pr.outputs.outcome }}
+          R_7PR: ${{ steps.classify7pr.outputs.reason }}
+          RAW_7PR: ${{ steps.classify7pr.outputs.raw }}
+          LOG_7PR: ${{ steps.classify7pr.outputs.log }}
+          MODEL_7PR: ${{ steps.prepare.outputs.primary_model }}
+          O_7F: ${{ steps.classify7f.outputs.outcome }}
+          R_7F: ${{ steps.classify7f.outputs.reason }}
+          RAW_7F: ${{ steps.classify7f.outputs.raw }}
+          LOG_7F: ${{ steps.classify7f.outputs.log }}
+          MODEL_7F: ${{ steps.prepare.outputs.fallback_model }}
+          O_7FR: ${{ steps.classify7fr.outputs.outcome }}
+          R_7FR: ${{ steps.classify7fr.outputs.reason }}
+          RAW_7FR: ${{ steps.classify7fr.outputs.raw }}
+          LOG_7FR: ${{ steps.classify7fr.outputs.log }}
+          MODEL_7FR: ${{ steps.prepare.outputs.fallback_model }}
         run: bash "$GITHUB_WORKSPACE/.github/scripts/post-review.sh"
 
       - name: Summarize dry run
@@ -2174,7 +2508,7 @@ jobs:
           PREPARE_REASON: ${{ steps.prepare.outputs.reason }}
           CURRENT: ${{ steps.current.outputs.current }}
           DRAFT: ${{ steps.target.outputs.draft }}
-          AI_REVIEW_ATTEMPTS: try1p try1pr try2p try2pr try3p try3pr try4p try4pr try5p try5pr try6p try6pr try1f try1fr try2f try2fr try3f try3fr try4f try4fr try5f try5fr try6f try6fr
+          AI_REVIEW_ATTEMPTS: try1p try1pr try2p try2pr try3p try3pr try4p try4pr try5p try5pr try6p try6pr try7p try7pr try1f try1fr try2f try2fr try3f try3fr try4f try4fr try5f try5fr try6f try6fr try7f try7fr
           O_1P: ${{ steps.classify1p.outputs.outcome }}
           O_1PR: ${{ steps.classify1pr.outputs.outcome }}
           O_1F: ${{ steps.classify1f.outputs.outcome }}
@@ -2199,6 +2533,10 @@ jobs:
           O_6PR: ${{ steps.classify6pr.outputs.outcome }}
           O_6F: ${{ steps.classify6f.outputs.outcome }}
           O_6FR: ${{ steps.classify6fr.outputs.outcome }}
+          O_7P: ${{ steps.classify7p.outputs.outcome }}
+          O_7PR: ${{ steps.classify7pr.outputs.outcome }}
+          O_7F: ${{ steps.classify7f.outputs.outcome }}
+          O_7FR: ${{ steps.classify7fr.outputs.outcome }}
         run: |
           if [ "$PREPARE_REASON" = base_moved ]; then
             exec bash "$GITHUB_WORKSPACE/.github/scripts/gate-review.sh"

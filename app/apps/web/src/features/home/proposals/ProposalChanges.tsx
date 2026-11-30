@@ -496,24 +496,34 @@ const GroupStructureStep = ({ item, index, items, references }: {
   );
 };
 
-export const GroupCourseSentences = ({ items, references }: { items: readonly GroupCourseItem[]; references?: GroupReferences }) => (
-  <>
-    {items.flatMap((item, index) => {
-      if (changeProposalChangesCourseStructure(item)) {
-        return [<GroupStructureStep key={item.id} item={item} index={index} items={items} references={references} />];
-      }
-      const testId = `proposal-approve-course-${item.id}`;
-      const sentences = courseReachSentencesOf(item);
-      if (sentences !== null) {
-        const lead = <CourseReachApprovalLead course={targetName(proposalTarget(item, references))} />;
-        return [<CourseReachApprovalBlock key={item.id} sentences={sentences} lead={lead} testId={testId} />];
-      }
-      const summary = courseSummaryOf(item);
-      return summary === null ? [] : [
-        <WrapAnywhereText key={item.id} variant="body2" data-testid={testId}>
-          <CourseApprovalText summary={summary} followUp={courseGroupFollowUp(items, index)} />
-        </WrapAnywhereText>,
-      ];
-    })}
-  </>
-);
+export const GroupCourseSentences = ({ items, references }: { items: readonly GroupCourseItem[]; references?: GroupReferences }) => {
+  const t = useTranslations().changeProposals;
+  const holdsStructure = items.some(changeProposalChangesCourseStructure);
+  return (
+    <>
+      {items.flatMap((item, index) => {
+        if (changeProposalChangesCourseStructure(item)) {
+          return [<GroupStructureStep key={item.id} item={item} index={index} items={items} references={references} />];
+        }
+        const testId = `proposal-approve-course-${item.id}`;
+        const sentences = courseReachSentencesOf(item);
+        if (sentences !== null) {
+          const lead = <CourseReachApprovalLead course={targetName(proposalTarget(item, references))} />;
+          return [<CourseReachApprovalBlock key={item.id} sentences={sentences} lead={lead} testId={testId} />];
+        }
+        const summary = courseSummaryOf(item);
+        if (summary === null) return [];
+        const text = <CourseApprovalText summary={summary} followUp={courseGroupFollowUp(items, index)} />;
+        if (!holdsStructure || item.operation !== 'course.create') {
+          return [<WrapAnywhereText key={item.id} variant="body2" data-testid={testId}>{text}</WrapAnywhereText>];
+        }
+        return [
+          <Stack key={item.id} useFlexGap spacing="0.35rem" data-testid={testId}>
+            <WrapAnywhereText variant="body2">{t.groupStep({ position: item.groupPosition ?? index + 1, operation: operationTitle(t, item.operation) })}</WrapAnywhereText>
+            <WrapAnywhereText variant="body2">{text}</WrapAnywhereText>
+          </Stack>,
+        ];
+      })}
+    </>
+  );
+};

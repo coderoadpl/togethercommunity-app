@@ -220,10 +220,20 @@ describe('the course structure confirmation', () => {
       closing: null,
     });
     expect(step(firing).list).toEqual(firingSentences(t).map(([, text]) => normalized(text)));
-    const course = normalized(screen.getByTestId('proposal-approve-course-proposal-ceramics-course').textContent);
+    const courseStep = screen.getByTestId('proposal-approve-course-proposal-ceramics-course');
+    expect(normalized(courseStep.firstElementChild?.textContent ?? null)).toBe(t.groupStep({ position: 1, operation: t.operation['course.create'] }));
+    const course = normalized(courseStep.lastElementChild?.textContent ?? null);
     expect(course).toContain(normalized(t.courseLaterStepAddsModules));
     expect(course).not.toContain(normalized(t.courseCreatePrivate));
     expect(screen.queryByTestId('proposal-approve-course-proposal-ceramics-pack')).toBeNull();
+  });
+
+  it('gives the course step no step lead in a group without a lesson or module', () => {
+    const t = en.changeProposals;
+    renderWithProviders(<LanguageProvider><GroupCourseSentences items={items.filter((item) => item.operation !== 'lesson.create' && item.operation !== 'module.create')} /></LanguageProvider>);
+    const courseStep = screen.getByTestId('proposal-approve-course-proposal-ceramics-course');
+    expect(courseStep.tagName).toBe('P');
+    expect(normalized(courseStep.textContent)).not.toContain(t.groupStep({ position: 1, operation: t.operation['course.create'] }));
   });
 
   it.each(LANGUAGES)('leads an unreadable step with its step and lists its stored fields with no sentence (%s)', (language, t) => {

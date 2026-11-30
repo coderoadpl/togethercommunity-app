@@ -93,10 +93,9 @@ export const repairErasedEmailEvents = async (
     .where(and(eq(suppressions.tenantId, tenantId), eq(suppressions.reason, 'erasure')));
   const contacts = await tx.select({ emailHmac: marketingContacts.emailHmac }).from(marketingContacts)
     .where(and(eq(marketingContacts.tenantId, tenantId), marketingContactErasureProof(tx, true)));
-  const sendAddressHashes = new Set([...imports, ...tombstones].map((row) => row.emailHmac));
-  const receiptAddressHashes = new Set([...sendAddressHashes, ...contacts.map((row) => row.emailHmac)]);
+  const addressHashes = new Set([...imports, ...tombstones, ...contacts].map((row) => row.emailHmac));
   const erasedAddresses = new Set(erased.map((member) => normalizeEmail(member.email)));
-  const erasedReceiptAddress = (email: string) => erasedAddresses.has(normalizeEmail(email)) || receiptAddressHashes.has(hmac.compute(tenantId, email));
+  const erasedReceiptAddress = (email: string) => erasedAddresses.has(normalizeEmail(email)) || addressHashes.has(hmac.compute(tenantId, email));
   const sends = await tx.select({
     id: campaignSends.id, sesMessageId: campaignSends.sesMessageId, recipient: campaignSends.email,
     redacted: sendRedaction(tx, campaignSends), addressErasureEligible: campaignSendMayUseIndirectErasure(tx),
@@ -106,7 +105,7 @@ export const repairErasedEmailEvents = async (
     redacted: sendRedaction(tx, emailOutbox), addressErasureEligible: isOwnerlessSend(emailOutbox),
   }).from(emailOutbox).where(eq(emailOutbox.tenantId, tenantId));
   const masked = (row: { redacted: boolean; addressErasureEligible: boolean; recipient: string }) => row.redacted
-    || (row.addressErasureEligible && sendAddressHashes.has(hmac.compute(tenantId, row.recipient)));
+    || (row.addressErasureEligible && addressHashes.has(hmac.compute(tenantId, row.recipient)));
   const erasedSends = new Set(sends.filter(masked).map((row) => row.id));
   const erasedOutbox = new Set(outbox.filter(masked).map((row) => row.id));
   const knownSends = new Set(sends.map((send) => send.id));

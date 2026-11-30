@@ -588,6 +588,26 @@ it('repairs an erased contact receipt without changing delivery events for its n
   assertScrubbed(events.filter((row) => row.refId === erasedSendId));
 });
 
+it('repairs ownerless send events and receipts when an erased contact address HMAC is the only evidence', async () => {
+  const tenantId = 'repair-contact-address-only';
+  const { db } = database;
+  await seed(tenantId);
+  await db.update(members).set({ email: 'new@example.test' }).where(eq(members.tenantId, tenantId));
+  await db.update(campaignSends).set({ memberId: null }).where(eq(campaignSends.tenantId, tenantId));
+  await db.insert(marketingContacts).values({ id: `${tenantId}-contact`, tenantId, email: memberTombstone(`${tenantId}-contact-member`).email,
+    emailHmac: hmac.compute(tenantId, address), createdAt: now, updatedAt: now });
+  const input = receipt(tenantId, 'marketing', 'delivery');
+  await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(tenantId), input, inboxDeps());
+  await db.update(marketingSnsInbox).set({ rawBody: input.rawBody }).where(eq(marketingSnsInbox.tenantId, tenantId));
+  expect((await inboxRows(tenantId))[0]?.rawBody).toContain(address);
+
+  const result = await repairErasedEmailEvents(db, tenantId, hmac, true);
+
+  expect(result.inbox).toEqual({ matched: 1, changed: 1 });
+  await assertInboxScrubbed(tenantId);
+  assertScrubbed((await rows(tenantId)).filter((row) => row.refId === `${tenantId}-send`));
+});
+
 it.each(['sending', 'uncertain'] as const)('reconciles an erased %s send from a verified tag before provider-id persistence', async (status) => {
   const tenantId = `tag-${status}`;
   await seed(tenantId);

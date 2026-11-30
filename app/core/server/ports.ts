@@ -3662,6 +3662,8 @@ export interface BackfillDeliveryCandidate {
   createdAt: string;
   ownerId: string | null;
   ownerDeletedAt: string | null;
+  liveOwner: boolean;
+  erasedSubject: boolean;
 }
 
 export interface BackfillDeliveryCandidates {
@@ -3687,8 +3689,8 @@ export interface ErasedAddressBackfillRepository {
     hmac: EmailHmac;
   }, mode: BackfillPageMode, afterId: string | null):
     Promise<BackfillPageResult<string, { deferred: number }>>;
-  scrubEventPage(tenantId: string, kind: 'marketing' | 'transactional', refIds: string[], after: ErasureBackfillEventPosition | null, mode: BackfillPageMode):
-    Promise<BackfillPageResult<ErasureBackfillEventPosition>>;
+  scrubEventPage(tenantId: string, kind: 'marketing' | 'transactional', refIds: string[], after: ErasureBackfillEventPosition | null, mode: BackfillPageMode, hmac: EmailHmac):
+    Promise<BackfillPageResult<ErasureBackfillEventPosition, { suppressions: number }>>;
   scrubSuppressionKeys(tenantId: string, keys: string[], mode: BackfillPageMode): Promise<number>;
 }
 

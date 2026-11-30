@@ -71,7 +71,7 @@ it('reads one sends and evidence snapshot in an inbox chunk', async () => {
 
 it('seeks to the next event with a stable ref and event id and counts replayed updates as zero', async () => {
   fixture = await createDeliveryFixture();
-  const { db } = fixture;
+  const { db, deps } = fixture;
   const rows = Array.from({ length: 501 }, (_, index) => ({ id: `event-${String(index).padStart(3, '0')}`, tenantId,
     mailKind: 'marketing' as const, refId: index === 0 ? 'ref-a' : 'ref-b', type: 'delivered' as const,
     meta: { rawProviderPayload: { delivery: { recipients: ['formerly@example.test'] } } }, occurredAt: DELIVERY_NOW, createdAt: DELIVERY_NOW }));
@@ -81,14 +81,14 @@ it('seeks to the next event with a stable ref and event id and counts replayed u
   const write: BackfillPageMode = { apply: true, audit: (changed) => ({ id: crypto.randomUUID(), action: 'erasure-backfill',
     actorUserId: 'operator-secret', actorEmail: 'operator@example.test', environment: 'test', status: 'succeeded',
     detail: `events=${String(changed)}`, durationMs: 0, createdAt: DELIVERY_NOW }) };
-  const first = await repository.scrubEventPage(tenantId, 'marketing', refs, null, { apply: false });
-  expect(first).toEqual({ changed: 500, next: { refId: 'ref-b', eventId: 'event-499' } });
+  const first = await repository.scrubEventPage(tenantId, 'marketing', refs, null, { apply: false }, deps.hmac);
+  expect(first).toEqual({ changed: 500, suppressions: 0, next: { refId: 'ref-b', eventId: 'event-499' } });
   const failure = new Error('Audit unavailable');
   await expect(repository.scrubEventPage(tenantId, 'marketing', refs, first.next, {
     apply: true, audit: () => { throw failure; },
-  })).rejects.toBe(failure);
-  expect(await repository.scrubEventPage(tenantId, 'marketing', refs, first.next, write)).toEqual({ changed: 1, next: null });
-  expect(await repository.scrubEventPage(tenantId, 'marketing', refs, first.next, write)).toEqual({ changed: 0, next: null });
+  }, deps.hmac)).rejects.toBe(failure);
+  expect(await repository.scrubEventPage(tenantId, 'marketing', refs, first.next, write, deps.hmac)).toEqual({ changed: 1, suppressions: 0, next: null });
+  expect(await repository.scrubEventPage(tenantId, 'marketing', refs, first.next, write, deps.hmac)).toEqual({ changed: 0, suppressions: 0, next: null });
 }, 60000);
 
 it('does not scrub a workspace created after verification started', async () => {
@@ -479,4 +479,84 @@ it('audits committed pages when a later page fails, without double counting a re
   const changed = (await db.query.suppressions.findMany()).filter(({ email }) => email === null);
   expect(changed).toHaveLength(rows.length);
   expect(await audited()).toBe(changed.length);
+}, 60000);
+
+const SENT_AT = '2026-09-01T10:00:00.000Z';
+const ERASED_AT = '2026-09-05T10:00:00.000Z';
+const deliveredTo = (email: string) => ({ rawProviderPayload: { delivery: { recipients: [email] } } });
+const verifyOutbox = (id: string, to: string, overrides: Partial<typeof schema.emailOutbox.$inferInsert>): typeof schema.emailOutbox.$inferInsert => ({
+  id, tenantId, kind: 'verify-email', to, payload: { kind: 'verify-email', language: 'en', actionUrl: 'https://example.test/verify' },
+  status: 'sent', sesMessageId: `${id}-ses`, nextAttemptAt: SENT_AT, createdAt: SENT_AT, ...overrides,
+});
+const deliveryEvent = (refId: string, mailKind: 'marketing' | 'transactional', email: string): typeof emailEvents.$inferInsert => ({
+  id: `${refId}-event`, tenantId, mailKind, refId, type: 'delivered', meta: deliveredTo(email), occurredAt: SENT_AT, createdAt: SENT_AT,
+});
+const seedKeySample = async (db: NonNullable<typeof fixture>['db'], hmac: NonNullable<typeof fixture>['deps']['hmac']) => {
+  const sample = 'key-sample@example.test';
+  await db.insert(marketingContacts).values({ id: 'key-sample', tenantId, email: sample, emailHmac: hmac.compute(tenantId, sample),
+    createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+};
+
+it('scrubs the delivery history and feedback blocks of sends owned by an erased member at a former address', async () => {
+  fixture = await createDeliveryFixture();
+  const { db, deps } = fixture;
+  const former = 'former-address@example.test';
+  const formerHmac = deps.hmac.compute(tenantId, former);
+  await seedKeySample(db, deps.hmac);
+  await db.insert(members).values({ id: 'erased-owner', tenantId, userId: 'deleted:erased-owner', email: 'deleted-erased-owner@anonymized.invalid',
+    deletedAt: ERASED_AT, createdAt: SENT_AT });
+  await db.insert(schema.suppressions).values({ id: 'owner-erasure', tenantId, emailHmac: deps.hmac.compute(tenantId, 'current@example.test'),
+    reason: 'erasure', sourceRef: 'erased-owner', createdAt: ERASED_AT });
+  await db.insert(schema.emailOutbox).values(verifyOutbox('notice-outbox', former, { ownerMemberId: 'erased-owner', ownerRecordedAt: SENT_AT, redactedAt: ERASED_AT }));
+  await db.insert(campaignSends).values({ id: 'owned-send', tenantId, email: former, sesMessageId: 'owned-send-ses', source: 'api', subject: 'News',
+    status: 'sent', createdAt: SENT_AT, ownerMemberId: 'erased-owner', ownerRecordedAt: SENT_AT });
+  await db.insert(emailEvents).values([deliveryEvent('notice-outbox', 'transactional', former), deliveryEvent('owned-send', 'marketing', former)]);
+  await db.insert(marketingSnsInbox).values([complaintReceipt('notice-receipt', 'notice-outbox-ses', former),
+    complaintReceipt('owned-receipt', 'owned-send-ses', former)]);
+  const feedback = (id: string, sourceRef: string, reason: 'complaint' | 'hard_bounce') => ({ id, tenantId, email: former, emailHmac: formerHmac,
+    reason, sourceRef, meta: { recipient: former }, createdAt: SENT_AT, liftedAt: id === 'owned-bounce' ? ERASED_AT : null, liftedBy: id === 'owned-bounce' ? 'staff' : null });
+  await db.insert(schema.suppressions).values([feedback('notice-complaint', 'notice-outbox', 'complaint'), feedback('owned-bounce', 'owned-send', 'hard_bounce')]);
+  await db.insert(schema.suppressions).values({ ...feedback('unrelated-bounce', 'unrelated-send', 'hard_bounce'), id: 'unrelated-bounce',
+    tenantId: 'delivery-b', emailHmac: deps.hmac.compute('delivery-b', former) });
+
+  const backfill = backfillDeps(db, deps.hmac, DELIVERY_NOW);
+  expect(await backfillAllChunks(backfill, false, tenantId)).toMatchObject({ eventsToScrub: 2, receiptsToScrub: 2, suppressionsToScrub: 2, written: 0 });
+  expect(await backfillAllChunks(backfill, true, tenantId)).toMatchObject({ eventsToScrub: 2, receiptsToScrub: 2, suppressionsToScrub: 2, written: 6 });
+  for (const event of await db.select().from(emailEvents)) expect(JSON.stringify(event.meta)).not.toContain(former);
+  for (const receipt of await db.select().from(marketingSnsInbox)) expect(receipt.rawBody).not.toContain(former);
+  const blocks = await db.select().from(schema.suppressions);
+  expect(blocks.find(({ id }) => id === 'notice-complaint')).toMatchObject({ email: null, meta: null, emailHmac: formerHmac, reason: 'complaint', sourceRef: 'notice-outbox', liftedAt: null });
+  expect(blocks.find(({ id }) => id === 'owned-bounce')).toMatchObject({ email: null, meta: null, emailHmac: formerHmac, reason: 'hard_bounce', liftedAt: expect.any(String), liftedBy: 'staff' });
+  expect(blocks.find(({ id }) => id === 'unrelated-bounce')).toMatchObject({ email: former, meta: { recipient: former } });
+  expect(await backfillAllChunks(backfill, true, tenantId)).toMatchObject({ written: 0 });
+}, 60000);
+
+it('keeps the history of a live recorded owner who shares an address with an erased member', async () => {
+  fixture = await createDeliveryFixture();
+  const { db, deps } = fixture;
+  const shared = 'shared@example.test';
+  await seedKeySample(db, deps.hmac);
+  await db.insert(members).values([
+    { id: 'live-owner', tenantId, userId: 'live-user', email: shared, createdAt: SENT_AT },
+    { id: 'erased-sharer', tenantId, userId: 'deleted:erased-sharer', email: 'deleted-erased-sharer@anonymized.invalid', deletedAt: ERASED_AT, createdAt: SENT_AT },
+  ]);
+  await db.insert(schema.suppressions).values({ id: 'sharer-erasure', tenantId, emailHmac: deps.hmac.compute(tenantId, shared),
+    reason: 'erasure', sourceRef: 'erased-sharer', createdAt: ERASED_AT });
+  await db.insert(schema.emailOutbox).values([
+    verifyOutbox('auth-outbox', shared, { ownerMemberId: 'live-owner', ownerRecordedAt: SENT_AT }),
+    verifyOutbox('ownerless-outbox', shared, {}),
+  ]);
+  await db.insert(campaignSends).values({ id: 'address-only-send', tenantId, email: shared, sesMessageId: 'address-only-ses', source: 'api', subject: 'News',
+    status: 'sent', createdAt: SENT_AT, ownerMemberId: 'live-owner', ownerRecordedAt: SENT_AT });
+  await db.insert(emailEvents).values([deliveryEvent('auth-outbox', 'transactional', shared), deliveryEvent('ownerless-outbox', 'transactional', shared),
+    deliveryEvent('address-only-send', 'marketing', shared)]);
+  await db.insert(marketingSnsInbox).values(complaintReceipt('live-receipt', 'address-only-ses', shared));
+  const receipt = await db.query.marketingSnsInbox.findFirst({ where: eq(marketingSnsInbox.id, 'live-receipt') });
+
+  expect(await backfillAllChunks(backfillDeps(db, deps.hmac, DELIVERY_NOW), true, tenantId)).toMatchObject({ eventsToScrub: 1, receiptsToScrub: 0 });
+  const meta = async (refId: string) => (await db.query.emailEvents.findFirst({ where: eq(emailEvents.refId, refId) }))?.meta;
+  expect(await meta('auth-outbox')).toEqual(deliveredTo(shared));
+  expect(await meta('address-only-send')).toEqual(deliveredTo(shared));
+  expect(JSON.stringify(await meta('ownerless-outbox'))).not.toContain(shared);
+  expect(await db.query.marketingSnsInbox.findFirst({ where: eq(marketingSnsInbox.id, 'live-receipt') })).toEqual(receipt);
 }, 60000);

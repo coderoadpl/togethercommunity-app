@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, lte, not, notExists, or, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, exists, gt, inArray, isNotNull, isNull, lte, not, notExists, or, sql, type SQLWrapper } from 'drizzle-orm';
 
 import type { MarketingSesCorrelation } from '#core/domain/marketing-sns-erasure.js';
 import type { BackfillPageMode, BackfillPageResult, EmailHmac, ErasedAddressBackfillRepository } from '#core/server/index.js';
@@ -6,7 +6,7 @@ import type { BackfillPageMode, BackfillPageResult, EmailHmac, ErasedAddressBack
 import type { Db } from './client.js';
 import { lockEmailEventErasure, scrubInboxPage, scrubStoredEmailEvent } from './email-event-erasure.js';
 import { buyerNoticeOrderId } from './email-send-ownership.js';
-import { erasurePlaceholder } from './marketing-contact-erasure-proof.js';
+import { erasurePlaceholder, marketingContactErasureProof } from './marketing-contact-erasure-proof.js';
 import { contactErasureEventMatch, lockErasureAddresses, scrubAddressSuppressions } from './marketing-suppression-privacy.js';
 import { lockNotAvailable } from './pg-errors.js';
 import { createPlatformAuditRepository } from './platform-audit.js';
@@ -59,17 +59,38 @@ const readEvidence = (db: Db, tenantId: string) => {
 
 const scopedMemberJoin = (tenantId: string, memberId: SQLWrapper) => and(eq(members.tenantId, tenantId), eq(members.id, memberId));
 
+type SendTable = typeof campaignSends | typeof emailOutbox;
+
+const recordedOwnerMember = (send: SendTable, legacyMemberId: SQLWrapper) =>
+  sql`case when ${send.ownerRecordedAt} is null then ${legacyMemberId} else ${send.ownerMemberId} end`;
+
+const ownerState = (db: Db, tenantId: string, send: SendTable) => {
+  const contactOwner = and(isNotNull(send.ownerRecordedAt), isNull(send.ownerMemberId), isNotNull(send.ownerContactId));
+  const ownerContact = (erased: boolean) => exists(db.select({ id: marketingContacts.id }).from(marketingContacts).where(and(
+    eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.id, send.ownerContactId),
+    erased ? marketingContactErasureProof(db) : not(marketingContactErasureProof(db)),
+  )));
+  const memberOwner = isNotNull(members.id);
+  return {
+    liveOwner: sql<boolean>`coalesce(${or(and(memberOwner, isNull(members.deletedAt)), and(contactOwner, ownerContact(false)))}, false)`,
+    erasedSubject: sql<boolean>`coalesce(${or(isNotNull(send.redactedAt), and(isNotNull(send.ownerRecordedAt), or(
+      and(isNotNull(send.ownerMemberId), memberOwner, isNotNull(members.deletedAt)),
+      and(contactOwner, ownerContact(true)),
+    )))}, false)`,
+  };
+};
+
 const marketingOwners = (db: Db, tenantId: string) => db.select({ id: campaignSends.id,
   sesMessageId: campaignSends.sesMessageId, email: campaignSends.email, contactId: campaignSends.contactId,
-  createdAt: campaignSends.createdAt, ownerId: members.id, ownerDeletedAt: members.deletedAt,
+  createdAt: campaignSends.createdAt, ownerId: members.id, ownerDeletedAt: members.deletedAt, ...ownerState(db, tenantId, campaignSends),
 }).from(campaignSends).leftJoin(marketingContacts, and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.id, campaignSends.contactId)))
-  .leftJoin(members, scopedMemberJoin(tenantId, sql`coalesce(${campaignSends.memberId}, ${marketingContacts.memberId})`));
+  .leftJoin(members, scopedMemberJoin(tenantId, recordedOwnerMember(campaignSends, sql`coalesce(${campaignSends.memberId}, ${marketingContacts.memberId})`)));
 
 const transactionalOwners = (db: Db, tenantId: string) => db.select({ id: emailOutbox.id,
   sesMessageId: emailOutbox.sesMessageId, email: emailOutbox.to, createdAt: emailOutbox.createdAt,
-  ownerId: members.id, ownerDeletedAt: members.deletedAt,
+  ownerId: members.id, ownerDeletedAt: members.deletedAt, ...ownerState(db, tenantId, emailOutbox),
 }).from(emailOutbox).leftJoin(orders, and(eq(orders.tenantId, tenantId), eq(orders.id, buyerNoticeOrderId(db))))
-  .leftJoin(members, scopedMemberJoin(tenantId, orders.memberId));
+  .leftJoin(members, scopedMemberJoin(tenantId, recordedOwnerMember(emailOutbox, orders.memberId)));
 
 const readDeliveryCandidates = async (db: Db, tenantId: string) => ({
   marketing: await marketingOwners(db, tenantId).where(eq(campaignSends.tenantId, tenantId)),
@@ -78,11 +99,11 @@ const readDeliveryCandidates = async (db: Db, tenantId: string) => ({
 
 const lockMarketingOwners = async (db: Db, tenantId: string, refIds: string[], messageIds: string[]) => {
   if (refIds.length === 0 && messageIds.length === 0) return [];
-  const sends = await db.select({ id: campaignSends.id, contactId: campaignSends.contactId }).from(campaignSends)
+  const sends = await db.select({ id: campaignSends.id, contactId: campaignSends.contactId, ownerContactId: campaignSends.ownerContactId }).from(campaignSends)
     .where(and(eq(campaignSends.tenantId, tenantId), or(inArray(campaignSends.id, refIds), inArray(campaignSends.sesMessageId, messageIds))))
     .orderBy(campaignSends.id).for('no key update', { noWait: true });
   if (sends.length === 0) return [];
-  const contactIds = [...new Set(sends.flatMap(({ contactId }) => contactId === null ? [] : [contactId]))];
+  const contactIds = [...new Set(sends.flatMap(({ contactId, ownerContactId }) => [contactId, ownerContactId].filter((id) => id !== null)))].sort();
   if (contactIds.length > 0) await db.select({ id: marketingContacts.id }).from(marketingContacts)
     .where(and(eq(marketingContacts.tenantId, tenantId), inArray(marketingContacts.id, contactIds)))
     .orderBy(marketingContacts.id).for('no key update', { noWait: true });
@@ -98,8 +119,7 @@ const lockTransactionalOwners = async (db: Db, tenantId: string, refIds: string[
   return transactionalOwners(db, tenantId).where(and(eq(emailOutbox.tenantId, tenantId), inArray(emailOutbox.id, outbox.map(({ id }) => id))));
 };
 
-const isLiveOwner = (delivery: { ownerId: string | null; ownerDeletedAt: string | null }) =>
-  delivery.ownerId !== null && delivery.ownerDeletedAt === null;
+const isLiveOwner = (delivery: { liveOwner: boolean; erasedSubject: boolean }) => delivery.liveOwner && !delivery.erasedSubject;
 
 const byMessageId = <Delivery extends { sesMessageId: string | null }>(rows: Delivery[]) =>
   new Map(rows.flatMap((row) => row.sesMessageId === null ? [] : [[row.sesMessageId, row] as const]));
@@ -133,6 +153,16 @@ const matchInboxPage = async (db: Db, tenantId: string, matcher: BackfillInboxMa
 };
 
 const DELIVERY_PAGE_SIZE = 500;
+
+const scrubSendSuppressions = async (db: Db, tenantId: string, sends: { id: string; emailHmac: string }[], apply: boolean) => {
+  if (sends.length === 0) return 0;
+  await lockErasureAddresses(db, tenantId, sends.map(({ emailHmac }) => emailHmac));
+  const dirty = and(eq(suppressions.tenantId, tenantId), inArray(suppressions.reason, ['hard_bounce', 'complaint']),
+    or(...sends.map(({ id, emailHmac }) => and(eq(suppressions.sourceRef, id), eq(suppressions.emailHmac, emailHmac)))),
+    or(isNotNull(suppressions.email), isNotNull(suppressions.meta)));
+  if (!apply) return db.$count(suppressions, dirty);
+  return (await db.update(suppressions).set({ email: null, meta: null }).where(dirty).returning({ id: suppressions.id })).length;
+};
 
 const auditChangedPage = async (tx: Db, mode: BackfillPageMode, changed: number) => {
   if (mode.apply && changed > 0) await createPlatformAuditRepository(tx).record(mode.audit(changed));
@@ -171,7 +201,7 @@ export const createErasedAddressBackfillRepository = (db: Db): ErasedAddressBack
     await auditChangedPage(tx, mode, changed);
     return { changed, deferred, next: next ?? null };
   }),
-  scrubEventPage: (tenantId, kind, refIds, after, mode) => runDeliveryPage(db, tenantId, after, async (tx) => {
+  scrubEventPage: (tenantId, kind, refIds, after, mode, hmac) => runDeliveryPage(db, tenantId, after, async (tx) => {
     const ref = sql<string>`${emailEvents.refId} collate "C"`;
     const seek = after === null ? undefined : or(
       gt(ref, after.refId),
@@ -179,13 +209,16 @@ export const createErasedAddressBackfillRepository = (db: Db): ErasedAddressBack
     );
     const owners = kind === 'marketing' ? await lockMarketingOwners(tx, tenantId, refIds, []) : await lockTransactionalOwners(tx, tenantId, refIds, []);
     const liveRefs = new Set(owners.filter(isLiveOwner).map(({ id }) => id));
+    const suppressionCount = after?.eventId == null
+      ? await scrubSendSuppressions(tx, tenantId, owners.filter((owner) => !liveRefs.has(owner.id)).map(({ id, email }) => ({ id, emailHmac: hmac.compute(tenantId, email) })), mode.apply)
+      : 0;
     const rows = await tx.select().from(emailEvents).where(and(eq(emailEvents.tenantId, tenantId), eq(emailEvents.mailKind, kind),
       inArray(emailEvents.refId, refIds.filter((id) => !liveRefs.has(id))), seek)).orderBy(ref, emailEvents.id).limit(DELIVERY_PAGE_SIZE);
     let changed = 0;
     for (const row of rows) if (await scrubStoredEmailEvent(tx, tenantId, row, mode.apply)) changed += 1;
-    await auditChangedPage(tx, mode, changed);
+    await auditChangedPage(tx, mode, changed + suppressionCount);
     const last = rows.length === DELIVERY_PAGE_SIZE ? rows.at(-1) : undefined;
-    return { changed, next: last === undefined ? null : { refId: last.refId, eventId: last.id } };
+    return { changed, suppressions: suppressionCount, next: last === undefined ? null : { refId: last.refId, eventId: last.id } };
   }),
   scrubSuppressionKeys: (tenantId, keys, mode) => db.transaction(async (tx) => {
     await lockEmailEventErasure(tx, tenantId);

@@ -38,7 +38,8 @@ type HistoricalRecipients = Extract<ReturnType<typeof historicalRecipients>, { o
 
 export const historicDeliveryRefs = (candidates: BackfillDeliveryCandidates, recipients: HistoricalRecipients) => {
   const attributedToErased = (row: BackfillDeliveryCandidate, contactId: string | null) => {
-    if (row.ownerId !== null && row.ownerDeletedAt === null) return false;
+    if (row.erasedSubject) return true;
+    if (row.liveOwner) return false;
     return recipients.contact(contactId)
       || recipients.placeholder(row.email)
       || (row.ownerDeletedAt !== null && recipients.member(row.ownerId))

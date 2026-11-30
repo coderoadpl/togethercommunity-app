@@ -242,8 +242,18 @@ message ID, lists multiple destinations, and names no recipient. A confirmed
 address substitution can identify sends linked to the erased recipient or
 addressed to the exact placeholder; matching an otherwise unlinked send by the
 original address requires a recorded erasure time.
+A send with a recorded owner takes its owner from that record: the member
+owner first, the contact owner only when no member is recorded. Older sends
+without a recorded owner fall back to the order buyer or the campaign member
+and contact links. A send that carries the erasure marker or whose recorded
+owner is erased counts as erased whatever its address history. The backfill
+scrubs its delivery events and SNS receipts, and clears the address and
+metadata of complaint and bounce blocks recorded for that send at the same
+address key. Those blocks keep their address HMAC, reason, reference and lift
+state, so they go on blocking the address.
 It does not lift blocks or redact delivery events or SNS feedback attributed to
-a live owner.
+a live owner, including a live recorded owner who shares an address with an
+erased member.
 Each request handles one bounded chunk and the command repeats requests until
 it finishes. Chunk phases handle receipts, marketing delivery events,
 transactional delivery events, or suppression keys. Each page within a chunk

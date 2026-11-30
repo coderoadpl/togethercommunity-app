@@ -439,12 +439,21 @@ describe('group rules of modules', () => {
     const productItem = await h.lastItem(productFirst, 'product.create', {
       title: 'Ceramics pack', slug: 'ceramics-pack', type: 'digital_download', priceCents: 0, currency: 'EUR', accessItems: [{ level: 'course', courseId: ref(granted.courseItem) }],
     });
+    const addressFirst = await h.group();
+    const addressed = await courseWithLessons(h, addressFirst, []);
+    const addressItem = await h.lastItem(addressFirst, 'course.update', { id: ref(addressed.courseItem), salesUrl: 'https://acme.example.test/ceramics' });
+    const accessFirst = await h.group();
+    const listed = await courseWithLessons(h, accessFirst, []);
+    const accessItem = await h.lastItem(accessFirst, 'product.set-access', { id: 'product-guide', accessItems: [{ level: 'course', courseId: ref(listed.courseItem) }] });
     const moduleFirst = await h.group();
     const built = await courseWithLessons(h, moduleFirst, []);
     const moduleItem = await h.lastItem(moduleFirst, 'module.create', { courseId: ref(built.courseItem), title: 'Basics', chapters: [] });
     return [
       ['course_structure_after_reach', reachFirst, reachItem, 'module.create', { courseId: ref(reached.courseItem), title: 'Basics', chapters: [] }],
+      ['course_structure_after_reach', addressFirst, addressItem, 'module.create', { courseId: ref(addressed.courseItem), title: 'Basics', chapters: [] }],
       ['course_structure_after_product', productFirst, productItem, 'module.create', { courseId: ref(granted.courseItem), title: 'Basics', chapters: [] }],
+      ['course_structure_after_product', accessFirst, accessItem, 'module.create', { courseId: ref(listed.courseItem), title: 'Basics', chapters: [] }],
+      ['course_reach_after_structure', moduleFirst, moduleItem, 'course.update', { id: ref(built.courseItem), salesUrl: 'https://acme.example.test/ceramics' }],
       ['course_reach_after_structure', moduleFirst, moduleItem, 'course.update', { id: ref(built.courseItem), publiclyVisible: true }],
       ['product_access_after_structure', moduleFirst, moduleItem, 'product.set-access', { id: 'product-guide', accessItems: [{ level: 'course', courseId: ref(built.courseItem) }] }],
     ] as const;

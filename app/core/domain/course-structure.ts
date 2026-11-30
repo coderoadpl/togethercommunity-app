@@ -286,11 +286,11 @@ export const changeProposalCourseGroupConflict = (items: readonly ConflictItem[]
 
 const STRUCTURE_CONFLICT_MESSAGES: Readonly<Record<CourseStructureGroupConflict['kind'], string>> = {
   course_structure_after_reach:
-    'An earlier item of this group changes who can see this course, so no module of it can join this group; withdraw the group, propose the course, its lessons and its modules in a new group, and propose who can see the course once that group is approved; nothing was stored',
+    'An earlier item of this group changes the visibility or sales address of this course, so no module of it can join this group; withdraw the group, propose the course, its lessons and its modules in a new group, and propose a change of the course\'s visibility or sales address once that group is approved; nothing was stored',
   course_reach_after_structure:
-    'An earlier item of this group adds a module to this course; propose who can see the course once this group is approved; nothing was stored',
+    'An earlier item of this group adds a module to this course; propose a change of the course\'s visibility or sales address once this group is approved; nothing was stored',
   course_structure_after_product:
-    'An earlier item of this group grants this course through a product; propose the modules of the course before any product that grants it; nothing was stored',
+    'An earlier item of this group grants this course through a product, so no module of it can join this group; withdraw the group, propose the course, its lessons and its modules in a new group with any new product that grants the course after its modules, and change the access of an existing product once that group is approved; nothing was stored',
   product_access_after_structure:
     'An earlier item of this group adds a module to a course this access list names; change the access of an existing product in a separate group; nothing was stored',
 };

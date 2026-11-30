@@ -316,12 +316,23 @@ describe('group rules of lessons and modules', () => {
     expect(conflict([course, rename], moduleItem)).toBeNull();
   });
 
+  const AFTER_REACH = 'An earlier item of this group changes the visibility or sales address of this course, so no module of it can join this group; withdraw the group, propose the course, its lessons and its modules in a new group, and propose a change of the course\'s visibility or sales address once that group is approved; nothing was stored';
+  const REACH_AFTER = 'An earlier item of this group adds a module to this course; propose a change of the course\'s visibility or sales address once this group is approved; nothing was stored';
+  const AFTER_PRODUCT = 'An earlier item of this group grants this course through a product, so no module of it can join this group; withdraw the group, propose the course, its lessons and its modules in a new group with any new product that grants the course after its modules, and change the access of an existing product once that group is approved; nothing was stored';
+  const address = { ...item('p-address', 'course.update', { id: ref('p-course'), salesUrl: 'https://acme.example.test/ceramics' }, 4), target: { kind: 'course', id: ref('p-course') } };
+
   it.each([
-    ['course_structure_after_reach', 'An earlier item of this group changes who can see this course, so no module of it can join this group; withdraw the group, propose the course, its lessons and its modules in a new group, and propose who can see the course once that group is approved; nothing was stored'],
-    ['course_reach_after_structure', 'An earlier item of this group adds a module to this course; propose who can see the course once this group is approved; nothing was stored'],
-    ['course_structure_after_product', 'An earlier item of this group grants this course through a product; propose the modules of the course before any product that grants it; nothing was stored'],
-    ['product_access_after_structure', 'An earlier item of this group adds a module to a course this access list names; change the access of an existing product in a separate group; nothing was stored'],
-  ] as const)('refuses %s with a way that works and names the earlier item', (kind, message) => {
-    expect(changeProposalCourseGroupConflictError({ kind, existingId: 'p-x' })).toMatchObject({ code: 'conflict', message, details: { changeProposalGroupItem: 'p-x' } });
+    ['a visibility change before a module', [course, lessonOne, reachTarget], moduleItem, 'p-reach', AFTER_REACH],
+    ['a sales address change before a module', [course, lessonOne, address], moduleItem, 'p-address', AFTER_REACH],
+    ['a module before a visibility change', [course, lessonOne, moduleItem], reachTarget, 'p-m1', REACH_AFTER],
+    ['a module before a sales address change', [course, lessonOne, moduleItem], address, 'p-m1', REACH_AFTER],
+    ['a new product before a module', [course, lessonOne, product], moduleItem, 'p-product', AFTER_PRODUCT],
+    ['an access change of an existing product before a module', [course, lessonOne, access], moduleItem, 'p-access', AFTER_PRODUCT],
+    ['a module before an access change of an existing product', [course, lessonOne, moduleItem], access, 'p-m1',
+      'An earlier item of this group adds a module to a course this access list names; change the access of an existing product in a separate group; nothing was stored'],
+  ] as const)('refuses %s with a way that works and names the earlier item', (_label, items, candidate, existingId, message) => {
+    const found = conflict(items, candidate);
+    expect(found?.existingId).toBe(existingId);
+    expect(found === null ? null : changeProposalCourseGroupConflictError(found)).toEqual({ code: 'conflict', message, details: { changeProposalGroupItem: existingId } });
   });
 });

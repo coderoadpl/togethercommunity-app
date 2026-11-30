@@ -1,6 +1,6 @@
 import type { RouterRoute } from 'hono/types';
 
-import { API_PATHS, SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_COURSE_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_PROPOSAL_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
+import { API_PATHS, SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_COUPON_ROUTES, SHOP_COURSE_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_PROPOSAL_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
 import type { Capability } from '#core/domain/index.js';
 
 type SelfAuthenticatingRouteManifestEntry = {
@@ -162,6 +162,9 @@ export const SELF_AUTHENTICATING_ROUTE_MANIFEST: readonly SelfAuthenticatingRout
   { path: SHOP_COURSE_ROUTES.createModule.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
   { path: SHOP_COURSE_ROUTES.renameLesson.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
   { path: SHOP_COURSE_ROUTES.renameModule.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
+  { path: SHOP_COUPON_ROUTES.listCoupons.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'coupon:catalog:read' },
+  { path: SHOP_COUPON_ROUTES.getCoupon.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'coupon:catalog:read' },
+  { path: SHOP_COUPON_ROUTES.createCoupon.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:coupons' },
 ] as const;
 
 export const selfAuthenticatingRouteManifestEntry = (

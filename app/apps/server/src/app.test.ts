@@ -411,6 +411,7 @@ const deps = (input: {
       listCourses: async () => [], findCourse: async () => null, modulesOfCourses: async () => [], listModules: async () => [],
       listLessons: async () => [], findLesson: async () => null, existingCourseIds: async () => [], existingLessonIds: async () => [],
     },
+    shopCouponCatalog: { listCoupons: async () => [], findCoupon: async () => null },
     changeProposalOwnerNotifier: createUnreadNotificationsFake().changeProposalOwnerNotifier,
     importContent: {
       commit: async () => 'saved',

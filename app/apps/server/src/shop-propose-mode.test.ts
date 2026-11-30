@@ -43,6 +43,7 @@ import {
   changeProposalsListOutputSchema,
   SHOP_ASSETS_ROUTES,
   SHOP_CATALOG_ROUTES,
+  SHOP_COUPON_ROUTES,
   SHOP_COURSE_ROUTES,
   SHOP_DOWNLOAD_ROUTES,
   SHOP_INTEGRATION_ROUTES,
@@ -69,6 +70,7 @@ import { shopIntegrationRoutes } from './shop-integration-routes.js';
 import type { ShopMachineRoute } from './shop-machine-auth.js';
 import { shopOrderRoutes } from './shop-order-routes.js';
 import { shopProposalRoutes } from './shop-proposal-routes.js';
+import { shopCouponRoutes } from './shop-coupon-routes.js';
 import { shopCourseRoutes } from './shop-course-routes.js';
 import { shopSettingsRoutes } from './shop-settings-routes.js';
 
@@ -80,8 +82,8 @@ const START = Date.parse('2026-11-15T10:00:00.000Z');
 let minute = 0;
 let now = new Date(START).toISOString();
 const expiresAt = '2026-11-22T00:00:00.000Z';
-const PROPOSE_SCOPES = ['shop:catalog:read', 'shop:catalog:write', 'shop:orders:read', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:read', 'shop:courses:read', 'shop:courses:write'];
-const ALL_SCOPES = [...PROPOSE_SCOPES.filter((scope) => scope !== 'shop:courses:write'), 'shop:fulfilment:write', 'shop:integrations:write'];
+const PROPOSE_SCOPES = ['shop:catalog:read', 'shop:catalog:write', 'shop:orders:read', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:read', 'shop:courses:read', 'shop:courses:write', 'shop:coupons:read', 'shop:coupons:write'];
+const ALL_SCOPES = [...PROPOSE_SCOPES.filter((scope) => scope !== 'shop:courses:write' && scope !== 'shop:coupons:write'), 'shop:fulfilment:write', 'shop:integrations:write'];
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let app: ReturnType<typeof buildApp>;
@@ -187,6 +189,7 @@ const routeClass = (route: ShopMachineRoute): string => {
 const registeredShopRoutes = (): readonly ShopMachineRoute[] => [
   ...shopCatalogRoutes(deps), ...shopOrderRoutes(deps), ...shopSettingsRoutes(deps), ...shopAssetsRoutes(deps),
   ...shopDownloadRoutes(deps), ...shopIntegrationRoutes(deps), ...shopProposalRoutes(deps), ...shopCourseRoutes(deps),
+  ...shopCouponRoutes(deps),
 ];
 
 const concretePath = (path: string): string => path
@@ -243,9 +246,11 @@ const proposalBodies = (): Record<string, unknown> => ({
   [SHOP_COURSE_ROUTES.createModule.path]: { courseId: '$proposal:no-earlier-item', title: 'Proposed module', chapters: [] },
   [SHOP_COURSE_ROUTES.renameLesson.path]: { name: 'Proposed lesson name' },
   [SHOP_COURSE_ROUTES.renameModule.path]: { title: 'Proposed module title' },
+  [SHOP_COUPON_ROUTES.createCoupon.path]: { code: 'proposed-spring', kind: 'percent', value: 10, scope: { kind: 'all' }, appliesTo: 'one_time' },
 });
 
 const NEEDS_EARLIER_ITEMS = `POST ${SHOP_COURSE_ROUTES.createModule.path}`;
+const REFUSED_IN_GROUPS = `POST ${SHOP_COUPON_ROUTES.createCoupon.path}`;
 
 const SENDER_ROUTES: ReadonlySet<string> = new Set([
   `${SHOP_INTEGRATION_ROUTES.shipxSender.method} ${SHOP_INTEGRATION_ROUTES.shipxSender.path}`,
@@ -490,15 +495,18 @@ describe('shop route classification', () => {
       'POST /api/m2m/shop/modules': 'proposal module.create',
       'POST /api/m2m/shop/lessons/:id': 'proposal lesson.update',
       'POST /api/m2m/shop/modules/:id': 'proposal module.update',
+      'GET /api/m2m/shop/coupons': 'read',
+      'GET /api/m2m/shop/coupons/:id': 'read',
+      'POST /api/m2m/shop/coupons': 'proposal coupon.create',
     });
   });
 
-  it('refuses a direct-mode key before the handler exactly on the course write routes', () => {
+  it('refuses a direct-mode key before the handler exactly on the course and coupon write routes', () => {
     expect(registeredShopRoutes().filter((route) => route.method !== 'GET' && route.proposeMode.kind === 'proposal' && route.proposeMode.directMode === 'refuse')
       .map((route) => `${route.method} ${route.path}`)).toEqual([
       'POST /api/m2m/shop/courses', 'POST /api/m2m/shop/courses/:id', 'POST /api/m2m/shop/courses/:id/update',
       'POST /api/m2m/shop/courses/:id/archive', 'POST /api/m2m/shop/courses/:id/restore', 'POST /api/m2m/shop/lessons', 'POST /api/m2m/shop/modules',
-      'POST /api/m2m/shop/lessons/:id', 'POST /api/m2m/shop/modules/:id',
+      'POST /api/m2m/shop/lessons/:id', 'POST /api/m2m/shop/modules/:id', 'POST /api/m2m/shop/coupons',
     ]);
   });
 
@@ -531,6 +539,7 @@ describe('shop route classification', () => {
       'POST /api/m2m/shop/modules': 'proposal module.create',
       'POST /api/m2m/shop/lessons/:id': 'proposal lesson.update',
       'POST /api/m2m/shop/modules/:id': 'proposal module.update',
+      'POST /api/m2m/shop/coupons': 'proposal coupon.create',
     });
     const routeRows = collectPermissionInventory().routes;
     const rows = new Map(routeRows.map((row) => [row.subject, row]));
@@ -597,12 +606,12 @@ describe('a propose-mode key on every registered shop route', () => {
     expect(imageStorage.keysUnder('image-assets/')).toEqual(publicBefore);
     expect(imageStorage.keysUnder('image-asset-quarantine/acme/').length).toBeGreaterThan(0);
     expect(imageStorage.keysUnder('acme/product-downloads/').filter((key) => !key.includes(`/${proposer.apiKey.id}/`))).toEqual([OWNER_FILE.key]);
-    expect(outcomes.filter((outcome) => outcome.endsWith('proposed'))).toHaveLength(27);
+    expect(outcomes.filter((outcome) => outcome.endsWith('proposed'))).toHaveLength(28);
     expect(outcomes.filter((outcome) => outcome.endsWith('quarantined'))).toHaveLength(8);
     expect(outcomes.filter((outcome) => outcome.endsWith('refused'))).toHaveLength(14);
     expect(outcomes.filter((outcome) => outcome.endsWith('needs a group'))).toEqual([`${NEEDS_EARLIER_ITEMS} needs a group`]);
     const stored = (await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === proposer.apiKey.id);
-    expect(stored).toHaveLength(26);
+    expect(stored).toHaveLength(27);
     expect((await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === sender.apiKey.id).map((row) => row.operation))
       .toEqual(['shipx.set-sender']);
   });
@@ -635,6 +644,8 @@ describe('a propose-mode key on every registered shop route', () => {
         expect([401, 403], label).not.toContain(response.status);
       } else if (mode.kind === 'proposal' && label === NEEDS_EARLIER_ITEMS) {
         expect(response.status, label).toBe(400);
+      } else if (mode.kind === 'proposal' && label === REFUSED_IN_GROUPS) {
+        expect(response.status, label).toBe(409);
       } else if (mode.kind === 'proposal') {
         expect(response.status, label).toBe(202);
         const receipt = envelope(changeProposalProposedOutputSchema).parse(await response.json()).data;

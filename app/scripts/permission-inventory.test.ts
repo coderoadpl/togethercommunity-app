@@ -14,20 +14,22 @@ import {
 
 const root = join(import.meta.dirname, '..');
 
-describe('course structure reads', () => {
-  it('list only a shop management key, in either mode, on the five routes and their use-cases', () => {
+describe('course structure and coupon reads', () => {
+  it('list only a shop management key, in either mode, on the read routes and their use-cases', () => {
     const inventory = collectPermissionInventory();
     const keys = [SHOP_MANAGEMENT_KEY_PRINCIPAL, SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL];
     const rows = [
-      ...inventory.routes.filter((entry) => /^GET \/api\/m2m\/shop\/(?:courses|modules|lessons)(?:\/:id)?$/u.test(entry.subject)),
-      ...inventory.useCases.filter((entry) => entry.subject.startsWith('shop-course-reads.ts#')),
+      ...inventory.routes.filter((entry) => /^GET \/api\/m2m\/shop\/(?:courses|modules|lessons|coupons)(?:\/:id)?$/u.test(entry.subject)),
+      ...inventory.useCases.filter((entry) => /^shop-(?:course|coupon)-reads\.ts#/u.test(entry.subject)),
     ];
-    expect(rows.map((row) => row.subject)).toEqual([
-      'GET /api/m2m/shop/courses', 'GET /api/m2m/shop/courses/:id', 'GET /api/m2m/shop/modules', 'GET /api/m2m/shop/lessons', 'GET /api/m2m/shop/lessons/:id',
-      ...['listShopCourses', 'getShopCourse', 'listShopModules', 'listShopLessons', 'getShopLesson'].map((name) => `shop-course-reads.ts#${name}`),
+    expect(rows.map((row) => [row.subject, row.capability])).toEqual([
+      ...['courses', 'courses/:id', 'modules', 'lessons', 'lessons/:id'].map((path) => [`GET /api/m2m/shop/${path}`, 'course:catalog:read']),
+      ['GET /api/m2m/shop/coupons', 'coupon:catalog:read'], ['GET /api/m2m/shop/coupons/:id', 'coupon:catalog:read'],
+      ...['listShopCoupons', 'getShopCoupon'].map((name) => [`shop-coupon-reads.ts#${name}`, 'coupon:catalog:read']),
+      ...['listShopCourses', 'getShopCourse', 'listShopModules', 'listShopLessons', 'getShopLesson'].map((name) => [`shop-course-reads.ts#${name}`, 'course:catalog:read']),
     ]);
     for (const row of rows) {
-      expect(row, row.subject).toMatchObject({ capability: 'course:catalog:read', before: keys, after: keys, derivable: true });
+      expect(row, row.subject).toMatchObject({ before: keys, after: keys, derivable: true });
     }
   });
 });
@@ -35,8 +37,8 @@ describe('course structure reads', () => {
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(578);
-    expect(inventory.useCases).toHaveLength(440);
+    expect(inventory.routes).toHaveLength(581);
+    expect(inventory.useCases).toHaveLength(442);
     expect(inventory.routes.filter((entry) => entry.modes !== undefined).map((entry) => entry.subject).sort())
       .toEqual(Object.keys(KEY_MODE_ROUTES).sort());
     expect(inventory.useCases.filter((entry) => entry.modes !== undefined).map((entry) => entry.subject)).toEqual(
@@ -55,18 +57,19 @@ describe('permission inventory', () => {
     ]) {
       expect(row).toMatchObject({ capability: 'product:write', before: ['owner', 'admin'], after: ['owner', 'admin'] });
     }
-    expect(inventory.routes.filter((entry) => entry.evidence === 'Shop management key')).toHaveLength(54);
+    expect(inventory.routes.filter((entry) => entry.evidence === 'Shop management key')).toHaveLength(56);
     expect(inventory.routes.find((entry) => entry.subject === 'POST /api/m2m/shop/products/stock/adjust'))
       .toMatchObject({ capability: 'product:write', before: [SHOP_MANAGEMENT_KEY_PRINCIPAL], after: [SHOP_MANAGEMENT_KEY_PRINCIPAL] });
     expect(inventory.routes.find((entry) => entry.subject === 'POST /api/m2m/shop/integrations/stripe/configure'))
       .toMatchObject({ capability: 'tenant:secret:write', before: [SHOP_MANAGEMENT_KEY_PRINCIPAL], after: [SHOP_MANAGEMENT_KEY_PRINCIPAL] });
     const shopRoutes = inventory.routes.filter((entry) => entry.subject.includes(' /api/m2m/shop/'));
-    expect(shopRoutes).toHaveLength(78);
+    expect(shopRoutes).toHaveLength(81);
     for (const row of shopRoutes) {
       const isAccessRoute = [
         'POST /api/m2m/shop/products/access', 'GET /api/m2m/shop/integrations/shipx/sender', 'POST /api/m2m/shop/courses', 'POST /api/m2m/shop/courses/:id',
         'POST /api/m2m/shop/courses/:id/update', 'POST /api/m2m/shop/courses/:id/archive', 'POST /api/m2m/shop/courses/:id/restore',
         'POST /api/m2m/shop/lessons', 'POST /api/m2m/shop/modules', 'POST /api/m2m/shop/lessons/:id', 'POST /api/m2m/shop/modules/:id',
+        'POST /api/m2m/shop/coupons',
       ].includes(row.subject);
       const principals = isAccessRoute || row.subject.includes(' /api/m2m/shop/proposals')
         ? [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL]
@@ -299,7 +302,7 @@ describe('permission inventory', () => {
 
   it('never lists a propose-mode shop management key with a live write', () => {
     const inventory = collectPermissionInventory();
-    const liveWrites = ['product:write', 'product:price:write', 'product:publish', 'order:write', 'tenant:settings:write', 'tenant:secret:write'];
+    const liveWrites = ['product:write', 'product:price:write', 'product:publish', 'order:write', 'tenant:settings:write', 'tenant:secret:write', 'coupon:write'];
     const proposeRows = inventory.routes.filter((row) =>
       row.modes === undefined && [...row.before, ...row.after].includes(SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL));
     expect(proposeRows.length).toBeGreaterThan(0);
@@ -308,7 +311,7 @@ describe('permission inventory', () => {
       expect(liveWrites, row.subject).not.toContain(row.capability);
     }
     const modeRows = inventory.routes.filter((row) => row.modes !== undefined);
-    expect(modeRows).toHaveLength(24);
+    expect(modeRows).toHaveLength(25);
     for (const row of modeRows) {
       expect(row.subject, row.subject).toMatch(/^[A-Z]+ \/api\/m2m\/shop\//u);
       expect(row.modes?.propose.capabilities.filter((capability) => liveWrites.includes(capability)), row.subject).toEqual([]);
@@ -444,7 +447,7 @@ describe('permission inventory', () => {
     expect(readFileSync(join(root, 'docs/permission-table.md'), 'utf8')).toContain(table.trim().split('\n').find((line) => line.includes('none returns the address')) ?? 'missing');
   });
 
-  it('lists the direct mode of the course write routes as refused by mode, with no capability and no principal, and the propose mode with both proposal capabilities', () => {
+  it('lists the direct mode of the course and coupon write routes as refused by mode, with no capability and no principal, and the propose mode with both proposal capabilities', () => {
     const inventory = collectPermissionInventory();
     const routes = new Map(inventory.routes.map((row) => [row.subject, row]));
     const table = renderPermissionTable(inventory).split('\n');
@@ -458,32 +461,34 @@ describe('permission inventory', () => {
       ['POST /api/m2m/shop/modules', 'module.create'],
       ['POST /api/m2m/shop/lessons/:id', 'lesson.update'],
       ['POST /api/m2m/shop/modules/:id', 'module.update'],
+      ['POST /api/m2m/shop/coupons', 'coupon.create'],
     ] as const) {
       const row = routes.get(route);
+      const [family, read] = operation === 'coupon.create' ? ['coupons', 'coupon:catalog:read'] : ['courses', 'course:catalog:read'];
       expect(row?.modes?.direct, route).toEqual({
         principal: SHOP_MANAGEMENT_KEY_PRINCIPAL,
         capability: null,
         capabilities: [],
         before: [],
         after: [],
-        evidence: 'Shop management key, direct mode: refused by mode; shop:courses:write cannot be granted to a direct-mode key, and the route refuses a direct-mode key before any handler',
-        effect: 'shop:courses:write cannot be granted to a direct-mode key, and the route refuses a direct-mode key before any handler',
+        evidence: `Shop management key, direct mode: refused by mode; shop:${family}:write cannot be granted to a direct-mode key, and the route refuses a direct-mode key before any handler`,
+        effect: `shop:${family}:write cannot be granted to a direct-mode key, and the route refuses a direct-mode key before any handler`,
       });
       expect(row?.modes?.propose, route).toMatchObject({
-        capability: 'proposal:submit:courses',
-        capabilities: ['proposal:submit:courses', 'course:catalog:read'],
+        capability: `proposal:submit:${family}`,
+        capabilities: [`proposal:submit:${family}`, read],
         before: [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL],
         after: [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL],
         effect: `stores a ${operation} proposal, which only an owner approval applies`,
       });
-      expect(row, route).toMatchObject({ capability: 'proposal:submit:courses', before: [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL] });
+      expect(row, route).toMatchObject({ capability: `proposal:submit:${family}`, before: [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL] });
       expect(table.find((line) => line.startsWith(`| \`${route} (direct-mode key)\` |`)), route)
         .toMatch(/^\| `[^`]+` \| none \(refused in this mode\) \| none \| none \| yes \| Shop management key, direct mode: refused by mode; /u);
-      expect(table.find((line) => line.startsWith(`| \`${route} (propose-mode key)\` |`)), route).toContain('| proposal:submit:courses |');
+      expect(table.find((line) => line.startsWith(`| \`${route} (propose-mode key)\` |`)), route).toContain(`| proposal:submit:${family} |`);
     }
     expect(routes.get('POST /api/m2m/shop/products/access')?.modes?.direct).toMatchObject({ capability: 'product:access:write', before: [], after: [] });
     expect(table.find((line) => line.startsWith('| `POST /api/m2m/shop/products/access (direct-mode key)` |'))).toContain('| product:access:write | none | none |');
-    expect(table.filter((line) => line.startsWith('| `') && line.includes('| none (refused in this mode) |'))).toHaveLength(9);
+    expect(table.filter((line) => line.startsWith('| `') && line.includes('| none (refused in this mode) |'))).toHaveLength(10);
   });
 
   it('gives the sender read to the propose-mode key, the sender-only save to the direct-mode key and the proposal run to the owner', () => {

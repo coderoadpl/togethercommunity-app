@@ -71,6 +71,7 @@ import {
 import { createChangeProposalGroupRepository } from '#adapters/db/change-proposal-groups.js';
 import { createQuarantinedImageRepository } from '#adapters/db/change-proposal-images.js';
 import { createKeyDownloadAttachRepository, createKeyDownloadFileRepository } from '#adapters/db/key-download-files.js';
+import { createShopCouponCatalogReader } from '#adapters/db/shop-coupon-catalog.js';
 import { createShopCourseCatalogReader } from '#adapters/db/shop-course-catalog.js';
 import { createChangeProposalTransaction } from '#adapters/db/change-proposal-transaction.js';
 import type {
@@ -84,6 +85,7 @@ import type {
   KeyDownloadAttachRepository,
   KeyDownloadFileRepository,
   QuarantinedImageRepository,
+  ShopCouponCatalogReader,
   ShopCourseCatalogReader,
 } from '#core/server/index.js';
 import { createMarketingSignupFormRepository, createMarketingSignupTransaction } from '#adapters/db/marketing-signup-forms.js';
@@ -625,6 +627,7 @@ export interface AppDeps {
   keyDownloadFiles: KeyDownloadFileRepository;
   keyDownloadAttach: KeyDownloadAttachRepository;
   shopCourseCatalog: ShopCourseCatalogReader;
+  shopCouponCatalog: ShopCouponCatalogReader;
   importContent: ImportContentRepository;
   importUsersReader: ImportUsersReader;
   importUsers: ImportUsersRepository;
@@ -1753,6 +1756,7 @@ export const createDeps = (
     keyDownloadFiles,
     keyDownloadAttach: createKeyDownloadAttachRepository(db),
     shopCourseCatalog: createShopCourseCatalogReader(db),
+    shopCouponCatalog: createShopCouponCatalogReader(db),
     importContent: createImportContentRepository(db),
     importUsersReader,
     importUsers,

@@ -29,6 +29,7 @@ import {
   API_ROUTES,
   SHOP_ASSETS_ROUTES,
   SHOP_CATALOG_ROUTES,
+  SHOP_COUPON_ROUTES,
   SHOP_COURSE_ROUTES,
   SHOP_DOWNLOAD_ROUTES,
   SHOP_INTEGRATION_ROUTES,
@@ -244,26 +245,27 @@ describe('shop management route registration', () => {
     })).toThrow('shop:courses:write, which only a propose-mode key holds');
   });
 
-  it('registers every course write route as a proposal that refuses a direct-mode key', () => {
+  it('registers every course and coupon write route as a proposal that refuses a direct-mode key', () => {
     const writePaths: readonly string[] = [
       SHOP_COURSE_ROUTES.createCourse.path, SHOP_COURSE_ROUTES.renameCourse.path, SHOP_COURSE_ROUTES.updateCourse.path,
       SHOP_COURSE_ROUTES.archiveCourse.path, SHOP_COURSE_ROUTES.restoreCourse.path, SHOP_COURSE_ROUTES.createLesson.path, SHOP_COURSE_ROUTES.createModule.path,
+      SHOP_COUPON_ROUTES.createCoupon.path,
     ];
     const routes = realApp.routes.filter((route) => route.method === 'POST' && writePaths.includes(route.path));
     expect(routes.map((route) => route.path)).toEqual(writePaths);
   });
 
   it('exposes no refund route to a shop management key', () => {
-    const shopRoutes = [...Object.values(SHOP_CATALOG_ROUTES), ...Object.values(SHOP_ORDER_ROUTES), ...Object.values(SHOP_SETTINGS_ROUTES), ...Object.values(SHOP_ASSETS_ROUTES), ...Object.values(SHOP_DOWNLOAD_ROUTES), ...Object.values(SHOP_INTEGRATION_ROUTES), ...Object.values(SHOP_PROPOSAL_ROUTES), ...Object.values(SHOP_COURSE_ROUTES)];
+    const shopRoutes = [...Object.values(SHOP_CATALOG_ROUTES), ...Object.values(SHOP_ORDER_ROUTES), ...Object.values(SHOP_SETTINGS_ROUTES), ...Object.values(SHOP_ASSETS_ROUTES), ...Object.values(SHOP_DOWNLOAD_ROUTES), ...Object.values(SHOP_INTEGRATION_ROUTES), ...Object.values(SHOP_PROPOSAL_ROUTES), ...Object.values(SHOP_COURSE_ROUTES), ...Object.values(SHOP_COUPON_ROUTES)];
     expect(shopRoutes.filter((route) => route.path.includes('refund') || (route.method === 'POST' && route.path.endsWith('/packing-list')))).toEqual([]);
     expect(realApp.routes.filter((route) => route.path.startsWith(SHOP_MACHINE_PATH_PREFIX) && route.path.includes('refund'))).toEqual([]);
   });
 
-  it('registers only the catalog, order, settings, asset, download file, integration, proposal and course structure routes under the shop management prefix', () => {
+  it('registers only the catalog, order, settings, asset, download file, integration, proposal, course structure and coupon routes under the shop management prefix', () => {
     expect(realApp.routes
       .filter((route) => route.path.startsWith(SHOP_MACHINE_PATH_PREFIX))
       .map((route) => `${route.method} ${route.path}`))
-      .toEqual([...Object.values(SHOP_CATALOG_ROUTES), ...Object.values(SHOP_ORDER_ROUTES), ...Object.values(SHOP_SETTINGS_ROUTES), ...Object.values(SHOP_ASSETS_ROUTES), ...Object.values(SHOP_DOWNLOAD_ROUTES), ...Object.values(SHOP_INTEGRATION_ROUTES), ...Object.values(SHOP_PROPOSAL_ROUTES), ...Object.values(SHOP_COURSE_ROUTES)].map((route) => `${route.method} ${route.path}`));
+      .toEqual([...Object.values(SHOP_CATALOG_ROUTES), ...Object.values(SHOP_ORDER_ROUTES), ...Object.values(SHOP_SETTINGS_ROUTES), ...Object.values(SHOP_ASSETS_ROUTES), ...Object.values(SHOP_DOWNLOAD_ROUTES), ...Object.values(SHOP_INTEGRATION_ROUTES), ...Object.values(SHOP_PROPOSAL_ROUTES), ...Object.values(SHOP_COURSE_ROUTES), ...Object.values(SHOP_COUPON_ROUTES)].map((route) => `${route.method} ${route.path}`));
   });
 });
 

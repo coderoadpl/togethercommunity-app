@@ -1591,6 +1591,36 @@ describe('approving course reach proposals over the database', () => {
       expect(await versionsOf('rename-held-paid')).toEqual([]);
     }, 30_000);
 
+    it('leaves every item of a group pending and writes nothing when the approval cannot lock a renamed row within its bound', async () => {
+      await seedReachCourse('rename-group-held');
+      const proposer = deps();
+      const group = await createChangeProposalGroup(keyCtx, { title: 'Held renames' }, proposer);
+      if (!group.ok) throw new Error(group.error.message);
+      for (const [operation, input] of [
+        ['module.update', { id: 'rename-group-held-module', title: 'Firing' }],
+        ['lesson.update', { id: 'rename-group-held-preview', name: 'Kiln' }],
+      ] as const) {
+        const joined = await submitGroupedChangeProposal(keyCtx, { groupId: group.value.id, operation, input }, proposer);
+        if (!joined.ok) throw new Error(`${operation}: ${joined.error.message}`);
+      }
+      const shown = await getChangeProposalGroup(ownerSession, { id: group.value.id }, deps());
+      if (!shown.ok) throw new Error(shown.error.message);
+      const itemIds = shown.value.items.map((item) => item.id);
+      const eventsBefore = await Promise.all(itemIds.map(eventsOf));
+      const rowsBefore = [await moduleRow('rename-group-held-module'), await lessonRow('rename-group-held-preview')];
+      const versionBefore = await contentVersion();
+
+      const approved = await holdingRow('select id from course_lessons where tenant_id = $1 and id = $2 for update', [TENANT, 'rename-group-held-preview'], () =>
+        approveChangeProposalGroup(ownerSession, { id: group.value.id, itemIds }, deps(database.db, { lockWaitMs: 300 })));
+
+      expect(approved).toMatchObject({ ok: false, error: { code: 'unavailable', details: { retryAfterSeconds: 5 } } });
+      expect(await Promise.all(itemIds.map(statusOf))).toEqual(['pending', 'pending']);
+      expect(await Promise.all(itemIds.map(eventsOf))).toEqual(eventsBefore);
+      expect([await moduleRow('rename-group-held-module'), await lessonRow('rename-group-held-preview')]).toEqual(rowsBefore);
+      expect([...await versionsOf('rename-group-held-module'), ...await versionsOf('rename-group-held-preview')]).toEqual([]);
+      expect(await contentVersion()).toBe(versionBefore);
+    }, 30_000);
+
     it('ends stale when a live writer holding the module row moves the prefix the rename keeps', async () => {
       await seedReachCourse('rename-kept');
       const id = await submit('module.update', { id: 'rename-kept-module', title: 'Firing' });

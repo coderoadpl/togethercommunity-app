@@ -51,7 +51,7 @@ const moduleSentences = (t: Words): Expected => [
   ['no-grants-change', t.courseRenameNoGrants],
 ];
 
-const targetOf = (t: Words, kind: 'lesson' | 'module', label: string, id: string): string => normalized(`${t.targetKind[kind]}: ${label} ${t.targetId({ id })}`);
+const targetOf = (t: Words, kind: 'lesson' | 'module', label: string, id: string): string => normalized(`${t.targetKind[kind]}: ${label}${t.targetId({ id })}`);
 
 const asShown = (expected: Expected): Array<[string, string]> => expected.map(([kind, text]) => [kind, normalized(text)]);
 
@@ -183,13 +183,17 @@ describe('the lesson and module rename confirmation', () => {
     });
   });
 
-  it.each(LANGUAGES.flatMap(([language, t]) => [lessonRenameProposal, moduleRenameProposal].map((proposal) => [language, t, proposal] as const)))(
-    'confirms an unreadable rename with the fallback sentence alone, without claiming nothing else changes (%s, %#)',
+  const mismatched = [
+    { ...lessonRenameProposal, effect: { name: { before: 'Clay', after: 'Other' } } },
+    { ...moduleRenameProposal, effect: { title: { before: 'Basics', after: 'Other' }, prefix: { before: 'Part 1', after: null } } },
+  ];
+  it.each(LANGUAGES.flatMap(([language, t]) => [lessonRenameProposal, moduleRenameProposal].map((proposal) => ({ ...proposal, effect: {} }))
+    .concat(mismatched).map((proposal) => [language, t, proposal] as const)))(
+    'says that approving an empty or mismatched rename applies nothing, with no closing line (%s, %#)',
     (language, t, proposal) => {
       languagePreference.save(language);
-      renderWithProviders(<LanguageProvider><ApprovalSummary proposal={{ ...proposal, effect: {} }} /></LanguageProvider>);
-      const operation = proposal.operation === 'module.update' ? 'module.update' : 'lesson.update';
-      expect(normalized(screen.getByTestId('proposal-approve-summary').textContent)).toBe(normalized(t.approveFallback({ operation: t.operation[operation] })));
+      renderWithProviders(<LanguageProvider><ApprovalSummary proposal={proposal} /></LanguageProvider>);
+      expect(normalized(screen.getByTestId('proposal-approve-summary').textContent)).toBe(normalized(t.approveCourseRenameUnreadable));
     },
   );
 });
@@ -198,7 +202,7 @@ describe('the target of a lesson or module rename', () => {
   it.each(LANGUAGES)('says a lesson deleted after submission no longer exists, beside its id, on the card and in the confirmation (%s)', (language, t) => {
     languagePreference.save(language);
     renderWithProviders(<LanguageProvider><TargetLine proposal={goneLessonRenameProposal} inline /><ApprovalSummary proposal={goneLessonRenameProposal} /></LanguageProvider>);
-    const expected = normalized(`${t.targetKind.lesson}: ${t.targetGone} ${t.targetId({ id: 'lesson-studio-clay' })}`);
+    const expected = normalized(`${t.targetKind.lesson}: ${t.targetGone}${t.targetId({ id: 'lesson-studio-clay' })}`);
     expect(screen.getAllByTestId('proposal-target').map((line) => normalized(line.textContent))).toEqual([expected, expected]);
   });
 

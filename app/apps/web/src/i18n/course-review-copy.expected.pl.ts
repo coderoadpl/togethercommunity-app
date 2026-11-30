@@ -63,6 +63,7 @@ export const expectedCourseReviewPl = {
     publicPages: /publiczn\p{L}+ stron\p{L}+ kurs/u,
     unreadable: /^Tej zmiany nie da się odczytać jako zmiany nazwy lekcji ani modułu, dlatego poniżej widać jej pola w takiej postaci, w jakiej je zapisano\.$/u,
     unreadableEmpty: /^Tej zmiany nie da się odczytać jako zmiany nazwy lekcji ani modułu, a nie zapisano dla niej żadnego pola\.$/u,
+    approveUnreadable: /^Tej zmiany nie da się wprowadzić w takiej postaci, w jakiej ją zapisano\. Zatwierdzenie tylko oznaczy ją jako niewprowadzoną i w sklepie nic się nie zmieni\.$/u,
   },
   storedFields: {
     unreadable: /^Tej zmiany nie da się odczytać jako nowej lekcji ani nowego modułu, dlatego poniżej widać jej pola w takiej postaci, w jakiej je zapisano\.$/u,
@@ -74,6 +75,7 @@ export const expectedCourseReviewPl = {
   targets: {
     created: /^KIND: „NAME”, utworzono po zatwierdzeniu tej zmiany$/u,
     createdUnnamed: /^KIND: utworzono po zatwierdzeniu tej zmiany$/u,
+    id: /^, identyfikator ID$/u,
   },
   structureAudience: /stron|odwiedzając|publiczn|internecie/u,
   repeatedMemberPhrase: /jako uczestnik/u,

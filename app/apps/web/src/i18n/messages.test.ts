@@ -355,6 +355,7 @@ describe('i18n dictionaries', () => {
         /^KIND: .NAME., created when this change was approved$/u, expectedCourseReviewPl.targets.created],
       ['an unnamed target created on approval', (t) => t.targetCreatedUnnamed({ kind: 'KIND' }),
         /^KIND: created when this change was approved$/u, expectedCourseReviewPl.targets.createdUnnamed],
+      ['the id of a renamed row follows its label after a comma', (t) => t.targetId({ id: 'ID' }), /^, id ID$/u, expectedCourseReviewPl.targets.id],
     ];
     for (const [claim, text, english, polish] of claims) {
       expect(text(en.changeProposals), claim).toMatch(english);
@@ -368,7 +369,7 @@ describe('i18n dictionaries', () => {
       t.courseRenameLessonCopiesKept, t.courseRenameLessonCurrentEdition, t.courseRenameModuleTitle({ before: 'BEFORE', after: 'AFTER' }), t.courseRenameModulePrefixSet({ prefix: 'PREFIX' }),
       t.courseRenameModulePrefixChanged({ before: 'BEFORE', after: 'AFTER' }), t.courseRenameModulePrefixRemoved({ prefix: 'PREFIX' }),
       t.courseRenameModuleShownAs({ before: 'BEFORE', after: 'AFTER' }), t.courseRenameModuleShown, t.courseRenameModulePublicPageKept, t.courseRenameNoGrants,
-      t.courseRenameUnreadable, t.courseRenameUnreadableEmpty,
+      t.courseRenameUnreadable, t.courseRenameUnreadableEmpty, t.approveCourseRenameUnreadable,
     ];
     for (const messages of Object.values(dictionaries)) {
       const t = messages.changeProposals;
@@ -418,6 +419,8 @@ describe('i18n dictionaries', () => {
         /^This change could not be read as a lesson or module rename, so its fields are listed below as they were stored\.$/u, polishClaims.unreadable],
       ['an unreadable rename stored no field', (t) => t.courseRenameUnreadableEmpty,
         /^This change could not be read as a lesson or module rename, and no field was stored for it\.$/u, polishClaims.unreadableEmpty],
+      ['approving an unreadable rename applies nothing', (t) => t.approveCourseRenameUnreadable,
+        /^This change cannot be applied as it was recorded\. Approving it only marks it as not applied, and nothing will be changed in your shop\.$/u, polishClaims.approveUnreadable],
     ];
     for (const [claim, text, english, polish] of claims) {
       expect(text(en.changeProposals), claim).toMatch(english);

@@ -186,6 +186,7 @@ const COUNTS_EVERY_ROW: ReadonlySet<RegisteredChangeProposalOperation> = new Set
 const WHOLE_RECORD: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['product.create', 'product.delete-draft', 'sales-link.create', 'sales-link.delete']);
 
 const FACTS_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.create', 'module.create', 'lesson.update', 'module.update']);
+const RENAMES: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.update', 'module.update']);
 
 const TITLE_IN_TABLE: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['module.create']);
 
@@ -235,7 +236,7 @@ describe('the approval confirmation', () => {
     expect(summary).toBe(`${t.approveCourseCreate({ name: 'Intro course' })} ${t.approveOtherFields({ count: 4 })}`);
   });
 
-  it('confirms a lesson or module rename with its sentences and no closing line, and with the generic sentence only when the rename cannot be read', () => {
+  it('confirms a lesson or module rename with its sentences and no closing line, and says that an unreadable rename applies nothing', () => {
     expect(summaryOf(samples['lesson.update'])).toBe([
       t.approveCourseStructure, t.courseRenameLessonRenamed({ before: 'Clay', after: 'Glaze' }), t.courseRenameLessonShown,
       t.courseRenameLessonPublicPageKept, t.courseRenameLessonCopiesKept, t.courseRenameLessonCurrentEdition, t.courseRenameNoGrants,
@@ -245,9 +246,7 @@ describe('the approval confirmation', () => {
       t.courseRenameModuleShown, t.courseRenameModulePublicPageKept, t.courseRenameNoGrants,
     ].join(''));
     for (const operation of ['lesson.update', 'module.update'] as const) {
-      const summary = summaryOf({ ...samples[operation], effect: { ...samples[operation].effect, extra: { before: 1, after: 2 } } });
-      expect(summary, operation).toContain(t.approveFallback({ operation: t.operation[operation] }));
-      expect(summary, operation).not.toContain(t.approveNothingElse);
+      expect(summaryOf({ ...samples[operation], effect: { ...samples[operation].effect, extra: { before: 1, after: 2 } } }), operation).toBe(t.approveCourseRenameUnreadable);
     }
   });
 
@@ -262,7 +261,7 @@ describe('the approval confirmation', () => {
       if (COUNTS_EVERY_ROW.has(operation) || WHOLE_RECORD.has(operation)) {
         expect(summary, operation).toMatch(new RegExp(`${t.approveNothingElse}$`, 'u'));
       } else if (FACTS_ONLY.has(operation)) {
-        expect(summary, operation).toContain(t.approveFallback({ operation: t.operation[operation] }));
+        expect(summary, operation).toContain(RENAMES.has(operation) ? t.approveCourseRenameUnreadable : t.approveFallback({ operation: t.operation[operation] }));
         expect(summary, operation).not.toContain(t.approveNothingElse);
       } else {
         expect(summary, operation).not.toContain(t.approveNothingElse);

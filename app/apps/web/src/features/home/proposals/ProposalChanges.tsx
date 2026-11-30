@@ -84,12 +84,9 @@ const TargetId = ({ proposal }: { proposal: TargetLineFacts }) => {
   const { id } = proposal.target;
   if (!isCourseRename(proposal) || id === null) return null;
   return (
-    <>
-      {' '}
-      <FinePrint component="span" data-testid="proposal-target-id">
-        <Isolated sentence={(slot) => t.targetId({ id: slot })} value={visibleUntrustedText(id)} />
-      </FinePrint>
-    </>
+    <FinePrint component="span" data-testid="proposal-target-id">
+      <Isolated sentence={(slot) => t.targetId({ id: slot })} value={visibleUntrustedText(id)} />
+    </FinePrint>
   );
 };
 

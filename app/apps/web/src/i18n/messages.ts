@@ -919,6 +919,7 @@ export interface Messages {
     courseRenameUnreadable: string;
     courseRenameUnreadableEmpty: string;
     approveCourseStructure: string;
+    approveCourseRenameUnreadable: string;
     approveConfirm: string;
     rejectTitle: string;
     rejectGroupTitle: string;

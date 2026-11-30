@@ -1,9 +1,9 @@
-// Pinned source: build ed68e6e77 (the course shells), the rollback target. Literal copies without `export` and comments:
-// strictInput with what it uses, hasControlOrBidiCharacters, singleLine, shopCourseCatalogIdSchema, isChangeProposalReference,
-// all of course-proposal.ts, decideSingleProposal, and from change-proposal.ts the ranges changeProposalTargetKindSchema to
-// changeProposalApplicable and JsonValue to storedChangeProposalSchema, changeProposalStatusSchema, CHANGE_PROPOSAL_LIMITS,
-// changeProposalDisplayStatusSchema, ChangeProposalDisplayStatus, changeProposalExpired and changeProposalDisplayStatus. Left
-// out of those ranges: knownChangeProposalTargetKind, five types, the family capabilities, effect size and target schema.
+// Build 4c7512f0, the release before this one, is the rollback target. Literal copies without `export` and comments, taken from build ed68e6e77:
+// strictInput with what it uses, hasControlOrBidiCharacters, singleLine, shopCourseCatalogIdSchema, isChangeProposalReference, all of course-proposal.ts,
+// decideSingleProposal, and from change-proposal.ts the ranges changeProposalTargetKindSchema to changeProposalApplicable and JsonValue to storedChangeProposalSchema,
+// changeProposalStatusSchema, CHANGE_PROPOSAL_LIMITS, changeProposalDisplayStatusSchema, ChangeProposalDisplayStatus, changeProposalExpired and changeProposalDisplayStatus;
+// left out of those ranges: knownChangeProposalTargetKind, five types, the family capabilities, effect size and target schema. The files in core/domain they come from
+// and core/server/usecases/change-proposals.ts are unchanged in 4c7512f0, so these are literal copies of 4c7512f0 too and must never follow the live code.
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
@@ -668,7 +668,7 @@ const thisRelease = () => {
 
 const genericFields = (row: Row, reviewed: readonly string[]): string[] => Object.keys(row.effect).filter((field) => !reviewed.includes(field)).sort();
 
-describe('build ed68e6e77 beside reach proposals', () => {
+describe('build 4c7512f0 beside reach proposals', () => {
   it('reads every reach row with its stored operation shape, refuses each reach input of course.update with its strict schema and knows neither archive nor restore', async () => {
     const release = thisRelease();
     const rows = [

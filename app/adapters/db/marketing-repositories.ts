@@ -705,7 +705,7 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
         return false;
       }
       if (event !== undefined) {
-        await appendEmailEvents(tx, [emailEventSchema.parse({ ...event, tenantId })]);
+        await appendEmailEvents(tx, [emailEventSchema.parse({ ...(keyOnly ? scrubErasedEmailEvent(event) : event), tenantId })]);
       }
       return true;
     });

@@ -625,6 +625,25 @@ describe('marketing database repositories', () => {
     )).map((item) => item.type)).toEqual(['suppressed_written']);
   });
 
+  it('scrubs the suppression event when the address turns out erased under the lock', async () => {
+    const repository = createSuppressionRepository(db);
+    const block: Suppression = {
+      id: 'suppression-erased-a', tenantId: 'tenant-a', email: null, emailHmac: 'email-hmac-erased-a', reason: 'erasure',
+      sourceRef: null, meta: null, createdAt: NOW, liftedAt: null, liftedBy: null,
+    };
+    expect(await repository.record('tenant-a', block)).toBe(true);
+    expect(await repository.record('tenant-a', {
+      ...block, id: 'suppression-erased-b', email: 'erased-late@example.test', reason: 'hard_bounce',
+      sourceRef: 'transactional-erased-a', meta: { recipient: 'erased-late@example.test' },
+    }, emailEventSchema.parse({
+      id: 'suppression-erased-event-a', tenantId: 'tenant-a', mailKind: 'transactional', refId: 'transactional-erased-a',
+      type: 'suppressed_written', occurredAt: NOW, meta: { reason: 'hard_bounce' }, createdAt: NOW,
+    }))).toBe(true);
+    expect(await repository.findActive('tenant-a', block.emailHmac)).toMatchObject({ id: 'suppression-erased-b', email: null, meta: null });
+    expect((await createEmailEventRepository(db).listByRef('tenant-a', 'transactional', 'transactional-erased-a'))
+      .map(({ type, meta }) => ({ type, meta }))).toEqual([{ type: 'suppressed_written', meta: {} }]);
+  });
+
   it('orders same-timestamp email events by append order', async () => {
     const repository = createEmailEventRepository(db);
     const event = (id: string, type: 'queued' | 'claimed') => emailEventSchema.parse({

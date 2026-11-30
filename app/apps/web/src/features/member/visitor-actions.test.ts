@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { visitorJoinTarget } from './visitor-actions.js';
 
 const emptyOffer = { products: [], salesLinks: [] };
-const salesLink = { variantGroup: null, variantLabel: null, coverUrl: null, id: 'l1', slug: 'bundle', heading: 'Bundle', description: '', totalCents: 100, currency: 'PLN' };
+const salesLink = { variantGroup: null, variantLabel: null, coverUrl: null, id: 'l1', slug: 'bundle', heading: 'Bundle', description: '', totalCents: 100, currency: 'PLN', soldOut: false, available: null };
 
 describe('visitorJoinTarget', () => {
   it('opens checkout for a product space tied to exactly one product', () => {

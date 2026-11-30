@@ -113,6 +113,6 @@ export const listPublicSalesLinks = async (tenantId: string, deps: SalesLinkDeps
     const link = links[index];
     if (!offer.ok || link === undefined) return [];
     const { slug, heading, description, variantGroup, variantLabel, coverUrl } = offer.value.salesLink;
-    return [{ id: link.id, slug, heading, description, variantGroup, variantLabel, coverUrl, totalCents: offer.value.totalCents, currency: offer.value.currency }];
+    return [{ id: link.id, slug, heading, description, variantGroup, variantLabel, coverUrl, totalCents: offer.value.totalCents, currency: offer.value.currency, soldOut: offer.value.soldOut, available: offer.value.available }];
   });
 };

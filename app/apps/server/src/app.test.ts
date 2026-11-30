@@ -11730,7 +11730,7 @@ it('revalidates listed sales links by revision and validity boundaries before re
   now = link.validFrom;
   const first = await requestPublicOffer(h.app, { ...headers, 'if-none-match': before.headers.get('etag') ?? '' });
   expect(first.status).toBe(200);
-  expect((await first.json()).data.salesLinks).toMatchObject([{ slug: link.slug, variantGroup: null, variantLabel: null, coverUrl: null }]);
+  expect((await first.json()).data.salesLinks).toMatchObject([{ slug: link.slug, variantGroup: null, variantLabel: null, coverUrl: null, soldOut: false, available: null }]);
   const etag = first.headers.get('etag') ?? '';
   const reads = findByIds.mock.calls.length;
   const second = await requestPublicOffer(h.app, { ...headers, 'if-none-match': etag });

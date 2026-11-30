@@ -403,6 +403,10 @@ session route then answers `sold_out` (409). The sales-link offer carries
 `available` (whole sets left) and `lines[].maxQuantity` and buys one set per
 checkout; see [Sales links: public offer](sales-links.md#public-offer).
 
+Each `salesLinks[]` entry carries `soldOut` and `available`, the number of full
+sets that can still be bought, or `null` when none of the link’s products track
+stock. Use these fields to mark sold-out or low-stock entries.
+
 To show several sales links as one catalogue entry, group `salesLinks[]` by a
 non-null `variantGroup`; links with a null group stay separate. Use each link's
 `variantLabel` for its chip and `coverUrl` for its image, and send the buyer to

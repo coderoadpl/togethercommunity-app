@@ -180,6 +180,25 @@ it('carries the personalisation setting of each offer line and parses through th
   expect(salesLinkOfferSchema.parse(result.value).lines.map((line) => line.personalization)).toEqual([personalization, null]);
 });
 
+describe('listed sales link stock', () => {
+  it.each([
+    { tracked: true, print: 7, reserved: 5, digital: 3, soldOut: false, available: 2 },
+    { tracked: true, print: 5, reserved: 0, digital: 0, soldOut: true, available: 0 },
+    { tracked: false, print: 0, reserved: 0, digital: 0, soldOut: false, available: null },
+  ])('lists stock state %j', async ({ tracked, print, reserved, digital, soldOut, available }) => {
+    const stock = createStockRepositoryFake();
+    if (tracked) {
+      stock.track('workspace', 'print', print);
+      stock.track('workspace', 'digital', digital);
+      const level = stock.levels.get('workspace', 'print');
+      if (level !== null) level.reserved = reserved;
+    }
+    const listed = { ...link, listed: true };
+    expect(await listPublicSalesLinks('workspace', { ...deps, stock: stock.repository }, [listed]))
+      .toMatchObject([{ id: link.id, soldOut, available }]);
+  });
+});
+
 describe('how many sets a buyer can take', () => {
   const offer = async (setUp: (stock: ReturnType<typeof createStockRepositoryFake>) => void) => {
     const stock = createStockRepositoryFake();

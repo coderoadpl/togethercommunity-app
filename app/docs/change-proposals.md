@@ -603,10 +603,12 @@ mutations (`setProductAccess` included), for `createSalesLink`, `updateSalesLink
 `stock`, `salesLink`, `settings`, `asset`, `deleted`, `sender`) for a direct-mode key,
 except `setProductAccess`, which no direct-mode scope grants and which answers
 such a key `403`, and `{ outcome: 'proposed', proposal }` for a propose-mode key;
-`isProposedChange(value)` narrows it. `proposeCourse` and
-`proposeCourseRename` never apply: each resolves to a `Result` whose
+`isProposedChange(value)` narrows it. `proposeCourse`, `proposeCourseRename`,
+`proposeCourseUpdate`, `proposeCourseArchive` and `proposeCourseRestore` never
+apply: each resolves to a `Result` whose
 `value` on success is `{ outcome: 'proposed', proposal, group? }`, `group`
-being the group receipt of a grouped submission; `proposeCourseRename` answers
+being the group receipt of a grouped submission; each of them but
+`proposeCourse` answers
 an id that breaks the id rule of the course read routes with a `validation`
 error and sends no request
 ([Course write routes](shop-management-keys.md#course-write-routes)). The

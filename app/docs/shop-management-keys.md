@@ -598,8 +598,9 @@ propose-mode key and an owner's approval, or in an owner's or admin's session. `
 and `withdrawProposal` reach the key's own proposals. Each of these nineteen
 writes takes, after its input and an optional `AbortSignal`, an optional third
 argument `{ groupId }` that sends the `x-proposal-group` header, and its
-proposed outcome then also carries the `group` receipt. Two more calls only
-ever propose, `proposeCourse` and `proposeCourseRename`; they take the same
+proposed outcome then also carries the `group` receipt. Five more calls only
+ever propose, `proposeCourse`, `proposeCourseRename`, `proposeCourseUpdate`,
+`proposeCourseArchive` and `proposeCourseRestore`; they take the same
 options as their last argument ([Course write routes](#course-write-routes)).
 `createProposalGroup`, `getProposalGroup` and `withdrawProposalGroup` reach
 the key's own groups.

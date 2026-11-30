@@ -6,6 +6,7 @@ import { bigint, bigserial, boolean, check, doublePrecision, foreignKey, index, 
 import { DEFAULT_LANGUAGE, DEFAULT_SHIPX_COURIER_SENDING_METHOD, DEFAULT_SHIPX_LOCKER_SENDING_METHOD, SHIPX_COURIER_SENDING_METHODS, SHIPX_LOCKER_SENDING_METHODS } from '#core/domain/index.js';
 
 import { user } from './auth-schema.js';
+import { buyerOrderReference } from './buyer-order-reference.js';
 import { organizations } from './organization-schema.js';
 
 import type {
@@ -50,7 +51,6 @@ import type {
   StorageCorsProbeResult,
   TenantDomainEventKind,
   TenantApiKeyScope,
-  ShopManagementScope,
 } from '#core/domain/index.js';
 
 export const tenants = pgTable(
@@ -1107,7 +1107,7 @@ export const shopManagementKeys = pgTable(
       .references(() => tenants.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
     keyHash: text('key_hash').notNull(),
-    scopes: jsonb('scopes').$type<ShopManagementScope[]>().notNull(),
+    scopes: jsonb('scopes').$type<string[]>().notNull(),
     mode: text('mode', { enum: ['direct', 'propose'] }).notNull().default('direct'),
     issuedByUserId: text('issued_by_user_id').notNull(),
     createdAt: text('created_at').notNull(),
@@ -1124,7 +1124,7 @@ export const shopManagementKeys = pgTable(
     check('shop_management_keys_mode_check', sql`${table.mode} IN ('direct', 'propose')`),
     check(
       'shop_management_keys_propose_scopes_check',
-      sql`${table.mode} <> 'propose' OR NOT (${table.scopes} ?| ARRAY['shop:fulfilment:write', 'shop:integrations:write'])`,
+      sql`${table.mode} <> 'propose' OR NOT (${table.scopes} ? 'shop:fulfilment:write' OR (${table.scopes} ? 'shop:integrations:read' AND ${table.scopes} ? 'shop:integrations:write'))`,
     ),
     check(
       'shop_management_keys_propose_read_scopes_check',
@@ -2005,6 +2005,9 @@ export const emailOutbox = pgTable(
   (table) => [
     index('email_outbox_dispatch_idx').on(table.status, table.nextAttemptAt),
     index('email_outbox_tenant_created_id_idx').on(table.tenantId, table.createdAt, table.id),
+    index('email_outbox_buyer_order_timeline_idx')
+      .on(table.tenantId, sql`(${buyerOrderReference(table.payload)})`, table.createdAt, table.id)
+      .where(sql`(${buyerOrderReference(table.payload)}) is not null`),
     index('email_outbox_tenant_source_app_created_id_idx')
       .on(table.tenantId, table.sourceApp, table.createdAt, table.id)
       .where(sql`${table.sourceApp} is not null`),

@@ -61,5 +61,6 @@
     "production": []
   },
   "deletionProtectedBranches": ["staging", "main"],
-  "serviceContainerStepPrefix": "Start service container"
+  "serviceContainerStepPrefix": "Start service container",
+  "advisorySteps": ["Sign in to the image registry"]
 }

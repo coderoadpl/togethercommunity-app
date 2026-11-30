@@ -5,7 +5,7 @@ import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve, extname, join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { z } from 'zod';
-import { createVisualCapture, settlePage, waitForPaint } from './visual-browser-setup.js';
+import { createVisualCapture, rasterizeFullDocument, settlePage, waitForPaint } from './visual-browser-setup.js';
 import { captureDiagnosticFields } from './storybook-capture-diagnostics.js';
 import { componentScreenNames, componentScreens, componentStoryId } from './storybook-component-screens.js';
 import { pageScreens, pageStoryId, serverHtmlScreenNames } from './storybook-page-screens.js';
@@ -113,6 +113,7 @@ try {
             await spec.settled(page);
             await waitForPaint(page);
           }
+          if (spec.fullPage) await rasterizeFullDocument(page);
         } catch (error) { failure = String(error); }
         await page.screenshot({ path: join(shots, `${file}.png`), fullPage: spec.fullPage ?? false, animations: 'disabled', caret: 'hide', scale: 'css', mask: spec.mask?.(page) ?? [] });
         const size = (await stat(join(shots, `${file}.png`))).size;

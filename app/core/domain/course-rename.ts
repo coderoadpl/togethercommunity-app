@@ -145,7 +145,7 @@ export const changeProposalRenameTarget = (item: RenameItem): RenameTarget | nul
   return typeof id === 'string' ? { kind: item.operation === 'lesson.update' ? 'lesson' : 'module', id } : null;
 };
 
-const PRODUCT_ACCESS_OPERATIONS: readonly string[] = ['product.create', 'product.set-access'];
+const PRODUCT_ACCESS_OPERATIONS: readonly string[] = ['product.create', 'product.set-access', 'product.delete-draft'];
 
 const stringsAt = (entry: Record<string, unknown>, field: string): string[] => {
   const values = entry[field];

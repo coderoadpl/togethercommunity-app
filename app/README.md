@@ -236,7 +236,7 @@ runs pull anonymously, so the quickstart smoke probe, Caddyfile test, and browse
 suites still pull images one at a time and retry on throttling and transient
 network failures.
 
-The Vitest projects currently discover <!--count:test-files-->852<!--/count-->
+The Vitest projects currently discover <!--count:test-files-->857<!--/count-->
 test files across the Node and browser suites. The separate `poc` end-to-end
 leg checks workspace isolation for staff sessions, member sessions, and shop
 keys, shop key scopes and revocation, staff refunds, and automatic sold-out refunds.

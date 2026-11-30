@@ -166,12 +166,14 @@ that finishes or reconciles an existing attempt rejects `--sending-method`
 with `409 conflict`. Omit the flag to continue the existing shipment, or
 choose a method for a new shipment after a successful discard.
 
-On rollback to the previous release, new shipments are again created without
-`sending_method` until this release is restored. The InPost account default
-applies in the meantime and may be courier pickup. Stored settings stay in the
-database and apply again after rolling forward. The new CLI and typed
-shop-management client need a server of this release for the ShipX settings
-and order shipment views because those responses gained required fields. See
+On rollback to a release that predates migration `0175_shipx_sending_method`,
+new shipments are again created without `sending_method` until a release with
+it is restored; a rollback to `6befddc8` or a later release keeps it. The
+InPost account default applies in the meantime and may be courier pickup.
+Stored settings stay in the database and apply again after rolling forward.
+The CLI and typed shop-management client from that migration on need a server
+that has it for the ShipX settings and order shipment views because those
+responses gained required fields. See
 [InPost ShipX setup](shop.md#inpost-shipx) for the API settings.
 
 In plain mode both create commands print one line on success, based on the
@@ -286,7 +288,16 @@ each catalogue or settings write scope of such a key needs its read scope
 (`shop:catalog:write` with `shop:catalog:read`, `shop:settings:write` with
 `shop:settings:read`), `shop:integrations:write` needs none and cannot be
 combined with `shop:integrations:read`, and `shop:fulfilment:write` is refused;
-`direct` is the default. `api-keys shop-management list` (the mode is its last column) and
+`direct` is the default. With `shop:courses:read` among the scopes the command prints,
+after the secret, a note on what that scope shows: the names and structure of
+every course, module and lesson of the workspace, including unpublished,
+unattached and archived ones and those of paid courses, the block types of each
+lesson and its ready attachment count; names and titles are shown exactly as
+written, and the scope has no field for lesson content, course descriptions or
+addresses and none about members or buyers; the `--scope` help says the same.
+With `--json` that note goes to standard error and standard output keeps its
+one JSON envelope.
+`api-keys shop-management list` (the mode is its last column) and
 `api-keys shop-management revoke <id>` list and revoke them; `api-keys list`,
 `create` and `revoke` handle only the other keys.
 `api-keys shop-management purge --yes` deletes every shop management key of the
@@ -294,7 +305,7 @@ workspace, revoked or not, and prints the count; it refuses without `--yes`.
 `api-keys shop-management events [--key <id>] [--cursor <event-id>] [--limit <n>]`
 lists the workspace's shop management key history (creation, revocation, purge
 and keyed mutating requests handed to a shop route handler), newest first.
-The `shop products|prices|stock|orders|settings|branding|cover|images|files|sales-links|integrations|proposals` commands use such a key from the environment
+The `shop products|prices|stock|orders|settings|branding|cover|images|files|sales-links|integrations|proposals|courses|modules|lessons` commands use such a key from the environment
 variable named by `--api-key-env` (default `TOGETHER_SHOP_KEY`) and never send
 the stored session; see the guide for the full command list. With a
 propose-mode key the catalogue, `shop settings set` and
@@ -355,6 +366,19 @@ sender fields, each with the value now and after approval and its state
 (unchanged, set, changed, removed, or replaced when the stored sender could not
 be read), in place of the sender fields of its raw effect
 ([InPost sender review](change-proposals.md#inpost-sender-review)).
+With a key holding `shop:courses:read`, in either mode,
+`shop courses list [--cursor <cursor>] [--limit <n>]`, `shop courses show <id>`,
+`shop modules list [--cursor <cursor>] [--limit <n>]`,
+`shop lessons list [--cursor <cursor>] [--limit <n>]` and `shop lessons show <id>`
+print the [course structure](shop-management-keys.md#course-structure-routes)
+of the workspace: courses with their visibility, archived state and module
+count in the list, and with the ids of their modules in display order in
+`show`; modules with their courses and the lesson ids of each chapter; and
+lessons with their preview flag, duration, block types and ready attachment
+count. In text output a list prints `next: --cursor <cursor>` when another page
+follows, and stored names and ids are printed with control, direction and line
+separator characters shown as escapes; with `--json` each prints one envelope
+whose field values, `nextCursor` included, are those of the answer, unchanged.
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,

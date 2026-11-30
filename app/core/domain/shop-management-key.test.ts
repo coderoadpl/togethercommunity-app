@@ -5,6 +5,7 @@ import {
   createShopManagementKeyInputSchema,
   isKnownShopManagementScope,
   issuableShopManagementKeySchema,
+  SHOP_COURSES_READ_DISCLOSURE,
   SHOP_MANAGEMENT_SCOPES_REFUSED_IN_PROPOSE_MODE,
   shopManagementCapabilities,
   shopManagementKeySchema,
@@ -172,6 +173,14 @@ describe('shop management capabilities', () => {
     expect(shop('shop:settings:write')).toEqual(['tenant:settings:write']);
     expect(shop('shop:integrations:read')).toEqual(['tenant:secret:read']);
     expect(shop('shop:integrations:write')).toEqual(['tenant:secret:write']);
+    expect(shop('shop:courses:read')).toEqual(['course:catalog:read']);
+  });
+
+  it('never grants the staff course capabilities through any shop scope', () => {
+    for (const mode of ['direct', 'propose'] as const) {
+      const all = shopManagementCapabilities([...shopManagementScopeSchema.options], mode);
+      expect(all.filter((capability) => capability.startsWith('course:') && capability !== 'course:catalog:read')).toEqual([]);
+    }
   });
 
   it('never grants key administration through any shop scope', () => {
@@ -218,6 +227,10 @@ describe('propose-mode shop management capabilities', () => {
     expect(shopManagementCapabilities(['shop:integrations:write'], 'direct')).toEqual(['tenant:secret:write']);
   });
 
+  it('grants the course structure read in propose mode as in direct mode', () => {
+    expect(shop('shop:courses:read')).toEqual(['course:catalog:read', 'proposal:own:manage']);
+  });
+
   it('holds no live write capability for any combination of scopes', () => {
     const all = shopManagementCapabilities([...shopManagementScopeSchema.options], 'propose');
     expect(directWriteCapabilities.length).toBeGreaterThan(0);
@@ -232,6 +245,27 @@ describe('propose-mode shop management capabilities', () => {
     const owner = capabilitiesForPrincipal('owner');
     const all = shopManagementCapabilities([...shopManagementScopeSchema.options], 'propose');
     expect(all.filter((capability) => !owner.includes(capability))).toEqual([]);
+  });
+});
+
+describe('the course structure read scope', () => {
+  it.each(['direct', 'propose'] as const)('is issued to a %s-mode key alone and beside other scopes', (mode) => {
+    for (const scopes of [['shop:courses:read'], ['shop:catalog:read', 'shop:catalog:write', 'shop:courses:read']]) {
+      const parsed = createShopManagementKeyInputSchema.safeParse({ name: 'Courses', scopes, expiresAt: EXPIRY, mode });
+      expect(parsed.success, scopes.join(',')).toBe(true);
+    }
+    expect(isKnownShopManagementScope('shop:courses:read')).toBe(true);
+  });
+
+  it('states what it shows and what it never shows', () => {
+    expect(SHOP_COURSES_READ_DISCLOSURE).toContain('every course, module and lesson of this workspace');
+    expect(SHOP_COURSES_READ_DISCLOSURE).toContain('unpublished, unattached and archived');
+    expect(SHOP_COURSES_READ_DISCLOSURE).toContain('paid courses');
+    expect(SHOP_COURSES_READ_DISCLOSURE).toContain('which block types each lesson holds');
+    expect(SHOP_COURSES_READ_DISCLOSURE).toContain('how many ready attachments it has');
+    expect(SHOP_COURSES_READ_DISCLOSURE).toContain('names and titles are shown exactly as written');
+    expect(SHOP_COURSES_READ_DISCLOSURE).toContain('no field for lesson content, course descriptions or addresses and none about members or buyers');
+    expect(SHOP_COURSES_READ_DISCLOSURE).not.toContain('no addresses');
   });
 });
 

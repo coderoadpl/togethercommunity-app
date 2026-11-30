@@ -40,6 +40,8 @@ import { SHOP_ASSETS_ROUTES, shopAssetsContracts } from '#core/contract/index.js
 import { SHOP_DOWNLOAD_ROUTES, shopDownloadContracts } from '#core/contract/index.js';
 import { SHOP_SETTINGS_ROUTES, shopSettingsContracts } from '#core/contract/index.js';
 import { SHOP_INTEGRATION_ROUTES, shopIntegrationContracts } from '#core/contract/index.js';
+import { SHOP_COURSE_ROUTES, shopCourseContracts } from '#core/contract/index.js';
+import type { ShopCourseCatalogListQuery } from '#core/domain/index.js';
 import {
   changeProposalApproveOutputSchema,
   changeProposalGroupOutputSchema,
@@ -3289,6 +3291,7 @@ export const createShopManagementClient = (shopOptions: ShopManagementClientOpti
     ...shopDownloadMethods(options),
     ...shopIntegrationMethods(options),
     ...shopProposalMethods(options),
+    ...shopCourseMethods(options),
   };
 };
 
@@ -3454,6 +3457,24 @@ const shopDownloadMethods = (options: ApiClientOptions) => {
       request(options, routes.replaceProductDownload.method, routes.replaceProductDownload.path, proposable.replaceProductDownload, input, signal, proposalHeaders(proposal)),
     removeProductDownload: (input: ShopDownloadInput<'removeProductDownload'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
       request(options, routes.removeProductDownload.method, routes.removeProductDownload.path, proposable.removeProductDownload, input, signal, proposalHeaders(proposal)),
+  };
+};
+
+const shopCourseMethods = (options: ApiClientOptions) => {
+  const routes = SHOP_COURSE_ROUTES;
+  const contracts = shopCourseContracts;
+  const idPath = (path: string, id: string): string => path.replace(':id', encodeURIComponent(id));
+  return {
+    listCourses: (input: ShopCourseCatalogListQuery = {}, signal?: AbortSignal) =>
+      request(options, routes.listCourses.method, withQuery(routes.listCourses.path, input), contracts.listCourses.output, undefined, signal),
+    getCourse: (id: string, signal?: AbortSignal) =>
+      request(options, routes.getCourse.method, idPath(routes.getCourse.path, id), contracts.getCourse.output, undefined, signal),
+    listModules: (input: ShopCourseCatalogListQuery = {}, signal?: AbortSignal) =>
+      request(options, routes.listModules.method, withQuery(routes.listModules.path, input), contracts.listModules.output, undefined, signal),
+    listLessons: (input: ShopCourseCatalogListQuery = {}, signal?: AbortSignal) =>
+      request(options, routes.listLessons.method, withQuery(routes.listLessons.path, input), contracts.listLessons.output, undefined, signal),
+    getLesson: (id: string, signal?: AbortSignal) =>
+      request(options, routes.getLesson.method, idPath(routes.getLesson.path, id), contracts.getLesson.output, undefined, signal),
   };
 };
 

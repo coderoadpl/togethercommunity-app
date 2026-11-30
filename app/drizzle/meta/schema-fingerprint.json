@@ -1,6 +1,6 @@
 {
-  "hash": "8f986e05eaaaafc6e3fbec80f4e01c4b78f241b277f1fee572988809730fb88b",
-  "shortId": "8f986e05eaaa",
+  "hash": "f1336b0596f900fe910e382b2d4511d43ccdfab9835bda1bafd31b4059f00e8c",
+  "shortId": "f1336b0596f9",
   "schema": {
     "constraints": [
       {
@@ -267,6 +267,11 @@
         "definition": "CHECK (((value >= 0) AND ((kind <> 'percent'::text) OR (value <= 100))))",
         "name": "coupons_value_check",
         "table": "coupons"
+      },
+      {
+        "definition": "CHECK (((variant_group IS NULL) = (variant_label IS NULL)))",
+        "name": "sales_links_variant_pair_check",
+        "table": "sales_links"
       },
       {
         "definition": "CHECK (((vat_rate IS NULL) OR (vat_rate = ANY (ARRAY['5'::jsonb, '8'::jsonb, '23'::jsonb, '\"exempt\"'::jsonb]))))",
@@ -11372,6 +11377,14 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "cover_url",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "created_at",
             "notNull": true,
             "type": "timestamp with time zone"
@@ -11479,6 +11492,22 @@
             "name": "valid_to",
             "notNull": false,
             "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "variant_group",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "variant_label",
+            "notNull": false,
+            "type": "text"
           }
         ],
         "name": "sales_links"

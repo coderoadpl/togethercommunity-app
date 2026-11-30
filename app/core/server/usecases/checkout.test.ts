@@ -548,7 +548,7 @@ const bundleCheckout = () => {
   const link = {
     id: 'link-1', tenantId: tenant.id, slug: 'collection', title: 'Collection', heading: 'Collection',
     description: '', productIds: products.map((item) => item.id), active: true, listed: false,
-    validFrom: null, validTo: null, createdAt: product.createdAt, updatedAt: product.createdAt, revision: 1,
+    validFrom: null, validTo: null, variantGroup: null, variantLabel: null, coverUrl: null, createdAt: product.createdAt, updatedAt: product.createdAt, revision: 1,
   };
   const snapshots: CheckoutSnapshot[] = [];
   const calls: Parameters<PaymentProvider['createCheckoutSession']>[0][] = [];

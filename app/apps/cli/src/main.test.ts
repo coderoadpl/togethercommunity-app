@@ -720,12 +720,16 @@ describe('sales-link checkout CLI', () => {
   });
 });
 
-it('updates a sales link with a cancel return address from JSON', async () => {
+it.each([
+  {},
+  { variantGroup: 'volumes', variantLabel: 'Volume 1', coverUrl: 'https://images.example.test/volume-1.png' },
+  { variantGroup: null, variantLabel: null, coverUrl: null },
+])('updates a sales link with a cancel return address and optional variant metadata from JSON: %j', async (presentation) => {
   const input = {
     id: 'link-1', expectedRevision: 1, slug: 'offer-one', title: 'Offer',
     heading: 'One offer', description: '', productIds: ['product-1'], active: false,
     listed: false, validFrom: null, validTo: null,
-    cancelReturnUrl: 'https://sales.example.test/offer#details',
+    cancelReturnUrl: 'https://sales.example.test/offer#details', ...presentation,
   };
   await run('--json', 'sales-link', 'update', 'link-1', '--input', JSON.stringify(input));
   expect(h.updateSalesLink).toHaveBeenCalledExactlyOnceWith(input);
@@ -738,6 +742,7 @@ it.each([['activate', true], ['deactivate', false]] as const)('%s resends every 
     id: 'link-1', slug: 'offer-one', title: 'Offer', heading: 'One offer', description: '<p>Two products</p>',
     productIds: ['product-1', 'product-2'], listed: true, validFrom: '2026-11-01T10:00:00.000Z', validTo: '2026-12-01T10:00:00.000Z',
     cancelReturnUrl: 'https://togethercommunity.app/offer',
+    variantGroup: 'volumes', variantLabel: 'Volume 1', coverUrl: '/api/public/assets/product-cover/volume-1.png',
   };
   h.getSalesLink.mockResolvedValue(ok({ salesLink: {
     ...editable, active: !active, tenantId: 't1', revision: 4, createdAt: '2026-10-01T10:00:00.000Z', updatedAt: '2026-10-02T10:00:00.000Z',

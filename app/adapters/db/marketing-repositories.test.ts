@@ -464,7 +464,7 @@ describe('marketing database repositories', () => {
     )).resolves.toEqual([]);
     const cutoff = consentEvidenceRetentionCutoff('1998-12-31T23:00:00.000Z');
     await expect(repository.listExpiredTenantIds(cutoff)).resolves.toEqual(['retention-a', 'retention-b']);
-    const purgeOptions = { batchSize: 1, deadlineMs: Date.now() + 60_000 };
+    const purgeOptions = { batchSize: 1, deadlineMs: Date.now() + 60_000, now: NOW };
     await expect(repository.purgeExpired('retention-a', cutoff, purgeOptions)).resolves.toBe(2);
     await expect(repository.purgeExpired('retention-a', cutoff, purgeOptions)).resolves.toBe(0);
     await expect(repository.listExpiredTenantIds(cutoff)).resolves.toEqual(['retention-b']);
@@ -502,6 +502,7 @@ describe('marketing database repositories', () => {
       tenantId,
       '1993-01-01T00:00:00.000Z',
       [consent.definitionId],
+      NOW,
     )).resolves.toBe(1);
     await expect(repository.findById(tenantId, consent.id)).resolves.toBeNull();
     await expect(db.select({ consentRowId: campaignSends.consentRowId }).from(campaignSends)

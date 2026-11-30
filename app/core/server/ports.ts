@@ -2423,7 +2423,7 @@ export interface MarketingConsentRepository {
   listByEmail(tenantId: string, email: string, definitionId?: string): Promise<MarketingConsent[]>;
   latestByEmail(tenantId: string, email: string, definitionId: string): Promise<MarketingConsent | null>;
   findById(tenantId: string, consentId: string): Promise<MarketingConsent | null>;
-  purgeStalePending(tenantId: string, olderThan: string, doubleOptInDefinitionIds: string[]): Promise<number>;
+  purgeStalePending(tenantId: string, olderThan: string, doubleOptInDefinitionIds: string[], now: string): Promise<number>;
 }
 
 export interface ConsentEvidenceRetentionRepository {
@@ -2431,7 +2431,7 @@ export interface ConsentEvidenceRetentionRepository {
   purgeExpired(
     tenantId: string,
     retentionStartedBefore: string,
-    options: { batchSize: number; deadlineMs: number },
+    options: { batchSize: number; deadlineMs: number; now: string },
   ): Promise<number>;
 }
 

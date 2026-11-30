@@ -3303,6 +3303,31 @@ describe('auth email ownership', () => {
     expect(rows[0]?.ownerRecordedAt).not.toBeNull();
   });
 
+  it('records and delivers a magic-link email without an owner when the owner lookup fails', async () => {
+    const fixture = buildAuth();
+    const email = `owner-lookup-failed-${crypto.randomUUID()}@together.dev`;
+    const tenantId = await createTenant(fixture.db, 'owner-lookup-failed');
+    await fixture.db.execute(sql`ALTER TABLE "user" RENAME TO user_lookup_failed`);
+    try {
+      await fixture.authPort.requestMagicLink({
+        email,
+        callbackURL: 'http://studio.localhost:48730/my',
+        tenantId,
+        tenantName: 'Studio',
+        language: 'en',
+        baseUrl: 'http://studio.localhost:48730',
+      });
+      await fixture.auth.flushAuthEmails();
+    } finally {
+      await fixture.db.execute(sql`ALTER TABLE user_lookup_failed RENAME TO "user"`);
+    }
+
+    expect(await authRows(fixture.db, tenantId, normalizeEmail(email))).toEqual([
+      expect.objectContaining({ kind: 'auth-magic-link', ownerMemberId: null, ownerContactId: null }),
+    ]);
+    expect(await fixture.magicLinks.findByEmail(normalizeEmail(email))).not.toBeNull();
+  });
+
   it('records no owner for a user who is a member only of another workspace', async () => {
     const fixture = buildAuth();
     const email = `owner-other-${crypto.randomUUID()}@together.dev`;

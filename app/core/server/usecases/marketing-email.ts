@@ -1723,7 +1723,7 @@ export const runMarketingRetentionJobs = async (
   if (!tenantId.ok) return tenantId;
   const definitions = await deps.definitions.list(tenantId.value);
   const doubleOptInDefinitionIds = definitions.filter((definition) => definition.doubleOptIn).map((definition) => definition.id);
-  const pendingConsentsPurged = await deps.consents.purgeStalePending(tenantId.value, input.pendingOlderThan, doubleOptInDefinitionIds);
+  const pendingConsentsPurged = await deps.consents.purgeStalePending(tenantId.value, input.pendingOlderThan, doubleOptInDefinitionIds, deps.clock.nowIso());
   const renderedBodiesPurged = await deps.sends.ageOutRenderedBodies(tenantId.value, input.renderedBodiesOlderThan, deps.clock.nowIso());
   await deps.marketingOutbox?.purge(tenantId.value, input.renderedBodiesOlderThan, deps.clock.nowIso());
   await deps.snsInbox?.purge(tenantId.value, input.rawSnsInboxOlderThan);

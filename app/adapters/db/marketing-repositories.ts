@@ -155,7 +155,7 @@ export const createMarketingConsentRepository = (db: Db): MarketingConsentReposi
     const [row] = await db.select().from(marketingConsents).where(and(eq(marketingConsents.tenantId, tenantId), eq(marketingConsents.id, consentId))).limit(1);
     return row === undefined ? null : parseConsent(row);
   },
-  purgeStalePending: async (tenantId, olderThan, definitionIds) => {
+  purgeStalePending: async (tenantId, olderThan, definitionIds, now) => {
     if (definitionIds.length === 0) return 0;
     return db.transaction(async (tx) => {
       await lockEmailEventErasure(tx, tenantId);
@@ -168,7 +168,7 @@ export const createMarketingConsentRepository = (db: Db): MarketingConsentReposi
       )).for('update');
       const ids = batch.map(({ id }) => id);
       if (ids.length === 0) return 0;
-      await persistErasedConsentSendRedactions(tx, tenantId, ids, new Date().toISOString());
+      await persistErasedConsentSendRedactions(tx, tenantId, ids, now);
       const deleted = await tx.delete(marketingConsents).where(and(
         eq(marketingConsents.tenantId, tenantId), sql`${marketingConsents.id} = any(${sql.param(ids)}::text[])`,
       )).returning({ id: marketingConsents.id });

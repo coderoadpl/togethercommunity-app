@@ -1265,8 +1265,15 @@
     {
       "idx": 180,
       "version": "7",
-      "when": 1795906573751,
-      "tag": "0180_send_ownership",
+      "when": 1796058224495,
+      "tag": "0180_sales_link_variants",
+      "breakpoints": true
+    },
+    {
+      "idx": 181,
+      "version": "7",
+      "when": 1796058284495,
+      "tag": "0181_send_ownership",
       "breakpoints": true
     }
   ]

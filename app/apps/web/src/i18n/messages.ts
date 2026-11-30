@@ -102,6 +102,10 @@ export interface Messages {
     internalTitle: string;
     publicHeading: string;
     slug: string;
+    variantGroup: string;
+    variantLabel: string;
+    variantHelp: string;
+    coverUrl: string;
     description: string;
     products: string;
     addProduct: string;

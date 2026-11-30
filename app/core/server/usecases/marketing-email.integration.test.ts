@@ -1304,7 +1304,7 @@ describe('marketing e-mail use-case integration', () => {
 
     await runMarketingRetentionJobs(ctx, boundaries, { ...deps, idempotency });
 
-    expect(pending).toHaveBeenCalledWith('tenant-1', boundaries.pendingOlderThan, [definition.id]);
+    expect(pending).toHaveBeenCalledWith('tenant-1', boundaries.pendingOlderThan, [definition.id], NOW);
     expect(rendered).toHaveBeenCalledWith('tenant-1', boundaries.renderedBodiesOlderThan, NOW);
     expect(outbox).toHaveBeenCalledWith('tenant-1', boundaries.renderedBodiesOlderThan, NOW);
     expect(inbox).toHaveBeenCalledWith('tenant-1', boundaries.rawSnsInboxOlderThan);

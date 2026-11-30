@@ -807,8 +807,12 @@ Creation file example (replace the product id with a product of the workspace):
 }
 ```
 
-For updates, include all editable fields and `expectedRevision` (for example,
-`1` after creation). The CLI inserts `id` from its argument; if the file also
+For updates, include `expectedRevision` (for example, `1` after creation) and
+send the ordinary editable fields as before. Omitting `variantGroup`,
+`variantLabel`, or `coverUrl` keeps its current value; `null` clears it. A sales
+link must have both a group and a label or neither. For examples and the
+public payload, see [Catalogue variants](sales-links.md#catalogue-variants).
+The CLI inserts `id` from its argument; if the file also
 contains `id`, it must match. It never fetches or invents a revision. Both JSON
 commands accept `--json-file -` for stdin. As with the other shop commands,
 `--api-key-env <name>` selects the environment variable holding the key; a

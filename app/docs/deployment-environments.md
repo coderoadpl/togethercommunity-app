@@ -176,6 +176,12 @@ local benchmark was about 2.4 seconds per million rows for the index build
 alone. Allow time for lock acquisition, commit, and write traffic to catch up.
 The index is additive and remains after an application rollback.
 
+### Sales-link catalogue metadata
+
+Migration `0180_sales_link_variants` adds nullable metadata columns. On an
+application rollback, leave the columns and their pair constraint in place;
+older releases omit them when writing sales links, so existing values survive.
+
 ### Upgrade from the drizzle schema
 
 Earlier releases kept the journal in `drizzle.__drizzle_migrations`. On such a

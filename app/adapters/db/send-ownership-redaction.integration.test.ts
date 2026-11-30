@@ -190,7 +190,7 @@ it('keeps a new and a legacy consent-only send masked when its evidence expires'
   expect(before).toMatchObject([{ redactedAt: expect.any(String), ownerMemberId: null, ownerContactId: null }]);
   await fixture.db.update(marketingConsents).set({ retentionStartedAt: '2000-01-01T00:00:00.000Z' }).where(eq(marketingConsents.id, consent.id));
   expect(await createConsentEvidenceRetentionRepository(fixture.db).purgeExpired(tenantId, '2001-01-01T00:00:00.000Z', {
-    batchSize: 10, deadlineMs: Date.now() + 10000,
+    batchSize: 10, deadlineMs: Date.now() + 10000, now: new Date().toISOString(),
   })).toBe(1);
   expect(await fixture.deps.consents.findById(tenantId, consent.id)).toBeNull();
   for (const id of ids) {
@@ -254,7 +254,7 @@ it('keeps the confirmed recipient subject when another member supplies the erase
   await expectSubjects();
   await db.update(marketingConsents).set({ retentionStartedAt: '2000-01-01T00:00:00.000Z' }).where(eq(marketingConsents.id, consent.id));
   expect(await createConsentEvidenceRetentionRepository(db).purgeExpired(tenantId, '2001-01-01T00:00:00.000Z', {
-    batchSize: 10, deadlineMs: Date.now() + 10000,
+    batchSize: 10, deadlineMs: Date.now() + 10000, now: new Date().toISOString(),
   })).toBe(1);
   await expectSubjects();
 });

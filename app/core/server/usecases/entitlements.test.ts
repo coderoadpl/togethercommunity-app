@@ -1125,9 +1125,9 @@ describe('lessons and modules a proposal creates in a new course', () => {
   const active = [grant('g1', 'p-course', '1998-05-01T00:00:00.000Z', '1998-07-01T00:00:00.000Z')];
   const built = deps(active, [pCourse], [c1, created], [m1, m2, newModule], [], [...lessons, placed, unplaced]);
   const before = deps(active, [pCourse]);
-  const staffMember = ctx({ staffRole: 'admin', tenantAccess: 'staff', memberId: 'mem1' });
 
-  it('lets an identity with a staff role and a member id open both new lessons at once, placed or not', async () => {
+  it.each(['owner', 'admin'] as const)('lets the %s with a member id open both new lessons at once, placed or not', async (staffRole) => {
+    const staffMember = ctx({ staffRole, tenantAccess: 'staff', memberId: 'mem1' });
     expect(await isLessonAccessible(staffMember, placed.id, built)).toEqual({ ok: true, value: undefined });
     expect(await isLessonAccessible(staffMember, unplaced.id, built)).toEqual({ ok: true, value: undefined });
   });

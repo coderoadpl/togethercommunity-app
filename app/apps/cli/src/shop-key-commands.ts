@@ -1068,7 +1068,8 @@ export const registerShopKeyCommands = (
     .option('--prefix <prefix>', 'shown before the title as "<prefix> - <title>", one line')
     .requiredOption('--chapters-file <path>', 'JSON array of chapters in order, each {"name": "...", "lessons": ["$proposal:<proposal id>", ...]} with its lessons in order, or - for stdin'))
     .action(run(z.tuple([keyOnlySchema.extend({ course: z.string(), title: z.string(), prefix: z.string().optional(), chaptersFile: z.string().min(1) })]), async (client, [options], proposal) => {
-      if (proposal.groupId === undefined) return err(validation(MODULE_CREATE_NEEDS_GROUP));
+      const { groupId } = proposal;
+      if (groupId === undefined) return err(validation(MODULE_CREATE_NEEDS_GROUP));
       const chapters = await moduleChaptersInput(options.chaptersFile);
       if (!chapters.ok) return chapters;
       const input = contractInput(shopCourseContracts.createModule.input, {
@@ -1077,7 +1078,7 @@ export const registerShopKeyCommands = (
         ...(options.prefix === undefined ? {} : { prefix: options.prefix }),
         chapters: chapters.value,
       }, 'Invalid module');
-      return input.ok ? client.proposeModule(input.value, undefined, proposal) : input;
+      return input.ok ? client.proposeModule(input.value, undefined, { groupId }) : input;
     }, proposedLines));
   keyed(withPaging(modules.command('list').description('List modules in creation order with their chapters and lesson ids')))
     .action(run(z.tuple([catalogListSchema]), (client, [options]) => {

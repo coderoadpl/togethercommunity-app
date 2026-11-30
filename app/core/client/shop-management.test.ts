@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 import { SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_COURSE_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
 
@@ -664,5 +664,6 @@ describe('shop management client course structure calls', () => {
       { url: 'https://platform.example.test/api/m2m/shop/lessons', body: JSON.stringify({ name: 'Clay' }), group: 'group-1' },
       { url: 'https://platform.example.test/api/m2m/shop/modules', body: JSON.stringify(module), group: 'group-1' },
     ]);
+    expectTypeOf(client.proposeModule).parameter(2).toEqualTypeOf<{ groupId: string }>();
   });
 });

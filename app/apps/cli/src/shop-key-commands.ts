@@ -1114,11 +1114,16 @@ export const registerShopKeyCommands = (
       return input.ok ? client.proposeModule(input.value, undefined, { groupId }) : input;
     }, proposedLines));
   const renameNote = 'refused when nothing would change; a key learns only that the id exists in its workspace and whether a proposed value equals the stored one';
-  proposableKeyed(modules.command('rename <id>').description(`Propose a new title, a new prefix or the removal of the prefix of a module; once the owner approves, members, staff and the product access review see the new name wherever the module is shown (${renameNote}; ${courseWriteNote})`)
+  const moduleRename = proposableKeyed(modules.command('rename <id>').description(`Propose a new title, a new prefix or the removal of the prefix of a module; once the owner approves, members, staff and the product access review see the new name wherever the module is shown (${renameNote}; ${courseWriteNote})`)
     .option('--title <title>', 'the new module title, one line')
     .option('--prefix <prefix>', 'the new prefix shown before the title as "<prefix> - <title>", one line')
-    .option('--no-prefix', 'remove the prefix'))
-    .action(run(z.tuple([shopCourseCatalogIdSchema, keyOnlySchema.extend({ title: z.string().optional(), prefix: z.union([z.string(), z.literal(false)]).optional() })]), (client, [id, options], proposal) => {
+    .option('--no-prefix', 'remove the prefix'));
+  // Both flags write the same option value, so the later one would silently win.
+  moduleRename.on('option:prefix', () => moduleRename.setOptionValue('prefixSet', true));
+  moduleRename.on('option:no-prefix', () => moduleRename.setOptionValue('prefixRemoved', true));
+  moduleRename
+    .action(run(z.tuple([shopCourseCatalogIdSchema, keyOnlySchema.extend({ title: z.string().optional(), prefix: z.union([z.string(), z.literal(false)]).optional(), prefixSet: z.literal(true).optional(), prefixRemoved: z.literal(true).optional() })]), (client, [id, options], proposal) => {
+      if (options.prefixSet === true && options.prefixRemoved === true) return err(validation('Pass either --prefix <prefix> or --no-prefix, not both'));
       const input = contractInput(shopCourseContracts.renameModule.input, {
         ...(options.title === undefined ? {} : { title: options.title }),
         ...(options.prefix === undefined ? {} : { prefix: options.prefix === false ? null : options.prefix }),

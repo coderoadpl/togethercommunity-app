@@ -1925,9 +1925,23 @@ describe('shop lesson and module proposal CLI', () => {
     ['a module rename that names nothing', ['shop', 'modules', 'rename', 'module-1']],
     ['a module title with a control character', ['shop', 'modules', 'rename', 'module-1', '--title', 'Firing\u0007']],
     ['a module prefix over the limit', ['shop', 'modules', 'rename', 'module-1', '--prefix', 'p'.repeat(101)]],
+    ['an empty module prefix', ['shop', 'modules', 'rename', 'module-1', '--prefix', '']],
+    ['a whitespace-only module prefix', ['shop', 'modules', 'rename', 'module-1', '--prefix', '   ']],
   ])('refuses %s before any request', async (_label, args) => {
     await run(...args);
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['a prefix before its removal', ['--prefix', 'Part 2', '--no-prefix']],
+    ['a removal before a prefix', ['--no-prefix', '--prefix', 'Part 2']],
+    ['a title, a prefix and a removal', ['--title', 'Firing', '--prefix', 'Part 2', '--no-prefix']],
+    ['a title, a removal and a prefix', ['--title', 'Firing', '--no-prefix', '--prefix', 'Part 2']],
+  ])('refuses %s of a module before any request', async (_label, flags) => {
+    await run('shop', 'modules', 'rename', 'module-1', ...flags);
+    expect(soleJson()).toEqual({ ok: false, error: { code: 'validation', message: 'Pass either --prefix <prefix> or --no-prefix, not both' } });
     expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
     expect(calls).toEqual([]);
   });

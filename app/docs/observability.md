@@ -323,22 +323,23 @@ after it is promoted to `main`. A manual run uses the file on the ref it is
 dispatched from, so dispatch manual probes from `staging`.
 
 A push arrives before the deployment it will produce, so the job first waits for
-the host to serve the pushed commit: it polls `/api/health` with the bypass
-header every 20 seconds for up to 15 minutes until `data.sha` equals the
-expected commit. A host still serving the previous commit is a build in flight,
-not a regression, so those attempts only wait. When the 15 minutes pass without
-a match, the job fails on `deployment-alias` and reports the commit it observed
-without running the smoke. Once the monitor and that check have both been green,
-a stale alias can page on a state change if `STAGING_SMS_ALERTS` is `true`. A
-scheduled run or a manual run with an empty `expected_sha` smokes whatever the
-host serves.
+the host to serve the pushed commit. It makes up to 45 requests to `/api/health`
+with the bypass header, stopping when `data.sha` equals the expected commit.
+Each request can take up to 15 seconds, and the job pauses for 20 seconds after
+each unsuccessful attempt, including the last. A host still serving the previous
+commit is a build in flight, not a regression, so those attempts only wait. If
+none of the attempts matches, the job fails on `deployment-alias` and reports
+the commit it observed without running the smoke. Once the monitor and that
+check have both been green, a stale alias can page on a state change if
+`STAGING_SMS_ALERTS` is `true`. A scheduled run or a manual run with an empty
+`expected_sha` smokes whatever the host serves.
 
 All runs share one concurrency group, so only one measures staging at a time.
 A push to `staging` or a re-run of a push run cancels a smoke run in progress,
-while a scheduled or manual run waits without cancelling it. A scheduled or
-manual run can replace a push run that is still pending while its predecessor
-stops; the promotion guard rejects the cancelled run, so re-run the push run
-as described in [Promotion Guard](promotion.md#promotion-guard).
+while a scheduled or manual run waits without cancelling it. If a push run is
+still pending while its predecessor stops, queuing a scheduled or manual run
+cancels the pending push run. The promotion guard rejects the cancelled run,
+so re-run the push run. See [Promotion Guard](promotion.md#promotion-guard).
 
 Checks, in order:
 
@@ -376,10 +377,15 @@ smoke prints `smoke:staging: unpinned=true` when the missing pin is its only
 failure, and the workflow turns that into a green run carrying the observed
 fingerprint as a `::notice::`, in the job summary and with the steps that pin it.
 The owner therefore pins it once from a passing run instead of reading it out of
-the database, and an unset variable — a configuration chore, not an incident —
-neither pages nor leaves the branch red. Once the variable is set every mismatch
-fails and pages. A fingerprint matching production pages either way, pin or no
-pin.
+the database. A missing pin alone sends no failure SMS. If an earlier incident
+is still open, the alert gate can send a recovery SMS when `STAGING_SMS_ALERTS`
+is `true`.
+
+Once the variable is set, any mismatch fails `database-fingerprint`. A
+fingerprint matching production fails the check even without a pin. For a
+mismatch to be included in a failure SMS, the monitor and check must be armed,
+the alert gate must detect a change in the pageable failing set, and
+`STAGING_SMS_ALERTS` must be `true`.
 
 ### Secrets after a database branch reset
 
@@ -458,7 +464,7 @@ deployment without deployment protection.
 | --- | --- | --- |
 | `VERCEL_AUTOMATION_BYPASS_SECRET` | secret | Bypasses staging deployment protection. If absent, any run targeting `STAGING_HOST_URL` fails without measuring it. Only a manual dispatch may skip the smoke when the target is another host; no run sends the secret there. |
 | `PRODUCTION_DATABASE_FINGERPRINT` | variable | The fingerprint staging must **not** answer with. Unset → the workflow falls back to the recorded production value. |
-| `STAGING_DATABASE_FINGERPRINT` | variable | The fingerprint staging must answer with. If the missing pin is the only failure, the run passes and prints the value to pin without sending an SMS. |
+| `STAGING_DATABASE_FINGERPRINT` | variable | The fingerprint staging must answer with. If the missing pin is the only failure, the run passes and prints the value to pin. It sends no failure SMS but can send a recovery SMS for an open incident if `STAGING_SMS_ALERTS` is `true`. |
 | `STAGING_HOST` | variable | Host the smoke targets, without a scheme. Unset → `acme.staging.togethercommunity.app`. |
 | `OPERATOR_SECRET_STAGING` | secret | The staging deployment's `OPERATOR_SECRET`, used to sanitize secrets and read redacted auth-mail evidence. Falls back to the deprecated `STAGING_OPERATOR_SECRET` repository secret. Unset → the sanitize and the `auth-mail-serverless` check are skipped with a notice, the remaining checks still run. |
 

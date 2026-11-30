@@ -486,10 +486,10 @@ checks pass, so the workflow as a whole is not read-only.
 The `staging-smoke` workflow runs `smoke:staging` on pushes to `staging`, on a
 daily schedule, and on manual dispatch. Push runs wait for the pushed SHA;
 scheduled runs and manual dispatch without an expected SHA probe the current
-alias. Missing deployment-protection bypass credentials skip the staging
-probe. These are automated post-deployment monitors that do not block a
-deployment; they are not substitutes for the owner-approved promotion or its
-retained manual SHA attestation.
+alias. A missing deployment-protection bypass secret fails a run that targets
+the staging host without measuring it. These are automated post-deployment
+monitors that do not block a deployment; they are not substitutes for the
+owner-approved promotion or its retained manual SHA attestation.
 
 A read-only GitHub API reading of the live repository rulesets on 2026-11-12
 showed that `main-protection` (20889929) and `staging-gates` (20889930) are

@@ -35,6 +35,7 @@ const checklist = (readiness: OperatorTenantReadiness): string => [
 ].join('\n');
 
 const backfillOptionsSchema = z.object({ tenant: z.string().optional(), apply: z.boolean().default(false) });
+const MAX_BACKFILL_CHUNKS = 10_000;
 
 const backfillAddresses = async (
   api: OperatorCliContext['api'], input: ErasureBackfillInput, secret: string,
@@ -51,7 +52,7 @@ const backfillAddresses = async (
     }
   };
   let current = input;
-  for (;;) {
+  for (let index = 0; index < MAX_BACKFILL_CHUNKS; index += 1) {
     let result = await read(current);
     if (!result.ok && (result.error.code === 'internal' || result.error.code === 'unavailable')) result = await read(current);
     if (!result.ok) return result;
@@ -62,8 +63,10 @@ const backfillAddresses = async (
       const parsed = erasureBackfillSummarySchema.safeParse(summary);
       return parsed.success ? ok(parsed.data) : err(internal('Invalid backfill summary'));
     }
+    if (data.cursor === current.cursor) break;
     current = { ...input, cursor: data.cursor };
   }
+  return err(internal('Backfill did not finish'));
 };
 
 const emitBackfill = (result: Result<ErasureBackfillSummary, AppError>, json: boolean): void =>

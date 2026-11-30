@@ -165,8 +165,13 @@ describe('durable SNS inbox', () => {
     const message = JSON.stringify({ eventType: 'Delivery', mail: { messageId: 'ses-1', destination: [address] },
       delivery: { timestamp: DELIVERY_NOW, recipients: [address] } });
     expect((await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(), { envelope: { ...input.envelope, message } }, deps)).ok).toBe(true);
-    await db.insert(marketingContacts).values({ id: 'legacy-contact', tenantId: workspaceId, email: 'deleted-legacy@anonymized.invalid',
-      emailHmac: deps.hmac.compute(workspaceId, address), source: 'import', createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+    const keySample = 'key-sample@example.test';
+    await db.insert(marketingContacts).values([
+      { id: 'legacy-contact', tenantId: workspaceId, email: 'deleted-legacy@anonymized.invalid',
+        emailHmac: deps.hmac.compute(workspaceId, address), source: 'import', createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW },
+      { id: 'live-contact', tenantId: workspaceId, email: keySample, emailHmac: deps.hmac.compute(workspaceId, keySample),
+        source: 'import', createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW },
+    ]);
     if (status === 'processed') await db.insert(campaignSends).values({ id: 'legacy-send', tenantId: workspaceId, email: address,
       source: 'api', subject: 'News', status: 'sent', sesMessageId: 'ses-1', sentAt: DELIVERY_NOW, createdAt: DELIVERY_NOW });
 

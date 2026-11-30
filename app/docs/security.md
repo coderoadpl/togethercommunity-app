@@ -1233,6 +1233,21 @@ from being forwarded to another origin.
 See [operator tenant provisioning](tenant-provisioning.md) for the procedure,
 readiness evidence limits and recovery behavior.
 
+## Operator erasure backfill
+
+`POST /api/internal/erasure/backfill-addresses` requires the `erasure:backfill`
+capability and the `x-scheduler-operator-secret` header. The route-specific
+operator-secret guard rejects invalid secrets before session resolution, and
+the endpoint checks the secret before parsing input or accessing repositories.
+Session roles cannot run the backfill.
+
+The server encrypts and authenticates its continuation cursor. The cursor binds
+mode, workspace scope, the checked workspaces, and progress, and expires after
+six hours. Like neighboring operator routes, this route has no separate rate
+limiter. The instance-level privilege of this maintenance operation is why it
+reuses `OPERATOR_SECRET` rather than introducing a second operator credential.
+See [the operator backfill procedure](member-erasure.md#operator-erased-address-backfill).
+
 ## Download copy privacy
 
 The copy registry is tenant-scoped and requires `order:read`. Public and member

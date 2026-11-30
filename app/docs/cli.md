@@ -448,6 +448,8 @@ by ID, not slug; `--apply` writes the redactions. The CLI follows all chunks
 and prints one JSON summary line without `--json`; with `--json` it prints one
 standard envelope. A failed run prints no partial summary. A server key
 mismatch returns `erasure_key_mismatch` (exit 41); no scrub writes have happened.
+An invalid or expired cursor (including a run older than six hours) returns
+`validation` (exit 2).
 
 ## Organizations
 

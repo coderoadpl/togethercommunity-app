@@ -174,15 +174,18 @@ Before scanning, the server samples contacts that have not been erased, includin
 archived contacts, in each selected workspace. If a sample is available but none
 of its address keys match, the command stops with `erasure_key_mismatch` (exit
 41) before any scrub writes. Workspaces without a usable sample appear in
-`unverifiedTenantIds` and are still processed. A match in any selected workspace
-confirms the server key for the instance. To skip an unverified workspace, run
-with `--tenant` for each workspace you want to include. If every selected
-workspace is listed, confirm the server key independently before adding
-`--apply`.
+`unverifiedTenantIds` and are still processed, but only independent evidence
+is used there: `contact_erased` events, erased-member import records, and
+erasure suppressions. An address key mismatch on its own does not prove that
+a placeholder-shaped address was substituted. To skip an unverified workspace,
+run with `--tenant` for each workspace you want to include.
 
 The command defaults to a dry run and prints one JSON summary. Omit `--tenant`
-to include all workspaces. Errors identify the workspace when applicable,
-without printing addresses or database error details.
+to check all workspaces. A run must finish within six hours, the lifetime of
+its sealed cursor. On large instances run the command with `--tenant` for each
+workspace: a single run can check at most 250 workspaces and must fit their IDs
+in the cursor before any scrubbing starts. Errors identify the workspace when
+applicable, without printing addresses or database error details.
 
 Reading the dry-run line: `mode` is `dry-run`; `tenants` is the number of
 workspaces checked; `addressKeys` is the number of address keys with erasure
@@ -204,8 +207,9 @@ It does not lift blocks or change a live holder's own visible delivery events.
 Each request handles one bounded chunk and the command repeats requests until
 it finishes. Chunk phases handle receipts, marketing delivery events,
 transactional delivery events, or suppression keys. Each page within a chunk
-briefly blocks feedback processing for that workspace. Apply chunks record
-counts, not recipient data, in the platform audit log.
+briefly blocks feedback processing for that workspace. Each apply page records
+its changed-row count, not recipient data, in the same transaction as its
+writes. The platform audit log keeps those counts even if a later page fails.
 
 A rerun is safe and can include new sends or erasure evidence. If an apply
 response is lost, its retry counts only rows it changes, so `written` can be

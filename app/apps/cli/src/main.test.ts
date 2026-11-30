@@ -48,7 +48,7 @@ interface Hoisted {
   shipxSettings: ReturnType<typeof vi.fn>;
   shipxConfigure: ReturnType<typeof vi.fn>;
   provisionOperatorTenant: ReturnType<typeof vi.fn>;
-  operatorErasureBackfillChunk: ReturnType<typeof vi.fn>;
+  operatorErasureBackfillChunk: ReturnType<typeof vi.fn<ClientModule.ApiClient['operatorErasureBackfillChunk']>>;
   getOperatorTenantReadiness: ReturnType<typeof vi.fn>;
   activitySummary: ReturnType<typeof vi.fn>;
   memberActivity: ReturnType<typeof vi.fn>;
@@ -163,7 +163,7 @@ const h = vi.hoisted(
     shipxSettings: vi.fn(),
     shipxConfigure: vi.fn(),
     provisionOperatorTenant: vi.fn(),
-    operatorErasureBackfillChunk: vi.fn(),
+    operatorErasureBackfillChunk: vi.fn<ClientModule.ApiClient['operatorErasureBackfillChunk']>(),
     getOperatorTenantReadiness: vi.fn(),
     activitySummary: vi.fn(),
     memberActivity: vi.fn(),
@@ -3451,7 +3451,7 @@ describe('owner change proposal group commands', () => {
 });
 
 const backfillArgs = ['operator', 'erasure', 'backfill-erased-addresses'];
-const backfillSummary = { mode: 'dry-run', tenants: 0, unverifiedTenantIds: [], addressKeys: 0,
+const backfillSummary = { mode: 'dry-run' as const, tenants: 0, unverifiedTenantIds: [], addressKeys: 0,
   suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, written: 0 };
 const backfillSecret = 'hidden-operator-secret';
 
@@ -3477,7 +3477,7 @@ describe('operator erased-address backfill', () => {
   });
 
   it.each(['internal', 'unavailable'] as const)('retries the same cursor once on %s and emits one apply envelope', async (code) => {
-    const totals = { ...backfillSummary, mode: 'apply', tenants: 1, addressKeys: 2, receiptsToScrub: 1,
+    const totals = { ...backfillSummary, mode: 'apply' as const, tenants: 1, addressKeys: 2, receiptsToScrub: 1,
       eventsToScrub: 2, suppressionsToScrub: 3, written: 6 };
     h.operatorErasureBackfillChunk
       .mockResolvedValueOnce(ok({ ...backfillSummary, mode: 'apply', tenants: 1, cursor: 'same-cursor' }))
@@ -3503,6 +3503,28 @@ describe('operator erased-address backfill', () => {
     expect(h.operatorErasureBackfillChunk).toHaveBeenCalledTimes(attempts);
     expect(logSpy).not.toHaveBeenCalled();
     expect(errorSpy.mock.calls).toEqual([[`error(${code}): Request failed`]]);
+  });
+
+  it('stops if two consecutive responses return the same cursor', async () => {
+    h.operatorErasureBackfillChunk
+      .mockResolvedValueOnce(ok({ ...backfillSummary, cursor: 'stalled-cursor' }))
+      .mockResolvedValueOnce(ok({ ...backfillSummary, cursor: 'stalled-cursor' }));
+    await run('--json', ...backfillArgs);
+    expect(h.operatorErasureBackfillChunk).toHaveBeenCalledTimes(2);
+    expect(soleJson()).toEqual({ ok: false, error: { code: 'internal', message: 'Backfill did not finish' } });
+    expect(process.exitCode).toBe(10);
+  });
+
+  it('bounds the number of chunks even if the cursor keeps changing', async () => {
+    let sent = 0;
+    h.operatorErasureBackfillChunk.mockImplementation(async () => {
+      sent += 1;
+      return ok({ ...backfillSummary, cursor: sent <= 10_000 ? `cursor-${String(sent)}` : null });
+    });
+    await run('--json', ...backfillArgs);
+    expect(h.operatorErasureBackfillChunk).toHaveBeenCalledTimes(10_000);
+    expect(soleJson()).toEqual({ ok: false, error: { code: 'internal', message: 'Backfill did not finish' } });
+    expect(process.exitCode).toBe(10);
   });
 
   it('emits only code and message in the JSON error envelope', async () => {

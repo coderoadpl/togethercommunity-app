@@ -495,8 +495,17 @@ describe('change proposal storage checks', () => {
 
   it('refuses a propose-mode key with a live-only scope at the database', async () => {
     await expect(database.db.insert(shopManagementKeys).values({
-      ...shopKey({ id: 'key-bad', scopes: ['shop:catalog:read', 'shop:catalog:write', 'shop:integrations:write'] }),
+      ...shopKey({ id: 'key-bad', scopes: ['shop:catalog:read', 'shop:catalog:write', 'shop:fulfilment:write'] }),
     })).rejects.toMatchObject({ cause: { message: expect.stringMatching(/shop_management_keys_propose_scopes_check/u) } });
+  });
+
+  it('refuses a propose-mode key with both integration scopes at the database and stores either one alone', async () => {
+    await expect(database.db.insert(shopManagementKeys).values({
+      ...shopKey({ id: 'key-pair', scopes: ['shop:integrations:read', 'shop:integrations:write'] }),
+    })).rejects.toMatchObject({ cause: { message: expect.stringMatching(/shop_management_keys_propose_scopes_check/u) } });
+    await database.db.insert(shopManagementKeys).values({ ...shopKey({ id: 'key-sender-only', scopes: ['shop:integrations:write'] }) });
+    await database.db.insert(shopManagementKeys).values({ ...shopKey({ id: 'key-reader-only', scopes: ['shop:integrations:read'] }) });
+    await database.db.insert(shopManagementKeys).values({ ...shopKey({ id: 'key-pair-direct', mode: 'direct', scopes: ['shop:integrations:read', 'shop:integrations:write'] }) });
   });
 
   it.each([
@@ -528,6 +537,23 @@ describe('change proposal target locks', () => {
     expect(await locks.lock(NEIGHBOUR, { kind: 'price', id: 'price-1' })).toBe(false);
     expect(await locks.lock(TENANT, { kind: 'price', id: null })).toBe(false);
     expect(await locks.lock(TENANT, { kind: 'settings', id: null })).toBe(true);
+  });
+
+  it('refuses a target kind this release does not know, even for the id of an existing product, and locks nothing', async () => {
+    const refused = await database.db.transaction(async (tx) => {
+      const locks = createChangeProposalTargetLocks(tx);
+      const answers = [];
+      for (const kind of ['course', 'Product', 'products']) {
+        for (const purpose of ['change', 'delete', 'files'] as const) answers.push(await locks.lock(TENANT, { kind, id: 'product-1' }, purpose));
+        answers.push(await locks.lock(TENANT, { kind, id: null }));
+      }
+      const probe = await database.db.transaction(async (other) =>
+        other.select({ id: products.id }).from(products).where(eq(products.id, 'product-1')).for('update', { noWait: true }).then(() => 'acquired', () => 'blocked'));
+      return { answers, probe };
+    });
+    expect(refused.answers.every((answer) => !answer)).toBe(true);
+    expect(refused.answers).toHaveLength(12);
+    expect(refused.probe).toBe('acquired');
   });
 
   it('holds the product row until the surrounding transaction ends', async () => {

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { err, ok, type AppError, type Result } from '#core/domain/index.js';
 
-import { emit, orderStatusLabel } from './output.js';
+import { emit, orderStatusLabel, terminalSafeText } from './output.js';
 
 let stdout: string[];
 let stderr: string[];
@@ -87,5 +87,13 @@ describe('orderStatusLabel', () => {
     [{ status: 'refunded', cancelReason: 'out_of_stock', refundJobStatus: 'succeeded' }, 'refunded (cancelled: out_of_stock, refund succeeded)'],
   ])('labels %j as %s', (order, label) => {
     expect(orderStatusLabel(order)).toBe(label);
+  });
+});
+
+describe('terminalSafeText', () => {
+  it('shows control, direction and line separator characters and a backslash as visible escapes, and keeps every other character', () => {
+    expect(terminalSafeText('a\u0000\u0007\t\n\u001b\u007f\u0080\u009b\u061c\u200e\u200f\u2028\u2029\u202a\u202e\u2066\u2069\\z'))
+      .toBe(String.raw`a\u0000\u0007\u0009\u000a\u001b\u007f\u0080\u009b\u061c\u200e\u200f\u2028\u2029\u202a\u202e\u2066\u2069\\z`);
+    expect(terminalSafeText('shop:catalog:read \u00e9\u{1F600} \u200d')).toBe('shop:catalog:read \u00e9\u{1F600} \u200d');
   });
 });

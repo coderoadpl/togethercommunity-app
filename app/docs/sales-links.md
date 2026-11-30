@@ -309,8 +309,9 @@ the automatic handoff.
 
 On that Together page Stripe collects the terms acceptance and, unless Together
 already knows it, the buyer email, with the same per-session agreement as the
-direct handoff. The page keeps only what Stripe does not show: the delivery and
-parcel-locker choice, the invoice data, the coupon, the purchase consent
+direct handoff. The page keeps the delivery and parcel-locker choice, the
+Polish mobile number for every InPost option (Stripe still asks for a phone
+during the rollback window), the invoice data, the coupon, the purchase consent
 checkboxes and the product safety information. It asks for the email only for a
 coupon with a per-member limit, and for the email and the terms only for an order
 with nothing to pay, which never reaches Stripe. The webhook fulfils a paid

@@ -43,6 +43,7 @@ export interface DispatchManifest {
   postDeploy: Record<PostDeployEnvironment, string[]>;
   deletionProtectedBranches: DispatchBranch[];
   serviceContainerStepPrefix: string;
+  advisorySteps: string[];
 }
 
 export interface EventContext {
@@ -231,6 +232,7 @@ export const parseManifest = (value: unknown): DispatchManifest => {
     'postDeploy',
     'deletionProtectedBranches',
     'serviceContainerStepPrefix',
+    'advisorySteps',
   ]);
   const gate = expectString(record['gate'], 'gate', jobIdPattern);
   const planJob = expectString(record['planJob'], 'planJob', jobIdPattern);
@@ -254,6 +256,9 @@ export const parseManifest = (value: unknown): DispatchManifest => {
   const deletionProtectedBranches = expectArray(record['deletionProtectedBranches'], 'deletionProtectedBranches')
     .map((branch, index) => expectOneOf(branch, `deletionProtectedBranches[${String(index)}]`, DISPATCH_BRANCHES));
   expectDistinct(deletionProtectedBranches, 'deletionProtectedBranches');
+  const advisorySteps = expectArray(record['advisorySteps'], 'advisorySteps')
+    .map((step, index) => expectString(step, `advisorySteps[${String(index)}]`));
+  expectDistinct(advisorySteps, 'advisorySteps');
   return {
     gate,
     workflow: expectString(record['workflow'], 'workflow', /^[A-Za-z0-9._-]+\.ya?ml$/),
@@ -269,6 +274,7 @@ export const parseManifest = (value: unknown): DispatchManifest => {
       'serviceContainerStepPrefix',
       stepPrefixPattern,
     ),
+    advisorySteps,
   };
 };
 
@@ -628,14 +634,15 @@ export const formatGateLog = (verdict: GateVerdict): string => [
   '',
 ].join('\n');
 
-export const parseRunJobs = (payload: unknown): RunJobDetail[] => {
+export const parseRunJobs = (payload: unknown, advisorySteps: readonly string[]): RunJobDetail[] => {
   const jobs = isRecord(payload) ? payload['jobs'] : undefined;
   if (!Array.isArray(jobs)) throw new Error('jobs list missing in the API response');
   return jobs.map((job: unknown) => {
     if (!isRecord(job) || typeof job['name'] !== 'string') throw new Error('a job in the API response has no name');
     const conclusion = typeof job['conclusion'] === 'string' ? job['conclusion'] : null;
     const steps: unknown[] = Array.isArray(job['steps']) ? job['steps'] : [];
-    const failedStep = steps.find((step) => isRecord(step) && step['conclusion'] === 'failure');
+    const failedStep = steps.find((step) =>
+      isRecord(step) && step['conclusion'] === 'failure' && !advisorySteps.some((name) => name === step['name']));
     return {
       name: job['name'],
       conclusion,
@@ -650,7 +657,7 @@ type Fetch = (url: string, init: { headers: Record<string, string>; signal: Abor
   json(): Promise<unknown>;
 }>;
 
-export const readRunDetails = async (env: Env, fetchJobs: Fetch): Promise<RunDetails> => {
+export const readRunDetails = async (env: Env, fetchJobs: Fetch, advisorySteps: readonly string[]): Promise<RunDetails> => {
   const repository = env['GITHUB_REPOSITORY'] ?? '';
   const runId = env['GITHUB_RUN_ID'] ?? '';
   const attempt = env['GITHUB_RUN_ATTEMPT'] ?? '';
@@ -673,7 +680,7 @@ export const readRunDetails = async (env: Env, fetchJobs: Fetch): Promise<RunDet
       },
     );
     if (!response.ok) return { available: false, reason: `jobs API returned HTTP ${String(response.status)}` };
-    return { available: true, jobs: parseRunJobs(await response.json()) };
+    return { available: true, jobs: parseRunJobs(await response.json(), advisorySteps) };
   } catch (cause) {
     return { available: false, reason: cause instanceof Error ? cause.message : String(cause) };
   }
@@ -718,7 +725,7 @@ const runGate = async (env: Env, manifestPath: string): Promise<boolean> => {
   };
   let verdict = decideGate(input);
   if (verdict.wantsRunDetails) {
-    verdict = decideGate({ ...input, details: await readRunDetails(env, fetch) });
+    verdict = decideGate({ ...input, details: await readRunDetails(env, fetch, manifest.advisorySteps) });
   }
   process.stdout.write(formatGateLog(verdict));
   if (!verdict.green) process.stdout.write(`::error title=dispatch-ci::${annotation(verdict.headline)}\n`);

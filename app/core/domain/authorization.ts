@@ -128,6 +128,8 @@ export const CAPABILITIES = [
   'webhook:process',
   'proposal:submit:catalog',
   'proposal:submit:settings',
+  'proposal:submit:integrations',
+  'integration:settings:read',
   'proposal:asset:upload',
   'proposal:own:manage',
   'proposal:read',
@@ -309,6 +311,8 @@ const ownerOnlyCapabilities = [
 const ownerDelegatedProposalCapabilities = [
   'proposal:submit:catalog',
   'proposal:submit:settings',
+  'proposal:submit:integrations',
+  'integration:settings:read',
   'proposal:asset:upload',
   'proposal:own:manage',
 ] as const satisfies readonly Capability[];

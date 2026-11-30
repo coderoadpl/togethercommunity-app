@@ -1,6 +1,9 @@
 import { z } from 'zod';
 
 import {
+  shipxSenderSavedSchema,
+  shipxSenderSettingsViewSchema,
+  shipxSetSenderInputSchema,
   shopIntegrationSecretDeleteInputSchema,
   shopIntegrationSecretInputSchema,
   shopIntegrationSecretKeySchema,
@@ -32,6 +35,8 @@ export const SHOP_INTEGRATION_ROUTES = {
   storageConfigure: { method: 'POST', path: '/api/m2m/shop/integrations/storage/configure', scope: WRITE },
   shipxSettings: { method: 'GET', path: '/api/m2m/shop/integrations/shipx', scope: READ },
   shipxConfigure: { method: 'POST', path: '/api/m2m/shop/integrations/shipx/configure', scope: WRITE },
+  shipxSender: { method: 'GET', path: '/api/m2m/shop/integrations/shipx/sender', scope: WRITE },
+  shipxSetSender: { method: 'POST', path: '/api/m2m/shop/integrations/shipx/sender', scope: WRITE },
 } as const;
 
 export const shopIntegrationContracts = {
@@ -43,4 +48,6 @@ export const shopIntegrationContracts = {
   storageConfigure: { input: strictInput(storageConfigureInputSchema), output: storageConfigureOutputSchema },
   shipxSettings: { output: shipxContracts.shipxSettings.output },
   shipxConfigure: { ...shipxContracts.shipxConfigure, input: strictInput(shipxContracts.shipxConfigure.input) },
+  shipxSender: { output: shipxSenderSettingsViewSchema },
+  shipxSetSender: { input: shipxSetSenderInputSchema, output: shipxSenderSavedSchema },
 } as const;

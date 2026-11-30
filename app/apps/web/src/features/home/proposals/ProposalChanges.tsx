@@ -29,6 +29,7 @@ import { enumValueLabel, fieldLabel, Isolated, priceTerms } from './proposal-tex
 import { AccessChangeRow } from './ProposedAccess.js';
 import { FileChangeRows } from './ProposedFiles.js';
 import { ContentAddress, ProposedImage } from './ProposedImage.js';
+import { isSenderEffectField, senderReviewOf, SenderReviewRows } from './ProposedSender.js';
 
 const COLLAPSED_LENGTH = 280;
 
@@ -71,6 +72,8 @@ const ValueText = ({ value }: { value: DisplayValue }) => {
       return <>{formatDateTime(value.iso, language)}</>;
     case 'image':
       return <bdi>{value.path}</bdi>;
+    case 'unavailable-image':
+      return <>{`${proposals.imageUnavailableInThisVersion} `}<bdi>{value.path}</bdi></>;
     case 'reference':
       return <ReferenceText reference={value} />;
     case 'file':
@@ -152,6 +155,13 @@ const ProposalValue = ({ value, initiallyExpanded = false }: { value: DisplayVal
       return value.awaitingApproval === null
         ? <FieldDiffImage key={value.path} url={value.path} failedNote={t.imageNotShown} caption={contentAddressCaption(value.path)} />
         : <ProposedImage image={value.awaitingApproval} path={value.path} />;
+    case 'unavailable-image':
+      return (
+        <Stack useFlexGap spacing="0.25rem" data-testid="proposal-image-unavailable">
+          <FinePrint component="p">{t.imageUnavailableInThisVersion}</FinePrint>
+          <FieldDiffText breakAnywhere><bdi>{value.path}</bdi></FieldDiffText>
+        </Stack>
+      );
     case 'list':
       return <FieldDiffList items={value.items.map((item, index) => ({ key: String(index), content: <ListItemValue value={item} /> }))} />;
     case 'record':
@@ -282,14 +292,16 @@ export const ProposalFieldRows = ({
   const { language } = useLanguage();
   const files = proposalFileChanges(proposal);
   const access = proposal.operation === undefined ? null : changeProposalAccessChange({ operation: proposal.operation, effect: proposal.effect });
+  const sender = senderReviewOf(proposal);
   const rows = proposalRows(proposal, references, pendingProposalId)
-    .filter((row) => (files?.complete !== true || row.field !== 'files') && (access === null || row.field !== 'accessItems'));
+    .filter((row) => (files?.complete !== true || row.field !== 'files') && (access === null || row.field !== 'accessItems')
+      && (sender === null || !isSenderEffectField(row.field)));
   const removal = proposalRemovesRecord(proposal);
   const newPrice = proposal.operation === 'price.create' ? priceOf(proposal.input) : null;
   if (newPrice !== null) {
     return <NewRecord entries={[{ field: 'price', label: t.fields.priceCents, value: <FieldDiffText breakAnywhere>{priceTerms(t, newPrice, language)}</FieldDiffText> }]} />;
   }
-  if (rows.length === 0 && files === null && access === null) return <FinePrint component="p">{t.noFieldChanges}</FinePrint>;
+  if (rows.length === 0 && files === null && access === null && sender === null) return <FinePrint component="p">{t.noFieldChanges}</FinePrint>;
   if (proposalCreatesRecord(proposal)) {
     const entries = rows.flatMap((row): NewRecordEntry[] => row.kind === 'change' && row.after !== null
       ? [{ field: row.field, label: fieldLabel(t, row.field, targetKind), value: <ProposalValue value={row.after} /> }]
@@ -298,6 +310,7 @@ export const ProposalFieldRows = ({
   }
   return (
     <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows">
+      {sender === null ? null : <SenderReviewRows review={sender} labelComponent={labelComponent} pending={pendingProposalId !== null} />}
       {access === null ? null : (
         <AccessChangeRow
           change={access}

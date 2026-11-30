@@ -12,6 +12,7 @@ import {
   loadManifest,
   parseManifest,
   parsePlan,
+  parseRunJobs,
   planDispatch,
   planOutputs,
   readRunDetails,
@@ -30,7 +31,10 @@ interface RawManifest {
   postDeploy: Record<string, string[]>;
   deletionProtectedBranches: string[];
   serviceContainerStepPrefix: string;
+  advisorySteps: string[];
 }
+
+const advisoryStep = 'Sign in to the image registry';
 
 const validManifest = (): RawManifest => ({
   gate: 'dispatch-ci',
@@ -58,6 +62,7 @@ const validManifest = (): RawManifest => ({
   postDeploy: { staging: [], production: [] },
   deletionProtectedBranches: ['staging', 'main'],
   serviceContainerStepPrefix: 'Start service container',
+  advisorySteps: [advisoryStep],
 });
 
 const manifest: DispatchManifest = parseManifest(validManifest());
@@ -81,6 +86,7 @@ describe('dispatch-ci manifest', () => {
     expect(committed.postDeploy).toEqual({ staging: [], production: [] });
     expect(committed.deletionProtectedBranches).toEqual(['staging', 'main']);
     expect(committed.serviceContainerStepPrefix).toBe('Start service container');
+    expect(committed.advisorySteps).toEqual([advisoryStep]);
     expect(expectedRequiredChecks(committed)).toEqual({
       staging: ['dispatch-ci', 'ai-review', 'staging-freeze'],
       main: ['dispatch-ci', 'ai-review', 'promotion-guard'],
@@ -89,6 +95,10 @@ describe('dispatch-ci manifest', () => {
 
   it('defaults runOn to every event and branch', () => {
     expect(manifest.jobs[0]?.runOn).toEqual({ events: ['pull_request', 'push'], branches: ['staging', 'main'] });
+  });
+
+  it('allows an empty advisory step list', () => {
+    expect(parseManifest({ ...validManifest(), advisorySteps: [] }).advisorySteps).toEqual([]);
   });
 
   it.each([
@@ -161,6 +171,13 @@ describe('dispatch-ci manifest', () => {
     })],
     ['serviceContainerStepPrefix must match', () => withField((raw) => {
       raw.serviceContainerStepPrefix = 'Start service container:';
+    })],
+    ['advisorySteps is missing', () =>
+      Object.fromEntries(Object.entries(validManifest()).filter(([key]) => key !== 'advisorySteps'))],
+    ['advisorySteps must be a list', () => ({ ...validManifest(), advisorySteps: advisoryStep })],
+    ['advisorySteps[0] must be a non-empty string', () => ({ ...validManifest(), advisorySteps: [''] })],
+    [`advisorySteps lists "${advisoryStep}" more than once`, () => ({
+      ...validManifest(), advisorySteps: [advisoryStep, advisoryStep],
     })],
   ])('rejects a manifest where %s', (message, build) => {
     expect(() => parseManifest(build())).toThrow(`dispatch-ci manifest: ${message}`);
@@ -462,6 +479,19 @@ describe('dispatch-ci entry point', () => {
   });
 });
 
+describe('dispatch-ci jobs API parsing', () => {
+  it.each([
+    ['a later failed step', ['pnpm run lint'], 'pnpm run lint'],
+    ['no other failed step', [], null],
+    ['a failed step whose name starts with the advisory name', [`${advisoryStep} again`], `${advisoryStep} again`],
+  ] as const)('skips the failed advisory step when there is %s', (_label, otherFailures, failedStep) => {
+    const steps = [advisoryStep, ...otherFailures].map((name) => ({ name, conclusion: 'failure' }));
+
+    expect(parseRunJobs({ jobs: [{ name: 'check', conclusion: 'failure', steps }] }, [advisoryStep]))
+      .toEqual([{ name: 'check', conclusion: 'failure', failedStep }]);
+  });
+});
+
 describe('dispatch-ci run details', () => {
   const env = {
     GITHUB_REPOSITORY: 'owner/repo',
@@ -483,13 +513,14 @@ describe('dispatch-ci run details', () => {
             conclusion: 'failure',
             steps: [
               { name: 'pnpm run lint', conclusion: 'success' },
+              { name: advisoryStep, conclusion: 'failure' },
               { name: 'pnpm run knip', conclusion: 'failure' },
               { name: 'pnpm run doc-lint', conclusion: 'skipped' },
             ],
           }],
         }),
       };
-    });
+    }, manifest.advisorySteps);
 
     expect(urls).toEqual(['https://api.github.com/repos/owner/repo/actions/runs/42/attempts/2/jobs?per_page=100']);
     expect(details).toEqual({
@@ -505,7 +536,7 @@ describe('dispatch-ci run details', () => {
     }, 'fetch failed'],
     ['a malformed body', async () => ({ ok: true, status: 200, json: async () => ({ total: 1 }) }), 'jobs list missing in the API response'],
   ])('reports the details as unavailable on %s', async (_label, fetchJobs, reason) => {
-    expect(await readRunDetails(env, fetchJobs)).toEqual({ available: false, reason });
+    expect(await readRunDetails(env, fetchJobs, manifest.advisorySteps)).toEqual({ available: false, reason });
   });
 
   it('does not call the API without the run environment', async () => {
@@ -513,7 +544,7 @@ describe('dispatch-ci run details', () => {
     const details = await readRunDetails({}, async () => {
       calls += 1;
       return { ok: true, status: 200, json: async () => ({ jobs: [] }) };
-    });
+    }, manifest.advisorySteps);
 
     expect(calls).toBe(0);
     expect(details.available).toBe(false);

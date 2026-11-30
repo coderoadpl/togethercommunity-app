@@ -99,6 +99,7 @@ const harness = (options: { staffRole?: 'owner' | 'admin' | null; mode?: 'live' 
       shipx: { real: options.deployment === 'real' ? real.client : null, fake: fake.client },
       shipxShipments: shipments.repository,
       shipxSettings: createShipxSettingsRepositoryFake().repository,
+      shipxSender: { read: async () => ({ state: 'absent' }), save: async () => undefined },
       wait: async () => undefined,
     },
     members: { findById: async () => null },

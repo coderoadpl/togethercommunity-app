@@ -17,6 +17,7 @@ import {
   fileRemoveProposal,
   fileReplaceProposal,
 } from '../test/change-proposal-fixtures.js';
+import { senderFirstProposal, senderPhoneProposal, senderRemovalProposal, senderUnreadableProposal } from '../test/sender-proposal-fixtures.js';
 import { STORY_PROPOSAL_GONE_FILE_ID, STORY_PROPOSAL_IMAGE_DIGESTS } from './fixture-client.js';
 import { withAccountPreview, withQueryClient } from './page-decorators.js';
 
@@ -140,4 +141,12 @@ export const ProposedAccessGone: Story = { render: () => <Rows proposal={accessG
 export const ProposedAccessGonePolishMobile: Story = { ...ProposedAccessGone, parameters: { locale: 'pl' }, globals: { viewport: { value: 'mobile' } } };
 export const ProposedAccessExclusionLifted: Story = { render: () => <Rows proposal={accessExclusionLiftedProposal} pendingProposalId={accessExclusionLiftedProposal.id} /> };
 export const ProposedAccessExclusionLiftedPolishMobile: Story = { ...ProposedAccessExclusionLifted, parameters: { locale: 'pl' }, globals: { viewport: { value: 'mobile' } } };
+export const ProposedSenderFirst: Story = { render: () => <Rows proposal={senderFirstProposal} pendingProposalId={senderFirstProposal.id} /> };
+export const ProposedSenderFirstPolishMobile: Story = { ...ProposedSenderFirst, parameters: { locale: 'pl' }, globals: { viewport: { value: 'mobile' } } };
+export const ProposedSenderPhone: Story = { render: () => <Rows proposal={senderPhoneProposal} pendingProposalId={senderPhoneProposal.id} /> };
+export const ProposedSenderPhonePolishMobile: Story = { ...ProposedSenderPhone, parameters: { locale: 'pl' }, globals: { viewport: { value: 'mobile' } } };
+export const ProposedSenderRemoval: Story = { render: () => <Rows proposal={senderRemovalProposal} pendingProposalId={senderRemovalProposal.id} /> };
+export const ProposedSenderRemovalPolishMobile: Story = { ...ProposedSenderRemoval, parameters: { locale: 'pl' }, globals: { viewport: { value: 'mobile' } } };
+export const ProposedSenderUnreadable: Story = { render: () => <Rows proposal={senderUnreadableProposal} pendingProposalId={senderUnreadableProposal.id} /> };
+export const ProposedSenderUnreadablePolishMobile: Story = { ...ProposedSenderUnreadable, parameters: { locale: 'pl' }, globals: { viewport: { value: 'mobile' } } };
 export const TextDark: Story = { parameters: { colorScheme: 'dark' } };

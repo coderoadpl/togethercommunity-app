@@ -489,7 +489,7 @@ describe('AI review attempt ladder', () => {
       .toEqual(ladderIds.filter((id) => Number(/^try(\d+)/.exec(id)?.[1]) <= AI_REVIEW_PRE_ATTEMPT_LIST_SLOT_COUNT));
     expect(simulateLadder(allSlots, coldResults, '', 'primary', 'fallback', 'true').map(({ id }) => id))
       .toEqual(ladderIds);
-    expect(ladderIds).toHaveLength(24);
+    expect(ladderIds).toHaveLength(AI_REVIEW_SLOT_COUNT * 4);
   });
 
   it('reaches the slot 1 to 3 fallbacks after usage limits when the base gate predates the attempt list', () => {

@@ -114,6 +114,8 @@ const integrationData = (pathname: string, method: string, body: unknown): unkno
   if (pathname.endsWith('/stripe/configure')) return { mode: 'test', webhookUrl: 'https://acme.example.test/api/webhooks/stripe/acme?mode=test' };
   if (pathname.endsWith('/stripe/probe')) return { mode: 'test', checks: [{ resource: 'Webhook Endpoints', permission: 'write', status: 'ok' }], allOk: true, checkedAt: '2026-11-15T10:00:00.000Z' };
   if (pathname.endsWith('/storage/configure')) return { diagnostic: { code: 'storage.available', message: 'Storage is available.' }, secret: { key: 's3.configuration', maskedPreview: '••••', updatedAt: '2026-11-15T10:00:00.000Z' } };
+  if (pathname.endsWith('/shipx/sender') && method === 'GET') return { sender: shipxView.sender, connections: { sandbox: { configured: true }, production: { configured: false } } };
+  if (pathname.endsWith('/shipx/sender')) return { sender: typeof parsed === 'object' && parsed !== null ? Reflect.get(parsed, 'sender') : null };
   return shipxView;
 };
 
@@ -717,6 +719,8 @@ describe('shop integrations CLI', () => {
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'production', '--organization-id', '12345', '--clear-credentials']],
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'sandbox', '--token-env', 'RAW_VALUE', '--token-stdin']],
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'sandbox', '--sender-json-file', '-', '--token-stdin']],
+    [['shop', 'integrations', 'shipx', 'sender', 'set']],
+    [['shop', 'integrations', 'shipx', 'sender', 'set', '--clear', '--json-file', '-']],
   ])('rejects %j before any request', async (args) => {
     vi.stubEnv('RAW_VALUE', 'raw-value');
     vi.stubEnv('EMPTY_VALUE', '');
@@ -733,6 +737,8 @@ describe('shop integrations CLI', () => {
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'production', '--clear-credentials'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { production: { clearCredentials: true } }],
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'sandbox', '--clear-credentials'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { sandbox: { clearCredentials: true } }],
     [['shop', 'integrations', 'shipx', 'configure', '--clear-sender'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { sender: null }],
+    [['shop', 'integrations', 'shipx', 'sender', 'show'], 'GET', '/api/m2m/shop/integrations/shipx/sender', null],
+    [['shop', 'integrations', 'shipx', 'sender', 'set', '--clear'], 'POST', '/api/m2m/shop/integrations/shipx/sender', { sender: null }],
     [['shop', 'integrations', 'shipx', 'configure', '--locker-sending-method', 'dispatch_order'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { lockerSendingMethod: 'dispatch_order' }],
     [['shop', 'integrations', 'shipx', 'configure', '--courier-sending-method', 'pop'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { courierSendingMethod: 'pop' }],
     [['shop', 'integrations', 'shipx', 'configure', '--locker-sending-method', 'dispatch_order', '--courier-sending-method', 'pop'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { lockerSendingMethod: 'dispatch_order', courierSendingMethod: 'pop' }],
@@ -773,6 +779,79 @@ describe('shop integrations CLI', () => {
       provider: 'minio', endpoint: 'https://storage.example.test', region: 'eu-central-1', bucket: 'assets', accessKeyId: 'access-id', secretAccessKey: 'storage-secret-value',
     } });
     expect(printedOutput()).not.toContain('storage-secret-value');
+  });
+
+  it('saves the whole sender alone from a file and refuses a credential field in it before any request', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'shop-shipx-sender-cli-'));
+    try {
+      const file = join(directory, 'sender.json');
+      await writeFile(file, JSON.stringify({ ...shipxView.sender, phone: '+48 600 700 800' }));
+      await run('shop', 'integrations', 'shipx', 'sender', 'set', '--json-file', file);
+      expect(soleJson()).toEqual({ ok: true, data: { outcome: 'applied', sender: shipxView.sender } });
+      expect(calls).toMatchObject([{ method: 'POST', path: '/api/m2m/shop/integrations/shipx/sender', body: { sender: shipxView.sender } }]);
+
+      logSpy.mockClear();
+      await writeFile(file, JSON.stringify({ ...shipxView.sender, token: 'shipx-token-in-sender' }));
+      await run('shop', 'integrations', 'shipx', 'sender', 'set', '--json-file', file);
+      expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+      expect(calls).toHaveLength(1);
+    } finally {
+      await rm(directory, { recursive: true });
+    }
+  });
+
+  it('shows the sender and the configured connections without any credential', async () => {
+    process.argv = ['node', 'together', 'shop', 'integrations', 'shipx', 'sender', 'show'];
+    vi.resetModules();
+    await import('./main.js');
+    expect(logSpy).toHaveBeenCalledWith(['sandbox: configured', 'production: not configured', 'sender: Warehouse, Garden Street 5, 00-950 Warsaw'].join('\n'));
+  });
+
+  it('prints stored sender values with control, bidirectional and line separator characters as visible escapes, and keeps them in --json', async () => {
+    const stored = { ...shipxView.sender, name: 'Ware\u001b[2J\u0085house', street: 'Garden\u2028Street', city: 'War\u202esaw' };
+    h.fetchImpl = async () => Response.json({ ok: true, data: { sender: stored, connections: { sandbox: { configured: true }, production: { configured: false } } } });
+    await runPlain('shop', 'integrations', 'shipx', 'sender', 'show');
+    const printed = printedOutput();
+    expect(printed).toContain('sender: Ware\\u{1b}[2J\\u{85}house, Garden\\u{2028}Street 5, 00-950 War\\u{202e}saw');
+    expect(printed).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2028\u2029]/u);
+    logSpy.mockClear();
+    await run('shop', 'integrations', 'shipx', 'sender', 'show');
+    expect(soleJson()).toEqual({ ok: true, data: { sender: stored, connections: { sandbox: { configured: true }, production: { configured: false } } } });
+  });
+
+  it('prints stored sender values with control, bidirectional and line separator characters as visible escapes in the full ShipX settings too', async () => {
+    const stored = { ...shipxView.sender, name: 'Ware\u001b[2J\u0085house', street: 'Garden\u2028Street', city: 'War\u202esaw' };
+    h.fetchImpl = async () => Response.json({ ok: true, data: { ...shipxView, sender: stored } });
+    await runPlain('shop', 'integrations', 'shipx', 'show');
+    const printed = printedOutput();
+    expect(printed).toContain('sender: Ware\\u{1b}[2J\\u{85}house, Garden\\u{2028}Street 5, 00-950 War\\u{202e}saw');
+    expect(printed).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2028\u2029]/u);
+  });
+
+  it('shows a neutral line when the narrow read has no sender to show', async () => {
+    h.fetchImpl = async () => Response.json({ ok: true, data: { sender: null, connections: { sandbox: { configured: false }, production: { configured: false } } } });
+    await runPlain('shop', 'integrations', 'shipx', 'sender', 'show');
+    expect(logSpy).toHaveBeenCalledWith(['sandbox: not configured', 'production: not configured', 'sender: (no sender to show)'].join('\n'));
+  });
+
+  it('answers a fixed message for a sender file that is not valid JSON, quoting none of it, before any request', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'shop-shipx-sender-json-'));
+    try {
+      const file = join(directory, 'sender.json');
+      const canary = 'canary-sender-3b8f1d';
+      await writeFile(file, `{"name": "${canary}", ${canary}`);
+      await run('shop', 'integrations', 'shipx', 'sender', 'set', '--json-file', file);
+      expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'The sender file is not valid JSON' } });
+      expect(printedOutput()).not.toContain(canary);
+      logSpy.mockClear();
+      errorSpy.mockClear();
+      await runPlain('shop', 'integrations', 'shipx', 'sender', 'set', '--json-file', file);
+      expect(printedOutput()).toContain('The sender file is not valid JSON');
+      expect(printedOutput()).not.toContain(canary);
+      expect(calls).toEqual([]);
+    } finally {
+      await rm(directory, { recursive: true });
+    }
   });
 
   it('configures the ShipX sender from a file and the token from the environment', async () => {
@@ -841,6 +920,7 @@ describe('shop key CLI with a propose-mode key', () => {
 
   it.each([
     ['settings', ['shop', 'settings', 'set'], { name: 'Proposed shop' }, 'POST /api/m2m/shop/settings'],
+    ['sender', ['shop', 'integrations', 'shipx', 'sender', 'set'], { name: 'Warehouse', email: 'warehouse@example.test', phone: '600700800', street: 'Garden Street', buildingNumber: '5', city: 'Warsaw', postCode: '00-950' }, 'POST /api/m2m/shop/integrations/shipx/sender'],
     ['sales-link create', ['shop', 'sales-links', 'create'], salesLinkFields, 'POST /api/m2m/shop/sales-links'],
     ['sales-link update', ['shop', 'sales-links', 'update', 'link-1'], { ...salesLinkFields, expectedRevision: 1 }, 'POST /api/m2m/shop/sales-links/link-1'],
   ])('prints the receipt and exits 0 when the %s write answers 202', async (_label, args, fields, request) => {
@@ -959,6 +1039,36 @@ describe('shop key CLI with a propose-mode key', () => {
     expect(calls.map((call) => `${call.method} ${call.path}${call.search}`)).toEqual(['GET /api/m2m/shop/proposals?groupId=group-1']);
     expect(logSpy).toHaveBeenCalledWith('2026-11-15T10:00:00.000Z\tpending\tstock.adjust\tproduct:product-1\tgroup:group-1\t(proposal-1)');
   });
+
+  describe('of a target kind this version does not know, holding control and direction characters', () => {
+    const opaque = { ...receipt, operation: 'course.update', target: { kind: 'course\u001b[2J\u202e', id: 'lesson\u001b\u202e-1' } };
+
+    it.each([
+      ['list', ['shop', 'proposals', 'list'], { proposals: [opaque], nextCursor: null },
+        '2026-11-15T10:00:00.000Z\tpending\tcourse.update\tcourse\\u001b[2J\\u202e:lesson\\u001b\\u202e-1\t-\t(proposal-1)'],
+      ['detail', ['shop', 'proposals', 'show', 'proposal-1'], { proposal: opaque }, [
+        'proposal proposal-1: course.update [pending]',
+        'target: course\\u001b[2J\\u202e lesson\\u001b\\u202e-1',
+        'created: 2026-11-15T10:00:00.000Z',
+        'expires: 2026-12-15T10:00:00.000Z',
+      ].join('\n')],
+      ['group receipt', ['shop', 'proposals', 'group', 'show', 'group-1'], { group: groupReceipt([{ ...opaque, groupId: 'group-1' }]) }, [
+        'group group-1: Spring launch [open]',
+        'created: 2026-11-15T10:00:00.000Z',
+        'expires: 2026-12-15T10:00:00.000Z',
+        'items: 1',
+        '  1. course.update [pending] course\\u001b[2J\\u202e:lesson\\u001b\\u202e-1 (proposal-1)',
+      ].join('\n')],
+    ])('prints the %s with the stored kind and id as visible escapes, and keeps them in JSON', async (_label, args, data, printed) => {
+      h.fetchImpl = async () => Response.json({ ok: true, data });
+      await runPlain(...args);
+      expect(logSpy).toHaveBeenCalledWith(printed);
+
+      logSpy.mockClear();
+      await run(...args);
+      expect(soleJson()).toEqual({ ok: true, data });
+    });
+  });
 });
 
 const groupReceipt = (items: unknown[]) => ({
@@ -1033,6 +1143,20 @@ describe('shop key CLI with a proposal group', () => {
       expect(calls).toHaveLength(1);
       expect(calls[0]?.headers.get('x-proposal-group')).toBe('group-1');
       expect(calls[0]?.body).toMatchObject(fields);
+    } finally {
+      await rm(directory, { recursive: true });
+    }
+  });
+
+  it('sends the group header with the whole sender for the sender write with --group', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'shop-group-sender-cli-'));
+    try {
+      const file = join(directory, 'sender.json');
+      const sender = { name: 'Warehouse', company: null, email: 'warehouse@example.test', phone: '600700800', street: 'Garden Street', buildingNumber: '5', city: 'Warsaw', postCode: '00-950' };
+      await writeFile(file, JSON.stringify(sender));
+      await run('shop', 'integrations', 'shipx', 'sender', 'set', '--json-file', file, '--group', 'group-1');
+      expect(calls).toMatchObject([{ method: 'POST', path: '/api/m2m/shop/integrations/shipx/sender', body: { sender } }]);
+      expect(calls[0]?.headers.get('x-proposal-group')).toBe('group-1');
     } finally {
       await rm(directory, { recursive: true });
     }

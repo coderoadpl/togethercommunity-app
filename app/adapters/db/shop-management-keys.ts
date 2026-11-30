@@ -1,6 +1,6 @@
 import { and, asc, eq, or, sql, type SQL } from 'drizzle-orm';
 
-import { shopManagementKeySchema, type ShopManagementKey } from '#core/domain/index.js';
+import { issuableShopManagementKeySchema, shopManagementKeySchema, type ShopManagementKey } from '#core/domain/index.js';
 import type { ShopManagementKeyRateLimitRepository, ShopManagementKeyRepository } from '#core/server/index.js';
 
 import { deleteEmptyGroupsOfKey } from './change-proposal-groups.js';
@@ -30,7 +30,7 @@ export const createShopManagementKeyRepository = (db: Db): ShopManagementKeyRepo
         .orderBy(asc(shopManagementKeys.createdAt), asc(shopManagementKeys.id))
     ).map(parseKey),
   create: async (tenantId, key, event) => {
-    const parsed = parseKey(key);
+    const parsed = issuableShopManagementKeySchema.parse(key);
     if (parsed.tenantId !== tenantId) throw new Error('Shop management key belongs to another tenant');
     await withoutKeyHashInErrors('API key write failed', () => db.transaction(async (tx) => {
       await tx.insert(shopManagementKeys).values(parsed);

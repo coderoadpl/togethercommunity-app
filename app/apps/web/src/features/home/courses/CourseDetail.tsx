@@ -708,14 +708,31 @@ const orderAttachedModules = (course: Course, attached: CourseModule[]): CourseM
   });
 };
 
+interface CourseDetailsDraft {
+  name: string;
+  description: string;
+  imageUrl: string;
+  salesUrl: string;
+  publiclyVisible: boolean;
+}
+
+const courseDetailsDraft = (course: Course): CourseDetailsDraft => ({
+  name: course.name,
+  description: course.description,
+  imageUrl: course.imageUrl ?? '',
+  salesUrl: course.salesUrl ?? '',
+  publiclyVisible: course.publiclyVisible,
+});
+
 const CourseDetailsSection = ({ course }: { course: Course }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
-  const [name, setName] = useState(course.name);
-  const [description, setDescription] = useState(course.description);
-  const [imageUrl, setImageUrl] = useState(course.imageUrl ?? '');
-  const [salesUrl, setSalesUrl] = useState(course.salesUrl ?? '');
-  const [publiclyVisible, setPubliclyVisible] = useState(course.publiclyVisible);
+  const [baseline, setBaseline] = useState(() => courseDetailsDraft(course));
+  const [name, setName] = useState(baseline.name);
+  const [description, setDescription] = useState(baseline.description);
+  const [imageUrl, setImageUrl] = useState(baseline.imageUrl);
+  const [salesUrl, setSalesUrl] = useState(baseline.salesUrl);
+  const [publiclyVisible, setPubliclyVisible] = useState(baseline.publiclyVisible);
   const errorId = 'course-details-error';
   const save = useMutation({
     ...actions.updateCourse,
@@ -726,16 +743,33 @@ const CourseDetailsSection = ({ course }: { course: Course }) => {
     if (save.isSuccess || save.isError) save.reset();
   };
 
+  const acknowledge = (draft: CourseDetailsDraft, sent: Partial<CourseDetailsDraft>) => {
+    const unlessRetyped = <T,>(submitted: T, value: T | undefined) => (current: T): T =>
+      value !== undefined && current === submitted ? value : current;
+    setBaseline((current) => ({ ...current, ...sent }));
+    setName(unlessRetyped(draft.name, sent.name));
+    setDescription(unlessRetyped(draft.description, sent.description));
+    setImageUrl(unlessRetyped(draft.imageUrl, sent.imageUrl));
+    setSalesUrl(unlessRetyped(draft.salesUrl, sent.salesUrl));
+    setPubliclyVisible(unlessRetyped(draft.publiclyVisible, sent.publiclyVisible));
+  };
+
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const draft: CourseDetailsDraft = { name, description, imageUrl, salesUrl, publiclyVisible };
+    const sent: Partial<CourseDetailsDraft> = {
+      ...(draft.name === baseline.name ? {} : { name: draft.name.trim() }),
+      ...(draft.description === baseline.description ? {} : { description: draft.description }),
+      ...(draft.imageUrl === baseline.imageUrl ? {} : { imageUrl: draft.imageUrl.trim() }),
+      ...(draft.publiclyVisible === baseline.publiclyVisible ? {} : { publiclyVisible: draft.publiclyVisible }),
+      ...(draft.salesUrl === baseline.salesUrl ? {} : { salesUrl: draft.salesUrl.trim() }),
+    };
     save.mutate({
       id: course.id,
-      name: name.trim(),
-      description,
-      imageUrl: imageUrl.trim() === '' ? null : imageUrl.trim(),
-      publiclyVisible,
-      salesUrl: salesUrl.trim() || null,
-    });
+      ...sent,
+      ...(sent.imageUrl === undefined ? {} : { imageUrl: sent.imageUrl || null }),
+      ...(sent.salesUrl === undefined ? {} : { salesUrl: sent.salesUrl || null }),
+    }, { onSuccess: () => acknowledge(draft, sent) });
   };
 
   return (

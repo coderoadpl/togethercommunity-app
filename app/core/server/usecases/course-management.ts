@@ -40,10 +40,12 @@ import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
 import type {
   Clock,
+  CourseFieldChanges,
   CourseLessonRepository,
+  CourseModuleFieldChanges,
   CourseModuleRepository,
   CourseRepository,
-  CourseArchiveRepository,
+  CourseWriteTransaction,
   EntityVersionRecord,
   IdGenerator,
   LessonAttachmentRepository,
@@ -68,6 +70,10 @@ export interface CourseManagementDeps {
   secretResolver: TenantSecretResolver;
   ids: IdGenerator;
   clock: Clock;
+}
+
+export interface CourseWriteDeps extends CourseManagementDeps {
+  courseWrites: CourseWriteTransaction;
 }
 
 const requireStaffTenant = (ctx: Ctx, capability: Capability): Result<string, AppError> =>
@@ -141,7 +147,7 @@ const previewAllowed = async (
 const validateChapterLessons = async (
   tenantId: string,
   chapters: Chapter[],
-  deps: Pick<CourseManagementDeps, 'lessons'>,
+  deps: { lessons: Pick<CourseLessonRepository, 'findByIds'> },
 ): Promise<Result<void, AppError>> => {
   const lessonIds = lessonIdsInChapters(chapters);
   if (lessonIds.length === 0) return ok(undefined);
@@ -163,38 +169,38 @@ export const listCourses = async (
   return ok(courses.filter((course) => Boolean(course.archivedAt) === (query.archived === true)));
 };
 
-interface CourseArchiveDeps extends CourseManagementDeps {
-  courses: CourseRepository & CourseArchiveRepository;
-}
-
 const changeCourseArchive = async (
   ctx: Ctx,
   courseId: string,
   archived: boolean,
-  deps: CourseArchiveDeps,
+  deps: CourseWriteDeps,
 ): Promise<Result<Course, AppError>> => {
   const tenant = requireStaffTenant(ctx, 'course:write');
   if (!tenant.ok) return tenant;
-  const existing = await deps.courses.findById(tenant.value, courseId);
-  if (existing === null) return err(notFound(`No course "${courseId}" in this tenant`));
-  if (Boolean(existing.archivedAt) === archived) return ok(existing);
-  const snapshot = snapshotOf(ctx, 'course', existing.id, existing, deps);
-  if (!snapshot.ok) return snapshot;
-  const saved = await deps.courses.setArchived(
-    tenant.value, courseId, archived ? deps.clock.nowIso() : null, snapshot.value,
-  );
-  if (saved.kind === 'not_found') return err(notFound(`No course "${courseId}" in this tenant`));
-  if (saved.kind === 'referenced') {
-    return err(validation(`Course is referenced by products: ${saved.productTitles.join(', ')}`));
-  }
-  await deps.products.bumpContentVersion(tenant.value);
-  return ok(saved.course);
+  const written = await deps.courseWrites.run(tenant.value, { courseId }, async (locked, repositories) => {
+    const existing = locked.course;
+    if (existing === null) return err(notFound(`No course "${courseId}" in this tenant`));
+    if (Boolean(existing.archivedAt) === archived) return ok({ course: existing, changed: false });
+    const snapshot = snapshotOf(ctx, 'course', existing.id, existing, deps);
+    if (!snapshot.ok) return snapshot;
+    const saved = await repositories.courses.setArchived(
+      tenant.value, courseId, archived ? deps.clock.nowIso() : null, snapshot.value,
+    );
+    if (saved.kind === 'not_found') return err(notFound(`No course "${courseId}" in this tenant`));
+    if (saved.kind === 'referenced') {
+      return err(validation(`Course is referenced by products: ${saved.productTitles.join(', ')}`));
+    }
+    return ok({ course: saved.course, changed: true });
+  });
+  if (!written.ok) return written;
+  if (written.value.changed) await deps.products.bumpContentVersion(tenant.value);
+  return ok(written.value.course);
 };
 
 export const archiveCourse = async (
   ctx: Ctx,
   input: unknown,
-  deps: CourseArchiveDeps,
+  deps: CourseWriteDeps,
 ): Promise<Result<Course, AppError>> => {
   const tenant = requireStaffTenant(ctx, 'course:write');
   if (!tenant.ok) return tenant;
@@ -206,7 +212,7 @@ export const archiveCourse = async (
 export const restoreCourse = async (
   ctx: Ctx,
   input: unknown,
-  deps: CourseArchiveDeps,
+  deps: CourseWriteDeps,
 ): Promise<Result<Course, AppError>> => {
   const tenant = requireStaffTenant(ctx, 'course:write');
   if (!tenant.ok) return tenant;
@@ -261,51 +267,69 @@ export const createCourse = async (
   return ok(course);
 };
 
+const orderedModules = async (
+  tenantId: string,
+  course: Course,
+  moduleOrder: string[],
+  mode: 'strict' | 'attached-only',
+  modules: Pick<CourseModuleRepository, 'list'>,
+): Promise<Result<string[], AppError>> => {
+  const duplicates = (order: string[]) => unique(order).length !== order.length;
+  const duplicateError = () => err(validation('Module order may not contain duplicate module ids'));
+  if (mode === 'strict' && duplicates(moduleOrder)) return duplicateError();
+  const attached = (await modules.list(tenantId)).filter((module) => module.courseIds.includes(course.id));
+  const attachedIds = new Set(attached.map((module) => module.id));
+  const requested = mode === 'attached-only' ? moduleOrder.filter((moduleId) => attachedIds.has(moduleId)) : moduleOrder;
+  if (mode === 'attached-only' && duplicates(requested)) return duplicateError();
+  if (requested.some((moduleId) => !attachedIds.has(moduleId))) {
+    return err(validation('Module order may only reference modules attached to this course'));
+  }
+  const requestedSet = new Set(requested);
+  const trailing = attached.filter((module) => !requestedSet.has(module.id)).map((module) => module.id);
+  return ok([...requested, ...trailing]);
+};
+
 export const updateCourse = async (
   ctx: Ctx,
   input: unknown,
-  deps: CourseManagementDeps,
+  deps: CourseWriteDeps,
+  options: { restoredModuleOrder?: string[] } = {},
 ): Promise<Result<Course, AppError>> => {
   const tenant = requireStaffTenant(ctx, 'course:write');
   if (!tenant.ok) return tenant;
   const parsed = updateCourseInputSchema.safeParse(input);
   if (!parsed.success) return err(validation('Invalid course update', parsed.error.flatten()));
+  const request = parsed.data;
+  const orderRequest = options.restoredModuleOrder === undefined
+    ? request.moduleOrder === undefined ? null : { order: request.moduleOrder, mode: 'strict' as const }
+    : { order: options.restoredModuleOrder, mode: 'attached-only' as const };
 
-  const existing = await deps.courses.findById(tenant.value, parsed.data.id);
-  if (!existing) return err(notFound(`No course "${parsed.data.id}" in this tenant`));
+  const written = await deps.courseWrites.run(tenant.value, { courseId: request.id }, async (locked, repositories) => {
+    const existing = locked.course;
+    if (existing === null) return err(notFound(`No course "${request.id}" in this tenant`));
 
-  let moduleOrder = existing.moduleOrder;
-  if (parsed.data.moduleOrder !== undefined) {
-    const requested = unique(parsed.data.moduleOrder);
-    if (requested.length !== parsed.data.moduleOrder.length) {
-      return err(validation('Module order may not contain duplicate module ids'));
-    }
-    const attached = (await deps.modules.list(tenant.value)).filter((module) =>
-      module.courseIds.includes(existing.id),
-    );
-    const attachedIds = new Set(attached.map((module) => module.id));
-    if (requested.some((moduleId) => !attachedIds.has(moduleId))) {
-      return err(validation('Module order may only reference modules attached to this course'));
-    }
-    const requestedSet = new Set(requested);
-    const trailing = attached.filter((module) => !requestedSet.has(module.id)).map((module) => module.id);
-    moduleOrder = [...requested, ...trailing];
-  }
+    const moduleOrder = orderRequest === null
+      ? null
+      : await orderedModules(tenant.value, existing, orderRequest.order, orderRequest.mode, repositories.modules);
+    if (moduleOrder !== null && !moduleOrder.ok) return moduleOrder;
 
-  const snapshot = snapshotOf(ctx, 'course', existing.id, existing, deps);
-  if (!snapshot.ok) return snapshot;
+    const snapshot = snapshotOf(ctx, 'course', existing.id, existing, deps);
+    if (!snapshot.ok) return snapshot;
 
-  const updated: Course = {
-    ...existing,
-    name: parsed.data.name ?? existing.name,
-    description: parsed.data.description ?? existing.description,
-    imageUrl: parsed.data.imageUrl === undefined ? existing.imageUrl : parsed.data.imageUrl,
-    salesUrl: parsed.data.salesUrl === undefined ? existing.salesUrl ?? null : parsed.data.salesUrl,
-    moduleOrder,
-    publiclyVisible: parsed.data.publiclyVisible ?? existing.publiclyVisible,
-  };
-  const saved = await deps.courses.update(tenant.value, updated, snapshot.value);
-  if (!saved) return err(notFound(`No course "${parsed.data.id}" in this tenant`));
+    const changes: CourseFieldChanges = {
+      ...(request.name === undefined ? {} : { name: request.name }),
+      ...(request.description === undefined ? {} : { description: request.description }),
+      ...(request.imageUrl === undefined ? {} : { imageUrl: request.imageUrl }),
+      ...(request.salesUrl === undefined ? {} : { salesUrl: request.salesUrl }),
+      ...(moduleOrder === null ? {} : { moduleOrder: moduleOrder.value }),
+      ...(request.publiclyVisible === undefined ? {} : { publiclyVisible: request.publiclyVisible }),
+    };
+    const saved = await repositories.courses.updateFields(tenant.value, existing.id, changes, snapshot.value);
+    if (!saved) return err(notFound(`No course "${request.id}" in this tenant`));
+    return ok({ existing, saved });
+  });
+  if (!written.ok) return written;
+  const { existing, saved } = written.value;
   const offerChanged = saved.name !== existing.name || saved.description !== existing.description
     || saved.imageUrl !== existing.imageUrl || saved.salesUrl !== existing.salesUrl;
   if (saved.publiclyVisible !== existing.publiclyVisible || (saved.publiclyVisible && offerChanged)) {
@@ -347,35 +371,34 @@ export const createModule = async (
 export const updateModule = async (
   ctx: Ctx,
   input: unknown,
-  deps: CourseManagementDeps,
+  deps: CourseWriteDeps,
 ): Promise<Result<CourseModule, AppError>> => {
   const tenant = requireStaffTenant(ctx, 'course:write');
   if (!tenant.ok) return tenant;
   const parsed = updateCourseModuleInputSchema.safeParse(input);
   if (!parsed.success) return err(validation('Invalid module update', parsed.error.flatten()));
+  const request = parsed.data;
 
-  const existing = await deps.modules.findById(tenant.value, parsed.data.id);
-  if (!existing) return err(notFound(`No module "${parsed.data.id}" in this tenant`));
+  return deps.courseWrites.run(tenant.value, { moduleId: request.id }, async (locked, repositories) => {
+    const existing = locked.module;
+    if (existing === null) return err(notFound(`No module "${request.id}" in this tenant`));
 
-  if (parsed.data.chapters) {
-    const lessonCheck = await validateChapterLessons(tenant.value, parsed.data.chapters, deps);
-    if (!lessonCheck.ok) return lessonCheck;
-  }
+    if (request.chapters) {
+      const lessonCheck = await validateChapterLessons(tenant.value, request.chapters, repositories);
+      if (!lessonCheck.ok) return lessonCheck;
+    }
 
-  const snapshot = snapshotOf(ctx, 'course_module', existing.id, existing, deps);
-  if (!snapshot.ok) return snapshot;
+    const snapshot = snapshotOf(ctx, 'course_module', existing.id, existing, deps);
+    if (!snapshot.ok) return snapshot;
 
-  const title = parsed.data.title ?? existing.title;
-  const prefix = parsed.data.prefix === undefined ? existing.prefix : parsed.data.prefix;
-  const updated: CourseModule = {
-    ...existing,
-    title,
-    prefix,
-    name: computeCourseModuleName(prefix, title),
-    chapters: parsed.data.chapters ?? existing.chapters,
-  };
-  const saved = await deps.modules.update(tenant.value, updated, snapshot.value);
-  return saved ? ok(saved) : err(notFound(`No module "${parsed.data.id}" in this tenant`));
+    const changes: CourseModuleFieldChanges = {
+      ...(request.title === undefined ? {} : { title: request.title }),
+      ...(request.prefix === undefined ? {} : { prefix: request.prefix }),
+      ...(request.chapters === undefined ? {} : { chapters: request.chapters }),
+    };
+    const saved = await repositories.modules.updateFields(tenant.value, existing.id, changes, snapshot.value);
+    return saved ? ok(saved) : err(notFound(`No module "${request.id}" in this tenant`));
+  });
 };
 
 export const createLesson = async (
@@ -448,68 +471,65 @@ export const updateLesson = async (
 export const attachModuleToCourse = async (
   ctx: Ctx,
   input: unknown,
-  deps: CourseManagementDeps,
+  deps: CourseWriteDeps,
 ): Promise<Result<CourseModule, AppError>> => {
   const tenant = requireStaffTenant(ctx, 'course:write');
   if (!tenant.ok) return tenant;
   const parsed = attachModuleToCourseInputSchema.safeParse(input);
   if (!parsed.success) return err(validation('Invalid module attachment', parsed.error.flatten()));
+  const { courseId, moduleId } = parsed.data;
 
-  const course = await deps.courses.findById(tenant.value, parsed.data.courseId);
-  if (!course) return err(notFound(`No course "${parsed.data.courseId}" in this tenant`));
-  const module = await deps.modules.findById(tenant.value, parsed.data.moduleId);
-  if (!module) return err(notFound(`No module "${parsed.data.moduleId}" in this tenant`));
-  if (module.courseIds.includes(course.id)) return ok(module);
+  return deps.courseWrites.run(tenant.value, { courseId, moduleId }, async ({ course, module }, repositories) => {
+    if (!course) return err(notFound(`No course "${courseId}" in this tenant`));
+    if (!module) return err(notFound(`No module "${moduleId}" in this tenant`));
+    if (module.courseIds.includes(course.id)) return ok(module);
 
-  const updated: CourseModule = { ...module, courseIds: [...module.courseIds, course.id] };
-  const saved = await deps.modules.update(tenant.value, updated);
-  if (!saved) return err(notFound(`No module "${parsed.data.moduleId}" in this tenant`));
+    const saved = await repositories.modules.updateFields(tenant.value, module.id, { courseIds: [...module.courseIds, course.id] });
+    if (!saved) return err(notFound(`No module "${moduleId}" in this tenant`));
 
-  if (!course.moduleOrder.includes(module.id)) {
-    const snapshot = snapshotOf(ctx, 'course', course.id, course, deps);
-    if (!snapshot.ok) return snapshot;
-    await deps.courses.update(
-      tenant.value,
-      { ...course, moduleOrder: [...course.moduleOrder, module.id] },
-      snapshot.value,
-    );
-  }
-  return ok(saved);
+    if (!course.moduleOrder.includes(module.id)) {
+      const snapshot = snapshotOf(ctx, 'course', course.id, course, deps);
+      if (!snapshot.ok) return snapshot;
+      const ordered = await repositories.courses.updateFields(
+        tenant.value, course.id, { moduleOrder: [...course.moduleOrder, module.id] }, snapshot.value,
+      );
+      if (!ordered) return err(notFound(`No course "${courseId}" in this tenant`));
+    }
+    return ok(saved);
+  });
 }
 
 export const detachModuleFromCourse = async (
   ctx: Ctx,
   input: unknown,
-  deps: CourseManagementDeps,
+  deps: CourseWriteDeps,
 ): Promise<Result<CourseModule, AppError>> => {
   const tenant = requireStaffTenant(ctx, 'course:write');
   if (!tenant.ok) return tenant;
   const parsed = detachModuleFromCourseInputSchema.safeParse(input);
   if (!parsed.success) return err(validation('Invalid module detachment', parsed.error.flatten()));
+  const { courseId, moduleId } = parsed.data;
 
-  const course = await deps.courses.findById(tenant.value, parsed.data.courseId);
-  if (!course) return err(notFound(`No course "${parsed.data.courseId}" in this tenant`));
-  const module = await deps.modules.findById(tenant.value, parsed.data.moduleId);
-  if (!module) return err(notFound(`No module "${parsed.data.moduleId}" in this tenant`));
-  if (!module.courseIds.includes(course.id)) return ok(module);
+  return deps.courseWrites.run(tenant.value, { courseId, moduleId }, async ({ course, module }, repositories) => {
+    if (!course) return err(notFound(`No course "${courseId}" in this tenant`));
+    if (!module) return err(notFound(`No module "${moduleId}" in this tenant`));
+    if (!module.courseIds.includes(course.id)) return ok(module);
 
-  const updated: CourseModule = {
-    ...module,
-    courseIds: module.courseIds.filter((courseId) => courseId !== course.id),
-  };
-  const saved = await deps.modules.update(tenant.value, updated);
-  if (!saved) return err(notFound(`No module "${parsed.data.moduleId}" in this tenant`));
+    const saved = await repositories.modules.updateFields(tenant.value, module.id, {
+      courseIds: module.courseIds.filter((attachedCourseId) => attachedCourseId !== course.id),
+    });
+    if (!saved) return err(notFound(`No module "${moduleId}" in this tenant`));
 
-  if (course.moduleOrder.includes(module.id)) {
-    const snapshot = snapshotOf(ctx, 'course', course.id, course, deps);
-    if (!snapshot.ok) return snapshot;
-    await deps.courses.update(
-      tenant.value,
-      { ...course, moduleOrder: course.moduleOrder.filter((moduleId) => moduleId !== module.id) },
-      snapshot.value,
-    );
-  }
-  return ok(saved);
+    if (course.moduleOrder.includes(module.id)) {
+      const snapshot = snapshotOf(ctx, 'course', course.id, course, deps);
+      if (!snapshot.ok) return snapshot;
+      const ordered = await repositories.courses.updateFields(
+        tenant.value, course.id, { moduleOrder: course.moduleOrder.filter((orderedId) => orderedId !== module.id) }, snapshot.value,
+      );
+      if (!ordered) return err(notFound(`No course "${courseId}" in this tenant`));
+    }
+    return ok(saved);
+  });
 }
 
 const collectLessonReferences = async (

@@ -4,6 +4,7 @@ import {
   DELIVERY_METHODS,
   PARCEL_TEMPLATES,
   PRODUCT_TYPES,
+  changeProposalApplicable,
   registeredChangeProposalOperation,
   type ChangeProposalTargetKind,
   type ChangeProposalTargetPrice,
@@ -66,6 +67,9 @@ export const operationTitle = (t: Translations, operation: string): string => {
   const known = registeredChangeProposalOperation(operation);
   return known === null ? t.unknownOperation : t.operation[known];
 };
+
+export const proposalTitle = (t: Translations, proposal: { operation: string; target: { kind: string } }): string =>
+  changeProposalApplicable(proposal) ? operationTitle(t, proposal.operation) : t.unknownOperation;
 
 const VAT_PERCENT_FIELDS = new Set(['vatRate', 'invoiceVatRatePercent']);
 

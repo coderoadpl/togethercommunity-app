@@ -2,8 +2,15 @@ import {
   isChangeProposalFileMissingNote,
   isChangeProposalImageMissingNote,
   registeredChangeProposalOperation,
+  SHIPX_SENDER_EFFECT_FIELDS,
+  shipxSenderReview,
+  type ChangeProposalEffect,
+  type ChangeProposalInput,
   type RegisteredChangeProposalOperation,
+  type ShipxSenderField,
 } from '#core/domain/index.js';
+
+import { shipxSenderValueText } from './shipx-settings.js';
 
 const APPLIED_RESOURCE_LABEL: Record<RegisteredChangeProposalOperation, string | null> = {
   'product.create': 'product',
@@ -21,6 +28,7 @@ const APPLIED_RESOURCE_LABEL: Record<RegisteredChangeProposalOperation, string |
   'sales-link.delete': 'sales link',
   'settings.update': null,
   'product.set-access': 'product',
+  'shipx.set-sender': null,
   'download.add': 'file',
   'download.replace': 'file',
   'download.remove': 'product',
@@ -45,3 +53,39 @@ export const changeProposalNoteText = (note: string): string => changeProposalGo
 
 export const changeProposalStaleReason = (events: ReadonlyArray<{ kind: string; note: string | null }>): string | null =>
   changeProposalGoneReason([...events].reverse().find((event) => event.kind === 'stale')?.note ?? null);
+
+const SENDER_FIELD_LABEL: Record<ShipxSenderField, string> = {
+  name: 'name',
+  company: 'company',
+  email: 'e-mail',
+  phone: 'phone',
+  street: 'street',
+  buildingNumber: 'building number',
+  city: 'city',
+  postCode: 'post code',
+};
+
+const senderValueText = (field: ShipxSenderField, value: string | null, unreadable: boolean): string => {
+  if (value !== null) return `"${shipxSenderValueText(value).replaceAll('"', '\\"')}"`;
+  if (unreadable) return '(could not be read)';
+  return field === 'company' ? '(no company)' : '(empty)';
+};
+
+export const changeProposalSenderLines = (
+  proposal: { operation: string; status: string; input: ChangeProposalInput; effect: ChangeProposalEffect },
+): string[] | null => {
+  const review = shipxSenderReview(proposal);
+  if (review === null) return null;
+  const unreadable = proposal.status === 'pending'
+    ? '  the stored sender could not be read when this was proposed; approving replaces it'
+    : '  the stored sender could not be read when this was proposed';
+  return [
+    'InPost sender (now -> after approval):',
+    ...(review.storedUnreadable ? [unreadable] : []),
+    ...review.rows.map((row) => `  ${SENDER_FIELD_LABEL[row.field]}: ${senderValueText(row.field, row.before, review.storedUnreadable)} -> ${
+      senderValueText(row.field, row.after, false)} (${review.storedUnreadable ? 'replaced' : row.change})`),
+  ];
+};
+
+export const effectOutsideSenderReview = (effect: ChangeProposalEffect): ChangeProposalEffect =>
+  Object.fromEntries(Object.entries(effect).filter(([field]) => !SHIPX_SENDER_EFFECT_FIELDS.includes(field)));

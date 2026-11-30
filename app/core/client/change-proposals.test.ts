@@ -23,6 +23,7 @@ import {
   tenantSettingsQuery,
 } from './queries.js';
 import { salesLinkActions } from './sales-links.js';
+import { shipxSettingsQuery } from './shipx.js';
 
 const receipt = {
   id: 'proposal-1', status: 'pending', operation: 'product.update', target: { kind: 'product', id: 'product-1' }, groupId: null,
@@ -398,6 +399,7 @@ describe('owner change proposal client', () => {
       productPricesQuery(api, 'product-1').queryKey,
       productStockQuery(api, 'product-1').queryKey,
       productDownloadAssetsQuery(api, 'product-1').queryKey,
+      shipxSettingsQuery(api).queryKey,
     ]) expect(covered(queryKey), JSON.stringify(queryKey)).toBe(true);
   });
 });

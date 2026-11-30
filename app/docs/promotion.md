@@ -131,7 +131,32 @@ for example
 Failures and cancellations are listed apart, so a red job is never read as a
 cancellation. The step names and matrix legs come from a best-effort read of
 the run's jobs API with `actions: read`; when that read fails the verdict
-stands and the gate says the step names are unavailable.
+stands and the gate says the step names are unavailable. Steps listed in the
+manifest's `advisorySteps` (optional steps with `continue-on-error: true`)
+are never named as the failed step.
+
+To avoid anonymous Amazon ECR Public pull limits on shared runners, CI can
+sign in through GitHub OIDC before starting service containers. Set the
+`ECR_PUBLIC_ROLE_ARN` repository secret to the role's ARN. A role ARN is an
+identifier, not a credential; it is stored as a secret only so that the AWS
+account number is masked in the public run logs; the `registry-login` action
+registers the account number itself as a masked value as well. Only `check`, `smoke`, `e2e`,
+and `telemetry-mongodb` have `id-token: write` in `ci.yml`. Any step of those
+jobs, including code from a pull request branch of this repository, can
+request that identity and so use the role's one ability: signed-in pulls of
+public images, which AWS bills to the role's account above its free allowance.
+Removing the secret turns the sign-in step off; the role stays usable by this
+repository's workflow runs until it is deleted in AWS. The AWS role must
+trust only this repository and grant only the actions needed to request a
+registry sign-in ticket: `ecr-public:GetAuthorizationToken` and
+`sts:GetServiceBearerToken`. The sign-in calls AWS in `us-east-1` because the
+public registry issues sign-in tickets only there; the role and the identity
+provider are account-wide IAM entries, so nothing regional is created. The short-lived role credentials are passed to
+the sign-in step alone and never exported to the job environment, so the
+steps that follow see no `AWS_*` variable; they only find the registry ticket
+in the Docker client configuration. Pull requests from forks and unconfigured
+repositories pull anonymously. A failed sign-in never fails the job; CI
+continues with anonymous pulls.
 
 The jobs that need a database (`check`, `smoke`, `e2e`, `telemetry-mongodb`)
 declare no `services:`; they start Postgres or MongoDB with the composite action

@@ -65,7 +65,7 @@ const owner: Identity = {
 
 const key: ShopManagementKey = {
   id: 'key-propose', tenantId: TENANT, name: 'Catalogue agent', keyHash: 'hash-propose',
-  scopes: ['shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write'],
+  scopes: ['shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write'],
   mode: 'propose', issuedByUserId: OWNER, createdAt: '2026-02-25T00:00:00.000Z', expiresAt: '2026-03-20T00:00:00.000Z', revokedAt: null,
 };
 
@@ -178,6 +178,9 @@ const INPUTS: Record<ChangeProposalOperation, unknown> = {
   'sales-link.delete': { id: 'link-spring' },
   'settings.update': { name: 'Acme shop', invoiceVatMode: 'rate', invoiceVatRatePercent: 8 },
   'product.set-access': { id: 'draft', accessItems: [{ level: 'course', courseId: 'course-intro' }] },
+  'shipx.set-sender': {
+    sender: { name: 'Acme Studio', email: 'parcels@acme.example.test', phone: '600000000', street: 'Main', buildingNumber: '1', city: 'Warsaw', postCode: '00-001' },
+  },
 };
 
 describe('submitChangeProposal over the database', () => {

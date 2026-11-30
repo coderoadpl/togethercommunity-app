@@ -35,6 +35,19 @@ const groupCapMessages: Record<ChangeProposalGroupCap, string> = {
 export const changeProposalGroupCapExceeded = (cap: ChangeProposalGroupCap): AppError =>
   appError('conflict', groupCapMessages[cap], { changeProposalCap: cap });
 
+const OPERATIONS_ONCE_PER_GROUP: readonly string[] = ['shipx.set-sender'];
+
+/** A group holds at most one item of an operation that replaces a whole workspace value, so the owner never approves two versions of it at once. */
+export const changeProposalGroupRepeatedItem = (
+  items: readonly Pick<ChangeProposal, 'id' | 'operation'>[],
+  operation: string,
+): string | null => OPERATIONS_ONCE_PER_GROUP.includes(operation)
+  ? items.find((item) => item.operation === operation)?.id ?? null
+  : null;
+
+export const changeProposalGroupItemRepeated = (operation: string, existingId: string): AppError =>
+  appError('conflict', `A group holds at most one ${operation} proposal and this group already has one; nothing was stored`, { changeProposalGroupItem: existingId });
+
 export const changeProposalGroupSchema = z.object({
   id: changeProposalIdentifierSchema,
   tenantId: z.string().min(1),
@@ -157,6 +170,7 @@ const REFERENCE_POSITIONS: Readonly<Record<RegisteredChangeProposalOperation, re
   'sales-link.delete': [{ field: 'id', list: false, kind: 'sales-link' }],
   'settings.update': [],
   'product.set-access': [productId('id')],
+  'shipx.set-sender': [],
   'download.add': [productId('productId')],
   'download.replace': [productId('productId')],
   'download.remove': [productId('productId')],

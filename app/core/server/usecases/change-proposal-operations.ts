@@ -5,6 +5,7 @@ import {
   comparableAccessList,
   err,
   ok,
+  shipxSenderSnapshot,
   shopSettingsSchema,
   storedProductCompliance,
   validation,
@@ -39,6 +40,7 @@ import { deleteProductDraft } from './product-drafts.js';
 import type { ProductAccessCheck } from './product-access-items.js';
 import { createProduct, publishProduct, unpublishProduct, updateProduct } from './products.js';
 import { createSalesLink, deleteSalesLink, updateSalesLink } from './sales-links.js';
+import { applyShipxSender, SHIPX_SENDER_INVALID_MESSAGE, type ShipxSenderOperationScope } from './shipx-sender.js';
 import { updateShopSettings } from './shop-settings.js';
 import { adjustProductStock, enableProductStock, setProductStockThreshold } from './stock.js';
 
@@ -398,6 +400,9 @@ const settingsDeps = (scope: ChangeProposalTransactionScope) => ({
   products: scope.repositories.products,
 });
 
+// The sender operation sees only the sender column, so it cannot reach the secret resolver or storage of the scope.
+const senderScope = (scope: ChangeProposalTransactionScope): ShipxSenderOperationScope => ({ shipxSender: scope.repositories.shipxSender });
+
 const fileAttachDeps = (scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps, proposer: ChangeProposalProposer) => ({
   keyDownloadAttach: scope.repositories.keyDownloadAttach,
   clock: deps.clock,
@@ -535,6 +540,14 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
       clock: deps.clock,
       accessCheck: accessCheckOf(proposer),
     })),
+  }),
+  'shipx.set-sender': entry('shipx.set-sender', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['shipx.set-sender'],
+    invalidInputMessage: SHIPX_SENDER_INVALID_MESSAGE,
+    target: () => ({ kind: 'settings', id: null }),
+    snapshot: async (repositories, tenantId) => shipxSenderSnapshot(await repositories.shipxSender.read(tenantId)),
+    refusesEmptyEffect: true,
+    run: async (ctx, input, scope) => withoutResourceId(await applyShipxSender(ctx, input, senderScope(scope))),
   }),
   'download.add': entry('download.add', {
     schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['download.add'],

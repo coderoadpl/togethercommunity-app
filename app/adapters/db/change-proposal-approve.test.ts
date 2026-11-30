@@ -29,6 +29,7 @@ import {
   getChangeProposalGroup,
   getChangeProposalSummary,
   getOwnChangeProposal,
+  isLessonAccessible,
   listChangeProposals,
   listOwnChangeProposals,
   rejectChangeProposal,
@@ -64,6 +65,7 @@ import {
   createCourseRepository,
   createLessonAttachmentRepository,
   createMemberCourseProgressRepository,
+  createProductGrantRepository,
   createProductRepository,
   createTenantSecretRepository,
 } from './repositories.js';
@@ -75,7 +77,9 @@ import {
   courseModules,
   courses,
   entityVersions,
+  members,
   productDownloadAssets,
+  productGrants,
   productPrices,
   products,
   productStock,
@@ -822,6 +826,36 @@ describe('approving lessons and modules of a new course over the database', () =
     ]);
     expect((await productRow(packId ?? ''))?.accessItems).toEqual([{ level: 'course', courseId }]);
     expect((await structureRows()).courses.filter((row) => row.tenantId === STUDIO)).toEqual(before.courses.filter((row) => row.tenantId === STUDIO));
+  });
+
+  it('changes no grant of an ordinary member: the member opens none of the new lessons and keeps its course, while an owner and an admin open them all', async () => {
+    await database.db.insert(members).values({ id: 'member-reader', tenantId: TENANT, userId: 'user-reader', email: 'reader@example.test', createdAt: NOW }).onConflictDoNothing();
+    await insertProduct('intro-pass', { type: 'digital_download' });
+    await database.db.update(products).set({ accessItems: [{ level: 'course', courseId: 'course-intro' }] }).where(and(eq(products.tenantId, TENANT), eq(products.id, 'intro-pass')));
+    await database.db.insert(productGrants).values({ id: 'grant-intro', tenantId: TENANT, memberId: 'member-reader', productId: 'intro-pass', source: 'manual', startsAt: NOW, createdAt: NOW });
+    const grantRows = () => database.db.select().from(productGrants).where(and(eq(productGrants.tenantId, TENANT), eq(productGrants.memberId, 'member-reader')));
+    const grantsBefore = await grantRows();
+    const group = await proposeGroup(CERAMICS);
+
+    const approved = await approveChangeProposalGroup(ownerSession, { id: group.id, itemIds: group.items.map((item) => item.id) }, deps());
+
+    if (!approved.ok) throw new Error(approved.error.message);
+    expect(approved.value.status).toBe('applied');
+    expect(await grantRows()).toEqual(grantsBefore);
+    const lessonIds = approved.value.items.slice(1, 4).map((item) => item.appliedResourceId ?? '');
+    const access = {
+      grants: createProductGrantRepository(database.db), courses: createCourseRepository(database.db), modules: createCourseModuleRepository(database.db),
+      lessons: createCourseLessonRepository(database.db), progress: createMemberCourseProgressRepository(database.db), products: createProductRepository(database.db),
+      clock: { nowIso: () => NOW },
+    };
+    const reader: Ctx = { identity: { ...identity('user-reader'), tenantAccess: 'member', staffRole: null, memberId: 'member-reader' } };
+    for (const lessonId of lessonIds) {
+      expect(await isLessonAccessible(reader, lessonId, access)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+      for (const staffRole of ['owner', 'admin'] as const) {
+        expect(await isLessonAccessible({ identity: { ...identity(OWNER), staffRole } }, lessonId, access)).toEqual({ ok: true, value: undefined });
+      }
+    }
+    expect(await isLessonAccessible(reader, 'lesson-welcome', access)).toEqual({ ok: true, value: undefined });
   });
 
   it('creates nothing when its last item fails at approval', async () => {

@@ -1,18 +1,47 @@
 // The bundler's transform fails on a regular expression literal holding these escapes.
-const HIDDEN_CHARACTERS = new RegExp(
-  [
-    String.raw`[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u180e\u200b\u200c\u200e\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]`,
-    String.raw`[\ud800-\udfff]`,
-    String.raw`\[(?=U\+[0-9A-Fa-f]+\])`,
-    String.raw`(?<!\p{Extended_Pictographic}[\p{Emoji_Modifier}\ufe0f]*)\u200d`,
-    String.raw`\u200d(?!\p{Extended_Pictographic})`,
-  ].join('|'),
-  'gu',
+const HIDDEN_CHARACTER = new RegExp(
+  String.raw`^[\u0000-\u001f\u007f-\u009f­͏؜᠎​‌‎‏ -‮⁠-⁤⁦-⁩﻿\u{e0000}-\u{e007f}]$`,
+  'u',
 );
+const PICTOGRAPH = /^\p{Extended_Pictographic}$/u;
+const PICTOGRAPH_MODIFIER = new RegExp(String.raw`^[\p{Emoji_Modifier}️]$`, 'u');
+const HEX_DIGIT = /^[0-9A-Fa-f]$/u;
+const JOINER = String.fromCodePoint(0x200d);
+
+const isLoneSurrogate = (character: string): boolean => {
+  const code = character.charCodeAt(0);
+  return character.length === 1 && code >= 0xd800 && code <= 0xdfff;
+};
+
+const opensLabelShape = (text: string, from: number): boolean => {
+  if (!text.startsWith('U+', from)) return false;
+  let end = from + 2;
+  while (HEX_DIGIT.test(text.charAt(end))) end += 1;
+  return end > from + 2 && text.charAt(end) === ']';
+};
 
 const codePointLabel = (character: string): string =>
   `[U+${(character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}]`;
 
-// The bracket of a literal text shaped like a label is labelled too, so a label always stands for one hidden
-// character; a zero width joiner between two pictographs stays, so an emoji sequence prints as itself.
-export const visibleUntrustedText = (text: string): string => text.replaceAll(HIDDEN_CHARACTERS, codePointLabel);
+const nextCodePoint = (text: string, index: number): string => {
+  const code = text.codePointAt(index);
+  return code === undefined ? '' : String.fromCodePoint(code);
+};
+
+// The bracket of a literal text shaped like a label is labelled too, so a label can also stand for that bracket.
+export const visibleUntrustedText = (text: string): string => {
+  const shown: string[] = [];
+  let index = 0;
+  let afterPictograph = false;
+  for (const character of text) {
+    const next = index + character.length;
+    const hidden = HIDDEN_CHARACTER.test(character)
+      || isLoneSurrogate(character)
+      || (character === '[' && opensLabelShape(text, next))
+      || (character === JOINER && !(afterPictograph && PICTOGRAPH.test(nextCodePoint(text, next))));
+    shown.push(hidden ? codePointLabel(character) : character);
+    afterPictograph = PICTOGRAPH.test(character) || (afterPictograph && PICTOGRAPH_MODIFIER.test(character));
+    index = next;
+  }
+  return shown.join('');
+};

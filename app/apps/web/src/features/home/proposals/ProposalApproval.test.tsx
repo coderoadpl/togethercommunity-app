@@ -159,6 +159,14 @@ const samples: Record<RegisteredChangeProposalOperation, ApprovalFacts> = {
       chapters: { before: null, after: [] }, courseModuleOrder: { before: [], after: ['$proposal:proposal-mug'] },
     },
   },
+  'lesson.update': {
+    ...product, operation: 'lesson.update', target: { kind: 'lesson', id: 'lesson-clay' }, targetLabel: null,
+    input: { id: 'lesson-clay', name: 'Glaze' }, effect: { name: { before: 'Clay', after: 'Glaze' } },
+  },
+  'module.update': {
+    ...product, operation: 'module.update', target: { kind: 'module', id: 'module-basics' }, targetLabel: null,
+    input: { id: 'module-basics', prefix: null }, effect: { title: { before: 'Basics', after: 'Basics' }, prefix: { before: 'Part 1', after: null } },
+  },
 };
 
 const summaryOf = (proposal: ApprovalFacts): string => {
@@ -177,14 +185,16 @@ const COUNTS_EVERY_ROW: ReadonlySet<RegisteredChangeProposalOperation> = new Set
 
 const WHOLE_RECORD: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['product.create', 'product.delete-draft', 'sales-link.create', 'sales-link.delete']);
 
-const FACTS_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.create', 'module.create']);
+const FACTS_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.create', 'module.create', 'lesson.update', 'module.update']);
+
+const GENERIC_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.update', 'module.update']);
 
 const TITLE_IN_TABLE: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['module.create']);
 
 describe('the approval confirmation', () => {
   it('says nothing else changes after every operation sentence that names all of its rows', () => {
-    expect(registeredChangeProposalOperationSchema.options).toHaveLength(25);
-    for (const operation of registeredChangeProposalOperationSchema.options) {
+    expect(registeredChangeProposalOperationSchema.options).toHaveLength(27);
+    for (const operation of registeredChangeProposalOperationSchema.options.filter((entry) => !GENERIC_ONLY.has(entry))) {
       const ending = TITLE_IN_TABLE.has(operation) ? t.approveOtherFields({ count: 1 }) : t.approveNothingElse;
       expect(summaryOf(samples[operation]), operation).toMatch(new RegExp(`${ending}$`, 'u'));
       expect(summaryOf(samples[operation]), operation).not.toContain(t.approveFallback({ operation: t.operation[operation] }));
@@ -222,6 +232,14 @@ describe('the approval confirmation', () => {
     const summary = summaryOf(visible);
     expect(summary).not.toContain(t.courseCreatePrivate);
     expect(summary).toBe(`${t.approveCourseCreate({ name: 'Intro course' })} ${t.approveOtherFields({ count: 4 })}`);
+  });
+
+  it('confirms a lesson or module rename with the generic sentence and never claims nothing else changes', () => {
+    for (const operation of GENERIC_ONLY) {
+      const summary = summaryOf(samples[operation]);
+      expect(summary, operation).toContain(t.approveFallback({ operation: t.operation[operation] }));
+      expect(summary, operation).not.toContain(t.approveNothingElse);
+    }
   });
 
   it('names the changed sender fields instead of the fallback sentence', () => {

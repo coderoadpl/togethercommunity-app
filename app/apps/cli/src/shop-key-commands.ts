@@ -1113,7 +1113,7 @@ export const registerShopKeyCommands = (
       }, 'Invalid module');
       return input.ok ? client.proposeModule(input.value, undefined, { groupId }) : input;
     }, proposedLines));
-  const renameNote = 'refused when nothing would change; a key learns only that the id exists in its workspace and whether a proposed value equals the stored one';
+  const renameNote = 'refused when nothing would change; the receipt carries the key\'s own input, the status, a generic failure code and the decision note, and the outcomes tell the key that the id exists in its workspace, whether a proposed value equals the stored one and that the stored values the rename would replace are very large';
   const moduleRename = proposableKeyed(modules.command('rename <id>').description(`Propose a new title, a new prefix or the removal of the prefix of a module; once the owner approves, members, staff and the product access review see the new name wherever the module is shown (${renameNote}; ${courseWriteNote})`)
     .option('--title <title>', 'the new module title, one line')
     .option('--prefix <prefix>', 'the new prefix shown before the title as "<prefix> - <title>", one line')
@@ -1142,7 +1142,7 @@ export const registerShopKeyCommands = (
       const input = contractInput(shopCourseContracts.createLesson.input, { name: options.name }, 'Invalid lesson');
       return input.ok ? client.proposeLesson(input.value, undefined, proposal) : input;
     }, proposedLines));
-  proposableKeyed(lessons.command('rename <id>').description(`Propose a new name for a lesson; once the owner approves, members and staff see the new name wherever the lesson is listed, while the chapter entries of the staff module editor keep the name stored with them (${renameNote}; ${courseWriteNote})`)
+  proposableKeyed(lessons.command('rename <id>').description(`Propose a new name for a lesson; once the owner approves, members and staff see the new name wherever the lesson is listed, while the chapter entries of the staff module editor and the saved editions of the lesson keep the name stored with them (${renameNote}; ${courseWriteNote})`)
     .requiredOption('--name <name>', 'the new lesson name, one line'))
     .action(run(z.tuple([shopCourseCatalogIdSchema, keyOnlySchema.extend({ name: z.string() })]), (client, [id, options], proposal) => {
       const input = contractInput(shopCourseContracts.renameLesson.input, { name: options.name }, 'Invalid lesson rename');

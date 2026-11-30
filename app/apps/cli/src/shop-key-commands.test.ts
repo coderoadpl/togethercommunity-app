@@ -1955,9 +1955,10 @@ describe('shop lesson and module proposal CLI', () => {
       return help;
     };
     for (const group of ['lessons', 'modules']) {
-      expect(await helpOf(group), group).toContain('refused when nothing would change; a key learns only that the id exists in its workspace and whether a proposed value equals the stored one');
+      expect(await helpOf(group), group).toContain('refused when nothing would change; the receipt carries the key\'s own input, the status, a generic failure code and the decision note, and the outcomes tell the key that the id exists in its workspace, whether a proposed value equals the stored one and that the stored values the rename would replace are very large');
     }
     expect(await helpOf('modules')).toContain('--no-prefix');
+    expect(await helpOf('lessons')).toContain('the saved editions of the lesson keep the name stored with them');
     expect(calls).toEqual([]);
   });
 });

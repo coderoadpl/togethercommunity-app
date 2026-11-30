@@ -1,4 +1,4 @@
-import { asc, eq } from 'drizzle-orm';
+import { asc, eq, inArray } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -8,6 +8,7 @@ import { createTenantSecretResolver } from '#adapters/crypto/tenant-secret-resol
 import { COUPON_PROPOSAL_CODE_TAKEN, type Identity, type ShopManagementKey } from '#core/domain/index.js';
 import {
   approveChangeProposal,
+  listChangeProposals,
   shopManagementKeyCapabilities,
   submitChangeProposal,
   type Ctx,
@@ -245,6 +246,31 @@ describe('a coupon proposal over the database', () => {
     expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'stale' } });
     expect((await liveCoupons()).map((coupon) => coupon.id)).toEqual(['coupon-live']);
     expect(await liveCouponEvents()).toEqual([]);
+  });
+});
+
+describe('the scope products an owner reads beside a proposed coupon', () => {
+  it('reads the current titles in one workspace-filtered batch and names a removed product by its id', async () => {
+    await insertProduct('cup');
+    await database.db.update(products).set({ title: 'Same title' }).where(inArray(products.id, ['mug', 'bowl']));
+    await submitted({ ...AMOUNT, scope: { kind: 'products', productIds: ['mug', 'bowl', 'cup'] } });
+    await submitted({ ...PERCENT, scope: { kind: 'products', productIds: ['mug'] } });
+    await database.db.update(products).set({ title: 'Renamed mug' }).where(eq(products.id, 'mug'));
+    await database.db.delete(products).where(eq(products.id, 'cup'));
+    await database.db.insert(tenants).values({ id: 't-coupon-other', slug: 'studio', name: 'Studio', createdAt: NOW }).onConflictDoNothing();
+    await database.db.insert(products).values({
+      id: 'cup', tenantId: 't-coupon-other', slug: 'cup', title: 'Another workspace cup', type: 'physical', description: '', priceCents: 0, currency: 'EUR', createdAt: NOW,
+    }).onConflictDoNothing();
+    const reader = createChangeProposalTargetLabelReader(database.db);
+    const labels = vi.fn(reader.labels);
+
+    const listed = await listChangeProposals(ownerSession, {}, { ...deps(), changeProposalTargetLabels: { ...reader, labels } });
+
+    expect(labels).toHaveBeenCalledTimes(1);
+    expect(listed.ok ? listed.value.proposals.map((proposal) => proposal.scopeProducts) : listed.error).toEqual(expect.arrayContaining([
+      [{ id: 'bowl', title: 'Same title' }, { id: 'cup', title: null }, { id: 'mug', title: 'Renamed mug' }],
+      [{ id: 'mug', title: 'Renamed mug' }],
+    ]));
   });
 });
 

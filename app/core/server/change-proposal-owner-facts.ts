@@ -4,6 +4,7 @@ import {
   changeProposalRenamesCourseStructure,
   changeProposalKeyState,
   changeProposalStagedFileId,
+  couponReviewScopeProductIds,
   courseReachFacts,
   isChangeProposalReference,
   knownChangeProposalTargetKind,
@@ -166,6 +167,7 @@ export const changeProposalOwnerFacts = async (
   for (const proposal of proposals) {
     const request = labelRequest(proposal);
     if (request !== null) requests.set(labelKey(request), request);
+    for (const id of couponReviewScopeProductIds(proposal)) requests.set(labelKey({ kind: 'product', id }), { kind: 'product', id });
   }
   const labels = new Map<string, { label: string; price: ChangeProposalTargetPrice | null; course: ChangeProposalTargetCourse | null }>(
     (requests.size === 0 ? [] : await deps.changeProposalTargetLabels.labels(tenantId, [...requests.values()]))
@@ -193,6 +195,9 @@ export const changeProposalOwnerFacts = async (
       proposedFiles: proposedFilesOf(proposal),
       accessLabels: accessLabelsOf(proposal),
       targetCourse: label?.course ?? null,
+      scopeProducts: proposal.operation === 'coupon.create'
+        ? couponReviewScopeProductIds(proposal).map((id) => ({ id, title: labels.get(labelKey({ kind: 'product', id }))?.label ?? null }))
+        : null,
     };
   };
   return { factsOf, person };

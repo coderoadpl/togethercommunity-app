@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import type { Capability } from './authorization.js';
 import { priceIntervalSchema, priceKindSchema } from './commerce.js';
+import type { CouponScopeProduct } from './coupon-review.js';
 import { appError, type AppError } from './errors.js';
 import type { ShopManagementKey } from './shop-management-key.js';
 
@@ -477,6 +478,7 @@ export const changeProposalOwnerViewSchema = z.object({
   proposedFiles: z.array(changeProposalProposedFileSchema).optional(),
   accessLabels: changeProposalAccessLabelsSchema.optional(),
   targetCourse: changeProposalTargetCourseSchema.optional(),
+  scopeProducts: z.array(changeProposalAccessLabelSchema).optional(),
 }).strict();
 
 export type ChangeProposalOwnerView = z.output<typeof changeProposalOwnerViewSchema>;
@@ -578,6 +580,7 @@ export interface ChangeProposalOwnerFacts {
   proposedFiles: ChangeProposalProposedFile[];
   accessLabels: ChangeProposalAccessLabels | null;
   targetCourse: ChangeProposalTargetCourse | null;
+  scopeProducts: CouponScopeProduct[] | null;
 }
 
 export const toChangeProposalOwnerView = (
@@ -616,6 +619,7 @@ export const toChangeProposalOwnerView = (
   ...(facts.proposedFiles.length === 0 ? {} : { proposedFiles: facts.proposedFiles }),
   ...(facts.accessLabels === null ? {} : { accessLabels: facts.accessLabels }),
   ...(facts.targetCourse === null ? {} : { targetCourse: facts.targetCourse }),
+  ...(facts.scopeProducts === null ? {} : { scopeProducts: facts.scopeProducts }),
 });
 
 export const toChangeProposalOwnerDetail = (

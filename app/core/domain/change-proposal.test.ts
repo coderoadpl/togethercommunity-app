@@ -321,6 +321,7 @@ describe('change proposal views', () => {
     proposedFiles: [],
     accessLabels: null,
     targetCourse: null,
+    scopeProducts: null,
   };
 
   it('adds whether the target course is publicly visible only to a view that reads one, so other views keep their shape', () => {

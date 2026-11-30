@@ -60,20 +60,22 @@ for the sandbox permissions and receipt requirements.
 
 ## CI credentials
 
-Each repository secret below is read only by its purchase job and never by
-review, deployment or other smoke jobs.
+Each new purchase-specific repository secret below is read only by its purchase
+job and never by review, deployment or other smoke jobs.
 
-- Production run (confirmed with Decision 2 on 2026-11-29, recorded in
-  `app/CLAUDE.md`): `PURCHASE_E2E_PRODUCTION_SHOP_KEY`, the two-route key of
-  Decision 2, and `PURCHASE_E2E_PRODUCTION_STRIPE_KEY` and
-  `PURCHASE_E2E_PRODUCTION_STRIPE_PUBLISHABLE_KEY`, test-mode keys of the
-  fixture's own provider sandbox.
+- Production run (confirmed with Decision 2 on 2026-11-29):
+  `PURCHASE_E2E_PRODUCTION_SHOP_KEY`, the two-route key of Decision 2, and
+  `PURCHASE_E2E_PRODUCTION_STRIPE_KEY`, the restricted runner key of the
+  fixture's own provider sandbox, both recorded in `app/CLAUDE.md`, and
+  `PURCHASE_E2E_PRODUCTION_STRIPE_PUBLISHABLE_KEY`, that sandbox's publishable
+  `pk_test_` key.
 - Staging run (proposed with Decision 1, pending an owner decision recorded in
   `app/CLAUDE.md`): `STRIPE_TEST_RESTRICTED_KEY_STAGING` and
   `STRIPE_TEST_PUBLISHABLE_KEY_STAGING`, test-mode keys of the staging
   provider sandbox, the optional `PURCHASE_E2E_STAFF_PASSWORD_STAGING` for the
   synthetic fixture staff account on staging, and the existing staging bypass
-  value in that one additional job.
+  value, which only passes the staging deployment protection, in that one
+  additional job.
 
 None of them is a hosting login, session or deployment token, a production
 database credential, or a live-mode payment key. Revoke: delete the secret, or

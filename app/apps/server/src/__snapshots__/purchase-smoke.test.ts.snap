@@ -202,6 +202,8 @@ exports[`enumerates the mounted application surface and authorizes exactly the t
   "DELETE | /api/m2m/shop/integrations/secrets/:key | Shop management key | api-key | refuse | shop:integrations:write | deny",
   "GET | /api/m2m/shop/integrations/shipx | Shop management key | session |  | shop:integrations:read | deny",
   "POST | /api/m2m/shop/integrations/shipx/configure | Shop management key | api-key | refuse | shop:integrations:write | deny",
+  "GET | /api/m2m/shop/integrations/shipx/sender | Shop management key | session |  | shop:integrations:write | deny",
+  "POST | /api/m2m/shop/integrations/shipx/sender | Shop management key | api-key | proposal | shop:integrations:write | deny",
   "POST | /api/m2m/shop/integrations/storage/configure | Shop management key | api-key | refuse | shop:integrations:write | deny",
   "POST | /api/m2m/shop/integrations/stripe/configure | Shop management key | api-key | refuse | shop:integrations:write | deny",
   "POST | /api/m2m/shop/integrations/stripe/probe | Shop management key | api-key | refuse | shop:integrations:write | deny",

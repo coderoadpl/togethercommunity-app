@@ -76,7 +76,7 @@ const startLocked = async (
     const effective = await deps.secretResolver.resolve(SMOKE_TENANT_ID, name);
     if (effective.ok || effective.error.code !== 'not_found') return err(forbidden('Purchase smoke requires an empty effective live payment slot'));
   }
-  const testSource = await deps.effectiveConfig.findInheritedSecret(SMOKE_TENANT_ID, 'stripe.testRestrictedKey');
+  const testSource = await deps.paymentSource.read(SMOKE_TENANT_ID, 'test');
   if (testSource.source !== 'workspace') return err(forbidden('Purchase smoke requires workspace-owned test payments'));
   const storedTestKey = await deps.tenantSecrets.findByKey(SMOKE_TENANT_ID, 'stripe.testRestrictedKey');
   if (storedTestKey === null) return err(validation('Purchase smoke test payment credentials are unavailable'));

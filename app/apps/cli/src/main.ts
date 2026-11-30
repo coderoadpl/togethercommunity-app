@@ -85,7 +85,7 @@ import { emit, orderStatusLabel, terminalSafeText } from './output.js';
 import { formatLessonPreviews, lessonPreviewOptionsSchema, planLessonPreviews } from './lesson-preview.js';
 import { formatSchedulerRun, formatSchedulerRuns } from './scheduler-runs-output.js';
 import { CLI_VERSION } from './version.js';
-import { changeProposalAppliedLine, changeProposalNoteText, changeProposalStaleReason } from './change-proposal-output.js';
+import { changeProposalAppliedLine, changeProposalNoteText, changeProposalSenderLines, changeProposalStaleReason, effectOutsideSenderReview } from './change-proposal-output.js';
 import { imageUploadInput, productImagesFileOption } from './image-files.js';
 
 const wantsJson = process.argv.includes('--json');
@@ -1969,7 +1969,7 @@ ordersCommand.command('issue <orderId> <productId>').description('Record collect
   );
 ordersCommand
   .command('ship <orderId>')
-  .description('Mark a paid order to pack as shipped and e-mail the buyer the tracking number')
+  .description('Mark a paid, refunded or partially refunded order that is to pack as shipped and, except for a test-mode order, e-mail the buyer the tracking number')
   .requiredOption('--carrier <carrier>', 'inpost or other')
   .requiredOption('--tracking <number>', 'parcel tracking number, 4-64 characters')
   .action(
@@ -2043,7 +2043,7 @@ ordersShipx.command('refresh <orderId>').description('Read the live ShipX status
 ordersShipx
   .command('create <orderId>')
   .description('Create and pay the InPost label; keep the order to pack by default')
-  .option('--mark-shipped', 'also mark the order as shipped and email the buyer', false)
+  .option('--mark-shipped', 'also mark the order as shipped and, except for a test-mode order, email the buyer', false)
   .option('--parcel-template <size>', 'InPost parcel size for this shipment: small, medium or large (default: the largest product template)')
   .option('--sending-method <parcel_locker|pop|dispatch_order>', 'sending method for a new shipment: parcel_locker, pop or dispatch_order for lockers; pop or dispatch_order for couriers')
   .action(
@@ -2103,10 +2103,10 @@ ordersCommand
   .option('--product <id>')
   .option('--kind <kind>', 'one_time or recurring')
   .option('--coupon <id>')
-  .option('--fulfilment <status>', 'to_pack (paid orders that still need shipping) or shipped')
+  .option('--fulfilment <status>', 'to_pack (orders that still need shipping) or shipped')
   .option('--source <utm_source|none>', 'filter by campaign source or no attribution')
   .option('--source-exact', 'treat --source literally, including the campaign source none')
-  .option('--search <text>', 'search by member e-mail or name')
+  .option('--search <text>', 'search by member e-mail, member name or product title')
   .option('--invoice <state>', 'with or without an invoice record')
   .option('--billing <request>', 'requested, company, private or none (invoice data the buyer gave at checkout)')
   .option('--invoice-requested <answer>', 'yes, no or unknown (whether the buyer asked for an invoice at checkout)')
@@ -2158,10 +2158,10 @@ ordersCommand
   .option('--product <id>')
   .option('--kind <kind>', 'one_time or recurring')
   .option('--coupon <id>')
-  .option('--fulfilment <status>', 'to_pack (paid orders that still need shipping) or shipped')
+  .option('--fulfilment <status>', 'to_pack (orders that still need shipping) or shipped')
   .option('--source <utm_source|none>', 'filter by campaign source or no attribution')
   .option('--source-exact', 'treat --source literally, including the campaign source none')
-  .option('--search <text>', 'search by member e-mail or name')
+  .option('--search <text>', 'search by member e-mail, member name or product title')
   .option('--invoice <state>', 'with or without an invoice record')
   .option('--billing <request>', 'requested, company, private or none (invoice data the buyer gave at checkout)')
   .option('--invoice-requested <answer>', 'yes, no or unknown (whether the buyer asked for an invoice at checkout)')
@@ -4350,6 +4350,20 @@ const changeProposalEffectLines = (effect: ChangeProposalEffect): string[] =>
     ? `  ${field}: ${change.delta > 0 ? '+' : ''}${String(change.delta)}`
     : `  ${field}: ${JSON.stringify(change.before)} -> ${JSON.stringify(change.after)}`);
 
+const changeProposalChangeLines = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'>): string[] => {
+  const sender = changeProposalSenderLines(proposal);
+  if (sender === null) return ['effect:', ...changeProposalEffectLines(proposal.effect)];
+  const rest = changeProposalEffectLines(effectOutsideSenderReview(proposal.effect));
+  return [...sender, ...(rest.length === 0 ? [] : ['effect:', ...rest])];
+};
+
+const changeProposalItemChangeLines = (item: Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'>): string[] => {
+  const sender = changeProposalSenderLines(item);
+  return sender === null
+    ? changeProposalEffectLines(item.effect)
+    : [...sender.map((line) => `  ${line}`), ...changeProposalEffectLines(effectOutsideSenderReview(item.effect))];
+};
+
 const changeProposalGroupLabel = (proposal: Pick<ChangeProposalOwnerView, 'groupId' | 'groupTitle' | 'groupPosition'>): string =>
   proposal.groupId === null ? '-' : `group ${proposal.groupTitle ?? proposal.groupId} #${String(proposal.groupPosition ?? 0)} (${proposal.groupId})`;
 
@@ -4393,8 +4407,7 @@ const changeProposalDetail = (proposal: ChangeProposalOwnerView): string[] => [
   `proposed by key: ${proposal.proposedBy.keyName} (${proposal.proposedBy.keyId}, ${proposal.proposedBy.keyState}), issued by ${proposal.proposedBy.issuerUserId}`,
   `created: ${proposal.createdAt}`,
   `expires: ${proposal.expiresAt}`,
-  'effect:',
-  ...changeProposalEffectLines(proposal.effect),
+  ...changeProposalChangeLines(proposal),
   ...changeProposalAccessLabelLines(proposal),
   ...(proposal.proposedFiles === undefined ? [] : ['files:', ...changeProposalFileLines(proposal)]),
   ...(proposal.decidedAt === null ? [] : [`decided: ${proposal.decidedAt} by ${proposal.decidedByUserId ?? 'the key'}`]),
@@ -4510,7 +4523,7 @@ const changeProposalGroupHeader = (group: ChangeProposalGroupOwnerView): string[
 const changeProposalGroupItemLines = (group: ChangeProposalGroupOwnerView): string[] =>
   group.items.flatMap((item) => [
     `item ${String(item.groupPosition ?? 0)}: ${operationText(item)} [${item.status}] ${terminalSafeText(item.target.kind)}${item.target.id === null ? ' (new)' : ` ${terminalSafeText(item.target.id)}`} (${item.id})`,
-    ...changeProposalEffectLines(item.effect),
+    ...changeProposalItemChangeLines(item),
     ...changeProposalAccessLabelLines(item).map((line) => `  ${line}`),
     ...(item.proposedFiles === undefined ? [] : ['  files:', ...changeProposalFileLines(item).map((line) => `  ${line}`)]),
     ...(item.status === 'applied' ? [`  ${changeProposalAppliedLine(item.operation, item.appliedResourceId)}`] : []),

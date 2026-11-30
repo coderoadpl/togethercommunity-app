@@ -1,6 +1,6 @@
 {
-  "hash": "472e2585b60b3f191c984da3a7b82d0cc6de015558bb3b59a5efc51a5f29abd6",
-  "shortId": "472e2585b60b",
+  "hash": "014aac9c52944c15c3b86b2c066182573b56ea681692a990f117331c946f1642",
+  "shortId": "014aac9c5294",
   "schema": {
     "constraints": [
       {
@@ -179,7 +179,7 @@
         "table": "shop_management_keys"
       },
       {
-        "definition": "CHECK (((mode <> 'propose'::text) OR (NOT (scopes ?| ARRAY['shop:fulfilment:write'::text, 'shop:integrations:write'::text]))))",
+        "definition": "CHECK (((mode <> 'propose'::text) OR (NOT ((scopes ? 'shop:fulfilment:write'::text) OR ((scopes ? 'shop:integrations:read'::text) AND (scopes ? 'shop:integrations:write'::text))))))",
         "name": "shop_management_keys_propose_scopes_check",
         "table": "shop_management_keys"
       },
@@ -3241,6 +3241,11 @@
         "definition": "CREATE INDEX email_events_tenant_ref_occurred_idx ON email_events USING btree (tenant_id, ref_id, occurred_at, sequence)",
         "name": "email_events_tenant_ref_occurred_idx",
         "table": "email_events"
+      },
+      {
+        "definition": "CREATE INDEX email_outbox_buyer_order_timeline_idx ON email_outbox USING btree (tenant_id, ( CASE (payload ->> 'kind'::text) WHEN 'order-shipped'::text THEN (payload #>> '{shipment,orderNumber}'::text[]) WHEN 'welcome-sign-in'::text THEN (payload #>> '{purchase,orderNumber}'::text[]) WHEN 'order-sold-out-refund'::text THEN (payload ->> 'orderId'::text) ELSE NULL::text END), created_at, id) WHERE ( CASE (payload ->> 'kind'::text) WHEN 'order-shipped'::text THEN (payload #>> '{shipment,orderNumber}'::text[]) WHEN 'welcome-sign-in'::text THEN (payload #>> '{purchase,orderNumber}'::text[]) WHEN 'order-sold-out-refund'::text THEN (payload ->> 'orderId'::text) ELSE NULL::text END IS NOT NULL)",
+        "name": "email_outbox_buyer_order_timeline_idx",
+        "table": "email_outbox"
       },
       {
         "definition": "CREATE INDEX email_outbox_dispatch_idx ON email_outbox USING btree (status, next_attempt_at)",

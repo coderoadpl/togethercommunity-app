@@ -20,6 +20,7 @@ const stepSchema = z.object({
   run: z.string().optional(),
   env: z.record(z.string()).optional(),
   with: z.record(z.union([z.string(), z.number(), z.boolean()])).optional(),
+  'continue-on-error': z.boolean().optional(),
   'timeout-minutes': z.number().optional(),
 });
 
@@ -161,6 +162,18 @@ describe('dispatch-ci workflow binding', () => {
     expect(continueOnError.sort()).toEqual(advisory.sort());
   });
 
+  it('lists exactly the names of steps allowed to continue on error as advisory', () => {
+    const steps = Object.values(ci.jobs).flatMap((entry) => entry.steps);
+    const continueOnErrorNames = steps.filter((step) => step['continue-on-error'] === true).map((step) => step.name);
+
+    expect(new Set(continueOnErrorNames)).toEqual(new Set(manifest.advisorySteps));
+    for (const step of steps) {
+      if (step.name !== undefined && manifest.advisorySteps.includes(step.name)) {
+        expect(step['continue-on-error'], step.name).toBe(true);
+      }
+    }
+  });
+
   it('starts Chrome in an e2e leg from the matrix browser flag', () => {
     const e2e = job('e2e');
     const chromeSteps = e2e.steps.filter((step) =>
@@ -222,10 +235,21 @@ describe('dispatch-ci workflow binding', () => {
     expect(condition).not.toContain('always()');
   });
 
-  it('pins every action of the plan and gate jobs to a full commit SHA', () => {
+  it('pins every action of the plan and gate jobs to a full commit SHA and checks version comments in composites', () => {
     for (const id of [manifest.planJob, manifest.gate]) {
       for (const step of job(id).steps) {
         if (step.uses !== undefined) expect(step.uses).toMatch(pinned);
+      }
+    }
+
+    const actionsDir = join(workflowsDir, '..', 'actions');
+    const actionFiles = readdirSync(actionsDir, { encoding: 'utf8', recursive: true })
+      .filter((file) => /(?:^|\/)action\.ya?ml$/.test(file));
+    for (const file of actionFiles) {
+      const text = readFileSync(join(actionsDir, file), 'utf8');
+      for (const [, reference] of text.matchAll(/^[ \t]*(?:- +)?uses: *(.*)$/gm)) {
+        if (reference?.startsWith('./') === true) continue;
+        expect(reference, file).toMatch(/^[^@\s]+@[0-9a-f]{40} +# v\d+\.\d+\.\d+$/);
       }
     }
   });

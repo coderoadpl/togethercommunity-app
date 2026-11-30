@@ -815,15 +815,23 @@ scopes on every shop key.
   [Download files](shop-management-keys.md#download-files) and
   [Change proposals](change-proposals.md#download-files).
 - **Propose mode.** A key created with `mode: "propose"` (immutable) never
-  changes live state. Its write scopes grant only `proposal:submit:catalog` and
-  `proposal:submit:settings`, each with `proposal:asset:upload` for images
-  that stay private until an approval, in place of the live write capabilities, and
-  `shop:fulfilment:write` and `shop:integrations:write` cannot be granted to
-  it. A write scope requires its read scope (`shop:catalog:write` needs
+  changes live state. Its catalogue and settings write scopes grant only
+  `proposal:submit:catalog` and `proposal:submit:settings`, each with
+  `proposal:asset:upload` for images that stay private until an approval, in
+  place of the live write capabilities. Its `shop:integrations:write` grants
+  only `proposal:submit:integrations` and `integration:settings:read` (the
+  InPost sender and a configured flag per carrier connection, never a secret
+  read or write), and cannot be held together with `shop:integrations:read`,
+  whose read lists secret names and masked previews: the creation schema and a
+  database check on `shop_management_keys` refuse the pair.
+  `shop:fulfilment:write` cannot be granted to it. A catalogue or settings
+  write scope requires its read scope (`shop:catalog:write` needs
   `shop:catalog:read`, `shop:settings:write` needs `shop:settings:read`): the
   creation schema, a database check on `shop_management_keys` and the
   submission use-case, which also authorizes the family's read capability
-  (`product:read`, `tenant:settings:read`), each enforce it. Whether a dry run
+  (`product:read`, `tenant:settings:read`, and `integration:settings:read` for
+  integration data, which `shop:integrations:write` carries itself) through one
+  function for single and grouped proposals, each enforce it. Whether a dry run
   accepts or refuses a proposal depends on live state (a negative stock
   adjustment, the effect size), so a write-only key could otherwise probe
   values it cannot read; with the rule, a propose-mode key learns nothing from
@@ -833,14 +841,15 @@ scopes on every shop key.
   ([What a product grants](#shop-management-keys), below). Every shop write route declares a propose-mode class in
   `apps/server/src/shop-machine-auth.ts` and the server refuses to start
   without one: the eleven catalogue write routes, the three sales-link write
-  routes, the settings update and the three product file write routes store a
-  [change proposal](change-proposals.md) instead of running their handler,
+  routes, the settings update, the three product file write routes and the
+  InPost sender route store a [change proposal](change-proposals.md) instead
+  of running their handler,
   the four product cover and branding image routes and the four download file
   staging routes (class `direct`) run their handler: the image routes upload
   into the key's private quarantine, the upload, completion and copy routes
   stage a file in the key's private staging, and
   `DELETE /api/m2m/shop/downloads/staged/:id` discards one of the key's staged
-  files and deletes its object; every other write route (fulfilment, integrations) answers `403`,
+  files and deletes its object; every other write route (fulfilment, the other integration routes) answers `403`,
   and a test drives a propose-mode key over every registered shop route and
   asserts that no live row changed, no product file appeared and no object
   appeared under the public image prefix. A quarantined image is stored under
@@ -943,8 +952,8 @@ scopes on every shop key.
   it. The database checks only the shape of a stored operation name; a
   row whose operation the running release does not know stays readable and is
   never applied. A writer that read the row before the approval took its lock can
-  still overwrite the applied change afterwards, as between any two writers
-  today. A retention purge of settled proposals is a follow-up. The owner
+  still overwrite the applied change afterwards, as between two writers that
+  replace the same field from an older read. A retention purge of settled proposals is a follow-up. The owner
   panel's summary (`GET /api/change-proposals/summary`) is owner-only like the
   list and returns `{ pending, pendingGroups, hasProposals }`: the pending and
   pending-group counts and whether the workspace holds any proposal at all,
@@ -998,8 +1007,8 @@ scopes on every shop key.
   checked and written. A module
   or lesson item opens that module or lesson wherever it is used, so the check
   only keeps the course shown next to it true. It is a point-in-time check:
-  the write locks only the courses, and a later module detach or lesson move
-  is not prevented. The content import, the legacy importer and lesson
+  of the rows it reads, the write locks only the courses (and the product row
+  it writes), and a later module detach or lesson move is not prevented. The content import, the legacy importer and lesson
   deletion write access items without this check; an import key can thereby
   change, with no owner approval, what members with active grants to an
   unpublished product it imported open. An excluded module stays closed only
@@ -1103,7 +1112,9 @@ scopes on every shop key.
   tells a key's change apart from the owner's own. A request row names the
   resource from the path, else the body's `id` or `productId`, and for the
   generic secret routes the secret's name only when it is one of the
-  allow-listed names below; it never copies a credential, a credential
+  allow-listed names below; the Stripe configuration and probe, the storage
+  configuration, the ShipX configuration and the InPost sender route record no
+  resource id, whatever their body holds; a row never copies a credential, a credential
   identifier such as the storage access key id or the ShipX organization id,
   or a signed storage URL.
 - **Hash secrecy on failure.** A database driver error carries the query's
@@ -1112,8 +1123,8 @@ scopes on every shop key.
   a parameter-free `API key lookup failed` or `API key write failed` in the
   repository, before it can reach the error handler, telemetry, a log or a
   response. The legacy key repository is unchanged.
-- **Integration scope.** `shop:integrations:write` grants `tenant:secret:write`
-  and nothing else, and a key ctx holds that capability only for an operation
+- **Integration scope.** On a direct-mode key `shop:integrations:write` grants
+  `tenant:secret:write` and nothing else, and a key ctx holds that capability only for an operation
   on the allow-list in `core/domain/shop-management-key.ts`, checked in
   `core/server/authorize.ts` below every route: the Stripe configure and
   permission probe use-cases (the payment account, including the live slot;
@@ -1143,13 +1154,30 @@ scopes on every shop key.
   use-cases name the secret to the guard. Any other secret name answers `400`
   and changes nothing, so the keyed generic route never reaches the Stripe,
   storage, ShipX, Meta, video, mail or telemetry secrets.
-  These routes reuse the owner session's use-cases and validation, refuse
-  unknown body fields, and `shop:integrations:read` returns masked previews
-  only. Each accepted call writes its key history row before the use-case
+  `POST /api/m2m/shop/integrations/shipx/sender` saves the InPost sender alone
+  for a direct-mode key under the same ShipX configure grant, and its strict
+  body holds no credential field. On a propose-mode key the scope grants no
+  secret capability at all: it reads the sender through
+  `GET /api/m2m/shop/integrations/shipx/sender`, which answers the sender and a
+  configured flag per connection without decrypting a credential row, and
+  proposes the sender as `shipx.set-sender`; the operation is written against a
+  scope holding only the sender column of the workspace, so neither its dry run
+  nor its approval reaches the secret resolver, object storage or a provider.
+  The guarantee that secrets are typed by the owner and never proposed covers
+  propose-mode keys and the proposal engine: no proposal input has a credential
+  field and nothing is copied from secret storage into a proposal, while a
+  credential pasted into a sender text field is still text the owner reads
+  before approving. A direct-mode key with this scope keeps its owner-granted
+  behaviour on the configuration routes, credentials included
+  ([Integration data](change-proposals.md#integration-data)).
+  The routes with a session counterpart reuse the owner session's use-cases
+  and validation; the two sender routes have use-cases of their own and the
+  stricter sender body. Every body they take refuses unknown fields, and
+  `shop:integrations:read` returns masked previews only. Each accepted call writes its key history row before the use-case
   runs, so a configure or secret call whose row cannot be written answers
-  `503` and stores nothing. A stolen key with this scope can therefore
-  redirect the workspace's live payments and storage until it expires, is
-  revoked or the off switch is set.
+  `503` and stores nothing. A stolen direct-mode key with this scope can
+  therefore redirect the workspace's live payments and storage until it
+  expires, is revoked or the off switch is set.
   `shop:settings:write` grants `tenant:settings:write`, and a key ctx holds
   that capability only when the use-case names the shop settings update or
   the branding asset upload with fields from the allow-list
@@ -1163,8 +1191,8 @@ scopes on every shop key.
   a key ctx; owner and admin sessions are unchanged.
 
 Whoever holds a key can change that workspace's shop within its scopes and,
-with `shop:integrations:write`, its payment configuration, until the key
-expires or is revoked; the owner accepted this risk. See
+with `shop:integrations:write` on a direct-mode key, its payment configuration,
+until the key expires or is revoked; the owner accepted this risk. See
 [Shop management keys](shop-management-keys.md) for the procedure.
 
 ## Public newsletter signup

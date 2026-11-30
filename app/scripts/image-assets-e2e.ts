@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { en } from '../apps/web/src/i18n/en.js';
 
@@ -153,7 +153,7 @@ const startMinio = async (port: number, studioOrigin: string): Promise<MinioRunt
     'MinIO startup',
   );
 
-  const readiness = await waitForMinioInitialized(endpoint);
+  const readiness = await waitForMinioInitialized(endpoint, readFileSync(certificatePath, 'utf8'));
   if (!readiness.ready) {
     const logs = await run('docker', ['logs', minioContainer]);
     throw new E2eFailure(

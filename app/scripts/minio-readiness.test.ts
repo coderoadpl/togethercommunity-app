@@ -174,4 +174,12 @@ describe('MinIO e2e suites', () => {
       expect(aliasIndex, suite).toBeGreaterThan(waitIndex);
     }
   });
+
+  it('verifies the TLS server against the certificate the suite generates', () => {
+    const probe = readFileSync(new URL('./minio-readiness.ts', import.meta.url), 'utf8');
+    const tlsSuite = readFileSync(new URL('./image-assets-e2e.ts', import.meta.url), 'utf8');
+
+    expect(probe).not.toContain('rejectUnauthorized');
+    expect(tlsSuite).toContain("await waitForMinioInitialized(endpoint, readFileSync(certificatePath, 'utf8'))");
+  });
 });

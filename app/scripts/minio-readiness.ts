@@ -50,10 +50,14 @@ export const pollUntilReady = async (
 export const probeMinioReadiness = (
   endpoint: string,
   timeoutMs: number = MINIO_READINESS_PROBE_TIMEOUT_MS,
+  certificateAuthority?: string,
 ): Promise<ReadinessProbe> =>
   new Promise((resolve, reject) => {
     const url = new URL(MINIO_READINESS_PATH, endpoint);
-    const request = url.protocol === 'https:' ? httpsGet(url, { rejectUnauthorized: false }) : httpGet(url);
+    const request =
+      url.protocol === 'https:'
+        ? httpsGet(url, certificateAuthority === undefined ? {} : { ca: certificateAuthority })
+        : httpGet(url);
     const elapsed = setTimeout(() => {
       request.destroy(new Error(`no answer from ${url.toString()} within ${String(timeoutMs)} ms`));
     }, timeoutMs);
@@ -72,8 +76,9 @@ export const probeMinioReadiness = (
     });
   });
 
-export const waitForMinioInitialized = (endpoint: string): Promise<ReadinessResult> =>
-  pollUntilReady((timeoutMs) => probeMinioReadiness(endpoint, timeoutMs), MINIO_READINESS_DEADLINE_MS, {
-    now: Date.now,
-    sleep,
-  });
+export const waitForMinioInitialized = (endpoint: string, certificateAuthority?: string): Promise<ReadinessResult> =>
+  pollUntilReady(
+    (timeoutMs) => probeMinioReadiness(endpoint, timeoutMs, certificateAuthority),
+    MINIO_READINESS_DEADLINE_MS,
+    { now: Date.now, sleep },
+  );

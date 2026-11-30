@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import type { CourseReachLabel, CourseReachSentence, CourseSalesAddress } from '#core/domain/index.js';
+import type { CourseReachLabel, CourseReviewSentence, CourseSalesAddress, CourseStructureSentence } from '#core/domain/index.js';
 
-import { courseReachSentenceText } from '../apps/cli/src/change-proposal-output.js';
+import { courseReachSentenceText, courseStructureSentenceText } from '../apps/cli/src/change-proposal-output.js';
 import { courseReachMessageText } from '../apps/web/src/features/home/proposals/course-reach-message.js';
 import { en } from '../apps/web/src/i18n/en.js';
 
@@ -16,7 +16,7 @@ const ADDRESSES: readonly CourseSalesAddress[] = [
   { address: 'https://', site: null, writtenHost: null },
 ];
 
-type SentenceFixtures = { [Kind in CourseReachSentence['kind']]: ReadonlyArray<Extract<CourseReachSentence, { kind: Kind }>> };
+type SentenceFixtures = { [Kind in CourseReviewSentence['kind']]: ReadonlyArray<Extract<CourseReviewSentence, { kind: Kind }>> };
 
 const FIXTURES: SentenceFixtures = {
   renamed: [
@@ -51,12 +51,38 @@ const FIXTURES: SentenceFixtures = {
   'members-see-outline': [{ kind: 'members-see-outline' }],
   'members-list-leaves': [{ kind: 'members-list-leaves' }],
   'members-list-returns': [{ kind: 'members-list-returns' }],
+  'lesson-created': [{ kind: 'lesson-created', name: 'Clay' }],
+  'lesson-unplaced': [{ kind: 'lesson-unplaced' }],
+  'lesson-placed-later': [{ kind: 'lesson-placed-later' }],
+  'module-created': [{ kind: 'module-created', name: 'Part 1 - Basics', courseStep: 1 }, { kind: 'module-created', name: 'Basics', courseStep: null }],
+  'module-chapter': [
+    { kind: 'module-chapter', position: 1, name: 'Start', lessons: ['Glaze', 'Clay'] },
+    { kind: 'module-chapter', position: 2, name: 'Heat', lessons: ['Kiln'] },
+    { kind: 'module-chapter', position: 3, name: 'Empty', lessons: [] },
+  ],
+  'module-no-chapters': [{ kind: 'module-no-chapters' }],
+  'module-position': [
+    { kind: 'module-position', afterSteps: [] },
+    { kind: 'module-position', afterSteps: [5] },
+    { kind: 'module-position', afterSteps: [5, 6] },
+    { kind: 'module-position', afterSteps: [2, 3, 5] },
+    { kind: 'module-position', afterSteps: [5, null] },
+  ],
+  'staff-open-new-lessons': [{ kind: 'staff-open-new-lessons' }],
 };
 
-const SENTENCES: readonly CourseReachSentence[] = Object.values(FIXTURES).flat();
+const SENTENCES: readonly CourseReviewSentence[] = Object.values(FIXTURES).flat();
 
-describe('the owner CLI course reach sentences', () => {
+const STRUCTURE_KINDS: ReadonlySet<string> = new Set([
+  'lesson-created', 'lesson-unplaced', 'lesson-placed-later', 'module-created', 'module-chapter', 'module-no-chapters', 'module-position', 'staff-open-new-lessons',
+] satisfies ReadonlyArray<CourseStructureSentence['kind']>);
+
+const isStructure = (sentence: CourseReviewSentence): sentence is CourseStructureSentence => STRUCTURE_KINDS.has(sentence.kind);
+
+const cliText = (sentence: CourseReviewSentence): string => (isStructure(sentence) ? courseStructureSentenceText(sentence) : courseReachSentenceText(sentence));
+
+describe('the owner CLI course review sentences', () => {
   it.each(SENTENCES)('say in English what the panel formatter says for %j', (sentence) => {
-    expect(courseReachSentenceText(sentence)).toBe(straightQuotes(courseReachMessageText(en.changeProposals, sentence)));
+    expect(cliText(sentence)).toBe(straightQuotes(courseReachMessageText(en.changeProposals, sentence)));
   });
 });

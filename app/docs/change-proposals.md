@@ -3591,8 +3591,12 @@ same English sentences with straight double quotes:
   archive says "An archived course is not on the course list of any member."
   and the same sentence about its name and outline; a restore says "A course
   that is not archived is on the course list of every member whose grants
-  cover one of its modules, even one without lessons, or one of its lessons.",
-  the rule of the member course list. No member sentence says which lessons
+  cover one of its modules, even one without lessons, or one of its lessons; a
+  grant of a whole course counts only for that course.", the rule of the member
+  course list: a grant of a whole course covers the modules of that course
+  only, so a module or lesson that course shares with this one does not list
+  this one through it, while a grant that names a module or a lesson counts in
+  every course that places it. No member sentence says which lessons
   open to whom;
 - a name the item changes, and that its public page shows the new name when
   the page is shown after the item.

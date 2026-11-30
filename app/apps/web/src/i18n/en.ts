@@ -1063,7 +1063,7 @@ export const en: Messages = {
     courseReachMemberAccessUnchanged: 'Member access does not change.',
     courseReachMembersSeeOutline: 'A signed-in member of this workspace who has its address can still see its name and outline.',
     courseReachMembersListLeaves: 'An archived course is not on the course list of any member.',
-    courseReachMembersListReturns: 'A course that is not archived is on the course list of every member whose grants cover one of its modules, even one without lessons, or one of its lessons.',
+    courseReachMembersListReturns: 'A course that is not archived is on the course list of every member whose grants cover one of its modules, even one without lessons, or one of its lessons; a grant of a whole course counts only for that course.',
     approveCourseReach: ({ course }) => format('When you approve, the course “{course}” changes as follows:', { course }),
     approveCourseReachUnnamed: 'When you approve, the course changes as follows:',
     approveConfirm: 'Approve',

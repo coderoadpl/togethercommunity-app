@@ -276,7 +276,7 @@ describe('i18n dictionaries', () => {
         /^A signed-in member of this workspace who has its address can still see its name and outline\.$/u, polishClaims.membersSeeOutline],
       ['an archived course is on no member list', (t) => t.courseReachMembersListLeaves, /^An archived course is not on the course list of any member\.$/u, polishClaims.membersListLeaves],
       ['the member list rule, an empty granted module included', (t) => t.courseReachMembersListReturns,
-        /not archived is on the course list of every member whose grants cover one of its modules, even one without lessons, or one of its lessons/u,
+        /not archived is on the course list of every member whose grants cover one of its modules, even one without lessons, or one of its lessons; a grant of a whole course counts only for that course\.$/u,
         polishClaims.membersListReturns],
       ['a later step changes who can see the course', (t) => t.courseLaterStepChangesPage, /^A later step of this group changes who can see this course\.$/u, polishClaims.laterStep],
     ];

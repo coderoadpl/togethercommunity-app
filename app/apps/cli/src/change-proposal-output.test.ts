@@ -257,7 +257,7 @@ describe('courseReachSentenceText', () => {
     [{ kind: 'members-see-outline' }, 'A signed-in member of this workspace who has its address can still see its name and outline.'],
     [{ kind: 'members-list-leaves' }, 'An archived course is not on the course list of any member.'],
     [{ kind: 'members-list-returns' },
-      'A course that is not archived is on the course list of every member whose grants cover one of its modules, even one without lessons, or one of its lessons.'],
+      'A course that is not archived is on the course list of every member whose grants cover one of its modules, even one without lessons, or one of its lessons; a grant of a whole course counts only for that course.'],
   ] satisfies Array<[CourseReachSentence, string]>)('renders %j', (sentence, text) => {
     expect(courseReachSentenceText(sentence)).toBe(text);
     expect(text).not.toMatch(/nobody|no one|product/iu);

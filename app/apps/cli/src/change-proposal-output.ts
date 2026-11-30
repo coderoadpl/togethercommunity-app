@@ -285,7 +285,7 @@ export const courseReachSentenceText = (sentence: CourseReachSentence): string =
     case 'members-list-leaves':
       return 'An archived course is not on the course list of any member.';
     case 'members-list-returns':
-      return 'A course that is not archived is on the course list of every member whose grants cover one of its modules, even one without lessons, or one of its lessons.';
+      return 'A course that is not archived is on the course list of every member whose grants cover one of its modules, even one without lessons, or one of its lessons; a grant of a whole course counts only for that course.';
   }
 };
 

@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createContext, Script } from 'node:vm';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { eventsBetween, settleTracePageSource } from '../scripts/visual-capture-ab.js';
 
 const harness = readFileSync(
   join(import.meta.dirname, '..', 'scripts', 'visual-screenshots.ts'),
@@ -27,6 +29,77 @@ const comparator = readFileSync(
   join(import.meta.dirname, '..', 'scripts', 'visual-png-compare.ts'),
   'utf8',
 );
+
+const diagnostic = readFileSync(join(import.meta.dirname, '..', 'scripts', 'visual-capture-ab.ts'), 'utf8');
+
+describe('visual settle trace', () => {
+  it('passes every injected probe as plain JavaScript source', () => {
+    for (const [name, source] of Object.entries(settleTracePageSource)) {
+      expect(typeof source, name).toBe('string');
+      expect(() => new Script(source), name).not.toThrow();
+      expect(source, name).not.toContain('__name');
+    }
+    expect(diagnostic).toContain('page.addInitScript(settleTracePageSource.init)');
+    expect(diagnostic).not.toMatch(/page\.(?:evaluate|addInitScript|waitForFunction)(?:<[^>]+>)?\(\s*\(/u);
+    expect(diagnostic).not.toContain('chrome://');
+  });
+
+  it('captures real mutation values and keeps the newest 400 events with their original cursors', () => {
+    class ProbeElement {
+      tagName = 'MAIN';
+      id = 'target';
+      getAttribute = () => 'state-404';
+      getAttributeNS = this.getAttribute;
+      getBoundingClientRect = () => ({ left: 10, top: 20, width: 30, height: 40 });
+    }
+    const target = new ProbeElement();
+    const records = Array.from({ length: 405 }, (_, index) => ({
+      type: 'attributes', target, attributeName: 'class', attributeNamespace: null,
+      oldValue: index === 0 ? null : `state-${String(index - 1)}`,
+    }));
+    const observe = vi.fn();
+    class ProbeObserver {
+      observe = observe;
+      takeRecords = () => records.splice(0);
+    }
+    const document = Object.assign(new EventTarget(), {
+      fonts: Object.assign(new EventTarget(), { status: 'loaded' }), getAnimations: () => [], images: [], readyState: 'complete',
+    });
+    const viewport = Object.assign(new EventTarget(), { scrollX: 0, scrollY: 0 });
+    const window = Object.assign(viewport, { top: viewport });
+    const context = createContext({ document, window, Element: ProbeElement, MutationObserver: ProbeObserver, performance });
+    const run = (source: string): unknown => new Script(source).runInContext(context);
+    run(settleTracePageSource.init);
+    expect(observe).toHaveBeenCalledWith(document, { subtree: true, attributes: true, attributeOldValue: true, childList: true });
+    const result = run(settleTracePageSource.snapshotWithEvents);
+    expect(result).toMatchObject({ snapshot: { eventLogLength: 400, dropped: 5, fontsStatus: 'loaded', incompleteImages: 0, animations: [] } });
+    expect(result).toHaveProperty('events.0', expect.objectContaining({ index: 5, type: 'attributes', attribute: 'class', oldValue: 'state-4', newValue: 'state-5' }));
+    expect(result).toHaveProperty('events.399', expect.objectContaining({ index: 404, oldValue: 'state-403', newValue: 'state-404', element: { tag: 'main', id: 'target', class: 'state-404', rect: [10, 20, 30, 40] } }));
+  });
+
+  it('keeps only events between the paired snapshots and reports overwritten entries', () => {
+    const element = { tag: 'html', id: '', class: '', rect: null };
+    const events = [10, 11, 12].map((index) => ({ index, type: 'paint:ready', ms: index, element }));
+    expect(eventsBetween({ ms: 1, eventLogLength: 8, dropped: 0 }, { ms: 2, eventLogLength: 10, dropped: 2 }, events)).toEqual({
+      betweenFirstAndSecond: events.slice(0, 2), betweenEventsLost: 2,
+    });
+  });
+
+  it('starts the early series at readiness without the regular settle passes', () => {
+    const earlyStart = diagnostic.indexOf('const pageIndex = regularFrames.length + 1');
+    const regular = diagnostic.slice(diagnostic.indexOf('const regularFrames'), earlyStart);
+    const early = diagnostic.slice(earlyStart, diagnostic.indexOf('Object.assign(info'));
+    expect(diagnostic).toContain("const arm = 'settle-trace'");
+    expect(diagnostic).toContain('const maxRegularPagesPerLaunch = 4;');
+    expect(diagnostic).toContain('const trialTargetMs = 14_000;');
+    expect(regular).toMatch(/if \(pageIndex > 1[^\n]+> trialTargetMs\) break;/u);
+    expect(diagnostic).toContain('const earlyFramesPerLaunch = 6;');
+    expect(diagnostic).toContain('const earlyPngLimit = 12;');
+    expect(regular).toMatch(/await navigateTarget\([^\n]+false\);[\s\S]*await settleTarget\([\s\S]*settleTracePageSource\.snapshot\)[\s\S]*await timedScreenshot\([\s\S]*settleTracePageSource\.snapshotWithEvents\)/u);
+    expect(early).toMatch(/await navigateTarget\([^\n]+true\);[\s\S]*await timedScreenshot\(/u);
+    expect(early).not.toMatch(/settleTarget|waitForPaint|rasterizeFullDocument/u);
+  });
+});
 
 describe('visual regression determinism', () => {
   it('pins browser rendering inputs', () => {

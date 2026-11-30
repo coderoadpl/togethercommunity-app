@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -166,13 +166,17 @@ it('serializes a concurrent erasure with feedback, including a pre-existing hard
   const erasure = erase('race');
   const receipt = apply('race', feedback('race', 'transactional', 'complaint'));
   unlock?.();
-  await Promise.all([gate, erasure, receipt]);
+  const [, , complaint] = await Promise.all([gate, erasure, receipt]);
+  expect(complaint).toEqual(ok({ kind: 'applied' }));
+  const activeBlocks = () => database.db.select().from(suppressions)
+    .where(and(eq(suppressions.tenantId, 'race'), isNull(suppressions.liftedAt)));
+  const complaintBlock = [{ id: 'race-bounce', reason: 'complaint', email: null, meta: null, emailHmac: hmac.compute('race', address), liftedAt: null }];
+  expect(await activeBlocks()).toMatchObject(complaintBlock);
   assertScrubbed(await rows('race'));
   const late = await apply('race', feedback('race', 'transactional', 'bounce'));
-  expect(late).toEqual({ ok: true, value: { kind: 'applied' } });
+  expect(late).toEqual(ok({ kind: 'applied' }));
   assertScrubbed(await rows('race'));
-  expect(await database.db.select().from(suppressions).where(eq(suppressions.tenantId, 'race')))
-    .toMatchObject([{ id: 'race-bounce', email: null, meta: null, emailHmac: hmac.compute('race', address), liftedAt: null }]);
+  expect(await activeBlocks()).toMatchObject(complaintBlock);
 });
 
 it.each(['member', 'address'] as const)('follows the contact %s linkage before and after erasure', async (linkage) => {
@@ -264,12 +268,74 @@ it.each([
   assertScrubbed(await rows(tenantId));
 });
 
+it('records a complaint when a concurrent staff lift of the erasure block wins', async () => {
+  const tenantId = 'staff-lift-erasure';
+  await seed(tenantId);
+  await erase(tenantId);
+  const emailHmac = hmac.compute(tenantId, address);
+  const erasure = await inboxDeps().suppressions.findActive(tenantId, emailHmac);
+  if (erasure === null) throw new Error('Expected an active erasure suppression');
+  const staff = new pg.Client({ connectionString: database.url });
+  const feedbackPool = new pg.Pool({ connectionString: database.url });
+  const queries: string[] = [];
+  const updateStarted = Promise.withResolvers<void>();
+  const feedbackDb = drizzle(feedbackPool, { schema: dbSchema, logger: { logQuery: (query) => {
+    queries.push(query);
+    if (query.startsWith('update "suppressions"')) updateStarted.resolve();
+  } } });
+  await staff.connect();
+  try {
+    await staff.query('begin');
+    const staffRepos = createMarketingDeliveryRepos(drizzle(staff, { schema: dbSchema }));
+    expect(await staffRepos.suppressions.lift(tenantId, { ...erasure, liftedAt: now, liftedBy: 'staff' }))
+      .toMatchObject({ id: erasure.id, liftedBy: 'staff' });
+    const feedbackRepos = createMarketingDeliveryRepos(feedbackDb);
+    const complaint = feedbackRepos.suppressions.record(tenantId, { ...erasure, id: `${tenantId}-complaint`, reason: 'complaint' });
+    await Promise.race([updateStarted.promise, complaint]);
+    await staff.query('commit');
+    expect(await complaint).toBe(true);
+    expect(await feedbackRepos.suppressions.findActive(tenantId, emailHmac))
+      .toMatchObject({ reason: 'complaint', liftedAt: null, email: null, meta: null });
+    expect(await feedbackRepos.suppressions.findById(tenantId, erasure.id)).toMatchObject({ reason: 'erasure', liftedBy: 'staff' });
+    const erasureLift = queries.findIndex((query) => query.startsWith('update "suppressions" set "lifted_at"'));
+    const inserts = queries.filter((query) => query.startsWith('insert into "suppressions"'));
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0]).toContain('on conflict do nothing');
+    expect(erasureLift).toBeGreaterThanOrEqual(0);
+    expect(erasureLift).toBeLessThan(queries.findIndex((query) => query.startsWith('insert into "suppressions"')));
+  } finally {
+    await staff.end();
+    await feedbackPool.end();
+  }
+});
+
+it('rejects a stale staff lift after the same row is upgraded to a complaint', async () => {
+  const tenantId = 'staff-lift-bounce';
+  await seed(tenantId);
+  const deps = inboxDeps();
+  const emailHmac = hmac.compute(tenantId, address);
+  const id = `${tenantId}-bounce`;
+  await database.db.insert(suppressions).values({ id, tenantId, email: address, emailHmac, reason: 'hard_bounce', createdAt: now });
+  const lifted = await liftMarketingSuppression(deliveryCtx(tenantId), { suppressionId: id, actorId: 'staff' }, {
+    ...deps,
+    suppressions: { ...deps.suppressions, findById: async (requestedTenant, requestedId) => {
+      const before = await deps.suppressions.findById(requestedTenant, requestedId);
+      expect(before).toMatchObject({ id, reason: 'hard_bounce', liftedAt: null });
+      expect(await apply(tenantId, feedback(tenantId, 'marketing', 'complaint'))).toEqual(ok({ kind: 'applied' }));
+      return before;
+    } },
+  });
+  expect(lifted).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  expect(await deps.suppressions.findActive(tenantId, emailHmac)).toMatchObject({ id, reason: 'complaint', liftedAt: null });
+});
+
 const feedbackMatrix = (['member-import', 'erasure-active', 'erasure-lifted', 'erased-contact', 'anonymous-row', 'none'] as const).flatMap((evidence) =>
   (['marketing', 'transactional'] as const).flatMap((mailKind) =>
     (['complaint', 'hard_bounce'] as const).map((reason) => ({ evidence, mailKind, reason }))));
 
 it.each([
   ...feedbackMatrix,
+  { evidence: 'other-tenant-erasure', mailKind: 'marketing', reason: 'complaint' } as const,
   { evidence: 'lifted-unsubscribe', mailKind: 'marketing', reason: 'complaint' } as const,
   { evidence: 'tombstoned-send', mailKind: 'marketing', reason: 'hard_bounce' } as const,
 ])('records $reason for $mailKind feedback with $evidence', async ({ evidence, mailKind, reason }) => {
@@ -281,12 +347,19 @@ it.each([
   if (evidence === 'member-import' || evidence === 'lifted-unsubscribe') {
     await db.insert(erasedMemberImports).values({ tenantId, memberId: `${tenantId}-former-member`, emailHmac, erasedAt: earlier });
   }
-  const erasureEvidence = evidence === 'erasure-active' || evidence === 'erasure-lifted';
+  const activeErasure = evidence === 'erasure-active' || evidence === 'other-tenant-erasure';
+  const erasureEvidence = activeErasure || evidence === 'erasure-lifted';
   if (erasureEvidence || evidence === 'anonymous-row' || evidence === 'lifted-unsubscribe') {
     await db.insert(suppressions).values({ id: `${tenantId}-prior`, tenantId, emailHmac, email: null, meta: null,
       reason: erasureEvidence ? 'erasure' : evidence === 'anonymous-row' ? 'manual' : 'unsubscribe_global',
-      createdAt: earlier, liftedAt: evidence === 'erasure-active' ? null : earlier,
-      liftedBy: evidence === 'erasure-active' ? null : 'staff' });
+      createdAt: earlier, liftedAt: activeErasure ? null : earlier, liftedBy: activeErasure ? null : 'staff' });
+  }
+  const otherTenantId = `${tenantId}-other`;
+  const otherBlock = { id: `${otherTenantId}-prior`, tenantId: otherTenantId, emailHmac, email: null, meta: null,
+    reason: 'erasure' as const, createdAt: earlier, liftedAt: null, liftedBy: null, sourceRef: null };
+  if (evidence === 'other-tenant-erasure') {
+    await seed(otherTenantId);
+    await db.insert(suppressions).values(otherBlock);
   }
   if (evidence === 'erased-contact') {
     const contactId = `${tenantId}-former-contact`;
@@ -331,18 +404,22 @@ it.each([
   if (evidence === 'tombstoned-send') {
     expect(await deps.suppressions.findActive(tenantId, hmac.compute(tenantId, memberTombstone(`${tenantId}-member`).email))).toBeNull();
   }
-  if (evidence === 'erasure-active') {
+  if (evidence === 'other-tenant-erasure') {
+    expect(await deps.suppressions.list(otherTenantId, { emailHmac, limit: 10 }))
+      .toEqual({ suppressions: [otherBlock], nextCursor: null });
+  }
+  if (activeErasure) {
     if (block === null) throw new Error('Expected a feedback suppression');
     const staffCtx = deliveryCtx(tenantId);
     const lift = await liftMarketingSuppression(staffCtx, { suppressionId: block.id, actorId: 'staff' }, deps);
     if (reason === 'complaint') {
       expect(lift).toMatchObject({ ok: false, error: { code: 'validation', message: 'Complaint suppressions are permanent' } });
       expect(await deps.suppressions.findActive(tenantId, emailHmac)).toEqual(block);
-      expect(await deps.suppressions.lift(tenantId, { ...block, liftedAt: now, liftedBy: 'staff' })).not.toBeNull();
+      expect(await deps.suppressions.lift(tenantId, { ...block, liftedAt: now, liftedBy: 'staff' })).toBeNull();
     } else {
       expect(lift).toMatchObject({ ok: true, value: { liftedBy: 'staff' } });
+      expect(await deps.suppressions.findActive(tenantId, emailHmac)).toBeNull();
     }
-    expect(await deps.suppressions.findActive(tenantId, emailHmac)).toBeNull();
     expect(await deps.suppressions.findById(tenantId, `${tenantId}-prior`)).toMatchObject({
       reason: 'erasure', emailHmac, email: null, meta: null, createdAt: earlier, liftedAt: now, liftedBy: 'system:erasure',
     });

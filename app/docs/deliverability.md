@@ -67,7 +67,8 @@ when a later recipient uses it. They use the feedback recipient's HMAC and store
 neither the address nor raw metadata in the suppression. If an erasure block
 is active, the feedback block replaces it and the old row remains as lifted
 erasure evidence. Staff can lift a permanent bounce block; complaint blocks
-remain permanent. Earlier erasures are not backfilled; see
+remain permanent. Lifting a replacement bounce block unblocks the address and does
+not reactivate the lifted erasure block. Earlier erasures are not backfilled; see
 [Member erasure](member-erasure.md).
 
 Reputation dashboards and automatic campaign pausing are meaningful only for tenant SES traffic with

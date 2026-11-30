@@ -839,10 +839,14 @@ export class InMemorySuppressionRepository implements SuppressionRepository {
   }
 
   async lift(tenantId: string, suppression: Suppression): Promise<Suppression | null> {
-    const index = this.rows.findIndex((row) => sameTenant(tenantId, row) && row.id === suppression.id);
-    if (index < 0 || suppression.reason === 'complaint' || suppression.liftedAt === null || suppression.liftedBy === null) return null;
-    this.rows[index] = structuredClone(suppression);
-    return structuredClone(suppression);
+    if (suppression.reason === 'complaint' || suppression.liftedAt === null || suppression.liftedBy === null) return null;
+    const index = this.rows.findIndex((row) => sameTenant(tenantId, row) && row.id === suppression.id
+      && row.liftedAt === null && row.reason === suppression.reason);
+    const active = this.rows[index];
+    if (active === undefined) return null;
+    const lifted = { ...active, liftedAt: suppression.liftedAt, liftedBy: suppression.liftedBy };
+    this.rows[index] = lifted;
+    return structuredClone(lifted);
   }
 
   async findById(tenantId: string, suppressionId: string): Promise<Suppression | null> {

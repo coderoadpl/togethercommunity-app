@@ -592,14 +592,11 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
       const parsed = keyOnly ? scrubErasedSuppression(input) : input;
       if (keyOnly) await scrubAddressSuppressions(tx, tenantId, [parsed.emailHmac]);
       const activeAddress = and(eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, parsed.emailHmac), isNull(suppressions.liftedAt));
-      let [inserted] = await tx.insert(suppressions).values(parsed).onConflictDoNothing().returning({ id: suppressions.id });
-      if (inserted === undefined && parsed.liftedAt === null && (parsed.reason === 'complaint' || parsed.reason === 'hard_bounce')) {
-        const [liftedErasure] = await tx.update(suppressions).set({ liftedAt: parsed.createdAt, liftedBy: 'system:erasure' })
-          .where(and(activeAddress, eq(suppressions.reason, 'erasure'))).returning({ id: suppressions.id });
-        if (liftedErasure !== undefined) {
-          [inserted] = await tx.insert(suppressions).values(parsed).returning({ id: suppressions.id });
-        }
+      if (parsed.liftedAt === null && (parsed.reason === 'complaint' || parsed.reason === 'hard_bounce')) {
+        await tx.update(suppressions).set({ liftedAt: parsed.createdAt, liftedBy: 'system:erasure' })
+          .where(and(activeAddress, eq(suppressions.reason, 'erasure')));
       }
+      const [inserted] = await tx.insert(suppressions).values(parsed).onConflictDoNothing().returning({ id: suppressions.id });
       const [upgraded] = inserted === undefined && ['hard_bounce', 'complaint', 'erasure'].includes(parsed.reason)
         ? await tx.update(suppressions).set({
             email: parsed.email,
@@ -626,7 +623,10 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
   isSuppressed: async (tenantId, emailHmac) => (await db.select({ id: suppressions.id }).from(suppressions).where(and(eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, emailHmac), isNull(suppressions.liftedAt))).limit(1)).length > 0,
   lift: async (tenantId, suppression) => {
     const parsed = suppressionSchema.parse({ ...suppression, tenantId });
-    const [row] = await db.update(suppressions).set({ liftedAt: parsed.liftedAt, liftedBy: parsed.liftedBy }).where(and(eq(suppressions.tenantId, tenantId), eq(suppressions.id, parsed.id), isNull(suppressions.liftedAt))).returning();
+    const [row] = await db.update(suppressions).set({ liftedAt: parsed.liftedAt, liftedBy: parsed.liftedBy }).where(and(
+      eq(suppressions.tenantId, tenantId), eq(suppressions.id, parsed.id), isNull(suppressions.liftedAt),
+      eq(suppressions.reason, parsed.reason), ne(suppressions.reason, 'complaint'),
+    )).returning();
     return row === undefined ? null : parseSuppression(row);
   },
   findById: async (tenantId, id) => {

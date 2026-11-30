@@ -396,7 +396,7 @@ export const liftMarketingSuppression = async (
   const lifted = liftSuppression(suppression, { actorId: input.actorId, liftedAt: deps.clock.nowIso() });
   if (!lifted.ok) return lifted;
   const stored = await deps.suppressions.lift(tenantId.value, lifted.value);
-  return stored === null ? err(validation('Suppression could not be lifted')) : ok(stored);
+  return stored === null ? err(appError('conflict', 'Suppression could not be lifted')) : ok(stored);
 };
 
 interface UnsubscribeDeps extends EligibilityDeps {

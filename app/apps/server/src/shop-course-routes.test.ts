@@ -6,8 +6,8 @@ import { z } from 'zod';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { changeProposals, courseLessons, courseModules, courses, lessonAttachments, productPrices, products, shopManagementKeyEvents, tenantAdmins, tenantApiKeys, tenants, user } from '#adapters/db/schema.js';
 import { SHOP_COURSE_ROUTES, SHOP_PROPOSAL_ROUTES, shopCourseContracts, shopProposalContracts } from '#core/contract/index.js';
-import type { ChangeProposalGroupKeyReceipt, ChangeProposalKeyReceipt, Identity, ShopManagementKeyMode, ShopManagementScope } from '#core/domain/index.js';
-import { approveChangeProposal, approveChangeProposalGroup, createShopManagementKey, type Ctx } from '#core/server/index.js';
+import { MODULE_CREATE_NEEDS_GROUP, type ChangeProposalGroupKeyReceipt, type ChangeProposalKeyReceipt, type Identity, type ShopManagementKeyMode, type ShopManagementScope } from '#core/domain/index.js';
+import { approveChangeProposal, approveChangeProposalGroup, createShopManagementKey, rejectChangeProposal, rejectChangeProposalGroup, type Ctx } from '#core/server/index.js';
 
 import { buildApp } from './app.js';
 import { createDeps } from './composition.js';
@@ -222,6 +222,7 @@ beforeAll(async () => {
   await createKey('without-scope-direct', ['shop:catalog:read', 'shop:orders:read', 'shop:settings:read'], 'direct');
   await createKey('without-scope-propose', ['shop:catalog:read', 'shop:catalog:write'], 'propose');
   await createKey('course-writer', ['shop:courses:read', 'shop:courses:write'], 'propose');
+  await createKey('other-course-writer', ['shop:courses:read', 'shop:courses:write'], 'propose');
   await createKey('studio', ['shop:courses:read'], 'direct', 'studio');
   await createKey('akademia', ['shop:courses:read'], 'direct', 'akademia');
 }, 120_000);
@@ -665,7 +666,11 @@ describe('course write routes for a shop management key', () => {
 
   const generatedProposalSchema = z.object({ ok: z.literal(true), data: z.object({ proposal: generatedSchema }) });
 
-  const generatedGroupSchema = z.object({ ok: z.literal(true), data: z.object({ group: generatedSchema.extend({ items: z.array(generatedSchema) }) }) });
+  const generatedGroupOf = generatedSchema.extend({ items: z.array(generatedSchema) });
+
+  const generatedGroupSchema = z.object({ ok: z.literal(true), data: z.object({ group: generatedGroupOf }) });
+
+  const generatedGroupedSchema = z.object({ ok: z.literal(true), data: z.object({ proposal: generatedSchema, group: generatedGroupOf }) });
 
   type Generated = z.output<typeof generatedSchema>;
 
@@ -688,6 +693,33 @@ describe('course write routes for a shop management key', () => {
     appliedResourceId: outcome.appliedResourceId,
     failureCode: outcome.failureCode,
   });
+
+  const expectedGroupReceipt = (
+    generated: z.output<typeof generatedGroupOf>,
+    title: string,
+    status: ChangeProposalGroupKeyReceipt['status'],
+    submitted: readonly Submitted[],
+    outcomeAt: (index: number) => Outcome,
+  ): ChangeProposalGroupKeyReceipt => ({
+    id: generated.id,
+    title,
+    status,
+    createdAt: generated.createdAt,
+    expiresAt: generated.expiresAt,
+    items: submitted.map((item, index) => {
+      const itemGenerated = generated.items[index];
+      if (itemGenerated === undefined) throw new Error('missing group item');
+      return expectedReceipt(itemGenerated, item, outcomeAt(index));
+    }),
+  });
+
+  const newGroup = async (title: string, key = 'course-writer') => {
+    const created = await posted(key, SHOP_PROPOSAL_ROUTES.createGroup.path, { title });
+    expect(created.status).toBe(201);
+    return z.object({ ok: z.literal(true), data: shopProposalContracts.createGroup.output }).parse(await created.json()).data.group;
+  };
+
+  const proposalCount = async () => (await database.db.select().from(changeProposals)).length;
 
   const seedOwnCourse = async (id: string, values: { publiclyVisible?: boolean } = {}) => {
     await database.db.insert(courses).values({ id, tenantId: 'acme', name: `Course ${id}`, description: '', publiclyVisible: values.publiclyVisible ?? false, createdAt: T0 });
@@ -743,9 +775,7 @@ describe('course write routes for a shop management key', () => {
   it('answer a course-only key the complete envelope of its own stale group, with no reason and no fact', async () => {
     await seedOwnCourse('course-reach-group-a');
     await seedOwnCourse('course-reach-group-b', { publiclyVisible: true });
-    const created = await posted('course-writer', SHOP_PROPOSAL_ROUTES.createGroup.path, { title: 'Stale reach' });
-    expect(created.status).toBe(201);
-    const group = z.object({ ok: z.literal(true), data: shopProposalContracts.createGroup.output }).parse(await created.json()).data.group;
+    const group = await newGroup('Stale reach');
     const header = { 'x-proposal-group': group.id };
     const submitted: Submitted[] = [
       { operation: 'course.update', target: { kind: 'course', id: 'course-reach-group-a' }, input: { id: 'course-reach-group-a', publiclyVisible: true }, groupId: group.id },
@@ -756,25 +786,135 @@ describe('course write routes for a shop management key', () => {
     const groupPath = SHOP_PROPOSAL_ROUTES.getGroup.path.replace(':id', group.id);
     const pendingRaw = await readOwn(groupPath);
     const generated = generatedGroupSchema.parse(pendingRaw).data.group;
-    const expectedGroup = (status: ChangeProposalGroupKeyReceipt['status'], outcome: Outcome): ChangeProposalGroupKeyReceipt => ({
-      id: group.id,
-      title: 'Stale reach',
-      status,
-      createdAt: generated.createdAt,
-      expiresAt: generated.expiresAt,
-      items: submitted.map((item, index) => {
-        const itemGenerated = generated.items[index];
-        if (itemGenerated === undefined) throw new Error('missing group item');
-        return expectedReceipt(itemGenerated, item, outcome);
-      }),
-    });
     expect(generated.id).toBe(group.id);
-    expect(pendingRaw).toEqual({ ok: true, data: { group: expectedGroup('open', PENDING) } });
+    expect(pendingRaw).toEqual({ ok: true, data: { group: expectedGroupReceipt(generated, 'Stale reach', 'open', submitted, () => PENDING) } });
     await database.db.insert(courseModules).values({ id: 'course-reach-group-a-late', tenantId: 'acme', courseIds: ['course-reach-group-a'], title: 'Late', prefix: null, chapters: [], createdAt: T0 });
     const approved = await approveChangeProposalGroup(ownerOf('acme'), { id: group.id, itemIds: generated.items.map((item) => item.id) }, createdDeps());
     expect(approved).toMatchObject({ ok: true, value: { status: 'stale' } });
 
-    expect(await readOwn(groupPath)).toEqual({ ok: true, data: { group: expectedGroup('stale', { ...PENDING, status: 'stale' }) } });
+    expect(await readOwn(groupPath)).toEqual({ ok: true, data: { group: expectedGroupReceipt(generated, 'Stale reach', 'stale', submitted, () => ({ ...PENDING, status: 'stale' })) } });
+  });
+
+  const proposeCourseGroup = async (title: string, lead?: string) => {
+    const group = await newGroup(title);
+    const header = { 'x-proposal-group': group.id };
+    const submitted: Submitted[] = [];
+    const propose = async (path: string, body: Submitted['input'], item: Omit<Submitted, 'groupId'>): Promise<string> => {
+      const response = await posted('course-writer', path, body, header);
+      expect(response.status).toBe(202);
+      const raw: unknown = await response.json();
+      const generated = generatedGroupedSchema.parse(raw).data;
+      submitted.push({ ...item, groupId: group.id });
+      expect(raw).toEqual({ ok: true, data: {
+        outcome: 'proposed',
+        proposal: expectedReceipt(generated.proposal, { ...item, groupId: group.id }, PENDING),
+        group: expectedGroupReceipt(generated.group, title, 'open', submitted, () => PENDING),
+      } });
+      return generated.proposal.id;
+    };
+    if (lead !== undefined) {
+      await propose(pathOf(SHOP_COURSE_ROUTES.updateCourse, lead), { publiclyVisible: true }, { operation: 'course.update', target: { kind: 'course', id: lead }, input: { id: lead, publiclyVisible: true } });
+    }
+    const course = await propose(SHOP_COURSE_ROUTES.createCourse.path, { name: `${title} course` }, { operation: 'course.create', target: { kind: 'course', id: null }, input: { name: `${title} course` } });
+    const lesson = await propose(SHOP_COURSE_ROUTES.createLesson.path, { name: `${title} lesson` }, { operation: 'lesson.create', target: { kind: 'lesson', id: null }, input: { name: `${title} lesson` } });
+    const moduleInput = { courseId: `$proposal:${course}`, title: `${title} module`, prefix: null, chapters: [{ name: 'Start', lessons: [`$proposal:${lesson}`] }] };
+    await propose(SHOP_COURSE_ROUTES.createModule.path, moduleInput, { operation: 'module.create', target: { kind: 'module', id: null }, input: moduleInput });
+    const groupPath = SHOP_PROPOSAL_ROUTES.getGroup.path.replace(':id', group.id);
+    const pendingRaw = await readOwn(groupPath);
+    const generated = generatedGroupSchema.parse(pendingRaw).data.group;
+    expect(pendingRaw).toEqual({ ok: true, data: { group: expectedGroupReceipt(generated, title, 'open', submitted, () => PENDING) } });
+    const settled = async (status: ChangeProposalGroupKeyReceipt['status'], outcomeAt: (index: number) => Outcome) => {
+      expect(await readOwn(groupPath)).toEqual({ ok: true, data: { group: expectedGroupReceipt(generated, title, status, submitted, outcomeAt) } });
+      for (const [index, item] of generated.items.entries()) {
+        const own = submitted[index];
+        if (own === undefined) throw new Error('missing submitted item');
+        expect(await readOwn(SHOP_PROPOSAL_ROUTES.getProposal.path.replace(':id', item.id))).toEqual({ ok: true, data: { proposal: expectedReceipt(item, own, outcomeAt(index)) } });
+      }
+    };
+    return { id: group.id, itemIds: generated.items.map((item) => item.id), settled };
+  };
+
+  it('answer the key the complete receipts of a group that builds a course, and once applied the id of each created row', async () => {
+    const built = await proposeCourseGroup('Applied ceramics');
+    expect(await approveChangeProposalGroup(ownerOf('acme'), { id: built.id, itemIds: built.itemIds }, createdDeps())).toMatchObject({ ok: true, value: { status: 'applied' } });
+    const course = (await database.db.select().from(courses)).find((row) => row.tenantId === 'acme' && row.name === 'Applied ceramics course');
+    const lesson = (await database.db.select().from(courseLessons)).find((row) => row.tenantId === 'acme' && row.name === 'Applied ceramics lesson');
+    const module = (await database.db.select().from(courseModules)).find((row) => row.tenantId === 'acme' && row.title === 'Applied ceramics module');
+    const createdIds = [course?.id, lesson?.id, module?.id];
+    expect(createdIds.every((id) => typeof id === 'string')).toBe(true);
+    expect(module?.prefix).toBeNull();
+    await built.settled('applied', (index) => ({ ...PENDING, status: 'applied', appliedResourceId: createdIds[index] ?? null }));
+  });
+
+  it('answer the key the owner\'s note on every item of a rejected group and on a rejected lesson outside a group', async () => {
+    const built = await proposeCourseGroup('Rejected ceramics');
+    expect(await rejectChangeProposalGroup(ownerOf('acme'), { id: built.id, note: 'Not now' }, createdDeps())).toMatchObject({ ok: true, value: { status: 'rejected' } });
+    await built.settled('rejected', () => ({ ...PENDING, status: 'rejected', decisionNote: 'Not now' }));
+
+    const lessonSubmitted: Submitted = { operation: 'lesson.create', target: { kind: 'lesson', id: null }, input: { name: 'Loose clay' }, groupId: null };
+    const lesson = await proposedBy(SHOP_COURSE_ROUTES.createLesson.path, { name: 'Loose clay' });
+    expect(lesson.raw).toEqual({ ok: true, data: { outcome: 'proposed', proposal: expectedReceipt(lesson.generated, lessonSubmitted, PENDING) } });
+    const lessonPath = SHOP_PROPOSAL_ROUTES.getProposal.path.replace(':id', lesson.generated.id);
+    expect(await readOwn(lessonPath)).toEqual({ ok: true, data: { proposal: expectedReceipt(lesson.generated, lessonSubmitted, PENDING) } });
+    expect(await rejectChangeProposal(ownerOf('acme'), { id: lesson.generated.id, note: 'Name it after the glaze' }, createdDeps())).toMatchObject({ ok: true, value: { status: 'rejected' } });
+    expect(await readOwn(lessonPath)).toEqual({ ok: true, data: {
+      proposal: expectedReceipt(lesson.generated, lessonSubmitted, { ...PENDING, status: 'rejected', decisionNote: 'Name it after the glaze' }),
+    } });
+  });
+
+  it('answer the key a stale group that builds a course with no reason, no note and no created row', async () => {
+    await seedOwnCourse('course-structure-stale');
+    const built = await proposeCourseGroup('Stale ceramics', 'course-structure-stale');
+    await database.db.insert(courseModules).values({ id: 'course-structure-stale-late', tenantId: 'acme', courseIds: ['course-structure-stale'], title: 'Late', prefix: null, chapters: [], createdAt: T0 });
+    expect(await approveChangeProposalGroup(ownerOf('acme'), { id: built.id, itemIds: built.itemIds }, createdDeps())).toMatchObject({ ok: true, value: { status: 'stale' } });
+    await built.settled('stale', () => ({ ...PENDING, status: 'stale' }));
+    expect((await database.db.select().from(courseLessons)).filter((row) => row.name === 'Stale ceramics lesson')).toEqual([]);
+  });
+
+  it('answer the exact refusals of a module outside a group, of a malformed or literal one, of one after a change of who can see its course, and of a reference its group does not hold, the same for a missing id and another group\'s or key\'s item', async () => {
+    const refused = async (body: unknown, headers: Record<string, string>, status: number, error: unknown) => {
+      const count = await proposalCount();
+      const response = await posted('course-writer', SHOP_COURSE_ROUTES.createModule.path, body, headers);
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual({ ok: false, error });
+      expect(await proposalCount()).toBe(count);
+    };
+    const group = await newGroup('Refused modules');
+    const header = { 'x-proposal-group': group.id };
+    const course = proposedSchema.parse((await proposedBy(SHOP_COURSE_ROUTES.createCourse.path, { name: 'Refused course' }, header)).raw).data.proposal.id;
+    const lesson = proposedSchema.parse((await proposedBy(SHOP_COURSE_ROUTES.createLesson.path, { name: 'Refused lesson' }, header)).raw).data.proposal.id;
+    const valid = { courseId: `$proposal:${course}`, title: 'Basics', chapters: [{ name: 'Start', lessons: [`$proposal:${lesson}`] }] };
+
+    await refused(valid, {}, 400, { code: 'validation', message: MODULE_CREATE_NEEDS_GROUP });
+    await refused({ ...valid, chapters: [{ name: 'Start', lessons: `$proposal:${lesson}` }] }, header, 400, {
+      code: 'validation', message: 'Invalid module', details: { formErrors: [], fieldErrors: { chapters: ['Expected array, received string'] } },
+    });
+    await refused({ ...valid, courseId: 'course-paid' }, header, 400, {
+      code: 'validation',
+      message: '"courseId" must name the course an earlier item of this group creates, as $proposal:<item id>; a new module goes only into a course proposed in the same group',
+    });
+
+    const elsewhere = await newGroup('Elsewhere');
+    const ownElsewhere = proposedSchema.parse((await proposedBy(SHOP_COURSE_ROUTES.createCourse.path, { name: 'Elsewhere course' }, { 'x-proposal-group': elsewhere.id })).raw).data.proposal.id;
+    const otherGroup = await newGroup('Other key', 'other-course-writer');
+    const otherResponse = await posted('other-course-writer', SHOP_COURSE_ROUTES.createCourse.path, { name: 'Other key course' }, { 'x-proposal-group': otherGroup.id });
+    expect(otherResponse.status).toBe(202);
+    const otherKeys = proposedSchema.parse(await otherResponse.json()).data.proposal.id;
+    for (const id of ['proposal-missing', ownElsewhere, otherKeys]) {
+      await refused({ ...valid, courseId: `$proposal:${id}` }, header, 400, { code: 'validation', message: `$proposal:${id} names no earlier proposal of this group` });
+    }
+    for (const id of ['proposal-missing', otherKeys]) {
+      const response = await keyed('course-writer', SHOP_PROPOSAL_ROUTES.getProposal.path.replace(':id', id));
+      expect(response.status, id).toBe(404);
+      expect(await response.json()).toEqual({ ok: false, error: { code: 'not_found', message: `No change proposal "${id}" for this key` } });
+    }
+
+    const reach = proposedSchema.parse((await proposedBy(pathOf(SHOP_COURSE_ROUTES.updateCourse, `$proposal:${course}`), { publiclyVisible: true }, header)).raw).data.proposal.id;
+    await refused(valid, header, 409, {
+      code: 'conflict',
+      message: 'An earlier item of this group changes who can see this course, so no module of it can join this group; withdraw the group, propose the course, its lessons and its modules in a new group, and propose who can see the course once that group is approved; nothing was stored',
+      details: { changeProposalGroupItem: reach },
+    });
   });
 
   it('join a group and let a later item rename the course an earlier item creates', async () => {
@@ -824,11 +964,11 @@ describe('course write routes for a shop management key', () => {
     ['a chapter id', SHOP_COURSE_ROUTES.createModule.path, { courseId: 'course-private', title: 'Basics', chapters: [{ id: 'chapter-1', name: 'Start', lessons: [] }] }],
     ['51 chapters', SHOP_COURSE_ROUTES.createModule.path, { courseId: 'course-private', title: 'Basics', chapters: Array.from({ length: 51 }, () => ({ name: 'Start', lessons: [] })) }],
   ])('answer 400 to %s and store nothing', async (_label, path, body) => {
-    const count = (await database.db.select().from(changeProposals)).length;
+    const count = await proposalCount();
     const response = await posted('course-writer', path, body);
     expect(response.status).toBe(400);
     expect((await errorOf(response)).code).toBe('validation');
-    expect((await database.db.select().from(changeProposals)).length).toBe(count);
+    expect(await proposalCount()).toBe(count);
   });
 });
 

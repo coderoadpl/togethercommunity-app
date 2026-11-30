@@ -591,26 +591,44 @@ it('scrubs feedback blocks of erased sends first reached on a continuation page'
     .toMatchObject({ email: null, meta: null, reason: 'hard_bounce', sourceRef: 'paged-550' });
 }, 120000);
 
-it('keeps the feedback of a live owner at an address whose former owner had a lifted block for an erased send', async () => {
+const liftedErasedSendBlock = async (db: NonNullable<typeof fixture>['db'], hmac: NonNullable<typeof fixture>['deps']['hmac'], shared: string) => {
+  await seedKeySample(db, hmac);
+  await erasedOwner(db, hmac, 'former-holder');
+  await db.insert(members).values({ id: 'new-holder', tenantId, userId: 'new-holder-user', email: shared, createdAt: SENT_AT });
+  await db.insert(campaignSends).values([ownedSend('former-send', shared, 'former-holder'), { ...ownedSend('new-send', shared, 'new-holder'), createdAt: DELIVERY_NOW }]);
+  await db.insert(schema.suppressions).values(feedbackBlock('former-bounce', 'former-send', shared, hmac, true));
+  expect(await backfillAllChunks(backfillDeps(db, hmac, DELIVERY_NOW), true, tenantId)).toMatchObject({ suppressionsToScrub: 1 });
+  expect(await db.query.suppressions.findFirst({ where: eq(schema.suppressions.id, 'former-bounce') })).toMatchObject({ email: null, meta: null });
+};
+
+it('stores later feedback at an address without the address once a lifted block for an erased send was scrubbed', async () => {
   fixture = await createDeliveryFixture();
   const { db, deps } = fixture;
   const shared = 'reassigned@example.test';
-  await seedKeySample(db, deps.hmac);
-  await erasedOwner(db, deps.hmac, 'former-holder');
-  await db.insert(members).values({ id: 'new-holder', tenantId, userId: 'new-holder-user', email: shared, createdAt: SENT_AT });
-  await db.insert(campaignSends).values([ownedSend('former-send', shared, 'former-holder'), { ...ownedSend('new-send', shared, 'new-holder'), createdAt: DELIVERY_NOW }]);
-  await db.insert(schema.suppressions).values(feedbackBlock('former-bounce', 'former-send', shared, deps.hmac, true));
-  expect(await backfillAllChunks(backfillDeps(db, deps.hmac, DELIVERY_NOW), true, tenantId)).toMatchObject({ suppressionsToScrub: 1 });
-  expect(await db.query.suppressions.findFirst({ where: eq(schema.suppressions.id, 'former-bounce') })).toMatchObject({ email: null, meta: null });
+  await liftedErasedSendBlock(db, deps.hmac, shared);
 
   const receipt = complaintReceipt('new-holder-receipt', 'new-send-ses', shared);
   await db.insert(marketingSnsInbox).values(receipt);
   const deadlineAt = new Date(Date.parse(DELIVERY_NOW) + 1000).toISOString();
   expect(await processMarketingSnsInbox(deliveryWebhookCtx(), { workerId: 'worker', deadlineAt, maxEvents: 1 }, deps))
     .toEqual({ ok: true, value: { processed: 1, retried: 0 } });
-  expect(await db.query.marketingSnsInbox.findFirst({ where: eq(marketingSnsInbox.id, receipt.id) })).toMatchObject({ status: 'processed', rawBody: receipt.rawBody });
   expect(await db.query.suppressions.findFirst({ where: eq(schema.suppressions.sourceRef, 'new-send') }))
-    .toMatchObject({ reason: 'complaint', email: shared, meta: expect.anything() });
+    .toMatchObject({ reason: 'complaint', email: null, meta: null });
+  expect(JSON.stringify(await db.query.suppressions.findMany())).not.toContain(shared);
+}, 60000);
+
+it('keeps a later unsubscribe at an address without the address once a lifted block for an erased send was scrubbed', async () => {
+  fixture = await createDeliveryFixture();
+  const { db, deps } = fixture;
+  const shared = 'unsubscribed-former@example.test';
+  await liftedErasedSendBlock(db, deps.hmac, shared);
+
+  expect(await deps.suppressions.record(tenantId, { id: 'later-unsubscribe', tenantId, email: shared, emailHmac: deps.hmac.compute(tenantId, shared),
+    reason: 'unsubscribe_global', sourceRef: 'new-send', meta: null, createdAt: DELIVERY_NOW, liftedAt: null, liftedBy: null }, undefined, { memberId: 'new-holder' }))
+    .toBe(true);
+  expect(await db.query.suppressions.findFirst({ where: eq(schema.suppressions.id, 'later-unsubscribe') }))
+    .toMatchObject({ reason: 'unsubscribe_global', email: null, meta: null });
+  expect(JSON.stringify(await db.query.suppressions.findMany())).not.toContain(shared);
 }, 60000);
 
 it('counts a feedback block for an erased send at an erased address once in dry run and apply', async () => {

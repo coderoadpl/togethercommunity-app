@@ -250,10 +250,9 @@ owner is erased counts as erased whatever its address history. The backfill
 scrubs its delivery events and SNS receipts, and clears the address and
 metadata of complaint and bounce blocks recorded for that send at the same
 address key. Those blocks keep their address HMAC, reason, reference and lift
-state, so they go on blocking the address. Such a block proves that its send
-was erased, not that the address was: later feedback for a live owner of that
-address keeps its details. A block at an erased address key is cleared and
-counted once, by the suppression-key phase.
+state, so they go on blocking the address. A block without a stored address
+at a key keeps later records at that key without the address. A block at an
+erased address key is cleared and counted once, by the suppression-key phase.
 It does not lift blocks or redact delivery events or SNS feedback attributed to
 a live owner, including a live recorded owner who shares an address with an
 erased member. For campaign sends only a live member owner or a live campaign

@@ -1,11 +1,11 @@
-import { and, eq, exists, inArray, isNotNull, isNull, not, or, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNotNull, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 
 import { normalizeEmail, type Suppression } from '#core/domain/index.js';
 import type { SuppressionRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { marketingContactErasureProof } from './marketing-contact-erasure-proof.js';
-import { campaignSends, emailOutbox, erasedMemberImports, marketingContacts, marketingDirectoryEvents, members, suppressions, tenants } from './schema.js';
+import { campaignSends, erasedMemberImports, marketingContacts, marketingDirectoryEvents, members, suppressions, tenants } from './schema.js';
 
 export const scrubErasedSuppression = (suppression: Suppression): Suppression => ({
   ...suppression,
@@ -33,10 +33,6 @@ export const scrubAddressSuppressions = async (db: Db, tenantId: string, emailHa
   }).where(dirty).returning({ id: suppressions.id });
   return rows.length;
 };
-
-const sendFeedbackBlock = (db: Db, tenantId: string) => sql<boolean>`(${inArray(suppressions.reason, ['hard_bounce', 'complaint'])} and (${
-  exists(db.select({ id: campaignSends.id }).from(campaignSends).where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, suppressions.sourceRef))))
-} or ${exists(db.select({ id: emailOutbox.id }).from(emailOutbox).where(and(eq(emailOutbox.tenantId, tenantId), eq(emailOutbox.id, suppressions.sourceRef))))}))`;
 
 export const contactErasureEventMatch = (tenantId: string, contactId: SQLWrapper) => and(
   eq(marketingDirectoryEvents.tenantId, tenantId), eq(marketingDirectoryEvents.subjectKind, 'contact'),
@@ -69,7 +65,7 @@ export const isSuppressionSubjectErased = async (
     ))),
     exists(db.select({ id: suppressions.id }).from(suppressions).where(and(
       eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, input.emailHmac),
-      or(eq(suppressions.reason, 'erasure'), and(isNull(suppressions.email), not(sendFeedbackBlock(db, tenantId)))),
+      or(eq(suppressions.reason, 'erasure'), isNull(suppressions.email)),
     ))),
   )}` }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
   return row?.erased === true;

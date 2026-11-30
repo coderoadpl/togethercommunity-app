@@ -647,8 +647,8 @@ const driveScenario = async (port: number, privateKey: string): Promise<number> 
     assert(updatedDelivery.find((row) => row.id === hardSendId)?.delivery_status === 'bounced', 'E3 hard bounce status missing');
     assert(updatedDelivery.find((row) => row.id === complaintSendId)?.delivery_status === 'complained', 'E3 complaint status missing');
     assert(updatedDelivery.find((row) => row.id === softSendId)?.delivery_status === 'bounced', 'E3 soft bounce status missing');
-    assert(await queryCount(db, "select count(*) from suppressions where tenant_id = $1 and reason = 'hard_bounce' and source_ref = $2", [tenant.id, hardSendId]) === 1, 'E3 hard-bounce suppression missing');
-    assert(await queryCount(db, "select count(*) from suppressions where tenant_id = $1 and reason = 'complaint' and source_ref = $2", [tenant.id, complaintSendId]) === 1, 'E3 complaint suppression missing');
+    assert(await queryCount(db, "select count(*) from suppressions where tenant_id = $1 and reason = 'hard_bounce' and source_ref = $2 and email = $3 and lifted_at is null", [tenant.id, hardSendId, emails.confirmedA]) === 1, 'E3 hard-bounce suppression missing');
+    assert(await queryCount(db, "select count(*) from suppressions where tenant_id = $1 and reason = 'complaint' and source_ref = $2 and email = $3 and lifted_at is null", [tenant.id, complaintSendId, emails.confirmedB]) === 1, 'E3 complaint suppression missing');
     assert(await queryCount(db, 'select count(*) from suppressions where tenant_id = $1 and source_ref = $2', [tenant.id, softSendId]) === 0, 'E3 soft bounce must not suppress');
     assert(await queryCount(db, "select count(*) from email_outbox where id = $1 and delivery_status = 'bounced'", [transactionalOutboxId]) === 1, 'E3 transactional bounce status missing');
     assert(await queryCount(db, "select count(*) from suppressions where tenant_id = $1 and reason = 'hard_bounce' and source_ref = $2 and email = $3", [tenant.id, transactionalOutboxId, transactionalRecipient]) === 1, 'E3 transactional bounce suppression missing');

@@ -255,6 +255,35 @@ describe('the review of lessons and modules', () => {
     expect(courseStructureSentences(prefixed)?.[0]).toEqual({ kind: 'module-created', name: 'Part 1 - Basics', courseStep: null });
   });
 
+  it('builds no sentences from a module its own group contradicts, and keeps a module whose lessons share a name', () => {
+    const own = placing.effect;
+    const followsItself = { ...placing, effect: { ...own, courseModuleOrder: { before: [ref('p-m1')], after: [ref('p-m1'), ref('p-m1')] } } };
+    const renamedEntry = { ...placing, effect: moduleEffect('p-m1', [], [{ name: 'Start', contents: [{ name: 'Kiln', lessonId: ref('p-l1') }, { name: 'Glaze', lessonId: ref('p-l2') }] }]) };
+    const otherCourseFirst = [course, lessonOne, lessonTwo, { ...placing, input: moduleInput({ courseId: ref('p-l1') }) }];
+    const swapped = (module: ChangeProposal) => group.map((entry) => entry.id === module.id ? module : entry);
+    const contradicted: Array<[string, ChangeProposal, readonly ChangeProposal[], number]> = [
+      ['a module that follows itself', followsItself, swapped(followsItself), 3],
+      ['a lesson where the course stands', { ...placing, input: moduleInput({ courseId: ref('p-l1') }), effect: { ...own, courseIds: { before: null, after: [ref('p-l1')] } } }, group, 3],
+      ['a lesson where an earlier module stands', { ...second, effect: moduleEffect('p-m2', [ref('p-l1')], []) }, group, 4],
+      ['an earlier module of another course', second, [...otherCourseFirst, second], 4],
+      ['a course where a lesson stands', {
+        ...placing, input: moduleInput({ chapters: [{ name: 'Start', lessons: [ref('p-course')] }] }),
+        effect: moduleEffect('p-m1', [], [{ name: 'Start', contents: [{ name: 'Ceramics', lessonId: ref('p-course') }] }]),
+      }, group, 3],
+      ['an entry name its lesson does not have', renamedEntry, swapped(renamedEntry), 3],
+      ['a lesson of a later step', placing, group, 1],
+    ];
+    for (const [label, module, items, index] of contradicted) {
+      expect(courseStructureSentences(module, { group: { items, index } }), label).toBeNull();
+    }
+    expect(courseStructureSentences(followsItself)).toBeNull();
+    expect(courseStructureSentences(renamedEntry)?.[1]).toEqual({ kind: 'module-chapter', position: 1, name: 'Start', lessons: [{ name: 'Kiln', step: null }, { name: 'Glaze', step: null }] });
+
+    const twins = { ...placing, effect: moduleEffect('p-m1', [], [{ name: 'Start', contents: [{ name: 'Clay', lessonId: ref('p-l1') }, { name: 'Clay', lessonId: ref('p-l2') }] }]) };
+    expect(courseStructureSentences(twins, { group: { items: [course, lessonOne, { ...lessonTwo, input: { name: 'Clay' } }, twins], index: 3 } })?.[1])
+      .toEqual({ kind: 'module-chapter', position: 1, name: 'Start', lessons: [{ name: 'Clay', step: 2 }, { name: 'Clay', step: 3 }] });
+  });
+
   it('replaces the private and empty note of a new course with the follow-up of its modules', () => {
     expect(courseGroupFollowUp(group, 0)).toBe('gets-modules');
     expect(courseGroupFollowUp([course, lessonOne], 0)).toBeNull();

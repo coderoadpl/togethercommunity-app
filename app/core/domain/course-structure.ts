@@ -128,8 +128,19 @@ const sameStrings = (left: readonly string[], right: readonly string[]): boolean
 
 const appendsOwnModule = (order: ModuleEffect['courseModuleOrder'], ownId: string | undefined): boolean => {
   const own = order.after.at(-1);
-  if (own === undefined || !sameStrings(order.after.slice(0, -1), order.before)) return false;
-  return ownId === undefined ? isChangeProposalReference(own) && !order.before.includes(own) : own === changeProposalReference(ownId);
+  if (own === undefined || order.before.includes(own) || !sameStrings(order.after.slice(0, -1), order.before)) return false;
+  return ownId === undefined ? isChangeProposalReference(own) : own === changeProposalReference(ownId);
+};
+
+const consistentWithGroup = (effect: ModuleEffect, input: ModuleCreateProposalInput, options: CourseStructureSentenceOptions): boolean => {
+  const { group } = options;
+  if (group === undefined) return true;
+  const earlier = group.items.slice(0, group.index);
+  const created = (reference: string, operation: string) =>
+    earlier.find((candidate) => candidate.operation === operation && changeProposalReference(candidate.id) === reference);
+  return created(input.courseId, 'course.create') !== undefined
+    && effect.chapters.after.every((chapter) => chapter.contents.every((entry) => created(entry.lessonId, 'lesson.create')?.input['name'] === entry.name))
+    && effect.courseModuleOrder.before.every((reference) => created(reference, 'module.create')?.input['courseId'] === input.courseId);
 };
 
 const moduleEffectMatchesInput = (effect: ModuleEffect, input: ModuleCreateProposalInput, ownId: string | undefined): boolean => {
@@ -192,6 +203,7 @@ export const courseStructureSentences = (
   const input = moduleCreateProposalInputSchema.safeParse(item.input);
   const ownId = item.id ?? (options.group === undefined ? undefined : options.group.items[options.group.index]?.id);
   if (!module.success || !input.success || !moduleEffectMatchesInput(module.data, input.data, ownId)) return null;
+  if (!consistentWithGroup(module.data, input.data, options)) return null;
   const chapters = module.data.chapters.after;
   return [
     { kind: 'module-created', name: module.data.name.after, courseStep: stepOf(input.data.courseId, options) },

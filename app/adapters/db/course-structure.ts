@@ -1,9 +1,14 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 
+import { chapterSchema, courseSchema } from '#core/domain/index.js';
 import type { CourseStructureRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { courseLessons, courseModules, courses } from './schema.js';
+
+const storedIdsSchema = courseSchema.shape.moduleOrder;
+
+const storedChaptersSchema = chapterSchema.array();
 
 export const createCourseStructureRepository = (db: Db): CourseStructureRepository => ({
   lessonShells: async (tenantId, lessonIds) => lessonIds.length === 0 ? [] : db.select({
@@ -31,12 +36,14 @@ export const createCourseStructureRepository = (db: Db): CourseStructureReposito
       courseIds: courseModules.courseIds,
       chapters: courseModules.chapters,
     }).from(courseModules).where(and(eq(courseModules.tenantId, tenantId), eq(courseModules.id, moduleId))).limit(1);
-    return row ?? null;
+    return row === undefined
+      ? null
+      : { title: row.title, prefix: row.prefix, courseIds: storedIdsSchema.parse(row.courseIds), chapters: storedChaptersSchema.parse(row.chapters) };
   },
   storedModuleOrder: async (tenantId, courseId) => {
     const [row] = await db.select({ moduleOrder: courses.moduleOrder }).from(courses)
       .where(and(eq(courses.tenantId, tenantId), eq(courses.id, courseId))).limit(1);
-    return row?.moduleOrder ?? null;
+    return row === undefined ? null : storedIdsSchema.parse(row.moduleOrder);
   },
   insertModuleInCourse: async (tenantId, courseId, module) => {
     const appended = await db.update(courses)

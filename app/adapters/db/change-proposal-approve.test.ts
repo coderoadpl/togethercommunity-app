@@ -1,4 +1,4 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -55,6 +55,7 @@ import {
   createChangeProposalTargetLabelReader,
 } from './change-proposals.js';
 import { closeDb, createDb, type Db } from './client.js';
+import { createCourseStructureRepository } from './course-structure.js';
 import { createCourseWriteTransaction } from './course-writes.js';
 import { createKeyDownloadFileRepository } from './key-download-files.js';
 import {
@@ -185,8 +186,8 @@ const productVersionAuthors = async (productId: string) =>
   (await database.db.select({ createdBy: entityVersions.createdBy }).from(entityVersions)
     .where(and(eq(entityVersions.tenantId, TENANT), eq(entityVersions.entityId, productId)))).map(({ createdBy }) => createdBy);
 
-const connectedClient = async (): Promise<pg.Client> => {
-  const client = new pg.Client({ connectionString: database.url });
+const connectedClient = async (queryTimeoutMs?: number): Promise<pg.Client> => {
+  const client = new pg.Client({ connectionString: database.url, ...(queryTimeoutMs === undefined ? {} : { query_timeout: queryTimeoutMs }) });
   await client.connect();
   return client;
 };
@@ -785,8 +786,6 @@ describe('approving lessons and modules of a new course over the database', () =
     lessons: await database.db.select().from(courseLessons).orderBy(asc(courseLessons.tenantId), asc(courseLessons.id)),
   });
 
-  const studioRows = async () => (await structureRows()).courses.filter((row) => row.tenantId === STUDIO);
-
   it('leaves nothing behind at submission, then creates the course, lessons, modules and product together with the ids and order the review recorded', async () => {
     const before = await structureRows();
     const group = await proposeGroup(CERAMICS);
@@ -840,21 +839,59 @@ describe('approving lessons and modules of a new course over the database', () =
   });
 
   it('never waits for, reads or writes the rows of another workspace while it builds the course', async () => {
-    const holder = await connectedClient();
+    const holder = await connectedClient(5_000);
     try {
+      const before = await structureRows();
       await holder.query('begin');
-      await holder.query('select id from courses where tenant_id = $1 for update', [STUDIO]);
-      await holder.query('select id from course_modules where tenant_id = $1 for update', [STUDIO]);
-      await holder.query('select id from course_lessons where tenant_id = $1 for update', [STUDIO]);
-      const bounded = deps(database.db, { lockWaitMs: 2_000 });
-      const before = await studioRows();
-      const group = await proposeGroup(CERAMICS, bounded);
-      const approved = await approveChangeProposalGroup(ownerSession, { id: group.id, itemIds: group.items.map((item) => item.id) }, bounded);
-      expect(approved).toMatchObject({ ok: true, value: { status: 'applied' } });
-      expect(await studioRows()).toEqual(before);
+      try {
+        await holder.query("set local lock_timeout = '2s'");
+        await holder.query('select id from courses where tenant_id = $1 for update', [STUDIO]);
+        await holder.query('select id from course_modules where tenant_id = $1 for update', [STUDIO]);
+        await holder.query('select id from course_lessons where tenant_id = $1 for update', [STUDIO]);
+        const seen = await database.db.transaction(async (tx) => {
+          await tx.execute(sql`set local lock_timeout = '2s'`);
+          const structure = createCourseStructureRepository(tx);
+          return {
+            lessons: await structure.lessonShells(TENANT, ['lesson-studio']),
+            module: await structure.moduleShell(TENANT, 'module-studio'),
+            order: await structure.storedModuleOrder(TENANT, 'course-studio'),
+            appended: await structure.insertModuleInCourse(TENANT, 'course-studio', {
+              id: 'module-studio-copy', courseIds: ['course-studio'], title: 'Copy', prefix: null, chapters: [], legacyId: null, createdAt: NOW,
+            }),
+          };
+        });
+        expect(seen).toEqual({ lessons: [], module: null, order: null, appended: false });
+        const bounded = deps(database.db, { lockWaitMs: 2_000 });
+        const group = await proposeGroup(CERAMICS, bounded);
+        const approved = await approveChangeProposalGroup(ownerSession, { id: group.id, itemIds: group.items.map((item) => item.id) }, bounded);
+        expect(approved).toMatchObject({ ok: true, value: { status: 'applied' } });
+      } finally {
+        await holder.query('rollback');
+      }
+      const studio = <T extends { tenantId: string }>(rows: readonly T[]) => rows.filter((row) => row.tenantId === STUDIO);
+      const after = await structureRows();
+      expect({ courses: studio(after.courses), modules: studio(after.modules), lessons: studio(after.lessons) })
+        .toEqual({ courses: studio(before.courses), modules: studio(before.modules), lessons: studio(before.lessons) });
     } finally {
-      await holder.query('rollback');
       await holder.end();
+    }
+  });
+
+  it('refuses a stored module or course order whose JSON does not hold the shape the course reader requires', async () => {
+    await database.db.insert(courses).values({ id: 'course-malformed', tenantId: TENANT, name: 'Malformed', description: '', createdAt: NOW });
+    try {
+      await database.db.execute(sql`update courses set module_order = '["module-a", 2]'::jsonb where tenant_id = ${TENANT} and id = 'course-malformed'`);
+      await database.db.execute(sql`insert into course_modules (id, tenant_id, course_ids, title, chapters, created_at) values
+        ('module-malformed-ids', ${TENANT}, '"course-malformed"'::jsonb, 'Ids', '[]'::jsonb, ${NOW}),
+        ('module-malformed-chapters', ${TENANT}, '["course-malformed"]'::jsonb, 'Chapters', '[{"id":"c1","name":" ","contents":[]}]'::jsonb, ${NOW})`);
+      const structure = createCourseStructureRepository(database.db);
+
+      await expect(structure.storedModuleOrder(TENANT, 'course-malformed')).rejects.toThrow();
+      await expect(structure.moduleShell(TENANT, 'module-malformed-ids')).rejects.toThrow();
+      await expect(structure.moduleShell(TENANT, 'module-malformed-chapters')).rejects.toThrow();
+    } finally {
+      await database.db.delete(courseModules).where(and(eq(courseModules.tenantId, TENANT), inArray(courseModules.id, ['module-malformed-ids', 'module-malformed-chapters'])));
+      await database.db.delete(courses).where(and(eq(courses.tenantId, TENANT), eq(courses.id, 'course-malformed')));
     }
   });
 });

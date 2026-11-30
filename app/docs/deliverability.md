@@ -47,8 +47,9 @@ oracle.
 | Platform pool | Pool-level acceptance and only the feedback exposed by the platform transport | Results describe the shared fallback pool rather than a tenant-owned sender identity. |
 
 Permanent bounces and complaints received from tenant SES create a tenant suppression keyed by the
-recipient address. This protects later marketing sends but does not silently block transactional
-messages such as password resets or invoices.
+feedback recipient’s address HMAC. When SES does not specify a recipient, only a single destination
+can supply the address; ambiguous feedback does not create a suppression. This protects later marketing
+sends but does not silently block transactional messages such as password resets or invoices.
 
 Reputation dashboards and automatic campaign pausing are meaningful only for tenant SES traffic with
 a working configuration-set event destination. SMTP and Resend operators must monitor reputation and
@@ -231,12 +232,12 @@ sends, including rows with unknown ownership and recorded address-only rows,
 evidence includes a tombstone delivery address or a tenant address HMAC in
 `erased_member_imports` or an erasure suppression. Transactional sends also
 check for an erased order buyer. Marketing sends also check for an erased
-legacy campaign member, a `contact_erased` directory event for the recorded
+legacy campaign member, a `contact_erased` directory event for the send's
 contact, a legacy contact's tombstone address, or consent linked to an erased
 member. Editing a contact's source or archive state is not proof of erasure.
 For marketing sends, neither consent nor HMAC evidence masks a send with a
-live member ID recorded at send time. The contact's current member link does
-not count.
+live send-time campaign member or a recorded member owner. A contact-only
+assignment or the contact's current member link does not count.
 HMAC evidence can mask owner-less operational mail or mail to a reused address.
 It never assigns ownership or overrides a live recorded owner; a
 marker still takes precedence.
@@ -260,10 +261,10 @@ the same recipient placeholder and null `failureMessage`.
 
 Late provider feedback for a masked send omits personal fields in the receipt
 and events. A complaint or permanent bounce can still block delivery by address
-HMAC; the suppression record omits plaintext email and raw metadata. For
-marketing feedback with no recorded owner, the erasure proof can be an erased
-contact's retained address HMAC. This address-level proof does not override a
-live recorded owner.
+HMAC. If the feedback address has erasure evidence, the suppression omits
+plaintext email and raw metadata even when the correlated send remains visible
+to its live send-time member. An erased contact's retained address HMAC can
+provide this evidence.
 
 ### Backfill older send ownership
 
@@ -292,9 +293,10 @@ use the member copied from the audience snapshot, not the contact's current
 member link. A live order buyer or notification member proven by the backfill
 also prevents HMAC masking of the transactional send. A legacy row can be
 linked and marked in the same run. With ownership already recorded, the
-command can add a marker only to ownerless marketing rows with erased-member
-consent. It also repairs already-marked rows that still store the original
-subject. The `redacted` count includes new markers and these repairs.
+command can add a marker to marketing rows without a recorded member owner or
+live send-time campaign member when erased-member consent or address HMAC
+evidence applies. It also repairs already-marked rows that still store the
+original subject. The `redacted` count includes new markers and these repairs.
 
 To keep subjects neutral even for readers that ignore the marker, backfill
 replaces the stored campaign subject and the stored subject of marked sent

@@ -31,10 +31,11 @@ The complete JSON request body is limited to 512 KiB, including field names and 
 
 The API accepts no member or contact ID. At enqueue it records the unambiguous
 live member at `to`, or the address contact's linked member if there is no live
-match. It records a non-erasure contact at that address only when the contact
-is unlinked or linked to the same resolved member. Two live matches prevent
-recording a member. With neither ID, the send is recorded as address-only.
-Address reassignment does not change the recorded owner.
+match. It records a contact at that address that has no `contact_erased` event
+or tombstone address, and is either unlinked or linked to the same resolved
+member. Two live matches prevent recording a member. With neither ID, the
+send is recorded as address-only. Address reassignment does not change the
+recorded owner.
 
 A new message returns `202 Accepted`:
 

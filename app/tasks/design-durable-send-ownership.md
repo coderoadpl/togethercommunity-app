@@ -110,9 +110,10 @@ store the address HMAC without a plaintext address or raw metadata.
   `suppressions` (reason `erasure`). Marketing proofs are a tombstone send or legacy contact address, an erased
   campaign member, a `contact_erased` event for the send contact, a consent linked to an erased member, or the
   same HMAC proof. A recorded contact owner uses the directory event, not the legacy tombstone fallback.
-  Consent and HMAC evidence do not mask a campaign send with a live send-time `member_id`. A current
-  contact-to-member link does not count. The HMAC can mask owner-less mail to a later holder of the address but never overrides a live recorded owner. Staff retain status,
-  delivery and message type.
+  Consent and HMAC evidence do not mask a campaign send with a live send-time `member_id` or a recorded
+  member owner. A contact-only assignment or a current contact-to-member link does not count. The HMAC can
+  mask mail to a later holder of the address when the send has no member proof. Staff retain status, delivery
+  and message type.
 - Machine marketing lists exclude masked rows before applying the page limit when filtering by email. A masked
   marketing response has a neutral subject, `subjectRedacted`, the placeholder `redacted@anonymized.invalid`,
   and null `memberId`, `contactId`, `audienceSnapshotId`, `consentRowId`, `unsubscribeTokenId` and `idempotencySource`.
@@ -129,8 +130,8 @@ store the address HMAC without a plaintext address or raw metadata.
   `member_id` can override consent or address evidence for a legacy campaign send; contact-mode sends already
   copy that value from the audience snapshot. Live transactional buyers and notification recipients also
   override address evidence in the backfill. Backfill uses the contact's erasure event or legacy tombstone,
-  never its staff-editable fields. Recorded address-only marketing rows with an erased-member consent link can
-  be marked without changing ownership.
+  never its staff-editable fields. Marketing rows without a recorded member owner or live send-time campaign
+  member can be marked from erased-member consent or address HMAC evidence without changing ownership.
   Backfill neutralises stored subjects when adding a marker and repairs already-marked rows with an original subject
   without overwriting their marker. The `redacted` count includes both operations. `--apply` holds the tenant erasure
   lock for each batch; a dry run does not.

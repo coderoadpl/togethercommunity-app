@@ -213,7 +213,7 @@ transactional delivery events, or suppression keys. Each page within a chunk
 briefly blocks feedback processing for that workspace. Receipt and delivery
 event pages also briefly lock the send, contact, and outbox rows they check,
 even in a dry run. If one of those rows is busy, the page rolls back and the
-command retries from the same page. If the retry is still busy, the command
+command retries from the same page. If the retry finds a busy row again, the command
 stops with `unavailable` (exit 20). Each apply page that changes rows records its
 changed-row count, not recipient data, in the same transaction as its writes.
 The platform audit log keeps those counts even if a later page fails.

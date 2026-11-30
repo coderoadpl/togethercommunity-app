@@ -95,7 +95,7 @@ follow the same member-erasure selection as live orders.
 - replaces stored subjects of marked, sent transactional rows with their
   message type when the payload stores a subject, and does likewise for sent
   buyer refund notices linked to the member.
-  Refund notices that can still be dispatched keep their delivery subject;
+  Refund notices eligible for dispatch keep their delivery subject;
 - scrubs related marketing and transactional e-mail event metadata and rewrites
   matching SNS notification receipts to `together-scrubbed:v1:` without changing
   their status, so pending feedback remains processable; late feedback for erased
@@ -148,7 +148,7 @@ their original values.
 Pseudonymization changes the member projection and reporter display, but it
 does not minimize these event and report fields.
 
-Within the tenant, erasure sets `redacted_at` only where it is still null. It
+Within the tenant, erasure sets `redacted_at` only where it is null. It
 marks sends attributed to the erased member or a contact erased in that
 transaction. Send reads recognize a contact's `contact_erased` directory event
 and accept a tombstone address as legacy contact evidence. Changing a contact's
@@ -341,7 +341,7 @@ owner nor a live send-time campaign member. Owner-less and contact-only sends
 can qualify; the contact's current member link does not count. Both jobs hold
 the tenant erasure lock. A marker survives the cleared link. The
 [send-ownership backfill](deliverability.md#backfill-older-send-ownership) can
-persist the same proof while the link still exists; it cannot recover a proof
+persist the same proof while the link exists; it cannot recover a proof
 from a link that has already been cleared.
 
 The marketing suppression path degrades the address to an HMAC, as pinned in

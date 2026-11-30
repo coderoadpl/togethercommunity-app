@@ -64,7 +64,7 @@ Global unsubscribe links issued before erasure still work; any new suppression
 for the erased address is stored by HMAC, without an email address or metadata.
 If a suppression was stored without those details, later writes for the same
 workspace and HMAC do not restore them, even if the earlier block was lifted.
-SES complaints and permanent bounces can still block an erased address, including
+SES complaints and permanent bounces can block an erased address, including
 when a later recipient uses it. They use the feedback recipient's HMAC and store
 neither the address nor raw metadata in the suppression. If an erasure block
 is active, the feedback block replaces it and the old row remains as lifted
@@ -263,7 +263,7 @@ live send-time campaign member or a recorded member owner. A contact-only
 assignment or the contact's current member link does not count.
 HMAC evidence can mask owner-less operational mail or mail to a reused address.
 It never assigns ownership and never overrides a live recorded member owner
-(or, for marketing, a live send-time campaign member); a marker still takes
+(or, for marketing, a live send-time campaign member); a marker takes
 precedence.
 
 Masked Studio JSON sends set `subjectRedacted` and return `failureMessage: null`.
@@ -286,7 +286,7 @@ the same recipient placeholder and null `failureMessage`.
 Late provider feedback for a masked send omits personal fields in the receipt
 and events. The SNS inbox also scrubs receipts that contain a feedback address
 with erasure evidence, even when the correlated send remains visible. A
-complaint or permanent bounce can still block delivery by address HMAC. If the
+complaint or permanent bounce can block delivery by address HMAC. If the
 feedback address has erasure evidence, the suppression omits plaintext email
 and raw metadata. A contact's retained HMAC is evidence when its directory
 records a `contact_erased` event, or when the contact has a legacy tombstone
@@ -321,12 +321,12 @@ also prevents HMAC masking of the transactional send. A legacy row can be
 linked and marked in the same run. With ownership already recorded, the
 command can add a marker to marketing rows without a recorded member owner or
 live send-time campaign member when erased-member consent or address HMAC
-evidence applies. It also repairs already-marked rows that still store the
+evidence applies. It also repairs already-marked rows that store the
 original subject. The `redacted` count includes new markers and these repairs.
 
 To keep subjects neutral even for readers that ignore the marker, backfill
 replaces the stored campaign subject and the stored subject of marked sent
-transactional mail. Transactional mail that can still be dispatched retains
+transactional mail. Transactional mail eligible for dispatch retains
 its subject; if it is marked when it completes, the outbox replaces the stored
 subject at that point. Backfill does not change send statuses or member events.
 `--apply` takes the tenant erasure lock before reading each batch; a dry run

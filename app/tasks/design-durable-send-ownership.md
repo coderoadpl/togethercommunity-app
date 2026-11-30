@@ -18,7 +18,7 @@ On `email_outbox` and on `campaign_sends`:
 |---|---|---|
 | `owner_member_id` | text null | member the mail was for; composite FK `(tenant_id, owner_member_id)` → `members(tenant_id, id)` |
 | `owner_contact_id` | text null | marketing contact the mail was for; composite FK `(tenant_id, owner_contact_id)` → `marketing_contacts(tenant_id, id)` |
-| `owner_recorded_at` | timestamptz null | read only as null / not null: not null = ownership was recorded (both owner ids may still be null = address-only mail); null = owner unknown |
+| `owner_recorded_at` | timestamptz null | read only as null / not null: not null = ownership was recorded (both owner ids may be null = address-only mail); null = owner unknown |
 | `redacted_at` | timestamptz null | read only as null / not null: erasure marker |
 
 - No ownership epoch: the owner is fixed at queue time and never re-derived, so no epoch is needed.
@@ -166,7 +166,7 @@ erasure evidence, even if the correlated send remains visible.
    address fields and personalisation text erasure already strips. The subject stays intact until completion;
    the stored subject and resulting event then carry the kind label.
 5. Cross-tenant: same member id in two tenants; erasure marks only its tenant; owner FK rejects a cross-tenant owner.
-6. Ambiguous address (two live members) → no member owner; a qualifying unlinked contact can still be recorded.
+6. Ambiguous address (two live members) → no member owner; a qualifying unlinked contact can be recorded.
    A contact-only owner is redacted via `owner_contact_id`.
 7. Legacy: owner-unknown rows redacted or hidden per section 5; workspace log unchanged without proof; backfill
    idempotent and never assigns an owner without a provable link.

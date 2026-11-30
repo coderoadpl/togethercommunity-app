@@ -130,19 +130,19 @@ interface GroupContext {
   references: ChangeProposalGroupReferences;
 }
 
-const fitsItsPlace = (proposal: ChangeProposal, known: RegisteredChangeProposalOperation, group: GroupContext | null): boolean =>
+const referencesFit = (input: ChangeProposalInput, known: RegisteredChangeProposalOperation, group: GroupContext | null): boolean =>
   group === null
-    ? !changeProposalNeedsGroup(known) && checkUngroupedChangeProposalReferences(proposal.input).ok
-    : proposal.proposedByKeyId === group.keyId && checkChangeProposalReferences(known, proposal.input, group.earlier).ok;
+    ? !changeProposalNeedsGroup(known) && checkUngroupedChangeProposalReferences(input).ok
+    : checkChangeProposalReferences(known, input, group.earlier).ok;
 
 const runnableOperation = (
   proposal: ChangeProposal,
   known: RegisteredChangeProposalOperation,
   group: GroupContext | null,
 ): PreparedChangeProposalOperation | null => {
-  if (!fitsItsPlace(proposal, known, group)) return null;
+  if ((group !== null && proposal.proposedByKeyId !== group.keyId) || !referencesFit(proposal.input, known, group)) return null;
   const stored = CHANGE_PROPOSAL_OPERATIONS[known].prepare(proposal.input);
-  if (!stored.ok || !sameTarget(stored.value.target, proposal.target)) return null;
+  if (!stored.ok || !sameTarget(stored.value.target, proposal.target) || !referencesFit(stored.value.input, known, group)) return null;
   if (group === null) return stored.value;
   const resolved = resolveChangeProposalReferences(known, stored.value.input, group.references.idOf);
   if (resolved === null) return null;

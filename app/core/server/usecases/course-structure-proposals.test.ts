@@ -274,12 +274,15 @@ describe('a group that builds a course with its lessons, modules and product', (
       .toEqual({ courses: before.courses, modules: before.modules, products: before.products });
   });
 
-  it('ends a stored single lesson stale, with nothing created, when its stored name reads as a proposal reference', async () => {
+  it.each([
+    ['as stored', ''],
+    ['once its leading spaces are trimmed', '  '],
+  ])('ends a stored single lesson stale, with nothing created, when its stored name reads as a proposal reference %s', async (_label, padding) => {
     const h = harness();
     const receipt = unwrap(await submitChangeProposal(keyCtx(), { operation: 'lesson.create', input: { name: 'Clay' } }, h.deps));
     const reference = ref('generated-1');
     const row = h.stored(receipt.id);
-    row.input = { name: reference };
+    row.input = { name: `${padding}${reference}` };
     row.effect = { ...row.effect, name: { before: null, after: reference } };
     const before = liveRows(h);
 

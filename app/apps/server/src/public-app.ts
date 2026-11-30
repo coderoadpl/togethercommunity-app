@@ -420,7 +420,8 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const productRef = query.data.productRef;
     const listedLinks = deps.salesLinkManagement === undefined || productRef !== undefined ? [] : (await deps.salesLinkManagement.salesLinks.list(tenant.value.tenant.id))
       .filter((link) => link.listed && salesLinkAvailable(link, deps.clock.nowIso()));
-    const linkVersion = listedLinks.length === 0 ? '' : `-${createHash('sha256').update(JSON.stringify(listedLinks.map((link) => [link.id, link.revision]).sort())).digest('hex')}`;
+    const linkVersions = listedLinks.map(({ id, revision, variantGroup, variantLabel, coverUrl }) => [id, revision, variantGroup, variantLabel, coverUrl]).sort();
+    const linkVersion = linkVersions.length === 0 ? '' : `-${createHash('sha256').update(JSON.stringify(linkVersions)).digest('hex')}`;
     const publishedProducts = await deps.products.listPublishedByTenant(tenant.value.tenant.id);
     const stockProductIds = publishedProducts.filter(isStandalonePurchasable).map((product) => product.id);
     const stockLevels = stockProductIds.length === 0 ? [] : await deps.stock.listByProducts(tenant.value.tenant.id, stockProductIds);

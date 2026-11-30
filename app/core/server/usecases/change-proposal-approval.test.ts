@@ -115,7 +115,7 @@ const downloadAsset: ProductDownloadAsset = {
 
 const salesLink = (overrides: Partial<SalesLink> = {}): SalesLink & { deleted: boolean } => ({
   id: 'link-spring', tenantId: TENANT, slug: 'spring', title: 'Spring', heading: 'Spring sale', description: '',
-  productIds: ['product-live'], active: false, listed: false, validFrom: null, validTo: null, cancelReturnUrl: null,
+  productIds: ['product-live'], active: false, listed: false, validFrom: null, validTo: null, variantGroup: null, variantLabel: null, coverUrl: null, cancelReturnUrl: null,
   revision: 1, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', deleted: false, ...overrides,
 });
 
@@ -708,6 +708,29 @@ describe('approveChangeProposal for sales links and settings', () => {
     expect(h.state.salesLinks).toEqual([expect.objectContaining({ heading: 'Spring sale, extended', revision: 2, deleted: false })]);
   });
 
+  it('includes variant and cover changes in the approval diff and keeps omitted values', async () => {
+    const h = harness();
+    const presentation = { variantGroup: 'volumes', variantLabel: 'Volume 1', coverUrl: 'https://images.example.test/volume-1.png' };
+    h.state.salesLinks = [salesLink(presentation)];
+
+    const unchanged = await h.submit('sales-link.update', linkUpdate);
+    expect(h.proposal(unchanged)?.effect).not.toHaveProperty('variantGroup');
+    expect(h.proposal(unchanged)?.effect).not.toHaveProperty('variantLabel');
+    expect(h.proposal(unchanged)?.effect).not.toHaveProperty('coverUrl');
+    expect(await h.approve(unchanged)).toMatchObject({ ok: true, value: { status: 'applied' } });
+    expect(h.state.salesLinks).toMatchObject([presentation]);
+
+    const cleared = { variantGroup: null, variantLabel: null, coverUrl: null };
+    const removal = await h.submit('sales-link.update', { ...linkUpdate, expectedRevision: 2, ...cleared });
+    expect(h.proposal(removal)?.effect).toMatchObject({
+      variantGroup: { before: presentation.variantGroup, after: null },
+      variantLabel: { before: presentation.variantLabel, after: null },
+      coverUrl: { before: presentation.coverUrl, after: null },
+    });
+    expect(await h.approve(removal)).toMatchObject({ ok: true, value: { status: 'applied' } });
+    expect(h.state.salesLinks).toMatchObject([cleared]);
+  });
+
   it.each([
     ['sales-link.update', linkUpdate],
     ['sales-link.delete', { id: 'link-spring' }],
@@ -723,11 +746,18 @@ describe('approveChangeProposal for sales links and settings', () => {
   it('applies a sales link deletion and a creation', async () => {
     const h = harness();
     const deletion = await h.submit('sales-link.delete', { id: 'link-spring' });
-    const creation = await h.submit('sales-link.create', { slug: 'summer', title: 'Summer', heading: 'Summer sale', productIds: ['product-mug'] });
+    const presentation = { variantGroup: 'volumes', variantLabel: 'Volume 2', coverUrl: 'https://images.example.test/volume-2.png' };
+    const creation = await h.submit('sales-link.create', { slug: 'summer', title: 'Summer', heading: 'Summer sale', productIds: ['product-mug'], ...presentation });
+    expect(h.proposal(creation)?.effect).toMatchObject({
+      variantGroup: { before: null, after: presentation.variantGroup },
+      variantLabel: { before: null, after: presentation.variantLabel },
+      coverUrl: { before: null, after: presentation.coverUrl },
+    });
 
     expect(await h.approve(deletion)).toMatchObject({ ok: true, value: { status: 'applied', appliedResourceId: 'link-spring' } });
     const created = await h.approve(creation);
     expect(created).toMatchObject({ ok: true, value: { status: 'applied' } });
+    expect(h.state.salesLinks.find((link) => link.slug === 'summer')).toMatchObject(presentation);
     expect(h.state.salesLinks.map(({ slug, deleted, revision }) => ({ slug, deleted, revision }))).toEqual([
       { slug: 'spring', deleted: true, revision: 2 },
       { slug: 'summer', deleted: false, revision: 1 },

@@ -1,4 +1,4 @@
-import { err, productVariants, publicStockLookup, purchasableLineQuantity, purchasableSets, SINGLE_CHECKOUT_LINE_QUANTITY, ok, notFound, validation, salesLinkInputSchema, salesLinkUpdateSchema, salesLinkAvailable, resolveProductVat, splitProductGross, type SalesLink, type Product, type ProductPrice, type Result, type AppError, type SalesLinkVariantSelection } from '#core/domain/index.js';
+import { err, productVariants, publicStockLookup, purchasableLineQuantity, purchasableSets, SINGLE_CHECKOUT_LINE_QUANTITY, ok, notFound, validation, salesLinkInputSchema, salesLinkPresentationSchema, salesLinkUpdateSchema, salesLinkAvailable, resolveProductVat, splitProductGross, type SalesLink, type Product, type ProductPrice, type Result, type AppError, type SalesLinkVariantSelection } from '#core/domain/index.js';
 import { authorizeRequiredTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
 import type { SalesLinkDeps } from '../sales-link-ports.js';
@@ -41,7 +41,8 @@ export const createSalesLink = async (ctx: Ctx, input: unknown, deps: SalesLinkD
   const products = await validatedProducts(tenant.value, parsed.data, deps);
   if (!products.ok) return products;
   const now = deps.clock.nowIso();
-  const saved = await deps.salesLinks.save(tenant.value, { ...parsed.data, id: deps.ids.nextId(), tenantId: tenant.value, revision: 1, createdAt: now, updatedAt: now }, null);
+  const { variantGroup = null, variantLabel = null, coverUrl = null, ...fields } = parsed.data;
+  const saved = await deps.salesLinks.save(tenant.value, { ...fields, variantGroup, variantLabel, coverUrl, id: deps.ids.nextId(), tenantId: tenant.value, revision: 1, createdAt: now, updatedAt: now }, null);
   return saved.ok ? ok({ salesLink: saved.value }) : saved;
 };
 export const updateSalesLink = async (ctx: Ctx, input: unknown, deps: SalesLinkDeps) => {
@@ -51,10 +52,16 @@ export const updateSalesLink = async (ctx: Ctx, input: unknown, deps: SalesLinkD
   if (!parsed.success) return err(validation('Invalid sales link', parsed.error.flatten()));
   const existing = await deps.salesLinks.findById(tenant.value, parsed.data.id);
   if (existing === null) return err(notFound('Sales link was not found'));
+  const { expectedRevision, variantGroup, variantLabel, coverUrl, ...fields } = parsed.data;
+  const presentation = salesLinkPresentationSchema.safeParse({
+    variantGroup: variantGroup === undefined ? existing.variantGroup : variantGroup,
+    variantLabel: variantLabel === undefined ? existing.variantLabel : variantLabel,
+    coverUrl: coverUrl === undefined ? existing.coverUrl : coverUrl,
+  });
+  if (!presentation.success) return err(validation('Invalid sales link', presentation.error.flatten()));
   const products = await validatedProducts(tenant.value, parsed.data, deps);
   if (!products.ok) return products;
-  const { expectedRevision, ...fields } = parsed.data;
-  const saved = await deps.salesLinks.save(tenant.value, { ...existing, ...fields, revision: expectedRevision + 1, updatedAt: deps.clock.nowIso() }, expectedRevision);
+  const saved = await deps.salesLinks.save(tenant.value, { ...existing, ...fields, ...presentation.data, revision: expectedRevision + 1, updatedAt: deps.clock.nowIso() }, expectedRevision);
   return saved.ok ? ok({ salesLink: saved.value }) : saved;
 };
 export const deleteSalesLink = async (ctx: Ctx, input: { id: string; expectedRevision?: number | undefined }, deps: SalesLinkDeps) => {
@@ -90,7 +97,8 @@ const buildPublicSalesLink = async (tenantId: string, salesLink: SalesLink, deps
   });
   if (lines.length !== products.value.products.length) return err(notFound('Sales link was not found'));
   const available = purchasableSets(selected.value.map((product) => ({ productId: product.id, quantity: SINGLE_CHECKOUT_LINE_QUANTITY })), stock);
-  return ok({ salesLink: { slug: salesLink.slug, heading: salesLink.heading, description: salesLink.description, validFrom: salesLink.validFrom, validTo: salesLink.validTo }, descriptionHtml: renderPostContent(salesLink.description, 'markdown').html, lines, currency: first.currency, totalCents: lines.reduce((sum, line) => sum + line.grossCents, 0), soldOut: available === 0, available });
+  const { slug, heading, description, validFrom, validTo, variantGroup, variantLabel, coverUrl } = salesLink;
+  return ok({ salesLink: { slug, heading, description, validFrom, validTo, variantGroup, variantLabel, coverUrl }, descriptionHtml: renderPostContent(description, 'markdown').html, lines, currency: first.currency, totalCents: lines.reduce((sum, line) => sum + line.grossCents, 0), soldOut: available === 0, available });
 };
 
 export const getPublicSalesLink = async (tenantId: string, slug: string, deps: SalesLinkDeps, selections: SalesLinkVariantSelection[] = []) => {
@@ -101,5 +109,10 @@ export const getPublicSalesLink = async (tenantId: string, slug: string, deps: S
 export const listPublicSalesLinks = async (tenantId: string, deps: SalesLinkDeps, preloaded?: SalesLink[]) => {
   const links = (preloaded ?? await deps.salesLinks.list(tenantId)).filter((link) => link.listed && salesLinkAvailable(link, deps.clock.nowIso()));
   const offers = await Promise.all(links.map((link) => buildPublicSalesLink(tenantId, link, deps)));
-  return offers.flatMap((offer, index) => offer.ok && links[index] !== undefined ? [{ id: links[index].id, slug: offer.value.salesLink.slug, heading: offer.value.salesLink.heading, description: offer.value.salesLink.description, totalCents: offer.value.totalCents, currency: offer.value.currency }] : []);
+  return offers.flatMap((offer, index) => {
+    const link = links[index];
+    if (!offer.ok || link === undefined) return [];
+    const { slug, heading, description, variantGroup, variantLabel, coverUrl } = offer.value.salesLink;
+    return [{ id: link.id, slug, heading, description, variantGroup, variantLabel, coverUrl, totalCents: offer.value.totalCents, currency: offer.value.currency }];
+  });
 };

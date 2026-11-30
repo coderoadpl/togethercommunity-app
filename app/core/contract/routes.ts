@@ -38,6 +38,7 @@ import {
   checkoutPersonalizationsSchema,
   checkoutSessionInputSchema,
   salesLinkVariantSelectionSchema,
+  salesLinkPresentationFieldsSchema,
   checkoutSessionStatusInputSchema,
   couponCheckoutBreakdownSchema,
   couponRecurringDurationSchema,
@@ -429,7 +430,7 @@ export const publicOfferQuerySchema = z.object({
 });
 
 export const publicOfferOutputSchema = z.object({
-  salesLinks: z.array(z.object({ id: z.string(), slug: productSlugSchema, heading: z.string(), description: z.string(), totalCents: z.number().int().nonnegative(), currency: z.string() })).default([]),
+  salesLinks: z.array(z.object({ ...salesLinkPresentationFieldsSchema.shape, id: z.string(), slug: productSlugSchema, heading: z.string(), description: z.string(), totalCents: z.number().int().nonnegative(), currency: z.string() })).default([]),
   tenant: z.object({
     slug: z.string(),
     name: z.string(),

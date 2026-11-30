@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { currencySchema, productImageSchema, productSlugSchema, productTypeSchema } from './product.js';
+import { currencySchema, productCoverUrlSchema, productImageSchema, productSlugSchema, productTypeSchema } from './product.js';
 import { publicProductPersonalizationSchema } from './personalization.js';
-import { publicProductComplianceSchema, publicProductVariantSchema } from './product-compliance.js';
+import { publicProductComplianceSchema, publicProductVariantSchema, variantGroupSchema, variantLabelSchema } from './product-compliance.js';
 import { productVatRateSchema } from './product-vat.js';
 import { deliveryMethodSchema } from './shipping.js';
 
@@ -21,6 +21,18 @@ export const resolveCancelReturnUrl = (
     ? parsed.data : configured;
 };
 
+export const salesLinkPresentationFieldsSchema = z.object({
+  variantGroup: variantGroupSchema.nullable().default(null),
+  variantLabel: variantLabelSchema.nullable().default(null),
+  coverUrl: productCoverUrlSchema.nullable().default(null),
+});
+type SalesLinkVariantFields = Pick<z.input<typeof salesLinkPresentationFieldsSchema>, 'variantGroup' | 'variantLabel'>;
+const pairedVariant = ({ variantGroup, variantLabel }: SalesLinkVariantFields) =>
+  (variantGroup == null) === (variantLabel == null);
+const optionalPresentationFields = salesLinkPresentationFieldsSchema.partial().shape;
+const pairedVariantMessage = 'Set both the variant group and label or leave both empty';
+export const salesLinkPresentationSchema = salesLinkPresentationFieldsSchema.refine(pairedVariant, pairedVariantMessage);
+
 const fields = {
   slug: productSlugSchema,
   title: z.string().trim().min(1).max(200),
@@ -34,17 +46,21 @@ const fields = {
   cancelReturnUrl: cancelReturnUrlSchema,
 };
 const validWindow = (value: { validFrom: string | null; validTo: string | null }) => value.validFrom === null || value.validTo === null || Date.parse(value.validFrom) < Date.parse(value.validTo);
-export const salesLinkInputSchema = z.object(fields).strict().refine(validWindow, 'Validity end must follow its start');
-export const salesLinkUpdateSchema = z.object({ ...fields, id: z.string().min(1), expectedRevision: z.number().int().positive() }).strict().refine(validWindow, 'Validity end must follow its start');
+export const salesLinkInputSchema = z.object({ ...fields, ...optionalPresentationFields }).strict()
+  .refine(validWindow, 'Validity end must follow its start').refine(pairedVariant, pairedVariantMessage);
+export const salesLinkUpdateSchema = z.object({ ...fields, ...optionalPresentationFields, id: z.string().min(1), expectedRevision: z.number().int().positive() }).strict()
+  .refine(validWindow, 'Validity end must follow its start')
+  .refine(({ variantGroup, variantLabel }) => variantGroup === undefined || variantLabel === undefined || pairedVariant({ variantGroup, variantLabel }), pairedVariantMessage);
 export const salesLinkDeleteInputSchema = z.object({ id: z.string().min(1), expectedRevision: z.number().int().positive().optional() }).strict();
-export const salesLinkSchema = z.object({ ...fields, id: z.string(), tenantId: z.string(), revision: z.number().int().positive(), createdAt: z.string().datetime(), updatedAt: z.string().datetime() }).refine(validWindow, 'Validity end must follow its start');
+export const salesLinkSchema = z.object({ ...fields, ...salesLinkPresentationFieldsSchema.shape, id: z.string(), tenantId: z.string(), revision: z.number().int().positive(), createdAt: z.string().datetime(), updatedAt: z.string().datetime() })
+  .refine(validWindow, 'Validity end must follow its start').refine(pairedVariant, pairedVariantMessage);
 const salesLinkLineSchema = z.object({
   baseProductId: z.string().optional(), variants: z.array(publicProductVariantSchema).default([]),
   productId: z.string(), name: z.string(), coverUrl: z.string().nullable().default(null), images: z.array(productImageSchema).default([]), type: productTypeSchema, deliveryMethod: deliveryMethodSchema.default('pickup'), compliance: publicProductComplianceSchema.nullable().default(null), personalization: publicProductPersonalizationSchema.nullable().default(null), grossCents: z.number().int().nonnegative(), netCents: z.number().int().nonnegative(), vatCents: z.number().int().nonnegative(), vatRate: productVatRateSchema, vatExemptionBasis: z.string().nullable(),
   maxQuantity: z.number().int().min(0).default(1),
 });
 export const salesLinkOfferSchema = z.object({
-  salesLink: z.object({ slug: fields.slug, heading: fields.heading, description: fields.description, validFrom: fields.validFrom, validTo: fields.validTo }),
+  salesLink: z.object({ ...salesLinkPresentationFieldsSchema.shape, slug: fields.slug, heading: fields.heading, description: fields.description, validFrom: fields.validFrom, validTo: fields.validTo }),
   descriptionHtml: z.string(),
   lines: z.array(salesLinkLineSchema).min(1),
   currency: currencySchema,

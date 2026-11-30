@@ -1,22 +1,19 @@
 # Purchase end-to-end on deployed hosts (2026-11-25)
 
-**Status: Confirmed by the owner on 2026-11-29.** The owner accepted both
-decisions as recommended; the purchase smoke key is also recorded in
-`app/CLAUDE.md`, and the CI credentials both runs add are listed below.
+**Status: Decision 2 confirmed by the owner on 2026-11-29 and recorded in
+`app/CLAUDE.md` (Purchase smoke key). Decision 1 and the staging CI credentials
+below are proposed, pending an owner decision recorded in `app/CLAUDE.md`.**
 
-## Decision 1: provider webhooks on the protected staging host
+## Decision 1 (proposed): provider webhooks on the protected staging host
 
-The owner confirmed on 2026-11-29:
+Proposed: staging receives the provider's webhooks through forwarding from CI,
+and the deployment-protection bypass value never reaches the provider. Until
+the owner records this decision in `app/CLAUDE.md`, no CI job runs the staging
+purchase mode; the owner may run it by hand from their own machine. The staging
+workflow that would run it is delivered separately (`app/docs/observability.md`,
+Purchase end-to-end on a deployed host).
 
-> Yes: staging receives the provider's webhooks through forwarding from CI. The
-> deployment-protection bypass value does not reach the provider.
-
-The confirmation approves the forwarding; the staging workflow that runs it is
-delivered separately (`app/docs/observability.md`, Purchase end-to-end on a
-deployed host), so the forwarding is in force only once that workflow and its
-repository secrets exist.
-
-Grants:
+Would grant:
 
 - The staging purchase run stores a signing secret of its own as the
   `tenant-acme` test-slot webhook secret through the owner's tenant secret API,
@@ -25,7 +22,7 @@ Grants:
   staging bypass header (`app/docs/observability.md`, Purchase end-to-end on a
   deployed host).
 
-Does not grant:
+Would not grant:
 
 - Any change to how the application registers webhook endpoints, any bypass
   value in a URL registered with the provider, or the bypass value in any job
@@ -61,20 +58,22 @@ reconciliation (a provider-side refund reaches the order), NOT the staff refund
 flow. See [Purchase end-to-end on a deployed host](../observability.md#purchase-end-to-end-on-a-deployed-host)
 for the sandbox permissions and receipt requirements.
 
-## CI credentials (owner decision 2026-11-29)
+## CI credentials
 
-The owner's confirmation of both decisions on 2026-11-29 covers the repository
-secrets the purchase runs add. Each is read only by its purchase job and never
-by review, deployment or other smoke jobs:
+Each repository secret below is read only by its purchase job and never by
+review, deployment or other smoke jobs.
 
-- Staging run: `STRIPE_TEST_RESTRICTED_KEY_STAGING` and
-  `STRIPE_TEST_PUBLISHABLE_KEY_STAGING`, test-mode keys of the staging
-  provider sandbox, and the optional `PURCHASE_E2E_STAFF_PASSWORD_STAGING` for
-  the synthetic fixture staff account on staging.
-- Production run: `PURCHASE_E2E_PRODUCTION_SHOP_KEY`, the two-route key of
+- Production run (confirmed with Decision 2 on 2026-11-29, recorded in
+  `app/CLAUDE.md`): `PURCHASE_E2E_PRODUCTION_SHOP_KEY`, the two-route key of
   Decision 2, and `PURCHASE_E2E_PRODUCTION_STRIPE_KEY` and
   `PURCHASE_E2E_PRODUCTION_STRIPE_PUBLISHABLE_KEY`, test-mode keys of the
   fixture's own provider sandbox.
+- Staging run (proposed with Decision 1, pending an owner decision recorded in
+  `app/CLAUDE.md`): `STRIPE_TEST_RESTRICTED_KEY_STAGING` and
+  `STRIPE_TEST_PUBLISHABLE_KEY_STAGING`, test-mode keys of the staging
+  provider sandbox, the optional `PURCHASE_E2E_STAFF_PASSWORD_STAGING` for the
+  synthetic fixture staff account on staging, and the existing staging bypass
+  value in that one additional job.
 
 None of them is a hosting login, session or deployment token, a production
 database credential, or a live-mode payment key. Revoke: delete the secret, or

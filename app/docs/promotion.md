@@ -108,20 +108,22 @@ each workflow must complete successfully. If runs tie at the newest creation
 time, all of them must complete successfully. Runs started by hand, by a
 schedule, or by a pull request never count.
 
-A daily scheduled or manual `staging-smoke` run shares the workflow's
-concurrency group and cancels a push run or re-run that is still in progress.
-Probe by hand only when no push run or re-run is in progress. A push run is
-re-run only when it was cancelled (for example by that concurrency group) or
-after the identified cause of its failure has been fixed (for example the owner
-redeployed `staging`). An unexplained failure is a P1 defect to fix, not to
-re-run. Re-run the newest push run for that commit with
+A scheduled or manual `staging-smoke` run waits behind a smoke run in progress
+without cancelling it. If a push run is still pending while its predecessor
+stops, queuing a scheduled or manual run cancels the pending push run. The
+promotion guard rejects the cancelled run, so re-run the push run. A push to
+`staging` or a re-run of a push run cancels the smoke in progress. A push run is
+re-run only when it was cancelled (for example by a scheduled or manual run
+queued behind it) or after the identified cause of its failure has been fixed
+(for example the owner redeployed `staging`). An unexplained failure is a P1
+defect to fix, not to re-run. Re-run the newest push run for that commit with
 `gh run rerun <run-id>`. A re-run keeps its run ID and creation time, so
 re-running an older push run for the same commit never changes the verdict. If
 several push runs tie at the newest creation time, the same rule applies to each
 one that is not green, one at a time, before re-running the guard. Once the
-newest push runs are green, re-run a failed
-`promotion-guard` with `gh run rerun <guard-run-id>`, or mark a draft promotion
-ready instead. A smoke re-run does not start the guard.
+newest push runs are green, re-run a failed `promotion-guard` with
+`gh run rerun <guard-run-id>`, or mark a draft promotion ready instead. A smoke
+re-run does not start the guard.
 
 The guard runs when a promotion pull request is opened, reopened or receives a
 new head, and again when it leaves draft. A promotion kept as a draft while

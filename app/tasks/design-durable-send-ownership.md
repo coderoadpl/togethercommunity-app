@@ -82,8 +82,9 @@ persists eligible missing markers before deleting referenced consent rows.
 
 Marked campaign subjects and marked sent transactional subjects stored in the payload are replaced with fixed
 kind values. Sending transactional subjects remain dispatchable; completion of a marked send neutralises its
-stored subject as it moves to sent. Erasure cancels owned queued and failed transactional rows other than
-authentication mail and mail to the workspace support address (see [member erasure](../docs/member-erasure.md));
+stored subject as it moves to sent. Erasure cancels queued and failed transactional rows owned by the erased
+member, or by an erased contact when no member owner is recorded, other than authentication mail and mail to the
+workspace support address (see [member erasure](../docs/member-erasure.md));
 cancelled `m2m-transactional` and `support-message` rows get the kind
 label in the same transaction. Erasure also strips delivery
 address fields and personalisation text from applicable purchase payloads, drops pending marketing mail, and
@@ -166,11 +167,12 @@ erasure evidence, even if the correlated send remains visible.
    with only the HMAC proof is already masked on read; applying backfill persists the marker on the eligible legacy row.
 3. Address-only API marketing sends record A from a consent row only when A is the sole live holder and the
    address contact is linked to A. Erasing A masks its machine list/detail and event metadata.
-4. Owned queued/sending/failed rows get `redacted_at`; each payload differs from before erasure in the delivery
-   address fields and personalisation text erasure already strips, and for cancelled `m2m-transactional` and
+4. Owned queued/sending/failed rows get `redacted_at`; a payload differs from before erasure only in the delivery
+   address fields and personalisation text erasure strips where present, and for cancelled `m2m-transactional` and
    `support-message` rows in the subject, which carries the kind label at once. A sending row keeps its subject until
-   completion; the stored subject and resulting event then carry the kind label. Owned queued and failed rows other
-   than authentication mail and mail to the workspace support address are cancelled.
+   completion; the stored subject and resulting event then carry the kind label. Queued and failed rows owned by the
+   erased member, or by an erased contact when no member owner is recorded, are cancelled unless they are
+   authentication mail or mail to the workspace support address.
 5. Cross-tenant: same member id in two tenants; erasure marks only its tenant; owner FK rejects a cross-tenant owner.
 6. Ambiguous address (two live members) → no member owner; a qualifying unlinked contact can still be recorded.
    A contact-only owner is redacted via `owner_contact_id`.

@@ -514,9 +514,10 @@ the status, a generic failure code and the note the owner writes when
 rejecting it; from these outcomes the key learns that an id exists in its
 workspace, whether a proposed value equals the stored one and that the stored
 effect of the rename is over the size cap. A key that also proposes product
-changes can learn from the refusal of a group that a product's current access
-list names the lesson or module, a list its `shop:catalog:read` scope already
-returns ([Lesson and module renames](change-proposals.md#lesson-and-module-renames)).
+changes can learn from the refusal of a group that a product access list
+recorded in that group names the lesson or module, while its
+`shop:catalog:read` scope already returns each product's current access list
+([Lesson and module renames](change-proposals.md#lesson-and-module-renames)).
 The owner's `proposals show` and group outputs state a rename in English,
 with the characters that section lists shown as `[U+XXXX]` labels in the
 earlier and the proposed value.

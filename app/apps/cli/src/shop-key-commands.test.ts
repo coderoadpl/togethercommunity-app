@@ -1963,12 +1963,14 @@ describe('shop lesson and module proposal CLI', () => {
     };
     for (const group of ['lessons', 'modules']) {
       const help = await helpOf(group);
-      expect(help, group).toContain('refused when nothing would change; the receipt carries the key\'s own input, the status, a generic failure code and the note the owner writes when rejecting it, and the outcomes tell the key that the id exists in its workspace, whether a proposed value equals the stored one and that the stored effect of the rename, which for a module also records the title or prefix the rename keeps, is over the size cap; the refusal of a group can tell a key that also proposes product changes that a product\'s current access list names the lesson or module');
-      expect(help, group).toContain('course outlines for members, staff and public course pages show the new name, though a browser that already loaded a public course page can keep the earlier one');
-      expect(help, group).toContain('chapter entry labels and saved editions keep their stored text');
+      expect(help, group).toContain('refused when nothing would change; the receipt carries the key\'s own input, the status, a generic failure code and the note the owner writes when rejecting it, and the outcomes tell the key that the id exists in its workspace, whether a proposed value equals the stored one and that the stored effect of the rename, which for a module also records the title or prefix the rename keeps, is over the size cap; the refusal of a group can tell a key that also proposes product changes that a product access list recorded in that group names the lesson or module, while its shop:catalog:read scope already returns each product\'s current access list');
+      expect(help, group).toContain(`the outlines for members and staff and the public course pages that list the ${group.slice(0, -1)} show its new name`);
     }
-    expect(await helpOf('modules')).toContain('--no-prefix');
-    expect(await helpOf('lessons')).toContain('can keep the earlier one unless the lesson is a preview lesson;');
+    const moduleHelp = await helpOf('modules');
+    expect(moduleHelp).toContain('show its new name, which changes only when the title or prefix that forms it changes, though a browser that already loaded a public course page can keep the earlier one (');
+    expect(moduleHelp).toContain('--no-prefix');
+    expect(moduleHelp).not.toContain('chapter entry labels');
+    expect(await helpOf('lessons')).toContain('can keep the earlier one unless the lesson is a preview lesson; chapter entry labels and saved editions keep their stored text (');
     expect(calls).toEqual([]);
   });
 });

@@ -6,8 +6,9 @@ All paths are relative to `app/`.
 
 New tenant send rows record ownership at insert, including a recorded address-only send with both owner IDs null.
 Null-tenant outbox mail leaves the ownership columns null. Person-scoped lists match recorded IDs, exclude recorded
-address-only rows and may include a masked legacy current-address match. Erasure marks attributed and qualifying
-owner-less sends. Reads also mask erased recorded owners and owner-less sends with durable evidence, without comparing clocks.
+address-only rows and may include a masked legacy current-address match. Erasure marks attributed sends and
+sends with qualifying address or consent evidence. Reads also mask erased recorded owners and sends with applicable
+durable evidence, without comparing clocks.
 
 ## 2. Columns (additive, nullable, no new enum)
 
@@ -69,12 +70,14 @@ subject. Platform-auth settlement always uses its auth kind. The timeline carrie
 
 ## 4. Erasure
 
-`markOwnerSendsRedacted` and `markOwnerlessSendsRedacted` run with the tenant erasure lock in `pseudonymize`,
+`markOwnerSendsRedacted` and `markSendsByAddressOrConsent` run with the tenant erasure lock in `pseudonymize`,
 before the legacy campaign recipient changes. They set `redacted_at` only where it is null. The owned match uses
-`owner_member_id` or a contact erased in that transaction. An owner-less match uses the normalized current
-address or a same-tenant marketing consent linked to that member. Neither source marks a marketing send whose
-send-time `campaign_sends.member_id` identifies another live member. Markers preserve attribution and survive
-consent deletion; retention persists eligible missing markers before deleting referenced consent rows.
+`owner_member_id` or a contact erased in that transaction. The indirect match marks owner-less transactional sends
+at the normalized current address. Marketing sends match that address or a same-tenant consent linked to the erased
+member if they have neither a recorded member owner nor another live send-time campaign member. That includes
+owner-less and contact-only sends. Marketing sends newly marked by this match contribute send and provider IDs to
+the delivery-event and SNS receipt scrub. Markers preserve attribution and survive consent deletion; retention
+persists eligible missing markers before deleting referenced consent rows.
 
 Marked campaign subjects and marked sent transactional subjects stored in the payload are replaced with fixed
 kind values. Queued, sending and failed transactional subjects remain dispatchable; completion of a marked send
@@ -84,12 +87,13 @@ replaces the stored subject of a sent linked buyer refund notice. The legacy cam
 the stored recipient: only a send to that member's current address is tombstoned and loses its campaign member link.
 
 `sendRedaction` and `finishSendRedaction` give the workspace log, detail, CSV, person projections and machine reads
-the same erasure decision. Completion hashes pending owner-less addresses in one batch; the M2M filtered marketing
+the same erasure decision. Address-based redaction hashes eligible recipients in one batch; the M2M filtered marketing
 query uses the filter HMAC in SQL before pagination instead. Late SES feedback also uses the suppression
-repository's address proof for owner-less sends. The retained HMAC of an erased contact matched by address
-is proof for feedback correlation only; Studio, M2M and CSV reads and the backfill do not use it. A live
-recorded owner takes precedence over address proof. When a send is masked for feedback, blocking suppressions
-store the address HMAC without a plaintext address or raw metadata.
+repository's address proof. This includes the retained HMAC of a contact with a `contact_erased` event or a legacy
+tombstone address. Studio, M2M and CSV send reads and the backfill do not use this contact HMAC as address proof.
+A live recorded member owner or live send-time campaign member takes precedence over indirect address proof for
+send visibility. Blocking suppressions omit the plaintext email and raw metadata whenever the feedback address has
+erasure evidence, even if the correlated send remains visible.
 
 ## 5. Existing rows (no guessing)
 

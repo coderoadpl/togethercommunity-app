@@ -239,8 +239,9 @@ For marketing sends, neither consent nor HMAC evidence masks a send with a
 live send-time campaign member or a recorded member owner. A contact-only
 assignment or the contact's current member link does not count.
 HMAC evidence can mask owner-less operational mail or mail to a reused address.
-It never assigns ownership or overrides a live recorded owner; a
-marker still takes precedence.
+It never assigns ownership and never overrides a live recorded member owner
+(or, for marketing, a live send-time campaign member); a marker still takes
+precedence.
 
 Masked Studio JSON sends set `subjectRedacted` and return `failureMessage: null`.
 They show a fixed message-kind label and omit the campaign name: API marketing
@@ -260,11 +261,13 @@ excludes masked sends before pagination. Masked M2M transactional detail uses
 the same recipient placeholder and null `failureMessage`.
 
 Late provider feedback for a masked send omits personal fields in the receipt
-and events. A complaint or permanent bounce can still block delivery by address
-HMAC. If the feedback address has erasure evidence, the suppression omits
-plaintext email and raw metadata even when the correlated send remains visible
-to its live send-time member. An erased contact's retained address HMAC can
-provide this evidence.
+and events. The SNS inbox also scrubs receipts that contain a feedback address
+with erasure evidence, even when the correlated send remains visible. A
+complaint or permanent bounce can still block delivery by address HMAC. If the
+feedback address has erasure evidence, the suppression omits plaintext email
+and raw metadata. A contact's retained HMAC is evidence when its directory
+records a `contact_erased` event, or when the contact has a legacy tombstone
+address; the contact's source field is not evidence.
 
 ### Backfill older send ownership
 

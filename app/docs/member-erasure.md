@@ -149,14 +149,17 @@ marks sends attributed to the erased member or a contact erased in that
 transaction. Send reads recognize a contact's `contact_erased` directory event
 and accept a tombstone address as legacy contact evidence. Changing a contact's
 source or archive state does not change its erasure status for send history.
-Erasure also marks owner-less sends (`owner_recorded_at` is null or
-both owner IDs are null) matching the normalized current address. Marketing
-sends also match a consent row linked to the erased member. Neither match
-marks a marketing send whose send-time member ID identifies another live
-member. A contact linked to a member after the send does not count. The
-marker assigns no owner and survives deletion of the consent row. Erasure does
-not rewrite queued, sending or failed transactional subjects or change their
-attempt count or dispatch status. It cancels pending marketing mail.
+For transactional mail, erasure also marks owner-less sends
+(`owner_recorded_at` is null or both owner IDs are null) matching the normalized
+current address. For marketing mail, it marks sends matching that address or
+referencing a consent row linked to the erased member, but only if the send
+has no recorded member owner and no other live send-time campaign member.
+Owner-less and contact-only sends can qualify; a contact's current member link
+does not count. The marker assigns no owner and survives deletion of the consent
+row. Erasure scrubs delivery event metadata and linked SNS receipts for
+marketing sends newly marked by address or consent. It does not rewrite
+queued, sending or failed transactional subjects or change their attempt count
+or dispatch status. It cancels pending marketing mail.
 
 During a rollback to 0.50.0, a transactional send that erasure marked before
 it completed (queued, sending or failed) keeps its original stored subject if
@@ -165,10 +168,11 @@ it completed (queued, sending or failed) keeps its original stored subject if
 the stored subject of marked sent rows with the message-kind label.
 
 Studio, export and machine reads substitute a fixed message-kind label when a
-marker is set, a recorded owner is erased, or there is durable erasure evidence
-on an owner-less send. Person-scoped send responses replace the recipient with a
-placeholder. The member timeline carries no recipient and masks the subject
-without changing the stored member event. Workspace delivery log, detail and
+marker is set, a recorded owner is erased, or durable erasure evidence applies
+to a send without a qualifying owner. Person-scoped send responses replace the
+recipient with a placeholder. The member timeline carries no recipient and
+masks the subject without changing the stored member event. Workspace delivery
+log, detail and
 CSV keep the stored delivery address for auditing. Masked detail events omit
 personal fields such as headers and recipients.
 See [Deliverability](deliverability.md#contact-campaign-snapshots).
@@ -227,10 +231,11 @@ member tombstone supplies the start date.
 Campaign send rows survive evidence expiry for delivery auditing. Purging the
 referenced marketing-consent row sets `campaign_sends.consent_row_id` to null;
 the stale-pending cleanup does the same when removing never-confirmed evidence.
-Both jobs first persist `redacted_at` on unmarked, owner-less sends whose linked
-consent identifies an erased member and the send-time member ID does not
-identify a live member. The contact's current link does not count. Both jobs
-hold the tenant erasure lock. A marker survives the cleared link. The
+Both jobs first persist `redacted_at` on unmarked marketing sends whose linked
+consent identifies an erased member and which have neither a recorded member
+owner nor a live send-time campaign member. Owner-less and contact-only sends
+can qualify; the contact's current member link does not count. Both jobs hold
+the tenant erasure lock. A marker survives the cleared link. The
 [send-ownership backfill](deliverability.md#backfill-older-send-ownership) can
 persist the same proof while the link still exists; it cannot recover a proof
 from a link that has already been cleared.

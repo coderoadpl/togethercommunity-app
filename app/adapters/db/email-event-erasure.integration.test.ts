@@ -157,7 +157,7 @@ it.each([
   { mailKind: 'marketing', recipient: 'destination' },
   { mailKind: 'marketing', recipient: 'ambiguous' },
   { mailKind: 'transactional', recipient: 'destination' },
-] as const)('keeps $mailKind feedback on the live send but not on an erased $recipient suppression address', async ({ mailKind, recipient }) => {
+] as const)('applies $mailKind feedback directly to the live send without storing an erased $recipient block address in plaintext', async ({ mailKind, recipient }) => {
   const tenantId = `live-feedback-${mailKind}-${recipient}`;
   const emailHmac = hmac.compute(tenantId, address);
   const sendId = `${tenantId}-${mailKind === 'marketing' ? 'send' : 'outbox'}`;
@@ -307,7 +307,7 @@ it.each([
   { match: 'message', confirmedOwner: false },
   { match: 'tag', confirmedOwner: false },
   { match: 'message', confirmedOwner: true },
-] as const)('uses erased contact evidence for $match feedback unless an owner was confirmed ($confirmedOwner)', async ({ match, confirmedOwner }) => {
+] as const)('scrubs erased-contact $match feedback and writes a key-only complaint block with confirmed owner=$confirmedOwner', async ({ match, confirmedOwner }) => {
   const tenantId = `contact-proof-${match}-${String(confirmedOwner)}`;
   const memberId = `${tenantId}-member`;
   const contactId = `${tenantId}-contact`;
@@ -384,9 +384,7 @@ it('scrubs the old address from a live send complaint after staff edits an erase
   });
   const repository = createSuppressionRepository(db);
   expect(await repository.findActive(tenantId, emailHmac)).toBeNull();
-  expect(await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(tenantId), {
-    rawBody: JSON.stringify({ Message: message }), envelope: { ...envelope, message }, bodySha256: deps.hash.sha256(message),
-  }, deps)).toMatchObject({ ok: true, value: { status: 'pending' } });
+  expect(await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(tenantId), { envelope: { ...envelope, message } }, deps)).toMatchObject({ ok: true, value: { status: 'pending' } });
   await assertInboxScrubbed(tenantId);
   expect(await processMarketingSnsInbox(deliveryWebhookCtx(tenantId), worker, deps)).toEqual(ok({ processed: 1, retried: 0 }));
   await assertInboxScrubbed(tenantId);
@@ -429,9 +427,7 @@ it('scrubs a contact-only send delivery event and receipt using the erased membe
   const message = JSON.stringify({ eventType: 'Delivery', mail: { messageId, destination: [address], commonHeaders: { to: ['Private Person'] } },
     delivery: { timestamp: now, recipients: [address] },
   });
-  expect(await recordVerifiedMarketingSnsEnvelope(ctx, {
-    rawBody: JSON.stringify({ Message: message }), envelope: { ...envelope, message }, bodySha256: deps.hash.sha256(message),
-  }, deps)).toMatchObject({ ok: true, value: { status: 'pending' } });
+  expect(await recordVerifiedMarketingSnsEnvelope(ctx, { envelope: { ...envelope, message } }, deps)).toMatchObject({ ok: true, value: { status: 'pending' } });
   expect(await processMarketingSnsInbox(ctx, worker, deps)).toEqual(ok({ processed: 1, retried: 0 }));
   const events = async () => (await rows(tenantId)).filter((row) => row.refId === sendId && row.type === 'delivered');
   expect(JSON.stringify(await events())).toContain(address);
@@ -466,9 +462,7 @@ it.each([
   const message = JSON.stringify({ eventType: 'Bounce', mail: { messageId: `${tenantId}-marketing`, destination: destinations },
     bounce: { timestamp: now, bounceType: 'Permanent', bouncedRecipients: [] },
   });
-  expect(await recordVerifiedMarketingSnsEnvelope(ctx, {
-    rawBody: JSON.stringify({ Message: message }), envelope: { ...envelope, message }, bodySha256: deps.hash.sha256(message),
-  }, deps)).toMatchObject({ ok: true, value: { status } });
+  expect(await recordVerifiedMarketingSnsEnvelope(ctx, { envelope: { ...envelope, message } }, deps)).toMatchObject({ ok: true, value: { status } });
   await assertInboxScrubbed(tenantId);
   expect(await processMarketingSnsInbox(ctx, worker, deps)).toEqual(ok({ processed, retried: 0 }));
   const repository = createSuppressionRepository(db);

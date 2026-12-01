@@ -79,17 +79,15 @@ const couponCreateEffectSchema = z.object({
 
 type CouponCreateEffect = z.output<typeof couponCreateEffectSchema>;
 
-const sameIds = (left: readonly string[], right: readonly string[]): boolean => {
-  const sorted = [...right].sort(codeUnitOrder);
-  return left.length === sorted.length && [...left].sort(codeUnitOrder).every((id, index) => id === sorted[index]);
-};
+const sameIds = (left: readonly string[], right: readonly string[]): boolean =>
+  left.length === right.length && left.every((id, index) => id === right[index]);
 
 const fitsTogether = (effect: CouponCreateEffect): boolean => {
   const scope = effect.scope.after;
   const kept = effect.scopeProducts;
   const scopeFits = scope.kind === 'all'
     ? kept === undefined
-    : kept !== undefined && sameIds(kept.before, kept.after) && sameIds(kept.after, scope.productIds);
+    : kept !== undefined && sameIds(kept.before, scope.productIds) && sameIds(kept.after, scope.productIds);
   const valueFits = effect.kind.after === 'percent'
     ? effect.value.after <= COUPON_PROPOSAL_LIMITS.percentMax && effect.currency === undefined
     : effect.value.after <= COUPON_PROPOSAL_LIMITS.amountMax && effect.currency !== undefined;

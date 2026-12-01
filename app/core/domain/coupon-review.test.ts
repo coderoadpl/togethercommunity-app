@@ -195,6 +195,8 @@ describe('the sentences of a proposed coupon', () => {
     ['a per-buyer limit above the total limit', stored({ ...PERCENT, maxRedemptions: 1, maxRedemptionsPerMember: 2 })],
     ['kept products on an all-products scope', stored(PERCENT, { scopeProducts: { before: ['p-1'], after: ['p-1'] } })],
     ['kept products that differ from the scope', stored({ ...PERCENT, scope: { kind: 'products', productIds: ['p-1'] } }, { scopeProducts: { before: ['p-2'], after: ['p-2'] } })],
+    ['kept earlier products in reverse order', stored({ ...PERCENT, scope: { kind: 'products', productIds: ['p-1', 'p-2'] } }, { scopeProducts: { before: ['p-2', 'p-1'], after: ['p-1', 'p-2'] } })],
+    ['kept new products in reverse order', stored({ ...PERCENT, scope: { kind: 'products', productIds: ['p-1', 'p-2'] } }, { scopeProducts: { before: ['p-1', 'p-2'], after: ['p-2', 'p-1'] } })],
     ['a stored value that changed', stored(PERCENT, { codeFree: { before: false, after: true } })],
   ])('treats %s as unreadable', (_label, item) => {
     expect(couponReviewSentences(item, [])).toBeNull();

@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import type { CourseReachLabel, CourseRenameSentence, CourseReviewSentence, CourseSalesAddress, CourseStructureSentence } from '#core/domain/index.js';
+import type { CourseReachLabel, CourseRenameSentence, CourseReviewSentence, CourseSalesAddress, CourseStructureSentence, LessonContentSentence } from '#core/domain/index.js';
 
-import { courseReachSentenceText, courseRenameSentenceText, courseStructureSentenceText } from '../apps/cli/src/change-proposal-output.js';
+import { courseReachSentenceText, courseRenameSentenceText, courseStructureSentenceText, lessonContentSentenceText } from '../apps/cli/src/change-proposal-output.js';
 import { courseReachMessageText } from '../apps/web/src/features/home/proposals/course-reach-message.js';
+import { lessonContentSentenceText as lessonContentMessageText } from '../apps/web/src/features/home/proposals/lesson-content-message.js';
 import { en } from '../apps/web/src/i18n/en.js';
 
 const straightQuotes = (text: string): string => text.replaceAll(/[\u201C\u201D]/gu, '"');
@@ -113,6 +114,28 @@ const cliText = (sentence: ReviewSentence): string => {
 describe('the owner CLI course review sentences', () => {
   it.each(SENTENCES)('say in English what the panel formatter says for %j', (sentence) => {
     expect(cliText(sentence)).toBe(straightQuotes(courseReachMessageText(en.changeProposals, sentence)));
+  });
+});
+
+const CONTENT_SENTENCES: { [Kind in LessonContentSentence['kind']]: Extract<LessonContentSentence, { kind: Kind }> } = {
+  'content-unchanged': { kind: 'content-unchanged' },
+  'content-replaced': { kind: 'content-replaced' },
+  'content-cleared': { kind: 'content-cleared' },
+  'content-kept': { kind: 'content-kept' },
+  'content-html-source': { kind: 'content-html-source' },
+  'content-external': { kind: 'content-external' },
+  'content-reach-members': { kind: 'content-reach-members' },
+  'content-reach-signed-in': { kind: 'content-reach-signed-in' },
+  'content-reach-public': { kind: 'content-reach-public' },
+  'content-editions-kept': { kind: 'content-editions-kept' },
+  'content-current-edition': { kind: 'content-current-edition' },
+  'content-stale-check': { kind: 'content-stale-check' },
+  'no-grants-change': { kind: 'no-grants-change' },
+};
+
+describe('the owner CLI lesson content sentences', () => {
+  it.each(Object.values(CONTENT_SENTENCES))('say in English what the panel says for %j', (sentence) => {
+    expect(lessonContentSentenceText(sentence)).toBe(lessonContentMessageText(en.changeProposals, sentence));
   });
 });
 

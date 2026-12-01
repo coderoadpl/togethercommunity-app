@@ -4139,3 +4139,36 @@ describe('owner review of a grouped lesson rename', () => {
     expect(soleJson()).toMatchObject({ ok: true, data: { group } });
   });
 });
+
+describe('owner review of a lesson content change', () => {
+  const link = { type: 'link', url: 'https://studio.example/kiln', description: 'Kiln\u202e' };
+  const content = groupItem(4, {
+    groupId: null, groupTitle: null, groupPosition: null,
+    operation: 'lesson.update-content', target: { kind: 'lesson', id: 'lesson-clay\u200B' }, targetLabel: 'Clay', input: { id: 'lesson-clay\u200B', contents: [link] },
+    effect: { contents: { before: [{ type: 'html', html: '<p>Old</p>' }], after: [link] }, isPreview: { before: false, after: false }, publicCourseIds: { before: [], after: [] } },
+  });
+  const printed = async (...args: string[]): Promise<string[]> => {
+    logSpy.mockClear();
+    await run(...args);
+    return String(logSpy.mock.calls[0]?.[0]).split('\n');
+  };
+
+  it('prints the list line, the review with the new and left-out blocks, and the applied line, with hidden characters labelled', async () => {
+    h.listChangeProposals.mockReset().mockResolvedValue(ok({ proposals: [content], nextCursor: null }));
+    expect(await printed('proposals', 'list')).toEqual([
+      '1998-08-01T00:00:00.000Z\tpending\tlesson.update-content\tlesson:lesson-clay[U+200B]\tCatalogue agent\t-\t(proposal-4)',
+    ]);
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: content }));
+    const shown = await printed('proposals', 'show', 'proposal-4');
+    expect(shown[1]).toBe('target: lesson "Clay", id lesson-clay[U+200B]');
+    expect(shown.slice(shown.indexOf('  1. New: link'), shown.indexOf('history:'))).toEqual([
+      '  1. New: link',
+      '     "https://studio.example/kiln" (site studio.example)',
+      '     description: "Kiln[U+202E]"',
+      '  These blocks of the current content are not in the new content and will be removed:',
+      '    block 1 (text (HTML))',
+    ]);
+    h.approveChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...content, status: 'applied', appliedResourceId: 'lesson-clay\u200B' } }));
+    expect((await printed('proposals', 'approve', 'proposal-4'))[0]).toBe('applied: lesson lesson-clay[U+200B]');
+  });
+});

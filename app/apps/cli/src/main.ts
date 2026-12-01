@@ -97,6 +97,7 @@ import {
   changeProposalCreatedProductCourseLines,
   changeProposalGroupCourseNames,
   changeProposalIdText,
+  changeProposalLessonContentLines,
   changeProposalLiteralEffectLines,
   changeProposalNoteText,
   changeProposalRenameTargetText,
@@ -4379,7 +4380,7 @@ const changeProposalReview = (
 ): ChangeProposalReview | null => {
   const sender = changeProposalSenderLines(proposal);
   if (sender !== null) return { lines: sender, rest: effectOutsideSenderReview(proposal.effect) };
-  return changeProposalCouponLines(proposal) ?? changeProposalCourseRenameLines(proposal, structure) ?? changeProposalCourseStructureLines(proposal, structure) ?? changeProposalCourseReachLines(proposal) ?? changeProposalCourseReviewLines(proposal, context);
+  return changeProposalCouponLines(proposal) ?? changeProposalLessonContentLines(proposal, structure) ?? changeProposalCourseRenameLines(proposal, structure) ?? changeProposalCourseStructureLines(proposal, structure) ?? changeProposalCourseReachLines(proposal) ?? changeProposalCourseReviewLines(proposal, context);
 };
 
 const changeProposalChangeLines = (proposal: ReviewedProposal & Pick<ChangeProposalOwnerView, 'groupId'>): string[] => {

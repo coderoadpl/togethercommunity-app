@@ -10,6 +10,8 @@ import {
   changeProposalCourseRenameLines,
   changeProposalCourseReviewLines,
   changeProposalCourseStructureLines,
+  changeProposalIdText,
+  changeProposalLessonContentLines,
   changeProposalRenameTargetText,
   changeProposalSenderLines,
   courseReachSentenceText,
@@ -33,6 +35,7 @@ describe('changeProposalAppliedLine', () => {
     ['course.restore', 'course-1', 'applied: course course-1'],
     ['lesson.create', 'lesson-1', 'applied: lesson lesson-1'],
     ['module.create', 'module-1', 'applied: module module-1'],
+    ['lesson.update-content', 'lesson-1', 'applied: lesson lesson-1'],
   ] as const)('labels the resource %s applied as it is', (operation, appliedResourceId, line) => {
     expect(changeProposalAppliedLine(operation, appliedResourceId)).toBe(line);
   });
@@ -506,6 +509,111 @@ describe('changeProposalCourseRenameLines', () => {
   it('names the stored target kind, also when it is not the kind the operation renames', () => {
     expect(changeProposalRenameTargetText({ ...lesson, targetLabel: 'Glaze' })).toBe('lesson "Glaze", id lesson-1');
     expect(changeProposalRenameTargetText({ ...lesson, target: { kind: 'module', id: 'module-1' }, targetLabel: 'Firing' })).toBe('module "Firing", id module-1');
+  });
+});
+
+describe('changeProposalLessonContentLines', () => {
+  type Block = Record<string, string | number | boolean>;
+  const VIDEO = { type: 'video', storageKey: 'studio/clay.mp4' };
+  const NOTES = { type: 'html', html: '<p>Old notes</p>' };
+  const CHART = { type: 'pdf', name: 'Glaze chart', pdfUrl: 'https://files.studio.example/glaze.pdf' };
+  const OLD_LINK = { type: 'link', url: 'https://studio.example/old-kiln' };
+  const HTML = '<h2>Wedging</h2>\n<p>Read <a href="https://studio.example/wedging?step=1&amp;lang=en">the notes</a>.</p>';
+  const KILN = { type: 'link', url: 'https://studio.example/kiln', description: 'Kiln schedule' };
+  const content = (input: Block[], after: Block[], before: Block[] = [VIDEO, NOTES, CHART, OLD_LINK]) => ({
+    operation: 'lesson.update-content',
+    target: { kind: 'lesson', id: 'lesson-1' },
+    status: 'pending' as const,
+    input: { id: 'lesson-1', contents: input },
+    effect: {
+      contents: { before, after },
+      isPreview: { before: false, after: false },
+      publicCourseIds: { before: [], after: [] },
+    },
+  });
+  const proposal = content(
+    [{ type: 'html', html: HTML }, { kept: 0 }, KILN, { type: 'embed', embedUrl: 'https://www.youtube.com/watch?v=abc123DEF45', collapsed: true }, { kept: 2 }],
+    [{ type: 'html', html: HTML }, VIDEO, KILN, { type: 'embed', embedUrl: 'https://www.youtube-nocookie.com/embed/abc123DEF45', collapsed: true }, CHART],
+  );
+  const lines = changeProposalLessonContentLines(proposal)?.lines ?? [];
+
+  it('heads a pending proposal with what approving does and states its sentences', () => {
+    expect(lines.slice(0, 10)).toEqual([
+      'once you approve:',
+      "  The lesson's content is replaced by the blocks listed below, in this order.",
+      '  Blocks marked as kept are copied unchanged from the current content.',
+      '  HTML blocks are shown here as source text, exactly as they will be stored; readers see them as formatted text.',
+      "  Readers' browsers will load or open the addresses listed with the new blocks; this workspace does not control them, and what they show can change after you approve.",
+      '  Staff and members whose access includes this lesson will read the new content as soon as you approve.',
+      '  Saved editions keep their content.',
+      '  A saved edition is marked as current only while its saved name, content and duration match the lesson, so after this change another edition, or none, can be marked as current.',
+      "  If the lesson's content differs, or it has become or stopped being a free preview lesson, when you approve, nothing is applied.",
+      "  No member's grants change.",
+    ]);
+  });
+
+  it('prints new source line by line with the addresses of its links', () => {
+    expect(lines.slice(10, 15)).toEqual([
+      '  1. New: text (HTML)',
+      '     | <h2>Wedging</h2>',
+      '     | <p>Read <a href="https://studio.example/wedging?step=1&amp;lang=en">the notes</a>.</p>',
+      '     addresses its links lead to:',
+      '       "https://studio.example/wedging?step=1&lang=en" (site studio.example)',
+    ]);
+  });
+
+  it('prints a kept block by its position, kind and name, never its text', () => {
+    expect(lines[15]).toBe('  2. Kept: block 1 of the current content (video): "studio/clay.mp4"');
+    expect(lines[22]).toBe('  5. Kept: block 3 of the current content (PDF): "Glaze chart"');
+  });
+
+  it('prints a new link with its address and description', () => {
+    expect(lines.slice(16, 19)).toEqual(['  3. New: link', '     "https://studio.example/kiln" (site studio.example)', '     description: "Kiln schedule"']);
+  });
+
+  it('prints a new embed at its stored address and says it is stored as collapsed', () => {
+    expect(lines.slice(19, 22)).toEqual(['  4. New: embedded video', '     "https://www.youtube-nocookie.com/embed/abc123DEF45" (site www.youtube-nocookie.com)', '     stored as collapsed']);
+  });
+
+  it('lists the left-out blocks under their header, with no text of a left-out text block', () => {
+    expect(lines.slice(23)).toEqual([
+      '  These blocks of the current content are not in the new content and will be removed:',
+      '    block 2 (text (HTML))',
+      '    block 4 (link): "https://studio.example/old-kiln"',
+    ]);
+    expect(changeProposalLessonContentLines(proposal)?.rest).toEqual({});
+  });
+
+  it('heads a decided proposal as what the review stated and an equal proposal with the unchanged sentence alone', () => {
+    expect(changeProposalLessonContentLines({ ...proposal, status: 'applied' })?.lines[0]).toBe('what the review stated:');
+    expect(changeProposalLessonContentLines(content([{ kept: 0 }], [VIDEO], [VIDEO]))?.lines).toEqual([
+      'once you approve:',
+      '  The proposed content is the same as the current content, so approving changes nothing.',
+    ]);
+  });
+
+  it('says in words that a stored effect it cannot read follows as stored, and has no content review for another operation', () => {
+    const unreadable = { ...proposal, effect: { ...proposal.effect, isPreview: { before: false, after: true } } };
+    expect(changeProposalLessonContentLines(unreadable)).toEqual({
+      lines: ['this item could not be read as a lesson content change; its stored changes follow as they are'],
+      rest: unreadable.effect,
+    });
+    expect(changeProposalLessonContentLines({ ...proposal, operation: 'lesson.update' })).toBeNull();
+  });
+
+  it('names the lesson and labels a hidden character of its id in the target and list lines', () => {
+    expect(changeProposalRenameTargetText({ ...proposal, targetLabel: 'Clay' })).toBe('lesson "Clay", id lesson-1');
+    expect(changeProposalRenameTargetText({ ...proposal, targetLabel: null })).toBe('lesson no longer exists, id lesson-1');
+    expect(changeProposalIdText('lesson.update-content', 'lesson\u202e-1')).toBe('lesson[U+202E]-1');
+  });
+
+  it('prints an escape character of proposed source and of a proposed description as visible text', () => {
+    const html = '<p>a\u001b[2Jb</p>';
+    const link = { type: 'link', url: 'https://studio.example/kiln', description: 'Kiln\u001b[31m' };
+    const escaped = changeProposalLessonContentLines(content([{ type: 'html', html }, link], [{ type: 'html', html }, link], []))?.lines ?? [];
+    expect(escaped).toContain('     | <p>a[U+001B][2Jb</p>');
+    expect(escaped).toContain('     description: "Kiln[U+001B][31m"');
+    expect(escaped.join('')).not.toContain('\u001b');
   });
 });
 

@@ -4,12 +4,14 @@ import {
   changeProposalChangesCourseStructure,
   changeProposalCourseSummary,
   changeProposalRenamesCourseStructure,
+  changeProposalUpdatesLessonContent,
   couponArchiveReview,
   couponReviewSentences,
   courseRenameSentences,
   courseStructureSentences,
   formatMinorUnits,
   isCouponWarning,
+  lessonContentReview,
   courseReachKeptFields,
   courseReachSentences,
   changeProposalCreatedProductAccess,
@@ -34,6 +36,10 @@ import {
   type CourseStructureSentence,
   type CourseStructureSentenceOptions,
   type CourseSalesAddress,
+  type LessonBlockKind,
+  type LessonContentEntryView,
+  type LessonContentSentence,
+  type StoredLessonBlockView,
   type RegisteredChangeProposalOperation,
   type ShipxSenderField,
   visibleUntrustedText,
@@ -76,7 +82,7 @@ const APPLIED_RESOURCE_LABEL: Record<RegisteredChangeProposalOperation, string |
 };
 
 export const changeProposalIdText = (operation: string, id: string): string =>
-  terminalSafeText(changeProposalRenamesCourseStructure({ operation }) ? visibleUntrustedText(id) : id);
+  terminalSafeText(changeProposalRenamesCourseStructure({ operation }) || changeProposalUpdatesLessonContent({ operation }) ? visibleUntrustedText(id) : id);
 
 export const changeProposalAppliedLine = (operation: string, appliedResourceId: string | null): string => {
   const known = registeredChangeProposalOperation(operation);
@@ -599,7 +605,7 @@ const RENAME_UNREADABLE_LINE = 'this item could not be read as a lesson or modul
 
 export const changeProposalRenameTargetText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'targetLabel'>): string | null => {
   const { id } = proposal.target;
-  if (!changeProposalRenamesCourseStructure(proposal) || id === null) return null;
+  if ((!changeProposalRenamesCourseStructure(proposal) && !changeProposalUpdatesLessonContent(proposal)) || id === null) return null;
   const label = proposal.targetLabel === null ? 'no longer exists' : quoted(visibleUntrustedText(proposal.targetLabel));
   return `${terminalSafeText(visibleUntrustedText(proposal.target.kind))} ${label}, id ${changeProposalIdText(proposal.operation, id)}`;
 };
@@ -615,7 +621,7 @@ const visibleStoredValue = (value: JsonValue): JsonValue => {
 };
 
 export const changeProposalLiteralEffectLines = (effect: ChangeProposalEffect, operation: string): string[] => {
-  const visible = changeProposalRenamesCourseStructure({ operation });
+  const visible = changeProposalRenamesCourseStructure({ operation }) || changeProposalUpdatesLessonContent({ operation });
   const shown = (value: JsonValue): string => terminalSafeText(JSON.stringify(visible ? visibleStoredValue(value) : value));
   return Object.entries(effect).map(([field, change]) => {
     const name = terminalSafeText(visible ? visibleUntrustedText(field) : field);
@@ -635,6 +641,72 @@ export const changeProposalCourseRenameLines = (
     lines: [
       proposal.status === 'pending' ? 'once you approve:' : 'what the review stated:',
       ...sentences.map((sentence) => `  ${courseRenameSentenceText(sentence)}`),
+      ...pointer,
+    ],
+    rest: {},
+  };
+};
+
+const LESSON_CONTENT_SENTENCE_TEXT: Readonly<Record<LessonContentSentence['kind'], string>> = {
+  'content-unchanged': 'The proposed content is the same as the current content, so approving changes nothing.',
+  'content-replaced': "The lesson's content is replaced by the blocks listed below, in this order.",
+  'content-cleared': "All of the lesson's content is removed; the lesson will have no content.",
+  'content-kept': 'Blocks marked as kept are copied unchanged from the current content.',
+  'content-html-source': 'HTML blocks are shown here as source text, exactly as they will be stored; readers see them as formatted text.',
+  'content-external': "Readers' browsers will load or open the addresses listed with the new blocks; this workspace does not control them, and what they show can change after you approve.",
+  'content-reach-members': 'Staff and members whose access includes this lesson will read the new content as soon as you approve.',
+  'content-reach-signed-in': 'This is a free preview lesson: staff and every signed-in member of this workspace will read the new content as soon as you approve.',
+  'content-reach-public': 'This is a free preview lesson in a public course that is not archived: staff, every signed-in member of this workspace and anyone on the internet will read the new content as soon as you approve.',
+  'content-editions-kept': 'Saved editions keep their content.',
+  'content-current-edition': 'A saved edition is marked as current only while its saved name, content and duration match the lesson, so after this change another edition, or none, can be marked as current.',
+  'content-stale-check': "If the lesson's content differs, or it has become or stopped being a free preview lesson, when you approve, nothing is applied.",
+  'no-grants-change': "No member's grants change.",
+};
+
+export const lessonContentSentenceText = (sentence: LessonContentSentence): string => LESSON_CONTENT_SENTENCE_TEXT[sentence.kind];
+
+const BLOCK_KIND_TEXT: Readonly<Record<LessonBlockKind, string>> = { html: 'text (HTML)', link: 'link', pdf: 'PDF', embed: 'embedded video', video: 'video' };
+
+const storedBlockText = (block: StoredLessonBlockView): string =>
+  `(${BLOCK_KIND_TEXT[block.kind]})${block.detail === null ? '' : `: ${quoted(block.detail)}`}`;
+
+const lessonContentEntryLines = (entry: LessonContentEntryView, position: number): string[] => {
+  if (entry.kept) return [`  ${String(position)}. Kept: block ${String(entry.position)} of the current content ${storedBlockText(entry)}`];
+  const { block } = entry;
+  const head = `  ${String(position)}. New: ${BLOCK_KIND_TEXT[block.kind]}`;
+  if (block.kind === 'html') {
+    return [
+      head,
+      ...block.lines.map((line) => `     | ${terminalSafeText(line)}`),
+      ...(block.hrefs.length === 0 ? [] : ['     addresses its links lead to:', ...block.hrefs.map((href) => `       ${addressText(href)}`)]),
+    ];
+  }
+  return [
+    head,
+    `     ${addressText(block.address)}`,
+    ...(block.kind === 'link' && block.description !== null ? [`     description: ${quoted(block.description)}`] : []),
+    ...(block.kind === 'embed' && block.collapsed ? ['     stored as collapsed'] : []),
+  ];
+};
+
+const LESSON_CONTENT_UNREADABLE_LINE = 'this item could not be read as a lesson content change; its stored changes follow as they are';
+
+export const changeProposalLessonContentLines = (
+  proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'status' | 'input' | 'effect'>,
+  context: CourseStructureContext = null,
+): ChangeProposalReview | null => {
+  if (proposal.operation !== 'lesson.update-content') return null;
+  const pointer = context !== null && 'shownAloneFromGroup' in context && proposal.status === 'pending' ? [groupShownLine(context.shownAloneFromGroup)] : [];
+  const review = changeProposalApplicable(proposal) ? lessonContentReview(proposal) : null;
+  if (review === null) return { lines: [LESSON_CONTENT_UNREADABLE_LINE, ...pointer], rest: proposal.effect };
+  return {
+    lines: [
+      proposal.status === 'pending' ? 'once you approve:' : 'what the review stated:',
+      ...review.sentences.map((sentence) => `  ${lessonContentSentenceText(sentence)}`),
+      ...review.entries.flatMap((entry, index) => lessonContentEntryLines(entry, index + 1)),
+      ...(review.leftOut.length === 0
+        ? []
+        : ['  These blocks of the current content are not in the new content and will be removed:', ...review.leftOut.map((block) => `    block ${String(block.position)} ${storedBlockText(block)}`)]),
       ...pointer,
     ],
     rest: {},

@@ -1,7 +1,8 @@
 import { screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import type { ChangeProposalOwnerView, LessonContentSentence } from '#core/domain/index.js';
+import { visibleUntrustedText, type ChangeProposalOwnerView, type LessonContentSentence } from '#core/domain/index.js';
+import { LESSON_HTML_TEXT_CASES } from '#core/domain/lesson-html-text-cases.js';
 
 import { en } from '../../../i18n/en.js';
 import { LanguageProvider } from '../../../i18n/index.js';
@@ -35,9 +36,11 @@ const sentences = (t: Words, reach: LessonContentSentence['kind']): Array<[strin
 
 const site = (t: Words, address: string, host: string): string => t.courseContentAddress({ address, site: host, written: null });
 
+const TEXT = ['Wedging', 'Wedge the clay for ten minutes, then read the wedging notes[1].'];
+
 const entryLines = (t: Words): string[][] => [
-  [t.courseContentNew({ position: 1, kind: t.courseContentKind.html }), SOURCE.join(' '), t.courseContentLinks,
-    site(t, 'https://studio.example/wedging?step=1&lang=en', 'studio.example')],
+  [t.courseContentNew({ position: 1, kind: t.courseContentKind.html }), t.courseContentTextIntro, TEXT.join(' '), SOURCE.join(' '), t.courseContentLinks,
+    `[1] ${site(t, 'https://studio.example/wedging?step=1&lang=en', 'studio.example')}`],
   [`${t.courseContentKept({ position: 2, block: 1, kind: t.courseContentKind.video })}: studio/clay-intro.mp4`],
   [t.courseContentNew({ position: 3, kind: t.courseContentKind.link }), site(t, 'https://studio.example/kiln', 'studio.example'),
     t.courseContentDescription({ description: 'Kiln firing schedule' })],
@@ -51,6 +54,13 @@ const leftOutLines = (t: Words): string[] => [
   t.courseContentLeftOut({ block: 2, kind: t.courseContentKind.html }),
   `${t.courseContentLeftOut({ block: 4, kind: t.courseContentKind.link })}: https://studio.example/old-kiln`,
 ].map(normalized);
+
+const TABLE = LESSON_HTML_TEXT_CASES.filter(({ html }) => html !== '');
+
+const tableProposal = (): ChangeProposalOwnerView => {
+  const blocks = TABLE.map(({ html }) => ({ type: 'html', html }));
+  return { ...lessonContentProposal, input: { id: 'lesson-studio-clay', contents: blocks }, effect: { ...lessonContentProposal.effect, contents: { before: [], after: blocks } } };
+};
 
 const renderCard = (proposal: ChangeProposalOwnerView) =>
   renderWithProviders(<LanguageProvider><ProposalFieldRows proposal={proposal} pendingProposalId={proposal.id} labelComponent="h3" /></LanguageProvider>);
@@ -124,7 +134,7 @@ describe('the lesson content review on the card', () => {
     }
   });
 
-  it('shows the source line by line as text that keeps its spaces and wraps anywhere, and renders no link, image or frame', () => {
+  it('shows the text view above the source as text that wraps anywhere, and renders no link, image or frame', () => {
     const withMarkup = {
       ...lessonContentProposal,
       input: { id: 'lesson-studio-clay', contents: [{ type: 'html', html: '<p>a  b</p>\n<img src="https://studio.example/x.png">\n<iframe src="https://studio.example"></iframe>' }, { kept: 0 }] },
@@ -136,12 +146,23 @@ describe('the lesson content review on the card', () => {
         },
       },
     };
-    for (const proposal of [lessonContentProposal, withMarkup]) {
+    const table = tableProposal();
+    for (const proposal of [lessonContentProposal, withMarkup, table]) {
       const { container, unmount } = renderCard(proposal);
       expect(container.querySelectorAll('iframe, img, a[href], video, embed, object')).toHaveLength(0);
       unmount();
     }
+    const card = renderCard(lessonContentProposal);
+    const text = screen.getByTestId('proposal-lesson-content-text');
+    expect(text.textContent).toBe(TEXT.join('\n'));
+    expect(text.children).toHaveLength(0);
+    expect(getComputedStyle(text).whiteSpace).toBe('pre-wrap');
+    expect(getComputedStyle(text).overflowWrap).toBe('anywhere');
+    expect(text.compareDocumentPosition(screen.getByTestId('proposal-lesson-content-source')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    card.unmount();
     renderCard(withMarkup);
+    expect(screen.queryByTestId('proposal-lesson-content-text')).toBeNull();
+    expect(screen.getByTestId('proposal-lesson-content-text-unavailable').textContent).toBe(en.changeProposals.courseContentTextUnavailable);
     const source = screen.getByTestId('proposal-lesson-content-source');
     expect(source.textContent).toBe('<p>a  b</p>\n<img src="https://studio.example/x.png">\n<iframe src="https://studio.example"></iframe>');
     expect(source.children).toHaveLength(0);
@@ -157,6 +178,28 @@ describe('the lesson content review on the card', () => {
       effect: { ...lessonContentProposal.effect, contents: { before: [], after: [{ type: 'html', html }] } },
     });
     expect(screen.getByTestId('proposal-lesson-content-source').textContent).toBe('<p>a[U+202E]b</p>');
+  });
+
+  it.each(LANGUAGES)('shows the text view of every case of the shared table, with its addresses numbered (%s)', (language, t) => {
+    languagePreference.save(language);
+    const { container } = renderCard(tableProposal());
+    const entries = Array.from(within(container).getByTestId('proposal-lesson-content-entries').children);
+    expect(entries).toHaveLength(TABLE.length);
+    for (const [index, { label, lines, addresses }] of TABLE.entries()) {
+      const entry = entries[index];
+      if (!(entry instanceof HTMLElement)) throw new Error(`no entry for ${label}`);
+      const view = within(entry);
+      if (lines === null) {
+        expect(view.queryByTestId('proposal-lesson-content-text'), label).toBeNull();
+        expect(view.getByTestId('proposal-lesson-content-text-unavailable').textContent, label).toBe(t.courseContentTextUnavailable);
+        continue;
+      }
+      const expected = lines(t.courseContentTextMarker).map(visibleUntrustedText);
+      if (expected.length === 0) expect(view.getByTestId('proposal-lesson-content-text-empty').textContent, label).toBe(t.courseContentTextEmpty);
+      else expect(view.getByTestId('proposal-lesson-content-text').textContent, label).toBe(expected.join('\n'));
+      expect(view.queryAllByTestId('proposal-lesson-content-address').map((line) => normalized(line.textContent)), label)
+        .toEqual(addresses.map((address, at) => normalized(`[${String(at + 1)}] ${site(t, address, new URL(address).hostname)}`)));
+    }
   });
 
   it('states only that nothing changes when the proposed content equals the current one', () => {

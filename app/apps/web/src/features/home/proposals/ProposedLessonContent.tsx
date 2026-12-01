@@ -2,10 +2,15 @@ import { Stack } from '@mui/material';
 
 import {
   lessonContentReview,
+  lessonHtmlAddressMark,
+  lessonHtmlAddressNumber,
+  lessonHtmlTextLine,
+  visibleUntrustedText,
   type ChangeProposalOwnerView,
   type CourseSalesAddress,
   type LessonContentEntryView,
   type LessonContentReview,
+  type LessonHtmlTextLine,
   type StoredLessonBlockView,
 } from '#core/domain/index.js';
 
@@ -22,10 +27,11 @@ export const lessonContentReviewOf = (
     ? null
     : lessonContentReview({ operation: proposal.operation, target: proposal.target, input: proposal.input, effect: proposal.effect });
 
-const Address = ({ address }: { address: CourseSalesAddress }) => {
+const Address = ({ address, mark = null }: { address: CourseSalesAddress; mark?: string | null }) => {
   const t = useTranslations().changeProposals;
   return (
     <WrapAnywhereText component="p" variant="body2" data-testid="proposal-lesson-content-address">
+      {mark === null ? null : `${mark} `}
       <Sentence
         text={(stored = '', site = '', written = '') => t.courseContentAddress({
           address: stored,
@@ -48,6 +54,25 @@ const StoredBlockLine = ({ block, line }: { block: StoredLessonBlockView; line: 
   );
 };
 
+const HtmlText = ({ text }: { text: LessonHtmlTextLine[] | null }) => {
+  const t = useTranslations().changeProposals;
+  if (text === null) {
+    return <WrapAnywhereText component="p" variant="body2" data-testid="proposal-lesson-content-text-unavailable">{t.courseContentTextUnavailable}</WrapAnywhereText>;
+  }
+  return (
+    <>
+      <WrapAnywhereText component="p" variant="body2">{t.courseContentTextIntro}</WrapAnywhereText>
+      {text.length === 0 ? (
+        <WrapAnywhereText component="p" variant="body2" data-testid="proposal-lesson-content-text-empty">{t.courseContentTextEmpty}</WrapAnywhereText>
+      ) : (
+        <PreWrapText component="pre" variant="body2" data-testid="proposal-lesson-content-text">
+          {text.map((line) => visibleUntrustedText(lessonHtmlTextLine(line, t.courseContentTextMarker))).join('\n')}
+        </PreWrapText>
+      )}
+    </>
+  );
+};
+
 const Entry = ({ entry, position }: { entry: LessonContentEntryView; position: number }) => {
   const t = useTranslations().changeProposals;
   if (entry.kept) {
@@ -59,13 +84,16 @@ const Entry = ({ entry, position }: { entry: LessonContentEntryView; position: n
       <WrapAnywhereText component="p" variant="body2">{t.courseContentNew({ position, kind: t.courseContentKind[block.kind] })}</WrapAnywhereText>
       {block.kind === 'html' ? (
         <>
+          <HtmlText text={block.text} />
           <ProposedSourceText component="pre" data-testid="proposal-lesson-content-source">
             {block.lines.join('\n')}
           </ProposedSourceText>
           {block.hrefs.length === 0 ? null : (
             <>
               <WrapAnywhereText component="p" variant="body2">{t.courseContentLinks}</WrapAnywhereText>
-              {block.hrefs.map((href, index) => <Address key={index} address={href} />)}
+              {block.hrefs.map((href, index) => (
+                <Address key={index} address={href} mark={block.text === null ? null : lessonHtmlAddressMark(lessonHtmlAddressNumber(index))} />
+              ))}
             </>
           )}
         </>

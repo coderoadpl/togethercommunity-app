@@ -477,6 +477,10 @@ describe('i18n dictionaries', () => {
       ['a written address', (t) => t.courseContentAddress({ ...address, written: 'WRITTEN' }), /^.ADDRESS. \(site SITE, written as WRITTEN\)$/u, polish.writtenAddress],
       ['an address of no site', (t) => t.courseContentAddress({ ...address, site: null }), /^.ADDRESS., whose destination cannot be determined$/u, polish.unknownAddress],
       ['the link addresses', (t) => t.courseContentLinks, /^Addresses its links lead to:$/u, polish.links],
+      ['the text view', (t) => t.courseContentTextIntro, /^Text of this block without its markup\. What is saved is the source below\.$/u, polish.textIntro],
+      ['no text view', (t) => t.courseContentTextUnavailable, /^The text view is not available for this block\. Read the source below\.$/u, polish.textUnavailable],
+      ['an empty text view', (t) => t.courseContentTextEmpty, /^This block shows no text\.$/u, polish.textEmpty],
+      ['a horizontal line marker', (t) => t.courseContentTextMarker['horizontal-rule'], /^horizontal line$/u, polish.textMarker],
       ['a link description', (t) => t.courseContentDescription({ description: 'DESCRIPTION' }), /^Description: DESCRIPTION$/u, polish.description],
       ['a collapsed embed', (t) => t.courseContentCollapsed, /^Stored as collapsed\.$/u, polish.collapsed],
       ['an unreadable change lists its fields', (t) => t.courseContentUnreadable,
@@ -503,7 +507,8 @@ describe('i18n dictionaries', () => {
     expect(pl.changeProposals.courseContentSentence['content-replaced']).not.toMatch(polish.cleared);
     expect(pl.changeProposals.courseContentSentence['content-cleared']).not.toMatch(polish.replaced);
     expect(pl.changeProposals.courseContentSentence['content-unchanged']).not.toMatch(polish.replaced);
-    const texts = (t: Messages['changeProposals']): string[] => [...Object.values(t.courseContentSentence), t.courseContentLeftOutHeading, t.courseContentLinks, t.courseContentCollapsed];
+    const texts = (t: Messages['changeProposals']): string[] => [...Object.values(t.courseContentSentence), t.courseContentLeftOutHeading, t.courseContentLinks, t.courseContentCollapsed,
+      t.courseContentTextIntro, t.courseContentTextUnavailable, t.courseContentTextEmpty];
     for (const messages of Object.values(dictionaries)) {
       const all = texts(messages.changeProposals);
       expect(new Set(all).size).toBe(all.length);

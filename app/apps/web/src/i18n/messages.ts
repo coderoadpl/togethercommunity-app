@@ -9,6 +9,7 @@ import type {
   LessonBlockKind,
   LessonBlockType,
   LessonContentSentence,
+  LessonHtmlTextMarker,
   MemberDownloadFailureCode,
   MemberEventType,
   OrderRefundJobView,
@@ -971,6 +972,10 @@ export interface Messages {
     courseContentLeftOut: (params: { block: number; kind: string }) => string;
     courseContentAddress: (params: CourseReachAddressParams) => string;
     courseContentLinks: string;
+    courseContentTextIntro: string;
+    courseContentTextUnavailable: string;
+    courseContentTextEmpty: string;
+    courseContentTextMarker: Record<LessonHtmlTextMarker, string>;
     courseContentDescription: (params: { description: string }) => string;
     courseContentCollapsed: string;
     courseContentUnreadable: string;

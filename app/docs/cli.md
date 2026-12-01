@@ -706,11 +706,14 @@ and `updatedAt`; configuration returns that view for the selected mode.
 Neither response includes the key, signing secret or endpoint id.
 
 Configuration probes the submitted key before registration. The CLI shows
-`stripe_permissions_missing` when the probe returns no checks or a check fails,
-`configuration_changed` when the endpoint snapshot changes or the slot lock
-wait expires (5 seconds by default), and `provider_account_mismatch` when an
-inherited mode has no stored endpoint or the check reports that the key cannot
-access it. Removal reports `config_inherited` when a workspace still inherits
+`stripe_permissions_missing` when the probe returns no checks or any check
+reports a missing permission. If no check reports a missing permission but a
+check returns an error, the CLI shows `integration_unavailable`.
+Configuration reports `configuration_changed` when the endpoint snapshot
+changes or the slot lock wait expires (5 seconds by default), and
+`provider_account_mismatch` when an inherited mode has no stored endpoint or
+the check reports that the key cannot access it. Removal reports
+`config_inherited` when a workspace still inherits
 the mode. An unavailable proof returns `integration_unavailable`, not an
 account mismatch. The CLI prints reason tokens on stderr in human mode and in
 `error.details.reason` in JSON mode.

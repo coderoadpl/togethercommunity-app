@@ -162,9 +162,10 @@ export const configureOrganizationStripe = async (
   const origin = new URL(deps.appBaseUrl).origin;
   const checks = await safeProvider(() => probe({ organizationId, restrictedKey, mode, origin }));
   if (!checks.ok) return checks;
-  if (checks.value.length === 0 || checks.value.some((entry) => entry.status !== 'ok')) {
+  if (checks.value.length === 0 || checks.value.some((entry) => entry.status === 'missing')) {
     return err(validation('The restricted key does not have the required permissions', { reason: 'stripe_permissions_missing' }));
   }
+  if (checks.value.some((entry) => entry.status === 'error')) return err(providerFailure());
   const current = await deps.organizationStripe.readMode(organizationId, mode);
   let sameAccountProven = false;
   if (current.inherited) {

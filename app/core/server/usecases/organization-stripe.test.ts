@@ -183,6 +183,22 @@ describe('organization Stripe configuration', () => {
     expect(h.audit).toEqual([]);
   });
 
+  it.each([
+    { label: 'inconclusive', checks: [{ resource: 'Webhook Endpoints', permission: 'write', status: 'error' }],
+      error: { code: 'integration_unavailable', message: 'Organization Stripe operation failed' } },
+    { label: 'missing and inconclusive', checks: [
+      { resource: 'Webhook Endpoints', permission: 'write', status: 'error' },
+      { resource: 'Subscriptions', permission: 'read', status: 'missing' },
+    ], error: { code: 'validation', details: { reason: 'stripe_permissions_missing' } } },
+  ] as const)('reports a $label permission probe before registration', async ({ checks, error }) => {
+    const h = harness();
+    h.probe.mockResolvedValue(ok([...checks]));
+    expect(await configureOrganizationStripe(owner, input, h.deps)).toMatchObject({ ok: false, error });
+    expect(h.repository.configure).not.toHaveBeenCalled();
+    expect(h.register).not.toHaveBeenCalled();
+    expect(h.audit).toEqual([]);
+  });
+
   it.each([false, true])('checks account identity only when inherited=%s', async (inherited) => {
     const h = harness();
     await configureOrganizationStripe(owner, input, h.deps);

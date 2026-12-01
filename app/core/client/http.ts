@@ -3528,6 +3528,8 @@ const shopCourseMethods = (options: ApiClientOptions) => {
       request(options, routes.createModule.method, routes.createModule.path, contracts.createModule.output, input, signal, proposalHeaders(proposal)),
     proposeLessonRename: (id: string, input: z.input<typeof contracts.renameLesson.input>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
       renameRequest(routes.renameLesson, 'lesson', id, input, signal, proposal),
+    proposeLessonContent: (id: string, input: z.input<typeof contracts.setLessonContent.input>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      renameRequest(routes.setLessonContent, 'lesson', id, input, signal, proposal),
     proposeModuleRename: (id: string, input: z.input<typeof contracts.renameModule.input>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
       renameRequest(routes.renameModule, 'module', id, input, signal, proposal),
   };

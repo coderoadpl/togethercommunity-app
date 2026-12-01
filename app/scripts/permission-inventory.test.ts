@@ -37,8 +37,8 @@ describe('course structure and coupon reads', () => {
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(582);
-    expect(inventory.useCases).toHaveLength(442);
+    expect(inventory.routes).toHaveLength(583);
+    expect(inventory.useCases).toHaveLength(443);
     expect(inventory.routes.filter((entry) => entry.modes !== undefined).map((entry) => entry.subject).sort())
       .toEqual(Object.keys(KEY_MODE_ROUTES).sort());
     expect(inventory.useCases.filter((entry) => entry.modes !== undefined).map((entry) => entry.subject)).toEqual(
@@ -63,12 +63,12 @@ describe('permission inventory', () => {
     expect(inventory.routes.find((entry) => entry.subject === 'POST /api/m2m/shop/integrations/stripe/configure'))
       .toMatchObject({ capability: 'tenant:secret:write', before: [SHOP_MANAGEMENT_KEY_PRINCIPAL], after: [SHOP_MANAGEMENT_KEY_PRINCIPAL] });
     const shopRoutes = inventory.routes.filter((entry) => entry.subject.includes(' /api/m2m/shop/'));
-    expect(shopRoutes).toHaveLength(82);
+    expect(shopRoutes).toHaveLength(83);
     for (const row of shopRoutes) {
       const isAccessRoute = [
         'POST /api/m2m/shop/products/access', 'GET /api/m2m/shop/integrations/shipx/sender', 'POST /api/m2m/shop/courses', 'POST /api/m2m/shop/courses/:id',
         'POST /api/m2m/shop/courses/:id/update', 'POST /api/m2m/shop/courses/:id/archive', 'POST /api/m2m/shop/courses/:id/restore',
-        'POST /api/m2m/shop/lessons', 'POST /api/m2m/shop/modules', 'POST /api/m2m/shop/lessons/:id', 'POST /api/m2m/shop/modules/:id',
+        'POST /api/m2m/shop/lessons', 'POST /api/m2m/shop/modules', 'POST /api/m2m/shop/lessons/:id', 'POST /api/m2m/shop/lessons/:id/content', 'POST /api/m2m/shop/modules/:id',
         'POST /api/m2m/shop/coupons', 'POST /api/m2m/shop/coupons/:id/archive',
       ].includes(row.subject);
       const principals = isAccessRoute || row.subject.includes(' /api/m2m/shop/proposals')
@@ -311,7 +311,7 @@ describe('permission inventory', () => {
       expect(liveWrites, row.subject).not.toContain(row.capability);
     }
     const modeRows = inventory.routes.filter((row) => row.modes !== undefined);
-    expect(modeRows).toHaveLength(26);
+    expect(modeRows).toHaveLength(27);
     for (const row of modeRows) {
       expect(row.subject, row.subject).toMatch(/^[A-Z]+ \/api\/m2m\/shop\//u);
       expect(row.modes?.propose.capabilities.filter((capability) => liveWrites.includes(capability)), row.subject).toEqual([]);
@@ -487,9 +487,15 @@ describe('permission inventory', () => {
         .toMatch(/^\| `[^`]+` \| none \(refused in this mode\) \| none \| none \| yes \| Shop management key, direct mode: refused by mode; /u);
       expect(table.find((line) => line.startsWith(`| \`${route} (propose-mode key)\` |`)), route).toContain(`| proposal:submit:${family} |`);
     }
+    const content = routes.get('POST /api/m2m/shop/lessons/:id/content');
+    expect(content?.modes?.direct).toEqual(routes.get('POST /api/m2m/shop/lessons/:id')?.modes?.direct);
+    expect(content?.modes?.propose).toMatchObject({
+      capabilities: ['proposal:submit:courses', 'course:catalog:read'],
+      effect: 'stores a lesson.update-content proposal, which only an owner approval applies; a refusal names only the block number and the rule it breaks, a lesson whose current content exceeds 512 KiB is refused with lesson_content_too_large and tells the key nothing more of that content, and a missing lesson and a lesson of another workspace get the same 404',
+    });
     expect(routes.get('POST /api/m2m/shop/products/access')?.modes?.direct).toMatchObject({ capability: 'product:access:write', before: [], after: [] });
     expect(table.find((line) => line.startsWith('| `POST /api/m2m/shop/products/access (direct-mode key)` |'))).toContain('| product:access:write | none | none |');
-    expect(table.filter((line) => line.startsWith('| `') && line.includes('| none (refused in this mode) |'))).toHaveLength(11);
+    expect(table.filter((line) => line.startsWith('| `') && line.includes('| none (refused in this mode) |'))).toHaveLength(12);
   });
 
   it('gives the sender read to the propose-mode key, the sender-only save to the direct-mode key and the proposal run to the owner', () => {

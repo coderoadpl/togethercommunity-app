@@ -1973,6 +1973,54 @@ describe('shop lesson and module proposal CLI', () => {
     expect(calls).toEqual([]);
   });
 
+  it('proposes the whole new content of a lesson from a file, keeping blocks by position', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'shop-lesson-content-cli-'));
+    try {
+      const file = join(directory, 'content.json');
+      const contents = [{ kept: 1 }, { type: 'html', html: '<p>Glaze notes</p>' }, { type: 'link', url: 'https://example.test/kiln' }, { kept: 0 }];
+      await writeFile(file, JSON.stringify(contents));
+      await run('shop', 'lessons', 'set-content', 'lesson-1', '--file', file, '--group', 'group-1');
+      expect(calls.map((call) => ({ method: call.method, path: call.path, body: call.body }))).toEqual([
+        { method: 'POST', path: '/api/m2m/shop/lessons/lesson-1/content', body: { contents } },
+      ]);
+      expect(calls[0]?.headers.get('x-proposal-group')).toBe('group-1');
+      expect(calls[0]?.headers.get('x-api-key')).toBe('shop-secret-from-env');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['a file that is not JSON', 'not json', 'The content JSON from'],
+    ['an object instead of a list', '{"contents":[]}', 'Invalid lesson content'],
+    ['a new video block', '[{"type":"video","storageKey":"videos/key.mp4"}]', 'Block 1: a new video block cannot be proposed; add it in the panel'],
+    ['a kept entry with a second field', '[{"kept":0,"type":"html"}]', 'Block 1: a kept block holds only the field kept'],
+  ])('refuses %s before any request', async (_label, content, message) => {
+    const directory = await mkdtemp(join(tmpdir(), 'shop-lesson-content-cli-'));
+    try {
+      const file = join(directory, 'content.json');
+      await writeFile(file, content);
+      await run('shop', 'lessons', 'set-content', 'lesson-1', '--file', file);
+      expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+      expect(JSON.stringify(soleJson())).toContain(message);
+      expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+      expect(calls).toEqual([]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('tells the key what a content proposal lets it learn', async () => {
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await runPlain('shop', 'lessons', 'set-content', '--help');
+    const help = output.mock.calls.map((call) => String(call[0])).join('').replace(/\s+/gu, ' ');
+    output.mockRestore();
+    expect(help).toContain('the receipt carries the key\'s own input with its kept positions, never the blocks they name');
+    expect(help).toContain('whether the current content is larger than 512 KiB');
+    expect(help).toContain('a new video or PDF block is added in the panel');
+    expect(calls).toEqual([]);
+  });
+
   it('tells the key what a rename lets it learn and what the owner approves', async () => {
     const helpOf = async (group: string): Promise<string> => {
       const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   courseCreateProposalInputSchema,
   courseUpdateProposalBodySchema,
+  lessonContentProposalBodySchema,
   lessonCreateProposalInputSchema,
   lessonUpdateProposalBodySchema,
   moduleCreateProposalInputSchema,
@@ -37,6 +38,7 @@ export const SHOP_COURSE_ROUTES = {
   createLesson: { method: 'POST', path: '/api/m2m/shop/lessons', scope: WRITE },
   createModule: { method: 'POST', path: '/api/m2m/shop/modules', scope: WRITE },
   renameLesson: { method: 'POST', path: '/api/m2m/shop/lessons/:id', scope: WRITE },
+  setLessonContent: { method: 'POST', path: '/api/m2m/shop/lessons/:id/content', scope: WRITE },
   renameModule: { method: 'POST', path: '/api/m2m/shop/modules/:id', scope: WRITE },
 } as const;
 
@@ -58,5 +60,6 @@ export const shopCourseContracts = {
   createLesson: { input: lessonCreateProposalInputSchema, output: changeProposalProposedOutputSchema },
   createModule: { input: moduleCreateProposalInputSchema, output: changeProposalProposedOutputSchema },
   renameLesson: { input: lessonUpdateProposalBodySchema, output: changeProposalProposedOutputSchema },
+  setLessonContent: { input: lessonContentProposalBodySchema, output: changeProposalProposedOutputSchema },
   renameModule: { input: moduleUpdateProposalBodySchema, output: changeProposalProposedOutputSchema },
 } as const;

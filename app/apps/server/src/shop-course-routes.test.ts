@@ -95,7 +95,7 @@ const posted = (key: string, path: string, body: unknown, extra: Record<string, 
 const WRITE_ROUTES = [
   SHOP_COURSE_ROUTES.createCourse, SHOP_COURSE_ROUTES.renameCourse, SHOP_COURSE_ROUTES.updateCourse,
   SHOP_COURSE_ROUTES.archiveCourse, SHOP_COURSE_ROUTES.restoreCourse, SHOP_COURSE_ROUTES.createLesson, SHOP_COURSE_ROUTES.createModule,
-  SHOP_COURSE_ROUTES.renameLesson, SHOP_COURSE_ROUTES.renameModule,
+  SHOP_COURSE_ROUTES.renameLesson, SHOP_COURSE_ROUTES.renameModule, SHOP_COURSE_ROUTES.setLessonContent,
 ] as const;
 
 const proposedSchema = z.object({ ok: z.literal(true), data: shopCourseContracts.createCourse.output }).strict();
@@ -1008,6 +1008,72 @@ describe('course write routes for a shop management key', () => {
     expect(answers[1]).toBe(answers[0]);
     expect(z.unknown().parse(JSON.parse(answers[0] ?? ''))).toEqual({ ok: false, error: { code: 'not_found', message } });
     expect(await proposalCount()).toBe(count);
+  });
+
+  it('store a lesson content change from the path and the body, answering the key only its own input and changing nothing live', async () => {
+    const live = [
+      { type: 'video', storageKey: 'videos/acme/kiln-key.mp4', streamVideoId: 'stream-kiln', streamLibraryId: 'stream-library-id', streamCollectionId: 'stream-collection-id' },
+      { type: 'pdf', pdfUrl: 'https://files.example.test/kiln.pdf?signature=pdf-signature', name: 'Workbook' },
+      { type: 'html', html: '<p>Kiln body</p>' },
+    ];
+    await database.db.insert(courseLessons).values({ id: 'lesson-kiln', tenantId: 'acme', name: 'Kiln', isPreview: false, contents: [], createdAt: T1 });
+    await database.db.execute(`update course_lessons set contents = '${JSON.stringify(live)}'::jsonb where tenant_id = 'acme' and id = 'lesson-kiln'`);
+    const history = await keyEventIds();
+    const contents = [{ kept: 2 }, { type: 'html', html: '<p>Glaze notes</p>' }, { kept: 0 }];
+    const submitted: Submitted = { operation: 'lesson.update-content', target: { kind: 'lesson', id: 'lesson-kiln' }, input: { id: 'lesson-kiln', contents }, groupId: null };
+    const proposal = await proposedBy(pathOf(SHOP_COURSE_ROUTES.setLessonContent, 'lesson-kiln'), { contents });
+    expect(proposal.raw).toEqual({ ok: true, data: { outcome: 'proposed', proposal: expectedReceipt(proposal.generated, submitted, PENDING) } });
+    expect(await storedEffectOf(proposal.generated.id)).toEqual({
+      contents: { before: live, after: [live[2], { type: 'html', html: '<p>Glaze notes</p>' }, live[0]] },
+      isPreview: { before: false, after: false },
+      publicCourseIds: { before: [], after: [] },
+    });
+    expect((await keyEventsAfter(history)).map(({ route, resourceId }) => ({ route, resourceId })))
+      .toEqual([{ route: SHOP_COURSE_ROUTES.setLessonContent.path, resourceId: 'lesson-kiln' }]);
+    expect((await database.db.select().from(courseLessons)).find((row) => row.tenantId === 'acme' && row.id === 'lesson-kiln')?.contents).toEqual(live);
+  });
+
+  it('answer a lesson content change with the group header refusal, then the body refusal, then the same 404 for another workspace and a missing lesson', async () => {
+    const count = await proposalCount();
+    const path = (id: string) => pathOf(SHOP_COURSE_ROUTES.setLessonContent, id);
+    const badHeader = await posted('course-writer', path('lesson-missing'), { contents: [{ kept: -1 }] }, { 'x-proposal-group': 'not a group id!' });
+    expect(badHeader.status).toBe(400);
+    expect(await errorOf(badHeader)).toEqual({ code: 'validation', message: 'Invalid x-proposal-group header' });
+    const badBody = await posted('course-writer', path('lesson-missing'), { contents: [{ kept: -1 }] });
+    expect(badBody.status).toBe(400);
+    expect(await badBody.json()).toEqual({ ok: false, error: {
+      code: 'validation', message: 'Invalid lesson content', details: { formErrors: [], fieldErrors: { contents: ['Block 1: kept must be a whole number from 0'] } },
+    } });
+    const answers = [];
+    for (const id of ['lesson-studio', 'lesson-missing']) {
+      const response = await posted('course-writer', path(id), { contents: [{ kept: 0 }] });
+      expect(response.status, id).toBe(404);
+      answers.push(await response.text());
+    }
+    expect(answers[1]).toBe(answers[0]);
+    expect(z.unknown().parse(JSON.parse(answers[0] ?? ''))).toEqual({ ok: false, error: { code: 'not_found', message: 'Lesson not found' } });
+    expect(await proposalCount()).toBe(count);
+  });
+
+  it('refuse a kept position past the current content and a lesson whose current content exceeds 512 KiB, naming only the block or the rule, and store nothing', async () => {
+    await database.db.insert(courseLessons).values({
+      id: 'lesson-wide-content', tenantId: 'acme', name: 'Wide', isPreview: false, createdAt: T1,
+      contents: [{ type: 'html', html: `<p>${'w'.repeat(512 * 1024)}</p>` }],
+    });
+    try {
+      const count = await proposalCount();
+      const outside = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.setLessonContent, 'lesson-extra'), { contents: [{ type: 'html', html: '<p>Intro</p>' }, { kept: 0 }] });
+      expect(outside.status).toBe(400);
+      expect(await outside.json()).toEqual({ ok: false, error: { code: 'validation', message: 'Block 2: there is no block at position 0' } });
+      const wide = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.setLessonContent, 'lesson-wide-content'), { contents: [{ kept: 0 }] });
+      expect(wide.status).toBe(400);
+      expect(await wide.json()).toEqual({ ok: false, error: {
+        code: 'validation', message: 'The current lesson content is too large to change through a proposal', details: { changeProposalRefusal: 'lesson_content_too_large' },
+      } });
+      expect(await proposalCount()).toBe(count);
+    } finally {
+      await database.db.execute(`delete from course_lessons where tenant_id = 'acme' and id = 'lesson-wide-content'`);
+    }
   });
 
   it('answer the key the exact receipt of a rejected lesson rename and of a rejected group of renames, each with the owner\'s note', async () => {

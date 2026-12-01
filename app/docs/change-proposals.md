@@ -119,6 +119,7 @@ course read's fixed `404 Course not found`; no proposal is stored.
 | `module.create` | `POST /api/m2m/shop/modules` | a new module, only in a group ([Lessons and modules](#lessons-and-modules)) |
 | `lesson.update` | `POST /api/m2m/shop/lessons/:id` | lesson ([Lesson and module renames](#lesson-and-module-renames)) |
 | `module.update` | `POST /api/m2m/shop/modules/:id` | module ([Lesson and module renames](#lesson-and-module-renames)) |
+| `lesson.update-content` | `POST /api/m2m/shop/lessons/:id/content` | lesson: its whole content, a kept block named by its position |
 | `coupon.create` | `POST /api/m2m/shop/coupons` | a new coupon, never in a group ([Coupons](#coupons)) |
 | `coupon.archive` | `POST /api/m2m/shop/coupons/:id/archive` | coupon, never in a group ([Coupon archive](#coupon-archive)) |
 

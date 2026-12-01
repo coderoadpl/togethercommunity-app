@@ -248,6 +248,7 @@ const proposalBodies = (): Record<string, unknown> => ({
   [SHOP_COURSE_ROUTES.createLesson.path]: { name: 'Proposed lesson' },
   [SHOP_COURSE_ROUTES.createModule.path]: { courseId: '$proposal:no-earlier-item', title: 'Proposed module', chapters: [] },
   [SHOP_COURSE_ROUTES.renameLesson.path]: { name: 'Proposed lesson name' },
+  [SHOP_COURSE_ROUTES.setLessonContent.path]: { contents: [{ type: 'html', html: '<p>Proposed lesson content</p>' }] },
   [SHOP_COURSE_ROUTES.renameModule.path]: { title: 'Proposed module title' },
   [SHOP_COUPON_ROUTES.createCoupon.path]: { code: 'proposed-spring', kind: 'percent', value: 10, scope: { kind: 'all' }, appliesTo: 'one_time' },
 });
@@ -337,7 +338,7 @@ const salesLinkFields = () => ({ slug: 'spring', title: 'Spring', heading: 'Spri
 const salesLinkPath = (path: string): string => {
   if (path.startsWith(SHOP_ASSETS_ROUTES.listSalesLinks.path)) return path.replace(':id', fixture.salesLink);
   if (path === SHOP_COURSE_ROUTES.restoreCourse.path) return path.replace(':id', ARCHIVED_COURSE);
-  if (path === SHOP_COURSE_ROUTES.renameLesson.path) return path.replace(':id', RENAMED_LESSON);
+  if (path === SHOP_COURSE_ROUTES.renameLesson.path || path === SHOP_COURSE_ROUTES.setLessonContent.path) return path.replace(':id', RENAMED_LESSON);
   if (path === SHOP_COURSE_ROUTES.renameModule.path) return path.replace(':id', RENAMED_MODULE);
   if (path === SHOP_COUPON_ROUTES.archiveCoupon.path) return path.replace(':id', LIVE_COUPON);
   const coursePaths: readonly string[] = [SHOP_COURSE_ROUTES.renameCourse.path, SHOP_COURSE_ROUTES.updateCourse.path, SHOP_COURSE_ROUTES.archiveCourse.path];
@@ -501,6 +502,7 @@ describe('shop route classification', () => {
       'POST /api/m2m/shop/lessons': 'proposal lesson.create',
       'POST /api/m2m/shop/modules': 'proposal module.create',
       'POST /api/m2m/shop/lessons/:id': 'proposal lesson.update',
+      'POST /api/m2m/shop/lessons/:id/content': 'proposal lesson.update-content',
       'POST /api/m2m/shop/modules/:id': 'proposal module.update',
       'GET /api/m2m/shop/coupons': 'read',
       'GET /api/m2m/shop/coupons/:id': 'read',
@@ -514,7 +516,7 @@ describe('shop route classification', () => {
       .map((route) => `${route.method} ${route.path}`)).toEqual([
       'POST /api/m2m/shop/courses', 'POST /api/m2m/shop/courses/:id', 'POST /api/m2m/shop/courses/:id/update',
       'POST /api/m2m/shop/courses/:id/archive', 'POST /api/m2m/shop/courses/:id/restore', 'POST /api/m2m/shop/lessons', 'POST /api/m2m/shop/modules',
-      'POST /api/m2m/shop/lessons/:id', 'POST /api/m2m/shop/modules/:id', 'POST /api/m2m/shop/coupons', 'POST /api/m2m/shop/coupons/:id/archive',
+      'POST /api/m2m/shop/lessons/:id', 'POST /api/m2m/shop/lessons/:id/content', 'POST /api/m2m/shop/modules/:id', 'POST /api/m2m/shop/coupons', 'POST /api/m2m/shop/coupons/:id/archive',
     ]);
   });
 
@@ -546,6 +548,7 @@ describe('shop route classification', () => {
       'POST /api/m2m/shop/lessons': 'proposal lesson.create',
       'POST /api/m2m/shop/modules': 'proposal module.create',
       'POST /api/m2m/shop/lessons/:id': 'proposal lesson.update',
+      'POST /api/m2m/shop/lessons/:id/content': 'proposal lesson.update-content',
       'POST /api/m2m/shop/modules/:id': 'proposal module.update',
       'POST /api/m2m/shop/coupons': 'proposal coupon.create',
       'POST /api/m2m/shop/coupons/:id/archive': 'proposal coupon.archive',
@@ -615,12 +618,12 @@ describe('a propose-mode key on every registered shop route', () => {
     expect(imageStorage.keysUnder('image-assets/')).toEqual(publicBefore);
     expect(imageStorage.keysUnder('image-asset-quarantine/acme/').length).toBeGreaterThan(0);
     expect(imageStorage.keysUnder('acme/product-downloads/').filter((key) => !key.includes(`/${proposer.apiKey.id}/`))).toEqual([OWNER_FILE.key]);
-    expect(outcomes.filter((outcome) => outcome.endsWith('proposed'))).toHaveLength(29);
+    expect(outcomes.filter((outcome) => outcome.endsWith('proposed'))).toHaveLength(30);
     expect(outcomes.filter((outcome) => outcome.endsWith('quarantined'))).toHaveLength(8);
     expect(outcomes.filter((outcome) => outcome.endsWith('refused'))).toHaveLength(14);
     expect(outcomes.filter((outcome) => outcome.endsWith('needs a group'))).toEqual([`${NEEDS_EARLIER_ITEMS} needs a group`]);
     const stored = (await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === proposer.apiKey.id);
-    expect(stored).toHaveLength(28);
+    expect(stored).toHaveLength(29);
     expect((await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === sender.apiKey.id).map((row) => row.operation))
       .toEqual(['shipx.set-sender']);
   });
@@ -669,10 +672,10 @@ describe('a propose-mode key on every registered shop route', () => {
     }
     expect(await liveState()).toBe(before);
     expect(imageStorage.keysUnder('image-assets/')).toEqual(publicBefore);
-    expect(proposed).toHaveLength(27);
+    expect(proposed).toHaveLength(28);
     const stored = (await database.db.select().from(changeProposals))
       .filter((row) => row.proposedByKeyId === grouper.apiKey.id || row.proposedByKeyId === senderGrouper.apiKey.id);
-    expect(stored).toHaveLength(27);
+    expect(stored).toHaveLength(28);
     expect(stored.every((row) => row.groupId !== null && row.groupPosition === 1)).toBe(true);
   });
 

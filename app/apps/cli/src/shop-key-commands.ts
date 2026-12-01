@@ -209,7 +209,7 @@ const salesLinkFileInput = async <S extends z.ZodTypeAny>(source: string, schema
   return contractInput(schema, { ...fields.data, id }, 'Invalid sales-link update');
 };
 
-const CHAPTERS_MAX_BYTES = 1024 * 1024;
+const JSON_FILE_MAX_BYTES = 1024 * 1024;
 
 const readAtMost = async (input: AsyncIterable<unknown>, limit: number): Promise<Buffer | null> => {
   const chunks: Buffer[] = [];
@@ -223,26 +223,26 @@ const readAtMost = async (input: AsyncIterable<unknown>, limit: number): Promise
   return Buffer.concat(chunks);
 };
 
-const moduleChaptersInput = async (source: string): Promise<Result<unknown, AppError>> => {
+const jsonFileInput = async (source: string, subject: 'chapters' | 'content'): Promise<Result<unknown, AppError>> => {
   const where = source === '-' ? 'stdin' : `"${terminalSafeText(source)}"`;
   let raw: Buffer | null;
   try {
-    if (source !== '-' && !(await stat(source)).isFile()) return err(validation(`The chapters JSON path ${where} is not a regular file`));
-    raw = await readAtMost(source === '-' ? process.stdin : createReadStream(source, { end: CHAPTERS_MAX_BYTES }), CHAPTERS_MAX_BYTES);
+    if (source !== '-' && !(await stat(source)).isFile()) return err(validation(`The ${subject} JSON path ${where} is not a regular file`));
+    raw = await readAtMost(source === '-' ? process.stdin : createReadStream(source, { end: JSON_FILE_MAX_BYTES }), JSON_FILE_MAX_BYTES);
   } catch {
-    return err(validation(`Could not read the chapters JSON from ${where}`));
+    return err(validation(`Could not read the ${subject} JSON from ${where}`));
   }
-  if (raw === null) return err(validation(`The chapters JSON from ${where} is larger than 1 MiB; at most 1 MiB is accepted`));
+  if (raw === null) return err(validation(`The ${subject} JSON from ${where} is larger than 1 MiB; at most 1 MiB is accepted`));
   let text: string;
   try {
     text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
   } catch {
-    return err(validation(`The chapters JSON from ${where} is not valid UTF-8`));
+    return err(validation(`The ${subject} JSON from ${where} is not valid UTF-8`));
   }
   try {
     return ok(JSON.parse(text));
   } catch {
-    return err(validation(`The chapters JSON from ${where} is not valid JSON`));
+    return err(validation(`The ${subject} JSON from ${where} is not valid JSON`));
   }
 };
 
@@ -1170,7 +1170,7 @@ export const registerShopKeyCommands = (
     .action(run(z.tuple([keyOnlySchema.extend({ course: z.string(), title: z.string(), prefix: z.string().optional(), chaptersFile: z.string().min(1) })]), async (client, [options], proposal) => {
       const { groupId } = proposal;
       if (groupId === undefined) return err(validation(MODULE_CREATE_NEEDS_GROUP));
-      const chapters = await moduleChaptersInput(options.chaptersFile);
+      const chapters = await jsonFileInput(options.chaptersFile, 'chapters');
       if (!chapters.ok) return chapters;
       const input = contractInput(shopCourseContracts.createModule.input, {
         courseId: options.course,
@@ -1214,6 +1214,15 @@ export const registerShopKeyCommands = (
     .action(run(z.tuple([shopCourseCatalogIdSchema, keyOnlySchema.extend({ name: z.string() })]), (client, [id, options], proposal) => {
       const input = contractInput(shopCourseContracts.renameLesson.input, { name: options.name }, 'Invalid lesson rename');
       return input.ok ? client.proposeLessonRename(id, input.value, undefined, proposal) : input;
+    }, proposedLines));
+  const contentNote = 'the receipt carries the key\'s own input with its kept positions, never the blocks they name, the status, a generic failure code and the note the owner writes when rejecting it; a proposal equal to the current content is accepted and its approval writes nothing; the refusals tell the key that the id exists in its workspace, that a kept position is past the block count the lesson list already shows, and whether the current content is larger than 512 KiB';
+  proposableKeyed(lessons.command('set-content <id>').description(`Propose the whole new content of a lesson: new html, link and embed blocks, and {"kept": <position>} entries that keep a block of the current content, counted from 0, unchanged and in the new order; a block the file leaves out is removed, and a new video or PDF block is added in the panel; once the owner approves, every reader of the lesson sees the new content (${contentNote}; ${courseWriteNote})`)
+    .requiredOption('--file <path>', 'JSON array of the new content blocks in order, or - for stdin; a payload of at most 1 MiB is read and the server accepts a request body of at most 100 KiB'))
+    .action(run(z.tuple([shopCourseCatalogIdSchema, keyOnlySchema.extend({ file: z.string().min(1) })]), async (client, [id, options], proposal) => {
+      const contents = await jsonFileInput(options.file, 'content');
+      if (!contents.ok) return contents;
+      const input = contractInput(shopCourseContracts.setLessonContent.input, { contents: contents.value }, 'Invalid lesson content');
+      return input.ok ? client.proposeLessonContent(id, input.value, undefined, proposal) : input;
     }, proposedLines));
   keyed(withPaging(lessons.command('list').description('List lessons in creation order with their block types and ready attachment counts')))
     .action(run(z.tuple([catalogListSchema]), (client, [options]) => {

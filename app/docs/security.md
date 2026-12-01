@@ -732,7 +732,8 @@ scopes on every shop key.
   `shop:coupons:write` grants nothing live in any mode: key creation refuses
   it on a direct-mode key, the default mode included, a database check
   (`shop_management_keys_direct_coupons_write_check`) refuses such a row, the
-  coupon create route refuses a direct-mode key with `403`, and the server
+  coupon create route answers `403` to a direct-mode key at its scope and
+  mode checks, and the server
   refuses to start when a route that needs the scope
   lacks that refusal. On a propose-mode key it grants only
   `proposal:submit:coupons` and needs `shop:coupons:read` and

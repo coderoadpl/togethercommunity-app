@@ -1090,10 +1090,11 @@ The create route takes the input of a `coupon.create` proposal: the code, the
 discount, the products, the purchase kinds, the subscription rule, the window
 and the limits, each within the bounds listed under
 [Coupons](change-proposals.md#coupons), which also lists its refusals, what an
-approval writes and what the owner reads. Once the request has passed the
-transport size limit, a direct-mode key gets `403`, and a
-request with a well-formed `x-proposal-group` header and a valid input gets
-`409`: a coupon proposal is always on its own. A proposed coupon is in the
+approval writes and what the owner reads. A direct-mode key gets `403` at the
+scope and mode checks ([Authenticating a request](#authenticating-a-request)),
+and a request that passed authentication, the scope check and validation with
+a well-formed `x-proposal-group` header gets `409`: a coupon proposal is
+always on its own. A proposed coupon is in the
 list only once the owner has approved it.
 
 ```bash
@@ -2663,8 +2664,9 @@ grants nothing for either coupon scope in either mode while the key keeps what
 its other scopes grant, and refuses a coupon scope at key creation; that it
 reads a pending `coupon.create` as pending, knows neither the operation nor
 the `coupon` target kind and finds such a proposal not applicable, with the
-unknown-operation note; that the owner can reject it and its key withdraw
-it, each through a decision step that returns the supplied transition; that
+unknown-operation note; that its single decision, given a rejection by the
+owner or a withdrawal by its key, returns that transition for a pending
+coupon proposal; that
 the outcome step of its approval returns `stale` with that note, reaches
 nothing in its transaction scope and stores no coupon; and that its key
 revocation passes a recording repository one revocation with a `revoked` event

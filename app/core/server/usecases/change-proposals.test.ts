@@ -719,6 +719,13 @@ describe('owner-side proposal review', () => {
     h.store.seed(storedProposal({ id: 'p-stale', createdAt: '2026-01-01T00:00:00.000Z' }));
     h.store.seed(storedProposal({ id: 'p-neighbour', tenantId: NEIGHBOUR }));
   };
+  const lessonProposal = (id: string, contents: { type: string; html: string }[], createdAt: string): ChangeProposal => storedProposal({
+    id, operation: 'lesson.update-content', input: { id: 'lesson-tea', contents },
+    effect: {
+      contents: { before: [], after: contents }, isPreview: { before: false, after: false }, publicCourseIds: { before: [], after: [] },
+    },
+    target: { kind: 'lesson', id: 'lesson-tea' }, createdAt,
+  });
   const ownerKeys = () => [
     shopKey(),
     shopKey({ id: 'key-revoked', revokedAt: '2026-02-28T12:00:00.000Z' }),
@@ -820,6 +827,55 @@ describe('owner-side proposal review', () => {
       expect(idsOf(await listChangeProposals(ownerSession, {}, h.ownerDeps))).toEqual({ ids: ['p-large'], nextCursor: 'p-large', hasMore: true });
       expect(idsOf(await listChangeProposals(ownerSession, { cursor: 'p-large' }, h.ownerDeps))).toEqual({ ids: ['p-small'], nextCursor: null, hasMore: false });
     });
+
+    it('counts the text views of new HTML blocks, ending a page the input and effect alone would not end', async () => {
+      const h = harness(ownerKeys());
+      const html = '<p>a</p>'.repeat(2_500);
+      const blocks = Array.from({ length: 30 }, () => ({ type: 'html', html }));
+      const ids = ['p-3', 'p-2', 'p-1'];
+      const items = ids.map((id, index) => lessonProposal(id, blocks, `2026-02-28T10:${String(50 - index).padStart(2, '0')}:00.000Z`));
+      items.forEach((item) => { h.store.seed(item); });
+      const sourceBytes = items.reduce((total, item) => total + JSON.stringify(item.input).length + JSON.stringify(item.effect).length, 0);
+      expect(sourceBytes).toBeLessThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+
+      const first = await listChangeProposals(ownerSession, {}, h.ownerDeps);
+      expect(idsOf(first)).toEqual({ ids: ['p-3', 'p-2'], nextCursor: 'p-2', hasMore: true });
+      if (!first.ok) throw new Error(first.error.message);
+      expect(first.value.proposals.map((proposal) => proposal.lessonHtmlTexts?.length)).toEqual([30, 30]);
+      expect(idsOf(await listChangeProposals(ownerSession, { cursor: 'p-2' }, h.ownerDeps))).toEqual({ ids: ['p-1'], nextCursor: null, hasMore: false });
+    });
+  });
+
+  it('gives the owner the text view of every new HTML block of a lesson content proposal in each read, and a key none', async () => {
+    const h = harness(ownerKeys());
+    const notes = { type: 'html', html: '<p>Read <a href="https://acme.example/notes">the notes</a></p>' };
+    h.store.seed(lessonProposal('p-lesson', [notes, { type: 'html', html: '<p class="note">Tea</p>' }], '2026-02-28T10:00:00.000Z'));
+    h.store.seed(storedProposal({ id: 'p-product', createdAt: '2026-02-28T09:00:00.000Z' }));
+    const expected = [
+      {
+        entry: 1,
+        text: { available: true, lines: [[{ kind: 'text', text: 'Read the notes' }, { kind: 'address', number: 1 }]], addresses: ['https://acme.example/notes'] },
+      },
+      { entry: 2, text: { available: false } },
+    ];
+
+    const listed = await listChangeProposals(ownerSession, {}, h.ownerDeps);
+    if (!listed.ok) throw new Error(listed.error.message);
+    expect(changeProposalOwnerPageSchema.parse(listed.value)).toEqual(listed.value);
+    expect(listed.value.proposals.map((proposal) => [proposal.id, proposal.lessonHtmlTexts])).toEqual([['p-lesson', expected], ['p-product', undefined]]);
+    expect(listed.value.proposals[1]).not.toHaveProperty('lessonHtmlTexts');
+    expect(await getChangeProposal(ownerSession, { id: 'p-lesson' }, h.ownerDeps)).toMatchObject({ ok: true, value: { lessonHtmlTexts: expected } });
+    const product = await getChangeProposal(ownerSession, { id: 'p-product' }, h.ownerDeps);
+    expect(product.ok && product.value).not.toHaveProperty('lessonHtmlTexts');
+
+    for (const read of [
+      await listOwnChangeProposals(keyCtx(FULL_PROPOSER), {}, h.keyDeps),
+      await getOwnChangeProposal(keyCtx(FULL_PROPOSER), { id: 'p-lesson' }, h.keyDeps),
+    ]) {
+      if (!read.ok) throw new Error(read.error.message);
+      expect(JSON.stringify(read.value)).not.toContain('lessonHtmlTexts');
+      expect(JSON.stringify(read.value)).not.toContain('Read the notes');
+    }
   });
 
   it('shows the full owner view with the events', async () => {

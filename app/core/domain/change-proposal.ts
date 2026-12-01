@@ -4,6 +4,7 @@ import type { Capability } from './authorization.js';
 import { priceIntervalSchema, priceKindSchema } from './commerce.js';
 import type { CouponScopeProduct } from './coupon.js';
 import { appError, type AppError } from './errors.js';
+import { lessonHtmlTextEntriesSchema, type LessonHtmlTextEntry } from './lesson-html-text.js';
 import type { ShopManagementKey } from './shop-management-key.js';
 
 const changeProposalTargetKindSchema = z.enum(['product', 'price', 'sales-link', 'settings', 'course', 'lesson', 'module', 'coupon']);
@@ -481,6 +482,7 @@ export const changeProposalOwnerViewSchema = z.object({
   accessLabels: changeProposalAccessLabelsSchema.optional(),
   targetCourse: changeProposalTargetCourseSchema.optional(),
   scopeProducts: z.array(changeProposalAccessLabelSchema).optional(),
+  lessonHtmlTexts: lessonHtmlTextEntriesSchema.optional(),
 }).strict();
 
 export type ChangeProposalOwnerView = z.output<typeof changeProposalOwnerViewSchema>;
@@ -585,6 +587,7 @@ export interface ChangeProposalOwnerFacts {
   accessLabels: ChangeProposalAccessLabels | null;
   targetCourse: ChangeProposalTargetCourse | null;
   scopeProducts: CouponScopeProduct[] | null;
+  lessonHtmlTexts?: LessonHtmlTextEntry[];
 }
 
 export const toChangeProposalOwnerView = (
@@ -624,6 +627,7 @@ export const toChangeProposalOwnerView = (
   ...(facts.accessLabels === null ? {} : { accessLabels: facts.accessLabels }),
   ...(facts.targetCourse === null ? {} : { targetCourse: facts.targetCourse }),
   ...(facts.scopeProducts === null ? {} : { scopeProducts: facts.scopeProducts }),
+  ...(facts.lessonHtmlTexts === undefined ? {} : { lessonHtmlTexts: facts.lessonHtmlTexts }),
 });
 
 export const toChangeProposalOwnerDetail = (

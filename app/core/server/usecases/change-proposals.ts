@@ -38,6 +38,7 @@ import {
   type ChangeProposalOwnerPage,
   type ChangeProposalOwnerView,
   type ChangeProposalSummary,
+  type LessonHtmlTextEntry,
   type RejectChangeProposalInput,
   type Result,
   type SubmitChangeProposalInput,
@@ -58,6 +59,7 @@ import { notifyOwnersOfProposal, type ChangeProposalNotifyDeps } from '../change
 import { changeProposalOwnerFacts, type ChangeProposalOwnerViewDeps } from '../change-proposal-owner-facts.js';
 import type { Ctx } from '../context.js';
 import type { KeyDownloadFileRepository } from '../key-download-ports.js';
+import { lessonHtmlTextsOf } from '../lesson-html-text.js';
 import type {
   ChangeProposalDecision,
   ChangeProposalEventDraft,
@@ -314,18 +316,22 @@ export const withdrawOwnChangeProposal = async (
 
 const UTF8 = new TextEncoder();
 
-const listedBytes = (proposal: ChangeProposal): number =>
-  UTF8.encode(JSON.stringify(proposal.input)).length + UTF8.encode(JSON.stringify(proposal.effect)).length;
+const listedBytes = (proposal: ChangeProposal, texts: LessonHtmlTextEntry[] | null): number =>
+  UTF8.encode(JSON.stringify(proposal.input)).length + UTF8.encode(JSON.stringify(proposal.effect)).length
+  + (texts === null ? 0 : UTF8.encode(JSON.stringify(texts)).length);
 
-const withinListBudget = (page: ChangeProposalPage): ChangeProposalPage => {
+const withinListBudget = (page: ChangeProposalPage): { page: ChangeProposalPage; texts: Map<string, LessonHtmlTextEntry[] | null> } => {
   const kept: ChangeProposal[] = [];
+  const texts = new Map<string, LessonHtmlTextEntry[] | null>();
   let total = 0;
   for (const proposal of page.proposals) {
+    const listed = lessonHtmlTextsOf(proposal);
     kept.push(proposal);
-    total += listedBytes(proposal);
+    texts.set(proposal.id, listed);
+    total += listedBytes(proposal, listed);
     if (total > CHANGE_PROPOSAL_LIST_MAX_BYTES) break;
   }
-  return kept.length === page.proposals.length ? page : { proposals: kept, nextCursor: kept.at(-1)?.id ?? null };
+  return { page: kept.length === page.proposals.length ? page : { proposals: kept, nextCursor: kept.at(-1)?.id ?? null }, texts };
 };
 
 export const listChangeProposals = async (
@@ -338,8 +344,8 @@ export const listChangeProposals = async (
   const now = deps.clock.nowIso();
   const query = changeProposalListQuery(input, now);
   if (!query.ok) return query;
-  const page = withinListBudget(await deps.changeProposals.list(tenant.value, query.value));
-  const { factsOf } = await changeProposalOwnerFacts(tenant.value, page.proposals, deps, now);
+  const { page, texts } = withinListBudget(await deps.changeProposals.list(tenant.value, query.value));
+  const { factsOf } = await changeProposalOwnerFacts(tenant.value, page.proposals, deps, now, [], (proposal) => texts.get(proposal.id) ?? null);
   const proposals: ChangeProposalOwnerView[] = page.proposals.map((proposal) => toChangeProposalOwnerView(proposal, factsOf(proposal), now));
   return ok({ proposals, nextCursor: page.nextCursor, hasMore: page.nextCursor !== null });
 };

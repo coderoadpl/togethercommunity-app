@@ -1074,6 +1074,37 @@ describe('reading groups', () => {
     expect(unwrap(await getChangeProposal(ownerSession, { id: linked }, h.deps))).toMatchObject({ groupId, groupTitle: 'Spring launch', groupPosition: 5 });
     expect(unwrap(await getChangeProposal(ownerSession, { id: created }, h.deps)).groupPosition).toBe(1);
   });
+
+  it('gives the owner the text view of a new HTML block on a lesson content item, and the key receipt none', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const product = h.lastItemId(await h.add(groupId, 'product.update', { id: 'product-mug', title: 'Big mug' }));
+    const contents = [{ type: 'html', html: '<p>Wedge <a href="https://studio.example/wedging">the clay</a></p>' }];
+    h.store.seed({
+      id: 'item-lesson', tenantId: TENANT, groupId, groupPosition: 2, operation: 'lesson.update-content', input: { id: 'lesson-clay', contents },
+      effect: { contents: { before: [], after: contents }, isPreview: { before: false, after: false }, publicCourseIds: { before: [], after: [] } },
+      target: { kind: 'lesson', id: 'lesson-clay' }, status: 'pending', proposedByKeyId: KEY_ID, proposedByKeyName: 'Catalogue agent',
+      proposedByIssuerUserId: ISSUER, createdAt: NOW, expiresAt: changeProposalExpiresAt(NOW), decidedByUserId: null, decidedAt: null,
+      decisionNote: null, appliedResourceId: null, failureCode: null, failureMessage: null,
+    });
+
+    const view = changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+
+    expect(view.items.map((item) => [item.id, item.lessonHtmlTexts])).toEqual([
+      [product, undefined],
+      ['item-lesson', [{
+        entry: 1,
+        text: {
+          available: true,
+          lines: [[{ kind: 'text', text: 'Wedge the clay' }, { kind: 'address', number: 1 }]],
+          addresses: ['https://studio.example/wedging'],
+        },
+      }]],
+    ]);
+    expect(view.items[0]).not.toHaveProperty('lessonHtmlTexts');
+    const receipt = changeProposalGroupKeyReceiptSchema.parse(unwrap(await getOwnChangeProposalGroup(keyCtx(), { id: groupId }, h.deps)));
+    expect(JSON.stringify(receipt)).not.toContain('lessonHtmlTexts');
+  });
 });
 
 const reversingIds = (h: Harness) => {

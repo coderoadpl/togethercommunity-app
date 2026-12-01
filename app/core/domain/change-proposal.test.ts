@@ -359,6 +359,18 @@ describe('change proposal views', () => {
     expect(changeProposalOwnerDetailSchema.safeParse(labelled).success).toBe(true);
   });
 
+  it('adds the text views only to a view that carries them, so other views keep their shape', () => {
+    expect(toChangeProposalOwnerDetail(proposal(), facts, [], NOW)).not.toHaveProperty('lessonHtmlTexts');
+    const lessonHtmlTexts = [
+      { entry: 1, text: { available: true as const, lines: [[{ kind: 'text' as const, text: 'Clay' }]], addresses: [] } },
+      { entry: 3, text: { available: false as const } },
+    ];
+    const viewed = toChangeProposalOwnerDetail(proposal(), { ...facts, lessonHtmlTexts }, [], NOW);
+    expect(viewed.lessonHtmlTexts).toEqual(lessonHtmlTexts);
+    expect(changeProposalOwnerDetailSchema.safeParse(viewed).success).toBe(true);
+    expect(toChangeProposalOwnerDetail(proposal(), { ...facts, lessonHtmlTexts: [] }, [], NOW).lessonHtmlTexts).toEqual([]);
+  });
+
   it('reads what a product grants before and after only from a product access proposal', () => {
     const after = [{ level: 'lessons', courseId: 'course-1', lessonIds: ['lesson-1'] }];
     expect(changeProposalAccessChange({ operation: 'product.set-access', effect: { accessItems: { before: [], after } } })).toEqual({ before: [], after });

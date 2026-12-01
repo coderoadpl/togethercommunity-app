@@ -15,10 +15,12 @@ import {
   type ChangeProposalProposedFile,
   type ChangeProposalTargetCourse,
   type ChangeProposalTargetPrice,
+  type LessonHtmlTextEntry,
 } from '#core/domain/index.js';
 
 import { keyNamed } from './change-proposal-access.js';
 import type { KeyDownloadFileRepository } from './key-download-ports.js';
+import { lessonHtmlTextsOf } from './lesson-html-text.js';
 import type {
   ChangeProposalGroupRepository,
   ChangeProposalPeopleReader,
@@ -159,6 +161,7 @@ export const changeProposalOwnerFacts = async (
   deps: ChangeProposalOwnerViewDeps,
   now: string,
   otherPeople: ReadonlyArray<string | null> = [],
+  lessonHtmlTexts: (proposal: FactsSubject) => LessonHtmlTextEntry[] | null = lessonHtmlTextsOf,
 ): Promise<{
   factsOf: (proposal: FactsSubject) => ChangeProposalOwnerFacts;
   person: (userId: string | null) => ChangeProposalPersonFacts;
@@ -187,6 +190,7 @@ export const changeProposalOwnerFacts = async (
     const label = request === null ? undefined : labels.get(labelKey(request));
     const issuer = person(proposal.proposedByIssuerUserId);
     const decider = person(proposal.decidedByUserId);
+    const texts = lessonHtmlTexts(proposal);
     return {
       keyState: changeProposalKeyState(keyNamed(keys, proposal.proposedByKeyId), now),
       groupTitle: groups.find((group) => group.id === proposal.groupId)?.title ?? null,
@@ -200,6 +204,7 @@ export const changeProposalOwnerFacts = async (
       scopeProducts: proposal.operation === 'coupon.create'
         ? couponReviewScopeProductIds(proposal).map((id) => ({ id, title: labels.get(labelKey({ kind: 'product', id }))?.label ?? null }))
         : null,
+      ...(texts === null ? {} : { lessonHtmlTexts: texts }),
     };
   };
   return { factsOf, person };

@@ -1180,7 +1180,7 @@ export const pl: Messages = {
     couponBothPurchaseKinds: 'Dotyczy zakupów jednorazowych i subskrypcji.',
     couponFirstInvoice: 'W subskrypcji obniża tylko pierwszą fakturę.',
     couponEveryInvoice: 'W subskrypcji obniża każdą fakturę, dopóki subskrypcja trwa.',
-    couponSubscriptionCreated: 'Gdy rabat pokrywa całą fakturę subskrypcji, subskrypcja i tak zostaje utworzona u operatora płatności.',
+    couponSubscriptionCreated: 'Gdy rabat pokrywa całą fakturę subskrypcji, subskrypcja i tak zostaje utworzona u dostawcy płatności.',
     couponScopeAll: 'Działa dla wszystkich produktów, także dodanych później.',
     couponScopeProducts: ({ products, count }) => (count === 1
       ? format('Działa tylko w zamówieniach, w których jest wyłącznie ten produkt (nazwa obecna): {products}.', { products })
@@ -1216,7 +1216,7 @@ export const pl: Messages = {
     couponUnreadableEmpty: 'Tej zmiany nie da się odczytać jako nowego kuponu, a nie zapisano dla niej żadnego pola.',
     couponArchive: ({ code }) => format('Zatwierdzenie archiwizuje kupon z kodem „{code}”: nowe zamówienia nie przyjmą już tego kodu.', { code }),
     couponArchivePageOpened: 'Zamówienie, które już przyjęło ten kod, można jeszcze opłacić po cenie z rabatem.',
-    couponArchiveFreeFirstInvoice: 'Zamówienie subskrypcji, w którym rabat pokrywa całą pierwszą fakturę, zostanie odrzucone, jeśli zakończy się po zatwierdzeniu: nie powstanie zamówienie ani dostęp, chociaż operator płatności utworzył już subskrypcję.',
+    couponArchiveFreeFirstInvoice: 'Zamówienie subskrypcji, w którym rabat pokrywa całą pierwszą fakturę, zostanie odrzucone, jeśli zakończy się po zatwierdzeniu: nie zostanie zapisane i nie da dostępu, chociaż dostawca płatności utworzył już subskrypcję.',
     couponArchiveSubscriptionStarted: 'Dostawca płatności zachowuje rabat na każdej fakturze subskrypcji rozpoczętej z zamówienia, które przyjęło ten kod przed zatwierdzeniem.',
     couponArchiveRenewals: 'Subskrypcje, które już mają ten rabat, zachowują go przy odnowieniach.',
     couponArchiveFinal: 'Zarchiwizowanego kuponu nie można ponownie aktywować, a jego kod pozostaje zajęty: żaden nowy kupon w tej przestrzeni nie może go użyć.',

@@ -42,7 +42,7 @@ export const expectedCouponReviewPl = {
   archive: {
     code: 'Zatwierdzenie archiwizuje kupon z kodem „CODE”: nowe zamówienia nie przyjmą już tego kodu.',
     pageOpened: /^Zamówienie, które już przyjęło ten kod, można jeszcze opłacić po cenie z rabatem\.$/u,
-    freeFirstInvoice: /^Zamówienie subskrypcji, w którym rabat pokrywa całą pierwszą fakturę, zostanie odrzucone, jeśli zakończy się po zatwierdzeniu: nie powstanie zamówienie ani dostęp, chociaż operator płatności utworzył już subskrypcję\.$/u,
+    freeFirstInvoice: /^Zamówienie subskrypcji, w którym rabat pokrywa całą pierwszą fakturę, zostanie odrzucone, jeśli zakończy się po zatwierdzeniu: nie zostanie zapisane i nie da dostępu, chociaż dostawca płatności utworzył już subskrypcję\.$/u,
     subscriptionStarted: /^Dostawca płatności zachowuje rabat na każdej fakturze subskrypcji rozpoczętej z zamówienia, które przyjęło ten kod przed zatwierdzeniem\.$/u,
     renewals: /^Subskrypcje, które już mają ten rabat, zachowują go przy odnowieniach\.$/u,
     final: /^Zarchiwizowanego kuponu nie można ponownie aktywować, a jego kod pozostaje zajęty: żaden nowy kupon w tej przestrzeni nie może go użyć\.$/u,

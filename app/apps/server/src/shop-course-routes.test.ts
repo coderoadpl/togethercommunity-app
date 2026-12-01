@@ -1129,8 +1129,11 @@ describe('course write routes for a shop management key', () => {
       id: 'course-public-names-paid-module', tenantId: 'acme', courseIds: ['course-public-names'], title: 'Paid part', prefix: null, createdAt: T0,
       chapters: [{ id: 'course-public-names-paid-chapter', name: 'Chapter', contents: [{ id: 'course-public-names-paid-content', name: 'Paid', lessonId: 'course-public-names-paid' }] }],
     });
-    const stored = (await database.db.select().from(courseLessons)).find((row) => row.tenantId === 'acme' && row.id === 'lesson-paid')?.contents;
-    await database.db.execute(`update course_lessons set contents = '[]'::jsonb where tenant_id = 'acme' and id = 'lesson-paid'`);
+    const stored = await database.db.query.courseLessons.findFirst({ where: (lesson, { and, eq }) => and(eq(lesson.tenantId, 'acme'), eq(lesson.id, 'lesson-paid')) });
+    if (stored === undefined) throw new Error('lesson-paid is not seeded');
+    const setContents = (contents: typeof stored.contents) =>
+      database.db.insert(courseLessons).values(stored).onConflictDoUpdate({ target: [courseLessons.tenantId, courseLessons.id], set: { contents } });
+    await setContents([]);
     await database.db.execute(`update products set published = false where tenant_id = 'acme' and id = 'product-bundle'`);
     try {
       const path = API_PATHS.publicCourseStructure.replace(':courseId', 'course-public-names');
@@ -1154,7 +1157,7 @@ describe('course write routes for a shop management key', () => {
       expect(outline.data.structure.modules.map(({ name, chapters }) => [name, chapters.flatMap(({ lessons }) => lessons.map((lesson) => lesson.name))]).sort())
         .toEqual([['Firing', ['Open preview']], ['Paid part', ['Glaze']]]);
     } finally {
-      await database.db.execute(`update course_lessons set contents = '${JSON.stringify(stored)}'::jsonb where tenant_id = 'acme' and id = 'lesson-paid'`);
+      await setContents(stored.contents);
       await database.db.execute(`update products set published = true where tenant_id = 'acme' and id = 'product-bundle'`);
     }
   });

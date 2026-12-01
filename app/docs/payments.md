@@ -619,21 +619,20 @@ Registration uses the workspace flow's event list and pinned API version.
 It does not remove workspace endpoints. Stripe endpoints are recognized by
 organization id and mode, excluding endpoints marked with a workspace id.
 Restoring an installation in place from its own database does not create a
-second installation. A database copied to run as a second installation shares
-its organization ids with the source and contains the source installation's
-stored organization Stripe keys and endpoint records. When the stored key can
-be decrypted, configuration and removal use it to request deletion of the
-previously stored endpoint at Stripe. On a copy that can decrypt the stored
-key, this is the source installation's endpoint, regardless of which key is
-submitted for configuration. Before starting a copy, either delete the
-organization Stripe rows from its database (the endpoint ids and signing
-secrets in `organization_stripe_endpoints` and the `stripe.restrictedKey` and
-`stripe.testRestrictedKey` rows in `organization_secrets`) or run it with a
-different secrets-encryption key. Only then configure organization Stripe,
-using a separate Stripe account or separate keys for the copy's own Stripe
-sandbox. Do not remove a copied organization Stripe configuration through the
-API or the CLI. Never configure the same organization id in two installations
-against the same Stripe account and mode.
+second installation. A database copied to run as a second installation
+shares its organization ids with the source and contains the source
+installation's organization Stripe keys and endpoint records. Before
+starting such a copy, delete the organization Stripe rows from its database:
+the rows of `organization_stripe_endpoints` and the `stripe.restrictedKey`
+and `stripe.testRestrictedKey` rows of `organization_secrets`. Do not use the
+API or the CLI to remove the configuration copied from the source
+installation. Configure organization Stripe in the copy only with a Stripe
+account or sandbox that no other installation uses. Never configure the same
+organization id in two installations against the same Stripe account and
+mode. After the rows are deleted, a mode that a workspace of the copy
+inherits cannot be configured there: configuration needs the stored endpoint
+while a workspace inherits the mode, as described below, and checkout
+reports that mode as not configured.
 
 The organization key is encrypted in `organization_secrets` under
 `stripe.restrictedKey` or `stripe.testRestrictedKey`. The endpoint id and

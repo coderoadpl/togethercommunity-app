@@ -305,7 +305,9 @@ describe('shop management key authentication over HTTP', () => {
     expect(directRefusingCalls).toEqual([]);
   });
 
-  it('refuses a direct-mode key on every course write route, which no direct-mode key can hold the scope of', async () => {
+  it('refuses a direct-mode key on every course write route, which no direct-mode key can hold the scope of, adding no request history event', async () => {
+    const events = async () => (await database.db.select().from(shopManagementKeyEvents)).length;
+    const before = await events();
     for (const path of [
       SHOP_COURSE_ROUTES.createCourse.path, SHOP_COURSE_ROUTES.renameCourse.path.replace(':id', 'course-1'),
       SHOP_COURSE_ROUTES.updateCourse.path.replace(':id', 'course-1'), SHOP_COURSE_ROUTES.archiveCourse.path.replace(':id', 'course-1'),
@@ -318,6 +320,7 @@ describe('shop management key authentication over HTTP', () => {
       expect(response.status, path).toBe(403);
       expect(await errorOf(response)).toEqual({ code: 'forbidden', message: 'shop:courses:write is not permitted' });
     }
+    expect(await events()).toBe(before);
   });
 
   it('rejects a key without the route scope and a key with another shop scope', async () => {

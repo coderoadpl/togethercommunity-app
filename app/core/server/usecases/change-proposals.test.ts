@@ -776,6 +776,36 @@ describe('owner-side proposal review', () => {
       expect([...first.ids, ...second.ids]).toEqual(ids);
     });
 
+    it('counts the budget in UTF-8 bytes, ending the page where the byte count passes it though the UTF-16 count never does', async () => {
+      const h = harness(ownerKeys());
+      const encoder = new TextEncoder();
+      const ids = ['p-5', 'p-4', 'p-3', 'p-2', 'p-1'];
+      const items = ids.map((id, index) => {
+        const title = '\u2014'.repeat(Math.floor(CHANGE_PROPOSAL_LIST_MAX_BYTES / 16));
+        return storedProposal({
+          id, input: { id: 'product-mug', title }, effect: { title: { before: 'Mug', after: title } },
+          createdAt: `2026-02-28T10:${String(50 - index).padStart(2, '0')}:00.000Z`,
+        });
+      });
+      items.forEach((item) => { h.store.seed(item); });
+      const listed = items.map((item) => [JSON.stringify(item.input), JSON.stringify(item.effect)]);
+      const utf16Total = listed.flat().reduce((total, text) => total + text.length, 0);
+      const utf8Sizes = listed.map((texts) => texts.reduce((total, text) => total + encoder.encode(text).length, 0));
+      const pageEnd = utf8Sizes.findIndex((_size, index) => utf8Sizes.slice(0, index + 1).reduce((total, size) => total + size, 0) > CHANGE_PROPOSAL_LIST_MAX_BYTES);
+      expect(utf16Total).toBeLessThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+      expect(pageEnd).toBe(2);
+
+      const first = idsOf(await listChangeProposals(ownerSession, {}, h.ownerDeps));
+      expect(first).toEqual({ ids: ids.slice(0, pageEnd + 1), nextCursor: ids[pageEnd], hasMore: true });
+      const read = [...first.ids];
+      for (let cursor = first.nextCursor; cursor !== null;) {
+        const page = idsOf(await listChangeProposals(ownerSession, { cursor }, h.ownerDeps));
+        read.push(...page.ids);
+        cursor = page.nextCursor;
+      }
+      expect(read).toEqual(ids);
+    });
+
     it('answers a full page of small items', async () => {
       const h = harness(ownerKeys());
       ['p-3', 'p-2', 'p-1'].forEach((id, index) => { h.store.seed(sized(id, 200, 50 - index)); });

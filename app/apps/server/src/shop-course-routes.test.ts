@@ -10,6 +10,7 @@ import { CHANGE_PROPOSAL_LIMITS, MODULE_CREATE_NEEDS_GROUP, type ChangeProposalG
 import { approveChangeProposal, approveChangeProposalGroup, createShopManagementKey, rejectChangeProposal, rejectChangeProposalGroup, type Ctx } from '#core/server/index.js';
 
 import { buildApp } from './app.js';
+import { DEFAULT_API_BODY_LIMIT } from './body-limits.js';
 import { createDeps } from './composition.js';
 import { envSchema } from './env.js';
 
@@ -1101,6 +1102,28 @@ describe('course write routes for a shop management key', () => {
     const telemetry = await recordedTelemetry();
     expect(telemetry).toContain('"app.error.code":"validation"');
     expect(telemetry).not.toContain(sentinel);
+    expect(await proposalCount()).toBe(count);
+  });
+
+  it('answer a lesson content body over the body limit before authentication, adding no request history event and storing nothing', async () => {
+    const [history, count] = [await keyEventIds(), await proposalCount()];
+    const response = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.setLessonContent, 'lesson-extra'), {
+      contents: [{ type: 'html', html: `<p>${'w'.repeat(DEFAULT_API_BODY_LIMIT)}</p>` }],
+    });
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toEqual({ code: 'validation', message: `Request body exceeds the ${String(DEFAULT_API_BODY_LIMIT)} byte limit` });
+    expect(await keyEventsAfter(history)).toEqual([]);
+    expect(await proposalCount()).toBe(count);
+  });
+
+  it('record one request history event for a lesson content submission refused by validation after authentication, storing no proposal', async () => {
+    const [history, count] = [await keyEventIds(), await proposalCount()];
+    const path = pathOf(SHOP_COURSE_ROUTES.setLessonContent, 'lesson-extra');
+    const response = await posted('course-writer', path, { contents: [{ type: 'html', html: '<p onclick="go()">a</p>' }] });
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toMatchObject({ code: 'validation', message: 'Block 1: the HTML holds an attribute that is not allowed' });
+    expect((await keyEventsAfter(history)).map(({ kind, method, route, resourceId }) => ({ kind, method, route, resourceId })))
+      .toEqual([{ kind: 'request', method: 'POST', route: SHOP_COURSE_ROUTES.setLessonContent.path, resourceId: 'lesson-extra' }]);
     expect(await proposalCount()).toBe(count);
   });
 

@@ -2706,12 +2706,14 @@ A retreat from the coupon archive proposals to `cae873d9`, the release before
 them, needs no data step: the archive adds no migration and no scope. On
 literal copies of that build's code,
 `scripts/change-proposal-coupons-c2-rollback-cae873d9.test.ts` shows that
-`cae873d9` knows `coupon.create` but not `coupon.archive` and finds a pending
-archive proposal not applicable, with the unknown-operation note; that the
-outcome step of its approval returns `stale` with that note, reaches nothing
-in its transaction scope and leaves the coupon active; and that its owner view
-shows the proposal as pending with its stored input and change, without a
-target label ([Rolling back](change-proposals.md#rolling-back) lists what the
+`cae873d9` reads a pending archive proposal, knows `coupon.create` but not
+`coupon.archive` and finds the archive not applicable, with the
+unknown-operation note; that its single decision moves the archive to
+rejected by the owner or withdrawn by its key; that the outcome step of its
+approval returns `stale` with that note, reaches nothing in its transaction
+scope and leaves the coupon active; and that its owner view shows the archive
+as pending beside a coupon creation, with its stored input and change and
+without a target label ([Rolling back](change-proposals.md#rolling-back) lists what the
 test copies and the query that counts the pending coupon archive proposals).
 
 A retreat from the lesson and module proposals to `bdb6f525`, the release

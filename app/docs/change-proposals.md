@@ -690,30 +690,39 @@ Rolling back to `cae873d9`, the release before the
 the database keeps what it has.
 `scripts/change-proposal-coupons-c2-rollback-cae873d9.test.ts` holds literal
 copies from that build of its target kind list, its operation registry with
-its applicability check and unknown-operation note, the outcome step of its
-approval (`applyLockedProposal`, with stand-ins for the helpers that an
+its applicability check and unknown-operation note, its stored proposal reader
+with its statuses, its decision on a single pending proposal, the outcome step
+of its approval (`applyLockedProposal`, with stand-ins for the helpers that an
 unknown operation never reaches), and the part of its owner view that a
-coupon proposal reaches: the target label request, the owner facts of one
-proposal over keys, groups and people the test hands in, and the projection
+coupon proposal reaches: the target label request, the owner facts of the
+proposals over keys, groups and people the test hands in, and the projection
 into the owner view. The copies call today's helpers whose code this release
-does not change. The test does not run that build. Over one active coupon and
-a `coupon.archive` proposal stored for it by this release's submission, its
-assertions show:
+does not change. The test does not run that build. Over one active coupon, a
+propose-mode key holding `shop:catalog:read` and both coupon scopes, and a
+`coupon.create` and a `coupon.archive` proposal stored by this release's
+submission, its assertions show:
 
-- the copied registry knows `coupon.create` but not `coupon.archive`, and the
-  copied applicability check gives the proposal the note "This release does
-  not know the operation "coupon.archive", so the proposal cannot be applied;
-  nothing was changed";
+- the copied reader reads both proposals as pending, the archive with its
+  coupon target and no group; the copied registry knows `coupon.create` but
+  not `coupon.archive`, and the copied applicability check finds the creation
+  applicable and gives the archive the note "This release does not know the
+  operation "coupon.archive", so the proposal cannot be applied; nothing was
+  changed";
+- the copied single decision, given a rejection by the owner or a withdrawal
+  by its key, returns that transition for the pending archive, and the coupon
+  stays active with only its `created` event;
 - the copied approval outcome, run over a fake proposal transaction, returns
   `stale` with that note, reaches nothing in the transaction scope and leaves
   the coupon active with only its `created` event;
 - the copied owner facts ask for no target label, and the copied projection
-  shows the proposal as pending with its operation, its coupon target, its
-  stored input and change, no target label or price, and no product list,
-  proposed file, access labels or course facts.
+  shows the archive as pending beside the creation, with its operation, its
+  coupon target, its stored input and change, its key as active with its
+  issuer, no target label or price, and no product list, proposed file,
+  access labels or course facts.
 
-The approval use-case around the outcome step, the owner list query and the
-owner panel of that build are not copied. Before such a rollback, count the
+The approval use-case around the outcome step, which records the decision,
+the owner list query and the owner panel of that build are not copied, and
+no repository statement runs. Before such a rollback, count the
 pending coupon archive proposals:
 
 ```sql

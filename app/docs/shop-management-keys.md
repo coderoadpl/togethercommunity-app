@@ -2650,8 +2650,8 @@ release before this one included, reads them this way.
 A retreat from the coupon proposals to `1bcd3dfd`, the release before them,
 needs no data step. Migration `0181_shop_coupons_scopes` is not rolled back:
 the checks it widens and adds stay, so `1bcd3dfd` reports
-`schemaFingerprintMatch: false`; the health monitor reports the mismatch and
-pages as the note above describes. The migration takes an `ACCESS EXCLUSIVE` lock on
+`schemaFingerprintMatch: false`; the health monitor reports the mismatch, and
+paging follows its existing alert policy. The migration takes an `ACCESS EXCLUSIVE` lock on
 `shop_management_keys` and on `change_proposals` until the migration
 transaction commits, so key authentication and every proposal read and write
 wait for it, the validation scans included; it waits at most 5 seconds for a

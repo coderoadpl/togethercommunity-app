@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import { changeProposals, coupons, tenantAdmins, tenantApiKeys, tenants, user } from '#adapters/db/schema.js';
+import { changeProposalEvents, changeProposals, couponEvents, coupons, tenantAdmins, tenantApiKeys, tenants, user } from '#adapters/db/schema.js';
 import { API_ROUTES, SHOP_COUPON_ROUTES, SHOP_PROPOSAL_ROUTES, shopCouponContracts } from '#core/contract/index.js';
 import { type Identity, type ShopManagementKeyMode, type ShopManagementScope } from '#core/domain/index.js';
 import { approveChangeProposal, createShopManagementKey, rejectChangeProposal, type Ctx } from '#core/server/index.js';
@@ -263,10 +263,18 @@ describe('coupon proposals for a shop management key', () => {
   });
 
   it('refuse a key holding only the coupon scopes on every staff coupon route and on the owner decisions', async () => {
-    const proposals = await database.db.select().from(changeProposals);
-    const pending = proposals.find((row) => row.operation === 'coupon.create' && row.status === 'pending');
-    if (pending === undefined) throw new Error('expected a pending coupon proposal');
-    const before = { coupons: (await database.db.select().from(coupons)).length, proposals: JSON.stringify(proposals) };
+    const proposed = await posted('writer', { ...COUPON_BODY, code: 'owner-decides' });
+    expect(proposed.status).toBe(202);
+    const pending = (await z.object({ data: shopCouponContracts.createCoupon.output }).parseAsync(await proposed.json())).data.proposal;
+    const byId = <T extends { id: string }>(rows: readonly T[]): T[] => [...rows].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+    const state = async () => ({
+      coupons: byId(await database.db.select().from(coupons)),
+      couponEvents: byId(await database.db.select().from(couponEvents)),
+      proposals: byId(await database.db.select().from(changeProposals)),
+      proposalEvents: byId(await database.db.select().from(changeProposalEvents)),
+    });
+    const before = await state();
+    expect(before.proposals.find((row) => row.id === pending.id)).toMatchObject({ status: 'pending' });
     for (const [route, body] of [
       [API_ROUTES.couponStats, undefined],
       [API_ROUTES.couponOptions, undefined],
@@ -280,7 +288,7 @@ describe('coupon proposals for a shop management key', () => {
       const response = await send(route.method, route.path, { 'x-api-key': secrets['writer'] ?? '' }, body);
       expect(response.status, `${route.method} ${route.path}`).toBe(401);
     }
-    expect({ coupons: (await database.db.select().from(coupons)).length, proposals: JSON.stringify(await database.db.select().from(changeProposals)) }).toEqual(before);
+    expect(await state()).toEqual(before);
   });
 
   it('answer the key its own receipt with the owner note once rejected and the created coupon id once applied', async () => {

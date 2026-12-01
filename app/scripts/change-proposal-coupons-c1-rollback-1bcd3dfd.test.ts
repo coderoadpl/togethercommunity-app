@@ -1,9 +1,5 @@
-// Literal copies of build 1bcd3dfd, the release before the coupon scopes, without `export` and comments: the scope, key and capability code of
-// core/domain/shop-management-key.ts; the target kinds, operation registry, stored proposal reader and statuses of core/domain/change-proposal.ts;
-// decideSingleProposal of core/server/usecases/change-proposals.ts with the shapes core/server/ports.ts declares beside it, ChangeProposalTransition
-// copied as a shape; applyLockedProposal and GroupContext of core/server/usecases/change-proposal-apply.ts, whose helpers past its not-applicable
-// return are fakes that throw; ownerSessionTenant of core/server/owner-session.ts and the revocation of core/server/usecases/shop-management-keys.ts.
-// They must never follow the live code.
+// The copies of release code in this file are frozen at build 1bcd3dfd, the release before the coupon scopes, so these cases show what a
+// rollback to that release does with the keys and proposals this branch stores; they must never follow the live code.
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
@@ -15,7 +11,6 @@ import {
   forbidden,
   notFound,
   ok,
-  toShopManagementKeyPublic,
   type AppError,
   type Capability,
   type ChangeProposalInput,
@@ -24,7 +19,6 @@ import {
   type Result,
   type ShopManagementKey as LiveShopManagementKey,
   type ShopManagementKeyEvent,
-  type ShopManagementKeyPublic,
   type ShopManagementKeysSwitch,
 } from '#core/domain/index.js';
 import type { ApprovalOutcome } from '#core/server/change-proposal-access.js';
@@ -121,6 +115,22 @@ const shopManagementKeySchema = z.object({
 });
 
 const shopManagementKeyPublicSchema = shopManagementKeySchema.omit({ keyHash: true });
+
+type ShopManagementKey = z.infer<typeof shopManagementKeySchema>;
+
+type ShopManagementKeyPublic = z.infer<typeof shopManagementKeyPublicSchema>;
+
+const toShopManagementKeyPublic = (key: ShopManagementKey): ShopManagementKeyPublic => ({
+  id: key.id,
+  tenantId: key.tenantId,
+  name: key.name,
+  scopes: key.scopes,
+  mode: key.mode,
+  issuedByUserId: key.issuedByUserId,
+  createdAt: key.createdAt,
+  expiresAt: key.expiresAt,
+  revokedAt: key.revokedAt,
+});
 
 const createShopManagementKeyInputSchema = z.object({
   name: z.string().trim().min(1).max(120),

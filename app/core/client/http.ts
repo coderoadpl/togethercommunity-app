@@ -558,7 +558,8 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
     });
   } catch (cause) {
     if (redirectRefused !== null && isRedirectFailure(cause)) return err(internal(redirectRefused));
-    return err(failedAt('network', internal(raw?.redactErrors === true ? 'Operator request failed' : `Network error calling ${path}: ${String(cause)}`)));
+    return err(failedAt('network', internal(raw?.redactErrors === true || raw?.redactResponseErrors === true
+      ? 'Operator request failed' : `Network error calling ${path}: ${String(cause)}`)));
   }
 
   if (redirectRefused !== null && (response.redirected || response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400))) {
@@ -707,15 +708,15 @@ export const createApiClient = (options: ApiClientOptions) => ({
   configureOrganizationStripe: (input: { organizationId: string } & OrganizationStripeConfigureInput, signal?: AbortSignal) =>
     request(options, API_ROUTES.organizationStripeConfigure.method,
       API_ROUTES.organizationStripeConfigure.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
-      organizationStripeConfigureOutputSchema, { mode: input.mode, restrictedKey: input.restrictedKey }, signal, { headers: {}, redactErrors: true, redactResponseErrors: true }),
+      organizationStripeConfigureOutputSchema, { mode: input.mode, restrictedKey: input.restrictedKey }, signal, { headers: {}, redactResponseErrors: true }),
   getOrganizationStripeStatus: (input: { organizationId: string }, signal?: AbortSignal) =>
     request(options, API_ROUTES.organizationStripeStatus.method,
       API_ROUTES.organizationStripeStatus.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
-      organizationStripeStatusSchema, undefined, signal, { headers: {}, redactErrors: true, redactResponseErrors: true }),
+      organizationStripeStatusSchema, undefined, signal, { headers: {}, redactResponseErrors: true }),
   removeOrganizationStripeMode: (input: { organizationId: string; mode: StripeMode }, signal?: AbortSignal) =>
     request(options, API_ROUTES.organizationStripeRemove.method,
       API_ROUTES.organizationStripeRemove.path.replace(':organizationId', encodeURIComponent(input.organizationId)).replace(':mode', encodeURIComponent(input.mode)),
-      organizationStripeRemoveOutputSchema, undefined, signal, { headers: {}, redactErrors: true, redactResponseErrors: true }),
+      organizationStripeRemoveOutputSchema, undefined, signal, { headers: {}, redactResponseErrors: true }),
   listOrganizationSecrets: (input: { organizationId: string }, signal?: AbortSignal) =>
     request(options, API_ROUTES.organizationSecrets.method,
       API_ROUTES.organizationSecrets.path.replace(':organizationId', encodeURIComponent(input.organizationId)),

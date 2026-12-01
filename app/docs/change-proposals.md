@@ -378,7 +378,7 @@ Rolling back to `a4a2e295`, the release before this one, which holds the
 readers described under Values this release does not know, above, the sender
 proposal, the atomic course writes and the course structure reads, and the one
 its rollback test checks: migration
-`0179_shop_courses_write_scope` widens the scope check of
+`0182_shop_courses_write_scope` widens the scope check of
 `shop_management_keys` with `shop:courses:write`, adds a check that refuses
 that scope on a direct-mode row, requires `shop:courses:read` beside it on a
 propose-mode row, and widens `change_proposals_target_kind_check` with

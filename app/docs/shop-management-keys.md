@@ -2365,7 +2365,7 @@ release before this one included, reads them this way.
 A retreat from this release to `a4a2e295`, the release before it, which holds
 the readers of [Unknown scopes](#unknown-scopes), the sender proposal, the
 atomic course writes and the course structure reads, needs no data step. Migration
-`0179_shop_courses_write_scope` replaces the check
+`0182_shop_courses_write_scope` replaces the check
 `shop_management_keys_scopes_check` with one whose list also holds
 `shop:courses:write`, adds `shop_management_keys_direct_courses_write_check`
 (a direct-mode row may not hold that scope), replaces

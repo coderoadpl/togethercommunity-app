@@ -750,15 +750,17 @@ automatic retry of an older event was still due at that check; Stripe's
 event list goes back 30 days. For every recorded and every listed event,
 confirm that the application reflects it: not only a payment, but also a
 refund, a dispute or a subscription change. Resend each event that the
-application does not reflect to the new endpoint, checkout session events
-first, with
+application does not reflect to the new endpoint with
 `stripe events resend <event_id> --webhook-endpoint=<endpoint_id>`, which
 works up to 30 days after the event was created, and confirm that the
-delivery succeeded. If it failed, remove the cause when that is appropriate
-and resend the event within the same 30 days; an event answered
-`404 Not found` because its workspace is inactive is resent only if that
-workspace becomes active again within those 30 days. `<endpoint_id>` is the
-id in Stripe of the endpoint that the replacement registered for this
+delivery succeeded. Resend the events of one order or subscription in
+order: its checkout session events first, then the others in the order in
+which Stripe created them, each only after the one before it is reflected
+or closed as described below. If a delivery failed, remove the cause when
+that is appropriate and resend the event within the same 30 days; an event
+answered `404 Not found` because its workspace is inactive is resent only
+if that workspace becomes active again within those 30 days. `<endpoint_id>`
+is the id in Stripe of the endpoint that the replacement registered for this
 installation's `/api/webhooks/stripe-organization/:organizationId` address
 (with `?mode=test` for test), not the id of the old endpoint; this
 application's API and CLI do not return endpoint ids.
@@ -767,22 +769,23 @@ to this organization and inherits this mode's payment group. An event with a
 workspace id in the metadata of its object or of any object nested in it
 belongs to that workspace; an event without one, such as a dispute, belongs
 to a workspace that stores its subscription, customer, invoice, payment,
-charge or checkout session. A payment taken by another system on the same
-Stripe account may be left out when neither applies to it. When it is unclear
-whether an event that the application does not reflect may be left out,
-resend it: an event that resolves to no eligible workspace receives `200`
-with `processed: false` and writes nothing for a workspace.
+charge or checkout session, or that will store one of them once another
+recorded or listed event is applied. A payment taken by another system on
+the same Stripe account may be left out when neither applies to it. When it
+is unclear whether an event that the application does not reflect may be
+left out, resend it: an event that resolves to no eligible workspace
+receives `200` with `processed: false` and writes nothing for a workspace.
 A successful delivery confirms receipt, not that the event was applied: an
-invoice, refund, dispute or subscription event delivered before the checkout
+invoice, refund, dispute or subscription event delivered before the event
 that creates its order or subscription can also receive `200` with
-`processed: false` without being applied. Once the application reflects the
-resent checkout session events, resend every other event that it still does
-not reflect. Close an event only when the application reflects it, or when
-its delivery succeeded, no earlier event of the same order or subscription
-is outstanding, and the rules for the organization webhook below explain why
-the webhook acts on nothing for it. Keep the id of every other event,
-including one that could not be delivered within its 30 days, as outstanding
-for manual reconciliation, and do not count it as applied.
+`processed: false` without being applied. Close an event only when the
+application reflects it, or when its delivery succeeded after every event
+that the resend order above places before it was reflected or closed, and
+the rules for the organization webhook below explain why the webhook acts on
+nothing for it. Keep the id of every other event, including one that could
+not be delivered within its 30 days and one that was not resent because an
+event before it is outstanding, as outstanding for manual reconciliation,
+and do not count it as applied.
 This guide gives no way to deliver an event of the previous account once the
 key is replaced with one from another Stripe account. Replace the key with
 one from another account only when no further event of the previous account

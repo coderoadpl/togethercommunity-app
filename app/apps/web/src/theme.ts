@@ -3361,6 +3361,15 @@ export const TenantListItemText = styled(ListItemText)({
 export const WrapAnywhereText = styled(Typography)<AsElement>({ overflowWrap: 'anywhere' });
 export const PreLineText = styled(Typography)<AsElement>({ whiteSpace: 'pre-line', overflowWrap: 'anywhere' });
 export const PreWrapText = styled(Typography)<AsElement>({ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' });
+export const ProposedSourceText = styled(Typography)<AsElement>(({ theme }) => ({
+  margin: 0,
+  padding: '0.5rem',
+  fontFamily: FONT_MONO,
+  fontSize: '0.8125rem',
+  whiteSpace: 'pre-wrap',
+  overflowWrap: 'anywhere',
+  backgroundColor: theme.palette.action.hover,
+}));
 
 export const PanelNavItem = styled(ListItemButton)(({ theme }) => ({
   borderRadius: theme.shape.borderRadius,

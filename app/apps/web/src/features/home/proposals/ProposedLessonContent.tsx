@@ -1,4 +1,4 @@
-import { Box, Stack } from '@mui/material';
+import { Stack } from '@mui/material';
 
 import {
   lessonContentReview,
@@ -10,7 +10,7 @@ import {
 } from '#core/domain/index.js';
 
 import { useTranslations } from '../../../i18n/index.js';
-import { Eyebrow, PreWrapText, WrapAnywhereText } from '../../../theme.js';
+import { Eyebrow, PreWrapText, ProposedSourceText, WrapAnywhereText } from '../../../theme.js';
 import { FieldDiffList } from '../FieldDiff.js';
 import { lessonContentSentenceText } from './lesson-content-message.js';
 import { Isolated } from './proposal-text.js';
@@ -50,9 +50,9 @@ const Entry = ({ entry, position }: { entry: LessonContentEntryView; position: n
       <WrapAnywhereText component="p" variant="body2">{t.courseContentNew({ position, kind: t.courseContentKind[block.kind] })}</WrapAnywhereText>
       {block.kind === 'html' ? (
         <>
-          <Box component="pre" sx={{ m: 0, p: '0.5rem', fontFamily: 'monospace', fontSize: '0.8rem', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', bgcolor: 'action.hover' }} data-testid="proposal-lesson-content-source">
+          <ProposedSourceText component="pre" data-testid="proposal-lesson-content-source">
             {block.lines.join('\n')}
-          </Box>
+          </ProposedSourceText>
           {block.hrefs.length === 0 ? null : (
             <>
               <WrapAnywhereText component="p" variant="body2">{t.courseContentLinks}</WrapAnywhereText>

@@ -110,6 +110,7 @@ beforeAll(async () => {
     { ...base, id: 'coupon-b', tenantId: 'akademia', code: 'spring sale 50%!' },
     { ...base, id: 'coupon-a', tenantId: 'akademia', code: 'B', kind: 'amount', value: 500, currency: 'EUR', scope: { kind: 'products', productIds: Array.from({ length: 60 }, (_, index) => `product-${String(index)}`) } },
     { ...base, id: 'coupon-c', tenantId: 'akademia', code: 'C', createdAt: '2026-11-01T01:00:00+01:00' },
+    { ...base, id: 'coupon-b-archived', tenantId: 'akademia', code: 'OLD-B', status: 'archived' },
     { ...base, id: 'coupon-broken', tenantId: 'studio', code: 'BROKEN', createdAt: '2026-11-02T00:00:00Z' },
   ]);
   await db.execute(`update coupons set scope = '${JSON.stringify({ kind: 'products', productIds: ['product-1'], label: 'legacy-scope-sentinel' })}'::jsonb where id = 'coupon-b'`);
@@ -156,6 +157,7 @@ describe('coupon reads for a shop management key', () => {
     expect(page.coupons.map((coupon) => [coupon.id, coupon.code, coupon.scope])).toEqual([
       ['coupon-a', 'B', { kind: 'products', productIds: Array.from({ length: 60 }, (_, index) => `product-${String(index)}`) }],
       ['coupon-b', 'spring sale 50%!', { kind: 'products', productIds: ['product-1'] }],
+      ['coupon-b-archived', 'OLD-B', { kind: 'all' }],
       ['coupon-c', 'C', { kind: 'all' }],
     ]);
     expect(page.coupons[0]).toMatchObject({ kind: 'amount', currency: 'EUR', startsAt: null, endsAt: null, maxRedemptions: null, maxRedemptionsPerMember: null });
@@ -163,7 +165,7 @@ describe('coupon reads for a shop management key', () => {
   });
 
   it('page deterministically by creation instant and id when sort keys are equal', async () => {
-    expect(await walk('akademia', 'akademia')).toEqual(['coupon-a', 'coupon-b', 'coupon-c']);
+    expect(await walk('akademia', 'akademia')).toEqual(['coupon-a', 'coupon-b', 'coupon-b-archived', 'coupon-c']);
   });
 
   it('bind the status filter in the query and in its cursor, and continue after a position edited by hand inside the same binding', async () => {

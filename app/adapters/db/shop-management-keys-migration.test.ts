@@ -60,6 +60,7 @@ let migrationsBeforeCourseWrites: string;
 let migrationsBeforeStructureTargets: string;
 let migrationsBeforeCouponScopes: string;
 let checksBeforeCouponScopes: Array<{ table: string; conname: string; definition: string }> = [];
+let targetKindValidatedBeforeCouponScopes: unknown[] = [];
 let proposalsBeforeCouponScopes: unknown[] = [];
 let keyIdsBeforeCouponScopes: string[] = [];
 let keysBeforeCouponScopes: unknown[] = [];
@@ -232,6 +233,9 @@ beforeAll(async () => {
   proposalsBeforeStructureTargets = await storedProposals();
   await runMigrations({ connectionString: testUrl, migrationsFolder: migrationsBeforeCouponScopes });
   checksBeforeCouponScopes = await checksOfBothTables();
+  targetKindValidatedBeforeCouponScopes = (await pool.query<{ validated: boolean }>(
+    `select convalidated as validated from pg_constraint where conname = 'change_proposals_target_kind_check'`,
+  )).rows;
   proposalsBeforeCouponScopes = await storedProposals();
   keyIdsBeforeCouponScopes = (await pool.query<{ id: string }>('select id from shop_management_keys')).rows.map((row) => row.id);
   keysBeforeCouponScopes = await storedKeys(keyIdsBeforeCouponScopes);
@@ -835,6 +839,7 @@ describe('lesson and module target kind migration', () => {
       .map((match) => match[1]);
     expect(kinds(checksBeforeStructureTargets)).toEqual(['product', 'price', 'sales-link', 'settings', 'course']);
     expect(kinds(after)).toEqual([...kinds(checksBeforeStructureTargets), 'lesson', 'module']);
+    expect(targetKindValidatedBeforeCouponScopes).toEqual([{ validated: true }]);
   });
 
   it('keeps every stored proposal exactly as it was', () => {

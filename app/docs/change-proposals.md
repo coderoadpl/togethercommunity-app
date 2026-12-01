@@ -4326,7 +4326,8 @@ product no longer exists, or when the stored effect differs from the run.
 An approval does not check the window again. Every review that states an end
 says "If this is approved at or after *end*, the code never works.", and every
 review that states an end or a use limit says once that a payment page opened
-before then can still be paid with the discount.
+before the end, before a limit is reached, or before both, can still be paid
+with the discount.
 
 **Locks.** A dry run and an approval take the named products in id order with
 a shared lock, so a live write of those products waits until the transaction
@@ -4369,8 +4370,8 @@ checks on new checkouts against recorded uses (the per-buyer one by the
 buyer's email address), and, when either limit is set, that a refund gives no
 use back and, for a subscription discount on every invoice, that renewals keep
 the discount and are not counted against the limits. When an end or a limit
-is set, one sentence says that a payment page opened before then can still be
-paid with the discount. A warning says when an order can be completed without
+is set, one sentence says that a payment page opened before the end, before a
+limit is reached, or before both, can still be paid with the discount. A warning says when an order can be completed without
 payment. The owner panel titles the card "New coupon" and states the same
 sentences in English or Polish, warnings in a warning box above the list; it
 shows every instant in the viewer's time zone, then in brackets the zone's

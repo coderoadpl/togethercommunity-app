@@ -570,6 +570,13 @@ const catalogRepositoriesOver = (
         return { kind: 'created', coupon: structuredClone(coupon) };
       },
       findById: async (tenantId, id) => structuredClone(state.coupons.find((coupon) => coupon.tenantId === tenantId && coupon.id === id) ?? null),
+      archive: async (tenantId, id, event) => {
+        const found = state.coupons.find((coupon) => coupon.tenantId === tenantId && coupon.id === id && coupon.status === 'active');
+        if (found === undefined) return null;
+        found.status = 'archived';
+        state.couponEvents.push({ ...event, tenantId });
+        return structuredClone(found);
+      },
     },
     shipxSender: {
       read: async (tenantId) => storedShipxSenderOf(state.shipxSenders.find((entry) => entry.tenantId === tenantId)?.stored),

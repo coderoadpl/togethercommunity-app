@@ -48,6 +48,7 @@ const CHANGE_PROPOSAL_OPERATION_DEFINITIONS = [
   { operation: 'lesson.update', family: 'courses', targetKind: 'lesson' },
   { operation: 'module.update', family: 'courses', targetKind: 'module' },
   { operation: 'coupon.create', family: 'coupons', targetKind: 'coupon' },
+  { operation: 'coupon.archive', family: 'coupons', targetKind: 'coupon' },
 ] as const satisfies readonly ChangeProposalOperationDefinition[];
 
 const CHANGE_PROPOSAL_FILE_OPERATION_DEFINITIONS = [

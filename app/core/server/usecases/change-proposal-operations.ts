@@ -13,6 +13,7 @@ import {
   codeUnitOrder,
   COUPON_PROPOSAL_CODE_TAKEN,
   couponCreateFieldsOf,
+  couponEventSchema,
   couponProposalWindowRefusal,
   comparableAccessList,
   computeCourseModuleName,
@@ -31,6 +32,7 @@ import {
   type ChangeProposalReferencePath,
   type ChangeProposalTarget,
   type Coupon,
+  type CouponArchiveProposalInput,
   type CouponCreateProposalInput,
   type CourseIdProposalInput,
   type CourseUpdateProposalInput,
@@ -777,6 +779,34 @@ const createProposedCoupon = async (
   return err(proposer.stage === 'submission' ? validation(COUPON_PROPOSAL_CODE_TAKEN) : CHANGE_PROPOSAL_RUN_STALE);
 };
 
+const COUPON_ARCHIVE_INVALID = 'Invalid coupon archive';
+
+const COUPON_ARCHIVE_UNCHANGED = `${COUPON_ARCHIVE_INVALID}: it would change nothing the owner can see`;
+
+const COUPON_ARCHIVE_KEPT = ['code', 'appliesTo', 'recurringDuration'] as const satisfies readonly (keyof Coupon)[];
+
+const couponArchiveSnapshot = async (repositories: ChangeProposalRepositories, tenantId: string, input: CouponArchiveProposalInput): Promise<ChangeProposalSnapshot> => {
+  const coupon = await repositories.coupons.findById(tenantId, input.couponId);
+  return coupon === null
+    ? { exists: false }
+    : toSnapshot({ exists: true, status: coupon.status, ...Object.fromEntries(COUPON_ARCHIVE_KEPT.map((field) => [field, coupon[field]])) });
+};
+
+const archiveProposedCoupon = async (
+  ctx: Ctx,
+  input: CouponArchiveProposalInput,
+  scope: ChangeProposalTransactionScope,
+  deps: ChangeProposalRunDeps,
+  proposer: ChangeProposalProposer,
+): Promise<Result<string | null, AppError>> => {
+  const tenant = authorizeTenant(ctx, 'coupon:write');
+  if (!tenant.ok) return tenant;
+  const event = couponEventSchema.parse({ id: deps.ids.nextId(), tenantId: tenant.value, couponId: input.couponId, type: 'archived', occurredAt: deps.clock.nowIso() });
+  const archived = await scope.repositories.coupons.archive(tenant.value, input.couponId, event);
+  if (archived !== null) return ok(archived.id);
+  return err(proposer.stage === 'submission' ? validation(COUPON_ARCHIVE_UNCHANGED) : CHANGE_PROPOSAL_RUN_STALE);
+};
+
 const entry = <I>(operation: RegisteredChangeProposalOperation, definition: ChangeProposalOperationDefinition<I>): ChangeProposalOperationEntry => ({
   capability: changeProposalSubmitCapability(operation),
   invalidInputMessage: definition.invalidInputMessage,
@@ -1043,5 +1073,16 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     submissionRefusal: (input, now) => couponProposalWindowRefusal(input, now),
     snapshotRefusal: couponScopeRefusal,
     run: createProposedCoupon,
+  }),
+  'coupon.archive': entry('coupon.archive', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['coupon.archive'],
+    invalidInputMessage: COUPON_ARCHIVE_INVALID,
+    target: (input) => ({ kind: 'coupon', id: input.couponId }),
+    snapshot: couponArchiveSnapshot,
+    refusesEmptyEffect: true,
+    missingTarget: () => notFound('Coupon not found'),
+    effect: courseReachEffect(['status'], COUPON_ARCHIVE_KEPT),
+    snapshotRefusal: (_input, before) => before['status'] === 'active' ? null : validation(COUPON_ARCHIVE_UNCHANGED),
+    run: archiveProposedCoupon,
   }),
 };

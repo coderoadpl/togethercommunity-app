@@ -5,13 +5,17 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { createContentHash } from '#adapters/crypto/content-hash.js';
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
 import { createTenantSecretResolver } from '#adapters/crypto/tenant-secret-resolver.js';
-import { COUPON_PROPOSAL_CODE_TAKEN, type Identity, type ShopManagementKey } from '#core/domain/index.js';
+import { COUPON_PROPOSAL_CODE_TAKEN, couponCreateInputSchema, type Identity, type ShopManagementKey } from '#core/domain/index.js';
 import {
   approveChangeProposal,
+  archiveCoupon,
+  createCoupon,
   listChangeProposals,
   shopManagementKeyCapabilities,
   submitChangeProposal,
   updateProduct,
+  type ChangeProposalTransaction,
+  type ChangeProposalTransactionScope,
   type Ctx,
   type StorageProvider,
 } from '#core/server/index.js';
@@ -26,7 +30,7 @@ import {
   createChangeProposalTargetLabelReader,
 } from './change-proposals.js';
 import type { Db } from './client.js';
-import { createCouponRedemptionRepository } from './coupon-repositories.js';
+import { createCouponRedemptionRepository, createCouponRepository } from './coupon-repositories.js';
 import { createKeyDownloadFileRepository } from './key-download-files.js';
 import { createProductRepository, createTenantSecretRepository } from './repositories.js';
 import {
@@ -158,10 +162,10 @@ const untilLockWaiters = async (observer: pg.Client, count: number): Promise<voi
 const INSERT_LIVE_COUPON = `insert into coupons (id, tenant_id, code, kind, value, scope, applies_to, created_at)
   values ($1, $2, $3, 'percent', 5, '{"kind":"all"}'::jsonb, 'one_time', $4)`;
 
-const insertLiveCoupon = async (code: string, id = 'coupon-live') => {
+const insertLiveCoupon = async (code: string, id = 'coupon-live', tenantId = TENANT) => {
   const writer = await connectedClient();
   try {
-    await writer.query(INSERT_LIVE_COUPON, [id, TENANT, code, NOW]);
+    await writer.query(INSERT_LIVE_COUPON, [id, tenantId, code, NOW]);
   } finally {
     await writer.end();
   }
@@ -183,9 +187,9 @@ const holding = async <T>(statement: string, values: unknown[], work: (observer:
 
 const ADVISORY_TRANSACTION_LOCK = 'select pg_advisory_xact_lock(hashtextextended($1, 0))';
 
-const claimOnOtherCoupon = (couponId: string, productId: string) => database.db.transaction(async (tx) => {
+const claimOnOtherCoupon = (couponId: string, productId: string, pause = async (): Promise<void> => undefined) => database.db.transaction(async (tx) => {
   await tx.execute(sql`set local lock_timeout = '10s'`);
-  return createCouponRedemptionRepository(tx).createOrderAndClaim(TENANT, {
+  const claimed = await createCouponRedemptionRepository(tx).createOrderAndClaim(TENANT, {
     order: {
       mode: 'live', id: 'order-other', tenantId: TENANT, memberId: BUYER, productId, priceId: null, kind: 'one_time', status: 'paid',
       amountCents: 950, currency: 'PLN', provider: 'stripe', providerObjectIds: { checkoutSession: 'provider-other' },
@@ -196,6 +200,8 @@ const claimOnOtherCoupon = (couponId: string, productId: string) => database.db.
     maxRedemptions: 5,
     maxRedemptionsPerMember: 1,
   });
+  await pause();
+  return claimed;
 });
 
 const staffProductEdit = (productId: string, code: string) => database.db.transaction(async (tx) => {
@@ -450,5 +456,145 @@ describe('the scope products of a coupon proposal', () => {
       expect.objectContaining({ ok: true, value: expect.objectContaining({ status: 'applied' }) }),
     ]);
     expect((await liveCoupons()).map((coupon) => coupon.code)).toEqual(['SAVE-50', 'SAVE-60']);
+  }, 30_000);
+});
+
+describe('a coupon archive proposal over the database', () => {
+  const OTHER_TENANT = 't-coupon-other';
+  const LOCK_COUPON = 'select id from coupons where tenant_id = $1 and id = $2 for update';
+  const applied = { ok: true, value: { status: 'applied', appliedResourceId: 'coupon-live' } };
+
+  const proposeArchive = (lockWait: { lockWaitMs?: number } = {}, couponId = 'coupon-live') =>
+    submitChangeProposal(keyCtx, { operation: 'coupon.archive', input: { couponId } }, deps(lockWait));
+
+  const submittedArchive = async (): Promise<string> => {
+    const result = await proposeArchive();
+    if (!result.ok) throw new Error(result.error.message);
+    return result.value.id;
+  };
+
+  const couponRow = (tenantId: string, id: string) =>
+    database.db.select().from(coupons).where(and(eq(coupons.tenantId, tenantId), eq(coupons.id, id)));
+
+  const couponEventsOf = (tenantId: string, couponId: string) => database.db
+    .select({ tenantId: couponEvents.tenantId, couponId: couponEvents.couponId, type: couponEvents.type })
+    .from(couponEvents).where(and(eq(couponEvents.tenantId, tenantId), eq(couponEvents.couponId, couponId)));
+
+  const redemptionsOf = (tenantId: string, couponId: string) => database.db
+    .select({ tenantId: couponRedemptions.tenantId, id: couponRedemptions.id })
+    .from(couponRedemptions).where(and(eq(couponRedemptions.tenantId, tenantId), eq(couponRedemptions.couponId, couponId)));
+
+  const latch = () => {
+    let arrive = (): void => undefined;
+    let release = (): void => undefined;
+    const arrived = new Promise<void>((resolve) => { arrive = () => resolve(); });
+    const released = new Promise<void>((resolve) => { release = () => resolve(); });
+    return { arrived, release: () => release(), pause: async () => { arrive(); await released; } };
+  };
+
+  const pausingArchive = (pause: () => Promise<void>) => {
+    const real = deps(waiting);
+    const pausing = (scope: ChangeProposalTransactionScope): ChangeProposalTransactionScope => ({
+      ...scope,
+      repositories: {
+        ...scope.repositories,
+        coupons: {
+          ...scope.repositories.coupons,
+          archive: async (tenantId, couponId, event) => {
+            await pause();
+            return scope.repositories.coupons.archive(tenantId, couponId, event);
+          },
+        },
+      },
+      savepoint: (operation) => scope.savepoint((nested) => operation(pausing(nested))),
+    });
+    const transaction = real.changeProposalTransaction;
+    const paused: ChangeProposalTransaction = { ...transaction, run: (tenantId, operation, options) => transaction.run(tenantId, (scope) => operation(pausing(scope)), options) };
+    return { ...real, changeProposalTransaction: paused };
+  };
+
+  beforeEach(async () => {
+    await insertLiveCoupon('SPRING10');
+    await database.db.update(coupons).set({ stripeCouponId: 'stripe-coupon-1', stripePromotionCodeId: 'stripe-promo-1' })
+      .where(and(eq(coupons.tenantId, TENANT), eq(coupons.id, 'coupon-live')));
+    await database.db.insert(tenants).values({ id: OTHER_TENANT, slug: 'studio', name: 'Studio', createdAt: NOW }).onConflictDoNothing();
+    await insertLiveCoupon('SPRING10', 'coupon-neighbour', OTHER_TENANT);
+  });
+
+  it('changes only the status of the coupon of its own workspace on approval, with one archived event and no use', async () => {
+    const [before] = await couponRow(TENANT, 'coupon-live');
+    const neighbour = await couponRow(OTHER_TENANT, 'coupon-neighbour');
+    const id = await submittedArchive();
+    expect(await couponRow(TENANT, 'coupon-live')).toEqual([before]);
+
+    expect(await approve(id)).toMatchObject(applied);
+
+    expect(await couponRow(TENANT, 'coupon-live')).toEqual([{ ...before, status: 'archived' }]);
+    expect(await couponRow(OTHER_TENANT, 'coupon-neighbour')).toEqual(neighbour);
+    expect(await couponEventsOf(TENANT, 'coupon-live')).toEqual([{ tenantId: TENANT, couponId: 'coupon-live', type: 'archived' }]);
+    expect(await couponEventsOf(OTHER_TENANT, 'coupon-neighbour')).toEqual([]);
+    expect(await redemptionsOf(TENANT, 'coupon-live')).toEqual([]);
+  });
+
+  it('closes as stale once staff archived the coupon first, then refuses a new archive, and the code stays taken', async () => {
+    const id = await submittedArchive();
+    const staff = { coupons: createCouponRepository(database.db), ids: { nextId: () => `staff-${String(++sequence)}` }, clock: { nowIso: () => NOW } };
+    expect(await archiveCoupon(ownerSession, { id: 'coupon-live' }, staff)).toMatchObject({ ok: true });
+
+    expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'stale', appliedResourceId: null } });
+    expect(await couponEventsOf(TENANT, 'coupon-live')).toEqual([{ tenantId: TENANT, couponId: 'coupon-live', type: 'archived' }]);
+    expect(await proposeArchive()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid coupon archive: it would change nothing the owner can see' } });
+    expect(await proposeArchive({}, 'coupon-neighbour')).toMatchObject({ ok: false, error: { code: 'not_found', message: 'Coupon not found' } });
+    expect(await createCoupon(ownerSession, couponCreateInputSchema.parse({ code: 'spring10', kind: 'percent', value: 5, scope: { kind: 'all' }, appliesTo: 'one_time' }), staff))
+      .toMatchObject({ ok: false, error: { code: 'validation', message: 'A coupon with this code already exists' } });
+    expect(await propose(PERCENT)).toMatchObject({ ok: false, error: { code: 'validation', message: COUPON_PROPOSAL_CODE_TAKEN } });
+    expect(Object.keys(createCouponRepository(database.db)).sort()).toEqual(['archive', 'cacheStripeIds', 'create', 'findByCode', 'findById']);
+    expect((await couponRow(TENANT, 'coupon-live')).map((row) => row.status)).toEqual(['archived']);
+  });
+
+  it('answers busy at submission and keeps the proposal pending at approval while the coupon is held past the bound', async () => {
+    expect(await holding(LOCK_COUPON, [TENANT, 'coupon-live'], () => proposeArchive(brief))).toMatchObject(busy);
+    expect(await database.db.select().from(changeProposals).where(eq(changeProposals.tenantId, TENANT))).toEqual([]);
+
+    const id = await submittedArchive();
+    expect(await holding(LOCK_COUPON, [TENANT, 'coupon-live'], () => approve(id, brief))).toMatchObject(busy);
+    expect(await statusOf(id)).toBe('pending');
+    expect((await couponRow(TENANT, 'coupon-live')).map((row) => row.status)).toEqual(['active']);
+    expect(await couponEventsOf(TENANT, 'coupon-live')).toEqual([]);
+  }, 30_000);
+
+  it.each([
+    ['a claim holds the coupon first', 'claim'],
+    ['the approval holds the coupon first', 'approval'],
+  ])('lets both finish without a deadlock when %s, archiving the coupon and keeping the use the claim recorded', async (_label, first) => {
+    const id = await submittedArchive();
+    const observer = await connectedClient();
+    const gate = latch();
+    try {
+      const outcome = first === 'claim'
+        ? await (async () => {
+          const claim = claimOnOtherCoupon('coupon-live', 'mug', gate.pause);
+          await gate.arrived;
+          const approval = approve(id, waiting);
+          await untilLockWaiters(observer, 1);
+          gate.release();
+          return { claimed: await claim, approved: await approval };
+        })()
+        : await (async () => {
+          const approval = approveChangeProposal(ownerSession, { id }, pausingArchive(gate.pause));
+          await gate.arrived;
+          const claim = claimOnOtherCoupon('coupon-live', 'mug');
+          await untilLockWaiters(observer, 1);
+          gate.release();
+          return { approved: await approval, claimed: await claim };
+        })();
+      expect(outcome).toMatchObject({ claimed: true, approved: applied });
+    } finally {
+      gate.release();
+      await observer.end();
+    }
+    expect((await couponRow(TENANT, 'coupon-live')).map((row) => row.status)).toEqual(['archived']);
+    expect(await couponEventsOf(TENANT, 'coupon-live')).toEqual([{ tenantId: TENANT, couponId: 'coupon-live', type: 'archived' }]);
+    expect(await redemptionsOf(TENANT, 'coupon-live')).toEqual([{ tenantId: TENANT, id: 'redemption-other' }]);
   }, 30_000);
 });

@@ -7,6 +7,7 @@ import {
   COUPON_PROPOSAL_CODE_TAKEN,
   couponCreateFieldsOf,
   couponCreateProposalInputSchema,
+  isCouponProposalOperation,
   ok,
   type AppError,
   type ChangeProposal,
@@ -52,9 +53,9 @@ const identity = (overrides: Partial<Identity> = {}): Identity => ({
 
 const ownerSession: Ctx = { identity: identity() };
 
-const keyCtx = (apiKeyId = KEY_ID): Ctx => ({
+const keyCtx = (apiKeyId = KEY_ID, scopes = SCOPES): Ctx => ({
   identity: identity({ userId: ISSUER, email: 'issuer@example.test' }),
-  capabilities: shopManagementKeyCapabilities({ scopes: SCOPES, mode: 'propose' }),
+  capabilities: shopManagementKeyCapabilities({ scopes, mode: 'propose' }),
   machineActor: { kind: 'shop_management_key', apiKeyId, mode: 'propose' },
 });
 
@@ -126,8 +127,33 @@ const harness = () => {
     clock: { nowIso: () => NOW },
   };
   const propose = (input: unknown, apiKeyId = KEY_ID) => submitChangeProposal(keyCtx(apiKeyId), { operation: 'coupon.create', input }, deps);
+  const archive = (input: unknown, ctx = keyCtx()) => submitChangeProposal(ctx, { operation: 'coupon.archive', input }, deps);
   const approve = async (id: string) => unwrap(await approveChangeProposal(ownerSession, { id }, deps));
-  return { state, store, deps, propose, approve };
+  return { state, store, deps, propose, archive, approve };
+};
+
+type CouponOperation = 'coupon.create' | 'coupon.archive';
+
+const proposeCouponOperation = async (h: ReturnType<typeof harness>, operation: CouponOperation): Promise<void> => {
+  if (operation === 'coupon.create') {
+    unwrap(await h.propose(PERCENT));
+    return;
+  }
+  const { coupon } = liveCoupon('LIVE5');
+  h.state.coupons.push(coupon);
+  unwrap(await h.archive({ couponId: coupon.id }));
+};
+
+const COUPON_INPUTS: Record<CouponOperation, unknown> = { 'coupon.create': PERCENT, 'coupon.archive': { couponId: 'coupon-live-LIVE5' } };
+
+const archiveWriting = (h: ReturnType<typeof harness>, write: CouponProposalRepository['archive']): void => {
+  const writing = (scope: ChangeProposalTransactionScope): ChangeProposalTransactionScope => ({
+    ...scope,
+    repositories: { ...scope.repositories, coupons: { ...scope.repositories.coupons, archive: write } },
+    savepoint: (operation) => scope.savepoint((nested) => operation(writing(nested))),
+  });
+  const transaction = h.deps.changeProposalTransaction;
+  h.deps.changeProposalTransaction = { ...transaction, run: (tenantId, operation, options) => transaction.run(tenantId, (scope) => operation(writing(scope)), options) };
 };
 
 const readingScopeOnce = (h: ReturnType<typeof harness>, firstRead: (found: string[]) => string[]): number[] => {
@@ -201,14 +227,14 @@ const lessonRename = (proposal: ChangeProposal): ChangeProposal => ({
   target: { kind: 'lesson', id: 'lesson-glaze' }, effect: { name: { before: 'Glazing', after: 'Glazing two' } },
 });
 
-const groupHoldingCoupon = async (h: ReturnType<typeof harness>, rename = courseRename): Promise<string> => {
+const groupHoldingCoupon = async (h: ReturnType<typeof harness>, rename = courseRename, operation: CouponOperation = 'coupon.create'): Promise<string> => {
   h.state.courses.push({
     id: 'course-glaze', tenantId: TENANT, name: 'Glaze', description: '', imageUrl: null, salesUrl: null, moduleOrder: [],
     publiclyVisible: false, archivedAt: null, legacyId: null, createdAt: '2026-01-01T00:00:00.000Z',
   });
   h.state.lessons.push({ id: 'lesson-glaze', tenantId: TENANT, name: 'Glazing', isPreview: false, contents: [], legacyId: null, createdAt: '2026-01-01T00:00:00.000Z' });
   const groupId = unwrap(await createChangeProposalGroup(keyCtx(), { title: 'Spring' }, h.deps)).id;
-  unwrap(await h.propose(PERCENT));
+  await proposeCouponOperation(h, operation);
   const [coupon] = h.store.proposals;
   if (coupon === undefined) throw new Error('No stored coupon proposal');
   h.store.proposals.splice(0, 1, { ...rename(coupon), id: 'grouped-rename', groupId, groupPosition: 1 }, { ...coupon, groupId, groupPosition: 2 });
@@ -221,7 +247,7 @@ const outerReadWithoutCoupon = (h: ReturnType<typeof harness>): void => {
     ...groups,
     findById: async (tenantId, id) => {
       const found = await groups.findById(tenantId, id);
-      return found === null ? null : { ...found, items: found.items.map((item) => item.operation === 'coupon.create' ? courseRename(item) : item) };
+      return found === null ? null : { ...found, items: found.items.map((item) => isCouponProposalOperation(item.operation) ? courseRename(item) : item) };
     },
   };
 };
@@ -329,6 +355,94 @@ describe('proposing a coupon', () => {
   });
 });
 
+describe('proposing to archive a coupon', () => {
+  const ARCHIVE_UNCHANGED = 'Invalid coupon archive: it would change nothing the owner can see';
+  const MINIMAL_SCOPES: ShopManagementScope[] = ['shop:catalog:read', 'shop:coupons:read', 'shop:coupons:write'];
+
+  const withLiveCoupons = () => {
+    const h = harness();
+    const target = { ...liveCoupon('SPRING10').coupon, stripeCouponId: 'stripe-coupon-1', stripePromotionCodeId: 'stripe-promo-1' };
+    const neighbour = { ...liveCoupon('SPRING10').coupon, id: 'coupon-neighbour', tenantId: NEIGHBOUR };
+    h.state.coupons.push(target, neighbour);
+    return { h, target, neighbour };
+  };
+
+  it('stores the archive with nothing live and on approval changes only the status, with one archived event', async () => {
+    const { h, target, neighbour } = withLiveCoupons();
+
+    const receipt = unwrap(await h.archive({ couponId: target.id }, keyCtx(KEY_ID, MINIMAL_SCOPES)));
+
+    expect(Object.keys(receipt).sort()).toEqual(RECEIPT_KEYS);
+    expect(receipt).toMatchObject({ status: 'pending', operation: 'coupon.archive', target: { kind: 'coupon', id: target.id } });
+    expect(h.store.proposals[0]?.effect).toEqual({
+      status: { before: 'active', after: 'archived' },
+      code: { before: 'SPRING10', after: 'SPRING10' },
+      appliesTo: { before: 'one_time', after: 'one_time' },
+      recurringDuration: { before: 'first_invoice', after: 'first_invoice' },
+    });
+    expect(h.state.coupons).toEqual([target, neighbour]);
+    expect(h.state.couponEvents).toEqual([]);
+
+    expect(await h.approve(receipt.id)).toMatchObject({ status: 'applied', appliedResourceId: target.id });
+    expect(h.state.coupons).toEqual([{ ...target, status: 'archived' }, neighbour]);
+    expect(h.state.couponEvents).toEqual([{ id: expect.any(String), tenantId: TENANT, couponId: target.id, type: 'archived', occurredAt: NOW }]);
+  });
+
+  it.each([
+    ['a missing coupon', { couponId: 'coupon-missing' }, { code: 'not_found', message: 'Coupon not found' }],
+    ['a coupon of another workspace', { couponId: 'coupon-neighbour' }, { code: 'not_found', message: 'Coupon not found' }],
+    ['an archived coupon', { couponId: 'coupon-archived' }, { code: 'validation', message: ARCHIVE_UNCHANGED }],
+    ['an input with another field', { couponId: 'coupon-live-SPRING10', note: 'x' }, { code: 'validation', message: 'Invalid coupon archive' }],
+  ])('refuses %s at submission, storing and changing nothing', async (_label, input, error) => {
+    const { h } = withLiveCoupons();
+    h.state.coupons.push({ ...liveCoupon('OLD').coupon, id: 'coupon-archived', status: 'archived' });
+    const before = structuredClone(h.state.coupons);
+
+    expect(await h.archive(input)).toMatchObject({ ok: false, error });
+    expect(h.store.proposals).toEqual([]);
+    expect(h.state.coupons).toEqual(before);
+    expect(h.state.couponEvents).toEqual([]);
+  });
+
+  it.each([
+    ['staff archived it', (row: { status: string }) => { row.status = 'archived'; }],
+    ['its purchase kinds differ', (row: { appliesTo: string }) => { row.appliesTo = 'both'; }],
+    ['its subscription duration differs', (row: { recurringDuration: string }) => { row.recurringDuration = 'forever'; }],
+    ['its code differs', (row: { code: string }) => { row.code = 'SPRING11'; }],
+  ])('closes the archive as stale when %s after submission, writing nothing', async (_label, change) => {
+    const { h, target } = withLiveCoupons();
+    const receipt = unwrap(await h.archive({ couponId: target.id }));
+    const row = h.state.coupons.find((coupon) => coupon.tenantId === TENANT && coupon.id === target.id);
+    if (row === undefined) throw new Error('No live coupon');
+    change(row);
+    const before = structuredClone(h.state.coupons);
+
+    expect(await h.approve(receipt.id)).toMatchObject({ status: 'stale', appliedResourceId: null });
+    expect(h.state.coupons).toEqual(before);
+    expect(h.state.couponEvents).toEqual([]);
+  });
+
+  it('closes the archive as stale when the coupon is gone at approval', async () => {
+    const { h, target, neighbour } = withLiveCoupons();
+    const receipt = unwrap(await h.archive({ couponId: target.id }));
+    h.state.coupons = [neighbour];
+
+    expect(await h.approve(receipt.id)).toMatchObject({ status: 'stale', appliedResourceId: null });
+    expect(h.state.coupons).toEqual([neighbour]);
+    expect(h.state.couponEvents).toEqual([]);
+  });
+
+  it('closes the archive as stale whenever the archive write changes no row, whatever the effect compares to', async () => {
+    const { h, target, neighbour } = withLiveCoupons();
+    const receipt = unwrap(await h.archive({ couponId: target.id }));
+    archiveWriting(h, async () => null);
+
+    expect(await h.approve(receipt.id)).toMatchObject({ status: 'stale', appliedResourceId: null });
+    expect(h.state.coupons).toEqual([target, neighbour]);
+    expect(h.state.couponEvents).toEqual([]);
+  });
+});
+
 describe('the pending coupon proposals of one key', () => {
   const fill = (h: ReturnType<typeof harness>, template: ChangeProposal, label: string, count: number, overrides: Partial<ChangeProposal> = {}) => {
     for (let index = 0; index < count; index += 1) h.store.seed({ ...template, ...overrides, id: `${label}-${String(index)}` });
@@ -349,16 +463,21 @@ describe('the pending coupon proposals of one key', () => {
       ok: false,
       error: { code: 'conflict', details: { changeProposalCap: 'key_coupons' } },
     });
+    h.state.coupons.push(liveCoupon('LIVE5').coupon);
+    expect(await h.archive({ couponId: 'coupon-live-LIVE5' })).toMatchObject({
+      ok: false,
+      error: { code: 'conflict', details: { changeProposalCap: 'key_coupons' } },
+    });
     expect(unwrap(await h.propose({ ...PERCENT, code: 'OTHER-KEY' }, OTHER_KEY_ID))).toMatchObject({ status: 'pending' });
   });
 });
 
-describe('a coupon proposal and a group', () => {
+describe.each(['coupon.create', 'coupon.archive'] as const)('a %s proposal and a group', (operation) => {
   it('refuses a coupon proposal sent into a group before reading its input, storing nothing', async () => {
     const h = harness();
     const groupId = unwrap(await createChangeProposalGroup(keyCtx(), { title: 'Spring' }, h.deps)).id;
-    for (const input of [PERCENT, { note: 'not a coupon' }]) {
-      expect(await submitGroupedChangeProposal(keyCtx(), { groupId, operation: 'coupon.create', input }, h.deps)).toEqual({ ok: false, error: changeProposalCouponGroupRefusal() });
+    for (const input of [COUPON_INPUTS[operation], { note: 'not a coupon' }]) {
+      expect(await submitGroupedChangeProposal(keyCtx(), { groupId, operation, input }, h.deps)).toEqual({ ok: false, error: changeProposalCouponGroupRefusal() });
     }
     expect(h.store.proposals).toEqual([]);
   });
@@ -366,7 +485,7 @@ describe('a coupon proposal and a group', () => {
   it('refuses a coupon item at the group repository under the group lock', async () => {
     const h = harness();
     const groupId = unwrap(await createChangeProposalGroup(keyCtx(), { title: 'Spring' }, h.deps)).id;
-    unwrap(await h.propose(PERCENT));
+    await proposeCouponOperation(h, operation);
     const [stored] = h.store.proposals;
     if (stored === undefined) throw new Error('No stored proposal');
     const event = { id: 'event-join', actorUserId: null, apiKeyId: KEY_ID, note: null, at: NOW };
@@ -381,18 +500,18 @@ describe('a coupon proposal and a group', () => {
     ['after a lesson rename item', (): void => undefined, lessonRename, 'lesson.update'],
   ])('never applies a coupon item found in a group and closes the group as stale with its note before any target lock or earlier item, %s', async (_label, outerRead, rename, renameOperation) => {
     const h = harness();
-    const groupId = await groupHoldingCoupon(h, rename);
+    const groupId = await groupHoldingCoupon(h, rename, operation);
     const shown = unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps));
     outerRead(h);
     const calls = recordingTransactions(h);
 
     const decided = unwrap(await approveChangeProposalGroup(ownerSession, { id: groupId, itemIds: shown.items.map((item) => item.id) }, h.deps));
 
-    expect(decided).toMatchObject({ status: 'stale', items: [{ id: 'grouped-rename', operation: renameOperation, status: 'stale' }, { operation: 'coupon.create', status: 'stale' }] });
+    expect(decided).toMatchObject({ status: 'stale', items: [{ id: 'grouped-rename', operation: renameOperation, status: 'stale' }, { operation, status: 'stale' }] });
     expect(decided.items[1]?.events.at(-1)).toMatchObject({ kind: 'stale', note: COUPON_IN_GROUP_NOTE });
     expect(calls).not.toEqual([]);
     expect(repositoriesReached(calls)).toEqual(['changeProposalGroups']);
-    expect(h.state.coupons).toEqual([]);
+    expect(h.state.coupons.map((coupon) => coupon.status)).toEqual(operation === 'coupon.create' ? [] : ['active']);
     expect([...h.state.courses, ...h.state.lessons].map((row) => row.name)).toEqual(['Glaze', 'Glazing']);
   });
 
@@ -401,7 +520,7 @@ describe('a coupon proposal and a group', () => {
     ['only the read under the transaction finds the coupon', outerReadWithoutCoupon, 1],
   ])('reads the staged file of another item of a group holding a coupon before the transaction only when %s', async (_label, outerRead, stagedReads) => {
     const h = harness();
-    const groupId = await groupHoldingCoupon(h);
+    const groupId = await groupHoldingCoupon(h, courseRename, operation);
     const [course] = h.store.proposals;
     if (course === undefined) throw new Error('No stored course rename');
     h.store.proposals.push({
@@ -418,12 +537,12 @@ describe('a coupon proposal and a group', () => {
     expect(decided.items.map((item) => item.status)).toEqual(['stale', 'stale', 'stale']);
     expect(decided.items[1]?.events.at(-1)).toMatchObject({ kind: 'stale', note: COUPON_IN_GROUP_NOTE });
     expect(findStaged).toHaveBeenCalledTimes(stagedReads);
-    expect(h.state.coupons).toEqual([]);
+    expect(h.state.coupons.map((coupon) => coupon.status)).toEqual(operation === 'coupon.create' ? [] : ['active']);
   });
 
   it('refuses a key adding to a group that holds a coupon item before any target lock or earlier item', async () => {
     const h = harness();
-    const groupId = await groupHoldingCoupon(h);
+    const groupId = await groupHoldingCoupon(h, courseRename, operation);
     const calls = recordingTransactions(h);
     const before = structuredClone(h.store.proposals);
 

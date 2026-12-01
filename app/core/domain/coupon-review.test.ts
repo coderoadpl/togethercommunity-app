@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { couponReviewCode, couponReviewScopeProductIds, couponReviewSentences, isCouponWarning, type CouponReviewSentence } from './coupon-review.js';
+import { couponArchiveReview, couponReviewCode, couponReviewScopeProductIds, couponReviewSentences, isCouponWarning, type CouponReviewSentence } from './coupon-review.js';
 import { calculateDiscount } from './coupon.js';
 import { COUPON_PROPOSAL_LIMITS } from './coupon-proposal.js';
 
@@ -207,5 +207,32 @@ describe('the sentences of a proposed coupon', () => {
     const row: Row = { ...PERCENT, scope: { kind: 'products', productIds: ['p-1'] } };
     expect(couponReviewSentences(stored(row))).toBeNull();
     expect(kinds(row, [])).toContain('scope-products');
+  });
+});
+
+describe('the stored effect of a proposed coupon archive', () => {
+  const archived = (overrides: Record<string, unknown> = {}) => ({
+    operation: 'coupon.archive',
+    effect: {
+      status: { before: 'active', after: 'archived' },
+      code: { before: 'Spring\u200b10', after: 'Spring\u200b10' },
+      appliesTo: { before: 'recurring', after: 'recurring' },
+      recurringDuration: { before: 'forever', after: 'forever' },
+      ...overrides,
+    },
+  });
+
+  it('reads the canonical shape, showing hidden characters of the stored code', () => {
+    expect(couponArchiveReview(archived())).toEqual({ code: 'Spring[U+200B]10', appliesTo: 'recurring', recurringDuration: 'forever' });
+  });
+
+  it.each([
+    ['another operation', { ...archived(), operation: 'coupon.create' }],
+    ['a kept fact that changed', archived({ code: { before: 'SPRING10', after: 'SPRING11' } })],
+    ['a redemption count beside the facts', archived({ redemptions: { before: 3, after: 3 } })],
+    ['a status other than active to archived', archived({ status: { before: 'archived', after: 'archived' } })],
+  ])('treats %s as unreadable', (_label, item) => {
+    expect(couponArchiveReview(item)).toBeNull();
+    expect(couponReviewSentences(item, [])).toBeNull();
   });
 });

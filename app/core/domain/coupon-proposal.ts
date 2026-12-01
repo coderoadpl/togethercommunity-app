@@ -4,6 +4,7 @@ import { changeProposalIdentifierSchema } from './change-proposal.js';
 import { isChangeProposalReference } from './change-proposal-group.js';
 import { couponRecurringDurationSchema, type CouponCreateFields } from './coupon.js';
 import { codeUnitOrder } from './course-reach.js';
+import { shopCourseCatalogIdSchema } from './shop-course-catalog.js';
 import { appError, validation, type AppError } from './errors.js';
 import { SUPPORTED_CURRENCIES } from './product.js';
 import { strictInput } from './strict-input.js';
@@ -91,6 +92,10 @@ export const couponCreateProposalInputSchema = strictInput(z.object({
 }));
 
 export type CouponCreateProposalInput = z.output<typeof couponCreateProposalInputSchema>;
+
+export const couponArchiveProposalInputSchema = strictInput(z.object({ couponId: shopCourseCatalogIdSchema }).strict());
+
+export type CouponArchiveProposalInput = z.output<typeof couponArchiveProposalInputSchema>;
 
 export const COUPON_PROPOSAL_CODE_TAKEN = 'Invalid coupon: this code is already used by a coupon of this workspace';
 

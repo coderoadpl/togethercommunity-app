@@ -4,6 +4,7 @@ import { couponSchema, type Coupon } from '#core/domain/index.js';
 import type { CouponProposalRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { createCouponRepository } from './coupon-repositories.js';
 import { couponEvents, coupons, products } from './schema.js';
 
 const insertedRowCount = (result: unknown): number => {
@@ -54,4 +55,5 @@ export const createCouponProposalRepository = (db: Db): CouponProposalRepository
     return { kind: 'created', coupon: created };
   },
   findById: (tenantId, id) => findCoupon(db, tenantId, id),
+  archive: (tenantId, id, event) => createCouponRepository(db).archive(tenantId, id, event),
 });

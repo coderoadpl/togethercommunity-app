@@ -109,6 +109,29 @@ const couponCreateEffect = (item: StoredCoupon): CouponCreateEffect | null => {
   return parsed.success && fitsTogether(parsed.data) ? parsed.data : null;
 };
 
+const kept = <V extends z.ZodTypeAny>(value: V) => pair(value, value).refine((entry) => entry.before === entry.after);
+
+const couponArchiveEffectSchema = z.object({
+  status: pair(z.literal('active'), z.literal('archived')),
+  code: kept(z.string().min(1)),
+  appliesTo: kept(z.enum(['one_time', 'recurring', 'both'])),
+  recurringDuration: kept(couponRecurringDurationSchema),
+}).strict();
+
+export interface CouponArchiveReview {
+  code: string;
+  appliesTo: 'one_time' | 'recurring' | 'both';
+  recurringDuration: 'first_invoice' | 'forever';
+}
+
+export const couponArchiveReview = (item: StoredCoupon): CouponArchiveReview | null => {
+  if (item.operation !== 'coupon.archive') return null;
+  const parsed = couponArchiveEffectSchema.safeParse(item.effect);
+  if (!parsed.success) return null;
+  const { code, appliesTo, recurringDuration } = parsed.data;
+  return { code: visibleUntrustedText(code.after), appliesTo: appliesTo.after, recurringDuration: recurringDuration.after };
+};
+
 export const couponReviewCode = (item: StoredCoupon): string | null => {
   const code = couponCreateEffect(item)?.code.after;
   return code === undefined ? null : visibleUntrustedText(code);

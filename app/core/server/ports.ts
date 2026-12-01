@@ -3652,6 +3652,7 @@ export interface CouponProposalRepository {
   codeFree(tenantId: string, code: string): Promise<boolean>;
   insert(tenantId: string, coupon: Coupon, event: CouponEvent): Promise<CouponProposalInsertion>;
   findById(tenantId: string, id: string): Promise<Coupon | null>;
+  archive: CouponManagementRepository['archive'];
 }
 
 export interface ChangeProposalRepositories {

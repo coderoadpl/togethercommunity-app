@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  buildCouponCreation,
   capabilitiesForApiKey,
   CHANGE_PROPOSAL_LIMITS,
   changeProposalExpiresAt,
@@ -9,6 +10,8 @@ import {
   changeProposalOperationSchema,
   changeProposalOwnerDetailSchema,
   changeProposalOwnerPageSchema,
+  couponCreateFieldsOf,
+  couponCreateProposalInputSchema,
   ok,
   type AppError,
   type ChangeProposal,
@@ -232,6 +235,12 @@ const harness = (keys: ShopManagementKey[] = [shopKey()], accounts: FakeProposal
   state.modules.push({
     id: 'module-tea', tenantId: TENANT, courseIds: [], title: 'Tea', prefix: null, name: 'Tea', chapters: [], legacyId: null, createdAt: '2026-01-01T00:00:00.000Z',
   });
+  state.coupons.push(buildCouponCreation(
+    TENANT,
+    couponCreateFieldsOf(couponCreateProposalInputSchema.parse({ code: 'live5', kind: 'percent', value: 5, scope: { kind: 'all' }, appliesTo: 'one_time' })),
+    { couponId: 'coupon-live', eventId: 'coupon-event-live' },
+    '2026-01-01T00:00:00.000Z',
+  ).coupon);
   const store = createChangeProposalStoreFake(keys);
   const transaction = createChangeProposalTransactionFake(state, store, storageSecrets);
   const { storage, calls } = storageSpy();
@@ -307,6 +316,7 @@ const OPERATION_INPUTS: Record<ChangeProposalOperation, unknown> = {
   'lesson.update': { id: 'lesson-tea', name: 'Green tea' },
   'module.update': { id: 'module-tea', prefix: 'Part 1' },
   'coupon.create': { code: 'spring10', kind: 'percent', value: 10, scope: { kind: 'products', productIds: ['product-mug'] }, appliesTo: 'one_time' },
+  'coupon.archive': { couponId: 'coupon-live' },
 };
 
 describe('submitChangeProposal dry run', () => {

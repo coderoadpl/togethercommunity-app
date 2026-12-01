@@ -193,6 +193,7 @@ const REFERENCE_POSITIONS: Readonly<Record<RegisteredChangeProposalOperation, re
   'lesson.update': [],
   'module.update': [],
   'coupon.create': [],
+  'coupon.archive': [],
 };
 
 const LIVE_ID_ONLY: Readonly<Partial<Record<RegisteredChangeProposalOperation, string>>> = {

@@ -166,13 +166,16 @@ describe('coupon reads for a shop management key', () => {
     expect(await walk('akademia', 'akademia')).toEqual(['coupon-a', 'coupon-b', 'coupon-c']);
   });
 
-  it('bind the status filter in the query and in its cursor', async () => {
+  it('bind the status filter in the query and in its cursor, and continue after a position edited by hand inside the same binding', async () => {
     expect((await listIds('reader', '?status=archived')).coupons.map((coupon) => coupon.id)).toEqual(['coupon-archived']);
     expect((await listIds('reader', '?status=active')).coupons.map((coupon) => coupon.id)).toEqual(['coupon-partner']);
     const cursor = (await listIds('akademia', '?limit=1&status=active', 'akademia')).nextCursor;
     const crossed = await keyed('akademia', `${SHOP_COUPON_ROUTES.listCoupons.path}?status=archived&cursor=${cursor ?? ''}`, 'akademia');
     expect(crossed.status).toBe(400);
     expect(await errorOf(crossed)).toEqual({ code: 'validation', message: 'Invalid coupons cursor: it is malformed or belongs to another list, workspace or status filter' });
+    const position = z.object({ i: z.literal('coupon-a') }).passthrough().parse(JSON.parse(Buffer.from(cursor ?? '', 'base64url').toString('utf8')));
+    const edited = Buffer.from(JSON.stringify({ ...position, i: 'coupon-b' })).toString('base64url');
+    expect((await listIds('akademia', `?limit=10&status=active&cursor=${edited}`, 'akademia')).coupons.map((coupon) => coupon.id)).toEqual(['coupon-c']);
     for (const query of ['?status=deleted', '?limit=0', '?partner=x']) {
       expect((await keyed('reader', `${SHOP_COUPON_ROUTES.listCoupons.path}${query}`)).status, query).toBe(400);
     }
@@ -265,7 +268,7 @@ describe('coupon proposals for a shop management key', () => {
   it.each([
     ['an invalid coupon', { ...COUPON_BODY, kind: 'amount' }, 400, { code: 'validation', message: 'Invalid coupon' }],
     ['a valid coupon', { ...COUPON_BODY, code: 'grouped-coupon' }, 409, { code: 'conflict', message: 'Coupon proposals cannot be part of a group: submit each coupon proposal on its own, outside a group; nothing was stored' }],
-  ] as const)('answer %s sent with a group header with %i, storing nothing', async (label, body, status, error) => {
+  ] as const)('answer %s sent with a group header with %i; no proposal is stored', async (label, body, status, error) => {
     const created = await send('POST', SHOP_PROPOSAL_ROUTES.createGroup.path, { 'x-api-key': secrets['writer'] ?? '' }, JSON.stringify({ title: label }));
     expect(created.status).toBe(201);
     const { group } = z.object({ ok: z.literal(true), data: shopProposalContracts.createGroup.output }).parse(await created.json()).data;

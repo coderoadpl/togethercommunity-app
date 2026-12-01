@@ -247,6 +247,18 @@ describe('a coupon proposal over the database', () => {
     expect((await liveCoupons()).map((coupon) => coupon.id)).toEqual(['coupon-live']);
     expect(await liveCouponEvents()).toEqual([]);
   });
+
+  it('closes a stored row with an empty effect as stale when its code is taken, whatever the effect says', async () => {
+    const id = await submitted(AMOUNT);
+    await database.db.update(changeProposals).set({ effect: {} }).where(eq(changeProposals.id, id));
+    await insertLiveCoupon('save-50');
+
+    expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'stale' } });
+    expect(await database.db.select({ status: changeProposals.status, appliedResourceId: changeProposals.appliedResourceId })
+      .from(changeProposals).where(eq(changeProposals.id, id))).toEqual([{ status: 'stale', appliedResourceId: null }]);
+    expect((await liveCoupons()).map((coupon) => coupon.id)).toEqual(['coupon-live']);
+    expect(await liveCouponEvents()).toEqual([]);
+  });
 });
 
 describe('the scope products an owner reads beside a proposed coupon', () => {

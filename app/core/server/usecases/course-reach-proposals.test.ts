@@ -395,6 +395,7 @@ describe('the kept facts of a reach item', () => {
       missingTarget: null,
       invalidInputMessage: 'Invalid course update',
       submissionRefusal: () => null,
+      snapshotRefusal: () => null,
       run: async () => ok('course-intro'),
     };
     const previewed = await h.transaction.dryRun(TENANT, (scope) =>

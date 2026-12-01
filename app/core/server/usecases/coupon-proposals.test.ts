@@ -18,7 +18,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
-import type { StorageProvider } from '../ports.js';
+import type { ChangeProposalTransactionScope, CouponProposalRepository, StorageProvider } from '../ports.js';
 import {
   changeProposalOwnerViewFakes,
   createChangeProposalStoreFake,
@@ -130,6 +130,31 @@ const harness = () => {
   return { state, store, deps, propose, approve };
 };
 
+const readingScopeOnce = (h: ReturnType<typeof harness>, firstRead: (found: string[]) => string[]): number[] => {
+  const reads: number[] = [];
+  const counted = (scope: ChangeProposalTransactionScope, read: CouponProposalRepository['lockProducts']): ChangeProposalTransactionScope => ({
+    ...scope,
+    repositories: { ...scope.repositories, coupons: { ...scope.repositories.coupons, lockProducts: read } },
+    savepoint: (operation) => scope.savepoint((nested) => operation(counted(nested, read))),
+  });
+  const reading = (scope: ChangeProposalTransactionScope): ChangeProposalTransactionScope => {
+    let slot = -1;
+    return counted(scope, async (tenantId, productIds) => {
+      if (slot < 0) slot = reads.push(0) - 1;
+      reads[slot] = (reads[slot] ?? 0) + 1;
+      const found = await scope.repositories.coupons.lockProducts(tenantId, productIds);
+      return reads[slot] === 1 ? firstRead(found) : [];
+    });
+  };
+  const transaction = h.deps.changeProposalTransaction;
+  h.deps.changeProposalTransaction = {
+    ...transaction,
+    run: (tenantId, operation, options) => transaction.run(tenantId, (scope) => operation(reading(scope)), options),
+    dryRun: (tenantId, operation, options) => transaction.dryRun(tenantId, (scope) => operation(reading(scope)), options),
+  };
+  return reads;
+};
+
 describe('proposing a coupon', () => {
   it.each([
     ['a one-time percent coupon for every product', PERCENT, { code: 'SPRING10', currency: null, scope: { kind: 'all' }, recurringDuration: 'first_invoice' }],
@@ -208,6 +233,26 @@ describe('proposing a coupon', () => {
     expect(await h.approve(receipt.id)).toMatchObject({ status: 'stale', appliedResourceId: null });
     expect(h.state.coupons).toHaveLength(coupons);
     expect(h.state.couponEvents).toEqual([]);
+  });
+
+  it.each([
+    ['all of them', (found: string[]) => found, { status: 'pending' }],
+    ['one of them', (found: string[]) => found.slice(1), { ok: false, error: { code: 'not_found', message: 'Product not found' } }],
+  ])('reads the scope products once per transaction when the first read finds %s', async (_label, firstRead, submitted) => {
+    const h = harness();
+    const reads = readingScopeOnce(h, firstRead);
+
+    const result = await h.propose(AMOUNT);
+
+    expect(result.ok ? result.value : result).toMatchObject(submitted);
+    expect(reads).toEqual([1]);
+    if (!result.ok) return;
+    const scope = h.store.proposals[0]?.effect['scope'];
+    const kept = h.store.proposals[0]?.effect['scopeProducts'];
+    expect(kept).toEqual({ before: ['product-bowl', 'product-mug'], after: ['product-bowl', 'product-mug'] });
+    expect(scope).toEqual({ before: null, after: { kind: 'products', productIds: ['product-bowl', 'product-mug'] } });
+    expect(await h.approve(result.value.id)).toMatchObject({ status: 'applied' });
+    expect(reads).toEqual([1, 1]);
   });
 });
 

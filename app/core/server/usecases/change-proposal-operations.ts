@@ -1,4 +1,5 @@
 import {
+  appError,
   CHANGE_PROPOSAL_COURSE_REACH_LIMITS,
   CHANGE_PROPOSAL_COURSE_REACH_TOO_LARGE_NOTE,
   CHANGE_PROPOSAL_COURSE_STRUCTURE_TOO_LARGE_NOTE,
@@ -123,8 +124,8 @@ export interface PreparedChangeProposalOperation {
   tooLarge: ChangeProposalTooLarge;
   missingTarget: AppError | null;
   invalidInputMessage: string;
-  /** A refusal that depends on the submission time, answered before the dry run. */
   submissionRefusal(now: string): AppError | null;
+  snapshotRefusal(before: ChangeProposalSnapshot): AppError | null;
   run(ctx: Ctx, scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps, proposer: ChangeProposalProposer): Promise<Result<string | null, AppError>>;
 }
 
@@ -156,6 +157,7 @@ interface ChangeProposalOperationDefinition<I> {
   tooLarge?: ChangeProposalTooLarge;
   missingTarget?(): AppError;
   submissionRefusal?(input: I, now: string): AppError | null;
+  snapshotRefusal?(input: I, before: ChangeProposalSnapshot): AppError | null;
   run(ctx: Ctx, input: I, scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps, proposer: ChangeProposalProposer): Promise<Result<string | null, AppError>>;
 }
 
@@ -540,6 +542,7 @@ const define = <I>(definition: ChangeProposalOperationDefinition<I>) => (rawInpu
     missingTarget: definition.missingTarget?.() ?? null,
     invalidInputMessage: definition.invalidInputMessage,
     submissionRefusal: (now) => definition.submissionRefusal?.(input, now) ?? null,
+    snapshotRefusal: (before) => definition.snapshotRefusal?.(input, before) ?? null,
     run: (ctx, scope, deps, proposer) => definition.run(ctx, input, scope, deps, proposer),
   });
 };
@@ -746,10 +749,13 @@ const couponCreateSnapshot = async (
   return toSnapshot({ exists: false, codeFree, ...(scopeProducts === null ? {} : { scopeProducts }) });
 };
 
-// At approval the kept facts already answered a code or a product gone before the locks; a run that still inserts
-// nothing answers no coupon, so its effect differs from the stored one and the proposal is stale.
-const couponNotInserted = (proposer: ChangeProposalProposer, refusal: AppError): Result<string | null, AppError> =>
-  proposer.stage === 'submission' ? err(refusal) : ok(null);
+export const CHANGE_PROPOSAL_RUN_STALE: AppError = appError('conflict', 'The change can no longer be made as proposed');
+
+const couponScopeRefusal = (input: CouponCreateProposalInput, before: ChangeProposalSnapshot): AppError | null => {
+  const found = before['scopeProducts'];
+  const wanted = couponScopeProductIds(input).length;
+  return wanted > 0 && (!Array.isArray(found) || found.length !== wanted) ? notFound('Product not found') : null;
+};
 
 const createProposedCoupon = async (
   ctx: Ctx,
@@ -760,10 +766,6 @@ const createProposedCoupon = async (
 ): Promise<Result<string | null, AppError>> => {
   const tenant = authorizeTenant(ctx, 'coupon:write');
   if (!tenant.ok) return tenant;
-  const productIds = couponScopeProductIds(input);
-  if (productIds.length > 0 && (await scope.repositories.coupons.lockProducts(tenant.value, productIds)).length !== productIds.length) {
-    return couponNotInserted(proposer, notFound('Product not found'));
-  }
   const { coupon, event } = buildCouponCreation(
     tenant.value,
     couponCreateFieldsOf(input),
@@ -771,7 +773,8 @@ const createProposedCoupon = async (
     deps.clock.nowIso(),
   );
   const inserted = await scope.repositories.coupons.insert(tenant.value, coupon, event);
-  return inserted.kind === 'code_taken' ? couponNotInserted(proposer, validation(COUPON_PROPOSAL_CODE_TAKEN)) : ok(inserted.coupon.id);
+  if (inserted.kind === 'created') return ok(inserted.coupon.id);
+  return err(proposer.stage === 'submission' ? validation(COUPON_PROPOSAL_CODE_TAKEN) : CHANGE_PROPOSAL_RUN_STALE);
 };
 
 const entry = <I>(operation: RegisteredChangeProposalOperation, definition: ChangeProposalOperationDefinition<I>): ChangeProposalOperationEntry => ({
@@ -1038,6 +1041,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     orderedByCodeUnit: ['scopeProducts'],
     effectOf: (input) => courseReachEffect(['exists', ...COUPON_ROW_FIELDS], couponScopeProductIds(input).length === 0 ? ['codeFree'] : ['codeFree', 'scopeProducts']),
     submissionRefusal: (input, now) => couponProposalWindowRefusal(input, now),
+    snapshotRefusal: couponScopeRefusal,
     run: createProposedCoupon,
   }),
 };

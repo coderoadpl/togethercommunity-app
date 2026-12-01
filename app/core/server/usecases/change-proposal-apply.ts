@@ -34,6 +34,7 @@ import type { Ctx } from '../context.js';
 import type { ChangeProposalTransactionScope } from '../ports.js';
 import {
   CHANGE_PROPOSAL_OPERATIONS,
+  CHANGE_PROPOSAL_RUN_STALE,
   changeProposalChangedEntries,
   changeProposalTouchedFieldsMoved,
   sameChangeProposalEffect,
@@ -134,6 +135,8 @@ export const previewChangeProposal = async (
   if (!locked && operation.missingTarget !== null) return err(operation.missingTarget);
   const before = storedForm(operation, group, await operation.snapshot(scope.repositories, tenantId, operation.target.id));
   if (operation.exceedsBounds(before)) return err({ ...operation.tooLarge.error });
+  const refused = operation.snapshotRefusal(before);
+  if (refused !== null) return err(refused);
   const ran = await operation.run(ctx, scope, deps, proposer);
   if (!ran.ok) return ran;
   recordCreated(group, ran.value);
@@ -196,7 +199,9 @@ export const applyLockedProposal = async (
   if (snapshot === null) return { status: 'stale', note: null, at };
   const before = storedForm(operation, itemContext, snapshot);
   if (operation.exceedsBounds(before)) return { status: 'stale', note: operation.tooLarge.note, at };
-  if (changeProposalTouchedFieldsMoved(proposal.effect, before, operation.comparable)) return { status: 'stale', note: null, at };
+  if (changeProposalTouchedFieldsMoved(proposal.effect, before, operation.comparable) || operation.snapshotRefusal(before) !== null) {
+    return { status: 'stale', note: null, at };
+  }
   const effectChanged = appError('conflict', 'The live state changed since this change was proposed');
   const applied = await scope.savepoint(async (nested) => {
     const ran = await operation.run(ctx, nested, deps, { keyId: proposal.proposedByKeyId, stage, proposalId: proposal.id });
@@ -206,6 +211,6 @@ export const applyLockedProposal = async (
     return sameChangeProposalEffect(operation.effect(before, after), proposal.effect, operation.comparable) ? ran : err(effectChanged);
   });
   if (applied.ok) return { status: 'applied', appliedResourceId: applied.value, at };
-  if (applied.error === effectChanged) return { status: 'stale', note: null, at };
+  if (applied.error === effectChanged || applied.error === CHANGE_PROPOSAL_RUN_STALE) return { status: 'stale', note: null, at };
   return describesTheRequest(applied.error) ? { status: 'failed', error: applied.error, at } : { status: 'aborted', error: applied.error };
 };

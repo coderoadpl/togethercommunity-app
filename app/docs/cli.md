@@ -493,7 +493,8 @@ the amount in minor units, `--applies-to` has no default, a coupon proposal
 takes no `--group`, and the command prints the receipt.
 `shop coupons archive <id>` proposes archiving an active coupon of the
 workspace ([Coupon archive](change-proposals.md#coupon-archive)); it refuses
-the ids `.` and `..` and a `--group` before any request and prints the
+the ids `.` and `..`, an id with a NUL character or more than 200 characters,
+a `$proposal:` reference and a `--group` before any request, and prints the
 receipt. For such a proposal the owner's `proposals list` names the target as
 `coupon:<id>`, and `proposals show` names it as `coupon "<code>", id <id>`
 and prints the sentences of its review under `once you approve:` (`what the

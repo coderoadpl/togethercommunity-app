@@ -4506,13 +4506,25 @@ group refusal are those of [Coupons](#coupons).
 
 **Input.** The body is exactly `{}`: a field, or a body that is no JSON
 object, answers `400` "Invalid coupon archive". The coupon id comes from the
-path. A missing coupon and a coupon of another workspace both answer `404`
-"Coupon not found" with the same bytes. A coupon that is not active answers
-`400` "Invalid coupon archive: it would change nothing the owner can see".
-No proposal is stored after a refusal, and the coupon is left as it was. The
-order of refusals is that of [Coupons](#coupons): a malformed group header
-answers `400` before the coupon is read, and a valid body sent with a group
-header answers `409` with nothing stored.
+path; an id with a NUL character or with more than 200 UTF-16 code units
+answers the same `400`, with or without a group header. A
+missing coupon and a coupon of another workspace both answer `404` "Coupon
+not found" with the same bytes. A coupon that is not active answers `400`
+"Invalid coupon archive: it would change nothing the owner can see". No
+proposal is stored after a refusal, and the coupon is left as it was.
+
+**Order of refusals.** These messages and this order hold for a request that
+passed the guards every JSON route has, the body size limit and the
+`Content-Type: application/json` check, which answer `400` with their own
+messages. The order is that of [Coupons](#coupons): `401` and `403` come
+before the id is read, a malformed group header answers `400` before the body
+and the coupon are read, the body and the path id are checked next, and a
+valid request sent with a group header then answers `409` with nothing
+stored. Without a group, the window, that the key still exists and the
+[count limits](#limits) are checked before the dry run reads the coupon, so a
+key at a count limit gets the `409` of that limit whether or not the coupon
+exists; the `404` and the `400` for a coupon that is not active answer only a
+request that reaches the dry run.
 
 **Effect and kept facts.** The effect lists `status` from `active` to
 `archived`. Three facts are kept unchanged: `code`, `appliesTo` and
@@ -4529,21 +4541,36 @@ code, purchase kinds or subscription duration differ from the stored effect,
 or when the archive write changes no row.
 
 **After the approval.** A checkout that starts afterwards no longer accepts
-the code. A payment page opened before the approval can still be paid with
-the discount: the order is recorded with the discount and no use is recorded.
-An order the discount makes free on such a page is refused instead: no order
-and no access are recorded. A subscription that already has a discount on
-every invoice keeps it on its renewals, and each renewal is still recorded as
-a use. No command makes an archived coupon active again, and a new coupon of
-the workspace cannot take its code in any letter case.
+the code. When the payment of a checkout that accepted the code earlier is
+recorded, the coupon is checked again before the use is claimed:
+
+- a paid order is recorded with the discount the payment provider applied,
+  and no use is recorded;
+- an order the discount makes free is refused: no order and no access are
+  recorded, and for a subscription whose first invoice the discount makes
+  free, no local subscription either;
+- the check runs before the claim takes the coupon's lock, so a payment whose
+  check passed before the approval committed is recorded with its use, also
+  when the approval takes the coupon first; the coupon stays archived.
+
+A subscription that already has the discount on every invoice keeps it: each
+renewal order names the coupon and carries its discount. A renewal is never
+recorded as a use, before or after the archive. No command makes an archived
+coupon active again, and its code stays taken: a new coupon of the workspace,
+created by staff or by a proposal, cannot use it.
 
 **Locks.** A dry run and an approval write the coupon row, so they wait for a
-live write or a checkout claim that holds that row, with the bounds of
-[Coupons](#coupons) and [Lock waits](#lock-waits). When the bound runs out, a
-submission answers `503` with `retry-after: 5` and stores nothing, and a
-proposal being approved stays `pending` with the coupon active. A checkout
-claim on the coupon and an approval both finish, whichever holds the coupon
-first: the coupon ends archived and the use the claim recorded stays.
+live write or a checkout claim that holds that row. Inside the proposal
+transaction the workspace lock is taken first; each lock wait after it has the
+5-second `lock_timeout`, and each statement the 2-second (dry run) or 5-second
+(approval) `statement_timeout` ([Lock waits](#lock-waits)). A `503` with
+`retry-after: 5` says only that this attempt committed no proposal, no archive
+and no decision and may be retried: a proposal being approved stays `pending`
+and the coupon is left as it was. It says nothing about which wait ran out,
+the coupon row, the workspace lock or a statement. When a checkout claim and
+an approval meet on the coupon and each wait stays within these bounds, both
+finish, whichever holds the coupon first: the coupon ends archived and the use
+the claim recorded stays.
 
 **Groups.** A coupon archive never joins a group. A coupon archive item that
 a group holds anyway ends `stale` at the group's approval with the note of
@@ -4551,27 +4578,41 @@ a group holds anyway ends `stale` at the group's approval with the note of
 
 **What the key learns.** The receipt carries the key's own input, the status,
 a generic failure code, the decision note and, once approved, the coupon's id
-in `appliedResourceId`, as every [receipt](#receipts). From refusals a key
-learns whether a coupon id exists in its workspace and whether that coupon is
-active, which the coupon list of `shop:coupons:read` already answers; that it
-holds 50 pending coupon proposals, which its own receipts show; and, from a
-`503`, only that the coupon was busy at that moment. A coupon of another
-workspace answers as a missing one.
+in `appliedResourceId`, as every [receipt](#receipts). From a request that
+reaches the dry run a key learns whether a coupon id exists in its workspace
+and whether that coupon is active, which the coupon list of
+`shop:coupons:read` already answers; a coupon of another workspace answers as
+a missing one. The [count limits](#limits) are checked before the coupon is
+read and answer as for every operation: its own 200 pending proposals, its 50
+pending coupon proposals and its 500 proposals in 24 hours, which its own
+receipts show, and the workspace's 1,000 pending proposals, shared by every
+key of the workspace, which tells it that the workspace has that many and
+nothing about whose they are. A `503` tells it only that the attempt may be
+retried.
 
 **Review.** The owner panel titles the card "Archive coupon" and states the
 sentences in English or Polish; the owner CLI prints them under `once you
-approve:` or `what the review stated:`. The sentences say that
-approving archives the coupon with its stored code and that new checkouts no
-longer accept it; that a payment page opened before the approval can still
-be paid with the discount, unless the discount makes the order free; for a
-subscription discount on every invoice, that subscriptions that already have
-it keep it on their renewals; and that an archived coupon cannot be made
-active again and its code cannot be taken by a new coupon. The target line
-names the coupon by its stored code and the CLI adds its id. The sentences
-rest on the stored effect. A stored effect the review cannot read as a coupon
-archive shows "This change could not be read as a coupon archive" in the
-panel and `this item could not be read as a coupon archive; its stored
-changes follow as they are` in the CLI, with the stored fields.
+approve:` or `what the review stated:`, and the panel repeats them in the
+approval confirmation. In English they read:
+
+- "Approving archives the coupon with the code “*code*”: new checkouts no
+  longer accept it."
+- "A checkout that already accepted the code can still be paid at the
+  discounted price."
+- only when the coupon is not one-time only and its subscription discount
+  covers every invoice: "A subscription started from such a checkout keeps
+  the discount on every renewal." and "Subscriptions that already have its
+  discount keep it on their renewals."
+- "An archived coupon cannot be made active again, and its code stays taken:
+  no new coupon of this workspace can use it."
+
+When the stored effect can be read, the target line names the coupon by the
+code it records, its spaces kept, and by its id, in the panel and in the CLI.
+The sentences rest on the stored effect. A stored effect the review cannot
+read as a coupon archive shows "This change could not be read as a coupon archive, so its fields are
+listed below as they were stored." with the stored fields in the panel, also
+in the approval confirmation, and `this item could not be read as a coupon
+archive; its stored changes follow as they are` in the CLI.
 
 ## Not yet available
 

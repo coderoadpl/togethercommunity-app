@@ -312,11 +312,11 @@ title or count. A coupon key holds `shop:coupons:read` and
 `shop:catalog:read`, which already answer what its refusals tell: whether a
 code is used by a coupon of the workspace, archived ones included, whether
 a product id exists in the workspace, and whether a coupon id exists in the
-workspace and is active; a busy answer to an archive tells it only that the
-coupon was busy at that moment. The count limits every proposal shares
-answer for a coupon key as for any other: the workspace limit tells it that
-the workspace already has 1,000 pending proposals, nothing about whose they
-are. See [Change proposals](change-proposals.md) for the
+workspace and is active; a busy answer tells it only that the attempt
+stored nothing and may be retried. The count limits every proposal shares
+answer for a coupon key as for any other, and for an archive before the
+coupon is read: the workspace limit tells it that the workspace already has
+1,000 pending proposals, nothing about whose they are. See [Change proposals](change-proposals.md) for the
 route classes, statuses, limits and what is not available yet.
 
 ## Authenticating a request
@@ -1114,7 +1114,10 @@ stores a `coupon.archive` proposal for an active coupon of the workspace;
 [Coupon archive](change-proposals.md#coupon-archive) lists its refusals, what
 an approval writes and leaves alone, and what the owner reads. The same
 direct-mode and group refusals apply. The coupon stays `active` in the list
-until the owner approves the archive.
+until the owner approves the archive. The typed client's
+`proposeCouponArchive(id)` answers an empty id, `.`, `..`, an id with a NUL
+character or an unpaired surrogate, an id of more than 200 UTF-16 code units
+and a `$proposal:` reference with a validation error and sends nothing.
 
 ```bash
 curl -s -H "$KEY" "$SHOP/coupons?status=active&limit=20"

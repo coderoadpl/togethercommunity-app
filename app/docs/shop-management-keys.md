@@ -1048,18 +1048,22 @@ counted from 0, unchanged; a block no entry keeps is removed. A new video or
 PDF block is added in the panel. HTML holds only the listed formatting
 elements and `href` on links, written in its canonical form and nested at
 most 32 deep; a link address and every `href` start with a literal
-`https://` and are printable ASCII without a backslash, a user name or a
-password, with no `%` in the host; their path, query and fragment,
-percent-decoded as written, must be UTF-8 text without a character the
-review labels; an embed is a YouTube, Vimeo or Bunny Stream address, written
-with `http://` or `https://`, on a host of that provider and holding a video
-id in the form the provider uses, and is stored as the `https` embed address
+lowercase `https://` and are printable ASCII without a backslash, a user
+name or a password, with no `%` between `https://` and the first `/`, `?` or
+`#`; their path, query and fragment, percent-decoded as written, must be
+UTF-8 text without a character the review labels, and a refusal of that
+rule reads, for example, `the link address, with its percent-encoded characters decoded,
+holds U+202E where the review would label it; remove that character or the
+percent-encoded characters that make the review label it`; an embed is a
+YouTube, Vimeo or Bunny Stream address whose scheme, read from the parsed
+address, is `http` or `https` in any letter case, on a host of that provider
+and holding a video id in the form the provider uses, and is stored as the `https` embed address
 built from that id, a Vimeo privacy hash or a Bunny Stream query included;
 every new block must be one the lesson page accepts; a link the lesson page
 would show as a code sandbox is refused. A refused entry answers `400`
 naming it as `Block <n>`; an element or attribute outside the allow-list
 answers with `details.changeProposalRefusal` `html_element_not_allowed` or
-`html_attribute_not_allowed` and the refused name, cut at 64 characters. The id follows the id rule above
+`html_attribute_not_allowed` and the refused name, cut at 64 code points. The id follows the id rule above
 and is never a `$proposal:` reference; an id that names no lesson of the
 workspace answers `404 Lesson not found`. A group holds one content item per
 lesson and no content item beside an item that sets the visibility or sales

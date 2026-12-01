@@ -4471,31 +4471,41 @@ The content rules then refuse a new block with `400` and the message
   refuses them too, except line feed and tab. The message names the first
   one: `remove U+200B from the description; the review cannot show it as
   written`.
-- **Addresses.** A link `url` and every `href` of an HTML block are checked
-  in this order: at most 2,048 characters; no space, tab or line break; no
-  character the review labels; no `<` or `>`; a value that starts with
-  `https://` must be written in printable ASCII (a host outside ASCII in its
-  punycode `xn--` form, any other character percent-encoded); it must start
-  with a literal lowercase `https://` followed directly by a letter, a digit
-  or `[`; no backslash; no `%` in its host; it must parse as a full address;
-  and no user name or password. Last, its path, query and fragment are
-  percent-decoded as written, before dot segments are removed: every run of
-  escapes must decode as UTF-8 text, a decoded byte order mark is kept, and
-  the decoded text must hold no character the review labels. The message
-  names the address and the first rule it breaks, for example `the address of
-  link 2 in the HTML must be a full address starting with https://`, `the
-  link address must not hold a backslash` or `remove the percent-encoded
-  U+202E from the link address; an address must not hold this character in
-  any written form`. An embed address follows the embed rule below instead.
+- **Addresses.** A link `url` is checked before the code sandbox rule and
+  its description. The `href` values of an HTML block are read only after the
+  whole block passed the character rule above, the nesting depth, the element,
+  attribute, text and comment rules and the canonical form rule (see
+  **HTML** below); they are then checked one by one in the order the links
+  appear. Inside the address check the rules run in this order, and the
+  message names the address and the first rule it breaks: at most 2,048
+  characters; no space, tab or line break; no character the review labels; no
+  `<` or `>`; a value that starts with `https://` must be written in printable
+  ASCII (a host outside ASCII in its punycode `xn--` form, any other character
+  percent-encoded); it must start with a literal lowercase `https://` followed
+  directly by a letter, a digit or `[`; no backslash; no `%` in its authority
+  as written, the text between `https://` and the first `/`, `?` or `#`,
+  which holds the host and any user name, password or port; it must parse as
+  a full address; and no user name or password. Last, its path, query and
+  fragment are percent-decoded as written, before dot segments are removed:
+  every run of escapes must decode as UTF-8 text, a decoded byte order mark is
+  kept, and the decoded text must hold no character the review labels. For
+  example: `the address of link 2 in the HTML must be a full address starting
+  with https://`, `the link address must not hold a backslash` or `the link
+  address, with its percent-encoded characters decoded, holds U+202E where the
+  review would label it; remove that character or the percent-encoded
+  characters that make the review label it`. An embed address follows the
+  embed rule below instead.
 - **Code sandboxes.** A link the lesson page would show as an embedded code
   sandbox, such as `https://codesandbox.io/s/clay-demo` or
   `https://codepen.io/studio/pen/abc`, answers `the lesson page would show
   this link as an embedded code sandbox; add it in the panel`.
 - **Embeds.** An embed address refuses the characters the review labels and
-  must then be a YouTube, Vimeo or Bunny Stream video address: a full
-  `http://` or `https://` address on a host of one of those providers whose
-  path, or for a YouTube `watch` address its `v` parameter, holds a video id
-  in the form that provider uses. The message names what is missing, for
+  must then be a YouTube, Vimeo or Bunny Stream video address: a full address
+  whose scheme, read from the parsed address, is `http` or `https` in any
+  letter case, so `HTTPS://youtu.be/dQw4w9WgXcQ` is accepted, on a host of one
+  of those providers whose path, or for a YouTube `watch` address its `v`
+  parameter, holds a video id in the form that provider uses. The message
+  names what is missing, for
   example `Must be a YouTube, Vimeo or Bunny Stream URL`. The link address
   rules above do not apply to it. The stored block holds the `https` embed
   address the live editor stores, built from the video id:
@@ -4512,9 +4522,9 @@ The content rules then refuse a new block with `400` and the message
   `details.changeProposalRefusal`, `html_element_not_allowed` or
   `html_attribute_not_allowed`, and the refused name in
   `details.refusedElement` and `details.refusedAttribute`, each cut at 64
-  characters. For these two refusals only, the key CLI adds the name to its
+  code points. For these two refusals only, the key CLI adds the name to its
   error line, as `(<span>)` or `(attribute target on <a>)`, cut at 64
-  characters and written through its terminal-safe text. An HTML block must
+  code points and written through its terminal-safe text. An HTML block must
   be written in the form the HTML parser writes it back: `<p>a & b</p>` and
   `<p>a<br/>b</p>` answer `write the HTML in its canonical form`, while a
   block that writes `&amp;`, `&nbsp;` and `<br>`, as in `<p>Clay &amp;
@@ -4570,12 +4580,17 @@ renamed modules, in id order. Only the lesson row is locked for the content
 change: the visibility and archive state of the courses and the chapters of
 the modules that place the lesson are read without a lock, after the lesson
 lock is taken, and the set of course ids they give is compared with
-`publicCourseIds`. A course made public, private, archived or restored, or a
-module edit that adds or removes the lesson, that commits before that read
-makes the item stale; one that commits after that read and before the
-approval commits is not seen by the approval, which applies the content, so
-when the approval commits the public, not archived courses that contain the
-lesson can already differ from the set the effect recorded.
+`publicCourseIds`. The approval compares three things with what the effect
+stored at submission: the lesson's stored content, its preview flag and the
+set of ids of the public, not archived courses that contain it. A course made
+public, private, archived or restored, or a module edit that adds or removes
+the lesson, that commits before that read makes the item stale only when it
+leaves that set different from `publicCourseIds`: a course made public and
+then private again leaves the set equal and does not make the item stale. One that
+commits after that read and before the approval commits is not seen by the
+approval, which applies the content, so when the approval commits the public,
+not archived courses that contain the lesson can already differ from the set
+the effect recorded.
 
 **Writes.** Approval resolves each kept entry to the block at its position in
 the content read under the lock, writes the new content to the lesson and
@@ -4608,6 +4623,12 @@ stays in the key's request history:
 | a second content item for the same lesson | An earlier item of this group already changes the content of this lesson; combine the content changes of this lesson into one item; nothing was stored |
 | a content item after a [reach item](#course-reach) | An earlier item of this group sets the visibility or sales address of a course, archives it or restores it; send the lesson content change and that course change in separate groups; nothing was stored |
 | a reach item after a content item | An earlier item of this group changes the content of a lesson; send the course change and the lesson content change in separate groups; nothing was stored |
+
+In these messages "nothing was stored" means that the refused request stored
+no proposal item and added nothing to the group, whose earlier items stay as
+they were; the request is still written to the key's request history, as for
+every refusal above, because these refusals come after authentication and
+the history write.
 
 A rename of the same lesson may share the group; the items apply in their
 order. A `course.update` that only renames a course is not a reach item.

@@ -705,12 +705,14 @@ scopes on every shop key.
   the title or prefix the rename keeps. A new HTML block holds only the
   formatting elements of an allow-list and `href` on links, in the form the
   HTML parser writes back, nested at most 32 deep; a link address and every
-  `href` start with a literal `https://`, are printable ASCII without a
-  backslash, a user name, a password or a `%` in the host, and their path,
-  query and fragment, percent-decoded as written, are UTF-8 text the review
-  would not label; an embed is a YouTube, Vimeo or Bunny Stream address,
-  written with `http://` or `https://`, on a host of that provider and
-  holding a video id in the form the provider uses, and is stored as the
+  `href` start with a literal lowercase `https://`, are printable ASCII
+  without a backslash, a user name or a password, hold no `%` between
+  `https://` and the first `/`, `?` or `#`, and their path, query and
+  fragment, percent-decoded as written, are UTF-8 text the review would not
+  label; an embed is a YouTube, Vimeo or Bunny Stream address whose scheme,
+  read from the parsed address, is `http` or `https` in any letter case, on a
+  host of that provider and holding a video id in the form the provider
+  uses, and is stored as the
   `https` embed address built from that id, a Vimeo privacy hash or a Bunny
   Stream query included; every new block must be one the lesson page
   accepts, and text the review would label is refused. The key
@@ -720,9 +722,12 @@ scopes on every shop key.
   block count its lesson list shows, and whether the current content is
   larger than 512 KiB. No receipt field and no refusal of its own says whether
   the proposed content equals the current content; how long a submission
-  takes is not made uniform. Its approval writes only the content and compares the
-  stored content, the preview flag and the public courses that place the
-  lesson with those the owner was shown. A key that also holds
+  takes is not made uniform. Its approval writes only the content. Before it
+  writes, it compares the lesson's stored content and preview flag, read under
+  a lock of the lesson row, and the set of ids of the public, not archived
+  courses that contain the lesson, read after that lock, with the content,
+  the flag and the set the proposal stored when it was submitted; any
+  difference ends the proposal stale. A key that also holds
   `shop:catalog:write` can learn from the refusal of a group that a product
   access list names the lesson or module. When a rename follows a product item,
   that list is the one recorded in the earlier item, the list it proposes or

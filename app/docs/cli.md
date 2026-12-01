@@ -24,23 +24,40 @@ pnpm --silent run cli --tenant studio lesson list
 or `{ "ok": false, "error": ... }`. Errors use the shared taxonomy and exit-code
 mapping, including validation = 2, unauthorized = 3, forbidden = 4, not found = 5,
 conflict = 6, and internal = 10. Human output goes to stdout; errors go to stderr.
-The envelope writes two sets of characters as JSON `\uXXXX` escapes (a
-surrogate pair above U+FFFF): the terminal-safety ranges, which are the
-control characters U+0000–U+001F (JSON escapes these already), U+007F with
-the C1 controls U+0080–U+009F, U+061C, the direction marks U+200E and
-U+200F, U+2028–U+202E, U+2066–U+2069 and the tag characters
-U+E0000–U+E007F; and every character the owner review labels at its
+One serializer writes the envelope, and also each page of `orders changes
+--follow --json`, there as one compact JSON document per line. The control
+characters U+0000–U+001F keep the escapes `JSON.stringify` gives them, a
+short form where JSON has one: a line feed is `\n`, a tab `\t` and the
+escape character `\u001b`. The terminal-safety ranges are those control
+characters, U+007F with the C1 controls U+0080–U+009F, U+061C, the direction
+marks U+200E and U+200F, U+2028–U+202E, U+2066–U+2069 and the tag
+characters U+E0000–U+E007F. The serializer writes as lowercase four-digit
+escapes every other character of these ranges, and every character the owner
+review labels at its
 position in the document (the list in
 [Lesson and module renames](change-proposals.md#lesson-and-module-renames)),
 such as U+00AD, U+200B or U+FEFF, a zero width joiner that does not join
-two pictographs, and the `[` that opens text written like a label, as in
-`[U+200B]`. None of them reaches the terminal raw, and a JSON parser reads
-back the same values. Other text is written as it is: Polish letters, an
-emoji with a variation selector and a family emoji whose zero width joiners
-join pictographs. The text output of the proposal, group and key commands,
-which shows a stored value's control, direction and line separator
-characters as escapes, shows a tag character the same way, as `\u{e0041}`,
-and so do the ShipX sender lines.
+two pictographs, and the `[` that opens text written like a label. U+202E is
+written `\u202e`, the `[` of `[U+200B]` is written `\u005b`, and a character
+above U+FFFF is written as its two surrogate escapes, U+E0001 as
+`\udb40\udc01`. None of them reaches the terminal raw, and a JSON parser
+reads back the same values. Other text is written as it is: Polish letters,
+an emoji with a variation selector and a family emoji whose zero width
+joiners join pictographs.
+
+In text output, the stored values that the proposal, group and key commands
+print as stored (listed with the `proposals` commands below) show the same
+terminal-safety ranges and a backslash as escapes: `\u001b`, `\u202e`, `\\`,
+and `\u{e0041}` for a character above U+FFFF. Proposal text that the review
+shows, such as a proposed name or lesson content, labels the characters of
+the list linked above instead, as `[U+202E]` or `[U+E0041]`. The ShipX sender lines escape the
+same characters, a backslash as `\\` and every other one with its code point
+in braces, as `\u{1b}`. The change
+lines of `orders changes` and its retry and resync lines on stderr, and the
+warning, unmapped column and import status lines that `marketing contacts
+import` and `marketing suppressions import` write to stderr, use the
+same escapes as those stored values. Other text output, such as an
+error line, is written as received.
 
 ## Lesson previews
 
@@ -606,7 +623,7 @@ content rules of
 [Lesson content](change-proposals.md#lesson-content). When the server
 refuses an HTML element or attribute (`html_element_not_allowed` or
 `html_attribute_not_allowed`), the error line ends with the refused name, as
-`(<span>)` or `(attribute target on <a>)`, cut at 64 characters and written
+`(<span>)` or `(attribute target on <a>)`, cut at 64 code points and written
 through its terminal-safe text; no other error adds it. The receipt carries
 the key's own input with its kept positions, never the blocks they name; a
 proposal equal to the current content is accepted and its approval leaves
@@ -700,17 +717,27 @@ group ends `stale` or `failed`, as for a single approval, with
 `proposals group reject <id> [--note <text>]`; `proposals list --group <id>`
 lists one group and `proposals list` shows the group and position of each
 grouped item. A grouped item cannot be approved, rejected or withdrawn alone.
-`proposals list`, `proposals show` and `proposals group show` mark a proposal
-this version cannot apply after its operation: `(unknown to this version,
-cannot be applied)` when the operation is one it does not know, and
-`(cannot be applied by this version)` when the operation is stored with a
-target kind other than the one it changes. `proposals list` also marks a
-lesson content change this version can apply but whose review it cannot
-read, such as one whose target id differs from its input id or whose stored
-effect has another shape, as `(cannot be read by this version)`. In their text output, and in the
+`proposals list`, `proposals show` and `proposals group show` choose the
+marker after a proposal's operation in this order. An operation this version
+does not know gets `(unknown to this version, cannot be applied)`. A known
+operation stored with a target kind other than the one it changes, such as a
+`lesson.update-content` stored for a module, gets `(cannot be applied by this
+version)`. Approving either changes nothing and ends the proposal `stale`
+with the reason (`stale: This release does not know the operation …` or
+`stale: This release applies the operation … only to a lesson target …`),
+and `proposals group approve` sends nothing for a group that holds one.
+Only then, and only in `proposals list`, a `lesson.update-content` proposal
+whose review this version cannot read gets `(cannot be read by this
+version)`: when its target id differs from its input id, approving it ends
+`stale` and leaves the lesson as it is; when its stored effect has another
+shape, approving it applies the content only if this version computes
+exactly the stored effect from the current lesson, and otherwise ends
+`stale`. No other operation, a course rename included, gets that third
+marker. In their text output, and in the
 scopes of `api-keys shop-management list`, a stored operation, target kind,
-target id, event note, decision note or key scope shows any control, direction
-or line separator character and any backslash as an escape (`\u001b`, `\\`);
+target id, event note, decision note or key scope shows any character of the
+terminal-safety ranges above and any backslash as an escape (`\u001b`, `\\`,
+`\u{e0041}`);
 so do the stored operation, target kind and target id in the key's proposal
 lists, receipts and group receipts. The target id of a lesson or module
 rename in the owner's `proposals list` and target line and on every `applied:`

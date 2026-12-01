@@ -63,15 +63,14 @@ describe('the owner CLI coupon sentences', () => {
     expect(couponSentenceText({ kind: 'never-works', endsAt: END })).toBe('If this is approved at or after 2030-01-31 22:00 UTC, the code never works.');
   });
 
-  const digits = (text: string): string => text.replaceAll(/\D/gu, '');
+  const majorUnits = { en: (text: string): string => text.replaceAll(/[^\d.-]/gu, ''), pl: (text: string): string => text.replaceAll(/[^\d,-]/gu, '').replace(',', '.') };
 
-  it.each(['PLN', 'EUR', 'USD'].flatMap((currency) => [5_000, 1_234, 10_000_000].map((amountMinor) => [currency, amountMinor] as const)))(
-    'shows the same number for %s %i as the panel in both languages',
-    (currency, amountMinor) => {
-      const cli = digits(couponCliFormat.amount(amountMinor, currency));
-      expect(cli).toBe(String(amountMinor));
-      expect(digits(formatMinorUnitsPrice(amountMinor, currency, 'en'))).toBe(cli);
-      expect(digits(formatMinorUnitsPrice(amountMinor, currency, 'pl'))).toBe(cli);
+  it.each(['PLN', 'EUR', 'USD'].flatMap((currency) => ([[5_000, '50.00'], [1_234, '12.34'], [10_000_000, '100000.00'], [5, '0.05']] as const).map(([amountMinor, major]) => [currency, amountMinor, major] as const)))(
+    'shows %s %i as %s in major units in the owner CLI and in the panel in both languages',
+    (currency, amountMinor, major) => {
+      expect(couponCliFormat.amount(amountMinor, currency)).toBe(`${major} ${currency}`);
+      expect(majorUnits.en(formatMinorUnitsPrice(amountMinor, currency, 'en'))).toBe(major);
+      expect(majorUnits.pl(formatMinorUnitsPrice(amountMinor, currency, 'pl'))).toBe(major);
     },
   );
 });

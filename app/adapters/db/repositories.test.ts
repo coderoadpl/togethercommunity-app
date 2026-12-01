@@ -2414,7 +2414,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
         maxRedemptions: null,
         maxRedemptionsPerMember: null,
       });
-      await transactionDeps.emailOutbox.enqueue({
+      await transactionDeps.emailOutbox.enqueue({ owner: { memberId: null, contactId: null },
         id: 'outbox-bundle-rollback',
         tenantId: ACME,
         to: transactionMember.email,
@@ -2442,7 +2442,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
             productId: 'prod-acme',
           }),
         );
-        await nestedDeps.emailOutbox.enqueue({
+        await nestedDeps.emailOutbox.enqueue({ owner: { memberId: null, contactId: null },
           id: 'outbox-bundle-nested',
           tenantId: ACME,
           to: nestedMember.email,

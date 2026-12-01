@@ -2,7 +2,9 @@
 // from build d5857f06, leaving out only `export` and comments. The files they come from, core/domain/shop-management-key.ts,
 // core/domain/change-proposal.ts, core/domain/change-proposal-group.ts, core/domain/commerce.ts,
 // core/contract/change-proposals.ts and core/server/usecases/change-proposal-groups.ts, are unchanged from d5857f06 in
-// a4a2e295, so they are literal copies of a4a2e295 too and must never follow the live code: every declaration from
+// a4a2e295, so they are literal copies of a4a2e295 too and must never follow the live code. Production release d48eaaa1,
+// which carries a4a2e295, also changes core/domain/shop-management-key.ts by the purchase-smoke purpose alone; the copies
+// leave that purpose out, as it adds no scope and maps no scope to capabilities. The copies are: every declaration from
 // shopManagementScopeSchema to checkChangeProposalReferences, firstInapplicable, and every declaration from
 // priceKindSchema to changeProposalRejectOutputSchema. Not copies: ApprovalOutcome, with a `runs` outcome the build does
 // not have; applyLockedProposalUntilTheTargetLock, a model of that build's approval step up to its target lock, in which a

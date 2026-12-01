@@ -270,7 +270,7 @@ export const proposalRows = (
     : displayValue(field, value, {
       references,
       currency: currencyOn(proposal, side),
-      pendingProposalId: side === 'after' ? pendingProposalId : null,
+      pendingProposalId: side === 'after' && !proposal.operation?.startsWith('sales-link.') ? pendingProposalId : null,
     });
   return Object.entries(proposal.effect)
     .filter(([field]) => !HIDDEN_FIELDS.has(field) && !kept.includes(field))
@@ -445,7 +445,7 @@ export const proposalFilesBefore = (proposal: Pick<ChangeProposalOwnerView, 'eff
 
 export const proposalFilesAfter = (proposal: Pick<ChangeProposalOwnerView, 'effect'>): ProposalFile[] | null => proposalFileList(proposal, 'after');
 
-export const proposedImagePaths = (proposals: readonly Pick<ChangeProposalOwnerView, 'id' | 'effect' | 'input'>[]): string[] => {
+export const proposedImagePaths = (proposals: readonly (Pick<ChangeProposalOwnerView, 'id' | 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'operation'>>)[]): string[] => {
   const paths = proposals.flatMap((proposal) => proposalRows(proposal, NO_REFERENCES, proposal.id).flatMap((row) =>
     row.kind === 'change' && row.after?.kind === 'image' && row.after.awaitingApproval !== null ? [row.after.path] : []));
   return [...new Set(paths)];

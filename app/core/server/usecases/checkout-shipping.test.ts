@@ -60,7 +60,7 @@ const harness = (catalog: Product[] = [accessory, course], productIds: string[] 
   const pickupPoints = createPickupPointDirectoryFake();
   const link = {
     id: 'link-1', tenantId: tenant.id, slug: 'collection', title: 'Collection', heading: 'Collection', description: '',
-    productIds, active: true, listed: false, validFrom: null, validTo: null, createdAt: now, updatedAt: now, revision: 1,
+    productIds, active: true, listed: false, validFrom: null, validTo: null, variantGroup: null, variantLabel: null, coverUrl: null, createdAt: now, updatedAt: now, revision: 1,
   };
   const deps: CheckoutDeps = {
     paymentSource: workspaceOnlyPaymentSource,

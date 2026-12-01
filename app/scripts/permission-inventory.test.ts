@@ -35,8 +35,12 @@ describe('course structure reads', () => {
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(576);
-    expect(inventory.useCases).toHaveLength(438);
+    expect(inventory.routes).toHaveLength(579);
+    expect(inventory.useCases).toHaveLength(441);
+    for (const name of ['startPurchaseSmokeCheckout', 'getPurchaseSmokeResult']) {
+      expect(inventory.useCases.find((entry) => entry.subject === `purchase-smoke.ts#${name}`))
+        .toMatchObject({ capability: 'purchase-smoke:run', before: ['purchase-smoke-key'], after: ['purchase-smoke-key'], derivable: true });
+    }
     expect(inventory.routes.filter((entry) => entry.modes !== undefined).map((entry) => entry.subject).sort())
       .toEqual(Object.keys(KEY_MODE_ROUTES).sort());
     expect(inventory.useCases.filter((entry) => entry.modes !== undefined).map((entry) => entry.subject)).toEqual(
@@ -61,8 +65,12 @@ describe('permission inventory', () => {
     expect(inventory.routes.find((entry) => entry.subject === 'POST /api/m2m/shop/integrations/stripe/configure'))
       .toMatchObject({ capability: 'tenant:secret:write', before: [SHOP_MANAGEMENT_KEY_PRINCIPAL], after: [SHOP_MANAGEMENT_KEY_PRINCIPAL] });
     const shopRoutes = inventory.routes.filter((entry) => entry.subject.includes(' /api/m2m/shop/'));
-    expect(shopRoutes).toHaveLength(76);
+    expect(shopRoutes).toHaveLength(78);
     for (const row of shopRoutes) {
+      if (row.subject.includes('/purchase-smoke/')) {
+        expect(row).toMatchObject({ capability: 'purchase-smoke:run', before: ['purchase-smoke-key'], after: ['purchase-smoke-key'], derivable: true });
+        continue;
+      }
       const isAccessRoute = [
         'POST /api/m2m/shop/products/access', 'GET /api/m2m/shop/integrations/shipx/sender', 'POST /api/m2m/shop/courses', 'POST /api/m2m/shop/courses/:id',
         'POST /api/m2m/shop/courses/:id/update', 'POST /api/m2m/shop/courses/:id/archive', 'POST /api/m2m/shop/courses/:id/restore',
@@ -273,11 +281,12 @@ describe('permission inventory', () => {
     }
   });
 
-  it('keeps tenant provisioning and readiness operator-only at both boundaries', () => {
+  it('keeps tenant provisioning, readiness and erasure backfill operator-only at both boundaries', () => {
     const inventory = collectPermissionInventory();
     for (const [route, useCase, capability] of [
       ['POST /api/internal/tenants/provision', 'provision-tenant.ts#provisionTenant', 'tenant:provision'],
       ['GET /api/internal/tenants/:slug/readiness', 'operator-tenant-readiness.ts#getOperatorTenantReadiness', 'tenant:readiness'],
+      ['POST /api/internal/erasure/backfill-addresses', 'erasure-backfill.ts#runErasureBackfillChunk', 'erasure:backfill'],
     ]) {
       for (const row of [
         inventory.routes.find((entry) => entry.subject === route),

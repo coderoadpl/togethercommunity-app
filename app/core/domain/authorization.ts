@@ -3,6 +3,7 @@ export const CAPABILITIES = [
   'health:read',
   'auth:use',
   'tenant:provision',
+  'erasure:backfill',
   'tenant:readiness',
   'tenant:create',
   'tenant:list-own',
@@ -148,6 +149,7 @@ export const CAPABILITIES = [
   'organization:api-key:read',
   'organization:api-key:write',
   'organization:audit:read',
+  'purchase-smoke:run',
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -171,6 +173,7 @@ export const PRINCIPALS = [
   'public',
   'organization-owner',
   'organization-admin',
+  'purchase-smoke-key',
 ] as const;
 
 export type Principal = (typeof PRINCIPALS)[number];
@@ -382,6 +385,7 @@ export const ROLE_CAPABILITIES: CapabilityMatrix = {
   'import-users-api-key': ['import:users-write', 'import:validate'],
   'operator-secret': [
     'tenant:provision',
+    'erasure:backfill',
     'tenant:readiness',
     'scheduler:read',
     'scheduler:dispatch',
@@ -406,6 +410,7 @@ export const ROLE_CAPABILITIES: CapabilityMatrix = {
   ],
   'organization-owner': [...organizationAdminCapabilities, ...organizationOwnerOnlyCapabilities],
   'organization-admin': organizationAdminCapabilities,
+  'purchase-smoke-key': ['purchase-smoke:run'],
 };
 
 export const capabilitiesForPrincipal = (principal: Principal): readonly Capability[] =>

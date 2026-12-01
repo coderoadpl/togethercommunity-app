@@ -444,6 +444,7 @@ const notifyDmRecipient = async (
     input.recipient.member?.language ?? (await tenantEmailLanguage(tenantId, deps));
   for (const channel of deps.notificationChannels) {
     const delivered = await channel.deliver(inserted, {
+      recipientMemberId: input.recipient.member?.id ?? null,
       recipientEmail: input.recipient.member?.email ?? null,
       tenantName: tenant.tenantName,
       contextName: input.senderDisplay,

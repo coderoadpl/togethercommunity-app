@@ -40,7 +40,7 @@ export const percentCouponProposal = coupon('proposal-coupon-percent', {
 });
 
 export const amountCouponProposal = coupon('proposal-coupon-amount', {
-  code: 'STUDIO-50', kind: 'amount', value: 5_000, currency: 'PLN', scope: { kind: 'products', productIds: ['product-studio-mug', 'product-studio-bowl'] },
+  code: 'STUDIO-50', kind: 'amount', value: 5_000, currency: 'PLN', scope: { kind: 'products', productIds: ['product-studio-bowl', 'product-studio-mug'] },
   appliesTo: 'both', recurringDuration: 'forever', maxRedemptions: 100, maxRedemptionsPerMember: 1,
 }, [{ id: 'product-studio-bowl', title: 'Glazed bowl' }, { id: 'product-studio-mug', title: 'Glazed bowl' }]);
 

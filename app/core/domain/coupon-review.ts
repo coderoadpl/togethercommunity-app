@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import type { ChangeProposal } from './change-proposal.js';
 import { couponRecurringDurationSchema, type CouponScopeProduct } from './coupon.js';
+import { COUPON_PROPOSAL_LIMITS, proposedCodeSchema, proposedProductIdSchema } from './coupon-proposal.js';
 import { codeUnitOrder } from './course-reach.js';
 import { SUPPORTED_CURRENCIES } from './product.js';
 import { visibleUntrustedText } from './visible-text.js';
@@ -46,13 +47,21 @@ const storedInstant = z.string().regex(STORED_INSTANT).refine((text) => {
 
 const storedScopeSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('all') }).strict(),
-  z.object({ kind: z.literal('products'), productIds: z.array(z.string()).min(1) }).strict(),
+  z.object({
+    kind: z.literal('products'),
+    productIds: z.array(proposedProductIdSchema).min(1).max(COUPON_PROPOSAL_LIMITS.scopeProducts).refine((ids) => {
+      const submitted = [...new Set(ids)].sort(codeUnitOrder);
+      return submitted.length === ids.length && submitted.every((id, index) => id === ids[index]);
+    }),
+  }).strict(),
 ]);
+
+const storedCode = z.string().refine((code) => proposedCodeSchema.safeParse(code).data === code);
 
 const couponCreateEffectSchema = z.object({
   exists: pair(z.literal(false), z.literal(true)),
   codeFree: pair(z.literal(true), z.literal(true)),
-  code: created(z.string().min(1)),
+  code: created(storedCode),
   kind: created(z.enum(['percent', 'amount'])),
   value: created(z.number().int().min(1)),
   currency: created(z.enum(SUPPORTED_CURRENCIES)).optional(),
@@ -61,8 +70,8 @@ const couponCreateEffectSchema = z.object({
   recurringDuration: created(couponRecurringDurationSchema),
   startsAt: created(storedInstant).optional(),
   endsAt: created(storedInstant).optional(),
-  maxRedemptions: created(z.number().int().min(1)).optional(),
-  maxRedemptionsPerMember: created(z.number().int().min(1)).optional(),
+  maxRedemptions: created(z.number().int().min(1).max(COUPON_PROPOSAL_LIMITS.maxRedemptions)).optional(),
+  maxRedemptionsPerMember: created(z.number().int().min(1).max(COUPON_PROPOSAL_LIMITS.maxRedemptionsPerMember)).optional(),
   status: created(z.literal('active')),
   scopeProducts: pair(z.array(z.string()), z.array(z.string())).optional(),
 }).strict();
@@ -81,8 +90,8 @@ const fitsTogether = (effect: CouponCreateEffect): boolean => {
     ? kept === undefined
     : kept !== undefined && sameIds(kept.before, kept.after) && sameIds(kept.after, scope.productIds);
   const valueFits = effect.kind.after === 'percent'
-    ? effect.value.after <= 100 && effect.currency === undefined
-    : effect.currency !== undefined;
+    ? effect.value.after <= COUPON_PROPOSAL_LIMITS.percentMax && effect.currency === undefined
+    : effect.value.after <= COUPON_PROPOSAL_LIMITS.amountMax && effect.currency !== undefined;
   const kindsFit = effect.appliesTo.after !== 'one_time' || effect.recurringDuration.after === 'first_invoice';
   const start = effect.startsAt?.after;
   const end = effect.endsAt?.after;

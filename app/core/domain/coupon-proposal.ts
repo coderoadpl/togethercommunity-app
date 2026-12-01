@@ -25,7 +25,7 @@ const WHOLE_MINUTE_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00(?:\.000)?Z$/u;
 
 const UNPAIRED_SURROGATE = /\p{Cs}/u;
 
-const proposedCodeSchema = z.string()
+export const proposedCodeSchema = z.string()
   .regex(PROPOSED_CODE, 'must be 3 to 40 ASCII letters, digits, hyphens or underscores, starting with a letter or digit')
   .transform((code) => code.toUpperCase());
 
@@ -44,7 +44,7 @@ const proposedInstantSchema = z.string()
     return z.NEVER;
   });
 
-const proposedProductIdSchema = changeProposalIdentifierSchema
+export const proposedProductIdSchema = changeProposalIdentifierSchema
   .refine((id) => !id.includes('\u0000') && !UNPAIRED_SURROGATE.test(id), 'An id is well-formed text')
   .refine((id) => !isChangeProposalReference(id), 'A coupon names existing products only');
 

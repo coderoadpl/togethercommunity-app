@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { couponReviewCode, couponReviewScopeProductIds, couponReviewSentences, isCouponWarning, type CouponReviewSentence } from './coupon-review.js';
 import { calculateDiscount } from './coupon.js';
+import { COUPON_PROPOSAL_LIMITS } from './coupon-proposal.js';
 
 interface Row {
   code: string;
@@ -16,6 +17,8 @@ interface Row {
   maxRedemptions?: number;
   maxRedemptionsPerMember?: number;
 }
+
+const SCOPE_OVER_LIMIT = Array.from({ length: COUPON_PROPOSAL_LIMITS.scopeProducts + 1 }, (_, index) => `p-${String(index).padStart(2, '0')}`);
 
 const PERCENT: Row = { code: 'SPRING10', kind: 'percent', value: 10, scope: { kind: 'all' }, appliesTo: 'one_time', recurringDuration: 'first_invoice' };
 
@@ -55,7 +58,7 @@ describe('the sentences of a proposed coupon', () => {
 
   it('reads an amount coupon on both purchase kinds with limits, a window and a product scope', () => {
     const row: Row = {
-      code: 'SAVE-50', kind: 'amount', value: 5_000, currency: 'PLN', scope: { kind: 'products', productIds: ['p-2', 'p-1'] },
+      code: 'SAVE-50', kind: 'amount', value: 5_000, currency: 'PLN', scope: { kind: 'products', productIds: ['p-1', 'p-2'] },
       appliesTo: 'both', recurringDuration: 'forever', startsAt: '2030-01-01T00:00:00.000Z', endsAt: '2030-02-01T00:00:00.000Z',
       maxRedemptions: 10, maxRedemptionsPerMember: 1,
     };
@@ -151,11 +154,13 @@ describe('the sentences of a proposed coupon', () => {
     expect(kinds({ ...PERCENT, ...change })?.includes('renewals-not-counted')).toBe(said);
   });
 
-  it('shows hidden characters of the code, the ids and the titles', () => {
-    const row: Row = { ...PERCENT, code: 'A​B', scope: { kind: 'products', productIds: ['p‮1'] } };
-    const sentences = couponReviewSentences(stored(row), [{ id: 'p‮1', title: 'T​itle' }]) ?? [];
-    expect(JSON.stringify(sentences)).not.toMatch(/[​‮]/u);
-    expect(sentences[0]).toEqual({ kind: 'coupon-created', code: 'A[U+200B]B' });
+  it('shows hidden characters of the product ids and the live titles', () => {
+    const row: Row = { ...PERCENT, scope: { kind: 'products', productIds: ['p\u202e1'] } };
+    const sentences = couponReviewSentences(stored(row), [{ id: 'p\u202e1', title: 'T\u200bitle' }]) ?? [];
+    expect(JSON.stringify(sentences)).not.toMatch(/[\u200b\u202e]/u);
+    expect(sentences.find((sentence) => sentence.kind === 'scope-products')).toEqual({
+      kind: 'scope-products', products: [{ id: 'p[U+202E]1', title: 'T[U+200B]itle' }],
+    });
   });
 
   it.each([
@@ -164,6 +169,15 @@ describe('the sentences of a proposed coupon', () => {
     ['a currency on a percent', stored({ ...PERCENT, currency: 'PLN' })],
     ['an amount without a currency', stored({ ...PERCENT, kind: 'amount' })],
     ['a percent above 100', stored({ ...PERCENT, value: 101 })],
+    ['an amount above the ceiling', stored({ ...PERCENT, kind: 'amount', currency: 'PLN', value: COUPON_PROPOSAL_LIMITS.amountMax + 1 })],
+    ['a total limit above the ceiling', stored({ ...PERCENT, maxRedemptions: COUPON_PROPOSAL_LIMITS.maxRedemptions + 1 })],
+    ['a per-buyer limit above the ceiling', stored({ ...PERCENT, maxRedemptionsPerMember: COUPON_PROPOSAL_LIMITS.maxRedemptionsPerMember + 1 })],
+    ['a code in lower case', stored({ ...PERCENT, code: 'spring10' })],
+    ['a code holding a zero-width character', stored({ ...PERCENT, code: 'A\u200bB1' })],
+    ['more products than a submission takes', stored({ ...PERCENT, scope: { kind: 'products', productIds: SCOPE_OVER_LIMIT } })],
+    ['a product id that is a proposal reference', stored({ ...PERCENT, scope: { kind: 'products', productIds: ['$proposal:p-1'] } })],
+    ['product ids out of order', stored({ ...PERCENT, scope: { kind: 'products', productIds: ['p-2', 'p-1'] } })],
+    ['a repeated product id', stored({ ...PERCENT, scope: { kind: 'products', productIds: ['p-1', 'p-1'] } })],
     ['a start not before the end', stored({ ...PERCENT, startsAt: '2030-02-01T00:00:00.000Z', endsAt: '2030-02-01T00:00:00.000Z' })],
     ['an end with seconds', stored({ ...PERCENT, endsAt: '2030-02-01T00:00:30.000Z' })],
     ['an end without its milliseconds', stored({ ...PERCENT, endsAt: '2030-02-01T00:00:00Z' })],

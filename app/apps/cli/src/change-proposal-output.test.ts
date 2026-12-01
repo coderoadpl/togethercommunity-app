@@ -513,7 +513,7 @@ describe('changeProposalCouponLines', () => {
       kind: created('amount'),
       value: created(5000),
       currency: created('PLN'),
-      scope: created({ kind: 'products', productIds: ['product-studio-mug', 'product-studio-bowl'] }),
+      scope: created({ kind: 'products', productIds: ['product-studio-bowl', 'product-studio-mug'] }),
       scopeProducts: { before: ['product-studio-bowl', 'product-studio-mug'], after: ['product-studio-bowl', 'product-studio-mug'] },
       appliesTo: created('one_time'),
       recurringDuration: created('first_invoice'),

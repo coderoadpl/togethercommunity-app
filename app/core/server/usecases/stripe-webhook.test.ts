@@ -1322,6 +1322,24 @@ describe('fulfillStripeWebhook', () => {
     expect(h.redemptions).toHaveLength(1);
   });
 
+  it('refuses a free coupon checkout when the coupon was archived after its payment page opened', async () => {
+    const h = couponHarness({
+      coupon: { status: 'archived' },
+      session: { providerSessionId: null, originalCents: 4900, discountCents: 4900, finalCents: 0 },
+    });
+    const event = completedEvent({
+      id: 'evt-free-archived', objectId: 'cs-free-archived', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 0, discountTotalCents: 4900,
+    });
+
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual({
+      ok: false,
+      error: { code: 'validation', message: 'Coupon redemption limit reached' },
+    });
+    expect(h.grants.size).toBe(0);
+    expect(h.orders).toHaveLength(0);
+    expect(h.redemptions).toHaveLength(0);
+  });
+
   it.each([
     { claim: 'processed' as const, expected: { ok: true, value: { processed: false } } },
     {
@@ -1959,6 +1977,21 @@ describe('fulfillStripeWebhook', () => {
     expect(Array.from(h.subscriptions.values())[0]?.currentPeriodEnd).toBe(
       '1998-09-14T10:00:00.000Z',
     );
+  });
+
+  it('keeps recording a forever coupon on a renewal after the coupon was archived', async () => {
+    const h = couponHarness({ price: monthlyPrice('tenant-a'), coupon: { recurringDuration: 'forever' } });
+    await fulfillStripeWebhook(tenantA, completedEvent({
+      objectId: 'cs-coupon', priceId: 'price-monthly', subscriptionId: 'sub-forever', invoiceId: 'in-forever-1', amountTotalCents: 2900, couponCheckoutSessionId: 'coupon-session-1',
+    }), h.deps);
+    h.coupon.status = 'archived';
+
+    const renewal = await fulfillStripeWebhook(tenantA, invoiceEvent({ id: 'evt-forever-2', type: 'invoice.paid', invoiceId: 'in-forever-2', subscriptionId: 'sub-forever' }), h.deps);
+
+    expect(renewal).toEqual({ ok: true, value: { processed: true } });
+    const renewed = h.orders.find((order) => order.providerObjectIds.invoice === 'in-forever-2');
+    expect(new Set(h.orders.map((order) => order.id)).size).toBe(2);
+    expect(h.redemptions.map((row) => [row.couponId, row.orderId])).toEqual([['coupon-1', h.orders[0]?.id], ['coupon-1', renewed?.id]]);
   });
 
   it('appends exactly one order when the same invoice.paid event is retried', async () => {

@@ -172,6 +172,13 @@ const samples: Record<RegisteredChangeProposalOperation, ApprovalFacts> = {
     input: { code: 'SPRING10', kind: 'percent', value: 10, scope: { kind: 'all' }, appliesTo: 'one_time' },
     effect: { exists: { before: false, after: true }, code: { before: null, after: 'SPRING10' }, codeFree: { before: true, after: true } },
   },
+  'coupon.archive': {
+    ...product, operation: 'coupon.archive', target: { kind: 'coupon', id: 'coupon-spring' }, targetLabel: null, input: { couponId: 'coupon-spring' },
+    effect: {
+      status: { before: 'active', after: 'archived' }, code: { before: 'SPRING10', after: 'SPRING10' },
+      appliesTo: { before: 'one_time', after: 'one_time' }, recurringDuration: { before: 'first_invoice', after: 'first_invoice' },
+    },
+  },
 };
 
 const summaryOf = (proposal: ApprovalFacts): string => {
@@ -197,11 +204,11 @@ const TITLE_IN_TABLE: ReadonlySet<RegisteredChangeProposalOperation> = new Set([
 
 const NO_CLOSING: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.update', 'module.update']);
 
-const FALLBACK_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['coupon.create']);
+const FALLBACK_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['coupon.create', 'coupon.archive']);
 
 describe('the approval confirmation', () => {
   it('says nothing else changes after every operation sentence that names all of its rows, except a rename whose name has more readers', () => {
-    expect(registeredChangeProposalOperationSchema.options).toHaveLength(28);
+    expect(registeredChangeProposalOperationSchema.options).toHaveLength(29);
     for (const operation of registeredChangeProposalOperationSchema.options) {
       if (FALLBACK_ONLY.has(operation)) {
         expect(summaryOf(samples[operation]), operation).toContain(t.approveFallback({ operation: t.operation[operation] }));

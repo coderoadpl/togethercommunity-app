@@ -13,6 +13,7 @@ import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import {
   changeProposalEvents,
   changeProposals,
+  coupons,
   courseLessons,
   courseModules,
   courses,
@@ -160,6 +161,7 @@ const liveState = async () => {
     courses: forWorkspace(await database.db.select().from(courses)),
     modules: forWorkspace(await database.db.select().from(courseModules)),
     lessons: forWorkspace(await database.db.select().from(courseLessons)),
+    coupons: forWorkspace(await database.db.select().from(coupons)),
   });
 };
 
@@ -212,6 +214,7 @@ const ACCESS_COURSE = 'course-propose-access';
 const ARCHIVED_COURSE = 'course-propose-archived';
 const RENAMED_LESSON = 'lesson-propose-rename';
 const RENAMED_MODULE = 'module-propose-rename';
+const LIVE_COUPON = 'coupon-propose-live';
 const PDF = new TextEncoder().encode('%PDF-1.7\nworkbook\n%%EOF\n');
 
 let fixture: Fixture;
@@ -250,7 +253,7 @@ const proposalBodies = (): Record<string, unknown> => ({
 });
 
 const NEEDS_EARLIER_ITEMS = `POST ${SHOP_COURSE_ROUTES.createModule.path}`;
-const REFUSED_IN_GROUPS = `POST ${SHOP_COUPON_ROUTES.createCoupon.path}`;
+const REFUSED_IN_GROUPS: ReadonlySet<string> = new Set([`POST ${SHOP_COUPON_ROUTES.createCoupon.path}`, `POST ${SHOP_COUPON_ROUTES.archiveCoupon.path}`]);
 
 const SENDER_ROUTES: ReadonlySet<string> = new Set([
   `${SHOP_INTEGRATION_ROUTES.shipxSender.method} ${SHOP_INTEGRATION_ROUTES.shipxSender.path}`,
@@ -336,6 +339,7 @@ const salesLinkPath = (path: string): string => {
   if (path === SHOP_COURSE_ROUTES.restoreCourse.path) return path.replace(':id', ARCHIVED_COURSE);
   if (path === SHOP_COURSE_ROUTES.renameLesson.path) return path.replace(':id', RENAMED_LESSON);
   if (path === SHOP_COURSE_ROUTES.renameModule.path) return path.replace(':id', RENAMED_MODULE);
+  if (path === SHOP_COUPON_ROUTES.archiveCoupon.path) return path.replace(':id', LIVE_COUPON);
   const coursePaths: readonly string[] = [SHOP_COURSE_ROUTES.renameCourse.path, SHOP_COURSE_ROUTES.updateCourse.path, SHOP_COURSE_ROUTES.archiveCourse.path];
   return coursePaths.includes(path) ? path.replace(':id', ACCESS_COURSE) : concretePath(path);
 };
@@ -404,6 +408,9 @@ beforeAll(async () => {
     fileName: 'workbook.pdf', contentType: 'application/pdf', sizeBytes: PDF.byteLength, storageKey: OWNER_FILE.key, status: 'ready', createdAt: now, sha256: null,
   });
   imageStorage.objects.set(OWNER_FILE.key, { bytes: PDF, contentType: 'application/pdf' });
+  await database.db.insert(coupons).values({
+    id: LIVE_COUPON, tenantId: 'acme', code: 'LIVE-SPRING', kind: 'percent', value: 10, currency: null, scope: { kind: 'all' }, appliesTo: 'one_time', recurringDuration: 'first_invoice', createdAt: now,
+  });
   fixture = { published, draft, publishedPrice, salesLink, digital };
 }, 120_000);
 
@@ -498,6 +505,7 @@ describe('shop route classification', () => {
       'GET /api/m2m/shop/coupons': 'read',
       'GET /api/m2m/shop/coupons/:id': 'read',
       'POST /api/m2m/shop/coupons': 'proposal coupon.create',
+      'POST /api/m2m/shop/coupons/:id/archive': 'proposal coupon.archive',
     });
   });
 
@@ -506,7 +514,7 @@ describe('shop route classification', () => {
       .map((route) => `${route.method} ${route.path}`)).toEqual([
       'POST /api/m2m/shop/courses', 'POST /api/m2m/shop/courses/:id', 'POST /api/m2m/shop/courses/:id/update',
       'POST /api/m2m/shop/courses/:id/archive', 'POST /api/m2m/shop/courses/:id/restore', 'POST /api/m2m/shop/lessons', 'POST /api/m2m/shop/modules',
-      'POST /api/m2m/shop/lessons/:id', 'POST /api/m2m/shop/modules/:id', 'POST /api/m2m/shop/coupons',
+      'POST /api/m2m/shop/lessons/:id', 'POST /api/m2m/shop/modules/:id', 'POST /api/m2m/shop/coupons', 'POST /api/m2m/shop/coupons/:id/archive',
     ]);
   });
 
@@ -540,6 +548,7 @@ describe('shop route classification', () => {
       'POST /api/m2m/shop/lessons/:id': 'proposal lesson.update',
       'POST /api/m2m/shop/modules/:id': 'proposal module.update',
       'POST /api/m2m/shop/coupons': 'proposal coupon.create',
+      'POST /api/m2m/shop/coupons/:id/archive': 'proposal coupon.archive',
     });
     const routeRows = collectPermissionInventory().routes;
     const rows = new Map(routeRows.map((row) => [row.subject, row]));
@@ -606,12 +615,12 @@ describe('a propose-mode key on every registered shop route', () => {
     expect(imageStorage.keysUnder('image-assets/')).toEqual(publicBefore);
     expect(imageStorage.keysUnder('image-asset-quarantine/acme/').length).toBeGreaterThan(0);
     expect(imageStorage.keysUnder('acme/product-downloads/').filter((key) => !key.includes(`/${proposer.apiKey.id}/`))).toEqual([OWNER_FILE.key]);
-    expect(outcomes.filter((outcome) => outcome.endsWith('proposed'))).toHaveLength(28);
+    expect(outcomes.filter((outcome) => outcome.endsWith('proposed'))).toHaveLength(29);
     expect(outcomes.filter((outcome) => outcome.endsWith('quarantined'))).toHaveLength(8);
     expect(outcomes.filter((outcome) => outcome.endsWith('refused'))).toHaveLength(14);
     expect(outcomes.filter((outcome) => outcome.endsWith('needs a group'))).toEqual([`${NEEDS_EARLIER_ITEMS} needs a group`]);
     const stored = (await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === proposer.apiKey.id);
-    expect(stored).toHaveLength(27);
+    expect(stored).toHaveLength(28);
     expect((await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === sender.apiKey.id).map((row) => row.operation))
       .toEqual(['shipx.set-sender']);
   });
@@ -644,7 +653,7 @@ describe('a propose-mode key on every registered shop route', () => {
         expect([401, 403], label).not.toContain(response.status);
       } else if (mode.kind === 'proposal' && label === NEEDS_EARLIER_ITEMS) {
         expect(response.status, label).toBe(400);
-      } else if (mode.kind === 'proposal' && label === REFUSED_IN_GROUPS) {
+      } else if (mode.kind === 'proposal' && REFUSED_IN_GROUPS.has(label)) {
         expect(response.status, label).toBe(409);
       } else if (mode.kind === 'proposal') {
         expect(response.status, label).toBe(202);

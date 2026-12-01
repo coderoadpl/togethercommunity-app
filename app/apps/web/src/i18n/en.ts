@@ -723,6 +723,7 @@ export const en: Messages = {
       'lesson.update': 'Lesson rename',
       'module.update': 'Module rename',
       'coupon.create': 'New coupon',
+      'coupon.archive': 'Archive coupon',
     },
     courseReachUpdateTitle: 'Course change',
     unknownOperation: 'Change of an unknown kind',

@@ -730,6 +730,7 @@ export const pl: Messages = {
       'lesson.update': 'Zmiana nazwy lekcji',
       'module.update': 'Zmiana nazwy modułu',
       'coupon.create': 'Nowy kupon',
+      'coupon.archive': 'Archiwizacja kuponu',
     },
     courseReachUpdateTitle: 'Zmiana kursu',
     unknownOperation: 'Zmiana nieznanego rodzaju',

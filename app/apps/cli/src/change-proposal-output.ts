@@ -70,6 +70,7 @@ const APPLIED_RESOURCE_LABEL: Record<RegisteredChangeProposalOperation, string |
   'lesson.update': 'lesson',
   'module.update': 'module',
   'coupon.create': 'coupon',
+  'coupon.archive': 'coupon',
 };
 
 export const changeProposalIdText = (operation: string, id: string): string =>

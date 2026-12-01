@@ -335,3 +335,85 @@ describe('coupon proposals for a shop management key', () => {
     expect(read.coupon).toMatchObject({ code: 'APPLIED-ONE', kind: 'percent', value: 10, status: 'active' });
   });
 });
+
+describe('coupon archive proposals for a shop management key', () => {
+  const archivePath = (id: string) => SHOP_COUPON_ROUTES.archiveCoupon.path.replace(':id', encodeURIComponent(id));
+  const GROUP_REFUSAL = { code: 'conflict', message: 'Coupon proposals cannot be part of a group: submit each coupon proposal on its own, outside a group; nothing was stored' };
+  const liveStatus = async (id: string) => (await database.db.select().from(coupons)).find((row) => row.tenantId === 'acme' && row.id === id)?.status;
+
+  beforeAll(async () => {
+    await database.db.insert(coupons).values({
+      id: 'coupon-to-archive', tenantId: 'acme', code: 'ARCHIVE-ME', kind: 'percent', value: 10, currency: null, scope: { kind: 'all' },
+      appliesTo: 'one_time', recurringDuration: 'first_invoice', createdAt: T0,
+    });
+  });
+
+  it('store an archive proposal that changes nothing live until the owner approves it', async () => {
+    const response = await posted('writer', {}, archivePath('coupon-to-archive'));
+    expect(response.status).toBe(202);
+    const { proposal } = (await z.object({ ok: z.literal(true), data: shopCouponContracts.archiveCoupon.output }).strict().parseAsync(await response.json())).data;
+    expect(proposal).toMatchObject({ operation: 'coupon.archive', status: 'pending', target: { kind: 'coupon', id: 'coupon-to-archive' }, input: { couponId: 'coupon-to-archive' } });
+    expect(await liveStatus('coupon-to-archive')).toBe('active');
+    expect(await approveChangeProposal(ownerOf('acme'), { id: proposal.id }, deps)).toMatchObject({ ok: true });
+    expect(await liveStatus('coupon-to-archive')).toBe('archived');
+    const receipt = await keyed('writer', SHOP_PROPOSAL_ROUTES.getProposal.path.replace(':id', proposal.id));
+    expect(await receipt.json()).toMatchObject({ data: { proposal: { status: 'applied', appliedResourceId: 'coupon-to-archive' } } });
+  });
+
+  it.each([
+    ['a missing coupon', 'writer', 'coupon-missing', '{}', 404, { code: 'not_found', message: 'Coupon not found' }],
+    ['a coupon of another workspace', 'writer', 'coupon-studio', '{}', 404, { code: 'not_found', message: 'Coupon not found' }],
+    ['an archived coupon', 'writer', 'coupon-archived', '{}', 400, { code: 'validation', message: 'Invalid coupon archive: it would change nothing the owner can see' }],
+    ['a body with a field', 'writer', 'coupon-partner', '{"note":"x"}', 400, { code: 'validation', message: 'Invalid coupon archive' }],
+    ['a body that is no JSON object', 'writer', 'coupon-partner', '[]', 400, { code: 'validation', message: 'Invalid coupon archive' }],
+    ['a direct-mode key', 'reader', 'coupon-partner', '{}', 403, { code: 'forbidden', message: 'shop:coupons:write is not permitted' }],
+    ['a propose-mode key without the write scope', 'reader-propose', 'coupon-partner', '{}', 403, { code: 'forbidden', message: 'shop:coupons:write is not permitted' }],
+  ] as const)('answer %s with %i and store nothing', async (_label, key, id, body, status, error) => {
+    const count = await proposalCount();
+    const response = await posted(key, body, archivePath(id));
+    expect(response.status).toBe(status);
+    expect(await errorOf(response)).toEqual(error);
+    expect(await proposalCount()).toBe(count);
+    expect(await liveStatus('coupon-partner')).toBe('active');
+  });
+
+  it('answer a coupon of another workspace with the same bytes as a missing one', async () => {
+    const foreign = await posted('writer', {}, archivePath('coupon-studio'));
+    const missing = await posted('writer', {}, archivePath('coupon-missing'));
+    expect(await foreign.text()).toBe(await missing.text());
+  });
+
+  it('refuse a missing, wrong or legacy key, a session and mixed credentials with 401', async () => {
+    const count = await proposalCount();
+    for (const headers of [
+      {},
+      { 'x-api-key': 'wrong-secret' },
+      { 'x-api-key': 'legacy-key-secret' },
+      { cookie: 'better-auth.session_token=owner-session' },
+      { 'x-api-key': secrets['writer'] ?? '', cookie: 'better-auth.session_token=owner-session' },
+      { 'x-api-key': secrets['writer'] ?? '', authorization: 'Bearer owner-session-token' },
+    ]) {
+      expect((await send('POST', archivePath('coupon-partner'), headers, '{}')).status, Object.keys(headers).join(',')).toBe(401);
+    }
+    expect(await proposalCount()).toBe(count);
+  });
+
+  it.each([
+    ['an invalid body', '{"note":"x"}', 400, { code: 'validation', message: 'Invalid coupon archive' }],
+    ['a valid body', '{}', 409, GROUP_REFUSAL],
+  ] as const)('answer %s sent with a group header with %i; no proposal is stored', async (label, body, status, error) => {
+    const created = await send('POST', SHOP_PROPOSAL_ROUTES.createGroup.path, { 'x-api-key': secrets['writer'] ?? '' }, JSON.stringify({ title: `Archive ${label}` }));
+    const { group } = z.object({ ok: z.literal(true), data: shopProposalContracts.createGroup.output }).parse(await created.json()).data;
+    const count = await proposalCount();
+    const response = await send('POST', archivePath('coupon-partner'), { 'x-api-key': secrets['writer'] ?? '', 'x-proposal-group': group.id }, body);
+    expect(response.status).toBe(status);
+    expect(await errorOf(response)).toEqual(error);
+    expect(await proposalCount()).toBe(count);
+  });
+
+  it('answer a malformed group header with 400 before reading the coupon', async () => {
+    const response = await send('POST', archivePath('coupon-missing'), { 'x-api-key': secrets['writer'] ?? '', 'x-proposal-group': 'not a group id!' }, '{}');
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toMatchObject({ code: 'validation' });
+  });
+});

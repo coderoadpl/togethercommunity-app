@@ -1249,6 +1249,8 @@ export const registerShopKeyCommands = (
       const input = couponCreateInput(options);
       return input.ok ? client.proposeCoupon(input.value) : input;
     }, proposedLines));
+  keyed(coupons.command('archive <id>').description('Propose archiving a coupon of this workspace; nothing changes until the owner approves it. Once approved, a checkout that starts afterwards no longer accepts the code, no command restores the coupon and a new coupon cannot take its code (requires a propose-mode key with shop:coupons:write; a direct-mode key is refused, and a coupon proposal cannot join a group)'))
+    .action(run(z.tuple([idSchema, keyOnlySchema]), (client, [id]) => client.proposeCouponArchive(id), proposedLines));
 
   const proposals = shop.command('proposals').description('Change proposals made by a propose-mode key: only that key\'s own proposals, never the live values they change');
   keyed(proposals.command('list').description('List this key\'s proposals, newest first')

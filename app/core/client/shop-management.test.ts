@@ -698,10 +698,12 @@ describe('shop management client coupon calls', () => {
     expect(await client.listCoupons({ limit: 5, status: 'archived', cursor: 'abc' })).toEqual({ ok: true, value: { coupons: [coupon], nextCursor: 'next' } });
     expect(await client.getCoupon('coupon 1')).toEqual({ ok: true, value: { coupon } });
     expect(await client.proposeCoupon(body)).toMatchObject({ ok: true, value: { outcome: 'proposed', proposal: { operation: 'coupon.create' } } });
+    expect(await client.proposeCouponArchive('coupon 1')).toMatchObject({ ok: true, value: { outcome: 'proposed' } });
     expect(seen.map((call) => [call.method, call.url, call.body])).toEqual([
       ['GET', `https://platform.example.test${SHOP_COUPON_ROUTES.listCoupons.path}?limit=5&status=archived&cursor=abc`, null],
       ['GET', 'https://platform.example.test/api/m2m/shop/coupons/coupon%201', null],
       ['POST', `https://platform.example.test${SHOP_COUPON_ROUTES.createCoupon.path}`, JSON.stringify(body)],
+      ['POST', 'https://platform.example.test/api/m2m/shop/coupons/coupon%201/archive', '{}'],
     ]);
     for (const call of seen) expect([call.headers.get('x-api-key'), call.headers.get('x-tenant'), call.headers.get('x-proposal-group')]).toEqual(['shop-secret', 'acme', null]);
   });
@@ -711,10 +713,11 @@ describe('shop management client coupon calls', () => {
     expect((await client.getCoupon('coupon-1')).ok).toBe(false);
   });
 
-  it.each(['coupon-\ud800', 'coupon-\u0000', '', '.', '..'])('answers a coupon read with the path id %j with a validation error and sends nothing', async (id) => {
+  it.each(['coupon-\ud800', 'coupon-\u0000', '', '.', '..'])('answers a coupon read or archive with the path id %j with a validation error and sends nothing', async (id) => {
     const fetchImpl = answering({});
     const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
     expect(await client.getCoupon(id)).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid coupon id' } });
+    expect(await client.proposeCouponArchive(id)).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid coupon id' } });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

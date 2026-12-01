@@ -165,6 +165,7 @@ export const SELF_AUTHENTICATING_ROUTE_MANIFEST: readonly SelfAuthenticatingRout
   { path: SHOP_COUPON_ROUTES.listCoupons.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'coupon:catalog:read' },
   { path: SHOP_COUPON_ROUTES.getCoupon.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'coupon:catalog:read' },
   { path: SHOP_COUPON_ROUTES.createCoupon.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:coupons' },
+  { path: SHOP_COUPON_ROUTES.archiveCoupon.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:coupons' },
 ] as const;
 
 export const selfAuthenticatingRouteManifestEntry = (

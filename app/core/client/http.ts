@@ -3536,16 +3536,23 @@ const shopCouponMethods = (options: ApiClientOptions) => {
   const routes = SHOP_COUPON_ROUTES;
   const contracts = shopCouponContracts;
   const pathIdSchema = shopCourseCatalogIdSchema.refine((id) => id !== '.' && id !== '..', 'An id in a request path is not . or ..');
+  const couponPath = (path: string, id: string) => {
+    const couponId = pathIdSchema.safeParse(id);
+    return couponId.success ? ok(path.replace(':id', encodeURIComponent(couponId.data))) : err(validation('Invalid coupon id', couponId.error.flatten()));
+  };
   return {
     listCoupons: (input: ShopCouponListQuery = {}, signal?: AbortSignal) =>
       request(options, routes.listCoupons.method, withQuery(routes.listCoupons.path, input), contracts.listCoupons.output, undefined, signal),
     getCoupon: async (id: string, signal?: AbortSignal): Promise<ReadResult<{ coupon: ShopCoupon }>> => {
-      const couponId = pathIdSchema.safeParse(id);
-      if (!couponId.success) return err(validation('Invalid coupon id', couponId.error.flatten()));
-      return request(options, routes.getCoupon.method, routes.getCoupon.path.replace(':id', encodeURIComponent(couponId.data)), contracts.getCoupon.output, undefined, signal);
+      const path = couponPath(routes.getCoupon.path, id);
+      return path.ok ? request(options, routes.getCoupon.method, path.value, contracts.getCoupon.output, undefined, signal) : path;
     },
     proposeCoupon: (input: z.input<typeof contracts.createCoupon.input>, signal?: AbortSignal) =>
       request(options, routes.createCoupon.method, routes.createCoupon.path, contracts.createCoupon.output, input, signal),
+    proposeCouponArchive: async (id: string, signal?: AbortSignal): Promise<WriteResult<ChangeProposalProposedOutput>> => {
+      const path = couponPath(routes.archiveCoupon.path, id);
+      return path.ok ? request(options, routes.archiveCoupon.method, path.value, contracts.archiveCoupon.output, {}, signal) : path;
+    },
   };
 };
 

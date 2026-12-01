@@ -2144,4 +2144,20 @@ describe('shop coupon CLI', () => {
     expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
     expect(calls).toEqual([]);
   });
+
+  it('proposes archiving a coupon with an empty body and the id in the path, and prints the receipt', async () => {
+    h.fetchImpl = proposalFetch;
+    await run('shop', 'coupons', 'archive', 'coupon 1');
+    expect(soleJson()).toEqual({ ok: true, data: { outcome: 'proposed', proposal: receipt } });
+    expect(calls.map((call) => [`${call.method} ${call.path}`, call.body, call.headers.get('x-proposal-group')])).toEqual([['POST /api/m2m/shop/coupons/coupon%201/archive', {}, null]]);
+  });
+
+  it.each([
+    ['the id ..', ['..']],
+    ['a proposal group', ['coupon-1', '--group', 'group-1']],
+  ])('refuses archiving with %s before any request', async (_label, args) => {
+    await run('shop', 'coupons', 'archive', ...args);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(calls).toEqual([]);
+  });
 });

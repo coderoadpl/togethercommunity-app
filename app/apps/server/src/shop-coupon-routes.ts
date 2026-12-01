@@ -15,6 +15,11 @@ const couponCreateInput = async (c: Context<AppVars>): Promise<Result<unknown, A
   return parsed.success ? ok(parsed.data) : err(validation('Invalid coupon', parsed.error.flatten()));
 };
 
+const couponArchiveInput = async (c: Context<AppVars>): Promise<Result<unknown, AppError>> => {
+  const parsed = shopCouponContracts.archiveCoupon.input.safeParse(await readJson(c.req.raw));
+  return parsed.success ? ok({ couponId: c.req.param('id') ?? '' }) : err(validation('Invalid coupon archive', parsed.error.flatten()));
+};
+
 export const shopCouponRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => [
   {
     ...SHOP_COUPON_ROUTES.listCoupons,
@@ -28,6 +33,11 @@ export const shopCouponRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => 
     ...SHOP_COUPON_ROUTES.createCoupon,
     recordsResourceId: false,
     proposeMode: { kind: 'proposal', operation: 'coupon.create', toInput: couponCreateInput, directMode: 'refuse' },
+    handler: () => respond(err(directModeRefusal())),
+  },
+  {
+    ...SHOP_COUPON_ROUTES.archiveCoupon,
+    proposeMode: { kind: 'proposal', operation: 'coupon.archive', toInput: couponArchiveInput, directMode: 'refuse' },
     handler: () => respond(err(directModeRefusal())),
   },
 ];

@@ -2,9 +2,9 @@ import { asc, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import type { MemberSubscription, Order } from '#core/domain/index.js';
-import { renewSubscriptionPeriod } from '#core/server/index.js';
+import { COUPON_UNAVAILABLE_MESSAGE, evaluateCouponForCheckout, renewSubscriptionPeriod } from '#core/server/index.js';
 
-import { createCouponRedemptionRepository } from './coupon-repositories.js';
+import { createCouponRedemptionRepository, createCouponRepository, createProductPriceHistoryRepository } from './coupon-repositories.js';
 import {
   createMemberSubscriptionRepository,
   createOrderRepository,
@@ -31,7 +31,9 @@ const TENANT = 't-coupon-limits';
 const NOW = '2026-03-01T10:00:00.000Z';
 const BUYER = 'member-buyer';
 const BUYER_EMAIL = 'buyer@example.test';
+const OTHER_BUYER = 'member-other';
 const PRODUCT = 'studio-course';
+const MEMBERSHIP = 'studio-membership';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let sequence = 0;
@@ -56,11 +58,17 @@ const claim = (order: Order, limits: { maxRedemptions: number | null; maxRedempt
   const couponId = order.couponId ?? 'missing-coupon';
   return createCouponRedemptionRepository(database.db).createOrderAndClaim(TENANT, {
     order,
-    redemption: { id: `redemption-${order.id}`, tenantId: TENANT, couponId, orderId: order.id, memberId: BUYER, email, discountCents: order.discountCents, createdAt: NOW },
+    redemption: { id: `redemption-${order.id}`, tenantId: TENANT, couponId, orderId: order.id, memberId: order.memberId, email, discountCents: order.discountCents, createdAt: NOW },
     event: { id: `redemption-event-${order.id}`, tenantId: TENANT, redemptionId: `redemption-${order.id}`, couponId, orderId: order.id, type: 'redeemed', occurredAt: NOW },
     ...limits,
   });
 };
+
+const checkoutWith = (code: string, email: string) => evaluateCouponForCheckout(
+  TENANT,
+  { code, email, productId: PRODUCT, priceId: null, priceKind: 'one_time', amountCents: 4900, currency: 'PLN' },
+  { coupons: createCouponRepository(database.db), redemptions: createCouponRedemptionRepository(database.db), priceHistory: createProductPriceHistoryRepository(database.db), clock },
+);
 
 const redeemedOrders = async (couponId: string) =>
   (await database.db.select({ orderId: couponRedemptions.orderId }).from(couponRedemptions)
@@ -69,11 +77,14 @@ const redeemedOrders = async (couponId: string) =>
 beforeAll(async () => {
   database = await createTestDatabase('together_coupon_limits', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
   await database.db.insert(tenants).values({ id: TENANT, slug: 'studio', name: 'Studio', createdAt: NOW });
-  await database.db.insert(members).values({ id: BUYER, tenantId: TENANT, userId: 'user-buyer', email: BUYER_EMAIL, createdAt: NOW });
-  await database.db.insert(products).values({
-    id: PRODUCT, tenantId: TENANT, slug: PRODUCT, title: 'Studio course', type: 'physical', published: true, everPublished: true,
-    description: '', priceCents: 4900, currency: 'PLN', createdAt: NOW,
-  });
+  await database.db.insert(members).values([
+    { id: BUYER, tenantId: TENANT, userId: 'user-buyer', email: BUYER_EMAIL, createdAt: NOW },
+    { id: OTHER_BUYER, tenantId: TENANT, userId: 'user-other', email: 'other-buyer@example.test', createdAt: NOW },
+  ]);
+  await database.db.insert(products).values([
+    { id: PRODUCT, tenantId: TENANT, slug: PRODUCT, title: 'Studio course', type: 'physical', published: true, everPublished: true, description: '', priceCents: 4900, currency: 'PLN', createdAt: NOW },
+    { id: MEMBERSHIP, tenantId: TENANT, slug: MEMBERSHIP, title: 'Studio membership', type: 'membership', published: true, everPublished: true, description: '', priceCents: 2900, currency: 'PLN', createdAt: NOW },
+  ]);
 });
 
 afterAll(async () => { await database?.close(); });
@@ -85,9 +96,11 @@ beforeEach(async () => {
 });
 
 describe('coupon limits over the database', () => {
-  it('keep counting a use whose order is afterwards marked refunded', async () => {
-    await insertCoupon('coupon-once', { appliesTo: 'one_time', recurringDuration: 'first_invoice', maxRedemptions: 1, maxRedemptionsPerMember: 1 });
-    const limits = { maxRedemptions: 1, maxRedemptionsPerMember: 1 };
+  it.each([
+    ['only a total limit', { maxRedemptions: 1, maxRedemptionsPerMember: null }],
+    ['only a per-buyer limit', { maxRedemptions: null, maxRedemptionsPerMember: 1 }],
+  ])('keep counting a use whose order is afterwards marked refunded, with %s', async (_label, limits) => {
+    await insertCoupon('coupon-once', { appliesTo: 'one_time', recurringDuration: 'first_invoice', ...limits });
     const redemptions = createCouponRedemptionRepository(database.db);
 
     expect(await claim(paidOrder('order-first', 'coupon-once'), limits)).toBe(true);
@@ -105,23 +118,26 @@ describe('coupon limits over the database', () => {
 
     expect(await claim(paidOrder('order-first', 'coupon-per-buyer'), limits)).toBe(true);
 
-    expect(await createCouponRedemptionRepository(database.db).counts(TENANT, 'coupon-per-buyer', 'Other@Example.test')).toEqual({ total: 1, member: 0 });
+    expect(await checkoutWith('COUPON-PER-BUYER', 'Buyer@Example.TEST')).toEqual({ ok: false, error: expect.objectContaining({ code: 'validation', message: COUPON_UNAVAILABLE_MESSAGE }) });
+    expect(await checkoutWith('COUPON-PER-BUYER', 'other@example.test')).toMatchObject({ ok: true, value: { kind: 'valid', breakdown: { discountCents: 500 } } });
     expect(await claim(paidOrder('order-other-email', 'coupon-per-buyer'), limits, 'other@example.test')).toBe(false);
-    expect(await redeemedOrders('coupon-per-buyer')).toEqual(['order-first']);
+    expect(await claim(paidOrder('order-other-member', 'coupon-per-buyer', { memberId: OTHER_BUYER }), limits, 'other-buyer@example.test')).toBe(true);
+    expect(await redeemedOrders('coupon-per-buyer')).toEqual(['order-first', 'order-other-member']);
   });
 
   it('record no use for a forever renewal claimed the way the invoice webhook claims it', async () => {
-    await insertCoupon('coupon-forever', { appliesTo: 'recurring', recurringDuration: 'forever', maxRedemptions: null, maxRedemptionsPerMember: null });
+    const limits = { maxRedemptions: 1, maxRedemptionsPerMember: 1 };
+    await insertCoupon('coupon-forever', { appliesTo: 'recurring', recurringDuration: 'forever', ...limits });
     await database.db.insert(productPrices).values({
-      id: 'price-monthly', tenantId: TENANT, productId: PRODUCT, kind: 'recurring', interval: 'month', amountCents: 2900, currency: 'PLN', createdAt: NOW,
+      id: 'price-monthly', tenantId: TENANT, productId: MEMBERSHIP, kind: 'recurring', interval: 'month', amountCents: 2900, currency: 'PLN', createdAt: NOW,
     });
     const subscription: MemberSubscription = {
-      id: 'sub-forever', tenantId: TENANT, mode: 'live', memberId: BUYER, productId: PRODUCT, priceId: 'price-monthly', provider: 'stripe',
+      id: 'sub-forever', tenantId: TENANT, mode: 'live', memberId: BUYER, productId: MEMBERSHIP, priceId: 'price-monthly', provider: 'stripe',
       providerSubscriptionId: 'psub-forever', status: 'active', currentPeriodEnd: '2026-04-01T10:00:00.000Z', cancelAtPeriodEnd: false,
       couponId: 'coupon-forever', couponDiscountCents: 500, couponRecurringDuration: 'forever', createdAt: NOW, updatedAt: NOW,
     };
     await createMemberSubscriptionRepository(database.db).create(TENANT, subscription);
-    expect(await claim(paidOrder('order-checkout', 'coupon-forever', { kind: 'recurring', priceId: 'price-monthly', amountCents: 2400 }), { maxRedemptions: null, maxRedemptionsPerMember: null })).toBe(true);
+    expect(await claim(paidOrder('order-checkout', 'coupon-forever', { productId: MEMBERSHIP, kind: 'recurring', priceId: 'price-monthly', amountCents: 2400 }), limits)).toBe(true);
     const redemptions = createCouponRedemptionRepository(database.db);
     const before = await redemptions.counts(TENANT, 'coupon-forever', BUYER_EMAIL);
 

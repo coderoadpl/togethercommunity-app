@@ -159,6 +159,21 @@ describe('the approval confirmation of a proposed coupon', () => {
     expect(screen.queryByTestId(/^proposal-approve-coupon-/u)).toBeNull();
     expect(normalized(screen.getByTestId('proposal-target').textContent)).toBe(normalized(`${t.targetKind.coupon}: ${t.targetPending}`));
   });
+
+  const strayCover = `/api/public/assets/product-cover/${'c'.repeat(64)}.png`;
+
+  it.each([
+    ['coupon.create', percentCouponProposal, `${en.changeProposals.targetKind.coupon}: ${en.changeProposals.targetPending}`],
+    ['coupon.archive', oneTimeArchiveProposal, `${en.changeProposals.targetKind.coupon}: coupon-acme-5`],
+  ] as const)('lists a stored image path of a %s literally beside its target and never says approving publishes an image', (_operation, proposal, target) => {
+    const stray = { ...proposal, effect: { ...proposal.effect, coverUrl: { before: null, after: strayCover } } };
+    renderWithProviders(<LanguageProvider><ApprovalSummary proposal={stray} /></LanguageProvider>);
+    expect(normalized(screen.getByTestId('proposal-target').textContent)).toBe(normalized(target));
+    const fields = within(screen.getByTestId('proposal-approve-summary')).getAllByTestId('proposal-stored-field');
+    expect(fields).toHaveLength(Object.keys(stray.effect).length);
+    expect(fields.some((row) => row.textContent?.includes(`"${strayCover}"`))).toBe(true);
+    expect(screen.queryByTestId('proposal-approve-images')).toBeNull();
+  });
 });
 
 describe('a proposed coupon archive', () => {
@@ -204,6 +219,24 @@ describe('a proposed coupon archive', () => {
       `${kind}: ${visibleUntrustedText('ACME\u202e5')}${t.targetId({ id: 'coupon-acme-5' })}`,
     ]);
     expect(visibleUntrustedText('ACME\u202e5')).not.toContain('\u202e');
+  });
+
+  it('shows a coupon id holding a direction control character as visible text, after the stored code and alone when the change cannot be read', () => {
+    const id = 'coupon-\u202eacme';
+    const withId = (proposal: ChangeProposalOwnerView) => ({ ...proposal, target: { kind: 'coupon' as const, id }, input: { couponId: id } });
+    renderWithProviders(
+      <LanguageProvider>
+        <TargetLine proposal={withId(oneTimeArchiveProposal)} />
+        <TargetLine proposal={withId(unreadableArchiveProposal)} />
+      </LanguageProvider>,
+    );
+    const t = en.changeProposals;
+    const shown = visibleUntrustedText(id);
+    expect(shown).not.toContain('\u202e');
+    expect(screen.getAllByTestId('proposal-target').map((target) => normalized(target.textContent))).toEqual([
+      `${t.targetKind.coupon}: ACME-5${t.targetId({ id: shown })}`,
+      `${t.targetKind.coupon}: ${shown}`,
+    ]);
   });
 
   it.each(LANGUAGES)('lists the stored fields and no sentence when the stored change cannot be read as a coupon archive (%s)', (language, t) => {

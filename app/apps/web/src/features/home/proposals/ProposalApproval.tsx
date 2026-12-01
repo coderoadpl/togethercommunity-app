@@ -9,6 +9,7 @@ import {
   changeProposalCreatedProductAccess,
   changeProposalReference,
   changeProposalStagedFileIds,
+  isCouponProposalOperation,
   registeredChangeProposalOperation,
   type ChangeProposalAccessChange,
   type ChangeProposalOwnerView,
@@ -537,7 +538,7 @@ export const GroupAccessSentences = ({ items, references }: { items: readonly Ap
 
 export const ApprovalImagesNote = ({ proposals, group }: { proposals: readonly Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'effect' | 'input'>[]; group: boolean }) => {
   const t = useTranslations().changeProposals;
-  const count = proposedImagePaths(proposals.filter((proposal) => !changeProposalChangesCourseStructure(proposal))).length;
+  const count = proposedImagePaths(proposals.filter((proposal) => !changeProposalChangesCourseStructure(proposal) && !isCouponProposalOperation(proposal.operation))).length;
   if (count === 0) return null;
   return (
     <Typography variant="body2" data-testid="proposal-approve-images">

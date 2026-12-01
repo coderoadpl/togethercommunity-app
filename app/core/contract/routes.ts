@@ -38,6 +38,7 @@ import {
   checkoutPersonalizationsSchema,
   checkoutSessionInputSchema,
   salesLinkVariantSelectionSchema,
+  salesLinkPresentationFieldsSchema,
   checkoutSessionStatusInputSchema,
   couponCheckoutBreakdownSchema,
   couponRecurringDurationSchema,
@@ -429,7 +430,7 @@ export const publicOfferQuerySchema = z.object({
 });
 
 export const publicOfferOutputSchema = z.object({
-  salesLinks: z.array(z.object({ id: z.string(), slug: productSlugSchema, heading: z.string(), description: z.string(), totalCents: z.number().int().nonnegative(), currency: z.string() })).default([]),
+  salesLinks: z.array(z.object({ ...salesLinkPresentationFieldsSchema.shape, id: z.string(), slug: productSlugSchema, heading: z.string(), description: z.string(), totalCents: z.number().int().nonnegative(), currency: z.string(), soldOut: z.boolean().default(false), available: z.number().int().nonnegative().nullable().default(null) })).default([]),
   tenant: z.object({
     slug: z.string(),
     name: z.string(),
@@ -2051,6 +2052,7 @@ export const authSendLogLatestOutputSchema = z.object({
 export const API_ROUTES = {
   ...META_CAPI_ROUTES,
   operatorTenantProvision: { method: 'POST', path: '/api/internal/tenants/provision' },
+  operatorErasureBackfill: { method: 'POST', path: '/api/internal/erasure/backfill-addresses' },
   operatorTenantReadiness: { method: 'GET', path: '/api/internal/tenants/:slug/readiness' },
   ...ORGANIZATION_ROUTES,
   activitySummary: { method: 'GET', path: '/api/reports/activity-summary' },
@@ -2445,6 +2447,7 @@ export const API_PATHS = {
   resetListLayout: API_ROUTES.resetListLayout.path,
 
   operatorTenantProvision: API_ROUTES.operatorTenantProvision.path,
+  operatorErasureBackfill: API_ROUTES.operatorErasureBackfill.path,
   operatorTenantReadiness: API_ROUTES.operatorTenantReadiness.path,
   activitySummary: API_ROUTES.activitySummary.path,
   memberActivity: API_ROUTES.memberActivity.path,

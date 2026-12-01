@@ -1,13 +1,14 @@
 # Observability
 
-Production is watched by three independent layers. Each one answers a different
-question and none of them depends on the other two.
+Production is watched by four independent layers. Each one answers a different
+question and none of them depends on the others.
 
 | Layer | Surface | Question |
 | --- | --- | --- |
 | Liveness and readiness | `/api/health/live`, `/api/health/ready`, `/api/health` | Does the process answer and is its schema current? |
 | Deep health | `/api/health/deep` | Does every tenant still parse, load and sign? |
 | Post-deploy smoke | `.github/workflows/prod-smoke.yml` | Can a real member sign in and play a lesson on the deployed commit? |
+| Main watchdog | `.github/workflows/main-watchdog.yml` | Did the head of `main` start its CI run and reach production? |
 
 ## Alerting doctrine
 
@@ -15,7 +16,8 @@ An SMS wakes a person up. A monitor that pages for something the owner cannot
 act on — a check that has never worked here, a failure already known and being
 worked on — teaches the owner to ignore the channel, and the next real outage
 arrives on a phone nobody reads. So paging is governed by one rule set, applied
-identically by `prod-health.yml`, `prod-smoke.yml` and `staging-smoke.yml`:
+identically by `prod-health.yml`, `prod-smoke.yml`, `staging-smoke.yml` and
+`main-watchdog.yml`:
 
 1. **Observe-only until green.** Every monitor that can page starts silent on an
    environment it has never been green on. It writes its verdict to the job
@@ -42,8 +44,8 @@ and silence would be the wrong default for a monitor that stopped working.
 
 `.github/actions/alert-gate` is the single place that decides. Each monitor hands
 it the failing set and the full inventory of checks the run measured; the action
-reads the workflow's previous completed run through the Actions API, restores the
-state the previous run recorded, and outputs `should_page`, `recovered`,
+reads the workflow's previous completed run through the Actions API, tries to
+restore the last recorded state, and outputs `should_page`, `recovered`,
 `observe_only`, `pageable` and `reason`. The SMS steps are gated on those outputs
 and on nothing else.
 
@@ -51,19 +53,46 @@ State travels between runs as one workflow artifact per monitor and environment,
 `alert-gate-<workflow>-<environment>`, holding whether the monitor has ever been
 green, whether a page is still outstanding, the failing set that was last paged
 for, and the names cleared to page (every check that has been green here at least
-once). The artifact is overwritten on every run and kept for the repository's
-artifact retention; if it expires or is deleted, the monitor falls back to
-observe-only until its next green run, which is the safe direction.
+once). The artifact is overwritten by every run that records state and kept for
+the repository's artifact retention period.
 
-Only a run that reached the gate records state, so a run that was skipped or died
-before its checks leaves the recorded failing set untouched — an intervening
-skipped run cannot turn a still-unchanged failure back into a page.
+If the artifact list answers and its newest entries hold no unexpired state, the
+gate starts in observe-only. If it reads the recorded state, it uses it and records the next
+state. The gate checks the downloaded archive against the digest GitHub reports
+for the artifact and holds if they differ or it cannot compute the digest. If
+GitHub reports no usable digest, the gate skips the comparison.
+
+The gate treats the recorded state as damaged only if the archive cannot be
+unpacked because it is malformed, truncated or uses an unsupported format, or
+if `state.json` is missing or does not contain a JSON object. It warns, replaces
+the damaged state and starts in observe-only. Any other failure to unpack the
+archive, such as a full disk, makes the gate hold. The gate also holds when the
+list call or download fails, or when reading the extracted file fails for a
+reason other than a missing file. On hold, it warns in the log and summary and
+sends no SMS. If every read fails (for example, the token cannot list artifacts),
+every run stays on hold and warns.
+
+A hold records nothing. A green result seen only during a hold does not arm the
+monitor or clear a check to page. If an armed monitor still has pageable failures
+on the first run that can read the state again, it pages if that failing set
+changed from the recorded set, not from the held run.
+
+A hold preserves the recorded state for as long as the artifact is retained. If
+the hold outlasts the repository's artifact retention period, it does not end by
+itself. The gate starts again in observe-only on the first run whose list call
+succeeds and finds no unexpired state. Any outstanding page gets no `RECOVERED`
+SMS. An expired, deleted or damaged artifact has always had this effect. It is a
+limit of storing the state in an artifact, not a change to the alerting doctrine.
+
+A run that was skipped or died before its checks also leaves the recorded failing
+set untouched — an intervening skipped run cannot turn a still-unchanged failure
+back into a page.
 
 The decision itself is `app/scripts/alert-gate.ts` — a pure function with no
 dependencies, run by the composite action under Node's own type stripping and
 unit-tested in `app/scripts/alert-gate.test.ts`. The workflow wiring is asserted
 in `app/config-regression/alert-gate-action.test.ts`, which fails when any SMS
-step in the three monitors is conditioned on anything other than the gate.
+step in the monitors is conditioned on anything other than the gate.
 
 Because the state starts empty, the first run of each monitor after this doctrine
 landed is observe-only, and the monitor arms itself on its next green run.
@@ -236,7 +265,7 @@ Checks, in order:
 6. `member-identity` — `/api/me` reports a membership on the tenant.
 7. `student-courses` — the member's course list; on the smoke tenant the seeded `Acme Course` must appear, and its structure must expose an accessible lesson.
 8. `lesson-playback` — the accessible lesson loads with HTTP 200 and a valid student lesson envelope, and resolves a playback URL that is not `unavailable`; on the smoke tenant the seeded lesson carries a Bunny Stream video, so a `bunny` playback URL must resolve.
-9. `studio-tenant-settings` — **skipped**. Tenant API key scopes cover marketing, transactional, enrollment, import, report, `subscriptions:read`, and `subscriptions:adopt` capabilities only; none of them grants `tenant:settings:read`. Shop management keys are a separate credential class: they live in their own table (`shop_management_keys`), pass their own authenticator (`core/server/usecases/shop-machine-auth.ts`) and are accepted only on the routes under `/api/m2m/shop`. Their scopes map to capabilities in `capabilitiesByShopManagementScope` (`core/domain/shop-management-key.ts`), intersected with the capabilities of the issuing owner: `shop:catalog:read` grants `product:read` and `product:price:read`; `shop:catalog:write` grants `product:write`, `product:price:write` and `product:publish`; `shop:orders:read` grants `order:read` and `order:export`; `shop:fulfilment:write` grants `order:write`; `shop:settings:read` grants `tenant:settings:read`; `shop:settings:write` grants `tenant:settings:write`; `shop:integrations:read` grants `tenant:secret:read`; `shop:integrations:write` grants `tenant:secret:write`, held only for the integration operations on the allow-list in the same file. A shop management key with `shop:settings:read` therefore holds `tenant:settings:read`, but only on `/api/m2m/shop` routes; the Studio settings read (`GET /api/tenant/settings`) is a session route that no key authenticates, so this check still cannot be driven by a key from a workflow. No `SMOKE_STUDIO_API_KEY` secret is needed today. Re-enable this check by adding a read scope to `capabilitiesByScope` in `core/domain/api-key.ts` first.
+9. `studio-tenant-settings` — **skipped**. Tenant API key scopes cover marketing, transactional, enrollment, import, report, `subscriptions:read`, and `subscriptions:adopt` capabilities only; none of them grants `tenant:settings:read`. Shop management keys are a separate credential class: they live in their own table (`shop_management_keys`), pass their own authenticator (`core/server/usecases/shop-machine-auth.ts`) and are accepted only on the routes under `/api/m2m/shop`. For a direct-mode key their scopes map to capabilities in `capabilitiesByShopManagementScope` (`core/domain/shop-management-key.ts`; a propose-mode key uses `proposeModeCapabilitiesByShopManagementScope` in the same file), intersected with the capabilities of the issuing owner: `shop:catalog:read` grants `product:read` and `product:price:read`; `shop:catalog:write` grants `product:write`, `product:price:write` and `product:publish`; `shop:orders:read` grants `order:read` and `order:export`; `shop:fulfilment:write` grants `order:write`; `shop:settings:read` grants `tenant:settings:read`; `shop:settings:write` grants `tenant:settings:write`; `shop:integrations:read` grants `tenant:secret:read`; `shop:integrations:write` grants `tenant:secret:write`, held only for the integration operations on the allow-list in the same file; `shop:courses:read` grants `course:catalog:read`, in both modes, which only the course structure routes under `/api/m2m/shop` need. A shop management key with `shop:settings:read` therefore holds `tenant:settings:read`, but only on `/api/m2m/shop` routes; the Studio settings read (`GET /api/tenant/settings`) is a session route that no key authenticates, so this check still cannot be driven by a key from a workflow. No `SMOKE_STUDIO_API_KEY` secret is needed today. `scripts/remote-smoke.ts` skips this check on every path, so re-enabling it needs a settings read that a key authenticates, such as a read scope in `capabilitiesByScope` (`core/domain/api-key.ts`) on a route that accepts that key, and a probe for it wired into that script; a scope or capability alone does not run the check.
 
 ### Member checks without credentials
 
@@ -274,9 +303,9 @@ Settings → Secrets and variables → Actions → repository secrets:
 
 | Secret | Used by | Purpose |
 | --- | --- | --- |
-| `ALERT_AWS_ACCESS_KEY_ID` | prod-health, prod-smoke | IAM user allowed to `sns:Publish` only. |
-| `ALERT_AWS_SECRET_ACCESS_KEY` | prod-health, prod-smoke | Its secret key. |
-| `ALERT_SMS_PHONE` | prod-health, prod-smoke | On-call number in E.164 form. |
+| `ALERT_AWS_ACCESS_KEY_ID` | prod-health, prod-smoke, main-watchdog | IAM user allowed to `sns:Publish` only. |
+| `ALERT_AWS_SECRET_ACCESS_KEY` | prod-health, prod-smoke, main-watchdog | Its secret key. |
+| `ALERT_SMS_PHONE` | prod-health, prod-smoke, main-watchdog | On-call number in E.164 form. |
 | `SMOKE_MEMBER_EMAIL` | prod-smoke | Optional override; defaults to `kontakt+smoke-member@togethercommunity.app`. Absent (with no default) → member checks skipped. |
 | `SMOKE_MEMBER_PASSWORD` | prod-smoke | Password the smoke member is seeded with **and** signed in with. Must equal the deployment's `SMOKE_MEMBER_PASSWORD` environment variable. Set exactly one of the pair and the smoke fails. |
 | `OPERATOR_SECRET_PRODUCTION` | prod-smoke | Operator secret for `POST /api/internal/reseed-acme`; must equal the production deployment's `OPERATOR_SECRET`. Falls back to the deprecated `PROD_OPERATOR_SECRET` repository secret. Absent → the reseed step prints a notice and is skipped. Sent only to the tenant host, so a dispatch against another host skips the reseed instead of leaking the secret to it. |
@@ -295,8 +324,9 @@ synthetic demo tenant instead of the deployment that matters.
 
 | Variable | Used by | Fallback when unset |
 | --- | --- | --- |
-| `SMOKE_TENANT` | prod-health, prod-smoke | `acme` — the tenant slug the production smoke variables build their default host from. |
-| `PROD_HEALTH_HOST` | prod-health | `<SMOKE_TENANT>.togethercommunity.app` — the host `/api/health` and `/api/health/deep` are probed on. |
+| `SMOKE_TENANT` | prod-health, prod-smoke, main-watchdog | `acme` — the tenant slug the production smoke variables build their default host from. |
+| `PROD_HEALTH_HOST` | prod-health, main-watchdog | `<SMOKE_TENANT>.togethercommunity.app` — the host `/api/health` and `/api/health/deep` are probed on. |
+| `MAIN_WATCHDOG_ACKNOWLEDGED_SHA` | main-watchdog | Empty — nothing is acknowledged. The owner sets it to the full commit at the head of `main` when that commit can get no `ci` push run (see [Main watchdog](#main-watchdog)). |
 | `PROD_BASE_URL` | prod-smoke | `https://<SMOKE_TENANT>.togethercommunity.app` — the deployment smoked on `deployment` events and on a dispatch that leaves `base_url` empty. |
 | `STAGING_HOST` | staging-links | `acme.staging.togethercommunity.app` — the seeded tenant host published as the deployment's environment URL and pinned on the promotion pull request. |
 | `VERCEL_DEPLOYMENTS_URL` | staging-links | `https://vercel.com/dashboard` — the deployments list linked from the same places. |
@@ -304,6 +334,70 @@ synthetic demo tenant instead of the deployment that matters.
 Pointing `SMOKE_TENANT` at another tenant also skips the reseed with a notice:
 the route rebuilds `tenant-acme` only, and wiping it would serve no run that
 checks something else.
+
+## Main watchdog
+
+`.github/workflows/main-watchdog.yml` catches a merge into `main` that GitHub
+records without delivering its push event: no workflow starts, so `ci` never
+creates the release tag, and the hosting provider builds nothing while
+production keeps serving the previous release. It runs every ten minutes (at
+minutes 7, 17, … 57) and on `workflow_dispatch`, on plain Node without an
+install (`app/scripts/main-watchdog.ts`). The job is conditioned on `main`, so a
+manual run from another ref that carries this workflow unchanged does nothing.
+The condition is read from the dispatched ref's own copy of the workflow, so it
+is a guard against accidents, not against a ref that edits it.
+
+Its check inventory is one check, `main-delivery`, with two parts that appear
+only in the reason text:
+
+| Part | Judged from | Passes when |
+| --- | --- | --- |
+| ci run | 10 minutes after the commit time | A `ci` run with event `push` on `main` exists for the head commit, in any status (a red run belongs to CI; a missing one means no release tag), or the owner acknowledged the head commit (below). |
+| deployment | 30 minutes after the commit time | `/api/health` on `PROD_HEALTH_HOST` reports the head commit as its `sha`. |
+
+The health endpoint's commit is the only deployment evidence. The `Production`
+deployment records for the head are read as one list only to say in the reason
+how many exist; a record never passes the part. Every `main` commit is built
+(`app/vercel.json` has no ignored-build command), so no commit is exempt. The
+30 minutes cover the build's own wait of up to 20 minutes for a parallel build
+(`app/scripts/vercel-build-policy.ts`) plus the build itself; with the
+ten-minute schedule a missing deployment is reported 30 to 40 minutes after the
+merge.
+
+Each run ends in one outcome:
+
+| Outcome | When | Alert gate and SMS | Run |
+| --- | --- | --- | --- |
+| `failing` | At least one part is past its grace and fails (`main-delivery`), or the run could not measure (`unreachable`): a GitHub API read failed (retried once after a short delay on a network error, a server error, a 429, or a 403 that carries `retry-after`, with a bounded wait) or its answer could not be read (for example a commit date that does not parse), or the reads did not finish inside their two-minute deadline (a retry wait that would end past it is not started). | Yes | Red |
+| `green` | Both parts are past their grace and pass. | Yes | Green |
+| `pending` | No part fails and at least one is not measured: inside its grace, or the health read failed for a reason other than the two-minute deadline. | No | Green |
+
+Only `failing` and `green` reach the gate. Because the inventory is one check,
+a delivery incident is one stable failing set: it pages once, and fixing one
+part while the other still fails sends nothing; the `RECOVERED` SMS follows the
+first green run. A run that could not measure hands the gate `unreachable` with
+an empty inventory, the failure outside the inventory that the rule set above
+pages for as soon as the monitor is armed: a GitHub API outage that outlasts the
+retry sends one SMS, stays quiet while it repeats, and is closed by the
+`RECOVERED` SMS of the first green run. `unreachable` and `main-delivery` are
+different failing sets, so a run that cannot measure during an open delivery
+incident pages, and so does the next run that measures the incident again. A
+`pending` run neither arms nor recovers the monitor. The production host never
+appears in the reason, the outputs, the summary or the SMS.
+
+Nothing can produce a `ci` push run for an old head until the next push to
+`main`, so the owner can acknowledge one: the repository variable
+`MAIN_WATCHDOG_ACKNOWLEDGED_SHA` set to the full head commit makes the ci run
+part pass with the reason "acknowledged by the owner". It never affects the
+deployment part, and a value for any other commit changes nothing.
+
+The monitor pages through the alert gate as `main-watchdog.yml` on
+`production`. It starts observe-only, and the first green run arms it.
+Scheduled workflows run from the default branch, so the watchdog, and its
+manual dispatch, start working only once this workflow reaches `main` with a
+promotion; when that promotion is built and deployed normally, its first run
+after the grace periods arms the monitor. Recovery steps are in
+[promotion.md](promotion.md#recovery-the-merge-commit-is-on-main-but-nothing-ran).
 
 ## Staging smoke
 
@@ -317,20 +411,35 @@ gated on them stops running the moment that labelling changes. It runs
 `pnpm run smoke:staging` (`app/scripts/remote-smoke.ts --staging`) against
 `https://` + the `STAGING_HOST` variable (default
 `acme.staging.togethercommunity.app`) and always sends requests as the seeded
-`acme` tenant.
+`acme` tenant. A scheduled run always uses the workflow file on the default
+branch (`main`), so a change to this workflow governs scheduled runs only
+after it is promoted to `main`. A manual run uses the file on the ref it is
+dispatched from, so dispatch manual probes from `staging`.
 
 A push arrives before the deployment it will produce, so the job first waits for
-the host to serve the pushed commit: it polls `/api/health` with the bypass
-header every 20 seconds for up to 15 minutes until `data.sha` equals the
-expected commit. A host still serving the previous commit is a build in flight,
-not a regression, so those attempts only wait. When the 15 minutes pass without
-a match the job fails on `deployment-alias` with the commit it observed instead
-and sends no SMS — nothing about staging's health was measured. A dispatch with
-an empty `expected_sha`, and the scheduled run, smoke whatever the host serves.
+the host to serve the pushed commit. It makes up to 45 requests to `/api/health`
+with the bypass header, stopping when `data.sha` equals the expected commit.
+Each request can take up to 15 seconds, and the job pauses for 20 seconds after
+each unsuccessful attempt, including the last. A host still serving the previous
+commit is a build in flight, not a regression, so those attempts only wait. If
+none of the attempts matches, the job fails on `deployment-alias` and reports
+the commit it observed without running the smoke. Once the monitor and that
+check have both been green, a stale alias can page on a state change if
+`STAGING_SMS_ALERTS` is `true`. A scheduled run or a manual run with an empty
+`expected_sha` smokes whatever the host serves.
+
+All runs share one concurrency group, so only one measures staging at a time.
+A push to `staging` or a re-run of a push run cancels a smoke run in progress,
+while a scheduled or manual run waits without cancelling it. If a push run is
+still pending while its predecessor stops, queuing a scheduled or manual run
+cancels the pending push run. The promotion guard rejects the cancelled run,
+so re-run the push run. See [Promotion Guard](promotion.md#promotion-guard).
 
 Checks, in order:
 
-1. `health-attestation` — `/api/health` answers a parseable attestation.
+1. `health-attestation` — `/api/health` answers a parseable attestation. If an
+   expected commit was supplied, the attestation must report that commit when
+   the smoke measures the deployment, even if the alias matched earlier.
 2. `staging-environment` — the database is `up`, `environment` is `staging`, `production` is `false`, the schema is current.
 3. `database-fingerprint` — `databaseFingerprint` differs from `PRODUCTION_DATABASE_FINGERPRINT` **and** equals `STAGING_DATABASE_FINGERPRINT`.
 4. `health-deep` — `/api/health/deep` answers 200 with `ok: true`.
@@ -362,10 +471,15 @@ smoke prints `smoke:staging: unpinned=true` when the missing pin is its only
 failure, and the workflow turns that into a green run carrying the observed
 fingerprint as a `::notice::`, in the job summary and with the steps that pin it.
 The owner therefore pins it once from a passing run instead of reading it out of
-the database, and an unset variable — a configuration chore, not an incident —
-neither pages nor leaves the branch red. Once the variable is set every mismatch
-fails and pages. A fingerprint matching production pages either way, pin or no
-pin.
+the database. A missing pin alone sends no failure SMS. If an earlier incident
+is still open, the alert gate can send a recovery SMS when `STAGING_SMS_ALERTS`
+is `true`.
+
+Once the variable is set, any mismatch fails `database-fingerprint`. A
+fingerprint matching production fails the check even without a pin. For a
+mismatch to be included in a failure SMS, the monitor and check must be armed,
+the alert gate must detect a change in the pageable failing set, and
+`STAGING_SMS_ALERTS` must be `true`.
 
 ### Secrets after a database branch reset
 
@@ -421,30 +535,30 @@ Staging sits behind Vercel Deployment Protection, so every request carries
 `x-vercel-protection-bypass` with the automation bypass secret. The smoke reads
 JSON APIs only, so it never needs the `x-vercel-set-bypass-cookie` companion
 header that a browser session would. The secret is sent only to
-`STAGING_HOST_URL`: a dispatch naming another host stops before the smoke with a
-notice instead of leaking the header to it.
+`STAGING_HOST_URL`. A manual dispatch targeting another host skips the smoke
+with a notice. If any other event resolves to a different host, the run fails
+with an error saying the staging deployment could not be measured.
 
-When `VERCEL_AUTOMATION_BYPASS_SECRET` is absent the job prints a notice and
-stops before installing anything: protection would answer every probe with its
-own challenge, and failing on that would page the owner about a missing secret
-rather than about staging. No SMS is sent, and the alert gate records nothing,
-so a skipped run neither arms nor disarms the monitor. Any other failure goes
-through the gate and, when it may page, sends one SMS through
-`.github/actions/alert-sms` — the credentials `prod-smoke.yml` uses — carrying
-`Together STAGING smoke FAILED: <failing checks>`.
+A push, scheduled or manual run targeting the staging host fails before
+installing dependencies if `VERCEL_AUTOMATION_BYPASS_SECRET` is missing. The
+error names the secret and says the staging deployment could not be measured.
+No SMS is sent, and the alert gate records no state for that run. Failures
+reported by measured checks go through the gate and, when it may page, send one
+SMS through `.github/actions/alert-sms` using the same credentials as
+`prod-smoke.yml` and carrying `Together STAGING smoke FAILED: <failing checks>`.
 
-The skip lives in the workflow, not in the script: `pnpm run smoke:staging`
-sends the bypass header only when `VERCEL_AUTOMATION_BYPASS_SECRET` is set, so
-it can also probe a staging deployment that sits behind no deployment
-protection.
+The requirement lives in the workflow, not in the script:
+`pnpm run smoke:staging` sends the bypass header only when
+`VERCEL_AUTOMATION_BYPASS_SECRET` is set, so it can also probe a staging
+deployment without deployment protection.
 
 ### Repository secret and variables the owner must add
 
 | Name | Kind | Purpose |
 | --- | --- | --- |
-| `VERCEL_AUTOMATION_BYPASS_SECRET` | secret | Bypasses staging deployment protection. Absent → the whole smoke is skipped with a notice. Sent only to `STAGING_HOST_URL`, so a dispatch against another host skips the smoke instead of leaking the secret to it. |
+| `VERCEL_AUTOMATION_BYPASS_SECRET` | secret | Bypasses staging deployment protection. If absent, any run targeting `STAGING_HOST_URL` fails without measuring it. Only a manual dispatch may skip the smoke when the target is another host; no run sends the secret there. |
 | `PRODUCTION_DATABASE_FINGERPRINT` | variable | The fingerprint staging must **not** answer with. Unset → the workflow falls back to the recorded production value. |
-| `STAGING_DATABASE_FINGERPRINT` | variable | The fingerprint staging must answer with. Unset → the run passes green and prints the value to pin, without an SMS. |
+| `STAGING_DATABASE_FINGERPRINT` | variable | The fingerprint staging must answer with. If the missing pin is the only failure, the run passes and prints the value to pin. It sends no failure SMS but can send a recovery SMS for an open incident if `STAGING_SMS_ALERTS` is `true`. |
 | `STAGING_HOST` | variable | Host the smoke targets, without a scheme. Unset → `acme.staging.togethercommunity.app`. |
 | `OPERATOR_SECRET_STAGING` | secret | The staging deployment's `OPERATOR_SECRET`, used to sanitize secrets and read redacted auth-mail evidence. Falls back to the deprecated `STAGING_OPERATOR_SECRET` repository secret. Unset → the sanitize and the `auth-mail-serverless` check are skipped with a notice, the remaining checks still run. |
 
@@ -452,6 +566,192 @@ Obtain the bypass secret in Vercel → Settings → Deployment Protection →
 Protection Bypass for Automation, then copy it into Settings → Secrets and
 variables → Actions → repository secrets. Regenerating it in Vercel invalidates
 the copy here.
+
+## Purchase end-to-end on a deployed host
+
+`pnpm run e2e:purchase:remote` (`app/scripts/purchase-e2e.ts`) buys, pays and
+refunds in the payment provider's **test mode**, only in the `acme` fixture
+workspace. Local e2e runs use the fake provider. Choose the deployed target
+with `PURCHASE_E2E_ENVIRONMENT`:
+
+| | staging | production |
+| --- | --- | --- |
+| Host | exactly `https://acme.staging.togethercommunity.app` | exactly `https://acme.togethercommunity.app` |
+| Health | `staging`, a database other than `PRODUCTION_DATABASE_FINGERPRINT` | `production`, on `PRODUCTION_DATABASE_FINGERPRINT` |
+| Credential | fixture staff session (default: the seeded fixture owner) | exclusive purchase-smoke shop management key, sent in `X-API-Key` to the two purchase-smoke routes only |
+| Test slot and fixtures | the runner configures the slot and provisions fixtures | the [operator reseed](#purchase-smoke-fixtures-and-machine-key) configures the slot and provisions fixtures; the runner changes neither |
+| Event delivery | the runner forwards events | the provider delivers events to the registered test endpoint |
+| Deployment bypass | sent to the staging origin only | never read or sent |
+
+The runner refuses redirects, refuses a missing pinned production fingerprint,
+and checks `/api/health` before issuing credentials. Both modes require
+`rk_test_` and `pk_test_` provider keys and reject live-mode provider objects.
+Production never signs in and sends no password, session cookie or deployment
+bypass. The purchase-smoke route requires the fixture's own test slot and an
+empty live slot.
+
+### How a test payment completes without a person
+
+The provider documents that its hosted Checkout page has security measures that
+prevent automated testing
+([Automated testing](https://docs.stripe.com/automated-testing)). The runner
+instead creates a card payment method from `tok_visa` and confirms it via
+`/v1/payment_pages/<session>/confirm`, the method used by the provider CLI's
+`checkout.session.completed` trigger. Before confirming, it checks the test
+session ID and that the total matches the fixture price, including any required
+delivery. It supplies a delivery address and rate when the session collects
+them and accepts provider terms when required. The confirmation endpoint is not
+in the public API reference; a provider-side change fails the purchase checks
+with the provider's error code and parameter name. Keep the run volume low:
+test mode is rate-limited more strictly than live mode
+([Testing](https://docs.stripe.com/testing)).
+
+### Production checks
+
+1. `target` — `/api/health` reports production and the pinned database fingerprint.
+2. `start <scenario>` and `pay <scenario>` — one run ID covers `digital-course`, `parcel-courier`, `parcel-locker` and `bundle-locker`. The machine key starts each fixed test checkout; the sandbox publishable key completes it. Expected totals are 99.00, 40.99, 37.99 and 136.99 PLN respectively.
+3. `paid <scenario>` — polls the return page's public `GET /api/public/checkout/session-status?session_id=…` and the machine-key result. The public response must say `paid`; the own-checkout result must say `paid: true` and include an applied paying receipt (`checkout.session.completed`, or `checkout.session.async_payment_succeeded` when the payment settles after an unpaid completion) whose event ID and type match a stored provider event for that session that records the session as paid.
+4. `delivery` — reports `pending_webhooks` for the checkout events; the count is informational, not a pass condition.
+5. `api version` — reports the received API version recorded on each checkout receipt (missing versions fail) and the test endpoint's configured version from the provider's Webhook Endpoints API (read only).
+6. `refund full` and `refund partial` — use the provider API to refund all of the digital course and 5.00 PLN of the courier parcel. The runner re-reads the test session it paid and refuses an unrelated payment intent. The provider retry key is derived from the run ID and scenario. The own-checkout result must show the expected refund state and amount and an applied `charge.refunded` receipt for that amount.
+7. `replay` — reads the confirmed parcel-locker session in API version `2020-03-02` and in the pinned webhook version. It runs both payloads through the local adapter and checks the total, the 12.99 PLN delivery fee and the Polish delivery address. The replay posts nothing to the deployed host.
+
+`pending_webhooks = 0` means the provider stopped retrying, not that the
+platform applied the event; the applied state is proven only by the receipt,
+which the server writes in the same transaction that applies the event.
+An event fetched from the Events API is the provider's stored object, not the
+body the endpoint received; the receipt's event id and API version are what
+the server recorded on application.
+The production refund check proves inbound refund reconciliation (a
+provider-side refund reaches the order), NOT the staff refund flow.
+
+#### Not verified on production
+
+- The staff refund flow.
+- Test-mode coupon refusal.
+- Stock movement.
+- Fixture provisioning through staff routes.
+- Purchase e-mail and invoicing.
+
+### Staging checks and forwarding
+
+The staging runner checks target identity and signs in as fixture staff. It
+confirms the workspace (`tenant-acme`) and an owner or admin role, and stops
+before writing if four new orders would exceed `PURCHASE_E2E_TEST_ORDER_CAP`
+(default 300). It checks that the live slot is empty, configures the test slot
+and provisions the rates, product, prices, stock and bundle. It verifies the
+specific test-mode coupon refusal. Both InPost rates require a Polish mobile
+number: the locker, courier and sales-link bundle checkouts send the fixture
+number `+48500000000`, and the digital checkout sends no shipping. For each
+purchase the runner checks the paid test order's amount, product lines, delivery
+(including the fixture number and locker code where applicable) and sales link,
+and confirms that stock did not move. It checks that the run's events
+were signature-verified, reads the endpoint's pinned version, and replays the
+parcel-locker payment locally as in production. The staging refunds are staff
+refunds: the whole digital order and 5.00 PLN of the parcel-locker order. The
+runner checks both the order's reconciled refund and the provider refund of the
+same payment naming the staff refund job.
+
+Running the staging mode from CI (the bypass value in a staging purchase job,
+CI writing the fixture's test webhook secret and the staging secrets below) is
+proposed in Decision 1 of
+[the purchase end-to-end record](decisions/2026-11-25-purchase-e2e.md) and is
+not approved until the owner records it in `app/CLAUDE.md`; until then the
+staging mode runs only by hand from the owner's machine.
+
+The provider cannot deliver to staging behind deployment protection. The
+runner generates a signing secret, stores it as `stripe.testWebhookSecret`,
+reads its own checkout and refund events from the Events API, then signs the
+stored objects and posts them to
+`/api/webhooks/stripe/tenant-acme?mode=test` with the staging bypass header.
+This tests ingestion of the stored-event payload, not the provider's delivery,
+signature or exact received body. The registered test endpoint stays in the
+sandbox; the provider's direct deliveries to the protected host fail until it
+stops retrying. The forwarder signs `<timestamp>.<body>` with HMAC-SHA256 and
+sends `t=<timestamp>,v1=<signature>`.
+
+The staging restricted key needs the permissions listed for the test-mode
+card, including Charges and Refunds write access, and Events read access. Its
+sandbox is separate from production. Test-slot configuration removes previous
+endpoints for the workspace and slot in its sandbox.
+
+### Configuration and production sandbox permissions
+
+The staging and production credentials are independent. Neither environment
+falls back to the other environment's secrets. The staging values are read from
+the environment of a run started by hand; as CI secrets they are proposed, not
+approved (see Staging checks and forwarding).
+
+| Variable | staging | production |
+| --- | --- | --- |
+| `PURCHASE_E2E_BASE_URL` | `https://acme.staging.togethercommunity.app` | `https://acme.togethercommunity.app` |
+| `PURCHASE_E2E_ENVIRONMENT` | `staging` | `production` |
+| `PRODUCTION_DATABASE_FINGERPRINT` | database staging must not use | pinned production database |
+| `STRIPE_TEST_RESTRICTED_KEY_STAGING` | staging sandbox restricted test key | not read |
+| `STRIPE_TEST_PUBLISHABLE_KEY_STAGING` | staging sandbox publishable test key | not read |
+| `PURCHASE_E2E_STAFF_PASSWORD_STAGING` | optional; defaults to the seeded demo password | not read |
+| `VERCEL_AUTOMATION_BYPASS_SECRET` | the staging bypass value (in CI only after the owner records Decision 1) | not read |
+| `PURCHASE_E2E_PRODUCTION_SHOP_KEY` | not read | exclusive purchase-smoke machine key issued by the fixture workspace's verified owner |
+| `PURCHASE_E2E_PRODUCTION_STRIPE_KEY` | not read | runner restricted `rk_test_` key of the dedicated production fixture sandbox |
+| `PURCHASE_E2E_PRODUCTION_STRIPE_PUBLISHABLE_KEY` | not read | `pk_test_` key of that same sandbox |
+
+`PURCHASE_E2E_RUN_ID` is optional in both modes and defaults to the current
+Unix time in milliseconds. Production always targets the fixture host
+`acme.togethercommunity.app` and staging always targets
+`acme.staging.togethercommunity.app`. Also optional on staging only:
+`PURCHASE_E2E_STAFF_EMAIL`, `PURCHASE_E2E_EXPECTED_DATABASE_FINGERPRINT`,
+`PURCHASE_E2E_LOCKER_CODE` (default `WAW01M`) and `PURCHASE_E2E_TEST_ORDER_CAP`.
+
+Use one provider sandbox **only for this production fixture**, with two
+separate restricted `rk_test_` keys and the same sandbox's `pk_test_` key.
+The provider keys do not inherit the shop key's workspace/checkout limits.
+See the provider's [key permissions reference](https://docs.stripe.com/keys/permissions-reference).
+
+**Deployment key: `SMOKE_PURCHASE_STRIPE_TEST_KEY`.** The reseed configures
+webhooks and the server uses this key for checkout sessions and reconciliation.
+
+| Resource (Dashboard) | Level | Permission | Calls it covers |
+| --- | --- | --- | --- |
+| Webhook Endpoints | Write | `webhook_write` | `POST /v1/webhook_endpoints`, `DELETE /v1/webhook_endpoints/{id}`, `GET /v1/webhook_endpoints` (slot configuration and cleanup) |
+| Checkout Sessions | Write | `checkout_session_write` | `POST /v1/checkout/sessions`, `POST /v1/checkout/sessions/{id}/expire` |
+| Charges and Refunds | Read | `charge_read` | `GET /v1/refunds`, `GET /v1/refunds/{id}` (refund reconciliation) |
+| everything else | None | | |
+
+Studio's permission check reports the coupon, promotion-code and refund-write
+permissions as missing for this key. These permissions are not needed here.
+
+**Runner key: `PURCHASE_E2E_PRODUCTION_STRIPE_KEY`.** Only the runner holds
+this key; it never reaches the deployed application.
+
+| Resource (Dashboard) | Level | Permission | Calls it covers |
+| --- | --- | --- | --- |
+| Checkout Sessions | Read | `checkout_session_read` | `GET /v1/checkout/sessions/{id}` |
+| Events | Read | `event_read` | `GET /v1/events` |
+| Charges and Refunds | Write | `charge_write` | `POST /v1/refunds` (the provider-side refund), `GET /v1/refunds` |
+| Webhook Endpoints | Read | `webhook_read` | `GET /v1/webhook_endpoints` (reports the endpoint's API version) |
+| everything else | None | | |
+
+The runner key cannot configure webhooks or create Checkout Sessions. The
+publishable key completes payment via `POST /v1/payment_methods` with `tok_visa`
+and `GET`/`POST /v1/payment_pages/{id}[/confirm]`.
+
+### Records and scheduling
+
+Both modes create test orders and checkout snapshots in `tenant-acme`; the
+records stay out of live access, revenue, exports and reconciliation. Production
+uses the synthetic smoke member and produces checkout bindings and applied-event
+receipts. Its refunds originate at the provider and never create a staff refund
+job. Staging writes fixture settings, registers a test webhook and stores the
+forwarder's signing secret; its orders use the `purchase-e2e:<run id>` reference
+and its staff refunds may wake the shared refund dispatcher. Production orders
+are removed by the next fixture reseed and staging orders stay until the next
+database branch reset. A test-mode purchase never sends Together e-mail.
+
+The planned workflows are separate from this runner. A staging run would
+follow the staging smoke, once the owner records Decision 1. A production run
+would follow a successful `prod-smoke` after the fixture reseed, remaining
+observe-only until first green and paging only through
+`.github/actions/alert-gate`.
 
 ## The smoke tenant
 
@@ -496,6 +796,77 @@ travels with the fixture:
   to `createSinkEmailPort`, which logs `[email-sink] to=… subject=…` and drops
   the message. Sends are recorded with the `platform` transport, because no
   tenant integration ran.
+
+### Purchase smoke fixtures and machine key
+
+Set `SMOKE_PURCHASE_STRIPE_TEST_KEY` to an `rk_test_` restricted key from a
+sandbox dedicated to the synthetic workspace. The operator reseed seeds two
+shipping rates (courier: 15.99 PLN; parcel locker: 12.99 PLN), terms and privacy
+URLs, the 25.00 PLN physical product with its active price and 1000 units of
+stock, the course VAT rate (23%), and the unlisted parcel-and-course bundle
+sales link. It configures only the TEST payment slot through the shared Stripe
+configuration path, including provider-managed webhook registration. Without
+this variable, the normal smoke seed is unchanged. A malformed key is ignored
+with a warning. The reseed response includes `testPayments`: `configured`,
+`not-configured`, or `failed`; check this field before running purchases.
+A provider refusal is `failed`, and the audit detail names only its error code.
+
+Configuration runs after the reseed transaction commits, so the reseed writes
+its `reseed-acme` audit row first with the detail `test payments pending`, then
+a second row with `test payments configured` or `test payments failed: <code>`.
+A thrown failure while storing the payment secrets removes the new webhook
+endpoint and reaches the server error seam: the route answers a bare `internal`
+error, and the pending row is the only audit record. The reseeded workspace
+stays in place; reseed again once the cause is fixed.
+
+A verified owner of `tenant-acme` issues a shop management key with
+`purpose: "purchase-smoke"`, `scopes: []`, `mode: "direct"`, a name and
+an absolute expiry no more than 30 days away. The existing owner key-revocation
+and purge controls apply. The secret is returned once. Neither issuance nor
+renewal is available to machine keys. Issue it signed in as the seeded fixture
+owner: authentication checks that the issuer still owns the workspace, and the
+reseed re-creates only that owner's grant, so a key issued by another owner
+stops authenticating after the next reseed.
+
+The key grants only two routes:
+
+- `POST /api/m2m/shop/purchase-smoke/checkouts`: JSON `{runId, scenario}`;
+  scenario is `digital-course`, `parcel-courier`, `parcel-locker`, or
+  `bundle-locker`. Returns `{runId, scenario, reference, sessionId, url}`.
+- `GET /api/m2m/shop/purchase-smoke/checkouts/:reference/result`: returns
+  that key's checkout identity, paid state, refund state, the largest cumulative
+  refunded amount among applied refund events, and applied-event receipts
+  (received event id, type and API version, application time and observed refund
+  amount). A missing version remains null, not an inferred provider version.
+
+All checkouts use the existing synthetic smoke member, TEST mode and fixed
+fixtures. Locker scenarios use `WAW01M`. No caller-selected buyer, product,
+price, amount, workspace, return URL or payment mode is accepted. A missing test
+slot or any configured live slot refuses checkout. The workspace cap is 40
+checkouts per UTC day, including pending checkouts; a repeated key/run/scenario
+returns the existing checkout rather than creating another. That retry still
+needs a valid key, an unchanged test slot and no live slot, but not unchanged
+fixture settings or products.
+
+Reseeding preserves existing purchase-purpose keys, revocation state, original
+absolute expiry, request and lifecycle audit, rate-limit buckets and checkout
+bindings inside the same transaction. It does not mint, extend or un-revoke a
+key. Other shop keys are removed. Key mutations and checkout creation serialize
+with reseeding. The reseed still removes orders: an old binding is not a fresh
+purchase, and its result is unavailable after that order is removed. Use a new
+run id after reseeding; retained bindings keep the daily cap from resetting.
+
+Receipts are written in the same transaction that applies a payment or refund
+event to that order (a state change, or a larger cumulative refunded amount),
+never on signature acceptance or event handling alone. An unpaid completion
+writes none; its later asynchronous settlement writes the paying receipt. A late
+partial refund after a full refund and a duplicate full refund produce no new
+receipt.
+A provider refund tests
+inbound refund reconciliation, not staff refund authorization or dispatch.
+The runner needs a separate restricted provider key from this same exclusive
+sandbox, without webhook-configuration permissions. It does not receive the
+operator secret or server configuration credential.
 
 ### Reseeding the smoke tenant
 

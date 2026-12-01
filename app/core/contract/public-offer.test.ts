@@ -27,6 +27,17 @@ describe('public offer stock counts', () => {
     expect(publicOfferOutputSchema.parse(offer(withoutStock)).products[0]?.stock).toEqual({ tracked: false, soldOut: false, low: false, available: null });
   });
 
+  it('validates stock on sales link catalogue entries', () => {
+    const link = { id: 'l1', slug: 'bundle', heading: 'Bundle', description: '', totalCents: 100, currency: 'PLN', soldOut: false, available: 2 };
+    const catalogue = { ...offer(recordedProduct), salesLinks: [link] };
+    expect(publicOfferOutputSchema.parse(catalogue).salesLinks).toMatchObject([{ soldOut: false, available: 2 }]);
+    expect(publicOfferOutputSchema.parse({ ...catalogue, salesLinks: [{ ...link, soldOut: true, available: 0 }] }).salesLinks).toMatchObject([{ soldOut: true, available: 0 }]);
+    expect(publicOfferOutputSchema.parse({ ...catalogue, salesLinks: [{ ...link, available: null }] }).salesLinks).toMatchObject([{ available: null }]);
+    for (const available of [-1, 1.5]) expect(publicOfferOutputSchema.safeParse({ ...catalogue, salesLinks: [{ ...link, available }] }).success).toBe(false);
+    const earlierEntry = { id: 'l1', slug: 'bundle', heading: 'Bundle', description: '', totalCents: 100, currency: 'PLN' };
+    expect(publicOfferOutputSchema.parse({ ...catalogue, salesLinks: [earlierEntry] }).salesLinks).toMatchObject([{ soldOut: false, available: null }]);
+  });
+
   it('rejects negative and fractional counts', () => {
     expect(publicOfferOutputSchema.safeParse(offer({ ...recordedProduct, maxQuantity: -1 })).success).toBe(false);
     expect(publicOfferOutputSchema.safeParse(offer({ ...recordedProduct, maxQuantity: 1.5 })).success).toBe(false);

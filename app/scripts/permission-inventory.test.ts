@@ -14,11 +14,33 @@ import {
 
 const root = join(import.meta.dirname, '..');
 
+describe('course structure reads', () => {
+  it('list only a shop management key, in either mode, on the five routes and their use-cases', () => {
+    const inventory = collectPermissionInventory();
+    const keys = [SHOP_MANAGEMENT_KEY_PRINCIPAL, SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL];
+    const rows = [
+      ...inventory.routes.filter((entry) => /^GET \/api\/m2m\/shop\/(?:courses|modules|lessons)(?:\/:id)?$/u.test(entry.subject)),
+      ...inventory.useCases.filter((entry) => entry.subject.startsWith('shop-course-reads.ts#')),
+    ];
+    expect(rows.map((row) => row.subject)).toEqual([
+      'GET /api/m2m/shop/courses', 'GET /api/m2m/shop/courses/:id', 'GET /api/m2m/shop/modules', 'GET /api/m2m/shop/lessons', 'GET /api/m2m/shop/lessons/:id',
+      ...['listShopCourses', 'getShopCourse', 'listShopModules', 'listShopLessons', 'getShopLesson'].map((name) => `shop-course-reads.ts#${name}`),
+    ]);
+    for (const row of rows) {
+      expect(row, row.subject).toMatchObject({ capability: 'course:catalog:read', before: keys, after: keys, derivable: true });
+    }
+  });
+});
+
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(568);
-    expect(inventory.useCases).toHaveLength(431);
+    expect(inventory.routes).toHaveLength(576);
+    expect(inventory.useCases).toHaveLength(439);
+    for (const name of ['startPurchaseSmokeCheckout', 'getPurchaseSmokeResult']) {
+      expect(inventory.useCases.find((entry) => entry.subject === `purchase-smoke.ts#${name}`))
+        .toMatchObject({ capability: 'purchase-smoke:run', before: ['purchase-smoke-key'], after: ['purchase-smoke-key'], derivable: true });
+    }
     expect(inventory.routes.filter((entry) => entry.modes !== undefined).map((entry) => entry.subject).sort())
       .toEqual(Object.keys(KEY_MODE_ROUTES).sort());
     expect(inventory.useCases.filter((entry) => entry.modes !== undefined).map((entry) => entry.subject)).toEqual(
@@ -37,14 +59,18 @@ describe('permission inventory', () => {
     ]) {
       expect(row).toMatchObject({ capability: 'product:write', before: ['owner', 'admin'], after: ['owner', 'admin'] });
     }
-    expect(inventory.routes.filter((entry) => entry.evidence === 'Shop management key')).toHaveLength(49);
+    expect(inventory.routes.filter((entry) => entry.evidence === 'Shop management key')).toHaveLength(54);
     expect(inventory.routes.find((entry) => entry.subject === 'POST /api/m2m/shop/products/stock/adjust'))
       .toMatchObject({ capability: 'product:write', before: [SHOP_MANAGEMENT_KEY_PRINCIPAL], after: [SHOP_MANAGEMENT_KEY_PRINCIPAL] });
     expect(inventory.routes.find((entry) => entry.subject === 'POST /api/m2m/shop/integrations/stripe/configure'))
       .toMatchObject({ capability: 'tenant:secret:write', before: [SHOP_MANAGEMENT_KEY_PRINCIPAL], after: [SHOP_MANAGEMENT_KEY_PRINCIPAL] });
     const shopRoutes = inventory.routes.filter((entry) => entry.subject.includes(' /api/m2m/shop/'));
-    expect(shopRoutes).toHaveLength(64);
+    expect(shopRoutes).toHaveLength(71);
     for (const row of shopRoutes) {
+      if (row.subject.includes('/purchase-smoke/')) {
+        expect(row).toMatchObject({ capability: 'purchase-smoke:run', before: ['purchase-smoke-key'], after: ['purchase-smoke-key'], derivable: true });
+        continue;
+      }
       const isAccessRoute = row.subject === 'POST /api/m2m/shop/products/access' || row.subject === 'GET /api/m2m/shop/integrations/shipx/sender';
       const principals = isAccessRoute || row.subject.includes(' /api/m2m/shop/proposals')
         ? [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL]
@@ -251,11 +277,12 @@ describe('permission inventory', () => {
     }
   });
 
-  it('keeps tenant provisioning and readiness operator-only at both boundaries', () => {
+  it('keeps tenant provisioning, readiness and erasure backfill operator-only at both boundaries', () => {
     const inventory = collectPermissionInventory();
     for (const [route, useCase, capability] of [
       ['POST /api/internal/tenants/provision', 'provision-tenant.ts#provisionTenant', 'tenant:provision'],
       ['GET /api/internal/tenants/:slug/readiness', 'operator-tenant-readiness.ts#getOperatorTenantReadiness', 'tenant:readiness'],
+      ['POST /api/internal/erasure/backfill-addresses', 'erasure-backfill.ts#runErasureBackfillChunk', 'erasure:backfill'],
     ]) {
       for (const row of [
         inventory.routes.find((entry) => entry.subject === route),

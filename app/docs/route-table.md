@@ -240,6 +240,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /api/m2m/shop/coupons` | self-authenticating | read | api m2m shop coupons |
 | `GET /api/m2m/shop/coupons/:id` | self-authenticating | read | api m2m shop coupons id |
 | `POST /api/m2m/shop/coupons` | self-authenticating | mutating | api m2m shop coupons |
+| `POST /api/m2m/shop/coupons/:id/archive` | self-authenticating | mutating | api m2m shop coupons id archive |
 | `GET /api/marketing/consent-definitions` | authenticated | read | marketing consent definitions |
 | `GET /api/marketing/scheduler-runs` | authenticated | read | tenant scheduler runs |
 | `GET /api/marketing/scheduler-runs/:id` | authenticated | read | tenant scheduler run |

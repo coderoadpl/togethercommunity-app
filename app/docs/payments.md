@@ -617,12 +617,23 @@ origin of `APP_BASE_URL`, not a workspace host:
 `/api/webhooks/stripe-organization/:organizationId`, with `?mode=test` for test.
 Registration uses the workspace flow's event list and pinned API version.
 It does not remove workspace endpoints. Stripe endpoints are recognized by
-organization id and mode, excluding endpoints marked with a workspace id. An
-installation restored or copied from another installation's database shares
-its organization ids. Before configuring organization Stripe there, use a
-separate Stripe account or separate test keys for its own Stripe sandbox.
-Never configure the same organization id in two installations against the
-same Stripe account and mode.
+organization id and mode, excluding endpoints marked with a workspace id.
+Restoring an installation in place from its own database does not create a
+second installation. A database copied to run as a second installation shares
+its organization ids with the source and contains the source installation's
+stored organization Stripe keys and endpoint records. When the stored key can
+be decrypted, configuration and removal use it to request deletion of the
+previously stored endpoint at Stripe. On a copy that can decrypt the stored
+key, this is the source installation's endpoint, regardless of which key is
+submitted for configuration. Before starting a copy, either delete the
+organization Stripe rows from its database (the endpoint ids and signing
+secrets in `organization_stripe_endpoints` and the `stripe.restrictedKey` and
+`stripe.testRestrictedKey` rows in `organization_secrets`) or run it with a
+different secrets-encryption key. Only then configure organization Stripe,
+using a separate Stripe account or separate keys for the copy's own Stripe
+sandbox. Do not remove a copied organization Stripe configuration through the
+API or the CLI. Never configure the same organization id in two installations
+against the same Stripe account and mode.
 
 The organization key is encrypted in `organization_secrets` under
 `stripe.restrictedKey` or `stripe.testRestrictedKey`. The endpoint id and

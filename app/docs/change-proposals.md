@@ -4213,7 +4213,9 @@ exists shows "No longer exists" with its id. An item the review cannot read
 as a rename says so and lists its stored fields literally, as for
 [new lessons and modules](#lessons-and-modules), and its single confirmation
 says `This change cannot be applied as it was recorded. Approving it only marks
-it as not applied, and nothing will be changed in your shop.` A group
+it as not applied, and nothing will be changed in your shop.` Approving such
+an item changes no shop data in any case; it ends `stale` when it is still
+pending and not expired at the decision. A group
 confirmation that shows such an item opens with `This change cannot be applied
 as it was recorded. Approving it changes nothing in your shop.` when the group
 holds one item, and with `This group holds a change that cannot be applied as

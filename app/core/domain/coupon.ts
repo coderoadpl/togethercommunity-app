@@ -307,3 +307,9 @@ export const validateCoupon = (
   }
   return { valid: true };
 };
+
+/** A null title marks an id that no longer names a product of the workspace. */
+export interface CouponScopeProduct {
+  id: string;
+  title: string | null;
+}

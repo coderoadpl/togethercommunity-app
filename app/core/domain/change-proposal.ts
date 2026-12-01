@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import type { Capability } from './authorization.js';
 import { priceIntervalSchema, priceKindSchema } from './commerce.js';
-import type { CouponScopeProduct } from './coupon-review.js';
+import type { CouponScopeProduct } from './coupon.js';
 import { appError, type AppError } from './errors.js';
 import type { ShopManagementKey } from './shop-management-key.js';
 

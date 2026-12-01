@@ -1,16 +1,10 @@
 import { z } from 'zod';
 
 import type { ChangeProposal } from './change-proposal.js';
-import { couponRecurringDurationSchema } from './coupon.js';
+import { couponRecurringDurationSchema, type CouponScopeProduct } from './coupon.js';
 import { codeUnitOrder } from './course-reach.js';
 import { SUPPORTED_CURRENCIES } from './product.js';
 import { visibleUntrustedText } from './visible-text.js';
-
-/** A null title marks an id that no longer names a product of the workspace. */
-export interface CouponScopeProduct {
-  id: string;
-  title: string | null;
-}
 
 export type CouponReviewSentence =
   | { kind: 'coupon-created'; code: string }

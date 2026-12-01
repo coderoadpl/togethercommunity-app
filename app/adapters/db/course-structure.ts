@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 
-import { chapterSchema, courseSchema } from '#core/domain/index.js';
+import { chapterSchema, courseSchema, storedLessonContentsSchema } from '#core/domain/index.js';
 import type { CourseStructureRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
@@ -17,6 +17,11 @@ const unreadable = (): never => {
 
 const storedIds = (value: unknown) => {
   const parsed = storedIdsSchema.safeParse(value);
+  return parsed.success ? parsed.data : unreadable();
+};
+
+const storedContents = (value: unknown) => {
+  const parsed = storedLessonContentsSchema.safeParse(value);
   return parsed.success ? parsed.data : unreadable();
 };
 
@@ -92,6 +97,35 @@ export const createCourseStructureRepository = (db: Db): CourseStructureReposito
       ...(changes.prefix === undefined ? {} : { prefix: changes.prefix }),
     }).where(and(eq(courseModules.tenantId, tenantId), eq(courseModules.id, moduleId)))
       .returning({ id: courseModules.id });
+    return written.length > 0;
+  },
+  lessonContentForProposal: async (tenantId, lessonId) => {
+    const [row] = await db.select({ contents: courseLessons.contents, isPreview: courseLessons.isPreview })
+      .from(courseLessons)
+      .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, lessonId)))
+      .for('update');
+    if (row === undefined) return null;
+    const placing = await db.selectDistinct({ id: courses.id }).from(courses)
+      .innerJoin(courseModules, and(eq(courseModules.tenantId, courses.tenantId), sql`${courseModules.courseIds} @> jsonb_build_array(${courses.id})`))
+      .where(and(
+        eq(courses.tenantId, tenantId),
+        eq(courses.publiclyVisible, true),
+        sql`${courses.archivedAt} is null`,
+        sql`exists (
+          select 1
+          from jsonb_array_elements(${courseModules.chapters}) as chapter(value)
+          cross join lateral jsonb_array_elements(coalesce(chapter.value->'contents', '[]'::jsonb)) as content(value)
+          where content.value->>'lessonId' = ${lessonId}
+        )`,
+      ))
+      .orderBy(courses.id);
+    return { contents: storedContents(row.contents), isPreview: row.isPreview, publicCourseIds: placing.map((course) => course.id) };
+  },
+  replaceLessonContents: async (tenantId, lessonId, contents, version) => {
+    await insertEntityVersion(db, tenantId, version);
+    const written = await db.update(courseLessons).set({ contents: sql`${JSON.stringify(contents)}::jsonb` })
+      .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, lessonId)))
+      .returning({ id: courseLessons.id });
     return written.length > 0;
   },
 });

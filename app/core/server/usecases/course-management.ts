@@ -14,8 +14,10 @@ import {
   newCourseSchema,
   notFound,
   ok,
+  resolvedLessonContents,
   restoreCourseInputSchema,
   sameAccessItems,
+  sameLessonContents,
   updateCourseInputSchema,
   updateCourseLessonInputSchema,
   updateCourseModuleInputSchema,
@@ -35,6 +37,7 @@ import {
   type LessonReferenceProduct,
   type LessonReferences,
   type Product,
+  type ProposedLessonContentEntry,
   type Result,
   type UpdateProductAccessItemsInput,
 } from '#core/domain/index.js';
@@ -479,6 +482,31 @@ export const renameLessonInScope = async (
   const snapshot = snapshotOf(ctx, 'course_lesson', existing.id, existing, deps);
   if (!snapshot.ok) return snapshot;
   if (!await deps.structure.renameLesson(tenant.value, existing.id, input.name, snapshot.value)) {
+    return err(notFound(`No lesson "${input.id}" in this tenant`));
+  }
+  if (existing.isPreview) await deps.products.bumpContentVersion(tenant.value);
+  return ok({ id: existing.id });
+};
+
+export const replaceLessonContentsInScope = async (
+  ctx: Ctx,
+  input: { id: string; contents: readonly ProposedLessonContentEntry[] },
+  deps: CourseShellDeps & {
+    lessons: Pick<CourseLessonRepository, 'findByIds'>;
+    structure: Pick<CourseStructureRepository, 'lessonContentForProposal' | 'replaceLessonContents'>;
+  },
+): Promise<Result<{ id: string }, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const stored = await deps.structure.lessonContentForProposal(tenant.value, input.id);
+  const [existing] = await deps.lessons.findByIds(tenant.value, [input.id]);
+  if (stored === null || existing === undefined) return err(notFound(`No lesson "${input.id}" in this tenant`));
+  const contents = resolvedLessonContents(input.contents, stored.contents);
+  if (contents === null) return err(validation('The new lesson content names a block the current content does not hold'));
+  if (sameLessonContents(contents, stored.contents)) return ok({ id: existing.id });
+  const snapshot = snapshotOf(ctx, 'course_lesson', existing.id, existing, deps);
+  if (!snapshot.ok) return snapshot;
+  if (!await deps.structure.replaceLessonContents(tenant.value, existing.id, contents, snapshot.value)) {
     return err(notFound(`No lesson "${input.id}" in this tenant`));
   }
   if (existing.isPreview) await deps.products.bumpContentVersion(tenant.value);

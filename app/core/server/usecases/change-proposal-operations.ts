@@ -15,6 +15,9 @@ import {
   couponCreateFieldsOf,
   couponEventSchema,
   couponProposalWindowRefusal,
+  keptPositionRefusal,
+  lessonContentTooLarge,
+  lessonContentTooLargeError,
   comparableAccessList,
   computeCourseModuleName,
   err,
@@ -22,6 +25,7 @@ import {
   ok,
   shipxSenderSnapshot,
   shopSettingsSchema,
+  storedLessonContentsSchema,
   storedProductCompliance,
   MODULE_CREATE_NEEDS_GROUP,
   validation,
@@ -36,6 +40,7 @@ import {
   type CouponCreateProposalInput,
   type CourseIdProposalInput,
   type CourseUpdateProposalInput,
+  type LessonContentProposalInput,
   type LessonUpdateProposalInput,
   type ModuleCreateProposalInput,
   type ModuleUpdateProposalInput,
@@ -49,6 +54,7 @@ import {
 
 import { authorizeTenant } from '../authorize.js';
 import { storageWithDeletesAfterCommit } from '../change-proposal-effects.js';
+import { proposedLessonContentRefusal } from '../lesson-content-check.js';
 import type { Ctx } from '../context.js';
 import type { KeyDownloadFileRepository } from '../key-download-ports.js';
 import type {
@@ -67,6 +73,7 @@ import {
   renameCourse,
   renameLessonInScope,
   renameModuleInScope,
+  replaceLessonContentsInScope,
   updateCourseReach,
   updateProductAccessItems,
 } from './course-management.js';
@@ -671,6 +678,34 @@ const moduleNameSnapshot = async (repositories: ChangeProposalRepositories, tena
 
 const lessonNotFound = (): AppError => notFound('Lesson not found');
 
+const lessonContentSnapshot = async (repositories: ChangeProposalRepositories, tenantId: string, lessonId: string): Promise<ChangeProposalSnapshot> => {
+  const stored = await repositories.structure.lessonContentForProposal(tenantId, lessonId);
+  return stored === null ? { exists: false } : toSnapshot({ exists: true, ...stored });
+};
+
+const LESSON_CONTENT_KEPT = ['isPreview', 'publicCourseIds'] as const;
+
+// Every field is stored even when nothing changes: a proposal equal to the live content is accepted, and its approval
+// still compares the content and the reach facts the owner read.
+const lessonContentEffect = (before: ChangeProposalSnapshot, after: ChangeProposalSnapshot): ChangeProposalEffect => ({
+  contents: { before: before['contents'] ?? null, after: after['contents'] ?? null },
+  ...Object.fromEntries(LESSON_CONTENT_KEPT.map((field) => [field, { before: before[field] ?? null, after: before[field] ?? null }])),
+});
+
+const lessonContentInputRefusal = (input: LessonContentProposalInput): AppError | null => {
+  const refusal = proposedLessonContentRefusal(input.contents);
+  return refusal === null ? null : validation(refusal.message);
+};
+
+const lessonContentSnapshotRefusal = (input: LessonContentProposalInput, before: ChangeProposalSnapshot): AppError | null => {
+  if (before['exists'] !== true) return null;
+  const stored = storedLessonContentsSchema.safeParse(before['contents']);
+  if (!stored.success) return CHANGE_PROPOSAL_RUN_STALE;
+  if (lessonContentTooLarge(stored.data)) return lessonContentTooLargeError();
+  const kept = keptPositionRefusal(input.contents, stored.data.length);
+  return lessonContentInputRefusal(input) ?? (kept === null ? null : validation(kept.message));
+};
+
 const moduleNotFound = (): AppError => notFound('Module not found');
 
 const missingAs = (refusal: () => AppError) => <T>(result: Result<T, AppError>): Result<T, AppError> =>
@@ -1026,6 +1061,23 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     effect: courseReachEffect(['name'], []),
     missingTarget: lessonNotFound,
     run: async (ctx, input, scope, deps) => missingAs(lessonNotFound)(resourceIdOf(await renameLessonInScope(ctx, input, {
+      lessons: scope.repositories.lessons,
+      structure: scope.repositories.structure,
+      products: scope.repositories.products,
+      ids: deps.ids,
+      clock: deps.clock,
+    }))),
+  }),
+  'lesson.update-content': entry('lesson.update-content', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['lesson.update-content'],
+    invalidInputMessage: 'Invalid lesson content',
+    target: (input: LessonContentProposalInput) => ({ kind: 'lesson', id: input.id }),
+    snapshot: (repositories, tenantId, input) => lessonContentSnapshot(repositories, tenantId, input.id),
+    effect: lessonContentEffect,
+    missingTarget: lessonNotFound,
+    submissionRefusal: lessonContentInputRefusal,
+    snapshotRefusal: lessonContentSnapshotRefusal,
+    run: async (ctx, input, scope, deps) => missingAs(lessonNotFound)(resourceIdOf(await replaceLessonContentsInScope(ctx, input, {
       lessons: scope.repositories.lessons,
       structure: scope.repositories.structure,
       products: scope.repositories.products,

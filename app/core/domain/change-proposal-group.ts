@@ -191,6 +191,7 @@ const REFERENCE_POSITIONS: Readonly<Record<RegisteredChangeProposalOperation, re
   'lesson.create': [],
   'module.create': [MODULE_COURSE, MODULE_LESSONS],
   'lesson.update': [],
+  'lesson.update-content': [],
   'module.update': [],
   'coupon.create': [],
   'coupon.archive': [],
@@ -198,6 +199,7 @@ const REFERENCE_POSITIONS: Readonly<Record<RegisteredChangeProposalOperation, re
 
 const LIVE_ID_ONLY: Readonly<Partial<Record<RegisteredChangeProposalOperation, string>>> = {
   'lesson.update': 'a lesson rename names a live lesson by its id; a lesson an item of a group creates is named in that item',
+  'lesson.update-content': 'a lesson content change names a live lesson by its id; propose the content of a lesson an item of this group creates once that group is approved',
   'module.update': 'a module rename names a live module by its id; a module an item of a group creates is named in that item',
 };
 

@@ -11,6 +11,7 @@ import {
   changeProposalGroupRepeatedItem,
   changeProposalImageReferences,
   computeCourseModuleName,
+  lessonBlockSchema,
   isCouponProposalOperation,
   knownChangeProposalTargetKind,
   proposalImagePublicPath,
@@ -514,6 +515,27 @@ const catalogRepositoriesOver = (
         const title = changes.title ?? found.title;
         const prefix = changes.prefix === undefined ? found.prefix : changes.prefix;
         state.modules[index] = { ...found, title, prefix, name: computeCourseModuleName(prefix, title) };
+        state.entityVersions += 1;
+        state.entityVersionAuthors.push(version.createdBy);
+        return true;
+      },
+      lessonContentForProposal: async (tenantId, lessonId) => {
+        structureCalls.push('lessonContentForProposal');
+        const found = state.lessons.find((lesson) => lesson.tenantId === tenantId && lesson.id === lessonId);
+        if (found === undefined) return null;
+        const publicCourseIds = state.courses
+          .filter((course) => course.tenantId === tenantId && course.publiclyVisible && !course.archivedAt && state.modules.some((module) =>
+            module.tenantId === tenantId && module.courseIds.includes(course.id) && lessonIdsOf(module).includes(lessonId)))
+          .map((course) => course.id)
+          .sort();
+        return { contents: structuredClone(found.contents), isPreview: found.isPreview, publicCourseIds };
+      },
+      replaceLessonContents: async (tenantId, lessonId, contents, version) => {
+        structureCalls.push('replaceLessonContents');
+        const index = state.lessons.findIndex((lesson) => lesson.tenantId === tenantId && lesson.id === lessonId);
+        const found = state.lessons[index];
+        if (found === undefined) return false;
+        state.lessons[index] = { ...found, contents: lessonBlockSchema.array().parse(contents) };
         state.entityVersions += 1;
         state.entityVersionAuthors.push(version.createdBy);
         return true;

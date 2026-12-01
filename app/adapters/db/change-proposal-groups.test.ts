@@ -716,6 +716,14 @@ describe('group storage rules', () => {
     const deleteDraft: Build = (groupId, id, position) => renameItem(groupId, id, position, 'product.delete-draft', { kind: 'product', id: 'draft' }, { productId: 'draft' }, {
       exists: { before: true, after: false }, accessItems: { before: lessonGrant, after: null },
     });
+    const content: Build = (groupId, id, position) => renameItem(groupId, id, position, 'lesson.update-content', { kind: 'lesson', id: 'lesson-b' }, { id: 'lesson-b', contents: [{ kept: 0 }] }, {
+      contents: { before: [], after: [] }, isPreview: { before: false, after: false }, publicCourseIds: { before: [], after: [] },
+    });
+    const archiveOrRestore = (operation: 'course.archive' | 'course.restore'): Build => (groupId, id, position) =>
+      renameItem(groupId, id, position, operation, { kind: 'course', id: 'course-a' }, { courseId: 'course-a' }, {
+        archived: { before: operation === 'course.restore', after: operation === 'course.archive' },
+        publiclyVisible: { before: true, after: true }, previewLessonIds: { before: [], after: [] }, previewsOpenElsewhere: { before: [], after: [] },
+      });
     const addAt = (proposal: ReturnType<typeof renameItem>, repository = createChangeProposalGroupRepository(database.db, { lockWaitMs: 5_000 })) =>
       repository.addItem(TENANT, proposal, { id: `${proposal.id}-event`, actorUserId: null, apiKeyId: KEY_ID, note: null, at: NOW }, { nowIso: () => NOW });
 
@@ -733,6 +741,11 @@ describe('group storage rules', () => {
       ['a product whose earlier list alone names the module after its rename', 'product_access_after_structure_rename', renameModule, setAccess([], moduleGrant)],
       ['a rename after a new product that grants the lesson', 'structure_rename_after_product', createProduct(lessonGrant), renameLesson],
       ['a new product that grants the lesson after its rename', 'product_access_after_structure_rename', renameLesson, createProduct(lessonGrant)],
+      ['a second content change of one lesson', 'lesson_content_repeated', content, content],
+      ['a content change after a course reach item', 'lesson_content_with_reach', reach, content],
+      ['a course reach item after a content change', 'course_reach_with_lesson_content', content, reach],
+      ['a content change after a course archive', 'lesson_content_with_reach', archiveOrRestore('course.archive'), content],
+      ['a course restore after a content change', 'course_reach_with_lesson_content', content, archiveOrRestore('course.restore')],
     ] as const)('refuses %s under the group lock, keeping only the earlier row', async (_label, kind, first, second) => {
       const groupId = await newGroup();
       expect(await addAt(first(groupId, `${groupId}-first`, 1))).toMatchObject({ kind: 'created' });

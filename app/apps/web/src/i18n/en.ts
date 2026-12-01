@@ -721,6 +721,7 @@ export const en: Messages = {
       'lesson.create': 'New lesson',
       'module.create': 'New module',
       'lesson.update': 'Lesson rename',
+      'lesson.update-content': 'Lesson content',
       'module.update': 'Module rename',
       'coupon.create': 'New coupon',
       'coupon.archive': 'Archive coupon',

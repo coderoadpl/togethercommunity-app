@@ -1752,6 +1752,85 @@ describe('approving course reach proposals over the database', () => {
       });
     });
   });
+
+  describe('lesson content', () => {
+    const RAW_EMBED = { collapsed: false, embedUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', type: 'embed' };
+    const STORED = [RAW_EMBED, { type: 'html', html: '<p>Old</p>' }];
+    const NEW_BLOCK = { type: 'html', html: '<p>New</p>' };
+    const lessonRow = async (id: string, tenantId = TENANT) =>
+      (await database.db.select().from(courseLessons).where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, id))))[0];
+    const seedContent = async (id: string, tenantId = TENANT) => {
+      await seedReachCourse(id, { tenantId });
+      await database.db.update(courseLessons).set({ contents: sql`${JSON.stringify(STORED)}::jsonb`, durationMinutes: 12 })
+        .where(and(eq(courseLessons.tenantId, tenantId), inArray(courseLessons.id, [`${id}-paid`, `${id}-preview`])));
+    };
+
+    it.each([
+      ['paid', 0],
+      ['preview', 1],
+    ])('writes only the contents of a %s lesson, keeps a stored embed as the same JSON value and applies equal content with no write', async (kind, bumps) => {
+      await seedContent(`content-${kind}`);
+      const lessonId = `content-${kind}-${kind}`;
+      const before = await lessonRow(lessonId);
+      const versionBefore = await contentVersion() ?? 0;
+      const id = await submit('lesson.update-content', { id: lessonId, contents: [NEW_BLOCK, { kept: 0 }] });
+      expect(await storedEffect(id)).toMatchObject({ contents: { before: STORED, after: [NEW_BLOCK, RAW_EMBED] } });
+
+      expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'applied' } });
+
+      expect(await lessonRow(lessonId)).toEqual({ ...before, contents: [NEW_BLOCK, RAW_EMBED] });
+      expect(await versionsOf(lessonId)).toEqual([{ createdBy: OWNER }]);
+      expect(await contentVersion()).toBe(versionBefore + bumps);
+      expect(await approve(await submit('lesson.update-content', { id: lessonId, contents: [{ kept: 0 }, { kept: 1 }] })))
+        .toMatchObject({ ok: true, value: { status: 'applied' } });
+      expect([await versionsOf(lessonId), await contentVersion()]).toEqual([[{ createdBy: OWNER }], versionBefore + bumps]);
+    });
+
+    it('refuses a lesson of another workspace at submission and never reads, locks or writes its row at approval', async () => {
+      await seedContent('content-other', OTHER);
+      const refused = await submitChangeProposal(keyCtx, { operation: 'lesson.update-content', input: { id: 'content-other-paid', contents: [NEW_BLOCK] } }, deps());
+      expect(refused).toMatchObject({ ok: false, error: { code: 'not_found', message: 'Lesson not found' } });
+      await seedContent('content-other');
+      const id = await submit('lesson.update-content', { id: 'content-other-paid', contents: [NEW_BLOCK] });
+      const approved = await holdingRow('select id from course_lessons where tenant_id = $1 and id = $2 for update', [OTHER, 'content-other-paid'], async () => approveHeld(id));
+      expect(approved).toMatchObject({ ok: true, value: { status: 'applied' } });
+      expect((await lessonRow('content-other-paid', OTHER))?.contents).toEqual(STORED);
+      expect(await versionsOf('content-other-paid', OTHER)).toEqual([]);
+    }, 30_000);
+
+    it.each([
+      ['the stored content', "update course_lessons set contents = '[]'::jsonb where tenant_id = $1 and id = $2"],
+      ['the preview flag', 'update course_lessons set is_preview = true where tenant_id = $1 and id = $2'],
+    ])('waits for a live writer holding the lesson row and ends stale with nothing written when it moved %s', async (_label, statement) => {
+      const course = `content-held-${String(++sequence)}`;
+      await seedContent(course);
+      const lessonId = `${course}-paid`;
+      const id = await submit('lesson.update-content', { id: lessonId, contents: [NEW_BLOCK] });
+      const work = startedWork();
+      try {
+        const approved = await holdingRow('select id from course_lessons where tenant_id = $1 and id = $2 for update', [TENANT, lessonId], async (holder, holderPid, observer) => {
+          const approving = work.start(() => approveHeld(id));
+          await untilBlockedBy(observer, holderPid);
+          await holder.query(statement, [TENANT, lessonId]);
+          await holder.query('commit');
+          return approving;
+        });
+        expect(approved).toMatchObject({ ok: true, value: { status: 'stale' } });
+      } finally {
+        await work.settled();
+      }
+      expect(await versionsOf(lessonId)).toEqual([]);
+    }, 30_000);
+
+    it('leaves the proposal pending and writes nothing when the approval cannot lock the lesson row within its bound', async () => {
+      await seedContent('content-bound');
+      const id = await submit('lesson.update-content', { id: 'content-bound-paid', contents: [NEW_BLOCK] });
+      const approved = await holdingRow('select id from course_lessons where tenant_id = $1 and id = $2 for update', [TENANT, 'content-bound-paid'], () =>
+        approveChangeProposal(ownerSession, { id }, deps(database.db, { lockWaitMs: 300 })));
+      expect(approved).toMatchObject({ ok: false, error: { code: 'unavailable' } });
+      expect([await statusOf(id), (await lessonRow('content-bound-paid'))?.contents, await versionsOf('content-bound-paid')]).toEqual(['pending', STORED, []]);
+    }, 30_000);
+  });
 });
 
 describe('approval races with the other terminal transitions', () => {

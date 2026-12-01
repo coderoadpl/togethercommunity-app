@@ -259,7 +259,12 @@ export type CourseStructureGroupConflict =
   | { kind: 'course_structure_after_product'; existingId: string }
   | { kind: 'product_access_after_structure'; existingId: string };
 
-export type CourseGroupConflict = CourseReachGroupConflict | CourseStructureGroupConflict | CourseRenameGroupConflict;
+export type LessonContentGroupConflict =
+  | { kind: 'lesson_content_repeated'; existingId: string }
+  | { kind: 'lesson_content_with_reach'; existingId: string }
+  | { kind: 'course_reach_with_lesson_content'; existingId: string };
+
+export type CourseGroupConflict = CourseReachGroupConflict | CourseStructureGroupConflict | CourseRenameGroupConflict | LessonContentGroupConflict;
 
 type ConflictItem = Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'>;
 
@@ -289,8 +294,38 @@ const structureConflict = (items: readonly ConflictItem[], candidate: ConflictCa
   return null;
 };
 
+export const changeProposalLessonContentTarget = (item: { operation: string; input: ChangeProposal['input'] }): string | null => {
+  const id = item.operation === 'lesson.update-content' ? item.input['id'] : undefined;
+  return typeof id === 'string' ? id : null;
+};
+
+const lessonContentConflict = (items: readonly ConflictItem[], candidate: ConflictCandidate): LessonContentGroupConflict | null => {
+  const lessonId = changeProposalLessonContentTarget(candidate);
+  if (lessonId !== null) {
+    const repeated = items.find((item) => changeProposalLessonContentTarget(item) === lessonId);
+    if (repeated !== undefined) return { kind: 'lesson_content_repeated', existingId: repeated.id };
+    const reach = items.find(changeProposalChangesCourseReach);
+    return reach === undefined ? null : { kind: 'lesson_content_with_reach', existingId: reach.id };
+  }
+  if (!changeProposalChangesCourseReach(candidate)) return null;
+  const content = items.find((item) => changeProposalLessonContentTarget(item) !== null);
+  return content === undefined ? null : { kind: 'course_reach_with_lesson_content', existingId: content.id };
+};
+
 export const changeProposalCourseGroupConflict = (items: readonly ConflictItem[], candidate: ConflictCandidate): CourseGroupConflict | null =>
-  structureConflict(items, candidate) ?? changeProposalCourseRenameConflict(items, candidate) ?? changeProposalCourseReachConflict(items, candidate);
+  lessonContentConflict(items, candidate)
+  ?? structureConflict(items, candidate)
+  ?? changeProposalCourseRenameConflict(items, candidate)
+  ?? changeProposalCourseReachConflict(items, candidate);
+
+const LESSON_CONTENT_CONFLICT_MESSAGES: Readonly<Record<LessonContentGroupConflict['kind'], string>> = {
+  lesson_content_repeated:
+    'An earlier item of this group already changes the content of this lesson; combine the content changes of this lesson into one item; nothing was stored',
+  lesson_content_with_reach:
+    'An earlier item of this group sets the visibility or sales address of a course, archives it or restores it; send the lesson content change and that course change in separate groups; nothing was stored',
+  course_reach_with_lesson_content:
+    'An earlier item of this group changes the content of a lesson; send the course change and the lesson content change in separate groups; nothing was stored',
+};
 
 const STRUCTURE_CONFLICT_MESSAGES: Readonly<Record<CourseStructureGroupConflict['kind'], string>> = {
   course_structure_after_reach:
@@ -321,5 +356,9 @@ export const changeProposalCourseGroupConflictError = (conflict: CourseGroupConf
     case 'structure_rename_after_product':
     case 'product_access_after_structure_rename':
       return changeProposalCourseRenameConflictError(conflict);
+    case 'lesson_content_repeated':
+    case 'lesson_content_with_reach':
+    case 'course_reach_with_lesson_content':
+      return appError('conflict', LESSON_CONTENT_CONFLICT_MESSAGES[conflict.kind], { changeProposalGroupItem: conflict.existingId });
   }
 };

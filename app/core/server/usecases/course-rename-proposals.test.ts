@@ -6,6 +6,7 @@ import {
   type AppError,
   type Course,
   type CourseLesson,
+  type LessonBlock,
   type CourseModule,
   type Identity,
   type Result,
@@ -90,7 +91,7 @@ const unwrap = <T>(result: Result<T, AppError>): T => {
   return result.value;
 };
 
-type Operation = 'lesson.update' | 'module.update' | 'course.update' | 'product.set-access' | 'product.delete-draft' | 'lesson.create';
+type Operation = 'lesson.update' | 'lesson.update-content' | 'module.update' | 'course.update' | 'product.set-access' | 'product.delete-draft' | 'lesson.create';
 
 const harness = (hooks: FakeChangeProposalTransactionHooks = {}) => {
   const state = emptyCatalogState();
@@ -409,5 +410,142 @@ describe('the target of a rename on the owner view', () => {
 
     h.state.lessons.splice(h.state.lessons.findIndex((row) => row.id === 'lesson-b'), 1, { ...lesson('lesson-b', 'Elsewhere'), tenantId: NEIGHBOUR });
     expect(await labelOf(lessonRename.id)).toBeNull();
+  });
+});
+
+describe('proposing a lesson content change', () => {
+  const BLOCKS: LessonBlock[] = [
+    { type: 'html', html: '<p>Clay</p>' },
+    { type: 'link', url: 'https://example.test/kiln', description: 'Kiln' },
+    { type: 'embed', embedUrl: 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ', collapsed: true },
+  ];
+  const NEW_BLOCK = { type: 'html', html: '<p>Wet clay</p>' } as const;
+  const withContent = (h: ReturnType<typeof harness>, id: string, contents: LessonBlock[]) => {
+    h.state.lessons = h.state.lessons.map((row) => row.id === id ? { ...row, contents } : row);
+  };
+  const content = (h: ReturnType<typeof harness>, id = 'lesson-b', contents: unknown = [{ kept: 2 }, NEW_BLOCK, { kept: 0 }]) =>
+    h.propose('lesson.update-content', { id, contents });
+
+  it.each([
+    ['a lesson outside the preview', 'lesson-b', 0],
+    ['a preview lesson', 'lesson-preview', 1],
+  ])('keeps, reorders and leaves out stored blocks, writes only the contents of %s and moves the content version as the live save does', async (_label, id, bumps) => {
+    const h = harness();
+    withContent(h, id, BLOCKS);
+    const before = structuredClone(h.state);
+    const receipt = unwrap(await content(h, id));
+    const after = [BLOCKS[2], NEW_BLOCK, BLOCKS[0]];
+    const isPreview = bumps === 1;
+    expect(h.store.proposals[0]?.effect).toEqual({
+      contents: { before: BLOCKS, after }, isPreview: { before: isPreview, after: isPreview }, publicCourseIds: { before: [], after: [] },
+    });
+    expect(h.state).toEqual(before);
+    expect(h.transaction.locks).toEqual([{ kind: 'lesson', id }]);
+
+    expect(await h.approve(receipt.id)).toMatchObject({ status: 'applied', appliedResourceId: id });
+    const row = before.lessons.find((lessonRow) => lessonRow.id === id);
+    expect(h.lessonRow(id)).toEqual({ ...row, contents: after });
+    expect(h.state.lessons.filter((lessonRow) => lessonRow.id !== id)).toEqual(before.lessons.filter((lessonRow) => lessonRow.id !== id));
+    expect([h.state.entityVersionAuthors, h.state.contentVersionBumps]).toEqual([[OWNER], bumps]);
+  });
+
+  it('accepts content equal to the stored content and applies it with no write, version or content version', async () => {
+    const h = harness();
+    withContent(h, 'lesson-preview', BLOCKS);
+    const receipt = unwrap(await content(h, 'lesson-preview', [{ kept: 0 }, { kept: 1 }, { kept: 2 }]));
+    const before = structuredClone(h.state);
+    expect(await h.approve(receipt.id)).toMatchObject({ status: 'applied', appliedResourceId: 'lesson-preview' });
+    expect(h.state).toEqual(before);
+    expect([h.state.entityVersionAuthors, h.state.contentVersionBumps]).toEqual([[], 0]);
+  });
+
+  it.each([
+    ['a position outside the stored content', [NEW_BLOCK, { kept: 3 }], { message: 'Block 2: there is no block at position 3' }],
+    ['a new video block', [{ type: 'video', storageKey: 'clip' }], {
+      message: 'Invalid lesson content', details: { fieldErrors: { contents: ['Block 1: a new video block cannot be proposed; add it in the panel'] } },
+    }],
+  ])('refuses %s with the block number, storing nothing', async (_label, contents, refusal) => {
+    const h = harness();
+    withContent(h, 'lesson-b', BLOCKS);
+    expect(await content(h, 'lesson-b', contents)).toMatchObject({ ok: false, error: { code: 'validation', ...refusal } });
+    expect(h.store.proposals).toEqual([]);
+  });
+
+  it.each([
+    ['a lesson of another workspace', 'lesson-neighbour'],
+    ['a missing lesson', 'lesson-missing'],
+  ])('answers %s as not found without reading another workspace', async (_label, id) => {
+    const h = harness();
+    const before = structuredClone(h.state);
+    expect(await content(h, id, [NEW_BLOCK])).toMatchObject({ ok: false, error: { code: 'not_found', message: 'Lesson not found' } });
+    expect([h.store.proposals, h.state]).toEqual([[], before]);
+  });
+
+  const EURO = '\u20ac';
+  it.each([
+    ['under 512 KiB in bytes', 174_000, true],
+    ['over 512 KiB in bytes while under it in characters', 180_000, false],
+  ])('measures the stored content %s and keeps the largest accepted effect under the effect limit', async (_label, characters, accepted) => {
+    const h = harness();
+    withContent(h, 'lesson-b', [{ type: 'html', html: `<p>${EURO.repeat(characters)}</p>` }]);
+    const result = await content(h, 'lesson-b', [{ kept: 0 }, { type: 'html', html: `<p>${EURO.repeat(19_990)}</p>` }]);
+    if (!accepted) {
+      expect(result).toEqual({ ok: false, error: { code: 'validation', message: 'The current lesson content is too large to change through a proposal', details: { changeProposalRefusal: 'lesson_content_too_large' } } });
+      return;
+    }
+    expect(result.ok).toBe(true);
+    expect(new TextEncoder().encode(JSON.stringify(h.store.proposals[0]?.effect)).length).toBeLessThan(1_280 * 1024);
+  });
+
+  it.each([
+    ['the stored content moved', (h: ReturnType<typeof harness>) => { withContent(h, 'lesson-b', BLOCKS.slice(0, 2)); }],
+    ['the preview flag moved', (h: ReturnType<typeof harness>) => { h.state.lessons = h.state.lessons.map((row) => row.id === 'lesson-b' ? { ...row, isPreview: true } : row); }],
+    ['a course placing the lesson went public', (h: ReturnType<typeof harness>) => { h.state.courses = h.state.courses.map((row) => ({ ...row, publiclyVisible: true })); }],
+  ])('ends stale with nothing written when %s after submission', async (_label, move) => {
+    const h = harness();
+    withContent(h, 'lesson-b', BLOCKS);
+    const receipt = unwrap(await content(h));
+    move(h);
+    const before = structuredClone(h.state);
+    expect(await h.approve(receipt.id)).toMatchObject({ status: 'stale', appliedResourceId: null });
+    expect([h.state, h.state.entityVersionAuthors]).toEqual([before, []]);
+  });
+
+  it('applies a rename and a content change of one lesson in one group in order, locking the content lessons in id order', async () => {
+    const h = harness();
+    withContent(h, 'lesson-b', BLOCKS);
+    const groupId = await h.group();
+    unwrap(await h.join(groupId, 'lesson.update', { id: 'lesson-b', name: 'Wet clay' }));
+    unwrap(await h.join(groupId, 'lesson.update-content', { id: 'lesson-b', contents: [{ kept: 1 }] }));
+    unwrap(await h.join(groupId, 'lesson.update-content', { id: 'lesson-a', contents: [NEW_BLOCK] }));
+    const atApproval = h.transaction.locks.length;
+
+    expect((await h.approveGroup(groupId)).status).toBe('applied');
+
+    expect(h.transaction.locks.slice(atApproval, atApproval + 2)).toEqual([{ kind: 'lesson', id: 'lesson-a' }, { kind: 'lesson', id: 'lesson-b' }]);
+    expect(h.lessonRow('lesson-b')).toMatchObject({ name: 'Wet clay', contents: [BLOCKS[1]] });
+    expect(h.lessonRow('lesson-a')?.contents).toEqual([NEW_BLOCK]);
+  });
+
+  const CONTENT = ['lesson.update-content', { id: 'lesson-b', contents: [NEW_BLOCK] }] as const;
+  const REACH = ['course.update', { id: 'course-intro', publiclyVisible: true }] as const;
+  it.each([
+    ['a second content change of one lesson', 'lesson_content_repeated', CONTENT, CONTENT],
+    ['a content change after a course reach item', 'lesson_content_with_reach', REACH, CONTENT],
+    ['a course reach item after a content change', 'course_reach_with_lesson_content', CONTENT, REACH],
+  ] as const)('refuses %s in separate groups, naming the earlier item and storing nothing more', async (_label, kind, first, second) => {
+    const h = harness();
+    const groupId = await h.group();
+    const earlier = unwrap(await h.join(groupId, first[0], first[1])).items.at(-1)?.id ?? '';
+    expect(await h.join(groupId, second[0], second[1])).toEqual({ ok: false, error: changeProposalCourseGroupConflictError({ kind, existingId: earlier }) });
+    expect(h.store.proposals).toHaveLength(1);
+  });
+
+  it('refuses the content of a lesson an earlier item of the group creates', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const created = unwrap(await h.join(groupId, 'lesson.create', { name: 'Clay' })).items.at(-1)?.id ?? '';
+    const refused = await h.join(groupId, 'lesson.update-content', { id: `$proposal:${created}`, contents: [NEW_BLOCK] });
+    expect(refused.ok ? '' : refused.error.message).toContain('propose the content of a lesson an item of this group creates once that group is approved');
   });
 });

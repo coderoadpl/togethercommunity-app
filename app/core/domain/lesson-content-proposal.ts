@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { CHANGE_PROPOSAL_LIMITS } from './change-proposal.js';
 import { inspectVideoEmbedUrl, VIDEO_EMBED_URL_MESSAGE, type LessonBlock } from './course.js';
+import { validation, type AppError } from './errors.js';
 import { inspectSandboxEmbedUrl } from './lesson-links.js';
 import { strictInput } from './strict-input.js';
 import { isLabelledCharacterAt } from './visible-text.js';
@@ -112,6 +113,10 @@ export const lessonContentProposalInputSchema = strictInput(z.object({
 
 export type LessonContentProposalInput = z.infer<typeof lessonContentProposalInputSchema>;
 
+export const lessonContentProposalBodySchema = strictInput(z.object({ contents: contentsSchema }).strict());
+
+export const storedLessonContentsSchema = z.array(z.record(z.string(), z.unknown()));
+
 const hex = (character: string): string => (character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0');
 
 const labelledCharacterIn = (text: string, insideHtml: boolean): string | null => {
@@ -201,3 +206,29 @@ export const proposedLessonBlock = (entry: ProposedLessonBlock): LessonBlock | n
 
 export const lessonContentTooLarge = (contents: unknown): boolean =>
   new TextEncoder().encode(JSON.stringify(contents)).length > LESSON_CONTENT_PROPOSAL_LIMITS.liveContentMaxBytes;
+
+export const lessonContentTooLargeError = (): AppError =>
+  validation(LESSON_CONTENT_TOO_LARGE.message, { changeProposalRefusal: LESSON_CONTENT_TOO_LARGE.code });
+
+export const resolvedLessonContents = (
+  contents: readonly ProposedLessonContentEntry[],
+  stored: readonly Record<string, unknown>[],
+): Record<string, unknown>[] | null => {
+  const resolved: Record<string, unknown>[] = [];
+  for (const entry of contents) {
+    const block = 'kept' in entry ? stored[entry.kept] : proposedLessonBlock(entry);
+    if (block === undefined || block === null) return null;
+    resolved.push(block);
+  }
+  return resolved;
+};
+
+const sortedKeys = (_key: string, value: unknown): unknown => {
+  const record = z.record(z.string(), z.unknown()).safeParse(value);
+  return Array.isArray(value) || !record.success
+    ? value
+    : Object.fromEntries(Object.entries(record.data).sort(([left], [right]) => (left < right ? -1 : 1)));
+};
+
+export const sameLessonContents = (left: readonly Record<string, unknown>[], right: readonly Record<string, unknown>[]): boolean =>
+  JSON.stringify(left, sortedKeys) === JSON.stringify(right, sortedKeys);

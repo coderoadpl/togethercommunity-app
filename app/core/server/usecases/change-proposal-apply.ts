@@ -3,6 +3,7 @@ import {
   changeProposalApplicable,
   changeProposalCreatedKind,
   changeProposalExpired,
+  changeProposalLessonContentTarget,
   changeProposalNeedsGroup,
   changeProposalNotApplicableNote,
   changeProposalReference,
@@ -94,8 +95,14 @@ const coursesLockedBy = (item: Pick<ChangeProposal, 'operation' | 'input' | 'tar
 
 type LockedGroupItem = Pick<ChangeProposal, 'operation' | 'input' | 'target'>;
 
+const lockedLessonOrModule = (item: LockedGroupItem): { kind: 'lesson' | 'module'; id: string } | null => {
+  if (!changeProposalApplicable(item)) return null;
+  const content = changeProposalLessonContentTarget(item);
+  return content === null ? changeProposalRenameTarget(item) : { kind: 'lesson', id: content };
+};
+
 const lockedRenameTarget = (item: LockedGroupItem, kind: 'lesson' | 'module'): string | null => {
-  const target = changeProposalApplicable(item) ? changeProposalRenameTarget(item) : null;
+  const target = lockedLessonOrModule(item);
   return target === null || target.kind !== kind || isChangeProposalReference(target.id) ? null : target.id;
 };
 
@@ -105,8 +112,8 @@ const renameTargetsOf = (items: readonly LockedGroupItem[], kind: 'lesson' | 'mo
 // The live write of a product's access items locks its courses before the product row; taking the courses of every
 // item before any item locks a product keeps that order, so a group never waits on it in a cycle.
 // A course the group itself creates exists only inside the transaction, so no other writer can hold it. Renamed
-// modules and then renamed lessons follow, each in id order, so two groups that rename the same rows take them in one
-// order.
+// modules and then the lessons renamed or given new content follow, each in id order, so two groups that change the
+// same rows take them in one order.
 export const lockGroupRows = async <T extends LockedGroupItem>(
   tenantId: string,
   items: readonly T[],

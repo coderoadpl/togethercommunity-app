@@ -393,6 +393,15 @@ export interface CourseStructureRepository {
   /** A transaction of its own would break the caller's rollback guarantee. */
   renameLesson(tenantId: string, lessonId: string, name: string, version: EntityVersionRecord): Promise<boolean>;
   renameModule(tenantId: string, moduleId: string, changes: Pick<CourseModuleFieldChanges, 'title' | 'prefix'>, version: EntityVersionRecord): Promise<boolean>;
+  /** Locks the lesson row and returns its contents as stored, because parsing a lesson rewrites embed addresses. */
+  lessonContentForProposal(tenantId: string, lessonId: string): Promise<StoredLessonContent | null>;
+  replaceLessonContents(tenantId: string, lessonId: string, contents: readonly Record<string, unknown>[], version: EntityVersionRecord): Promise<boolean>;
+}
+
+interface StoredLessonContent {
+  contents: Record<string, unknown>[];
+  isPreview: boolean;
+  publicCourseIds: string[];
 }
 
 export interface CourseArchiveRepository {

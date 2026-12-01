@@ -314,6 +314,7 @@ const OPERATION_INPUTS: Record<ChangeProposalOperation, unknown> = {
   'course.restore': { courseId: 'course-old' },
   'lesson.create': { name: 'Tea basics' },
   'lesson.update': { id: 'lesson-tea', name: 'Green tea' },
+  'lesson.update-content': { id: 'lesson-tea', contents: [{ type: 'html', html: '<p>Green tea</p>' }] },
   'module.update': { id: 'module-tea', prefix: 'Part 1' },
   'coupon.create': { code: 'spring10', kind: 'percent', value: 10, scope: { kind: 'products', productIds: ['product-mug'] }, appliesTo: 'one_time' },
   'coupon.archive': { couponId: 'coupon-live' },

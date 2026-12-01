@@ -268,7 +268,7 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
       ? { text: null, list: <StoredFields effect={proposal.effect} kind={operation === 'coupon.create' ? 'coupon' : 'coupon-archive'} />, names: [], closing: false }
       : { text: t.approveCourseStructure, list: <CouponSentenceList sentences={sentences} testIdPrefix="proposal-approve-coupon" />, names: 'every-row', closing: false };
   }
-  if (operation === 'course.archive' || operation === 'course.restore') return fallback;
+  if (operation === 'course.archive' || operation === 'course.restore' || operation === 'lesson.update-content') return fallback;
   const name = targetName(proposalTarget(proposal));
   if (name === null) return fallback;
   const named = (build: (target: string) => string, names: Coverage): ApprovalSentence =>

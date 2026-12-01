@@ -163,6 +163,11 @@ const samples: Record<RegisteredChangeProposalOperation, ApprovalFacts> = {
     ...product, operation: 'lesson.update', target: { kind: 'lesson', id: 'lesson-clay' }, targetLabel: null,
     input: { id: 'lesson-clay', name: 'Glaze' }, effect: { name: { before: 'Clay', after: 'Glaze' } },
   },
+  'lesson.update-content': {
+    ...product, operation: 'lesson.update-content', target: { kind: 'lesson', id: 'lesson-clay' }, targetLabel: null,
+    input: { id: 'lesson-clay', contents: [{ kept: 0 }] },
+    effect: { contents: { before: [{ type: 'html', html: '<p>Clay</p>' }], after: [{ type: 'html', html: '<p>Clay</p>' }] } },
+  },
   'module.update': {
     ...product, operation: 'module.update', target: { kind: 'module', id: 'module-basics' }, targetLabel: null,
     input: { id: 'module-basics', prefix: null }, effect: { title: { before: 'Basics', after: 'Basics' }, prefix: { before: 'Part 1', after: null } },
@@ -197,7 +202,7 @@ const COUNTS_EVERY_ROW: ReadonlySet<RegisteredChangeProposalOperation> = new Set
 
 const WHOLE_RECORD: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['product.create', 'product.delete-draft', 'sales-link.create', 'sales-link.delete']);
 
-const FACTS_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.create', 'module.create', 'lesson.update', 'module.update', 'coupon.archive']);
+const FACTS_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.create', 'module.create', 'lesson.update', 'module.update', 'coupon.archive', 'lesson.update-content']);
 const RENAMES: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.update', 'module.update']);
 
 const TITLE_IN_TABLE: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['module.create']);
@@ -211,12 +216,16 @@ const UNREADABLE_COUPON: Readonly<Partial<Record<RegisteredChangeProposalOperati
 
 describe('the approval confirmation', () => {
   it('says nothing else changes after every operation sentence that names all of its rows, except a rename whose name has more readers', () => {
-    expect(registeredChangeProposalOperationSchema.options).toHaveLength(29);
+    expect(registeredChangeProposalOperationSchema.options).toHaveLength(30);
     for (const operation of registeredChangeProposalOperationSchema.options) {
       if (operation === 'coupon.create') {
         expect(summaryOf(samples[operation]), operation).toContain(t.couponUnreadable);
         expect(summaryOf(samples[operation]), operation).not.toContain(t.approveNothingElse);
         expect(summaryOf(samples[operation]), operation).not.toContain(t.approveFallback({ operation: t.operation[operation] }));
+        continue;
+      }
+      if (operation === 'lesson.update-content') {
+        expect(summaryOf(samples[operation]), operation).toContain(t.approveFallback({ operation: t.operation[operation] }));
         continue;
       }
       const ending = TITLE_IN_TABLE.has(operation) ? t.approveOtherFields({ count: 1 }) : t.approveNothingElse;

@@ -41,9 +41,10 @@ export const expectedCouponReviewPl = {
   },
   archive: {
     code: 'Zatwierdzenie archiwizuje kupon z kodem „CODE”: nowe zamówienia nie przyjmą już tego kodu.',
-    pageOpened: /^Stronę płatności otwartą przed zatwierdzeniem można jeszcze opłacić z rabatem; pobrana płatność zachowuje rabat, a użycie nie zostanie zapisane\. Jeśli rabat pokrywa całe zamówienie, zostaje ono odrzucone: nie powstaje zamówienie ani dostęp\.$/u,
+    pageOpened: /^Zamówienie, które już przyjęło ten kod, można jeszcze opłacić po cenie z rabatem\.$/u,
+    subscriptionStarted: /^Subskrypcja rozpoczęta z takiego zamówienia zachowuje rabat przy każdym odnowieniu\.$/u,
     renewals: /^Subskrypcje, które już mają ten rabat, zachowują go przy odnowieniach\.$/u,
-    final: /^Zarchiwizowanego kuponu nie można ponownie aktywować, a żaden nowy kupon w tej przestrzeni nie może dostać jego kodu, niezależnie od wielkości liter\.$/u,
+    final: /^Zarchiwizowanego kuponu nie można ponownie aktywować, a jego kod pozostaje zajęty: żaden nowy kupon w tej przestrzeni go nie dostanie\.$/u,
     unreadable: /^Tej zmiany nie da się odczytać jako archiwizacji kuponu/u,
   },
 } as const;

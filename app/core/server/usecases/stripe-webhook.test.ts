@@ -1340,6 +1340,31 @@ describe('fulfillStripeWebhook', () => {
     expect(h.redemptions).toHaveLength(0);
   });
 
+  it('refuses a subscription checkout whose free first invoice used a coupon archived after its payment page opened', async () => {
+    const h = couponHarness({
+      price: monthlyPrice('tenant-a'),
+      coupon: { status: 'archived', value: 100, appliesTo: 'recurring', recurringDuration: 'forever' },
+      session: { originalCents: 4900, discountCents: 4900, finalCents: 0 },
+    });
+    const event = completedEvent({
+      id: 'evt-free-sub-archived', objectId: 'cs-coupon', priceId: 'price-monthly', subscriptionId: 'sub-free-archived',
+      invoiceId: 'in-free-archived-1', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 0, discountTotalCents: 4900,
+    });
+
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual({
+      ok: false,
+      error: { code: 'validation', message: 'Coupon redemption limit reached' },
+    });
+    expect(h.grants.size).toBe(0);
+    expect(h.orders).toHaveLength(0);
+    expect(h.redemptions).toHaveLength(0);
+    expect(h.subscriptions.size).toBe(0);
+    expect(await fulfillStripeWebhook(tenantA, invoiceEvent({ id: 'evt-free-sub-archived-2', type: 'invoice.paid', invoiceId: 'in-free-archived-2', subscriptionId: 'sub-free-archived' }), h.deps))
+      .toEqual({ ok: true, value: { processed: false } });
+    expect(h.orders).toHaveLength(0);
+    expect(h.grants.size).toBe(0);
+  });
+
   it.each([
     { claim: 'processed' as const, expected: { ok: true, value: { processed: false } } },
     {

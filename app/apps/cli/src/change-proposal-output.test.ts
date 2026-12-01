@@ -594,20 +594,25 @@ describe('a coupon archive in the owner CLI', () => {
     expect(changeProposalCouponTargetText({ ...archive, operation: 'coupon.create', target: { kind: 'coupon', id: null } })).toBeNull();
   });
 
-  it('says what approving the archive does, states renewals only for a forever coupon that is not one-time, and heads a decided archive', () => {
+  it('says what approving the archive does, states subscriptions and renewals only for a forever coupon that is not one-time, and heads a decided archive', () => {
     expect(changeProposalCouponLines(archive)).toEqual({
       lines: [
         'once you approve:',
         '  Approving archives the coupon with the code "STUDIO[U+001B][2J": new checkouts no longer accept it.',
-        '  A payment page opened before the approval can still be paid with the discount; the collected payment keeps the discount and no use is recorded. '
-          + 'If the discount makes that order free, it is refused instead: no order and no access are recorded.',
+        '  A checkout that already accepted the code can still be paid at the discounted price.',
+        '  A subscription started from such a checkout keeps the discount on every renewal.',
         '  Subscriptions that already have its discount keep it on their renewals.',
-        '  An archived coupon cannot be made active again, and no new coupon of this workspace can take its code, in any letter case.',
+        '  An archived coupon cannot be made active again, and its code stays taken: no new coupon of this workspace can use it.',
       ],
       rest: {},
     });
     const oneTime = { ...archive, effect: { ...archive.effect, appliesTo: kept('one_time'), recurringDuration: kept('first_invoice') } };
-    expect(changeProposalCouponLines(oneTime)?.lines.join('\n')).not.toContain('renewals');
+    expect(changeProposalCouponLines(oneTime)?.lines).toEqual([
+      'once you approve:',
+      '  Approving archives the coupon with the code "STUDIO[U+001B][2J": new checkouts no longer accept it.',
+      '  A checkout that already accepted the code can still be paid at the discounted price.',
+      '  An archived coupon cannot be made active again, and its code stays taken: no new coupon of this workspace can use it.',
+    ]);
     expect(changeProposalCouponLines({ ...archive, status: 'stale' })?.lines[0]).toBe('what the review stated:');
   });
 

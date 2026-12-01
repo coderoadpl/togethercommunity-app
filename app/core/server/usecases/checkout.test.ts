@@ -331,6 +331,54 @@ describe('createCheckoutSession', () => {
     expect(providerSessions).toBe(1);
   });
 
+  it('hands the provider a discount for every invoice when a subscription checkout uses a forever coupon', async () => {
+    const base = checkoutDeps();
+    const foreverCoupon: Coupon = { ...freeCoupon, id: 'coupon-forever', code: 'ALWAYS', value: 50, appliesTo: 'recurring', recurringDuration: 'forever' };
+    const promotions: Parameters<NonNullable<PaymentProvider['ensureCouponPromotion']>>[0][] = [];
+    const sessions: Parameters<PaymentProvider['createCheckoutSession']>[0][] = [];
+    const result = await (await import('./checkout.js')).createCheckoutSession(
+      tenant,
+      'https://alpha.example.com',
+      { productId: product.id, priceId: recurringPrice.id, email: 'buyer@example.com', couponCode: 'ALWAYS' },
+      {
+        ...base,
+        prices: { ...base.prices, findById: async () => recurringPrice },
+        payment: {
+          ...base.payment,
+          ensureCouponPromotion: async (input) => {
+            promotions.push(input);
+            return ok({ stripeCouponId: 'stripe-coupon', stripePromotionCodeId: 'promotion-always' });
+          },
+          createCheckoutSession: async (input) => {
+            sessions.push(input);
+            return ok({ url: 'https://checkout.stripe.test/subscription', sessionId: 'cs-sub' });
+          },
+        },
+        coupons: {
+          findByCode: async () => foreverCoupon,
+          findById: async () => foreverCoupon,
+          cacheStripeIds: async () => foreverCoupon,
+        },
+        couponRedemptions: {
+          counts: async () => ({ total: 0, member: 0 }),
+          createOrderAndClaim: async () => true,
+        },
+        couponCheckoutSessions: {
+          create: async () => undefined,
+          attachProviderSession: async () => undefined,
+          findById: async () => null,
+        },
+        priceHistory: { lowestSince: async () => recurringPrice.amountCents },
+        ids: { nextId: () => 'coupon-session-forever' },
+        clock: { nowIso: () => '2026-07-27T00:00:00.000Z' },
+      },
+    );
+
+    expect(result).toMatchObject({ ok: true, value: { free: false } });
+    expect(promotions).toEqual([expect.objectContaining({ couponId: 'coupon-forever', recurringDuration: 'forever' })]);
+    expect(sessions).toEqual([expect.objectContaining({ recurringInterval: 'month', promotionCodeId: 'promotion-always' })]);
+  });
+
   it('roundtrips product, email, language, metadata inputs and tenant-host return URLs', async () => {
     const calls: Parameters<PaymentProvider['createCheckoutSession']>[0][] = [];
     const deps: CheckoutDeps = {

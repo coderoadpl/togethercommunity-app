@@ -53,6 +53,7 @@ const FIXTURES: SentenceFixtures = {
   'free-shipped': [{ kind: 'free-shipped' }],
   'archive-code': [{ kind: 'archive-code', code: 'SPRING60' }, { kind: 'archive-code', code: 'A[U+200B]B' }],
   'archive-page-opened': [{ kind: 'archive-page-opened' }],
+  'archive-subscription-started': [{ kind: 'archive-subscription-started' }],
   'archive-renewals': [{ kind: 'archive-renewals' }],
   'archive-final': [{ kind: 'archive-final' }],
 };

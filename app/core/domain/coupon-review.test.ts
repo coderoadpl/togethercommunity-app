@@ -247,8 +247,8 @@ describe('the stored effect of a proposed coupon archive', () => {
   });
 
   it.each([
-    ['a forever subscription coupon', 'recurring', 'forever', ['archive-code', 'archive-page-opened', 'archive-renewals', 'archive-final']],
-    ['a forever coupon for both purchase kinds', 'both', 'forever', ['archive-code', 'archive-page-opened', 'archive-renewals', 'archive-final']],
+    ['a forever subscription coupon', 'recurring', 'forever', ['archive-code', 'archive-page-opened', 'archive-subscription-started', 'archive-renewals', 'archive-final']],
+    ['a forever coupon for both purchase kinds', 'both', 'forever', ['archive-code', 'archive-page-opened', 'archive-subscription-started', 'archive-renewals', 'archive-final']],
     ['a first-invoice subscription coupon', 'recurring', 'first_invoice', ['archive-code', 'archive-page-opened', 'archive-final']],
     ['a one-time coupon', 'one_time', 'first_invoice', ['archive-code', 'archive-page-opened', 'archive-final']],
     ['a one-time coupon stored with a forever rule', 'one_time', 'forever', ['archive-code', 'archive-page-opened', 'archive-final']],

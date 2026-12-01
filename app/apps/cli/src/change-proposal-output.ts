@@ -551,12 +551,13 @@ export const couponSentenceText = (sentence: CouponReviewSentence): string => {
     case 'archive-code':
       return `Approving archives the coupon with the code ${quoted(sentence.code)}: new checkouts no longer accept it.`;
     case 'archive-page-opened':
-      return 'A payment page opened before the approval can still be paid with the discount; the collected payment keeps the discount and no use is recorded. '
-        + 'If the discount makes that order free, it is refused instead: no order and no access are recorded.';
+      return 'A checkout that already accepted the code can still be paid at the discounted price.';
+    case 'archive-subscription-started':
+      return 'A subscription started from such a checkout keeps the discount on every renewal.';
     case 'archive-renewals':
       return 'Subscriptions that already have its discount keep it on their renewals.';
     case 'archive-final':
-      return 'An archived coupon cannot be made active again, and no new coupon of this workspace can take its code, in any letter case.';
+      return 'An archived coupon cannot be made active again, and its code stays taken: no new coupon of this workspace can use it.';
   }
 };
 

@@ -4520,7 +4520,7 @@ group refusal are those of [Coupons](#coupons).
 **Input.** The body is exactly `{}`: a field, or a body that is no JSON
 object, answers `400` "Invalid coupon archive". The coupon id comes from the
 path; an id with a NUL character or with more than 200 UTF-16 code units
-answers the same `400`, with or without a group header. A
+answers the same `400`, with or without a well-formed group header. A
 missing coupon and a coupon of another workspace both answer `404` "Coupon
 not found" with the same bytes. A coupon that is not active answers `400`
 "Invalid coupon archive: it would change nothing the owner can see". No

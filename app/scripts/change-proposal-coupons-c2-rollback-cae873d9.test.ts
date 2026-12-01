@@ -36,12 +36,17 @@ import {
   sameChangeProposalEffect,
   shopManagementKeyCapabilities,
   submitChangeProposal,
+  type ChangeProposalGroupRepository,
+  type ChangeProposalPeopleReader,
   type ChangeProposalProposer,
   type ChangeProposalRunDeps,
+  type ChangeProposalTargetLabelReader,
   type ChangeProposalTargetLabelRequest,
   type ChangeProposalTransactionScope,
   type Ctx,
+  type KeyDownloadFileRepository,
   type PreparedChangeProposalOperation,
+  type ShopManagementKeyRepository,
 } from '#core/server/index.js';
 import {
   changeProposalOwnerViewFakes,
@@ -383,6 +388,20 @@ const applyLockedProposal = async (
   return describesTheRequest(applied.error) ? { status: 'failed', error: applied.error, at } : { status: 'aborted', error: applied.error };
 };
 
+interface ChangeProposalOwnerViewDeps {
+  shopManagementKeys: Pick<ShopManagementKeyRepository, 'listByTenant'>;
+  changeProposalGroups: Pick<ChangeProposalGroupRepository, 'listByIds'>;
+  changeProposalTargetLabels: ChangeProposalTargetLabelReader;
+  changeProposalPeople: ChangeProposalPeopleReader;
+  keyDownloadFiles: Pick<KeyDownloadFileRepository, 'listProposed'>;
+}
+
+interface ChangeProposalPersonFacts {
+  email: string | null;
+  verifiedOwner: boolean;
+  formerTeamMember: boolean;
+}
+
 type FactsSubject = Pick<
   ChangeProposal,
   'id' | 'operation' | 'input' | 'effect' | 'target' | 'status' | 'appliedResourceId' | 'groupId' | 'proposedByKeyId' | 'proposedByIssuerUserId' | 'decidedByUserId'
@@ -402,9 +421,41 @@ const labelRequest = (proposal: FactsSubject): ChangeProposalTargetLabelRequest 
   return { kind, id: applied };
 };
 
+type ProposedFileSubject = Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'proposedByKeyId'>;
+
+const readProposedFiles = async (
+  tenantId: string,
+  proposals: readonly ProposedFileSubject[],
+  deps: Pick<ChangeProposalOwnerViewDeps, 'keyDownloadFiles'>,
+): Promise<(proposal: ProposedFileSubject) => ChangeProposalProposedFile[]> => {
+  const ids = proposals.flatMap((proposal) => {
+    const id = changeProposalStagedFileId(proposal.operation, proposal.input);
+    return id === null ? [] : [id];
+  });
+  const rows = ids.length === 0 ? [] : await deps.keyDownloadFiles.listProposed(tenantId, ids);
+  return (proposal) => {
+    const id = changeProposalStagedFileId(proposal.operation, proposal.input);
+    if (id === null) return [];
+    const row = rows.find((candidate) => candidate.file.id === id && candidate.file.apiKeyId === proposal.proposedByKeyId);
+    const source = row?.file.copiedFrom ?? null;
+    return [{
+      id,
+      available: row?.file.proposalId === proposal.id,
+      copiedFrom: source === null || row === undefined
+        ? null
+        : { productId: source.productId, productTitle: row.copiedFromTitle, versionNumber: source.versionNumber },
+    }];
+  };
+};
+
 const labelKey = ({ kind, id }: ChangeProposalTargetLabelRequest): string => `${kind}:${id}`;
 
-const accessIdsOf = (proposal: Pick<ChangeProposal, 'operation' | 'input' | 'effect'>) => {
+const distinct = (values: ReadonlyArray<string | null>): string[] =>
+  [...new Set(values.filter((value): value is string => value !== null))];
+
+type AccessSubject = Pick<ChangeProposal, 'operation' | 'input' | 'effect'>;
+
+const accessIdsOf = (proposal: AccessSubject) => {
   const reach = courseReachFacts(proposal);
   if (reach !== null) {
     return reach.placement === null
@@ -415,25 +466,80 @@ const accessIdsOf = (proposal: Pick<ChangeProposal, 'operation' | 'input' | 'eff
   return change === null ? null : accessItemIds([...change.before, ...change.after]);
 };
 
-interface ChangeProposalPersonFacts { email: string | null; verifiedOwner: boolean; formerTeamMember: boolean }
+const readAccessLabels = async (
+  tenantId: string,
+  proposals: readonly AccessSubject[],
+  deps: Pick<ChangeProposalOwnerViewDeps, 'changeProposalTargetLabels'>,
+): Promise<(proposal: AccessSubject) => ChangeProposalAccessLabels | null> => {
+  const wanted = proposals.map(accessIdsOf).filter((ids) => ids !== null);
+  const titles = wanted.length === 0 ? null : await deps.changeProposalTargetLabels.accessTitles(tenantId, {
+    courseIds: distinct(wanted.flatMap((ids) => ids.courseIds)),
+    moduleIds: distinct(wanted.flatMap((ids) => ids.moduleIds)),
+    lessonIds: distinct(wanted.flatMap((ids) => ids.lessonIds)),
+  });
+  const titleById = (found: ReadonlyArray<{ id: string; title: string }>) => new Map(found.map((entry) => [entry.id, entry.title]));
+  const courseTitles = titleById(titles?.courses ?? []);
+  const moduleTitles = titleById(titles?.modules ?? []);
+  const lessonTitles = titleById(titles?.lessons ?? []);
+  const archived = new Set((titles?.courses ?? []).filter((course) => course.archived).map((course) => course.id));
+  const labelled = (ids: readonly string[], found: ReadonlyMap<string, string>) => ids.map((id) => ({ id, title: found.get(id) ?? null }));
+  return (proposal) => {
+    const ids = accessIdsOf(proposal);
+    if (ids === null || titles === null) return null;
+    const archivedCourses = ids.courseIds.filter((id) => archived.has(id));
+    return {
+      courses: labelled(ids.courseIds, courseTitles),
+      modules: labelled(ids.moduleIds, moduleTitles),
+      lessons: labelled(ids.lessonIds, lessonTitles),
+      ...(archivedCourses.length === 0 ? {} : { archivedCourses }),
+    };
+  };
+};
 
-interface OwnerReads {
-  keys: readonly ShopManagementKey[];
-  groups: ReadonlyArray<{ id: string; title: string }>;
+const FORMER_OR_UNKNOWN: ChangeProposalPersonFacts = { email: null, verifiedOwner: false, formerTeamMember: true };
+
+const readChangeProposalPeople = async (
+  tenantId: string,
+  userIds: ReadonlyArray<string | null>,
+  deps: Pick<ChangeProposalOwnerViewDeps, 'changeProposalPeople'>,
+): Promise<(userId: string | null) => ChangeProposalPersonFacts> => {
+  const ids = distinct(userIds);
+  const records = ids.length === 0 ? [] : await deps.changeProposalPeople.read(tenantId, ids);
+  const people = new Map(records.map((person): [string, ChangeProposalPersonFacts] => [person.userId, person.staffRole === null
+    ? FORMER_OR_UNKNOWN
+    : { email: person.email, verifiedOwner: person.staffRole === 'owner' && person.emailVerified, formerTeamMember: false }]));
+  return (userId) => (userId === null ? undefined : people.get(userId)) ?? FORMER_OR_UNKNOWN;
+};
+
+const changeProposalOwnerFacts = async (
+  tenantId: string,
+  proposals: readonly FactsSubject[],
+  deps: ChangeProposalOwnerViewDeps,
+  now: string,
+  otherPeople: ReadonlyArray<string | null> = [],
+): Promise<{
+  factsOf: (proposal: FactsSubject) => ChangeProposalOwnerFacts;
   person: (userId: string | null) => ChangeProposalPersonFacts;
-}
-
-const ownerFactsOf = (proposals: readonly FactsSubject[], { keys, groups, person }: OwnerReads, now: string) => {
+}> => {
+  const keys = await deps.shopManagementKeys.listByTenant(tenantId);
+  const groups = await deps.changeProposalGroups.listByIds(tenantId, distinct(proposals.map((proposal) => proposal.groupId)));
   const requests = new Map<string, ChangeProposalTargetLabelRequest>();
   for (const proposal of proposals) {
     const request = labelRequest(proposal);
     if (request !== null) requests.set(labelKey(request), request);
     for (const id of couponReviewScopeProductIds(proposal)) requests.set(labelKey({ kind: 'product', id }), { kind: 'product', id });
   }
-  const labels = new Map<string, { label: string; price: ChangeProposalTargetPrice | null; course: ChangeProposalTargetCourse | null }>();
-  const proposedFilesOf = (proposal: FactsSubject): ChangeProposalProposedFile[] =>
-    changeProposalStagedFileId(proposal.operation, proposal.input) === null ? [] : notReached();
-  const accessLabelsOf = (proposal: FactsSubject): ChangeProposalAccessLabels | null => accessIdsOf(proposal) === null ? null : notReached();
+  const labels = new Map<string, { label: string; price: ChangeProposalTargetPrice | null; course: ChangeProposalTargetCourse | null }>(
+    (requests.size === 0 ? [] : await deps.changeProposalTargetLabels.labels(tenantId, [...requests.values()]))
+      .map((entry) => [labelKey(entry), { label: entry.label, price: entry.price, course: entry.course }]),
+  );
+  const proposedFilesOf = await readProposedFiles(tenantId, proposals, deps);
+  const accessLabelsOf = await readAccessLabels(tenantId, proposals, deps);
+  const person = await readChangeProposalPeople(
+    tenantId,
+    [...proposals.flatMap((proposal) => [proposal.proposedByIssuerUserId, proposal.decidedByUserId]), ...otherPeople],
+    deps,
+  );
   const factsOf = (proposal: FactsSubject): ChangeProposalOwnerFacts => {
     const request = labelRequest(proposal);
     const label = request === null ? undefined : labels.get(labelKey(request));
@@ -454,7 +560,7 @@ const ownerFactsOf = (proposals: readonly FactsSubject[], { keys, groups, person
         : null,
     };
   };
-  return { requests, factsOf };
+  return { factsOf, person };
 };
 
 const toChangeProposalOwnerView = (proposal: ChangeProposal, facts: ChangeProposalOwnerFacts, now: string): ChangeProposalOwnerView => ({
@@ -575,6 +681,16 @@ const terminal = (status: 'rejected' | 'withdrawn', actor: { actorUserId: string
 const recording = <T extends object>(target: T, reached: string[]): T =>
   new Proxy(target, { get: (object, property, receiver) => { reached.push(String(property)); return Reflect.get(object, property, receiver); } });
 
+const recordingCalls = <T extends object>(port: string, target: T, calls: unknown[][]): T =>
+  new Proxy(target, {
+    get: (object, property, receiver) => {
+      const value: unknown = Reflect.get(object, property, receiver);
+      return typeof value === 'function'
+        ? (...args: unknown[]) => { calls.push([`${port}.${String(property)}`, ...args]); return Reflect.apply(value, object, args); }
+        : value;
+    },
+  });
+
 describe('build cae873d9 beside a pending coupon archive proposal', () => {
   it('reads the archive row with the copied reader beside a coupon creation, knows the creation but not the archive, and gives the archive the note naming its operation', async () => {
     const { creation, row } = await thisBranch();
@@ -615,15 +731,24 @@ describe('build cae873d9 beside a pending coupon archive proposal', () => {
   });
 
   it('lists it for the owner as pending beside the coupon creation with the copied projection: the stored operation, coupon id and change, no label, price or product list', async () => {
-    const { creation, row } = await thisBranch();
-    const person = (userId: string | null): ChangeProposalPersonFacts => userId === 'user-issuer'
-      ? { email: 'issuer@example.test', verifiedOwner: true, formerTeamMember: false }
-      : { email: null, verifiedOwner: false, formerTeamMember: true };
-    const { requests, factsOf } = ownerFactsOf([creation, row], { keys: [proposeKey], groups: [], person }, NOW);
+    const { creation, row, deps } = await thisBranch();
+    const calls: unknown[][] = [];
+    const ports: ChangeProposalOwnerViewDeps = {
+      shopManagementKeys: recordingCalls('shopManagementKeys', deps.shopManagementKeys, calls),
+      changeProposalGroups: recordingCalls('changeProposalGroups', deps.changeProposalGroups, calls),
+      changeProposalTargetLabels: recordingCalls('changeProposalTargetLabels', deps.changeProposalTargetLabels, calls),
+      changeProposalPeople: recordingCalls('changeProposalPeople', deps.changeProposalPeople, calls),
+      keyDownloadFiles: recordingCalls('keyDownloadFiles', deps.keyDownloadFiles, calls),
+    };
+    const { factsOf } = await changeProposalOwnerFacts(TENANT, [creation, row], ports, NOW);
     const [created, view] = [creation, row].map((proposal) => toChangeProposalOwnerView(proposal, factsOf(proposal), NOW));
     if (created === undefined || view === undefined) throw new Error('missing view');
 
-    expect(requests.size).toBe(0);
+    expect(calls).toEqual([
+      ['shopManagementKeys.listByTenant', TENANT],
+      ['changeProposalGroups.listByIds', TENANT, []],
+      ['changeProposalPeople.read', TENANT, ['user-issuer']],
+    ]);
     expect(created).toMatchObject({ operation: 'coupon.create', target: { kind: 'coupon', id: null }, status: 'pending', scopeProducts: [] });
     expect(view).toMatchObject({
       operation: 'coupon.archive', target: { kind: 'coupon', id: coupon.id }, input: { couponId: coupon.id }, effect: row.effect,

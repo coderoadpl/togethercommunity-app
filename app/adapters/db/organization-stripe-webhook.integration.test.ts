@@ -77,7 +77,7 @@ describe('organization webhook ownership and endpoint readiness', () => {
       currentPeriodEnd: at, createdAt: at, updatedAt: at,
     })));
     const reader = createOrganizationStripeWebhookReader(database.db);
-    expect(await reader.findOwners('org-a', 'live', { subscription: providerSubscriptionId })).toEqual(['a', 'a2']);
+    expect((await reader.findOwners('org-a', 'live', { subscription: providerSubscriptionId })).sort()).toEqual(['a', 'a2']);
   });
 
   it('returns both eligible owners rather than choosing one and keeps stored payment modes separate', async () => {

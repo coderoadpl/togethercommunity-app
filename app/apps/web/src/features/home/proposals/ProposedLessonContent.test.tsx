@@ -189,6 +189,23 @@ describe('the lesson content review on the card', () => {
     expect(screen.queryByTestId('proposal-lesson-content-text')).toBeNull();
   });
 
+  it('shows an element the source spells with character references as the literal tag text, inside the text view element alone', () => {
+    const tagged = TABLE.find(({ label }) => label === 'an element spelled with character references');
+    if (tagged === undefined || tagged.lines === null) throw new Error('the shared table holds an element spelled with character references');
+    const blocks = [{ type: 'html', html: tagged.html }];
+    const { container } = renderCard({
+      ...lessonContentProposal,
+      input: { id: 'lesson-studio-clay', contents: blocks },
+      effect: { ...lessonContentProposal.effect, contents: { before: [], after: blocks } },
+      lessonHtmlTexts: [{ entry: 1, text: tagged.view }],
+    });
+    const text = screen.getByTestId('proposal-lesson-content-text');
+    expect(text.textContent).toBe('<b>bold</b> and <a href="https://acme.example/">');
+    expect(text.children).toHaveLength(0);
+    expect(container.querySelectorAll('b, iframe, img, a[href], video, embed, object')).toHaveLength(0);
+    expect(screen.getByTestId('proposal-lesson-content-source').textContent).toBe(tagged.html);
+  });
+
   it('shows a hidden character of new source as visible text', () => {
     const html = '<p>a\u202eb</p>';
     renderCard({
@@ -204,13 +221,15 @@ describe('the lesson content review on the card', () => {
     const { container } = renderCard(tableProposal());
     const entries = Array.from(within(container).getByTestId('proposal-lesson-content-entries').children);
     expect(entries).toHaveLength(TABLE.length);
-    for (const [index, { label, lines, addresses }] of TABLE.entries()) {
+    for (const [index, { label, html, lines, addresses }] of TABLE.entries()) {
       const entry = entries[index];
       if (!(entry instanceof HTMLElement)) throw new Error(`no entry for ${label}`);
       const view = within(entry);
+      expect(view.getByTestId('proposal-lesson-content-source').textContent, label).toBe(html.split('\n').map(visibleUntrustedText).join('\n'));
       if (lines === null) {
         expect(view.queryByTestId('proposal-lesson-content-text'), label).toBeNull();
         expect(view.getByTestId('proposal-lesson-content-text-unavailable').textContent, label).toBe(t.courseContentTextUnavailable);
+        expect(view.queryAllByTestId('proposal-lesson-content-address').filter((line) => /^\[\d+\]/u.test(normalized(line.textContent))), label).toEqual([]);
         continue;
       }
       const expected = lines(t.courseContentTextMarker).map(visibleUntrustedText);

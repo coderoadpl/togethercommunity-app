@@ -715,6 +715,11 @@ describe('changeProposalLessonContentLines', () => {
       expect(all).toContain('     : [U+005B]U+41]');
       expect(all).not.toContain('\t');
     });
+
+    it('prints an element the source spells with character references as the literal tag text', () => {
+      const at = TABLE.findIndex(({ label }) => label === 'an element spelled with character references');
+      expect(entries[at]).toContain('     : <b>bold</b> and <a href="https://acme.example/">');
+    });
   });
 });
 

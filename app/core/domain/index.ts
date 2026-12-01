@@ -46,6 +46,7 @@ export * from './strict-input.js';
 export * from './import.js';
 export * from './course.js';
 export * from './lesson-links.js';
+export * from './lesson-content-proposal.js';
 export * from './lesson-attachment.js';
 export * from './product-download.js';
 export * from './image-asset.js';

@@ -1,3 +1,4 @@
+import { purchaseSmokeRoutes } from './purchase-smoke-routes.js';
 import { createHash } from 'node:crypto';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -191,7 +192,7 @@ const routeClass = (route: ShopMachineRoute): string => {
 const registeredShopRoutes = (): readonly ShopMachineRoute[] => [
   ...shopCatalogRoutes(deps), ...shopOrderRoutes(deps), ...shopSettingsRoutes(deps), ...shopAssetsRoutes(deps),
   ...shopDownloadRoutes(deps), ...shopIntegrationRoutes(deps), ...shopProposalRoutes(deps), ...shopCourseRoutes(deps),
-  ...shopCouponRoutes(deps),
+  ...shopCouponRoutes(deps), ...purchaseSmokeRoutes(deps),
 ];
 
 const concretePath = (path: string): string => path
@@ -482,6 +483,8 @@ describe('shop route classification', () => {
       'POST /api/m2m/shop/integrations/shipx/configure': 'refuse secret',
       'GET /api/m2m/shop/integrations/shipx/sender': 'read',
       'POST /api/m2m/shop/integrations/shipx/sender': 'proposal shipx.set-sender',
+      'POST /api/m2m/shop/purchase-smoke/checkouts': 'purchase-smoke',
+      'GET /api/m2m/shop/purchase-smoke/checkouts/:reference/result': 'purchase-smoke',
       'GET /api/m2m/shop/proposals': 'proposal-management',
       'GET /api/m2m/shop/proposals/:id': 'proposal-management',
       'POST /api/m2m/shop/proposals/:id/withdraw': 'proposal-management',
@@ -617,7 +620,7 @@ describe('a propose-mode key on every registered shop route', () => {
     expect(imageStorage.keysUnder('acme/product-downloads/').filter((key) => !key.includes(`/${proposer.apiKey.id}/`))).toEqual([OWNER_FILE.key]);
     expect(outcomes.filter((outcome) => outcome.endsWith('proposed'))).toHaveLength(29);
     expect(outcomes.filter((outcome) => outcome.endsWith('quarantined'))).toHaveLength(8);
-    expect(outcomes.filter((outcome) => outcome.endsWith('refused'))).toHaveLength(14);
+    expect(outcomes.filter((outcome) => outcome.endsWith('refused'))).toHaveLength(16);
     expect(outcomes.filter((outcome) => outcome.endsWith('needs a group'))).toEqual([`${NEEDS_EARLIER_ITEMS} needs a group`]);
     const stored = (await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === proposer.apiKey.id);
     expect(stored).toHaveLength(28);

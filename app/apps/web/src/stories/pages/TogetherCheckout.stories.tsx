@@ -217,6 +217,18 @@ const bundleFixtureWith = (scenario: string, lines: readonly unknown[]) => ({
   },
 });
 const bundleFixture = bundleFixtureWith('together-checkout-sales-link', bundleLines);
+const galleryAsset = (name: string) => `/api/public/assets/product-gallery/${name}.svg`;
+const standGallery = [
+  { url: galleryAsset('stand-side'), alt: 'The stand seen from the side' },
+  { url: galleryAsset('stand-detail'), alt: '' },
+  { url: galleryAsset('stand-desk'), alt: 'The stand on a desk with a laptop' },
+  { url: galleryAsset('stand-portrait'), alt: 'The stand holding a cookbook upright' },
+];
+const galleryFixture = fixtureFor('together-checkout-gallery', { ...stand, coverUrl: galleryAsset('stand-front'), images: standGallery }, { shippingRates });
+const bundleGalleryFixture = bundleFixtureWith('together-checkout-sales-link-gallery', bundleLines.map((line) =>
+  line.productId === 'product-studio-stand-oak' ? { ...line, coverUrl: galleryAsset('stand-front'), images: standGallery }
+    : line.productId === 'product-studio-workbook' ? { ...line, images: [{ url: '/api/public/assets/product-cover/field-guide.webp', alt: 'The printed workbook' }] }
+      : line));
 const twoManufacturersFixture = bundleFixtureWith('together-checkout-two-manufacturers', bundleLines.map((line) =>
   line.productId === 'product-studio-workbook' ? { ...line, compliance: otherManufacturer } : line));
 const twoManufacturersOneOutsideEuFixture = bundleFixtureWith('together-checkout-two-manufacturers-one-outside-eu', bundleLines.map((line) =>
@@ -519,6 +531,24 @@ export const SalesLinkOfferLightDesktop: Story = salesLinkOffer('light', 'deskto
 export const SalesLinkOfferLightMobile: Story = salesLinkOffer('light', 'mobile');
 export const SalesLinkOfferDarkDesktop: Story = salesLinkOffer('dark', 'desktop');
 export const SalesLinkOfferDarkMobile: Story = salesLinkOffer('dark', 'mobile');
+export const ProductGallery: Story = { parameters: { fixture: galleryFixture } };
+export const ProductGalleryDark: Story = { parameters: { fixture: galleryFixture, colorScheme: 'dark' } };
+export const ProductGalleryMobile: Story = withMobile(ProductGallery);
+export const ProductGalleryViewerOpen: Story = {
+  parameters: { fixture: galleryFixture },
+  play: async ({ canvasElement }) => {
+    const [thumbnail] = await within(canvasElement).findAllByTestId('product-gallery-thumbnail');
+    if (thumbnail !== undefined) await userEvent.click(thumbnail);
+  },
+};
+const salesLinkGallery = (colorScheme: 'light' | 'dark', viewport: 'desktop' | 'mobile-375'): Story => ({
+  parameters: { fixture: bundleGalleryFixture, colorScheme },
+  globals: { viewport: { value: viewport } },
+  play: async ({ canvasElement }) => openSummaryDetails(canvasElement),
+});
+export const SalesLinkGalleryLightDesktop: Story = salesLinkGallery('light', 'desktop');
+export const SalesLinkGalleryLightMobile: Story = salesLinkGallery('light', 'mobile-375');
+export const SalesLinkGalleryDarkDesktop: Story = salesLinkGallery('dark', 'desktop');
 export const SalesLinkCourierDetailsOpen: Story = {
   parameters: { fixture: bundleFixture },
   play: async ({ canvasElement }) => {

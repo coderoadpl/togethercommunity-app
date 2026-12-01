@@ -64,7 +64,9 @@ are open to any origin.
 ## Scopes
 
 A shop management key issued by this release carries one or more of these
-scopes and nothing else; a stored key may carry a scope a later release added
+scopes and nothing else, except that an exclusive
+[purchase-smoke key](#purchase-smoke-purpose) carries no scopes and holds only the
+closed `purchase-smoke:run` capability; a stored key may carry a scope a later release added
 ([Unknown scopes](#unknown-scopes)).
 Shop scopes cannot be combined with `report:read`, `enrollment`, `marketing`,
 `transactional`, `subscriptions:*` or `import:*` on one key, and a legacy key
@@ -332,9 +334,11 @@ between requests:
    telemetry records only the refusal reason (below). A shop route never falls
    back to a session, and a session never upgrades a key.
 2. The key must exist in `shop_management_keys` for the selected workspace, be
-   unrevoked and expire strictly after the current time; the database admits
-   only shop scopes, an issuer and an expiry on such a row. A missing key
-   answers `401 Missing API key`; an unknown, revoked, expired, legacy or
+   unrevoked and expire strictly after the current time. An ordinary key row
+   stores its shop scopes, issuer and expiry. A purchase-smoke row also stores
+   its purpose and purpose expiry; its legacy scope field holds a compatibility
+   marker and its legacy expiry is in the past. A missing key answers
+   `401 Missing API key`; an unknown, revoked, expired, legacy or
    other-workspace key answers the same `401 Invalid API key`.
 3. The issuing account must still exist, have a verified e-mail address and
    hold the owner role in that workspace, directly or derived from the
@@ -343,8 +347,12 @@ between requests:
    tell an issuer change from a revoked or unknown key; demoting or removing
    the issuer, or deleting the account, takes effect on the next request.
 4. The request is counted against the key's rate limits (below).
-5. The key must carry the route's scope, otherwise `403 <scope> is not
-   permitted`.
+5. On a scoped route, the key must carry that scope, otherwise `403 <scope>
+   is not permitted`. The two [purchase-smoke routes](#purchase-smoke-purpose)
+   have no scope and refuse every other key with `403 This route is outside
+   the key purpose`. A purchase-smoke key is likewise refused with `403` on
+   every other shop route: a scope refusal on scoped routes, or a purpose
+   refusal on unscoped routes.
 
 The request then acts as the issuing owner's real account, never as a
 synthetic API-key user, so product versions, stock and fulfilment changes are
@@ -1215,8 +1223,12 @@ Creation file example (replace the product id with a product of the workspace):
 }
 ```
 
-For updates, include all editable fields and `expectedRevision` (for example,
-`1` after creation). The CLI inserts `id` from its argument; if the file also
+For updates, include `expectedRevision` (for example, `1` after creation) and
+send the ordinary editable fields as before. Omitting `variantGroup`,
+`variantLabel`, or `coverUrl` keeps its current value; `null` clears it. A sales
+link must have both a group and a label or neither. For examples and the
+public payload, see [Catalogue variants](sales-links.md#catalogue-variants).
+The CLI inserts `id` from its argument; if the file also
 contains `id`, it must match. It never fetches or invents a revision. Both JSON
 commands accept `--json-file -` for stdin. As with the other shop commands,
 `--api-key-env <name>` selects the environment variable holding the key; a
@@ -1996,7 +2008,8 @@ or use `createShopManagementClient`, which does that and returns a
 | 400 | `validation` | Malformed body or query (a course structure cursor of another list or workspace included), a course or lesson id that is longer than 200 characters or holds NUL or an unpaired surrogate, unknown settings field, disallowed secret key, Stripe key of the other mode; a download file whose stored bytes do not have the declared size or type, or a file a key cannot copy | 2 | Fix the request; never retry unchanged |
 | 400 | `locker_phone_invalid` | Public checkout selects an InPost rate without a valid Polish mobile number | 33 | Ask the buyer for a valid `shipping.phone` |
 | 401 | `unauthorized` | Missing, unknown, revoked, expired, legacy or other-workspace key; a key whose issuer is no longer a verified owner; a cookie or `Authorization` header on the request | 3 | Stop and alert; ask a current owner for a new key |
-| 403 | `forbidden` | The key lacks the route's scope, a propose-mode key calls a route its mode refuses, or a direct-mode key calls `POST /api/m2m/shop/products/access`, whose capability no scope grants | 4 | Stop and alert; issue a key with the needed scope or mode; for a product's access list, use a propose-mode key or an owner's session |
+| 403 | `forbidden` | The key lacks the route's scope, the route is outside the key's purpose, a key calls a route its mode refuses, or a direct-mode key calls `POST /api/m2m/shop/products/access`, whose capability no scope grants | 4 | Stop and alert; issue a key with the needed scope, purpose or mode; for a product's access list, use a propose-mode key or an owner's session |
+| 403 | `forbidden` | The host selects the purchase-smoke key's workspace but `X-Tenant` names another workspace: `Purchase smoke workspace header does not match` | 4 | Omit `X-Tenant` or set it to the key's workspace slug |
 | 404 | `not_found` | The product, price, order, sales link, course, lesson, candidate upload, download file, file upload or staged file does not exist in this workspace or for this key | 5 | Treat as gone |
 | 404 | `tenant_not_found` | The host or `x-tenant` selects no workspace | 7 | Fix the base URL or workspace slug |
 | 409 | `conflict` | Stale sales-link revision, order line already issued, a ShipX sending-method override on a retry, a download file limit (`error.details.changeProposalCap`), a file upload that is being completed, expired, failed or settled by the sweep, or completed and no longer staged | 6 | Re-read, then decide |
@@ -2673,7 +2686,7 @@ know](change-proposals.md#rolling-back). Every release from `6befddc8` on, the
 release before this one included, reads them this way.
 
 A retreat from the coupon proposals to `1bcd3dfd`, the release before them,
-needs no data step. Migration `0181_shop_coupons_scopes` is not rolled back:
+needs no data step. Migration `0184_shop_coupons_scopes` is not rolled back:
 the checks it widens and adds stay, so `1bcd3dfd` reports
 `schemaFingerprintMatch: false`; the health monitor reports the mismatch, and
 paging follows its existing alert policy. The migration takes an `ACCESS EXCLUSIVE` lock on
@@ -2700,7 +2713,12 @@ approval use-case around that outcome step, the proposal list and the owner
 view of that build are not copied, and the repository statements behind the
 revocation are not run ([Rolling back](change-proposals.md#rolling-back) lists
 what the test copies and the query that counts the pending coupon
-proposals).
+proposals). The files the copies come from are unchanged in `9f024b28`, which
+holds `1bcd3dfd` merged with later changes of `staging` and of the lesson and
+module renames, except for the [purchase-smoke purpose](#purchase-smoke-purpose)
+in the key schemas, the public key projection and key creation, which the
+copies leave out; it adds no scope, maps no scope to other capabilities, and
+leaves the stored scope schema and the key revocation as they were.
 
 A retreat from the coupon archive proposals to `cae873d9`, the release before
 them, needs no data step: the archive adds no migration and no scope. On
@@ -2719,7 +2737,7 @@ change and without a target label ([Rolling back](change-proposals.md#rolling-ba
 test copies and the query that counts the pending coupon archive proposals).
 
 A retreat from the lesson and module proposals to `bdb6f525`, the release
-before them, needs no data step. Migration `0180_change_proposal_structure_targets`, which lets the
+before them, needs no data step. Migration `0183_change_proposal_structure_targets`, which lets the
 target kind check allow `lesson` and `module`, is not rolled back. In
 `bdb6f525` `shop:courses:write` carries the same capabilities as in this
 release, and that build has no lesson or module write route. It does not know
@@ -2755,7 +2773,7 @@ the query that counts the pending reach proposals).
 A retreat from the course shells to `a4a2e295`, the release before them, which holds
 the readers of [Unknown scopes](#unknown-scopes), the sender proposal, the
 atomic course writes and the course structure reads, needs no data step. Migration
-`0179_shop_courses_write_scope` replaces the check
+`0182_shop_courses_write_scope` replaces the check
 `shop_management_keys_scopes_check` with one whose list also holds
 `shop:courses:write`, adds `shop_management_keys_direct_courses_write_check`
 (a direct-mode row may not hold that scope), replaces
@@ -2794,8 +2812,12 @@ copies of the key schema, capability mapping and creation schema, the stored
 proposal schema, the registry lookup, the applicability checks, the reference
 check, the choice of a group's first item it cannot apply and the owner view,
 owner list and rejection answer schemas of `a4a2e295`, taken from the earlier
-build `d5857f06`, whose files they come from are unchanged in `a4a2e295`, and
-models of its
+build `d5857f06`, whose files they come from are unchanged in `a4a2e295`
+(the production release `d48eaaa1` that carries `a4a2e295` also carries the
+[purchase-smoke purpose](#purchase-smoke-purpose), which among those files
+changes only `core/domain/shop-management-key.ts` and which the copies leave
+out; it adds no scope, maps no scope to other capabilities and leaves the
+stored scope schema as it was), and models of its
 approval step up to the target lock and of its group approval's choice between
 ending a group `stale` and replaying its items. It asserts the statements above
 on those copies and models, over keys and proposals this release stored, and
@@ -2881,3 +2903,38 @@ deployment, and the purge deletes a workspace's shop management keys, for
 example when a key may have leaked.
 
 See also the [CLI reference](cli.md) and [security notes](security.md).
+
+## Purchase smoke purpose
+
+An owner of the synthetic `tenant-acme` workspace can create an exclusive
+purchase key through the same owner-session endpoint, using
+`{name, purpose: "purchase-smoke", scopes: [], mode: "direct", expiresAt}`.
+It keeps the 30-day maximum expiry and normal owner-only revoke/purge controls.
+The secret is returned once. Mixed scopes and propose mode are refused.
+Issue it as the seeded fixture owner: the reseed re-creates only that owner's
+grant, and a key whose issuer no longer owns the workspace stops authenticating.
+From the CLI, signed in as that owner:
+`together --tenant acme api-key shop-management create Purchase smoke --purpose purchase-smoke --expires-at <ISO datetime>`.
+
+The purpose holds the closed `purchase-smoke:run` capability, which no session,
+role or other key holds; both use cases check it. The purpose authorizes
+exactly two routes:
+
+- `POST /api/m2m/shop/purchase-smoke/checkouts` accepts only `{runId, scenario}`.
+  Scenarios are `digital-course`, `parcel-courier`, `parcel-locker`, and
+  `bundle-locker`; the locker code is fixed at `WAW01M`.
+- `GET /api/m2m/shop/purchase-smoke/checkouts/:reference/result` reads only a
+  checkout created by the same key, including paid/refund state, the largest
+  cumulative refunded amount among applied refund events, and receipts from
+  successfully applied provider webhooks.
+
+Checkouts always use the fixed synthetic member, fixture products and TEST
+payments from the workspace's own stored test slot, never an inherited
+organization slot. The live slot must be empty. A workspace-wide 40-checkout daily cap
+includes pending sessions, and key/run/scenario retries are idempotent. Existing
+purpose keys, expiry, revocation, audit, rate limits and bindings survive the
+operator reseed; orders do not. A result whose order was removed is unavailable,
+and a fresh run id is needed after reseeding. The runner's separate Stripe key
+must come from a sandbox dedicated to this fixture workspace. See
+[smoke fixture setup](observability.md#purchase-smoke-fixtures-and-machine-key)
+and [the security boundary](security.md#purchase-smoke-machine-purpose).

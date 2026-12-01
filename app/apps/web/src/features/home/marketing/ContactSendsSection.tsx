@@ -32,13 +32,13 @@ const skipReasonLabel = (reason: string, t: Messages): string => {
 const sendHistoryDate = (send: EmailSendProjection, language: string): string =>
   formatDateTime(send.sentAt ?? send.createdAt, language);
 
-export const ContactSendsSection = ({ contactId, email, memberId }: { contactId: string; email: string; memberId: string | null }) => {
+export const ContactSendsSection = ({ contactId, memberId }: { contactId: string; memberId: string | null }) => {
   const t = useTranslations();
   const { language } = useLanguage();
   const { tenant } = usePanelContext();
   const [cursor, setCursor] = useState<string | undefined>();
   const sends = useQuery({
-    ...actions.directory.contactSends(tenant.id, memberId, { contactId, recipient: email, ...(cursor ? { cursor } : {}) }),
+    ...actions.directory.contactSends(tenant.id, memberId, { contactId, ...(cursor ? { cursor } : {}) }),
     gcTime: 0,
     staleTime: 0,
   });
@@ -64,7 +64,7 @@ export const ContactSendsSection = ({ contactId, email, memberId }: { contactId:
         {send.deliveryStatus === null
           ? <Chip size="small" variant="outlined" label={sendStatusLabel(send.status, t)} />
           : <Chip size="small" color={deliveryStatusColor(send.deliveryStatus)} label={deliveryStatusLabel(send.deliveryStatus, t)} />}
-        {send.subjectRedacted && !send.campaignName ? null : <Chip size="small" variant="outlined" label={sourceKindLabel(send.sourceKind, t)} />}
+        {send.subjectRedacted ? null : <Chip size="small" variant="outlined" label={sourceKindLabel(send.sourceKind, t)} />}
         <Typography variant="body2" color="text.secondary">{sendHistoryDate(send, language)}</Typography>
         {send.skipReason === null ? null : <Chip size="small" variant="outlined" label={`${t.marketing.skipReason}: ${skipReasonLabel(send.skipReason, t)}`} />}
       </Stack>)}

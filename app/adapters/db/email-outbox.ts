@@ -1,10 +1,14 @@
-import { and, eq, inArray, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
 
-import { emailEventSchema, emailOutboxPayloadSchema, internal, ok, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
+import { appError, emailEventSchema, err, emailOutboxPayloadSchema, internal, isTransactionalSuppressionReason, ok, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
 import type { EmailOutboxItem, EmailOutboxRepository, EnrollmentTransactionPort, PlatformAuthSendLog, PlatformTransactionalPool } from '#core/server/index.js';
 import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.js';
 
 import type { Db } from './client.js';
+import { lockEmailEventErasure } from './email-event-erasure.js';
+import { redactedOutboxPayload } from './email-send-erasure.js';
+import { contactForMember, erasedAddressWithoutNewRelationship, finishSendRedaction, isOwnerlessSend, memberForAuthUser, ownedSendRedaction, resolveAddressOwner, resolveConsentConfirmationOwner, sendRedaction } from './email-send-ownership.js';
+import { createSuppressionRepository } from './marketing-repositories.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import { createMemberRepository, createProductGrantRepository } from './repositories.js';
 import { emailEvents, emailOutbox, tenantTransactionalEmailPools } from './schema.js';
@@ -62,7 +66,10 @@ export const createPlatformAuthSendLog = (db: Db): PlatformAuthSendLog => ({
   queue: async (input) => {
     try {
       await db.transaction(async (tx) => {
+        const ownerMemberId = input.authUserId == null ? null : await memberForAuthUser(tx, input.tenantId, input.authUserId);
         await tx.insert(emailOutbox).values({
+          ownerMemberId,
+          ownerRecordedAt: input.now,
           id: input.id,
           tenantId: input.tenantId,
           kind: input.kind,
@@ -93,6 +100,7 @@ export const createPlatformAuthSendLog = (db: Db): PlatformAuthSendLog => ({
   settle: async (input) => {
     try {
       await db.transaction(async (tx) => {
+        await lockEmailEventErasure(tx, input.tenantId);
         const [row] = await tx.update(emailOutbox).set(input.outcome.ok
           ? {
               status: 'sent',
@@ -106,7 +114,7 @@ export const createPlatformAuthSendLog = (db: Db): PlatformAuthSendLog => ({
           .where(and(eq(emailOutbox.tenantId, input.tenantId), eq(emailOutbox.id, input.id)))
           .returning({
             tenantId: emailOutbox.tenantId,
-            recipient: emailOutbox.to,
+            ownerMemberId: emailOutbox.ownerMemberId,
             kind: emailOutbox.kind,
           });
         if (row === undefined || row.tenantId === null) return;
@@ -125,7 +133,7 @@ export const createPlatformAuthSendLog = (db: Db): PlatformAuthSendLog => ({
         if (!input.outcome.ok) return;
         await appendEmailSentMemberEvents(tx, {
           tenantId: row.tenantId,
-          recipient: row.recipient,
+          ownerMemberId: row.ownerMemberId,
           sendId: input.id,
           mailKind: 'transactional',
           subject: row.kind,
@@ -148,7 +156,26 @@ export const createEmailOutboxRepository = (
   enqueue: async (input) => {
     try {
       const payload = emailOutboxPayloadSchema.parse(input.payload);
-      await db.transaction(async (tx) => {
+      return await db.transaction(async (tx) => {
+        const { tenantId, to } = input;
+        const addressHmac = 'addressHmac' in input.owner ? input.owner.addressHmac : null;
+        if (tenantId !== null) await lockEmailEventErasure(tx, tenantId);
+        if (tenantId !== null && addressHmac !== null) {
+          const suppression = await createSuppressionRepository(tx).findActive(tenantId, addressHmac);
+          if (suppression !== null && isTransactionalSuppressionReason(suppression.reason)) {
+            return err(appError('suppressed', 'Recipient is suppressed for transactional e-mail', { reason: suppression.reason }));
+          }
+          if (await erasedAddressWithoutNewRelationship(tx, tenantId, { addressHmac, address: to })) {
+            return err(appError('suppressed', 'Recipient is suppressed for transactional e-mail', { reason: 'erasure' }));
+          }
+        }
+        const owner = tenantId === null ? null : 'addressHmac' in input.owner
+          ? await resolveAddressOwner(tx, tenantId, to)
+          : payload.kind === 'marketing-consent-confirmation'
+            ? await resolveConsentConfirmationOwner(tx, tenantId, to, input.owner)
+            : { memberId: input.owner.memberId, contactId: input.owner.contactId ?? (
+              input.owner.memberId === null ? null : await contactForMember(tx, tenantId, input.owner.memberId)
+            ) };
         const inserted = await tx.insert(emailOutbox).values({
           id: input.id,
           tenantId: input.tenantId,
@@ -157,6 +184,9 @@ export const createEmailOutboxRepository = (
           payload,
           nextAttemptAt: input.now,
           createdAt: input.now,
+          ownerMemberId: owner?.memberId ?? null,
+          ownerContactId: owner?.contactId ?? null,
+          ownerRecordedAt: owner === null ? null : input.now,
           sourceApp: input.sourceApp ?? null,
           tenantTransportRequired: input.tenantTransportRequired ?? false,
         }).onConflictDoNothing({ target: emailOutbox.id }).returning({ id: emailOutbox.id });
@@ -173,6 +203,10 @@ export const createEmailOutboxRepository = (
           if (existing === undefined) throw new Error('Email id is already used for a different message');
         }
         if (inserted.length > 0 && input.tenantId !== null) {
+          await tx.update(emailOutbox).set({ redactedAt: input.now }).where(and(
+            eq(emailOutbox.tenantId, input.tenantId), eq(emailOutbox.id, input.id),
+            sendRedaction(tx, emailOutbox, addressHmac === null ? undefined : { recipientHmac: addressHmac }),
+          ));
           await tx.insert(emailEvents).values(emailEventSchema.parse({
             id: `${input.id}:queued`,
             tenantId: input.tenantId,
@@ -184,8 +218,8 @@ export const createEmailOutboxRepository = (
             createdAt: input.now,
           }));
         }
+        return ok({ id: input.id });
       });
-      return ok({ id: input.id });
     } catch (cause) {
       return { ok: false, error: internal(`Could not enqueue email: ${safeErrorMessage(cause)}`) };
     }
@@ -280,15 +314,19 @@ export const createEmailOutboxRepository = (
   markSent: async (input) => {
     try {
       await db.transaction(async (tx) => {
+        const [scope] = await tx.select({ tenantId: emailOutbox.tenantId }).from(emailOutbox).where(eq(emailOutbox.id, input.id));
+        if (scope?.tenantId != null) await lockEmailEventErasure(tx, scope.tenantId);
         const [row] = await tx.update(emailOutbox).set({
           status: 'sent',
           sentAt: input.sentAt,
           sesMessageId: input.sesMessageId,
           transport: input.transport,
           lastError: null,
+          payload: redactedOutboxPayload(isNotNull(emailOutbox.redactedAt)),
         }).where(eq(emailOutbox.id, input.id)).returning({
           tenantId: emailOutbox.tenantId,
-          recipient: emailOutbox.to,
+          ownerMemberId: emailOutbox.ownerMemberId,
+          redacted: ownedSendRedaction(tx, emailOutbox),
           source: emailOutbox.kind,
           payload: emailOutbox.payload,
         });
@@ -303,14 +341,15 @@ export const createEmailOutboxRepository = (
             meta: { sesMessageId: input.sesMessageId, transport: input.transport, runId: input.runId },
             createdAt: input.sentAt,
           }));
-          const rendered = renderEmailOutboxPayload(row.payload);
-          if (rendered.success) {
+          if (row.ownerMemberId === null) return;
+          const rendered = row.redacted ? null : renderEmailOutboxPayload(row.payload);
+          if (row.redacted || rendered?.success) {
             await appendEmailSentMemberEvents(tx, {
               tenantId: row.tenantId,
-              recipient: row.recipient,
+              ownerMemberId: row.ownerMemberId,
               sendId: input.id,
               mailKind: 'transactional',
-              subject: rendered.data.subject,
+              subject: rendered?.success ? rendered.data.subject : row.source,
               source: row.source,
               transport: input.transport,
               occurredAt: input.sentAt,
@@ -358,28 +397,36 @@ export const createEmailOutboxRepository = (
       return { ok: false, error: internal(`Could not mark email failed: ${safeErrorMessage(cause)}`) };
     }
   },
-  correlateBySesMessageId: async (tenantId, sesMessageId) => {
+  correlateBySesMessageId: async (tenantId, sesMessageId, hmac) => {
     const [row] = await db.select({
-      id: emailOutbox.id,
-      tenantId: emailOutbox.tenantId,
-      to: emailOutbox.to,
-      payload: emailOutbox.payload,
-      attempts: emailOutbox.attempts,
-      sesMessageId: emailOutbox.sesMessageId,
-      transport: emailOutbox.transport,
-      deliveryStatus: emailOutbox.deliveryStatus,
-      deliveryOccurredAt: emailOutbox.deliveryOccurredAt,
-      sourceApp: emailOutbox.sourceApp,
-      tenantTransportRequired: emailOutbox.tenantTransportRequired,
+      send: {
+        id: emailOutbox.id,
+        tenantId: emailOutbox.tenantId,
+        to: emailOutbox.to,
+        payload: emailOutbox.payload,
+        attempts: emailOutbox.attempts,
+        sesMessageId: emailOutbox.sesMessageId,
+        transport: emailOutbox.transport,
+        deliveryStatus: emailOutbox.deliveryStatus,
+        deliveryOccurredAt: emailOutbox.deliveryOccurredAt,
+        sourceApp: emailOutbox.sourceApp,
+        tenantTransportRequired: emailOutbox.tenantTransportRequired,
+      },
+      redacted: sendRedaction(db, emailOutbox),
+      addressErasureEligible: isOwnerlessSend(emailOutbox),
     }).from(emailOutbox).where(and(
       eq(emailOutbox.tenantId, tenantId),
       eq(emailOutbox.sesMessageId, sesMessageId),
     )).limit(1);
-    return row === undefined ? null : {
-      ...row,
-      deliveryOccurredAt: row.deliveryOccurredAt === null
-        ? null
-        : new Date(row.deliveryOccurredAt).toISOString(),
+    if (row === undefined) return null;
+    const { send } = row;
+    const addressErased = hmac !== undefined && (await finishSendRedaction(db, hmac, tenantId, [row], (item) => item.to))(send);
+    const redacted = row.redacted || addressErased || (row.addressErasureEligible && hmac !== undefined
+      && await createSuppressionRepository(db).isErased(tenantId, { email: send.to, emailHmac: hmac.compute(tenantId, send.to) }));
+    return {
+      ...send,
+      redacted,
+      deliveryOccurredAt: send.deliveryOccurredAt === null ? null : new Date(send.deliveryOccurredAt).toISOString(),
     };
   },
   markDelivery: async (input) => {
@@ -415,10 +462,11 @@ export const createEmailOutboxRepository = (
 });
 
 export const createEnrollmentTransactionPort = (db: Db): EnrollmentTransactionPort => ({
-  run: async (operation) => {
+  run: async (operation, tenantId) => {
     let rejected: Result<never, AppError> | null = null;
     try {
       return await db.transaction(async (tx) => {
+        if (tenantId !== undefined) await lockEmailEventErasure(tx, tenantId);
         const result = await operation({
           members: createMemberRepository(tx),
           grants: createProductGrantRepository(tx),

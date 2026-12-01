@@ -21,7 +21,7 @@ export const registerSalesLinkCommands = (program: Command, context: () => Resul
   links.command('list').action(run(z.tuple([z.object({})]), (ctx) => ctx.api.listSalesLinks({})));
   links.command('show <id>').action(run(z.tuple([z.string(), z.object({})]), (ctx, [id]) => ctx.api.getSalesLink({ id })));
   links.command('create').requiredOption('--input <json>', 'Sales-link fields as JSON').action(run(z.tuple([z.object({ input: jsonInput.pipe(salesLinkContracts.createSalesLink.input) })]), (ctx, [options]) => ctx.api.createSalesLink(options.input)));
-  links.command('update <id>').requiredOption('--input <json>', 'All fields, id and expectedRevision as JSON').action(run(z.tuple([z.string(), z.object({ input: jsonInput.pipe(salesLinkContracts.updateSalesLink.input) })]), async (ctx, [id, options]) => options.input.id === id ? ctx.api.updateSalesLink(options.input) : err(validation('Sales-link id does not match the input'))));
+  links.command('update <id>').requiredOption('--input <json>', 'Sales-link fields, id and expectedRevision as JSON; omit variantGroup, variantLabel or coverUrl to keep its value').action(run(z.tuple([z.string(), z.object({ input: jsonInput.pipe(salesLinkContracts.updateSalesLink.input) })]), async (ctx, [id, options]) => options.input.id === id ? ctx.api.updateSalesLink(options.input) : err(validation('Sales-link id does not match the input'))));
   links.command('delete <id>').requiredOption('--confirm', 'Delete a sales link without paid orders').action(run(z.tuple([z.string(), z.object({ confirm: z.literal(true) })]), (ctx, [id]) => ctx.api.deleteSalesLink({ id })));
   links.command('offer <slug>').action(run(z.tuple([z.string(), z.object({})]), (ctx, [slug]) => ctx.api.getPublicSalesLink({ slug })));
   links.command('checkout <slug>').option('--mode <mode>', 'Stripe mode: live only', 'live').action(run(z.tuple([z.string(), z.object({ mode: z.literal('live') })]), (ctx, [slug]) => ctx.api.directSalesLinkCheckout({ slug })));
@@ -29,6 +29,10 @@ export const registerSalesLinkCommands = (program: Command, context: () => Resul
     const result = await ctx.api.getSalesLink({ id });
     if (!result.ok) return result;
     const link = result.value.salesLink;
-    return ctx.api.updateSalesLink({ id, expectedRevision: link.revision, slug: link.slug, title: link.title, heading: link.heading, description: link.description, productIds: link.productIds, listed: link.listed, validFrom: link.validFrom, validTo: link.validTo, cancelReturnUrl: link.cancelReturnUrl, active });
+    return ctx.api.updateSalesLink({
+      id, expectedRevision: link.revision, slug: link.slug, title: link.title, heading: link.heading, description: link.description,
+      productIds: link.productIds, listed: link.listed, validFrom: link.validFrom, validTo: link.validTo, cancelReturnUrl: link.cancelReturnUrl,
+      variantGroup: link.variantGroup, variantLabel: link.variantLabel, coverUrl: link.coverUrl, active,
+    });
   }));
 };

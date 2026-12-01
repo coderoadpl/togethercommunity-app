@@ -651,17 +651,24 @@ describe('shop cover and sales-links CLI', () => {
     expect(calls[0]?.headers.has('authorization')).toBe(false);
   });
 
-  it.each(['create', 'update'] as const)('sends sales-links %s JSON without inventing a revision', async (command) => {
+  it.each([
+    ['create', { variantGroup: 'volumes', variantLabel: 'Volume 1', coverUrl: 'https://images.example.test/volume-1.png' }],
+    ['update', {}],
+    ['update', { variantGroup: null, variantLabel: null, coverUrl: null }],
+  ] as const)('sends sales-links %s JSON without inventing a revision: %j', async (command, presentation) => {
     const directory = await mkdtemp(join(tmpdir(), 'shop-sales-links-cli-'));
     try {
       const file = join(directory, 'link.json');
-      const fields = { ...salesLinkFields, ...(command === 'update' ? { expectedRevision: 7 } : {}) };
+      const fields = { ...salesLinkFields, ...presentation, ...(command === 'update' ? { expectedRevision: 7 } : {}) };
       await writeFile(file, JSON.stringify(fields));
       await run('shop', 'sales-links', command, ...(command === 'update' ? ['link-1'] : []), '--json-file', file);
       expect(soleJson()).toMatchObject({ ok: true, data: { salesLink: { id: 'link-1' } } });
       expect(calls).toHaveLength(1);
       expect(calls[0]).toMatchObject({ method: 'POST', path: `/api/m2m/shop/sales-links${command === 'update' ? '/link-1' : ''}` });
       expect(calls[0]?.body).toMatchObject({ ...fields, ...(command === 'update' ? { id: 'link-1' } : {}) });
+      if (command === 'update' && !('coverUrl' in presentation)) {
+        for (const key of ['variantGroup', 'variantLabel', 'coverUrl']) expect(calls[0]?.body).not.toHaveProperty(key);
+      }
     } finally {
       await rm(directory, { recursive: true });
     }

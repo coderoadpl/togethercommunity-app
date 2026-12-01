@@ -1109,6 +1109,8 @@ export const shopManagementKeys = pgTable(
     keyHash: text('key_hash').notNull(),
     scopes: jsonb('scopes').$type<string[]>().notNull(),
     mode: text('mode', { enum: ['direct', 'propose'] }).notNull().default('direct'),
+    purpose: text('purpose', { enum: ['purchase-smoke'] }),
+    purposeExpiresAt: text('purpose_expires_at'),
     issuedByUserId: text('issued_by_user_id').notNull(),
     createdAt: text('created_at').notNull(),
     expiresAt: text('expires_at').notNull(),
@@ -1121,6 +1123,7 @@ export const shopManagementKeys = pgTable(
       'shop_management_keys_scopes_check',
       sql`jsonb_typeof(${table.scopes}) = 'array' AND ${table.scopes} <> '[]'::jsonb AND ${table.scopes} <@ '["shop:catalog:read", "shop:catalog:write", "shop:orders:read", "shop:fulfilment:write", "shop:settings:read", "shop:settings:write", "shop:integrations:read", "shop:integrations:write", "shop:courses:read", "shop:courses:write", "shop:coupons:read", "shop:coupons:write"]'::jsonb`,
     ),
+    check('shop_management_keys_purchase_smoke_check', sql`(${table.purpose} IS NULL AND ${table.purposeExpiresAt} IS NULL) OR (${table.purpose} = 'purchase-smoke' AND ${table.purposeExpiresAt} IS NOT NULL AND ${table.tenantId} = 'tenant-acme' AND ${table.mode} = 'direct' AND ${table.scopes} = '["shop:catalog:read"]'::jsonb AND ${table.expiresAt} = '1970-01-01T00:00:00.000Z')`),
     check('shop_management_keys_mode_check', sql`${table.mode} IN ('direct', 'propose')`),
     check(
       'shop_management_keys_propose_scopes_check',
@@ -2009,8 +2012,28 @@ export const emailOutbox = pgTable(
     deliveryOccurredAt: timestamp('delivery_occurred_at', { withTimezone: true, mode: 'string' }),
     sourceApp: text('source_app'),
     tenantTransportRequired: boolean('tenant_transport_required').notNull().default(false),
+    ownerMemberId: text('owner_member_id'),
+    ownerContactId: text('owner_contact_id'),
+    ownerRecordedAt: timestamp('owner_recorded_at', { withTimezone: true, mode: 'string' }),
+    redactedAt: timestamp('redacted_at', { withTimezone: true, mode: 'string' }),
   },
   (table) => [
+    foreignKey({
+      name: 'email_outbox_tenant_owner_member_fk',
+      columns: [table.tenantId, table.ownerMemberId],
+      foreignColumns: [members.tenantId, members.id],
+    }),
+    index('email_outbox_tenant_owner_member_created_id_idx')
+      .on(table.tenantId, table.ownerMemberId, table.createdAt, table.id)
+      .where(sql`${table.ownerMemberId} is not null`),
+    foreignKey({
+      name: 'email_outbox_tenant_owner_contact_fk',
+      columns: [table.tenantId, table.ownerContactId],
+      foreignColumns: [marketingContacts.tenantId, marketingContacts.id],
+    }),
+    index('email_outbox_tenant_owner_contact_created_id_idx')
+      .on(table.tenantId, table.ownerContactId, table.createdAt, table.id)
+      .where(sql`${table.ownerContactId} is not null`),
     index('email_outbox_dispatch_idx').on(table.status, table.nextAttemptAt),
     index('email_outbox_tenant_created_id_idx').on(table.tenantId, table.createdAt, table.id),
     index('email_outbox_buyer_order_timeline_idx')
@@ -2258,8 +2281,28 @@ export const campaignSends = pgTable(
     renderedBodyPurgedAt: timestamp('rendered_body_purged_at', { withTimezone: true, mode: 'string' }),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
     sentAt: timestamp('sent_at', { withTimezone: true, mode: 'string' }),
+    ownerMemberId: text('owner_member_id'),
+    ownerContactId: text('owner_contact_id'),
+    ownerRecordedAt: timestamp('owner_recorded_at', { withTimezone: true, mode: 'string' }),
+    redactedAt: timestamp('redacted_at', { withTimezone: true, mode: 'string' }),
   },
   (table) => [
+    foreignKey({
+      name: 'campaign_sends_tenant_owner_member_fk',
+      columns: [table.tenantId, table.ownerMemberId],
+      foreignColumns: [members.tenantId, members.id],
+    }),
+    index('campaign_sends_tenant_owner_member_created_id_idx')
+      .on(table.tenantId, table.ownerMemberId, table.createdAt, table.id)
+      .where(sql`${table.ownerMemberId} is not null`),
+    foreignKey({
+      name: 'campaign_sends_tenant_owner_contact_fk',
+      columns: [table.tenantId, table.ownerContactId],
+      foreignColumns: [marketingContacts.tenantId, marketingContacts.id],
+    }),
+    index('campaign_sends_tenant_owner_contact_created_id_idx')
+      .on(table.tenantId, table.ownerContactId, table.createdAt, table.id)
+      .where(sql`${table.ownerContactId} is not null`),
     foreignKey({ name: 'campaign_sends_tenant_contact_fk', columns: [table.tenantId, table.contactId], foreignColumns: [marketingContacts.tenantId, marketingContacts.id] }),
     foreignKey({ name: 'campaign_sends_tenant_snapshot_fk', columns: [table.tenantId, table.audienceSnapshotId], foreignColumns: [marketingCampaignAudienceSnapshots.tenantId, marketingCampaignAudienceSnapshots.id] }),
     index('campaign_sends_contact_journal_idx').on(table.tenantId, table.contactId, table.createdAt, table.id),
@@ -2521,7 +2564,7 @@ export const platformAuditEvents = pgTable(
   {
     id: text('id').primaryKey(),
     action: text('action', {
-      enum: ['platform:data-reset', 'reseed-acme', 'sanitize-staging-secrets'],
+      enum: ['platform:data-reset', 'reseed-acme', 'sanitize-staging-secrets', 'erasure-backfill'],
     }).notNull(),
     actorUserId: text('actor_user_id').notNull(),
     actorEmail: text('actor_email').notNull(),

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { capabilitiesForPrincipal } from './authorization.js';
+import { changeProposalSubmitCapability } from './change-proposal.js';
 import {
   createShopManagementKeyInputSchema,
   isKnownShopManagementScope,
@@ -366,6 +367,16 @@ describe('the coupon scopes', () => {
     expect(SHOP_COUPONS_WRITE_DISCLOSURE).toContain('50 pending coupon proposals');
     expect(SHOP_COUPONS_WRITE_DISCLOSURE).toContain('only that the workspace queue is full, not whose proposals fill it');
     expect(SHOP_COUPONS_WRITE_DISCLOSURE).not.toMatch(/look-alike|lookalike|partner/u);
+  });
+
+  it('tells a key holding the write scope, issued before this release or after, that it can also propose archiving a coupon', () => {
+    expect(SHOP_COUPONS_WRITE_DISCLOSURE).toContain('The key can also propose archiving an active coupon of this workspace by its id; keys issued with this scope before this release can propose this too.');
+    expect(SHOP_COUPONS_WRITE_DISCLOSURE).toContain('the id of the coupon it created or archived');
+    expect(SHOP_COUPONS_WRITE_DISCLOSURE).toContain('refused when no coupon of this workspace has that id or the coupon is no longer active');
+    expect(SHOP_COUPONS_WRITE_DISCLOSURE).toContain('counts toward the same 50 pending coupon proposals');
+    expect(SHOP_COUPONS_WRITE_DISCLOSURE).not.toMatch(/restore|redemption|partner/u);
+    expect(shopManagementCapabilities(['shop:catalog:read', 'shop:coupons:read', 'shop:coupons:write'], 'propose')).toContain('proposal:submit:coupons');
+    expect(changeProposalSubmitCapability('coupon.archive')).toBe('proposal:submit:coupons');
   });
 });
 

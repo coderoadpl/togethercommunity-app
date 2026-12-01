@@ -674,6 +674,18 @@ describe('changeProposalLessonContentLines', () => {
     expect(escaped.join('')).not.toContain('\u001b');
   });
 
+  it('prints an escape character and a direction override of a received text view as visible text', () => {
+    const html = '<p>a\u001b[2Jb\u202ec</p>';
+    const received = {
+      ...content([{ type: 'html', html }], [{ type: 'html', html }], []),
+      lessonHtmlTexts: [{ entry: 1, text: { available: true as const, lines: [[{ kind: 'text' as const, text: 'a\u001b[2Jb\u202ec' }]], addresses: [] } }],
+    };
+    const escaped = changeProposalLessonContentLines(received)?.lines ?? [];
+    expect(escaped).toContain('     : a[U+001B][2Jb[U+202E]c');
+    expect(escaped).toContain('     | <p>a[U+001B][2Jb[U+202E]c</p>');
+    expect(escaped.join('')).not.toMatch(/[\u001b\u202e]/u);
+  });
+
   describe('the text view of a new HTML block, case by case from the table the panel shares', () => {
     const TABLE = LESSON_HTML_TEXT_CASES.filter(({ html }) => html !== '');
     const MARKERS = { 'horizontal-rule': 'horizontal line' } as const;

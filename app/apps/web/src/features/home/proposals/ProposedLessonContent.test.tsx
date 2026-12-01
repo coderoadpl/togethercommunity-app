@@ -216,6 +216,20 @@ describe('the lesson content review on the card', () => {
     expect(screen.getByTestId('proposal-lesson-content-source').textContent).toBe('<p>a[U+202E]b</p>');
   });
 
+  it('shows an escape character and a direction override of a received text view as visible text', () => {
+    const html = '<p>a\u001b[2Jb\u202ec</p>';
+    renderCard({
+      ...lessonContentProposal,
+      input: { id: 'lesson-studio-clay', contents: [{ type: 'html', html }] },
+      effect: { ...lessonContentProposal.effect, contents: { before: [], after: [{ type: 'html', html }] } },
+      lessonHtmlTexts: [{ entry: 1, text: { available: true, lines: [[{ kind: 'text', text: 'a\u001b[2Jb\u202ec' }]], addresses: [] } }],
+    });
+    const text = screen.getByTestId('proposal-lesson-content-text');
+    expect(text.textContent).toBe('a[U+001B][2Jb[U+202E]c');
+    expect(text.textContent).not.toMatch(/[\u001b\u202e]/u);
+    expect(screen.getByTestId('proposal-lesson-content-source').textContent).toBe('<p>a[U+001B][2Jb[U+202E]c</p>');
+  });
+
   it.each(LANGUAGES)('shows the text view of every case of the shared table, with its addresses numbered (%s)', (language, t) => {
     languagePreference.save(language);
     const { container } = renderCard(tableProposal());

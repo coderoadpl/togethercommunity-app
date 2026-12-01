@@ -155,6 +155,52 @@ const readingScopeOnce = (h: ReturnType<typeof harness>, firstRead: (found: stri
   return reads;
 };
 
+const recordedRepository = <T extends object>(name: string, repository: T, calls: string[]): T => new Proxy(repository, {
+  get: (target, property) => {
+    const value: unknown = Reflect.get(target, property);
+    if (typeof value !== 'function') return value;
+    return (...args: unknown[]) => {
+      calls.push(`${name}.${String(property)}`);
+      const result: unknown = Reflect.apply(value, target, args);
+      return result;
+    };
+  },
+});
+
+const recordingScope = (scope: ChangeProposalTransactionScope, calls: string[]): ChangeProposalTransactionScope => ({
+  ...scope,
+  repositories: new Proxy(scope.repositories, {
+    get: (target, property) => {
+      const repository: unknown = Reflect.get(target, property);
+      return typeof repository === 'object' && repository !== null ? recordedRepository(String(property), repository, calls) : repository;
+    },
+  }),
+  savepoint: (operation) => scope.savepoint((nested) => operation(recordingScope(nested, calls))),
+});
+
+const recordingTransactions = (h: ReturnType<typeof harness>): string[] => {
+  const calls: string[] = [];
+  const transaction = h.deps.changeProposalTransaction;
+  h.deps.changeProposalTransaction = {
+    ...transaction,
+    run: (tenantId, operation, options) => transaction.run(tenantId, (scope) => operation(recordingScope(scope, calls)), options),
+    dryRun: (tenantId, operation, options) => transaction.dryRun(tenantId, (scope) => operation(recordingScope(scope, calls)), options),
+  };
+  return calls;
+};
+
+const groupHoldingCoupon = async (h: ReturnType<typeof harness>): Promise<string> => {
+  const groupId = unwrap(await createChangeProposalGroup(keyCtx(), { title: 'Spring' }, h.deps)).id;
+  unwrap(await submitGroupedChangeProposal(keyCtx(), { groupId, operation: 'product.update', input: { id: 'product-mug', title: 'Big mug' } }, h.deps));
+  unwrap(await h.propose(PERCENT));
+  const coupon = h.store.proposals.find((proposal) => proposal.operation === 'coupon.create');
+  if (coupon === undefined) throw new Error('No stored coupon proposal');
+  h.store.proposals.splice(h.store.proposals.indexOf(coupon), 1, { ...coupon, groupId, groupPosition: 2 });
+  return groupId;
+};
+
+const repositoriesReached = (calls: readonly string[]): string[] => [...new Set(calls.map((call) => call.split('.')[0] ?? ''))].sort();
+
 describe('proposing a coupon', () => {
   it.each([
     ['a one-time percent coupon for every product', PERCENT, { code: 'SPRING10', currency: null, scope: { kind: 'all' }, recurringDuration: 'first_invoice' }],
@@ -302,20 +348,33 @@ describe('a coupon proposal and a group', () => {
     expect(h.store.proposals.map((proposal) => proposal.id)).toEqual([stored.id]);
   });
 
-  it('never applies a coupon item found in a group and closes the group as stale', async () => {
+  it('never applies a coupon item found in a group and closes the group as stale before any target lock or earlier item', async () => {
     const h = harness();
-    const groupId = unwrap(await createChangeProposalGroup(keyCtx(), { title: 'Spring' }, h.deps)).id;
-    unwrap(await submitGroupedChangeProposal(keyCtx(), { groupId, operation: 'product.update', input: { id: 'product-mug', title: 'Big mug' } }, h.deps));
-    unwrap(await h.propose(PERCENT));
-    const coupon = h.store.proposals.find((proposal) => proposal.operation === 'coupon.create');
-    if (coupon === undefined) throw new Error('No stored coupon proposal');
-    h.store.proposals.splice(h.store.proposals.indexOf(coupon), 1, { ...coupon, groupId, groupPosition: 2 });
-
+    const groupId = await groupHoldingCoupon(h);
     const shown = unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps));
+    const calls = recordingTransactions(h);
+
     const decided = await approveChangeProposalGroup(ownerSession, { id: groupId, itemIds: shown.items.map((item) => item.id) }, h.deps);
 
     expect(decided).toMatchObject({ ok: true, value: { status: 'stale' } });
+    expect(calls).not.toEqual([]);
+    expect(repositoriesReached(calls)).toEqual(['changeProposalGroups']);
     expect(h.state.coupons).toEqual([]);
     expect(h.state.products.find((row) => row.id === 'product-mug')?.title).toBe('product-mug');
+  });
+
+  it('refuses a key adding to a group that holds a coupon item before any target lock or earlier item', async () => {
+    const h = harness();
+    const groupId = await groupHoldingCoupon(h);
+    const calls = recordingTransactions(h);
+    const before = structuredClone(h.store.proposals);
+
+    const added = await submitGroupedChangeProposal(keyCtx(), { groupId, operation: 'product.update', input: { id: 'product-bowl', title: 'Big bowl' } }, h.deps);
+
+    expect(added).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(added.ok ? '' : added.error.message).toContain('Item 2 of this group cannot be applied');
+    expect(calls).toEqual([]);
+    expect(h.store.proposals).toEqual(before);
+    expect(h.state.products.map((row) => row.title)).toEqual(h.state.products.map((row) => row.id));
   });
 });

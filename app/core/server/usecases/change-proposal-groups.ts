@@ -241,8 +241,11 @@ const earlierItemCannotBeApplied = (item: ChangeProposal): AppError => appError(
   { changeProposalGroupItem: item.id },
 );
 
+const groupItemApplicable = (item: ChangeProposal): boolean =>
+  changeProposalApplicable(item) && !isCouponProposalOperation(item.operation);
+
 const firstInapplicable = (items: readonly ChangeProposal[]): ChangeProposal | undefined =>
-  items.find((item) => !changeProposalApplicable(item));
+  items.find((item) => !groupItemApplicable(item));
 
 const GROUP_CHANGED_MESSAGE = 'Another proposal joined this group meanwhile; nothing was stored, submit again';
 
@@ -560,7 +563,7 @@ export const approveChangeProposalGroup = async (
   }
   if (shownItemsDiffer(found.items, itemIds)) return err(itemsChangedSinceShown(found.items));
 
-  const preparedItems = found.items.every(changeProposalApplicable) ? found.items : [];
+  const preparedItems = firstInapplicable(found.items) === undefined ? found.items : [];
   const fileChecks = await checkApprovalFiles(tenantId, preparedItems, deps);
   if (!fileChecks.ok) return fileChecks;
   const publication = await recordApprovalPublications(tenantId, preparedItems, deps);

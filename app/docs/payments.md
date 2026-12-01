@@ -344,7 +344,13 @@ refusal (an `invalid_request_error` on a session that asked for the terms, whose
 message names the terms of service and the Dashboard or the public details, or
 whose parameter is `consent_collection[terms_of_service]`) and returns
 `integration_not_configured` with `details.paymentRefusal:
-'stripe_terms_url_missing'`; every other Stripe error stays the usual diagnostic.
+'stripe_terms_url_missing'`. Buyer-facing checkout routes (the workspace
+checkout session and the direct sales-link checkout) answer every other failure
+of a Stripe session start or coupon promotion with `integration_unavailable`,
+the fixed message "The payment could not be started; try again later" and
+`details.paymentRefusal: 'checkout_payment_unavailable'`; the provider reason,
+with credentials redacted, goes only to the server log with the workspace id.
+Staff and machine routes keep the provider reason in their answers.
 The stock reserved for the attempt is released like after any failed session
 start, and the server logs a warning naming the workspace. The Together page
 then switches to its own terms mode for this buyer: it shows the terms checkbox

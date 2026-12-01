@@ -745,6 +745,10 @@ Useful error mappings are `validation`, `shipping_required` and
 `integration_not_configured` (412), `rate_limited` (429) and
 `integration_unavailable` (503). Use the actual underscore-separated `error.code`
 from the contract, such as `sold_out` or `shipping_required`, in program logic.
+A checkout session that the payment provider could not start answers
+`integration_unavailable` with `details.paymentRefusal:
+'checkout_payment_unavailable'` and a fixed message; the provider reason stays in
+the server log. Show the buyer a retry option rather than the message text.
 
 Back off on `429`; respect `Retry-After` when readable and otherwise use bounded
 backoff. Cross-origin CORS does not expose every response header to JavaScript.

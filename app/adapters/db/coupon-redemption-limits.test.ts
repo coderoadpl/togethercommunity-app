@@ -52,11 +52,11 @@ const paidOrder = (id: string, couponId: string, over: Partial<Order> = {}): Ord
   couponId, discountCents: 500, createdAt: NOW, ...over,
 });
 
-const claim = (order: Order, limits: { maxRedemptions: number | null; maxRedemptionsPerMember: number | null }) => {
+const claim = (order: Order, limits: { maxRedemptions: number | null; maxRedemptionsPerMember: number | null }, email = BUYER_EMAIL) => {
   const couponId = order.couponId ?? 'missing-coupon';
   return createCouponRedemptionRepository(database.db).createOrderAndClaim(TENANT, {
     order,
-    redemption: { id: `redemption-${order.id}`, tenantId: TENANT, couponId, orderId: order.id, memberId: BUYER, email: BUYER_EMAIL, discountCents: order.discountCents, createdAt: NOW },
+    redemption: { id: `redemption-${order.id}`, tenantId: TENANT, couponId, orderId: order.id, memberId: BUYER, email, discountCents: order.discountCents, createdAt: NOW },
     event: { id: `redemption-event-${order.id}`, tenantId: TENANT, redemptionId: `redemption-${order.id}`, couponId, orderId: order.id, type: 'redeemed', occurredAt: NOW },
     ...limits,
   });
@@ -97,6 +97,17 @@ describe('coupon limits over the database', () => {
     expect(await claim(paidOrder('order-second', 'coupon-once'), limits)).toBe(false);
     expect(await redeemedOrders('coupon-once')).toEqual(['order-first']);
     expect(await database.db.select({ id: orders.id }).from(orders).where(eq(orders.id, 'order-second'))).toEqual([]);
+  });
+
+  it('count the buyer limit by email when a checkout starts and by member when the paid order is claimed', async () => {
+    await insertCoupon('coupon-per-buyer', { appliesTo: 'one_time', recurringDuration: 'first_invoice', maxRedemptions: null, maxRedemptionsPerMember: 1 });
+    const limits = { maxRedemptions: null, maxRedemptionsPerMember: 1 };
+
+    expect(await claim(paidOrder('order-first', 'coupon-per-buyer'), limits)).toBe(true);
+
+    expect(await createCouponRedemptionRepository(database.db).counts(TENANT, 'coupon-per-buyer', 'Other@Example.test')).toEqual({ total: 1, member: 0 });
+    expect(await claim(paidOrder('order-other-email', 'coupon-per-buyer'), limits, 'other@example.test')).toBe(false);
+    expect(await redeemedOrders('coupon-per-buyer')).toEqual(['order-first']);
   });
 
   it('record no use for a forever renewal claimed the way the invoice webhook claims it', async () => {

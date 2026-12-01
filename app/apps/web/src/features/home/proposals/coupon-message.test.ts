@@ -31,8 +31,8 @@ describe('the coupon sentences', () => {
     expect(english({ kind: 'window', startsAt: 'S', endsAt: null })).toBe('New checkouts accept the code from <S>, or from approval if that is later, with no end date.');
     expect(english({ kind: 'window', startsAt: 'S', endsAt: 'E' })).toBe('New checkouts accept the code from <S>, or from approval if that is later, until <E>.');
     expect(english({ kind: 'page-opened', endsAt: 'E', limited: false })).toBe('A payment page opened before <E> can still be paid with the discount.');
-    expect(english({ kind: 'page-opened', endsAt: 'E', limited: true })).toBe('A payment page opened before <E> and before a limit is reached can still be paid with the discount; if the limit is reached in the meantime, that order records no use.');
-    expect(english({ kind: 'page-opened', endsAt: null, limited: true })).toBe('A payment page opened before a limit is reached can still be paid with the discount; if the limit is reached in the meantime, that order records no use.');
+    expect(english({ kind: 'page-opened', endsAt: 'E', limited: true })).toBe('A payment page opened before <E> and before a limit is reached can still be paid with the discount; if one is reached in the meantime, the collected payment keeps the discount and no use is recorded.');
+    expect(english({ kind: 'page-opened', endsAt: null, limited: true })).toBe('A payment page opened before a limit is reached can still be paid with the discount; if one is reached in the meantime, the collected payment keeps the discount and no use is recorded.');
     expect(english({ kind: 'coupon-where', salesLink: false })).toBe('It works when a buyer enters it at checkout. It changes no listed price and is shown on no page by itself.');
     expect(english({ kind: 'renewals-not-counted' })).toBe('Renewals keep the discount and are not counted against the limits.');
     expect(english({ kind: 'never-works', endsAt: 'E' })).toBe('If this is approved at or after <E>, the code never works.');
@@ -59,7 +59,7 @@ describe('the coupon sentences', () => {
     expect(english({ kind: 'total-limit', count: 22 })).toBe('Once 22 uses are recorded, new checkouts no longer accept the code.');
     expect(english({ kind: 'buyer-limit', count: 1 })).toBe('Once 1 use with one email address is recorded, new checkouts with that address no longer accept the code; the buyer enters the email before the code is accepted.');
     expect(english({ kind: 'buyer-limit', count: 5 })).toBe('Once 5 uses with one email address are recorded, new checkouts with that address no longer accept the code; the buyer enters the email before the code is accepted.');
-    expect(english({ kind: 'buyer-limit-email' })).toBe('This limit follows the email address: a buyer who gives another address gets the discount again.');
+    expect(english({ kind: 'buyer-limit-email' })).toBe('The per-buyer limit is counted per email address given at checkout; a different address has its own count.');
     expect(english({ kind: 'total-limit', count: null })).toBe('No total limit.');
     expect(english({ kind: 'buyer-limit', count: null })).toBe('No limit per buyer.');
   });

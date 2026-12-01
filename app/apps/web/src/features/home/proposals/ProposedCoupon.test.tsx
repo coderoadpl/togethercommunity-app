@@ -86,7 +86,7 @@ describe('a proposed coupon on the card', () => {
     renderCard(windowCouponProposal, false);
     expect(normalized(screen.getByTestId('proposal-coupon').firstElementChild?.textContent ?? null)).toBe(en.changeProposals.courseReachStated);
     expect(sentence('window')).toMatch(/^New checkouts accept the code from .*08:00.*UTC.*, or from approval if that is later, until .*22:00.*UTC.*\.$/u);
-    expect(sentence('page-opened')).toMatch(/^A payment page opened before .*22:00.*UTC.* and before a limit is reached can still be paid with the discount; if the limit is reached in the meantime, that order records no use\.$/u);
+    expect(sentence('page-opened')).toMatch(/^A payment page opened before .*22:00.*UTC.* and before a limit is reached can still be paid with the discount; if one is reached in the meantime, the collected payment keeps the discount and no use is recorded\.$/u);
     expect(sentence('never-works')).toMatch(/22:00.*UTC/u);
     expect(sentence('total-limit')).toBe(en.changeProposals.couponTotalLimit({ count: 22 }));
   });

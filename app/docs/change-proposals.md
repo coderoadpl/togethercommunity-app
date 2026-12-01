@@ -4339,8 +4339,8 @@ An approval does not check the window again. Every review that states an end
 says "If this is approved at or after *end*, the code never works.", and every
 review that states an end or a use limit says once that a payment page opened
 before the end, before a limit is reached, or before both, can still be paid
-with the discount; when a limit is set, it adds that such an order records no
-use if the limit is reached in the meantime.
+with the discount; when a limit is set, it adds that if one is reached in the
+meantime, the collected payment keeps the discount and no use is recorded.
 
 **Locks.** A dry run and an approval take the named products in id order with
 a shared lock, so a live write of those products waits until the transaction
@@ -4358,8 +4358,9 @@ Each bound applies to one wait or one statement, not to the whole request.
 **Groups.** The use-case and the store both refuse to add a coupon proposal to
 a group, and a coupon item that a group holds anyway ends
 `stale` at the group's approval with the note "A coupon cannot be applied as
-part of a group; propose it on its own". A coupon for a product that a group creates is proposed once the group
-is approved, naming the product's id.
+part of a group; it must be proposed on its own". A coupon for a product that
+a group creates is proposed once the group is approved, naming the product's
+id.
 
 **What the key learns.** The receipt carries the key's own input, the status,
 a generic failure code, the decision note and, once approved, the new
@@ -4382,16 +4383,17 @@ invoices a subscription discount covers, the products by live title and id (or
 every product, including later ones), where the code works (a sales link only
 when one-time purchases are eligible), the window, the two use limits as
 checks on new checkouts against recorded uses (the per-buyer one counts the
-uses with one email address, and a second sentence says that a buyer who gives
-another address gets the discount again), and, when either limit is set, that a refund gives no
-use back and, for a subscription discount on every invoice, that renewals keep
-the discount and are not counted against the limits. When an end or a limit
+uses with one email address, and a second sentence says that this limit is
+counted per email address given at checkout, a different address having its
+own count), and, when either limit is set, that a refund gives no use back
+and, for a subscription discount on every invoice, that renewals keep the
+discount and are not counted against the limits. When an end or a limit
 is set, one sentence says that a payment page opened before the end, before a
 limit is reached, or before both, can still be paid with the discount, and
-when a limit is set, that such an order records no use if the limit is reached
-in the meantime. A warning says when an order can be completed without
-payment. The owner panel titles the card "New coupon" and states the same
-sentences in English or Polish, warnings in a warning box above the list; it
+when a limit is set, that if one is reached in the meantime, the collected
+payment keeps the discount and no use is recorded. A warning says when an
+order can be completed without payment. The owner panel titles the card
+"New coupon" and states the same sentences in English or Polish, warnings in a warning box above the list; it
 shows every instant in the viewer's time zone, then in brackets the zone's
 name, its UTC offset at that instant and the same instant in UTC, such as
 `1 Jan 2030, 09:00 (Europe/Warsaw, UTC+01:00; 1 Jan 2030, 08:00 UTC)`; a
@@ -4410,8 +4412,9 @@ only the product titles are read live ([Owner view](#owner-view)).
 **Use limits at payment.** The per-buyer limit is compared by email address
 when a checkout starts and by member account when a paid order is recorded. A
 paid order whose use is refused by then keeps the discounted amount and
-records no use. A completion with a zero total whose use is refused is
-refused: no order and no access are recorded.
+records no use. An order the discount makes free, on a payment page opened
+before a limit was reached, is refused when the limit is reached in the
+meantime: no order and no access are recorded.
 
 ## Not yet available
 

@@ -470,7 +470,7 @@ export const couponCliFormat = {
 
 const FREE_ORDER = 'an otherwise eligible one-time order without shipping can then be completed without payment.';
 
-const LIMIT_REACHED_NO_USE = 'if the limit is reached in the meantime, that order records no use.';
+const LIMIT_REACHED_NO_USE = 'if one is reached in the meantime, the collected payment keeps the discount and no use is recorded.';
 
 const couponProductText = (product: CouponScopeProduct): string =>
   product.title === null ? `a product that no longer exists (id ${terminalSafeText(product.id)})` : `${quoted(product.title)} (id ${terminalSafeText(product.id)})`;
@@ -518,7 +518,7 @@ export const couponSentenceText = (sentence: CouponReviewSentence): string => {
         ? 'No limit per buyer.'
         : `Once ${String(sentence.count)} ${plural(sentence.count, 'use with one email address is', 'uses with one email address are')} recorded, new checkouts with that address no longer accept the code; the buyer enters the email before the code is accepted.`;
     case 'buyer-limit-email':
-      return 'This limit follows the email address: a buyer who gives another address gets the discount again.';
+      return 'The per-buyer limit is counted per email address given at checkout; a different address has its own count.';
     case 'uses-kept':
       return 'A refund does not give a use back.';
     case 'renewals-not-counted':

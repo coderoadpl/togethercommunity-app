@@ -1146,7 +1146,7 @@ export const en: Messages = {
     couponBuyerLimit: ({ count }) => format(count === 1
       ? 'Once 1 use with one email address is recorded, new checkouts with that address no longer accept the code; the buyer enters the email before the code is accepted.'
       : 'Once {count} uses with one email address are recorded, new checkouts with that address no longer accept the code; the buyer enters the email before the code is accepted.', { count }),
-    couponBuyerLimitEmail: 'This limit follows the email address: a buyer who gives another address gets the discount again.',
+    couponBuyerLimitEmail: 'The per-buyer limit is counted per email address given at checkout; a different address has its own count.',
     couponNoBuyerLimit: 'No limit per buyer.',
     couponUsesKept: 'A refund does not give a use back.',
     couponRenewalsNotCounted: 'Renewals keep the discount and are not counted against the limits.',
@@ -1157,8 +1157,8 @@ export const en: Messages = {
         : format('New checkouts accept the code from {start}, or from approval if that is later, until {end}.', { start, end });
     },
     couponPageOpened: ({ end }) => format('A payment page opened before {end} can still be paid with the discount.', { end }),
-    couponPageOpenedLimit: 'A payment page opened before a limit is reached can still be paid with the discount; if the limit is reached in the meantime, that order records no use.',
-    couponPageOpenedEndAndLimit: ({ end }) => format('A payment page opened before {end} and before a limit is reached can still be paid with the discount; if the limit is reached in the meantime, that order records no use.', { end }),
+    couponPageOpenedLimit: 'A payment page opened before a limit is reached can still be paid with the discount; if one is reached in the meantime, the collected payment keeps the discount and no use is recorded.',
+    couponPageOpenedEndAndLimit: ({ end }) => format('A payment page opened before {end} and before a limit is reached can still be paid with the discount; if one is reached in the meantime, the collected payment keeps the discount and no use is recorded.', { end }),
     couponNeverWorks: ({ end }) => format('If this is approved at or after {end}, the code never works.', { end }),
     couponFreeFull: 'At 100% off, an otherwise eligible one-time order without shipping can be completed without payment.',
     couponFreeAmount: ({ amount }) => format('An order whose products\' total is {amount} or less is fully discounted: an otherwise eligible one-time order without shipping can then be completed without payment.', { amount }),

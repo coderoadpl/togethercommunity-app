@@ -713,10 +713,11 @@ Configuration reports `configuration_changed` when the endpoint snapshot
 changes or the slot lock wait expires (5 seconds by default), and
 `provider_account_mismatch` when an inherited mode has no stored endpoint or
 the check reports that the key cannot access it. Removal reports
-`config_inherited` when a workspace still inherits
-the mode. An unavailable proof returns `integration_unavailable`, not an
-account mismatch. The CLI prints reason tokens on stderr in human mode and in
-`error.details.reason` in JSON mode.
+`config_inherited` when a workspace still inherits the mode. An unavailable
+proof returns `integration_unavailable`, not an account mismatch. The CLI
+prints reason tokens on stderr in human mode and in `error.details.reason`
+in JSON mode. After a timeout or a lost response from configuration or removal,
+run `org stripe status` before repeating the command.
 Configuration never selects a payment source for a workspace. See
 [organization payment configuration](payments.md#organization-stripe-configuration)
 for storage, rotation and the current delivery boundary.

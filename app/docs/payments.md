@@ -616,7 +616,13 @@ The destination uses the
 origin of `APP_BASE_URL`, not a workspace host:
 `/api/webhooks/stripe-organization/:organizationId`, with `?mode=test` for test.
 Registration uses the workspace flow's event list and pinned API version.
-It does not remove workspace endpoints.
+It does not remove workspace endpoints. Stripe endpoints are recognized by
+organization id and mode, excluding endpoints marked with a workspace id. An
+installation restored or copied from another installation's database shares
+its organization ids. Before configuring organization Stripe there, use a
+separate Stripe account or separate test keys for its own Stripe sandbox.
+Never configure the same organization id in two installations against the
+same Stripe account and mode.
 
 The organization key is encrypted in `organization_secrets` under
 `stripe.restrictedKey` or `stripe.testRestrictedKey`. The endpoint id and
@@ -693,9 +699,9 @@ one; the 15-minute rule is a second guard. The sweep is best effort: a failed li
 orphan deletion logs the fixed marker `[organization-stripe] sweep-incomplete` and
 leaves the committed operation and its answer unchanged. A failed listing still
 lets the locked step delete a replaced endpoint. An endpoint left by a
-failed cleanup can stay until a later sweep of that mode lists and deletes it;
-an endpoint in another provider account than the key of the sweeping operation
-is not listed.
+failed cleanup or a registration whose response was lost can stay until a
+later sweep of that mode lists and deletes it. A sweep does not list endpoints
+in a different Stripe account from the key it uses.
 
 While a linked workspace inherits the mode, the submitted key must retrieve
 the currently stored endpoint before rotation, and removal is refused. Definite
@@ -709,15 +715,19 @@ inheriting workspace, the same-account check is not required.
 After commit, the locked sweep step attempts to remove the old endpoint with its
 old key, or the replacement key when the old key is unavailable. Cleanup checks the
 endpoint's organization and mode and refuses workspace endpoints. A missing
-or unreadable old key does not prevent storing a replacement. If cleanup throws,
-is refused, or does not report the old endpoint deleted, configuration logs
+or unreadable old key does not prevent storing a replacement. If the first
+attempt does not confirm deletion, the sweep can still delete the replaced
+endpoint with the current key when it appears in the listing and meets the
+grace rule. If the replaced endpoint is neither kept as current nor
+confirmed deleted, configuration logs
 `[organization-stripe] old-endpoint-cleanup-incomplete` once and leaves the
-committed configuration and its answer unchanged. When the replacement key was
-used without a same-account proof, an answer that the old endpoint is absent
-logs the same marker, because the endpoint may still exist in the other
-account. Avoid rotating while a paid
+committed configuration and its answer unchanged. Without same-account proof,
+an absence reported by a replacement key alone is not confirmation because
+the endpoint may still exist in the other account. Avoid rotating while a paid
 event is awaiting fulfillment; the previous secret does not preserve the old
-endpoint.
+endpoint. Resend the event to the new endpoint from the Stripe Dashboard
+(**Resend**, up to 15 days after the event) or with
+`stripe events resend <evt> --webhook-endpoint=<new id>` (up to 30 days).
 
 `GET /api/organizations/:organizationId/stripe` is readable by organization
 owners and admins and returns masked status for both modes. Only owners may
@@ -784,6 +794,12 @@ workspace in the inheritance fixture. That release reads only workspace payment
 rows for payment readiness and has no organization webhook route. Coordinate a
 rollback before enabling inherited payments; it does not preserve organization
 webhook fulfillment.
+
+Keep the additive table when rolling back the binary. The older release's
+`/api/health` reports `schemaFingerprintMatch: false` against the new schema.
+The hourly production health workflow fails its health check and sends an SMS
+if the alert gate sees a new failing state, not on every run. Expect the
+mismatch while the older release runs.
 
 ## Workspaces linked to an organization
 

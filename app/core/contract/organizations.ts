@@ -10,10 +10,13 @@ import {
   organizationSecretMaskedSchema,
   organizationSettingsSchema,
   organizationWorkspaceSchema,
+  organizationStripeModeStatusSchema,
   workspaceConfigSourceSchema,
 } from '#core/domain/index.js';
 
 export {
+  organizationStripeConfigureInputSchema,
+  organizationStripeStatusSchema,
   createOrganizationInputSchema,
   organizationAuditEventListQuerySchema,
   organizationLimitsSchema,
@@ -25,6 +28,7 @@ export {
   updateOrganizationInputSchema,
 } from '#core/domain/index.js';
 export type {
+  OrganizationStripeConfigureInput,
   CreateOrganizationInput,
   OrganizationLimits,
   OrganizationMemberInput,
@@ -51,10 +55,16 @@ export const ORGANIZATION_ROUTES = {
   organizationWorkspaceUnlink: { method: 'POST', path: '/api/organizations/:organizationId/workspaces/unlink' },
   organizationWorkspaceSources: { method: 'GET', path: '/api/organizations/:organizationId/workspaces/:tenantId/sources' },
   tenantOrganizationUnlink: { method: 'POST', path: '/api/tenant/organization/unlink' },
+  organizationStripeConfigure: { method: 'POST', path: '/api/organizations/:organizationId/stripe' },
+  organizationStripeStatus: { method: 'GET', path: '/api/organizations/:organizationId/stripe' },
+  organizationStripeRemove: { method: 'DELETE', path: '/api/organizations/:organizationId/stripe/:mode' },
   organizationSecrets: { method: 'GET', path: '/api/organizations/:organizationId/secrets' },
   organizationSecretSet: { method: 'POST', path: '/api/organizations/:organizationId/secrets' },
   organizationSecretDelete: { method: 'DELETE', path: '/api/organizations/:organizationId/secrets/:key' },
 } as const;
+
+export const organizationStripeConfigureOutputSchema = organizationStripeModeStatusSchema;
+export const organizationStripeRemoveOutputSchema = z.object({ removed: z.literal(true) }).strict();
 
 export const organizationListOutputSchema = z.object({ organizations: z.array(organizationMembershipSchema) });
 export const organizationOutputSchema = z.object({

@@ -18,6 +18,7 @@ import { telemetryDeliveryEngagementHidden, telemetryReportsHidden, getTelemetry
 import { registerOperatorTenantRoutes } from './operator-tenant-routes.js';
 import { registerOperatorErasureRoutes } from './operator-erasure-routes.js';
 import { registerOperatorOrganizationRoutes, registerOrganizationRoutes } from './organization-routes.js';
+import { registerOrganizationStripeRoutes } from './organization-stripe-routes.js';
 import { setCookie, deleteCookie } from 'hono/cookie';
 import { adoptStripeSubscriptionRequestSchema } from '#core/contract/index.js';
 import { listStripeSubscriptionsInputSchema, SIMULATED_SHIPPING_DETAILS } from '#core/domain/index.js';
@@ -1456,6 +1457,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerOrderChangeRoutes(app, deps);
   registerShipxRoutes(app, deps);
   registerOrganizationRoutes(app, deps);
+  registerOrganizationStripeRoutes(app, deps);
 
   app.post(API_PATHS.marketingConsentDefinitions, async (c) => {
     if (deps.marketing === undefined) return respond(err(internal('Marketing e-mail is not configured')));

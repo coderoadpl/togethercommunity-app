@@ -8,7 +8,6 @@ import {
   appError,
   buildCouponCreation,
   changeProposalAccessChange,
-  changeProposalDisplayStatus,
   changeProposalKeyState,
   changeProposalRenamesCourseStructure,
   changeProposalStagedFileId,
@@ -21,7 +20,6 @@ import {
   err,
   isChangeProposalReference,
   ok,
-  type ChangeProposal,
   type ChangeProposalAccessLabels,
   type ChangeProposalInput,
   type ChangeProposalOwnerFacts,
@@ -183,8 +181,153 @@ const changeProposalNotApplicableNote = (proposal: { operation: string; target: 
   return proposal.target.kind === expected ? null : foreignTargetKindNote(proposal.operation, expected, proposal.target.kind);
 };
 
+const CHANGE_PROPOSAL_STORED_OPERATION_MAX_LENGTH = 64;
+
+const changeProposalStoredOperationSchema = z.string()
+  .max(CHANGE_PROPOSAL_STORED_OPERATION_MAX_LENGTH)
+  .regex(/^[a-z]+(-[a-z]+)*[.][a-z]+(-[a-z]+)*$/);
+
+const changeProposalStatusSchema = z.enum(['pending', 'applied', 'rejected', 'stale', 'withdrawn', 'failed']);
+
+type ChangeProposalStatus = z.output<typeof changeProposalStatusSchema>;
+
+type ChangeProposalTerminalStatus = Exclude<ChangeProposalStatus, 'pending'>;
+
+const changeProposalDisplayStatusSchema = z.enum([...changeProposalStatusSchema.options, 'expired']);
+
+type ChangeProposalDisplayStatus = z.output<typeof changeProposalDisplayStatusSchema>;
+
+const CHANGE_PROPOSAL_LIMITS = {
+  pendingPerKey: 200,
+  pendingCouponsPerKey: 50,
+  pendingPerWorkspace: 1_000,
+  createdPerKeyPerWindow: 500,
+  creationWindowMs: 24 * 60 * 60 * 1000,
+  effectMaxBytes: 1_280 * 1024,
+  decisionNoteMaxLength: 500,
+  groupTitleMaxLength: 500,
+  eventNoteMaxLength: 500,
+  keyNameMaxLength: 120,
+  identifierMaxLength: 200,
+  failureCodeMaxLength: 64,
+  failureMessageMaxLength: 2_000,
+} as const;
+
+type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
+const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() => z.union([
+  z.string(),
+  z.number().finite(),
+  z.boolean(),
+  z.null(),
+  z.array(jsonValueSchema),
+  z.record(z.string(), jsonValueSchema),
+]));
+
+const changeProposalInputSchema = z.record(z.string(), jsonValueSchema);
+
+const changeProposalFieldChangeSchema = z.object({ before: jsonValueSchema, after: jsonValueSchema }).strict();
+
+const changeProposalDeltaChangeSchema = z.object({ delta: z.number().int() }).strict();
+
+const changeProposalEffectSchema = z.record(
+  z.string().min(1),
+  z.union([changeProposalFieldChangeSchema, changeProposalDeltaChangeSchema]),
+);
+
+const changeProposalTimestampSchema = z.string().datetime({ precision: 3 });
+
+const changeProposalIdentifierSchema = z.string().min(1).max(CHANGE_PROPOSAL_LIMITS.identifierMaxLength);
+
+const changeProposalStoredTargetSchema = z.object({
+  kind: z.string().min(1),
+  id: changeProposalIdentifierSchema.nullable(),
+}).strict();
+
+const changeProposalRowShape = {
+  id: changeProposalIdentifierSchema,
+  tenantId: z.string().min(1),
+  groupId: changeProposalIdentifierSchema.nullable(),
+  groupPosition: z.number().int().min(1).nullable(),
+  operation: changeProposalStoredOperationSchema,
+  input: changeProposalInputSchema,
+  effect: changeProposalEffectSchema,
+  target: changeProposalStoredTargetSchema,
+  status: changeProposalStatusSchema,
+  proposedByKeyId: changeProposalIdentifierSchema,
+  proposedByKeyName: z.string().min(1).max(CHANGE_PROPOSAL_LIMITS.keyNameMaxLength),
+  proposedByIssuerUserId: z.string().min(1),
+  createdAt: changeProposalTimestampSchema,
+  expiresAt: changeProposalTimestampSchema,
+  decidedByUserId: z.string().min(1).nullable(),
+  decidedAt: changeProposalTimestampSchema.nullable(),
+  decisionNote: z.string().max(CHANGE_PROPOSAL_LIMITS.decisionNoteMaxLength).nullable(),
+  appliedResourceId: changeProposalIdentifierSchema.nullable(),
+  failureCode: z.string().min(1).max(CHANGE_PROPOSAL_LIMITS.failureCodeMaxLength).nullable(),
+  failureMessage: z.string().max(CHANGE_PROPOSAL_LIMITS.failureMessageMaxLength).nullable(),
+};
+
+const groupPositionNeedsGroup = (proposal: { groupId: string | null; groupPosition: number | null }, context: z.RefinementCtx): void => {
+  if ((proposal.groupId === null) !== (proposal.groupPosition === null)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['groupPosition'], message: 'A group position needs a group and a group needs a position' });
+  }
+};
+
+const storedChangeProposalSchema = z.object(changeProposalRowShape).strict().superRefine(groupPositionNeedsGroup);
+
+type ChangeProposal = z.output<typeof storedChangeProposalSchema>;
+
 const changeProposalExpired = (proposal: Pick<ChangeProposal, 'status' | 'expiresAt'>, now: string): boolean =>
   proposal.status === 'pending' && Date.parse(proposal.expiresAt) <= Date.parse(now);
+
+const changeProposalDisplayStatus = (
+  proposal: Pick<ChangeProposal, 'status' | 'expiresAt'>,
+  now: string,
+): ChangeProposalDisplayStatus => changeProposalExpired(proposal, now) ? 'expired' : proposal.status;
+
+interface IdGenerator {
+  nextId(): string;
+}
+
+interface Clock {
+  nowIso(): string;
+}
+
+interface ChangeProposalEventDraft {
+  id: string;
+  actorUserId: string | null;
+  apiKeyId: string | null;
+  note: string | null;
+  at: string;
+}
+
+interface ChangeProposalTransition {
+  status: ChangeProposalTerminalStatus;
+  decidedByUserId: string | null;
+  decidedAt: string;
+  decisionNote: string | null;
+  appliedResourceId: string | null;
+  failureCode: string | null;
+  failureMessage: string | null;
+  event: ChangeProposalEventDraft;
+}
+
+type ChangeProposalDecision =
+  | { kind: 'move'; at: string; transition: ChangeProposalTransition }
+  | { kind: 'record_expiry'; at: string; event: ChangeProposalEventDraft }
+  | { kind: 'refuse'; at: string };
+
+const decideSingleProposal = (
+  locked: ChangeProposal,
+  deps: { ids: IdGenerator; clock: Clock },
+  actor: { actorUserId: string | null; apiKeyId: string | null },
+  transition: (at: string) => ChangeProposalTransition,
+): ChangeProposalDecision => {
+  const at = deps.clock.nowIso();
+  if (locked.status !== 'pending' || locked.groupId !== null) return { kind: 'refuse', at };
+  if (changeProposalExpired(locked, at)) return { kind: 'record_expiry', at, event: { id: deps.ids.nextId(), ...actor, note: null, at } };
+  return { kind: 'move', at, transition: transition(at) };
+};
 
 const CHANGE_PROPOSAL_RUN_STALE = appError('conflict', 'The change can no longer be made as proposed');
 
@@ -361,7 +504,7 @@ const identity: Identity = {
 };
 
 const proposeKey: ShopManagementKey = {
-  id: KEY_ID, tenantId: TENANT, name: 'Coupon agent', keyHash: `hash-${KEY_ID}`, scopes: ['shop:coupons:read', 'shop:coupons:write'], mode: 'propose',
+  id: KEY_ID, tenantId: TENANT, name: 'Coupon agent', keyHash: `hash-${KEY_ID}`, scopes: ['shop:catalog:read', 'shop:coupons:read', 'shop:coupons:write'], mode: 'propose',
   issuedByUserId: 'user-issuer', createdAt: '2026-02-25T00:00:00.000Z', expiresAt: '2026-03-20T00:00:00.000Z', revokedAt: null,
 };
 
@@ -403,24 +546,61 @@ const thisBranch = async () => {
     ids: { nextId: () => `generated-${String(++sequence)}` },
     clock: { nowIso: () => NOW },
   };
-  const submitted = await submitChangeProposal(keyCtx, { operation: 'coupon.archive', input: { couponId: coupon.id } }, deps);
-  if (!submitted.ok) throw new Error(submitted.error.message);
-  const row = store.proposals.find((proposal) => proposal.id === submitted.value.id);
-  if (row === undefined) throw new Error('missing proposal');
-  expect(state.coupons.map(({ tenantId, id, status }) => ({ tenantId, id, status }))).toEqual([{ tenantId: TENANT, id: coupon.id, status: 'active' }]);
-  return { row: structuredClone(row), deps, state };
+  const stored = async (request: Parameters<typeof submitChangeProposal>[1]): Promise<ChangeProposal> => {
+    const submitted = await submitChangeProposal(keyCtx, request, deps);
+    if (!submitted.ok) throw new Error(submitted.error.message);
+    return storedChangeProposalSchema.parse(JSON.parse(JSON.stringify(store.proposals.find((proposal) => proposal.id === submitted.value.id))));
+  };
+  const creation = await stored({ operation: 'coupon.create', input: { code: 'autumn20', kind: 'percent', value: 20, scope: { kind: 'all' }, appliesTo: 'one_time' } });
+  const row = await stored({ operation: 'coupon.archive', input: { couponId: coupon.id } });
+  expect(couponsOf(state)).toEqual([{ tenantId: TENANT, id: coupon.id, status: 'active' }]);
+  return { creation, row, deps, state };
 };
+
+const couponsOf = (state: ReturnType<typeof emptyCatalogState>) => state.coupons.map(({ tenantId, id, status }) => ({ tenantId, id, status }));
+
+const couponEventsOf = (state: ReturnType<typeof emptyCatalogState>) => state.couponEvents.map(({ couponId, type }) => ({ couponId, type }));
+
+const terminal = (status: 'rejected' | 'withdrawn', actor: { actorUserId: string | null; apiKeyId: string | null }) => (at: string): ChangeProposalTransition => ({
+  status,
+  decidedByUserId: actor.actorUserId,
+  decidedAt: at,
+  decisionNote: null,
+  appliedResourceId: null,
+  failureCode: null,
+  failureMessage: null,
+  event: { id: 'event', ...actor, note: null, at },
+});
 
 const recording = <T extends object>(target: T, reached: string[]): T =>
   new Proxy(target, { get: (object, property, receiver) => { reached.push(String(property)); return Reflect.get(object, property, receiver); } });
 
 describe('build cae873d9 beside a pending coupon archive proposal', () => {
-  it('knows coupon creation but not the archive, and gives the archive proposal the note naming its operation', async () => {
-    const { row } = await thisBranch();
-    expect(registeredChangeProposalOperation('coupon.create')).toBe('coupon.create');
-    expect(row).toMatchObject({ tenantId: TENANT, operation: 'coupon.archive', target: { kind: 'coupon', id: coupon.id }, status: 'pending' });
+  it('reads the archive row with the copied reader beside a coupon creation, knows the creation but not the archive, and gives the archive the note naming its operation', async () => {
+    const { creation, row } = await thisBranch();
+    expect([creation, row].map((proposal) => ({
+      operation: proposal.operation, target: proposal.target, groupId: proposal.groupId,
+      status: changeProposalDisplayStatusSchema.parse(changeProposalDisplayStatus(proposal, NOW)),
+    }))).toEqual([
+      { operation: 'coupon.create', target: { kind: 'coupon', id: null }, groupId: null, status: 'pending' },
+      { operation: 'coupon.archive', target: { kind: 'coupon', id: coupon.id }, groupId: null, status: 'pending' },
+    ]);
+    expect(row.tenantId).toBe(TENANT);
+    expect(registeredChangeProposalOperation(creation.operation)).toBe('coupon.create');
+    expect(changeProposalNotApplicableNote(creation)).toBeNull();
     expect(registeredChangeProposalOperation(row.operation)).toBeNull();
     expect(changeProposalNotApplicableNote(row)).toBe(ARCHIVE_NOTE);
+  });
+
+  it('moves the pending archive with the copied single decision, rejected by the owner or withdrawn by its key, the coupon untouched', async () => {
+    const { row, state } = await thisBranch();
+    const deps = { ids: { nextId: () => 'event-id' }, clock: { nowIso: () => NOW } };
+    for (const [status, actor] of [['rejected', { actorUserId: 'user-owner', apiKeyId: null }], ['withdrawn', { actorUserId: null, apiKeyId: KEY_ID }]] as const) {
+      const decision = decideSingleProposal(row, deps, actor, terminal(status, actor));
+      expect(decision).toEqual({ kind: 'move', at: NOW, transition: terminal(status, actor)(NOW) });
+    }
+    expect(couponsOf(state)).toEqual([{ tenantId: TENANT, id: coupon.id, status: 'active' }]);
+    expect(couponEventsOf(state)).toEqual([{ couponId: coupon.id, type: 'created' }]);
   });
 
   it('closes its approval as stale with that note through the copied outcome, reaching nothing of the transaction scope, the coupon still active', async () => {
@@ -430,19 +610,21 @@ describe('build cae873d9 beside a pending coupon archive proposal', () => {
 
     expect(outcome).toEqual({ ok: true, value: { status: 'stale', note: ARCHIVE_NOTE, at: NOW } });
     expect(reached).toEqual([]);
-    expect(state.coupons.map(({ tenantId, id, status }) => ({ tenantId, id, status }))).toEqual([{ tenantId: TENANT, id: coupon.id, status: 'active' }]);
-    expect(state.couponEvents.map(({ couponId, type }) => ({ couponId, type }))).toEqual([{ couponId: coupon.id, type: 'created' }]);
+    expect(couponsOf(state)).toEqual([{ tenantId: TENANT, id: coupon.id, status: 'active' }]);
+    expect(couponEventsOf(state)).toEqual([{ couponId: coupon.id, type: 'created' }]);
   });
 
-  it('lists it for the owner as pending with the copied projection: the stored operation, coupon id and change, no label, price or product list', async () => {
-    const { row } = await thisBranch();
+  it('lists it for the owner as pending beside the coupon creation with the copied projection: the stored operation, coupon id and change, no label, price or product list', async () => {
+    const { creation, row } = await thisBranch();
     const person = (userId: string | null): ChangeProposalPersonFacts => userId === 'user-issuer'
       ? { email: 'issuer@example.test', verifiedOwner: true, formerTeamMember: false }
       : { email: null, verifiedOwner: false, formerTeamMember: true };
-    const { requests, factsOf } = ownerFactsOf([row], { keys: [proposeKey], groups: [], person }, NOW);
-    const view = toChangeProposalOwnerView(row, factsOf(row), NOW);
+    const { requests, factsOf } = ownerFactsOf([creation, row], { keys: [proposeKey], groups: [], person }, NOW);
+    const [created, view] = [creation, row].map((proposal) => toChangeProposalOwnerView(proposal, factsOf(proposal), NOW));
+    if (created === undefined || view === undefined) throw new Error('missing view');
 
     expect(requests.size).toBe(0);
+    expect(created).toMatchObject({ operation: 'coupon.create', target: { kind: 'coupon', id: null }, status: 'pending', scopeProducts: [] });
     expect(view).toMatchObject({
       operation: 'coupon.archive', target: { kind: 'coupon', id: coupon.id }, input: { couponId: coupon.id }, effect: row.effect,
       status: 'pending', targetLabel: null, targetPrice: null, groupId: null, decidedByUserId: null,

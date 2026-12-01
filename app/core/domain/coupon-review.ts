@@ -20,6 +20,7 @@ export type CouponReviewSentence =
   | { kind: 'scope-products'; products: CouponScopeProduct[] }
   | { kind: 'total-limit'; count: number | null }
   | { kind: 'buyer-limit'; count: number | null }
+  | { kind: 'buyer-limit-email' }
   | { kind: 'uses-kept' }
   | { kind: 'renewals-not-counted' }
   | { kind: 'window'; startsAt: string | null; endsAt: string | null }
@@ -171,6 +172,7 @@ const limitSentences = (effect: CouponCreateEffect): CouponReviewSentence[] => {
   return [
     { kind: 'total-limit', count: effect.maxRedemptions?.after ?? null },
     { kind: 'buyer-limit', count: effect.maxRedemptionsPerMember?.after ?? null },
+    ...(effect.maxRedemptionsPerMember === undefined ? [] : [{ kind: 'buyer-limit-email' as const }]),
     ...(limited ? [{ kind: 'uses-kept' as const }] : []),
     ...(renewals ? [{ kind: 'renewals-not-counted' as const }] : []),
   ];

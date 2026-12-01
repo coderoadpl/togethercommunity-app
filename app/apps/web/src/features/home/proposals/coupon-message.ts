@@ -56,6 +56,8 @@ export const couponMessage = (t: Translations, format: CouponFormat, sentence: C
       return plain(sentence.count === null ? t.couponNoTotalLimit : t.couponTotalLimit({ count: sentence.count }));
     case 'buyer-limit':
       return plain(sentence.count === null ? t.couponNoBuyerLimit : t.couponBuyerLimit({ count: sentence.count }));
+    case 'buyer-limit-email':
+      return plain(t.couponBuyerLimitEmail);
     case 'uses-kept':
       return plain(t.couponUsesKept);
     case 'renewals-not-counted':

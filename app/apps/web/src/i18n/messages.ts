@@ -935,6 +935,7 @@ export interface Messages {
     couponTotalLimit: (params: { count: number }) => string;
     couponNoTotalLimit: string;
     couponBuyerLimit: (params: { count: number }) => string;
+    couponBuyerLimitEmail: string;
     couponNoBuyerLimit: string;
     couponUsesKept: string;
     couponRenewalsNotCounted: string;

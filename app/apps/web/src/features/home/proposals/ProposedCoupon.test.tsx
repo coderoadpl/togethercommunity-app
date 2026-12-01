@@ -60,7 +60,7 @@ describe('a proposed coupon on the card', () => {
     expect(kindsIn(container, 'proposal-coupon')).toEqual([
       'free-amount', 'free-shipped',
       'coupon-created', 'amount-off', 'products-total', 'purchase-kinds', 'subscription-invoices', 'subscription-created', 'scope-products', 'coupon-where', 'window',
-      'total-limit', 'buyer-limit', 'uses-kept', 'renewals-not-counted', 'page-opened',
+      'total-limit', 'buyer-limit', 'buyer-limit-email', 'uses-kept', 'renewals-not-counted', 'page-opened',
     ]);
     expect(sentence('page-opened')).toBe(en.changeProposals.couponPageOpenedLimit);
     expect(sentence('scope-products')).toBe('It works only on orders whose products are all among these 2 products (names as they are now): '
@@ -68,6 +68,7 @@ describe('a proposed coupon on the card', () => {
     expect(sentence('subscription-invoices')).toBe(en.changeProposals.couponEveryInvoice);
     expect(sentence('amount-off')).toMatch(/^The discount is PLN\s?50\.00, or the products' total when that is lower; it applies only to prices in PLN\.$/u);
     expect(sentence('buyer-limit')).toBe(en.changeProposals.couponBuyerLimit({ count: 1 }));
+    expect(sentence('buyer-limit-email')).toBe(en.changeProposals.couponBuyerLimitEmail);
     const titles = within(screen.getByTestId('proposal-coupon-scope-products')).getAllByText('Glazed bowl');
     expect(titles.map((element) => element.tagName)).toEqual(['BDI', 'BDI']);
   });
@@ -85,7 +86,7 @@ describe('a proposed coupon on the card', () => {
     renderCard(windowCouponProposal, false);
     expect(normalized(screen.getByTestId('proposal-coupon').firstElementChild?.textContent ?? null)).toBe(en.changeProposals.courseReachStated);
     expect(sentence('window')).toMatch(/^New checkouts accept the code from .*08:00.*UTC.*, or from approval if that is later, until .*22:00.*UTC.*\.$/u);
-    expect(sentence('page-opened')).toMatch(/^A payment page opened before .*22:00.*UTC.* and before a limit is reached can still be paid with the discount\.$/u);
+    expect(sentence('page-opened')).toMatch(/^A payment page opened before .*22:00.*UTC.* and before a limit is reached can still be paid with the discount; if the limit is reached in the meantime, that order records no use\.$/u);
     expect(sentence('never-works')).toMatch(/22:00.*UTC/u);
     expect(sentence('total-limit')).toBe(en.changeProposals.couponTotalLimit({ count: 22 }));
   });

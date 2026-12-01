@@ -1140,12 +1140,13 @@ export const en: Messages = {
     couponScopeProduct: ({ title, id }) => format('“{title}” (id {id})', { title, id }),
     couponScopeProductGone: ({ id }) => format('a product that no longer exists (id {id})', { id }),
     couponTotalLimit: ({ count }) => format(count === 1
-      ? 'New checkouts are refused the code once 1 use is recorded.'
-      : 'New checkouts are refused the code once {count} uses are recorded.', { count }),
+      ? 'Once 1 use is recorded, new checkouts no longer accept the code.'
+      : 'Once {count} uses are recorded, new checkouts no longer accept the code.', { count }),
     couponNoTotalLimit: 'No total limit.',
     couponBuyerLimit: ({ count }) => format(count === 1
-      ? 'New checkouts with an email address are refused the code once 1 use with that address is recorded; the buyer gives the email before the code is accepted.'
-      : 'New checkouts with an email address are refused the code once {count} uses with that address are recorded; the buyer gives the email before the code is accepted.', { count }),
+      ? 'Once 1 use with one email address is recorded, new checkouts with that address no longer accept the code; the buyer enters the email before the code is accepted.'
+      : 'Once {count} uses with one email address are recorded, new checkouts with that address no longer accept the code; the buyer enters the email before the code is accepted.', { count }),
+    couponBuyerLimitEmail: 'This limit follows the email address: a buyer who gives another address gets the discount again.',
     couponNoBuyerLimit: 'No limit per buyer.',
     couponUsesKept: 'A refund does not give a use back.',
     couponRenewalsNotCounted: 'Renewals keep the discount and are not counted against the limits.',
@@ -1156,8 +1157,8 @@ export const en: Messages = {
         : format('New checkouts accept the code from {start}, or from approval if that is later, until {end}.', { start, end });
     },
     couponPageOpened: ({ end }) => format('A payment page opened before {end} can still be paid with the discount.', { end }),
-    couponPageOpenedLimit: 'A payment page opened before a limit is reached can still be paid with the discount.',
-    couponPageOpenedEndAndLimit: ({ end }) => format('A payment page opened before {end} and before a limit is reached can still be paid with the discount.', { end }),
+    couponPageOpenedLimit: 'A payment page opened before a limit is reached can still be paid with the discount; if the limit is reached in the meantime, that order records no use.',
+    couponPageOpenedEndAndLimit: ({ end }) => format('A payment page opened before {end} and before a limit is reached can still be paid with the discount; if the limit is reached in the meantime, that order records no use.', { end }),
     couponNeverWorks: ({ end }) => format('If this is approved at or after {end}, the code never works.', { end }),
     couponFreeFull: 'At 100% off, an otherwise eligible one-time order without shipping can be completed without payment.',
     couponFreeAmount: ({ amount }) => format('An order whose products\' total is {amount} or less is fully discounted: an otherwise eligible one-time order without shipping can then be completed without payment.', { amount }),

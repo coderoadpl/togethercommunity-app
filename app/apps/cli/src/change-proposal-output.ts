@@ -470,6 +470,8 @@ export const couponCliFormat = {
 
 const FREE_ORDER = 'an otherwise eligible one-time order without shipping can then be completed without payment.';
 
+const LIMIT_REACHED_NO_USE = 'if the limit is reached in the meantime, that order records no use.';
+
 const couponProductText = (product: CouponScopeProduct): string =>
   product.title === null ? `a product that no longer exists (id ${terminalSafeText(product.id)})` : `${quoted(product.title)} (id ${terminalSafeText(product.id)})`;
 
@@ -510,13 +512,13 @@ export const couponSentenceText = (sentence: CouponReviewSentence): string => {
         : `It works only on orders whose products are all among these ${String(sentence.products.length)} products (names as they are now): ${products}.`;
     }
     case 'total-limit':
-      return sentence.count === null ? 'No total limit.' : `New checkouts are refused the code once ${String(sentence.count)} ${plural(sentence.count, 'use is', 'uses are')} recorded.`;
+      return sentence.count === null ? 'No total limit.' : `Once ${String(sentence.count)} ${plural(sentence.count, 'use is', 'uses are')} recorded, new checkouts no longer accept the code.`;
     case 'buyer-limit':
       return sentence.count === null
         ? 'No limit per buyer.'
-        : sentence.count === 1
-          ? 'New checkouts with an email address are refused the code once 1 use with that address is recorded; the buyer gives the email before the code is accepted.'
-          : `New checkouts with an email address are refused the code once ${String(sentence.count)} uses with that address are recorded; the buyer gives the email before the code is accepted.`;
+        : `Once ${String(sentence.count)} ${plural(sentence.count, 'use with one email address is', 'uses with one email address are')} recorded, new checkouts with that address no longer accept the code; the buyer enters the email before the code is accepted.`;
+    case 'buyer-limit-email':
+      return 'This limit follows the email address: a buyer who gives another address gets the discount again.';
     case 'uses-kept':
       return 'A refund does not give a use back.';
     case 'renewals-not-counted':
@@ -524,9 +526,9 @@ export const couponSentenceText = (sentence: CouponReviewSentence): string => {
     case 'window':
       return couponWindowText(sentence.startsAt, sentence.endsAt);
     case 'page-opened':
-      if (sentence.endsAt === null) return 'A payment page opened before a limit is reached can still be paid with the discount.';
+      if (sentence.endsAt === null) return `A payment page opened before a limit is reached can still be paid with the discount; ${LIMIT_REACHED_NO_USE}`;
       return sentence.limited
-        ? `A payment page opened before ${couponInstantText(sentence.endsAt)} and before a limit is reached can still be paid with the discount.`
+        ? `A payment page opened before ${couponInstantText(sentence.endsAt)} and before a limit is reached can still be paid with the discount; ${LIMIT_REACHED_NO_USE}`
         : `A payment page opened before ${couponInstantText(sentence.endsAt)} can still be paid with the discount.`;
     case 'never-works':
       return `If this is approved at or after ${couponInstantText(sentence.endsAt)}, the code never works.`;

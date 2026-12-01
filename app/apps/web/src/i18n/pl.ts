@@ -1189,6 +1189,7 @@ export const pl: Messages = {
     couponTotalLimit: ({ count }) => format('Gdy liczba zapisanych użyć osiągnie {count}, nowe zamówienia nie przyjmą już kodu.', { count }),
     couponNoTotalLimit: 'Bez limitu łącznego.',
     couponBuyerLimit: ({ count }) => format('Gdy liczba zapisanych użyć z jednego adresu e-mail osiągnie {count}, nowe zamówienia z tego adresu nie przyjmą już kodu; e-mail podaje się, zanim kod zostanie przyjęty.', { count }),
+    couponBuyerLimitEmail: 'Ten limit dotyczy adresu e-mail: osoba, która poda inny adres, dostanie rabat ponownie.',
     couponNoBuyerLimit: 'Bez limitu na osobę kupującą.',
     couponUsesKept: 'Zwrot pieniędzy nie przywraca użycia.',
     couponRenewalsNotCounted: 'Odnowienia subskrypcji zachowują rabat i nie liczą się do limitów.',
@@ -1199,8 +1200,8 @@ export const pl: Messages = {
         : format('Nowe zamówienia przyjmują kod od {start} (albo od zatwierdzenia, jeśli nastąpi później) do {end}.', { start, end });
     },
     couponPageOpened: ({ end }) => format('Stronę płatności otwartą przed {end} można jeszcze opłacić z rabatem.', { end }),
-    couponPageOpenedLimit: 'Stronę płatności otwartą przed osiągnięciem limitu można jeszcze opłacić z rabatem.',
-    couponPageOpenedEndAndLimit: ({ end }) => format('Stronę płatności otwartą przed {end} i przed osiągnięciem limitu można jeszcze opłacić z rabatem.', { end }),
+    couponPageOpenedLimit: 'Stronę płatności otwartą przed osiągnięciem limitu można jeszcze opłacić z rabatem; jeśli w międzyczasie limit zostanie osiągnięty, takie zamówienie nie zapisze użycia.',
+    couponPageOpenedEndAndLimit: ({ end }) => format('Stronę płatności otwartą przed {end} i przed osiągnięciem limitu można jeszcze opłacić z rabatem; jeśli w międzyczasie limit zostanie osiągnięty, takie zamówienie nie zapisze użycia.', { end }),
     couponNeverWorks: ({ end }) => format('Jeśli zmiana zostanie zatwierdzona {end} lub później, kod nigdy nie zadziała.', { end }),
     couponFreeFull: 'Przy rabacie 100% zamówienie jednorazowe bez wysyłki, które spełnia pozostałe warunki, można złożyć bez płacenia.',
     couponFreeAmount: ({ amount }) => format('Zamówienie, w którym suma produktów wynosi {amount} lub mniej, dostaje pełny rabat: zamówienie jednorazowe bez wysyłki, które spełnia pozostałe warunki, można wtedy złożyć bez płacenia.', { amount }),

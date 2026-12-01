@@ -539,9 +539,10 @@ describe('changeProposalCouponLines', () => {
         '  New checkouts accept the code from approval until 2030-01-31 22:00 UTC.',
         '  If this is approved at or after 2030-01-31 22:00 UTC, the code never works.',
         '  No total limit.',
-        '  New checkouts with an email address are refused the code once 1 use with that address is recorded; the buyer gives the email before the code is accepted.',
+        '  Once 1 use with one email address is recorded, new checkouts with that address no longer accept the code; the buyer enters the email before the code is accepted.',
+        '  This limit follows the email address: a buyer who gives another address gets the discount again.',
         '  A refund does not give a use back.',
-        '  A payment page opened before 2030-01-31 22:00 UTC and before a limit is reached can still be paid with the discount.',
+        '  A payment page opened before 2030-01-31 22:00 UTC and before a limit is reached can still be paid with the discount; if the limit is reached in the meantime, that order records no use.',
       ],
       rest: {},
     });

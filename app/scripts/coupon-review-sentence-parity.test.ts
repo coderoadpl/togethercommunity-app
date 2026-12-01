@@ -32,6 +32,7 @@ const FIXTURES: SentenceFixtures = {
   ],
   'total-limit': [{ kind: 'total-limit', count: null }, { kind: 'total-limit', count: 1 }, { kind: 'total-limit', count: 22 }],
   'buyer-limit': [{ kind: 'buyer-limit', count: null }, { kind: 'buyer-limit', count: 1 }, { kind: 'buyer-limit', count: 5 }],
+  'buyer-limit-email': [{ kind: 'buyer-limit-email' }],
   'uses-kept': [{ kind: 'uses-kept' }],
   'renewals-not-counted': [{ kind: 'renewals-not-counted' }],
   window: [

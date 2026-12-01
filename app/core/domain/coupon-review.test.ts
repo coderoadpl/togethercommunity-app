@@ -77,6 +77,7 @@ describe('the sentences of a proposed coupon', () => {
       { kind: 'never-works', endsAt: '2030-02-01T00:00:00.000Z' },
       { kind: 'total-limit', count: 10 },
       { kind: 'buyer-limit', count: 1 },
+      { kind: 'buyer-limit-email' },
       { kind: 'uses-kept' },
       { kind: 'renewals-not-counted' },
       { kind: 'page-opened', endsAt: '2030-02-01T00:00:00.000Z', limited: true },
@@ -122,10 +123,11 @@ describe('the sentences of a proposed coupon', () => {
 
   it('reads a start without an end and a single limit, with one open-page sentence for the limit', () => {
     const sentences = couponReviewSentences(stored({ ...PERCENT, startsAt: '2030-01-01T00:00:00.000Z', maxRedemptionsPerMember: 2 }));
-    expect(sentences?.slice(-5)).toEqual([
+    expect(sentences?.slice(-6)).toEqual([
       { kind: 'window', startsAt: '2030-01-01T00:00:00.000Z', endsAt: null },
       { kind: 'total-limit', count: null },
       { kind: 'buyer-limit', count: 2 },
+      { kind: 'buyer-limit-email' },
       { kind: 'uses-kept' },
       { kind: 'page-opened', endsAt: null, limited: true },
     ]);
@@ -152,6 +154,13 @@ describe('the sentences of a proposed coupon', () => {
     ['first invoice with a limit', { appliesTo: 'both' as const, maxRedemptions: 5 }, false],
   ])('says renewals are not counted only for %s', (_label, change, said) => {
     expect(kinds({ ...PERCENT, ...change })?.includes('renewals-not-counted')).toBe(said);
+  });
+
+  it.each([
+    ['a per-buyer limit', { maxRedemptionsPerMember: 2 }, ['buyer-limit', 'buyer-limit-email']],
+    ['only a total limit', { maxRedemptions: 5 }, ['buyer-limit']],
+  ])('follows the buyer limit with the email-address sentence only for %s', (_label, change, expected) => {
+    expect(kinds({ ...PERCENT, ...change })?.filter((kind) => kind.startsWith('buyer-limit'))).toEqual(expected);
   });
 
   it('shows hidden characters of the product ids and the live titles', () => {

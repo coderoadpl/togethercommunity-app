@@ -31,8 +31,8 @@ describe('the coupon sentences', () => {
     expect(english({ kind: 'window', startsAt: 'S', endsAt: null })).toBe('New checkouts accept the code from <S>, or from approval if that is later, with no end date.');
     expect(english({ kind: 'window', startsAt: 'S', endsAt: 'E' })).toBe('New checkouts accept the code from <S>, or from approval if that is later, until <E>.');
     expect(english({ kind: 'page-opened', endsAt: 'E', limited: false })).toBe('A payment page opened before <E> can still be paid with the discount.');
-    expect(english({ kind: 'page-opened', endsAt: 'E', limited: true })).toBe('A payment page opened before <E> and before a limit is reached can still be paid with the discount.');
-    expect(english({ kind: 'page-opened', endsAt: null, limited: true })).toBe('A payment page opened before a limit is reached can still be paid with the discount.');
+    expect(english({ kind: 'page-opened', endsAt: 'E', limited: true })).toBe('A payment page opened before <E> and before a limit is reached can still be paid with the discount; if the limit is reached in the meantime, that order records no use.');
+    expect(english({ kind: 'page-opened', endsAt: null, limited: true })).toBe('A payment page opened before a limit is reached can still be paid with the discount; if the limit is reached in the meantime, that order records no use.');
     expect(english({ kind: 'coupon-where', salesLink: false })).toBe('It works when a buyer enters it at checkout. It changes no listed price and is shown on no page by itself.');
     expect(english({ kind: 'renewals-not-counted' })).toBe('Renewals keep the discount and are not counted against the limits.');
     expect(english({ kind: 'never-works', endsAt: 'E' })).toBe('If this is approved at or after <E>, the code never works.');
@@ -55,10 +55,11 @@ describe('the coupon sentences', () => {
   });
 
   it('counts uses, buyers and products in the singular and the plural', () => {
-    expect(english({ kind: 'total-limit', count: 1 })).toBe('New checkouts are refused the code once 1 use is recorded.');
-    expect(english({ kind: 'total-limit', count: 22 })).toBe('New checkouts are refused the code once 22 uses are recorded.');
-    expect(english({ kind: 'buyer-limit', count: 1 })).toBe('New checkouts with an email address are refused the code once 1 use with that address is recorded; the buyer gives the email before the code is accepted.');
-    expect(english({ kind: 'buyer-limit', count: 5 })).toBe('New checkouts with an email address are refused the code once 5 uses with that address are recorded; the buyer gives the email before the code is accepted.');
+    expect(english({ kind: 'total-limit', count: 1 })).toBe('Once 1 use is recorded, new checkouts no longer accept the code.');
+    expect(english({ kind: 'total-limit', count: 22 })).toBe('Once 22 uses are recorded, new checkouts no longer accept the code.');
+    expect(english({ kind: 'buyer-limit', count: 1 })).toBe('Once 1 use with one email address is recorded, new checkouts with that address no longer accept the code; the buyer enters the email before the code is accepted.');
+    expect(english({ kind: 'buyer-limit', count: 5 })).toBe('Once 5 uses with one email address are recorded, new checkouts with that address no longer accept the code; the buyer enters the email before the code is accepted.');
+    expect(english({ kind: 'buyer-limit-email' })).toBe('This limit follows the email address: a buyer who gives another address gets the discount again.');
     expect(english({ kind: 'total-limit', count: null })).toBe('No total limit.');
     expect(english({ kind: 'buyer-limit', count: null })).toBe('No limit per buyer.');
   });
@@ -83,6 +84,7 @@ describe('the coupon sentences', () => {
     expect(polishRaw({ kind: 'page-opened', endsAt: 'END', limited: false })).toMatch(claims.pageOpened);
     expect(polishRaw({ kind: 'page-opened', endsAt: null, limited: true })).toMatch(claims.pageOpenedLimit);
     expect(polishRaw({ kind: 'page-opened', endsAt: 'END', limited: true })).toMatch(claims.pageOpenedEndAndLimit);
+    expect(polish({ kind: 'buyer-limit-email' })).toMatch(claims.buyerLimitEmail);
     expect(polish({ kind: 'renewals-not-counted' })).toMatch(claims.renewalsNotCounted);
     expect(polishRaw({ kind: 'never-works', endsAt: 'END' })).toMatch(claims.neverWorks);
     expect(polishRaw({ kind: 'window', startsAt: 'START', endsAt: 'END' })).toMatch(claims.windowFromApproval);

@@ -249,6 +249,7 @@ describe('shop management route registration', () => {
     const writePaths: readonly string[] = [
       SHOP_COURSE_ROUTES.createCourse.path, SHOP_COURSE_ROUTES.renameCourse.path, SHOP_COURSE_ROUTES.updateCourse.path,
       SHOP_COURSE_ROUTES.archiveCourse.path, SHOP_COURSE_ROUTES.restoreCourse.path, SHOP_COURSE_ROUTES.createLesson.path, SHOP_COURSE_ROUTES.createModule.path,
+      SHOP_COURSE_ROUTES.setLessonContent.path,
       SHOP_COUPON_ROUTES.createCoupon.path,
     ];
     const routes = realApp.routes.filter((route) => route.method === 'POST' && writePaths.includes(route.path));
@@ -309,6 +310,7 @@ describe('shop management key authentication over HTTP', () => {
       SHOP_COURSE_ROUTES.createCourse.path, SHOP_COURSE_ROUTES.renameCourse.path.replace(':id', 'course-1'),
       SHOP_COURSE_ROUTES.updateCourse.path.replace(':id', 'course-1'), SHOP_COURSE_ROUTES.archiveCourse.path.replace(':id', 'course-1'),
       SHOP_COURSE_ROUTES.restoreCourse.path.replace(':id', 'course-1'), SHOP_COURSE_ROUTES.createLesson.path, SHOP_COURSE_ROUTES.createModule.path,
+      SHOP_COURSE_ROUTES.setLessonContent.path.replace(':id', 'lesson-1'),
     ]) {
       const response = await realApp.request(`${baseUrl}${path}`, {
         method: 'POST', headers: { host: acmeHost, 'x-api-key': 'shop-all-secret', 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Taken' }),

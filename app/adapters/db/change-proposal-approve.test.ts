@@ -1822,6 +1822,52 @@ describe('approving course reach proposals over the database', () => {
       expect(await versionsOf(lessonId)).toEqual([]);
     }, 30_000);
 
+    it('reads as reach only the public courses not archived that place the lesson through a module of the workspace, in id order', async () => {
+      const lessonId = `content-reach-${String(++sequence)}`;
+      await database.db.insert(courseLessons).values([
+        { id: lessonId, tenantId: TENANT, name: 'Reach', contents: sql`${JSON.stringify(STORED)}::jsonb`, createdAt: NOW },
+        { id: lessonId, tenantId: OTHER, name: 'Reach elsewhere', createdAt: NOW },
+      ]);
+      const course = (suffix: string, values: { publiclyVisible: boolean; archivedAt?: string; tenantId?: string }) => ({
+        id: `${lessonId}-${suffix}`, tenantId: values.tenantId ?? TENANT, name: suffix, description: '',
+        publiclyVisible: values.publiclyVisible, archivedAt: values.archivedAt ?? null, createdAt: NOW,
+      });
+      await database.db.insert(courses).values([
+        course('b-public', { publiclyVisible: true }),
+        course('a-public', { publiclyVisible: true }),
+        course('public-archived', { publiclyVisible: true, archivedAt: NOW }),
+        course('private', { publiclyVisible: false }),
+        course('c-public-unplaced', { publiclyVisible: true }),
+        course('other-public', { publiclyVisible: true, tenantId: OTHER }),
+      ]);
+      await placeModule(`${lessonId}-module-1`, [`${lessonId}-b-public`, `${lessonId}-public-archived`, `${lessonId}-private`], [lessonId]);
+      await placeModule(`${lessonId}-module-2`, [`${lessonId}-a-public`], [lessonId]);
+      await placeModule(`${lessonId}-module-other`, [`${lessonId}-other-public`, `${lessonId}-c-public-unplaced`], [lessonId], OTHER);
+
+      expect(await createCourseStructureRepository(database.db).lessonContentForProposal(TENANT, lessonId)).toEqual({
+        contents: STORED, isPreview: false, publicCourseIds: [`${lessonId}-a-public`, `${lessonId}-b-public`],
+      });
+      expect((await createCourseStructureRepository(database.db).lessonContentForProposal(OTHER, lessonId))?.publicCourseIds)
+        .toEqual([`${lessonId}-other-public`]);
+    });
+
+    it('ends stale with the live content unchanged when a second course placing the lesson goes public before the approval', async () => {
+      const course = `content-second-${String(++sequence)}`;
+      await seedContent(course);
+      await database.db.update(courses).set({ publiclyVisible: true }).where(and(eq(courses.tenantId, TENANT), eq(courses.id, course)));
+      await database.db.insert(courses).values({ id: `${course}-second`, tenantId: TENANT, name: 'Second', description: '', publiclyVisible: false, createdAt: NOW });
+      const lessonId = `${course}-paid`;
+      await placeModule(`${course}-second-module`, [`${course}-second`], [lessonId]);
+      const id = await submit('lesson.update-content', { id: lessonId, contents: [NEW_BLOCK] });
+      expect(await storedEffect(id)).toMatchObject({ publicCourseIds: { before: [course], after: [course] } });
+
+      await database.db.update(courses).set({ publiclyVisible: true }).where(and(eq(courses.tenantId, TENANT), eq(courses.id, `${course}-second`)));
+
+      expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'stale' } });
+      expect((await lessonRow(lessonId))?.contents).toEqual(STORED);
+      expect(await versionsOf(lessonId)).toEqual([]);
+    });
+
     it('leaves the proposal pending and writes nothing when the approval cannot lock the lesson row within its bound', async () => {
       await seedContent('content-bound');
       const id = await submit('lesson.update-content', { id: 'content-bound-paid', contents: [NEW_BLOCK] });

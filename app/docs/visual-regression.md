@@ -118,7 +118,9 @@ the baselines. The pass removes that observed cause but does not make a
 differing frame impossible, so the comparison limit is unchanged and nothing is
 retried. Panel stories load their shell
 fonts before mounting to reproduce navigation within an already loaded panel.
-Course captures repaint their asynchronously settled notification badge, public
+The course and long-curriculum captures repaint the notification bell and its
+badge together once the unread count has settled. Repainting only the badge can
+change antialiasing where it overlaps the bell. Other captures repaint the public
 sidebar icons and editor upload control before the screenshot: repeated runs of
 those screens alternated between two antialias states for the same geometry, and
 forcing a re-raster once the chrome is final made them byte-stable. The mobile

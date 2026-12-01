@@ -71,6 +71,7 @@ const markFailed = async (id: string, attempts: number, error = 'Provider unavai
     transport: 'platform', runId: 'worker',
   });
   if (!result.ok) throw new Error(result.error.message);
+  return result.value.redacted;
 };
 
 it('cancels a queued owned send and records one address-free skipped event', async () => {
@@ -270,10 +271,14 @@ it('cancels a send whose dispatch fails after erasure instead of scheduling a re
 it('keeps scheduling retries for a failed send whose owner is not erased', async () => {
   const { row } = await setup('failed-live-owner');
   await database.db.insert(emailOutbox).values({ ...row, status: 'sending', attempts: 1, nextAttemptAt: deletedAt });
-  await markFailed(row.id, 1);
+  expect(await markFailed(row.id, 1)).toBe(false);
 
   expect(await send(row.id)).toMatchObject({ status: 'failed', attempts: 1, lastErrorCode: 'unavailable' });
   expect(await claim(5)).toContain(row.id);
+});
+
+it('treats a failure of a send that no longer exists as redacted', async () => {
+  expect(await markFailed('missing-send', 1, 'Mailbox someone@example.org rejected the message')).toBe(true);
 });
 
 it('applies the erasure exclusions when the dispatcher recovers interrupted sends', async () => {
@@ -306,7 +311,7 @@ it('keeps an exempt send of an erased owner retryable without storing the provid
   const { tenantId, memberId, row } = await setup('failed-exempt-marked');
   await database.db.insert(emailOutbox).values({ ...row, to: supportEmail, status: 'sending', attempts: 1, nextAttemptAt: deletedAt });
   await erase(tenantId, memberId);
-  await markFailed(row.id, 1, `Mailbox ${row.to} rejected the message`);
+  expect(await markFailed(row.id, 1, `Mailbox ${row.to} rejected the message`)).toBe(true);
 
   expect(await send(row.id)).toMatchObject({ status: 'failed', attempts: 1, lastErrorCode: 'unavailable', lastError: null });
   const [failed] = await database.db.select().from(emailEvents).where(eq(emailEvents.id, `${row.id}:failed:1`));
@@ -321,9 +326,10 @@ it('keeps the cancellation when a recovered send settles late with a failure', a
   await database.db.insert(emailOutbox).values({ ...row, status: 'sending', attempts: 1 });
   await erase(tenantId, memberId);
   expect(await claim(5)).not.toContain(row.id);
-  await markFailed(row.id, 2, `Mailbox ${row.to} rejected the message`);
+  await database.db.update(tenants).set({ supportEmail: row.to }).where(eq(tenants.id, tenantId));
+  expect(await markFailed(row.id, 2, `Mailbox ${row.to} rejected the message`)).toBe(true);
 
-  expect(await send(row.id)).toMatchObject({ ...terminal, payload: { ...payload, subject: payload.kind } });
+  expect(await send(row.id)).toMatchObject({ ...terminal, transport: null, payload: { ...payload, subject: payload.kind } });
   const [failed] = await database.db.select().from(emailEvents).where(eq(emailEvents.id, `${row.id}:failed:2`));
   expect(failed?.meta).toMatchObject({ error: '[erased]' });
   expect(JSON.stringify(failed?.meta)).not.toContain(row.to);

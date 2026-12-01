@@ -379,13 +379,13 @@ export const createEmailOutboxRepository = (
           nextAttemptAt: sql`case when ${cancelledBefore} then ${emailOutbox.nextAttemptAt} else ${input.nextAttemptAt}::timestamptz end`,
           lastError: sql`case when ${cancelledBefore} then ${emailOutbox.lastError} when ${ownedSendRedaction(tx, emailOutbox)} then null else ${input.error}::text end`,
           lastErrorCode: sql`case when ${cancelledBefore} then ${emailOutbox.lastErrorCode} else ${input.errorCode}::text end`,
-          ...(input.transport === null ? {} : { transport: input.transport }),
+          ...(input.transport === null ? {} : { transport: sql`case when ${cancelledBefore} then ${emailOutbox.transport} else ${input.transport}::text end` }),
         }).where(eq(emailOutbox.id, input.id)).returning({
           tenantId: emailOutbox.tenantId,
           attempts: emailOutbox.attempts,
           redacted: ownedSendRedaction(tx, emailOutbox),
         });
-        if (row === undefined) return false;
+        if (row === undefined) return true;
         const cancelledNow = row.tenantId === null || row.attempts >= CANCELLED_OUTBOX_ATTEMPTS
           ? new Set<string>()
           : await cancelErasedOwnerOutboxSends(tx, [input.id], input.failedAt);

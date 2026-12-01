@@ -536,6 +536,21 @@ describe('a coupon archive proposal over the database', () => {
     expect(await redemptionsOf(TENANT, 'coupon-live')).toEqual([]);
   });
 
+  it('refuses an archive proposal carrying a group at the single-proposal store, writing no proposal and no event', async () => {
+    const repository = createChangeProposalRepository(database.db);
+    const stored = await repository.findById(TENANT, await submittedArchive());
+    if (stored === null) throw new Error('No stored proposal');
+    const proposalsBefore = await database.db.select({ id: changeProposals.id }).from(changeProposals);
+    const eventsBefore = await database.db.select({ proposalId: changeProposalEvents.proposalId }).from(changeProposalEvents);
+    const event = { id: 'event-grouped', actorUserId: null, apiKeyId: KEY_ID, note: null, at: NOW };
+
+    expect(await repository.create(TENANT, { ...stored, id: 'grouped-archive', groupId: 'group-spring', groupPosition: 1 }, event, NOW))
+      .toEqual({ kind: 'coupon_in_group' });
+
+    expect(await database.db.select({ id: changeProposals.id }).from(changeProposals)).toEqual(proposalsBefore);
+    expect(await database.db.select({ proposalId: changeProposalEvents.proposalId }).from(changeProposalEvents)).toEqual(eventsBefore);
+  });
+
   it('closes as stale once staff archived the coupon first, then refuses a new archive, and the code stays taken', async () => {
     const id = await submittedArchive();
     const staff = { coupons: createCouponRepository(database.db), ids: { nextId: () => `staff-${String(++sequence)}` }, clock: { nowIso: () => NOW } };

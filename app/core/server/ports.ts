@@ -3263,6 +3263,7 @@ export type ChangeProposalCreation =
   | { kind: 'key_inactive' }
   | { kind: 'image_missing' }
   | { kind: 'file_unavailable' }
+  | { kind: 'coupon_in_group' }
   | { kind: 'busy' };
 
 export interface ChangeProposalTransition {

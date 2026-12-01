@@ -720,6 +720,7 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
   };
   const repository: ChangeProposalRepository = {
     create: async (tenantId, proposal, event, now, images = []) => {
+      if (isCouponProposalOperation(proposal.operation) && (proposal.groupId !== null || proposal.groupPosition !== null)) return { kind: 'coupon_in_group' };
       if (!changeProposalEffectWithinLimit(proposal.effect)) return { kind: 'cap_exceeded', cap: 'effect_size' };
       if (!keyActive(tenantId, proposal.proposedByKeyId, now)) return { kind: 'key_inactive' };
       if (!imagesPresent(tenantId, proposal.proposedByKeyId, images)) return { kind: 'image_missing' };

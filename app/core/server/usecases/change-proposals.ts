@@ -5,6 +5,7 @@ import {
   changeProposalApplicable,
   changeProposalCapExceeded,
   changeProposalCourseReachConflict,
+  changeProposalCouponGroupRefusal,
   changeProposalCourseReachConflictError,
   changeProposalExpired,
   changeProposalExpiresAt,
@@ -235,6 +236,7 @@ export const submitChangeProposal = async (
   if (created.kind === 'image_missing') return err(changeProposalImageGone(operation.invalidInputMessage));
   if (created.kind === 'file_unavailable') return err(changeProposalFileUnavailable(operation.invalidInputMessage));
   if (created.kind === 'busy') return err(changeProposalsBusy());
+  if (created.kind === 'coupon_in_group') return err(changeProposalCouponGroupRefusal());
   await notifyOwnersOfProposal(deps, { tenantId, keyId, keyName: proposingKeyRow.name, group: null, notice: 'raise' });
   return ok(toChangeProposalKeyReceipt(created.proposal, now));
 };

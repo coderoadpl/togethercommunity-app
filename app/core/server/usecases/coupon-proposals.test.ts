@@ -494,6 +494,20 @@ describe.each(['coupon.create', 'coupon.archive'] as const)('a %s proposal and a
     expect(h.store.proposals.map((proposal) => proposal.id)).toEqual([stored.id]);
   });
 
+  it('refuses a coupon proposal carrying a group at the single-proposal store, writing no proposal and no event', async () => {
+    const h = harness();
+    const groupId = unwrap(await createChangeProposalGroup(keyCtx(), { title: 'Spring' }, h.deps)).id;
+    await proposeCouponOperation(h, operation);
+    const [stored] = h.store.proposals;
+    if (stored === undefined) throw new Error('No stored proposal');
+    const eventsBefore = h.store.eventRows.length;
+    const event = { id: 'event-grouped', actorUserId: null, apiKeyId: KEY_ID, note: null, at: NOW };
+    expect(await h.store.repository.create(TENANT, { ...stored, id: 'grouped-coupon', groupId, groupPosition: 1 }, event, NOW))
+      .toEqual({ kind: 'coupon_in_group' });
+    expect(h.store.proposals.map((proposal) => proposal.id)).toEqual([stored.id]);
+    expect(h.store.eventRows).toHaveLength(eventsBefore);
+  });
+
   it.each([
     ['as the outer read shows it', (): void => undefined, courseRename, 'course.update'],
     ['when the outer read showed an eligible group and only the read under the transaction finds the coupon', outerReadWithoutCoupon, courseRename, 'course.update'],

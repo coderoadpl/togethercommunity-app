@@ -355,6 +355,7 @@ const changeProposalRepositoryOver = (db: Db, bounds: ChangeProposalBounds): Cha
     const parsed = changeProposalSchema.parse(proposal);
     if (parsed.tenantId !== tenantId) throw new Error('Change proposal belongs to another tenant');
     if (parsed.status !== 'pending') throw new Error('A new change proposal must be pending');
+    if (isCouponProposalOperation(parsed.operation) && (parsed.groupId !== null || parsed.groupPosition !== null)) return { kind: 'coupon_in_group' };
     if (!changeProposalEffectWithinLimit(parsed.effect)) return { kind: 'cap_exceeded', cap: 'effect_size' };
     return busyAfterRollback(() => db.transaction(async (tx): Promise<ChangeProposalCreation> => {
       if (!await lockWorkspaceProposals(tx, tenantId, bounds)) return { kind: 'busy' };

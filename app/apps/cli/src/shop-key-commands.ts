@@ -676,6 +676,7 @@ const couponCreateSchema = keyOnlySchema.extend({
 });
 
 const couponCreateInput = (options: z.output<typeof couponCreateSchema>) => {
+  if (options.products?.some((id) => id.startsWith('-')) === true) return err(validation('Give product ids after --products; a value starting with "-" is not a product id'));
   if ((options.allProducts === true) === (options.products !== undefined)) return err(validation('Provide exactly one of --all-products and --products'));
   return contractInput(shopCouponContracts.createCoupon.input, {
     code: options.code,

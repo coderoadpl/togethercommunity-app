@@ -2103,6 +2103,16 @@ describe('shop coupon CLI', () => {
   });
 
   it.each([
+    ['--products as the last token', ['--code', 'spring-25', '--kind', 'percent', '--value', '10', '--applies-to', 'one_time', '--products'], "option '--products <ids...>' argument missing"],
+    ['--products followed by --all-products', ['--code', 'spring-25', '--kind', 'percent', '--value', '10', '--applies-to', 'one_time', '--products', '--all-products'], 'Give product ids after --products; a value starting with "-" is not a product id'],
+  ])('refuses %s as a usage error before any request', async (_label, flags, message) => {
+    await run('shop', 'coupons', 'create', ...flags);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
     [['--code', 'spring-25', '--kind', 'percent', '--value', '150', '--all-products', '--applies-to', 'one_time']],
     [['--code', 'spring-25', '--kind', 'amount', '--value', '2500', '--all-products', '--applies-to', 'one_time']],
     [['--code', 'spring-25', '--kind', 'percent', '--value', '10', '--all-products', '--applies-to', 'recurring']],

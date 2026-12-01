@@ -1719,7 +1719,7 @@ describe('approving course reach proposals over the database', () => {
         expect(await getLessonEdition(ownerSession, 'names-lesson-paid', '2', readers())).toMatchObject({ ok: true, value: { name: 'Paid lesson of names-lesson' } });
         expect((await notifications.listForRecipient(TENANT, { recipientUserId: 'user-name-reader', limit: 10 })).notifications.map(({ payload }) => payload.lessonName))
           .toEqual(['Paid lesson of names-lesson']);
-        expect((await database.db.select({ payload: emailOutbox.payload }).from(emailOutbox).where(eq(emailOutbox.id, 'names-lesson-email')))[0]?.payload)
+        expect((await database.db.select({ payload: emailOutbox.payload }).from(emailOutbox).where(and(eq(emailOutbox.tenantId, TENANT), eq(emailOutbox.id, 'names-lesson-email'))))[0]?.payload)
           .toMatchObject({ lessonName: 'Paid lesson of names-lesson' });
       });
 

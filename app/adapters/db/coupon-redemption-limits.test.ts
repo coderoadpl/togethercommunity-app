@@ -121,8 +121,19 @@ describe('coupon limits over the database', () => {
     expect(await checkoutWith('COUPON-PER-BUYER', 'Buyer@Example.TEST')).toEqual({ ok: false, error: expect.objectContaining({ code: 'validation', message: COUPON_UNAVAILABLE_MESSAGE }) });
     expect(await checkoutWith('COUPON-PER-BUYER', 'other@example.test')).toMatchObject({ ok: true, value: { kind: 'valid', breakdown: { discountCents: 500 } } });
     expect(await claim(paidOrder('order-other-email', 'coupon-per-buyer'), limits, 'other@example.test')).toBe(false);
-    expect(await claim(paidOrder('order-other-member', 'coupon-per-buyer', { memberId: OTHER_BUYER }), limits, 'other-buyer@example.test')).toBe(true);
+    expect(await claim(paidOrder('order-other-member', 'coupon-per-buyer', { memberId: OTHER_BUYER }), limits)).toBe(true);
     expect(await redeemedOrders('coupon-per-buyer')).toEqual(['order-first', 'order-other-member']);
+  });
+
+  it('refuse a buyer with another address after one use of a coupon whose total and per-buyer limits are both one', async () => {
+    const limits = { maxRedemptions: 1, maxRedemptionsPerMember: 1 };
+    await insertCoupon('coupon-single', { appliesTo: 'one_time', recurringDuration: 'first_invoice', ...limits });
+
+    expect(await claim(paidOrder('order-first', 'coupon-single'), limits)).toBe(true);
+
+    expect(await checkoutWith('COUPON-SINGLE', 'other-buyer@example.test')).toEqual({ ok: false, error: expect.objectContaining({ code: 'validation', message: COUPON_UNAVAILABLE_MESSAGE }) });
+    expect(await claim(paidOrder('order-other-member', 'coupon-single', { memberId: OTHER_BUYER }), limits, 'other-buyer@example.test')).toBe(false);
+    expect(await redeemedOrders('coupon-single')).toEqual(['order-first']);
   });
 
   it('record no use for a forever renewal claimed the way the invoice webhook claims it', async () => {

@@ -69,6 +69,17 @@ describe('organization webhook ownership and endpoint readiness', () => {
     expect((await reader.findOwners('org-a', 'live', ids)).sort()).toEqual(['a', 'a2']);
   });
 
+  it('returns both eligible workspaces with the same stored subscription', async () => {
+    const providerSubscriptionId = 'sub_shared_live';
+    await database.db.insert(memberSubscriptions).values(['a', 'a2'].map((tenantId) => ({
+      id: `sub-shared-${tenantId}`, tenantId, memberId: 'member', productId: 'product', priceId: `price-${tenantId}`,
+      provider: 'stripe' as const, providerSubscriptionId, mode: 'live' as const, status: 'active' as const,
+      currentPeriodEnd: at, createdAt: at, updatedAt: at,
+    })));
+    const reader = createOrganizationStripeWebhookReader(database.db);
+    expect(await reader.findOwners('org-a', 'live', { subscription: providerSubscriptionId })).toEqual(['a', 'a2']);
+  });
+
   it('returns both eligible owners rather than choosing one and keeps stored payment modes separate', async () => {
     const reader = createOrganizationStripeWebhookReader(database.db);
     expect((await reader.findOwners('org-a', 'live', { charge: 'ch_shared_live' })).sort()).toEqual(['a', 'a2']);

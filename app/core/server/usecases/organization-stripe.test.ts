@@ -265,6 +265,32 @@ describe('organization Stripe configuration', () => {
   });
 
   it.each([
+    { label: 'deletes an aged replaced endpoint once when the old key confirms deletion', age: 16,
+      oldKeyDeleted: true, retryWithCurrentKey: false, markers: [] },
+    { label: 'reports both cleanup markers when neither key deletes an aged replaced endpoint', age: 16,
+      oldKeyDeleted: false, retryWithCurrentKey: true,
+      markers: ['[organization-stripe] old-endpoint-cleanup-incomplete', '[organization-stripe] sweep-incomplete'] },
+    { label: 'reports only the old-endpoint cleanup marker when the replaced endpoint is within the grace period', age: 14,
+      oldKeyDeleted: false, retryWithCurrentKey: false, markers: ['[organization-stripe] old-endpoint-cleanup-incomplete'] },
+  ])('$label', async ({ age, oldKeyDeleted, retryWithCurrentKey, markers }) => {
+    const h = harness();
+    const replacement = { ...input, restrictedKey: 'rk_live_replacement_5678' };
+    await configureOrganizationStripe(owner, input, h.deps);
+    h.register.mockResolvedValue(ok({ webhookEndpointId: 'we_rotated_endpoint', webhookSecret: 'whsec_rotated', apiVersion: '2025-09-30.clover' }));
+    h.advanceMinutes(age);
+    h.deps.payment.listOrganizationWebhookEndpoints = vi.fn(async () => ok([{ webhookEndpointId: endpointId, createdAt: at }]));
+    h.remove.mockResolvedValueOnce(ok({ deleted: oldKeyDeleted })).mockResolvedValue(err(integrationUnavailable('Provider refused deletion')));
+
+    expect(await configureOrganizationStripe(owner, replacement, h.deps)).toEqual(configuredStatus('••••5678', h.now()));
+    expect(h.deps.payment.listOrganizationWebhookEndpoints).toHaveBeenCalledExactlyOnceWith(replacement);
+    expect(h.remove.mock.calls).toEqual([
+      [{ ...input, webhookEndpointId: endpointId }],
+      ...(retryWithCurrentKey ? [[{ ...replacement, webhookEndpointId: endpointId }]] : []),
+    ]);
+    expect(vi.mocked(h.deps.logger.error).mock.calls).toEqual(markers.map((marker) => [marker]));
+  });
+
+  it.each([
     { inherited: false, missing: true }, { inherited: false, missing: false },
     { inherited: true, missing: true }, { inherited: true, missing: false },
   ])('removes the old endpoint with the replacement key when the old key is missing or unreadable: %j', async ({ inherited, missing }) => {

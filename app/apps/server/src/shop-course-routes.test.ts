@@ -1094,7 +1094,9 @@ describe('course write routes for a shop management key', () => {
     expect(response.status).toBe(400);
     const text = await response.text();
     expect(JSON.parse(text)).toEqual({ ok: false, error: {
-      code: 'validation', message: 'Block 1: the HTML holds an element that is not allowed', details: { refusedElement: sentinel },
+      code: 'validation',
+      message: 'Block 1: the HTML holds an element that is not allowed',
+      details: { changeProposalRefusal: 'html_element_not_allowed', refusedElement: sentinel },
     } });
     const telemetry = await recordedTelemetry();
     expect(telemetry).toContain('"app.error.code":"validation"');

@@ -21,10 +21,28 @@ export const LESSON_CONTENT_TOO_LARGE = {
   message: 'The current lesson content is too large to change through a proposal',
 } as const;
 
-export interface RefusedHtmlName {
-  refusedElement: string;
-  refusedAttribute?: string;
-}
+export const REFUSED_HTML_NAME = {
+  element: 'html_element_not_allowed',
+  attribute: 'html_attribute_not_allowed',
+  maxLength: 64,
+} as const;
+
+export type RefusedHtmlName =
+  | { changeProposalRefusal: typeof REFUSED_HTML_NAME.element; refusedElement: string }
+  | { changeProposalRefusal: typeof REFUSED_HTML_NAME.attribute; refusedElement: string; refusedAttribute: string };
+
+const boundedName = (name: string): string => Array.from(name).slice(0, REFUSED_HTML_NAME.maxLength).join('');
+
+export const refusedHtmlElement = (element: string): RefusedHtmlName => ({
+  changeProposalRefusal: REFUSED_HTML_NAME.element,
+  refusedElement: boundedName(element),
+});
+
+export const refusedHtmlAttribute = (element: string, attribute: string): RefusedHtmlName => ({
+  changeProposalRefusal: REFUSED_HTML_NAME.attribute,
+  refusedElement: boundedName(element),
+  refusedAttribute: boundedName(attribute),
+});
 
 export interface LessonContentProblem {
   message: string;
@@ -155,7 +173,7 @@ const parsedAddress = (value: string): URL | null => {
 const HTTPS_START = /^https:\/\/[A-Za-z0-9[]/u;
 const PRINTABLE_ASCII = /^[\u0021-\u007E]*$/u;
 const PERCENT_ESCAPE_RUN = /(?:%[0-9A-Fa-f]{2})+/gu;
-const UTF8 = new TextDecoder('utf-8', { fatal: true });
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 const utf8Text = (bytes: Uint8Array): string | null => {
   try {
@@ -178,16 +196,19 @@ const percentDecoded = (text: string): string | null => {
   return `${decoded}${text.slice(from)}`;
 };
 
-const encodedProblem = (url: URL, subject: string): string | null => {
-  const decoded = percentDecoded(`${url.pathname}${url.search}${url.hash}`);
+const HTTPS_SCHEME = 'https://';
+
+const authorityOf = (value: string): string => value.slice(HTTPS_SCHEME.length).split(/[/?#]/u)[0] ?? '';
+
+// The written form, not the parsed URL: the parser drops dot segments and with them any escape they held.
+const encodedProblem = (value: string, subject: string): string | null => {
+  const decoded = percentDecoded(value.slice(HTTPS_SCHEME.length + authorityOf(value).length));
   if (decoded === null) return `${subject} holds a percent-encoded sequence that is not UTF-8 text`;
   const character = labelledCharacterIn(decoded, false);
   return character === null
     ? null
-    : `remove the percent-encoded U+${hex(character)} from ${subject}; the lesson page would show it decoded`;
+    : `remove the percent-encoded U+${hex(character)} from ${subject}; an address must not hold this character in any written form`;
 };
-
-const authorityOf = (value: string): string => value.slice('https://'.length).split(/[/?#]/u)[0] ?? '';
 
 export const proposedAddressProblem = (value: string, subject: string): string | null => {
   if (value.length > LESSON_CONTENT_PROPOSAL_LIMITS.addressMaxLength) return `${subject} must be at most 2,048 characters`;
@@ -195,16 +216,16 @@ export const proposedAddressProblem = (value: string, subject: string): string |
   const character = proposedCharacterProblem(value, subject);
   if (character !== null) return character;
   if (/[<>]/u.test(value)) return `${subject} must not hold < or >`;
-  if (!HTTPS_START.test(value)) return `${subject} must be a full address starting with https://`;
-  if (value.includes('\\')) return `${subject} must not hold a backslash`;
-  if (!PRINTABLE_ASCII.test(value)) {
+  if (value.startsWith(HTTPS_SCHEME) && !PRINTABLE_ASCII.test(value)) {
     return `${subject} must be written in printable ASCII: write a host outside ASCII in its punycode form (xn--) and percent-encode any other character`;
   }
+  if (!HTTPS_START.test(value)) return `${subject} must be a full address starting with https://`;
+  if (value.includes('\\')) return `${subject} must not hold a backslash`;
   if (authorityOf(value).includes('%')) return `${subject} must not hold a percent-encoded character in its host`;
   const url = parsedAddress(value);
   if (url === null) return `${subject} must be a full address starting with https://`;
   if (url.username !== '' || url.password !== '') return `${subject} must not hold a user name or password`;
-  return encodedProblem(url, subject);
+  return encodedProblem(value, subject);
 };
 
 const embedProblem = (embedUrl: string): string | null => {

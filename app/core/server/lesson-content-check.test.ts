@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { lessonBlockSchema, proposedLessonBlock, visibleUntrustedText, type ProposedLessonBlock } from '#core/domain/index.js';
+import {
+  LESSON_CONTENT_PROPOSAL_LIMITS, lessonBlockSchema, proposedLessonBlock, visibleUntrustedText, type ProposedLessonBlock,
+} from '#core/domain/index.js';
+import { LESSON_ADDRESS_CASES } from '#core/domain/lesson-address-cases.js';
 
 import { htmlBlockProblem, LESSON_CONTENT_CHECK_MESSAGES, proposedLessonContentRefusal } from './lesson-content-check.js';
 
@@ -10,9 +13,11 @@ const CANONICAL = '<h2>Clay</h2>\n<p>Clay &amp; kiln&nbsp;notes <strong>a</stron
 
 const hrefIn = (address: string): string => `<p><a href="${address}">Docs</a></p>`;
 const linkOne = 'the address of link 1 in the HTML';
-const element = (refusedElement: string) => ({ message: LESSON_CONTENT_CHECK_MESSAGES.element, details: { refusedElement } });
+const element = (refusedElement: string) => ({
+  message: LESSON_CONTENT_CHECK_MESSAGES.element, details: { changeProposalRefusal: 'html_element_not_allowed', refusedElement },
+});
 const attribute = (refusedAttribute: string, refusedElement: string) => ({
-  message: LESSON_CONTENT_CHECK_MESSAGES.attribute, details: { refusedElement, refusedAttribute },
+  message: LESSON_CONTENT_CHECK_MESSAGES.attribute, details: { changeProposalRefusal: 'html_attribute_not_allowed', refusedElement, refusedAttribute },
 });
 const nested = (depth: number, tag = 'b'): string => `${`<${tag}>`.repeat(depth)}a${`</${tag}>`.repeat(depth)}`;
 
@@ -26,6 +31,8 @@ describe('htmlBlockProblem', () => {
     ['an svg element', '<svg></svg>', element('svg')],
     ['a nested element outside the list', '<p>a <span>b</span></p>', element('span')],
     ['an h1 heading', '<h1>a</h1>', element('h1')],
+    ['an empty template', '<template></template>', element('template')],
+    ['a template holding elements', '<template><p><b>a</b></p></template>', element('template')],
     ['an event attribute', '<p onclick="go()">a</p>', attribute('onclick', 'p')],
     ['a style attribute', '<p style="color:red">a</p>', attribute('style', 'p')],
     ['href outside a link', '<p href="https://acme.example/">a</p>', attribute('href', 'p')],
@@ -57,11 +64,6 @@ describe('htmlBlockProblem', () => {
     ['an href with a control character', hrefIn('https://acme.example/\u0001'), 'remove U+0001 from the HTML; the review cannot show it as written'],
     ['an href the reader page would drop', hrefIn('https://acme.example/]>'), `${linkOne} must not hold < or >`],
     ['an href one character over the bound', hrefIn(`https://acme.example/${'x'.repeat(2_028)}`), `${linkOne} must be at most 2,048 characters`],
-    ['an href with one slash after the scheme', hrefIn('https:/acme.example/'), `${linkOne} must be a full address starting with https://`],
-    ['an href with an upper-case scheme', hrefIn('HTTPS://acme.example/'), `${linkOne} must be a full address starting with https://`],
-    ['an href with a backslash', hrefIn('https://acme.example/a\\b'), `${linkOne} must not hold a backslash`],
-    ['an href with a host outside ASCII', hrefIn('https://b\u00FCcher.example/'), `${linkOne} must be written in printable ASCII: write a host outside ASCII in its punycode form (xn--) and percent-encode any other character`],
-    ['an href with a percent-encoded direction control', hrefIn('https://acme.example/a%E2%80%AEb'), `remove the percent-encoded U+202E from ${linkOne}; the lesson page would show it decoded`],
     ['the second href', `<p><a href="https://acme.example/">a</a> <a href="http://acme.example/">b</a></p>`, 'the address of link 2 in the HTML must be a full address starting with https://'],
   ])('refuses %s', (_label, html, problem) => {
     expect(htmlBlockProblem(html)).toEqual(typeof problem === 'string' ? { message: problem } : problem);
@@ -74,6 +76,18 @@ describe('htmlBlockProblem', () => {
     expect(problem?.message).not.toContain(sentinel);
   });
 
+  it.each(LESSON_ADDRESS_CASES.map((entry) => [entry.label, entry] as const))('answers an href with %s by the shared address rule', (_label, entry) => {
+    const subject = entry.refusedInWholeText === true ? 'the HTML' : linkOne;
+    const refusal = entry.refusal?.(subject);
+    expect(htmlBlockProblem(hrefIn(entry.address))).toEqual(refusal === undefined ? null : { message: refusal });
+  });
+
+  it('cuts a refused element name and attribute name to their first 64 characters', () => {
+    const name = `x-${'a'.repeat(4_998)}`;
+    expect(htmlBlockProblem(`<p><${name}>a</${name}></p>`)).toEqual(element(name.slice(0, 64)));
+    expect(htmlBlockProblem(`<p ${name}="1">a</p>`)).toEqual(attribute(name.slice(0, 64), 'p'));
+  });
+
   it('accepts elements nested 32 deep and refuses 33 with a sentence naming the limit', () => {
     expect(htmlBlockProblem(nested(32))).toBeNull();
     expect(htmlBlockProblem(nested(33))).toEqual({ message: 'the HTML may nest elements at most 32 deep' });
@@ -83,6 +97,15 @@ describe('htmlBlockProblem', () => {
     expect(() => htmlBlockProblem('<b>'.repeat(6_000))).not.toThrow();
     expect(htmlBlockProblem('<b>'.repeat(6_000))).toEqual({ message: LESSON_CONTENT_CHECK_MESSAGES.depth });
     expect(htmlBlockProblem(nested(6_000, 'span'))).toEqual({ message: LESSON_CONTENT_CHECK_MESSAGES.depth });
+  });
+
+  it.each([
+    ['unclosed i openers', `${'<i>'.repeat(6_666)}ab`, { message: LESSON_CONTENT_CHECK_MESSAGES.depth }],
+    ['unclosed p openers', `${'<p>'.repeat(6_666)}ab`, { message: 'write the HTML in its canonical form' }],
+    ['p siblings', '<p>a</p>'.repeat(2_500), null],
+  ])('answers 20,000 characters of %s without throwing', (_label, html, problem) => {
+    expect(html).toHaveLength(LESSON_CONTENT_PROPOSAL_LIMITS.htmlMaxLength);
+    expect(htmlBlockProblem(html)).toEqual(problem);
   });
 
   it.each([
@@ -114,10 +137,19 @@ describe('proposedLessonContentRefusal', () => {
       { type: 'link', url: 'https://acme.example/docs' },
       { type: 'html', html: '<p>a</p><script>x</script>' },
       { type: 'embed', embedUrl: 'https://acme.example/video' },
-    ])).toEqual({ block: 3, message: 'Block 3: the HTML holds an element that is not allowed', details: { refusedElement: 'script' } });
+    ])).toEqual({ block: 3, message: 'Block 3: the HTML holds an element that is not allowed', details: element('script').details });
     expect(proposedLessonContentRefusal([{ type: 'embed', embedUrl: 'https://acme.example/video' }])).toEqual({
       block: 1,
       message: 'Block 1: Must be a YouTube, Vimeo or Bunny Stream URL',
+    });
+  });
+
+  it.each([
+    ['the short-host form', 'https://youtu.be/videoseries'],
+    ['the watch form', 'https://www.youtube.com/watch?v=videoseries'],
+  ])('refuses a videoseries embed in %s as block 2 with the lesson block sentence', (_label, embedUrl) => {
+    expect(proposedLessonContentRefusal([{ kept: 0 }, { type: 'embed', embedUrl }])).toEqual({
+      block: 2, message: `Block 2: ${LESSON_CONTENT_CHECK_MESSAGES.block}`,
     });
   });
 

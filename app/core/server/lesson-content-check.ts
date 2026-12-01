@@ -8,6 +8,8 @@ import {
   proposedLessonBlock,
   lessonContentRefusal,
   proposedEntryProblem,
+  refusedHtmlAttribute,
+  refusedHtmlElement,
   type LessonContentProblem,
   type LessonContentRefusal,
   type ProposedLessonBlock,
@@ -36,11 +38,11 @@ const nodeProblem = (node: ChildNode, hrefs: string[]): LessonContentProblem | n
   if ('value' in node) return textProblem(proposedCharacterProblem(node.value, 'the HTML text', true));
   if (!('tagName' in node)) return null;
   if (node.namespaceURI !== HTML_NAMESPACE || !ALLOWED_ELEMENTS.has(node.tagName)) {
-    return { message: LESSON_CONTENT_CHECK_MESSAGES.element, details: { refusedElement: node.tagName } };
+    return { message: LESSON_CONTENT_CHECK_MESSAGES.element, details: refusedHtmlElement(node.tagName) };
   }
   for (const attribute of node.attrs) {
     if (node.tagName !== 'a' || attribute.name !== 'href') {
-      return { message: LESSON_CONTENT_CHECK_MESSAGES.attribute, details: { refusedElement: node.tagName, refusedAttribute: attribute.name } };
+      return { message: LESSON_CONTENT_CHECK_MESSAGES.attribute, details: refusedHtmlAttribute(node.tagName, attribute.name) };
     }
     hrefs.push(attribute.value);
   }

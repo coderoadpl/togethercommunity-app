@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { inspectVideoEmbedUrl, lessonBlockSchema, VIDEO_EMBED_URL_MESSAGE } from './course.js';
 import { courseSalesAddress } from './course-reach.js';
+import { LESSON_ADDRESS_CASES } from './lesson-address-cases.js';
 import { groupLessonBlocks } from './lesson-links.js';
 import {
   keptPositionRefusal,
@@ -105,41 +106,8 @@ describe('proposedAddressProblem', () => {
     expect(proposedAddressProblem('https://acme.example/docs?page=2#top', 'the link address')).toBeNull();
   });
 
-  const ASCII_ONLY = 'the link address must be written in printable ASCII: write a host outside ASCII in its punycode form (xn--) and percent-encode any other character';
-
-  it.each([
-    ['one slash after the scheme', 'https:/acme.example/docs', 'the link address must be a full address starting with https://'],
-    ['no slash after the scheme', 'https:acme.example/docs', 'the link address must be a full address starting with https://'],
-    ['backslashes after the scheme', 'https:\\\\acme.example\\docs', 'the link address must be a full address starting with https://'],
-    ['an upper-case scheme', 'HTTPS://acme.example/docs', 'the link address must be a full address starting with https://'],
-    ['a mixed-case scheme', 'Https://acme.example/docs', 'the link address must be a full address starting with https://'],
-    ['a host that does not start with a letter or digit', 'https://-acme.example/docs', 'the link address must be a full address starting with https://'],
-    ['a backslash in the path', 'https://acme.example/a\\b', 'the link address must not hold a backslash'],
-    ['a path character outside ASCII', 'https://acme.example/\u017C\u00F3\u0142w', ASCII_ONLY],
-    ['a host outside ASCII', 'https://b\u00FCcher.example/kurs', ASCII_ONLY],
-    ['a variation selector', 'https://acme.example/a\uFE0F', ASCII_ONLY],
-    ['a soft hyphen in the path', 'https://acme.example/a\u00ADb', 'remove U+00AD from the link address; the review cannot show it as written'],
-    ['a percent-encoded host', 'https://acme%2Eexample/docs', 'the link address must not hold a percent-encoded character in its host'],
-    ['a percent-encoded direction control', 'https://acme.example/a%E2%80%AEb', 'remove the percent-encoded U+202E from the link address; the lesson page would show it decoded'],
-    ['a percent-encoded zero-width character', 'https://acme.example/a?q=%E2%80%8B', 'remove the percent-encoded U+200B from the link address; the lesson page would show it decoded'],
-    ['a percent-encoded NUL', 'https://acme.example/a%00b', 'remove the percent-encoded U+0000 from the link address; the lesson page would show it decoded'],
-    ['a percent-encoded line feed', 'https://acme.example/a#x%0Ay', 'remove the percent-encoded U+000A from the link address; the lesson page would show it decoded'],
-    ['a percent-encoded tab', 'https://acme.example/a%09b', 'remove the percent-encoded U+0009 from the link address; the lesson page would show it decoded'],
-    ['percent-encoded bytes that are not UTF-8', 'https://acme.example/a%C3%28', 'the link address holds a percent-encoded sequence that is not UTF-8 text'],
-    ['a cut UTF-8 sequence', 'https://acme.example/a%E2%80', 'the link address holds a percent-encoded sequence that is not UTF-8 text'],
-  ])('refuses %s', (_label, address, message) => {
-    expect(proposedAddressProblem(address, 'the link address')).toBe(message);
-  });
-
-  it.each([
-    ['a percent-encoded space', 'https://example.com/a%20b'],
-    ['a punycode host', 'https://xn--bcher-kva.example/kurs'],
-    ['a percent-encoded word in another script', 'https://acme.example/lekcje/%C5%BC%C3%B3%C5%82w'],
-    ['percent-encoded punctuation', 'https://acme.example/a%2Fb%3F%23c'],
-    ['a lone percent sign', 'https://acme.example/100%'],
-    ['an IPv6 host', 'https://[2001:db8::1]/docs'],
-  ])('accepts %s', (_label, address) => {
-    expect(proposedAddressProblem(address, 'the link address')).toBeNull();
+  it.each(LESSON_ADDRESS_CASES.map((entry) => [entry.label, entry] as const))('answers %s with the shared address rule', (_label, entry) => {
+    expect(proposedAddressProblem(entry.address, 'the link address')).toBe(entry.refusal?.('the link address') ?? null);
   });
 
   it('gives adjacent links to one host labels the lesson page shows without a labelled character', () => {

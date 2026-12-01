@@ -503,7 +503,21 @@ describe('proposing a lesson content change', () => {
     const h = harness();
     withContent(h, 'lesson-b', BLOCKS);
     expect(await content(h, 'lesson-b', [{ kept: 0 }, { type: 'html', html: '<p onclick="go()">a</p>' }])).toEqual({ ok: false, error: {
-      code: 'validation', message: 'Block 2: the HTML holds an attribute that is not allowed', details: { refusedElement: 'p', refusedAttribute: 'onclick' },
+      code: 'validation',
+      message: 'Block 2: the HTML holds an attribute that is not allowed',
+      details: { changeProposalRefusal: 'html_attribute_not_allowed', refusedElement: 'p', refusedAttribute: 'onclick' },
+    } });
+    expect(h.store.proposals).toEqual([]);
+  });
+
+  it.each([
+    ['the short-host form', 'https://youtu.be/videoseries'],
+    ['the watch form', 'https://www.youtube.com/watch?v=videoseries'],
+  ])('refuses a videoseries embed in %s as block 2, storing nothing', async (_label, embedUrl) => {
+    const h = harness();
+    withContent(h, 'lesson-b', BLOCKS);
+    expect(await content(h, 'lesson-b', [{ kept: 0 }, { type: 'embed', embedUrl }])).toEqual({ ok: false, error: {
+      code: 'validation', message: 'Block 2: the lesson page would not accept this block',
     } });
     expect(h.store.proposals).toEqual([]);
   });

@@ -9,6 +9,7 @@ import {
   changeProposalGroupKeyReceiptSchema,
   changeProposalGroupOwnerViewSchema,
   changeProposalReference,
+  LESSON_CONTENT_PROPOSAL_LIMITS,
   LESSON_HTML_TEXT_BUDGET,
   ok,
   type AppError,
@@ -1234,6 +1235,25 @@ describe('reading groups', () => {
       expect(bytesOf(withViews)).toBeGreaterThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
     }
     expect(rejected.items.map((item) => [item.status, item.groupTitle, item.decisionNote])).toEqual(ids.map(() => ['rejected', title, note]));
+  });
+
+  it('leaves the text views out of a group answer when even its not-available entries would take it past 4 MiB', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const html = `<p>${'clay '.repeat(158)}</p>`;
+    const blocks = Array.from({ length: LESSON_CONTENT_PROPOSAL_LIMITS.entries }, () => ({ type: 'html', html }));
+    const ids = Array.from({ length: CHANGE_PROPOSAL_GROUP_LIMITS.itemsPerGroup }, (_, index) => `item-${String(index + 1)}`);
+    ids.forEach((id, index) => { seedLessonItem(h, groupId, id, index + 1, blocks); });
+    const source = h.items(groupId).reduce((total, item) => total + bytesOf(item.input) + bytesOf(item.effect), 0);
+    expect(source).toBeLessThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+    expect(groupLessonHtmlTexts(h.items(groupId))({ id: 'item-1' })?.[0]?.text).toEqual(lessonHtmlText(html));
+    const notAvailable = blocks.map((_block, index) => ({ entry: index + 1, text: { available: false } }));
+
+    const detail = changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+
+    for (const item of detail.items) expect(item).not.toHaveProperty('lessonHtmlTexts');
+    expect(bytesOf(detail)).toBeLessThanOrEqual(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+    expect(bytesOf({ ...detail, items: detail.items.map((item) => ({ ...item, lessonHtmlTexts: notAvailable })) })).toBeGreaterThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
   });
 
   it('gives no text view to a group whose items alone take more than 4 MiB', async () => {

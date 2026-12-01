@@ -166,21 +166,22 @@ const ownerView = async (
   const key = keyNamed(await deps.shopManagementKeys.listByTenant(group.tenantId), group.proposedByKeyId);
   const first = items[0];
   const issuerUserId = key?.issuedByUserId ?? first?.proposedByIssuerUserId ?? null;
-  const { factsOf, person } = await changeProposalOwnerFacts(group.tenantId, items, deps, now, [issuerUserId], groupLessonHtmlTexts(items));
+  const { factsOf, person } = await changeProposalOwnerFacts(group.tenantId, items, deps, now, [issuerUserId], () => null);
   const issuer = person(issuerUserId);
-  const details = [];
-  for (const item of items) {
-    const events = await deps.changeProposalEvents.listByProposal(group.tenantId, item.id);
-    details.push(toChangeProposalOwnerDetail(item, factsOf(item), events, now));
-  }
-  return groupOwnerViewWithinListBudget(toChangeProposalGroupOwnerView(group, items, {
+  const events = [];
+  for (const item of items) events.push(await deps.changeProposalEvents.listByProposal(group.tenantId, item.id));
+  const proposer = {
     keyName: key?.name ?? first?.proposedByKeyName ?? null,
     issuerUserId,
     issuerEmail: issuer.email,
     issuerIsVerifiedOwner: issuer.verifiedOwner,
     issuerIsFormerTeamMember: issuer.formerTeamMember,
     keyState: changeProposalKeyState(key, now),
-  }, details, now));
+  };
+  return groupOwnerViewWithinListBudget((textsOf) => toChangeProposalGroupOwnerView(group, items, proposer, items.map((item, index) => {
+    const texts = textsOf(item);
+    return toChangeProposalOwnerDetail(item, { ...factsOf(item), ...(texts === null ? {} : { lessonHtmlTexts: texts }) }, events[index] ?? [], now);
+  }), now), groupLessonHtmlTexts(items));
 };
 
 const everyItem = (

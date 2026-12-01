@@ -216,9 +216,11 @@ export const lessonHtmlTextsOf = (proposal: LessonHtmlTextSubject, budgetBytes: 
 export const proposalLessonHtmlTexts = (proposal: LessonHtmlTextSubject): LessonHtmlTextEntry[] | null =>
   lessonHtmlTextsOf(proposal, LESSON_HTML_TEXT_BUDGET.proposalBytes).texts;
 
+type GroupLessonHtmlTexts = (item: Pick<ChangeProposal, 'id'>) => LessonHtmlTextEntry[] | null;
+
 export const groupLessonHtmlTexts = (
   items: readonly (LessonHtmlTextSubject & Pick<ChangeProposal, 'id'>)[],
-): (item: Pick<ChangeProposal, 'id'>) => LessonHtmlTextEntry[] | null => {
+): GroupLessonHtmlTexts => {
   const texts = new Map<string, LessonHtmlTextEntry[] | null>();
   let itemBytes = 0;
   for (const item of items) {
@@ -237,12 +239,12 @@ export const groupLessonHtmlTexts = (
 const hasAvailableView = (view: ChangeProposalGroupOwnerView): boolean =>
   view.items.some((item) => item.lessonHtmlTexts?.some(({ text }) => text.available) === true);
 
-export const groupOwnerViewWithinListBudget = (view: ChangeProposalGroupOwnerView): ChangeProposalGroupOwnerView => {
-  if (!hasAvailableView(view) || utf8Bytes(view) <= CHANGE_PROPOSAL_LIST_MAX_BYTES) return view;
-  return {
-    ...view,
-    items: view.items.map((item) => (item.lessonHtmlTexts === undefined
-      ? item
-      : { ...item, lessonHtmlTexts: item.lessonHtmlTexts.map(({ entry }) => ({ entry, text: NOT_AVAILABLE })) })),
-  };
+export const groupOwnerViewWithinListBudget = (
+  build: (textsOf: GroupLessonHtmlTexts) => ChangeProposalGroupOwnerView,
+  textsOf: GroupLessonHtmlTexts,
+): ChangeProposalGroupOwnerView => {
+  const withViews = build(textsOf);
+  if (!hasAvailableView(withViews) || utf8Bytes(withViews) <= CHANGE_PROPOSAL_LIST_MAX_BYTES) return withViews;
+  const notAvailable = build((item) => textsOf(item)?.map(({ entry }) => ({ entry, text: NOT_AVAILABLE })) ?? null);
+  return utf8Bytes(notAvailable) <= CHANGE_PROPOSAL_LIST_MAX_BYTES ? notAvailable : build(() => null);
 };

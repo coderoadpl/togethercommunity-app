@@ -45,12 +45,16 @@ describe('emit — human mode', () => {
   it('names the element or attribute a lesson content refusal carries in its details', () => {
     emitResult(err({ code: 'validation', message: 'Block 2: the HTML holds an element that is not allowed', details: { refusedElement: 'script' } }), false, () => 'unused');
     emitResult(err({ code: 'validation', message: 'Block 1: the HTML holds an attribute that is not allowed', details: { refusedElement: 'p', refusedAttribute: 'onclick' } }), false, () => 'unused');
-    emitResult(err({ code: 'validation', message: 'Block 1: the HTML holds an element that is not allowed', details: { refusedElement: 'x‮y' } }), false, () => 'unused');
+    emitResult(err({ code: 'validation', message: 'Block 1: the HTML holds an element that is not allowed', details: { refusedElement: 'x\u202ey' } }), false, () => 'unused');
     expect(stderr).toEqual([
       'error(validation): Block 2: the HTML holds an element that is not allowed (<script>)',
       'error(validation): Block 1: the HTML holds an attribute that is not allowed (attribute onclick on <p>)',
       'error(validation): Block 1: the HTML holds an element that is not allowed (<x\\u202ey>)',
     ]);
+  });
+
+  it('writes a tag character of a refused name as an escape of its whole code point', () => {
+    expect(terminalSafeText('a\u{e0041}b')).toBe('a\\u{e0041}b');
   });
 
   it('keeps the refused element out of the json envelope message', () => {
@@ -62,6 +66,23 @@ describe('emit — human mode', () => {
 });
 
 describe('emit — json mode', () => {
+  it('writes every terminal-spoofing character as a JSON escape and parses back to the same value', () => {
+    const value = { name: 'Clay\u0085\u202eglaze\u2066', note: ['line\u2028break', 'tag\u{e0001}end'], 'key\u202e': 'ok' };
+    emitResult(ok(value), true, () => 'ignored');
+    const printed = stdout[0] ?? '';
+    for (const character of ['\u0085', '\u202e', '\u2066', '\u2028', '\u{e0001}']) expect(printed).not.toContain(character);
+    expect(printed).toContain('Clay\\u0085\\u202eglaze\\u2066');
+    expect(printed).toContain('tag\\udb40\\udc01end');
+    expect(JSON.parse(printed)).toEqual({ ok: true, data: value });
+  });
+
+  it('prints ordinary letters and an emoji unchanged', () => {
+    const value = { title: '\u017b\u00f3\u0142ta glazura \u{1f3fa}', note: 'Za\u017c\u00f3\u0142\u0107 g\u0119\u015bl\u0105 ja\u017a\u0144' };
+    emitResult(ok(value), true, () => 'ignored');
+    expect(stdout[0]).toBe(JSON.stringify({ ok: true, data: value }, null, 2));
+    expect(JSON.parse(stdout[0] ?? '')).toEqual({ ok: true, data: value });
+  });
+
   it('prints exactly one success envelope and no exit code', () => {
     emitResult(ok({ n: 1 }), true, () => 'ignored');
     expect(stdout).toHaveLength(1);

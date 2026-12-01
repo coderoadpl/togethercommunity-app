@@ -16,14 +16,27 @@ const SPOOFING_RANGES: ReadonlyArray<readonly [number, number]> = [
   [0x200e, 0x200f],
   [0x2028, 0x202e],
   [0x2066, 0x2069],
+  [0xe0000, 0xe007f],
 ];
 
 const spoofs = (codePoint: number): boolean => SPOOFING_RANGES.some(([first, last]) => codePoint >= first && codePoint <= last);
 
+const hexEscape = (codePoint: number): string =>
+  codePoint > 0xffff ? `\\u{${codePoint.toString(16)}}` : `\\u${codePoint.toString(16).padStart(4, '0')}`;
+
 export const terminalSafeText = (value: string): string => [...value].map((character) => {
   if (character === '\\') return '\\\\';
   const codePoint = character.codePointAt(0) ?? 0;
-  return spoofs(codePoint) ? `\\u${codePoint.toString(16).padStart(4, '0')}` : character;
+  return spoofs(codePoint) ? hexEscape(codePoint) : character;
+}).join('');
+
+const jsonEscape = (character: string): string =>
+  Array.from({ length: character.length }, (_unit, index) => `\\u${character.charCodeAt(index).toString(16).padStart(4, '0')}`).join('');
+
+// JSON.stringify already escapes C0 controls inside strings, so a raw one in its output is the document's own line break.
+const terminalSafeJson = (value: unknown): string => [...JSON.stringify(value, null, 2)].map((character) => {
+  const codePoint = character.codePointAt(0) ?? 0;
+  return codePoint > 0x1f && spoofs(codePoint) ? jsonEscape(character) : character;
 }).join('');
 
 const refusedHtmlNameSchema = z.object({ refusedElement: z.string(), refusedAttribute: z.string().optional() });
@@ -51,7 +64,7 @@ export const emit = <T>(
     const envelope = result.ok
       ? { ok: true, data: result.value }
       : { ok: false, error: result.error };
-    console.log(JSON.stringify(envelope, null, 2));
+    console.log(terminalSafeJson(envelope));
   } else if (result.ok) {
     console.log(human(result.value));
   } else {

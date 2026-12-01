@@ -793,6 +793,8 @@ export const registerShopKeyCommands = (
     command.option('--api-key-env <name>', 'Environment variable holding the shop management key', DEFAULT_SHOP_KEY_ENV);
   const proposableKeyed = (command: Command): Command => keyed(command)
     .option('--group <id>', 'propose-mode key: add the proposal to this change proposal group; an id argument or field may then name what an earlier item creates as \'$proposal:<proposal id>\'');
+  const liveLessonProposableKeyed = (command: Command): Command => keyed(command)
+    .option('--group <id>', 'propose-mode key: add the proposal to this change proposal group; the lesson id is the id of a live lesson, never a reference to what an earlier item of the group creates');
   const withProductFields = (command: Command): Command => command
     .option('--visibility <visibility>', 'listed or unlisted')
     .option('--sales-channel <channel>', 'any or sales_links_only (sold only as part of a sales link)')
@@ -1216,7 +1218,7 @@ export const registerShopKeyCommands = (
       return input.ok ? client.proposeLessonRename(id, input.value, undefined, proposal) : input;
     }, proposedLines));
   const contentNote = 'the receipt carries the key\'s own input with its kept positions, never the blocks they name, the status, a generic failure code and the note the owner writes when rejecting it; a proposal equal to the current content is accepted and its approval writes nothing; the refusals tell the key that the id exists in its workspace, that a kept position is past the block count the lesson list already shows, and whether the current content is larger than 512 KiB';
-  proposableKeyed(lessons.command('set-content <id>').description(`Propose the whole new content of a lesson: new html, link and embed blocks, and {"kept": <position>} entries that keep a block of the current content, counted from 0, unchanged and in the new order; a block the file leaves out is removed, and a new video or PDF block is added in the panel; once the owner approves, every reader of the lesson sees the new content (${contentNote}; ${courseWriteNote})`)
+  liveLessonProposableKeyed(lessons.command('set-content <id>').description(`Propose the whole new content of a lesson: new html, link and embed blocks, and {"kept": <position>} entries that keep a block of the current content, counted from 0, unchanged and in the new order; a block the file leaves out is removed, and a new video or PDF block is added in the panel; once the owner approves, every reader of the lesson sees the new content (${contentNote}; ${courseWriteNote})`)
     .requiredOption('--file <path>', 'JSON array of the new content blocks in order, or - for stdin; a payload of at most 1 MiB is read and the server accepts a request body of at most 100 KiB'))
     .action(run(z.tuple([shopCourseCatalogIdSchema, keyOnlySchema.extend({ file: z.string().min(1) })]), async (client, [id, options], proposal) => {
       const contents = await jsonFileInput(options.file, 'content');

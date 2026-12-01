@@ -110,7 +110,11 @@ at all.
 - Coupons: `CouponManagementRepository.create`,
   `CouponManagementRepository.archive`, and
   `CouponRedemptionRepository.createOrderAndClaim` keep coupon projections,
-  events, orders, and redemption limits consistent.
+  events, orders, and redemption limits consistent. An approved coupon
+  proposal writes its coupon and creation event through
+  `CouponProposalRepository.insert` inside the change proposal transaction
+  (`adapters/db/change-proposal-transaction.ts`), which also records the
+  decision, so the three commit together.
 - Moderation: `PostReportRepository.open`, `PostReportRepository.resolve`,
   `PostReportRepository.resolveAllForPost`, and `MemberRepository.setBanned`
   keep moderation projections and events consistent.

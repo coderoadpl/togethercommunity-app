@@ -317,8 +317,10 @@ members or buyers; with `shop:coupons:write` a note that the key proposes new
 coupons, that a proposal is refused when a coupon of the workspace already uses
 its code, so the answer tells the key whether such a code exists, when a
 product it names does not exist or when the key already has 50 pending coupon
-proposals, that a coupon proposal cannot be part of a group, and that nothing
-changes until the owner approves; the `--scope` help says the same.
+proposals, that it also counts against the limits every proposal shares, the
+workspace limit of 1,000 pending proposals telling it only that the workspace
+queue is full, that a coupon proposal cannot be part of a group, and that
+nothing changes until the owner approves; the `--scope` help says the same.
 With `--json` these notes go to standard error and standard output keeps its
 one JSON envelope.
 `api-keys shop-management list` (the mode is its last column) and
@@ -468,19 +470,24 @@ separator characters shown as escapes; with `--json` each prints one envelope
 whose field values, `nextCursor` included, are those of the answer, unchanged.
 With a key holding `shop:coupons:read`, in either mode,
 `shop coupons list [--status active|archived] [--cursor <cursor>] [--limit <n>]`
-and `shop coupons show <id>` print the coupons of the workspace in creation
-order with their code, status, discount (a percent, or an amount in minor units
-of its currency), products, subscription rule, validity window and limits, in
-the same text and `--json` forms; a cursor continues only the list with the same
-`--status`, and the ids `.` and `..` are refused before any request. With a
-propose-mode key holding `shop:coupons:write`, `shop coupons create --code
-<code> --kind percent|amount --value <integer> [--currency <code>] [--products
-<ids...>] --applies-to one_time|recurring|both [--recurring-duration
-first_invoice|forever] [--starts-at <iso>] [--ends-at <iso>] [--max-redemptions
-<n>] [--max-per-member <n>]` checks the input with the server's coupon rule and
-proposes the coupon; `--value` is the percent, or the amount in minor units,
-`--applies-to` has no default, a coupon proposal takes no `--group`, and the
-command prints the receipt.
+and `shop coupons show <id>` read the coupons of the workspace in creation
+order. In text output `list` prints one line per coupon with its code, status
+in brackets, discount (a percent, or an amount in minor units of its
+currency), purchase kinds with the subscription rule, and id; `show` prints
+one line per field: code with id, status, discount, products, applies to,
+starts, ends, total limit, per-buyer limit and creation time. With `--json`
+each prints one envelope whose field values are those of the answer,
+unchanged. A cursor continues only the list with the same `--status`, and the
+ids `.` and `..` are refused before any request. With a propose-mode key
+holding `shop:coupons:write`, `shop coupons create --code <code> --kind
+percent|amount --value <integer> [--currency <code>] (--all-products |
+--products <ids...>) --applies-to one_time|recurring|both
+[--recurring-duration first_invoice|forever] [--starts-at <iso>] [--ends-at
+<iso>] [--max-redemptions <n>] [--max-per-member <n>]` checks the input with
+the server's coupon rule and proposes the coupon; exactly one of
+`--all-products` and `--products` is required, `--value` is the percent, or
+the amount in minor units, `--applies-to` has no default, a coupon proposal
+takes no `--group`, and the command prints the receipt.
 With a propose-mode key holding `shop:courses:write`,
 `shop courses create --name <name>` proposes a new course and
 `shop courses rename <id> --name <name>` proposes a new name for a course of the

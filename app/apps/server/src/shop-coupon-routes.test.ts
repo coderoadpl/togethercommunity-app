@@ -172,7 +172,7 @@ describe('coupon reads for a shop management key', () => {
     const cursor = (await listIds('akademia', '?limit=1&status=active', 'akademia')).nextCursor;
     const crossed = await keyed('akademia', `${SHOP_COUPON_ROUTES.listCoupons.path}?status=archived&cursor=${cursor ?? ''}`, 'akademia');
     expect(crossed.status).toBe(400);
-    expect(await errorOf(crossed)).toEqual({ code: 'validation', message: 'Invalid coupons cursor: continue only with a cursor this list answered' });
+    expect(await errorOf(crossed)).toEqual({ code: 'validation', message: 'Invalid coupons cursor: it is malformed or belongs to another list, workspace or status filter' });
     for (const query of ['?status=deleted', '?limit=0', '?partner=x']) {
       expect((await keyed('reader', `${SHOP_COUPON_ROUTES.listCoupons.path}${query}`)).status, query).toBe(400);
     }

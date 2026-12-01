@@ -644,8 +644,9 @@ migration is not rolled back and the widened checks stay.
 copies from that build of its scope list, key schemas, capability mapping and
 key creation schema, its target kind list, its operation registry with its
 applicability check and unknown-operation note, its stored proposal reader
-with its statuses, and its decision on a single pending proposal. It does not
-run that build. Over a propose-mode key holding `shop:catalog:read` and both
+with its statuses, its decision on a single pending proposal, the outcome step
+of its approval (`applyLockedProposal`) and its key revocation use-case. It does
+not run that build. Over a propose-mode key holding `shop:catalog:read` and both
 coupon scopes, a direct-mode key holding `shop:catalog:read` and
 `shop:coupons:read`, and two `coupon.create` proposals stored by this
 release's submission, which wrote no coupon, its assertions show:
@@ -662,10 +663,18 @@ release's submission, which wrote no coupon, its assertions show:
   applicable, with the note "This release does not know the operation
   "coupon.create", so the proposal cannot be applied; nothing was changed";
 - the copied single decision moves a pending coupon proposal to rejected by
-  the owner or to withdrawn by its key.
+  the owner or to withdrawn by its key;
+- the copied approval outcome, run over a fake proposal transaction, closes a
+  pending coupon proposal as `stale` with that note, reaches nothing in the
+  transaction scope and writes no coupon;
+- the copied revocation of the propose-mode key, over a fake key repository,
+  answers the key with its scopes as stored and hands the repository one
+  revocation with a `revoked` event and one withdrawal of its proposals.
 
-What that build's approval, proposal list and owner view do with these rows
-is not tested. Before such a rollback, count the pending coupon proposals:
+The approval use-case around the outcome step, which records the decision,
+the proposal list and the owner view of that build are not copied, and the
+repository statements behind the revocation are not run. Before such a
+rollback, count the pending coupon proposals:
 
 ```sql
 select count(*) from change_proposals where status = 'pending'
@@ -4256,7 +4265,8 @@ A propose-mode key with `shop:coupons:write`, which it holds only together
 with `shop:coupons:read` and `shop:catalog:read`, can propose a new coupon of
 its workspace, for every product or for products it names by id. A direct-mode
 key cannot hold the scope, and the route refuses a direct-mode key with `403`
-before any handler runs. A coupon proposal never joins a group.
+before any handler runs, once the request has passed the transport size
+limit. A coupon proposal never joins a group.
 
 | Operation | Shop route | Body | Stored input |
 |---|---|---|---|
@@ -4284,8 +4294,9 @@ coupon: the coupon would end before it could be used") and neither instant
 more than 1830 days after it ("Invalid coupon: an instant is more than 1830
 days away"), both `400`.
 
-**Order of refusals.** The route checks the group header first: a malformed
-one answers `400`. It then parses the input, then refuses any coupon proposal
+**Order of refusals.** The route first authenticates the key (`401` without a
+valid one) and checks its scope (`403`), then checks the group header: a
+malformed one answers `400`. It then parses the input (`400`), then refuses any coupon proposal
 that names a group with `409` "Coupon proposals cannot be part of a group:
 submit each coupon proposal on its own, outside a group; nothing was stored",
 before the group is looked up, so the answer is the same whether or not the
@@ -4305,23 +4316,29 @@ product answers `404` "Product not found". Nothing is stored after either.
 **Approval.** It writes one coupon row, status `active`, with the fields of
 the effect, no partner label, no payment provider ids and the approval time as
 its creation time, and one `created` event of that coupon. It calls no payment
-provider: the provider's coupon and promotion code are created the first time
-a checkout applies the code, as for a coupon an owner creates. An approval
+provider: as for a coupon an owner creates, the provider's coupon and
+promotion code are created by the first checkout that uses the code and goes
+through the provider; an order the code makes free that completes without the
+provider creates none. An approval
 ends `stale` with nothing written when the code is taken by then (also by an
 archived coupon, also between the review and the insert), when a named
 product no longer exists, or when the stored effect differs from the run.
 An approval does not check the window again. Every review that states an end
-says "If this is approved at or after *end*, the code never works." and "A
-payment page opened before *end* can still be paid with the discount.".
+says "If this is approved at or after *end*, the code never works.", and every
+review that states an end or a use limit says once that a payment page opened
+before then can still be paid with the discount.
 
 **Locks.** A dry run and an approval take the named products in id order with
 a shared lock, so a live write of those products waits until the transaction
 ends; the coupon target itself takes no lock. Two inserts of the same code in
 any letter case meet on the workspace's unique code index: the later one waits
 until the earlier one commits or rolls back, and inserts nothing when it
-committed. Every wait has the 5-second bound of
-[Lock waits](#lock-waits): when it runs out the answer is `503` with
-`retry-after: 5`, and a proposal being approved stays `pending`.
+committed. Inside the proposal transaction of a dry run or an approval, each
+lock wait has the 5-second `lock_timeout` and each statement the 2-second (dry
+run) or 5-second (approval) `statement_timeout` of [Lock waits](#lock-waits):
+when one runs out the answer is `503` with `retry-after: 5`, and a proposal
+being approved stays `pending`. These bounds do not cover the steps of the
+request before that transaction.
 
 **Groups.** The use-case and the store both refuse to add a coupon proposal to
 a group, and a coupon item that a group holds anyway ends
@@ -4336,20 +4353,32 @@ archived ones included, which the coupon list of `shop:coupons:read` already
 answers; whether a product id exists in its workspace, which the product list
 of `shop:catalog:read` already answers; that it holds 50 pending coupon
 proposals, which its own receipts show; and nothing from the group refusal.
-The other count limits answer as for every operation.
+The other [count limits](#limits) answer as for every operation: the workspace
+limit tells the key that the workspace already has 1,000 pending proposals,
+and nothing about whose they are.
 
 **Review.** The owner CLI prints `once you approve:` while the item is
 pending, or `what the review stated:` once it is decided, then one indented
 sentence per line, each warning prefixed `warning: `, and every instant as
 `YYYY-MM-DD HH:MM UTC`. The sentences state the code, the discount on the
-products' total, before shipping, the purchase kinds, the invoices a
-subscription discount covers, the products by live title and id (or every
-product, including later ones), where the code works, the window, the two use
-limits and, when either is set, that a refund gives no use back. A warning
-says when an order can be completed without payment. The owner panel titles
-the card "New coupon" and states the same sentences in English or Polish,
-warnings in a warning box above the list, every instant in the viewer's time
-zone with UTC in brackets when it differs; a single confirmation lists them.
+products' total (prices with tax, before shipping), the purchase kinds, the
+invoices a subscription discount covers, the products by live title and id (or
+every product, including later ones), where the code works (a sales link only
+when one-time purchases are eligible), the window, the two use limits as
+checks on new checkouts against recorded uses (the per-buyer one by the
+buyer's email address), and, when either limit is set, that a refund gives no
+use back and, for a subscription discount on every invoice, that renewals keep
+the discount and are not counted against the limits. When an end or a limit
+is set, one sentence says that a payment page opened before then can still be
+paid with the discount. A warning says when an order can be completed without
+payment. The owner panel titles the card "New coupon" and states the same
+sentences in English or Polish, warnings in a warning box above the list; it
+shows every instant in the viewer's time zone, then in brackets the zone's
+name, its UTC offset at that instant and the same instant in UTC, such as
+`1 Jan 2030, 09:00 (Europe/Warsaw, UTC+01:00; 1 Jan 2030, 08:00 UTC)`, and
+only the UTC form for a viewer in UTC; a single confirmation lists them. Once
+the proposal is applied, the target line names the created coupon by its
+stored code.
 A stored effect the review cannot read as a new coupon shows "This change
 could not be read as a new coupon" in the panel and `this item could not be
 read as a new coupon; its stored changes follow as they are` in the CLI, with
@@ -4364,8 +4393,9 @@ only the product titles are read live ([Owner view](#owner-view)).
   lesson placements, lesson content and preview flags cannot be proposed; an
   owner session sets them as before.
 - **Other coupon changes.** Archiving a coupon, a partner label and any change
-  to an existing coupon cannot be proposed; an owner session sets them as
-  before.
+  to an existing coupon cannot be proposed. An owner session can set a
+  partner label when it creates a coupon and can archive a coupon, as before;
+  no route changes an existing coupon otherwise.
 - **Product gallery images.** The product gallery image upload and completion
   routes refuse a propose-mode key. A `product.create` or `product.update` that
   sets `images` may reorder, remove or re-describe images already in the live

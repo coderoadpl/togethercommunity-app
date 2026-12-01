@@ -84,7 +84,7 @@ access.
 | `shop:courses:read` | Read the names and structure of every course, module and lesson of the workspace, including unpublished, unattached and archived ones and those of paid courses, which block types each lesson holds and how many ready attachments it has; names and titles are shown exactly as written, and the scope has no field for lesson content, course descriptions or addresses and none about members or buyers ([Course structure routes](#course-structure-routes)). Valid in direct and propose mode |
 | `shop:courses:write` | Propose a new course by its name, created private, not archived, without modules or lessons and off the public course list, and propose a new name for a course of the workspace, archived ones included; propose making a course public or private, a new sales address for it or its removal, and archiving or restoring it; propose a new lesson by its name, without content, and, in a group, a new module that places lessons the group creates in a course the group creates; propose a new name for a lesson and a new title or prefix for a module, or the removal of its prefix, whose outcomes tell the key that the lesson or module id exists in the workspace, whether a proposed value equals the stored one and that the stored values the rename would replace are very large; keys issued with the scope before these proposals existed can propose them too ([Course write routes](#course-write-routes)). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:courses:read` |
 | `shop:coupons:read` | Read every coupon of the workspace, archived ones included: its id, code, discount, products, subscription rule, validity window, limits, status and creation time; no partner label, payment provider id, redemption record or count and nothing about members or buyers ([Coupon routes](#coupon-routes)). Anyone who learns an active code can enter it at checkout. Valid in direct and propose mode |
-| `shop:coupons:write` | Propose a new coupon of the workspace, for every product or for products named by id, never in a group; its refusals tell the key whether a code is used by a coupon of the workspace, archived ones included, and whether a product id exists, both of which its read scopes answer ([Coupon routes](#coupon-routes)). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:coupons:read` and `shop:catalog:read` |
+| `shop:coupons:write` | Propose a new coupon of the workspace, for every product or for products named by id, never in a group; its refusals tell the key whether a code is used by a coupon of the workspace, archived ones included, and whether a product id exists, both of which its read scopes answer, and it shares the [count limits](change-proposals.md#limits) of every proposal, among them the workspace queue limit, which tells it only that the queue is full ([Coupon routes](#coupon-routes)). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:coupons:read` and `shop:catalog:read` |
 
 Write scopes do not include the matching read scope. `shop:courses:write`
 changes nothing live in any mode: key creation refuses it on a direct-mode key
@@ -285,7 +285,7 @@ and sends each proposal with the header `x-proposal-group: <group id>` (CLI
 `--group <id>` on every proposing command). Only the key that created a group
 can add to it, read it or withdraw it; for any other key the group answers
 `404`. A direct-mode key's writes that its scopes allow ignore the header and
-stay live; the seven [course write routes](#course-write-routes) refuse a
+stay live; the nine [course write routes](#course-write-routes) refuse a
 direct-mode key whatever the header. The coupon create route refuses a
 direct-mode key whatever the header too, and refuses any coupon proposal that
 names a group with `409`.
@@ -309,7 +309,10 @@ fails the rule for a proposed one; none returns the address, a product id,
 title or count. A coupon key holds `shop:coupons:read` and
 `shop:catalog:read`, which already answer what its refusals tell: whether a
 code is used by a coupon of the workspace, archived ones included, and whether
-a product id exists in the workspace. See [Change proposals](change-proposals.md) for the
+a product id exists in the workspace. The count limits every proposal shares
+answer for a coupon key as for any other: the workspace limit tells it that
+the workspace already has 1,000 pending proposals, nothing about whose they
+are. See [Change proposals](change-proposals.md) for the
 route classes, statuses, limits and what is not available yet.
 
 ## Authenticating a request
@@ -1067,9 +1070,11 @@ The list holds every coupon of the workspace, archived ones included, and
 bounded in bytes exactly as the [course structure
 lists](#course-structure-routes): by creation instant, ties by id, `limit` 1
 to 100 (50 by default), `cursor` from the previous page's `nextCursor`. A
-cursor continues only the list of the workspace and the `status` that answered
-it; any other cursor answers `400` "Invalid coupons cursor: continue only with
-a cursor this list answered". An unknown query parameter or a `limit` outside
+cursor is a seek position, not signed, bound to the coupon list, the workspace
+and the `status` filter: a malformed cursor, or one of another list, workspace
+or `status`, answers `400` "Invalid coupons cursor: it is malformed or belongs
+to another list, workspace or status filter", and a changed position only
+moves where the page starts within that list. An unknown query parameter or a `limit` outside
 its range answers `400` "Invalid coupons list query", and an id longer than
 200 characters or malformed answers `400` "Invalid coupon id". A well-formed
 id of another workspace answers the same `404` "Coupon not found" as an id
@@ -1082,7 +1087,8 @@ The create route takes the input of a `coupon.create` proposal: the code, the
 discount, the products, the purchase kinds, the subscription rule, the window
 and the limits, each within the bounds listed under
 [Coupons](change-proposals.md#coupons), which also lists its refusals, what an
-approval writes and what the owner reads. A direct-mode key gets `403`, and a
+approval writes and what the owner reads. Once the request has passed the
+transport size limit, a direct-mode key gets `403`, and a
 request with a well-formed `x-proposal-group` header and a valid input gets
 `409`: a coupon proposal is always on its own. A proposed coupon is in the
 list only once the owner has approved it.
@@ -1100,7 +1106,7 @@ list|show|create` ([CLI](cli.md)).
 ```bash
 pnpm --silent run cli --tenant acme shop coupons list --status active
 pnpm --silent run cli --tenant acme shop coupons show <coupon-id>
-pnpm --silent run cli --tenant acme shop coupons create --code spring10 --kind percent --value 10 --applies-to one_time
+pnpm --silent run cli --tenant acme shop coupons create --code spring10 --kind percent --value 10 --all-products --applies-to one_time
 ```
 
 ## Product covers, gallery images and sales links
@@ -2654,9 +2660,15 @@ grants nothing for either coupon scope in either mode while the key keeps what
 its other scopes grant, and refuses a coupon scope at key creation; that it
 reads a pending `coupon.create` as pending, knows neither the operation nor
 the `coupon` target kind and finds such a proposal not applicable, with the
-unknown-operation note; and that the owner can reject it and its key withdraw
-it. What that build's approval, proposal list and owner view do with these
-rows is not tested ([Rolling back](change-proposals.md#rolling-back) lists
+unknown-operation note; that the owner can reject it and its key withdraw
+it; that the outcome step of its approval closes such a proposal as stale
+with that note, reaches nothing in its transaction scope and writes no
+coupon; and that its key revocation hands the repository one revocation with a
+`revoked` event and one withdrawal for a key holding the coupon scopes,
+answering the scopes as stored. The
+approval use-case around that outcome step, the proposal list and the owner
+view of that build are not copied, and the repository statements behind the
+revocation are not run ([Rolling back](change-proposals.md#rolling-back) lists
 what the test copies and the query that counts the pending coupon
 proposals).
 

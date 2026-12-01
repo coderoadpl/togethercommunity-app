@@ -719,7 +719,9 @@ scopes on every shop key.
   the same `404` as an id that does not exist and is never touched.
 - **Coupon scopes.** `shop:coupons:read` grants `coupon:catalog:read` in
   both modes. The two coupon reads under `/api/m2m/shop/coupons` need it and
-  answer only a shop management key: every other caller gets `403`. They
+  answer only a shop management key: a missing, invalid or legacy key, a
+  session and mixed credentials get `401`, and a key without the scope gets
+  `403`. They
   answer every coupon of the workspace, archived ones included, with its code,
   discount, products, subscription rule, window, limits, status and creation
   time, and never a partner label, a payment provider id, a redemption, a
@@ -729,18 +731,22 @@ scopes on every shop key.
   it on a direct-mode key, the default mode included, a database check
   (`shop_management_keys_direct_coupons_write_check`) refuses such a row, the
   coupon create route refuses a direct-mode key with `403` before any handler
-  runs, and the server refuses to start when a route that needs the scope
+  runs, once the request has passed the transport size limit, and the server
+  refuses to start when a route that needs the scope
   lacks that refusal. On a propose-mode key it grants only
   `proposal:submit:coupons` and needs `shop:coupons:read` and
   `shop:catalog:read` (creation and a database check); its proposals are
   authorized with `coupon:catalog:read` through the same family function as
   every other proposal. A key proposes a new coupon for every product or for
   products named by id, never in a group; the approving owner's session
-  writes it, and no payment provider is called until a checkout applies the
-  code. Its refusals tell the key whether a code is used by a coupon of the
-  workspace, archived ones included, and whether a product id exists, which
-  its two read scopes already answer; the refusal of a group tells it nothing
-  about the group ([Coupons](change-proposals.md#coupons)).
+  writes it, and no payment provider is called until a checkout that uses the
+  code goes through the provider. Its coupon refusals tell the key whether a
+  code is used by a coupon of the workspace, archived ones included, and
+  whether a product id exists, which its two read scopes already answer; the
+  refusal of a group tells it nothing about the group. The count limits it
+  shares with every proposal kind answer as for every operation: the
+  workspace limit tells it that the workspace queue is full, nothing about
+  another key's proposals ([Coupons](change-proposals.md#coupons)).
 - **Course structure scope.** `shop:courses:read` grants `course:catalog:read`
   in both modes. The five course structure routes under `/api/m2m/shop` need
   it, and so do the nine course proposal routes, where it is the read
@@ -1238,9 +1244,11 @@ scopes on every shop key.
   can still be rejected by the owner or withdrawn by its key. `1bcd3dfd`, the
   release before the coupon proposals, keeps both coupon scopes as stored and
   grants nothing for them, refuses them at key creation, does not know
-  `coupon.create` and finds such a proposal not applicable; the owner can
-  still reject it and its key withdraw it
-  ([Rolling back](change-proposals.md#rolling-back)).
+  `coupon.create` and finds such a proposal not applicable; its single
+  decision moves it to rejected or withdrawn, its approval outcome closes it
+  as stale and writes no coupon, and its revocation hands the repository one
+  withdrawal for a key holding the coupon scopes, each shown on literal copies
+  of that code ([Rolling back](change-proposals.md#rolling-back)).
   Migration 0164 widens the operation check to a shape check and is not
   undone by a code rollback: a release with 0163 and only the ten catalogue
   operations answers `500` on every proposal read that meets a sales-link or

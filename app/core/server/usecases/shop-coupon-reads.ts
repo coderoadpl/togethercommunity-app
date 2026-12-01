@@ -86,7 +86,7 @@ export const listShopCoupons = async (
   const limit = query.data.limit ?? SHOP_COURSE_CATALOG_LIMITS.defaultPageSize;
   const after = query.data.cursor === undefined ? null : decodeShopCourseCatalogCursor(query.data.cursor, 'coupons', binding);
   if (query.data.cursor !== undefined && after === null) {
-    return err(validation('Invalid coupons cursor: continue only with a cursor this list answered'));
+    return err(validation('Invalid coupons cursor: it is malformed or belongs to another list, workspace or status filter'));
   }
   const rows = await deps.shopCouponCatalog.listCoupons(tenant.value, { after, limit: limit + 1, status });
   const answerable = rows.slice(0, limit);

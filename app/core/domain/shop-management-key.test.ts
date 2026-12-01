@@ -362,6 +362,7 @@ describe('the coupon scopes', () => {
     expect(SHOP_COUPONS_WRITE_DISCLOSURE).toContain('cannot be granted to a direct-mode key');
     expect(SHOP_COUPONS_WRITE_DISCLOSURE).toContain('cannot be part of a group');
     expect(SHOP_COUPONS_WRITE_DISCLOSURE).toContain('50 pending coupon proposals');
+    expect(SHOP_COUPONS_WRITE_DISCLOSURE).toContain('only that the workspace queue is full, not whose proposals fill it');
     expect(SHOP_COUPONS_WRITE_DISCLOSURE).not.toMatch(/look-alike|lookalike|partner/u);
   });
 });

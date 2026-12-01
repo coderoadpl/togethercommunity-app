@@ -767,7 +767,10 @@ installation's `/api/webhooks/stripe-organization/:organizationId` address
 (with `?mode=test` for test), not the id of the old endpoint; this
 application's API and CLI do not return endpoint ids.
 An event may be left out only when it belongs to no workspace that is linked
-to this organization and inherits this mode's payment group. An event with a
+to this organization and inherits this mode's payment group. An event of a
+workspace that inherited this mode's payment group when Stripe created the
+event but has since switched back is not left out: resend it to that
+workspace's own endpoint on the same Stripe account instead. An event with a
 workspace id in the metadata of its object or of any object nested in it
 belongs to that workspace; an event without one, such as a dispute, belongs
 to a workspace that stores its subscription, customer, invoice, payment,
@@ -776,7 +779,9 @@ recorded or listed event is applied. A payment taken by another system on
 the same Stripe account may be left out when neither applies to it. When it
 is unclear whether an event that the application does not reflect may be
 left out, resend it: an event that resolves to no eligible workspace
-receives `200` with `processed: false` and writes nothing for a workspace.
+receives `200` with `processed: false` and writes nothing for a workspace;
+an event that resolves to an eligible workspace is processed as that
+workspace's event, and a refusal of it can leave a record and notify staff.
 A successful delivery confirms receipt, not that the event was applied: an
 invoice, refund, dispute or subscription event delivered before the event
 that creates its order or subscription can also receive `200` with
@@ -792,8 +797,9 @@ This guide gives no way to deliver an event of the previous account once the
 key is replaced with one from another Stripe account. Replace the key with
 one from another account only when no further event of the previous account
 needs to reach this installation: make the check above immediately before
-the replacement, and replace the key only when the application reflects
-every recorded event that the rule above does not leave out.
+the replacement, and replace the key only when every recorded and every
+listed event that the rule above does not leave out is reflected or closed
+as described above.
 
 `GET /api/organizations/:organizationId/stripe` is readable by organization
 owners and admins and returns masked status for both modes. Only owners may
@@ -1197,10 +1203,13 @@ every release while that endpoint stays enabled and its stored signing secret
 is that endpoint's.
 
 Switching back does not replay deliveries that previously failed at the
-organization's endpoint. Before switching back for either kind of retreat,
-check the provider's delivery log for that organization endpoint and resend
-its outstanding deliveries while the workspace still inherits. If any remain
-outstanding, do not retreat.
+organization's endpoint, and once the workspace no longer inherits, that
+endpoint no longer applies its events. Before any switch back, check the
+provider's delivery log for that organization endpoint and resend its
+outstanding deliveries while the workspace still inherits, in the order and
+by the closing rule given for a key replacement above. If any remain
+outstanding, do not retreat; outside a retreat, keep their ids as
+outstanding for manual reconciliation as described there.
 
 ### Known limitations
 

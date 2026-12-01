@@ -733,17 +733,19 @@ confirmed deleted, configuration logs
 `[organization-stripe] old-endpoint-cleanup-incomplete` once and leaves the
 committed configuration and its answer unchanged. Without same-account proof,
 an absence reported by a replacement key alone is not confirmation because
-the endpoint may still exist in the other account. Replace the key only when
-**Event deliveries** for the old endpoint under **Webhooks** in Workbench shows
-no pending or failed deliveries. The previous secret does not preserve the old
-endpoint, and Stripe stops retrying events for a deleted endpoint. If the
-replacement key belongs to the same Stripe account and mode, resend a missed
-event to the new endpoint with
-`stripe events resend <event_id> --webhook-endpoint=<new endpoint id>` up to
-30 days after the event was created. A resend reaches only an endpoint of the
-Stripe account and mode that created the event. Before replacing the key with
-one from another Stripe account, wait until every event from the previous
-account is fulfilled.
+the endpoint may still exist in the other account.
+Before replacing the key, check the old endpoint's **Event deliveries** tab
+in Stripe: no pending or failed delivery there may concern a payment that is
+not yet recorded in the application. The previous secret does not preserve
+the old endpoint, and Stripe stops retrying events for a deleted endpoint.
+If the replacement key belongs to the same Stripe account and mode, a missed
+event can be resent to the new endpoint with
+`stripe events resend <event_id> --webhook-endpoint=<endpoint_id>` up to
+30 days after the event was created; `<endpoint_id>` is the new endpoint's id
+in Stripe, which the API and the CLI do not return. This guide gives no way
+to deliver an event of the previous account once the key is replaced with
+one from another Stripe account, so clear those deliveries before the
+replacement.
 
 `GET /api/organizations/:organizationId/stripe` is readable by organization
 owners and admins and returns masked status for both modes. Only owners may

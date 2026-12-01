@@ -4,6 +4,7 @@ import {
   changeProposalChangesCourseStructure,
   changeProposalCourseSummary,
   changeProposalRenamesCourseStructure,
+  couponArchiveReview,
   couponReviewSentences,
   courseRenameSentences,
   courseStructureSentences,
@@ -547,17 +548,40 @@ export const couponSentenceText = (sentence: CouponReviewSentence): string => {
         + `(for example, ${couponCliFormat.example(sentence.threshold)} in a currency with two decimal places): ${FREE_ORDER}`;
     case 'free-shipped':
       return 'An order with shipping is never completed this way: it still pays for shipping, or it is refused.';
+    case 'archive-code':
+      return `Approving archives the coupon with the code ${quoted(sentence.code)}: new checkouts no longer accept it.`;
+    case 'archive-page-opened':
+      return 'A payment page opened before the approval can still be paid with the discount; the collected payment keeps the discount and no use is recorded. '
+        + 'If the discount makes that order free, it is refused instead: no order and no access are recorded.';
+    case 'archive-renewals':
+      return 'Subscriptions that already have its discount keep it on their renewals.';
+    case 'archive-final':
+      return 'An archived coupon cannot be made active again, and no new coupon of this workspace can take its code, in any letter case.';
   }
 };
 
-const COUPON_UNREADABLE_LINE = 'this item could not be read as a new coupon; its stored changes follow as they are';
+const COUPON_UNREADABLE_LINE = {
+  'coupon.create': 'this item could not be read as a new coupon; its stored changes follow as they are',
+  'coupon.archive': 'this item could not be read as a coupon archive; its stored changes follow as they are',
+} as const;
+
+const isCouponReviewOperation = (operation: string): operation is keyof typeof COUPON_UNREADABLE_LINE =>
+  operation === 'coupon.create' || operation === 'coupon.archive';
+
+export const changeProposalCouponTargetText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'effect'>): string | null => {
+  const { id } = proposal.target;
+  if (proposal.operation !== 'coupon.archive' || id === null) return null;
+  const archive = couponArchiveReview({ operation: proposal.operation, effect: proposal.effect });
+  return `coupon ${archive === null ? '' : `${quoted(archive.code)}, `}id ${terminalSafeText(visibleUntrustedText(id))}`;
+};
 
 export const changeProposalCouponLines = (
   proposal: Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'scopeProducts'>>,
 ): ChangeProposalReview | null => {
-  if (proposal.operation !== 'coupon.create') return null;
-  const sentences = couponReviewSentences({ operation: proposal.operation, effect: proposal.effect }, proposal.scopeProducts);
-  if (sentences === null) return { lines: [COUPON_UNREADABLE_LINE], rest: proposal.effect };
+  const { operation } = proposal;
+  if (!isCouponReviewOperation(operation)) return null;
+  const sentences = couponReviewSentences({ operation, effect: proposal.effect }, proposal.scopeProducts);
+  if (sentences === null) return { lines: [COUPON_UNREADABLE_LINE[operation]], rest: proposal.effect };
   return {
     lines: [
       proposal.status === 'pending' ? 'once you approve:' : 'what the review stated:',

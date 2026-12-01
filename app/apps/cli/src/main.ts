@@ -91,6 +91,7 @@ import {
   changeProposalCourseReachLines,
   changeProposalCourseReviewLines,
   changeProposalCouponLines,
+  changeProposalCouponTargetText,
   changeProposalCourseRenameLines,
   changeProposalCourseStructureLines,
   changeProposalCreatedProductCourseLines,
@@ -4442,8 +4443,9 @@ const changeProposalAccessLabelLines = (
   return ['names:', ...courses, ...lines('module', labels.modules), ...lines('lesson', labels.lessons)];
 };
 
-const changeProposalTargetText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'targetLabel'>): string =>
+const changeProposalTargetText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'targetLabel' | 'effect'>): string =>
   changeProposalRenameTargetText(proposal)
+  ?? changeProposalCouponTargetText(proposal)
   ?? `${terminalSafeText(proposal.target.kind)}${proposal.target.id === null ? ' (new)' : ` ${terminalSafeText(proposal.target.id)}`}`;
 
 const changeProposalDetail = (proposal: ChangeProposalOwnerView): string[] => [

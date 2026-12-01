@@ -3513,6 +3513,35 @@ describe('owner change proposal commands', () => {
     await run('--json', 'proposals', 'reject', 'proposal-1');
     expect(h.rejectChangeProposal).toHaveBeenCalledWith({ id: 'proposal-1' });
   });
+  it('prints a coupon archive in the list, the detail, an applied approval and a stale one', async () => {
+    const kept = (value: string) => ({ before: value, after: value });
+    const archive = {
+      ...ownerProposal, id: 'proposal-archive', operation: 'coupon.archive', target: { kind: 'coupon', id: 'coupon-acme-5' }, targetLabel: null, input: { couponId: 'coupon-acme-5' },
+      effect: { status: { before: 'active', after: 'archived' }, code: kept('ACME\u001b5'), appliesTo: kept('one_time'), recurringDuration: kept('first_invoice') },
+    };
+    h.listChangeProposals.mockReset().mockResolvedValue(ok({ proposals: [archive], nextCursor: null }));
+    await run('proposals', 'list');
+    expect(logSpy).toHaveBeenCalledWith('1998-08-01T00:00:00.000Z\tpending\tcoupon.archive\tcoupon:coupon-acme-5\tCatalogue agent\t-\t(proposal-archive)');
+    logSpy.mockClear();
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...archive, events: [] } }));
+    await run('proposals', 'show', 'proposal-archive');
+    const shown = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(shown.slice(1, 2)).toEqual(['target: coupon "ACME[U+001B]5", id coupon-acme-5']);
+    expect(shown).toContain('  Approving archives the coupon with the code "ACME[U+001B]5": new checkouts no longer accept it.');
+    logSpy.mockClear();
+    h.approveChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...archive, status: 'applied', appliedResourceId: 'coupon-acme-5' } }));
+    await run('proposals', 'approve', 'proposal-archive');
+    const applied = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(applied.slice(0, 1)).toEqual(['applied: coupon coupon-acme-5']);
+    expect(applied).toContain('what the review stated:');
+    logSpy.mockClear();
+    h.approveChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...archive, status: 'stale' } }));
+    await run('proposals', 'approve', 'proposal-archive');
+    expect(String(logSpy.mock.calls[0]?.[0]).split('\n').slice(0, 1))
+      .toEqual(['stale: the live state changed since this change was proposed; nothing was applied. The key can propose the change again from the current state.']);
+    expect(String(logSpy.mock.calls[0]?.[0])).not.toContain('\u001b');
+    process.exitCode = 0;
+  });
   it('approves a proposal and exits 0 when it was applied', async () => {
     h.approveChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, status: 'applied', appliedResourceId: 'product-1' } }));
     await run('proposals', 'approve', 'proposal-1');

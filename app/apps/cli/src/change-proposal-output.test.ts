@@ -5,6 +5,7 @@ import type { ChangeProposal, CourseReachSentence, CourseStructureSentence } fro
 import {
   changeProposalAppliedLine,
   changeProposalCouponLines,
+  changeProposalCouponTargetText,
   changeProposalCourseReachLines,
   changeProposalCourseRenameLines,
   changeProposalCourseReviewLines,
@@ -574,5 +575,47 @@ describe('changeProposalCouponLines', () => {
     const offMinute = { ...coupon, effect: { ...coupon.effect, endsAt: created('2030-01-31T22:00:30.000Z') } };
     expect(changeProposalCouponLines(offMinute)).toEqual({ lines: ['this item could not be read as a new coupon; its stored changes follow as they are'], rest: offMinute.effect });
     expect(changeProposalCouponLines({ ...coupon, operation: 'product.create' })).toBeNull();
+  });
+});
+
+describe('a coupon archive in the owner CLI', () => {
+  const kept = <T,>(value: T) => ({ before: value, after: value });
+  const archive = {
+    operation: 'coupon.archive',
+    status: 'pending' as const,
+    target: { kind: 'coupon', id: 'coupon-studio-sub' },
+    effect: { status: { before: 'active', after: 'archived' }, code: kept('STUDIO\u001b[2J'), appliesTo: kept('both'), recurringDuration: kept('forever') },
+  };
+  const unreadable = { ...archive, effect: { ...archive.effect, code: { before: 'STUDIO', after: 'OTHER' } } };
+
+  it('names the coupon by its stored code with control characters escaped, and by its id alone when the change cannot be read', () => {
+    expect(changeProposalCouponTargetText(archive)).toBe('coupon "STUDIO[U+001B][2J", id coupon-studio-sub');
+    expect(changeProposalCouponTargetText(unreadable)).toBe('coupon id coupon-studio-sub');
+    expect(changeProposalCouponTargetText({ ...archive, operation: 'coupon.create', target: { kind: 'coupon', id: null } })).toBeNull();
+  });
+
+  it('says what approving the archive does, states renewals only for a forever coupon that is not one-time, and heads a decided archive', () => {
+    expect(changeProposalCouponLines(archive)).toEqual({
+      lines: [
+        'once you approve:',
+        '  Approving archives the coupon with the code "STUDIO[U+001B][2J": new checkouts no longer accept it.',
+        '  A payment page opened before the approval can still be paid with the discount; the collected payment keeps the discount and no use is recorded. '
+          + 'If the discount makes that order free, it is refused instead: no order and no access are recorded.',
+        '  Subscriptions that already have its discount keep it on their renewals.',
+        '  An archived coupon cannot be made active again, and no new coupon of this workspace can take its code, in any letter case.',
+      ],
+      rest: {},
+    });
+    const oneTime = { ...archive, effect: { ...archive.effect, appliesTo: kept('one_time'), recurringDuration: kept('first_invoice') } };
+    expect(changeProposalCouponLines(oneTime)?.lines.join('\n')).not.toContain('renewals');
+    expect(changeProposalCouponLines({ ...archive, status: 'stale' })?.lines[0]).toBe('what the review stated:');
+  });
+
+  it('lists a stored archive it cannot read as stored, and reports an applied archive by the coupon id', () => {
+    expect(changeProposalCouponLines(unreadable)).toEqual({
+      lines: ['this item could not be read as a coupon archive; its stored changes follow as they are'],
+      rest: unreadable.effect,
+    });
+    expect(changeProposalAppliedLine('coupon.archive', 'coupon-studio-sub')).toBe('applied: coupon coupon-studio-sub');
   });
 });

@@ -13653,3 +13653,80 @@ describe('saved list layout routes', () => {
     expect(member.rows.size + staff.rows.size).toBe(0);
   });
 });
+
+describe('buyer-facing payment provider failures', () => {
+  const providerReason = 'Stripe rejected the checkout request: provider-detail-7f3a';
+  const buyerError = {
+    code: 'integration_unavailable',
+    message: 'The payment could not be started; try again later',
+    details: { paymentRefusal: 'checkout_payment_unavailable' },
+  };
+  const cartProductId = '00000000-0000-4000-8000-000000000001';
+  const startCheckout = (h: Awaited<ReturnType<typeof directSalesLinkApp>>, body: Record<string, unknown>) =>
+    h.app.request(API_PATHS.checkoutSession, {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', origin: 'http://acme.localhost:48730', 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'buyer@example.test', termsAccepted: true, ...body }),
+    });
+  const expectBuyerAnswer = async (response: Response) => {
+    expect(response.status).toBe(503);
+    const text = await response.text();
+    expect(text).not.toContain('provider-detail-7f3a');
+    expect(JSON.parse(text)).toMatchObject({ ok: false, error: buyerError });
+  };
+
+  it.each([
+    ['single product', { productId: 'digital' }],
+    ['sales link', { productId: 'print', salesLinkSlug: 'bundle' }],
+    ['cart', { lines: [{ productId: cartProductId, quantity: 1 }] }],
+  ])('answers a failed %s checkout with the fixed buyer message and logs the provider reason', async (_case, selection) => {
+    const h = await directSalesLinkApp();
+    h.products.push({ ...product({ id: cartProductId, tenantId: acme.id, title: 'Cart download', published: true }), type: 'digital_download', priceCents: 1080, vatRate: 8 });
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.create.mockResolvedValueOnce(err(validation(providerReason)));
+    await expectBuyerAnswer(await startCheckout(h, selection));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`[checkout] Payment provider failed the checkout session tenant=${acme.id} code=validation: ${providerReason}`));
+  });
+
+  it('answers a failed coupon promotion on checkout with the fixed buyer message and logs the provider reason', async () => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.base.payment.ensureCouponPromotion = async () => err(validation('Stripe rejected the coupon request: provider-detail-7f3a'));
+    await expectBuyerAnswer(await startCheckout(h, { productId: 'print', salesLinkSlug: 'bundle', couponCode: 'BUNDLE' }));
+    expect(h.create).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`[checkout] Payment provider failed the coupon promotion tenant=${acme.id} code=validation: Stripe rejected the coupon request: provider-detail-7f3a`));
+  });
+
+  it.each([
+    ['script', 'application/json', JSON.stringify({})],
+    ['form', 'application/x-www-form-urlencoded', ''],
+  ])('answers a failed %s direct checkout with the fixed buyer message and logs the provider reason', async (_case, contentType, body) => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.create.mockResolvedValueOnce(err(validation(providerReason)));
+    await expectBuyerAnswer(await h.app.request('/api/public/sales-links/bundle/checkout', {
+      method: 'POST', headers: { host: 'acme.localhost', 'content-type': contentType }, body,
+    }));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`[checkout] Payment provider failed the checkout session tenant=${acme.id} code=validation: ${providerReason}`));
+  });
+
+  it('answers a failed coupon promotion on a direct checkout with the fixed buyer message and logs the provider reason', async () => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.base.payment.ensureCouponPromotion = async () => err(validation('Stripe rejected the coupon request: provider-detail-7f3a'));
+    await expectBuyerAnswer(await h.app.request('/api/public/sales-links/bundle/checkout', {
+      method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' }, body: JSON.stringify({ couponCode: 'BUNDLE' }),
+    }));
+    expect(h.create).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`[checkout] Payment provider failed the coupon promotion tenant=${acme.id} code=validation: Stripe rejected the coupon request: provider-detail-7f3a`));
+  });
+
+  it('keeps the credentials out of the logged provider reason', async () => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.create.mockResolvedValueOnce(err(validation('Stripe rejected the checkout request: rk_live_abcdefghijklmnop')));
+    await expectBuyerAnswer(await startCheckout(h, { productId: 'digital' }));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Stripe rejected the checkout request: [credential]'));
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('rk_live_abcdefghijklmnop'));
+  });
+});

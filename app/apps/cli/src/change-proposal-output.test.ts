@@ -594,13 +594,14 @@ describe('a coupon archive in the owner CLI', () => {
     expect(changeProposalCouponTargetText({ ...archive, operation: 'coupon.create', target: { kind: 'coupon', id: null } })).toBeNull();
   });
 
-  it('says what approving the archive does, states subscriptions and renewals only for a forever coupon that is not one-time, and heads a decided archive', () => {
+  it('says what approving the archive does, states the refused free first invoice for a coupon that is not one-time and the provider discount and renewals only when it is also forever, and heads a decided archive', () => {
     expect(changeProposalCouponLines(archive)).toEqual({
       lines: [
         'once you approve:',
         '  Approving archives the coupon with the code "STUDIO[U+001B][2J": new checkouts no longer accept it.',
         '  A checkout that already accepted the code can still be paid at the discounted price.',
-        '  A subscription started from such a checkout keeps the discount on every renewal.',
+        '  A subscription checkout whose first invoice the discount makes free is refused if it completes after the approval: no order and no access, although the payment provider has already started the subscription.',
+        '  The payment provider keeps the discount on every invoice of a subscription started from such a checkout.',
         '  Subscriptions that already have its discount keep it on their renewals.',
         '  An archived coupon cannot be made active again, and its code stays taken: no new coupon of this workspace can use it.',
       ],

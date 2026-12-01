@@ -32,6 +32,7 @@ export type CouponReviewSentence =
   | { kind: 'free-shipped' }
   | { kind: 'archive-code'; code: string }
   | { kind: 'archive-page-opened' }
+  | { kind: 'archive-free-first-invoice' }
   | { kind: 'archive-subscription-started' }
   | { kind: 'archive-renewals' }
   | { kind: 'archive-final' };
@@ -207,6 +208,7 @@ const limitSentences = (effect: CouponCreateEffect): CouponReviewSentence[] => {
 const archiveSentences = (review: CouponArchiveReview): CouponReviewSentence[] => [
   { kind: 'archive-code', code: review.code },
   { kind: 'archive-page-opened' },
+  ...(review.appliesTo === 'one_time' ? [] : [{ kind: 'archive-free-first-invoice' as const }]),
   ...(review.appliesTo !== 'one_time' && review.recurringDuration === 'forever'
     ? [{ kind: 'archive-subscription-started' as const }, { kind: 'archive-renewals' as const }]
     : []),

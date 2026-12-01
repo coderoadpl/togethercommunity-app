@@ -954,6 +954,7 @@ export interface Messages {
     couponUnreadableEmpty: string;
     couponArchive: (params: { code: string }) => string;
     couponArchivePageOpened: string;
+    couponArchiveFreeFirstInvoice: string;
     couponArchiveSubscriptionStarted: string;
     couponArchiveRenewals: string;
     couponArchiveFinal: string;

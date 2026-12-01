@@ -85,6 +85,8 @@ export const couponMessage = (t: Translations, format: CouponFormat, sentence: C
       return { text: (code = '') => t.couponArchive({ code }), parts: [{ kind: 'code', value: sentence.code }] };
     case 'archive-page-opened':
       return plain(t.couponArchivePageOpened);
+    case 'archive-free-first-invoice':
+      return plain(t.couponArchiveFreeFirstInvoice);
     case 'archive-subscription-started':
       return plain(t.couponArchiveSubscriptionStarted);
     case 'archive-renewals':

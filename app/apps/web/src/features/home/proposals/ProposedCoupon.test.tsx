@@ -165,10 +165,11 @@ describe('a proposed coupon archive', () => {
   it.each(LANGUAGES)('states what archiving a forever subscription coupon does, and leaves renewals out for a one-time coupon (%s)', (language, t) => {
     languagePreference.save(language);
     const { container, unmount } = renderCard(subscriptionArchiveProposal);
-    expect(kindsIn(container, 'proposal-coupon')).toEqual(['archive-code', 'archive-page-opened', 'archive-subscription-started', 'archive-renewals', 'archive-final']);
+    expect(kindsIn(container, 'proposal-coupon')).toEqual(['archive-code', 'archive-page-opened', 'archive-free-first-invoice', 'archive-subscription-started', 'archive-renewals', 'archive-final']);
     expect(normalized(screen.getByTestId('proposal-coupon').firstElementChild?.textContent ?? null)).toBe(t.courseReachOnceApproved);
     expect(sentence('archive-code')).toBe(normalized(t.couponArchive({ code: 'STUDIO-SUB' })));
     expect(sentence('archive-page-opened')).toBe(t.couponArchivePageOpened);
+    expect(sentence('archive-free-first-invoice')).toBe(t.couponArchiveFreeFirstInvoice);
     expect(sentence('archive-subscription-started')).toBe(t.couponArchiveSubscriptionStarted);
     expect(sentence('archive-renewals')).toBe(t.couponArchiveRenewals);
     expect(sentence('archive-final')).toBe(t.couponArchiveFinal);
@@ -218,7 +219,7 @@ describe('a proposed coupon archive', () => {
     const { unmount } = renderWithProviders(<LanguageProvider><ApprovalSummary proposal={subscriptionArchiveProposal} /></LanguageProvider>);
     const summary = screen.getByTestId('proposal-approve-summary');
     expect(normalized(summary.firstElementChild?.textContent ?? null)).toBe(t.approveCourseStructure);
-    expect(kindsIn(summary, 'proposal-approve-coupon')).toEqual(['archive-code', 'archive-page-opened', 'archive-subscription-started', 'archive-renewals', 'archive-final']);
+    expect(kindsIn(summary, 'proposal-approve-coupon')).toEqual(['archive-code', 'archive-page-opened', 'archive-free-first-invoice', 'archive-subscription-started', 'archive-renewals', 'archive-final']);
     expect(normalized(summary.textContent)).not.toContain(t.approveNothingElse);
     unmount();
     renderWithProviders(<LanguageProvider><ApprovalSummary proposal={unreadableArchiveProposal} /></LanguageProvider>);

@@ -247,12 +247,13 @@ describe('the stored effect of a proposed coupon archive', () => {
   });
 
   it.each([
-    ['a forever subscription coupon', 'recurring', 'forever', ['archive-code', 'archive-page-opened', 'archive-subscription-started', 'archive-renewals', 'archive-final']],
-    ['a forever coupon for both purchase kinds', 'both', 'forever', ['archive-code', 'archive-page-opened', 'archive-subscription-started', 'archive-renewals', 'archive-final']],
-    ['a first-invoice subscription coupon', 'recurring', 'first_invoice', ['archive-code', 'archive-page-opened', 'archive-final']],
+    ['a forever subscription coupon', 'recurring', 'forever', ['archive-code', 'archive-page-opened', 'archive-free-first-invoice', 'archive-subscription-started', 'archive-renewals', 'archive-final']],
+    ['a forever coupon for both purchase kinds', 'both', 'forever', ['archive-code', 'archive-page-opened', 'archive-free-first-invoice', 'archive-subscription-started', 'archive-renewals', 'archive-final']],
+    ['a first-invoice subscription coupon', 'recurring', 'first_invoice', ['archive-code', 'archive-page-opened', 'archive-free-first-invoice', 'archive-final']],
+    ['a first-invoice coupon for both purchase kinds', 'both', 'first_invoice', ['archive-code', 'archive-page-opened', 'archive-free-first-invoice', 'archive-final']],
     ['a one-time coupon', 'one_time', 'first_invoice', ['archive-code', 'archive-page-opened', 'archive-final']],
     ['a one-time coupon stored with a forever rule', 'one_time', 'forever', ['archive-code', 'archive-page-opened', 'archive-final']],
-  ])('states renewals only for a coupon that is not one-time and is forever: %s', (_label, appliesTo, recurringDuration, expected) => {
+  ])('states a refused free first invoice for every coupon that is not one-time, and the provider discount and renewals only when it is also forever: %s', (_label, appliesTo, recurringDuration, expected) => {
     expect(archiveKinds(appliesTo, recurringDuration)).toEqual(expected);
   });
 });

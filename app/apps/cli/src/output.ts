@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 import { EXIT_CODE_BY_ERROR_CODE } from '#core/contract/index.js';
 import type { AppError, Result } from '#core/domain/index.js';
 
@@ -24,6 +26,16 @@ export const terminalSafeText = (value: string): string => [...value].map((chara
   return spoofs(codePoint) ? `\\u${codePoint.toString(16).padStart(4, '0')}` : character;
 }).join('');
 
+const refusedHtmlNameSchema = z.object({ refusedElement: z.string(), refusedAttribute: z.string().optional() });
+
+const errorLine = (error: AppError): string => {
+  const refused = refusedHtmlNameSchema.safeParse(error.details);
+  if (!refused.success) return `error(${error.code}): ${error.message}`;
+  const { refusedElement, refusedAttribute } = refused.data;
+  const name = refusedAttribute === undefined ? `<${refusedElement}>` : `attribute ${refusedAttribute} on <${refusedElement}>`;
+  return `error(${error.code}): ${error.message} (${terminalSafeText(name)})`;
+};
+
 /**
  * Single output funnel for every command:
  *  --json  → exactly one JSON document on stdout (the agent contract),
@@ -43,7 +55,7 @@ export const emit = <T>(
   } else if (result.ok) {
     console.log(human(result.value));
   } else {
-    console.error(`error(${result.error.code}): ${result.error.message}`);
+    console.error(errorLine(result.error));
   }
   if (!result.ok) process.exitCode = EXIT_CODE_BY_ERROR_CODE[result.error.code];
 };

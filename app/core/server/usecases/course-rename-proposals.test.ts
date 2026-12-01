@@ -482,6 +482,43 @@ describe('proposing a lesson content change', () => {
     expect(h.store.proposals).toEqual([]);
   });
 
+  it('accepts a link to a host named constructor as an ordinary link block', async () => {
+    const h = harness();
+    withContent(h, 'lesson-b', BLOCKS);
+    const url = 'https://constructor/x';
+    unwrap(await content(h, 'lesson-b', [{ kept: 0 }, { type: 'link', url }]));
+    expect(h.store.proposals[0]?.effect).toMatchObject({ contents: { after: [BLOCKS[0], { type: 'link', url }] } });
+  });
+
+  it('answers a link to a host named __proto__ with the address rule, as any host not starting with a letter or digit', async () => {
+    const h = harness();
+    withContent(h, 'lesson-b', BLOCKS);
+    expect(await content(h, 'lesson-b', [{ kept: 0 }, { type: 'link', url: 'https://__proto__/x' }])).toEqual({ ok: false, error: {
+      code: 'validation', message: 'Block 2: the link address must be a full address starting with https://',
+    } });
+    expect(h.store.proposals).toEqual([]);
+  });
+
+  it('refuses a disallowed element naming it only in the details', async () => {
+    const h = harness();
+    withContent(h, 'lesson-b', BLOCKS);
+    expect(await content(h, 'lesson-b', [{ kept: 0 }, { type: 'html', html: '<p onclick="go()">a</p>' }])).toEqual({ ok: false, error: {
+      code: 'validation', message: 'Block 2: the HTML holds an attribute that is not allowed', details: { refusedElement: 'p', refusedAttribute: 'onclick' },
+    } });
+    expect(h.store.proposals).toEqual([]);
+  });
+
+  it.each([
+    ['a NUL character', 'lesson\u0000b'],
+    ['an unpaired surrogate', 'lesson-\uD800'],
+  ])('refuses a lesson id with %s before any lesson lookup', async (_label, id) => {
+    const h = harness();
+    expect(await content(h, id, [NEW_BLOCK])).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid lesson content' } });
+    expect(h.transaction.structureCalls).toEqual([]);
+    expect(h.transaction.locks).toEqual([]);
+    expect(h.store.proposals).toEqual([]);
+  });
+
   it.each([
     ['a lesson of another workspace', 'lesson-neighbour'],
     ['a missing lesson', 'lesson-missing'],

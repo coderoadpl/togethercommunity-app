@@ -694,7 +694,7 @@ const lessonContentEffect = (before: ChangeProposalSnapshot, after: ChangePropos
 
 const lessonContentInputRefusal = (input: LessonContentProposalInput): AppError | null => {
   const refusal = proposedLessonContentRefusal(input.contents);
-  return refusal === null ? null : validation(refusal.message);
+  return refusal === null ? null : validation(refusal.message, refusal.details);
 };
 
 const lessonContentSnapshotRefusal = (input: LessonContentProposalInput, before: ChangeProposalSnapshot): AppError | null => {

@@ -1076,6 +1076,44 @@ describe('course write routes for a shop management key', () => {
     }
   });
 
+  it('answer a lesson id holding NUL with 400 before any lesson lookup, which a NUL would turn into a database error', async () => {
+    const count = await proposalCount();
+    const response = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.setLessonContent, 'lesson\u0000extra'), { contents: [{ kept: 0 }] });
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toMatchObject({ code: 'validation', message: 'Invalid lesson content' });
+    expect(await proposalCount()).toBe(count);
+  });
+
+  it('name a refused element in the answer details while keeping it out of the message and the telemetry', async () => {
+    const sentinel = 'acme-sentinel-element';
+    exporter.reset();
+    const count = await proposalCount();
+    const response = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.setLessonContent, 'lesson-extra'), {
+      contents: [{ type: 'html', html: `<p><${sentinel}>a</${sentinel}></p>` }],
+    });
+    expect(response.status).toBe(400);
+    const text = await response.text();
+    expect(JSON.parse(text)).toEqual({ ok: false, error: {
+      code: 'validation', message: 'Block 1: the HTML holds an element that is not allowed', details: { refusedElement: sentinel },
+    } });
+    const telemetry = await recordedTelemetry();
+    expect(telemetry).toContain('"app.error.code":"validation"');
+    expect(telemetry).not.toContain(sentinel);
+    expect(await proposalCount()).toBe(count);
+  });
+
+  it('store a link to a host named constructor as an ordinary link block and answer one named __proto__ with the address rule', async () => {
+    const url = 'https://constructor/x';
+    const proposal = await proposedBy(pathOf(SHOP_COURSE_ROUTES.setLessonContent, 'lesson-extra'), { contents: [{ type: 'link', url }] });
+    expect(await storedEffectOf(proposal.generated.id)).toMatchObject({ contents: { after: [{ type: 'link', url }] } });
+    expect(await rejectChangeProposal(ownerOf('acme'), { id: proposal.generated.id, note: null }, createdDeps())).toMatchObject({ ok: true });
+    const count = await proposalCount();
+    const proto = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.setLessonContent, 'lesson-extra'), { contents: [{ type: 'link', url: 'https://__proto__/x' }] });
+    expect(proto.status).toBe(400);
+    expect(await errorOf(proto)).toEqual({ code: 'validation', message: 'Block 1: the link address must be a full address starting with https://' });
+    expect(await proposalCount()).toBe(count);
+  });
+
   it('answer the key the exact receipt of a rejected lesson rename and of a rejected group of renames, each with the owner\'s note', async () => {
     const lessonSubmitted: Submitted = { operation: 'lesson.update', target: { kind: 'lesson', id: 'lesson-extra' }, input: { id: 'lesson-extra', name: 'Glaze' }, groupId: null };
     const lesson = await proposedBy(pathOf(SHOP_COURSE_ROUTES.renameLesson, 'lesson-extra'), { name: 'Glaze' });

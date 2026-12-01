@@ -41,6 +41,24 @@ describe('emit — human mode', () => {
     expect(stderr).toEqual(['error(unauthorized): log in']);
     expect(process.exitCode).toBe(3);
   });
+
+  it('names the element or attribute a lesson content refusal carries in its details', () => {
+    emitResult(err({ code: 'validation', message: 'Block 2: the HTML holds an element that is not allowed', details: { refusedElement: 'script' } }), false, () => 'unused');
+    emitResult(err({ code: 'validation', message: 'Block 1: the HTML holds an attribute that is not allowed', details: { refusedElement: 'p', refusedAttribute: 'onclick' } }), false, () => 'unused');
+    emitResult(err({ code: 'validation', message: 'Block 1: the HTML holds an element that is not allowed', details: { refusedElement: 'x‮y' } }), false, () => 'unused');
+    expect(stderr).toEqual([
+      'error(validation): Block 2: the HTML holds an element that is not allowed (<script>)',
+      'error(validation): Block 1: the HTML holds an attribute that is not allowed (attribute onclick on <p>)',
+      'error(validation): Block 1: the HTML holds an element that is not allowed (<x\\u202ey>)',
+    ]);
+  });
+
+  it('keeps the refused element out of the json envelope message', () => {
+    emitResult(err({ code: 'validation', message: 'Block 2: the HTML holds an element that is not allowed', details: { refusedElement: 'script' } }), true, () => 'unused');
+    expect(JSON.parse(stdout[0] ?? '')).toEqual({
+      ok: false, error: { code: 'validation', message: 'Block 2: the HTML holds an element that is not allowed', details: { refusedElement: 'script' } },
+    });
+  });
 });
 
 describe('emit — json mode', () => {

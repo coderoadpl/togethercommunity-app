@@ -4591,7 +4591,7 @@ const changeProposalGroupOutcomeLine = (group: ChangeProposalGroupOwnerView): st
       }
       const coupon = group.items.flatMap((item) => {
         const note = isCouponProposalOperation(item.operation) ? [...item.events].reverse().find((event) => event.kind === 'stale')?.note ?? null : null;
-        return note === null ? [] : [`item ${String(item.groupPosition ?? 0)}: ${terminalSafeText(note)}`];
+        return note === null ? [] : [`item ${String(item.groupPosition ?? 0)}: ${terminalSafeText(changeProposalNoteText(note))}`];
       })[0];
       if (coupon !== undefined) return `stale: ${coupon}; nothing in the group was applied`;
       const gone = group.items.flatMap((item) => {

@@ -638,7 +638,9 @@ show` and group outputs print a content change as `once you approve:` or
 (`1. New: text (HTML)` with its text view, its source lines after `|` and the
 addresses its links lead to, or `2. Kept: block 3 of the current content
 (link): "<address>"`), and last the blocks of the current content it removes.
-The text view of a new HTML block starts with `Text of this block without its
+The server computes the text view of each new HTML block and sends it in
+`lessonHtmlTexts`; the CLI prints what it receives and does not read the
+source. The text view starts with `Text of this block without its
 markup. What is saved is the source below.` and prints the text of the block
 without its tags, each line after `:` and through the same labels and
 terminal-safe escapes as the source lines: a line per paragraph, heading,
@@ -646,10 +648,11 @@ list item, preformatted line and line break, `- ` or `1. ` before a list item
 with two spaces per nested level, `> ` before a quoted line, `[horizontal
 line]` for an `hr`, and `[n]` after the text of a link, where `n` numbers its
 address in `addresses its links lead to:`, which then lists each address
-after its `[n]`. The source lines that follow are what is saved. A source the
-current HTML rule refuses prints `The text view is not available for this
+after its `[n]`. The source lines that follow are what is saved. A block whose
+answer carries no available view, or a view whose addresses differ from the
+links of its source, prints `The text view is not available for this
 block. Read the source below.` instead, and its addresses without numbers;
-`--json` prints the stored proposal, which has no text view. The rules are in
+`--json` prints the answer as received, `lessonHtmlTexts` included. The rules are in
 [Text view of a new HTML block](change-proposals.md#text-view-of-a-new-html-block).
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and

@@ -966,7 +966,9 @@ an expired one included); `groupId` keeps only the items of one
 last proposal of the previous page. `hasMore` says whether a next page exists
 (`nextCursor` is then its cursor); the server reads one row past the page to
 know it. A page also ends early once the stored inputs and effects of its
-proposals, counted as the UTF-8 bytes of their JSON, pass 4 MiB: the
+proposals and, on the owner list, the
+[text views](#text-view-of-a-new-html-block) it carries, counted as the UTF-8
+bytes of their JSON, pass 4 MiB: the
 proposal that passes the budget is the last one on the page and, when
 proposals follow it, `nextCursor` is its id, `hasMore` is `true` and the next
 page continues after it. Every
@@ -4751,9 +4753,32 @@ read the same way the **HTML** rule above reads it. It is a reading
 aid: the source under it is what is saved and what the lesson page formats
 for readers, and the text view and the source are both shown in full, with
 no toggle. Only new HTML blocks have a text view; kept and removed blocks are
-shown as above. The text view is built from the stored proposal each time the
-review is shown; nothing of it is stored, and `--json` and the owner API carry
-the proposal without it.
+shown as above. The server builds the text view from the stored proposal each
+time the owner reads it, and nothing of it is stored. The CLI and the panel
+show the view they receive and never read the source themselves.
+
+The owner list, the proposal detail, the approval and rejection answers and
+each item of a group carry, for a `lesson.update-content` proposal, the field
+`lessonHtmlTexts`: one entry per new HTML block, in block order, as
+`{ "entry": n, "text": view }`, where `n` is the block's number from 1 in the
+new content. A view is `{ "available": true, "lines": [...], "addresses":
+[...] }` or `{ "available": false }`. Each line is a list of parts:
+`{ "kind": "text", "text": "..." }`, `{ "kind": "address", "number": n }`
+for the `[n]` mark of a link, or `{ "kind": "marker", "marker":
+"horizontal-rule" }` for an `hr`. A proposal with no new HTML block carries
+`[]`; another operation, and a lesson content proposal whose stored input or
+effect does not read as one, carry no field. A key receipt never carries it.
+The answer schema bounds the field: at most 50 entries, each number from 1 to
+50 at most once and in rising order, at most 20,000 lines, 20,000 parts and
+80,000 characters of text per view, and at most 1,333 addresses of 1 to
+2,048 characters each, 20,000 in total, every mark naming one of them. A
+source whose view would pass a bound has the view `{ "available": false }`;
+`--json` prints the field as the server sent it.
+
+The CLI and the panel show a new HTML block as not available when the answer
+carries no view for its entry, carries `{ "available": false }`, or carries a
+view whose addresses differ from the link addresses of the block's source; a
+view at an entry that is not a new HTML block is ignored.
 
 - Each `p`, `h2`, `h3`, `h4`, `ul`, `ol`, `li`, `pre` and `blockquote` starts
   a new line, and `br` ends one. A heading and the inline elements `strong`,
@@ -4784,7 +4809,8 @@ the proposal without it.
 - A block with no text reads `This block shows no text.`
 
 For a source the current **HTML** rule refuses, for example a block stored
-by a different release, the review states `The text view is not available for
+by a different release, and for each case above where the view is not
+available, the review states `The text view is not available for
 this block. Read the source below.` in place of the text view, followed by the
 source and the addresses of its links without numbers.
 

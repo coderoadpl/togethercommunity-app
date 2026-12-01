@@ -4,16 +4,22 @@ import type { Messages } from '../../../i18n/index.js';
 
 type Translations = Messages['changeProposals'];
 
+type InstantFormat = (value: string) => string;
+type AmountFormat = (amountMinor: number, currency: string) => string;
+type ExampleFormat = (amountMinor: number) => string;
+
 export interface CouponFormat {
-  instant: (value: string) => string;
-  amount: (amountMinor: number, currency: string) => string;
-  example: (amountMinor: number) => string;
+  instant: InstantFormat;
+  amount: AmountFormat;
+  example: ExampleFormat;
 }
 
 type CouponPart = { kind: 'code'; value: string } | { kind: 'products'; products: readonly CouponScopeProduct[] };
 
+type CouponTemplate = (...slots: string[]) => string;
+
 export interface CouponMessage {
-  text: (...slots: string[]) => string;
+  text: CouponTemplate;
   parts: CouponPart[];
 }
 

@@ -50,6 +50,8 @@ A proposal stores two things:
   chapters ([Lessons and modules](#lessons-and-modules)), `lesson.update` a
   lesson id with a name, `module.update` a module id with a title, a
   prefix or both ([Lesson and module renames](#lesson-and-module-renames)),
+  `lesson.update-content` a lesson id with the whole new content, its new
+  blocks and its kept positions ([Lesson content](#lesson-content)),
   `coupon.create` the coupon fields under bounds of its own
   ([Coupons](#coupons)), and `coupon.archive` only a coupon id
   ([Coupon archive](#coupon-archive)). The stored input is what an
@@ -849,7 +851,8 @@ or `download.replace`, whose id is the staged file's id, the product of a
 `download.remove` or a `product.set-access`, the course of a
 `course.create`, `course.update`, `course.archive` or `course.restore`, the
 new lesson of a `lesson.create`, the new module of a `module.create`, and the
-renamed lesson or module of a `lesson.update` or `module.update`; `null`
+renamed lesson or module of a `lesson.update` or `module.update`, and the
+lesson of a `lesson.update-content`, also when its approval changed nothing; `null`
 for a settings change and a sender
 change), so the key can name it in a
 follow-up proposal. The key already reads that family, so
@@ -928,7 +931,14 @@ an expired one included); `groupId` keeps only the items of one
 [group](#groups), `limit` is 1–100 (default 50) and `cursor` is the id of the
 last proposal of the previous page. `hasMore` says whether a next page exists
 (`nextCursor` is then its cursor); the server reads one row past the page to
-know it. The key-side list takes the same `status` values. A proposal of
+know it. A page also ends early once the stored inputs and effects of its
+proposals, counted as the UTF-8 bytes of their JSON, pass 4 MiB: the
+proposal that passes the budget is the last one on the page and, when
+proposals follow it, `nextCursor` is its id, `hasMore` is `true` and the next
+page continues after it. Every
+proposal on a page carries its whole input and effect, and a group's detail
+(`GET /api/change-proposals/groups/:id`) always carries the complete effects
+of its items. The key-side list takes the same `status` values. A proposal of
 another workspace is `404`.
 The group routes are listed under [Groups](#groups).
 
@@ -4407,7 +4417,10 @@ A key with `shop:courses:write` in propose mode can propose the whole content
 of a lesson that exists in its workspace: new text, link and embedded video
 blocks, and blocks of the current content that it keeps by their position.
 Keys issued earlier with that scope gain it. The proposal may stand alone or
-join a group. A direct-mode key gets `403` before any handler runs.
+join a group. A direct-mode key gets `403` and no handler of the route runs;
+that refusal comes after the 100 KiB request body limit, the key's
+authentication, its rate limit and its scope check, and after the request is
+written to the key's request history.
 
 | Operation | Shop route | Body | Stored input |
 |---|---|---|---|
@@ -4459,41 +4472,65 @@ The content rules then refuse a new block with `400` and the message
   written`.
 - **Addresses.** A link `url` and every `href` of an HTML block must be at
   most 2,048 characters, hold no space, tab or line break, hold no `<` or
-  `>`, start with `https://` as a full address and hold no user name or
-  password; the message names the address, for example `the address of link
-  2 in the HTML must be a full address starting with https://`.
+  `>`, start with a literal lowercase `https://` followed directly by a
+  letter, a digit or `[`, hold no
+  backslash, be written in printable ASCII (a host outside ASCII in its
+  punycode `xn--` form, any other character percent-encoded), hold no
+  percent-encoded character in its host, parse as a full address and hold no
+  user name or password. Its path, query and fragment, percent-decoded, must
+  be UTF-8 text without a character the review labels, as the lesson page
+  would show it decoded. The message names the address and the rule, for
+  example `the address of link 2 in the HTML must be a full address starting
+  with https://`, `the link address must not hold a backslash` or `remove the
+  percent-encoded U+202E from the link address; the lesson page would show it
+  decoded`. An embed address follows the embed rule below instead.
 - **Code sandboxes.** A link the lesson page would show as an embedded code
   sandbox, such as `https://codesandbox.io/s/clay-demo` or
   `https://codepen.io/studio/pen/abc`, answers `the lesson page would show
   this link as an embedded code sandbox; add it in the panel`.
 - **Embeds.** An embed address must be a YouTube, Vimeo or Bunny Stream video
   address; the message names what is missing, for example `Must be a YouTube,
-  Vimeo or Bunny Stream URL`. An `http://` address of these providers is
-  accepted. The stored block holds the embed address the live editor stores:
-  `https://youtu.be/dQw4w9WgXcQ` is stored as
+  Vimeo or Bunny Stream URL`. An embed address may start with `http://` or
+  `https://`; the stored block holds the normalised `https` embed address the
+  live editor stores: `https://youtu.be/dQw4w9WgXcQ` is stored as
   `https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ`.
 - **HTML.** An HTML block holds only `p`, `h2`, `h3`, `h4`, `ul`, `ol`, `li`,
   `strong`, `em`, `b`, `i`, `u`, `s`, `code`, `pre`, `blockquote`, `br`, `hr`
   and `a`, no comment, and no attribute except `href` on `a`; an `a` without
-  `href` is allowed (`<span> is not allowed`, `attribute target is not allowed
-  on <a>`, `HTML comments are not allowed`). It must be written in the form
-  the HTML parser writes it back: `<p>a & b</p>` and `<p>a<br/>b</p>` answer
-  `write the HTML in its canonical form`, while a block that writes `&amp;`,
-  `&nbsp;` and `<br>`, as in `<p>Clay &amp; kiln&nbsp;notes …</p>`, is
-  accepted.
+  `href` is allowed. Its elements nest at most 32 deep. The messages are fixed
+  texts: `the HTML holds an element that is not allowed`, `the HTML holds an
+  attribute that is not allowed`, `the HTML may nest elements at most 32 deep`
+  and `HTML comments are not allowed`; the refused name is in
+  `details.refusedElement` and `details.refusedAttribute`, which the key CLI
+  adds to its error line, as `(<span>)` or `(attribute target on <a>)`,
+  through its terminal-safe text. It must be written
+  in the form the HTML parser writes it back: `<p>a & b</p>` and
+  `<p>a<br/>b</p>` answer `write the HTML in its canonical form`, while a
+  block that writes `&amp;`, `&nbsp;` and `<br>`, as in `<p>Clay &amp;
+  kiln&nbsp;notes …</p>`, is accepted.
+- **The lesson page.** Every new block, as it would be stored, must also be a
+  block the live lesson schema accepts; one it refuses answers `the lesson
+  page would not accept this block`.
 
 The id names a live lesson; a [reference](#references) there answers `400`
 `"id" cannot hold a proposal reference: a lesson content change names a live
 lesson by its id; propose the content of a lesson an item of this group
-creates once that group is approved`. An id that names no lesson of the
+creates once that group is approved`. The id is text of 1 to 200
+characters without a NUL character or an unpaired surrogate; another id
+answers `400` "Invalid lesson content". An id that names no lesson of the
 workspace, one of another workspace included, answers `404` "Lesson not
 found". When the current content is larger than 512 KiB, measured as the
 UTF-8 bytes of its JSON, the proposal answers `400` "The current lesson
 content is too large to change through a proposal" with
 `details.changeProposalRefusal: 'lesson_content_too_large'`. A kept position
 past the current content answers `400` `Block 3: there is no block at position
-3`. The request body is bounded at 100 KiB. Nothing is
-stored after any of these refusals.
+3`. The request body is bounded at 100 KiB. When the stored effect, the
+current and the new content together with the kept facts, would be larger
+than 1,280 KiB as UTF-8 JSON, the proposal answers `409` "The proposed change
+is larger than 1310720 bytes" with `details.changeProposalCap: 'effect_size'`,
+as every proposal does. None of these refusals stores a proposal or a group
+item; the request is still written to the key's request history, as every
+request a key makes to a write route is.
 
 **Effect.** The effect holds `contents`, with the stored content as `before`
 and the content the approval would write as `after`, and two kept entries
@@ -4502,21 +4539,32 @@ preview lesson, and `publicCourseIds`, the public courses that are not
 archived and place the lesson in a chapter of one of their modules, in id
 order. All three are stored even when the content would not change. A
 proposal equal to the current content, with the fields of each block in any
-order, is accepted; its approval ends `applied` and writes nothing.
+order, is accepted; its approval ends `applied`, does not write the lesson,
+adds no entity version and does not move the workspace's content version.
 
-At approval the item ends `stale` with nothing written when the lesson no
-longer exists, when its stored content, its preview flag or that course list
-differs from the effect, when its current content has grown past 512 KiB, or
-when a kept position is gone.
+At approval the item ends `stale` when the lesson no longer exists, when its
+stored content, its preview flag or that course list differs from the effect,
+when its current content has grown past 512 KiB, or when a kept position is
+gone. A stale item does not write the lesson, adds no entity version and does
+not move the workspace's content version.
 
 **Locks.** A single proposal locks its lesson row; a group locks it with the
 lessons of the [renames](#lesson-and-module-renames), after the courses and the
-renamed modules, in id order. The courses that place the lesson are read
-without a lock.
+renamed modules, in id order. Only the lesson row is locked for the content
+change: the visibility and archive state of the courses and the chapters of
+the modules that place the lesson are read without a lock, after the lesson
+lock is taken, and compared with the effect. A course made public, private,
+archived or restored, or a module edit that adds or removes the lesson, that
+commits before that read makes the item stale; one that commits after that
+read and before the approval commits is not seen by the approval, which
+applies the content, so the content can reach the readers of a course that
+the review did not name, or stop reaching one it named.
 
 **Writes.** Approval resolves each kept entry to the block at its position in
 the content read under the lock, writes the new content to the lesson and
-records the entity version that the live lesson editor records. A lesson that
+records one entity version of the lesson as it was read before the write, the
+record the live lesson editor makes, unless the latest stored version of the
+lesson is already identical, in which case none is added. A lesson that
 is a preview lesson also moves the workspace's content version. No other
 column of the lesson changes: its name, preview flag and duration, its places
 in chapters and their labels, its saved editions and every member's grants
@@ -4529,7 +4577,10 @@ every signed-in member of the workspace, and, in a public course that is not
 archived, to anyone on the internet. The readers' browsers load the embedded
 videos and open the link addresses the content names. A saved edition keeps
 its content, and the edition marked as current is the latest one whose saved
-name, content and duration match the live lesson.
+name, content and duration match the live lesson. The lesson player reads the
+lesson from the server and that answer carries `cache-control: no-store`, so no
+shared cache keeps the earlier content; a player page that is already open
+keeps the content it loaded until it reads the lesson again.
 
 **Group rules.** Each of these answers `409` with `changeProposalGroupItem`
 naming the earlier item; nothing is stored:
@@ -4549,7 +4600,10 @@ the note the owner writes when rejecting it, as every [receipt](#receipts).
 From the outcomes a key learns that a lesson id exists in its workspace, that
 a kept position is past the block count, which the lesson list of
 `shop:courses:read` already shows, and whether the current content is larger
-than 512 KiB. No key route returns lesson content.
+than 512 KiB. No receipt field and no refusal of its own says whether the
+proposed content equals the current content; how long a submission takes is
+not made uniform, so the timing of an answer is not hidden from the key. No
+key route returns lesson content.
 
 **Review.** The owner CLI prints the target line `target: lesson "<label>",
 id <id>`, then `once you approve:` while the item is pending or `what the
@@ -4571,9 +4625,10 @@ when it applies:
   is not archived, anyone on the internet;
 - `Saved editions keep their content.`, `A saved edition is marked as current
   only while its saved name, content and duration match the lesson, so after
-  this change another edition, or none, can be marked as current.`, `If the
-  lesson's content differs, or it has become or stopped being a free preview
-  lesson, when you approve, nothing is applied.` and `No member's grants
+  this change another edition, or none, can be marked as current.`, `If, when
+  you approve, the lesson's content differs, the lesson has become or stopped
+  being a free preview lesson, or the public courses that are not archived
+  and contain it differ, nothing is applied.` and `No member's grants
   change.`.
 
 An equal proposal states only `The proposed content is the same as the
@@ -4601,7 +4656,13 @@ approval (see [Residual lost update](#residual-lost-update)). The proposal row
 keeps the earlier and the new content (see [Retention](#not-yet-available)).
 An approved address leads to a page this workspace does not control, which
 can change what it serves later, and an embed loads the video the key chose
-from its provider.
+from its provider. Only the lesson row is locked at approval; the courses and
+modules that decide who reads the content are not (see Locks above). A
+proposal's stored effect is at most 1,280 KiB, the current content it
+replaces at most 512 KiB and the request body at most 100 KiB. An owner list
+page ends after the proposal that passes its 4 MiB budget, so a page of large
+content changes can hold fewer than `limit` proposals and continues with
+`nextCursor`.
 
 ## Coupons
 

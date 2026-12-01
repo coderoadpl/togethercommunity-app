@@ -704,14 +704,20 @@ scopes on every shop key.
   that effect records the earlier and the new values and, for a module, also
   the title or prefix the rename keeps. A new HTML block holds only the
   formatting elements of an allow-list and `href` on links, in the form the
-  HTML parser writes back; every address of a new block is a full `https`
-  address without a user name or password, an embed is a YouTube, Vimeo or
-  Bunny Stream video, and text the review would label is refused. The key
+  HTML parser writes back, nested at most 32 deep; a link address and every
+  `href` start with a literal `https://`, are printable ASCII without a
+  backslash, a user name or a password, and hold no percent-encoded sequence
+  that decodes to text the review would label; an embed is a YouTube, Vimeo or
+  Bunny Stream video, written with `http://` or `https://` and stored in its
+  normalised `https` form; every new block must be one the lesson page
+  accepts, and text the review would label is refused. The key
   cannot read lesson content: the receipt of a content proposal carries its
   own input with its kept positions, never the blocks they name, and its
   refusals tell it that the lesson id exists, that a kept position is past the
   block count its lesson list shows, and whether the current content is
-  larger than 512 KiB. Its approval writes only the content and compares the
+  larger than 512 KiB. No receipt field and no refusal of its own says whether
+  the proposed content equals the current content; how long a submission
+  takes is not made uniform. Its approval writes only the content and compares the
   stored content, the preview flag and the public courses that place the
   lesson with those the owner was shown. A key that also holds
   `shop:catalog:write` can learn from the refusal of a group that a product

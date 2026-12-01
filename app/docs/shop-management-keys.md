@@ -1046,9 +1046,13 @@ most 50 entries in order: new `html`, `link` and `embed` blocks, and
 `{ "kept": <position> }` entries that keep a block of the current content,
 counted from 0, unchanged; a block no entry keeps is removed. A new video or
 PDF block is added in the panel. HTML holds only the listed formatting
-elements and `href` on links, written in its canonical form; every address is
-a full `https://` address; an embed is a YouTube, Vimeo or Bunny Stream video;
-a link the lesson page would show as a code sandbox is refused. A refused
+elements and `href` on links, written in its canonical form and nested at
+most 32 deep; a link address and every `href` start with a literal
+`https://` and are printable ASCII without a backslash, a user name or a
+password; an embed is a YouTube, Vimeo or Bunny Stream video, written with
+`http://` or `https://` and stored in its normalised `https` form; every new
+block must be one the lesson page accepts; a link the lesson page would show
+as a code sandbox is refused. A refused
 entry answers `400` naming it as `Block <n>`. The id follows the id rule above
 and is never a `$proposal:` reference; an id that names no lesson of the
 workspace answers `404 Lesson not found`. A group holds one content item per
@@ -1061,10 +1065,13 @@ the owner writes when rejecting it. From the outcomes the key learns that the
 lesson id exists, that a kept position is past the block count the lesson
 list already shows, and whether the current content is larger than 512 KiB
 (`400` with `details.changeProposalRefusal: 'lesson_content_too_large'`); no
-key route returns lesson content. A proposal equal to the current content is
+key route returns lesson content. No receipt field and no refusal of its own
+says whether the proposed content equals the current content; the timing of
+an answer is not made uniform. A proposal equal to the current content is
 accepted and its approval writes nothing. Approval writes only the content
-and records the entity version the live editor records; a preview lesson also
-moves the workspace's content version.
+and records one entity version as the live editor does, unless the latest
+stored version is already identical; a preview lesson also moves the
+workspace's content version.
 
 ```bash
 curl -s -H "$KEY" -H "$JSON" -d '{"contents":[{"type":"html","html":"<p>Glaze notes</p>"},{"kept":0}]}' "$SHOP/lessons/<lesson-id>/content"

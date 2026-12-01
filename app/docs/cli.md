@@ -24,6 +24,15 @@ pnpm --silent run cli --tenant studio lesson list
 or `{ "ok": false, "error": ... }`. Errors use the shared taxonomy and exit-code
 mapping, including validation = 2, unauthorized = 3, forbidden = 4, not found = 5,
 conflict = 6, and internal = 10. Human output goes to stdout; errors go to stderr.
+The envelope writes every C1 control character (U+0080–U+009F), U+061C, the
+direction marks U+200E and U+200F, U+2028–U+202E, U+2066–U+2069 and the tag
+characters U+E0000–U+E007F as JSON `\uXXXX` escapes (a surrogate pair above
+U+FFFF), as JSON already does for C0 control characters, so none of them
+reaches the terminal raw; a JSON parser reads back the same values. Other
+text, Polish letters and emoji included, is written as it is. The text output
+of the proposal, group and key commands, which shows a stored value's
+control, direction and line separator characters as escapes, shows a tag
+character the same way, as `\u{e0041}`; the ShipX sender lines do not.
 
 ## Lesson previews
 
@@ -388,7 +397,8 @@ sender line after the sending methods, or `sender: (not set; InPost uses the
 organization data)`. In each of these lines a control character, a
 bidirectional formatting character, either Unicode line separator and a
 backslash in a sender value are printed as visible escapes (`\u{1b}`, `\\`);
-`--json` prints the values unchanged. `shop integrations shipx sender set
+`--json` keeps the values, with those characters written as JSON escapes.
+`shop integrations shipx sender set
 --json-file <path>` (or `-` for stdin) replaces the whole sender and `--clear`
 removes it. A direct-mode key saves the sender alone, live; a propose-mode key
 prints the proposal receipt and accepts `--group <id>`
@@ -572,7 +582,9 @@ The owner's `proposals show` and group outputs state a rename in English,
 with the characters that section lists shown as `[U+XXXX]` labels in the
 earlier and the proposed value.
 `shop lessons set-content <id> --file <path>` proposes the whole content of a
-live lesson; it takes `--group <id>` and prints the receipt. The file holds
+live lesson; it takes `--group <id>` and prints the receipt. Its help says
+that the lesson id of a grouped content change is the id of a live lesson,
+never a reference to what an earlier item of the group creates. The file holds
 the JSON array of the new entries in order: new `html`, `link` and `embed`
 blocks and `{"kept": <position>}` entries that keep a block of the current
 content, counted from 0, unchanged; a block the file leaves out is removed,

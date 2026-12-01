@@ -1,4 +1,5 @@
 import { createSignedSnsNotification } from '../crypto/sns-test-fixture.js';
+import { readStoredMarketingSesEvents } from '#core/domain/marketing-sns-erasure.js';
 import { marketingSnsJsonValue } from '#core/domain/marketing-sns-inbox.js';
 import type { MarketingDeliveryTransaction } from '#core/server/marketing-delivery-ports.js';
 import { createContentHash } from '../crypto/content-hash.js';
@@ -8,14 +9,16 @@ import { sendMarketingMessages } from '#core/server/usecases/marketing-email.js'
 import { dispatchMarketingOutbox } from '#core/server/usecases/marketing-dispatch.js';
 import { listMarketingSnsInbox, processMarketingSnsInbox, recordVerifiedMarketingSnsEnvelope, retryMarketingSnsInbox } from '#core/server/usecases/marketing-sns-inbox.js';
 
+import { backfillAllChunks, backfillDeps } from './backfill-erased-addresses-test-fixture.js';
 import { repairErasedEmailEvents } from './email-event-erasure.js';
 import { createDeliveryFixture, deliveryCtx, deliveryWebhookCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
-import { campaignSends, emailEvents, marketingSnsInbox, suppressions } from './schema.js';
+import { campaignSends, emailEvents, erasedMemberImports, marketingContacts, marketingSnsInbox, suppressions } from './schema.js';
 
 let fixture: Awaited<ReturnType<typeof createDeliveryFixture>> | undefined;
 afterEach(async () => { await fixture?.close(); });
-const receipt = (id: string, type = 'Delivery') => {
-  const message = JSON.stringify({ eventType: type, mail: { messageId: 'ses-1' }, delivery: { timestamp: DELIVERY_NOW }, complaint: { timestamp: DELIVERY_NOW } });
+const receipt = (id: string, type = 'Delivery', recipient?: string) => {
+  const message = JSON.stringify({ eventType: type, mail: { messageId: 'ses-1' }, delivery: { timestamp: DELIVERY_NOW },
+    complaint: { timestamp: DELIVERY_NOW, complainedRecipients: recipient === undefined ? undefined : [{ emailAddress: recipient }] } });
   const envelope = { messageId: id, timestamp: DELIVERY_NOW, topicArn: 'topic-a', type: 'Notification' as const, message, subscribeUrl: null };
   const rawBody = JSON.stringify({ Message: message });
   return { envelope, rawBody, bodySha256: createContentHash().sha256(rawBody) };
@@ -154,6 +157,127 @@ describe('durable SNS inbox', () => {
     expect(stored?.rawBody).not.toContain('unrelated@example.test');
   }, 60000);
 
+  it.each(['processed', 'retry'] as const)('keeps a send-correlated receipt scrubbed by the backfill after a worker claimed it: %s', async (status) => {
+    fixture = await createDeliveryFixture();
+    const { db, deps } = fixture;
+    const workspaceId = 'delivery-a';
+    const address = 'former@example.test';
+    const input = receipt('legacy-backfill');
+    const message = JSON.stringify({ eventType: 'Delivery', mail: { messageId: 'ses-1', destination: [address] },
+      delivery: { timestamp: DELIVERY_NOW, recipients: [address] } });
+    expect((await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(), { envelope: { ...input.envelope, message } }, deps)).ok).toBe(true);
+    const keySample = 'key-sample@example.test';
+    await db.insert(marketingContacts).values([
+      { id: 'legacy-contact', tenantId: workspaceId, email: 'deleted-legacy@anonymized.invalid',
+        emailHmac: deps.hmac.compute(workspaceId, address), source: 'import', createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW },
+      { id: 'live-contact', tenantId: workspaceId, email: keySample, emailHmac: deps.hmac.compute(workspaceId, keySample),
+        source: 'import', createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW },
+    ]);
+    await db.insert(campaignSends).values({ id: 'legacy-send', tenantId: workspaceId, email: address,
+      source: 'api', subject: 'News', status: 'sent', sesMessageId: 'ses-1', sentAt: DELIVERY_NOW, createdAt: DELIVERY_NOW });
+
+    const delivery: MarketingDeliveryTransaction = status === 'processed' ? deps.delivery : {
+      run: (tenantId, operation) => deps.delivery.run(tenantId, (repos) => operation({
+        ...repos, sends: { ...repos.sends, correlateBySesMessageId: async () => null },
+      })),
+    };
+    let scrubbedBody: string | null | undefined;
+    let digest: string | undefined;
+    const result = await processMarketingSnsInbox(deliveryWebhookCtx(), { ...worker, maxEvents: 1 }, {
+      ...deps, delivery, snsInbox: { ...deps.snsInbox, claim: async (tenantId, lease) => {
+        const claimed = await deps.snsInbox.claim(tenantId, lease);
+        expect(claimed?.rawBody).toContain(address);
+        expect(await backfillAllChunks(backfillDeps(db, deps.hmac, DELIVERY_NOW), true, tenantId)).toMatchObject({ addressKeys: 1, receiptsToScrub: 1 });
+        const [row] = await db.select().from(marketingSnsInbox);
+        scrubbedBody = row?.rawBody;
+        digest = row?.bodySha256;
+        expect(scrubbedBody).not.toContain(address);
+        expect(digest).toBe(claimed?.bodySha256);
+        return claimed;
+      } },
+    });
+    expect(result).toEqual({ ok: true, value: status === 'processed' ? { processed: 1, retried: 0 } : { processed: 0, retried: 1 } });
+    const [stored] = await db.select().from(marketingSnsInbox);
+    expect(stored).toMatchObject({ status, rawBody: scrubbedBody, bodySha256: digest });
+    expect(JSON.stringify(await db.select().from(emailEvents))).not.toContain(address);
+  }, 60000);
+
+  it('defers an uncorrelated erased receipt in the backfill and scrubs it on worker retry', async () => {
+    fixture = await createDeliveryFixture();
+    const { db, deps } = fixture;
+    const tenantId = 'delivery-a';
+    const address = 'former@example.test';
+    const emailHmac = deps.hmac.compute(tenantId, address);
+    const sample = 'key-sample@example.test';
+    const input = receipt('uncorrelated', 'Complaint', address);
+    expect((await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(), input, deps)).ok).toBe(true);
+    const [original] = await db.select().from(marketingSnsInbox);
+    expect(original?.rawBody).toContain(address);
+    await db.insert(erasedMemberImports).values({ tenantId, memberId: 'former', emailHmac, erasedAt: DELIVERY_NOW });
+    await db.insert(marketingContacts).values({ id: 'key-sample', tenantId, email: sample,
+      emailHmac: deps.hmac.compute(tenantId, sample), createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+
+    expect(await backfillAllChunks(backfillDeps(db, deps.hmac, DELIVERY_NOW), true, tenantId))
+      .toMatchObject({ receiptsDeferred: 1, receiptsToScrub: 0, written: 0 });
+    expect(await db.select().from(marketingSnsInbox)).toEqual([original]);
+
+    expect(await processMarketingSnsInbox(deliveryWebhookCtx(), { ...worker, maxEvents: 1 }, deps))
+      .toEqual({ ok: true, value: { processed: 0, retried: 1 } });
+    const [retried] = await db.select().from(marketingSnsInbox);
+    expect(retried).toMatchObject({ status: 'retry', lastError: 'SES send correlation is not yet available' });
+    expect(retried?.rawBody).not.toContain(address);
+    expect(readStoredMarketingSesEvents(retried?.rawBody ?? null, input.envelope.topicArn))
+      .toMatchObject([{ kind: 'complaint', recipientHmac: emailHmac }]);
+  }, 60000);
+
+  it('accepts signed redelivery after the backfill defers a legacy receipt and a worker retry redacts it', async () => {
+    fixture = await createDeliveryFixture();
+    const { db, deps } = fixture;
+    const tenantId = 'delivery-a';
+    const address = 'former@example.test';
+    const emailHmac = deps.hmac.compute(tenantId, address);
+    const sample = 'key-sample@example.test';
+    const { envelope } = receipt('legacy-deferred', 'Complaint', address);
+    const signed = createSignedSnsNotification(envelope);
+    const legacyBody = JSON.stringify(signed.envelope, null, 2);
+    const canonicalBody = JSON.stringify({ Type: envelope.type, MessageId: envelope.messageId,
+      TopicArn: envelope.topicArn, Timestamp: envelope.timestamp, Message: envelope.message });
+    const canonicalDigest = deps.hash.sha256(canonicalBody);
+    await db.insert(marketingSnsInbox).values({
+      id: 'legacy-retry', tenantId, topicArn: envelope.topicArn, snsMessageId: envelope.messageId,
+      messageType: envelope.type, rawBody: legacyBody, bodySha256: deps.hash.sha256(legacyBody),
+      verifiedAt: DELIVERY_NOW, receivedAt: DELIVERY_NOW, status: 'retry', attempts: 1, nextAttemptAt: DELIVERY_NOW,
+    });
+    await db.insert(erasedMemberImports).values({ tenantId, memberId: 'former', emailHmac, erasedAt: DELIVERY_NOW });
+    await db.insert(marketingContacts).values({ id: 'key-sample', tenantId, email: sample,
+      emailHmac: deps.hmac.compute(tenantId, sample), createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+
+    expect(await backfillAllChunks(backfillDeps(db, deps.hmac, DELIVERY_NOW), true, tenantId))
+      .toMatchObject({ receiptsDeferred: 1, receiptsToScrub: 0, written: 0 });
+    const [canonicalized] = await db.select().from(marketingSnsInbox);
+    expect(canonicalized).toMatchObject({ rawBody: canonicalBody, bodySha256: canonicalDigest, status: 'retry' });
+    expect(canonicalized?.rawBody).toContain(address);
+
+    expect(await processMarketingSnsInbox(deliveryWebhookCtx(), { ...worker, maxEvents: 1 }, deps))
+      .toEqual({ ok: true, value: { processed: 0, retried: 1 } });
+    const [retried] = await db.select().from(marketingSnsInbox);
+    expect(retried).toMatchObject({ status: 'retry', attempts: 2, bodySha256: canonicalDigest });
+    expect(retried?.rawBody).not.toContain(address);
+    expect(readStoredMarketingSesEvents(retried?.rawBody ?? null, envelope.topicArn))
+      .toMatchObject([{ kind: 'complaint', recipientHmac: emailHmac }]);
+
+    const genuine = await signed.verifier.verify({ rawBody: JSON.stringify(signed.envelope), headers: {}, region: 'eu-central-1' });
+    if (!genuine.ok) throw new Error('Expected a valid signature');
+    expect(await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(), { envelope: genuine.value }, deps))
+      .toMatchObject({ ok: true, value: { id: 'legacy-retry', rawBody: retried?.rawBody, bodySha256: canonicalDigest } });
+    const changed = createSignedSnsNotification({ ...envelope, message: receipt(envelope.messageId).envelope.message });
+    const conflicting = await changed.verifier.verify({ rawBody: JSON.stringify(changed.envelope), headers: {}, region: 'eu-central-1' });
+    if (!conflicting.ok) throw new Error('Expected a valid signature');
+    expect(await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(), { envelope: conflicting.value }, deps))
+      .toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(await db.select().from(marketingSnsInbox)).toEqual([retried]);
+  }, 60000);
+
   it('retries callback-before-correlation and applies duplicate delivery exactly once', async () => {
     fixture = await createDeliveryFixture();
     const input = receipt('sns-1');
@@ -232,7 +356,7 @@ describe('durable SNS inbox', () => {
     await fixture.consent('member@example.test');
     await sendMarketingMessages(deliveryCtx(), [{ to: 'member@example.test', memberId: null, campaignId: null, source: 'api', consentDefinitionId: 'consent', subject: 'News', bodyHtml: '<p>News</p>', data: {} }], fixture.deps);
     await dispatchMarketingOutbox(deliveryWorkerCtx(), { workerId: 'sender', deadlineAt: worker.deadlineAt, maxSends: 10 }, fixture.deps);
-    await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(), receipt('complaint', 'Complaint'), fixture.deps);
+    await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(), receipt('complaint', 'Complaint', 'member@example.test'), fixture.deps);
     const delivery = fixture.deps.delivery;
     const result = await processMarketingSnsInbox(deliveryWebhookCtx(), worker, { ...fixture.deps,
       delivery: { run: (tenantId, operation) => delivery.run(tenantId, (repos) => operation({ ...repos, suppressions: { ...repos.suppressions, record: async () => { throw new Error('Suppression storage failed'); } } })) },

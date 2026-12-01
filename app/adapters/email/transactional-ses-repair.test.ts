@@ -201,7 +201,7 @@ it.each([true, false])('retries the transactional outbox without transport fallt
   test.state.fail = repairFails;
   const events = new InMemoryEmailEventRepository();
   const outbox = new InMemoryEmailOutboxRepository(events);
-  await outbox.enqueue({ id: 'outbox', tenantId: 'tenant', to: 'member@example.test', now,
+  await outbox.enqueue({ owner: { memberId: null, contactId: null }, id: 'outbox', tenantId: 'tenant', to: 'member@example.test', now,
     payload: { kind: 'thread-reply', language: 'en', tenantName: 'Example', lessonName: 'Lesson', authorDisplay: 'Author', snippet: 'Message', url: 'https://example.test/lesson' } });
   const resolve = vi.fn(async (tenantId: string) => test.resolver.resolve(tenantId));
   const sender = createLayeredTransactionalEmailSender({ transports: { resolve }, platform: test.port,

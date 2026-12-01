@@ -38,6 +38,7 @@ export const HTTP_STATUS_BY_ERROR_CODE: Record<ErrorCode, number> = {
   feed_cursor_reset: 409,
   workspace_quota_exceeded: 409,
   organization_managed: 409,
+  erasure_key_mismatch: 412,
   internal: 500,
 };
 
@@ -79,5 +80,6 @@ export const EXIT_CODE_BY_ERROR_CODE: Record<ErrorCode, number> = {
   feed_cursor_reset: 30,
   workspace_quota_exceeded: 31,
   organization_managed: 32,
+  erasure_key_mismatch: 41,
   internal: 10,
 };

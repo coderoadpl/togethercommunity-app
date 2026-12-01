@@ -4,6 +4,7 @@ import { orderRefundJobSchema, type OrderRefundJob } from '#core/domain/index.js
 import type { OrderRefundJobRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { lockEmailEventErasure } from './email-event-erasure.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
 
@@ -67,6 +68,7 @@ export const createOrderRefundJobRepository = (db: Db): OrderRefundJobRepository
     return row?.due ?? 0;
   },
   release: async (tenantId, jobId, lease, { now, ...update }, staffAlerts = []) => db.transaction(async (tx) => {
+    if (staffAlerts.length !== 0) await lockEmailEventErasure(tx, tenantId);
     const [row] = await tx.update(orderRefundJobs)
       .set({ ...update, lockedAt: null, updatedAt: now })
       .where(and(

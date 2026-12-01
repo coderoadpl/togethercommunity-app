@@ -41,6 +41,11 @@ export const createMarketingSnsInboxRepository = (db: Db): MarketingSnsInboxRepo
       .where(and(eq(marketingSnsInbox.tenantId, tenantId), eq(marketingSnsInbox.id, row.id))).returning();
     return claimed === undefined ? null : parse(claimed);
   }),
+  readClaim: async (tenantId, claim) => {
+    const [row] = await db.select().from(marketingSnsInbox).where(and(eq(marketingSnsInbox.tenantId, tenantId),
+      eq(marketingSnsInbox.id, claim.id), eq(marketingSnsInbox.claimVersion, claim.claimVersion), eq(marketingSnsInbox.status, 'processing'))).for('update');
+    return row === undefined ? null : parse(row);
+  },
   save: async (tenantId, row) => db.transaction(async (tx) => {
     const { bodySha256, ...parsed } = marketingSnsInboxSchema.parse(row);
     // A changed digest means erasure canonicalised the stored body after this snapshot was claimed;

@@ -2,12 +2,11 @@ import { describe, expect, it } from 'vitest';
 
 import type { PublicShippingRate } from '#core/domain/index.js';
 
-import { createCheckoutState, geowidgetAccess, lockerCheckDue, lockerCheckFrom, lockerRefusal, lockerRejection, parseGeowidgetPoint, pickedPickupPoint, reduceCheckoutState, selectDelivery, submitLockerCheckDue, typedLockerCheck } from './checkout-state.js';
+import { chosenShippingRate, createCheckoutState, geowidgetAccess, lockerCheckDue, lockerCheckFrom, lockerRefusal, lockerRejection, parseGeowidgetPoint, pickedPickupPoint, reduceCheckoutState, selectDelivery, submitLockerCheckDue, typedLockerCheck } from './checkout-state.js';
 
-const rates: PublicShippingRate[] = [
-  { id: 'locker', label: 'Parcel locker', amountCents: 1499, carrier: 'inpost', pickupPoint: 'inpost_locker' },
-  { id: 'courier', label: 'Courier', amountCents: 1999, carrier: 'other', pickupPoint: 'none' },
-];
+const lockerRate: PublicShippingRate = { id: 'locker', label: 'Parcel locker', amountCents: 1499, carrier: 'inpost', pickupPoint: 'inpost_locker' };
+const courierRate: PublicShippingRate = { id: 'courier', label: 'Courier', amountCents: 1999, carrier: 'other', pickupPoint: 'none' };
+const rates = [lockerRate, courierRate];
 
 describe('checkout state', () => {
   it('reveals and prefills a coupon supplied by the URL', () => {
@@ -90,6 +89,24 @@ describe('delivery selection', () => {
     expect(selectDelivery(courier, { required: true, rates })).toEqual({ status: 'ready', shipping: { rateId: 'courier' } });
     const unknown = reduceCheckoutState(courier, { type: 'shippingRateSelected', rateId: 'retired' });
     expect(selectDelivery(unknown, { required: true, rates })).toEqual({ status: 'incomplete', missing: 'rate' });
+  });
+
+  it('takes the only offered rate as chosen and leaves two or more rates unchosen', () => {
+    const initial = withPhone();
+    expect(chosenShippingRate(initial, [lockerRate])).toBe(lockerRate);
+    expect(selectDelivery(initial, { required: true, rates: [lockerRate] })).toEqual({ status: 'incomplete', missing: 'pickup_point' });
+    expect(selectDelivery(initial, { required: true, rates: [courierRate] })).toEqual({ status: 'ready', shipping: { rateId: 'courier' } });
+    expect(chosenShippingRate(initial, rates)).toBeNull();
+    expect(chosenShippingRate(initial, [])).toBeNull();
+    expect(selectDelivery(initial, { required: true, rates })).toEqual({ status: 'incomplete', missing: 'rate' });
+  });
+
+  it('keeps a stored rate that is still offered and falls back to the only rate when the stored one is gone', () => {
+    const storedCourier = reduceCheckoutState(withPhone(), { type: 'shippingRateSelected', rateId: 'courier' });
+    expect(chosenShippingRate(storedCourier, rates)).toBe(courierRate);
+    expect(chosenShippingRate(storedCourier, [lockerRate])).toBe(lockerRate);
+    const retired = reduceCheckoutState(withPhone(), { type: 'shippingRateSelected', rateId: 'retired' });
+    expect(chosenShippingRate(retired, rates)).toBeNull();
   });
 
   it('sends the picked locker name and address while the code names that locker, also after the code is edited back', () => {

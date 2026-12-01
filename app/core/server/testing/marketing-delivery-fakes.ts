@@ -52,6 +52,10 @@ class InMemoryMarketingSnsInboxRepository implements MarketingSnsInboxRepository
     row.status = 'processing'; row.lockedBy = input.workerId; row.lockedUntil = input.lockedUntil; row.claimVersion += 1; row.attempts += 1;
     return structuredClone(row);
   }
+  async readClaim(tenantId: string, claim: Pick<MarketingSnsInbox, 'id' | 'claimVersion'>) {
+    return structuredClone(this.rows.find((row) => row.tenantId === tenantId && row.id === claim.id
+      && row.claimVersion === claim.claimVersion && row.status === 'processing') ?? null);
+  }
   async save(tenantId: string, row: MarketingSnsInbox) {
     const index = this.rows.findIndex((item) => item.tenantId === tenantId && item.id === row.id && item.claimVersion === row.claimVersion);
     if (index < 0) return false;

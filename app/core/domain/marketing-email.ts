@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { marketingConsentConfirmationPl, marketingFooterCopyPl } from './marketing-email.pl.js';
 import { contactCampaignAudienceSchema, marketingAudienceSkipReasonSchema } from './marketing-audience.js';
-import { normalizeEmail } from './email.js';
+import { normalizeEmail, REDACTED_EMAIL_RECIPIENT } from './email.js';
 import { validation, type AppError } from './errors.js';
 import { languageOrDefault } from './language.js';
 import { err, ok, type Result } from './result.js';
@@ -195,6 +195,9 @@ export const suppressionSchema = z.object({
 });
 
 export type Suppression = z.output<typeof suppressionSchema>;
+
+export const isTransactionalSuppressionReason = (reason: unknown): reason is 'hard_bounce' | 'complaint' | 'erasure' =>
+  reason === 'hard_bounce' || reason === 'complaint' || reason === 'erasure';
 
 export type MarketingIneligibilityReason =
   | 'not_consented'
@@ -476,6 +479,8 @@ export const emailLayoutSchema = z.object({
 export type EmailLayout = z.output<typeof emailLayoutSchema>;
 
 export const campaignSendSchema = z.object({
+  ownerMemberId: z.string().nullable().optional(),
+  ownerContactId: z.string().nullable().optional(),
   id: z.string().min(1),
   runId: z.string().min(1).nullable().optional(),
   contactId: z.string().nullable().optional(),
@@ -500,6 +505,41 @@ export const campaignSendSchema = z.object({
 });
 
 export type CampaignSend = z.output<typeof campaignSendSchema>;
+
+const marketingMessageDtoSchema = campaignSendSchema.omit({ ownerMemberId: true, ownerContactId: true });
+export type MarketingMessageDto = z.output<typeof marketingMessageDtoSchema> & { subjectRedacted?: true };
+
+export const REDACTED_MARKETING_SEND_SUBJECT = 'marketing-campaign';
+
+export const marketingSendSubjectKind = (source: string) => source === 'api' ? 'api-campaign' : REDACTED_MARKETING_SEND_SUBJECT;
+
+export const marketingMessageDto = (send: CampaignSend, redacted = false): MarketingMessageDto => {
+  if (!redacted) return marketingMessageDtoSchema.parse(send);
+  return {
+    id: send.id,
+    runId: send.runId ?? null,
+    tenantId: send.tenantId,
+    campaignId: send.campaignId,
+    source: send.source,
+    email: REDACTED_EMAIL_RECIPIENT,
+    subject: marketingSendSubjectKind(send.source),
+    subjectRedacted: true,
+    memberId: null,
+    contactId: null,
+    audienceSnapshotId: null,
+    consentRowId: null,
+    unsubscribeTokenId: null,
+    status: send.status,
+    skipReason: send.skipReason,
+    sesMessageId: send.sesMessageId,
+    deliveryStatus: send.deliveryStatus,
+    deliveryOccurredAt: send.deliveryOccurredAt,
+    idempotencySource: null,
+    renderedBodyPurgedAt: send.renderedBodyPurgedAt,
+    createdAt: send.createdAt,
+    sentAt: send.sentAt,
+  };
+};
 
 export const campaignResultsSchema = z.object({
   candidates: z.number().int().nonnegative(),

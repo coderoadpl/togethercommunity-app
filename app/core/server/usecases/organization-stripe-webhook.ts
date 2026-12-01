@@ -1,5 +1,5 @@
 import {
-  appError, err, integrationUnavailable, internal, notFound, ok, stripeModeFromKey, validation,
+  appError, err, internal, notFound, ok, stripeModeFromKey, validation,
   type AppError, type Result, type StripeMode,
 } from '#core/domain/index.js';
 
@@ -38,7 +38,8 @@ const providerIds = (event: PaymentWebhookEvent) => {
 };
 
 const resolveTenant = async (
-  organizationId: string, mode: StripeMode, event: PaymentWebhookEvent, reader: OrganizationStripeWebhookReader,
+  organizationId: string, mode: StripeMode, event: PaymentWebhookEvent,
+  { organizationStripeWebhook: reader, logger }: Pick<OrganizationStripeWebhookDeps, 'organizationStripeWebhook' | 'logger'>,
 ): Promise<string | null> => {
   const metadataIds = [...new Set([
     ...(event.tenantIds ?? []), event.checkoutSession?.metadata.tenantId,
@@ -49,18 +50,15 @@ const resolveTenant = async (
       ? tenantId : null;
   }
   const owners = await reader.findOwners(organizationId, mode, providerIds(event));
+  if (owners.length > 1) logger.error('[organization-stripe-webhook] owner-conflict');
   return owners.length === 1 ? owners[0] ?? null : null;
 };
 
 const verify = async (
   payment: PaymentProvider, input: Parameters<PaymentProvider['verifyWebhookEvent']>[0],
 ): Promise<Result<PaymentWebhookEvent, AppError>> => {
-  try {
-    const result = await payment.verifyWebhookEvent(input);
-    return result.ok ? result : err(validation('Organization webhook verification failed'));
-  } catch {
-    return err(integrationUnavailable('Organization webhook verification unavailable'));
-  }
+  const result = await payment.verifyWebhookEvent(input);
+  return result.ok ? result : err(validation('Organization webhook verification failed'));
 };
 
 export const routeOrganizationStripeWebhook = async (
@@ -97,7 +95,7 @@ export const routeOrganizationStripeWebhook = async (
   if (inspected === null) return verificationFailed();
   const ignored = ok({ received: true as const, processed: false });
   if (inspected.event.livemode !== (mode === 'live')) return ignored;
-  const tenantId = await resolveTenant(organizationId, mode, inspected.event, deps.organizationStripeWebhook);
+  const tenantId = await resolveTenant(organizationId, mode, inspected.event, deps);
   if (tenantId === null) return ignored;
   const tenant = await deps.tenants.findById(tenantId);
   if (tenant === null) return ignored;

@@ -367,8 +367,14 @@ describe('set-based notification recipients', () => {
     const expected = await d.tenantAccess.listStaffForTenant(TENANT);
     const first = await d.fanoutBatches.listStaffPage(TENANT, { afterUserId: null, limit: 2 });
     const second = await d.fanoutBatches.listStaffPage(TENANT, { afterUserId: first.at(-1)?.userId ?? null, limit: 2 });
-    expect([...first, ...second]).toEqual(expected.map(({ userId, email, language }) => ({ userId, email, language }))
+    const staff = [...first, ...second];
+    expect(staff.map(({ userId, email, language }) => ({ userId, email, language }))).toEqual(expected.map(({ userId, email, language }) => ({ userId, email, language }))
       .sort((a, b) => a.userId.localeCompare(b.userId)));
+    expect(staff.map(({ userId, memberId }) => ({ userId, memberId }))).toEqual([
+      { userId: 'staff-absent', memberId: null },
+      { userId: 'staff-banned', memberId: 'member-staff-banned' },
+      { userId: 'staff-deleted', memberId: null },
+    ]);
     const rootPostId = 'staff-question';
     await d.posts.createPost(TENANT, postSchema.parse({
       id: rootPostId, tenantId: TENANT, contextKind: 'lesson', contextId: 'lesson', parentPostId: null,

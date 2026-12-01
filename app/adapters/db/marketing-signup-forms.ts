@@ -9,6 +9,7 @@ import { createMarketingDirectoryEventRepository, type DirectoryRepositoryDeps }
 import { createMarketingImportTransactionRepos } from './marketing-contact-transactions.js';
 import { createConsentConfirmationTokenRepository } from './marketing-repositories.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
+import { lockEmailEventErasure } from './email-event-erasure.js';
 
 export const createMarketingSignupFormRepository = (db: Db, deps: DirectoryRepositoryDeps): MarketingSignupFormRepository => ({
   findById: async (tenantId, formId) => {
@@ -59,6 +60,7 @@ export const createMarketingSignupTransaction = (db: Db, deps: DirectoryReposito
     if (tenantId.length === 0) throw new Error('Tenant context is required');
     try {
       return await db.transaction(async (tx) => {
+        await lockEmailEventErasure(tx, tenantId);
         const result = await operation({ ...createMarketingImportTransactionRepos(tx, deps), forms: createMarketingSignupFormRepository(tx, deps), confirmations: createConsentConfirmationTokenRepository(tx), outbox: createEmailOutboxRepository(tx) });
         if (!result.ok) throw new SignupRollback(result.error);
         return result;

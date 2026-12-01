@@ -26,6 +26,7 @@ import {
   normalizeEmail,
   ok,
   snsWebhookMessageType,
+  scrubErasedEmailEvent,
   tenantNotFound,
   unauthorized,
   validation,
@@ -428,7 +429,7 @@ export const registerAuthenticatedMarketingRoutes = (app: Hono<Vars>, deps: AppD
       ...(parsed.data.status === undefined ? {} : { status: parsed.data.status }),
       ...(parsed.data.cursor === undefined ? {} : { cursor: parsed.data.cursor }),
       limit: parsed.data.limit,
-    })));
+    }, marketing.value.hmac)));
   });
 
   app.get('/api/m2m/marketing/messages/:id', async (c) => {
@@ -438,14 +439,14 @@ export const registerAuthenticatedMarketingRoutes = (app: Hono<Vars>, deps: AppD
     if (!authenticated.ok) return response(authenticated);
     const authz = authorizeTenant(authenticated.value.ctx, 'marketing:message:read');
     if (!authz.ok) return response(authz);
-    const send = await marketing.value.campaignSends.findById(authenticated.value.tenant.id, c.req.param('id'));
+    const send = await marketing.value.campaignSends.findForApi(authenticated.value.tenant.id, c.req.param('id'), marketing.value.hmac);
     if (send === null) return response(err(appError('not_found', 'Marketing message was not found')));
     const events = await marketing.value.events.listByRef(
       authenticated.value.tenant.id,
       'marketing',
       send.id,
     );
-    return response(ok({ ...send, events }));
+    return response(ok({ ...send, events: send.subjectRedacted ? events.map((event) => scrubErasedEmailEvent(event, { redactLink: true })) : events }));
   });
 
   app.get('/api/m2m/marketing/consent-definitions', async (c) => {

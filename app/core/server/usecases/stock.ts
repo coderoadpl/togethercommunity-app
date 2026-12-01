@@ -232,6 +232,7 @@ export const commitCheckoutStock = async (
     let queuedAny = false;
     for (const recipient of recipients) {
       const queued = await deps.emailOutbox.enqueue({
+        owner: { memberId: null, contactId: null },
         id: deps.ids.nextId(),
         tenantId: tenant.id,
         to: recipient.email,

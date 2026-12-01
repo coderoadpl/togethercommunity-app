@@ -136,6 +136,7 @@ export const localizeErrorCode = (code: ErrorCode, t: Messages): string => {
       return t.errors.messageShipxUnavailable;
     case 'shipx_rejected':
       return t.errors.messageShipxRejected;
+    case 'erasure_key_mismatch':
     case 'internal':
       return t.errors.messageInternal;
   }
@@ -185,6 +186,7 @@ const panelHintOf = (code: ErrorCode, t: Messages): string | null => {
     case 'feed_cursor_reset':
     case 'workspace_quota_exceeded':
     case 'organization_managed':
+    case 'erasure_key_mismatch':
     case 'internal':
       return null;
   }

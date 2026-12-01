@@ -308,6 +308,14 @@ describe('createApiClient', () => {
     });
   });
 
+  it('refuses redirect answers for both global scheduler commands', async () => {
+    const fetchImpl: typeof fetch = async () => new Response(null, { status: 302 });
+    const client = createApiClient({ baseUrl: 'https://api.example.test', fetchImpl });
+    const failure = { ok: false, error: { code: 'internal', message: 'Operator request refused a redirect' } };
+    await expect(client.listGlobalSchedulerRuns({}, 'operator-fixture')).resolves.toEqual(failure);
+    await expect(client.getGlobalSchedulerRun('run-id', 'operator-fixture')).resolves.toEqual(failure);
+  });
+
   it('serializes campaign filters for tenant scheduler runs', async () => {
     const fetchImpl: typeof fetch = async (input) => {
       expect(input).toBe('https://api.example.test/api/marketing/scheduler-runs?campaignId=campaign-1&includeIdle=true&limit=10');

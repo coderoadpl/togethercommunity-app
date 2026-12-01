@@ -1454,6 +1454,7 @@ export const applySeed = async (db: Db): Promise<SeedSummary> => {
         unsubscribeTokenId: null, status: 'sent', skipReason: null, sesMessageId: 'ses-studio-marketing',
         deliveryStatus: 'delivered', deliveryOccurredAt: relativeIso(-4), idempotencySource: null,
         renderedBodyPurgedAt: null, createdAt: relativeIso(-4), sentAt: relativeIso(-4),
+        ownerMemberId: 'member-studio-active', ownerContactId: null, ownerRecordedAt: relativeIso(-4),
       },
       ...broadcastSends.map((send) => ({
         id: send.id, tenantId: 'tenant-studio', campaignId: send.campaignId, runId: send.runId,
@@ -1482,6 +1483,7 @@ export const applySeed = async (db: Db): Promise<SeedSummary> => {
       status: 'sent', attempts: 1, nextAttemptAt: relativeIso(-3), lastError: null,
       createdAt: relativeIso(-3), sentAt: relativeIso(-3), sesMessageId: 'ses-studio-transactional',
       deliveryStatus: null, deliveryOccurredAt: null,
+      ownerMemberId: 'member-studio-active', ownerContactId: null, ownerRecordedAt: relativeIso(-3),
     })
     .onConflictDoNothing();
 
@@ -1495,6 +1497,7 @@ export const applySeed = async (db: Db): Promise<SeedSummary> => {
         createdAt: relativeIso(-2), sentAt: relativeIso(-2),
         sesMessageId: 'ses-studio-auth-magic-link', transport: 'platform' as const,
         deliveryStatus: null, deliveryOccurredAt: null,
+        ownerMemberId: 'member-studio-active', ownerContactId: null, ownerRecordedAt: relativeIso(-2),
       },
       {
         id: 'send-studio-auth-password-reset', tenantId: 'tenant-studio', kind: 'auth-password-reset',
@@ -1503,6 +1506,7 @@ export const applySeed = async (db: Db): Promise<SeedSummary> => {
         createdAt: relativeIso(-2.5), sentAt: relativeIso(-2.5),
         sesMessageId: 'ses-studio-auth-password-reset', transport: 'platform' as const,
         deliveryStatus: null, deliveryOccurredAt: null,
+        ownerMemberId: 'member-studio-active', ownerContactId: null, ownerRecordedAt: relativeIso(-2.5),
       },
       {
         id: 'send-studio-auth-email-verification', tenantId: 'tenant-studio', kind: 'auth-email-verification',

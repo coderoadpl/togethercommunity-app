@@ -32,15 +32,21 @@ root-relative platform asset path such as
 trimmed text of up to 250 characters and defaults to `""`. A new product starts
 with `[]`.
 
+In the Studio product editor, **Product details** → **Gallery images** lets
+staff upload an image or add it by URL, edit its alt text, move it earlier or
+later in the list, or remove it. A gallery holds up to 12 images with distinct
+URLs. Each image can have up to 250 characters of alt text. Uploads accept the
+same formats as the cover (PNG, JPEG, WebP or SVG), up to 5 MiB per file. Use
+**Save details** to apply the changes; the editor only sends the list if it has
+changed. See [Product photos](shop.md#product-photos) for what buyers see.
+
 The staff product API, the shop management key routes, the import API and the
 shop manifest accept `images`. An update with `images` replaces the whole list
 in the given order, `[]` clears it, and an update without the field keeps the
-stored gallery; the Studio editor has no gallery editor yet and never sends the
-field, so saving a product there keeps its gallery. Gallery images are uploaded
-like covers, with the `product-image` asset kind
-(`POST /api/image-assets/product-image/upload` and `.../complete`, PNG, JPEG,
-WebP or SVG up to 5 MiB); completion publishes the image without attaching it.
-From the CLI, `product image-upload <file>` prints the URL and
+stored gallery. Gallery uploads use the `product-image` asset kind
+(`POST /api/image-assets/product-image/upload` and `.../complete`); completion
+publishes the image without attaching it. From the CLI,
+`product image-upload <file>` prints the URL and
 `product update <id> --images-file <path>` sets the gallery (see [CLI](cli.md)).
 
 The public offer and the sales-link offer lines return `images` (`[]` when

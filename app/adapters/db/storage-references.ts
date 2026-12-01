@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 
 import { proposalImageQuarantineKey, storageReferenceInventorySchema } from '#core/domain/index.js';
 import type { StorageReferenceRepository } from '#core/server/index.js';
@@ -21,6 +21,7 @@ import {
   posts,
   productDownloadAssets,
   products,
+  salesLinks,
   spaceEvents,
   spaces,
   tenantDocumentVersions,
@@ -34,6 +35,8 @@ export const createStorageReferenceRepository = (db: Db): StorageReferenceReposi
       .from(courseLessons).where(eq(courseLessons.tenantId, tenantId));
     const productRows = await tx.select({ id: products.id, coverUrl: products.coverUrl, images: products.images, description: products.description })
       .from(products).where(eq(products.tenantId, tenantId));
+    const salesLinkCovers = await tx.select({ coverUrl: salesLinks.coverUrl }).from(salesLinks)
+      .where(and(eq(salesLinks.tenantId, tenantId), isNotNull(salesLinks.coverUrl), isNull(salesLinks.deletedAt)));
     const courseRows = await tx.select({ imageUrl: courses.imageUrl, description: courses.description })
       .from(courses).where(eq(courses.tenantId, tenantId));
     const moduleRows = await tx.select({ chapters: courseModules.chapters })
@@ -89,7 +92,7 @@ export const createStorageReferenceRepository = (db: Db): StorageReferenceReposi
         ...uploadRecords.flatMap((row) => [row.candidateKey, row.stagedKey].filter((key): key is string => key !== null)),
         ...owedDeletions.map((row) => row.objectKey),
       ].map((storageKey) => ({ storageKey })),
-      currentDocuments: [...lessonRows, ...productRows, ...courseRows, ...moduleRows, ...branding, ...avatars,
+      currentDocuments: [...lessonRows, ...productRows, ...salesLinkCovers, ...courseRows, ...moduleRows, ...branding, ...avatars,
         ...postRows, ...messages, ...spaceRows, ...events, ...layouts, ...campaignRows],
       historyDocuments: [...versions.map((row) => row.payload), ...documents],
     });

@@ -45,7 +45,7 @@ export const productCoverUrlSchema = z.union([
 ]);
 
 export const PRODUCT_IMAGES_MAX = 12;
-const PRODUCT_IMAGE_ALT_MAX_LENGTH = 250;
+export const PRODUCT_IMAGE_ALT_MAX_LENGTH = 250;
 
 export const productImageSchema = z.object({
   url: productCoverUrlSchema,

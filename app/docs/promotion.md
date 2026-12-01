@@ -15,8 +15,8 @@ Production is promoted through a pull request from `staging` to `main`.
    gh variable set STAGING_FREEZE --body true
    ```
 
-2. Wait for in-flight merges to finish. Confirm `staging ci` and
-   `staging-smoke` are green on the current `staging` head.
+2. Wait for in-flight merges to finish. Confirm the newest `ci.yml` and
+   `staging-smoke.yml` push runs are green for the current `staging` head.
 
 3. Open the promotion pull request from `staging` to `main`. Use a title in the
    form `promote: ...`, and include the merged pull requests since `main`, any
@@ -27,7 +27,10 @@ Production is promoted through a pull request from `staging` to `main`.
 
 5. The owner approves the pull request on GitHub. Merge it after that approval.
 
-6. Confirm `prod-smoke` passes after the merge. Then clear the freeze:
+6. Confirm `prod-smoke` passes after the merge; when nothing ran for the merge
+   commit, follow
+   [the recovery below](#recovery-the-merge-commit-is-on-main-but-nothing-ran).
+   Then clear the freeze:
 
    ```bash
    gh variable set STAGING_FREEZE --body false
@@ -52,28 +55,95 @@ Production is promoted through a pull request from `staging` to `main`.
    refresh the check on open pull requests are `gh run rerun` or pushing a new
    commit to the pull request branch.
 
+## Recovery: the merge commit is on `main` but nothing ran
+
+GitHub can create the merge commit and still deliver no push event, for example
+when the merge request itself answers with a server error. No workflow starts
+and the hosting provider builds nothing; `main-watchdog` reports `main-delivery`
+failing on its ci run part 10 minutes after the commit, and on its deployment
+part too from 30 minutes. That is one incident: one FAILED SMS, and nothing more
+while the owner fixes one part after the other.
+
+1. Confirm on the commit page
+   (`https://github.com/<owner>/<repo>/commit/<commit>`) that the merge commit
+   has no checks and no deployment, or from the command line:
+
+   ```bash
+   gh run list --commit <commit>
+   gh api "repos/{owner}/{repo}/deployments?sha=<commit>&environment=Production"
+   ```
+
+   No run with event `push` and an empty list confirm it.
+
+2. The owner creates a production deployment of that commit in the hosting
+   provider's dashboard. Agents hold no hosting access.
+
+3. Once production serves the commit, smoke it explicitly:
+
+   ```bash
+   gh workflow run prod-smoke.yml --ref main -f expected_sha=<commit>
+   ```
+
+4. The owner sets the repository Actions variable
+   `MAIN_WATCHDOG_ACKNOWLEDGED_SHA` to the full commit. The watchdog's ci run
+   part then passes as "acknowledged by the owner", and the next run that also
+   sees production serving the commit sends `RECOVERED`. The variable covers
+   only that commit; it can stay set, because the next head of `main` is judged
+   normally.
+
+What cannot be recovered today: `ci.yml` has no manual trigger, so the commit's
+`ci` run on `main` and its release tag are not produced until the next push to
+`main`; without the acknowledgement `main-watchdog` keeps reporting the ci run
+part until then. That release number is never tagged: the next promotion
+derives the next minor version, because the untagged promotion still counts,
+and its changelog starts at the last existing tag, so it lists both promotions.
+
 ## Promotion Guard
 
 The `promotion-guard` workflow rejects production promotion pull requests unless
 the head branch is `staging`, the head SHA still matches `origin/staging`, and
-`STAGING_FREEZE=true`. It also requires successful `ci.yml` and
-`staging-smoke.yml` runs of the `staging` branch for that exact SHA. Runs
-started by a `pull_request` or `pull_request_target` event never count, so the
-promotion pull request's own CI run is neither waited on nor taken as evidence;
-runs of every other event on the `staging` branch at that SHA count, in practice
-`push` and `workflow_dispatch` runs.
+`STAGING_FREEZE=true`. For `ci.yml` and `staging-smoke.yml`, only runs started
+by a `push` to `staging` count for that exact SHA, and the newest such run of
+each workflow must complete successfully. If runs tie at the newest creation
+time, all of them must complete successfully. Runs started by hand, by a
+schedule, or by a pull request never count.
 
-When the source, tip and freeze checks pass but a required workflow has no
-successful run for the SHA yet, the guard waits and re-reads the runs every 30
-seconds instead of failing at once: up to 40 minutes while a run is still
-queued or in progress, and up to 3 minutes for a run that has not been created
-yet. A completed failing run is never waited on. After the wait it re-reads the
-staging tip and evaluates as before; the comment and the failure message say
-how long it waited and what was still unfinished. A failed read of the runs
-during the wait is logged and the next poll goes ahead while the bound has not
-passed; when the last read before the bound fails, the guard fails with a
-reason naming the API error and still updates its comment. A failed first read,
-before any wait, fails the guard as before. The job's 50-minute timeout covers
+A scheduled or manual `staging-smoke` run waits behind a smoke run in progress
+without cancelling it. If a push run is still pending while its predecessor
+stops, queuing a scheduled or manual run cancels the pending push run. The
+promotion guard rejects the cancelled run, so re-run the push run. A push to
+`staging` or a re-run of a push run cancels the smoke in progress. A push run is
+re-run only when it was cancelled (for example by a scheduled or manual run
+queued behind it) or after the identified cause of its failure has been fixed
+(for example the owner redeployed `staging`). An unexplained failure is a P1
+defect to fix, not to re-run. Re-run the newest push run for that commit with
+`gh run rerun <run-id>`. A re-run keeps its run ID and creation time, so
+re-running an older push run for the same commit never changes the verdict. If
+several push runs tie at the newest creation time, the same rule applies to each
+one that is not green, one at a time, before re-running the guard. Once the
+newest push runs are green, re-run a failed `promotion-guard` with
+`gh run rerun <guard-run-id>`, or mark a draft promotion ready instead. A smoke
+re-run does not start the guard.
+
+The guard runs when a promotion pull request is opened, reopened or receives a
+new head, and again when it leaves draft. A promotion kept as a draft while
+`staging` still moves is therefore judged once more at the moment it is marked
+ready: freeze `staging` first, then mark the pull request ready, and the guard
+re-evaluates without a manual re-run.
+
+When the source, tip and freeze checks pass, the guard re-reads the runs every
+30 seconds while waiting: up to 40 minutes if any of the newest push runs of a
+required workflow is not completed, and up to 3 minutes if no push run exists
+yet. The guard does not wait when every required workflow has a push run and
+all of the newest push runs have completed, even if one failed. After the wait
+it re-reads the staging tip and evaluates as before; the comment and the failure
+message say how long it waited and what was still unfinished. A failed read of
+the runs during the wait is logged and the next poll goes ahead while the bound
+has not passed; when the last read before the bound fails, the guard fails with
+a reason naming the API error and still updates its comment. A failed first
+read, before any wait, fails the guard as before. The guard fails without judging
+promotion evidence from an incomplete list when the API reports more push runs
+for the commit than the one page it reads. The job's 50-minute timeout covers
 the bound.
 
 The guard comment inventories the merged pull requests between `main` and the

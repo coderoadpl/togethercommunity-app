@@ -44,6 +44,18 @@ describe('parseMarketingSesEvents', () => {
     },
   );
 
+  it.each([
+    { bounceType: 'Permanent', destination: ['one@example.test'], recipient: 'one@example.test' },
+    { bounceType: 'Permanent', destination: ['one@example.test', 'two@example.test'], recipient: undefined },
+    { bounceType: 'Transient', destination: ['one@example.test'], recipient: undefined },
+  ])('uses a single destination only for a permanent bounce with no named recipients ($bounceType, $destination)', ({ bounceType, destination, recipient }) => {
+    const events = parseMarketingSesEvents({ eventType: 'Bounce', mail: { messageId: 'ses-message', destination },
+      bounce: { timestamp: NOW, bounceType, bouncedRecipients: [] },
+    }, 'topic');
+    if (recipient === undefined) expect(events).toEqual([]);
+    else expect(events).toMatchObject([{ kind: 'bounce', recipient, status: null, diagnosticCode: null, action: null }]);
+  });
+
   it('normalizes omitted bounce diagnostics to null', () => {
     expect(parseMarketingSesEvents({
       eventType: 'Bounce',

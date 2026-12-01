@@ -65,7 +65,6 @@ export const ContactDetailPanel = () => {
       <ContactSendsSection
         key={JSON.stringify([detail.data.contact.id, detail.data.contact.memberId, detail.data.contact.email])}
         contactId={detail.data.contact.id}
-        email={detail.data.contact.email}
         memberId={detail.data.contact.memberId}
       />
       <SectionCard title={t.directory.history}>{detail.data.events.length === 0 ? <Typography>{t.directory.noHistory}</Typography> : detail.data.events.map((event) => <Typography key={event.id}>{directoryEventLabel(event.type, t)} · {formatDateTime(event.occurredAt, language)}{event.importId ? <> · <Link to="/panel/marketing/contacts/import" search={{ importId: event.importId }}>{t.directory.batchId}: {event.importId}</Link></> : null}</Typography>)}</SectionCard></> : null}

@@ -24,6 +24,7 @@ export interface MarketingOutboxRepository {
 export interface MarketingSnsInboxRepository {
   record(tenantId: string, row: MarketingSnsInbox): Promise<Result<MarketingSnsInbox, AppError>>;
   claim(tenantId: string, input: { workerId: string; now: string; lockedUntil: string }): Promise<MarketingSnsInbox | null>;
+  readClaim(tenantId: string, claim: Pick<MarketingSnsInbox, 'id' | 'claimVersion'>): Promise<MarketingSnsInbox | null>;
   save(tenantId: string, row: MarketingSnsInbox): Promise<boolean>;
   list(tenantId: string): Promise<MarketingSnsInbox[]>;
   retry(tenantId: string, id: string, now: string, actor: string): Promise<boolean>;

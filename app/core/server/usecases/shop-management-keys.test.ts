@@ -207,6 +207,15 @@ describe('createShopManagementKey', () => {
     expect(h.rows).toHaveLength(1);
   });
 
+  it.each(['direct', 'propose'] as const)('creates a %s-mode key with the course structure read scope, alone or beside others', async (mode) => {
+    const h = harness();
+    for (const scopes of [['shop:courses:read'], ['shop:catalog:read', 'shop:catalog:write', 'shop:courses:read']] as const) {
+      expect(await createShopManagementKey(ctx('owner'), { ...shopInput, scopes: [...scopes], mode }, h.deps))
+        .toMatchObject({ ok: true, value: { apiKey: { mode, scopes: [...scopes] } } });
+    }
+    expect(h.rows.map((row) => row.scopes)).toEqual([['shop:courses:read'], ['shop:catalog:read', 'shop:catalog:write', 'shop:courses:read']]);
+  });
+
   it('refuses creation while SHOP_MANAGEMENT_KEYS is disabled and names the switch state', async () => {
     const h = harness([], 'disabled');
     const result = await createShopManagementKey(ctx('owner'), shopInput, h.deps);

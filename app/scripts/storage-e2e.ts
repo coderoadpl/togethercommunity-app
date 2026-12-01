@@ -16,7 +16,8 @@ import {
   ATTACHMENT_UPLOAD_TTL_SECONDS,
 } from '#core/server/index.js';
 
-import { delay, ephemeralPort, run } from './server-harness.js';
+import { MINIO_READINESS_PATH, waitForMinioInitialized } from './minio-readiness.js';
+import { ephemeralPort, run } from './server-harness.js';
 import { ensureMinioImage, MINIO_IMAGE } from './test-images.js';
 
 const container = `together-storage-e2e-minio-${randomUUID()}`;
@@ -91,19 +92,13 @@ const startMinio = async (): Promise<void> => {
     `Could not start the verification MinIO.\nstdout: ${started.stdout}\nstderr: ${started.stderr}`,
   );
 
-  const deadline = Date.now() + 60000;
-  let lastError = '';
-  while (Date.now() < deadline) {
-    try {
-      const response = await fetch(`${configuration.endpoint}/minio/health/live`);
-      if (response.ok) break;
-      lastError = `status ${String(response.status)}`;
-    } catch (cause) {
-      lastError = String(cause);
-    }
-    await delay(250);
+  const readiness = await waitForMinioInitialized(configuration.endpoint);
+  if (!readiness.ready) {
+    const logs = await run('docker', ['logs', container]);
+    throw new StorageE2eFailure(
+      `MinIO did not report initialized at ${configuration.endpoint}${MINIO_READINESS_PATH}.\n${readiness.lastError}\n${logs.stdout}${logs.stderr}`,
+    );
   }
-  assert(Date.now() < deadline, `MinIO did not become ready on port ${String(managedPort)}: ${lastError}`);
 
   const created = await run('docker', [
     'exec',

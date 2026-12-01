@@ -1,4 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { type AlertGateState, decideAlert, parseState } from './alert-gate.js';
 
@@ -171,11 +176,196 @@ describe('alert gate', () => {
     expect(decision.next.cleared).toEqual(['deep-health', 'health']);
   });
 
-  it('reads a recorded state and falls back to observe-only on a damaged one', () => {
+  it('reads a recorded state, rejects invalid JSON and tolerates damaged fields', () => {
     expect(parseState('{"green":true,"paging":false,"failing":["a"],"cleared":["a","b"]}'))
       .toEqual({ green: true, paging: false, failing: ['a'], cleared: ['a', 'b'] });
     expect(parseState('not json')).toBeNull();
     expect(parseState('{"green":"yes","cleared":[1,"a"]}'))
       .toEqual({ green: false, paging: false, failing: [], cleared: ['a'] });
+  });
+});
+
+const holdReason = 'the recorded state could not be read; nothing is sent and the recorded state is kept';
+
+describe('alert gate command', () => {
+  let directory: string;
+  let recordedStateFile: string;
+
+  beforeEach(() => {
+    directory = mkdtempSync(join(tmpdir(), 'alert-gate-'));
+    recordedStateFile = join(directory, 'recorded.json');
+  });
+
+  afterEach(() => {
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  function run(stateRead: string | undefined, failing: string, previousConclusion = '', stateFile = recordedStateFile) {
+    const nextStateFile = join(directory, 'next.json');
+    const outputFile = join(directory, 'output');
+    const summaryFile = join(directory, 'summary');
+    writeFileSync(outputFile, '');
+    writeFileSync(summaryFile, '');
+    const stdout = execFileSync(process.execPath, [join(import.meta.dirname, 'alert-gate.ts')], {
+      encoding: 'utf8',
+      timeout: 5_000,
+      env: {
+        ...(stateRead === undefined ? {} : { ALERT_GATE_STATE_READ: stateRead }),
+        ALERT_GATE_STATE_FILE: stateFile,
+        ALERT_GATE_NEXT_STATE_FILE: nextStateFile,
+        ALERT_GATE_MONITOR: 'prod-health.yml',
+        ALERT_GATE_FAILING: failing,
+        ALERT_GATE_CHECKS: 'health,deep-health',
+        ALERT_GATE_PREVIOUS_CONCLUSION: previousConclusion,
+        GITHUB_OUTPUT: outputFile,
+        GITHUB_STEP_SUMMARY: summaryFile,
+      },
+    });
+    const nextState = existsSync(nextStateFile) ? readFileSync(nextStateFile, 'utf8') : null;
+    if (nextState !== null) renameSync(nextStateFile, recordedStateFile);
+    const outputs = Object.fromEntries(readFileSync(outputFile, 'utf8').trimEnd().split('\n').map((line) => {
+      const separator = line.indexOf('=');
+      return [line.slice(0, separator), line.slice(separator + 1)] as const;
+    }));
+    return { stdout, outputs, summary: readFileSync(summaryFile, 'utf8'), nextState };
+  }
+
+  it.each([
+    { name: 'a recorded state that could not be fetched', source: JSON.stringify(state()) },
+    { name: 'no file at all', source: undefined },
+  ])('holds on $name', ({ source }) => {
+    if (source !== undefined) writeFileSync(recordedStateFile, source);
+
+    const result = run('unreadable', 'deep-health');
+
+    expect(result.outputs).toEqual({
+      should_page: 'false', recovered: 'false', observe_only: 'false', pageable: '',
+      reason: holdReason, state_written: 'false',
+    });
+    expect(result.nextState).toBeNull();
+    expect(result.stdout).toBe(`::warning::alert gate (prod-health.yml): ${holdReason}\n`);
+    expect(result.summary).toContain(`- reason: ${holdReason}`);
+  });
+
+  it('holds when a downloaded state path cannot be read as a file', () => {
+    const result = run('downloaded', 'deep-health', '', directory);
+
+    expect(result.outputs).toEqual({
+      should_page: 'false', recovered: 'false', observe_only: 'false', pageable: '',
+      reason: holdReason, state_written: 'false',
+    });
+    expect(result.nextState).toBeNull();
+    expect(result.stdout).toBe(`::warning::alert gate (prod-health.yml): ${holdReason}\n`);
+    expect(result.summary).toContain(`- reason: ${holdReason}`);
+  });
+
+  it('starts observe-only on a local read error when no status is passed', () => {
+    const result = run(undefined, 'deep-health', '', directory);
+    const reason = 'observe-only until the first green run on this environment: deep-health';
+
+    expect(result.outputs).toEqual({
+      should_page: 'false', recovered: 'false', observe_only: 'true', pageable: '',
+      reason, state_written: 'true',
+    });
+    expect(parseState(result.nextState ?? '')).toEqual({ green: false, paging: false, failing: [], cleared: ['health'] });
+    expect(result.stdout).toBe(`::notice::alert gate (prod-health.yml): ${reason}\n`);
+  });
+
+  it.each([
+    { name: 'missing file', source: undefined },
+    { name: 'invalid JSON', source: 'not json' },
+    { name: 'JSON scalar', source: '42' },
+    { name: 'JSON array', source: '[]' },
+    { name: 'JSON null', source: 'null' },
+  ])('replaces a fetched state that is damaged ($name) and starts observe-only with a warning', ({ source }) => {
+    if (source !== undefined) writeFileSync(recordedStateFile, source);
+    const warning = 'the recorded state was damaged and is replaced';
+    const reason = 'observe-only until the first green run on this environment: deep-health';
+
+    const result = run('downloaded', 'deep-health');
+
+    expect(result.outputs).toEqual({
+      should_page: 'false', recovered: 'false', observe_only: 'true', pageable: '',
+      reason, state_written: 'true',
+    });
+    expect(parseState(result.nextState ?? '')).toEqual({ green: false, paging: false, failing: [], cleared: ['health'] });
+    expect(result.stdout).toBe(`::warning::alert gate (prod-health.yml): ${warning}\n`
+      + `::notice::alert gate (prod-health.yml): ${reason}\n`);
+    expect(result.summary).toContain(`- reason: ${reason}\n- ${warning}\n`);
+  });
+
+  it.each([undefined, '', 'absent'])('starts observe-only when no state exists (status %s)', (status) => {
+    const result = run(status, 'health');
+
+    expect(result.outputs).toMatchObject({
+      should_page: 'false', recovered: 'false', observe_only: 'true', state_written: 'true',
+      reason: 'observe-only until the first green run on this environment: health',
+    });
+    expect(parseState(result.nextState ?? '')?.green).toBe(false);
+    expect(result.stdout).toMatch(/^::notice::/);
+  });
+
+  it('ignores a stray recorded state when the status is absent', () => {
+    writeFileSync(recordedStateFile, JSON.stringify(state()));
+
+    const result = run('absent', 'deep-health', 'success');
+
+    expect(result.outputs).toMatchObject({
+      should_page: 'false', recovered: 'false', observe_only: 'true', state_written: 'true',
+    });
+    expect(parseState(result.nextState ?? '')).toEqual({ green: false, paging: false, failing: [], cleared: ['health'] });
+  });
+
+  it('still reads the available state when no status is passed', () => {
+    writeFileSync(recordedStateFile, JSON.stringify(state()));
+
+    expect(run(undefined, 'deep-health', 'success').outputs).toMatchObject({
+      should_page: 'true', pageable: 'deep-health', state_written: 'true',
+    });
+  });
+
+  it('pages for a held failure once it can read the green state, then recovers', () => {
+    const green = run('absent', '');
+    expect(green.outputs).toMatchObject({ should_page: 'false', state_written: 'true' });
+    expect(parseState(green.nextState ?? '')?.green).toBe(true);
+
+    const held = run('unreadable', 'deep-health', 'success');
+    expect(held.outputs).toMatchObject({ should_page: 'false', recovered: 'false', state_written: 'false' });
+    expect(readFileSync(recordedStateFile, 'utf8')).toBe(green.nextState);
+
+    const failed = run('downloaded', 'deep-health', 'failure');
+    expect(failed.outputs).toMatchObject({
+      should_page: 'true', recovered: 'false', pageable: 'deep-health', state_written: 'true',
+    });
+    expect(run('downloaded', '', 'failure').outputs).toMatchObject({
+      should_page: 'false', recovered: 'true', state_written: 'true',
+    });
+  });
+
+  it('keeps an open incident through a held green run and announces recovery on the next green', () => {
+    run('absent', '');
+    const failed = run('downloaded', 'deep-health', 'success');
+    expect(failed.outputs).toMatchObject({ should_page: 'true', state_written: 'true' });
+
+    const held = run('unreadable', '', 'failure');
+    expect(held.outputs).toMatchObject({ should_page: 'false', recovered: 'false', state_written: 'false' });
+    expect(readFileSync(recordedStateFile, 'utf8')).toBe(failed.nextState);
+
+    expect(run('downloaded', '', 'success').outputs).toMatchObject({
+      should_page: 'false', recovered: 'true', state_written: 'true',
+    });
+  });
+
+  it('does not arm an observe-only monitor during a held green run', () => {
+    const initial = run('absent', 'health');
+    expect(initial.outputs).toMatchObject({ observe_only: 'true', state_written: 'true' });
+
+    const held = run('unreadable', '', 'failure');
+    expect(held.outputs).toMatchObject({ should_page: 'false', recovered: 'false', state_written: 'false' });
+    expect(readFileSync(recordedStateFile, 'utf8')).toBe(initial.nextState);
+
+    expect(run('downloaded', 'health', 'success').outputs).toMatchObject({
+      should_page: 'false', observe_only: 'true', state_written: 'true',
+    });
   });
 });

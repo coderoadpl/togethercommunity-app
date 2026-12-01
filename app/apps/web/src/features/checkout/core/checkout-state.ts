@@ -106,13 +106,20 @@ export type DeliverySelection =
   | { status: 'incomplete'; missing: 'rate' | 'pickup_point' | 'pickup_point_rejected' | 'locker_phone' }
   | { status: 'ready'; shipping: CheckoutShippingInput };
 
+export const chosenShippingRate = (state: CheckoutState, rates: PublicShippingRate[]): PublicShippingRate | null => {
+  const chosen = rates.find((rate) => rate.id === state.shippingRateId);
+  if (chosen !== undefined) return chosen;
+  const [only, ...others] = rates;
+  return only !== undefined && others.length === 0 ? only : null;
+};
+
 export const selectDelivery = (
   state: CheckoutState,
   input: { required: boolean; rates: PublicShippingRate[] },
 ): DeliverySelection => {
   if (!input.required) return { status: 'not_required' };
-  const rate = input.rates.find((candidate) => candidate.id === state.shippingRateId);
-  if (rate === undefined) return { status: 'incomplete', missing: 'rate' };
+  const rate = chosenShippingRate(state, input.rates);
+  if (rate === null) return { status: 'incomplete', missing: 'rate' };
   const shipping: CheckoutShippingInput = { rateId: rate.id };
   if (rate.pickupPoint !== 'none') {
     if (!pickupPointCodeValid(state.pickupPointCode)) return { status: 'incomplete', missing: 'pickup_point' };

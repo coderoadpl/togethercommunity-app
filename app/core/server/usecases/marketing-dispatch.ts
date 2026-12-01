@@ -83,6 +83,12 @@ export const dispatchMarketingOutbox = async (
     const payload = row.payload;
     const send = await deps.sends.findById(tenantId.value, row.campaignSendId);
     if (payload === null || send === null) return err(appError('internal', 'Marketing outbox payload or send is missing'));
+    if (await deps.sends.isErasedForDispatch(tenantId.value, send.id)) {
+      const completed = await finish(tenantId.value, row, send, deps, { status: 'skipped', error: 'Recipient erased' });
+      if (!completed.ok) return completed;
+      totals.skipped += 1;
+      continue;
+    }
     const campaign = send.campaignId === null ? null : await deps.campaigns.findById(tenantId.value, send.campaignId);
     if (send.campaignId !== null && campaign?.status !== 'running' && !(send.source === 'api' && campaign?.status === 'finished')) {
       if (campaign === null || campaign.status === 'cancelled') {

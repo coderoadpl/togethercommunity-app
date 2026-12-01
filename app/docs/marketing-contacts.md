@@ -66,7 +66,7 @@ Suppression fields are `email,reason,at`. Reasons are `unsubscribe`, `bounce`,
 files require explicit default reason and timestamp values, retained in batch and
 suppression evidence. The CLI exposes them as `--default-reason` and `--default-at`;
 Studio exposes the same defaults in the suppression import mapping step. Complaint
-escalation remains permanent. No import lifts a suppression or restores a withdrawal.
+escalation remains permanent. No import unblocks an address or restores a withdrawal; an imported bounce or complaint replaces an active erasure block, which remains as lifted erasure evidence.
 Repeated suppression addresses retain separate row receipts so a later weaker
 signal cannot discard an earlier complaint or permanent bounce.
 
@@ -227,10 +227,21 @@ pnpm --silent run cli campaign sends --contact contact-id
 
 `campaign create --audience <json>` selects the same contract. The dedicated
 setter uses `POST /api/marketing/campaigns/audience` and only accepts drafts.
-The send journal accepts `contactId` on list and CSV-export queries to scope
-history to the contact's current owner. Studio contact detail links sends
-attributed to that owner to their delivery timelines. Unattributed entries
-show a campaign name or message type with status and date.
+The send journal accepts `contactId` on list and CSV-export queries. A send
+recorded for the contact shows its subject only when its recorded member is
+the contact's linked member, or both member IDs are empty. The card also
+includes sends recorded for the linked member without a recorded contact.
+A former linkage or erasure masks the send. Owner-unknown rows can appear only
+at the contact's current address and only when the campaign member or order
+buyer is unassigned or matches the contact's linked member. A legacy
+`contact_id` pointing to another contact does not exclude the row. An admitted
+owner-unknown row is always masked, even without erasure evidence. Recorded
+address-only rows are excluded. Masked JSON lists show the fixed message-kind
+label, status and date; they set `subjectRedacted`, replace the recipient with
+`redacted@anonymized.invalid` and return null failure text. Contact CSV uses the
+same placeholder and neutral subject but has no `subjectRedacted` or failure
+column. The contact card does not link to masked detail, and the contact-scoped
+detail response is `not_found`.
 
 ## Public signup forms
 

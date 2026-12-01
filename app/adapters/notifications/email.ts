@@ -50,6 +50,7 @@ export const createEmailNotificationChannel = (
       id: `notification:${notification.id}`,
       tenantId: notification.tenantId,
       to: context.recipientEmail,
+      owner: { memberId: context.recipientMemberId, contactId: null },
       payload,
       now: clock.nowIso(),
       onConflict: 'keep-existing',

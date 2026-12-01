@@ -7,7 +7,7 @@ import type { MarketingSignupRepos } from '../marketing-signup-ports.js';
 import type { MarketingContactRepository } from '../marketing-contact-ports.js';
 import { dispatchMarketingOutbox, marketingSendBudget } from './marketing-dispatch.js';
 import { createMarketingTickFailures, type MarketingTenantError } from './marketing-tick-failures.js';
-import type { SesEventApplication, VerifiedSesEvent } from '#core/domain/marketing-sns-inbox.js';
+import { sesFeedbackRecipient, type SesEventApplication, type VerifiedSesEvent } from '#core/domain/marketing-sns-inbox.js';
 import type { MarketingDeliveryRepos, MarketingDeliveryTransaction, MarketingSnsInboxRepository, MarketingOutboxRepository, MarketingWaiter, HtmlToText } from '../marketing-delivery-ports.js';
 import { renderMarketingPayload } from './marketing-render.js';
 import {
@@ -47,6 +47,7 @@ import {
   type MarketingIneligibilityReason,
   type Result,
   type Suppression,
+  type UnsubscribeToken,
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
@@ -213,6 +214,7 @@ export const recordMarketingConsent = async (
   const resolveLanguage = input.resolveLanguage
     ?? consentEmailLanguage(tenantId.value, consent.email, deps);
   const queued = await deps.outbox.enqueue({
+    owner: { memberId: consent.memberId, contactId: null },
     id: deps.ids.nextId(), tenantId: tenantId.value, to: consent.email, now,
     payload: {
       kind: 'marketing-consent-confirmation',
@@ -376,8 +378,11 @@ export const addManualSuppression = async (
     emailHmac: deps.hmac.compute(tenantId.value, email), reason: 'manual', sourceRef: input.sourceRef,
     meta: null, createdAt: deps.clock.nowIso(), liftedAt: null, liftedBy: null,
   };
-  await deps.suppressions.record(tenantId.value, suppression);
-  return ok(suppression);
+  const created = await deps.suppressions.record(tenantId.value, suppression);
+  const stored = created
+    ? await deps.suppressions.findById(tenantId.value, suppression.id)
+    : await deps.suppressions.findActive(tenantId.value, suppression.emailHmac);
+  return stored === null ? err(validation('Suppression could not be saved')) : ok(stored);
 };
 
 export const liftMarketingSuppression = async (
@@ -392,7 +397,7 @@ export const liftMarketingSuppression = async (
   const lifted = liftSuppression(suppression, { actorId: input.actorId, liftedAt: deps.clock.nowIso() });
   if (!lifted.ok) return lifted;
   const stored = await deps.suppressions.lift(tenantId.value, lifted.value);
-  return stored === null ? err(validation('Suppression could not be lifted')) : ok(stored);
+  return stored === null ? err(appError('conflict', 'Suppression could not be lifted')) : ok(stored);
 };
 
 interface UnsubscribeDeps extends EligibilityDeps {
@@ -520,6 +525,21 @@ export const saveMarketingConsentPreferences = async (
   return ok({ pendingConfirmations, subscriptionsRefused });
 };
 
+const recordGlobalUnsubscribe = async (tenantId: string, token: UnsubscribeToken, deps: UnsubscribeDeps): Promise<void> => {
+  await deps.suppressions.record(
+    tenantId,
+    {
+      id: deps.ids.nextId(), tenantId, email: token.email, emailHmac: deps.hmac.compute(tenantId, token.email),
+      reason: 'unsubscribe_global', sourceRef: token.id, meta: null, createdAt: deps.clock.nowIso(),
+      liftedAt: null, liftedBy: null,
+    },
+    token.campaignSendId === null
+      ? undefined
+      : lifecycleEvent(deps, tenantId, 'marketing', token.campaignSendId, 'suppressed_written', { reason: 'unsubscribe_global' }),
+    { memberId: token.memberId, campaignSendId: token.campaignSendId },
+  );
+};
+
 export const unsubscribeOneClick = async (
   ctx: Ctx,
   input: { token: string },
@@ -554,27 +574,7 @@ export const unsubscribeOneClick = async (
       email: consumed.token.email, definitionId: definition.id, evidence: { collectedAt: deps.clock.nowIso() },
     }, deps);
   }
-  if (consumed.token.scope === 'all_marketing') {
-    const emailHmac = deps.hmac.compute(tenantId.value, consumed.token.email);
-    await deps.suppressions.record(
-      tenantId.value,
-      {
-        id: deps.ids.nextId(), tenantId: tenantId.value, email: consumed.token.email, emailHmac,
-        reason: 'unsubscribe_global', sourceRef: consumed.token.id, meta: null, createdAt: deps.clock.nowIso(),
-        liftedAt: null, liftedBy: null,
-      },
-      consumed.token.campaignSendId === null
-        ? undefined
-        : lifecycleEvent(
-            deps,
-            tenantId.value,
-            'marketing',
-            consumed.token.campaignSendId,
-            'suppressed_written',
-            { reason: 'unsubscribe_global' },
-          ),
-    );
-  }
+  if (consumed.token.scope === 'all_marketing') await recordGlobalUnsubscribe(tenantId.value, consumed.token, deps);
   return ok({ unsubscribed: true });
 };
 
@@ -617,25 +617,7 @@ export const unsubscribeAllMarketing = async (
     }, deps);
     if (!withdrawn.ok) return withdrawn;
   }
-  const emailHmac = deps.hmac.compute(tenantId.value, token.email);
-  await deps.suppressions.record(
-    tenantId.value,
-    {
-      id: deps.ids.nextId(), tenantId: tenantId.value, email: token.email, emailHmac,
-      reason: 'unsubscribe_global', sourceRef: token.id, meta: null, createdAt: deps.clock.nowIso(),
-      liftedAt: null, liftedBy: null,
-    },
-    token.campaignSendId === null
-      ? undefined
-      : lifecycleEvent(
-          deps,
-          tenantId.value,
-          'marketing',
-          token.campaignSendId,
-          'suppressed_written',
-          { reason: 'unsubscribe_global' },
-        ),
-  );
+  await recordGlobalUnsubscribe(tenantId.value, token, deps);
   return ok({ unsubscribed: true });
 };
 
@@ -1002,10 +984,13 @@ const enqueueMarketingMessagesExecution = async (
     if (input.snapshotSkipReason) initial.eligibility = { eligible: false, reason: input.snapshotSkipReason };
     if (!initial.eligibility.eligible) {
       const skippedId = deps.ids.nextId();
+      const email = normalizeEmail(input.to);
       const skipped: CampaignSend = {
         id: skippedId, runId: deps.runId ?? null, tenantId: tenantId.value, campaignId: input.campaignId, source: input.source,
         contactId: input.contactId ?? null, audienceSnapshotId: input.audienceSnapshotId ?? null,
-        memberId: input.memberId, email: normalizeEmail(input.to), subject: input.subject,
+        memberId: input.memberId, email, subject: input.subject,
+        ownerMemberId: input.memberId ?? (input.source === 'api' ? initial.latest?.memberId ?? null : null),
+        ownerContactId: input.contactId ?? null,
         consentRowId: initial.latest?.id ?? null,
         unsubscribeTokenId: null, status: 'skipped', skipReason: initial.eligibility.reason,
         sesMessageId: null, deliveryStatus: null, deliveryOccurredAt: null,
@@ -1021,7 +1006,7 @@ const enqueueMarketingMessagesExecution = async (
           'skipped',
           { reason: initial.eligibility.reason },
         ),
-      ]);
+      ], deps.hmac);
       if (!claimed) { results.push({ to: skipped.email, sendId: null, status: 'deduplicated' }); continue; }
       results.push({ to: normalizeEmail(input.to), sendId: skippedId, status: 'skipped', reason: initial.eligibility.reason });
       continue;
@@ -1031,6 +1016,8 @@ const enqueueMarketingMessagesExecution = async (
       id: sendId, runId: deps.runId ?? null, tenantId: tenantId.value, campaignId: input.campaignId, source: input.source,
       contactId: input.contactId ?? null, audienceSnapshotId: input.audienceSnapshotId ?? null,
       memberId: input.memberId, email: normalizeEmail(input.to), subject: input.subject,
+      ownerMemberId: input.memberId ?? (input.source === 'api' ? initial.eligibility.consentRow.memberId : null),
+      ownerContactId: input.contactId ?? null,
       consentRowId: initial.eligibility.consentRow.id,
       unsubscribeTokenId: null, status: 'pending', skipReason: null, sesMessageId: null,
       deliveryStatus: null, deliveryOccurredAt: null, idempotencySource: input.idempotencySource ?? null,
@@ -1039,7 +1026,7 @@ const enqueueMarketingMessagesExecution = async (
     if (!await deps.sends.claimRecipient(tenantId.value, send, [
       lifecycleEvent(deps, tenantId.value, 'marketing', send.id, 'queued', null),
       lifecycleEvent(deps, tenantId.value, 'marketing', send.id, 'claimed', null),
-    ])) {
+    ], deps.hmac)) {
       results.push({ to: send.email, sendId: null, status: 'deduplicated' });
       continue;
     }
@@ -1074,9 +1061,10 @@ const enqueueMarketingMessagesExecution = async (
       ? null
       : await deps.layouts.findById(tenantId.value, input.layoutId);
     if (input.layoutId !== undefined && input.layoutId !== null && layout === null) {
+      await deps.sends.recordPreparation(tenantId.value, sendId, { unsubscribeTokenId });
       await deps.sends.update(
         tenantId.value,
-        { ...send, unsubscribeTokenId, status: 'failed' },
+        { ...send, status: 'failed' },
         [lifecycleEvent(
           deps,
           tenantId.value,
@@ -1124,9 +1112,10 @@ const enqueueMarketingMessagesExecution = async (
       layoutHtml: layout?.bodyHtml ?? null,
     }, deps);
     if (!rendered.ok) {
+      await deps.sends.recordPreparation(tenantId.value, sendId, { unsubscribeTokenId });
       await deps.sends.update(
         tenantId.value,
-        { ...send, unsubscribeTokenId, status: 'failed' },
+        { ...send, status: 'failed' },
         [lifecycleEvent(
           deps,
           tenantId.value,
@@ -1139,7 +1128,7 @@ const enqueueMarketingMessagesExecution = async (
       results.push({ to: send.email, sendId, status: 'failed', error: rendered.error });
       continue;
     }
-    await deps.sends.update(tenantId.value, { ...send, unsubscribeTokenId, subject: rendered.value.subject }, [
+    await deps.sends.recordPreparation(tenantId.value, sendId, { unsubscribeTokenId, subject: rendered.value.subject }, [
       lifecycleEvent(deps, tenantId.value, 'marketing', send.id, 'rendered', null),
     ]);
     const queuedAt = deps.clock.nowIso();
@@ -1547,20 +1536,37 @@ export const applyVerifiedSesEvent = async (
   const addressErased = (email: string) => deps.suppressions.isErased(tenantId.value, {
     email, emailHmac: deps.hmac.compute(tenantId.value, email),
   });
-  const recipientMatches = (email: string) => event.recipient !== undefined
-    ? normalizeEmail(event.recipient) === normalizeEmail(email)
-    : event.recipientHmac === undefined || event.recipientHmac === deps.hmac.compute(tenantId.value, email);
-  const recipientErased = () => event.recipient !== undefined ? addressErased(event.recipient)
-    : event.recipientHmac === undefined ? Promise.resolve(false)
-      : deps.suppressions.isErased(tenantId.value, { email: '', emailHmac: event.recipientHmac });
+  const recipient = sesFeedbackRecipient(event);
+  const recipientHmac = event.recipientHmac ?? (recipient === undefined ? undefined : deps.hmac.compute(tenantId.value, recipient));
+  const recipientMatches = (email: string) => recipient !== undefined
+    ? normalizeEmail(recipient) === normalizeEmail(email)
+    : recipientHmac === undefined || recipientHmac === deps.hmac.compute(tenantId.value, email);
+  const recipientErased = () => recipientHmac === undefined ? Promise.resolve(false)
+    : deps.suppressions.isErased(tenantId.value, { email: recipient ?? '', emailHmac: recipientHmac });
   let erased = false;
   const feedbackEvent = (...args: Parameters<typeof lifecycleEvent>): EmailEvent => {
     const value = lifecycleEvent(...args);
     return erased ? scrubErasedEmailEvent(value) : value;
   };
-  let send = await deps.sends.correlateBySesMessageId(tenantId.value, event.messageId);
-  if (send === null && event.campaignSendId !== undefined) send = await deps.sends.findById(tenantId.value, event.campaignSendId);
-  if (send !== null) erased = await deps.suppressions.isErased(tenantId.value, {
+  const recordFeedbackSuppression = async (
+    mailKind: 'marketing' | 'transactional',
+    sendId: string,
+    reason: 'complaint' | 'hard_bounce',
+    subject?: { memberId: string | null; campaignSendId: string },
+  ) => {
+    if (recipientHmac === undefined) return;
+    const redactAddress = await recipientErased() || erased;
+    const written = lifecycleEvent(deps, tenantId.value, mailKind, sendId, 'suppressed_written', { reason }, event.occurredAt);
+    await deps.suppressions.record(tenantId.value, {
+      id: deps.ids.nextId(), tenantId: tenantId.value,
+      email: redactAddress ? null : recipient ?? null, emailHmac: recipientHmac, reason, sourceRef: sendId,
+      meta: redactAddress || recipient === undefined ? null : event.raw,
+      createdAt: deps.clock.nowIso(), liftedAt: null, liftedBy: null,
+    }, redactAddress ? scrubErasedEmailEvent(written) : written, subject);
+  };
+  let send = await deps.sends.correlateBySesMessageId(tenantId.value, event.messageId, deps.hmac);
+  if (send === null && event.campaignSendId !== undefined) send = await deps.sends.findById(tenantId.value, event.campaignSendId, deps.hmac);
+  if (send !== null) erased = send.redacted ?? await deps.suppressions.isErased(tenantId.value, {
     email: send.email, emailHmac: deps.hmac.compute(tenantId.value, send.email), memberId: send.memberId, contactId: send.contactId ?? null,
   });
   if (send !== null && send.sesMessageId !== null && send.sesMessageId !== event.messageId) return ok({ kind: 'ignored', reason: 'Provider message does not match the correlated send' });
@@ -1577,10 +1583,10 @@ export const applyVerifiedSesEvent = async (
       if (deps.outbox.correlateBySesMessageId === undefined || deps.outbox.markDelivery === undefined) {
         return ok({ kind: 'awaiting_correlation' });
       }
-      const outbox = await deps.outbox.correlateBySesMessageId(tenantId.value, event.messageId);
+      const outbox = await deps.outbox.correlateBySesMessageId(tenantId.value, event.messageId, deps.hmac);
       if (outbox === null) return ok({ kind: 'awaiting_correlation' });
       if (!recipientMatches(outbox.to)) return ok({ kind: 'ignored', reason: 'Recipient does not match the transactional send' });
-      erased = await addressErased(outbox.to);
+      erased = outbox.redacted ?? await addressErased(outbox.to);
       const classification = event.kind === 'delivery'
         ? null
         : classifySesEvent(event);
@@ -1623,33 +1629,8 @@ export const applyVerifiedSesEvent = async (
         ),
       });
       if (!marked.ok) return marked;
-      if (!erased && classification !== null && bounceAction(classification).suppress) {
-        const reason =
-          classification === 'complaint' ? 'complaint' : 'hard_bounce';
-        await deps.suppressions.record(
-          tenantId.value,
-          {
-            id: deps.ids.nextId(),
-            tenantId: tenantId.value,
-            email: outbox.to,
-            emailHmac: deps.hmac.compute(tenantId.value, outbox.to),
-            reason,
-            sourceRef: outbox.id,
-            meta: event.raw,
-            createdAt: deps.clock.nowIso(),
-            liftedAt: null,
-            liftedBy: null,
-          },
-          feedbackEvent(
-            deps,
-            tenantId.value,
-            'transactional',
-            outbox.id,
-            'suppressed_written',
-            { reason },
-            event.occurredAt,
-          ),
-        );
+      if (classification !== null && bounceAction(classification).suppress) {
+        await recordFeedbackSuppression('transactional', outbox.id, classification === 'complaint' ? 'complaint' : 'hard_bounce');
       }
       return ok({ kind: 'applied' });
     }
@@ -1709,31 +1690,8 @@ export const applyVerifiedSesEvent = async (
         event.occurredAt,
       )],
     );
-    if (!erased && bounceAction(classification).suppress) {
-      await deps.suppressions.record(
-        tenantId.value,
-        {
-          id: deps.ids.nextId(),
-          tenantId: tenantId.value,
-          email: send.email,
-          emailHmac: deps.hmac.compute(tenantId.value, send.email),
-          reason: classification === 'complaint' ? 'complaint' : 'hard_bounce',
-          sourceRef: send.id,
-          meta: event.raw,
-          createdAt: deps.clock.nowIso(),
-          liftedAt: null,
-          liftedBy: null,
-        },
-        feedbackEvent(
-          deps,
-          tenantId.value,
-          'marketing',
-          send.id,
-          'suppressed_written',
-          { reason: classification === 'complaint' ? 'complaint' : 'hard_bounce' },
-          event.occurredAt,
-        ),
-      );
+    if (bounceAction(classification).suppress) {
+      await recordFeedbackSuppression('marketing', send.id, classification === 'complaint' ? 'complaint' : 'hard_bounce', { memberId: send.memberId, campaignSendId: send.id });
     }
     return ok({ kind: 'applied' });
 };
@@ -1765,7 +1723,7 @@ export const runMarketingRetentionJobs = async (
   if (!tenantId.ok) return tenantId;
   const definitions = await deps.definitions.list(tenantId.value);
   const doubleOptInDefinitionIds = definitions.filter((definition) => definition.doubleOptIn).map((definition) => definition.id);
-  const pendingConsentsPurged = await deps.consents.purgeStalePending(tenantId.value, input.pendingOlderThan, doubleOptInDefinitionIds);
+  const pendingConsentsPurged = await deps.consents.purgeStalePending(tenantId.value, input.pendingOlderThan, doubleOptInDefinitionIds, deps.clock.nowIso());
   const renderedBodiesPurged = await deps.sends.ageOutRenderedBodies(tenantId.value, input.renderedBodiesOlderThan, deps.clock.nowIso());
   await deps.marketingOutbox?.purge(tenantId.value, input.renderedBodiesOlderThan, deps.clock.nowIso());
   await deps.snsInbox?.purge(tenantId.value, input.rawSnsInboxOlderThan);

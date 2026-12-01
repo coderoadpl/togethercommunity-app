@@ -162,6 +162,27 @@ describe('CheckoutPage', () => {
     expect(screen.queryByTestId('checkout-product-cover')).not.toBeInTheDocument();
   });
 
+  it('shows the product gallery with thumbnails when the offer carries further images', async () => {
+    server.use(
+      http.get('/api/public/offer', () => HttpResponse.json({
+        ok: true,
+        data: {
+          ...offerBody,
+          products: [{ ...offerBody.products[0], coverUrl: 'https://cdn.test/intro.jpg', images: [{ url: 'https://cdn.test/intro-2.jpg', alt: 'The second lesson' }] }],
+        },
+      })),
+      http.get('/api/public/payment-config', () =>
+        HttpResponse.json({ ok: true, data: { stripeConfigured: false, simulatedPaymentsEnabled: true } }),
+      ),
+    );
+
+    renderCheckout('course-1');
+
+    expect(await screen.findByTestId('product-gallery')).toBeInTheDocument();
+    expect(screen.getByTestId('checkout-product-cover')).toHaveAttribute('src', 'https://cdn.test/intro.jpg');
+    expect(screen.getByTestId('product-gallery-thumbnail')).toHaveAccessibleName(en.productGallery.thumbnail({ position: 2, total: 2, alt: 'The second lesson' }));
+  });
+
   it('renders tenant social links after the payment controls', async () => {
     server.use(
       http.get('/api/public/offer', () =>

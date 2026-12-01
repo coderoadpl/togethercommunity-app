@@ -32,6 +32,12 @@ export const createOrganizationStripeWebhookReader = (db: Db): OrganizationStrip
         eq(memberSubscriptions.mode, mode), eq(memberSubscriptions.providerSubscriptionId, ids.subscription),
       )),
     );
+    if (subscription !== undefined) {
+      const rows = await db.select({ id: tenants.id }).from(tenants)
+        .innerJoin(tenantConfigSources, eq(tenantConfigSources.tenantId, tenants.id))
+        .where(and(scope(organizationId, mode), subscription)).limit(2);
+      if (rows.length > 0) return rows.map((row) => row.id);
+    }
     const customer = ids.customer === undefined ? undefined : exists(
       db.select({ id: providerCustomerOwners.customerId }).from(providerCustomerOwners).where(and(
         eq(providerCustomerOwners.tenantId, tenants.id), eq(providerCustomerOwners.provider, 'stripe'),

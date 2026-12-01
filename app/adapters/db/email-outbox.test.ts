@@ -54,15 +54,15 @@ const payload = (url = 'https://example.test/sign-in') => ({
   url,
 });
 
-const enqueue = async (id: string, now = NOW, tenantId: string | null = null) => {
-  const result = await createEmailOutboxRepository(db).enqueue({ id, tenantId, to: `${id}@example.test`, payload: payload(`https://example.test/${id}`), now });
+const enqueue = async (id: string, now = NOW, tenantId: string | null = null, memberId: string | null = null) => {
+  const result = await createEmailOutboxRepository(db).enqueue({ owner: { memberId, contactId: null }, id, tenantId, to: `${id}@example.test`, payload: payload(`https://example.test/${id}`), now });
   expect(result.ok).toBe(true);
 };
 
 describe('email outbox database adapter', () => {
   it('atomically deduplicates concurrent notification enqueues and their queued events', async () => {
     const repo = createEmailOutboxRepository(db);
-    const input = { id: 'notification:retry-1', tenantId: 'tenant-outbox', to: 'recipient@example.test', payload: payload(), now: NOW, onConflict: 'keep-existing' as const };
+    const input = { owner: { memberId: null, contactId: null }, id: 'notification:retry-1', tenantId: 'tenant-outbox', to: 'recipient@example.test', payload: payload(), now: NOW, onConflict: 'keep-existing' as const };
     const results = await Promise.all(Array.from({ length: 4 }, () => repo.enqueue(input)));
     expect(results.every((result) => result.ok)).toBe(true);
     expect(await db.select().from(emailOutbox).where(eq(emailOutbox.id, input.id))).toHaveLength(1);
@@ -77,7 +77,7 @@ describe('email outbox database adapter', () => {
 
   it('keeps an existing message after recipient and payload changes only when explicitly requested', async () => {
     const repo = createEmailOutboxRepository(db);
-    const input = { id: 'notification:context-change', tenantId: 'tenant-outbox', to: 'recipient@example.test', payload: payload(), now: NOW };
+    const input = { owner: { memberId: null, contactId: null }, id: 'notification:context-change', tenantId: 'tenant-outbox', to: 'recipient@example.test', payload: payload(), now: NOW };
     expect((await repo.enqueue(input)).ok).toBe(true);
     await db.update(emailOutbox).set({ status: 'sent', sentAt: NOW }).where(eq(emailOutbox.id, input.id));
     const original = await db.select().from(emailOutbox).where(eq(emailOutbox.id, input.id));
@@ -100,7 +100,7 @@ describe('email outbox database adapter', () => {
     { field: 'transport requirement', replacement: { tenantTransportRequired: true } },
   ])('rejects a conflicting $field without changing the existing message', async ({ field, replacement }) => {
     const repo = createEmailOutboxRepository(db);
-    const input = { id: 'collision-' + field, tenantId: 'tenant-outbox', to: 'recipient@example.test', payload: payload(), now: NOW };
+    const input = { owner: { memberId: null, contactId: null }, id: 'collision-' + field, tenantId: 'tenant-outbox', to: 'recipient@example.test', payload: payload(), now: NOW };
     expect((await repo.enqueue(input)).ok).toBe(true);
     expect(await repo.enqueue({ ...input, ...replacement })).toMatchObject({ ok: false, error: { code: 'internal' } });
     expect(await db.select().from(emailOutbox).where(eq(emailOutbox.id, input.id)))
@@ -116,7 +116,7 @@ describe('email outbox database adapter', () => {
       email: 'email-sent@example.test',
       createdAt: NOW,
     });
-    await enqueue('email-sent', NOW, 'tenant-outbox');
+    await enqueue('email-sent', NOW, 'tenant-outbox', 'member-email-sent');
     await createEmailOutboxRepository(db).markSent({
       id: 'email-sent',
       sentAt: NOW,
@@ -155,6 +155,7 @@ describe('email outbox database adapter', () => {
       tenantId: 'tenant-outbox',
       to: 'auth-log@example.test',
       kind: 'auth-magic-link',
+      authUserId: 'user-auth-log',
       now: NOW,
     })).toEqual(ok(undefined));
     expect(await authSendLog.settle({
@@ -170,12 +171,15 @@ describe('email outbox database adapter', () => {
       status: 'sent',
       sesMessageId: 'ses-auth-log',
       transport: 'platform',
+      ownerMemberId: 'member-auth-log',
+      ownerContactId: null,
+      ownerRecordedAt: expect.any(String),
     });
     const serializedRow = JSON.stringify(stored);
     expect(serializedRow).not.toContain('http');
     expect(serializedRow).not.toContain(token);
 
-    const page = await createEmailSendRepository(db).listPage('tenant-outbox', { limit: 10 });
+    const page = await createEmailSendRepository(db, { compute: (tenantId, email) => tenantId + ':' + email }).listPage('tenant-outbox', { limit: 10 });
     expect(page.sends).toContainEqual(expect.objectContaining({
       id: 'auth-log-send',
       source: 'auth-magic-link',
@@ -212,6 +216,7 @@ describe('email outbox database adapter', () => {
       tenantId: 'tenant-outbox',
       to: 'auth-log@example.test',
       kind: 'auth-password-reset',
+      authUserId: 'unmapped-auth-user',
       now: NOW,
     })).toEqual(ok(undefined));
     expect(await authSendLog.settle({
@@ -228,6 +233,9 @@ describe('email outbox database adapter', () => {
       transport: 'platform',
       lastError: null,
       lastErrorCode: 'internal',
+      ownerMemberId: null,
+      ownerContactId: null,
+      ownerRecordedAt: expect.any(String),
     });
     expect(failedEvents.map((event) => event.type)).toEqual(['queued', 'failed']);
     expect(JSON.stringify({ failed, failedEvents })).not.toContain('http');
@@ -243,12 +251,12 @@ describe('email outbox database adapter', () => {
       id: memberId, tenantId, userId: 'user-reclaimed',
       email: 'reclaimed@example.test', createdAt: NOW,
     });
-    await enqueue('reclaimed', NOW, tenantId);
+    await enqueue('reclaimed', NOW, tenantId, memberId);
     const repository = createEmailOutboxRepository(db);
     const claim = { limit: 10, now: NOW, attemptsCap: 5, runId: 'run-reclaimed' };
     await repository.claimBatch(claim);
     await appendEmailSentMemberEvents(db, {
-      tenantId, recipient: 'reclaimed@example.test', sendId: 'reclaimed',
+      tenantId, ownerMemberId: memberId, sendId: 'reclaimed',
       mailKind: 'transactional', subject: 'Original subject', source: 'magic-link',
       transport: 'platform', occurredAt: NOW,
     });
@@ -342,7 +350,7 @@ describe('email outbox database adapter', () => {
     const result = await createEnrollmentTransactionPort(db).run(async (transaction) => {
       await transaction.members.create('tenant-outbox', member);
       await transaction.grants.createGrant('tenant-outbox', grant);
-      await transaction.emailOutbox.enqueue({ id: 'email-rollback', tenantId: 'tenant-outbox', to: member.email, payload: payload(), now: NOW });
+      await transaction.emailOutbox.enqueue({ owner: { memberId: null, contactId: null }, id: 'email-rollback', tenantId: 'tenant-outbox', to: member.email, payload: payload(), now: NOW });
       return err(internal('forced rollback'));
     });
     expect(result).toEqual(err(internal('forced rollback')));

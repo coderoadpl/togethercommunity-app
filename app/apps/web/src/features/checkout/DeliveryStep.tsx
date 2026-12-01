@@ -26,6 +26,7 @@ import { useHistoryEntry } from './use-history-entry.js';
 import type { CheckLocker } from './use-locker-check.js';
 import {
   acceptsPoint,
+  chosenShippingRate,
   closedLockerPicker,
   lockerEntry,
   lockerRejection,
@@ -63,7 +64,7 @@ export const DeliveryStep = ({ rates, productsTotalCents, productsPayableCents, 
   const phoneId = useId();
   const [phoneTouched, setPhoneTouched] = useState(false);
   const phoneInvalid = state.lockerPhoneValidationFailed || (phoneTouched && normalizeLockerPhone(state.lockerPhone) === null);
-  const selected = rates.find((rate) => rate.id === state.shippingRateId) ?? null;
+  const selected = chosenShippingRate(state, rates);
   const usesLocker = selected?.pickupPoint === 'inpost_locker';
   const canSwitchToCourier = usesLocker && rates.some((rate) => rate.carrier !== 'inpost' && rate.pickupPoint === 'none');
   const [codeBlurred, setCodeBlurred] = useState(false);
@@ -270,13 +271,13 @@ export const DeliveryStep = ({ rates, productsTotalCents, productsPayableCents, 
           <RadioGroup
             aria-labelledby="checkout-delivery-label"
             sx={layout === 'cards' ? { gap: '0.5rem', mt: '0.25rem' } : undefined}
-            value={state.shippingRateId ?? ''}
+            value={selected?.id ?? ''}
             onChange={(event) => dispatch({ type: 'shippingRateSelected', rateId: event.target.value })}
           >
             {pricedRates.map(({ rate, price, freeDeliveryHint }) => (
               <Fragment key={rate.id}>
                 {layout === 'cards' ? (
-                  <CheckoutDeliveryCard variant="outlined" selected={rate.id === state.shippingRateId} data-testid={`checkout-delivery-option-${rate.id}`}>
+                  <CheckoutDeliveryCard variant="outlined" selected={rate.id === selected?.id} data-testid={`checkout-delivery-option-${rate.id}`}>
                     <FormControlLabel
                       value={rate.id}
                       disabled={disabled}
@@ -305,7 +306,7 @@ export const DeliveryStep = ({ rates, productsTotalCents, productsPayableCents, 
                     />
                   </CheckoutDeliveryCard>
                 ) : (
-                  <CheckoutPriceOption variant="outlined" selected={rate.id === state.shippingRateId} sx={{ px: '0.75rem', my: '0.3rem' }} data-testid={`checkout-delivery-option-${rate.id}`}>
+                  <CheckoutPriceOption variant="outlined" selected={rate.id === selected?.id} sx={{ px: '0.75rem', my: '0.3rem' }} data-testid={`checkout-delivery-option-${rate.id}`}>
                     <FormControlLabel
                       value={rate.id}
                       disabled={disabled}

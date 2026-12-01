@@ -4,6 +4,7 @@ import { shopManagementKeyEventSchema, type ShopManagementKeyEvent } from '#core
 import type { ShopManagementKeyEventRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { withSmokeFixtureLock } from './smoke-fixture-lock.js';
 import { shopManagementKeyEvents } from './schema.js';
 
 const parseEvent = (event: ShopManagementKeyEvent): ShopManagementKeyEvent => shopManagementKeyEventSchema.parse(event);
@@ -19,7 +20,7 @@ export const insertShopManagementKeyEvent = async (
 };
 
 export const createShopManagementKeyEventRepository = (db: Db): ShopManagementKeyEventRepository => ({
-  record: (tenantId, event) => insertShopManagementKeyEvent(db, tenantId, event),
+  record: (tenantId, event) => withSmokeFixtureLock(db, tenantId, (tx) => insertShopManagementKeyEvent(tx, tenantId, event)),
   list: async (tenantId, query) => {
     const scope = and(
       eq(shopManagementKeyEvents.tenantId, tenantId),

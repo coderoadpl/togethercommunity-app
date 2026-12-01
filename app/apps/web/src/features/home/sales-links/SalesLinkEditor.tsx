@@ -26,6 +26,9 @@ export const SalesLinkEditor = ({ salesLink, products, onSave, onCancel, pending
   const [listed, setListed] = useState(salesLink?.listed ?? false);
   const [validFrom, setValidFrom] = useState(formatValidityTime(salesLink?.validFrom ?? null, SALES_LINK_TIME_ZONE));
   const [validTo, setValidTo] = useState(formatValidityTime(salesLink?.validTo ?? null, SALES_LINK_TIME_ZONE));
+  const [variantGroup, setVariantGroup] = useState(salesLink?.variantGroup ?? '');
+  const [variantLabel, setVariantLabel] = useState(salesLink?.variantLabel ?? '');
+  const [coverUrl, setCoverUrl] = useState(salesLink?.coverUrl ?? '');
   const [cancelReturnUrl, setCancelReturnUrl] = useState(salesLink?.cancelReturnUrl ?? '');
   const [invalid, setInvalid] = useState(false);
   const move = (index: number, step: number) => setProductIds((current) => {
@@ -37,7 +40,11 @@ export const SalesLinkEditor = ({ salesLink, products, onSave, onCancel, pending
   const save = () => {
     const from = parseValidityTime(validFrom, SALES_LINK_TIME_ZONE);
     const to = parseValidityTime(validTo, SALES_LINK_TIME_ZONE);
-    const input: SalesLinkInput = { title, heading, slug, description, productIds, active, listed, validFrom: from, validTo: to, cancelReturnUrl: cancelReturnUrl.trim() === '' ? null : cancelReturnUrl };
+    const input: SalesLinkInput = {
+      title, heading, slug, description, productIds, active, listed, validFrom: from, validTo: to,
+      variantGroup: variantGroup.trim() || null, variantLabel: variantLabel.trim() || null, coverUrl: coverUrl.trim() || null,
+      cancelReturnUrl: cancelReturnUrl.trim() === '' ? null : cancelReturnUrl,
+    };
     const parsed = salesLinkInputSchema.safeParse(input);
     setInvalid(!parsed.success || from === undefined || to === undefined);
     if (parsed.success && from !== undefined && to !== undefined) onSave(parsed.data);
@@ -46,6 +53,12 @@ export const SalesLinkEditor = ({ salesLink, products, onSave, onCancel, pending
     <TextField label={t.salesLinks.internalTitle} value={title} onChange={(event) => setTitle(event.target.value)} required />
     <TextField label={t.salesLinks.publicHeading} value={heading} onChange={(event) => setHeading(event.target.value)} required />
     <TextField label={t.salesLinks.slug} value={slug} onChange={(event) => setSlug(event.target.value)} required />
+    <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+      <TextField label={t.salesLinks.variantGroup} value={variantGroup} onChange={(event) => setVariantGroup(event.target.value)} fullWidth />
+      <TextField label={t.salesLinks.variantLabel} value={variantLabel} onChange={(event) => setVariantLabel(event.target.value)} fullWidth />
+    </Stack>
+    <Typography variant="caption" color="text.secondary">{t.salesLinks.variantHelp}</Typography>
+    <TextField label={t.salesLinks.coverUrl} value={coverUrl} onChange={(event) => setCoverUrl(event.target.value)} slotProps={{ htmlInput: { inputMode: 'url' } }} />
     <Typography component="h3">{t.salesLinks.description}</Typography>
     <MarkdownEditor aria-label={t.salesLinks.description} value={description} onChange={setDescription} minRows={3} maxLength={50000} />
     <Typography component="h3">{t.salesLinks.products}</Typography>

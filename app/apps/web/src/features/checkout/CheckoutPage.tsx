@@ -35,10 +35,10 @@ import { FocusCard } from '../../components/layout/FocusCard.js';
 import { StatusView } from '../../components/layout/StatusView.js';
 import { CheckoutDisclosureRow, CheckoutPayBar, CheckoutPriceBreakdown, CheckoutSteps, CheckoutSummaryRow } from '../../components/ui/CheckoutStepParts.js';
 import { useSuppressGlobalChrome } from '../../components/ui/app-chrome.js';
-import { Cover } from '../../components/ui/Cover.js';
 import { LanguageSwitcher } from '../../components/ui/LanguageSwitcher.js';
 import { OfferLines } from '../../components/ui/OfferLines.js';
 import { PostContent } from '../../components/ui/PostContent.js';
+import { hasGalleryImages, ProductGallery } from '../../components/ui/ProductGallery.js';
 import { RichTextContent } from '../../components/ui/RichTextContent.js';
 import { TermsConsentField } from '../../components/ui/TermsConsentField.js';
 import { localizeError, useLanguage, useTranslations } from '../../i18n/index.js';
@@ -641,7 +641,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   const payNote = payBlockedReason !== null ? null : viaStripe
     ? t.checkout.nextStep({ email: buyerEmail === undefined && !testEnabled, address: shippingRequired, terms: stripeCollectsBuyer })
     : simulatedPrimary ? t.checkout.simulatedPaymentNote : null;
-  const singleProductDetails = product.coverUrl !== null || product.description.trim() !== '' || product.vatRate != null ||
+  const singleProductDetails = product.coverUrl !== null || hasGalleryImages(offerProduct?.images) || product.description.trim() !== '' || product.vatRate != null ||
     priceBreakdown.lines.length > 1;
   const couponOffered = selectedAmountCents > 0 || couponCode.trim() !== '';
   const removeCoupon = () => {
@@ -709,10 +709,10 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
             >
               {bundle === undefined ? !singleProductDetails ? null : (
                 <Stack useFlexGap spacing="0.75rem">
-                  <Cover
-                    src={product.coverUrl}
+                  <ProductGallery
+                    coverUrl={product.coverUrl}
+                    images={offerProduct?.images}
                     title={product.title}
-                    alt={product.title}
                     frame="standalone"
                     whenMissing="omit"
                     testId="checkout-product-cover"

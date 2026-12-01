@@ -61,7 +61,12 @@ the link.
 The checkout page renders a **Delivery** section with the active options and
 their prices directly under the order summary, the variant chips and the price
 choice, before the personalisation, the invoice and discount code rows and the
-pay button. For a parcel locker option it shows, under the chosen option, a filled
+pay button. When the checkout offers exactly one delivery option, that option
+is selected when the section renders; with two or more options none is
+selected until the buyer chooses one, and a choice the buyer already made stays
+selected while it is still offered. Preselecting a parcel locker option opens
+nothing and loads no vendor code: the map still loads only when the buyer opens
+the picker. For a parcel locker option it shows, under the chosen option, a filled
 **Choose a parcel locker** button with a map pin that opens the
 [parcel locker picker](#parcel-locker-picker) with the InPost map (under the
 rule in
@@ -73,8 +78,8 @@ locker**, the code, name and address and a **Change** button that reopens the
 picker, and the typed-code field closes. Without a map (no Geowidget token, a staff session or test mode, or
 a map that failed to load) the option shows the code input directly, with one
 short reason when there is one. Both checkout layouts show a mobile phone
-field for any selected InPost rate. The pay button stays disabled until the
-buyer has chosen a delivery option and supplied a valid locker code and Polish
+field for any selected InPost rate. The pay button stays disabled until a
+delivery option is selected and the buyer has supplied a valid locker code and Polish
 mobile number when required. The single-product form names the missing
 requirement below the pay button; the cart form names a missing phone or a
 rejected locker.
@@ -197,9 +202,9 @@ step before Stripe with what Together needs before payment:
    when nothing is shipped. It is shown only when the order continues to
    Stripe.
 2. The offer title and one summary row, `N items · total`, with the total after
-   the discount code and the delivery fee. **Details and VAT** opens the cover,
-   the description and, for a sales link, the per-line net amount, VAT rate,
-   VAT amount and gross amount.
+   the discount code and the delivery fee. **Details and VAT** opens the
+   description and any [product photos](#product-photos). For a sales link it
+   also shows the per-line net amount, VAT rate, VAT amount and gross amount.
 3. The variant chips, the price choice when a product has several prices, the
    delivery options with the parcel locker picker under the locker option, the
    Polish mobile number for every InPost option (Stripe still asks for a phone
@@ -702,12 +707,14 @@ refused with `validation`. A direct-mode shop management key with
 `shop:integrations:write` can also update both sending methods through its
 ShipX configuration route; that route refuses a propose-mode key.
 
-On rollback to the previous release, new shipments are again created without
-`sending_method` until this release is restored. The InPost account default
-applies in the meantime and may be courier pickup. The workspace settings stay
-in the database and apply again after rolling forward. The new CLI and typed
-shop-management client need a server of this release for the ShipX settings
-and order shipment views: both responses gained required fields.
+On rollback to a release that predates migration `0175_shipx_sending_method`,
+new shipments are again created without `sending_method` until a release with
+it is restored; a rollback to `6befddc8` or a later release keeps it. The
+InPost account default applies in the meantime and may be courier pickup. The
+workspace settings stay in the database and apply again after rolling forward.
+The CLI and typed shop-management client from that migration on need a server
+that has it for the ShipX settings and order shipment views: both responses
+gained required fields.
 
 The sender is optional because InPost does not require it: the ShipX
 documentation of the `sender` attribute on shipment creation says that when no
@@ -1338,15 +1345,33 @@ validation and checkout behaviour.
 
 ## Product photos
 
-A product shows its cover (`coverUrl`) and an ordered gallery of up to 12
-further photos (`images`, each `{ "url", "alt" }` with alternative text of up
-to 250 characters). Storefronts read both from the public offer and fall back
-to the cover when the gallery is empty. Gallery photos are uploaded with the
-`product-image` asset kind and attached by a product update that lists the
-whole gallery; the field rules, upload steps and rollback notes are in
-[Products: Gallery](products.md#gallery) and
-[Shop integration: Product gallery](shop-integration.md#product-gallery).
-Studio has no gallery editor yet; saving a product in Studio keeps its gallery.
+The cover remains the main image. If a product has no cover, its first gallery
+photo takes that place. Products without gallery photos keep their existing
+checkout layout and have no photo viewer.
+
+- On single-product checkout (`/checkout/<productRef>`), **Details and VAT**
+  shows the main image and, when there is more than one photo, a strip of
+  thumbnails for the others. Select the main image or a thumbnail to open the
+  viewer at that photo.
+- On the hosted sales-link offer page (`/offer/<slug>?checkout=together`),
+  **Details and VAT** shows a thumbnail that opens the viewer on each line
+  whose product has gallery photos.
+- On hosted cart checkout (`/checkout/cart/pay`), the line's cover thumbnail
+  opens the viewer when the product has gallery photos. On both line layouts,
+  the thumbnail shows how many more photos are available when there is more
+  than one photo.
+
+In the viewer, Left Arrow and Right Arrow cycle through the photos. Escape
+closes it and returns focus to the button that opened it, or to the main image
+when that button is gone, or to the product's placeholder when every photo
+failed to load. A horizontal one-finger swipe also
+moves between photos. The alt text is shown as the caption; an image with no
+alt text has no caption and is named by the product title and photo position,
+for example “Printed handbook, photo 2”.
+
+See [Products: Gallery](products.md#gallery) for editing in Studio, limits and
+rollback notes, and [Shop integration: Product gallery](shop-integration.md#product-gallery)
+for the public offer fields and upload steps.
 
 ## Personalisation
 

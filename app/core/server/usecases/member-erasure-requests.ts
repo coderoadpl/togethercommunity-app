@@ -99,6 +99,7 @@ export const requestMyErasure = async (
       let queuedCount = 0;
       for (const recipient of staff) {
         const queued = await deps.notifications.emailOutbox.enqueue({
+          owner: { memberId: null, contactId: null },
           id: deps.ids.nextId(),
           tenantId: tenant.value,
           to: recipient.email,

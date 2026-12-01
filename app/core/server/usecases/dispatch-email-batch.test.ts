@@ -29,7 +29,7 @@ const setup = async ({
 } = {}) => {
   const events = new InMemoryEmailEventRepository();
   const emailOutbox = new InMemoryEmailOutboxRepository(events);
-  await emailOutbox.enqueue({
+  await emailOutbox.enqueue({ owner: { memberId: null, contactId: null },
     id: 'outbox-1',
     tenantId,
     to: 'member@example.test',
@@ -200,7 +200,7 @@ describe('auth outbox transport isolation', () => {
 describe('transactional email event lifecycle', () => {
   it('attributes the claimed budget to each tenant in a shared batch', async () => {
     const deps = await setup();
-    await deps.emailOutbox.enqueue({
+    await deps.emailOutbox.enqueue({ owner: { memberId: null, contactId: null },
       id: 'outbox-2',
       tenantId: 'tenant-1',
       to: 'second@example.test',
@@ -211,7 +211,7 @@ describe('transactional email event lifecycle', () => {
       },
       now: NOW,
     });
-    await deps.emailOutbox.enqueue({
+    await deps.emailOutbox.enqueue({ owner: { memberId: null, contactId: null },
       id: 'outbox-3',
       tenantId: 'tenant-2',
       to: 'other@example.test',

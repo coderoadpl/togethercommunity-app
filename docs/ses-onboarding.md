@@ -295,6 +295,9 @@ References: [Mailjet free-plan limit](https://documentation.mailjet.com/hc/en-us
 
 ## Repairing erased-recipient event metadata
 
+For the workspace-scoped suppression and delivery backfill, use the dry run in
+[Member erasure](../app/docs/member-erasure.md).
+
 Run `pnpm run email:repair-erased-events --tenant <tenant-id>` from `app/` with
 `DATABASE_URL` and `SECRETS_MASTER_KEY` supplied by the deployment's secret
 store. This defaults to a dry run and prints matched and changed counts by event

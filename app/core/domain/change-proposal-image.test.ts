@@ -113,6 +113,17 @@ describe('the image fields of a proposal', () => {
     expect(changeProposalUnproposableImageChanges('settings.update', { images: { before: null, after: [front] } })).toEqual([]);
   });
 
+  it('lists a new sales link cover address, never a kept, cleared or product cover', () => {
+    const live = 'https://cdn.example.test/volume-1.png';
+    const added = 'https://cdn.example.test/volume-2.png';
+    expect(changeProposalUnproposableImageChanges('sales-link.update', { coverUrl: { before: live, after: added } })).toEqual([{ field: 'coverUrl', name: added }]);
+    expect(changeProposalUnproposableImageChanges('sales-link.create', { coverUrl: { before: null, after: added } })).toEqual([{ field: 'coverUrl', name: added }]);
+    for (const after of [null, '', live]) {
+      expect(changeProposalUnproposableImageChanges('sales-link.update', { coverUrl: { before: live, after } })).toEqual([]);
+    }
+    expect(changeProposalUnproposableImageChanges('product.update', { coverUrl: { before: null, after: added } })).toEqual([]);
+  });
+
   it('names the gallery rule in the refusal of a new gallery address', () => {
     expect(changeProposalImageNotProposable('Invalid product payload', [{ field: 'images', name: 'https://cdn.example.test/new.jpg' }]))
       .toMatchObject({

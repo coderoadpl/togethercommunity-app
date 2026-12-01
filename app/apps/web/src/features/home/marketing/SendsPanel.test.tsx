@@ -315,7 +315,8 @@ describe('sends panel delivery rendering', () => {
 
     expect(labels.filter((label) => label.trim() === '')).toEqual([]);
     expect(new Set(labels).size).toBe(labels.length);
-    expect(sendSubjectLabel({ ...baseSend, subjectRedacted: true }, messages)).toBe(baseSend.campaignName);
+    expect(sendSubjectLabel({ ...baseSend, subjectRedacted: true }, messages)).toBe(messages.marketing.sourceKindLabels.marketingCampaign);
+    expect(sendSubjectLabel({ ...baseSend, source: 'api', subjectRedacted: true }, messages)).toBe(messages.marketing.apiCampaignLabel);
     expect(sendSubjectLabel({ ...baseSend, campaignName: null, subject: baseSend.sourceKind }, messages)).toBe(messages.marketing.sourceKindLabels.marketingCampaign);
   });
 });

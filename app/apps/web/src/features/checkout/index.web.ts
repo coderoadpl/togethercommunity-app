@@ -1,4 +1,5 @@
 export {
+  chosenShippingRate,
   createCheckoutState,
   deliveryPickupPointCode,
   geowidgetAccess,

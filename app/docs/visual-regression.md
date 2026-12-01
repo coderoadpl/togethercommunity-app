@@ -21,6 +21,21 @@ states remain available for review without separate committed PNG baselines.
 
 Lesson player captures derive long text in the page story from the unchanged recorded fixture and show the full page, including the centred reading preview, its control, and the discussion below it at desktop and both mobile widths.
 
+## Rasterization pin
+
+Under the default launch on the CI runner, the browser drew the same small
+shapes with one of two antialiasing results, producing two different images of
+one settled page. The capture browser is therefore launched with the browser's
+`msaa_is_slow_2` GPU workaround (`--msaa_is_slow_2`), which produced one image
+in each of 12 measured launches on the CI runner.
+
+Goldens are recorded and compared under this workaround. Before the first
+screenshot, comparison and authoring read the browser's GPU workaround list and
+stop when `msaa_is_slow_2` is missing, so a browser version that drops or
+renames the workaround fails the job instead of comparing on an unpinned path.
+`measurements.json` records `driverBugWorkarounds` and `featureStatus`
+alongside `browserVersion`.
+
 ## Storybook
 
 The shared screen inventory in `scripts/visual-screen-inventory.ts` defines
@@ -339,8 +354,9 @@ The owner decision names ten baselines: six changed by #448, and four changed by
 #450 and recorded again in #452. Each one is byte for byte the capture in the
 `current` directory of the `visual` artifact of the source run below. The
 SHA-256 is that of the PNG committed under `tasks/visual-goldens/` by the named
-baseline commit; `staging` still carries those bytes. Each baseline commit
-changes PNG files only.
+baseline commit. Each baseline commit changes PNG files only. All ten were
+recorded again when the rasterization pin was introduced (see Rasterization
+pin), so the files now under `tasks/visual-goldens/` no longer hold these bytes.
 
 In both source runs the `visual` job ran on the `macos-26` runner with browser
 152.0.7977.82 and measured all 240 captures of the catalogue. Their

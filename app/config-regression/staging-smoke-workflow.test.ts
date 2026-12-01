@@ -16,7 +16,7 @@ const workflowSchema = z.object({
       inputs: z.record(z.object({ description: z.string(), default: z.string() })),
     }),
   }),
-  concurrency: z.object({ group: z.string(), 'cancel-in-progress': z.boolean() }),
+  concurrency: z.object({ group: z.string(), 'cancel-in-progress': z.string() }).strict(),
   jobs: z.object({
     smoke: z.object({
       if: z.string().optional(),
@@ -57,7 +57,13 @@ describe('staging-smoke workflow', () => {
     expect(workflow.on.push.branches).toEqual(['staging']);
     expect(job.if).toBeUndefined();
     expect(JSON.stringify(workflow.on)).not.toContain('deployment_status');
-    expect(workflow.concurrency).toEqual({ group: 'staging-smoke', 'cancel-in-progress': true });
+  });
+
+  it('only lets a push cancel a smoke run in progress', () => {
+    expect(workflow.concurrency).toEqual({
+      group: 'staging-smoke',
+      'cancel-in-progress': "${{ github.event_name == 'push' }}",
+    });
   });
 
   it('also runs on a schedule and on demand, so a missing push cannot silence it', () => {
@@ -68,22 +74,33 @@ describe('staging-smoke workflow', () => {
   });
 
   it('smokes the pushed commit and lets a dispatch name its own target', () => {
-    const resolve = step('Resolve the deployment under test').run ?? '';
+    const resolve = step('Resolve the deployment under test');
 
-    expect(step('Resolve the deployment under test').env)
-      .toMatchObject({ DISPATCH_BASE_URL: '${{ inputs.base_url }}' });
-    expect(step('Resolve the deployment under test').env)
-      .toMatchObject({ DISPATCH_SHA: '${{ inputs.expected_sha }}' });
-    expect(step('Resolve the deployment under test').env)
-      .toMatchObject({ PUSH_SHA: '${{ github.sha }}' });
-    expect(resolve).toContain('echo "expected_sha=$PUSH_SHA"');
-    expect(resolve).toContain('echo "base_url=${DISPATCH_BASE_URL:-$STAGING_HOST_URL}"');
+    expect(resolve.env).toMatchObject({
+      EVENT_NAME: '${{ github.event_name }}',
+      DISPATCH_BASE_URL: '${{ inputs.base_url }}',
+      DISPATCH_SHA: '${{ inputs.expected_sha }}',
+      PUSH_SHA: '${{ github.sha }}',
+    });
+    expect(resolve.run).toContain([
+      'elif [ "$EVENT_NAME" = "push" ]; then',
+      '  echo "base_url=$STAGING_HOST_URL" >> "$GITHUB_OUTPUT"',
+      '  echo "expected_sha=$PUSH_SHA" >> "$GITHUB_OUTPUT"',
+    ].join('\n'));
+    expect(resolve.run).toContain([
+      'else',
+      '  echo "base_url=$STAGING_HOST_URL" >> "$GITHUB_OUTPUT"',
+      '  echo "expected_sha=" >> "$GITHUB_OUTPUT"',
+      'fi',
+    ].join('\n'));
+    expect(resolve.run).toContain('echo "base_url=${DISPATCH_BASE_URL:-$STAGING_HOST_URL}"');
   });
 
   it('waits for the staging alias to serve the expected commit before smoking', () => {
     const wait = step('Wait for the staging alias to serve the expected commit');
 
     expect(pollMinutes).toBe(15);
+    expect(wait.if).toBe("steps.gate.outputs.run == 'true'");
     expect(wait.run).toContain('x-vercel-protection-bypass: $VERCEL_AUTOMATION_BYPASS_SECRET');
     expect(wait.run).toContain('"$STAGING_BASE_URL/api/health"');
     expect(wait.run).toContain("jq -r '.data.sha // \"\"'");
@@ -91,25 +108,42 @@ describe('staging-smoke workflow', () => {
     expect(job['timeout-minutes']).toBeGreaterThan(pollMinutes);
   });
 
-  it('reports a stale alias as its own failure instead of paging about the smoke', () => {
+  it('reports a stale alias as its own failure without running the smoke', () => {
+    const fail = step('Fail the run on a stale staging alias');
+
     expect(step('Smoke the staging deployment').if)
       .toBe("steps.gate.outputs.run == 'true' && steps.alias.outputs.matched == 'true'");
-    expect(step('Fail the run on a stale staging alias').if)
-      .toBe("steps.alias.outputs.matched == 'false'");
+    expect(fail.if).toBe("steps.alias.outputs.matched == 'false'");
+    expect(fail.run?.trimEnd()).toMatch(/(?:^|\n)\s*exit 1$/);
     expect(step('Collect the failing checks').run).toContain('failing="deployment-alias"');
-    expect(step('Send an SMS alert').if).toBe(
-      "steps.alert.outputs.should_page == 'true' && vars.STAGING_SMS_ALERTS == 'true'",
-    );
+  });
+
+  it('gates alerts only after the alias step reported a result, even if the job fails', () => {
+    expect(step('Gate the alert on a state change').if)
+      .toBe("always() && steps.alias.outputs.matched != ''");
   });
 
   it('pages only on a state change, through the one gate every monitor shares', () => {
     const gate = step('Gate the alert on a state change');
 
+    expect(step('Send an SMS alert').if).toBe(
+      "steps.alert.outputs.should_page == 'true' && vars.STAGING_SMS_ALERTS == 'true'",
+    );
     expect(gate.uses).toBe('./.github/actions/alert-gate');
     expect(gate.with)
       .toMatchObject({ monitor: 'staging-smoke.yml', environment: 'staging' });
     expect(job.steps.indexOf(gate)).toBeLessThan(job.steps.indexOf(step('Send an SMS alert')));
     expect(workflow.permissions?.['actions']).toBe('read');
+  });
+
+  it('sends recovery SMS only when the alert gate reports recovery and staging SMS is enabled', () => {
+    expect(step('Send a recovery SMS').if)
+      .toBe("steps.alert.outputs.recovered == 'true' && vars.STAGING_SMS_ALERTS == 'true'");
+  });
+
+  it('passes the expected commit to the smoke so it can catch an alias change after waiting', () => {
+    expect(step('Smoke the staging deployment').env?.['EXPECTED_SHA'])
+      .toBe('${{ steps.target.outputs.expected_sha }}');
   });
 
   it('smokes the staging tenant host against both database fingerprints', () => {
@@ -162,21 +196,65 @@ describe('staging-smoke workflow', () => {
     expect(step('Smoke the staging deployment').run).toContain('pnpm run smoke:staging');
   });
 
-  it('keeps the bypass secret away from a dispatched foreign host', () => {
-    expect(step('Decide whether the smoke can run').run)
-      .toContain('if [ "$STAGING_BASE_URL" != "$STAGING_HOST_URL" ]');
-    expect(step('Decide whether the smoke can run').env?.['STAGING_BASE_URL'])
-      .toBe('${{ steps.target.outputs.base_url }}');
-  });
-
-  it('skips with a notice instead of paging when the bypass secret is absent', () => {
+  it('reads the resolved target and skips a foreign target only for a manual dispatch', () => {
     const gate = step('Decide whether the smoke can run');
 
-    expect(gate.run).toContain('if [ -z "$VERCEL_AUTOMATION_BYPASS_SECRET" ]');
-    expect(gate.run).toContain('::notice::');
-    expect(gate.run).toContain('run=false');
-    expect(step('Smoke the staging deployment').if)
-      .toContain("steps.gate.outputs.run == 'true'");
+    expect(gate.env?.['STAGING_BASE_URL']).toBe('${{ steps.target.outputs.base_url }}');
+    expect(gate.env?.['EVENT_NAME']).toBe('${{ github.event_name }}');
+    expect(gate.run).toContain([
+      'if [ "$STAGING_BASE_URL" != "$STAGING_HOST_URL" ]; then',
+      '  if [ "$EVENT_NAME" = "workflow_dispatch" ]; then',
+      '    echo "::notice::$STAGING_BASE_URL is not the staging host; the bypass secret stays here"',
+      '    echo "run=false" >> "$GITHUB_OUTPUT"',
+      '    exit 0',
+      '  fi',
+      '  echo "::error::the resolved target is not the staging host; the staging deployment could not be measured"',
+      '  exit 1',
+      'fi',
+    ].join('\n'));
+  });
+
+  it('requires the bypass secret after checking the target and before enabling the smoke', () => {
+    const run = step('Decide whether the smoke can run').run ?? '';
+    const foreignTarget = 'if [ "$STAGING_BASE_URL" != "$STAGING_HOST_URL" ]; then';
+    const missingSecret = 'if [ -z "$VERCEL_AUTOMATION_BYPASS_SECRET" ]; then';
+
+    expect(run).toContain(foreignTarget);
+    expect(run).toContain([
+      missingSecret,
+      '  echo "::error::VERCEL_AUTOMATION_BYPASS_SECRET is missing; the staging deployment could not be measured"',
+      '  exit 1',
+      'fi',
+    ].join('\n'));
+    expect(run.indexOf(foreignTarget)).toBeLessThan(run.indexOf(missingSecret));
+    expect(run.trimEnd().endsWith('echo "run=true" >> "$GITHUB_OUTPUT"')).toBe(true);
+  });
+
+  it('decides whether to smoke before installing dependencies', () => {
+    const gate = step('Decide whether the smoke can run');
+    const install = job.steps.findIndex((candidate) => candidate.run === 'pnpm install --frozen-lockfile');
+
+    expect(job.steps.indexOf(gate)).toBeLessThan(install);
+  });
+
+  it('only lets staging secret sanitization fail without failing the job', () => {
+    expect(step('Decide whether the smoke can run')['continue-on-error']).toBeUndefined();
+    expect(job.steps.filter((candidate) => candidate['continue-on-error'] !== undefined))
+      .toEqual([step('Sanitize the staging tenant secrets')]);
+  });
+
+  it('prints failing checks from an environment variable instead of interpolating shell code', () => {
+    const fail = step('Fail the run on a failing smoke');
+
+    expect(fail.env?.['SMOKE_FAILING']).toBe('${{ steps.smoke.outputs.failing }}');
+    expect(fail.run).toContain('echo "::error::staging smoke failing checks: $SMOKE_FAILING"');
+    expect(fail.run?.trimEnd()).toMatch(/(?:^|\n)\s*exit 1$/);
+  });
+
+  it('does not interpolate workflow expressions into any shell script', () => {
+    for (const { name, run } of job.steps) {
+      if (run !== undefined) expect(run, name).not.toContain('${{');
+    }
   });
 
   it('passes green with the pin instruction while the staging fingerprint is unpinned', () => {

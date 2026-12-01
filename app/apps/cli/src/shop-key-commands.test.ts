@@ -119,6 +119,18 @@ const integrationData = (pathname: string, method: string, body: unknown): unkno
   return shipxView;
 };
 
+const catalogCourse = { id: 'course-1', name: 'Course \u001b[31mred', publiclyVisible: false, archived: true, createdAt: '2026-11-15T10:00:00.000Z', moduleIds: ['module-1'] };
+const catalogModule = { id: 'module-1', title: 'Basics\u2028', prefix: 'Part 1', name: 'Part 1 - Basics\u2028', courseIds: ['course-1'], chapters: [{ id: 'chapter-1', name: 'Start\u202e', lessonIds: ['lesson-1'] }], createdAt: '2026-11-15T10:00:00.000Z' };
+const catalogLesson = { id: 'lesson-1', name: 'Lesson \u202eevil', isPreview: true, durationMinutes: 12, createdAt: '2026-11-15T10:00:00.000Z', blocks: ['video', 'html'], attachmentCount: 2 };
+
+const courseCatalogData = (pathname: string): unknown => {
+  if (pathname === '/api/m2m/shop/courses') return { courses: [catalogCourse], nextCursor: 'next-page' };
+  if (pathname.startsWith('/api/m2m/shop/courses/')) return { course: catalogCourse };
+  if (pathname === '/api/m2m/shop/modules') return { modules: [catalogModule], nextCursor: 'next-modules' };
+  if (pathname === '/api/m2m/shop/lessons') return { lessons: [catalogLesson], nextCursor: 'next-lessons' };
+  return { lesson: catalogLesson };
+};
+
 interface Call { method: string; path: string; search: string; headers: Headers; body: unknown }
 
 let calls: Call[];
@@ -153,6 +165,7 @@ const fetchImpl: typeof fetch = async (input, init) => {
   if (url.pathname.startsWith('/api/m2m/shop/integrations/')) {
     return Response.json({ ok: true, data: integrationData(url.pathname, method, init?.body) });
   }
+  if (/^\/api\/m2m\/shop\/(?:courses|modules|lessons)(?:\/|$)/u.test(url.pathname)) return Response.json({ ok: true, data: courseCatalogData(url.pathname) });
   if (url.pathname === '/api/m2m/shop/settings') {
     return new Response(JSON.stringify({ ok: true, data: { settings: shopSettings } }), { headers: { 'content-type': 'application/json' } });
   }
@@ -628,17 +641,24 @@ describe('shop cover and sales-links CLI', () => {
     expect(calls[0]?.headers.has('authorization')).toBe(false);
   });
 
-  it.each(['create', 'update'] as const)('sends sales-links %s JSON without inventing a revision', async (command) => {
+  it.each([
+    ['create', { variantGroup: 'volumes', variantLabel: 'Volume 1', coverUrl: 'https://images.example.test/volume-1.png' }],
+    ['update', {}],
+    ['update', { variantGroup: null, variantLabel: null, coverUrl: null }],
+  ] as const)('sends sales-links %s JSON without inventing a revision: %j', async (command, presentation) => {
     const directory = await mkdtemp(join(tmpdir(), 'shop-sales-links-cli-'));
     try {
       const file = join(directory, 'link.json');
-      const fields = { ...salesLinkFields, ...(command === 'update' ? { expectedRevision: 7 } : {}) };
+      const fields = { ...salesLinkFields, ...presentation, ...(command === 'update' ? { expectedRevision: 7 } : {}) };
       await writeFile(file, JSON.stringify(fields));
       await run('shop', 'sales-links', command, ...(command === 'update' ? ['link-1'] : []), '--json-file', file);
       expect(soleJson()).toMatchObject({ ok: true, data: { salesLink: { id: 'link-1' } } });
       expect(calls).toHaveLength(1);
       expect(calls[0]).toMatchObject({ method: 'POST', path: `/api/m2m/shop/sales-links${command === 'update' ? '/link-1' : ''}` });
       expect(calls[0]?.body).toMatchObject({ ...fields, ...(command === 'update' ? { id: 'link-1' } : {}) });
+      if (command === 'update' && !('coverUrl' in presentation)) {
+        for (const key of ['variantGroup', 'variantLabel', 'coverUrl']) expect(calls[0]?.body).not.toHaveProperty(key);
+      }
     } finally {
       await rm(directory, { recursive: true });
     }
@@ -1629,5 +1649,64 @@ describe('shop files CLI with a propose-mode key', () => {
       expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
       expect(calls).toEqual([]);
     });
+  });
+});
+
+describe('shop course structure CLI', () => {
+  it('lists courses with the env key, the paging options and escaped stored names', async () => {
+    await runPlain('shop', 'courses', 'list', '--limit', '10', '--cursor', 'abc');
+    expect(calls.map((call) => `${call.method} ${call.path}${call.search}`)).toEqual(['GET /api/m2m/shop/courses?cursor=abc&limit=10']);
+    expect(calls[0]?.headers.get('x-api-key')).toBe('shop-secret-from-env');
+    expect(calls[0]?.headers.get('authorization')).toBeNull();
+    expect(logSpy.mock.calls.map((call) => String(call[0]))).toEqual([
+      '- Course \\u001b[31mred  [private, archived]  modules 1  (course-1)\nnext: --cursor next-page',
+    ]);
+  });
+
+  it.each([
+    [['shop', 'courses', 'list'], { courses: [catalogCourse], nextCursor: 'next-page' }, '/api/m2m/shop/courses'],
+    [['shop', 'courses', 'show', 'course-1'], { course: catalogCourse }, '/api/m2m/shop/courses/course-1'],
+    [['shop', 'modules', 'list'], { modules: [catalogModule], nextCursor: 'next-modules' }, '/api/m2m/shop/modules'],
+    [['shop', 'lessons', 'list'], { lessons: [catalogLesson], nextCursor: 'next-lessons' }, '/api/m2m/shop/lessons'],
+    [['shop', 'lessons', 'show', 'lesson-1'], { lesson: catalogLesson }, '/api/m2m/shop/lessons/lesson-1'],
+  ])('prints one JSON envelope with the stored values unchanged for %j', async (args, data, path) => {
+    await run(...args);
+    expect(soleJson()).toEqual({ ok: true, data });
+    expect(calls.map((call) => call.path)).toEqual([path]);
+  });
+
+  it('forwards the paging options of the module and lesson lists', async () => {
+    await run('shop', 'modules', 'list', '--cursor', 'module-cursor', '--limit', '5');
+    await run('shop', 'lessons', 'list', '--cursor', 'lesson-cursor', '--limit', '100');
+    expect(calls.map((call) => `${call.path}${call.search}`)).toEqual([
+      '/api/m2m/shop/modules?cursor=module-cursor&limit=5',
+      '/api/m2m/shop/lessons?cursor=lesson-cursor&limit=100',
+    ]);
+  });
+
+  it.each([['courses'], ['lessons']])('refuses a %s show id the route contract refuses before any request', async (list) => {
+    await run('shop', list, 'show', 'i'.repeat(201));
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(calls).toEqual([]);
+  });
+
+  it('shows a course, lists modules and lessons and shows a lesson in human output', async () => {
+    await runPlain('shop', 'courses', 'show', 'course-1');
+    await runPlain('shop', 'modules', 'list');
+    await runPlain('shop', 'lessons', 'list');
+    await runPlain('shop', 'lessons', 'show', 'lesson-1');
+    expect(calls.map((call) => call.path)).toEqual(['/api/m2m/shop/courses/course-1', '/api/m2m/shop/modules', '/api/m2m/shop/lessons', '/api/m2m/shop/lessons/lesson-1']);
+    expect(logSpy.mock.calls.map((call) => String(call[0]))).toEqual([
+      ['course course-1: Course \\u001b[31mred', 'visibility: private', 'archived: yes', 'created: 2026-11-15T10:00:00.000Z', 'modules in order: module-1'].join('\n'),
+      ['- Part 1 - Basics\\u2028  courses course-1  (module-1)', '    chapter Start\\u202e (chapter-1): lessons lesson-1', 'next: --cursor next-modules'].join('\n'),
+      ['- Lesson \\u202eevil  [preview]  blocks video,html  ready attachments 2  12 min  (lesson-1)', 'next: --cursor next-lessons'].join('\n'),
+      ['lesson lesson-1: Lesson \\u202eevil', 'preview: yes', 'duration: 12 min', 'created: 2026-11-15T10:00:00.000Z', 'blocks in order: video,html', 'ready attachments: 2'].join('\n'),
+    ]);
+  });
+
+  it('refuses a limit outside 1 to 100 before any request', async () => {
+    await run('shop', 'lessons', 'list', '--limit', '101');
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(calls).toEqual([]);
   });
 });

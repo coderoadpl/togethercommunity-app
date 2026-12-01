@@ -183,6 +183,22 @@ describe('organization Stripe configuration', () => {
     expect(h.audit).toEqual([]);
   });
 
+  it.each([
+    { label: 'inconclusive', checks: [{ resource: 'Webhook Endpoints', permission: 'write', status: 'error' }],
+      error: { code: 'integration_unavailable', message: 'Organization Stripe operation failed' } },
+    { label: 'missing and inconclusive', checks: [
+      { resource: 'Webhook Endpoints', permission: 'write', status: 'error' },
+      { resource: 'Subscriptions', permission: 'read', status: 'missing' },
+    ], error: { code: 'validation', details: { reason: 'stripe_permissions_missing' } } },
+  ] as const)('reports a $label permission probe before registration', async ({ checks, error }) => {
+    const h = harness();
+    h.probe.mockResolvedValue(ok([...checks]));
+    expect(await configureOrganizationStripe(owner, input, h.deps)).toMatchObject({ ok: false, error });
+    expect(h.repository.configure).not.toHaveBeenCalled();
+    expect(h.register).not.toHaveBeenCalled();
+    expect(h.audit).toEqual([]);
+  });
+
   it.each([false, true])('checks account identity only when inherited=%s', async (inherited) => {
     const h = harness();
     await configureOrganizationStripe(owner, input, h.deps);
@@ -229,6 +245,62 @@ describe('organization Stripe configuration', () => {
     expect(h.remove).toHaveBeenCalledTimes(1);
     expect(h.state('org-1', 'live').endpoint?.endpointId).toBe('we_rotated_endpoint');
     expect(h.audit[1]?.data).toEqual({ mode: 'live', keyPreview: '••••5678', rotated: true });
+  });
+
+  it('sweeps the aged replaced endpoint with the current key', async () => {
+    const h = harness();
+    const replacement = { ...input, restrictedKey: 'rk_live_replacement_5678' };
+    await configureOrganizationStripe(owner, input, h.deps);
+    h.register.mockResolvedValue(ok({ webhookEndpointId: 'we_rotated_endpoint', webhookSecret: 'whsec_rotated', apiVersion: '2025-09-30.clover' }));
+    h.advanceMinutes(16);
+    h.deps.payment.listOrganizationWebhookEndpoints = vi.fn(async () => ok([{ webhookEndpointId: endpointId, createdAt: at }]));
+    h.remove.mockResolvedValueOnce(err(integrationUnavailable('Provider refused deletion')));
+
+    expect(await configureOrganizationStripe(owner, replacement, h.deps)).toEqual(configuredStatus('••••5678', h.now()));
+    expect(h.deps.payment.listOrganizationWebhookEndpoints).toHaveBeenCalledExactlyOnceWith(replacement);
+    expect(h.remove).toHaveBeenCalledTimes(2);
+    expect(h.remove).toHaveBeenNthCalledWith(1, { ...input, webhookEndpointId: endpointId });
+    expect(h.remove).toHaveBeenNthCalledWith(2, { ...replacement, webhookEndpointId: endpointId });
+    expect(h.deps.logger.error).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'deletes an aged replaced endpoint once when the old key confirms deletion', age: 16,
+      listing: ok([{ webhookEndpointId: endpointId, createdAt: at }]),
+      oldKeyDeleted: true, retryWithCurrentKey: false, markers: [] },
+    { label: 'reports both cleanup markers when neither key deletes an aged replaced endpoint', age: 16,
+      listing: ok([{ webhookEndpointId: endpointId, createdAt: at }]),
+      oldKeyDeleted: false, retryWithCurrentKey: true,
+      markers: ['[organization-stripe] old-endpoint-cleanup-incomplete', '[organization-stripe] sweep-incomplete'] },
+    { label: 'reports only the old-endpoint cleanup marker when the replaced endpoint is within the grace period', age: 14,
+      listing: ok([{ webhookEndpointId: endpointId, createdAt: at }]),
+      oldKeyDeleted: false, retryWithCurrentKey: false, markers: ['[organization-stripe] old-endpoint-cleanup-incomplete'] },
+    { label: 'reports only the sweep marker when the listing fails and the old key confirms deletion', age: 16,
+      listing: err(integrationUnavailable('Provider refused listing')),
+      oldKeyDeleted: true, retryWithCurrentKey: false, markers: ['[organization-stripe] sweep-incomplete'] },
+    { label: 'reports both cleanup markers when the listing and the old key do not confirm deletion', age: 16,
+      listing: err(integrationUnavailable('Provider refused listing')),
+      oldKeyDeleted: false, retryWithCurrentKey: false,
+      markers: ['[organization-stripe] old-endpoint-cleanup-incomplete', '[organization-stripe] sweep-incomplete'] },
+    { label: 'reports only the old-endpoint cleanup marker when the listing is empty and the old key does not confirm deletion', age: 16,
+      listing: ok([]),
+      oldKeyDeleted: false, retryWithCurrentKey: false, markers: ['[organization-stripe] old-endpoint-cleanup-incomplete'] },
+  ])('$label', async ({ age, listing, oldKeyDeleted, retryWithCurrentKey, markers }) => {
+    const h = harness();
+    const replacement = { ...input, restrictedKey: 'rk_live_replacement_5678' };
+    await configureOrganizationStripe(owner, input, h.deps);
+    h.register.mockResolvedValue(ok({ webhookEndpointId: 'we_rotated_endpoint', webhookSecret: 'whsec_rotated', apiVersion: '2025-09-30.clover' }));
+    h.advanceMinutes(age);
+    h.deps.payment.listOrganizationWebhookEndpoints = vi.fn(async () => listing);
+    h.remove.mockResolvedValueOnce(ok({ deleted: oldKeyDeleted })).mockResolvedValue(err(integrationUnavailable('Provider refused deletion')));
+
+    expect(await configureOrganizationStripe(owner, replacement, h.deps)).toEqual(configuredStatus('••••5678', h.now()));
+    expect(h.deps.payment.listOrganizationWebhookEndpoints).toHaveBeenCalledExactlyOnceWith(replacement);
+    expect(h.remove.mock.calls).toEqual([
+      [{ ...input, webhookEndpointId: endpointId }],
+      ...(retryWithCurrentKey ? [[{ ...replacement, webhookEndpointId: endpointId }]] : []),
+    ]);
+    expect(vi.mocked(h.deps.logger.error).mock.calls).toEqual(markers.map((marker) => [marker]));
   });
 
   it.each([

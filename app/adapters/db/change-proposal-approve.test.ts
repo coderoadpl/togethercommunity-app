@@ -1707,7 +1707,7 @@ describe('approving course reach proposals over the database', () => {
           },
         });
         expect(await createEmailOutboxRepository(database.db).enqueue({
-          id: 'names-lesson-email', tenantId: TENANT, to: 'reader@example.test', now: NOW,
+          id: 'names-lesson-email', tenantId: TENANT, to: 'reader@example.test', now: NOW, owner: { memberId: null, contactId: null },
           payload: { kind: 'lesson-question', language: 'en', tenantName: 'Acme', lessonName: 'Paid lesson of names-lesson', authorDisplay: '', snippet: 'Question', url: 'https://acme.example.test/lessons/names-lesson-paid' },
         })).toMatchObject({ ok: true });
 

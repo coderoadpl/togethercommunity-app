@@ -736,23 +736,34 @@ committed configuration and its answer unchanged. Without same-account proof,
 an absence reported by a replacement key alone is not confirmation because
 the endpoint may still exist in the other account.
 Before replacing the key, check the old endpoint's **Event deliveries** tab
-in Stripe. For every pending or failed delivery there that concerns this
-installation, confirm that the application already reflects the event: not
-only a payment, but also a refund, a dispute or a subscription change. If it
-does not, replace the key only after the event has been delivered and the
-application reflects it. The previous secret does not preserve the old
-endpoint, and Stripe stops retrying events for a deleted endpoint. If the
-replacement key belongs to the same Stripe account and mode, a missed event
-can be resent to the new endpoint with
+in Stripe. For every pending or failed delivery there, confirm that the
+application already reflects the event: not only a payment, but also a
+refund, a dispute or a subscription change. Leave out only a delivery whose
+event belongs to no workspace of this installation, such as a payment taken
+by another system on the same Stripe account. If the application does not
+reflect an event, replace the key only after the event has been delivered
+and the application reflects it. The previous secret does not preserve the
+old endpoint, and Stripe stops retrying events for a deleted endpoint, so a
+delivery that fails after the check is not retried once the replacement has
+removed the old endpoint. After a replacement with a key of the same Stripe
+account and mode, list the events of the types the new endpoint is
+registered for (its `enabled_events` in Stripe) that Stripe created in that
+account and mode between the start of the check and the end of the
+replacement; Stripe's event list goes back 30 days. Confirm in the same way
+that the application reflects each of them. An event that it does not
+reflect can be resent to the new endpoint with
 `stripe events resend <event_id> --webhook-endpoint=<endpoint_id>` up to
-30 days after the event was created. `<endpoint_id>` is the id in Stripe of
-the endpoint that the replacement registered for this installation's
+30 days after the event was created; confirm afterwards that the application
+reflects it. `<endpoint_id>` is the id in Stripe of the endpoint that the
+replacement registered for this installation's
 `/api/webhooks/stripe-organization/:organizationId` address (with
 `?mode=test` for test), not the id of the old endpoint; this application's
 API and CLI do not return endpoint ids.
 This guide gives no way to deliver an event of the previous account once the
-key is replaced with one from another Stripe account, so complete the check
-above before such a replacement.
+key is replaced with one from another Stripe account. Replace the key with
+one from another account only when no further event of the previous account
+needs to reach this installation, and complete the check above immediately
+before the replacement.
 
 `GET /api/organizations/:organizationId/stripe` is readable by organization
 owners and admins and returns masked status for both modes. Only owners may

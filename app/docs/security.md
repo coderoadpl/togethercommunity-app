@@ -742,24 +742,29 @@ scopes on every shop key.
   `shop:coupons:write` grants nothing live in any mode: key creation refuses
   it on a direct-mode key, the default mode included, a database check
   (`shop_management_keys_direct_coupons_write_check`) refuses such a row, the
-  coupon create route answers `403` to a direct-mode key at its scope and
-  mode checks, and the server
+  coupon create and archive routes answer `403` to a direct-mode key at their
+  scope and mode checks, and the server
   refuses to start when a route that needs the scope
   lacks that refusal. On a propose-mode key it grants only
   `proposal:submit:coupons` and needs `shop:coupons:read` and
   `shop:catalog:read` (creation and a database check); its proposals are
   authorized with `coupon:catalog:read` through the same family function as
   every other proposal. A key proposes a new coupon for every product or for
-  products named by id, never in a group; the approving owner's session
-  writes it, and no payment provider is called until a checkout that uses the
-  code goes through the provider. Its coupon refusals tell the key whether a
-  code is used by a coupon of the workspace, archived ones included, and
-  whether a product id exists, which its two read scopes already answer, and
+  products named by id, or the archive of an active coupon by its id, never
+  in a group; the approving owner's session writes it, and no payment
+  provider is called until a checkout that uses the code goes through the
+  provider; an approved archive changes only the coupon's status and writes
+  one archived event. Its coupon refusals tell the key whether a
+  code is used by a coupon of the workspace, archived ones included,
+  whether a product id exists, and whether a coupon id exists in the
+  workspace and is active, which its two read scopes already answer (a coupon
+  of another workspace answers as a missing one), and
   that it already holds 50 pending coupon proposals, which its own receipts
   show; the refusal of a group tells it nothing about the group. The count limits it
   shares with every proposal kind answer as for every operation: the
   workspace limit tells it that the workspace queue is full, nothing about
-  another key's proposals ([Coupons](change-proposals.md#coupons)).
+  another key's proposals ([Coupons](change-proposals.md#coupons),
+  [Coupon archive](change-proposals.md#coupon-archive)).
 - **Course structure scope.** `shop:courses:read` grants `course:catalog:read`
   in both modes. The five course structure routes under `/api/m2m/shop` need
   it, and so do the nine course proposal routes, where it is the read
@@ -987,7 +992,7 @@ scopes on every shop key.
   without one: the eleven catalogue write routes, the three sales-link write
   routes, the settings update, the three product file write routes, the
   InPost sender route, the nine course write routes and the coupon create
-  route store a
+  and archive routes store a
   [change proposal](change-proposals.md) instead of running their handler,
   the four product cover and branding image routes and the four download file
   staging routes (class `direct`) run their handler: the image routes upload
@@ -1262,6 +1267,10 @@ scopes on every shop key.
   step returns stale and stores no coupon, and its revocation passes a
   recording repository one withdrawal request for a key holding the coupon
   scopes, each shown on literal copies of that code ([Rolling back](change-proposals.md#rolling-back)).
+  `cae873d9`, the release before the coupon archive proposals, knows
+  `coupon.create` but not `coupon.archive` and finds such a proposal not
+  applicable; its approval outcome step returns stale and leaves the coupon
+  active, shown on literal copies of that code.
   Migration 0164 widens the operation check to a shape check and is not
   undone by a code rollback: a release with 0163 and only the ten catalogue
   operations answers `500` on every proposal read that meets a sales-link or

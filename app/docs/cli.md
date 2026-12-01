@@ -319,7 +319,10 @@ its code, so the answer tells the key whether such a code exists, when a
 product it names does not exist or when the key already has 50 pending coupon
 proposals, that it also counts against the limits every proposal shares, the
 workspace limit of 1,000 pending proposals telling it only that the workspace
-queue is full, that a coupon proposal cannot be part of a group, and that
+queue is full, that a coupon proposal cannot be part of a group, that the key
+can also propose archiving an active coupon of the workspace by its id, which
+is refused when no coupon of the workspace has that id or the coupon is no
+longer active and counts toward the same 50 pending coupon proposals, and that
 nothing changes until the owner approves; the `--scope` help says the same.
 With `--json` these notes go to standard error and standard output keeps its
 one JSON envelope.
@@ -488,6 +491,13 @@ the server's coupon rule and proposes the coupon; exactly one of
 a value starting with `-`, `--value` is the percent, or
 the amount in minor units, `--applies-to` has no default, a coupon proposal
 takes no `--group`, and the command prints the receipt.
+`shop coupons archive <id>` proposes archiving an active coupon of the
+workspace ([Coupon archive](change-proposals.md#coupon-archive)); it refuses
+the ids `.` and `..` and a `--group` before any request and prints the
+receipt. For such a proposal the owner's `proposals list` names the target as
+`coupon:<id>`, and `proposals show` names it as `coupon "<code>", id <id>`
+and prints the sentences of its review under `once you approve:` (`what the
+review stated:` once decided).
 With a propose-mode key holding `shop:courses:write`,
 `shop courses create --name <name>` proposes a new course and
 `shop courses rename <id> --name <name>` proposes a new name for a course of the
@@ -605,7 +615,7 @@ code, as does approving a proposal that is no longer pending.
 Proposals that depend on each other go into a
 [group](change-proposals.md#groups) the owner decides as one unit. The key runs
 `shop proposals group create --title <title>`, then any proposing command
-except `shop coupons create` with `--group <id>`, and reads or withdraws the group with
+except `shop coupons create` and `shop coupons archive` with `--group <id>`, and reads or withdraws the group with
 `shop proposals group show|withdraw <id>`. An id argument or JSON field of a
 later item names what an earlier item of the same group creates as
 `$proposal:<proposal id>` (the text receipt of a grouped item, and the item

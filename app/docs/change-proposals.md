@@ -32,7 +32,7 @@ exactly the effect the owner saw, or applies nothing.
 | Courses: a new private course without modules and a new course name for a key with `shop:courses:write`, references to a created course in a group, the owner view facts of a course proposal, and its review in the owner panel and the owner CLI ([Courses](#courses), [Course review](#course-review)) | Available |
 | Who can see a course: making it public or private, its sales address, archiving and restoring it, with the facts of its review compared under the locks of the course and its modules, and the review sentences in the owner panel and the owner CLI ([Course reach](#course-reach)) | Available |
 | Lessons and modules: a new lesson without content, and a new module with its chapters and lessons in a course created earlier in the same group, with chapter ids made by the server ([Lessons and modules](#lessons-and-modules)); a new name for a lesson and a new title or prefix for a module, with its review in the owner panel and the owner CLI ([Lesson and module renames](#lesson-and-module-renames)) | Available |
-| Coupons: a new coupon for every product or for products named by id, proposed by a propose-mode key with `shop:coupons:write` and never in a group, with its review in the owner panel and the owner CLI ([Coupons](#coupons)) | Available |
+| Coupons: a new coupon for every product or for products named by id, and the archive of an active coupon by its id, proposed by a propose-mode key with `shop:coupons:write` and never in a group, with their review in the owner panel and the owner CLI ([Coupons](#coupons), [Coupon archive](#coupon-archive)) | Available |
 | Product gallery images: new gallery addresses and gallery image upload ([Not yet available](#not-yet-available)) | Not yet available |
 
 ## What a proposal is
@@ -50,8 +50,9 @@ A proposal stores two things:
   chapters ([Lessons and modules](#lessons-and-modules)), `lesson.update` a
   lesson id with a name, `module.update` a module id with a title, a
   prefix or both ([Lesson and module renames](#lesson-and-module-renames)),
-  and `coupon.create` the coupon fields under bounds of its own
-  ([Coupons](#coupons)). The stored input is what an
+  `coupon.create` the coupon fields under bounds of its own
+  ([Coupons](#coupons)), and `coupon.archive` only a coupon id
+  ([Coupon archive](#coupon-archive)). The stored input is what an
   approval will run, never a re-read of the original request. The list of
   operations lives in the domain (`core/domain/change-proposal.ts`); the
   database checks only the shape of the name (a lowercase family, a dot, a
@@ -78,7 +79,7 @@ the key, inside a transaction that always rolls back. What a key may propose is
 bounded by the operations registry and the
 [route classes](#route-classes), not by the context of the dry run, which
 carries the owner's identity and no capability list of the key. The registry
-holds the twenty-eight operations below.
+holds the twenty-nine operations below.
 
 The dry run never leaves a row, an event, an outbox message or a content
 version behind, and object storage deletes that a live operation would make
@@ -119,6 +120,7 @@ course read's fixed `404 Course not found`; no proposal is stored.
 | `lesson.update` | `POST /api/m2m/shop/lessons/:id` | lesson ([Lesson and module renames](#lesson-and-module-renames)) |
 | `module.update` | `POST /api/m2m/shop/modules/:id` | module ([Lesson and module renames](#lesson-and-module-renames)) |
 | `coupon.create` | `POST /api/m2m/shop/coupons` | a new coupon, never in a group ([Coupons](#coupons)) |
+| `coupon.archive` | `POST /api/m2m/shop/coupons/:id/archive` | coupon, never in a group ([Coupon archive](#coupon-archive)) |
 
 A draft deletion has its own effect: it lists everything the deletion
 destroys, not only the product fields. Besides the product fields it holds
@@ -683,6 +685,43 @@ select count(*) from change_proposals where status = 'pending'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
+Rolling back to `cae873d9`, the release before the
+[coupon archive proposals](#coupon-archive): the archive adds no migration, so
+the database keeps what it has.
+`scripts/change-proposal-coupons-c2-rollback-cae873d9.test.ts` holds literal
+copies from that build of its target kind list, its operation registry with
+its applicability check and unknown-operation note, the outcome step of its
+approval (`applyLockedProposal`, with stand-ins for the helpers that an
+unknown operation never reaches), and the part of its owner view that a
+coupon proposal reaches: the target label request, the owner facts of one
+proposal over keys, groups and people the test hands in, and the projection
+into the owner view. The copies call today's helpers whose code this release
+does not change. The test does not run that build. Over one active coupon and
+a `coupon.archive` proposal stored for it by this release's submission, its
+assertions show:
+
+- the copied registry knows `coupon.create` but not `coupon.archive`, and the
+  copied applicability check gives the proposal the note "This release does
+  not know the operation "coupon.archive", so the proposal cannot be applied;
+  nothing was changed";
+- the copied approval outcome, run over a fake proposal transaction, returns
+  `stale` with that note, reaches nothing in the transaction scope and leaves
+  the coupon active with only its `created` event;
+- the copied owner facts ask for no target label, and the copied projection
+  shows the proposal as pending with its operation, its coupon target, its
+  stored input and change, no target label or price, and no product list,
+  proposed file, access labels or course facts.
+
+The approval use-case around the outcome step, the owner list query and the
+owner panel of that build are not copied. Before such a rollback, count the
+pending coupon archive proposals:
+
+```sql
+select count(*) from change_proposals where status = 'pending'
+  and operation = 'coupon.archive'
+  and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+```
+
 ## Route classes
 
 Every shop route that writes declares one class for a propose-mode key in
@@ -690,13 +729,13 @@ Every shop route that writes declares one class for a propose-mode key in
 shop write route declares none, and a test pins the class of every registered
 shop route. A read route may declare the class `refuse` as well. A direct-mode
 key is unaffected on every route except the nine course write routes and the
-coupon create route, which refuse it with `403` before any handler runs; the
+coupon create and archive routes, which refuse it with `403` before any handler runs; the
 server also refuses to start when a route that needs `shop:courses:write` or
 `shop:coupons:write`, which a direct-mode key cannot hold, lacks that refusal.
 
 | Class | Routes | A propose-mode key gets |
 |---|---|---|
-| `proposal` | the twenty-nine write routes above | `202` with a receipt; the live handler never runs |
+| `proposal` | the thirty write routes above | `202` with a receipt; the live handler never runs |
 | `direct` | branding and product cover image upload and completion; download file upload, completion, copy and discard (`POST /api/m2m/shop/downloads/upload`, `…/complete`, `…/copy`, `DELETE /api/m2m/shop/downloads/staged/:id`) | the handler runs; an image stays private until approval ([Images](#images)), and a staged file stays private and reaches buyers only through an approved proposal ([Download files](#download-files)) |
 | `refuse`, reason `not-in-release` | product gallery image upload and completion | `403 forbidden` |
 | `refuse`, reason `secret` | every other integration write route: the secret routes, Stripe configuration and probe, storage configuration and the ShipX configuration | `403 forbidden` |
@@ -843,7 +882,7 @@ CLI: the owner runs `proposals list [--status] [--group] [--cursor] [--limit]`,
 `shop proposals list|show|withdraw` and `shop proposals group create|show|withdraw`
 with the key in the environment variable named by `--api-key-env` (default
 `TOGETHER_SHOP_KEY`), and adds `--group <id>` to any proposing command except
-`shop coupons create`.
+`shop coupons create` and `shop coupons archive`.
 
 ## Owner view
 
@@ -1631,11 +1670,11 @@ key that created a group may add to it, read it or withdraw it: for another
 key or another workspace the group answers `404` exactly like an unknown id.
 A malformed header (anything but letters, digits, `.`, `_` and `-`) is `400`.
 A direct-mode key's writes that its scopes allow ignore the header and apply
-live; the nine course write routes and the coupon create route refuse a
-direct-mode key whatever the header. A group is
+live; the nine course write routes and the coupon create and archive routes
+refuse a direct-mode key whatever the header. A group is
 *open* while every item is `pending` and unexpired, and an item can join only
 an open group (`409` otherwise). A coupon proposal never joins a group
-([Coupons](#coupons)).
+([Coupons](#coupons), [Coupon archive](#coupon-archive)).
 
 ### References
 
@@ -4455,6 +4494,85 @@ records no use. An order the discount makes free, on a payment page opened
 before a limit was reached, is refused when the limit is reached in the
 meantime: no order and no access are recorded.
 
+## Coupon archive
+
+The same propose-mode key can propose archiving an active coupon of its
+workspace by its id. The route, its scope, the direct-mode refusal and the
+group refusal are those of [Coupons](#coupons).
+
+| Operation | Shop route | Body | Stored input |
+|---|---|---|---|
+| `coupon.archive` | `POST /api/m2m/shop/coupons/:id/archive` | `{}` | `{ "couponId": "<id from the path>" }` |
+
+**Input.** The body is exactly `{}`: a field, or a body that is no JSON
+object, answers `400` "Invalid coupon archive". The coupon id comes from the
+path. A missing coupon and a coupon of another workspace both answer `404`
+"Coupon not found" with the same bytes. A coupon that is not active answers
+`400` "Invalid coupon archive: it would change nothing the owner can see".
+No proposal is stored after a refusal, and the coupon is left as it was. The
+order of refusals is that of [Coupons](#coupons): a malformed group header
+answers `400` before the coupon is read, and a valid body sent with a group
+header answers `409` with nothing stored.
+
+**Effect and kept facts.** The effect lists `status` from `active` to
+`archived`. Three facts are kept unchanged: `code`, `appliesTo` and
+`recurringDuration`. The [count limits](#limits) apply, and the limit of 50
+pending coupon proposals per key counts archive proposals with new coupons.
+
+**Approval.** It sets the coupon's status to `archived` and writes one
+`archived` event of that coupon: the same write an owner's archive makes. It
+leaves every other field of the coupon, its recorded uses, other coupons and
+other workspaces as they were, and it calls no payment provider. An approval
+ends `stale`, writing no coupon change and no coupon event, when the coupon is
+gone, when it was archived in the meantime, for example by staff, when its
+code, purchase kinds or subscription duration differ from the stored effect,
+or when the archive write changes no row.
+
+**After the approval.** A checkout that starts afterwards no longer accepts
+the code. A payment page opened before the approval can still be paid with
+the discount: the order is recorded with the discount and no use is recorded.
+An order the discount makes free on such a page is refused instead: no order
+and no access are recorded. A subscription that already has a discount on
+every invoice keeps it on its renewals, and each renewal is still recorded as
+a use. No command makes an archived coupon active again, and a new coupon of
+the workspace cannot take its code in any letter case.
+
+**Locks.** A dry run and an approval write the coupon row, so they wait for a
+live write or a checkout claim that holds that row, with the bounds of
+[Coupons](#coupons) and [Lock waits](#lock-waits). When the bound runs out, a
+submission answers `503` with `retry-after: 5` and stores nothing, and a
+proposal being approved stays `pending` with the coupon active. A checkout
+claim on the coupon and an approval both finish, whichever holds the coupon
+first: the coupon ends archived and the use the claim recorded stays.
+
+**Groups.** A coupon archive never joins a group. A coupon archive item that
+a group holds anyway ends `stale` at the group's approval with the note of
+[Coupons](#coupons), and the coupon stays active.
+
+**What the key learns.** The receipt carries the key's own input, the status,
+a generic failure code, the decision note and, once approved, the coupon's id
+in `appliedResourceId`, as every [receipt](#receipts). From refusals a key
+learns whether a coupon id exists in its workspace and whether that coupon is
+active, which the coupon list of `shop:coupons:read` already answers; that it
+holds 50 pending coupon proposals, which its own receipts show; and, from a
+`503`, only that the coupon was busy at that moment. A coupon of another
+workspace answers as a missing one.
+
+**Review.** The owner panel titles the card "Archive coupon" and states the
+sentences in English or Polish; the owner CLI prints them under `once you
+approve:` or `what the review stated:`. The sentences say that
+approving archives the coupon with its stored code and that new checkouts no
+longer accept it; that a payment page opened before the approval can still
+be paid with the discount, unless the discount makes the order free; for a
+subscription discount on every invoice, that subscriptions that already have
+it keep it on their renewals; and that an archived coupon cannot be made
+active again and its code cannot be taken by a new coupon. The target line
+names the coupon by its stored code and the CLI adds its id. The sentences
+rest on the stored effect. A stored effect the review cannot read as a coupon
+archive shows "This change could not be read as a coupon archive" in the
+panel and `this item could not be read as a coupon archive; its stored
+changes follow as they are` in the CLI, with the stored fields.
+
 ## Not yet available
 
 - **Other course changes.** The description and the image of a course,
@@ -4462,9 +4580,10 @@ meantime: no order and no access are recorded.
   its group, a lesson placed in a module that existed before its group, other
   lesson placements, lesson content and preview flags cannot be proposed; an
   owner session sets them as before.
-- **Other coupon changes.** Archiving a coupon, a partner label and any change
-  to an existing coupon cannot be proposed. An owner session can set a
-  partner label when it creates a coupon and can archive a coupon, as before.
+- **Other coupon changes.** Restoring an archived coupon, a partner label and
+  any other change to an existing coupon cannot be proposed. An owner session
+  can set a partner label when it creates a coupon and can archive a coupon,
+  as before.
   No staff or key command edits the terms or the partner label of an existing
   coupon; a checkout that goes through the payment provider stores the
   provider's ids on the coupon row.

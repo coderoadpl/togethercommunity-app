@@ -340,11 +340,13 @@ describe('renames in a group', () => {
     ['a product removing the last grant of the module after its rename', 'product_access_after_structure_rename', moduleGrant(), RENAME_MODULE, setAccess([])],
     ['a rename after deleting a draft that grants the lesson', 'structure_rename_after_product', lessonGrant(), DELETE_DRAFT, renameLesson('Wet clay')],
     ['deleting a draft that grants the module after its rename', 'product_access_after_structure_rename', moduleGrant(), RENAME_MODULE, DELETE_DRAFT],
-  ] as const)('refuses %s naming the earlier item on submission, storing nothing more', async (_label, kind, live, first, second) => {
+    ['a rename after deleting a draft whose recorded list names the lesson, the grant removed since', 'structure_rename_after_product', lessonGrant(), DELETE_DRAFT, renameLesson('Wet clay'), true],
+  ] as const)('refuses %s naming the earlier item on submission, storing nothing more', async (_label, kind, live, first, second, grantRemovedBetween = false) => {
     const h = harness();
     withPack(h, [...live]);
     const groupId = await h.group();
     const earlier = unwrap(await h.join(groupId, first[0], first[1])).items.at(-1)?.id ?? '';
+    if (grantRemovedBetween) h.state.products = h.state.products.map((product) => ({ ...product, accessItems: [] }));
     const before = structuredClone(h.state);
 
     expect(await h.join(groupId, second[0], second[1])).toEqual({ ok: false, error: changeProposalCourseGroupConflictError({ kind, existingId: earlier }) });

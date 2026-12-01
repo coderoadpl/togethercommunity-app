@@ -427,6 +427,9 @@ describe('workspace payment source repository', () => {
       ['a coupon checkout session with a simulated prefix and no order', async (h) => {
         await couponSession(h, await product(h), `simulated_${h.tenantId}`);
       }, []],
+      ['a coupon checkout session whose session id only resembles the simulated prefix', async (h) => {
+        await couponSession(h, await product(h), `simulatedX${h.tenantId}`);
+      }, both],
       ['an unprefixed coupon checkout session matching a simulated order in the workspace', async (h) => {
         await order('simulated', 'live')(h);
         await couponSession(h, `${h.tenantId}-product`, `cs_${h.tenantId}`);
@@ -473,6 +476,14 @@ describe('workspace payment source repository', () => {
       ['a processed test event', async (h) => {
         await h.target.db.insert(processedPaymentEvents).values({ id: 'test:evt_test', tenantId: h.tenantId, type: 'invoice.paid', objectId: 'in_test', processedAt: at });
       }, ['test']],
+      ['a processed simulated event', async (h) => {
+        await h.target.db.insert(processedPaymentEvents).values({ id: `sim_evt_${h.tenantId}`, tenantId: h.tenantId, type: 'checkout.session.completed',
+          objectId: `sim_cs_${h.tenantId}`, processedAt: at });
+      }, []],
+      ['a processed live event whose id only resembles the simulated prefix', async (h) => {
+        await h.target.db.insert(processedPaymentEvents).values({ id: `simXevtX${h.tenantId}`, tenantId: h.tenantId, type: 'invoice.paid',
+          objectId: `in_${h.tenantId}`, processedAt: at });
+      }, ['live']],
       ['an unresolved paid event refusal', async (h) => {
         await h.target.db.insert(paymentEventRejections).values({ tenantId: h.tenantId, eventId: 'evt_refused', eventType: 'checkout.session.completed',
           checkoutSessionId: 'cs_refused', reasonCode: 'not_found', reasonMessage: 'Refused', firstSeenAt: at, lastSeenAt: at });

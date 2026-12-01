@@ -6,6 +6,7 @@ import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { checkoutConsentCaptures, consents, members, organizationSecrets, organizations, organizationStripeEndpoints, orders, processedPaymentEvents, products, productPrices, tenantConfigSources, tenants } from '#adapters/db/schema.js';
 import { createRecordedStripeProvider, signStripeFixture } from '#adapters/payment/stripe-testing.js';
 import { API_PATHS, TENANT_HEADER } from '#core/contract/index.js';
+import { err, validation } from '#core/domain/index.js';
 
 import { buildApp } from './app.js';
 import { createDeps, createPaymentSecretResolvers, stripePaymentProviderConfig, type AppDeps } from './composition.js';
@@ -131,17 +132,37 @@ describe('organization checkout and webhook end to end', () => {
     expect(JSON.stringify({ body, spans: spans.map((span) => ({ attributes: span.attributes, events: span.events, status: span.status })) })).not.toContain(sentinel);
   });
 
-  it('redacts provider verification failures in HTTP, logs and actual tracing output', async () => {
+  const verificationDiagnostic = `Stripe webhook signature verification failed: ${key} ${secret} ${endpoint}`;
+  it.each([
+    {
+      outcome: 'a rejected verification',
+      verifyWebhookEvent: async () => { throw new Error(verificationDiagnostic); },
+      status: 500, code: 'internal', message: 'Internal error',
+      spanStatus: { code: 2 }, exceptionMessages: ['Organization webhook processing failed'],
+    },
+    {
+      outcome: 'a signature validation result',
+      verifyWebhookEvent: async () => err(validation(verificationDiagnostic)),
+      status: 400, code: 'validation', message: 'Organization webhook signature verification failed',
+      spanStatus: { code: 2, message: 'Organization webhook signature verification failed' }, exceptionMessages: [],
+    },
+  ])('keeps provider diagnostics out of the response, logs and spans for $outcome', async (testCase) => {
     exporter.reset();
-    const app = buildApp({ ...deps, payment: { ...deps.payment, verifyWebhookEvent: async () => { throw new Error(`${key} ${secret} ${endpoint}`); } } });
+    const logStart = logs.length;
+    const app = buildApp({ ...deps, payment: { ...deps.payment, verifyWebhookEvent: testCase.verifyWebhookEvent } });
     const response = await deliver(app, '{}');
     const body: unknown = await response.json();
-    expect(response.status).toBe(400);
-    expect(body).toMatchObject({ ok: false });
     await tracer.forceFlush();
     const spans = exporter.getFinishedSpans();
-    expect(spans).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'POST /api/webhooks/stripe-organization/:organizationId', status: { code: 2, message: 'Organization webhook signature verification failed' } })]));
-    const output = JSON.stringify({ body, logs, spans: spans.map((span) => ({ attributes: span.attributes, events: span.events, status: span.status })) });
+    const output = JSON.stringify({ body, logs: logs.slice(logStart), spans: spans.map((span) => ({ attributes: span.attributes, events: span.events, status: span.status })) });
     for (const value of [key, secret, endpoint]) expect(output).not.toContain(value);
+    expect({ status: response.status, body }).toEqual({
+      status: testCase.status, body: { ok: false, error: { code: testCase.code, message: testCase.message } },
+    });
+    const request = spans.find((span) => span.name === 'POST /api/webhooks/stripe-organization/:organizationId');
+    const exceptionMessages = request?.events.filter((event) => event.name === 'exception')
+      .map((event) => event.attributes?.['exception.message']);
+    expect(request?.status).toStrictEqual(testCase.spanStatus);
+    expect(exceptionMessages).toEqual(testCase.exceptionMessages);
   });
 });

@@ -4755,7 +4755,20 @@ for readers, and the text view and the source are both shown in full, with
 no toggle. Only new HTML blocks have a text view; kept and removed blocks are
 shown as above. The server builds the text view from the stored proposal each
 time the owner reads it, and nothing of it is stored. The CLI and the panel
-show the view they receive and never read the source themselves.
+do not compute the text view: they show the view they receive after checking
+that its numbered addresses match the link addresses of the source, read in
+the one spelling the current **HTML** rule writes them, `<a href="...">`.
+
+The text views of one answer share a size budget, counted as the UTF-8 bytes
+of their JSON. The views of one proposal, in the list, its detail and the
+approval and rejection answers, hold at most 512 KiB together. The views of a
+group, in its detail and in every answer to a decision on the group, hold at
+most 1 MiB together, counted over the items in their order and over the blocks
+of each item in block order. The first block whose view would pass the budget,
+and every block after it, carries `{ "available": false }`; a view that is
+not available takes nothing from the budget. Its source is still shown in
+full. The list page keeps its own 4 MiB budget, described under the list
+above.
 
 The owner list, the proposal detail, the approval and rejection answers and
 each item of a group carry, for a `lesson.update-content` proposal, the field
@@ -4787,7 +4800,8 @@ view at an entry that is not a new HTML block is ignored.
 - A list item starts with `- ` in a `ul` and with its number, as `1. `, in an
   `ol`. A list inside a list item is indented two spaces under its item, a
   list directly inside a list two spaces more, and a further line of the same
-  item two spaces.
+  item two spaces. A list item whose content starts with a list shows its own
+  `- ` or number on a line of its own, then the list under it.
 - Each line inside a `blockquote` starts with `> `.
 - Outside `pre`, a run of spaces, tabs and line breaks reads as one space,
   and none starts or ends a line; inside `pre`, spaces, tabs and line breaks
@@ -4812,7 +4826,11 @@ For a source the current **HTML** rule refuses, for example a block stored
 by a different release, and for each case above where the view is not
 available, the review states `The text view is not available for
 this block. Read the source below.` in place of the text view, followed by the
-source and the addresses of its links without numbers.
+source and the addresses of its links without numbers. The destinations of
+such a block are read in its source itself: the address list under it holds
+only links written in the spelling above, so a link written another way, for
+example with single quotes or with another attribute before `href`, shows in
+the source and may be missing from that list.
 
 The CLI prints the text view after the block's `1. New: text (HTML)` line,
 each line after `:`, then the source lines after `|`. The panel shows it in

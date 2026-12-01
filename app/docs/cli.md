@@ -639,8 +639,11 @@ show` and group outputs print a content change as `once you approve:` or
 addresses its links lead to, or `2. Kept: block 3 of the current content
 (link): "<address>"`), and last the blocks of the current content it removes.
 The server computes the text view of each new HTML block and sends it in
-`lessonHtmlTexts`; the CLI prints what it receives and does not read the
-source. The text view starts with `Text of this block without its
+`lessonHtmlTexts`; the CLI does not compute it and prints what it receives,
+after checking that its numbered addresses match the links of the source
+written as `<a href="...">`. The views of one answer share a budget of
+512 KiB per proposal and 1 MiB per group, counted in order; a block past the
+budget prints as not available. The text view starts with `Text of this block without its
 markup. What is saved is the source below.` and prints the text of the block
 without its tags, each line after `:` and through the same labels and
 terminal-safe escapes as the source lines: a line per paragraph, heading,
@@ -651,7 +654,9 @@ address in `addresses its links lead to:`, which then lists each address
 after its `[n]`. The source lines that follow are what is saved. A block whose
 answer carries no available view, or a view whose addresses differ from the
 links of its source, prints `The text view is not available for this
-block. Read the source below.` instead, and its addresses without numbers;
+block. Read the source below.` instead, and the addresses of its links written
+as `<a href="...">` without numbers; read the destinations in the source
+lines, since a link written another way is not in that list;
 `--json` prints the answer as received, `lessonHtmlTexts` included. The rules are in
 [Text view of a new HTML block](change-proposals.md#text-view-of-a-new-html-block).
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,

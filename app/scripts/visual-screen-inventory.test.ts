@@ -60,8 +60,8 @@ const recordingPage = () => {
   const locator = (target: string): RecordingLocator => ({
     first: () => locator(target),
     filter: () => locator(target),
-    locator: (selector) => locator(`${target} ${selector}`),
-    getByTestId: (testId) => locator(`${target} ${testId}`),
+    locator: (selector) => locator(`${target} > css:${selector}`),
+    getByTestId: (testId) => locator(`${target} > testId:${testId}`),
     waitFor: async () => undefined,
     click: async () => undefined,
     blur: async () => undefined,
@@ -76,8 +76,8 @@ const recordingPage = () => {
     repaints,
     page: {
       viewportSize: () => ({ width: 390, height: 844 }),
-      getByTestId: (testId: string) => locator(testId),
-      locator: (selector: string) => locator(selector),
+      getByTestId: (testId: string) => locator(`testId:${testId}`),
+      locator: (selector: string) => locator(`css:${selector}`),
       evaluate: async () => true,
       keyboard: { press: async () => undefined },
       mouse: { move: async () => undefined },
@@ -147,8 +147,8 @@ describe('antialias repaint', () => {
     if (settled === undefined || !isCapturePage(probe.page)) throw new Error(`${name} has no settled hook the recording page can run`);
     await settled(probe.page);
     expect(probe.repaints).toEqual([
-      { target: 'notification-badge', visibility: 'hidden' },
-      { target: 'notification-badge', visibility: '' },
+      { target: 'testId:notification-badge', visibility: 'hidden' },
+      { target: 'testId:notification-badge', visibility: '' },
     ]);
   });
 });

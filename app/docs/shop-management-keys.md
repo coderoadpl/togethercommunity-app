@@ -1685,7 +1685,7 @@ or use `createShopManagementClient`, which does that and returns a
 | 400 | `validation` | Malformed body or query (a course structure cursor of another list or workspace included), a course or lesson id that is longer than 200 characters or holds NUL or an unpaired surrogate, unknown settings field, disallowed secret key, Stripe key of the other mode; a download file whose stored bytes do not have the declared size or type, or a file a key cannot copy | 2 | Fix the request; never retry unchanged |
 | 400 | `locker_phone_invalid` | Public checkout selects an InPost rate without a valid Polish mobile number | 33 | Ask the buyer for a valid `shipping.phone` |
 | 401 | `unauthorized` | Missing, unknown, revoked, expired, legacy or other-workspace key; a key whose issuer is no longer a verified owner; a cookie or `Authorization` header on the request | 3 | Stop and alert; ask a current owner for a new key |
-| 403 | `forbidden` | The key lacks the route's scope, the route is outside the key's purpose, a propose-mode key calls a route its mode refuses, or a direct-mode key calls `POST /api/m2m/shop/products/access`, whose capability no scope grants | 4 | Stop and alert; issue a key with the needed scope, purpose or mode; for a product's access list, use a propose-mode key or an owner's session |
+| 403 | `forbidden` | The key lacks the route's scope, the route is outside the key's purpose, a key calls a route its mode refuses, or a direct-mode key calls `POST /api/m2m/shop/products/access`, whose capability no scope grants | 4 | Stop and alert; issue a key with the needed scope, purpose or mode; for a product's access list, use a propose-mode key or an owner's session |
 | 403 | `forbidden` | The host selects the purchase-smoke key's workspace but `X-Tenant` names another workspace: `Purchase smoke workspace header does not match` | 4 | Omit `X-Tenant` or set it to the key's workspace slug |
 | 404 | `not_found` | The product, price, order, sales link, course, lesson, candidate upload, download file, file upload or staged file does not exist in this workspace or for this key | 5 | Treat as gone |
 | 404 | `tenant_not_found` | The host or `x-tenant` selects no workspace | 7 | Fix the base URL or workspace slug |
@@ -2404,8 +2404,12 @@ copies of the key schema, capability mapping and creation schema, the stored
 proposal schema, the registry lookup, the applicability checks, the reference
 check, the choice of a group's first item it cannot apply and the owner view,
 owner list and rejection answer schemas of `a4a2e295`, taken from the earlier
-build `d5857f06`, whose files they come from are unchanged in `a4a2e295`, and
-models of its
+build `d5857f06`, whose files they come from are unchanged in `a4a2e295`
+(the production release `d48eaaa1` that carries `a4a2e295` also carries the
+[purchase-smoke purpose](#purchase-smoke-purpose), which among those files
+changes only `core/domain/shop-management-key.ts` and which the copies leave
+out; it adds no scope, maps no scope to other capabilities and leaves the
+stored scope schema as it was), and models of its
 approval step up to the target lock and of its group approval's choice between
 ending a group `stale` and replaying its items. It asserts the statements above
 on those copies and models, over keys and proposals this release stored, and

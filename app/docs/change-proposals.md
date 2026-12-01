@@ -390,10 +390,14 @@ holds literal copies of that build's key schemas and capability mapping, its
 stored proposal schema, its registry lookup, applicability checks and
 reference check, its choice of the first item of a group it cannot apply, and
 its owner view, owner list and rejection answer schemas, taken from the earlier
-build `d5857f06`, whose files they come from are unchanged in `a4a2e295`;
-around them it models that build's approval step up to the target lock and
-its group approval's choice between ending a group `stale` and replaying the
-items. It does not run that build. Its assertions on those copies and models,
+build `d5857f06`, whose files they come from are unchanged in `a4a2e295`.
+The production release `d48eaaa1` that carries `a4a2e295` also carries the
+purchase-smoke key purpose, which among the copied files changes only
+`core/domain/shop-management-key.ts` and which the copies leave out; it adds
+no scope, maps no scope to other capabilities and leaves the stored scope
+schema as it was. Around the copies the test models that build's approval step
+up to the target lock and its group approval's choice between ending a group
+`stale` and replaying the items. It does not run that build. Its assertions on those copies and models,
 over keys and proposals this release stored, show:
 
 - the copied key schema parses a propose-mode key holding
@@ -448,7 +452,9 @@ Every shop route that writes declares one class for a propose-mode key in
 shop write route declares none, and a test pins the class of every registered
 shop route. A read route may declare the class `refuse` as well. A direct-mode
 key is unaffected on every route except the two course write routes, which
-refuse it with `403` before any handler runs; the server also refuses to start
+refuse it with `403` before any handler runs, and the two
+[purchase-smoke routes](shop-management-keys.md#purchase-smoke-purpose), which
+refuse every key without that purpose; the server also refuses to start
 when a route that needs `shop:courses:write`, which a direct-mode key cannot
 hold, lacks that refusal.
 
@@ -460,6 +466,7 @@ hold, lacks that refusal.
 | `refuse`, reason `secret` | every other integration write route: the secret routes, Stripe configuration and probe, storage configuration and the ShipX configuration | `403 forbidden` |
 | `refuse`, reason `side-effect` | order fulfilment and carrier shipment routes | `403 forbidden` |
 | `proposal-management` | `/api/m2m/shop/proposals` routes | the key's own proposals; a direct-mode key gets `403` |
+| `purchase-smoke` | `POST /api/m2m/shop/purchase-smoke/checkouts` and `GET /api/m2m/shop/purchase-smoke/checkouts/:reference/result` | `403 forbidden`: the route is outside the key purpose |
 
 Reads (`GET`) behave as before for both modes: the staged download file list
 (`GET /api/m2m/shop/downloads/staged`) lists the calling key's own staged

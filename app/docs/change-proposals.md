@@ -4294,8 +4294,9 @@ coupon: the coupon would end before it could be used") and neither instant
 more than 1830 days after it ("Invalid coupon: an instant is more than 1830
 days away"), both `400`.
 
-**Order of refusals.** The route first authenticates the key (`401` without a
-valid one) and checks its scope (`403`), then checks the group header: a
+**Order of refusals.** For a request within the transport size limit, the
+route first authenticates the key (`401` without a valid one) and checks its
+scope (`403`), then checks the group header: a
 malformed one answers `400`. It then parses the input (`400`), then refuses any coupon proposal
 that names a group with `409` "Coupon proposals cannot be part of a group:
 submit each coupon proposal on its own, outside a group; nothing was stored",

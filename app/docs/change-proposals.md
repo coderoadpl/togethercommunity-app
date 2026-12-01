@@ -1125,7 +1125,7 @@ caller, the configuration or the infrastructure (`internal`, `unavailable`,
 `integration_not_configured`, `shipx_unavailable`, `ses_not_configured`,
 `broadcasts_disabled`, `transactional_platform_cap_reached`, `unauthorized`,
 `invalid_credentials`, `forbidden`, `banned`, `impersonation_read_only`,
-`tenant_not_found`) and can pass, so it never settles a proposal. The
+`tenant_not_found`, `erasure_key_mismatch`) and can pass, so it never settles a proposal. The
 classification is `describesTheRequest` in `core/domain/errors.ts`; a new error
 code cannot be added without classifying it.
 
@@ -3321,6 +3321,11 @@ effect and compares it with `targetCourse`.
   saying that the image cannot be proposed yet. Clearing them, leaving them
   unchanged and the other appearance fields stay proposable; an owner session
   and a direct-mode key set them as before.
+- **Sales link covers.** A `sales-link.create` or `sales-link.update` that sets
+  `coverUrl` to an address other than the live one is refused at submit with
+  `400` and a validation message on `coverUrl` saying that the image cannot be
+  proposed yet. Clearing it, leaving it unchanged and the variant fields stay
+  proposable; an owner session and a direct-mode key set it as before.
 - **Other integration data.** No other integration setting can be proposed:
   credentials, clearing credentials, the Stripe mode and probe, the storage
   connection and the invoicing secrets stay with the owner's session and with

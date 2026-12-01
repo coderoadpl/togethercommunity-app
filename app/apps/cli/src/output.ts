@@ -34,12 +34,13 @@ export const emit = <T>(
   result: Result<T, AppError>,
   json: boolean,
   human: (value: T) => string,
+  jsonFormat: 'pretty' | 'line' = 'pretty',
 ): void => {
   if (json) {
     const envelope = result.ok
       ? { ok: true, data: result.value }
       : { ok: false, error: result.error };
-    console.log(JSON.stringify(envelope, null, 2));
+    console.log(JSON.stringify(envelope, null, jsonFormat === 'pretty' ? 2 : undefined));
   } else if (result.ok) {
     console.log(human(result.value));
   } else {

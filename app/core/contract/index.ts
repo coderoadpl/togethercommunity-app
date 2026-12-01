@@ -21,6 +21,7 @@ export { activitySummaryQuerySchema, memberActivityQuerySchema, activitySummaryS
 export * from './marketing-signup-forms.js';
 
 export * from './operator-tenant.js';
+export * from './erasure-backfill.js';
 export * from './organizations.js';
 export * from './surveys.js';
 export * from './list-layouts.js';
@@ -43,3 +44,5 @@ export * from './shop-downloads.js';
 export * from './shop-courses.js';
 export * from './change-proposals.js';
 export * from './member-download-navigation.js';
+
+export * from './purchase-smoke.js';

@@ -30,6 +30,42 @@ describe('sales-link cancel return URL', () => {
   });
 });
 
+describe('sales-link variant and cover fields', () => {
+  const variant = { variantGroup: 'volumes', variantLabel: 'Volume 1' };
+  const update = { ...input, id: 'link', expectedRevision: 1 };
+
+  it('accepts an omitted or null pair, and trims a complete pair', () => {
+    expect(salesLinkInputSchema.parse(input)).not.toHaveProperty('variantGroup');
+    expect(salesLinkInputSchema.parse({ ...input, variantGroup: null, variantLabel: null })).toMatchObject({ variantGroup: null, variantLabel: null });
+    expect(salesLinkInputSchema.parse({ ...input, variantGroup: ' volumes ', variantLabel: ' Volume 1 ' })).toMatchObject(variant);
+  });
+
+  it.each([
+    { variantGroup: 'volumes' }, { variantLabel: 'Volume 1' }, { ...variant, variantLabel: null },
+    { ...variant, variantGroup: 'Not a slug' }, { ...variant, variantGroup: 'a'.repeat(61) },
+    { ...variant, variantLabel: ' ' }, { ...variant, variantLabel: 'a'.repeat(61) },
+  ])('refuses malformed or unpaired variant fields %j', (fields) => {
+    expect(salesLinkInputSchema.safeParse({ ...input, ...fields }).success).toBe(false);
+  });
+
+  it('leaves both fields optional in a patch without accepting an explicitly mismatched pair', () => {
+    const omitted = salesLinkUpdateSchema.parse(update);
+    for (const field of ['variantGroup', 'variantLabel', 'coverUrl']) expect(omitted).not.toHaveProperty(field);
+    expect(salesLinkUpdateSchema.parse({ ...update, variantLabel: 'Volume 2', coverUrl: null })).toMatchObject({ variantLabel: 'Volume 2', coverUrl: null });
+    expect(salesLinkUpdateSchema.safeParse({ ...update, variantGroup: null, variantLabel: 'Volume 2' }).success).toBe(false);
+  });
+
+  it.each(['/api/public/assets/product-cover/cover.png', 'https://images.example.test/cover.png'])('accepts product cover address %s', (coverUrl) => {
+    expect(salesLinkInputSchema.parse({ ...input, coverUrl: `  ${coverUrl}  ` }).coverUrl).toBe(coverUrl);
+    expect(salesLinkUpdateSchema.parse({ ...update, coverUrl }).coverUrl).toBe(coverUrl);
+  });
+
+  it.each(['not-a-url', 'javascript:alert(1)', 'data:image/png;base64,YQ=='])('rejects invalid cover address %s', (coverUrl) => {
+    expect(salesLinkInputSchema.safeParse({ ...input, coverUrl }).success).toBe(false);
+    expect(salesLinkUpdateSchema.safeParse({ ...update, coverUrl }).success).toBe(false);
+  });
+});
+
 describe('resolveCancelReturnUrl', () => {
   it.each([
     'https://sales.example/another?source=offer#buy',

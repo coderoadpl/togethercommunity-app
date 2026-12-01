@@ -55,6 +55,7 @@ import {
   shopCourseCatalogIdSchema,
   stripeModeSchema,
   validation,
+  visibleUntrustedText,
   type AccessItem,
   type AppError,
   type ChangeProposalGroupKeyReceipt,
@@ -577,7 +578,7 @@ const receiptLines = (proposal: ChangeProposalKeyReceipt): string => [
   `created: ${proposal.createdAt}`,
   `expires: ${proposal.expiresAt}`,
   ...(proposal.status === 'applied' ? [changeProposalAppliedLine(proposal.operation, proposal.appliedResourceId)] : []),
-  ...(proposal.decisionNote === null ? [] : [`decision note: ${proposal.decisionNote}`]),
+  ...(proposal.decisionNote === null ? [] : [`decision note: ${terminalSafeText(visibleUntrustedText(proposal.decisionNote))}`]),
   ...(proposal.failureCode === null ? [] : [`failure: ${proposal.failureCode}`]),
 ].join('\n');
 
@@ -664,6 +665,7 @@ const couponCreateSchema = keyOnlySchema.extend({
   kind: z.string(),
   value: positiveIntSchema,
   currency: z.string().optional(),
+  allProducts: z.boolean().optional(),
   products: z.array(z.string()).optional(),
   appliesTo: z.string(),
   recurringDuration: z.string().optional(),
@@ -673,19 +675,22 @@ const couponCreateSchema = keyOnlySchema.extend({
   maxPerMember: positiveIntSchema.optional(),
 });
 
-const couponCreateInput = (options: z.output<typeof couponCreateSchema>) => contractInput(shopCouponContracts.createCoupon.input, {
-  code: options.code,
-  kind: options.kind,
-  value: options.value,
-  ...(options.currency === undefined ? {} : { currency: options.currency }),
-  scope: options.products === undefined ? { kind: 'all' } : { kind: 'products', productIds: options.products },
-  appliesTo: options.appliesTo,
-  ...(options.recurringDuration === undefined ? {} : { recurringDuration: options.recurringDuration }),
-  ...(options.startsAt === undefined ? {} : { startsAt: options.startsAt }),
-  ...(options.endsAt === undefined ? {} : { endsAt: options.endsAt }),
-  ...(options.maxRedemptions === undefined ? {} : { maxRedemptions: options.maxRedemptions }),
-  ...(options.maxPerMember === undefined ? {} : { maxRedemptionsPerMember: options.maxPerMember }),
-}, 'Invalid coupon');
+const couponCreateInput = (options: z.output<typeof couponCreateSchema>) => {
+  if ((options.allProducts === true) === (options.products !== undefined)) return err(validation('Provide exactly one of --all-products and --products'));
+  return contractInput(shopCouponContracts.createCoupon.input, {
+    code: options.code,
+    kind: options.kind,
+    value: options.value,
+    ...(options.currency === undefined ? {} : { currency: options.currency }),
+    scope: options.products === undefined ? { kind: 'all' } : { kind: 'products', productIds: options.products },
+    appliesTo: options.appliesTo,
+    ...(options.recurringDuration === undefined ? {} : { recurringDuration: options.recurringDuration }),
+    ...(options.startsAt === undefined ? {} : { startsAt: options.startsAt }),
+    ...(options.endsAt === undefined ? {} : { endsAt: options.endsAt }),
+    ...(options.maxRedemptions === undefined ? {} : { maxRedemptions: options.maxRedemptions }),
+    ...(options.maxPerMember === undefined ? {} : { maxRedemptionsPerMember: options.maxPerMember }),
+  }, 'Invalid coupon');
+};
 
 const couponDiscount = (coupon: ShopCoupon): string => coupon.kind === 'percent'
   ? `${String(coupon.value)}% off`
@@ -1227,17 +1232,18 @@ export const registerShopKeyCommands = (
   keyed(coupons.command('show <id>').description('Show one coupon'))
     .action(run(z.tuple([idSchema, keyOnlySchema]), (client, [id]) => client.getCoupon(id), (data) => couponLines(data.coupon)));
   keyed(coupons.command('create').description('Propose a new coupon; nothing changes until the owner approves it (requires a propose-mode key with shop:catalog:read, shop:coupons:read and shop:coupons:write; a direct-mode key is refused, and a coupon proposal cannot join a group)')
-    .requiredOption('--code <code>', '3 to 40 letters, digits, hyphens or underscores; stored upper-cased')
+    .requiredOption('--code <code>', '3 to 40 ASCII letters, digits, hyphens or underscores, starting with a letter or digit; stored upper-cased')
     .requiredOption('--kind <kind>', 'percent or amount')
     .requiredOption('--value <integer>', 'the percent (1-100), or the amount in minor units of the currency, e.g. 2500 for 25.00')
     .option('--currency <code>', 'the currency of an amount discount, e.g. PLN')
-    .option('--products <ids...>', 'limit the discount to these products (at most 50); omit for every product')
+    .option('--all-products', 'the discount applies to every product, including products added later; give this or --products')
+    .option('--products <ids...>', 'limit the discount to these products (at most 50); give this or --all-products')
     .requiredOption('--applies-to <kind>', 'one_time, recurring or both')
     .option('--recurring-duration <duration>', 'first_invoice or forever; required unless --applies-to one_time')
     .option('--starts-at <iso>', 'a UTC instant on a whole minute, e.g. 2030-01-31T09:30:00Z')
     .option('--ends-at <iso>', 'a UTC instant on a whole minute, after the start')
     .option('--max-redemptions <n>', 'the most uses in total')
-    .option('--max-per-member <n>', 'the most uses by one buyer'))
+    .option('--max-per-member <n>', 'the most uses by one buyer; at most --max-redemptions'))
     .action(run(z.tuple([couponCreateSchema]), (client, [options]) => {
       const input = couponCreateInput(options);
       return input.ok ? client.proposeCoupon(input.value) : input;

@@ -1045,6 +1045,17 @@ describe('shop key CLI with a propose-mode key', () => {
     ].join('\n'));
   });
 
+  it('prints the decision note with its line break and escape character as visible labels, and keeps it in JSON', async () => {
+    const decided = { ...receipt, status: 'rejected', decisionNote: 'Too low\n\u001b[2Jsee you' };
+    h.fetchImpl = async () => Response.json({ ok: true, data: { proposal: decided } });
+    await runPlain('shop', 'proposals', 'show', 'proposal-1');
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('\ndecision note: Too low[U+000A][U+001B][2Jsee you'));
+
+    logSpy.mockClear();
+    await run('shop', 'proposals', 'show', 'proposal-1');
+    expect(soleJson()).toEqual({ ok: true, data: { proposal: decided } });
+  });
+
   it('refuses an unknown proposal status before any request', async () => {
     await run('shop', 'proposals', 'list', '--status', 'approved');
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
@@ -2075,11 +2086,27 @@ describe('shop coupon CLI', () => {
     });
   });
 
+  it('proposes a coupon for every product with --all-products', async () => {
+    h.fetchImpl = proposalFetch;
+    await run('shop', 'coupons', 'create', '--code', 'spring-25', '--kind', 'percent', '--value', '10', '--all-products', '--applies-to', 'one_time');
+    expect(soleJson()).toMatchObject({ ok: true });
+    expect(calls[0]?.body).toEqual({ code: 'SPRING-25', kind: 'percent', value: 10, scope: { kind: 'all' }, appliesTo: 'one_time' });
+  });
+
   it.each([
-    [['--code', 'spring-25', '--kind', 'percent', '--value', '150', '--applies-to', 'one_time']],
-    [['--code', 'spring-25', '--kind', 'amount', '--value', '2500', '--applies-to', 'one_time']],
-    [['--code', 'spring-25', '--kind', 'percent', '--value', '10', '--applies-to', 'recurring']],
-    [['--code', 'spring-25', '--kind', 'percent', '--value', '10', '--applies-to', 'one_time', '--starts-at', '2030-01-01T09:30:15Z']],
+    ['neither scope flag', ['--code', 'spring-25', '--kind', 'percent', '--value', '10', '--applies-to', 'one_time']],
+    ['both scope flags', ['--code', 'spring-25', '--kind', 'percent', '--value', '10', '--applies-to', 'one_time', '--all-products', '--products', 'product-1']],
+  ])('refuses %s before any request', async (_label, flags) => {
+    await run('shop', 'coupons', 'create', ...flags);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Provide exactly one of --all-products and --products' } });
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    [['--code', 'spring-25', '--kind', 'percent', '--value', '150', '--all-products', '--applies-to', 'one_time']],
+    [['--code', 'spring-25', '--kind', 'amount', '--value', '2500', '--all-products', '--applies-to', 'one_time']],
+    [['--code', 'spring-25', '--kind', 'percent', '--value', '10', '--all-products', '--applies-to', 'recurring']],
+    [['--code', 'spring-25', '--kind', 'percent', '--value', '10', '--all-products', '--applies-to', 'one_time', '--starts-at', '2030-01-01T09:30:15Z']],
   ])('refuses the coupon %j before any request', async (flags) => {
     await run('shop', 'coupons', 'create', ...flags);
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid coupon' } });

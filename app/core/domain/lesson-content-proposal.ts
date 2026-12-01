@@ -207,7 +207,7 @@ const encodedProblem = (value: string, subject: string): string | null => {
   const character = labelledCharacterIn(decoded, false);
   return character === null
     ? null
-    : `remove the percent-encoded U+${hex(character)} from ${subject}; an address must not hold this character in any written form`;
+    : `${subject}, with its percent-encoded characters decoded, holds U+${hex(character)} where the review would label it; remove that character or the percent-encoded characters that make the review label it`;
 };
 
 export const proposedAddressProblem = (value: string, subject: string): string | null => {

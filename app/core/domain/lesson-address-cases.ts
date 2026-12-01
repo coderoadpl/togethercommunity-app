@@ -10,7 +10,8 @@ const printableAscii = (subject: string): string =>
   `${subject} must be written in printable ASCII: write a host outside ASCII in its punycode form (xn--) and percent-encode any other character`;
 const notUtf8 = (subject: string): string => `${subject} holds a percent-encoded sequence that is not UTF-8 text`;
 const encoded = (code: string) => (subject: string): string =>
-  `remove the percent-encoded U+${code} from ${subject}; an address must not hold this character in any written form`;
+  `${subject}, with its percent-encoded characters decoded, holds U+${code} where the review would label it; remove that character or the percent-encoded characters that make the review label it`;
+const percentInHost = (subject: string): string => `${subject} must not hold a percent-encoded character in its host`;
 
 const BYTE_ORDER_MARK = '%EF%BB%BF';
 const ENCODED_LETTERS = '%61%62';
@@ -33,7 +34,8 @@ export const LESSON_ADDRESS_CASES: readonly LessonAddressCase[] = [
   { label: 'a backslash in the path', address: 'https://acme.example/a\\b', refusal: (subject) => `${subject} must not hold a backslash` },
   { label: 'a path character outside ASCII', address: 'https://acme.example/\u017C\u00F3\u0142w', refusal: printableAscii },
   { label: 'a host outside ASCII', address: 'https://b\u00FCcher.example/kurs', refusal: printableAscii },
-  { label: 'a host outside ASCII the address parser would refuse', address: 'https://\u017C\u00F3\u0142w.example/x', refusal: printableAscii },
+  { label: 'a host outside ASCII in another script, refused by the printable ASCII rule before the address is parsed', address: 'https://\u017C\u00F3\u0142w.example/x', refusal: printableAscii },
+  { label: 'a character outside printable ASCII and a backslash, refused by the printable ASCII rule first', address: 'https://acme.example/\u017C\\b', refusal: printableAscii },
   { label: 'a variation selector', address: 'https://acme.example/a\uFE0F', refusal: printableAscii },
   {
     label: 'a soft hyphen in the path',
@@ -41,7 +43,10 @@ export const LESSON_ADDRESS_CASES: readonly LessonAddressCase[] = [
     refusal: (subject) => `remove U+00AD from ${subject}; the review cannot show it as written`,
     refusedInWholeText: true,
   },
-  { label: 'a percent-encoded host', address: 'https://acme%2Eexample/docs', refusal: (subject) => `${subject} must not hold a percent-encoded character in its host` },
+  { label: 'a percent-encoded host', address: 'https://acme%2Eexample/docs', refusal: percentInHost },
+  { label: 'a bare percent sign in the host that starts no escape', address: 'https://acme%.example/docs', refusal: percentInHost },
+  { label: 'a percent-encoded opening bracket of a code point label', address: 'https://acme.example/%5BU+41]', refusal: encoded('005B') },
+  { label: 'a literal opening bracket labelled through its percent-encoded closing bracket', address: 'https://acme.example/[U+41%5D', refusal: encoded('005B') },
   { label: 'a percent-encoded direction control', address: 'https://acme.example/a%E2%80%AEb', refusal: encoded('202E') },
   { label: 'a percent-encoded direction control in a dot segment', address: 'https://example.com/a%E2%80%AE/../b', refusal: encoded('202E') },
   { label: 'a percent-encoded zero-width character', address: 'https://acme.example/a?q=%E2%80%8B', refusal: encoded('200B') },

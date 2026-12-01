@@ -52,6 +52,7 @@ import {
   isCourseRename,
 } from './ProposedCourse.js';
 import { CouponSentenceList, couponSentencesOf } from './ProposedCoupon.js';
+import { lessonContentReviewOf, ProposedLessonContent } from './ProposedLessonContent.js';
 import { currentVersionText, Fingerprint } from './ProposedFiles.js';
 import { ApprovalSenderNote, SenderApprovalText, senderReviewOf } from './ProposedSender.js';
 import { fileTypeLabel, Isolated, itemOperationTitle, operationTitle, priceTerms, Sentence, targetPriceTerms } from './proposal-text.js';
@@ -268,7 +269,13 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
       ? { text: null, list: <StoredFields effect={proposal.effect} kind={operation === 'coupon.create' ? 'coupon' : 'coupon-archive'} />, names: [], closing: false }
       : { text: t.approveCourseStructure, list: <CouponSentenceList sentences={sentences} testIdPrefix="proposal-approve-coupon" />, names: 'every-row', closing: false };
   }
-  if (operation === 'course.archive' || operation === 'course.restore' || operation === 'lesson.update-content') return fallback;
+  if (operation === 'lesson.update-content') {
+    const content = lessonContentReviewOf(proposal);
+    return content === null
+      ? { text: null, list: <StoredFields effect={proposal.effect} kind="lesson-content" />, names: [], closing: false }
+      : { text: t.approveCourseStructure, list: <ProposedLessonContent review={content} pending />, names: 'every-row', closing: false };
+  }
+  if (operation === 'course.archive' || operation === 'course.restore') return fallback;
   const name = targetName(proposalTarget(proposal));
   if (name === null) return fallback;
   const named = (build: (target: string) => string, names: Coverage): ApprovalSentence =>
@@ -552,7 +559,7 @@ export const ApprovalSummary = ({ proposal }: { proposal: ApprovalFacts }) => {
   const rows = proposalRows(proposal);
   const sentence = useApprovalSentence(proposal, rows);
   const closing = sentence.closing === false ? null : closingSentence(t, rows, sentence.names);
-  const namesTarget = isCourseRename(proposal) || proposal.operation === 'coupon.archive'
+  const namesTarget = isCourseRename(proposal) || proposal.operation === 'coupon.archive' || proposal.operation === 'lesson.update-content'
     || (proposal.operation === 'coupon.create' && couponSentencesOf(proposal) === null);
   return (
     <>

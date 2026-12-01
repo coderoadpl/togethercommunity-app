@@ -411,6 +411,17 @@ describe('the target of a rename on the owner view', () => {
     h.state.lessons.splice(h.state.lessons.findIndex((row) => row.id === 'lesson-b'), 1, { ...lesson('lesson-b', 'Elsewhere'), tenantId: NEIGHBOUR });
     expect(await labelOf(lessonRename.id)).toBeNull();
   });
+
+  it('names the live lesson of a content change, and no name once the row is gone', async () => {
+    const h = harness();
+    const contentChange = unwrap(await h.propose('lesson.update-content', { id: 'lesson-b', contents: [] }));
+    const labelOf = async () => unwrap(await getChangeProposal(ownerSession, { id: contentChange.id }, h.deps)).targetLabel;
+
+    expect(await labelOf()).toBe('Clay');
+
+    h.state.lessons.splice(h.state.lessons.findIndex((row) => row.id === 'lesson-b'), 1, { ...lesson('lesson-b', 'Elsewhere'), tenantId: NEIGHBOUR });
+    expect(await labelOf()).toBeNull();
+  });
 });
 
 describe('proposing a lesson content change', () => {

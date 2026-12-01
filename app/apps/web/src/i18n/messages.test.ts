@@ -447,6 +447,65 @@ describe('i18n dictionaries', () => {
     expect(pl.changeProposals.courseRenameModuleShown).not.toMatch(polishClaims.lessonShown);
   });
 
+  it('states the claim of each lesson content sentence and line in the words that carry it, in both languages', () => {
+    const polish = expectedCourseReviewPl.contentClaims;
+    const sentence = (kind: keyof Messages['changeProposals']['courseContentSentence']) => (t: Messages['changeProposals']) => t.courseContentSentence[kind];
+    const address = { address: 'ADDRESS', site: 'SITE', written: null };
+    const claims: ReadonlyArray<readonly [string, (t: Messages['changeProposals']) => string, RegExp, RegExp]> = [
+      ['the content is unchanged', sentence('content-unchanged'), /^The proposed content is the same as the current content, so approving changes nothing\.$/u, polish.unchanged],
+      ['the content is replaced', sentence('content-replaced'), /^The lesson's content is replaced by the blocks listed below, in this order\.$/u, polish.replaced],
+      ['the content is cleared', sentence('content-cleared'), /^All of the lesson's content is removed; the lesson will have no content\.$/u, polish.cleared],
+      ['kept blocks are copied', sentence('content-kept'), /^Blocks marked as kept are copied unchanged from the current content\.$/u, polish.kept],
+      ['HTML is shown as source', sentence('content-html-source'), /^HTML blocks are shown here as source text, exactly as they will be stored; readers see them as formatted text\.$/u, polish.htmlSource],
+      ['outside addresses', sentence('content-external'),
+        /^Readers' browsers will load or open the addresses listed with the new blocks; this workspace does not control them, and what they show can change after you approve\.$/u, polish.external],
+      ['members read it', sentence('content-reach-members'), /^Staff and members whose access includes this lesson will read the new content as soon as you approve\.$/u, polish.reachMembers],
+      ['signed-in members read a preview', sentence('content-reach-signed-in'),
+        /^This is a free preview lesson: staff and every signed-in member of this workspace will read the new content as soon as you approve\.$/u, polish.reachSignedIn],
+      ['anyone reads a public preview', sentence('content-reach-public'),
+        /^This is a free preview lesson in a public course that is not archived: staff, every signed-in member of this workspace and anyone on the internet will read the new content as soon as you approve\.$/u, polish.reachPublic],
+      ['saved editions keep their content', sentence('content-editions-kept'), /^Saved editions keep their content\.$/u, polish.editionsKept],
+      ['the current edition follows the lesson', sentence('content-current-edition'),
+        /^A saved edition is marked as current only while its saved name, content and duration match the lesson, so after this change another edition, or none, can be marked as current\.$/u, polish.currentEdition],
+      ['a changed lesson applies nothing', sentence('content-stale-check'),
+        /^If the lesson's content differs, or it has become or stopped being a free preview lesson, when you approve, nothing is applied\.$/u, polish.staleCheck],
+      ['a new block', (t) => t.courseContentNew({ position: 2, kind: 'KIND' }), /^2\. New: KIND$/u, polish.newBlock],
+      ['a kept block', (t) => t.courseContentKept({ position: 2, block: 4, kind: 'KIND' }), /^2\. Kept: block 4 of the current content \(KIND\)$/u, polish.keptBlock],
+      ['the left-out heading', (t) => t.courseContentLeftOutHeading, /^These blocks of the current content are not in the new content and will be removed:$/u, polish.leftOutHeading],
+      ['a left-out block', (t) => t.courseContentLeftOut({ block: 4, kind: 'KIND' }), /^Block 4 \(KIND\)$/u, polish.leftOut],
+      ['an address', (t) => t.courseContentAddress(address), /^.ADDRESS. \(site SITE\)$/u, polish.address],
+      ['a written address', (t) => t.courseContentAddress({ ...address, written: 'WRITTEN' }), /^.ADDRESS. \(site SITE, written as WRITTEN\)$/u, polish.writtenAddress],
+      ['an address of no site', (t) => t.courseContentAddress({ ...address, site: null }), /^.ADDRESS., whose destination cannot be determined$/u, polish.unknownAddress],
+      ['the link addresses', (t) => t.courseContentLinks, /^Addresses its links lead to:$/u, polish.links],
+      ['a link description', (t) => t.courseContentDescription({ description: 'DESCRIPTION' }), /^Description: DESCRIPTION$/u, polish.description],
+      ['a collapsed embed', (t) => t.courseContentCollapsed, /^Stored as collapsed\.$/u, polish.collapsed],
+      ['an unreadable change lists its fields', (t) => t.courseContentUnreadable,
+        /^This change could not be read as a lesson content change, so its fields are listed below as they were stored\.$/u, polish.unreadable],
+      ['an unreadable change stored no field', (t) => t.courseContentUnreadableEmpty,
+        /^This change could not be read as a lesson content change, and no field was stored for it\.$/u, polish.unreadableEmpty],
+    ];
+    for (const [claim, text, english, polishText] of claims) {
+      expect(text(en.changeProposals), claim).toMatch(english);
+      expect(text(pl.changeProposals), claim).toMatch(polishText);
+    }
+    const reach = [
+      ['content-reach-members', polish.reachMembers], ['content-reach-signed-in', polish.reachSignedIn], ['content-reach-public', polish.reachPublic],
+    ] as const;
+    for (const [kind] of reach) {
+      expect(reach.filter(([, claim]) => claim.test(pl.changeProposals.courseContentSentence[kind])).map(([other]) => other)).toEqual([kind]);
+    }
+    expect(pl.changeProposals.courseContentSentence['content-replaced']).not.toMatch(polish.cleared);
+    expect(pl.changeProposals.courseContentSentence['content-cleared']).not.toMatch(polish.replaced);
+    expect(pl.changeProposals.courseContentSentence['content-unchanged']).not.toMatch(polish.replaced);
+    const texts = (t: Messages['changeProposals']): string[] => [...Object.values(t.courseContentSentence), t.courseContentLeftOutHeading, t.courseContentLinks, t.courseContentCollapsed];
+    for (const messages of Object.values(dictionaries)) {
+      const all = texts(messages.changeProposals);
+      expect(new Set(all).size).toBe(all.length);
+      for (const text of all) expect(text).not.toMatch(/\{\w+\}|nobody|no one|\bnikt/iu);
+    }
+    expect(texts(pl.changeProposals).filter((text) => GENDERED_PAST_TENSE.test(text))).toEqual([]);
+  });
+
   it('share an identical key structure across every language', () => {
     expect(keyShape(dictionaries.en)).toEqual(keyShape(dictionaries.pl));
   });

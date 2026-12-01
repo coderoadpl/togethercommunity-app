@@ -6,7 +6,9 @@ import type {
   ChangeProposalTargetKind,
   ImportAuditAction,
   ImportAuditResourceType,
+  LessonBlockKind,
   LessonBlockType,
+  LessonContentSentence,
   MemberDownloadFailureCode,
   MemberEventType,
   OrderRefundJobView,
@@ -918,6 +920,18 @@ export interface Messages {
     courseRenameNoGrants: string;
     courseRenameUnreadable: string;
     courseRenameUnreadableEmpty: string;
+    courseContentSentence: Record<Exclude<LessonContentSentence['kind'], 'no-grants-change'>, string>;
+    courseContentKind: Record<LessonBlockKind, string>;
+    courseContentNew: (params: { position: number; kind: string }) => string;
+    courseContentKept: (params: { position: number; block: number; kind: string }) => string;
+    courseContentLeftOutHeading: string;
+    courseContentLeftOut: (params: { block: number; kind: string }) => string;
+    courseContentAddress: (params: CourseReachAddressParams) => string;
+    courseContentLinks: string;
+    courseContentDescription: (params: { description: string }) => string;
+    courseContentCollapsed: string;
+    courseContentUnreadable: string;
+    courseContentUnreadableEmpty: string;
     couponCreated: (params: { code: string }) => string;
     couponWhere: string;
     couponWhereNoSalesLink: string;

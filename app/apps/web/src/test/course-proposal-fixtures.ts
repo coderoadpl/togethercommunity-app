@@ -714,3 +714,40 @@ export const sameNameRenameGroupProposals = [
   renameGroupItem(1, 'proposal-rename-clay-morning', lessonRename('Clay', 'Clay and glaze')),
   renameGroupItem(2, 'proposal-rename-clay-evening', lessonRename('Clay', 'Clay and glaze', 'lesson-studio-clay-evening')),
 ];
+
+const CLAY_VIDEO = { type: 'video', storageKey: 'studio/clay-intro.mp4' };
+const OLD_NOTES = { type: 'html', html: '<p>Old notes</p>' };
+const GLAZE_CHART = { type: 'pdf', name: 'Glaze chart', pdfUrl: 'https://files.studio.example/glaze.pdf' };
+const OLD_KILN = { type: 'link', url: 'https://studio.example/old-kiln' };
+const WEDGING = {
+  type: 'html',
+  html: '<h2>Wedging</h2>\n<p>Wedge the clay for <strong>ten minutes</strong>, then read <a href="https://studio.example/wedging?step=1&amp;lang=en">the wedging notes</a>.</p>',
+};
+const KILN_SCHEDULE = { type: 'link', url: 'https://studio.example/kiln', description: 'Kiln firing schedule' };
+
+const lessonContent = (isPreview: boolean, publicCourseIds: string[]) => ({
+  operation: 'lesson.update-content',
+  target: { kind: 'lesson' as const, id: 'lesson-studio-clay' },
+  targetLabel: 'Clay',
+  input: {
+    id: 'lesson-studio-clay',
+    contents: [WEDGING, { kept: 0 }, KILN_SCHEDULE, { type: 'embed', embedUrl: 'https://www.youtube.com/watch?v=abc123DEF45', collapsed: true }, { kept: 2 }],
+  },
+  effect: {
+    contents: {
+      before: [CLAY_VIDEO, OLD_NOTES, GLAZE_CHART, OLD_KILN],
+      after: [WEDGING, CLAY_VIDEO, KILN_SCHEDULE, { type: 'embed', embedUrl: 'https://www.youtube-nocookie.com/embed/abc123DEF45', collapsed: true }, GLAZE_CHART],
+    },
+    isPreview: { before: isPreview, after: isPreview },
+    publicCourseIds: { before: publicCourseIds, after: publicCourseIds },
+  },
+});
+
+export const lessonContentProposal = single('proposal-lesson-content', '2026-11-30T12:20:00.000Z', lessonContent(false, []));
+
+export const publicPreviewLessonContentProposal = single('proposal-lesson-content-preview', '2026-11-30T12:25:00.000Z', lessonContent(true, ['course-studio-pottery']));
+
+export const lessonContentGroupProposals = [
+  { ...groupItem(1, 'proposal-clay-rename', '2026-11-30T15:00:01.000Z', lessonRename('Clay', 'Clay and glaze')), groupId: 'proposal-group-clay', groupTitle: 'Rewrite the clay lesson' },
+  { ...groupItem(2, 'proposal-clay-content', '2026-11-30T15:00:02.000Z', lessonContent(false, [])), groupId: 'proposal-group-clay', groupTitle: 'Rewrite the clay lesson' },
+];

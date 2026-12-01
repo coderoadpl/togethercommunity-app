@@ -54,6 +54,7 @@ import {
   type CourseStructureGroup,
 } from './ProposedCourse.js';
 import { CouponRows, couponSentencesOf } from './ProposedCoupon.js';
+import { lessonContentReviewOf, ProposedLessonContent } from './ProposedLessonContent.js';
 import { FileChangeRows } from './ProposedFiles.js';
 import { ContentAddress, ProposedImage } from './ProposedImage.js';
 import { isSenderEffectField, senderReviewOf, SenderReviewRows } from './ProposedSender.js';
@@ -88,7 +89,7 @@ const couponNamedByCode = (proposal: TargetLineFacts): boolean =>
 const TargetId = ({ proposal }: { proposal: TargetLineFacts }) => {
   const t = useTranslations().changeProposals;
   const { id } = proposal.target;
-  if ((!isCourseRename(proposal) && !couponNamedByCode(proposal)) || id === null) return null;
+  if ((!isCourseRename(proposal) && proposal.operation !== 'lesson.update-content' && !couponNamedByCode(proposal)) || id === null) return null;
   return (
     <FinePrint component="span" data-testid="proposal-target-id">
       <Isolated sentence={(slot) => t.targetId({ id: slot })} value={visibleUntrustedText(id)} />
@@ -398,7 +399,7 @@ const PLAIN_KEY = /^\w+$/u;
 
 const literalKey = (key: string): string => (PLAIN_KEY.test(key) ? key : literalText(key));
 
-type UnreadableKind = 'structure' | 'rename' | 'coupon' | 'coupon-archive';
+type UnreadableKind = 'structure' | 'rename' | 'coupon' | 'coupon-archive' | 'lesson-content';
 
 export const StoredFields = ({ effect, kind }: { effect: ChangeProposalOwnerView['effect']; kind: UnreadableKind }) => {
   const t = useTranslations().changeProposals;
@@ -408,6 +409,7 @@ export const StoredFields = ({ effect, kind }: { effect: ChangeProposalOwnerView
     rename: { some: t.courseRenameUnreadable, none: t.courseRenameUnreadableEmpty },
     coupon: { some: t.couponUnreadable, none: t.couponUnreadableEmpty },
     'coupon-archive': { some: t.couponArchiveUnreadable, none: t.couponArchiveUnreadableEmpty },
+    'lesson-content': { some: t.courseContentUnreadable, none: t.courseContentUnreadableEmpty },
   }[kind];
   if (stored.length === 0) {
     return <FinePrint component="p" data-testid="proposal-structure-unreadable">{note.none}</FinePrint>;
@@ -490,6 +492,16 @@ export const ProposalFieldRows = ({
   }
   if (unreadable || isCourseRename(proposal)) {
     return <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows"><StoredFields effect={proposal.effect} kind={unreadable ? 'structure' : 'rename'} /></Stack>;
+  }
+  if (proposal.operation === 'lesson.update-content') {
+    const content = lessonContentReviewOf(proposal);
+    return (
+      <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows">
+        {content === null
+          ? <StoredFields effect={proposal.effect} kind="lesson-content" />
+          : <ProposedLessonContent review={content} labelComponent={labelComponent} pending={pendingProposalId !== null} />}
+      </Stack>
+    );
   }
   if (proposal.operation === 'coupon.create' || proposal.operation === 'coupon.archive') {
     const coupon = couponSentencesOf(proposal);
@@ -616,6 +628,16 @@ const GroupRenameStep = ({ item, index, references }: { item: GroupCourseItem; i
   const lead = t.groupStep({ position: item.groupPosition ?? index + 1, operation: operationTitle(t, item.operation) });
   const sentences = courseRenameSentencesOf(item);
   const target = <TargetLine proposal={item} references={references} />;
+  const content = item.operation === 'lesson.update-content' ? lessonContentReviewOf(item) : null;
+  if (content !== null) {
+    return (
+      <Stack useFlexGap spacing="0.35rem" data-testid={testId}>
+        <WrapAnywhereText variant="body2">{lead}</WrapAnywhereText>
+        {target}
+        <ProposedLessonContent review={content} pending />
+      </Stack>
+    );
+  }
   if (sentences !== null) return <CourseReachApprovalBlock sentences={sentences} lead={lead} target={target} testId={testId} />;
   return (
     <Stack useFlexGap spacing="0.35rem" data-testid={testId}>
@@ -632,7 +654,7 @@ export const GroupCourseSentences = ({ items, references }: { items: readonly Gr
   return (
     <>
       {items.flatMap((item, index) => {
-        if (isCourseRename(item)) {
+        if (isCourseRename(item) || item.operation === 'lesson.update-content') {
           return [<GroupRenameStep key={item.id} item={item} index={index} references={references} />];
         }
         if (changeProposalChangesCourseStructure(item)) {

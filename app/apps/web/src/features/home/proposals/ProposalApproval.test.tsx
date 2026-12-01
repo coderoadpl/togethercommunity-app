@@ -166,7 +166,10 @@ const samples: Record<RegisteredChangeProposalOperation, ApprovalFacts> = {
   'lesson.update-content': {
     ...product, operation: 'lesson.update-content', target: { kind: 'lesson', id: 'lesson-clay' }, targetLabel: null,
     input: { id: 'lesson-clay', contents: [{ kept: 0 }] },
-    effect: { contents: { before: [{ type: 'html', html: '<p>Clay</p>' }], after: [{ type: 'html', html: '<p>Clay</p>' }] } },
+    effect: {
+      contents: { before: [{ type: 'html', html: '<p>Clay</p>' }], after: [{ type: 'html', html: '<p>Clay</p>' }] },
+      isPreview: { before: false, after: false }, publicCourseIds: { before: [], after: [] },
+    },
   },
   'module.update': {
     ...product, operation: 'module.update', target: { kind: 'module', id: 'module-basics' }, targetLabel: null,
@@ -207,11 +210,12 @@ const RENAMES: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson
 
 const TITLE_IN_TABLE: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['module.create']);
 
-const NO_CLOSING: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.update', 'module.update', 'coupon.archive']);
+const NO_CLOSING: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.update', 'module.update', 'coupon.archive', 'lesson.update-content']);
 
-const UNREADABLE_COUPON: Readonly<Partial<Record<RegisteredChangeProposalOperation, string>>> = {
+const UNREADABLE_LISTED: Readonly<Partial<Record<RegisteredChangeProposalOperation, string>>> = {
   'coupon.create': t.couponUnreadable,
   'coupon.archive': t.couponArchiveUnreadable,
+  'lesson.update-content': t.courseContentUnreadable,
 };
 
 describe('the approval confirmation', () => {
@@ -222,10 +226,6 @@ describe('the approval confirmation', () => {
         expect(summaryOf(samples[operation]), operation).toContain(t.couponUnreadable);
         expect(summaryOf(samples[operation]), operation).not.toContain(t.approveNothingElse);
         expect(summaryOf(samples[operation]), operation).not.toContain(t.approveFallback({ operation: t.operation[operation] }));
-        continue;
-      }
-      if (operation === 'lesson.update-content') {
-        expect(summaryOf(samples[operation]), operation).toContain(t.approveFallback({ operation: t.operation[operation] }));
         continue;
       }
       const ending = TITLE_IN_TABLE.has(operation) ? t.approveOtherFields({ count: 1 }) : t.approveNothingElse;
@@ -282,6 +282,10 @@ describe('the approval confirmation', () => {
     }
   });
 
+  it('confirms a lesson content change with its sentences and no closing line', () => {
+    expect(summaryOf(samples['lesson.update-content'])).toBe(`${t.approveCourseStructure}${t.courseContentSentence['content-unchanged']}`);
+  });
+
   it('names the changed sender fields instead of the fallback sentence', () => {
     expect(summaryOf(samples['shipx.set-sender'])).toBe(`${t.approveSenderChange({ fields: t.senderField.phone })} ${t.approveNothingElse}`);
     expect(summaryOf(samples['shipx.set-sender'])).not.toContain(t.approveFallback({ operation: t.operation['shipx.set-sender'] }));
@@ -292,8 +296,8 @@ describe('the approval confirmation', () => {
       const summary = summaryOf(withUnnamedRow(samples[operation]));
       if (COUNTS_EVERY_ROW.has(operation) || WHOLE_RECORD.has(operation)) {
         expect(summary, operation).toMatch(new RegExp(`${t.approveNothingElse}$`, 'u'));
-      } else if (UNREADABLE_COUPON[operation] !== undefined) {
-        expect(summary, operation).toContain(UNREADABLE_COUPON[operation]);
+      } else if (UNREADABLE_LISTED[operation] !== undefined) {
+        expect(summary, operation).toContain(UNREADABLE_LISTED[operation]);
         expect(summary, operation).not.toContain(t.approveFallback({ operation: t.operation[operation] }));
         expect(summary, operation).not.toContain(t.approveNothingElse);
       } else if (FACTS_ONLY.has(operation)) {

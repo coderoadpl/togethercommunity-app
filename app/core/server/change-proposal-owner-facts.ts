@@ -2,6 +2,7 @@ import {
   accessItemIds,
   changeProposalAccessChange,
   changeProposalRenamesCourseStructure,
+  changeProposalUpdatesLessonContent,
   changeProposalKeyState,
   changeProposalStagedFileId,
   couponReviewScopeProductIds,
@@ -50,7 +51,8 @@ const labelRequest = (proposal: FactsSubject): ChangeProposalTargetLabelRequest 
   const kind = knownChangeProposalTargetKind(proposal.target.kind);
   if (kind === null || kind === 'settings' || kind === 'coupon') return null;
   if (kind === 'lesson' || kind === 'module') {
-    return changeProposalRenamesCourseStructure(proposal) && id !== null && !isChangeProposalReference(id) ? { kind, id } : null;
+    const named = changeProposalRenamesCourseStructure(proposal) || changeProposalUpdatesLessonContent(proposal);
+    return named && id !== null && !isChangeProposalReference(id) ? { kind, id } : null;
   }
   const applied = proposal.status === 'applied' ? proposal.appliedResourceId : null;
   if (proposal.operation === 'price.create' && applied !== null) return { kind: 'price', id: applied };

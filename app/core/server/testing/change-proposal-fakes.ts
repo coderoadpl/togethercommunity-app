@@ -174,6 +174,7 @@ const salesLinkRepositoryOver = (state: FakeCatalogState): SalesLinkRepository =
   const view = (link: SalesLink & { deleted: boolean }): SalesLink => ({
     id: link.id, tenantId: link.tenantId, slug: link.slug, title: link.title, heading: link.heading, description: link.description,
     productIds: [...link.productIds], active: link.active, listed: link.listed, validFrom: link.validFrom, validTo: link.validTo,
+    variantGroup: link.variantGroup, variantLabel: link.variantLabel, coverUrl: link.coverUrl,
     cancelReturnUrl: link.cancelReturnUrl ?? null, revision: link.revision, createdAt: link.createdAt, updatedAt: link.updatedAt,
   });
   return {

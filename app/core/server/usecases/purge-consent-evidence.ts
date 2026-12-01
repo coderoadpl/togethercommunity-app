@@ -87,6 +87,7 @@ export const purgeExpiredConsentEvidence = async (
         const tenantPurged = await deps.retention.purgeExpired(tenantId, retentionStartedBefore, {
           batchSize: input.batchSize,
           deadlineMs,
+          now: deps.clock.nowIso(),
         });
         purged += tenantPurged;
         tenantMetrics.push({ tenantId, purged: tenantPurged, errors: [] });

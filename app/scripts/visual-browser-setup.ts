@@ -86,6 +86,21 @@ const settleChildFrame = async (page: Page, frame: Frame): Promise<void> => {
   clearTimeout(paintCap);
 };
 
+// A full-page shot can composite tiles Chrome last rasterised off-screen; bringing the whole document on-screen first lets it rasterise them as visible content.
+export const rasterizeFullDocument = async (page: Page): Promise<void> => {
+  const { scrollX, scrollY, stops } = await page.evaluate(() => {
+    const { clientHeight, scrollHeight } = document.documentElement;
+    const bottom = Math.max(0, scrollHeight - clientHeight);
+    return { scrollX: window.scrollX, scrollY: window.scrollY, stops: Array.from({ length: Math.ceil(bottom / clientHeight) + 1 }, (_, index) => Math.min(bottom, index * clientHeight)) };
+  });
+  for (const top of stops) {
+    await page.evaluate((position) => { window.scrollTo({ left: position.x, top: position.y, behavior: 'instant' }); }, { x: scrollX, y: top });
+    await waitForPaint(page);
+  }
+  await page.evaluate((position) => { window.scrollTo({ left: position.x, top: position.y, behavior: 'instant' }); }, { x: scrollX, y: scrollY });
+  await waitForPaint(page);
+};
+
 export const settlePage = async (page: Page, waitForNetworkIdle = true): Promise<void> => {
   if (waitForNetworkIdle) {
     const tracker = networkIdleTrackers.get(page);

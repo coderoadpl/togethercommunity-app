@@ -95,9 +95,9 @@ const workspacePaymentsConfigured = async (tenantId: string, deps: WorkspacePaym
     deps.tenantSecrets.findByKey(tenantId, mode === 'test' ? 'stripe.testWebhookSecret' : 'stripe.webhookSecret'),
   ]);
   if (key === null || webhookSecret === null) return false;
-  const decrypted = deps.secretCrypto?.decrypt(key);
-  const conflicts = decrypted !== undefined && decrypted.ok && stripeKeyModeConflicts(decrypted.value, mode);
-  return !conflicts;
+  if (deps.secretCrypto === undefined) return true;
+  const decryptedKey = deps.secretCrypto.decrypt(key);
+  return decryptedKey.ok && deps.secretCrypto.decrypt(webhookSecret).ok && !stripeKeyModeConflicts(decryptedKey.value, mode);
 };
 
 const paymentsConfigured = (tenantId: string, source: PaymentSource, deps: WorkspacePaymentConfigDeps, mode: StripeMode): Promise<boolean> =>
@@ -255,6 +255,7 @@ export const startCheckoutSession = async (
   stripeTerms?: StripeTermsCollection,
 ): Promise<Result<{
   url: string;
+  sessionId?: string;
   coupon?: CouponCheckoutBreakdown;
   couponCheckoutSessionId?: string;
   checkoutSnapshotId?: string;
@@ -322,6 +323,7 @@ export const startCheckoutSession = async (
     const freeCoupon = validated.value.breakdown.finalCents === 0 && shippingCents === 0 && price?.kind !== 'recurring';
     if (input.email === undefined && (stripeTerms === undefined || freeCoupon)) return err(validation('An email is required to use a coupon'));
     if (freeCoupon && stripeTerms !== undefined && input.termsAccepted !== true) return err(validation(TERMS_REQUIRED_MESSAGE));
+    if (!freeCoupon && !await paymentsConfigured(tenant.id, paymentSource, deps, mode)) return err(validation(STRIPE_NOT_CONFIGURED_MESSAGE));
     const capturedCoupon = await captureCouponCheckout(tenant.id, { ...validated.value, memberEmail: input.email ?? null }, selection, deps);
     if (!capturedCoupon.ok) return capturedCoupon;
     const checkoutSessionId = capturedCoupon.value;
@@ -449,6 +451,7 @@ export const startCheckoutSession = async (
   }
   return ok({
     url: created.value.url,
+    ...(testSession === undefined ? {} : { sessionId: created.value.sessionId }),
     ...(applied === undefined ? {} : { coupon: applied.breakdown }),
     ...(applied === undefined ? {} : { couponCheckoutSessionId: applied.checkoutSessionId }),
     free: false,

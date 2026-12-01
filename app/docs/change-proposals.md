@@ -393,7 +393,7 @@ Rolling back from the course shells to `a4a2e295`, the release before them, whic
 readers described under Values this release does not know, above, the sender
 proposal, the atomic course writes and the course structure reads, and the one
 its rollback test checks: migration
-`0179_shop_courses_write_scope` widens the scope check of
+`0182_shop_courses_write_scope` widens the scope check of
 `shop_management_keys` with `shop:courses:write`, adds a check that refuses
 that scope on a direct-mode row, requires `shop:courses:read` beside it on a
 propose-mode row, and widens `change_proposals_target_kind_check` with
@@ -405,10 +405,14 @@ holds literal copies of that build's key schemas and capability mapping, its
 stored proposal schema, its registry lookup, applicability checks and
 reference check, its choice of the first item of a group it cannot apply, and
 its owner view, owner list and rejection answer schemas, taken from the earlier
-build `d5857f06`, whose files they come from are unchanged in `a4a2e295`;
-around them it models that build's approval step up to the target lock and
-its group approval's choice between ending a group `stale` and replaying the
-items. It does not run that build. Its assertions on those copies and models,
+build `d5857f06`, whose files they come from are unchanged in `a4a2e295`.
+The production release `d48eaaa1` that carries `a4a2e295` also carries the
+purchase-smoke key purpose, which among the copied files changes only
+`core/domain/shop-management-key.ts` and which the copies leave out; it adds
+no scope, maps no scope to other capabilities and leaves the stored scope
+schema as it was. Around the copies the test models that build's approval step
+up to the target lock and its group approval's choice between ending a group
+`stale` and replaying the items. It does not run that build. Its assertions on those copies and models,
 over keys and proposals this release stored, show:
 
 - the copied key schema parses a propose-mode key holding
@@ -461,14 +465,15 @@ course shells, and the one the rollback test of the
 [reach proposals](#course-reach) checks: the reach proposals add no migration. The names `course.archive` and
 `course.restore` have the shape the check on `change_proposals.operation`
 allows, their target kind `course` is allowed since
-`0179_shop_courses_write_scope`, and their inputs and effects are JSON objects
+`0182_shop_courses_write_scope`, and their inputs and effects are JSON objects
 like every other. `scripts/change-proposal-courses-c2b-rollback-4c7512f0.test.ts`
 holds literal copies of that build's strict inputs of `course.create` and
 `course.update` with the helpers they use, its stored operation shape, its
 operation registry with its applicability checks, its reader of a stored
 proposal row, its decision on a single pending proposal, and its course review
 and summary, taken from the course shells build `ed68e6e77`, whose files they
-come from are unchanged in `4c7512f0`; around them it models that build's approval step up to the target
+come from are unchanged in `4c7512f0` and in `78085800`, which merges
+`4c7512f0` with later changes of `staging`; around them it models that build's approval step up to the target
 lock, the write of a rejection that decision allows, and its group approval, which replays the items in one savepoint over a course
 collection, its history count and its content version, and rolls the savepoint
 back once an item does not apply. It does not run that build. Over proposals
@@ -514,7 +519,7 @@ select count(*) from change_proposals where status = 'pending'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
-Migration `0180_change_proposal_structure_targets` lets the check on
+Migration `0183_change_proposal_structure_targets` lets the check on
 `change_proposals.target_kind` also allow `lesson` and `module` for the
 [lesson and module proposals](#lessons-and-modules). It sets
 `lock_timeout` to 5 seconds and `statement_timeout` to 15 seconds for its
@@ -541,7 +546,9 @@ holds literal copies from that build of its target kind list, its operation
 registry with its applicability checks and unknown-operation note, its stored
 proposal reader, its statuses, its decision on a single pending proposal, and
 its decision on an open group and the search for its first item that does
-not apply. It does not run that build. Over a single `lesson.create` and a
+not apply; the files they come from are unchanged in `70ce131f`, which holds
+`bdb6f525` merged with later changes of `staging`. It does not run that
+build. Over a single `lesson.create` and a
 group of a `course.create`, a `lesson.create` and a `module.create` that this
 release stored, its assertions show:
 
@@ -615,7 +622,9 @@ Every shop route that writes declares one class for a propose-mode key in
 shop write route declares none, and a test pins the class of every registered
 shop route. A read route may declare the class `refuse` as well. A direct-mode
 key is unaffected on every route except the nine course write routes, which
-refuse it with `403` before any handler runs; the server also refuses to start
+refuse it with `403` before any handler runs, and the two
+[purchase-smoke routes](shop-management-keys.md#purchase-smoke-purpose), which
+refuse every key without that purpose; the server also refuses to start
 when a route that needs `shop:courses:write`, which a direct-mode key cannot
 hold, lacks that refusal.
 
@@ -627,6 +636,7 @@ hold, lacks that refusal.
 | `refuse`, reason `secret` | every other integration write route: the secret routes, Stripe configuration and probe, storage configuration and the ShipX configuration | `403 forbidden` |
 | `refuse`, reason `side-effect` | order fulfilment and carrier shipment routes | `403 forbidden` |
 | `proposal-management` | `/api/m2m/shop/proposals` routes | the key's own proposals; a direct-mode key gets `403` |
+| `purchase-smoke` | `POST /api/m2m/shop/purchase-smoke/checkouts` and `GET /api/m2m/shop/purchase-smoke/checkouts/:reference/result` | `403 forbidden`: the route is outside the key purpose |
 
 Reads (`GET`) behave as before for both modes: the staged download file list
 (`GET /api/m2m/shop/downloads/staged`) lists the calling key's own staged
@@ -1344,7 +1354,7 @@ caller, the configuration or the infrastructure (`internal`, `unavailable`,
 `integration_not_configured`, `shipx_unavailable`, `ses_not_configured`,
 `broadcasts_disabled`, `transactional_platform_cap_reached`, `unauthorized`,
 `invalid_credentials`, `forbidden`, `banned`, `impersonation_read_only`,
-`tenant_not_found`) and can pass, so it never settles a proposal. The
+`tenant_not_found`, `erasure_key_mismatch`) and can pass, so it never settles a proposal. The
 classification is `describesTheRequest` in `core/domain/errors.ts`; a new error
 code cannot be added without classifying it.
 
@@ -4249,6 +4259,11 @@ holds more.
   saying that the image cannot be proposed yet. Clearing them, leaving them
   unchanged and the other appearance fields stay proposable; an owner session
   and a direct-mode key set them as before.
+- **Sales link covers.** A `sales-link.create` or `sales-link.update` that sets
+  `coverUrl` to an address other than the live one is refused at submit with
+  `400` and a validation message on `coverUrl` saying that the image cannot be
+  proposed yet. Clearing it, leaving it unchanged and the variant fields stay
+  proposable; an owner session and a direct-mode key set it as before.
 - **Other integration data.** No other integration setting can be proposed:
   credentials, clearing credentials, the Stripe mode and probe, the storage
   connection and the invoicing secrets stay with the owner's session and with

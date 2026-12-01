@@ -416,6 +416,7 @@ const buyerNotice = async (
     id: `order-refund-issued:${job.id}`,
     tenantId: job.tenantId,
     to: member?.email ?? order.memberEmail,
+    owner: { memberId: order.memberId, contactId: null },
     payload: prerenderedTransactionalPayload(message),
     sourceApp: STAFF_REFUND_EMAIL_SOURCE,
     tenantTransportRequired: false,
@@ -436,6 +437,7 @@ const staffAlertEmails = async (job: RefundJob, order: OrderListItem | null, ale
       id: alertId(index),
       tenantId: job.tenantId,
       to: recipient.email,
+      owner: { memberId: null, contactId: null },
       payload: prerenderedTransactionalPayload(staffRefundAlertEmail(recipient.language, {
         tenantName: tenant.name, alert, orderId: job.orderId, amountCents: job.amountCents, currency: job.currency,
         mayHaveRefunded: job.createOutcomeUnknown, reason: staffRefundReason(job, order), restocked: job.restocked, removedFromPackingList: job.removedFromPackingList,
@@ -450,6 +452,7 @@ const staffAlertEmails = async (job: RefundJob, order: OrderListItem | null, ale
     id: alertId(index),
     tenantId: job.tenantId,
     to: recipient.email,
+    owner: { memberId: null, contactId: null },
     payload: {
       kind: 'order-refund-alert', language: recipient.language, tenantName: tenant.name, alert, orderId: job.orderId,
       amountCents: job.amountCents, currency: job.currency, error: job.lastError ?? '', orderUrl,

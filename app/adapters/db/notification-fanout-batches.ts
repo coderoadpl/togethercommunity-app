@@ -48,7 +48,7 @@ export const createNotificationFanoutBatchRepository = (db: Db): NotificationFan
     });
   },
   listStaffPage: async (tenantId, input) => {
-    const rows = await db.select({ userId: tenantAdmins.userId, email: user.email, language: members.language })
+    const rows = await db.select({ userId: tenantAdmins.userId, email: user.email, language: members.language, memberId: members.id })
       .from(tenantAdmins)
       .innerJoin(user, eq(user.id, tenantAdmins.userId))
       .leftJoin(members, and(eq(members.tenantId, tenantId), eq(members.userId, tenantAdmins.userId), isNull(members.deletedAt)))
@@ -57,7 +57,7 @@ export const createNotificationFanoutBatchRepository = (db: Db): NotificationFan
         ...(input.afterUserId === null ? [] : [gt(tenantAdmins.userId, input.afterUserId)]),
       ))
       .orderBy(asc(tenantAdmins.userId)).limit(input.limit);
-    return rows.map((row) => staffRecipientSchema.parse(row));
+    return rows.map((row) => ({ ...staffRecipientSchema.parse(row), memberId: row.memberId }));
   },
   subscribeStaff: async (tenantId, input) => {
     if (input.userIds.length === 0) return;

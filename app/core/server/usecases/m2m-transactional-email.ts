@@ -3,10 +3,13 @@ import {
   emailEventSchema,
   err,
   integrationNotConfigured,
+  isTransactionalSuppressionReason,
   m2mTransactionalMessageInputSchema,
   normalizeEmail,
   notFound,
   ok,
+  REDACTED_EMAIL_RECIPIENT,
+  scrubErasedEmailEvent,
   validation,
   type AppError,
   type M2mTransactionalMessageInput,
@@ -144,11 +147,8 @@ export const sendM2mTransactionalMessage = async (
     return err(integrationNotConfigured('Configure tenant SES, SMTP or Resend before using the transactional e-mail API'));
   }
   const recipient = normalizeEmail(parsed.data.to);
-  const suppression = await deps.suppressions.findActive(
-    tenantId.value,
-    deps.hmac.compute(tenantId.value, recipient),
-  );
-  if (suppression !== null && ['hard_bounce', 'complaint', 'erasure'].includes(suppression.reason)) {
+  const addressHmac = deps.hmac.compute(tenantId.value, recipient);
+  const rejectSuppressed = async (reason: string) => {
     await deps.events.append(tenantId.value, emailEventSchema.parse({
       id: deps.ids.nextId(),
       tenantId: tenantId.value,
@@ -156,15 +156,20 @@ export const sendM2mTransactionalMessage = async (
       refId: messageId,
       type: 'skipped',
       occurredAt: now,
-      meta: { reason: `suppressed:${suppression.reason}` },
+      meta: { reason: `suppressed:${reason}` },
       createdAt: now,
     }));
     await release();
     return err(appError('suppressed', 'Recipient is suppressed for transactional e-mail', {
-      reason: suppression.reason,
+      reason,
     }));
+  };
+  const suppression = await deps.suppressions.findActive(tenantId.value, addressHmac);
+  if (suppression !== null && isTransactionalSuppressionReason(suppression.reason)) {
+    return rejectSuppressed(suppression.reason);
   }
   const queued = await deps.outbox.enqueue({
+    owner: { addressHmac },
     id: messageId,
     tenantId: tenantId.value,
     to: recipient,
@@ -180,6 +185,11 @@ export const sendM2mTransactionalMessage = async (
     tenantTransportRequired: true,
   });
   if (!queued.ok) {
+    if (queued.error.code === 'suppressed') {
+      const details = queued.error.details;
+      const reason = typeof details === 'object' && details !== null && 'reason' in details ? details.reason : null;
+      if (isTransactionalSuppressionReason(reason)) return rejectSuppressed(reason);
+    }
     await release();
     return queued;
   }
@@ -198,5 +208,9 @@ export const getM2mTransactionalMessage = async (
   const send = await deps.sends.findById(tenantId.value, 'transactional', input.id);
   if (send === null || send.sourceApp !== apiKey.name) return err(notFound('Transactional message was not found'));
   const events = await deps.events.listByRef(tenantId.value, 'transactional', input.id);
-  return ok({ send, events });
+  if (!send.subjectRedacted) return ok({ send, events });
+  return ok({
+    send: { ...send, recipient: REDACTED_EMAIL_RECIPIENT },
+    events: events.map((event) => scrubErasedEmailEvent(event, { redactLink: true })),
+  });
 };

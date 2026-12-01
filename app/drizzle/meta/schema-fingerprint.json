@@ -1,6 +1,6 @@
 {
-  "hash": "ff584a95d5799a3ce9724a97dd305bb99f17ec686e5956c11f038cbfe5ae15e2",
-  "shortId": "ff584a95d579",
+  "hash": "f1336b0596f900fe910e382b2d4511d43ccdfab9835bda1bafd31b4059f00e8c",
+  "shortId": "f1336b0596f9",
   "schema": {
     "constraints": [
       {
@@ -267,6 +267,11 @@
         "definition": "CHECK (((value >= 0) AND ((kind <> 'percent'::text) OR (value <= 100))))",
         "name": "coupons_value_check",
         "table": "coupons"
+      },
+      {
+        "definition": "CHECK (((variant_group IS NULL) = (variant_label IS NULL)))",
+        "name": "sales_links_variant_pair_check",
+        "table": "sales_links"
       },
       {
         "definition": "CHECK (((vat_rate IS NULL) OR (vat_rate = ANY (ARRAY['5'::jsonb, '8'::jsonb, '23'::jsonb, '\"exempt\"'::jsonb]))))",
@@ -1944,6 +1949,26 @@
         "table": "order_refund_jobs"
       },
       {
+        "definition": "FOREIGN KEY (tenant_id, owner_contact_id) REFERENCES marketing_contacts(tenant_id, id)",
+        "name": "campaign_sends_tenant_owner_contact_fk",
+        "table": "campaign_sends"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, owner_contact_id) REFERENCES marketing_contacts(tenant_id, id)",
+        "name": "email_outbox_tenant_owner_contact_fk",
+        "table": "email_outbox"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, owner_member_id) REFERENCES members(tenant_id, id)",
+        "name": "campaign_sends_tenant_owner_member_fk",
+        "table": "campaign_sends"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, owner_member_id) REFERENCES members(tenant_id, id)",
+        "name": "email_outbox_tenant_owner_member_fk",
+        "table": "email_outbox"
+      },
+      {
         "definition": "FOREIGN KEY (tenant_id, product_id) REFERENCES products(tenant_id, id) ON DELETE CASCADE",
         "name": "coupon_checkout_sessions_tenant_product_fk",
         "table": "coupon_checkout_sessions"
@@ -3033,6 +3058,16 @@
         "table": "campaign_sends"
       },
       {
+        "definition": "CREATE INDEX campaign_sends_tenant_owner_contact_created_id_idx ON campaign_sends USING btree (tenant_id, owner_contact_id, created_at, id) WHERE (owner_contact_id IS NOT NULL)",
+        "name": "campaign_sends_tenant_owner_contact_created_id_idx",
+        "table": "campaign_sends"
+      },
+      {
+        "definition": "CREATE INDEX campaign_sends_tenant_owner_member_created_id_idx ON campaign_sends USING btree (tenant_id, owner_member_id, created_at, id) WHERE (owner_member_id IS NOT NULL)",
+        "name": "campaign_sends_tenant_owner_member_created_id_idx",
+        "table": "campaign_sends"
+      },
+      {
         "definition": "CREATE INDEX campaign_sends_tenant_run_created_id_idx ON campaign_sends USING btree (tenant_id, run_id, created_at, id)",
         "name": "campaign_sends_tenant_run_created_id_idx",
         "table": "campaign_sends"
@@ -3260,6 +3295,16 @@
       {
         "definition": "CREATE INDEX email_outbox_tenant_normalized_to_created_id_idx ON email_outbox USING btree (tenant_id, lower(btrim(\"to\")), created_at, id)",
         "name": "email_outbox_tenant_normalized_to_created_id_idx",
+        "table": "email_outbox"
+      },
+      {
+        "definition": "CREATE INDEX email_outbox_tenant_owner_contact_created_id_idx ON email_outbox USING btree (tenant_id, owner_contact_id, created_at, id) WHERE (owner_contact_id IS NOT NULL)",
+        "name": "email_outbox_tenant_owner_contact_created_id_idx",
+        "table": "email_outbox"
+      },
+      {
+        "definition": "CREATE INDEX email_outbox_tenant_owner_member_created_id_idx ON email_outbox USING btree (tenant_id, owner_member_id, created_at, id) WHERE (owner_member_id IS NOT NULL)",
+        "name": "email_outbox_tenant_owner_member_created_id_idx",
         "table": "email_outbox"
       },
       {
@@ -8108,9 +8153,41 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "owner_contact_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "owner_member_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "owner_recorded_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "payload",
             "notNull": true,
             "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "redacted_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
           },
           {
             "default": null,
@@ -11300,6 +11377,14 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "cover_url",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "created_at",
             "notNull": true,
             "type": "timestamp with time zone"
@@ -11407,6 +11492,22 @@
             "name": "valid_to",
             "notNull": false,
             "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "variant_group",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "variant_label",
+            "notNull": false,
+            "type": "text"
           }
         ],
         "name": "sales_links"
@@ -14144,6 +14245,38 @@
             "name": "member_id",
             "notNull": false,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "owner_contact_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "owner_member_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "owner_recorded_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "redacted_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
           },
           {
             "default": null,

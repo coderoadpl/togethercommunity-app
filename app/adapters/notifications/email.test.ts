@@ -29,6 +29,7 @@ const notification: Notification = {
 };
 
 const context: NotificationDeliveryContext = {
+  recipientMemberId: 'member-u2',
   recipientEmail: 'u2@example.com',
   tenantName: 'Caravan',
   contextName: 'Hammock lesson',

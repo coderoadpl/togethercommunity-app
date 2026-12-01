@@ -60,6 +60,7 @@ export const sendSupportMessage = async (
   if (member === null && staff === null) return err(notFound('Sender not found'));
   const memberEmail = member?.email ?? staff?.email ?? ctx.identity.email;
   const queued = await deps.emailOutbox.enqueue({
+    owner: { memberId: null, contactId: null },
     id: deps.ids.nextId(),
     tenantId: actor.value.tenantId,
     to: settings.supportEmail,

@@ -148,13 +148,12 @@ describe('organization checkout and webhook end to end', () => {
     },
   ])('keeps provider diagnostics out of the response, logs and spans for $outcome', async (testCase) => {
     exporter.reset();
-    const logStart = logs.length;
     const app = buildApp({ ...deps, payment: { ...deps.payment, verifyWebhookEvent: testCase.verifyWebhookEvent } });
     const response = await deliver(app, '{}');
     const body: unknown = await response.json();
     await tracer.forceFlush();
     const spans = exporter.getFinishedSpans();
-    const output = JSON.stringify({ body, logs: logs.slice(logStart), spans: spans.map((span) => ({ attributes: span.attributes, events: span.events, status: span.status })) });
+    const output = JSON.stringify({ body, logs, spans: spans.map((span) => ({ attributes: span.attributes, events: span.events, status: span.status })) });
     for (const value of [key, secret, endpoint]) expect(output).not.toContain(value);
     expect({ status: response.status, body }).toEqual({
       status: testCase.status, body: { ok: false, error: { code: testCase.code, message: testCase.message } },

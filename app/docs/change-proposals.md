@@ -4706,8 +4706,9 @@ when it applies:
 
 An equal proposal states only `The proposed content is the same as the
 current content, so approving changes nothing.`. The blocks follow, numbered
-from 1: `1. New: text (HTML)` with its source lines and, under `addresses its
-links lead to:`, each `href`; `2. Kept: block 3 of the current content
+from 1: `1. New: text (HTML)` with its [text view](#text-view-of-a-new-html-block),
+its source lines after `|` and, under `addresses its links lead to:`, each
+`href`; `2. Kept: block 3 of the current content
 (link): "https://acme.example/docs"`, for `{ "kept": 2 }`, as the blocks of
 the current content are numbered from 1 too; a new link or embed with its address,
 its description and `stored as collapsed`. An address reads as
@@ -4740,6 +4741,58 @@ still answer `409` for the size of its effect. An owner list
 page ends after the proposal that passes its 4 MiB budget, so a page of large
 content changes can hold fewer than `limit` proposals and continues with
 `nextCursor`.
+
+### Text view of a new HTML block
+
+Above the source of each new HTML block, the CLI and the panel state `Text of
+this block without its markup. What is saved is the source below.` and show
+the text of the block: the text of the source in order, without its tags,
+read the same way the **HTML** rule above reads it. It is a reading
+aid: the source under it is what is saved and what the lesson page formats
+for readers, and the text view and the source are both shown in full, with
+no toggle. Only new HTML blocks have a text view; kept and removed blocks are
+shown as above. The text view is built from the stored proposal each time the
+review is shown; nothing of it is stored, and `--json` and the owner API carry
+the proposal without it.
+
+- Each `p`, `h2`, `h3`, `h4`, `ul`, `ol`, `li`, `pre` and `blockquote` starts
+  a new line, and `br` ends one. A heading and the inline elements `strong`,
+  `em`, `b`, `i`, `u`, `s` and `code` show their text with no mark of their
+  own.
+- A list item starts with `- ` in a `ul` and with its number, as `1. `, in an
+  `ol`. A list inside a list item is indented two spaces under its item, a
+  list directly inside a list two spaces more, and a further line of the same
+  item two spaces.
+- Each line inside a `blockquote` starts with `> `.
+- Outside `pre`, a run of spaces, tabs and line breaks reads as one space,
+  and none starts or ends a line; inside `pre`, spaces, tabs and line breaks
+  stay as written.
+- A character reference reads as its character: `&amp;` as `&`, `&lt;` as
+  `<`, `&gt;` as `>` and `&nbsp;` as a no-break space.
+- An `hr` reads as `[horizontal line]`; the panel names it in the owner's
+  language.
+- The text of a link with an `href` is followed by `[n]`, the number of its
+  address in the list `addresses its links lead to:` under the block, which
+  numbers each address as `[1]`, `[2]` and so on in the order the links
+  appear. Every link has its own number, also when two links share an
+  address, and a link with no text shows its mark alone. An `a` without
+  `href` shows its text only. The text view holds no link; the source and
+  the numbered list under it show which `[n]` follows a link.
+- Every line is shown with the same visible labels as the source lines: a tab
+  of preformatted text reads `[U+0009]`, and text written like a label, such
+  as `[U+41]`, reads `[U+005B]U+41]`.
+- A block with no text reads `This block shows no text.`
+
+For a source the current **HTML** rule refuses, for example a block stored
+by a different release, the review states `The text view is not available for
+this block. Read the source below.` in place of the text view, followed by the
+source and the addresses of its links without numbers.
+
+The CLI prints the text view after the block's `1. New: text (HTML)` line,
+each line after `:`, then the source lines after `|`. The panel shows it in
+the owner's language as plain text that keeps its line breaks and indentation
+and wraps anywhere, between the block's heading and its source, on the card,
+in a confirmation and on a group step.
 
 ## Coupons
 

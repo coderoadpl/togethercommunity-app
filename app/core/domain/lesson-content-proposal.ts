@@ -1,9 +1,9 @@
 import { z } from 'zod';
 
-import { CHANGE_PROPOSAL_LIMITS } from './change-proposal.js';
 import { inspectVideoEmbedUrl, VIDEO_EMBED_URL_MESSAGE, type LessonBlock } from './course.js';
 import { validation, type AppError } from './errors.js';
 import { inspectSandboxEmbedUrl } from './lesson-links.js';
+import { shopCourseCatalogIdSchema } from './shop-course-catalog.js';
 import { strictInput } from './strict-input.js';
 import { isLabelledCharacterAt } from './visible-text.js';
 
@@ -13,6 +13,7 @@ export const LESSON_CONTENT_PROPOSAL_LIMITS = {
   descriptionMaxLength: 1_000,
   addressMaxLength: 2_048,
   liveContentMaxBytes: 512 * 1024,
+  htmlMaxDepth: 32,
 } as const;
 
 export const LESSON_CONTENT_TOO_LARGE = {
@@ -20,9 +21,18 @@ export const LESSON_CONTENT_TOO_LARGE = {
   message: 'The current lesson content is too large to change through a proposal',
 } as const;
 
-export interface LessonContentRefusal {
-  block: number;
+export interface RefusedHtmlName {
+  refusedElement: string;
+  refusedAttribute?: string;
+}
+
+export interface LessonContentProblem {
   message: string;
+  details?: RefusedHtmlName;
+}
+
+export interface LessonContentRefusal extends LessonContentProblem {
+  block: number;
 }
 
 const keptEntrySchema = z.object({ kept: z.number().int().min(0) }).strict();
@@ -107,7 +117,7 @@ const contentsSchema = z.array(z.unknown()).superRefine((entries, context) => {
 }).pipe(z.array(proposedEntrySchema));
 
 export const lessonContentProposalInputSchema = strictInput(z.object({
-  id: z.string().min(1).max(CHANGE_PROPOSAL_LIMITS.identifierMaxLength),
+  id: shopCourseCatalogIdSchema,
   contents: contentsSchema,
 }).strict());
 
@@ -142,16 +152,59 @@ const parsedAddress = (value: string): URL | null => {
   }
 };
 
+const HTTPS_START = /^https:\/\/[A-Za-z0-9[]/u;
+const PRINTABLE_ASCII = /^[\u0021-\u007E]*$/u;
+const PERCENT_ESCAPE_RUN = /(?:%[0-9A-Fa-f]{2})+/gu;
+const UTF8 = new TextDecoder('utf-8', { fatal: true });
+
+const utf8Text = (bytes: Uint8Array): string | null => {
+  try {
+    return UTF8.decode(bytes);
+  } catch {
+    return null;
+  }
+};
+
+const percentDecoded = (text: string): string | null => {
+  let decoded = '';
+  let from = 0;
+  for (const run of text.matchAll(PERCENT_ESCAPE_RUN)) {
+    const bytes = Uint8Array.from(run[0].split('%').slice(1), (pair) => Number.parseInt(pair, 16));
+    const runText = utf8Text(bytes);
+    if (runText === null) return null;
+    decoded += `${text.slice(from, run.index)}${runText}`;
+    from = run.index + run[0].length;
+  }
+  return `${decoded}${text.slice(from)}`;
+};
+
+const encodedProblem = (url: URL, subject: string): string | null => {
+  const decoded = percentDecoded(`${url.pathname}${url.search}${url.hash}`);
+  if (decoded === null) return `${subject} holds a percent-encoded sequence that is not UTF-8 text`;
+  const character = labelledCharacterIn(decoded, false);
+  return character === null
+    ? null
+    : `remove the percent-encoded U+${hex(character)} from ${subject}; the lesson page would show it decoded`;
+};
+
+const authorityOf = (value: string): string => value.slice('https://'.length).split(/[/?#]/u)[0] ?? '';
+
 export const proposedAddressProblem = (value: string, subject: string): string | null => {
   if (value.length > LESSON_CONTENT_PROPOSAL_LIMITS.addressMaxLength) return `${subject} must be at most 2,048 characters`;
   if (/\s/u.test(value)) return `${subject} must not hold spaces, tabs or line breaks`;
   const character = proposedCharacterProblem(value, subject);
   if (character !== null) return character;
   if (/[<>]/u.test(value)) return `${subject} must not hold < or >`;
+  if (!HTTPS_START.test(value)) return `${subject} must be a full address starting with https://`;
+  if (value.includes('\\')) return `${subject} must not hold a backslash`;
+  if (!PRINTABLE_ASCII.test(value)) {
+    return `${subject} must be written in printable ASCII: write a host outside ASCII in its punycode form (xn--) and percent-encode any other character`;
+  }
+  if (authorityOf(value).includes('%')) return `${subject} must not hold a percent-encoded character in its host`;
   const url = parsedAddress(value);
-  if (url?.protocol !== 'https:') return `${subject} must be a full address starting with https://`;
+  if (url === null) return `${subject} must be a full address starting with https://`;
   if (url.username !== '' || url.password !== '') return `${subject} must not hold a user name or password`;
-  return null;
+  return encodedProblem(url, subject);
 };
 
 const embedProblem = (embedUrl: string): string | null => {
@@ -179,10 +232,12 @@ export const proposedEntryProblem = (entry: ProposedLessonContentEntry): string 
   return null;
 };
 
-export const lessonContentRefusal = (block: number, problem: string): LessonContentRefusal => ({
-  block,
-  message: `Block ${String(block)}: ${problem}`,
-});
+export const lessonContentRefusal = (block: number, problem: string | LessonContentProblem): LessonContentRefusal => {
+  const { message, details } = typeof problem === 'string' ? { message: problem, details: undefined } : problem;
+  return details === undefined
+    ? { block, message: `Block ${String(block)}: ${message}` }
+    : { block, message: `Block ${String(block)}: ${message}`, details };
+};
 
 export const keptPositionRefusal = (
   contents: readonly ProposedLessonContentEntry[],

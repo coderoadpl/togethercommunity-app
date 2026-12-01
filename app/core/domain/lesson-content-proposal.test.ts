@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { inspectVideoEmbedUrl, lessonBlockSchema, VIDEO_EMBED_URL_MESSAGE } from './course.js';
 import { courseSalesAddress } from './course-reach.js';
+import { groupLessonBlocks } from './lesson-links.js';
 import {
   keptPositionRefusal,
   LESSON_CONTENT_PROPOSAL_LIMITS,
@@ -13,7 +14,7 @@ import {
   proposedLessonBlock,
   type ProposedLessonContentEntry,
 } from './lesson-content-proposal.js';
-import { visibleUntrustedText } from './visible-text.js';
+import { isLabelledCharacterAt, visibleUntrustedText } from './visible-text.js';
 
 const html = (text: string): ProposedLessonContentEntry => ({ type: 'html', html: text });
 const link = (url: string, description?: string): ProposedLessonContentEntry =>
@@ -61,6 +62,13 @@ describe('lessonContentProposalInputSchema', () => {
     expect(schemaMessages(contents)).toEqual([]);
   });
 
+  it.each([
+    ['a NUL character', 'lesson\u00001'],
+    ['an unpaired surrogate', 'lesson-\uD800'],
+  ])('refuses a lesson id with %s', (_label, id) => {
+    expect(lessonContentProposalInputSchema.safeParse({ id, contents: [{ kept: 0 }] }).success).toBe(false);
+  });
+
   it('parses to the same value on replay', () => {
     const input = { id: 'lesson-1', contents: [{ kept: 1 }, link(SAFE, 'Docs'), embed('https://youtu.be/dQw4w9WgXcQ')] };
     const first = lessonContentProposalInputSchema.parse(input);
@@ -77,7 +85,8 @@ describe('proposedAddressProblem', () => {
     ['a relative path', '/lessons/1', 'the link address must be a full address starting with https://'],
     ['the www shorthand', 'www.acme.example', 'the link address must be a full address starting with https://'],
     ['a user name', 'https://student@acme.example/', 'the link address must not hold a user name or password'],
-    ['a password', 'https://:secret@acme.example/', 'the link address must not hold a user name or password'],
+    ['a password', 'https://student:secret@acme.example/', 'the link address must not hold a user name or password'],
+    ['a password without a user name', 'https://:secret@acme.example/', 'the link address must be a full address starting with https://'],
     ['a space', 'https://acme.example/a b', 'the link address must not hold spaces, tabs or line breaks'],
     ['a leading space', ' https://acme.example/', 'the link address must not hold spaces, tabs or line breaks'],
     ['a tab', 'https://acme.example/\ta', 'the link address must not hold spaces, tabs or line breaks'],
@@ -94,6 +103,54 @@ describe('proposedAddressProblem', () => {
 
   it('accepts a full https address with a query and a fragment', () => {
     expect(proposedAddressProblem('https://acme.example/docs?page=2#top', 'the link address')).toBeNull();
+  });
+
+  const ASCII_ONLY = 'the link address must be written in printable ASCII: write a host outside ASCII in its punycode form (xn--) and percent-encode any other character';
+
+  it.each([
+    ['one slash after the scheme', 'https:/acme.example/docs', 'the link address must be a full address starting with https://'],
+    ['no slash after the scheme', 'https:acme.example/docs', 'the link address must be a full address starting with https://'],
+    ['backslashes after the scheme', 'https:\\\\acme.example\\docs', 'the link address must be a full address starting with https://'],
+    ['an upper-case scheme', 'HTTPS://acme.example/docs', 'the link address must be a full address starting with https://'],
+    ['a mixed-case scheme', 'Https://acme.example/docs', 'the link address must be a full address starting with https://'],
+    ['a host that does not start with a letter or digit', 'https://-acme.example/docs', 'the link address must be a full address starting with https://'],
+    ['a backslash in the path', 'https://acme.example/a\\b', 'the link address must not hold a backslash'],
+    ['a path character outside ASCII', 'https://acme.example/\u017C\u00F3\u0142w', ASCII_ONLY],
+    ['a host outside ASCII', 'https://b\u00FCcher.example/kurs', ASCII_ONLY],
+    ['a variation selector', 'https://acme.example/a\uFE0F', ASCII_ONLY],
+    ['a soft hyphen in the path', 'https://acme.example/a\u00ADb', 'remove U+00AD from the link address; the review cannot show it as written'],
+    ['a percent-encoded host', 'https://acme%2Eexample/docs', 'the link address must not hold a percent-encoded character in its host'],
+    ['a percent-encoded direction control', 'https://acme.example/a%E2%80%AEb', 'remove the percent-encoded U+202E from the link address; the lesson page would show it decoded'],
+    ['a percent-encoded zero-width character', 'https://acme.example/a?q=%E2%80%8B', 'remove the percent-encoded U+200B from the link address; the lesson page would show it decoded'],
+    ['a percent-encoded NUL', 'https://acme.example/a%00b', 'remove the percent-encoded U+0000 from the link address; the lesson page would show it decoded'],
+    ['a percent-encoded line feed', 'https://acme.example/a#x%0Ay', 'remove the percent-encoded U+000A from the link address; the lesson page would show it decoded'],
+    ['a percent-encoded tab', 'https://acme.example/a%09b', 'remove the percent-encoded U+0009 from the link address; the lesson page would show it decoded'],
+    ['percent-encoded bytes that are not UTF-8', 'https://acme.example/a%C3%28', 'the link address holds a percent-encoded sequence that is not UTF-8 text'],
+    ['a cut UTF-8 sequence', 'https://acme.example/a%E2%80', 'the link address holds a percent-encoded sequence that is not UTF-8 text'],
+  ])('refuses %s', (_label, address, message) => {
+    expect(proposedAddressProblem(address, 'the link address')).toBe(message);
+  });
+
+  it.each([
+    ['a percent-encoded space', 'https://example.com/a%20b'],
+    ['a punycode host', 'https://xn--bcher-kva.example/kurs'],
+    ['a percent-encoded word in another script', 'https://acme.example/lekcje/%C5%BC%C3%B3%C5%82w'],
+    ['percent-encoded punctuation', 'https://acme.example/a%2Fb%3F%23c'],
+    ['a lone percent sign', 'https://acme.example/100%'],
+    ['an IPv6 host', 'https://[2001:db8::1]/docs'],
+  ])('accepts %s', (_label, address) => {
+    expect(proposedAddressProblem(address, 'the link address')).toBeNull();
+  });
+
+  it('gives adjacent links to one host labels the lesson page shows without a labelled character', () => {
+    const first = 'https://acme.example/lekcje/%C5%BC%C3%B3%C5%82w#cz%C4%99%C5%9B%C4%87-1';
+    const second = 'https://acme.example/lekcje/%E2%80%9Ecytat%E2%80%9D';
+    expect([proposedAddressProblem(first, 'the link address'), proposedAddressProblem(second, 'the link address')]).toEqual([null, null]);
+    const groups = groupLessonBlocks([{ type: 'link', url: first }, { type: 'link', url: second }]);
+    const labels = groups.flatMap((group) => (group.kind === 'links' ? group.links.map((chip) => chip.label) : []));
+    expect(labels).toEqual(['acme.example / \u017C\u00F3\u0142w#cz\u0119\u015B\u0107-1', 'acme.example / \u201Ecytat\u201D']);
+    const labelled = labels.filter((label) => Array.from(label, (_character, index) => index).some((index) => isLabelledCharacterAt(label, index)));
+    expect(labelled).toEqual([]);
   });
 });
 
@@ -113,6 +170,7 @@ describe('proposedEntryProblem', () => {
     ['a malformed Vimeo address', embed('https://vimeo.com/clay'), VIDEO_EMBED_URL_MESSAGE.vimeo],
     ['a malformed Bunny address', embed('https://iframe.mediadelivery.net/embed/1/clay'), VIDEO_EMBED_URL_MESSAGE.bunny],
     ['an embed address with a zero-width character', embed('https://youtu.be/dQw4w9WgXcQ\u200B'), 'remove U+200B from the embed address; the review cannot show it as written'],
+    ['a link to a host named __proto__, which does not start with a letter or digit', link('https://__proto__/x'), 'the link address must be a full address starting with https://'],
   ])('refuses %s', (_label, entry, message) => {
     expect(proposedEntryProblem(entry)).toBe(message);
   });
@@ -123,6 +181,7 @@ describe('proposedEntryProblem', () => {
     ['a supported embed', embed('https://www.youtube.com/watch?v=dQw4w9WgXcQ')],
     ['a kept block', { kept: 4 }],
     ['an html block, which the server checks', html('<script></script>')],
+    ['a link to a host named constructor', link('https://constructor/x')],
   ])('accepts %s', (_label, entry) => {
     expect(proposedEntryProblem(entry)).toBeNull();
   });

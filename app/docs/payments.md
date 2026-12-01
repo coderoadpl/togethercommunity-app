@@ -735,35 +735,48 @@ confirmed deleted, configuration logs
 committed configuration and its answer unchanged. Without same-account proof,
 an absence reported by a replacement key alone is not confirmation because
 the endpoint may still exist in the other account.
-Before replacing the key, check the old endpoint's **Event deliveries** tab
-in Stripe. For every pending or failed delivery there, confirm that the
-application already reflects the event: not only a payment, but also a
-refund, a dispute or a subscription change. Leave out only a delivery whose
-event belongs to no workspace of this installation, such as a payment taken
-by another system on the same Stripe account. If the application does not
-reflect an event, replace the key only after the event has been delivered
-and the application reflects it. The previous secret does not preserve the
-old endpoint, and Stripe stops retrying events for a deleted endpoint, so a
-delivery that fails after the check is not retried once the replacement has
-removed the old endpoint. After a replacement with a key of the same Stripe
-account and mode, list the events of the types the new endpoint is
-registered for (its `enabled_events` in Stripe) that Stripe created in that
-account and mode between the start of the check and the end of the
-replacement; Stripe's event list goes back 30 days. Confirm in the same way
-that the application reflects each of them. An event that it does not
-reflect can be resent to the new endpoint with
-`stripe events resend <event_id> --webhook-endpoint=<endpoint_id>` up to
-30 days after the event was created; confirm afterwards that the application
-reflects it. `<endpoint_id>` is the id in Stripe of the endpoint that the
-replacement registered for this installation's
+Immediately before replacing the key, check the old endpoint's **Event
+deliveries** tab in Stripe and record every event whose delivery there is
+pending or failed; if the replacement does not follow at once, repeat the
+check. The previous secret does not preserve the old endpoint, and Stripe
+stops retrying events for a deleted endpoint, so a delivery that has not
+succeeded when the replacement removes the old endpoint is not retried.
+Immediately after a replacement with a key of the same Stripe account and
+mode, list the events of the types the new endpoint is registered for (its
+`enabled_events` in Stripe) that Stripe created in that account and mode
+from four days before the last check until the end of the replacement.
+Stripe retries a delivery automatically for up to three days, so no
+automatic retry of an older event was still due at that check; Stripe's
+event list goes back 30 days. For every recorded and every listed event,
+confirm that the application reflects it: not only a payment, but also a
+refund, a dispute or a subscription change. Resend each event that the
+application does not reflect to the new endpoint with
+`stripe events resend <event_id> --webhook-endpoint=<endpoint_id>`, which
+works up to 30 days after the event was created, and confirm that the
+delivery succeeded; if it failed, remove the cause and resend the event
+within the same 30 days. `<endpoint_id>` is the id in Stripe of the endpoint
+that the replacement registered for this installation's
 `/api/webhooks/stripe-organization/:organizationId` address (with
 `?mode=test` for test), not the id of the old endpoint; this application's
 API and CLI do not return endpoint ids.
+An event may be left out only when it belongs to no workspace that is linked
+to this organization and inherits this mode's payment group, such as a
+payment taken by another system on the same Stripe account. An event with a
+workspace id in its metadata belongs to that workspace; an event without
+one, such as a dispute, belongs to a workspace that stores its subscription,
+customer, invoice, payment, charge or checkout session. When it is unclear
+whether an event that the application does not reflect may be left out,
+resend it: an event that resolves to no eligible workspace receives `200`
+with `processed: false` and writes nothing for a workspace. An event that
+the application still does not reflect after a successful delivery to the
+new endpoint is one the organization webhook did not act on; check it
+against the rules for that webhook below.
 This guide gives no way to deliver an event of the previous account once the
 key is replaced with one from another Stripe account. Replace the key with
 one from another account only when no further event of the previous account
-needs to reach this installation, and complete the check above immediately
-before the replacement.
+needs to reach this installation: make the check above immediately before
+the replacement, and replace the key only when the application reflects
+every recorded event that the rule above does not leave out.
 
 `GET /api/organizations/:organizationId/stripe` is readable by organization
 owners and admins and returns masked status for both modes. Only owners may

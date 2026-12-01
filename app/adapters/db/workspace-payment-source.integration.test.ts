@@ -480,8 +480,12 @@ describe('workspace payment source repository', () => {
         await h.target.db.insert(processedPaymentEvents).values({ id: `sim_evt_${h.tenantId}`, tenantId: h.tenantId, type: 'checkout.session.completed',
           objectId: `sim_cs_${h.tenantId}`, processedAt: at });
       }, []],
-      ['a processed live event whose id only resembles the simulated prefix', async (h) => {
-        await h.target.db.insert(processedPaymentEvents).values({ id: `simXevtX${h.tenantId}`, tenantId: h.tenantId, type: 'invoice.paid',
+      ['a processed live event whose id differs from the simulated prefix only in its first separator', async (h) => {
+        await h.target.db.insert(processedPaymentEvents).values({ id: `simXevt_${h.tenantId}`, tenantId: h.tenantId, type: 'invoice.paid',
+          objectId: `in_${h.tenantId}`, processedAt: at });
+      }, ['live']],
+      ['a processed live event whose id differs from the simulated prefix only in its second separator', async (h) => {
+        await h.target.db.insert(processedPaymentEvents).values({ id: `sim_evtX${h.tenantId}`, tenantId: h.tenantId, type: 'invoice.paid',
           objectId: `in_${h.tenantId}`, processedAt: at });
       }, ['live']],
       ['an unresolved paid event refusal', async (h) => {

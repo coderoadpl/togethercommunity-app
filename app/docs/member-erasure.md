@@ -170,17 +170,25 @@ This includes failed sends that have exhausted their attempts. Each cancelled
 row ends as failed with code `suppressed` and a skipped event with reason
 `erasure`. Cancelled M2M and support messages replace their stored subject
 with the message-kind label. Erasure does not cancel mail without a recorded
-owner, auth mail or mail to the workspace support address.
+owner, mail of the platform auth kinds (`auth-magic-link`,
+`auth-password-reset`, `auth-email-verification`) or mail to the workspace
+support address. Other sign-in mail, such as `welcome-sign-in`, is cancelled
+like any other owned send.
 
-The dispatcher applies the same rule to mail that was in `sending` when the
-member was erased. When it claims mail, including mail returned to the queue
-after an interrupted dispatch, and when it records a failed attempt, a row
-whose recorded owner is erased under the same member and contact rules ends
-cancelled with the same code, event and subject label instead of being sent or
-retried. The failed event of that attempt keeps no provider error text. An
-attempt the dispatcher claimed before erasure committed can be submitted
-to the provider, and a dispatch that completes after erasure records the mail
-as sent.
+The dispatcher also cancels mail with a recorded owner when it claims it,
+including mail returned to the queue after an interrupted dispatch, and when
+it records a failed attempt. It cancels a row whose recorded member owner is
+erased, or, if no member owner is recorded, whose recorded contact owner is
+erased, by this or any other erasure. The same exclusions apply: mail of the
+platform auth kinds and mail to the workspace support address are never
+cancelled. A cancelled row
+ends with the same code, event and subject label instead of being sent or
+retried, and a failure reported for it later does not change that state. A
+failed attempt of a send marked by erasure keeps no provider error text in the
+row, the failed event, the dispatch run errors or the log, and only the error
+code is reported. An attempt the dispatcher claimed before erasure committed
+can be submitted to the provider, and a dispatch that completes after erasure
+records the mail as sent.
 
 During a rollback to 0.50.0, a transactional send that erasure marked before
 it completed (queued, sending or failed) may retain its original stored subject

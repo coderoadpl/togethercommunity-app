@@ -1004,7 +1004,7 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
     return ok(undefined);
   }
 
-  async markFailed(input: { id: string; attempts: number; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string }): Promise<Result<void, AppError>> {
+  async markFailed(input: { id: string; attempts: number; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string }): Promise<Result<{ redacted: boolean }, AppError>> {
     const found = this.items.find((row) => row.id === input.id);
     if (found !== undefined) {
       found.status = 'failed';
@@ -1029,7 +1029,7 @@ export class InMemoryEmailOutboxRepository implements EmailOutboxRepository {
         }));
       }
     }
-    return ok(undefined);
+    return ok({ redacted: false });
   }
 
   async correlateBySesMessageId(tenantId: string, sesMessageId: string): Promise<EmailOutboxItem | null> {

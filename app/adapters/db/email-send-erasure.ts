@@ -8,7 +8,7 @@ import { campaignSends, emailEvents, emailOutbox, marketingConsents, orders, ord
 
 type ErasedSendOwner = { memberId: string; contactIds: readonly string[]; at: string };
 
-const CANCELLED_OUTBOX_ATTEMPTS = 2147483647;
+export const CANCELLED_OUTBOX_ATTEMPTS = 2147483647;
 const SKIPPED_EVENT_BATCH_SIZE = 1000;
 
 const neutralOutboxPayload = sql`jsonb_set(${emailOutbox.payload}, '{subject}', to_jsonb(${emailOutbox.kind}))`;
@@ -107,7 +107,7 @@ export const cancelOwnedQueuedSends = async (tx: Tx, tenantId: string, input: Er
 export const cancelErasedOwnerOutboxSends = async (tx: Tx, ids: readonly string[], at: string): Promise<ReadonlySet<string>> => {
   if (ids.length === 0) return new Set();
   const cancelled = await tx.update(emailOutbox).set(cancelledOutboxValues()).where(and(
-    inArray(emailOutbox.id, [...ids]),
+    sql`${emailOutbox.id} = any(${sql.param([...ids])}::text[])`,
     isNotNull(emailOutbox.tenantId),
     erasedRecordedOutboxOwner(tx),
     cancellableOutboxSend,

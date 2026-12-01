@@ -301,3 +301,32 @@ it('applies the erasure exclusions when the dispatcher recovers interrupted send
   expect(await send('stale-auth')).toMatchObject({ status: 'queued', attempts: 2, lastErrorCode: null });
   expect(await skippedEvents(tenantId, 'stale-auth')).toEqual([]);
 });
+
+it('keeps an exempt send of an erased owner retryable without storing the provider error text', async () => {
+  const { tenantId, memberId, row } = await setup('failed-exempt-marked');
+  await database.db.insert(emailOutbox).values({ ...row, to: supportEmail, status: 'sending', attempts: 1, nextAttemptAt: deletedAt });
+  await erase(tenantId, memberId);
+  await markFailed(row.id, 1, `Mailbox ${row.to} rejected the message`);
+
+  expect(await send(row.id)).toMatchObject({ status: 'failed', attempts: 1, lastErrorCode: 'unavailable', lastError: null });
+  const [failed] = await database.db.select().from(emailEvents).where(eq(emailEvents.id, `${row.id}:failed:1`));
+  expect(failed?.meta).toMatchObject({ error: '[erased]' });
+  expect(JSON.stringify(failed?.meta)).not.toContain(row.to);
+  expect(await skippedEvents(tenantId, row.id)).toEqual([]);
+  expect(await claim(5)).toContain(row.id);
+});
+
+it('keeps the cancellation when a recovered send settles late with a failure', async () => {
+  const { tenantId, memberId, row } = await setup('late-settlement');
+  await database.db.insert(emailOutbox).values({ ...row, status: 'sending', attempts: 1 });
+  await erase(tenantId, memberId);
+  expect(await claim(5)).not.toContain(row.id);
+  await markFailed(row.id, 2, `Mailbox ${row.to} rejected the message`);
+
+  expect(await send(row.id)).toMatchObject({ ...terminal, payload: { ...payload, subject: payload.kind } });
+  const [failed] = await database.db.select().from(emailEvents).where(eq(emailEvents.id, `${row.id}:failed:2`));
+  expect(failed?.meta).toMatchObject({ error: '[erased]' });
+  expect(JSON.stringify(failed?.meta)).not.toContain(row.to);
+  expect(await skippedEvents(tenantId, row.id)).toHaveLength(1);
+  expect(await claim(5)).not.toContain(row.id);
+});

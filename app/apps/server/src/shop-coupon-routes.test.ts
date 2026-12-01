@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { changeProposalEvents, changeProposals, couponEvents, coupons, tenantAdmins, tenantApiKeys, tenants, user } from '#adapters/db/schema.js';
-import { API_ROUTES, SHOP_COUPON_ROUTES, SHOP_PROPOSAL_ROUTES, shopCouponContracts } from '#core/contract/index.js';
+import { API_ROUTES, SHOP_COUPON_ROUTES, SHOP_PROPOSAL_ROUTES, shopCouponContracts, shopProposalContracts } from '#core/contract/index.js';
 import { type Identity, type ShopManagementKeyMode, type ShopManagementScope } from '#core/domain/index.js';
 import { approveChangeProposal, createShopManagementKey, rejectChangeProposal, type Ctx } from '#core/server/index.js';
 
@@ -225,7 +225,7 @@ describe('coupon proposals for a shop management key', () => {
     expect((await database.db.select().from(coupons)).length).toBe(live);
   });
 
-  it('refuse a key without the write scope, in either mode, before its handler and before reading the body', async () => {
+  it('refuse a key without the write scope, in either mode, before its handler, whatever its body under the transport size limit', async () => {
     const count = await proposalCount();
     for (const key of ['reader', 'reader-propose', 'direct-catalog', 'without-scope']) {
       for (const body of [COUPON_BODY, '{not json', 'x'.repeat(20_000)]) {
@@ -259,6 +259,20 @@ describe('coupon proposals for a shop management key', () => {
     const invalid = await posted('writer', { ...COUPON_BODY, kind: 'amount' });
     expect(invalid.status).toBe(400);
     expect(await errorOf(invalid)).toMatchObject({ code: 'validation', message: 'Invalid coupon' });
+    expect(await proposalCount()).toBe(count);
+  });
+
+  it.each([
+    ['an invalid coupon', { ...COUPON_BODY, kind: 'amount' }, 400, { code: 'validation', message: 'Invalid coupon' }],
+    ['a valid coupon', { ...COUPON_BODY, code: 'grouped-coupon' }, 409, { code: 'conflict', message: 'Coupon proposals cannot be part of a group: submit each coupon proposal on its own, outside a group; nothing was stored' }],
+  ] as const)('answer %s sent with a group header with %i, storing nothing', async (label, body, status, error) => {
+    const created = await send('POST', SHOP_PROPOSAL_ROUTES.createGroup.path, { 'x-api-key': secrets['writer'] ?? '' }, JSON.stringify({ title: label }));
+    expect(created.status).toBe(201);
+    const { group } = z.object({ ok: z.literal(true), data: shopProposalContracts.createGroup.output }).parse(await created.json()).data;
+    const count = await proposalCount();
+    const response = await send('POST', SHOP_COUPON_ROUTES.createCoupon.path, { 'x-api-key': secrets['writer'] ?? '', 'x-proposal-group': group.id }, JSON.stringify(body));
+    expect(response.status, label).toBe(status);
+    expect(await errorOf(response), label).toMatchObject(error);
     expect(await proposalCount()).toBe(count);
   });
 

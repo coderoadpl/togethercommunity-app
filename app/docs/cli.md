@@ -705,10 +705,12 @@ named environment variable or stdin, never from an argument. Status returns
 and `updatedAt`; configuration returns that view for the selected mode.
 Neither response includes the key, signing secret or endpoint id.
 
-Configuration probes the submitted key before registration. The CLI shows
-`stripe_permissions_missing` when the probe returns no checks or any check
-reports a missing permission. If no check reports a missing permission but a
-check returns an error, the CLI shows `integration_unavailable`.
+Configuration probes the submitted key before registration. For a completed
+probe, the CLI shows `stripe_permissions_missing` when the list of checks is
+empty or any check reports a missing permission. If the list contains an error
+but no missing permission, the CLI shows `integration_unavailable`. If the
+probe itself fails without returning a list, the CLI also shows
+`integration_unavailable`.
 Configuration reports `configuration_changed` when the endpoint snapshot
 changes or the slot lock wait expires (5 seconds by default), and
 `provider_account_mismatch` when an inherited mode has no stored endpoint or

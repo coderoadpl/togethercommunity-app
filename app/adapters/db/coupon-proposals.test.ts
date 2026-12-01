@@ -1,4 +1,4 @@
-import { asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -11,6 +11,7 @@ import {
   listChangeProposals,
   shopManagementKeyCapabilities,
   submitChangeProposal,
+  updateProduct,
   type Ctx,
   type StorageProvider,
 } from '#core/server/index.js';
@@ -27,7 +28,7 @@ import {
 import type { Db } from './client.js';
 import { createCouponRedemptionRepository } from './coupon-repositories.js';
 import { createKeyDownloadFileRepository } from './key-download-files.js';
-import { createTenantSecretRepository } from './repositories.js';
+import { createProductRepository, createTenantSecretRepository } from './repositories.js';
 import {
   changeProposalEvents,
   changeProposals,
@@ -35,6 +36,7 @@ import {
   couponRedemptionEvents,
   couponRedemptions,
   coupons,
+  entityVersions,
   memberEvents,
   members,
   orders,
@@ -196,19 +198,14 @@ const claimOnOtherCoupon = (couponId: string, productId: string) => database.db.
   });
 });
 
-const staffProductEdit = async (productId: string, code: string): Promise<{ edited: number; couponsWithCode: number }> => {
-  const editor = await connectedClient();
-  try {
-    await editor.query('begin');
-    await editor.query("set local lock_timeout = '10s'");
-    const edited = await editor.query('update products set title = $3 where tenant_id = $1 and id = $2', [TENANT, productId, 'Edited by staff']);
-    const found = await editor.query<{ count: number }>('select count(*)::int as count from coupons where tenant_id = $1 and upper(code) = upper($2)', [TENANT, code]);
-    await editor.query('commit');
-    return { edited: edited.rowCount ?? 0, couponsWithCode: found.rows[0]?.count ?? 0 };
-  } finally {
-    await editor.end();
-  }
-};
+const staffProductEdit = (productId: string, code: string) => database.db.transaction(async (tx) => {
+  await tx.execute(sql`set local lock_timeout = '10s'`);
+  const edited = await updateProduct(ownerSession, { id: productId, title: 'Edited by staff' }, {
+    products: createProductRepository(tx), ids: { nextId: () => `product-version-${String(++sequence)}` }, clock: { nowIso: () => NOW },
+  });
+  const found = await tx.select({ id: coupons.id }).from(coupons).where(and(eq(coupons.tenantId, TENANT), sql`upper(${coupons.code}) = upper(${code})`));
+  return { edited: edited.ok ? edited.value.title : edited.error.code, couponsWithCode: found.length };
+});
 
 const insertProduct = async (id: string) => {
   await database.db.insert(products).values({
@@ -228,7 +225,7 @@ afterAll(async () => { await database?.close(); });
 beforeEach(async () => {
   for (const table of [
     couponRedemptionEvents, couponRedemptions, memberEvents, orders,
-    changeProposalEvents, changeProposals, shopManagementKeyEvents, shopManagementKeys, couponEvents, coupons, products,
+    changeProposalEvents, changeProposals, shopManagementKeyEvents, shopManagementKeys, couponEvents, coupons, entityVersions, products,
   ]) {
     await database.db.delete(table);
   }
@@ -413,7 +410,7 @@ describe('the scope products of a coupon proposal', () => {
     expect(await liveCoupons()).toEqual([]);
   }, 30_000);
 
-  it('keep a staff edit of a scoped product waiting until the approval commits while a claim on another coupon finishes', async () => {
+  it('keep the staff product update, with its version, waiting until the approval commits while a claim on another coupon finishes', async () => {
     const id = await submitted(AMOUNT);
     await insertLiveCoupon('OTHER-5', 'coupon-other');
 
@@ -431,10 +428,12 @@ describe('the scope products of a coupon proposal', () => {
     expect(outcome).toEqual({
       claimed: true,
       approved: expect.objectContaining({ ok: true, value: expect.objectContaining({ status: 'applied' }) }),
-      edited: { edited: 1, couponsWithCode: 1 },
+      edited: { edited: 'Edited by staff', couponsWithCode: 1 },
     });
     expect((await liveCoupons()).map((coupon) => coupon.code)).toEqual(['OTHER-5', 'SAVE-50']);
     expect((await database.db.select({ title: products.title }).from(products).where(eq(products.id, 'bowl')))[0]?.title).toBe('Edited by staff');
+    expect(await database.db.select({ entityKind: entityVersions.entityKind, entityId: entityVersions.entityId, payload: entityVersions.payload }).from(entityVersions))
+      .toEqual([{ entityKind: 'product', entityId: 'bowl', payload: expect.objectContaining({ title: 'Title of bowl' }) }]);
     expect(await database.db.select({ id: couponRedemptions.id }).from(couponRedemptions)).toEqual([{ id: 'redemption-other' }]);
   }, 30_000);
 

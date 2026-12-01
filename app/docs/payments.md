@@ -747,13 +747,16 @@ rotation has already replaced or cleared that slot. Live and test use
 separate key and endpoint slots. A signed event must match the slot's mode.
 Every workspace id found in signed metadata must name the same workspace,
 linked to this organization and inheriting that mode's payment group. Without
-workspace metadata, stored orders, subscriptions and customer ownership may
-identify exactly one eligible workspace. Zero or multiple eligible owners, or
-ineligible or conflicting metadata, receive `200` with `processed: false` and
-write nothing for a workspace. If a resolved workspace exists but is inactive,
-the route returns the same fixed `404 Not found` as the workspace webhook. It
-neither claims the event nor writes or records anything for that workspace, so
-a later delivery can still be processed.
+workspace metadata, a stored subscription takes precedence over customer
+ownership, as on the workspace route. The organization route looks for other
+stored references only when no eligible workspace stores the subscription.
+Zero or multiple eligible owners, or ineligible or conflicting metadata,
+receive `200` with `processed: false` and write nothing for a workspace.
+For multiple eligible stored owners the route logs
+`[organization-stripe-webhook] owner-conflict` once. If a resolved workspace
+exists but is inactive, the route returns the same fixed `404 Not found` as
+the workspace webhook. It neither claims the event nor writes or records
+anything for that workspace, so a later delivery can still be processed.
 
 An event resolved to an active workspace passes through the existing fulfillment, ownership,
 mode, duplicate and refusal-recording rules. Invoice enrichment uses the

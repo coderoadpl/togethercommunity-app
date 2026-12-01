@@ -38,7 +38,8 @@ const providerIds = (event: PaymentWebhookEvent) => {
 };
 
 const resolveTenant = async (
-  organizationId: string, mode: StripeMode, event: PaymentWebhookEvent, reader: OrganizationStripeWebhookReader,
+  organizationId: string, mode: StripeMode, event: PaymentWebhookEvent,
+  { organizationStripeWebhook: reader, logger }: Pick<OrganizationStripeWebhookDeps, 'organizationStripeWebhook' | 'logger'>,
 ): Promise<string | null> => {
   const metadataIds = [...new Set([
     ...(event.tenantIds ?? []), event.checkoutSession?.metadata.tenantId,
@@ -49,6 +50,7 @@ const resolveTenant = async (
       ? tenantId : null;
   }
   const owners = await reader.findOwners(organizationId, mode, providerIds(event));
+  if (owners.length > 1) logger.error('[organization-stripe-webhook] owner-conflict');
   return owners.length === 1 ? owners[0] ?? null : null;
 };
 
@@ -97,7 +99,7 @@ export const routeOrganizationStripeWebhook = async (
   if (inspected === null) return verificationFailed();
   const ignored = ok({ received: true as const, processed: false });
   if (inspected.event.livemode !== (mode === 'live')) return ignored;
-  const tenantId = await resolveTenant(organizationId, mode, inspected.event, deps.organizationStripeWebhook);
+  const tenantId = await resolveTenant(organizationId, mode, inspected.event, deps);
   if (tenantId === null) return ignored;
   const tenant = await deps.tenants.findById(tenantId);
   if (tenant === null) return ignored;

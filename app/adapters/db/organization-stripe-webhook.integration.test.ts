@@ -62,6 +62,13 @@ describe('organization webhook ownership and endpoint readiness', () => {
     expect(await reader.findOwners('org-b', 'live', ids('a'))).toEqual([]);
   });
 
+  it('uses the stored subscription before other references when selecting eligible owners', async () => {
+    const reader = createOrganizationStripeWebhookReader(database.db);
+    const ids = { customer: 'cus_a', charge: 'ch_shared_live' };
+    expect(await reader.findOwners('org-a', 'live', { ...ids, subscription: 'sub_a2_live' })).toEqual(['a2']);
+    expect((await reader.findOwners('org-a', 'live', ids)).sort()).toEqual(['a', 'a2']);
+  });
+
   it('returns both eligible owners rather than choosing one and keeps stored payment modes separate', async () => {
     const reader = createOrganizationStripeWebhookReader(database.db);
     expect((await reader.findOwners('org-a', 'live', { charge: 'ch_shared_live' })).sort()).toEqual(['a', 'a2']);

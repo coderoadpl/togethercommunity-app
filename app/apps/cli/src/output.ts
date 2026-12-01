@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { EXIT_CODE_BY_ERROR_CODE } from '#core/contract/index.js';
-import type { AppError, Result } from '#core/domain/index.js';
+import { isLabelledCharacterAt, REFUSED_HTML_NAME, type AppError, type Result } from '#core/domain/index.js';
 
 export const orderStatusLabel = (order: { status: string; cancelReason?: string | null | undefined; refundJobStatus?: string | null | undefined }): string => {
   if (order.cancelReason == null) return order.status;
@@ -34,19 +34,39 @@ const jsonEscape = (character: string): string =>
   Array.from({ length: character.length }, (_unit, index) => `\\u${character.charCodeAt(index).toString(16).padStart(4, '0')}`).join('');
 
 // JSON.stringify already escapes C0 controls inside strings, so a raw one in its output is the document's own line break.
-const terminalSafeJson = (value: unknown): string => [...JSON.stringify(value, null, 2)].map((character) => {
-  const codePoint = character.codePointAt(0) ?? 0;
-  return codePoint > 0x1f && spoofs(codePoint) ? jsonEscape(character) : character;
-}).join('');
+const terminalSafeJson = (value: unknown): string => {
+  const document = JSON.stringify(value, null, 2);
+  const written: string[] = [];
+  let index = 0;
+  for (const character of document) {
+    const codePoint = character.codePointAt(0) ?? 0;
+    const hidden = codePoint > 0x1f && (spoofs(codePoint) || isLabelledCharacterAt(document, index));
+    written.push(hidden ? jsonEscape(character) : character);
+    index += character.length;
+  }
+  return written.join('');
+};
 
-const refusedHtmlNameSchema = z.object({ refusedElement: z.string(), refusedAttribute: z.string().optional() });
+const refusedHtmlNameSchema = z.discriminatedUnion('changeProposalRefusal', [
+  z.object({ changeProposalRefusal: z.literal(REFUSED_HTML_NAME.element), refusedElement: z.string() }).strict(),
+  z.object({ changeProposalRefusal: z.literal(REFUSED_HTML_NAME.attribute), refusedElement: z.string(), refusedAttribute: z.string() }).strict(),
+]);
+
+const boundedName = (name: string): string => terminalSafeText(Array.from(name).slice(0, REFUSED_HTML_NAME.maxLength).join(''));
+
+const refusedHtmlNameText = (error: AppError): string | null => {
+  if (error.code !== 'validation') return null;
+  const refused = refusedHtmlNameSchema.safeParse(error.details);
+  if (!refused.success) return null;
+  const element = boundedName(refused.data.refusedElement);
+  return refused.data.changeProposalRefusal === REFUSED_HTML_NAME.element
+    ? `<${element}>`
+    : `attribute ${boundedName(refused.data.refusedAttribute)} on <${element}>`;
+};
 
 const errorLine = (error: AppError): string => {
-  const refused = refusedHtmlNameSchema.safeParse(error.details);
-  if (!refused.success) return `error(${error.code}): ${error.message}`;
-  const { refusedElement, refusedAttribute } = refused.data;
-  const name = refusedAttribute === undefined ? `<${refusedElement}>` : `attribute ${refusedAttribute} on <${refusedElement}>`;
-  return `error(${error.code}): ${error.message} (${terminalSafeText(name)})`;
+  const name = refusedHtmlNameText(error);
+  return name === null ? `error(${error.code}): ${error.message}` : `error(${error.code}): ${error.message} (${name})`;
 };
 
 /**

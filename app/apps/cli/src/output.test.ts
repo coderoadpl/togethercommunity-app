@@ -43,9 +43,9 @@ describe('emit — human mode', () => {
   });
 
   it('names the element or attribute a lesson content refusal carries in its details', () => {
-    emitResult(err({ code: 'validation', message: 'Block 2: the HTML holds an element that is not allowed', details: { refusedElement: 'script' } }), false, () => 'unused');
-    emitResult(err({ code: 'validation', message: 'Block 1: the HTML holds an attribute that is not allowed', details: { refusedElement: 'p', refusedAttribute: 'onclick' } }), false, () => 'unused');
-    emitResult(err({ code: 'validation', message: 'Block 1: the HTML holds an element that is not allowed', details: { refusedElement: 'x\u202ey' } }), false, () => 'unused');
+    emitResult(err({ code: 'validation', message: 'Block 2: the HTML holds an element that is not allowed', details: { changeProposalRefusal: 'html_element_not_allowed', refusedElement: 'script' } }), false, () => 'unused');
+    emitResult(err({ code: 'validation', message: 'Block 1: the HTML holds an attribute that is not allowed', details: { changeProposalRefusal: 'html_attribute_not_allowed', refusedElement: 'p', refusedAttribute: 'onclick' } }), false, () => 'unused');
+    emitResult(err({ code: 'validation', message: 'Block 1: the HTML holds an element that is not allowed', details: { changeProposalRefusal: 'html_element_not_allowed', refusedElement: 'x\u202ey' } }), false, () => 'unused');
     expect(stderr).toEqual([
       'error(validation): Block 2: the HTML holds an element that is not allowed (<script>)',
       'error(validation): Block 1: the HTML holds an attribute that is not allowed (attribute onclick on <p>)',
@@ -53,14 +53,33 @@ describe('emit — human mode', () => {
     ]);
   });
 
+  it('cuts each refused name to its first 64 characters before it is made terminal-safe', () => {
+    const long = `x-${'a'.repeat(4_998)}`;
+    emitResult(err({ code: 'validation', message: 'Block 1: the HTML holds an attribute that is not allowed', details: { changeProposalRefusal: 'html_attribute_not_allowed', refusedElement: long, refusedAttribute: `${'\u202e'.repeat(70)}` } }), false, () => 'unused');
+    expect(stderr).toEqual([
+      `error(validation): Block 1: the HTML holds an attribute that is not allowed (attribute ${'\\u202e'.repeat(64)} on <x-${'a'.repeat(62)}>)`,
+    ]);
+  });
+
+  it.each([
+    ['another code', { code: 'conflict', message: 'taken', details: { changeProposalRefusal: 'html_element_not_allowed', refusedElement: 'script' } }],
+    ['a validation error without the refusal code', { code: 'validation', message: 'bad', details: { refusedElement: 'script' } }],
+    ['another refusal code', { code: 'validation', message: 'bad', details: { changeProposalRefusal: 'lesson_content_too_large', refusedElement: 'script' } }],
+    ['an element refusal with an extra field', { code: 'validation', message: 'bad', details: { changeProposalRefusal: 'html_element_not_allowed', refusedElement: 'script', refusedAttribute: 'src' } }],
+  ] as const)('prints no refused name for %s', (_label, error) => {
+    emitResult(err(error), false, () => 'unused');
+    expect(stderr).toEqual([`error(${error.code}): ${error.message}`]);
+  });
+
   it('writes a tag character of a refused name as an escape of its whole code point', () => {
     expect(terminalSafeText('a\u{e0041}b')).toBe('a\\u{e0041}b');
   });
 
   it('keeps the refused element out of the json envelope message', () => {
-    emitResult(err({ code: 'validation', message: 'Block 2: the HTML holds an element that is not allowed', details: { refusedElement: 'script' } }), true, () => 'unused');
+    const details = { changeProposalRefusal: 'html_element_not_allowed', refusedElement: 'script' };
+    emitResult(err({ code: 'validation', message: 'Block 2: the HTML holds an element that is not allowed', details }), true, () => 'unused');
     expect(JSON.parse(stdout[0] ?? '')).toEqual({
-      ok: false, error: { code: 'validation', message: 'Block 2: the HTML holds an element that is not allowed', details: { refusedElement: 'script' } },
+      ok: false, error: { code: 'validation', message: 'Block 2: the HTML holds an element that is not allowed', details },
     });
   });
 });
@@ -74,6 +93,51 @@ describe('emit — json mode', () => {
     expect(printed).toContain('Clay\\u0085\\u202eglaze\\u2066');
     expect(printed).toContain('tag\\udb40\\udc01end');
     expect(JSON.parse(printed)).toEqual({ ok: true, data: value });
+  });
+
+  it('writes U+007F as a JSON escape', () => {
+    const value = { name: 'Clay\u007fglaze' };
+    emitResult(ok(value), true, () => 'ignored');
+    const printed = stdout[0] ?? '';
+    expect(printed).not.toContain('\u007f');
+    expect(printed).toContain('Clay\\u007fglaze');
+    expect(JSON.parse(printed)).toEqual({ ok: true, data: value });
+  });
+
+  it.each([
+    ['soft hyphen', '\u00ad'],
+    ['combining grapheme joiner', '\u034f'],
+    ['Mongolian vowel separator', '\u180e'],
+    ['zero width space', '\u200b'],
+    ['zero width non-joiner', '\u200c'],
+    ['word joiner', '\u2060'],
+    ['function application', '\u2061'],
+    ['invisible times', '\u2062'],
+    ['invisible separator', '\u2063'],
+    ['invisible plus', '\u2064'],
+    ['byte order mark', '\ufeff'],
+    ['zero width joiner that joins nothing', '\u200d'],
+  ])('writes a %s the review labels as a JSON escape', (_label, character) => {
+    const value = { [`key${character}`]: `a${character}b`, list: [`${character}`, `x${character}`] };
+    emitResult(ok(value), true, () => 'ignored');
+    const printed = stdout[0] ?? '';
+    expect(printed).not.toContain(character);
+    expect(JSON.parse(printed)).toEqual({ ok: true, data: value });
+  });
+
+  it('escapes the opening bracket of a written code-point label and parses back to the same text', () => {
+    const value = { note: 'see [U+200B] here' };
+    emitResult(ok(value), true, () => 'ignored');
+    const printed = stdout[0] ?? '';
+    expect(printed).toContain('see \\u005bU+200B] here');
+    expect(JSON.parse(printed)).toEqual({ ok: true, data: value });
+  });
+
+  it('prints a family emoji joined with zero width joiners, Polish letters and a variation selector after an emoji as written', () => {
+    const value = { family: '\u{1f468}\u200d\u{1f469}\u200d\u{1f467}', heart: '\u2764\ufe0f', note: 'Za\u017c\u00f3\u0142\u0107 g\u0119\u015bl\u0105 ja\u017a\u0144', list: [] };
+    emitResult(ok(value), true, () => 'ignored');
+    expect(stdout[0]).toBe(JSON.stringify({ ok: true, data: value }, null, 2));
+    expect(JSON.parse(stdout[0] ?? '')).toEqual({ ok: true, data: value });
   });
 
   it('prints ordinary letters and an emoji unchanged', () => {

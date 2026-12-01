@@ -4100,7 +4100,7 @@ describe('owner review of a grouped lesson rename', () => {
     ]);
   });
 
-  it('prints the stored effect of an unreadable rename with its hidden characters labelled in both views, and keeps them raw in JSON', async () => {
+  it('prints the stored effect of an unreadable rename with its hidden characters labelled in both views, and as JSON escapes with --json', async () => {
     const effect = { 'name\u200B': { before: 'Clay\u00AD', after: { 'tag\u{e0041}': ['Glaze\u200B', 1] } } };
     const proposal = { ...renameOf('Other'), groupId: null, groupTitle: null, groupPosition: null, effect };
     const literal = '  name[U+200B]: "Clay[U+00AD]" -> {"tag[U+E0041]":["Glaze[U+200B]",1]}';
@@ -4119,6 +4119,9 @@ describe('owner review of a grouped lesson rename', () => {
     logSpy.mockClear();
     await run('--json', 'proposals', 'show', 'proposal-2');
     expect(soleJson()).toEqual({ ok: true, data: { proposal } });
+    const printed = String(logSpy.mock.calls[0]?.[0]);
+    for (const character of ['\u200B', '\u00AD', '\u{e0041}']) expect(printed).not.toContain(character);
+    expect(printed).toContain('"name\\u200b"');
     const group = ownerGroup('open', [renameOf('Other', { id: 'proposal-3', groupPosition: 3, effect })]);
     const digest = changeProposalGroupItemsDigest(['proposal-3']);
     h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group }));
@@ -4187,5 +4190,16 @@ describe('owner review of a lesson content change', () => {
     expect(group).toContain('  this item could not be read as a lesson content change; its stored changes follow as they are');
     expect(group.join('\n')).not.toContain('New: link');
     expect(group.join('\n')).not.toContain('once you approve:');
+  });
+
+  it.each([
+    ['a target that names another lesson', { kind: 'lesson', id: 'lesson-glaze' }, 'lesson.update-content (cannot be read by this version)\tlesson:lesson-glaze'],
+    ['a target of another kind', { kind: 'module', id: 'lesson-clay\u200B' }, 'lesson.update-content (cannot be applied by this version)\tmodule:lesson-clay[U+200B]'],
+  ])('marks the list row of a content change with %s', async (_case, target, columns) => {
+    h.listChangeProposals.mockReset().mockResolvedValue(ok({ proposals: [{ ...content, target }, content], nextCursor: null }));
+    expect(await printed('proposals', 'list')).toEqual([
+      `1998-08-01T00:00:00.000Z\tpending\t${columns}\tCatalogue agent\t-\t(proposal-4)`,
+      '1998-08-01T00:00:00.000Z\tpending\tlesson.update-content\tlesson:lesson-clay[U+200B]\tCatalogue agent\t-\t(proposal-4)',
+    ]);
   });
 });

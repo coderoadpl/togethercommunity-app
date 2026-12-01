@@ -105,6 +105,17 @@ describe('changeProposalSenderLines', () => {
     expect(changeProposalSenderLines({ operation: 'settings.update', status: 'pending', input: {}, effect: {} })).toBeNull();
   });
 
+  it('prints a tag character of a proposed sender value as a visible escape', () => {
+    const lines = changeProposalSenderLines({
+      operation: 'shipx.set-sender',
+      status: 'pending',
+      input: { sender: { ...sender, city: 'War\u{e0041}saw' } },
+      effect: { senderCity: { before: 'Warsaw', after: 'War\u{e0041}saw' } },
+    });
+    expect(lines).toContain('  city: "Warsaw" -> "War\\u{e0041}saw" (changed)');
+    expect((lines ?? []).join('\n')).not.toContain('\u{e0041}');
+  });
+
   it('escapes a double quote inside a value, so two changes that differ in where a quoted arrow sits print different lines', () => {
     const streetLine = (before: string, after: string) => (changeProposalSenderLines({
       operation: 'shipx.set-sender',

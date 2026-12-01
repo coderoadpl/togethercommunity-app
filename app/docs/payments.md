@@ -631,8 +631,9 @@ account or sandbox that no other installation uses. Never configure the same
 organization id in two installations against the same Stripe account and
 mode. After the rows are deleted, a mode that a workspace of the copy
 inherits cannot be configured there: configuration needs the stored endpoint
-while a workspace inherits the mode, as described below, and checkout
-reports that mode as not configured.
+while a workspace inherits the mode, and a key that passes the permission
+probe is refused with `conflict` and `provider_account_mismatch`. Checkout
+and the public payment configuration report that mode as not configured.
 
 The organization key is encrypted in `organization_secrets` under
 `stripe.restrictedKey` or `stripe.testRestrictedKey`. The endpoint id and
@@ -735,17 +736,23 @@ committed configuration and its answer unchanged. Without same-account proof,
 an absence reported by a replacement key alone is not confirmation because
 the endpoint may still exist in the other account.
 Before replacing the key, check the old endpoint's **Event deliveries** tab
-in Stripe: no pending or failed delivery there may concern a payment that is
-not yet recorded in the application. The previous secret does not preserve
-the old endpoint, and Stripe stops retrying events for a deleted endpoint.
-If the replacement key belongs to the same Stripe account and mode, a missed
-event can be resent to the new endpoint with
+in Stripe. For every pending or failed delivery there that concerns this
+installation, confirm that the application already reflects the event: not
+only a payment, but also a refund, a dispute or a subscription change. If it
+does not, replace the key only after the event has been delivered and the
+application reflects it. The previous secret does not preserve the old
+endpoint, and Stripe stops retrying events for a deleted endpoint. If the
+replacement key belongs to the same Stripe account and mode, a missed event
+can be resent to the new endpoint with
 `stripe events resend <event_id> --webhook-endpoint=<endpoint_id>` up to
-30 days after the event was created; `<endpoint_id>` is the new endpoint's id
-in Stripe, which the API and the CLI do not return. This guide gives no way
-to deliver an event of the previous account once the key is replaced with
-one from another Stripe account, so clear those deliveries before the
-replacement.
+30 days after the event was created. `<endpoint_id>` is the id in Stripe of
+the endpoint that the replacement registered for this installation's
+`/api/webhooks/stripe-organization/:organizationId` address (with
+`?mode=test` for test), not the id of the old endpoint; this application's
+API and CLI do not return endpoint ids.
+This guide gives no way to deliver an event of the previous account once the
+key is replaced with one from another Stripe account, so complete the check
+above before such a replacement.
 
 `GET /api/organizations/:organizationId/stripe` is readable by organization
 owners and admins and returns masked status for both modes. Only owners may

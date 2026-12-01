@@ -119,7 +119,7 @@ course read's fixed `404 Course not found`; no proposal is stored.
 | `module.create` | `POST /api/m2m/shop/modules` | a new module, only in a group ([Lessons and modules](#lessons-and-modules)) |
 | `lesson.update` | `POST /api/m2m/shop/lessons/:id` | lesson ([Lesson and module renames](#lesson-and-module-renames)) |
 | `module.update` | `POST /api/m2m/shop/modules/:id` | module ([Lesson and module renames](#lesson-and-module-renames)) |
-| `lesson.update-content` | `POST /api/m2m/shop/lessons/:id/content` | lesson: its whole content, a kept block named by its position |
+| `lesson.update-content` | `POST /api/m2m/shop/lessons/:id/content` | lesson: its whole content, a kept block named by its position ([Lesson content](#lesson-content)) |
 | `coupon.create` | `POST /api/m2m/shop/coupons` | a new coupon, never in a group ([Coupons](#coupons)) |
 | `coupon.archive` | `POST /api/m2m/shop/coupons/:id/archive` | coupon, never in a group ([Coupon archive](#coupon-archive)) |
 
@@ -733,6 +733,50 @@ pending coupon archive proposals:
 ```sql
 select count(*) from change_proposals where status = 'pending'
   and operation = 'coupon.archive'
+  and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+```
+
+Rolling back to `d7ef083f`, the release before
+[lesson content proposals](#lesson-content): they add no migration, so the
+database keeps what it has.
+`scripts/change-proposal-lesson-content-rollback-d7ef083f.test.ts` holds
+literal copies from that build of its target kind list and operation registry
+with its applicability check and unknown-operation note, its decision on a
+single pending proposal, the outcome step of its approval
+(`applyLockedProposal`, with stand-ins for the helpers that an unknown
+operation never reaches) and the target label request of its owner facts.
+The stored proposal reader, the expiry check and the other helpers the copies
+call are this release's, whose code this release does not change. The test
+does not run that build. Over two lessons, a propose-mode key holding
+`shop:catalog:read`, `shop:catalog:write`, `shop:courses:read` and
+`shop:courses:write`, and a `lesson.update` and a `lesson.update-content`
+proposal stored by this release's submission, its assertions show:
+
+- this release stores both as pending, with their lesson targets and no
+  group; the copied registry knows `lesson.update` but not
+  `lesson.update-content`, and the copied applicability check finds the
+  rename applicable and gives the content proposal the note "This release does
+  not know the operation "lesson.update-content", so the proposal cannot be
+  applied; nothing was changed";
+- the copied single decision, given a rejection by the owner or a withdrawal
+  by its key, returns that transition for the pending content proposal and
+  writes no row: it is handed only an id generator and a clock, and both
+  lessons keep their name and content;
+- the copied approval outcome, run over a fake proposal transaction, returns
+  `stale` with that note, reaches nothing in the transaction scope and leaves
+  both lessons as they were;
+- the copied target label request asks for the label of the lesson for the
+  rename and for no label for the content proposal.
+
+The owner facts of that build differ from this release's only in that label
+request. The approval use-case around the outcome step, the rest of the owner
+facts, the projection into the owner view, the owner list query and the owner
+panel of that build are not copied, and no repository statement runs. Before
+such a rollback, count the pending lesson content proposals:
+
+```sql
+select count(*) from change_proposals where status = 'pending'
+  and operation = 'lesson.update-content'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
@@ -1946,7 +1990,8 @@ change who can see, and the `course.archive` and `course.restore` items name.
 A course the group creates is not locked in advance, since no other writer can
 see it; it is locked when its item runs. The approval then locks the modules that the
 `module.update` items rename, in id order, and the lessons that the
-`lesson.update` items rename, in id order. The other target rows are then
+`lesson.update` items rename or the `lesson.update-content` items give new
+content, in id order. The other target rows are then
 locked in item order, one item after the other. Two groups
 that touch the same rows in opposite orders can wait on each other; the
 bounded lock wait and the database's deadlock detection end such a wait, and
@@ -4356,6 +4401,208 @@ holds one item, and with `This group holds a change that cannot be applied as
 it was recorded. Approving the group applies none of its changes.` when it
 holds more.
 
+## Lesson content
+
+A key with `shop:courses:write` in propose mode can propose the whole content
+of a lesson that exists in its workspace: new text, link and embedded video
+blocks, and blocks of the current content that it keeps by their position.
+Keys issued earlier with that scope gain it. The proposal may stand alone or
+join a group. A direct-mode key gets `403` before any handler runs.
+
+| Operation | Shop route | Body | Stored input |
+|---|---|---|---|
+| `lesson.update-content` | `POST /api/m2m/shop/lessons/:id/content` | `{ "contents": [...] }` | `{ id, contents }` |
+
+The body lists the new content in order. A `{ "kept": <position> }` entry
+keeps the block at that position of the current content, counted from 0,
+unchanged; a block of the current content that no entry keeps is removed:
+
+```json
+{
+  "contents": [
+    { "type": "html", "html": "<h2>Glazing</h2>\n<p>Dip each piece for <strong>three</strong> seconds. <a href=\"https://acme.example/glazes\">Glaze chart</a></p>" },
+    { "kept": 2 },
+    { "type": "link", "url": "https://acme.example/kiln-guide", "description": "Kiln guide" },
+    { "type": "embed", "embedUrl": "https://youtu.be/dQw4w9WgXcQ", "collapsed": true }
+  ]
+}
+```
+
+**Inputs.** The body is strict and holds at most 50 entries. An entry is a
+kept entry with only the field `kept`, a whole number from 0, each position
+kept at most once; or a new block:
+
+- `html`: `html`, text of 1 to 20,000 characters;
+- `link`: `url`, text of 1 to 2,048 characters, and an optional
+  `description` of 1 to 1,000 characters;
+- `embed`: `embedUrl`, text of 1 to 2,048 characters, and an optional
+  `collapsed`, `true` or `false`.
+
+A `video` or `pdf` entry answers "a new video block cannot be proposed; add it
+in the panel" (or "a new PDF block …"). A video block names an upload of the
+workspace's video library and a PDF block a document address, and no key
+route uploads a lesson video or document; staff add both in the panel, and a
+key keeps an existing one by its position. A field a block kind does not hold
+is refused ("a link block cannot hold the field html"). These refusals answer
+`400` "Invalid lesson content", with the first refused entry in
+`details.fieldErrors.contents`, for example `Block 2: kept must be a whole
+number from 0`; entries are numbered from 1.
+
+The content rules then refuse a new block with `400` and the message
+`Block <n>: <rule>`:
+
+- **Characters.** A link description, an embed address and every address
+  refuse the characters the review labels (the list in
+  [Lesson and module renames](#lesson-and-module-renames)); an HTML block
+  refuses them too, except line feed and tab. The message names the first
+  one: `remove U+200B from the description; the review cannot show it as
+  written`.
+- **Addresses.** A link `url` and every `href` of an HTML block must be at
+  most 2,048 characters, hold no space, tab or line break, hold no `<` or
+  `>`, start with `https://` as a full address and hold no user name or
+  password; the message names the address, for example `the address of link
+  2 in the HTML must be a full address starting with https://`.
+- **Code sandboxes.** A link the lesson page would show as an embedded code
+  sandbox, such as `https://codesandbox.io/s/clay-demo` or
+  `https://codepen.io/studio/pen/abc`, answers `the lesson page would show
+  this link as an embedded code sandbox; add it in the panel`.
+- **Embeds.** An embed address must be a YouTube, Vimeo or Bunny Stream video
+  address; the message names what is missing, for example `Must be a YouTube,
+  Vimeo or Bunny Stream URL`. An `http://` address of these providers is
+  accepted. The stored block holds the embed address the live editor stores:
+  `https://youtu.be/dQw4w9WgXcQ` is stored as
+  `https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ`.
+- **HTML.** An HTML block holds only `p`, `h2`, `h3`, `h4`, `ul`, `ol`, `li`,
+  `strong`, `em`, `b`, `i`, `u`, `s`, `code`, `pre`, `blockquote`, `br`, `hr`
+  and `a`, no comment, and no attribute except `href` on `a`; an `a` without
+  `href` is allowed (`<span> is not allowed`, `attribute target is not allowed
+  on <a>`, `HTML comments are not allowed`). It must be written in the form
+  the HTML parser writes it back: `<p>a & b</p>` and `<p>a<br/>b</p>` answer
+  `write the HTML in its canonical form`, while a block that writes `&amp;`,
+  `&nbsp;` and `<br>`, as in `<p>Clay &amp; kiln&nbsp;notes …</p>`, is
+  accepted.
+
+The id names a live lesson; a [reference](#references) there answers `400`
+`"id" cannot hold a proposal reference: a lesson content change names a live
+lesson by its id; propose the content of a lesson an item of this group
+creates once that group is approved`. An id that names no lesson of the
+workspace, one of another workspace included, answers `404` "Lesson not
+found". When the current content is larger than 512 KiB, measured as the
+UTF-8 bytes of its JSON, the proposal answers `400` "The current lesson
+content is too large to change through a proposal" with
+`details.changeProposalRefusal: 'lesson_content_too_large'`. A kept position
+past the current content answers `400` `Block 3: there is no block at position
+3`. The request body is bounded at 100 KiB. Nothing is
+stored after any of these refusals.
+
+**Effect.** The effect holds `contents`, with the stored content as `before`
+and the content the approval would write as `after`, and two kept entries
+whose `before` and `after` are equal: `isPreview`, whether the lesson is a
+preview lesson, and `publicCourseIds`, the public courses that are not
+archived and place the lesson in a chapter of one of their modules, in id
+order. All three are stored even when the content would not change. A
+proposal equal to the current content, with the fields of each block in any
+order, is accepted; its approval ends `applied` and writes nothing.
+
+At approval the item ends `stale` with nothing written when the lesson no
+longer exists, when its stored content, its preview flag or that course list
+differs from the effect, when its current content has grown past 512 KiB, or
+when a kept position is gone.
+
+**Locks.** A single proposal locks its lesson row; a group locks it with the
+lessons of the [renames](#lesson-and-module-renames), after the courses and the
+renamed modules, in id order. The courses that place the lesson are read
+without a lock.
+
+**Writes.** Approval resolves each kept entry to the block at its position in
+the content read under the lock, writes the new content to the lesson and
+records the entity version that the live lesson editor records. A lesson that
+is a preview lesson also moves the workspace's content version. No other
+column of the lesson changes: its name, preview flag and duration, its places
+in chapters and their labels, its saved editions and every member's grants
+stay as they are. No stored file is deleted; a video or PDF block the new
+content leaves out is only removed from the content.
+
+**What new content reaches.** The lesson player shows the content to staff and
+to members whose access includes the lesson; a preview lesson is shown to
+every signed-in member of the workspace, and, in a public course that is not
+archived, to anyone on the internet. The readers' browsers load the embedded
+videos and open the link addresses the content names. A saved edition keeps
+its content, and the edition marked as current is the latest one whose saved
+name, content and duration match the live lesson.
+
+**Group rules.** Each of these answers `409` with `changeProposalGroupItem`
+naming the earlier item; nothing is stored:
+
+| Refused | Message |
+|---|---|
+| a second content item for the same lesson | An earlier item of this group already changes the content of this lesson; combine the content changes of this lesson into one item; nothing was stored |
+| a content item after a [reach item](#course-reach) | An earlier item of this group sets the visibility or sales address of a course, archives it or restores it; send the lesson content change and that course change in separate groups; nothing was stored |
+| a reach item after a content item | An earlier item of this group changes the content of a lesson; send the course change and the lesson content change in separate groups; nothing was stored |
+
+A rename of the same lesson may share the group; the items apply in their
+order. A `course.update` that only renames a course is not a reach item.
+
+**What the key learns.** The receipt carries the key's own input with its kept
+positions, never the blocks they name, the status, a generic failure code and
+the note the owner writes when rejecting it, as every [receipt](#receipts).
+From the outcomes a key learns that a lesson id exists in its workspace, that
+a kept position is past the block count, which the lesson list of
+`shop:courses:read` already shows, and whether the current content is larger
+than 512 KiB. No key route returns lesson content.
+
+**Review.** The owner CLI prints the target line `target: lesson "<label>",
+id <id>`, then `once you approve:` while the item is pending or `what the
+review stated:` once it is decided, and these sentences, in this order, each
+when it applies:
+
+- `The lesson's content is replaced by the blocks listed below, in this
+  order.`, or `All of the lesson's content is removed; the lesson will have
+  no content.`;
+- `Blocks marked as kept are copied unchanged from the current content.`;
+- `HTML blocks are shown here as source text, exactly as they will be stored;
+  readers see them as formatted text.`;
+- `Readers' browsers will load or open the addresses listed with the new
+  blocks; this workspace does not control them, and what they show can change
+  after you approve.`;
+- who reads the content: `Staff and members whose access includes this lesson
+  will read the new content as soon as you approve.`, or, for a preview
+  lesson, the signed-in members of the workspace and, in a public course that
+  is not archived, anyone on the internet;
+- `Saved editions keep their content.`, `A saved edition is marked as current
+  only while its saved name, content and duration match the lesson, so after
+  this change another edition, or none, can be marked as current.`, `If the
+  lesson's content differs, or it has become or stopped being a free preview
+  lesson, when you approve, nothing is applied.` and `No member's grants
+  change.`.
+
+An equal proposal states only `The proposed content is the same as the
+current content, so approving changes nothing.`. The blocks follow, numbered
+from 1: `1. New: text (HTML)` with its source lines and, under `addresses its
+links lead to:`, each `href`; `2. Kept: block 3 of the current content
+(link): "https://acme.example/docs"`, for `{ "kept": 2 }`, as the blocks of
+the current content are numbered from 1 too; a new link or embed with its address,
+its description and `stored as collapsed`. An address reads as
+`"https://acme.example/docs" (site acme.example)`, with the host as written
+when it differs. Last come the blocks of the current content the new content
+removes. Stored text is shown with the visible labels of the renames. An item
+the review cannot read prints `this item could not be read as a lesson
+content change; its stored changes follow as they are` and its stored fields.
+
+The owner panel titles the card "Lesson content change" and states the same
+sentences and blocks in the owner's language, English or Polish: on the card
+under "Once you approve" or "What the review stated", in a single
+confirmation under "When you approve:", and on the item's step in a group
+view and a group confirmation, each with the target line. An item the review
+cannot read lists its stored fields.
+
+**Recorded limits.** A live lesson save can put earlier content back after an
+approval (see [Residual lost update](#residual-lost-update)). The proposal row
+keeps the earlier and the new content (see [Retention](#not-yet-available)).
+An approved address leads to a page this workspace does not control, which
+can change what it serves later, and an embed loads the video the key chose
+from its provider.
+
 ## Coupons
 
 A propose-mode key with `shop:coupons:write`, which it holds only together
@@ -4654,8 +4901,9 @@ names the coupon by its id alone.
 - **Other course changes.** The description and the image of a course,
   a new module in a course that existed before
   its group, a lesson placed in a module that existed before its group, other
-  lesson placements, lesson content and preview flags cannot be proposed; an
-  owner session sets them as before.
+  lesson placements, the preview flag and duration of a lesson, and new video
+  and PDF blocks in its content cannot be proposed; an owner session sets them
+  as before.
 - **Other coupon changes.** Restoring an archived coupon, a partner label and
   any other change to an existing coupon cannot be proposed. An owner session
   can set a partner label when it creates a coupon and can archive a coupon,
@@ -4693,7 +4941,9 @@ names the coupon by its id alone.
   sender fields that differ from the stored sender (with the digest and state
   of the stored value where they changed); one that removes the sender keeps
   `sender: null` in its `input` and, in its `effect`, the previous values of
-  the fields it clears with the state and digest of the stored value.
+  the fields it clears with the state and digest of the stored value. A
+  lesson content proposal keeps its new blocks in its `input` and the whole
+  earlier and new content of the lesson in its `effect`.
 
 ## Residual lost update
 
@@ -4713,3 +4963,11 @@ the earlier name back over an approved rename. Deleting a lesson reads every mod
 rewrites the whole row of each module that placed the lesson from that read,
 so it can write a module's earlier title or prefix back over a rename
 approved in between.
+
+The same live lesson save reaches approved content: it writes the content its
+request supplies or, when it supplies none, the content it read, so a save
+that read the lesson before an approval and writes after it puts the earlier
+content back. An import that updates a lesson it imported earlier writes the
+whole lesson from its record, content included, unless a published product
+reaches the lesson; run after an approval, it replaces the approved
+content.

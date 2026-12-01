@@ -305,8 +305,11 @@ workspace who has its id can read its name; the key can also propose making a
 course public or private, a new sales address for a course or its removal, and
 archiving or restoring a course, new lessons by name and without content, and,
 in a group, new modules that place lessons proposed earlier in the group in a
-course proposed earlier in the group, and keys issued with the scope earlier
-can propose all of these too; nothing changes until the owner approves; the
+course proposed earlier in the group, new names for lessons and new titles or
+prefixes for modules, and the whole content of a lesson, which the key cannot
+read, with refusals that tell whether the current content is larger than
+512 KiB, and keys issued with the scope earlier can propose all of these too;
+nothing changes until the owner approves; the
 `--scope` help says the same. With `shop:coupons:read` among the scopes it
 prints a note that the key reads every coupon of the workspace, archived ones
 included, with its id, code, discount, products, subscription rule, validity
@@ -568,6 +571,29 @@ group or one the refused product item would set, replace or delete, while its
 The owner's `proposals show` and group outputs state a rename in English,
 with the characters that section lists shown as `[U+XXXX]` labels in the
 earlier and the proposed value.
+`shop lessons set-content <id> --file <path>` proposes the whole content of a
+live lesson; it takes `--group <id>` and prints the receipt. The file holds
+the JSON array of the new entries in order: new `html`, `link` and `embed`
+blocks and `{"kept": <position>}` entries that keep a block of the current
+content, counted from 0, unchanged; a block the file leaves out is removed,
+and a new video or PDF block is added in the panel. `--file -` reads standard
+input. The command reads at most 1 MiB and refuses, before any request, a
+path that is not a regular file, a payload larger than 1 MiB, one that is
+not valid UTF-8 or not valid JSON, each with a message that names the path or
+`stdin`, and entries that break the entry rules ("Invalid lesson content");
+the server accepts a request body of at most 100 KiB and applies the
+content rules of
+[Lesson content](change-proposals.md#lesson-content). The receipt carries
+the key's own input with its kept positions, never the blocks they name; a
+proposal equal to the current content is accepted and its approval writes
+nothing; the refusals tell the key that the id exists in its workspace, that
+a kept position is past the block count the lesson list already shows, and
+whether the current content is larger than 512 KiB. The owner's `proposals
+show` and group outputs print a content change as `once you approve:` or
+`what the review stated:`, its sentences, then each block numbered from 1
+(`1. New: text (HTML)` with its source lines after `|` and the addresses its
+links lead to, or `2. Kept: block 3 of the current content (link):
+"<address>"`), and last the blocks of the current content it removes.
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,

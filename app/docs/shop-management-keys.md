@@ -1040,6 +1040,48 @@ pnpm --silent run cli --tenant acme shop lessons rename <lesson-id> --name 'Glaz
 pnpm --silent run cli --tenant acme shop modules rename <module-id> --title 'Kiln firing' --no-prefix
 ```
 
+The content route proposes the whole content of a live lesson
+([Lesson content](change-proposals.md#lesson-content)). The body lists at
+most 50 entries in order: new `html`, `link` and `embed` blocks, and
+`{ "kept": <position> }` entries that keep a block of the current content,
+counted from 0, unchanged; a block no entry keeps is removed. A new video or
+PDF block is added in the panel. HTML holds only the listed formatting
+elements and `href` on links, written in its canonical form; every address is
+a full `https://` address; an embed is a YouTube, Vimeo or Bunny Stream video;
+a link the lesson page would show as a code sandbox is refused. A refused
+entry answers `400` naming it as `Block <n>`. The id follows the id rule above
+and is never a `$proposal:` reference; an id that names no lesson of the
+workspace answers `404 Lesson not found`. A group holds one content item per
+lesson and no content item beside an item that sets the visibility or sales
+address of a course, archives it or restores it (`409` in either order,
+naming the earlier item, with nothing stored); a rename of the same lesson may
+share it. The receipt carries the key's own input with its kept positions,
+never the blocks they name, the status, a generic failure code and the note
+the owner writes when rejecting it. From the outcomes the key learns that the
+lesson id exists, that a kept position is past the block count the lesson
+list already shows, and whether the current content is larger than 512 KiB
+(`400` with `details.changeProposalRefusal: 'lesson_content_too_large'`); no
+key route returns lesson content. A proposal equal to the current content is
+accepted and its approval writes nothing. Approval writes only the content
+and records the entity version the live editor records; a preview lesson also
+moves the workspace's content version.
+
+```bash
+curl -s -H "$KEY" -H "$JSON" -d '{"contents":[{"type":"html","html":"<p>Glaze notes</p>"},{"kept":0}]}' "$SHOP/lessons/<lesson-id>/content"
+```
+
+The typed client call is
+`proposeLessonContent(id, { contents }, signal?, options?)`, and the CLI
+command `shop lessons set-content <id> --file <path>` with `--group <id>`;
+the file holds the JSON array of the entries, or `-` reads standard input, and
+at most 1 MiB is read. The client and the CLI refuse a path id that breaks the
+id rule, or that is `.` or `..`, before any request; the client answers
+"Invalid lesson id":
+
+```bash
+pnpm --silent run cli --tenant acme shop lessons set-content <lesson-id> --file content.json
+```
+
 The owner's `api-key shop-management create` help names what a key with
 `shop:courses:write` can propose, that it needs `shop:courses:read`, who can
 see a new course, that the key can propose making a course public or private,
@@ -1047,7 +1089,9 @@ its sales address, archiving and restoring it, new lessons by name and without
 content, and, in a group, new modules that place lessons proposed earlier in
 the group in a course proposed earlier in the group, new names for lessons
 and new titles or prefixes for modules, what the receipt of such a rename
-carries and what its outcomes tell the key, that keys issued with
+carries and what its outcomes tell the key, the whole content of a lesson,
+that the key cannot read lesson content and that its refusals tell whether
+the current content is larger than 512 KiB, that keys issued with
 the scope earlier can propose all of these too, and that nothing changes until
 the owner approves; its text output repeats it after the
 secret of a key created with the scope; with `--json` the note goes to

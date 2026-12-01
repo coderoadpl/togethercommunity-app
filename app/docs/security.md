@@ -690,7 +690,10 @@ scopes on every shop key.
   ([Lessons and modules](change-proposals.md#lessons-and-modules)), and a new
   name for a lesson or a new title or prefix for a module, or the removal of
   its prefix ([Lesson and module
-  renames](change-proposals.md#lesson-and-module-renames)); keys
+  renames](change-proposals.md#lesson-and-module-renames)), and the whole
+  content of a lesson from new text, link and embedded video blocks and kept
+  blocks of the current content
+  ([Lesson content](change-proposals.md#lesson-content)); keys
   issued with the scope earlier can propose these too. The approving owner's session applies each, and the
   approval of a course rename writes the name and no other column. The
   receipt of a lesson or module rename carries the key's own input, the
@@ -699,7 +702,18 @@ scopes on every shop key.
   workspace, whether a proposed value equals the stored one and, through the
   size refusal, that the stored effect of the rename is over the size cap;
   that effect records the earlier and the new values and, for a module, also
-  the title or prefix the rename keeps. A key that also holds
+  the title or prefix the rename keeps. A new HTML block holds only the
+  formatting elements of an allow-list and `href` on links, in the form the
+  HTML parser writes back; every address of a new block is a full `https`
+  address without a user name or password, an embed is a YouTube, Vimeo or
+  Bunny Stream video, and text the review would label is refused. The key
+  cannot read lesson content: the receipt of a content proposal carries its
+  own input with its kept positions, never the blocks they name, and its
+  refusals tell it that the lesson id exists, that a kept position is past the
+  block count its lesson list shows, and whether the current content is
+  larger than 512 KiB. Its approval writes only the content and compares the
+  stored content, the preview flag and the public courses that place the
+  lesson with those the owner was shown. A key that also holds
   `shop:catalog:write` can learn from the refusal of a group that a product
   access list names the lesson or module. When a rename follows a product item,
   that list is the one recorded in the earlier item, the list it proposes or
@@ -1214,8 +1228,8 @@ scopes on every shop key.
   approval and commits only when every item matches; otherwise all live work
   is rolled back and every item is recorded `stale` or `failed`. The live
   courses the items name, renamed ones included, are locked first in course-id
-  order, then the modules and then the lessons that rename items name, each
-  in id order; the other targets are then locked in item order; two groups locking the same rows in opposite orders
+  order, then the modules and then the lessons that rename or content items
+  name, each in id order; the other targets are then locked in item order; two groups locking the same rows in opposite orders
   end on the bounded lock wait or the database's deadlock detection and are
   answered busy with nothing applied. A grouped item cannot be decided on its
   own. A group holds at most 50 items and a key at most 20 open groups; with

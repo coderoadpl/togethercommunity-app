@@ -1123,9 +1123,10 @@ export const en: Messages = {
     courseRenameUnreadableEmpty: 'This change could not be read as a lesson or module rename, and no field was stored for it.',
     couponCreated: ({ code }) => format('Approving creates the coupon code “{code}”. Buyers can type it in any letter case.', { code }),
     couponWhere: 'It works when a buyer enters it at checkout or opens a sales link that carries it. It changes no listed price and is shown on no page by itself.',
+    couponWhereNoSalesLink: 'It works when a buyer enters it at checkout. It changes no listed price and is shown on no page by itself.',
     couponPercentOff: ({ percent }) => format('The discount is {percent}% of the products\' total, rounded to the smallest currency unit; the code is not applied when the discount rounds to zero.', { percent }),
     couponAmountOff: ({ amount, currency }) => format('The discount is {amount}, or the products\' total when that is lower; it applies only to prices in {currency}.', { amount, currency }),
-    couponProductsTotal: 'The products\' total is each product\'s price times its quantity, before shipping.',
+    couponProductsTotal: 'The products\' total is each product\'s price with tax times its quantity, before shipping.',
     couponOneTimeOnly: 'It applies to one-time purchases only.',
     couponSubscriptionsOnly: 'It applies to subscriptions only.',
     couponBothPurchaseKinds: 'It applies to one-time purchases and to subscriptions.',
@@ -1143,10 +1144,11 @@ export const en: Messages = {
       : 'New checkouts are refused the code once {count} uses are recorded.', { count }),
     couponNoTotalLimit: 'No total limit.',
     couponBuyerLimit: ({ count }) => format(count === 1
-      ? 'Each buyer email address can use it once; the buyer gives the email before the code is accepted.'
-      : 'Each buyer email address can use it {count} times; the buyer gives the email before the code is accepted.', { count }),
+      ? 'New checkouts with an email address are refused the code once 1 use with that address is recorded; the buyer gives the email before the code is accepted.'
+      : 'New checkouts with an email address are refused the code once {count} uses with that address are recorded; the buyer gives the email before the code is accepted.', { count }),
     couponNoBuyerLimit: 'No limit per buyer.',
     couponUsesKept: 'A refund does not give a use back.',
+    couponRenewalsNotCounted: 'Renewals keep the discount and are not counted against the limits.',
     couponWindow: ({ start, end }) => {
       if (start === null) return end === null ? 'New checkouts accept the code from approval on, with no end date.' : format('New checkouts accept the code from approval until {end}.', { end });
       return end === null
@@ -1154,6 +1156,8 @@ export const en: Messages = {
         : format('New checkouts accept the code from {start}, or from approval if that is later, until {end}.', { start, end });
     },
     couponPageOpened: ({ end }) => format('A payment page opened before {end} can still be paid with the discount.', { end }),
+    couponPageOpenedLimit: 'A payment page opened before a limit is reached can still be paid with the discount.',
+    couponPageOpenedEndAndLimit: ({ end }) => format('A payment page opened before {end} and before a limit is reached can still be paid with the discount.', { end }),
     couponNeverWorks: ({ end }) => format('If this is approved at or after {end}, the code never works.', { end }),
     couponFreeFull: 'At 100% off, an otherwise eligible one-time order without shipping can be completed without payment.',
     couponFreeAmount: ({ amount }) => format('An order whose products\' total is {amount} or less is fully discounted: an otherwise eligible one-time order without shipping can then be completed without payment.', { amount }),

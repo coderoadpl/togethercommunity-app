@@ -5,6 +5,7 @@ import type { CouponReviewSentence } from '#core/domain/index.js';
 import { couponCliFormat, couponSentenceText } from '../apps/cli/src/change-proposal-output.js';
 import { couponMessageText } from '../apps/web/src/features/home/proposals/coupon-message.js';
 import { en } from '../apps/web/src/i18n/en.js';
+import { formatMinorUnitsPrice } from '../apps/web/src/lib/format.js';
 
 const straightQuotes = (text: string): string => text.replaceAll(/[“”]/gu, '"');
 
@@ -16,7 +17,7 @@ const END = '2030-01-31T22:00:00.000Z';
 
 const FIXTURES: SentenceFixtures = {
   'coupon-created': [{ kind: 'coupon-created', code: 'SPRING60' }, { kind: 'coupon-created', code: 'A[U+200B]B' }],
-  'coupon-where': [{ kind: 'coupon-where' }],
+  'coupon-where': [{ kind: 'coupon-where', salesLink: true }, { kind: 'coupon-where', salesLink: false }],
   'percent-off': [{ kind: 'percent-off', percent: 1 }, { kind: 'percent-off', percent: 60 }],
   'amount-off': [{ kind: 'amount-off', amountMinor: 5000, currency: 'PLN' }, { kind: 'amount-off', amountMinor: 5, currency: 'EUR' }],
   'products-total': [{ kind: 'products-total' }],
@@ -32,13 +33,18 @@ const FIXTURES: SentenceFixtures = {
   'total-limit': [{ kind: 'total-limit', count: null }, { kind: 'total-limit', count: 1 }, { kind: 'total-limit', count: 22 }],
   'buyer-limit': [{ kind: 'buyer-limit', count: null }, { kind: 'buyer-limit', count: 1 }, { kind: 'buyer-limit', count: 5 }],
   'uses-kept': [{ kind: 'uses-kept' }],
+  'renewals-not-counted': [{ kind: 'renewals-not-counted' }],
   window: [
     { kind: 'window', startsAt: null, endsAt: null },
     { kind: 'window', startsAt: null, endsAt: END },
     { kind: 'window', startsAt: START, endsAt: null },
     { kind: 'window', startsAt: START, endsAt: END },
   ],
-  'page-opened': [{ kind: 'page-opened', endsAt: END }],
+  'page-opened': [
+    { kind: 'page-opened', endsAt: END, limited: false },
+    { kind: 'page-opened', endsAt: END, limited: true },
+    { kind: 'page-opened', endsAt: null, limited: true },
+  ],
   'never-works': [{ kind: 'never-works', endsAt: END }],
   'free-full': [{ kind: 'free-full' }],
   'free-amount': [{ kind: 'free-amount', amountMinor: 500, currency: 'EUR' }],
@@ -56,4 +62,16 @@ describe('the owner CLI coupon sentences', () => {
   it('shows an instant in UTC with its label', () => {
     expect(couponSentenceText({ kind: 'never-works', endsAt: END })).toBe('If this is approved at or after 2030-01-31 22:00 UTC, the code never works.');
   });
+
+  const digits = (text: string): string => text.replaceAll(/\D/gu, '');
+
+  it.each(['PLN', 'EUR', 'USD'].flatMap((currency) => [5_000, 1_234, 10_000_000].map((amountMinor) => [currency, amountMinor] as const)))(
+    'shows the same number for %s %i as the panel in both languages',
+    (currency, amountMinor) => {
+      const cli = digits(couponCliFormat.amount(amountMinor, currency));
+      expect(cli).toBe(String(amountMinor));
+      expect(digits(formatMinorUnitsPrice(amountMinor, currency, 'en'))).toBe(cli);
+      expect(digits(formatMinorUnitsPrice(amountMinor, currency, 'pl'))).toBe(cli);
+    },
+  );
 });

@@ -530,22 +530,30 @@ describe('changeProposalCouponLines', () => {
         'once you approve:',
         '  Approving creates the coupon code "STUDIO-50". Buyers can type it in any letter case.',
         "  The discount is 50.00 PLN, or the products' total when that is lower; it applies only to prices in PLN.",
-        "  The products' total is each product's price times its quantity, before shipping.",
+        "  The products' total is each product's price with tax times its quantity, before shipping.",
         "  warning: An order whose products' total is 50.00 PLN or less is fully discounted: an otherwise eligible one-time order without shipping can then be completed without payment.",
         '  warning: An order with shipping is never completed this way: it still pays for shipping, or it is refused.',
         '  It applies to one-time purchases only.',
         '  It works only on orders whose products are all among these 2 products (names as they are now): "Glazed bowl" (id product-studio-bowl), a product that no longer exists (id product-studio-mug).',
         '  It works when a buyer enters it at checkout or opens a sales link that carries it. It changes no listed price and is shown on no page by itself.',
         '  New checkouts accept the code from approval until 2030-01-31 22:00 UTC.',
-        '  A payment page opened before 2030-01-31 22:00 UTC can still be paid with the discount.',
         '  If this is approved at or after 2030-01-31 22:00 UTC, the code never works.',
         '  No total limit.',
-        '  Each buyer email address can use it once; the buyer gives the email before the code is accepted.',
+        '  New checkouts with an email address are refused the code once 1 use with that address is recorded; the buyer gives the email before the code is accepted.',
         '  A refund does not give a use back.',
+        '  A payment page opened before 2030-01-31 22:00 UTC and before a limit is reached can still be paid with the discount.',
       ],
       rest: {},
     });
     expect(changeProposalCouponLines({ ...coupon, status: 'applied' })?.lines[0]).toBe('what the review stated:');
+  });
+
+  it('leaves the sales link out of where a subscription-only coupon works, and says renewals are not counted', () => {
+    const subscription = { ...coupon, effect: { ...coupon.effect, appliesTo: created('recurring'), recurringDuration: created('forever') } };
+    const lines = changeProposalCouponLines(subscription)?.lines ?? [];
+    expect(lines).toContain('  It works when a buyer enters it at checkout. It changes no listed price and is shown on no page by itself.');
+    expect(lines).toContain('  Renewals keep the discount and are not counted against the limits.');
+    expect(lines.join('\n')).not.toContain('sales link');
   });
 
   it('lists a stored effect it cannot read as stored, with no sentence, and has no coupon review for another operation', () => {
@@ -555,6 +563,8 @@ describe('changeProposalCouponLines', () => {
       rest: unreadable.effect,
     });
     expect(changeProposalCouponLines({ ...coupon, scopeProducts: undefined })?.lines).toEqual(['this item could not be read as a new coupon; its stored changes follow as they are']);
+    const offMinute = { ...coupon, effect: { ...coupon.effect, endsAt: created('2030-01-31T22:00:30.000Z') } };
+    expect(changeProposalCouponLines(offMinute)).toEqual({ lines: ['this item could not be read as a new coupon; its stored changes follow as they are'], rest: offMinute.effect });
     expect(changeProposalCouponLines({ ...coupon, operation: 'product.create' })).toBeNull();
   });
 });

@@ -4,6 +4,7 @@ import {
   changeProposalChangesCourseStructure,
   changeProposalCreatedKind,
   changeProposalReference,
+  couponReviewCode,
   courseReachKeptFields,
   isChangeProposalReference,
   parseProposalImagePath,
@@ -347,7 +348,7 @@ export const targetName = (target: TargetDisplay): string | null => {
   }
 };
 
-export type TargetFacts = Pick<ChangeProposalOwnerView, 'target' | 'targetLabel' | 'input' | 'appliedResourceId'> & Partial<Pick<ChangeProposalOwnerView, 'operation'>>;
+export type TargetFacts = Pick<ChangeProposalOwnerView, 'target' | 'targetLabel' | 'input' | 'appliedResourceId'> & Partial<Pick<ChangeProposalOwnerView, 'operation' | 'effect'>>;
 
 export const proposalTarget = (proposal: TargetFacts, references: GroupReferences = NO_REFERENCES): TargetDisplay => {
   const { id } = proposal.target;
@@ -360,6 +361,9 @@ export const proposalTarget = (proposal: TargetFacts, references: GroupReference
   const created = id === null && proposal.appliedResourceId !== null;
   if (created && proposal.operation !== undefined && changeProposalChangesCourseStructure({ operation: proposal.operation })) {
     return { kind: 'created', label: stringField(proposal.input, 'title') ?? stringField(proposal.input, 'name') };
+  }
+  if (created && proposal.operation === 'coupon.create') {
+    return { kind: 'created', label: proposal.effect === undefined ? null : couponReviewCode({ operation: proposal.operation, effect: proposal.effect }) };
   }
   if ((id !== null && !reference) || created) return { kind: 'gone' };
   return { kind: 'pending', label: itemLabel({ ...proposal, targetLabel: null }) };

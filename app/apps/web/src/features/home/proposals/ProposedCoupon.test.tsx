@@ -9,14 +9,16 @@ import { pl } from '../../../i18n/pl.js';
 import {
   amountCouponProposal,
   goneProductCouponProposal,
+  offMinuteCouponProposal,
   percentCouponProposal,
+  subscriptionCouponProposal,
   unreadableCouponProposal,
   windowCouponProposal,
 } from '../../../test/coupon-proposal-fixtures.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { languagePreference } from '../../../theme-mode.js';
 import { ApprovalSummary } from './ProposalApproval.js';
-import { ProposalFieldRows } from './ProposalChanges.js';
+import { ProposalFieldRows, TargetLine } from './ProposalChanges.js';
 
 const LANGUAGES = [['en', en.changeProposals], ['pl', pl.changeProposals]] as const;
 
@@ -58,8 +60,9 @@ describe('a proposed coupon on the card', () => {
     expect(kindsIn(container, 'proposal-coupon')).toEqual([
       'free-amount', 'free-shipped',
       'coupon-created', 'amount-off', 'products-total', 'purchase-kinds', 'subscription-invoices', 'subscription-created', 'scope-products', 'coupon-where', 'window',
-      'total-limit', 'buyer-limit', 'uses-kept',
+      'total-limit', 'buyer-limit', 'uses-kept', 'renewals-not-counted', 'page-opened',
     ]);
+    expect(sentence('page-opened')).toBe(en.changeProposals.couponPageOpenedLimit);
     expect(sentence('scope-products')).toBe('It works only on orders whose products are all among these 2 products (names as they are now): '
       + '“Glazed bowl” (id product-studio-bowl), “Glazed bowl” (id product-studio-mug).');
     expect(sentence('subscription-invoices')).toBe(en.changeProposals.couponEveryInvoice);
@@ -69,8 +72,10 @@ describe('a proposed coupon on the card', () => {
     expect(titles.map((element) => element.tagName)).toEqual(['BDI', 'BDI']);
   });
 
-  it('says a scope product that no longer exists is gone, by its id', () => {
+  it('says a scope product that no longer exists is gone, by its id, and that a page opened before the limit can still be paid', () => {
     renderCard(goneProductCouponProposal);
+    expect(sentence('page-opened')).toBe(en.changeProposals.couponPageOpenedLimit);
+    expect(screen.queryByTestId('proposal-coupon-never-works')).toBeNull();
     expect(sentence('scope-products')).toBe('It works only on orders whose products are all among these 2 products (names as they are now): '
       + '“Starter kit, renamed” (id product-acme-kit), a product that no longer exists (id product-acme-old).');
     expect(sentence('free-amount')).toMatch(/^An order whose products' total is €5\.00 or less is fully discounted/u);
@@ -80,9 +85,31 @@ describe('a proposed coupon on the card', () => {
     renderCard(windowCouponProposal, false);
     expect(normalized(screen.getByTestId('proposal-coupon').firstElementChild?.textContent ?? null)).toBe(en.changeProposals.courseReachStated);
     expect(sentence('window')).toMatch(/^New checkouts accept the code from .*08:00.*UTC.*, or from approval if that is later, until .*22:00.*UTC.*\.$/u);
-    expect(sentence('page-opened')).toMatch(/22:00.*UTC/u);
+    expect(sentence('page-opened')).toMatch(/^A payment page opened before .*22:00.*UTC.* and before a limit is reached can still be paid with the discount\.$/u);
     expect(sentence('never-works')).toMatch(/22:00.*UTC/u);
     expect(sentence('total-limit')).toBe(en.changeProposals.couponTotalLimit({ count: 22 }));
+  });
+
+  it.each(LANGUAGES)('names an applied coupon by its stored code as created, never as gone (%s)', (language, t) => {
+    languagePreference.save(language);
+    renderWithProviders(<LanguageProvider><TargetLine proposal={windowCouponProposal} /></LanguageProvider>);
+    expect(normalized(screen.getByTestId('proposal-target').textContent)).toBe(normalized(t.targetCreated({ kind: t.targetKind.coupon, name: 'AKADEMIA10' })));
+  });
+
+  it.each(LANGUAGES)('leaves the sales link out of a subscription-only coupon, on the card and in the confirmation (%s)', (language, t) => {
+    languagePreference.save(language);
+    renderCard(subscriptionCouponProposal);
+    expect(sentence('coupon-where')).toBe(t.couponWhereNoSalesLink);
+    expect(sentence('renewals-not-counted')).toBe(t.couponRenewalsNotCounted);
+    renderWithProviders(<LanguageProvider><ApprovalSummary proposal={subscriptionCouponProposal} /></LanguageProvider>);
+    expect(normalized(screen.getByTestId('proposal-approve-coupon-coupon-where').textContent)).toBe(t.couponWhereNoSalesLink);
+  });
+
+  it('lists the stored fields and no sentence when the stored end is off the whole minute', () => {
+    renderCard(offMinuteCouponProposal);
+    expect(screen.queryByTestId('proposal-coupon')).toBeNull();
+    expect(normalized(screen.getByTestId('proposal-structure-unreadable').textContent)).toBe(en.changeProposals.couponUnreadable);
+    expect(screen.getAllByTestId('proposal-stored-field').length).toBeGreaterThan(0);
   });
 
   it.each(LANGUAGES)('lists the stored fields and no sentence when the stored change cannot be read as a coupon (%s)', (language, t) => {

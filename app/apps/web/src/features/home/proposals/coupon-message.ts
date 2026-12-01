@@ -26,7 +26,7 @@ export const couponMessage = (t: Translations, format: CouponFormat, sentence: C
     case 'coupon-created':
       return { text: (code = '') => t.couponCreated({ code }), parts: [{ kind: 'code', value: sentence.code }] };
     case 'coupon-where':
-      return plain(t.couponWhere);
+      return plain(sentence.salesLink ? t.couponWhere : t.couponWhereNoSalesLink);
     case 'percent-off':
       return plain(t.couponPercentOff({ percent: sentence.percent }));
     case 'amount-off':
@@ -52,12 +52,17 @@ export const couponMessage = (t: Translations, format: CouponFormat, sentence: C
       return plain(sentence.count === null ? t.couponNoBuyerLimit : t.couponBuyerLimit({ count: sentence.count }));
     case 'uses-kept':
       return plain(t.couponUsesKept);
+    case 'renewals-not-counted':
+      return plain(t.couponRenewalsNotCounted);
     case 'window': {
       const { startsAt, endsAt } = sentence;
       return plain(t.couponWindow({ start: startsAt === null ? null : format.instant(startsAt), end: endsAt === null ? null : format.instant(endsAt) }));
     }
-    case 'page-opened':
-      return plain(t.couponPageOpened({ end: format.instant(sentence.endsAt) }));
+    case 'page-opened': {
+      if (sentence.endsAt === null) return plain(t.couponPageOpenedLimit);
+      const end = format.instant(sentence.endsAt);
+      return plain(sentence.limited ? t.couponPageOpenedEndAndLimit({ end }) : t.couponPageOpened({ end }));
+    }
     case 'never-works':
       return plain(t.couponNeverWorks({ end: format.instant(sentence.endsAt) }));
     case 'free-full':

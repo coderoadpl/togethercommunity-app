@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { couponReviewScopeProductIds, couponReviewSentences, isCouponWarning, type CouponReviewSentence } from './coupon-review.js';
+import { couponReviewCode, couponReviewScopeProductIds, couponReviewSentences, isCouponWarning, type CouponReviewSentence } from './coupon-review.js';
 import { calculateDiscount } from './coupon.js';
 
 interface Row {
@@ -46,7 +46,7 @@ describe('the sentences of a proposed coupon', () => {
       { kind: 'products-total' },
       { kind: 'purchase-kinds', appliesTo: 'one_time' },
       { kind: 'scope-all' },
-      { kind: 'coupon-where' },
+      { kind: 'coupon-where', salesLink: true },
       { kind: 'window', startsAt: null, endsAt: null },
       { kind: 'total-limit', count: null },
       { kind: 'buyer-limit', count: null },
@@ -69,14 +69,16 @@ describe('the sentences of a proposed coupon', () => {
       { kind: 'subscription-invoices', duration: 'forever' },
       { kind: 'subscription-created' },
       { kind: 'scope-products', products: [{ id: 'p-1', title: 'Course' }, { id: 'p-2', title: null }] },
-      { kind: 'coupon-where' },
+      { kind: 'coupon-where', salesLink: true },
       { kind: 'window', startsAt: '2030-01-01T00:00:00.000Z', endsAt: '2030-02-01T00:00:00.000Z' },
-      { kind: 'page-opened', endsAt: '2030-02-01T00:00:00.000Z' },
       { kind: 'never-works', endsAt: '2030-02-01T00:00:00.000Z' },
       { kind: 'total-limit', count: 10 },
       { kind: 'buyer-limit', count: 1 },
       { kind: 'uses-kept' },
+      { kind: 'renewals-not-counted' },
+      { kind: 'page-opened', endsAt: '2030-02-01T00:00:00.000Z', limited: true },
     ]);
+    expect(couponReviewCode(stored(row))).toBe('SAVE-50');
     expect(couponReviewScopeProductIds(stored(row))).toEqual(['p-1', 'p-2']);
   });
 
@@ -115,14 +117,38 @@ describe('the sentences of a proposed coupon', () => {
     expect(kinds({ ...PERCENT, ...change })?.filter((kind) => kind.startsWith('subscription'))).toEqual(expected);
   });
 
-  it('reads a start without an end and a single limit', () => {
+  it('reads a start without an end and a single limit, with one open-page sentence for the limit', () => {
     const sentences = couponReviewSentences(stored({ ...PERCENT, startsAt: '2030-01-01T00:00:00.000Z', maxRedemptionsPerMember: 2 }));
-    expect(sentences?.slice(-4)).toEqual([
+    expect(sentences?.slice(-5)).toEqual([
       { kind: 'window', startsAt: '2030-01-01T00:00:00.000Z', endsAt: null },
       { kind: 'total-limit', count: null },
       { kind: 'buyer-limit', count: 2 },
       { kind: 'uses-kept' },
+      { kind: 'page-opened', endsAt: null, limited: true },
     ]);
+  });
+
+  it.each([
+    ['an end and no limit', { endsAt: '2030-02-01T00:00:00.000Z' }, [{ kind: 'page-opened', endsAt: '2030-02-01T00:00:00.000Z', limited: false }]],
+    ['neither an end nor a limit', {}, []],
+  ])('states the open payment page once for %s', (_label, change, expected) => {
+    expect(couponReviewSentences(stored({ ...PERCENT, ...change }))?.filter((sentence) => sentence.kind === 'page-opened')).toEqual(expected);
+  });
+
+  it.each([
+    ['one-time', {}, true],
+    ['both kinds', { appliesTo: 'both' as const }, true],
+    ['subscriptions only', { appliesTo: 'recurring' as const }, false],
+  ])('names the sales link only when one-time purchases are eligible (%s)', (_label, change, salesLink) => {
+    expect(couponReviewSentences(stored({ ...PERCENT, ...change }))?.find((sentence) => sentence.kind === 'coupon-where')).toEqual({ kind: 'coupon-where', salesLink });
+  });
+
+  it.each([
+    ['forever with a limit', { appliesTo: 'recurring' as const, recurringDuration: 'forever' as const, maxRedemptions: 5 }, true],
+    ['forever without a limit', { appliesTo: 'recurring' as const, recurringDuration: 'forever' as const }, false],
+    ['first invoice with a limit', { appliesTo: 'both' as const, maxRedemptions: 5 }, false],
+  ])('says renewals are not counted only for %s', (_label, change, said) => {
+    expect(kinds({ ...PERCENT, ...change })?.includes('renewals-not-counted')).toBe(said);
   });
 
   it('shows hidden characters of the code, the ids and the titles', () => {
@@ -149,6 +175,7 @@ describe('the sentences of a proposed coupon', () => {
     ['a stored value that changed', stored(PERCENT, { codeFree: { before: false, after: true } })],
   ])('treats %s as unreadable', (_label, item) => {
     expect(couponReviewSentences(item, [])).toBeNull();
+    expect(couponReviewCode(item)).toBeNull();
   });
 
   it('treats a product scope as unreadable without the product names', () => {

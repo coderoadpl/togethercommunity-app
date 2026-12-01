@@ -66,3 +66,13 @@ export const goneProductCouponProposal = coupon('proposal-coupon-gone-product', 
   code: 'ACME-5', kind: 'amount', value: 500, currency: 'EUR', scope: { kind: 'products', productIds: ['product-acme-kit', 'product-acme-old'] },
   appliesTo: 'one_time', maxRedemptionsPerMember: 5,
 }, [{ id: 'product-acme-kit', title: 'Starter kit, renamed' }, { id: 'product-acme-old', title: null }]);
+
+export const subscriptionCouponProposal = coupon('proposal-coupon-subscription', {
+  code: 'STUDIO-SUB', kind: 'percent', value: 20, scope: { kind: 'all' }, appliesTo: 'recurring', recurringDuration: 'forever', maxRedemptions: 10,
+});
+
+export const offMinuteCouponProposal = {
+  ...percentCouponProposal,
+  id: 'proposal-coupon-off-minute',
+  effect: { ...percentCouponProposal.effect, endsAt: { before: null, after: '2030-01-31T22:00:30.000Z' } },
+};

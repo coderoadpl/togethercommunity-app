@@ -8,7 +8,7 @@ import { visibleUntrustedText } from './visible-text.js';
 
 export type CouponReviewSentence =
   | { kind: 'coupon-created'; code: string }
-  | { kind: 'coupon-where' }
+  | { kind: 'coupon-where'; salesLink: boolean }
   | { kind: 'percent-off'; percent: number }
   | { kind: 'amount-off'; amountMinor: number; currency: string }
   | { kind: 'products-total' }
@@ -20,9 +20,10 @@ export type CouponReviewSentence =
   | { kind: 'total-limit'; count: number | null }
   | { kind: 'buyer-limit'; count: number | null }
   | { kind: 'uses-kept' }
+  | { kind: 'renewals-not-counted' }
   | { kind: 'window'; startsAt: string | null; endsAt: string | null }
   | { kind: 'never-works'; endsAt: string }
-  | { kind: 'page-opened'; endsAt: string }
+  | { kind: 'page-opened'; endsAt: string | null; limited: boolean }
   | { kind: 'free-full' }
   | { kind: 'free-amount'; amountMinor: number; currency: string }
   | { kind: 'free-rounding'; threshold: number }
@@ -100,6 +101,11 @@ const couponCreateEffect = (item: StoredCoupon): CouponCreateEffect | null => {
   return parsed.success && fitsTogether(parsed.data) ? parsed.data : null;
 };
 
+export const couponReviewCode = (item: StoredCoupon): string | null => {
+  const code = couponCreateEffect(item)?.code.after;
+  return code === undefined ? null : visibleUntrustedText(code);
+};
+
 export const couponReviewScopeProductIds = (item: StoredCoupon): string[] => {
   const scope = couponCreateEffect(item)?.scope.after;
   return scope?.kind === 'products' ? [...scope.productIds].sort(codeUnitOrder) : [];
@@ -148,12 +154,16 @@ const scopeSentence = (effect: CouponCreateEffect, products: readonly CouponScop
   };
 };
 
-const windowSentences = (effect: CouponCreateEffect): CouponReviewSentence[] => {
-  const startsAt = effect.startsAt?.after ?? null;
-  const endsAt = effect.endsAt?.after ?? null;
+const isLimited = (effect: CouponCreateEffect): boolean => effect.maxRedemptions !== undefined || effect.maxRedemptionsPerMember !== undefined;
+
+const limitSentences = (effect: CouponCreateEffect): CouponReviewSentence[] => {
+  const limited = isLimited(effect);
+  const renewals = limited && effect.appliesTo.after !== 'one_time' && effect.recurringDuration.after === 'forever';
   return [
-    { kind: 'window', startsAt, endsAt },
-    ...(endsAt === null ? [] : [{ kind: 'page-opened' as const, endsAt }, { kind: 'never-works' as const, endsAt }]),
+    { kind: 'total-limit', count: effect.maxRedemptions?.after ?? null },
+    { kind: 'buyer-limit', count: effect.maxRedemptionsPerMember?.after ?? null },
+    ...(limited ? [{ kind: 'uses-kept' as const }] : []),
+    ...(renewals ? [{ kind: 'renewals-not-counted' as const }] : []),
   ];
 };
 
@@ -165,8 +175,9 @@ export const couponReviewSentences = (
   if (effect === null) return null;
   const scope = scopeSentence(effect, products);
   if (scope === null) return null;
-  const total = effect.maxRedemptions?.after ?? null;
-  const perBuyer = effect.maxRedemptionsPerMember?.after ?? null;
+  const startsAt = effect.startsAt?.after ?? null;
+  const endsAt = effect.endsAt?.after ?? null;
+  const limited = isLimited(effect);
   return [
     { kind: 'coupon-created', code: visibleUntrustedText(effect.code.after) },
     discountSentence(effect),
@@ -175,10 +186,10 @@ export const couponReviewSentences = (
     { kind: 'purchase-kinds', appliesTo: effect.appliesTo.after },
     ...subscriptionSentences(effect),
     scope,
-    { kind: 'coupon-where' },
-    ...windowSentences(effect),
-    { kind: 'total-limit', count: total },
-    { kind: 'buyer-limit', count: perBuyer },
-    ...(total === null && perBuyer === null ? [] : [{ kind: 'uses-kept' as const }]),
+    { kind: 'coupon-where', salesLink: effect.appliesTo.after !== 'recurring' },
+    { kind: 'window', startsAt, endsAt },
+    ...(endsAt === null ? [] : [{ kind: 'never-works' as const, endsAt }]),
+    ...limitSentences(effect),
+    ...(endsAt === null && !limited ? [] : [{ kind: 'page-opened' as const, endsAt, limited }]),
   ];
 };

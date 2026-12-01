@@ -1168,9 +1168,10 @@ export const pl: Messages = {
     courseRenameUnreadableEmpty: 'Tej zmiany nie da się odczytać jako zmiany nazwy lekcji ani modułu, a nie zapisano dla niej żadnego pola.',
     couponCreated: ({ code }) => format('Zatwierdzenie tworzy kod kuponu „{code}”. Osoba kupująca może go wpisać małymi lub wielkimi literami.', { code }),
     couponWhere: 'Kod działa, gdy osoba kupująca wpisze go przy zakupie albo otworzy link sprzedażowy, który go zawiera. Nie zmienia żadnej ceny w ofercie i sam nie pojawia się na żadnej stronie.',
+    couponWhereNoSalesLink: 'Kod działa, gdy osoba kupująca wpisze go przy zakupie. Nie zmienia żadnej ceny w ofercie i sam nie pojawia się na żadnej stronie.',
     couponPercentOff: ({ percent }) => format('Rabat wynosi {percent}% sumy produktów, zaokrąglony do najmniejszej jednostki waluty; jeśli po zaokrągleniu wynosi zero, kod nie zostaje przyjęty.', { percent }),
     couponAmountOff: ({ amount, currency }) => format('Rabat wynosi {amount}, a gdy suma produktów jest niższa – tyle, ile ta suma; działa tylko przy cenach w {currency}.', { amount, currency }),
-    couponProductsTotal: 'Suma produktów to cena każdego produktu razy liczba sztuk, bez kosztu wysyłki.',
+    couponProductsTotal: 'Suma produktów to cena każdego produktu z podatkiem razy liczba sztuk, bez kosztu wysyłki.',
     couponOneTimeOnly: 'Dotyczy tylko zakupów jednorazowych.',
     couponSubscriptionsOnly: 'Dotyczy tylko subskrypcji.',
     couponBothPurchaseKinds: 'Dotyczy zakupów jednorazowych i subskrypcji.',
@@ -1187,11 +1188,10 @@ export const pl: Messages = {
     couponScopeProductGone: ({ id }) => format('produkt, którego już nie ma (id {id})', { id }),
     couponTotalLimit: ({ count }) => format('Gdy liczba zapisanych użyć osiągnie {count}, nowe zamówienia nie przyjmą już kodu.', { count }),
     couponNoTotalLimit: 'Bez limitu łącznego.',
-    couponBuyerLimit: ({ count }) => format('Jeden adres e-mail osoby kupującej może użyć kodu {count} {times}; e-mail podaje się, zanim kod zostanie przyjęty.', {
-      count, times: plural(count, 'raz', 'razy', 'razy'),
-    }),
+    couponBuyerLimit: ({ count }) => format('Gdy liczba zapisanych użyć z jednego adresu e-mail osiągnie {count}, nowe zamówienia z tego adresu nie przyjmą już kodu; e-mail podaje się, zanim kod zostanie przyjęty.', { count }),
     couponNoBuyerLimit: 'Bez limitu na osobę kupującą.',
     couponUsesKept: 'Zwrot pieniędzy nie przywraca użycia.',
+    couponRenewalsNotCounted: 'Odnowienia subskrypcji zachowują rabat i nie liczą się do limitów.',
     couponWindow: ({ start, end }) => {
       if (start === null) return end === null ? 'Nowe zamówienia przyjmują kod od zatwierdzenia, bez daty końca.' : format('Nowe zamówienia przyjmują kod od zatwierdzenia do {end}.', { end });
       return end === null
@@ -1199,6 +1199,8 @@ export const pl: Messages = {
         : format('Nowe zamówienia przyjmują kod od {start} (albo od zatwierdzenia, jeśli nastąpi później) do {end}.', { start, end });
     },
     couponPageOpened: ({ end }) => format('Stronę płatności otwartą przed {end} można jeszcze opłacić z rabatem.', { end }),
+    couponPageOpenedLimit: 'Stronę płatności otwartą przed osiągnięciem limitu można jeszcze opłacić z rabatem.',
+    couponPageOpenedEndAndLimit: ({ end }) => format('Stronę płatności otwartą przed {end} i przed osiągnięciem limitu można jeszcze opłacić z rabatem.', { end }),
     couponNeverWorks: ({ end }) => format('Jeśli zmiana zostanie zatwierdzona {end} lub później, kod nigdy nie zadziała.', { end }),
     couponFreeFull: 'Przy rabacie 100% zamówienie jednorazowe bez wysyłki, które spełnia pozostałe warunki, można złożyć bez płacenia.',
     couponFreeAmount: ({ amount }) => format('Zamówienie, w którym suma produktów wynosi {amount} lub mniej, dostaje pełny rabat: zamówienie jednorazowe bez wysyłki, które spełnia pozostałe warunki, można wtedy złożyć bez płacenia.', { amount }),

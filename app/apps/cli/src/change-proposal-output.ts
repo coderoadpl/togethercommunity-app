@@ -484,13 +484,15 @@ export const couponSentenceText = (sentence: CouponReviewSentence): string => {
     case 'coupon-created':
       return `Approving creates the coupon code ${quoted(sentence.code)}. Buyers can type it in any letter case.`;
     case 'coupon-where':
-      return 'It works when a buyer enters it at checkout or opens a sales link that carries it. It changes no listed price and is shown on no page by itself.';
+      return sentence.salesLink
+        ? 'It works when a buyer enters it at checkout or opens a sales link that carries it. It changes no listed price and is shown on no page by itself.'
+        : 'It works when a buyer enters it at checkout. It changes no listed price and is shown on no page by itself.';
     case 'percent-off':
       return `The discount is ${String(sentence.percent)}% of the products' total, rounded to the smallest currency unit; the code is not applied when the discount rounds to zero.`;
     case 'amount-off':
       return `The discount is ${formatMinorUnits(sentence.amountMinor, sentence.currency)}, or the products' total when that is lower; it applies only to prices in ${sentence.currency}.`;
     case 'products-total':
-      return "The products' total is each product's price times its quantity, before shipping.";
+      return "The products' total is each product's price with tax times its quantity, before shipping.";
     case 'purchase-kinds':
       return { one_time: 'It applies to one-time purchases only.', recurring: 'It applies to subscriptions only.', both: 'It applies to one-time purchases and to subscriptions.' }[sentence.appliesTo];
     case 'subscription-invoices':
@@ -512,13 +514,20 @@ export const couponSentenceText = (sentence: CouponReviewSentence): string => {
     case 'buyer-limit':
       return sentence.count === null
         ? 'No limit per buyer.'
-        : `Each buyer email address can use it ${sentence.count === 1 ? 'once' : `${String(sentence.count)} times`}; the buyer gives the email before the code is accepted.`;
+        : sentence.count === 1
+          ? 'New checkouts with an email address are refused the code once 1 use with that address is recorded; the buyer gives the email before the code is accepted.'
+          : `New checkouts with an email address are refused the code once ${String(sentence.count)} uses with that address are recorded; the buyer gives the email before the code is accepted.`;
     case 'uses-kept':
       return 'A refund does not give a use back.';
+    case 'renewals-not-counted':
+      return 'Renewals keep the discount and are not counted against the limits.';
     case 'window':
       return couponWindowText(sentence.startsAt, sentence.endsAt);
     case 'page-opened':
-      return `A payment page opened before ${couponInstantText(sentence.endsAt)} can still be paid with the discount.`;
+      if (sentence.endsAt === null) return 'A payment page opened before a limit is reached can still be paid with the discount.';
+      return sentence.limited
+        ? `A payment page opened before ${couponInstantText(sentence.endsAt)} and before a limit is reached can still be paid with the discount.`
+        : `A payment page opened before ${couponInstantText(sentence.endsAt)} can still be paid with the discount.`;
     case 'never-works':
       return `If this is approved at or after ${couponInstantText(sentence.endsAt)}, the code never works.`;
     case 'free-full':

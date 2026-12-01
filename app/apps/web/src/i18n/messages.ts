@@ -918,6 +918,7 @@ export interface Messages {
     courseRenameUnreadableEmpty: string;
     couponCreated: (params: { code: string }) => string;
     couponWhere: string;
+    couponWhereNoSalesLink: string;
     couponPercentOff: (params: { percent: number }) => string;
     couponAmountOff: (params: { amount: string; currency: string }) => string;
     couponProductsTotal: string;
@@ -936,8 +937,11 @@ export interface Messages {
     couponBuyerLimit: (params: { count: number }) => string;
     couponNoBuyerLimit: string;
     couponUsesKept: string;
+    couponRenewalsNotCounted: string;
     couponWindow: (params: { start: string | null; end: string | null }) => string;
     couponPageOpened: (params: { end: string }) => string;
+    couponPageOpenedLimit: string;
+    couponPageOpenedEndAndLimit: (params: { end: string }) => string;
     couponNeverWorks: (params: { end: string }) => string;
     couponFreeFull: string;
     couponFreeAmount: (params: { amount: string }) => string;

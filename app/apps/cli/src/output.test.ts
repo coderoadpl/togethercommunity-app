@@ -53,11 +53,11 @@ describe('emit — human mode', () => {
     ]);
   });
 
-  it('cuts each refused name to its first 64 characters before it is made terminal-safe', () => {
-    const long = `x-${'a'.repeat(4_998)}`;
+  it('cuts each refused name to its first 64 code points before it is made terminal-safe', () => {
+    const long = `x-${'a'.repeat(61)}\u{1F600}\u{1F601}${'a'.repeat(4_933)}`;
     emitResult(err({ code: 'validation', message: 'Block 1: the HTML holds an attribute that is not allowed', details: { changeProposalRefusal: 'html_attribute_not_allowed', refusedElement: long, refusedAttribute: `${'\u202e'.repeat(70)}` } }), false, () => 'unused');
     expect(stderr).toEqual([
-      `error(validation): Block 1: the HTML holds an attribute that is not allowed (attribute ${'\\u202e'.repeat(64)} on <x-${'a'.repeat(62)}>)`,
+      `error(validation): Block 1: the HTML holds an attribute that is not allowed (attribute ${'\\u202e'.repeat(64)} on <x-${'a'.repeat(61)}\u{1F600}>)`,
     ]);
   });
 

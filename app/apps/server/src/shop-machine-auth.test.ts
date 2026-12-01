@@ -308,14 +308,12 @@ describe('shop management key authentication over HTTP', () => {
   it('refuses a direct-mode key on every course write route, which no direct-mode key can hold the scope of, adding no request history event', async () => {
     const events = async () => (await database.db.select().from(shopManagementKeyEvents)).length;
     const before = await events();
-    for (const path of [
-      SHOP_COURSE_ROUTES.createCourse.path, SHOP_COURSE_ROUTES.renameCourse.path.replace(':id', 'course-1'),
-      SHOP_COURSE_ROUTES.updateCourse.path.replace(':id', 'course-1'), SHOP_COURSE_ROUTES.archiveCourse.path.replace(':id', 'course-1'),
-      SHOP_COURSE_ROUTES.restoreCourse.path.replace(':id', 'course-1'), SHOP_COURSE_ROUTES.createLesson.path, SHOP_COURSE_ROUTES.createModule.path,
-      SHOP_COURSE_ROUTES.setLessonContent.path.replace(':id', 'lesson-1'),
-    ]) {
+    const writeRoutes = Object.values(SHOP_COURSE_ROUTES).filter((route) => route.scope === 'shop:courses:write');
+    expect(writeRoutes).toHaveLength(10);
+    for (const { method, path: template } of writeRoutes) {
+      const path = template.replace(':id', 'course-1');
       const response = await realApp.request(`${baseUrl}${path}`, {
-        method: 'POST', headers: { host: acmeHost, 'x-api-key': 'shop-all-secret', 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Taken' }),
+        method, headers: { host: acmeHost, 'x-api-key': 'shop-all-secret', 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Taken' }),
       });
       expect(response.status, path).toBe(403);
       expect(await errorOf(response)).toEqual({ code: 'forbidden', message: 'shop:courses:write is not permitted' });

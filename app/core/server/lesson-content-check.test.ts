@@ -82,10 +82,11 @@ describe('htmlBlockProblem', () => {
     expect(htmlBlockProblem(hrefIn(entry.address))).toEqual(refusal === undefined ? null : { message: refusal });
   });
 
-  it('cuts a refused element name and attribute name to their first 64 characters', () => {
-    const name = `x-${'a'.repeat(4_998)}`;
-    expect(htmlBlockProblem(`<p><${name}>a</${name}></p>`)).toEqual(element(name.slice(0, 64)));
-    expect(htmlBlockProblem(`<p ${name}="1">a</p>`)).toEqual(attribute(name.slice(0, 64), 'p'));
+  it('cuts a refused element name and attribute name to their first 64 code points', () => {
+    const name = `x-${'a'.repeat(61)}\u{1F600}\u{1F601}${'a'.repeat(4_933)}`;
+    const kept = `x-${'a'.repeat(61)}\u{1F600}`;
+    expect(htmlBlockProblem(`<p><${name}>a</${name}></p>`)).toEqual(element(kept));
+    expect(htmlBlockProblem(`<p ${name}="1">a</p>`)).toEqual(attribute(kept, 'p'));
   });
 
   it('accepts elements nested 32 deep and refuses 33 with a sentence naming the limit', () => {

@@ -614,6 +614,14 @@ describe('a coupon archive in the owner CLI', () => {
       '  A checkout that already accepted the code can still be paid at the discounted price.',
       '  An archived coupon cannot be made active again, and its code stays taken: no new coupon of this workspace can use it.',
     ]);
+    const firstInvoice = { ...archive, effect: { ...archive.effect, appliesTo: kept('recurring'), recurringDuration: kept('first_invoice') } };
+    expect(changeProposalCouponLines(firstInvoice)?.lines).toEqual([
+      'once you approve:',
+      '  Approving archives the coupon with the code "STUDIO[U+001B][2J": new checkouts no longer accept it.',
+      '  A checkout that already accepted the code can still be paid at the discounted price.',
+      '  A subscription checkout whose first invoice the discount makes free is refused if it completes after the approval: no order and no access, although the payment provider has already started the subscription.',
+      '  An archived coupon cannot be made active again, and its code stays taken: no new coupon of this workspace can use it.',
+    ]);
     expect(changeProposalCouponLines({ ...archive, status: 'stale' })?.lines[0]).toBe('what the review stated:');
   });
 

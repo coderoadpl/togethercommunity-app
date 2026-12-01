@@ -2735,6 +2735,13 @@ key, and no target label; and that its projection into the owner view shows
 the archive as pending beside a coupon creation, with its stored input and
 change and without a target label ([Rolling back](change-proposals.md#rolling-back) lists what the
 test copies and the query that counts the pending coupon archive proposals).
+The parts of the files the copies come from are unchanged in `c5146ec1`, which
+holds `cae873d9` merged with later changes of `staging` and of the earlier
+steps of the stack; two of those files change elsewhere in it, the sales link
+snapshot of the operation registry module gaining the variant fields of a sales
+link and the ports module gaining the ports of the
+[purchase-smoke purpose](#purchase-smoke-purpose), send ownership and the
+erased-address backfill, which the copies leave out.
 
 A retreat from the lesson and module proposals to `bdb6f525`, the release
 before them, needs no data step. Migration `0183_change_proposal_structure_targets`, which lets the

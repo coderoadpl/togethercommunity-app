@@ -4223,6 +4223,29 @@ describe('owner review of a lesson content change', () => {
     expect(group.join('\n')).not.toContain('once you approve:');
   });
 
+  it('prints the text of a new HTML block above its source alone and in a group, and keeps the JSON output as stored', async () => {
+    const html = { type: 'html', html: '<p>Read <a href="https://studio.example/notes">the notes</a>.</p>' };
+    const withHtml = { ...content, input: { ...content.input, contents: [html] }, effect: { ...content.effect, contents: { before: [], after: [html] } } };
+    const block = [
+      '  1. New: text (HTML)',
+      '     Text of this block without its markup. What is saved is the source below.',
+      '     : Read the notes[1].',
+      '     | <p>Read <a href="https://studio.example/notes">the notes</a>.</p>',
+      '     addresses its links lead to:',
+      '       [1] "https://studio.example/notes" (site studio.example)',
+    ];
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: withHtml }));
+    const shown = await printed('proposals', 'show', 'proposal-4');
+    expect(shown.slice(shown.indexOf(block[0] ?? ''), shown.indexOf('history:'))).toEqual(block);
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [groupItem(4, { ...withHtml, groupId: 'group-1', groupTitle: 'Spring launch', groupPosition: 4 })]) }));
+    const group = await printed('proposals', 'group', 'show', 'group-1');
+    expect(group.slice(group.indexOf(`  ${block[0] ?? ''}`), group.indexOf(`  ${block[0] ?? ''}`) + block.length)).toEqual(block.map((line) => `  ${line}`));
+    logSpy.mockClear();
+    await run('--json', 'proposals', 'show', 'proposal-4');
+    expect(soleJson()).toMatchObject({ ok: true, data: { proposal: { input: withHtml.input, effect: withHtml.effect } } });
+    expect(String(logSpy.mock.calls[0]?.[0])).not.toContain('Text of this block');
+  });
+
   it.each([
     ['a target that names another lesson', { kind: 'lesson', id: 'lesson-glaze' }, 'lesson.update-content (cannot be read by this version)\tlesson:lesson-glaze'],
     ['a target of another kind', { kind: 'module', id: 'lesson-clay\u200B' }, 'lesson.update-content (cannot be applied by this version)\tmodule:lesson-clay[U+200B]'],

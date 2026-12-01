@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { ChangeProposal, CourseReachSentence, CourseStructureSentence } from '#core/domain/index.js';
+import { visibleUntrustedText, type ChangeProposal, type CourseReachSentence, type CourseStructureSentence } from '#core/domain/index.js';
+import { LESSON_HTML_TEXT_CASES } from '#core/domain/lesson-html-text-cases.js';
 
 import {
   changeProposalAppliedLine,
@@ -18,6 +19,7 @@ import {
   courseStructureSentenceText,
   effectOutsideSenderReview,
 } from './change-proposal-output.js';
+import { terminalSafeText } from './output.js';
 
 describe('changeProposalAppliedLine', () => {
   it.each([
@@ -563,31 +565,34 @@ describe('changeProposalLessonContentLines', () => {
     ]);
   });
 
-  it('prints new source line by line with the addresses of its links', () => {
-    expect(lines.slice(10, 15)).toEqual([
+  it('prints the text of a new HTML block, then its source line by line, then the numbered addresses of its links', () => {
+    expect(lines.slice(10, 18)).toEqual([
       '  1. New: text (HTML)',
+      '     Text of this block without its markup. What is saved is the source below.',
+      '     : Wedging',
+      '     : Read the notes[1].',
       '     | <h2>Wedging</h2>',
       '     | <p>Read <a href="https://studio.example/wedging?step=1&amp;lang=en">the notes</a>.</p>',
       '     addresses its links lead to:',
-      '       "https://studio.example/wedging?step=1&lang=en" (site studio.example)',
+      '       [1] "https://studio.example/wedging?step=1&lang=en" (site studio.example)',
     ]);
   });
 
   it('prints a kept block by its position, kind and name, never its text', () => {
-    expect(lines[15]).toBe('  2. Kept: block 1 of the current content (video): "studio/clay.mp4"');
-    expect(lines[22]).toBe('  5. Kept: block 3 of the current content (PDF): "Glaze chart"');
+    expect(lines[18]).toBe('  2. Kept: block 1 of the current content (video): "studio/clay.mp4"');
+    expect(lines[25]).toBe('  5. Kept: block 3 of the current content (PDF): "Glaze chart"');
   });
 
   it('prints a new link with its address and description', () => {
-    expect(lines.slice(16, 19)).toEqual(['  3. New: link', '     "https://studio.example/kiln" (site studio.example)', '     description: "Kiln schedule"']);
+    expect(lines.slice(19, 22)).toEqual(['  3. New: link', '     "https://studio.example/kiln" (site studio.example)', '     description: "Kiln schedule"']);
   });
 
   it('prints a new embed at its stored address and says it is stored as collapsed', () => {
-    expect(lines.slice(19, 22)).toEqual(['  4. New: embedded video', '     "https://www.youtube-nocookie.com/embed/abc123DEF45" (site www.youtube-nocookie.com)', '     stored as collapsed']);
+    expect(lines.slice(22, 25)).toEqual(['  4. New: embedded video', '     "https://www.youtube-nocookie.com/embed/abc123DEF45" (site www.youtube-nocookie.com)', '     stored as collapsed']);
   });
 
   it('lists the left-out blocks under their header, with no text of a left-out text block', () => {
-    expect(lines.slice(23)).toEqual([
+    expect(lines.slice(26)).toEqual([
       '  These blocks of the current content are not in the new content and will be removed:',
       '    block 2 (text (HTML))',
       '    block 4 (link): "https://studio.example/old-kiln"',
@@ -633,9 +638,52 @@ describe('changeProposalLessonContentLines', () => {
     const html = '<p>a\u001b[2Jb</p>';
     const link = { type: 'link', url: 'https://studio.example/kiln', description: 'Kiln\u001b[31m' };
     const escaped = changeProposalLessonContentLines(content([{ type: 'html', html }, link], [{ type: 'html', html }, link], []))?.lines ?? [];
+    expect(escaped).toContain('     The text view is not available for this block. Read the source below.');
     expect(escaped).toContain('     | <p>a[U+001B][2Jb</p>');
     expect(escaped).toContain('     description: "Kiln[U+001B][31m"');
     expect(escaped.join('')).not.toContain('\u001b');
+  });
+
+  describe('the text view of a new HTML block, case by case from the table the panel shares', () => {
+    const TABLE = LESSON_HTML_TEXT_CASES.filter(({ html }) => html !== '');
+    const MARKERS = { 'horizontal-rule': 'horizontal line' } as const;
+    const blocks = TABLE.map(({ html }) => ({ type: 'html', html }));
+    const tableLines = changeProposalLessonContentLines(content(blocks, blocks, []))?.lines ?? [];
+    const entries = tableLines.reduce<string[][]>((found, line) => {
+      if (/^ {2}\d+\. New: /u.test(line)) found.push([]);
+      found.at(-1)?.push(line);
+      return found;
+    }, []);
+
+    it('gives every case its own entry', () => {
+      expect(entries).toHaveLength(TABLE.length);
+    });
+
+    it.each(TABLE.map((entry, index) => [entry.label, entry, index] as const))('%s', (_label, { html, lines: expected, addresses }, index) => {
+      const entry = entries[index] ?? [];
+      const source = html.split('\n').map((line) => `     | ${terminalSafeText(visibleUntrustedText(line))}`);
+      const text = expected === null
+        ? ['     The text view is not available for this block. Read the source below.']
+        : [
+          '     Text of this block without its markup. What is saved is the source below.',
+          ...(expected(MARKERS).length === 0 ? ['     This block shows no text.'] : expected(MARKERS).map((line) => `     : ${terminalSafeText(visibleUntrustedText(line))}`)),
+        ];
+      const head = [`  ${String(index + 1)}. New: text (HTML)`, ...text, ...source];
+      if (expected === null) {
+        expect(entry.slice(0, head.length)).toEqual(head);
+        expect(entry.slice(head.length).filter((line) => /^ {7}\[\d+\] /u.test(line))).toEqual([]);
+        return;
+      }
+      const listed = addresses.map((address, at) => `       [${String(at + 1)}] "${terminalSafeText(address).replaceAll('"', '\\"')}" (site ${new URL(address).hostname})`);
+      expect(entry).toEqual([...head, ...(listed.length === 0 ? [] : ['     addresses its links lead to:', ...listed])]);
+    });
+
+    it('prints a tab of preformatted text and a label shape of the text as visible text, never as the raw character', () => {
+      const all = entries.flat().join('\n');
+      expect(all).toContain('     : [U+0009]open');
+      expect(all).toContain('     : [U+005B]U+41]');
+      expect(all).not.toContain('\t');
+    });
   });
 });
 

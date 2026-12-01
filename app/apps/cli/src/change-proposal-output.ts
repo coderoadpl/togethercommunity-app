@@ -12,6 +12,9 @@ import {
   formatMinorUnits,
   isCouponWarning,
   lessonContentReview,
+  lessonHtmlAddressMark,
+  lessonHtmlAddressNumber,
+  lessonHtmlTextLine,
   courseReachKeptFields,
   courseReachSentences,
   changeProposalCreatedProductAccess,
@@ -39,6 +42,8 @@ import {
   type LessonBlockKind,
   type LessonContentEntryView,
   type LessonContentSentence,
+  type LessonHtmlTextLine,
+  type LessonHtmlTextMarkerWords,
   type StoredLessonBlockView,
   type RegisteredChangeProposalOperation,
   type ShipxSenderField,
@@ -670,15 +675,31 @@ const BLOCK_KIND_TEXT: Readonly<Record<LessonBlockKind, string>> = { html: 'text
 const storedBlockText = (block: StoredLessonBlockView): string =>
   `(${BLOCK_KIND_TEXT[block.kind]})${block.detail === null ? '' : `: ${quoted(block.detail)}`}`;
 
+const LESSON_HTML_TEXT_INTRO = 'Text of this block without its markup. What is saved is the source below.';
+const LESSON_HTML_TEXT_UNAVAILABLE = 'The text view is not available for this block. Read the source below.';
+const LESSON_HTML_TEXT_EMPTY = 'This block shows no text.';
+const LESSON_HTML_TEXT_MARKERS: LessonHtmlTextMarkerWords = { 'horizontal-rule': 'horizontal line' };
+
+const lessonHtmlTextLineText = (line: LessonHtmlTextLine): string =>
+  terminalSafeText(visibleUntrustedText(lessonHtmlTextLine(line, LESSON_HTML_TEXT_MARKERS)));
+
+const htmlTextLines = (text: readonly LessonHtmlTextLine[] | null): string[] => {
+  if (text === null) return [`     ${LESSON_HTML_TEXT_UNAVAILABLE}`];
+  if (text.length === 0) return [`     ${LESSON_HTML_TEXT_INTRO}`, `     ${LESSON_HTML_TEXT_EMPTY}`];
+  return [`     ${LESSON_HTML_TEXT_INTRO}`, ...text.map((line) => `     : ${lessonHtmlTextLineText(line)}`)];
+};
+
 const lessonContentEntryLines = (entry: LessonContentEntryView, position: number): string[] => {
   if (entry.kept) return [`  ${String(position)}. Kept: block ${String(entry.position)} of the current content ${storedBlockText(entry)}`];
   const { block } = entry;
   const head = `  ${String(position)}. New: ${BLOCK_KIND_TEXT[block.kind]}`;
   if (block.kind === 'html') {
+    const mark = (index: number): string => (block.text === null ? '' : `${lessonHtmlAddressMark(lessonHtmlAddressNumber(index))} `);
     return [
       head,
+      ...htmlTextLines(block.text),
       ...block.lines.map((line) => `     | ${terminalSafeText(line)}`),
-      ...(block.hrefs.length === 0 ? [] : ['     addresses its links lead to:', ...block.hrefs.map((href) => `       ${addressText(href)}`)]),
+      ...(block.hrefs.length === 0 ? [] : ['     addresses its links lead to:', ...block.hrefs.map((href, index) => `       ${mark(index)}${addressText(href)}`)]),
     ];
   }
   return [

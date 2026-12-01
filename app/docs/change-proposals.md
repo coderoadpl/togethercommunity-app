@@ -4551,16 +4551,18 @@ or when the archive write changes no row.
 
 **After the approval.** A checkout that starts afterwards no longer accepts
 the code. When the payment of a checkout that accepted the code earlier is
-recorded, the coupon is checked again before the use is claimed:
+recorded, the coupon is checked again before the use is claimed. When that
+check finds the coupon archived:
 
 - a paid order is recorded with the discount the payment provider applied,
   and no use is recorded;
 - an order the discount makes free is refused: no order and no access are
   recorded, and for a subscription whose first invoice the discount makes
-  free, no local subscription either;
-- the check runs before the claim takes the coupon's lock, so a payment whose
-  check passed before the approval committed is recorded with its use, also
-  when the approval takes the coupon first; the coupon stays archived.
+  free, no local subscription either.
+
+The check runs before the claim takes the coupon's lock, so a payment whose
+check passed before the approval committed is recorded with its use, also
+when the approval takes the coupon first; the coupon stays archived.
 
 A subscription that already has the discount on every invoice keeps it: each
 renewal order names the coupon and carries its discount. A renewal is never
@@ -4616,12 +4618,14 @@ approval confirmation. In English they read:
   no new coupon of this workspace can use it."
 
 When the stored effect can be read, the target line names the coupon by the
-code it records, its spaces kept, and by its id, in the panel and in the CLI.
-The sentences rest on the stored effect. A stored effect the review cannot
-read as a coupon archive shows "This change could not be read as a coupon archive, so its fields are
-listed below as they were stored." with the stored fields in the panel, also
-in the approval confirmation, and `this item could not be read as a coupon
-archive; its stored changes follow as they are` in the CLI.
+code it records and by its id, in the panel and in the CLI; the panel keeps
+the spaces of the code as stored. The sentences rest on the stored effect. A
+stored effect the review cannot read as a coupon archive shows "This change
+could not be read as a coupon archive, so its fields are listed below as they
+were stored." with the stored fields in the panel, also in the approval
+confirmation, and `this item could not be read as a coupon archive; its
+stored changes follow as they are` in the CLI, where the target line then
+names the coupon by its id alone.
 
 ## Not yet available
 

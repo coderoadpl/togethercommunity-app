@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { visibleUntrustedText } from './visible-text.js';
+import { isLabelledCharacterAt, visibleUntrustedText } from './visible-text.js';
 
 describe('visibleUntrustedText', () => {
   it('prints a stored control character and the literal text of its label differently', () => {
@@ -39,6 +39,16 @@ describe('visibleUntrustedText', () => {
     ['a supplementary character', 'Clay \u{1f3fa}'],
   ])('prints %s unchanged', (_label, text) => {
     expect(visibleUntrustedText(text)).toBe(text);
+  });
+
+  it.each([
+    ['a joiner inside an emoji sequence', '\u{1f469}\u{1f3fd}\u200D\u{1f4bb}', 4, false],
+    ['a joiner between letters', 'a\u200Db', 1, true],
+    ['a bracket opening a label shape', 'a[U+0041]', 1, true],
+    ['a bracket of plain text', 'a[1]', 1, false],
+    ['a supplementary pictograph', '\u{1f3fa}', 0, false],
+  ])('tells whether %s is labelled', (_label, text, index, labelled) => {
+    expect(isLabelledCharacterAt(text, index)).toBe(labelled);
   });
 
   it('reads a long run of modifiers and joiners to the same result as a short one', () => {

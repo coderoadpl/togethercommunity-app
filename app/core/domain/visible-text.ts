@@ -28,20 +28,41 @@ const nextCodePoint = (text: string, index: number): string => {
   return code === undefined ? '' : String.fromCodePoint(code);
 };
 
+const previousCodePointStart = (text: string, end: number): number => {
+  const low = text.charCodeAt(end - 1);
+  const high = text.charCodeAt(end - 2);
+  const pair = end >= 2 && low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff;
+  return pair ? end - 2 : end - 1;
+};
+
+const followsPictograph = (text: string, index: number): boolean => {
+  let end = index;
+  while (end > 0) {
+    const start = previousCodePointStart(text, end);
+    const character = text.slice(start, end);
+    if (PICTOGRAPH.test(character)) return true;
+    if (!PICTOGRAPH_MODIFIER.test(character)) return false;
+    end = start;
+  }
+  return false;
+};
+
+export const isLabelledCharacterAt = (text: string, index: number): boolean => {
+  const character = nextCodePoint(text, index);
+  const next = index + character.length;
+  return HIDDEN_CHARACTER.test(character)
+    || isLoneSurrogate(character)
+    || (character === '[' && opensLabelShape(text, next))
+    || (character === JOINER && !(PICTOGRAPH.test(nextCodePoint(text, next)) && followsPictograph(text, index)));
+};
+
 // A stored literal such as "[U+000A]" must not read as a stored line break.
 export const visibleUntrustedText = (text: string): string => {
   const shown: string[] = [];
   let index = 0;
-  let afterPictograph = false;
   for (const character of text) {
-    const next = index + character.length;
-    const hidden = HIDDEN_CHARACTER.test(character)
-      || isLoneSurrogate(character)
-      || (character === '[' && opensLabelShape(text, next))
-      || (character === JOINER && !(afterPictograph && PICTOGRAPH.test(nextCodePoint(text, next))));
-    shown.push(hidden ? codePointLabel(character) : character);
-    afterPictograph = PICTOGRAPH.test(character) || (afterPictograph && PICTOGRAPH_MODIFIER.test(character));
-    index = next;
+    shown.push(isLabelledCharacterAt(text, index) ? codePointLabel(character) : character);
+    index += character.length;
   }
   return shown.join('');
 };

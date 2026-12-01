@@ -920,6 +920,7 @@ export interface Messages {
     courseRenameUnreadableEmpty: string;
     approveCourseStructure: string;
     approveCourseRenameUnreadable: string;
+    approveGroupCourseRenameUnreadable: (params: { count: number }) => string;
     approveConfirm: string;
     rejectTitle: string;
     rejectGroupTitle: string;

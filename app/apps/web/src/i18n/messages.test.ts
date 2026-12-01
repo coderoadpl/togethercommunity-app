@@ -370,6 +370,7 @@ describe('i18n dictionaries', () => {
       t.courseRenameModulePrefixChanged({ before: 'BEFORE', after: 'AFTER' }), t.courseRenameModulePrefixRemoved({ prefix: 'PREFIX' }),
       t.courseRenameModuleShownAs({ before: 'BEFORE', after: 'AFTER' }), t.courseRenameModuleShown, t.courseRenameModulePublicPageKept, t.courseRenameNoGrants,
       t.courseRenameUnreadable, t.courseRenameUnreadableEmpty, t.approveCourseRenameUnreadable,
+      t.approveGroupCourseRenameUnreadable({ count: 1 }), t.approveGroupCourseRenameUnreadable({ count: 2 }),
     ];
     for (const messages of Object.values(dictionaries)) {
       const t = messages.changeProposals;
@@ -421,6 +422,10 @@ describe('i18n dictionaries', () => {
         /^This change could not be read as a lesson or module rename, and no field was stored for it\.$/u, polishClaims.unreadableEmpty],
       ['approving an unreadable rename applies nothing', (t) => t.approveCourseRenameUnreadable,
         /^This change cannot be applied as it was recorded\. Approving it only marks it as not applied, and nothing will be changed in your shop\.$/u, polishClaims.approveUnreadable],
+      ['approving a one-item group with an unreadable rename changes nothing', (t) => t.approveGroupCourseRenameUnreadable({ count: 1 }),
+        /^This change cannot be applied as it was recorded\. Approving it changes nothing in your shop\.$/u, polishClaims.approveGroupUnreadableOne],
+      ['approving a larger group with an unreadable rename applies none of its changes', (t) => t.approveGroupCourseRenameUnreadable({ count: 5 }),
+        /^This group holds a change that cannot be applied as it was recorded\. Approving the group applies none of its changes\.$/u, polishClaims.approveGroupUnreadableMany],
     ];
     for (const [claim, text, english, polish] of claims) {
       expect(text(en.changeProposals), claim).toMatch(english);

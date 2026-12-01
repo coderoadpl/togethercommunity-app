@@ -64,6 +64,8 @@ export const expectedCourseReviewPl = {
     unreadable: /^Tej zmiany nie da się odczytać jako zmiany nazwy lekcji ani modułu, dlatego poniżej widać jej pola w takiej postaci, w jakiej je zapisano\.$/u,
     unreadableEmpty: /^Tej zmiany nie da się odczytać jako zmiany nazwy lekcji ani modułu, a nie zapisano dla niej żadnego pola\.$/u,
     approveUnreadable: /^Tej zmiany nie da się wprowadzić w takiej postaci, w jakiej ją zapisano\. Zatwierdzenie tylko oznaczy ją jako niewprowadzoną i w sklepie nic się nie zmieni\.$/u,
+    approveGroupUnreadableOne: /^Tej zmiany nie da się wprowadzić w takiej postaci, w jakiej ją zapisano\. Po zatwierdzeniu w sklepie nic się nie zmieni\.$/u,
+    approveGroupUnreadableMany: /^Ta grupa zawiera zmianę, której nie da się wprowadzić w takiej postaci, w jakiej ją zapisano\. Po zatwierdzeniu grupy żadna z jej zmian nie zostanie wprowadzona\.$/u,
   },
   storedFields: {
     unreadable: /^Tej zmiany nie da się odczytać jako nowej lekcji ani nowego modułu, dlatego poniżej widać jej pola w takiej postaci, w jakiej je zapisano\.$/u,

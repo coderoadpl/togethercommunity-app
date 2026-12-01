@@ -30,7 +30,7 @@ import { formatDateTime } from '../../../lib/format.js';
 import { FinePrint, WrapAnywhereText } from '../../../theme.js';
 import { ApprovalFilesNote, ApprovalImagesNote, ApprovalSummary, GroupAccessSentences, GroupFileSentences } from './ProposalApproval.js';
 import { GroupCourseSentences, ProposalFieldRows, TargetLine, titleNamesTarget, type StockNow } from './ProposalChanges.js';
-import type { CourseStructureGroup } from './ProposedCourse.js';
+import { courseRenameSentencesOf, isCourseRename, type CourseStructureGroup } from './ProposedCourse.js';
 import { GroupSenderSentences } from './ProposedSender.js';
 import {
   groupReferences,
@@ -596,6 +596,7 @@ export const GroupProposalCard = ({
   const approvable = open && items.length > 0 && items.every(changeProposalApplicable);
   const references = groupReferences(items);
   const shownItems = items.filter((item) => shownIds.includes(item.id));
+  const holdsUnreadableRename = shownItems.some((item) => isCourseRename(item) && courseRenameSentencesOf(item) === null);
 
   return (
     <SectionCard
@@ -640,7 +641,9 @@ export const GroupProposalCard = ({
         approveTitle={t.changeProposals.approveGroupTitle({ count: shownIds.length })}
         approveBody={(
           <>
-            <Typography variant="body2">{t.changeProposals.approveGroupBody({ count: shownIds.length })}</Typography>
+            <Typography variant="body2">
+              {(holdsUnreadableRename ? t.changeProposals.approveGroupCourseRenameUnreadable : t.changeProposals.approveGroupBody)({ count: shownIds.length })}
+            </Typography>
             <GroupCourseSentences items={shownItems} references={references} />
             <GroupAccessSentences items={shownItems} references={references} />
             <GroupFileSentences items={shownItems} references={references} />

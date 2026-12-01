@@ -1168,6 +1168,12 @@ export const pl: Messages = {
     courseRenameUnreadableEmpty: 'Tej zmiany nie da się odczytać jako zmiany nazwy lekcji ani modułu, a nie zapisano dla niej żadnego pola.',
     approveCourseStructure: 'Po zatwierdzeniu:',
     approveCourseRenameUnreadable: 'Tej zmiany nie da się wprowadzić w takiej postaci, w jakiej ją zapisano. Zatwierdzenie tylko oznaczy ją jako niewprowadzoną i w sklepie nic się nie zmieni.',
+    approveGroupCourseRenameUnreadable: ({ count }) => plural(
+      count,
+      'Tej zmiany nie da się wprowadzić w takiej postaci, w jakiej ją zapisano. Po zatwierdzeniu w sklepie nic się nie zmieni.',
+      'Ta grupa zawiera zmianę, której nie da się wprowadzić w takiej postaci, w jakiej ją zapisano. Po zatwierdzeniu grupy żadna z jej zmian nie zostanie wprowadzona.',
+      'Ta grupa zawiera zmianę, której nie da się wprowadzić w takiej postaci, w jakiej ją zapisano. Po zatwierdzeniu grupy żadna z jej zmian nie zostanie wprowadzona.',
+    ),
     approveConfirm: 'Zatwierdź',
     rejectTitle: 'Odrzucić tę zmianę?',
     rejectGroupTitle: 'Odrzucić całą grupę?',

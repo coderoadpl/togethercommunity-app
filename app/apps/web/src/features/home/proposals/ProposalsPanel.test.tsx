@@ -74,6 +74,7 @@ import {
   RENAMED_COURSE_GROUP_ID,
   renamedCourseChangeProposalGroup,
   renamedCourseGroupProposals,
+  renameGroupProposals,
   STRUCTURE_GROUP_ID,
   structureChangeProposalGroup,
   structureGroupProposals,
@@ -1711,6 +1712,29 @@ describe('ProposalsPanel course proposals', () => {
       expect(sentence('proposal-approve-access-proposal-live-sketching-pack')).toBe(words.approveProductSetAccessNewProduct({ target: 'Sketching pack', access: named }));
     },
   );
+
+  const unreadableRenameGroup: ChangeProposalOwnerView[] = renameGroupProposals
+    .filter((item) => item.operation !== 'course.update')
+    .map((item) => (item.operation === 'lesson.update' ? { ...item, effect: {} } : item));
+
+  it.each([
+    ['en', 1, en.changeProposals], ['en', 2, en.changeProposals], ['pl', 1, pl.changeProposals], ['pl', 2, pl.changeProposals],
+  ] as const)('leads the confirmation of a group holding an unreadable rename with a lead that applies none of its changes (%s, %i items)', async (language, count, words) => {
+    const items = unreadableRenameGroup.slice(0, count);
+    const groupId = items[0]?.groupId ?? '';
+    usePending(items, { ...structureChangeProposalGroup, id: groupId, items: items.map((item) => ({ ...item, events: [] })) });
+    languagePreference.save(language);
+
+    renderPanel('owner', {}, true);
+
+    const group = await screen.findByTestId(`proposal-group-card-${groupId}`);
+    await within(group).findByTestId(`proposal-group-item-${items[0]?.id ?? ''}`);
+    await userEvent.click(within(group).getByTestId('proposal-group-approve'));
+    const dialog = await screen.findByTestId('proposal-approve-dialog');
+    expect(within(dialog).getByText(words.approveGroupCourseRenameUnreadable({ count }))).toBeInTheDocument();
+    expect(within(dialog).queryByText(words.approveGroupBody({ count }))).toBeNull();
+    languagePreference.save('en');
+  });
 
   it.each([['en', en.changeProposals], ['pl', pl.changeProposals]] as const)(
     'claims no public page for a rename recorded on a public course that is archived now, and says approving changes nothing (%s)',

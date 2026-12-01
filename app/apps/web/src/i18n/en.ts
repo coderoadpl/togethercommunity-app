@@ -1123,6 +1123,11 @@ export const en: Messages = {
     courseRenameUnreadableEmpty: 'This change could not be read as a lesson or module rename, and no field was stored for it.',
     approveCourseStructure: 'When you approve:',
     approveCourseRenameUnreadable: 'This change cannot be applied as it was recorded. Approving it only marks it as not applied, and nothing will be changed in your shop.',
+    approveGroupCourseRenameUnreadable: ({ count }) => plural(
+      count,
+      'This change cannot be applied as it was recorded. Approving it changes nothing in your shop.',
+      'This group holds a change that cannot be applied as it was recorded. Approving the group applies none of its changes.',
+    ),
     approveConfirm: 'Approve',
     rejectTitle: 'Reject this change?',
     rejectGroupTitle: 'Reject the whole group?',

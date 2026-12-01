@@ -4756,9 +4756,10 @@ no toggle. Only new HTML blocks have a text view; kept and removed blocks are
 shown as above. The server builds the text view from the stored proposal each
 time the owner reads it, and nothing of it is stored. The CLI and the panel
 do not compute the text view: they show the view they receive after comparing
-its numbered addresses, in order, with the address strings found in the
-block's source by the literal pattern `<a href="...">`, the one spelling the
-current **HTML** rule writes. This comparison is a check of the received view,
+its numbered addresses, in order, with the values the literal pattern
+`<a href="...">` captures in the block's source, the one spelling the current
+**HTML** rule writes, each value with the character references `&quot;`,
+`&amp;` and `&nbsp;` decoded. This comparison is a check of the received view,
 not a reading of the source: the source is what counts.
 
 The text views of one answer share a size budget, counted as the UTF-8 bytes
@@ -4770,8 +4771,15 @@ item in block order. That budget is 1 MiB, or the room the items themselves
 leave under 4 MiB when that is less: 4 MiB minus the UTF-8 bytes of the JSON
 of the input and of the stored effect of every item of the group, the same
 measure the list page uses. A group whose items alone take 4 MiB or more gets
-no text view. Because the items of a group share one budget, an item can show
-fewer text views inside its group's answer than in its own detail. The first
+no text view. When the views would still take the whole group answer, with
+its titles, notes and events, above 4 MiB, every view of that answer carries
+`{ "available": false }`, and when even those entries would take it above
+4 MiB, its items carry no `lessonHtmlTexts` field, which the CLI and the panel
+also show as not available. So the views never take a group answer above
+4 MiB; a group answer that is above 4 MiB without them stays as large as it
+was. Because the group budget differs from the budget of one proposal and is
+shared by the items, an item can show a different number of text views, more
+or fewer, inside its group's answer than in its own detail. The first
 block whose view would pass the budget, and every block after it, carries
 `{ "available": false }`; a view that is not available takes nothing from the
 budget. Its source is still shown in full. The list page keeps its own 4 MiB
@@ -4786,8 +4794,10 @@ new content. A view is `{ "available": true, "lines": [...], "addresses":
 `{ "kind": "text", "text": "..." }`, `{ "kind": "address", "number": n }`
 for the `[n]` mark of a link, or `{ "kind": "marker", "marker":
 "horizontal-rule" }` for an `hr`. A proposal with no new HTML block carries
-`[]`; another operation, and a lesson content proposal whose stored input or
-effect does not read as one, carry no field. A key receipt never carries it.
+`[]`; another operation, a lesson content proposal whose stored input or
+effect does not read as one, and the items of a group answer that the 4 MiB
+check above leaves without views carry no field. A key receipt never carries
+it.
 The answer schema bounds the field: at most 50 entries, each number from 1 to
 50 at most once and in rising order, at most 20,000 lines, 20,000 parts and
 80,000 characters of text per view, and at most 1,333 addresses of 1 to
@@ -4797,8 +4807,8 @@ source whose view would pass a bound has the view `{ "available": false }`;
 
 The CLI and the panel show a new HTML block as not available when the answer
 carries no view for its entry, carries `{ "available": false }`, or carries a
-view whose numbered addresses, in order, differ from the address strings the
-literal pattern `<a href="...">` finds in the block's source; a view at an
+view whose numbered addresses, in order, differ from the decoded values the
+literal pattern `<a href="...">` captures in the block's source; a view at an
 entry that is not a new HTML block is ignored.
 
 - Each `p`, `h2`, `h3`, `h4`, `ul`, `ol`, `li`, `pre` and `blockquote` starts
@@ -4836,8 +4846,8 @@ For a source the current **HTML** rule refuses, for example a block stored
 by a different release, and for each case above where the view is not
 available, the review states `The text view is not available for
 this block. Read the source below.` in place of the text view, followed by the
-source and, without numbers, the address strings the literal pattern
-`<a href="...">` finds in it. For a source stored by an older release, that
+source and, without numbers, the decoded values the literal pattern
+`<a href="...">` captures in it. For a source stored by an older release, that
 unnumbered list can miss a link written another way, for example with single
 quotes or with another attribute before `href`, and can hold text that is not
 a link, such as that pattern spelled inside an HTML comment. The source is

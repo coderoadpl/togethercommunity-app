@@ -1,4 +1,8 @@
+import type { ErasureBackfillCursor, ErasureBackfillEventPosition } from '../domain/erasure-backfill.js';
+import type { MarketingSesCorrelation } from '../domain/marketing-sns-erasure.js';
+
 import type {
+  PurchaseSmokeReceipt,
   StorageListInput,
   StorageListPage,
   StorageReferenceInventory,
@@ -40,6 +44,7 @@ import type {
   MemberBanEvent,
   MemberBlock,
   MemberEvent,
+  MemberTimelineSourceEvent,
   MemberGrant,
   MemberCourseProgress,
   MemberSubscription,
@@ -114,6 +119,7 @@ import type {
   CampaignEngagementStats,
   CampaignResults,
   CampaignSend,
+  MarketingMessageDto,
   CheckoutConsentCapture,
   CheckoutBranding,
   Coupon,
@@ -806,7 +812,7 @@ export interface NotificationFanoutBatchRepository {
   listStaffPage(
     tenantId: string,
     input: { afterUserId: string | null; limit: number },
-  ): Promise<Array<{ userId: string; email: string; language: Member['language'] }>>;
+  ): Promise<Array<{ userId: string; email: string; language: Member['language']; memberId?: string | null }>>;
   subscribeStaff(
     tenantId: string,
     input: { rootPostId: string; userIds: string[]; createdAt: string },
@@ -834,6 +840,7 @@ export interface NotificationFanoutJobRepository {
 }
 
 export interface NotificationDeliveryContext {
+  recipientMemberId: string | null;
   recipientEmail: string | null;
   tenantName: string;
   /** Lesson name for lesson contexts, space name for space contexts. */
@@ -974,6 +981,7 @@ export interface MemberEventRepository {
     event: Omit<MemberEvent, 'tenantId'>,
   ): Promise<void>;
   listForMember(tenantId: string, memberId: string): Promise<MemberEvent[]>;
+  listForTimeline?(tenantId: string, memberId: string): Promise<MemberTimelineSourceEvent[]>;
 }
 
 export interface MemberPseudonymization {
@@ -1282,6 +1290,7 @@ export interface WorkspaceTenantSecretResolver extends TenantSecretResolver {
 }
 
 export interface PaymentWebhookEvent {
+  apiVersion?: string | null;
   foreignTenant?: true;
   tenantIds?: string[];
   customerId?: string | null;
@@ -1419,7 +1428,7 @@ export interface PaymentProvider {
     promotionCodeId?: string;
     couponCheckoutSessionId?: string;
     expiresAt?: string;
-  }): Promise<Result<{ url: string; sessionId: string }, AppError>>;
+  }, credential?: { restrictedKey: string }): Promise<Result<{ url: string; sessionId: string }, AppError>>;
   ensureCouponPromotion?(input: {
     tenantId: string;
     couponId: string;
@@ -1435,7 +1444,7 @@ export interface PaymentProvider {
     mode?: 'live' | 'test';
     tenantId: string;
     sessionId: string;
-  }): Promise<Result<{ expired: true }, AppError>>;
+  }, credential?: { restrictedKey: string }): Promise<Result<{ expired: true }, AppError>>;
   cancelSubscription(input: {
     mode?: 'live' | 'test';
     tenantId: string;
@@ -2206,7 +2215,13 @@ export interface EmailOutboxItem {
   tenantTransportRequired: boolean;
 }
 
+export interface EmailSendOwner {
+  memberId: string | null;
+  contactId: string | null;
+}
+
 export interface EmailOutboxEnqueueInput {
+  owner: EmailSendOwner | { addressHmac: string };
   id: string;
   tenantId: string | null;
   to: string;
@@ -2222,7 +2237,7 @@ export interface EmailOutboxRepository {
   claimBatch(input: { now: string; limit: number; attemptsCap: number; runId: string }): Promise<Result<EmailOutboxItem[], AppError>>;
   markSent(input: { id: string; sentAt: string; sesMessageId: string; transport: TransactionalEmailTransport; runId: string }): Promise<Result<void, AppError>>;
   markFailed(input: { id: string; attempts: number; nextAttemptAt: string; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string }): Promise<Result<void, AppError>>;
-  correlateBySesMessageId?(tenantId: string, sesMessageId: string): Promise<EmailOutboxItem | null>;
+  correlateBySesMessageId?(tenantId: string, sesMessageId: string, hmac?: EmailHmac): Promise<(EmailOutboxItem & { redacted?: boolean }) | null>;
   markDelivery?(input: {
     tenantId: string;
     id: string;
@@ -2234,7 +2249,7 @@ export interface EmailOutboxRepository {
 }
 
 export interface PlatformAuthSendLog {
-  queue(input: { id: string; tenantId: string; to: string; kind: RedactedAuthEmailKind; now: string }): Promise<Result<void, AppError>>;
+  queue(input: { id: string; tenantId: string; to: string; kind: RedactedAuthEmailKind; authUserId?: string | null; now: string }): Promise<Result<void, AppError>>;
   settle(input: {
     id: string;
     tenantId: string;
@@ -2244,7 +2259,7 @@ export interface PlatformAuthSendLog {
 }
 
 export interface EnrollmentTransactionPort {
-  run<T>(operation: (deps: { members: MemberRepository; grants: ProductGrantRepository; emailOutbox: EmailOutboxRepository }) => Promise<Result<T, AppError>>): Promise<Result<T, AppError>>;
+  run<T>(operation: (deps: { members: MemberRepository; grants: ProductGrantRepository; emailOutbox: EmailOutboxRepository }) => Promise<Result<T, AppError>>, tenantId?: string): Promise<Result<T, AppError>>;
 }
 
 export interface CheckoutConsentJob {
@@ -2264,6 +2279,16 @@ export interface CheckoutConsentJobRepository {
   enqueue(tenantId: string, job: CheckoutConsentJob): Promise<void>;
   lockPending(tenantId: string, checkoutSessionId: string): Promise<CheckoutConsentJob | null>;
   complete(tenantId: string, checkoutSessionId: string, completedAt: string): Promise<void>;
+}
+
+export interface PurchaseSmokeRefundAdvance {
+  orderId: string;
+  status: 'partially_refunded' | 'refunded';
+}
+
+export interface PurchaseSmokeEventRepository {
+  hasCheckout(tenantId: string, sessionId: string): Promise<boolean>;
+  recordAppliedEvent(tenantId: string, sessionId: string, receipt: PurchaseSmokeReceipt, refundAdvance?: PurchaseSmokeRefundAdvance): Promise<void>;
 }
 
 export interface PaymentTransactionPort {
@@ -2287,9 +2312,11 @@ export interface PaymentTransactionPort {
       marketingConsents: MarketingConsentRepository;
       confirmations: ConsentConfirmationTokenRepository;
       processedPaymentEvents: ProcessedPaymentEventRepository;
+      purchaseSmoke?: PurchaseSmokeEventRepository;
       enrollmentTransaction: EnrollmentTransactionPort;
       stock?: StockRepository;
     }) => Promise<Result<T, AppError>>,
+    tenantId?: string,
   ): Promise<Result<T, AppError>>;
 }
 
@@ -2466,7 +2493,7 @@ export interface MarketingConsentRepository {
   listByEmail(tenantId: string, email: string, definitionId?: string): Promise<MarketingConsent[]>;
   latestByEmail(tenantId: string, email: string, definitionId: string): Promise<MarketingConsent | null>;
   findById(tenantId: string, consentId: string): Promise<MarketingConsent | null>;
-  purgeStalePending(tenantId: string, olderThan: string, doubleOptInDefinitionIds: string[]): Promise<number>;
+  purgeStalePending(tenantId: string, olderThan: string, doubleOptInDefinitionIds: string[], now: string): Promise<number>;
 }
 
 export interface ConsentEvidenceRetentionRepository {
@@ -2474,7 +2501,7 @@ export interface ConsentEvidenceRetentionRepository {
   purgeExpired(
     tenantId: string,
     retentionStartedBefore: string,
-    options: { batchSize: number; deadlineMs: number },
+    options: { batchSize: number; deadlineMs: number; now: string },
   ): Promise<number>;
 }
 
@@ -2568,10 +2595,13 @@ export interface EmailLayoutRepository {
 export interface CampaignSendRepository {
   results(tenantId: string, campaignIds: string[]): Promise<Map<string, CampaignResults>>;
   progressStats(tenantId: string, campaignIds: string[]): Promise<Map<string, { queued: number; unresolved: number }>>;
-  claimRecipient(tenantId: string, send: CampaignSend, events?: EmailEvent[]): Promise<boolean>;
-  findById(tenantId: string, sendId: string): Promise<CampaignSend | null>;
+  claimRecipient(tenantId: string, send: CampaignSend, events?: EmailEvent[], hmac?: EmailHmac): Promise<boolean>;
+  recordPreparation(tenantId: string, sendId: string, preparation: { unsubscribeTokenId: string; subject?: string }, events?: EmailEvent[]): Promise<void>;
+  findById(tenantId: string, sendId: string, hmac?: EmailHmac): Promise<(CampaignSend & { redacted?: boolean }) | null>;
+  isErasedForDispatch(tenantId: string, sendId: string): Promise<boolean>;
+  findForApi(tenantId: string, sendId: string, hmac: EmailHmac): Promise<MarketingMessageDto | null>;
   update(tenantId: string, send: CampaignSend, events?: EmailEvent[]): Promise<CampaignSend | null>;
-  correlateBySesMessageId(tenantId: string, sesMessageId: string): Promise<CampaignSend | null>;
+  correlateBySesMessageId(tenantId: string, sesMessageId: string, hmac?: EmailHmac): Promise<(CampaignSend & { redacted?: boolean }) | null>;
   listByCampaign(tenantId: string, campaignId: string): Promise<CampaignSend[]>;
   listAll(tenantId: string): Promise<CampaignSend[]>;
   engagementStats(
@@ -2584,7 +2614,7 @@ export interface CampaignSendRepository {
     status?: CampaignSend['status'];
     cursor?: string;
     limit: number;
-  }): Promise<{ sends: CampaignSend[]; nextCursor: string | null }>;
+  }, hmac: EmailHmac): Promise<{ sends: MarketingMessageDto[]; nextCursor: string | null }>;
   hasPendingByCampaign(tenantId: string, campaignId: string): Promise<boolean>;
   pseudonymizeMember(tenantId: string, input: { memberId: string; email: string; tombstoneEmail: string }): Promise<number>;
   ageOutRenderedBodies(tenantId: string, olderThan: string, purgedAt: string): Promise<number>;
@@ -2592,7 +2622,12 @@ export interface CampaignSendRepository {
 
 export interface SuppressionRepository {
   isErased(tenantId: string, input: { email: string; emailHmac: string; memberId?: string | null; contactId?: string | null }): Promise<boolean>;
-  record(tenantId: string, suppression: Suppression, event?: EmailEvent): Promise<boolean>;
+  record(
+    tenantId: string,
+    suppression: Suppression,
+    event?: EmailEvent,
+    subject?: { memberId?: string | null; campaignSendId?: string | null },
+  ): Promise<boolean>;
   findActive(tenantId: string, emailHmac: string): Promise<Suppression | null>;
   isSuppressed(tenantId: string, emailHmac: string): Promise<boolean>;
   lift(tenantId: string, suppression: Suppression): Promise<Suppression | null>;
@@ -3707,4 +3742,57 @@ export interface ChangeProposalTransaction {
     operation: (scope: ChangeProposalTransactionScope) => Promise<Result<T, AppError>>,
     options?: { groupId?: string },
   ): Promise<Result<T, AppError>>;
+}
+
+export interface ErasedAddressEvidence {
+  emailHmac: string;
+  erasedAt: string | null;
+  memberId: string | null;
+  contactId: string | null;
+  placeholder: string | null;
+}
+
+export interface BackfillDeliveryCandidate {
+  id: string;
+  sesMessageId: string | null;
+  email: string;
+  createdAt: string;
+  ownerId: string | null;
+  ownerDeletedAt: string | null;
+  liveOwner: boolean;
+  erasedSubject: boolean;
+}
+
+export interface BackfillDeliveryCandidates {
+  marketing: (BackfillDeliveryCandidate & { contactId: string | null })[];
+  transactional: BackfillDeliveryCandidate[];
+}
+
+export type BackfillPageMode = { apply: false } | { apply: true; audit(changed: number, suppressions?: number): PlatformAuditEvent };
+
+export type BackfillPageResult<Position, Counts = unknown> = ({ changed: number; next: Position | null; busy?: never } & Counts)
+  | { changed: 0; next: Position | null; busy: true };
+
+export interface ErasedAddressBackfillRepository {
+  listTenantIds(input: { tenantId: string | null; afterId: string | null; createdAtOrBefore: string; limit: number }): Promise<string[]>;
+  checkAddressKey(tenantId: string, hmac: EmailHmac): Promise<'matches' | 'mismatch' | 'unverified'>;
+  readSnapshot<T>(tenantId: string, read: (snapshot: {
+    readEvidence(): Promise<ErasedAddressEvidence[]>;
+    readDeliveryCandidates(): Promise<BackfillDeliveryCandidates>;
+  }) => Promise<T>): Promise<T>;
+  scrubInboxPage(tenantId: string, matcher: {
+    matches(event: MarketingSesCorrelation, delivery?: { kind: 'marketing' | 'transactional'; id: string }): boolean;
+    matchesAddress(email: string): boolean;
+    hmac: EmailHmac;
+  }, mode: BackfillPageMode, afterId: string | null):
+    Promise<BackfillPageResult<string, { deferred: number }>>;
+  scrubEventPage(tenantId: string, kind: 'marketing' | 'transactional', refIds: string[], after: ErasureBackfillEventPosition | null, mode: BackfillPageMode,
+    addresses: { hmac: EmailHmac; erasedKeys: ReadonlySet<string> }):
+    Promise<BackfillPageResult<ErasureBackfillEventPosition, { suppressions: number }>>;
+  scrubSuppressionKeys(tenantId: string, keys: string[], mode: BackfillPageMode): Promise<number>;
+}
+
+export interface BackfillCursorCodec {
+  seal(cursor: ErasureBackfillCursor): string;
+  open(token: string): unknown;
 }

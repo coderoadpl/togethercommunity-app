@@ -55,7 +55,7 @@ const legacyPrices: readonly ProductPrice[] = [
 const legacySalesLink: SalesLink = {
   id: 'link-1', tenantId: legacyTenant.id, slug: 'collection', title: 'Collection', heading: 'Collection', description: '',
   productIds: [legacyCourse.id, legacyPoster.id], active: true, listed: false, validFrom: null, validTo: null,
-  cancelReturnUrl: null, createdAt: '2026-11-01T09:00:00.000Z', updatedAt: '2026-11-01T09:00:00.000Z', revision: 1,
+  variantGroup: null, variantLabel: null, coverUrl: null, cancelReturnUrl: null, createdAt: '2026-11-01T09:00:00.000Z', updatedAt: '2026-11-01T09:00:00.000Z', revision: 1,
 };
 
 const legacySettings = tenantSettingsSchema.parse({

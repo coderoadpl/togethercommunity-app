@@ -150,7 +150,7 @@ const downloadAsset = (overrides: Partial<ProductDownloadAsset> = {}): ProductDo
 
 const salesLink = (overrides: Partial<SalesLink> = {}): SalesLink & { deleted: boolean } => ({
   id: 'link-spring', tenantId: TENANT, slug: 'spring', title: 'Spring', heading: 'Spring sale', description: '',
-  productIds: ['product-live'], active: false, listed: false, validFrom: null, validTo: null, cancelReturnUrl: null,
+  productIds: ['product-live'], active: false, listed: false, validFrom: null, validTo: null, variantGroup: null, variantLabel: null, coverUrl: null, cancelReturnUrl: null,
   revision: 1, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', deleted: false, ...overrides,
 });
 

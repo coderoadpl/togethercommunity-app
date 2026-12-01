@@ -278,8 +278,11 @@ scopes. Expiry is optional with `--expires-at <ISO>`; revoke with
 `api-keys revoke <id>`. Studio integrations also supports report keys.
 
 `api-keys shop-management create <name> --scope <shop:*...> --expires-at <ISO> [--mode direct|propose]`
-creates a [shop management key](shop-management-keys.md); it requires `shop:*`
-scopes and an expiry at most 30 days ahead. `--mode propose` creates a key whose
+or `api-keys shop-management create <name> --purpose purchase-smoke --expires-at <ISO>`
+creates a [shop management key](shop-management-keys.md). `--scope` with `shop:*`
+scopes is required unless `--purpose purchase-smoke` is set; that purpose takes
+neither `--scope` nor `--mode`. `--expires-at` is always required and must be at
+most 30 days ahead. `--mode propose` creates a key whose
 writes become [change proposals](change-proposals.md) instead of live changes;
 each catalogue, settings or course write scope of such a key needs its read
 scope (`shop:catalog:write` with `shop:catalog:read`, `shop:settings:write` with
@@ -676,6 +679,40 @@ string cells are neutralised with a leading apostrophe, like the member export;
 numeric values are unchanged. Errors retain the normal CLI taxonomy and produce
 no partial CSV.
 See [report definitions and limitations](reports-api.md).
+
+## Operator erasure
+
+Preview or apply the [erased-address backfill](member-erasure.md#operator-erased-address-backfill)
+with the instance secret in `OPERATOR_SECRET`. From `app/` in the release
+checkout, set the API URL and run:
+
+```bash
+TOGETHER_CLI_API_URL=... OPERATOR_SECRET=... pnpm --silent run cli --json operator erasure backfill-erased-addresses [--tenant-id <id>] [--apply]
+```
+
+The default is a dry run across every workspace. Only `--tenant-id` selects a
+workspace; pass an ID matching `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`, not a slug.
+The global `--tenant`, `TOGETHER_CLI_TENANT`, and profile workspace are ignored.
+Without `--tenant-id`, `--apply` writes redactions across all workspaces. The CLI
+follows all chunks and prints one JSON summary line without `--json`.
+`receiptsDeferred` counts stored feedback the backfill does not redact because
+it cannot match the send. Deferred receipts count toward neither
+`receiptsToScrub` nor `written`. Process the stored feedback or replay receipts
+in `retry` or `dead_letter`. Otherwise, run the command again after the send is
+assigned or retention clears the receipt body.
+With `--json`, stdout contains exactly one line: the standard success envelope
+or an error envelope with only `code` and `message`. A failed run prints no
+partial summary. `--help` works without API or credential configuration.
+
+Exit codes: `0` success, `2` validation (including a missing secret, an invalid
+or expired cursor, or more than 250 workspaces in one run), `3` unauthorized,
+`6` conflict, `7` workspace not found, `10` internal, `20` unavailable, and
+`41` erasure key mismatch (no scrub writes). To stay within the workspace limit,
+run separately for each `--tenant-id`.
+
+Exit `10` includes `Backfill did not finish` when the command reaches its chunk
+limit or receives the same cursor twice in a row. A rerun is safe. A redirect
+also exits `10`; the operator secret is not forwarded.
 
 ## Organizations
 

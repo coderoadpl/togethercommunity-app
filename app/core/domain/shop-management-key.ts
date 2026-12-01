@@ -64,12 +64,13 @@ export const shopManagementKeysSwitchSchema = z.enum(['enabled', 'disabled']);
 
 export type ShopManagementKeysSwitch = z.output<typeof shopManagementKeysSwitchSchema>;
 
-export const shopManagementKeySchema = z.object({
+const shopManagementKeyObjectSchema = z.object({
   id: z.string().min(1),
   tenantId: z.string().min(1),
   name: z.string(),
   keyHash: z.string().min(1),
-  scopes: z.array(storedShopManagementScopeSchema).min(1),
+  scopes: z.array(storedShopManagementScopeSchema),
+  purpose: z.literal('purchase-smoke').optional(),
   mode: shopManagementKeyModeSchema,
   issuedByUserId: z.string().min(1),
   createdAt: z.string().datetime(),
@@ -77,13 +78,20 @@ export const shopManagementKeySchema = z.object({
   revokedAt: z.string().datetime().nullable(),
 });
 
+const purchaseSmokeScopeRule = (key: { purpose?: 'purchase-smoke' | undefined; scopes: readonly string[] }): boolean =>
+  key.purpose === 'purchase-smoke' ? key.scopes.length === 0 : key.scopes.length > 0;
+
+const purchaseSmokeScopeIssue = { path: ['scopes'], message: 'A purchase smoke key has no scopes; every other key has at least one' };
+
+export const shopManagementKeySchema = shopManagementKeyObjectSchema.refine(purchaseSmokeScopeRule, purchaseSmokeScopeIssue);
+
 export type ShopManagementKey = z.infer<typeof shopManagementKeySchema>;
 
-export const issuableShopManagementKeySchema = shopManagementKeySchema.extend({
-  scopes: z.array(shopManagementScopeSchema).min(1),
-});
+export const issuableShopManagementKeySchema = shopManagementKeyObjectSchema.extend({
+  scopes: z.array(shopManagementScopeSchema),
+}).refine(purchaseSmokeScopeRule, purchaseSmokeScopeIssue);
 
-export const shopManagementKeyPublicSchema = shopManagementKeySchema.omit({ keyHash: true });
+export const shopManagementKeyPublicSchema = shopManagementKeyObjectSchema.omit({ keyHash: true });
 
 export type ShopManagementKeyPublic = z.infer<typeof shopManagementKeyPublicSchema>;
 
@@ -93,6 +101,7 @@ export const toShopManagementKeyPublic = (key: ShopManagementKey): ShopManagemen
   name: key.name,
   scopes: key.scopes,
   mode: key.mode,
+  ...(key.purpose === undefined ? {} : { purpose: key.purpose }),
   issuedByUserId: key.issuedByUserId,
   createdAt: key.createdAt,
   expiresAt: key.expiresAt,
@@ -101,10 +110,18 @@ export const toShopManagementKeyPublic = (key: ShopManagementKey): ShopManagemen
 
 export const createShopManagementKeyInputSchema = z.object({
   name: z.string().trim().min(1).max(120),
-  scopes: z.array(shopManagementScopeSchema).min(1),
+  scopes: z.array(shopManagementScopeSchema),
+  purpose: z.literal('purchase-smoke').optional(),
   expiresAt: z.string().datetime(),
   mode: shopManagementKeyModeSchema.default('direct'),
 }).strict().superRefine((input, context) => {
+  if (input.purpose === 'purchase-smoke') {
+    if (input.scopes.length !== 0 || input.mode !== 'direct') {
+      context.addIssue({ code: z.ZodIssueCode.custom, message: 'Purchase smoke purpose requires direct mode and no scopes' });
+    }
+    return;
+  }
+  if (input.scopes.length === 0) context.addIssue({ code: z.ZodIssueCode.custom, path: ['scopes'], message: 'Choose at least one scope' });
   if (input.mode === 'direct') {
     input.scopes.forEach((scope, index) => {
       if (shopManagementScopeRefusedInDirectMode(scope)) {

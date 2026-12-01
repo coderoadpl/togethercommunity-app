@@ -39,6 +39,11 @@ describe('error taxonomy mappings', () => {
     expect(EXIT_CODE_BY_ERROR_CODE.feed_cursor_reset).toBe(30);
   });
 
+  it('maps a mismatched erasure key to 412 and exit 41', () => {
+    expect(HTTP_STATUS_BY_ERROR_CODE.erasure_key_mismatch).toBe(412);
+    expect(EXIT_CODE_BY_ERROR_CODE.erasure_key_mismatch).toBe(41);
+  });
+
   it('maps integration failures to distinct 5xx/412 statuses', () => {
     expect(HTTP_STATUS_BY_ERROR_CODE.integration_not_configured).toBe(412);
     expect(HTTP_STATUS_BY_ERROR_CODE.integration_auth).toBe(502);

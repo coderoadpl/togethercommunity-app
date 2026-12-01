@@ -278,7 +278,7 @@ beforeEach(async () => {
   });
   const saved = await createSalesLinkRepository(database.db).save(TENANT, {
     id: 'link-spring', tenantId: TENANT, slug: 'spring', title: 'Spring', heading: 'Spring sale', description: '', productIds: ['live'],
-    active: false, listed: false, validFrom: null, validTo: null, cancelReturnUrl: null, revision: 1, createdAt: NOW, updatedAt: NOW,
+    active: false, listed: false, validFrom: null, validTo: null, variantGroup: null, variantLabel: null, coverUrl: null, cancelReturnUrl: null, revision: 1, createdAt: NOW, updatedAt: NOW,
   }, null);
   if (!saved.ok) throw new Error(saved.error.message);
 });
@@ -415,7 +415,7 @@ describe('approving a change proposal over the database', () => {
     const failed = await submit('product.delete-draft', { productId: 'draft' });
     const linked = await createSalesLinkRepository(database.db).save(TENANT, {
       id: 'link-draft', tenantId: TENANT, slug: 'draft-offer', title: 'Draft offer', heading: 'Draft offer', description: '', productIds: ['draft'],
-      active: false, listed: false, validFrom: null, validTo: null, cancelReturnUrl: null, revision: 1, createdAt: NOW, updatedAt: NOW,
+      active: false, listed: false, validFrom: null, validTo: null, variantGroup: null, variantLabel: null, coverUrl: null, cancelReturnUrl: null, revision: 1, createdAt: NOW, updatedAt: NOW,
     }, null);
     expect(linked.ok).toBe(true);
     expect(await approve(failed)).toMatchObject({ ok: true, value: { status: 'failed', failureCode: 'validation' } });
@@ -1707,7 +1707,7 @@ describe('approving course reach proposals over the database', () => {
           },
         });
         expect(await createEmailOutboxRepository(database.db).enqueue({
-          id: 'names-lesson-email', tenantId: TENANT, to: 'reader@example.test', now: NOW,
+          id: 'names-lesson-email', tenantId: TENANT, to: 'reader@example.test', now: NOW, owner: { memberId: null, contactId: null },
           payload: { kind: 'lesson-question', language: 'en', tenantName: 'Acme', lessonName: 'Paid lesson of names-lesson', authorDisplay: '', snippet: 'Question', url: 'https://acme.example.test/lessons/names-lesson-paid' },
         })).toMatchObject({ ok: true });
 

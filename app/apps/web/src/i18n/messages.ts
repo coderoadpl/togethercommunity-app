@@ -113,6 +113,10 @@ export interface Messages {
     internalTitle: string;
     publicHeading: string;
     slug: string;
+    variantGroup: string;
+    variantLabel: string;
+    variantHelp: string;
+    coverUrl: string;
     description: string;
     products: string;
     addProduct: string;
@@ -342,6 +346,45 @@ export interface Messages {
     invalidRasterType: string;
     remove: string;
     tooLarge: string;
+  };
+  productGallery: {
+    viewerLabel: (params: { title: string }) => string;
+    previous: string;
+    next: string;
+    close: string;
+    position: (params: { position: number; total: number }) => string;
+    imageAlt: (params: { title: string; position: number }) => string;
+    enlarge: (params: { position: number; total: number; alt: string }) => string;
+    thumbnail: (params: { position: number; total: number; alt: string }) => string;
+    morePhotos: (params: { count: number }) => string;
+    openGallery: (params: { title: string; count: number }) => string;
+  };
+  productGalleryField: {
+    label: string;
+    hint: string;
+    count: (params: { count: number; max: number }) => string;
+    empty: string;
+    itemLabel: (params: { position: number }) => string;
+    altFor: (params: { position: number }) => string;
+    altHint: string;
+    thumbnailAlt: (params: { position: number }) => string;
+    moveEarlier: (params: { position: number }) => string;
+    moveLater: (params: { position: number }) => string;
+    remove: (params: { position: number }) => string;
+    upload: string;
+    fileRejected: string;
+    urlLabel: string;
+    addUrl: string;
+    full: (params: { max: number }) => string;
+    duplicate: string;
+    invalidUrl: string;
+    invalidUrlAt: (params: { position: number }) => string;
+    altTooLong: (params: { position: number; max: number }) => string;
+    invalid: string;
+    serverInvalid: string;
+    added: (params: { count: number; max: number }) => string;
+    removed: (params: { count: number; max: number }) => string;
+    moved: (params: { position: number; total: number }) => string;
   };
   htmlEditor: {
     tabsAria: string;
@@ -3932,6 +3975,7 @@ export interface Messages {
     kindMarketing: string;
     messageKind: string;
     authContentRedacted: string;
+    apiCampaignLabel: string;
     sourceKindLabels: {
       authMagicLink: string;
       authPasswordReset: string;

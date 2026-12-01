@@ -173,7 +173,7 @@ beforeAll(async () => {
   });
   const saved = await createSalesLinkRepository(database.db).save(TENANT, {
     id: 'link-spring', tenantId: TENANT, slug: 'spring', title: 'Spring', heading: 'Spring sale', description: '', productIds: ['live'],
-    active: false, listed: false, validFrom: null, validTo: null, cancelReturnUrl: null, revision: 1, createdAt: NOW, updatedAt: NOW,
+    active: false, listed: false, validFrom: null, validTo: null, variantGroup: null, variantLabel: null, coverUrl: null, cancelReturnUrl: null, revision: 1, createdAt: NOW, updatedAt: NOW,
   }, null);
   if (!saved.ok) throw new Error(saved.error.message);
 });

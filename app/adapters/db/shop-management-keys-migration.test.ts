@@ -32,9 +32,10 @@ import { uniqueTestDatabaseName } from './test-database-name.js';
 
 const LAST_MIGRATION_WITHOUT_SHOP_KEYS = 154;
 const LAST_MIGRATION_WITHOUT_COURSE_READS = 177;
-const LAST_MIGRATION_WITHOUT_COURSE_WRITES = 178;
-const LAST_MIGRATION_WITHOUT_STRUCTURE_TARGETS = 179;
-const LAST_MIGRATION_WITHOUT_COUPON_SCOPES = 180;
+const COURSE_READS_MIGRATION = 178;
+const LAST_MIGRATION_WITHOUT_COURSE_WRITES = 181;
+const LAST_MIGRATION_WITHOUT_STRUCTURE_TARGETS = 182;
+const LAST_MIGRATION_WITHOUT_COUPON_SCOPES = 183;
 const SCOPES_BEFORE_COURSE_READS = ['shop:catalog:read', 'shop:catalog:write', 'shop:orders:read', 'shop:fulfilment:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:read', 'shop:integrations:write'];
 const TEST_DB = uniqueTestDatabaseName('together_shop_management_keys_test');
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -221,8 +222,9 @@ beforeAll(async () => {
      values ('before-course-reads', $1, 'Before course reads', 'hash-before-course-reads', $2::jsonb, 'user-owner', $3, $4)`,
     [TENANT, JSON.stringify(SCOPES_BEFORE_COURSE_READS), NOW, EXPIRY],
   );
-  await runMigrations({ connectionString: testUrl, migrationsFolder: migrationsBeforeCourseWrites });
+  await runMigrations({ connectionString: testUrl, migrationsFolder: migrationsUpTo(COURSE_READS_MIGRATION) });
   otherKeyChecksAfterCourseReads = await otherKeyChecks();
+  await runMigrations({ connectionString: testUrl, migrationsFolder: migrationsBeforeCourseWrites });
   checksBeforeCourseWrites = await checksOfBothTables();
   for (const [id, scopes, mode] of KEYS_BEFORE_COURSE_WRITES) await insertScopes(id, scopes, mode);
   for (const proposal of PROPOSALS_BEFORE_COURSE_WRITES) await insertProposal(proposal);
@@ -428,7 +430,7 @@ describe('course write scope migration', () => {
   });
 
   it('bounds its lock wait and statement time, validates each check it adds, and changes only those checks', () => {
-    const migration = readFileSync('drizzle/0179_shop_courses_write_scope.sql', 'utf8');
+    const migration = readFileSync('drizzle/0182_shop_courses_write_scope.sql', 'utf8');
     expect(migration).toMatch(/^SET LOCAL lock_timeout = '5s';/u);
     expect(migration).toContain("SET LOCAL statement_timeout = '15s';");
     expect(migration.match(/CHECK \([^;]*\) NOT VALID;/gu)).toHaveLength(4);
@@ -854,7 +856,7 @@ describe('lesson and module target kind migration', () => {
   });
 
   it('bounds its lock wait and statement time and changes only the target kind check', () => {
-    const migration = readFileSync('drizzle/0180_change_proposal_structure_targets.sql', 'utf8');
+    const migration = readFileSync('drizzle/0183_change_proposal_structure_targets.sql', 'utf8');
     expect(migration).toMatch(/^SET LOCAL lock_timeout = '5s';/u);
     expect(migration).toContain("SET LOCAL statement_timeout = '15s';");
     expect(migration.match(/CHECK \([^;]*\) NOT VALID;/gu)).toHaveLength(1);
@@ -930,7 +932,7 @@ describe('coupon scope migration', () => {
   });
 
   it('bounds its lock wait and statement time, validates each check it adds, and changes only those checks', () => {
-    const migration = readFileSync('drizzle/0181_shop_coupons_scopes.sql', 'utf8');
+    const migration = readFileSync('drizzle/0184_shop_coupons_scopes.sql', 'utf8');
     expect(migration).toMatch(/^SET LOCAL lock_timeout = '5s';/u);
     expect(migration).toContain("SET LOCAL statement_timeout = '15s';");
     expect(migration.match(/CHECK \([^;]*\) NOT VALID;/gu)).toHaveLength(4);

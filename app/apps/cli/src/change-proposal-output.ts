@@ -555,7 +555,7 @@ export const couponSentenceText = (sentence: CouponReviewSentence): string => {
     case 'archive-free-first-invoice':
       return 'A subscription checkout whose first invoice the discount makes free is refused if it completes after the approval: no order and no access, although the payment provider has already started the subscription.';
     case 'archive-subscription-started':
-      return 'The payment provider keeps the discount on every invoice of a subscription started from such a checkout.';
+      return 'The payment provider keeps the discount on every invoice of a subscription started from a checkout that accepted the code before the approval.';
     case 'archive-renewals':
       return 'Subscriptions that already have its discount keep it on their renewals.';
     case 'archive-final':

@@ -100,7 +100,7 @@ describe('the coupon sentences', () => {
     expect(english({ kind: 'archive-code', code: 'SPRING60' })).toBe('Approving archives the coupon with the code “SPRING60”: new checkouts no longer accept it.');
     expect(english({ kind: 'archive-page-opened' })).toBe('A checkout that already accepted the code can still be paid at the discounted price.');
     expect(english({ kind: 'archive-free-first-invoice' })).toBe('A subscription checkout whose first invoice the discount makes free is refused if it completes after the approval: no order and no access, although the payment provider has already started the subscription.');
-    expect(english({ kind: 'archive-subscription-started' })).toBe('The payment provider keeps the discount on every invoice of a subscription started from such a checkout.');
+    expect(english({ kind: 'archive-subscription-started' })).toBe('The payment provider keeps the discount on every invoice of a subscription started from a checkout that accepted the code before the approval.');
     expect(english({ kind: 'archive-renewals' })).toBe('Subscriptions that already have its discount keep it on their renewals.');
     expect(english({ kind: 'archive-final' })).toBe('An archived coupon cannot be made active again, and its code stays taken: no new coupon of this workspace can use it.');
     expect(polish({ kind: 'archive-code', code: 'CODE' })).toBe(archive.code);

@@ -1174,7 +1174,7 @@ export const en: Messages = {
     couponArchive: ({ code }) => format('Approving archives the coupon with the code “{code}”: new checkouts no longer accept it.', { code }),
     couponArchivePageOpened: 'A checkout that already accepted the code can still be paid at the discounted price.',
     couponArchiveFreeFirstInvoice: 'A subscription checkout whose first invoice the discount makes free is refused if it completes after the approval: no order and no access, although the payment provider has already started the subscription.',
-    couponArchiveSubscriptionStarted: 'The payment provider keeps the discount on every invoice of a subscription started from such a checkout.',
+    couponArchiveSubscriptionStarted: 'The payment provider keeps the discount on every invoice of a subscription started from a checkout that accepted the code before the approval.',
     couponArchiveRenewals: 'Subscriptions that already have its discount keep it on their renewals.',
     couponArchiveFinal: 'An archived coupon cannot be made active again, and its code stays taken: no new coupon of this workspace can use it.',
     couponArchiveUnreadable: 'This change could not be read as a coupon archive, so its fields are listed below as they were stored.',

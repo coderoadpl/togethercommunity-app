@@ -1217,7 +1217,7 @@ export const pl: Messages = {
     couponArchive: ({ code }) => format('Zatwierdzenie archiwizuje kupon z kodem „{code}”: nowe zamówienia nie przyjmą już tego kodu.', { code }),
     couponArchivePageOpened: 'Zamówienie, które już przyjęło ten kod, można jeszcze opłacić po cenie z rabatem.',
     couponArchiveFreeFirstInvoice: 'Zamówienie subskrypcji, w którym rabat pokrywa całą pierwszą fakturę, zostanie odrzucone, jeśli zakończy się po zatwierdzeniu: nie powstanie zamówienie ani dostęp, chociaż operator płatności utworzył już subskrypcję.',
-    couponArchiveSubscriptionStarted: 'Operator płatności zachowuje rabat na każdej fakturze subskrypcji rozpoczętej z takiego zamówienia.',
+    couponArchiveSubscriptionStarted: 'Dostawca płatności zachowuje rabat na każdej fakturze subskrypcji rozpoczętej z zamówienia, które przyjęło ten kod przed zatwierdzeniem.',
     couponArchiveRenewals: 'Subskrypcje, które już mają ten rabat, zachowują go przy odnowieniach.',
     couponArchiveFinal: 'Zarchiwizowanego kuponu nie można ponownie aktywować, a jego kod pozostaje zajęty: żaden nowy kupon w tej przestrzeni nie może go użyć.',
     couponArchiveUnreadable: 'Tej zmiany nie da się odczytać jako archiwizacji kuponu, dlatego poniżej widać jej pola w takiej postaci, w jakiej je zapisano.',

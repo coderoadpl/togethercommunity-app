@@ -4628,8 +4628,9 @@ approval confirmation. In English they read:
   although the payment provider has already started the subscription."
 - only when the coupon is not one-time only and its subscription discount
   covers every invoice: "The payment provider keeps the discount on every
-  invoice of a subscription started from such a checkout." and "Subscriptions
-  that already have its discount keep it on their renewals."
+  invoice of a subscription started from a checkout that accepted the code
+  before the approval." and "Subscriptions that already have its discount keep
+  it on their renewals."
 - "An archived coupon cannot be made active again, and its code stays taken:
   no new coupon of this workspace can use it."
 

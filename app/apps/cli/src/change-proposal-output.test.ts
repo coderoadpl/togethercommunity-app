@@ -601,7 +601,7 @@ describe('a coupon archive in the owner CLI', () => {
         '  Approving archives the coupon with the code "STUDIO[U+001B][2J": new checkouts no longer accept it.',
         '  A checkout that already accepted the code can still be paid at the discounted price.',
         '  A subscription checkout whose first invoice the discount makes free is refused if it completes after the approval: no order and no access, although the payment provider has already started the subscription.',
-        '  The payment provider keeps the discount on every invoice of a subscription started from such a checkout.',
+        '  The payment provider keeps the discount on every invoice of a subscription started from a checkout that accepted the code before the approval.',
         '  Subscriptions that already have its discount keep it on their renewals.',
         '  An archived coupon cannot be made active again, and its code stays taken: no new coupon of this workspace can use it.',
       ],

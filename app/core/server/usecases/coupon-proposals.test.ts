@@ -196,16 +196,22 @@ const courseRename = (proposal: ChangeProposal): ChangeProposal => ({
   target: { kind: 'course', id: 'course-glaze' }, effect: { name: { before: 'Glaze', after: 'Glaze two' } },
 });
 
-const groupHoldingCoupon = async (h: ReturnType<typeof harness>): Promise<string> => {
+const lessonRename = (proposal: ChangeProposal): ChangeProposal => ({
+  ...proposal, operation: 'lesson.update', input: { id: 'lesson-glaze', name: 'Glazing two' },
+  target: { kind: 'lesson', id: 'lesson-glaze' }, effect: { name: { before: 'Glazing', after: 'Glazing two' } },
+});
+
+const groupHoldingCoupon = async (h: ReturnType<typeof harness>, rename = courseRename): Promise<string> => {
   h.state.courses.push({
     id: 'course-glaze', tenantId: TENANT, name: 'Glaze', description: '', imageUrl: null, salesUrl: null, moduleOrder: [],
     publiclyVisible: false, archivedAt: null, legacyId: null, createdAt: '2026-01-01T00:00:00.000Z',
   });
+  h.state.lessons.push({ id: 'lesson-glaze', tenantId: TENANT, name: 'Glazing', isPreview: false, contents: [], legacyId: null, createdAt: '2026-01-01T00:00:00.000Z' });
   const groupId = unwrap(await createChangeProposalGroup(keyCtx(), { title: 'Spring' }, h.deps)).id;
   unwrap(await h.propose(PERCENT));
   const [coupon] = h.store.proposals;
   if (coupon === undefined) throw new Error('No stored coupon proposal');
-  h.store.proposals.splice(0, 1, { ...courseRename(coupon), id: 'grouped-course-rename', groupId, groupPosition: 1 }, { ...coupon, groupId, groupPosition: 2 });
+  h.store.proposals.splice(0, 1, { ...rename(coupon), id: 'grouped-rename', groupId, groupPosition: 1 }, { ...coupon, groupId, groupPosition: 2 });
   return groupId;
 };
 
@@ -370,23 +376,24 @@ describe('a coupon proposal and a group', () => {
   });
 
   it.each([
-    ['as the outer read shows it', (): void => undefined],
-    ['when the outer read showed an eligible group and only the read under the transaction finds the coupon', outerReadWithoutCoupon],
-  ])('never applies a coupon item found in a group and closes the group as stale with its note before any target lock or earlier item, %s', async (_label, outerRead) => {
+    ['as the outer read shows it', (): void => undefined, courseRename, 'course.update'],
+    ['when the outer read showed an eligible group and only the read under the transaction finds the coupon', outerReadWithoutCoupon, courseRename, 'course.update'],
+    ['after a lesson rename item', (): void => undefined, lessonRename, 'lesson.update'],
+  ])('never applies a coupon item found in a group and closes the group as stale with its note before any target lock or earlier item, %s', async (_label, outerRead, rename, renameOperation) => {
     const h = harness();
-    const groupId = await groupHoldingCoupon(h);
+    const groupId = await groupHoldingCoupon(h, rename);
     const shown = unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps));
     outerRead(h);
     const calls = recordingTransactions(h);
 
     const decided = unwrap(await approveChangeProposalGroup(ownerSession, { id: groupId, itemIds: shown.items.map((item) => item.id) }, h.deps));
 
-    expect(decided).toMatchObject({ status: 'stale', items: [{ operation: 'course.update', status: 'stale' }, { operation: 'coupon.create', status: 'stale' }] });
+    expect(decided).toMatchObject({ status: 'stale', items: [{ id: 'grouped-rename', operation: renameOperation, status: 'stale' }, { operation: 'coupon.create', status: 'stale' }] });
     expect(decided.items[1]?.events.at(-1)).toMatchObject({ kind: 'stale', note: COUPON_IN_GROUP_NOTE });
     expect(calls).not.toEqual([]);
     expect(repositoriesReached(calls)).toEqual(['changeProposalGroups']);
     expect(h.state.coupons).toEqual([]);
-    expect(h.state.courses.map((row) => row.name)).toEqual(['Glaze']);
+    expect([...h.state.courses, ...h.state.lessons].map((row) => row.name)).toEqual(['Glaze', 'Glazing']);
   });
 
   it.each([

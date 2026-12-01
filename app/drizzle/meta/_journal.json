@@ -1258,8 +1258,29 @@
     {
       "idx": 179,
       "version": "7",
-      "when": 1795580000000,
-      "tag": "0179_shop_courses_write_scope",
+      "when": 1795579500000,
+      "tag": "0179_purchase_smoke",
+      "breakpoints": true
+    },
+    {
+      "idx": 180,
+      "version": "7",
+      "when": 1796058224495,
+      "tag": "0180_sales_link_variants",
+      "breakpoints": true
+    },
+    {
+      "idx": 181,
+      "version": "7",
+      "when": 1796058284495,
+      "tag": "0181_send_ownership",
+      "breakpoints": true
+    },
+    {
+      "idx": 182,
+      "version": "7",
+      "when": 1796059284495,
+      "tag": "0182_shop_courses_write_scope",
       "breakpoints": true
     }
   ]

@@ -81,6 +81,13 @@ const stockLoweredFixture = cartFixture('together-cart-stock-lowered', [
   { key: 'workbook', quantity: 3, change: { stock: { tracked: true, soldOut: false, low: true, available: 1 }, maxQuantity: 1 } },
   { key: 'stand', quantity: 1 },
 ]);
+const galleryFixture = cartFixture('together-cart-gallery', [
+  { key: 'stand', quantity: 1, change: { images: [
+    { url: '/api/public/assets/product-gallery/stand-side.svg', alt: 'The stand seen from the side' },
+    { url: '/api/public/assets/product-gallery/stand-desk.svg', alt: 'The stand on a desk with a laptop' },
+  ] } },
+  { key: 'workbook', quantity: 1 },
+]);
 const emptyCartFixture = cartFixture('together-cart-empty', [{ key: 'course', quantity: 1 }]);
 const invalidCartFixture = { ...checkout, scenario: 'together-cart-invalid-link', route: `${HOSTED_CART_PATH}?${CART_LINES_PARAM}=not-a-product` };
 const limitOneFixture = cartFixture('together-cart-limit-one', [{ key: 'course', quantity: 1 }, { key: 'stand', quantity: 1 }]);
@@ -168,6 +175,14 @@ export const SummaryWithDiscountAndDeliveryPolish: Story = {
   parameters: { ...SummaryWithDiscountAndDelivery.parameters, locale: 'pl' },
   play: async ({ canvasElement }) => applyDiscountWithCourier(canvasElement, 'E-mail'),
 };
+export const GalleryLine: Story = {
+  parameters: {
+    fixture: galleryFixture,
+    docs: { description: { story: 'The stand has further photos, so its cover thumbnail carries a photo count and opens the photo viewer; the workbook line stays a plain cover.' } },
+  },
+};
+export const GalleryLineMobile: Story = withMobile(GalleryLine);
+export const GalleryLineDark: Story = withDark(GalleryLine);
 export const EmptyCartNotice: Story = {
   parameters: {
     fixture: emptyCartFixture,

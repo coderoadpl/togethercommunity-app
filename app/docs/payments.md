@@ -198,13 +198,13 @@ consent-withdrawal arrangements.
 
 ## Direct sales-link checkout
 
-Public `/offer/<slug>` URLs send buyers straight to live Stripe Checkout. The server
-renders the sales-link title, description, Open Graph metadata and tenant favicon,
+Eligible public `/offer/<slug>` URLs send buyers straight to live Stripe Checkout.
+The server renders the sales-link title, description, Open Graph metadata and tenant favicon,
 then posts to `/api/public/sales-links/<slug>/checkout` with an optional `returnUrl` and replaces the page
-with the returned URL. The endpoint always creates live sessions and rejects a
-`mode` field, including `mode: "test"` or `mode: "live"`, with a 400 validation
-error. It does not read the staff test session. A noscript POST button supports
-browsers without JavaScript.
+with the returned URL. Any Stripe sessions the endpoint creates are live. It
+rejects a `mode` field, including `mode: "test"` or `mode: "live"`, with a 400
+validation error and does not read the staff test session. A noscript POST
+button supports browsers without JavaScript.
 The existing public-write limiter limits the POST per IP and tenant. GET requests
 do not create sessions. `/link/<key>` redirects into the same flow. Cancellation
 can return to an external tenant-configured HTTPS address through `cancelReturnUrl`
@@ -222,9 +222,14 @@ agents are refused as well. This also applies to `?checkout=together` and
 `status=success|cancelled` URLs: the edge forwards crawlers before the browser
 fallback rewrites.
 
-Stripe receives one line per product, the tenant language, tax ID collection and
-a mandatory terms checkbox. A URL coupon (`?code=`) is applied as a Stripe
-promotion code and the Stripe promotion-code field stays disabled. Stripe accepts
+The direct handoff requires configured live payments before it creates any
+checkout record or calls Stripe. Stripe receives one line per product, the
+tenant language, tax ID collection and a mandatory terms checkbox. An eligible
+URL coupon (`?code=`) that leaves an amount to pay and does not require the
+buyer's email is applied as a Stripe promotion code. An eligible coupon that
+covers the whole amount or needs the buyer's email uses the Together checkout
+page instead.
+The Stripe promotion-code field stays disabled. Stripe accepts
 only letters, digits and dashes in a promotion code, so its customer-facing code
 is the local code with every other character removed (`SUMMER 20%` becomes
 `SUMMER20`, `SUMMER-20` stays unchanged). A code with no letters or digits, or one
@@ -363,8 +368,11 @@ InPost rates, including courier.
 
 ## Shipping in Stripe Checkout
 
-A checkout with a shipped product passes the delivery fee to Stripe as exactly
-one shipping option instead of a line item: `shipping_options[0].shipping_rate_data`
+A checkout with a shipped product that reaches Stripe passes the delivery fee as
+exactly one shipping option instead of a line item. See the [Together checkout
+page](shop.md#layout-of-the-together-checkout-page) for how delivery is priced or
+refused when the products are free or fully discounted.
+`shipping_options[0].shipping_rate_data`
 is `{ type: 'fixed_amount', fixed_amount: { amount, currency }, display_name,
 tax_behavior: 'inclusive' }`, with `delivery_estimate` in business days when the
 option has one. The session also sets `shipping_address_collection.allowed_countries`
@@ -620,7 +628,14 @@ it never reads the workspace's own secrets.
 **Workspace source** (no row): each reader applies its own rule to the
 workspace's stored rows, as before, and the payment fields of the setup
 checklist, the operator readiness answer and the masked list come from the one
-list of rows that answer loaded.
+list of rows that answer loaded. A payable checkout, with or without a coupon,
+returns `Stripe is not configured for this tenant` before any call to the payment
+provider if the restricted key or webhook signing secret for the checkout mode
+is missing or cannot be read, or if the key belongs to the other mode. A one-time
+order without delivery that charges nothing completes without configured payments.
+See [Shipping in Stripe Checkout](#shipping-in-stripe-checkout) for free products
+with delivery and [Direct sales-link checkout](#direct-sales-link-checkout) for
+the direct handoff.
 
 **Organization source**: the payment provider would use the organization's key
 for that mode, but no organization webhook endpoint exists yet, so no checkout
@@ -790,6 +805,11 @@ together stripe test-mode remove
 ```
 
 Keep credentials out of shared terminal history. Test records are retained as audit history; removal disconnects the integration and does not purge records. Stripe documents the separation between sandbox and live credentials in [API keys](https://docs.stripe.com/keys).
+
+The staging run tests purchases and staff refunds. The production fixture uses
+a dedicated machine key and verifies inbound provider refund reconciliation,
+not the staff refund flow. See
+[Purchase end-to-end on a deployed host](observability.md#purchase-end-to-end-on-a-deployed-host).
 
 ## Permission check
 

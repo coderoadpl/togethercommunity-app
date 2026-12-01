@@ -21,6 +21,21 @@ states remain available for review without separate committed PNG baselines.
 
 Lesson player captures derive long text in the page story from the unchanged recorded fixture and show the full page, including the centred reading preview, its control, and the discussion below it at desktop and both mobile widths.
 
+## Rasterization pin
+
+Under the default launch on the CI runner, the browser drew the same small
+shapes with one of two antialiasing results, producing two different images of
+one settled page. The capture browser is therefore launched with the browser's
+`msaa_is_slow_2` GPU workaround (`--msaa_is_slow_2`), which produced one image
+in each of 12 measured launches on the CI runner.
+
+Goldens are recorded and compared under this workaround. Before the first
+screenshot, comparison and authoring read the browser's GPU workaround list and
+stop when `msaa_is_slow_2` is missing, so a browser version that drops or
+renames the workaround fails the job instead of comparing on an unpinned path.
+`measurements.json` records `driverBugWorkarounds` and `featureStatus`
+alongside `browserVersion`.
+
 ## Storybook
 
 The shared screen inventory in `scripts/visual-screen-inventory.ts` defines
@@ -89,7 +104,19 @@ frame that detaches during the wait is skipped, and nothing is retried), then a
 paint is requested in it and awaited for at most two seconds without failing
 the capture (Chrome does not run animation frames in a hidden cross-origin
 frame, so a paint cannot always be confirmed), and
-data grids finish sizing their content to their measured rows before screenshots. Panel stories load their shell
+data grids finish sizing their content to their measured rows before screenshots.
+Before a full-page Storybook capture, after those waits and after the screen's
+own settle step, the page is scrolled from the top down one visible height at a
+time to the bottom with a paint wait at each stop, then returned to its previous
+scroll position for a final paint wait right before the single screenshot;
+viewport captures skip this pass. A full-page shot
+composites tiles that Chrome may have rasterised only off-screen, and repeated
+frames of one page on the CI runner differed in such regions (the disclosure
+icons of the mobile sales-link offer, and on another capture a mobile survey
+editor left blank below the first viewport); frames taken after the pass matched
+the baselines. The pass removes that observed cause but does not make a
+differing frame impossible, so the comparison limit is unchanged and nothing is
+retried. Panel stories load their shell
 fonts before mounting to reproduce navigation within an already loaded panel.
 Course captures repaint their asynchronously settled notification badge, public
 sidebar icons and editor upload control before the screenshot: repeated runs of
@@ -327,8 +354,9 @@ The owner decision names ten baselines: six changed by #448, and four changed by
 #450 and recorded again in #452. Each one is byte for byte the capture in the
 `current` directory of the `visual` artifact of the source run below. The
 SHA-256 is that of the PNG committed under `tasks/visual-goldens/` by the named
-baseline commit; `staging` still carries those bytes. Each baseline commit
-changes PNG files only.
+baseline commit. Each baseline commit changes PNG files only. All ten were
+recorded again when the rasterization pin was introduced (see Rasterization
+pin), so the files now under `tasks/visual-goldens/` no longer hold these bytes.
 
 In both source runs the `visual` job ran on the `macos-26` runner with browser
 152.0.7977.82 and measured all 240 captures of the catalogue. Their

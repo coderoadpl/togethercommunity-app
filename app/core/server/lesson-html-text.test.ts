@@ -150,13 +150,15 @@ describe('the byte budget of the text views', () => {
     }));
     expect(items.reduce((sum, item) => sum + viewBytes(item.input) + viewBytes(item.effect), 0) + LESSON_HTML_TEXT_BUDGET.groupBytes)
       .toBeLessThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
-    expect(4 * count * viewBytes(lessonHtmlText(large.html))).toBeGreaterThan(LESSON_HTML_TEXT_BUDGET.groupBytes);
+    const view = lessonHtmlText(large.html);
+    const shown = Math.floor(LESSON_HTML_TEXT_BUDGET.groupBytes / viewBytes(view));
+    expect(shown).toBeGreaterThan(3 * count);
+    expect(shown).toBeLessThan(4 * count);
     const textsOf = groupLessonHtmlTexts(items);
-    const views = items.map((item) => textsOf(item) ?? []);
-    const shown = views.flat().filter(({ text }) => text.available);
-    expect(viewBytes(shown.map(({ text }) => text))).toBeLessThanOrEqual(LESSON_HTML_TEXT_BUDGET.groupBytes);
-    expect(shown.length).toBeGreaterThan(2 * count);
-    expect(views.flat().map(({ text }) => text.available)).toEqual(views.flat().map((_, index) => index < shown.length));
+    expect(items.map((item) => textsOf(item))).toEqual(items.map((_, item) => Array.from({ length: count }, (_block, index) => ({
+      entry: index + 1,
+      text: item * count + index < shown ? view : { available: false },
+    }))));
     expect(textsOf({ id: 'item-other' })).toBeNull();
   });
 

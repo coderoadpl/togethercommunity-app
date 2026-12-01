@@ -1967,7 +1967,7 @@ describe('shop lesson and module proposal CLI', () => {
       expect(help, group).toContain(`the outlines for members and staff and the public course pages that list the ${group.slice(0, -1)} show its new name`);
     }
     const moduleHelp = await helpOf('modules');
-    expect(moduleHelp).toContain('show its new name, which changes only when the title or prefix that forms it changes, though a browser that already loaded a public course page can keep the earlier one (');
+    expect(moduleHelp).toContain('of a module. When the displayed name changes, once the owner approves, the outlines for members and staff and the public course pages that list the module show its new name, though a browser that already loaded a public course page can keep the earlier one. A change of the stored title or prefix that leaves the displayed name the same shows nothing new (');
     expect(moduleHelp).toContain('--no-prefix');
     expect(moduleHelp).not.toContain('chapter entry labels');
     expect(await helpOf('lessons')).toContain('can keep the earlier one unless the lesson is a preview lesson; chapter entry labels and saved editions keep their stored text (');

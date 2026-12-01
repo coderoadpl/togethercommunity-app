@@ -227,9 +227,10 @@ allow only the values it knows. What it does with such a row:
   as they are, and the image is never published, signed or served
   ([Images](#images), Cleanup).
 
-The server of a release without these readers checks the rows it reads more
-strictly than its clients do: a read fails when it parses a row that holds one
-of these values, whatever the status of that row:
+Every release from `6befddc8` on reads such rows the same way. The server of
+a release before `6befddc8` that reads these tables checks the rows it reads
+more strictly than its clients do: a read fails when it parses a row that
+holds one of these values, whatever the status of that row:
 
 - a key with a scope it does not know;
 - a proposal with a target kind it does not know, or with an operation it knows
@@ -241,12 +242,11 @@ of these values, whatever the status of that row:
 - a publication record of a kind it does not know: its publication sweep reads
   publication records and fails only on a due record of such a kind.
 
-Before retreating to a release without these readers, check that no key,
-proposal, quarantined image or publication record holds any of these values.
+Before retreating past `6befddc8`, check that no key, proposal, quarantined
+image or publication record holds any of these values.
 
-A CLI or a typed client built from a release without these readers parses key
-scopes
-and target kinds with closed lists, but has no check that ties an operation to
+A CLI or a typed client built from a release before `6befddc8` parses key
+scopes and target kinds with closed lists, but has no check that ties an operation to
 its target kind. A key with a scope it does not know makes
 it fail to parse the key list that holds that key and the answer that revokes
 it; a proposal with a target kind it does not know makes it fail to parse
@@ -258,7 +258,22 @@ operation it does not know, on a target kind it knows, nor an operation it
 knows stored with another target kind it knows: such a release already reads
 both by their shape. Update the CLI and the typed client, and reload open
 panel tabs, before deploying a release that writes a scope or a target kind
-this release does not know.
+that release does not know.
+
+**A scope a release before `6befddc8` does not know.** This release issues
+`shop:courses:read` ([Course structure routes](shop-management-keys.md#course-structure-routes)),
+a scope no release before `6befddc8` knows. A release before `6befddc8` that
+reads shop management keys (migration `0159_shop_management_keys` or later)
+parses their scopes with a closed list, so it fails on every key created with
+that scope: its key authentication, the workspace's key list and revocation;
+a release before `0159` never reads shop management keys. `6befddc8` is in
+the history this release is built on, so this release reaches production only
+together with `6befddc8` or after it, and once a key with `shop:courses:read`
+exists, no release before `6befddc8`, such as a production release deployed
+before the promotion that carries `6befddc8`, may be a rollback target. A
+retreat to the release before this one, or further to `6befddc8`, needs no
+data step for that scope; what those releases do with such a key is under
+[Rollback](shop-management-keys.md#rollback).
 
 Migration `0176_propose_integration_scope` replaces the check
 `shop_management_keys_propose_scopes_check`: a propose-mode row may now hold
@@ -271,8 +286,9 @@ rollback the relaxed check stays. Reverting the scope later needs a reviewed
 migration that first rewrites the scopes of the incompatible rows, revoked keys
 included, because revocation keeps a key's scopes.
 
-Rolling back to the release before this one, which carries the readers
-described under Values this release does not know, above. Read from its code:
+Rolling back to the release the sender proposal followed, which carries the
+readers described under Values this release does not know, above. Read from
+its code:
 
 - its key schema reads a stored propose-mode key row holding
   `shop:integrations:write`; its propose-mode mapping gives that scope no
@@ -495,15 +511,17 @@ the panel reads one page and makes no further call per item:
 | `accessLabels` | only on a `product.set-access`, absent on every other proposal: `{ courses, modules, lessons, archivedCourses? }`; the first three are each a list of `{ id, title }` for every course, module (named in `moduleIds` or `excludedModuleIds`) and lesson id of the access lists before and after, read from live state at read time; `title` is `null` for an id that no longer names a course, module or lesson of the workspace; `archivedCourses`, present only when one is, lists the ids of the archived courses of either list ([Product access](#product-access)) |
 | `proposedFiles` | only on a `download.add` or `download.replace`, absent on every other proposal: `[{ id, available, copiedFrom }]` for the staged file it attaches, read at read time: `available` says whether the proposal still holds that staged file, and `copiedFrom` is `{ productId, productTitle, versionNumber }` for a server-side copy (`productTitle` `null` when that product is gone), `null` for an upload or once the staged file is gone ([Download files](#download-files)) |
 
-`proposedFiles` is a key that a panel page or a CLI built from a release before
-this one does not know, and those clients parse these answers with a strict
+`proposedFiles` is a key that a panel page or a CLI built from a release
+without download file proposals, such as `8141fd15`, does not know, and those
+clients parse these answers with a strict
 schema: once a file proposal exists, a list page that holds it, its show and
 the group that holds it fail to parse there. A panel tab loaded before the
 deploy shows its error state until it is reloaded, and an earlier CLI reports
 the parse failure until it is updated; the server and the stored data are not
 affected. This is accepted and not worked around
 ([Rolling back](#download-files) under Download files). `accessLabels` is such
-a key too, with the same consequence once a `product.set-access` proposal
+a key too for a release without `product.set-access` proposals, such as
+`8141fd15`, with the same consequence once a `product.set-access` proposal
 exists ([Product access](#product-access)).
 
 An e-mail (`issuerEmail`, `decidedByEmail`) is returned only for an account
@@ -922,7 +940,7 @@ caller, the configuration or the infrastructure (`internal`, `unavailable`,
 `integration_not_configured`, `shipx_unavailable`, `ses_not_configured`,
 `broadcasts_disabled`, `transactional_platform_cap_reached`, `unauthorized`,
 `invalid_credentials`, `forbidden`, `banned`, `impersonation_read_only`,
-`tenant_not_found`) and can pass, so it never settles a proposal. The
+`tenant_not_found`, `erasure_key_mismatch`) and can pass, so it never settles a proposal. The
 classification is `describesTheRequest` in `core/domain/errors.ts`; a new error
 code cannot be added without classifying it.
 
@@ -2409,8 +2427,8 @@ file still linked to a rejected, withdrawn or expired proposal, in case the
 release after that decision did not finish.
 
 **Rolling back.** The release on production when these operations were added,
-`8141fd15`, ends at migration `0167` (there is no `0168`; this release adds
-`0169` and `0170`), so a rollback to it also retreats past
+`8141fd15`, ends at migration `0167` (there is no `0168`; the releases after
+it added `0169` and `0170`), so a rollback to it also retreats past
 `0170_key_download_files`; the tables and columns it then
 ignores are listed under the [key rollback](shop-management-keys.md#rollback).
 What that release does with what this release stores is proven by
@@ -2871,8 +2889,11 @@ when one of its lists does not pass the check.
 and "no longer exists" for an id that no longer exists; they do not mark an
 archived course.
 
-**What the key learns.** No shop route serves a key a course, module or lesson;
-the key sees their ids in the access items of the products it lists. A
+**What the key learns.** A key with `shop:courses:read` reads the ids, names
+and structure of the workspace's courses, modules and lessons
+([Course structure routes](shop-management-keys.md#course-structure-routes));
+a key without it sees their ids only in the access items of the products it
+lists. A
 submission is refused only for its shape, a repeated item or id, a physical
 product or a list equal to the live one, which the key reads; none of these
 depends on the courses, modules and lessons it names. The outcome of an
@@ -2964,8 +2985,6 @@ and the modules and products whose exclusions close again, with the query in
 - **Spaces of a product.** Which spaces a product opens is set on the space
   (`space:write`); no shop management key can change it, directly or as a
   proposal.
-- **Course reads.** No shop route serves a key a course, module or lesson; the
-  key sees their ids only in the access items of the products it lists.
 - **Other images.** Images other than product covers, branding and the
   product gallery (course covers, avatars) cannot be proposed.
 - **Checkout appearance images.** A propose-mode key cannot propose a new

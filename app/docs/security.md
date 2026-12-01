@@ -657,11 +657,41 @@ scopes on every shop key.
 - **Expiry.** An expiry is mandatory and at most 30 days after creation; there
   is no renewal.
 - **Scopes.** `shop:catalog:read|write`, `shop:orders:read`,
-  `shop:fulfilment:write`, `shop:settings:read|write` and
-  `shop:integrations:read|write` map to a fixed capability list. The request
+  `shop:fulfilment:write`, `shop:settings:read|write`,
+  `shop:integrations:read|write` and `shop:courses:read` map to a fixed
+  capability list. The request
   acts as the issuer's real account with the capabilities of its scopes
   intersected with the owner's, so `authorize()` stays default-deny and a key
   never exceeds its issuer.
+- **Course structure scope.** `shop:courses:read` grants `course:catalog:read`
+  in both modes, and only the five course structure routes under
+  `/api/m2m/shop` need it. Their use-cases refuse every caller that is not a
+  shop management key, an owner, admin or member session and a view as a
+  member included, although the owner role lists the capability so that the
+  key's intersection with its issuing owner keeps it. A key never holds
+  `course:read`, which the staff course routes need. The routes answer the
+  names and structure of every course, module and lesson of the workspace,
+  unpublished, unattached and archived ones and those of paid courses
+  included: a course without its description, image or sales address, a
+  module with its chapters as lesson ids, and a lesson with the types of its
+  blocks and the number of its ready attachments. Names and titles are
+  answered exactly as written. The answers have no field for a lesson body, a
+  field of a block other than its type, an attachment name, type or size, or
+  an address, and none about members, buyers, grants, products, progress,
+  legacy ids or storage. A stored row the answer cannot hold (an unknown block
+  type, malformed chapters, a stored creation time that is not a timestamp)
+  answers `500` with a fixed message that names at most its id, and only an id
+  of plain characters, so no other stored value reaches the answer or the
+  request span; converting a stored creation time cannot fail on its value.
+  Every lookup, join, count and page boundary carries the workspace, a
+  course or lesson id of another workspace answers the same `404` as a missing
+  id, and a list cursor
+  is opaque and bound to its workspace and list, but not signed: it holds a
+  position that is validated before any read, and another valid position only
+  skips or repeats rows of that list the key may read anyway. The routes write
+  no course data and no proposal; as every keyed `GET`, a request counts
+  against the key's rate limit and writes no key history row. Revoking a key
+  does not take back what it read.
 - **Fulfilment scope.** `shop:fulfilment:write` grants `order:write`, which
   includes creating carrier shipments (InPost ShipX), a paid action at the
   carrier charged to the workspace's carrier account. A key reaches it through
@@ -835,10 +865,18 @@ scopes on every shop key.
   accepts or refuses a proposal depends on live state (a negative stock
   adjustment, the effect size), so a write-only key could otherwise probe
   values it cannot read; with the rule, a propose-mode key learns nothing from
-  a refused or accepted proposal that it could not read with its read scope;
-  the course, module and lesson checks of a product's access list, which no
-  read scope covers, therefore run only at the approval
-  ([What a product grants](#shop-management-keys), below). Every shop write route declares a propose-mode class in
+  a refused or accepted proposal that it could not read with its read scope.
+  The course, module and lesson checks of a product's access list therefore run
+  only at the approval, for every propose-mode key, whether or not it holds
+  `shop:courses:read`: the submission picks the approval-time check from its
+  stage alone and never reads the key's scopes (`accessCheckOf` in
+  `core/server/usecases/change-proposal-operations.ts`), and the
+  `product.create` and `product.set-access` submissions need only the
+  catalogue scopes. A submission can still wait on, or answer busy for, a
+  course its list names that is being edited at that moment, which an id
+  naming no course never does, also for a key without `shop:courses:read`:
+  the timing difference described under
+  [What a product grants](#shop-management-keys), below. Every shop write route declares a propose-mode class in
   `apps/server/src/shop-machine-auth.ts` and the server refuses to start
   without one: the eleven catalogue write routes, the three sales-link write
   routes, the settings update, the three product file write routes and the
@@ -992,7 +1030,8 @@ scopes on every shop key.
   those proposals, alone or in a group, does not run it, and its dry run writes
   a list that names an archived course: a refused or accepted submission would
   otherwise tell the key whether a course exists or is archived and where a
-  module or lesson sits, which no read of the key shows. A list that fails the
+  module or lesson sits, which no read of a key without `shop:courses:read`
+  shows. A list that fails the
   check ends its proposal, or its group, `failed` at the approval; the key's
   receipt shows that outcome only after an owner chose to approve. A key that
   creates a product gets one refusal message for every reason the check or the
@@ -1016,11 +1055,11 @@ scopes on every shop key.
   so one product's exclusion never closes a module inside a course another
   item grants as a whole. Access is resolved from a product's current list on
   every request, so an applied change reaches everyone who already holds the
-  product at once. No shop route
-  serves a course, module or lesson to a key, and the receipt carries only the
-  ids the key sent. A direct-mode key that creates a product still learns
+  product at once. Only a key with `shop:courses:read` reads courses, modules
+  and lessons, and the receipt carries only the ids the key sent. A direct-mode key that creates a product still learns
   whether the list it sent passes the check as a whole, as any write does.
-  Two timing differences remain, both on ids a key cannot list: a
+  Two timing differences remain, both on ids a key without
+  `shop:courses:read` cannot list: a
   propose-mode submission still locks the course rows its list names, so it
   can wait on, or answer busy for, a course that is being edited at that
   moment, which an id naming no course never does; and a direct-mode key gets
@@ -1072,14 +1111,23 @@ scopes on every shop key.
   or not, with its rate-limit buckets, in one transaction. The legacy keys are
   untouched.
 - **Rollback.** Migration 0159 only adds the three shop tables and leaves
-  `tenant_api_keys` untouched, and the previous release never reads the new
-  tables, so a retreat to it needs no purge; the off switch and the purge stay
-  owner controls, not rollback steps. A release that predates migration 0163
-  reads shop keys but not their mode, and refuses a propose-mode key with
-  `401`: the key's stored hash is taken in a separate propose-mode hash
-  domain, so the plain hash of the presented secret finds no row. Such a key
-  never gains live write access, direct-mode keys keep working, and pending
-  change proposals stay untouched until the roll forward; no purge is needed.
+  `tenant_api_keys` untouched, and a release that predates 0159 never reads
+  the new tables, so a retreat to it needs no purge; the off switch and the
+  purge stay owner controls, not rollback steps. A release that predates
+  migration 0163 reads shop keys but not their mode, and refuses a propose-mode
+  key with `401`: the key's stored hash is taken in a separate propose-mode
+  hash domain, so the plain hash of the presented secret finds no row. Such a
+  key never gains live write access, direct-mode keys whose scopes that release
+  knows keep working, and pending change proposals stay untouched until the
+  roll forward; no purge is needed. A key holding `shop:courses:read` meets
+  four ranges of releases: one that predates 0159 has no shop keys and reads
+  none; one from 0159 on that predates `6befddc8` reads key scopes with a
+  closed list and fails on the key; `6befddc8` and the later releases that
+  predate this one read a scope they do not know and do not know
+  `shop:courses:read`, so it grants nothing there; this release grants
+  `course:catalog:read` for it
+  ([Release order](shop-management-keys.md#course-structure-routes),
+  [Rollback](shop-management-keys.md#rollback)).
   Migration 0164 widens the operation check to a shape check and is not
   undone by a code rollback: a release with 0163 and only the ten catalogue
   operations answers `500` on every proposal read that meets a sales-link or
@@ -1097,8 +1145,10 @@ scopes on every shop key.
   rate limit or a missing scope) writes no row and is recorded in its request
   span only, so those refusals cannot grow the table. A refusal returned by the
   handler (a validation error, an id of another workspace, a conflict) does
-  have a request row, written before the handler ran, which does not record
-  the refusal. The rate limits bound the rows of one key to 10,000 a day; the
+  have a request row when the request is one of those keyed `POST`, `PUT`,
+  `PATCH` or `DELETE` requests, written before the handler ran, which does not
+  record the refusal. A keyed `GET` writes no row, answered or refused, and is
+  recorded in its request span only. The rate limits bound the rows of one key to 10,000 a day; the
   bound multiplies by the number of keys, which is not capped per workspace,
   and a retention job for `shop_management_key_events` is a follow-up, so the
   history grows until its workspace is deleted. A row keeps a resource id
@@ -1260,6 +1310,22 @@ Requests carrying the operator secret refuse redirects, preventing the header
 from being forwarded to another origin.
 See [operator tenant provisioning](tenant-provisioning.md) for the procedure,
 readiness evidence limits and recovery behavior.
+
+## Operator erasure backfill
+
+`POST /api/internal/erasure/backfill-addresses` requires the `erasure:backfill`
+capability and the `x-scheduler-operator-secret` header. The route-specific
+operator-secret guard rejects invalid secrets before session resolution, and
+the endpoint checks the secret before parsing input or accessing repositories.
+Session roles cannot run the backfill. The CLI limits its scope only when given
+`--tenant-id <id>`; global workspace settings do not narrow an instance-wide run.
+
+The server encrypts and authenticates its continuation cursor. The cursor binds
+mode, workspace scope, the checked workspaces, and progress, and expires after
+six hours. Like neighboring operator routes, this route has no separate rate
+limiter. The instance-level privilege of this maintenance operation is why it
+reuses `OPERATOR_SECRET` rather than introducing a second operator credential.
+See [the operator backfill procedure](member-erasure.md#operator-erased-address-backfill).
 
 ## Download copy privacy
 
@@ -1459,3 +1525,48 @@ names sent, Meta's trace id only when it is at most 100 letters, digits, `_` or
 or `invalid_tenant`); dispatch failures log a fixed message without request or
 response data. Consent, retention and
 retry rules are described in [Meta Conversions API](integrations/meta-capi.md).
+
+## Purchase smoke machine purpose
+
+The exclusive `purchase-smoke` purpose belongs only to `tenant-acme`. Verified
+owners issue and revoke it through the existing shop key flow, with no ordinary
+scopes and no propose mode; it holds only the closed `purchase-smoke:run`
+capability, which no session, role or other key holds. The maximum lifetime
+remains 30 days. Authentication
+rechecks the issuer's verified owner grant, expiry and revocation; machine keys
+never become human sessions. The machine registrar denies every route except
+`POST /api/m2m/shop/purchase-smoke/checkouts` and
+`GET /api/m2m/shop/purchase-smoke/checkouts/:reference/result` for this purpose.
+Ordinary shop keys cannot call either route.
+
+Worst case for the platform key alone: create up to 40 fixed-fixture test
+checkouts per UTC day, including pending checkouts, and read only the results
+bound to that key. It cannot select buyers, amounts, products, prices, workspaces
+or modes, configure integrations, read generic orders, request platform refunds
+or create carrier shipments. The workspace's own test slot must be configured;
+organization-inherited test payments are refused, and the live slot must be
+empty. Checkout creation and cleanup use the exact local credential checked
+inside the checkout transaction, without a second provider credential lookup.
+The fixed buyer is the existing synthetic smoke member; provider events
+with a different buyer are rejected. Test purchases do not reserve live stock
+or grant live access. Applied-event evidence commits with order reconciliation;
+a valid signature or merely claimed event is not an application receipt.
+
+The provider credential is a separate security boundary: it must belong to a
+sandbox/account used exclusively for the fixture workspace. Provider test keys
+are not workspace-scoped by platform metadata. Give the runner only the provider
+permissions needed to complete/read test payments and issue/read test refunds,
+not the server's webhook-configuration credential. Refund checks cover inbound
+provider reconciliation, not the staff refund workflow.
+
+Storage is additive and rollback-safe. The purpose and its absolute expiry have
+new columns; ordinary key rows keep their original representation. A purpose
+row stores a legacy-compatible scope marker and a permanently expired legacy
+expiry. The current adapter exposes an empty scope list and the actual purpose
+expiry. The previous release lists the row without a parse failure but never
+authenticates the key: the stored hash is domain-separated and the stored
+legacy expiry is already in the past. The purpose grants no staff capabilities.
+Reseeds preserve purpose keys and their original
+expiry, revocation, audit, quotas and bindings transactionally; they never
+restore a purged key or clear revocation. Rolling back leaves the additive
+schema in place and leaves these keys inert.

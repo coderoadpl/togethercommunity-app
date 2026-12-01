@@ -1247,6 +1247,20 @@
       "when": 1795578523900,
       "tag": "0177_buyer_order_mail_index",
       "breakpoints": true
+    },
+    {
+      "idx": 178,
+      "version": "7",
+      "when": 1795579000000,
+      "tag": "0178_shop_courses_read_scope",
+      "breakpoints": true
+    },
+    {
+      "idx": 179,
+      "version": "7",
+      "when": 1795579500000,
+      "tag": "0179_purchase_smoke",
+      "breakpoints": true
     }
   ]
 }

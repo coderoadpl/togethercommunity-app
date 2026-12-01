@@ -1,4 +1,4 @@
-import { and, desc, eq, exists, ilike, isNull, lt, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, desc, eq, exists, ilike, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 
 import {
   emailOutboxPayloadSchema,
@@ -11,7 +11,7 @@ import {
 import type { EmailSendRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
-import { buyerNoticeOrderId, buyerRefundNoticeMatch } from './email-send-ownership.js';
+import { buyerNoticeOrderId, buyerRefundNoticeMatch, erasurePlaceholder } from './email-send-ownership.js';
 import { campaigns, campaignSends, emailEvents, emailOutbox, marketingContacts, members, orders, orderStaffRefunds } from './schema.js';
 
 interface Cursor {
@@ -45,9 +45,6 @@ const transactionalStatus = (status: EmailSendListQuery['status']): status is 'q
 
 const marketingStatus = (status: EmailSendListQuery['status']): status is 'pending' | 'sending' | 'sent' | 'failed' | 'skipped' =>
   status === 'pending' || status === 'sending' || status === 'sent' || status === 'failed' || status === 'skipped';
-
-const erasurePlaceholder = (recipient: SQLWrapper) =>
-  sql<boolean>`coalesce(lower(btrim(${recipient})) ~ '^deleted-.+@anonymized[.]invalid$', false)`;
 
 const transactionalSubject = (payload: unknown, subjectRedacted: boolean) => {
   if (subjectRedacted) {

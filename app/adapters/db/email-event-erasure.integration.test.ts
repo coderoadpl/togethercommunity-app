@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -7,7 +7,7 @@ import { DELETED_MEMBER_DISPLAY, emailEventSchema, memberTombstone, ok } from '#
 import { marketingSnsJsonValue, storedSnsEnvelopeSchema, type VerifiedSesEvent } from '#core/domain/marketing-sns-inbox.js';
 import { readStoredMarketingSesEvents } from '#core/domain/marketing-sns-erasure.js';
 import { processMarketingSnsInbox, recordVerifiedMarketingSnsEnvelope, retryMarketingSnsInbox } from '#core/server/usecases/marketing-sns-inbox.js';
-import { applyVerifiedSesEvent } from '#core/server/usecases/marketing-email.js';
+import { applyVerifiedSesEvent, liftMarketingSuppression } from '#core/server/usecases/marketing-email.js';
 
 import { createSignedSnsNotification } from '../crypto/sns-test-fixture.js';
 import { createContentHash } from '../crypto/content-hash.js';
@@ -17,7 +17,7 @@ import { createMarketingDeliveryRepos, createMarketingDeliveryTransaction } from
 import { createMemberErasureRepository } from './repositories.js';
 import { deliveryCtx, deliveryWebhookCtx } from './marketing-delivery-test-fixture.js';
 import * as dbSchema from './schema.js';
-import { campaignSends, emailEvents, emailOutbox, marketingContacts, marketingOutbox, marketingSnsInbox, members, suppressions, tenants, tenantSesSettings, user } from './schema.js';
+import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingContacts, marketingDirectoryEvents, marketingOutbox, marketingSnsInbox, members, suppressions, tenants, tenantSesSettings, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const now = '2026-11-01T12:00:00.000Z';
@@ -98,10 +98,15 @@ it('keeps late feedback scrubbed for both transports and never writes new person
     }
   }
   const events = await rows('late');
-  expect(events).toHaveLength(count + 8);
+  expect(events).toHaveLength(count + 10);
   assertScrubbed(events);
-  expect(await database.db.select().from(suppressions).where(eq(suppressions.tenantId, 'late')))
-    .toMatchObject([{ reason: 'erasure', email: null }]);
+  const emailHmac = hmac.compute('late', address);
+  const blocks = await database.db.select().from(suppressions).where(eq(suppressions.tenantId, 'late'));
+  expect(blocks).toHaveLength(2);
+  expect(blocks).toEqual(expect.arrayContaining([
+    expect.objectContaining({ reason: 'erasure', email: null, meta: null, emailHmac, liftedBy: 'system:erasure' }),
+    expect.objectContaining({ reason: 'complaint', email: null, meta: null, emailHmac, liftedAt: null }),
+  ]));
 });
 
 it('scrubs feedback for an address tombstone even without a deleted-member marker', async () => {
@@ -161,11 +166,17 @@ it('serializes a concurrent erasure with feedback, including a pre-existing hard
   const erasure = erase('race');
   const receipt = apply('race', feedback('race', 'transactional', 'complaint'));
   unlock?.();
-  await Promise.all([gate, erasure, receipt]);
+  const [, , complaint] = await Promise.all([gate, erasure, receipt]);
+  expect(complaint).toEqual(ok({ kind: 'applied' }));
+  const activeBlocks = () => database.db.select().from(suppressions)
+    .where(and(eq(suppressions.tenantId, 'race'), isNull(suppressions.liftedAt)));
+  const complaintBlock = [{ id: 'race-bounce', reason: 'complaint', email: null, meta: null, emailHmac: hmac.compute('race', address), liftedAt: null }];
+  expect(await activeBlocks()).toMatchObject(complaintBlock);
   assertScrubbed(await rows('race'));
   const late = await apply('race', feedback('race', 'transactional', 'bounce'));
-  expect(late.ok).toBe(true);
+  expect(late).toEqual(ok({ kind: 'applied' }));
   assertScrubbed(await rows('race'));
+  expect(await activeBlocks()).toMatchObject(complaintBlock);
 });
 
 it.each(['member', 'address'] as const)('follows the contact %s linkage before and after erasure', async (linkage) => {
@@ -203,13 +214,14 @@ const inboxDeps = () => ({
   credentials: { resolve: async () => ok({ accessKeyId: 'test', secretAccessKey: 'test', region: 'eu-central-1' }) },
   sns: { verify: async () => { throw new Error('Already verified'); }, confirmSubscription: async () => ok(undefined) },
 });
-const receipt = (tenantId: string, mailKind: 'marketing' | 'transactional', kind: VerifiedSesEvent['kind']) => {
+const receipt = (tenantId: string, mailKind: 'marketing' | 'transactional', kind: VerifiedSesEvent['kind'], permanentBounce = false) => {
   const eventType = { delivery: 'Delivery', bounce: 'Bounce', complaint: 'Complaint', open: 'Open', click: 'Click' }[kind];
   const message = JSON.stringify({ eventType,
     mail: { messageId: `${tenantId}-${mailKind}`, destination: [address], commonHeaders: { to: ['Private Person'] },
       ...(mailKind === 'marketing' ? { tags: { 'together-send-id': [`${tenantId}-send`] } } : {}) },
     delivery: { timestamp: now, recipients: [address] },
-    bounce: { timestamp: now, bounceType: 'Transient', bounceSubType: 'General', bouncedRecipients: [{ emailAddress: address, status: '5.4.4', diagnosticCode: 'Private Person' }] },
+    bounce: { timestamp: now, bounceType: permanentBounce ? 'Permanent' : 'Transient', bounceSubType: 'General',
+      bouncedRecipients: [{ emailAddress: address, status: permanentBounce ? '5.1.1' : '5.4.4', diagnosticCode: 'Private Person' }] },
     complaint: { timestamp: now, complaintFeedbackType: 'abuse', complainedRecipients: [{ emailAddress: address }] },
     open: { timestamp: now, ipAddress: '192.0.2.1', userAgent: 'Private client' },
     click: { timestamp: now, ipAddress: '192.0.2.1', userAgent: 'Private client', link: meta.linkUrl },
@@ -226,6 +238,209 @@ const assertInboxScrubbed = async (tenantId: string) => {
   for (const value of ['private', 'PRIVATE', 'Private', '192.0.2.1', 'userAgent', 'commonHeaders', 'emailAddress', '?', '#']) expect(serialized).not.toContain(value);
 };
 const worker = { workerId: 'worker', deadlineAt: '2026-11-01T12:01:00.000Z', maxEvents: 20 };
+
+it.each([
+  { name: 'single', destination: [address], createsBlock: true },
+  { name: 'multiple', destination: [address, 'other@example.test'], createsBlock: false },
+  { name: 'missing', destination: undefined, createsBlock: false },
+])('processes a complaint without named recipients and a $name destination after erasure', async ({ name, destination, createsBlock }) => {
+  const tenantId = `inbox-destination-${name}`;
+  await seed(tenantId);
+  await erase(tenantId);
+  const deps = inboxDeps();
+  const tombstone = memberTombstone(`${tenantId}-member`).email;
+  expect(await deps.sends.findById(tenantId, `${tenantId}-send`)).toMatchObject({ email: tombstone });
+  const ctx = deliveryWebhookCtx(tenantId);
+  const { envelope } = receipt(tenantId, 'marketing', 'complaint');
+  const message = JSON.stringify({ eventType: 'Complaint', mail: { messageId: `${tenantId}-marketing`, destination }, complaint: { timestamp: now } });
+  expect(await recordVerifiedMarketingSnsEnvelope(ctx, { envelope: { ...envelope, message } }, deps))
+    .toMatchObject({ ok: true, value: { status: 'pending' } });
+  await assertInboxScrubbed(tenantId);
+  expect(await processMarketingSnsInbox(ctx, worker, deps)).toEqual(ok({ processed: 1, retried: 0 }));
+  expect(await inboxRows(tenantId)).toMatchObject([{ status: 'processed' }]);
+  const emailHmac = hmac.compute(tenantId, address);
+  expect(await deps.suppressions.findActive(tenantId, emailHmac)).toMatchObject({
+    reason: createsBlock ? 'complaint' : 'erasure', emailHmac, email: null, meta: null,
+  });
+  expect(await deps.suppressions.findActive(tenantId, hmac.compute(tenantId, tombstone))).toBeNull();
+  expect((await rows(tenantId)).filter((event) => event.type === 'suppressed_written')).toHaveLength(createsBlock ? 1 : 0);
+  await assertInboxScrubbed(tenantId);
+  assertScrubbed(await rows(tenantId));
+});
+
+it('keeps the erasure block active when a replacement cannot be inserted', async () => {
+  const tenantId = 'erasure-replacement-conflict';
+  await seed(tenantId);
+  await erase(tenantId);
+  const deps = inboxDeps();
+  const emailHmac = hmac.compute(tenantId, address);
+  const erasure = await deps.suppressions.findActive(tenantId, emailHmac);
+  if (erasure === null) throw new Error('Expected an active erasure suppression');
+
+  await expect(deps.suppressions.record(tenantId, { ...erasure, reason: 'complaint' })).rejects.toThrow('Erasure suppression has no active replacement');
+
+  expect(await deps.suppressions.findActive(tenantId, emailHmac)).toEqual(erasure);
+});
+
+it('records a complaint when a concurrent staff lift of the erasure block wins', async () => {
+  const tenantId = 'staff-lift-erasure';
+  await seed(tenantId);
+  await erase(tenantId);
+  const emailHmac = hmac.compute(tenantId, address);
+  const erasure = await inboxDeps().suppressions.findActive(tenantId, emailHmac);
+  if (erasure === null) throw new Error('Expected an active erasure suppression');
+  const staff = new pg.Client({ connectionString: database.url });
+  const feedbackPool = new pg.Pool({ connectionString: database.url });
+  const queries: string[] = [];
+  let notifyUpdate: (() => void) | undefined;
+  const updateStarted = new Promise<void>((resolve) => { notifyUpdate = resolve; });
+  const feedbackDb = drizzle(feedbackPool, { schema: dbSchema, logger: { logQuery: (query) => {
+    queries.push(query);
+    if (query.startsWith('update "suppressions"')) notifyUpdate?.();
+  } } });
+  await staff.connect();
+  try {
+    await staff.query('begin');
+    const staffRepos = createMarketingDeliveryRepos(drizzle(staff, { schema: dbSchema }));
+    expect(await staffRepos.suppressions.lift(tenantId, { ...erasure, liftedAt: now, liftedBy: 'staff' }))
+      .toMatchObject({ id: erasure.id, liftedBy: 'staff' });
+    const feedbackRepos = createMarketingDeliveryRepos(feedbackDb);
+    const complaint = feedbackRepos.suppressions.record(tenantId, { ...erasure, id: `${tenantId}-complaint`, reason: 'complaint' });
+    await Promise.race([updateStarted, complaint]);
+    await staff.query('commit');
+    expect(await complaint).toBe(true);
+    expect(await feedbackRepos.suppressions.findActive(tenantId, emailHmac))
+      .toMatchObject({ reason: 'complaint', liftedAt: null, email: null, meta: null });
+    expect(await feedbackRepos.suppressions.findById(tenantId, erasure.id)).toMatchObject({ reason: 'erasure', liftedBy: 'staff' });
+    const erasureLift = queries.findIndex((query) => query.startsWith('update "suppressions" set "lifted_at"'));
+    const inserts = queries.filter((query) => query.startsWith('insert into "suppressions"'));
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0]).toContain('on conflict do nothing');
+    expect(erasureLift).toBeGreaterThanOrEqual(0);
+    expect(erasureLift).toBeLessThan(queries.findIndex((query) => query.startsWith('insert into "suppressions"')));
+  } finally {
+    await staff.end();
+    await feedbackPool.end();
+  }
+});
+
+it('rejects a stale staff lift after the same row is upgraded to a complaint', async () => {
+  const tenantId = 'staff-lift-bounce';
+  await seed(tenantId);
+  const deps = inboxDeps();
+  const emailHmac = hmac.compute(tenantId, address);
+  const id = `${tenantId}-bounce`;
+  await database.db.insert(suppressions).values({ id, tenantId, email: address, emailHmac, reason: 'hard_bounce', createdAt: now });
+  const lifted = await liftMarketingSuppression(deliveryCtx(tenantId), { suppressionId: id, actorId: 'staff' }, {
+    ...deps,
+    suppressions: { ...deps.suppressions, findById: async (requestedTenant, requestedId) => {
+      const before = await deps.suppressions.findById(requestedTenant, requestedId);
+      expect(before).toMatchObject({ id, reason: 'hard_bounce', liftedAt: null });
+      expect(await apply(tenantId, feedback(tenantId, 'marketing', 'complaint'))).toEqual(ok({ kind: 'applied' }));
+      return before;
+    } },
+  });
+  expect(lifted).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  expect(await deps.suppressions.findActive(tenantId, emailHmac)).toMatchObject({ id, reason: 'complaint', liftedAt: null });
+});
+
+const feedbackMatrix = (['member-import', 'erasure-active', 'erasure-lifted', 'erased-contact', 'anonymous-row', 'none'] as const).flatMap((evidence) =>
+  (['marketing', 'transactional'] as const).flatMap((mailKind) =>
+    (['complaint', 'hard_bounce'] as const).map((reason) => ({ evidence, mailKind, reason }))));
+
+it.each([
+  ...feedbackMatrix,
+  { evidence: 'other-tenant-erasure', mailKind: 'marketing', reason: 'complaint' } as const,
+  { evidence: 'lifted-unsubscribe', mailKind: 'marketing', reason: 'complaint' } as const,
+  { evidence: 'tombstoned-send', mailKind: 'marketing', reason: 'hard_bounce' } as const,
+])('records $reason for $mailKind feedback with $evidence', async ({ evidence, mailKind, reason }) => {
+  const tenantId = `feedback-${evidence}-${mailKind}-${reason.replace('_', '-')}`;
+  const db = database.db;
+  const emailHmac = hmac.compute(tenantId, address);
+  const earlier = '2026-10-01T12:00:00.000Z';
+  await seed(tenantId);
+  if (evidence === 'member-import' || evidence === 'lifted-unsubscribe') {
+    await db.insert(erasedMemberImports).values({ tenantId, memberId: `${tenantId}-former-member`, emailHmac, erasedAt: earlier });
+  }
+  const activeErasure = evidence === 'erasure-active' || evidence === 'other-tenant-erasure';
+  const erasureEvidence = activeErasure || evidence === 'erasure-lifted';
+  if (erasureEvidence || evidence === 'anonymous-row' || evidence === 'lifted-unsubscribe') {
+    await db.insert(suppressions).values({ id: `${tenantId}-prior`, tenantId, emailHmac, email: null, meta: null,
+      reason: erasureEvidence ? 'erasure' : evidence === 'anonymous-row' ? 'manual' : 'unsubscribe_global',
+      createdAt: earlier, liftedAt: activeErasure ? null : earlier, liftedBy: activeErasure ? null : 'staff' });
+  }
+  const otherTenantId = `${tenantId}-other`;
+  const otherBlock = { id: `${otherTenantId}-prior`, tenantId: otherTenantId, emailHmac, email: null, meta: null,
+    reason: 'erasure' as const, createdAt: earlier, liftedAt: null, liftedBy: null, sourceRef: null };
+  if (evidence === 'other-tenant-erasure') {
+    await seed(otherTenantId);
+    await db.insert(suppressions).values(otherBlock);
+  }
+  if (evidence === 'erased-contact') {
+    const contactId = `${tenantId}-former-contact`;
+    await db.insert(marketingContacts).values({ id: contactId, tenantId, email: `${contactId}@example.invalid`, emailHmac,
+      archivedAt: earlier, createdAt: earlier, updatedAt: earlier });
+    await db.insert(marketingDirectoryEvents).values({ id: `${contactId}-erased`, tenantId, subjectKind: 'contact', subjectId: contactId,
+      sequence: 1, type: 'contact_erased', actor: 'member_erasure', payload: {}, occurredAt: earlier, createdAt: earlier });
+  }
+  const deps = inboxDeps();
+  if (evidence === 'tombstoned-send') {
+    await erase(tenantId);
+    const send = await deps.sends.findById(tenantId, `${tenantId}-send`);
+    expect(send).toMatchObject({ email: memberTombstone(`${tenantId}-member`).email });
+    const erasure = await deps.suppressions.findActive(tenantId, emailHmac);
+    if (erasure === null) throw new Error('Expected an active erasure suppression');
+    expect(await deps.suppressions.lift(tenantId, { ...erasure, liftedAt: now, liftedBy: 'staff' })).not.toBeNull();
+  }
+  const existing = new Set((await rows(tenantId)).map((row) => row.id));
+  const ctx = deliveryWebhookCtx(tenantId);
+  const input = receipt(tenantId, mailKind, reason === 'complaint' ? 'complaint' : 'bounce', true);
+  expect(await recordVerifiedMarketingSnsEnvelope(ctx, input, deps)).toMatchObject({ ok: true, value: { status: 'pending' } });
+  if (evidence !== 'none') await assertInboxScrubbed(tenantId);
+  expect(await processMarketingSnsInbox(ctx, worker, deps)).toEqual(ok({ processed: 1, retried: 0 }));
+  const [storedReceipt] = await inboxRows(tenantId);
+  expect(storedReceipt).toMatchObject({ status: 'processed' });
+  const block = await deps.suppressions.findActive(tenantId, emailHmac);
+  expect(block).toMatchObject({ reason, emailHmac, sourceRef: `${tenantId}-${mailKind === 'marketing' ? 'send' : 'outbox'}`,
+    email: evidence === 'none' ? address : null,
+    meta: evidence === 'none' ? expect.objectContaining({ mail: expect.objectContaining({ destination: [address] }) }) : null });
+  const written = (await rows(tenantId)).filter((row) => !existing.has(row.id));
+  expect(written).toEqual(expect.arrayContaining([
+    expect.objectContaining({ type: reason === 'complaint' ? 'complained' : 'bounced' }),
+    expect.objectContaining({ type: 'suppressed_written', meta: evidence === 'none' ? { reason } : {} }),
+  ]));
+  if (evidence === 'none') {
+    expect(storedReceipt?.rawBody).toContain(address);
+    expect(JSON.stringify(written)).toContain(address);
+  } else {
+    await assertInboxScrubbed(tenantId);
+    assertScrubbed(written);
+  }
+  if (evidence === 'tombstoned-send') {
+    expect(await deps.suppressions.findActive(tenantId, hmac.compute(tenantId, memberTombstone(`${tenantId}-member`).email))).toBeNull();
+  }
+  if (evidence === 'other-tenant-erasure') {
+    expect(await deps.suppressions.list(otherTenantId, { emailHmac, limit: 10 }))
+      .toEqual({ suppressions: [otherBlock], nextCursor: null });
+  }
+  if (activeErasure) {
+    if (block === null) throw new Error('Expected a feedback suppression');
+    const staffCtx = deliveryCtx(tenantId);
+    const lift = await liftMarketingSuppression(staffCtx, { suppressionId: block.id, actorId: 'staff' }, deps);
+    if (reason === 'complaint') {
+      expect(lift).toMatchObject({ ok: false, error: { code: 'validation', message: 'Complaint suppressions are permanent' } });
+      expect(await deps.suppressions.findActive(tenantId, emailHmac)).toEqual(block);
+      expect(await deps.suppressions.lift(tenantId, { ...block, liftedAt: now, liftedBy: 'staff' })).toBeNull();
+    } else {
+      expect(lift).toMatchObject({ ok: true, value: { liftedBy: 'staff' } });
+      expect(await deps.suppressions.findActive(tenantId, emailHmac)).toBeNull();
+    }
+    expect(await deps.suppressions.findById(tenantId, `${tenantId}-prior`)).toMatchObject({
+      reason: 'erasure', emailHmac, email: null, meta: null, createdAt: earlier, liftedAt: now, liftedBy: 'system:erasure',
+    });
+    expect(await deps.suppressions.isErased(tenantId, { email: address, emailHmac })).toBe(true);
+  }
+});
 
 it('scrubs late signed receipts at ingestion and through processed, retry and dead-letter saves', async () => {
   const tenantId = 'inbox-late';

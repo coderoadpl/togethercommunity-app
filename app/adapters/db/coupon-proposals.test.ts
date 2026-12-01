@@ -1,4 +1,4 @@
-import { asc, eq, inArray } from 'drizzle-orm';
+import { asc, eq, inArray, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -25,13 +25,19 @@ import {
   createChangeProposalTargetLabelReader,
 } from './change-proposals.js';
 import type { Db } from './client.js';
+import { createCouponRedemptionRepository } from './coupon-repositories.js';
 import { createKeyDownloadFileRepository } from './key-download-files.js';
 import { createTenantSecretRepository } from './repositories.js';
 import {
   changeProposalEvents,
   changeProposals,
   couponEvents,
+  couponRedemptionEvents,
+  couponRedemptions,
   coupons,
+  memberEvents,
+  members,
+  orders,
   products,
   shopManagementKeyEvents,
   shopManagementKeys,
@@ -45,6 +51,7 @@ const NOW = '2026-03-01T10:00:00.000Z';
 const OWNER = 'user-owner';
 const ISSUER = 'user-issuer';
 const KEY_ID = 'key-coupons';
+const BUYER = 'member-buyer';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let sequence = 0;
@@ -149,10 +156,10 @@ const untilLockWaiters = async (observer: pg.Client, count: number): Promise<voi
 const INSERT_LIVE_COUPON = `insert into coupons (id, tenant_id, code, kind, value, scope, applies_to, created_at)
   values ($1, $2, $3, 'percent', 5, '{"kind":"all"}'::jsonb, 'one_time', $4)`;
 
-const insertLiveCoupon = async (code: string) => {
+const insertLiveCoupon = async (code: string, id = 'coupon-live') => {
   const writer = await connectedClient();
   try {
-    await writer.query(INSERT_LIVE_COUPON, ['coupon-live', TENANT, code, NOW]);
+    await writer.query(INSERT_LIVE_COUPON, [id, TENANT, code, NOW]);
   } finally {
     await writer.end();
   }
@@ -172,6 +179,37 @@ const holding = async <T>(statement: string, values: unknown[], work: (observer:
   }
 };
 
+const ADVISORY_TRANSACTION_LOCK = 'select pg_advisory_xact_lock(hashtextextended($1, 0))';
+
+const claimOnOtherCoupon = (couponId: string, productId: string) => database.db.transaction(async (tx) => {
+  await tx.execute(sql`set local lock_timeout = '10s'`);
+  return createCouponRedemptionRepository(tx).createOrderAndClaim(TENANT, {
+    order: {
+      mode: 'live', id: 'order-other', tenantId: TENANT, memberId: BUYER, productId, priceId: null, kind: 'one_time', status: 'paid',
+      amountCents: 950, currency: 'PLN', provider: 'stripe', providerObjectIds: { checkoutSession: 'provider-other' },
+      couponId, discountCents: 50, createdAt: NOW,
+    },
+    redemption: { id: 'redemption-other', tenantId: TENANT, couponId, orderId: 'order-other', memberId: BUYER, email: 'buyer@example.test', discountCents: 50, createdAt: NOW },
+    event: { id: 'redemption-event-other', tenantId: TENANT, redemptionId: 'redemption-other', couponId, orderId: 'order-other', type: 'redeemed', occurredAt: NOW },
+    maxRedemptions: 5,
+    maxRedemptionsPerMember: 1,
+  });
+});
+
+const staffProductEdit = async (productId: string, code: string): Promise<{ edited: number; couponsWithCode: number }> => {
+  const editor = await connectedClient();
+  try {
+    await editor.query('begin');
+    await editor.query("set local lock_timeout = '10s'");
+    const edited = await editor.query('update products set title = $3 where tenant_id = $1 and id = $2', [TENANT, productId, 'Edited by staff']);
+    const found = await editor.query<{ count: number }>('select count(*)::int as count from coupons where tenant_id = $1 and upper(code) = upper($2)', [TENANT, code]);
+    await editor.query('commit');
+    return { edited: edited.rowCount ?? 0, couponsWithCode: found.rows[0]?.count ?? 0 };
+  } finally {
+    await editor.end();
+  }
+};
+
 const insertProduct = async (id: string) => {
   await database.db.insert(products).values({
     id, tenantId: TENANT, slug: id, title: `Title of ${id}`, type: 'physical', published: false, everPublished: false,
@@ -182,12 +220,16 @@ const insertProduct = async (id: string) => {
 beforeAll(async () => {
   database = await createTestDatabase('together_coupon_proposals', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
   await database.db.insert(tenants).values({ id: TENANT, slug: 'acme', name: 'Acme', createdAt: NOW });
+  await database.db.insert(members).values({ id: BUYER, tenantId: TENANT, userId: 'user-buyer', email: 'buyer@example.test', createdAt: NOW });
 });
 
 afterAll(async () => { await database?.close(); });
 
 beforeEach(async () => {
-  for (const table of [changeProposalEvents, changeProposals, shopManagementKeyEvents, shopManagementKeys, couponEvents, coupons, products]) {
+  for (const table of [
+    couponRedemptionEvents, couponRedemptions, memberEvents, orders,
+    changeProposalEvents, changeProposals, shopManagementKeyEvents, shopManagementKeys, couponEvents, coupons, products,
+  ]) {
     await database.db.delete(table);
   }
   await insertProduct('mug');
@@ -337,6 +379,26 @@ describe('a coupon proposal racing a coupon with the same code', () => {
   }, 30_000);
 });
 
+describe('two approvals of proposals for one code', () => {
+  it('apply exactly one and close the other as stale, with one coupon and one creation event', async () => {
+    const first = await submitted(AMOUNT);
+    const second = await submitted({ ...AMOUNT, code: 'save-50' });
+
+    const decided = await holding(ADVISORY_TRANSACTION_LOCK, [`change-proposal-transaction:${TENANT}`], async (observer, blocker) => {
+      const approvals = Promise.all([approve(first, waiting), approve(second, waiting)]);
+      await untilLockWaiters(observer, 2);
+      await blocker.query('commit');
+      await blocker.query('begin');
+      return approvals;
+    });
+
+    expect(decided.map((result) => result.ok ? result.value.status : result.error.code).sort()).toEqual(['applied', 'stale']);
+    expect([await statusOf(first), await statusOf(second)].sort()).toEqual(['applied', 'stale']);
+    expect((await liveCoupons()).map((coupon) => coupon.code)).toHaveLength(1);
+    expect(await liveCouponEvents()).toHaveLength(1);
+  }, 30_000);
+});
+
 describe('the scope products of a coupon proposal', () => {
   it.each([
     ['a product row locked for an update', 'select id from products where tenant_id = $1 and id = $2 for update'],
@@ -349,6 +411,31 @@ describe('the scope products of a coupon proposal', () => {
     expect(await holding(statement, [TENANT, 'bowl'], () => approve(id, brief))).toMatchObject(busy);
     expect(await statusOf(id)).toBe('pending');
     expect(await liveCoupons()).toEqual([]);
+  }, 30_000);
+
+  it('keep a staff edit of a scoped product waiting until the approval commits while a claim on another coupon finishes', async () => {
+    const id = await submitted(AMOUNT);
+    await insertLiveCoupon('OTHER-5', 'coupon-other');
+
+    const outcome = await holding(INSERT_LIVE_COUPON, ['coupon-race', TENANT, 'save-50', NOW], async (observer, blocker) => {
+      const approval = approve(id, waiting);
+      await untilLockWaiters(observer, 1);
+      const edit = staffProductEdit('bowl', 'save-50');
+      await untilLockWaiters(observer, 2);
+      const claimed = await claimOnOtherCoupon('coupon-other', 'mug');
+      await blocker.query('rollback');
+      await blocker.query('begin');
+      return { claimed, approved: await approval, edited: await edit };
+    });
+
+    expect(outcome).toEqual({
+      claimed: true,
+      approved: expect.objectContaining({ ok: true, value: expect.objectContaining({ status: 'applied' }) }),
+      edited: { edited: 1, couponsWithCode: 1 },
+    });
+    expect((await liveCoupons()).map((coupon) => coupon.code)).toEqual(['OTHER-5', 'SAVE-50']);
+    expect((await database.db.select({ title: products.title }).from(products).where(eq(products.id, 'bowl')))[0]?.title).toBe('Edited by staff');
+    expect(await database.db.select({ id: couponRedemptions.id }).from(couponRedemptions)).toEqual([{ id: 'redemption-other' }]);
   }, 30_000);
 
   it('lets another share lock on the same products through, so two proposals naming them both apply', async () => {

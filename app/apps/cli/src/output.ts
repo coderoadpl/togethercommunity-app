@@ -34,8 +34,8 @@ const jsonEscape = (character: string): string =>
   Array.from({ length: character.length }, (_unit, index) => `\\u${character.charCodeAt(index).toString(16).padStart(4, '0')}`).join('');
 
 // JSON.stringify already escapes C0 controls inside strings, so a raw one in its output is the document's own line break.
-const terminalSafeJson = (value: unknown): string => {
-  const document = JSON.stringify(value, null, 2);
+export const terminalSafeJson = (value: unknown, { compact = false }: { compact?: boolean } = {}): string => {
+  const document = compact ? JSON.stringify(value) : JSON.stringify(value, null, 2);
   const written: string[] = [];
   let index = 0;
   for (const character of document) {

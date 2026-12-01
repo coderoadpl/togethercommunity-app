@@ -3,7 +3,7 @@ import { writeFile, unlink } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createApiClient } from '#core/client/index.js';
-import { marketingImportCountsSchema, ok, type MarketingContactImport } from '#core/domain/index.js';
+import { err, marketingImportCountsSchema, ok, type MarketingContactImport } from '#core/domain/index.js';
 
 import { runMarketingCsvImport } from './marketing-commands.js';
 
@@ -80,5 +80,23 @@ describe('marketing CLI', () => {
     expect(appendMarketingContactImportRows).not.toHaveBeenCalled();
     expect(validateMarketingContactImport).not.toHaveBeenCalled();
     expect(commitMarketingContactImport).not.toHaveBeenCalled();
+  });
+
+  it('writes an unmapped column name through the terminal-safe text', async () => {
+    const written: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => {
+      written.push(String(chunk));
+      return true;
+    });
+    const getMarketingContactImport = vi.fn().mockResolvedValue(err({ code: 'not_found', message: 'gone' }));
+    const api = { ...createApiClient({ baseUrl: 'https://courses.example.org', fetchImpl: vi.fn<typeof fetch>() }), getMarketingContactImport };
+    const file = `.contacts-cli-${crypto.randomUUID()}.csv`;
+    await writeFile(file, 'email,studio\u202enote\\x\nperson@example.org,1\n');
+    try {
+      await runMarketingCsvImport({ api, json: true }, file, { delimiter: 'comma', attest: false, dryRun: true, skipInvalid: false, wait: false, resume: 'import-resume-preview' }, 'contacts');
+    } finally {
+      await unlink(file);
+    }
+    expect(written).toContain('Unmapped column: studio\\u202enote\\\\x\n');
   });
 });

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { err, ok, type AppError, type Result } from '#core/domain/index.js';
 
-import { emit, orderStatusLabel, terminalSafeText } from './output.js';
+import { emit, orderStatusLabel, terminalSafeJson, terminalSafeText } from './output.js';
 
 let stdout: string[];
 let stderr: string[];
@@ -93,6 +93,20 @@ describe('emit — json mode', () => {
     expect(printed).toContain('Clay\\u0085\\u202eglaze\\u2066');
     expect(printed).toContain('tag\\udb40\\udc01end');
     expect(JSON.parse(printed)).toEqual({ ok: true, data: value });
+  });
+
+  it('keeps the JSON escapes of control characters below U+0020, short forms included', () => {
+    const value = { note: 'a\nb\tc\u001bd\u0000e' };
+    emitResult(ok(value), true, () => 'ignored');
+    expect(stdout[0]).toContain(String.raw`a\nb\tc\u001bd\u0000e`);
+    expect(JSON.parse(stdout[0] ?? '')).toEqual({ ok: true, data: value });
+  });
+
+  it('writes one line in compact mode with the same escapes', () => {
+    const value = { note: 'line\nbreak\u202e', tag: 'tag\u{e0001}end' };
+    const printed = terminalSafeJson(value, { compact: true });
+    expect(printed).toBe(String.raw`{"note":"line\nbreak\u202e","tag":"tag\udb40\udc01end"}`);
+    expect(JSON.parse(printed)).toEqual(value);
   });
 
   it('writes U+007F as a JSON escape', () => {

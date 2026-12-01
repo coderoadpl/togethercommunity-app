@@ -536,19 +536,26 @@ describe('a coupon archive proposal over the database', () => {
     expect(await redemptionsOf(TENANT, 'coupon-live')).toEqual([]);
   });
 
-  it('refuses an archive proposal carrying a group at the single-proposal store, writing no proposal and no event', async () => {
+  it.each([
+    ['coupon.create', 'a group alone', 'group-spring', null],
+    ['coupon.create', 'a position alone', null, 1],
+    ['coupon.create', 'a group and a position', 'group-spring', 1],
+    ['coupon.archive', 'a group alone', 'group-spring', null],
+    ['coupon.archive', 'a position alone', null, 1],
+    ['coupon.archive', 'a group and a position', 'group-spring', 1],
+  ] as const)('refuses a %s proposal carrying %s at the single-proposal store, writing no proposal and no event', async (operation, _label, groupId, groupPosition) => {
     const repository = createChangeProposalRepository(database.db);
-    const stored = await repository.findById(TENANT, await submittedArchive());
+    const stored = await repository.findById(TENANT, operation === 'coupon.create' ? await submitted({ ...PERCENT, code: 'GROUPED10' }) : await submittedArchive());
     if (stored === null) throw new Error('No stored proposal');
-    const proposalsBefore = await database.db.select({ id: changeProposals.id }).from(changeProposals);
-    const eventsBefore = await database.db.select({ proposalId: changeProposalEvents.proposalId }).from(changeProposalEvents);
+    const proposalsBefore = await database.db.select().from(changeProposals);
+    const eventsBefore = await database.db.select().from(changeProposalEvents);
     const event = { id: 'event-grouped', actorUserId: null, apiKeyId: KEY_ID, note: null, at: NOW };
 
-    expect(await repository.create(TENANT, { ...stored, id: 'grouped-archive', groupId: 'group-spring', groupPosition: 1 }, event, NOW))
+    expect(await repository.create(TENANT, { ...stored, id: 'grouped-coupon', groupId, groupPosition }, event, NOW))
       .toEqual({ kind: 'coupon_in_group' });
 
-    expect(await database.db.select({ id: changeProposals.id }).from(changeProposals)).toEqual(proposalsBefore);
-    expect(await database.db.select({ proposalId: changeProposalEvents.proposalId }).from(changeProposalEvents)).toEqual(eventsBefore);
+    expect(await database.db.select().from(changeProposals)).toEqual(proposalsBefore);
+    expect(await database.db.select().from(changeProposalEvents)).toEqual(eventsBefore);
   });
 
   it('closes as stale once staff archived the coupon first, then refuses a new archive, and the code stays taken', async () => {

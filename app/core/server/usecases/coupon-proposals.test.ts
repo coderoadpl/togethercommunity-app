@@ -498,18 +498,23 @@ describe.each(['coupon.create', 'coupon.archive'] as const)('a %s proposal and a
     expect(h.store.proposals.map((proposal) => proposal.id)).toEqual([stored.id]);
   });
 
-  it('refuses a coupon proposal carrying a group at the single-proposal store, writing no proposal and no event', async () => {
+  it.each([
+    ['a group alone', true, null],
+    ['a position alone', false, 1],
+    ['a group and a position', true, 1],
+  ])('refuses a coupon proposal carrying %s at the single-proposal store, writing no proposal and no event', async (_label, withGroup, groupPosition) => {
     const h = harness();
     const groupId = unwrap(await createChangeProposalGroup(keyCtx(), { title: 'Spring' }, h.deps)).id;
     await proposeCouponOperation(h, operation);
     const [stored] = h.store.proposals;
     if (stored === undefined) throw new Error('No stored proposal');
-    const eventsBefore = h.store.eventRows.length;
+    const proposalsBefore = structuredClone(h.store.proposals);
+    const eventsBefore = structuredClone(h.store.eventRows);
     const event = { id: 'event-grouped', actorUserId: null, apiKeyId: KEY_ID, note: null, at: NOW };
-    expect(await h.store.repository.create(TENANT, { ...stored, id: 'grouped-coupon', groupId, groupPosition: 1 }, event, NOW))
+    expect(await h.store.repository.create(TENANT, { ...stored, id: 'grouped-coupon', groupId: withGroup ? groupId : null, groupPosition }, event, NOW))
       .toEqual({ kind: 'coupon_in_group' });
-    expect(h.store.proposals.map((proposal) => proposal.id)).toEqual([stored.id]);
-    expect(h.store.eventRows).toHaveLength(eventsBefore);
+    expect(h.store.proposals).toEqual(proposalsBefore);
+    expect(h.store.eventRows).toEqual(eventsBefore);
   });
 
   it.each([

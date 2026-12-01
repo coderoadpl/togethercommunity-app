@@ -189,14 +189,35 @@ const recordingTransactions = (h: ReturnType<typeof harness>): string[] => {
   return calls;
 };
 
+const COUPON_IN_GROUP_NOTE = 'A coupon cannot be applied as part of a group; propose it on its own';
+
+const courseRename = (proposal: ChangeProposal): ChangeProposal => ({
+  ...proposal, operation: 'course.update', input: { id: 'course-glaze', name: 'Glaze two' },
+  target: { kind: 'course', id: 'course-glaze' }, effect: { name: { before: 'Glaze', after: 'Glaze two' } },
+});
+
 const groupHoldingCoupon = async (h: ReturnType<typeof harness>): Promise<string> => {
+  h.state.courses.push({
+    id: 'course-glaze', tenantId: TENANT, name: 'Glaze', description: '', imageUrl: null, salesUrl: null, moduleOrder: [],
+    publiclyVisible: false, archivedAt: null, legacyId: null, createdAt: '2026-01-01T00:00:00.000Z',
+  });
   const groupId = unwrap(await createChangeProposalGroup(keyCtx(), { title: 'Spring' }, h.deps)).id;
-  unwrap(await submitGroupedChangeProposal(keyCtx(), { groupId, operation: 'product.update', input: { id: 'product-mug', title: 'Big mug' } }, h.deps));
   unwrap(await h.propose(PERCENT));
-  const coupon = h.store.proposals.find((proposal) => proposal.operation === 'coupon.create');
+  const [coupon] = h.store.proposals;
   if (coupon === undefined) throw new Error('No stored coupon proposal');
-  h.store.proposals.splice(h.store.proposals.indexOf(coupon), 1, { ...coupon, groupId, groupPosition: 2 });
+  h.store.proposals.splice(0, 1, { ...courseRename(coupon), id: 'grouped-course-rename', groupId, groupPosition: 1 }, { ...coupon, groupId, groupPosition: 2 });
   return groupId;
+};
+
+const outerReadWithoutCoupon = (h: ReturnType<typeof harness>): void => {
+  const groups = h.deps.changeProposalGroups;
+  h.deps.changeProposalGroups = {
+    ...groups,
+    findById: async (tenantId, id) => {
+      const found = await groups.findById(tenantId, id);
+      return found === null ? null : { ...found, items: found.items.map((item) => item.operation === 'coupon.create' ? courseRename(item) : item) };
+    },
+  };
 };
 
 const repositoriesReached = (calls: readonly string[]): string[] => [...new Set(calls.map((call) => call.split('.')[0] ?? ''))].sort();
@@ -348,19 +369,24 @@ describe('a coupon proposal and a group', () => {
     expect(h.store.proposals.map((proposal) => proposal.id)).toEqual([stored.id]);
   });
 
-  it('never applies a coupon item found in a group and closes the group as stale before any target lock or earlier item', async () => {
+  it.each([
+    ['as the outer read shows it', (): void => undefined],
+    ['when the outer read showed an eligible group and only the read under the transaction finds the coupon', outerReadWithoutCoupon],
+  ])('never applies a coupon item found in a group and closes the group as stale with its note before any target lock or earlier item, %s', async (_label, outerRead) => {
     const h = harness();
     const groupId = await groupHoldingCoupon(h);
     const shown = unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps));
+    outerRead(h);
     const calls = recordingTransactions(h);
 
-    const decided = await approveChangeProposalGroup(ownerSession, { id: groupId, itemIds: shown.items.map((item) => item.id) }, h.deps);
+    const decided = unwrap(await approveChangeProposalGroup(ownerSession, { id: groupId, itemIds: shown.items.map((item) => item.id) }, h.deps));
 
-    expect(decided).toMatchObject({ ok: true, value: { status: 'stale' } });
+    expect(decided).toMatchObject({ status: 'stale', items: [{ operation: 'course.update', status: 'stale' }, { operation: 'coupon.create', status: 'stale' }] });
+    expect(decided.items[1]?.events.at(-1)).toMatchObject({ kind: 'stale', note: COUPON_IN_GROUP_NOTE });
     expect(calls).not.toEqual([]);
     expect(repositoriesReached(calls)).toEqual(['changeProposalGroups']);
     expect(h.state.coupons).toEqual([]);
-    expect(h.state.products.find((row) => row.id === 'product-mug')?.title).toBe('product-mug');
+    expect(h.state.courses.map((row) => row.name)).toEqual(['Glaze']);
   });
 
   it('refuses a key adding to a group that holds a coupon item before any target lock or earlier item', async () => {

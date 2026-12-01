@@ -1,7 +1,6 @@
 import {
   appError,
   approveChangeProposalGroupInputSchema,
-  changeProposalApplicable,
   changeProposalExpired,
   changeProposalFileMissingNote,
   changeProposalNotApplicableNote,
@@ -241,8 +240,12 @@ const earlierItemCannotBeApplied = (item: ChangeProposal): AppError => appError(
   { changeProposalGroupItem: item.id },
 );
 
-const groupItemApplicable = (item: ChangeProposal): boolean =>
-  changeProposalApplicable(item) && !isCouponProposalOperation(item.operation);
+const COUPON_IN_GROUP_NOTE = 'A coupon cannot be applied as part of a group; propose it on its own';
+
+const groupItemNotApplicableNote = (item: ChangeProposal): string | null =>
+  changeProposalNotApplicableNote(item) ?? (isCouponProposalOperation(item.operation) ? COUPON_IN_GROUP_NOTE : null);
+
+const groupItemApplicable = (item: ChangeProposal): boolean => groupItemNotApplicableNote(item) === null;
 
 const firstInapplicable = (items: readonly ChangeProposal[]): ChangeProposal | undefined =>
   items.find((item) => !groupItemApplicable(item));
@@ -592,7 +595,7 @@ export const approveChangeProposalGroup = async (
       if (expiredAfterCourseLocks !== null) return expiredAfterCourseLocks;
       if (missing !== null) halt.current = { item: missing, outcome: { status: 'stale', note: null, at: afterRowLocks } };
     } else {
-      halt.current = { item: notApplicable, outcome: { status: 'stale', note: changeProposalNotApplicableNote(notApplicable), at: afterLock } };
+      halt.current = { item: notApplicable, outcome: { status: 'stale', note: groupItemNotApplicableNote(notApplicable), at: afterLock } };
     }
     const references = changeProposalGroupReferences();
     const halted = appError('conflict', 'An item of the group did not apply');

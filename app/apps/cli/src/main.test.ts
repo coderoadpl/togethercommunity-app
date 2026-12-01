@@ -3730,16 +3730,34 @@ describe('owner change proposal group commands', () => {
     expect(help).toContain('the command that approves exactly them when this version can apply every item, otherwise the command that rejects the group while it is open');
   });
 
-  it('names the item this version cannot apply as the reason a group approval ended stale', async () => {
+  const couponNote = 'A coupon cannot be applied as part of a group; propose it on its own';
+
+  it.each([
+    {
+      reason: 'an operation this version does not know',
+      item: { operation: 'space.update', target: { kind: 'space', id: 'space-1' } },
+      line: 'stale: item 2: This release does not know the operation "space.update", so the proposal cannot be applied; nothing was changed; nothing in the group was applied',
+      itemLine: 'item 2: space.update (unknown to this version, cannot be applied) [stale] space space-1 (proposal-2)',
+    },
+    {
+      reason: 'a coupon, with the note recorded on it',
+      item: {
+        operation: 'coupon.create', target: { kind: 'coupon', id: null }, input: {}, effect: {},
+        events: [{ id: 'event-2', kind: 'stale', actorUserId: 'owner-1', apiKeyId: null, note: couponNote, at: '1998-08-02T00:00:00.000Z' }],
+      },
+      line: `stale: item 2: ${couponNote}; nothing in the group was applied`,
+      itemLine: `  stale: ${couponNote}`,
+    },
+  ])('names the item that cannot be applied as the reason a group approval ended stale: $reason', async ({ item, line, itemLine }) => {
     h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: pending }));
     h.approveChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('stale', [
       groupItem(1, { status: 'stale' }),
-      groupItem(2, { status: 'stale', operation: 'space.update', target: { kind: 'space', id: 'space-1' } }),
+      groupItem(2, { status: 'stale', ...item }),
     ]) }));
     await run('proposals', 'group', 'approve', 'group-1', '--items-digest', shownDigest);
     const outcome = String(logSpy.mock.calls[1]?.[0]).split('\n');
-    expect(outcome[0]).toBe('stale: item 2: This release does not know the operation "space.update", so the proposal cannot be applied; nothing was changed; nothing in the group was applied');
-    expect(outcome).toContain('item 2: space.update (unknown to this version, cannot be applied) [stale] space space-1 (proposal-2)');
+    expect(outcome[0]).toBe(line);
+    expect(outcome).toContain(itemLine);
   });
 
   it('refuses an approval without a well-formed items digest before reading the group', async () => {

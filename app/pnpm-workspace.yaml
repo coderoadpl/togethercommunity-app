@@ -15,5 +15,7 @@ ignoredBuiltDependencies:
 auditConfig:
   ignoreGhsas:
     - GHSA-67mh-4wv8-2f99
+    # cross-spawn: Windows-only, reached in production only through the unused OIDC helper of @vercel/functions; remove with the bump to a patched 7.x
+    - GHSA-ghv9-86vm-4v8m
     # zod 3 has no fix (patched only in zod 4.6.6); request bodies are size-limited by apps/server/src/body-limits.ts
     - GHSA-mrhx-c7xc-m3w5

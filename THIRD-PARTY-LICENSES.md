@@ -1182,7 +1182,7 @@ invoices can be checked locally.
 - [wordwrap@1.0.0](https://github.com/substack/node-wordwrap#readme) - MIT
 - [wrap-ansi@6.2.0](https://github.com/chalk/wrap-ansi#readme) - MIT
 - [wrap-ansi@7.0.0](https://github.com/chalk/wrap-ansi#readme) - MIT
-- [ws@8.21.1](https://github.com/websockets/ws) - MIT
+- [ws@8.23.1](https://github.com/websockets/ws) - MIT
 - [wsl-utils@0.1.0](https://github.com/sindresorhus/wsl-utils#readme) - MIT
 - [xdg-app-paths@5.5.1](https://github.com/rivy/js.xdg-app-paths#readme) - MIT
 - [xdg-portable@7.3.0](https://github.com/rivy/js.xdg-portable#readme) - MIT

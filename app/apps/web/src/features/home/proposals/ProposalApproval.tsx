@@ -34,7 +34,7 @@ import {
   type GroupReferences,
   type ProposalFile,
 } from './proposal-display.js';
-import { TargetLine } from './ProposalChanges.js';
+import { StoredFields, TargetLine } from './ProposalChanges.js';
 import { accessFacts, AccessApprovalText } from './ProposedAccess.js';
 import {
   COURSE_REACH_APPROVAL_LIST,
@@ -264,7 +264,7 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
   if (operation === 'coupon.create' || operation === 'coupon.archive') {
     const sentences = couponSentencesOf(proposal);
     return sentences === null
-      ? fallback
+      ? { text: null, list: <StoredFields effect={proposal.effect} kind={operation === 'coupon.create' ? 'coupon' : 'coupon-archive'} />, names: [], closing: false }
       : { text: t.approveCourseStructure, list: <CouponSentenceList sentences={sentences} testIdPrefix="proposal-approve-coupon" />, names: 'every-row', closing: false };
   }
   if (operation === 'course.archive' || operation === 'course.restore') return fallback;
@@ -551,9 +551,11 @@ export const ApprovalSummary = ({ proposal }: { proposal: ApprovalFacts }) => {
   const rows = proposalRows(proposal);
   const sentence = useApprovalSentence(proposal, rows);
   const closing = sentence.closing === false ? null : closingSentence(t, rows, sentence.names);
+  const namesTarget = isCourseRename(proposal) || proposal.operation === 'coupon.archive'
+    || (proposal.operation === 'coupon.create' && couponSentencesOf(proposal) === null);
   return (
     <>
-      {isCourseRename(proposal) ? <TargetLine proposal={proposal} /> : null}
+      {namesTarget ? <TargetLine proposal={proposal} /> : null}
       {sentence.list === undefined ? (
         <WrapAnywhereText variant="body2" data-testid="proposal-approve-summary">
           {sentence.text}
@@ -561,7 +563,7 @@ export const ApprovalSummary = ({ proposal }: { proposal: ApprovalFacts }) => {
         </WrapAnywhereText>
       ) : (
         <Stack useFlexGap spacing="0.35rem" data-testid="proposal-approve-summary">
-          <WrapAnywhereText variant="body2">{sentence.text}</WrapAnywhereText>
+          {sentence.text === null ? null : <WrapAnywhereText variant="body2">{sentence.text}</WrapAnywhereText>}
           {sentence.list}
           {closing === null ? null : <WrapAnywhereText variant="body2">{closing}</WrapAnywhereText>}
         </Stack>

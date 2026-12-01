@@ -11,7 +11,7 @@ import {
 
 import { useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDateTimeWithUtc, formatHundredths, formatMinorUnitsPrice } from '../../../lib/format.js';
-import { Eyebrow, WrapAnywhereText } from '../../../theme.js';
+import { Eyebrow, PreWrapText, WrapAnywhereText } from '../../../theme.js';
 import { FieldDiffList } from '../FieldDiff.js';
 import { COUPON_PRODUCT_SEPARATOR, couponMessage, couponProductMessage, type CouponFormat } from './coupon-message.js';
 import { Sentence } from './proposal-text.js';
@@ -56,7 +56,9 @@ const CouponSentenceText = ({ sentence, format }: { sentence: CouponReviewSenten
     <Sentence
       text={message.text}
       parts={message.parts.map((part, index) =>
-        part.kind === 'code' ? <bdi key={index}>{part.value}</bdi> : <ScopeProducts key={index} products={part.products} />)}
+        part.kind === 'code'
+          ? <PreWrapText key={index} component="bdi" variant="inherit">{part.value}</PreWrapText>
+          : <ScopeProducts key={index} products={part.products} />)}
     />
   );
 };

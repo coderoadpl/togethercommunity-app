@@ -5,6 +5,7 @@ import {
   changeProposalAccessChange,
   changeProposalChangesCourseStructure,
   changeProposalCreatedProductAccess,
+  couponArchiveReview,
   courseGroupFollowUp,
   knownChangeProposalTargetKind,
   stockAdjustmentEventType,
@@ -80,10 +81,14 @@ export const titleNamesTarget = (proposal: Pick<ChangeProposalOwnerView, 'operat
 
 type TargetLineFacts = TargetFacts & Pick<ChangeProposalOwnerView, 'operation'> & Partial<Pick<ChangeProposalOwnerView, 'targetPrice'>>;
 
+const couponNamedByCode = (proposal: TargetLineFacts): boolean =>
+  proposal.operation === 'coupon.archive' && proposal.effect !== undefined
+  && couponArchiveReview({ operation: proposal.operation, effect: proposal.effect }) !== null;
+
 const TargetId = ({ proposal }: { proposal: TargetLineFacts }) => {
   const t = useTranslations().changeProposals;
   const { id } = proposal.target;
-  if (!isCourseRename(proposal) || id === null) return null;
+  if ((!isCourseRename(proposal) && !couponNamedByCode(proposal)) || id === null) return null;
   return (
     <FinePrint component="span" data-testid="proposal-target-id">
       <Isolated sentence={(slot) => t.targetId({ id: slot })} value={visibleUntrustedText(id)} />
@@ -105,7 +110,12 @@ const TargetText = ({ proposal, references }: { proposal: TargetLineFacts; refer
       return <>{`${kind}: `}<ReferenceText reference={target.reference} /></>;
     case 'label': {
       const price = proposal.targetPrice ?? null;
-      if (price === null) return <>{`${kind}: `}<bdi>{shown(target.label)}</bdi><TargetId proposal={proposal} /></>;
+      if (price === null) {
+        const label = knownKind === 'coupon'
+          ? <PreWrapText component="bdi" variant="inherit" data-testid="proposal-target-code">{target.label}</PreWrapText>
+          : <bdi>{shown(target.label)}</bdi>;
+        return <>{`${kind}: `}{label}<TargetId proposal={proposal} /></>;
+      }
       const terms = targetPriceTerms(t, price, language);
       return <Isolated sentence={(product) => t.targetWithPrice({ product, price: terms })} value={target.label} />;
     }
@@ -390,7 +400,7 @@ const literalKey = (key: string): string => (PLAIN_KEY.test(key) ? key : literal
 
 type UnreadableKind = 'structure' | 'rename' | 'coupon' | 'coupon-archive';
 
-const StoredFields = ({ effect, kind }: { effect: ChangeProposalOwnerView['effect']; kind: UnreadableKind }) => {
+export const StoredFields = ({ effect, kind }: { effect: ChangeProposalOwnerView['effect']; kind: UnreadableKind }) => {
   const t = useTranslations().changeProposals;
   const stored = Object.entries(effect);
   const note = {

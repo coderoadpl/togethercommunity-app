@@ -204,15 +204,19 @@ const TITLE_IN_TABLE: ReadonlySet<RegisteredChangeProposalOperation> = new Set([
 
 const NO_CLOSING: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.update', 'module.update', 'coupon.archive']);
 
-const FALLBACK_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['coupon.create']);
+const UNREADABLE_COUPON: Readonly<Partial<Record<RegisteredChangeProposalOperation, string>>> = {
+  'coupon.create': t.couponUnreadable,
+  'coupon.archive': t.couponArchiveUnreadable,
+};
 
 describe('the approval confirmation', () => {
   it('says nothing else changes after every operation sentence that names all of its rows, except a rename whose name has more readers', () => {
     expect(registeredChangeProposalOperationSchema.options).toHaveLength(29);
     for (const operation of registeredChangeProposalOperationSchema.options) {
-      if (FALLBACK_ONLY.has(operation)) {
-        expect(summaryOf(samples[operation]), operation).toContain(t.approveFallback({ operation: t.operation[operation] }));
+      if (operation === 'coupon.create') {
+        expect(summaryOf(samples[operation]), operation).toContain(t.couponUnreadable);
         expect(summaryOf(samples[operation]), operation).not.toContain(t.approveNothingElse);
+        expect(summaryOf(samples[operation]), operation).not.toContain(t.approveFallback({ operation: t.operation[operation] }));
         continue;
       }
       const ending = TITLE_IN_TABLE.has(operation) ? t.approveOtherFields({ count: 1 }) : t.approveNothingElse;
@@ -279,7 +283,11 @@ describe('the approval confirmation', () => {
       const summary = summaryOf(withUnnamedRow(samples[operation]));
       if (COUNTS_EVERY_ROW.has(operation) || WHOLE_RECORD.has(operation)) {
         expect(summary, operation).toMatch(new RegExp(`${t.approveNothingElse}$`, 'u'));
-      } else if (FACTS_ONLY.has(operation) || FALLBACK_ONLY.has(operation)) {
+      } else if (UNREADABLE_COUPON[operation] !== undefined) {
+        expect(summary, operation).toContain(UNREADABLE_COUPON[operation]);
+        expect(summary, operation).not.toContain(t.approveFallback({ operation: t.operation[operation] }));
+        expect(summary, operation).not.toContain(t.approveNothingElse);
+      } else if (FACTS_ONLY.has(operation)) {
         expect(summary, operation).toContain(RENAMES.has(operation) ? t.approveCourseRenameUnreadable : t.approveFallback({ operation: t.operation[operation] }));
         expect(summary, operation).not.toContain(t.approveNothingElse);
       } else {

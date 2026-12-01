@@ -146,11 +146,18 @@ describe('the approval confirmation of a proposed coupon', () => {
     expect(normalized(summary.textContent)).not.toContain(t.approveFallback({ operation: t.operation['coupon.create'] }));
   });
 
-  it('falls back to the plain sentence when the stored change cannot be read as a coupon', () => {
-    const t = en.changeProposals;
+  it.each(LANGUAGES)('repeats the unreadable sentence and the stored fields, never that the change will be applied or how many fields change, when the stored change cannot be read as a coupon (%s)', (language, t) => {
+    languagePreference.save(language);
     renderWithProviders(<LanguageProvider><ApprovalSummary proposal={unreadableCouponProposal} /></LanguageProvider>);
-    expect(normalized(screen.getByTestId('proposal-approve-summary').textContent)).toContain(t.approveFallback({ operation: t.operation['coupon.create'] }));
+    const summary = screen.getByTestId('proposal-approve-summary');
+    const stored = Object.keys(unreadableCouponProposal.effect).length;
+    expect(normalized(within(summary).getByTestId('proposal-structure-unreadable').textContent)).toBe(t.couponUnreadable);
+    expect(within(summary).getAllByTestId('proposal-stored-field')).toHaveLength(stored);
+    expect(normalized(summary.textContent)).not.toContain(normalized(t.approveFallback({ operation: t.operation['coupon.create'] })));
+    expect(normalized(summary.textContent)).not.toContain(normalized(t.approveFieldCount({ count: stored })));
+    expect(normalized(summary.textContent)).not.toContain(normalized(t.approveNothingElse));
     expect(screen.queryByTestId(/^proposal-approve-coupon-/u)).toBeNull();
+    expect(normalized(screen.getByTestId('proposal-target').textContent)).toBe(normalized(`${t.targetKind.coupon}: ${t.targetPending}`));
   });
 });
 
@@ -189,7 +196,11 @@ describe('a proposed coupon archive', () => {
     );
     const kind = t.targetKind.coupon;
     expect(screen.getAllByTestId('proposal-target').map((target) => normalized(target.textContent))).toEqual([
-      `${kind}: STUDIO-SUB`, `${kind}: ACME-5`, `${kind}: STUDIO-SUB`, `${kind}: coupon-acme-5`, `${kind}: ${visibleUntrustedText('ACME\u202e5')}`,
+      `${kind}: STUDIO-SUB${t.targetId({ id: 'coupon-studio-sub' })}`,
+      `${kind}: ACME-5${t.targetId({ id: 'coupon-acme-5' })}`,
+      `${kind}: STUDIO-SUB${t.targetId({ id: 'coupon-studio-sub' })}`,
+      `${kind}: coupon-acme-5`,
+      `${kind}: ${visibleUntrustedText('ACME\u202e5')}${t.targetId({ id: 'coupon-acme-5' })}`,
     ]);
     expect(visibleUntrustedText('ACME\u202e5')).not.toContain('\u202e');
   });
@@ -211,7 +222,39 @@ describe('a proposed coupon archive', () => {
     expect(normalized(summary.textContent)).not.toContain(t.approveNothingElse);
     unmount();
     renderWithProviders(<LanguageProvider><ApprovalSummary proposal={unreadableArchiveProposal} /></LanguageProvider>);
-    expect(normalized(screen.getByTestId('proposal-approve-summary').textContent)).toContain(t.approveFallback({ operation: t.operation['coupon.archive'] }));
+    const unreadable = screen.getByTestId('proposal-approve-summary');
+    const stored = Object.keys(unreadableArchiveProposal.effect).length;
+    expect(normalized(screen.getByTestId('proposal-target').textContent)).toBe(`${t.targetKind.coupon}: coupon-acme-5`);
+    expect(normalized(within(unreadable).getByTestId('proposal-structure-unreadable').textContent)).toBe(t.couponArchiveUnreadable);
+    expect(within(unreadable).getAllByTestId('proposal-stored-field')).toHaveLength(stored);
+    expect(normalized(unreadable.textContent)).not.toContain(normalized(t.approveFallback({ operation: t.operation['coupon.archive'] })));
+    expect(normalized(unreadable.textContent)).not.toContain(normalized(t.approveFieldCount({ count: stored })));
     expect(screen.queryByTestId(/^proposal-approve-coupon-/u)).toBeNull();
+  });
+
+  it('tells two archived codes that differ only by inner spaces apart, by their whitespace and their ids, on the card and in the confirmation', () => {
+    const spaced = (id: string, proposalId: string, code: string) => ({
+      ...oneTimeArchiveProposal, id: proposalId, target: { kind: 'coupon' as const, id }, input: { couponId: id },
+      effect: { ...oneTimeArchiveProposal.effect, code: { before: code, after: code } },
+    });
+    const one = spaced('coupon-acme-one', 'proposal-coupon-archive-one', 'ACME 5');
+    const two = spaced('coupon-acme-two', 'proposal-coupon-archive-two', 'ACME  5');
+    renderWithProviders(
+      <LanguageProvider>
+        <TargetLine proposal={one} />
+        <TargetLine proposal={two} />
+      </LanguageProvider>,
+    );
+    const t = en.changeProposals;
+    expect(screen.getAllByTestId('proposal-target').map((target) => target.textContent)).toEqual([
+      `${t.targetKind.coupon}: ACME 5${t.targetId({ id: 'coupon-acme-one' })}`,
+      `${t.targetKind.coupon}: ACME  5${t.targetId({ id: 'coupon-acme-two' })}`,
+    ]);
+    expect(screen.getAllByTestId('proposal-target-code').map((code) => [code.tagName, getComputedStyle(code).whiteSpace])).toEqual([['BDI', 'pre-wrap'], ['BDI', 'pre-wrap']]);
+    renderWithProviders(<LanguageProvider><ApprovalSummary proposal={two} /></LanguageProvider>);
+    const confirmed = screen.getAllByTestId('proposal-target').at(-1);
+    expect(confirmed?.textContent).toBe(`${t.targetKind.coupon}: ACME  5${t.targetId({ id: 'coupon-acme-two' })}`);
+    const code = within(screen.getByTestId('proposal-approve-coupon-archive-code')).getByText('ACME  5', { normalizer: (text) => text });
+    expect([code.tagName, getComputedStyle(code).whiteSpace]).toEqual(['BDI', 'pre-wrap']);
   });
 });

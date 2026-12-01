@@ -431,10 +431,11 @@ describe('the scope products of a coupon proposal', () => {
       edited: { edited: 'Edited by staff', couponsWithCode: 1 },
     });
     expect((await liveCoupons()).map((coupon) => coupon.code)).toEqual(['OTHER-5', 'SAVE-50']);
-    expect((await database.db.select({ title: products.title }).from(products).where(eq(products.id, 'bowl')))[0]?.title).toBe('Edited by staff');
-    expect(await database.db.select({ entityKind: entityVersions.entityKind, entityId: entityVersions.entityId, payload: entityVersions.payload }).from(entityVersions))
-      .toEqual([{ entityKind: 'product', entityId: 'bowl', payload: expect.objectContaining({ title: 'Title of bowl' }) }]);
-    expect(await database.db.select({ id: couponRedemptions.id }).from(couponRedemptions)).toEqual([{ id: 'redemption-other' }]);
+    expect(await database.db.select({ tenantId: products.tenantId, title: products.title }).from(products).where(eq(products.id, 'bowl')))
+      .toEqual([{ tenantId: TENANT, title: 'Edited by staff' }]);
+    expect(await database.db.select({ tenantId: entityVersions.tenantId, entityKind: entityVersions.entityKind, entityId: entityVersions.entityId, payload: entityVersions.payload }).from(entityVersions))
+      .toEqual([{ tenantId: TENANT, entityKind: 'product', entityId: 'bowl', payload: expect.objectContaining({ title: 'Title of bowl' }) }]);
+    expect(await database.db.select({ tenantId: couponRedemptions.tenantId, id: couponRedemptions.id }).from(couponRedemptions)).toEqual([{ tenantId: TENANT, id: 'redemption-other' }]);
   }, 30_000);
 
   it('lets another share lock on the same products through, so two proposals naming them both apply', async () => {

@@ -267,9 +267,17 @@ describe('change proposal caps', () => {
     target: { kind: 'coupon', id: null },
   };
 
-  it('caps the unexpired pending coupon proposals of one key and leaves its other proposals and other keys alone', async () => {
+  const STORED_ARCHIVE: Partial<ChangeProposal> = {
+    operation: 'coupon.archive',
+    input: { id: 'coupon-spring' },
+    effect: { status: { before: 'active', after: 'archived' } },
+    target: { kind: 'coupon', id: 'coupon-spring' },
+  };
+
+  it('caps the unexpired pending coupon proposals of one key, a stored archive among them, and leaves its other proposals and other keys alone', async () => {
     await storeKey({ id: 'key-other' });
-    await bulkInsert(CHANGE_PROPOSAL_LIMITS.pendingCouponsPerKey - 1, COUPON);
+    await bulkInsert(CHANGE_PROPOSAL_LIMITS.pendingCouponsPerKey - 2, COUPON);
+    await bulkInsert(1, STORED_ARCHIVE);
     await bulkInsert(5, { ...COUPON, createdAt: '2025-11-01T00:00:00.000Z' });
     await bulkInsert(5, { ...COUPON, status: 'withdrawn', decidedAt: CREATED });
     expect(await repo().countCapReached(TENANT, 'key-propose', NOW, 'coupon.create')).toBeNull();
@@ -283,7 +291,8 @@ describe('change proposal caps', () => {
   });
 
   it('admits exactly one of two concurrent coupon proposals at the last free coupon slot', async () => {
-    await bulkInsert(CHANGE_PROPOSAL_LIMITS.pendingCouponsPerKey - 1, COUPON);
+    await bulkInsert(CHANGE_PROPOSAL_LIMITS.pendingCouponsPerKey - 2, COUPON);
+    await bulkInsert(1, STORED_ARCHIVE);
     const results = await Promise.all([
       repo().create(TENANT, proposal(COUPON), keyEvent(), NOW),
       repo().create(TENANT, proposal(COUPON), keyEvent(), NOW),

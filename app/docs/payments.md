@@ -734,11 +734,17 @@ confirmed deleted, configuration logs
 `[organization-stripe] old-endpoint-cleanup-incomplete` once and leaves the
 committed configuration and its answer unchanged. Without same-account proof,
 an absence reported by a replacement key alone is not confirmation because
-the endpoint may still exist in the other account. Avoid rotating while a paid
-event is awaiting fulfillment; the previous secret does not preserve the old
-endpoint. Resend the event to the new endpoint from the Stripe Dashboard
-(**Resend**, up to 15 days after the event) or with
-`stripe events resend <evt> --webhook-endpoint=<new id>` (up to 30 days).
+the endpoint may still exist in the other account. Replace the key only when
+**Event deliveries** for the old endpoint under **Webhooks** in Workbench shows
+no pending or failed deliveries. The previous secret does not preserve the old
+endpoint, and Stripe stops retrying events for a deleted endpoint. If the
+replacement key belongs to the same Stripe account and mode, resend a missed
+event to the new endpoint with
+`stripe events resend <event_id> --webhook-endpoint=<new endpoint id>` up to
+30 days after the event was created. A resend reaches only an endpoint of the
+Stripe account and mode that created the event. Before replacing the key with
+one from another Stripe account, wait until every event from the previous
+account is fulfilled.
 
 `GET /api/organizations/:organizationId/stripe` is readable by organization
 owners and admins and returns masked status for both modes. Only owners may

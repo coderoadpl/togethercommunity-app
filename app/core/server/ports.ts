@@ -3313,7 +3313,6 @@ export interface ChangeProposalRepository {
     images?: readonly ProposalImageReference[],
     files?: readonly string[],
   ): Promise<ChangeProposalCreation>;
-  /** `operation` adds the cap of its kind, so a coupon proposal also counts the pending coupon proposals of the key. */
   countCapReached(tenantId: string, keyId: string, now: string, operation: string): Promise<ChangeProposalCountCap | null>;
   findById(tenantId: string, id: string): Promise<ChangeProposal | null>;
   list(tenantId: string, query: ChangeProposalListQuery): Promise<ChangeProposalPage>;
@@ -3648,13 +3647,9 @@ export interface QuarantinedImageLocks extends QuarantinedImageLiveUse {
 type CouponProposalInsertion = { kind: 'created'; coupon: Coupon } | { kind: 'code_taken' };
 
 export interface CouponProposalRepository {
-  /** Locks the named products of the workspace `FOR SHARE` in id order and answers the ids it found. */
+  /** `FOR SHARE`: a staff edit or removal of a named product waits for the proposal; two proposals naming it do not. */
   lockProducts(tenantId: string, productIds: readonly string[]): Promise<string[]>;
   codeFree(tenantId: string, code: string): Promise<boolean>;
-  /**
-   * Writes the coupon and its `created` event, as the staff create does, unless the workspace code index already holds
-   * its code; any other conflict throws.
-   */
   insert(tenantId: string, coupon: Coupon, event: CouponEvent): Promise<CouponProposalInsertion>;
   findById(tenantId: string, id: string): Promise<Coupon | null>;
 }

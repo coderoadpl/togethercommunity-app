@@ -1186,7 +1186,7 @@ switch a workspace back. Before such a retreat switch the inheriting workspaces
 back, or do not retreat.
 
 A release without the organization webhook route, such as production
-`779b7198`, answers the organization webhook with `404`. The events of a fresh
+`d48eaaa1`, answers the organization webhook with `404`. The events of a fresh
 inheriting workspace then stay undelivered until Stripe stops retrying (for up
 to three days in live mode and three times over a few hours in a sandbox,
 according to Stripe's [webhook documentation](https://docs.stripe.com/webhooks)).

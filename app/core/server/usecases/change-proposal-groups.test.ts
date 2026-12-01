@@ -8,6 +8,7 @@ import {
   changeProposalGroupKeyReceiptSchema,
   changeProposalGroupOwnerViewSchema,
   changeProposalReference,
+  LESSON_HTML_TEXT_BUDGET,
   ok,
   type AppError,
   type ChangeProposal,
@@ -24,6 +25,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
+import { lessonHtmlText } from '../lesson-html-text.js';
 import type { ChangeProposalGroupRepository, ChangeProposalTransaction, StorageProvider } from '../ports.js';
 import {
   createChangeProposalStoreFake,
@@ -1075,35 +1077,82 @@ describe('reading groups', () => {
     expect(unwrap(await getChangeProposal(ownerSession, { id: created }, h.deps)).groupPosition).toBe(1);
   });
 
-  it('gives the owner the text view of a new HTML block on a lesson content item, and the key receipt none', async () => {
-    const h = harness();
-    const groupId = await h.group();
-    const product = h.lastItemId(await h.add(groupId, 'product.update', { id: 'product-mug', title: 'Big mug' }));
-    const contents = [{ type: 'html', html: '<p>Wedge <a href="https://studio.example/wedging">the clay</a></p>' }];
+  const seedLessonItem = (h: Harness, groupId: string, id: string, groupPosition: number, contents: { type: string; html: string }[]): void => {
     h.store.seed({
-      id: 'item-lesson', tenantId: TENANT, groupId, groupPosition: 2, operation: 'lesson.update-content', input: { id: 'lesson-clay', contents },
+      id, tenantId: TENANT, groupId, groupPosition, operation: 'lesson.update-content', input: { id: 'lesson-clay', contents },
       effect: { contents: { before: [], after: contents }, isPreview: { before: false, after: false }, publicCourseIds: { before: [], after: [] } },
       target: { kind: 'lesson', id: 'lesson-clay' }, status: 'pending', proposedByKeyId: KEY_ID, proposedByKeyName: 'Catalogue agent',
       proposedByIssuerUserId: ISSUER, createdAt: NOW, expiresAt: changeProposalExpiresAt(NOW), decidedByUserId: null, decidedAt: null,
       decisionNote: null, appliedResourceId: null, failureCode: null, failureMessage: null,
     });
+  };
+  const WEDGING = [{ type: 'html', html: '<p>Wedge <a href="https://studio.example/wedging">the clay</a></p>' }];
+  const WEDGING_TEXTS = [{
+    entry: 1,
+    text: {
+      available: true,
+      lines: [[{ kind: 'text', text: 'Wedge the clay' }, { kind: 'address', number: 1 }]],
+      addresses: ['https://studio.example/wedging'],
+    },
+  }];
+  const bytesOf = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
+
+  it('gives the owner the text view of a new HTML block on a lesson content item, and the key receipt none', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const product = h.lastItemId(await h.add(groupId, 'product.update', { id: 'product-mug', title: 'Big mug' }));
+    seedLessonItem(h, groupId, 'item-lesson', 2, WEDGING);
 
     const view = changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
 
-    expect(view.items.map((item) => [item.id, item.lessonHtmlTexts])).toEqual([
-      [product, undefined],
-      ['item-lesson', [{
-        entry: 1,
-        text: {
-          available: true,
-          lines: [[{ kind: 'text', text: 'Wedge the clay' }, { kind: 'address', number: 1 }]],
-          addresses: ['https://studio.example/wedging'],
-        },
-      }]],
-    ]);
+    expect(view.items.map((item) => [item.id, item.lessonHtmlTexts])).toEqual([[product, undefined], ['item-lesson', WEDGING_TEXTS]]);
     expect(view.items[0]).not.toHaveProperty('lessonHtmlTexts');
     const receipt = changeProposalGroupKeyReceiptSchema.parse(unwrap(await getOwnChangeProposalGroup(keyCtx(), { id: groupId }, h.deps)));
     expect(JSON.stringify(receipt)).not.toContain('lessonHtmlTexts');
+  });
+
+  it('carries the text view of a new HTML block in the answer of a group decision', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const product = h.lastItemId(await h.add(groupId, 'product.update', { id: 'product-mug', title: 'Big mug' }));
+    seedLessonItem(h, groupId, 'item-lesson', 2, WEDGING);
+
+    const rejected = changeProposalGroupOwnerViewSchema.parse(unwrap(await rejectChangeProposalGroup(ownerSession, { id: groupId, note: 'Later' }, h.deps)));
+
+    expect(rejected.items.map((item) => [item.id, item.status, item.lessonHtmlTexts])).toEqual([
+      [product, 'rejected', undefined],
+      ['item-lesson', 'rejected', WEDGING_TEXTS],
+    ]);
+  });
+
+  it('answers text views up to 1 MiB over all items of a group in item order, and every later block as not available', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const html = `<pre>${'clay '.repeat(3_900)}</pre>`;
+    const blocks = Array.from({ length: 30 }, () => ({ type: 'html', html }));
+    const ids = ['item-1', 'item-2', 'item-3'];
+    ids.forEach((id, index) => { seedLessonItem(h, groupId, id, index + 1, blocks); });
+    const view = lessonHtmlText(html);
+    const shown = Math.floor(LESSON_HTML_TEXT_BUDGET.groupBytes / bytesOf(view));
+    expect(shown).toBeGreaterThan(blocks.length);
+    expect(shown).toBeLessThan(2 * blocks.length);
+    const expected = ids.map((_, item) => blocks.map((_block, index) => ({
+      entry: index + 1,
+      text: item * blocks.length + index < shown ? view : { available: false },
+    })));
+    const source = h.items(groupId).reduce((total, item) => total + bytesOf(item.input) + bytesOf(item.effect), 0);
+
+    const detail = changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+    const rejected = changeProposalGroupOwnerViewSchema.parse(unwrap(await rejectChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+
+    for (const answer of [detail, rejected]) {
+      expect(answer.items.map((item) => item.lessonHtmlTexts)).toEqual(expected);
+      const views = answer.items.flatMap((item) => (item.lessonHtmlTexts ?? []).flatMap(({ text }) => (text.available ? [text] : [])));
+      expect(bytesOf(views)).toBeLessThanOrEqual(LESSON_HTML_TEXT_BUDGET.groupBytes);
+      expect(bytesOf(views)).toBeGreaterThan(LESSON_HTML_TEXT_BUDGET.groupBytes - bytesOf(view));
+      expect(bytesOf(answer)).toBeLessThan(source + LESSON_HTML_TEXT_BUDGET.groupBytes + 64 * 1024);
+    }
+    expect(rejected.items.map((item) => item.status)).toEqual(['rejected', 'rejected', 'rejected']);
   });
 });
 

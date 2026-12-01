@@ -58,6 +58,17 @@ export const LESSON_HTML_TEXT_CASES: readonly LessonHtmlTextCase[] = [
   { label: 'text directly inside a list', html: '<ul>Tools<li>Wire</li></ul>', ...plain(['Tools', '- Wire']) },
   { label: 'list items outside a list', html: '<li>Wire</li><li>Sponge</li>', ...plain(['- Wire', '- Sponge']) },
   { label: 'a list directly inside a list', html: '<ul><ul><li>Wire</li></ul></ul>', ...plain(['  - Wire']) },
+  { label: 'a list item holding only a bulleted list', html: '<ul><li><ul><li>Wire</li></ul></li></ul>', ...plain(['- ', '  - Wire']) },
+  {
+    label: 'a list item holding only an ordered list',
+    html: '<ul><li><ol><li>Wire</li><li>Sponge</li></ol></li></ul>',
+    ...plain(['- ', '  1. Wire', '  2. Sponge']),
+  },
+  {
+    label: 'a list item holding a list followed by text',
+    html: '<ol><li><ul><li>Wire</li></ul>Clay</li><li>Glaze</li></ol>',
+    ...plain(['1. ', '  - Wire', '  Clay', '2. Glaze']),
+  },
   {
     label: `${String(LIST_LEVELS)} nested list levels`,
     html: nestedLists(LIST_LEVELS),
@@ -98,8 +109,15 @@ export const LESSON_HTML_TEXT_CASES: readonly LessonHtmlTextCase[] = [
     html: '<pre>  centre\n\topen\n\npull  </pre>',
     ...plain(['  centre', '\topen', '', 'pull  ']),
   },
+  { label: 'preformatted text ending in one line feed', html: '<pre>centre\nopen\n</pre>', ...plain(['centre', 'open']) },
+  { label: 'preformatted text ending in two line feeds', html: '<pre>centre\nopen\n\n</pre>', ...plain(['centre', 'open', '']) },
   { label: 'preformatted text with markup', html: '<pre>cone <b>6</b>\n  <i>hold</i></pre>', ...plain(['cone 6', '  hold']) },
   { label: 'character references in text', html: '<p>a &amp; b &lt; c &gt; d&nbsp;e</p>', ...plain(['a & b < c > d e']) },
+  {
+    label: 'an element spelled with character references',
+    html: '<p>&lt;b&gt;bold&lt;/b&gt; and &lt;a href="https://acme.example/"&gt;</p>',
+    ...plain(['<b>bold</b> and <a href="https://acme.example/">']),
+  },
   { label: 'a label shape split across elements', html: '<p>[U+41<b>]</b></p>', ...plain(['[U+41]']) },
   {
     label: 'horizontal lines',
@@ -121,6 +139,8 @@ export const LESSON_HTML_TEXT_CASES: readonly LessonHtmlTextCase[] = [
   { label: 'a source not in its canonical form', html: '<P>Clay</P>', ...REFUSED },
   { label: 'nesting deeper than the check accepts', html: nested(33), ...REFUSED },
   { label: 'a comment', html: '<!-- note --><p>Clay</p>', ...REFUSED },
+  { label: 'an older anchor written with single quotes', html: "<p><a href='https://acme.example/notes'>Notes</a></p>", ...REFUSED },
+  { label: 'an older anchor with another attribute', html: '<p><a title="Notes" href="https://acme.example/notes">Notes</a></p>', ...REFUSED },
   { label: 'a refused address', html: '<p><a href="http://acme.example/">Clay</a></p>', ...REFUSED },
   { label: 'an empty source', html: '', ...REFUSED },
 ];

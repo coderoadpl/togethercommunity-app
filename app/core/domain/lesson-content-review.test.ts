@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { lessonContentReview, type LessonContentReviewFacts, type LessonContentSentence } from './lesson-content-review.js';
+import { lessonContentReview, newLessonHtmlBlocks, type LessonContentReviewFacts, type LessonContentSentence } from './lesson-content-review.js';
 import type { LessonHtmlText, LessonHtmlTextEntry } from './lesson-html-text.js';
 
 type Block = Record<string, string | number | boolean>;
@@ -106,6 +106,33 @@ describe('the lesson content review', () => {
     expect(review?.entries).toEqual([
       { kept: false, block: { kind: 'html', lines: [html], text: null, hrefs: [{ address: 'http://acme.example/kiln', site: 'acme.example', writtenHost: null }] } },
     ]);
+  });
+
+  it('reads neither the input nor the effect of another operation when it looks for new HTML blocks', () => {
+    const reads: string[] = [];
+    const contents = [{ type: 'html', html: '<p>Clay</p>' }];
+    const other = {
+      operation: 'lesson.update' as const,
+      input: { id: 'lesson-clay', get contents() { reads.push('input'); return contents; } },
+      effect: { get contents() { reads.push('effect'); return { before: [], after: contents }; } },
+    };
+    expect(newLessonHtmlBlocks(other)).toBeNull();
+    expect(reads).toEqual([]);
+    expect(newLessonHtmlBlocks({ ...other, operation: 'lesson.update-content' })).toBeNull();
+    expect(reads).toContain('input');
+  });
+
+  it('keeps the source of an older block whose anchor is not in its canonical spelling, and numbers none of its addresses', () => {
+    const html = "<p>Read <a href='https://acme.example/notes'>the notes</a></p>";
+    const view = {
+      available: true,
+      lines: [[{ kind: 'text', text: 'Read the notes' }, { kind: 'address', number: 1 }]],
+      addresses: ['https://acme.example/notes'],
+    } satisfies LessonHtmlText;
+    for (const text of [view, { available: false } as const]) {
+      const review = lessonContentReview({ ...item([{ type: 'html', html }], [{ type: 'html', html }]), lessonHtmlTexts: [{ entry: 1, text }] });
+      expect(review?.entries).toEqual([{ kept: false, block: { kind: 'html', lines: [html], text: null, hrefs: [] } }]);
+    }
   });
 
   describe('the received text views', () => {

@@ -13,10 +13,12 @@ import {
   changeProposalOwnerPageSchema,
   couponCreateFieldsOf,
   couponCreateProposalInputSchema,
+  LESSON_HTML_TEXT_BUDGET,
   ok,
   type AppError,
   type ChangeProposal,
   type ChangeProposalOperation,
+  type ChangeProposalOwnerView,
   type Identity,
   type Product,
   type ProductDownloadAsset,
@@ -29,6 +31,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
+import { lessonHtmlText } from '../lesson-html-text.js';
 import type { ChangeProposalRepository, ChangeProposalTransactionScope, StorageProvider } from '../ports.js';
 import { noProposedFiles } from '../testing/key-download-fakes.js';
 import {
@@ -39,6 +42,7 @@ import {
   createUnreadNotificationsFake,
   type FakeChangeProposalPeople,
   emptyCatalogState,
+  fakeContentHash,
   type FakeCatalogState,
   type FakeChangeProposalStore,
   type FakeProposalAccount,
@@ -47,6 +51,7 @@ import {
 } from '../testing/change-proposal-fakes.js';
 import { shopManagementKeyCapabilities } from './shop-machine-auth.js';
 import {
+  approveChangeProposal,
   getChangeProposal,
   getChangeProposalSummary,
   getOwnChangeProposal,
@@ -726,6 +731,8 @@ describe('owner-side proposal review', () => {
     },
     target: { kind: 'lesson', id: 'lesson-tea' }, createdAt,
   });
+  const bytesOf = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
+  const availableViews = (texts: ChangeProposalOwnerView['lessonHtmlTexts']) => (texts ?? []).flatMap(({ text }) => (text.available ? [text] : []));
   const ownerKeys = () => [
     shopKey(),
     shopKey({ id: 'key-revoked', revokedAt: '2026-02-28T12:00:00.000Z' }),
@@ -831,17 +838,23 @@ describe('owner-side proposal review', () => {
     it('counts the text views of new HTML blocks, ending a page the input and effect alone would not end', async () => {
       const h = harness(ownerKeys());
       const html = '<p>a</p>'.repeat(2_500);
-      const blocks = Array.from({ length: 30 }, () => ({ type: 'html', html }));
-      const ids = ['p-3', 'p-2', 'p-1'];
+      const blocks = Array.from({ length: 23 }, () => ({ type: 'html', html }));
+      const ids = ['p-4', 'p-3', 'p-2', 'p-1'];
       const items = ids.map((id, index) => lessonProposal(id, blocks, `2026-02-28T10:${String(50 - index).padStart(2, '0')}:00.000Z`));
       items.forEach((item) => { h.store.seed(item); });
-      const sourceBytes = items.reduce((total, item) => total + JSON.stringify(item.input).length + JSON.stringify(item.effect).length, 0);
+      const sourceBytes = items.reduce((total, item) => total + bytesOf(item.input) + bytesOf(item.effect), 0);
       expect(sourceBytes).toBeLessThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+      const shown = Math.floor(LESSON_HTML_TEXT_BUDGET.proposalBytes / bytesOf(lessonHtmlText(html)));
+      expect(shown).toBeLessThan(blocks.length);
 
       const first = await listChangeProposals(ownerSession, {}, h.ownerDeps);
-      expect(idsOf(first)).toEqual({ ids: ['p-3', 'p-2'], nextCursor: 'p-2', hasMore: true });
+      expect(idsOf(first)).toEqual({ ids: ['p-4', 'p-3', 'p-2'], nextCursor: 'p-2', hasMore: true });
       if (!first.ok) throw new Error(first.error.message);
-      expect(first.value.proposals.map((proposal) => proposal.lessonHtmlTexts?.length)).toEqual([30, 30]);
+      for (const proposal of first.value.proposals) {
+        expect(proposal.lessonHtmlTexts?.map(({ text }) => text.available)).toEqual(blocks.map((_, index) => index < shown));
+        expect(bytesOf(availableViews(proposal.lessonHtmlTexts))).toBeLessThanOrEqual(LESSON_HTML_TEXT_BUDGET.proposalBytes);
+      }
+      expect(bytesOf(first.value)).toBeLessThan(CHANGE_PROPOSAL_LIST_MAX_BYTES + bytesOf(items[0]?.input) + bytesOf(items[0]?.effect) + LESSON_HTML_TEXT_BUDGET.proposalBytes);
       expect(idsOf(await listChangeProposals(ownerSession, { cursor: 'p-2' }, h.ownerDeps))).toEqual({ ids: ['p-1'], nextCursor: null, hasMore: false });
     });
   });
@@ -876,6 +889,65 @@ describe('owner-side proposal review', () => {
       expect(JSON.stringify(read.value)).not.toContain('lessonHtmlTexts');
       expect(JSON.stringify(read.value)).not.toContain('Read the notes');
     }
+  });
+
+  it('answers the first new HTML blocks of a proposal with their text views up to 512 KiB, and every block after that as not available', async () => {
+    const h = harness(ownerKeys());
+    const html = `<pre>${'clay '.repeat(3_900)}</pre>`;
+    const blocks = Array.from({ length: 40 }, () => ({ type: 'html', html }));
+    const proposal = lessonProposal('p-large', blocks, '2026-02-28T10:00:00.000Z');
+    h.store.seed(proposal);
+    const view = lessonHtmlText(html);
+    const shown = Math.floor(LESSON_HTML_TEXT_BUDGET.proposalBytes / bytesOf(view));
+    expect(shown).toBeGreaterThan(0);
+    expect(shown).toBeLessThan(blocks.length);
+    const expected = blocks.map((_, index) => ({ entry: index + 1, text: index < shown ? view : { available: false } }));
+
+    const detail = await getChangeProposal(ownerSession, { id: 'p-large' }, h.ownerDeps);
+    if (!detail.ok) throw new Error(detail.error.message);
+    expect(detail.value.lessonHtmlTexts).toEqual(expected);
+    expect(changeProposalOwnerDetailSchema.parse(detail.value).lessonHtmlTexts).toEqual(expected);
+    const listed = await listChangeProposals(ownerSession, {}, h.ownerDeps);
+    if (!listed.ok) throw new Error(listed.error.message);
+    expect(listed.value.proposals.map((item) => item.lessonHtmlTexts)).toEqual([expected]);
+
+    const views = bytesOf(availableViews(detail.value.lessonHtmlTexts));
+    expect(views).toBeLessThanOrEqual(LESSON_HTML_TEXT_BUDGET.proposalBytes);
+    expect(views).toBeGreaterThan(LESSON_HTML_TEXT_BUDGET.proposalBytes - bytesOf(view));
+    const source = bytesOf(proposal.input) + bytesOf(proposal.effect);
+    for (const answer of [detail.value, listed.value]) {
+      expect(bytesOf(answer)).toBeLessThan(source + LESSON_HTML_TEXT_BUDGET.proposalBytes + 64 * 1024);
+    }
+  });
+
+  it('carries the text views in the approval and the rejection answer of a lesson content proposal', async () => {
+    const h = harness(ownerKeys());
+    const contents = [
+      { type: 'html', html: '<p>Read <a href="https://acme.example/notes">the notes</a></p>' },
+      { type: 'html', html: '<ul><li><ul><li>Kettle</li></ul></li></ul>' },
+    ];
+    h.store.seed(lessonProposal('p-approve', contents, '2026-02-28T10:00:00.000Z'));
+    h.store.seed(lessonProposal('p-reject', contents, '2026-02-28T09:00:00.000Z'));
+    const expected = [
+      {
+        entry: 1,
+        text: { available: true, lines: [[{ kind: 'text', text: 'Read the notes' }, { kind: 'address', number: 1 }]], addresses: ['https://acme.example/notes'] },
+      },
+      { entry: 2, text: { available: true, lines: [[{ kind: 'text', text: '- ' }], [{ kind: 'text', text: '  - Kettle' }]], addresses: [] } },
+    ];
+
+    const approved = await approveChangeProposal(ownerSession, { id: 'p-approve' }, {
+      ...h.decisionDeps, changeProposalTransaction: h.transaction, changeProposals: h.store.repository, contentHash: fakeContentHash,
+    });
+    if (!approved.ok) throw new Error(approved.error.message);
+    expect(approved.value).toMatchObject({ id: 'p-approve', status: 'applied' });
+    expect(approved.value.lessonHtmlTexts).toEqual(expected);
+    expect(h.state.lessons.find((row) => row.id === 'lesson-tea')?.contents).toEqual(contents);
+
+    const rejected = await rejectChangeProposal(ownerSession, { id: 'p-reject' }, h.decisionDeps);
+    if (!rejected.ok) throw new Error(rejected.error.message);
+    expect(rejected.value).toMatchObject({ id: 'p-reject', status: 'rejected' });
+    expect(rejected.value.lessonHtmlTexts).toEqual(expected);
   });
 
   it('shows the full owner view with the events', async () => {

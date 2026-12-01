@@ -65,6 +65,7 @@ import { notifyOwnersOfProposal, type ChangeProposalNotifyDeps } from '../change
 import { changeProposalOwnerFacts, type ChangeProposalOwnerViewDeps } from '../change-proposal-owner-facts.js';
 import type { Ctx } from '../context.js';
 import type { KeyDownloadFileRepository } from '../key-download-ports.js';
+import { groupLessonHtmlTexts } from '../lesson-html-text.js';
 import type {
   ChangeProposalEventDraft,
   ChangeProposalEventRepository,
@@ -165,7 +166,7 @@ const ownerView = async (
   const key = keyNamed(await deps.shopManagementKeys.listByTenant(group.tenantId), group.proposedByKeyId);
   const first = items[0];
   const issuerUserId = key?.issuedByUserId ?? first?.proposedByIssuerUserId ?? null;
-  const { factsOf, person } = await changeProposalOwnerFacts(group.tenantId, items, deps, now, [issuerUserId]);
+  const { factsOf, person } = await changeProposalOwnerFacts(group.tenantId, items, deps, now, [issuerUserId], groupLessonHtmlTexts(items));
   const issuer = person(issuerUserId);
   const details = [];
   for (const item of items) {

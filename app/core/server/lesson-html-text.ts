@@ -1,5 +1,6 @@
 import {
   LESSON_CONTENT_PROPOSAL_LIMITS,
+  LESSON_HTML_TEXT_BUDGET,
   lessonHtmlAddressNumber,
   lessonHtmlTextSchema,
   newLessonHtmlBlocks,
@@ -20,9 +21,10 @@ interface Prefix {
   first: string;
   rest: string;
   used: boolean;
+  item: boolean;
 }
 
-const repeated = (text: string): Prefix => ({ first: text, rest: text, used: false });
+const repeated = (text: string): Prefix => ({ first: text, rest: text, used: false, item: false });
 
 const textView = (nodes: readonly LessonHtmlNode[]): { lines: LessonHtmlTextLine[]; addresses: string[] } => {
   const lines: LessonHtmlTextLine[] = [];
@@ -87,7 +89,7 @@ const textView = (nodes: readonly LessonHtmlNode[]): { lines: LessonHtmlTextLine
   };
 
   const listItem = (children: readonly LessonHtmlNode[], pre: boolean, marker: string): void => {
-    const prefix = { first: marker, rest: LIST_INDENT, used: false };
+    const prefix = { first: marker, rest: LIST_INDENT, used: false, item: true };
     block(children, pre, prefix);
     if (prefix.used) return;
     prefixes.push(prefix);
@@ -126,6 +128,7 @@ const textView = (nodes: readonly LessonHtmlNode[]): { lines: LessonHtmlTextLine
         return;
       case 'ul':
       case 'ol':
+        if (line === null && prefixes.at(-1)?.item === true && !prefixes.at(-1)?.used) end(true);
         block(children, pre, repeated(list === 'ul' || list === 'ol' ? LIST_INDENT : ''), name);
         return;
       case 'li':
@@ -177,7 +180,46 @@ export const lessonHtmlText = (html: string): LessonHtmlText => {
   return view.success ? view.data : NOT_AVAILABLE;
 };
 
-export const lessonHtmlTextsOf = (
-  proposal: Pick<ChangeProposal, 'operation' | 'input' | 'effect'>,
-): LessonHtmlTextEntry[] | null =>
-  newLessonHtmlBlocks(proposal)?.map(({ entry, html }) => ({ entry, text: lessonHtmlText(html) })) ?? null;
+const UTF8 = new TextEncoder();
+
+type LessonHtmlTextSubject = Pick<ChangeProposal, 'operation' | 'input' | 'effect'>;
+
+interface LessonHtmlTextsWithinBudget {
+  texts: LessonHtmlTextEntry[] | null;
+  remainingBytes: number;
+}
+
+export const lessonHtmlTextsOf = (proposal: LessonHtmlTextSubject, budgetBytes: number): LessonHtmlTextsWithinBudget => {
+  const blocks = newLessonHtmlBlocks(proposal);
+  if (blocks === null) return { texts: null, remainingBytes: budgetBytes };
+  let remaining = budgetBytes;
+  const texts = blocks.map(({ entry, html }): LessonHtmlTextEntry => {
+    if (remaining <= 0) return { entry, text: NOT_AVAILABLE };
+    const text = lessonHtmlText(html);
+    if (!text.available) return { entry, text };
+    const bytes = UTF8.encode(JSON.stringify(text)).length;
+    if (bytes > remaining) {
+      remaining = 0;
+      return { entry, text: NOT_AVAILABLE };
+    }
+    remaining -= bytes;
+    return { entry, text };
+  });
+  return { texts, remainingBytes: remaining };
+};
+
+export const proposalLessonHtmlTexts = (proposal: LessonHtmlTextSubject): LessonHtmlTextEntry[] | null =>
+  lessonHtmlTextsOf(proposal, LESSON_HTML_TEXT_BUDGET.proposalBytes).texts;
+
+export const groupLessonHtmlTexts = (
+  items: readonly (LessonHtmlTextSubject & Pick<ChangeProposal, 'id'>)[],
+): (item: Pick<ChangeProposal, 'id'>) => LessonHtmlTextEntry[] | null => {
+  const texts = new Map<string, LessonHtmlTextEntry[] | null>();
+  let remaining: number = LESSON_HTML_TEXT_BUDGET.groupBytes;
+  for (const item of items) {
+    const within = lessonHtmlTextsOf(item, remaining);
+    texts.set(item.id, within.texts);
+    remaining = within.remainingBytes;
+  }
+  return (item) => texts.get(item.id) ?? null;
+};

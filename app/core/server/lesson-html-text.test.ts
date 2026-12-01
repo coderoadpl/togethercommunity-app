@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   LESSON_CONTENT_PROPOSAL_LIMITS,
+  LESSON_HTML_TEXT_BUDGET,
   lessonHtmlTextLine,
   lessonHtmlTextSchema,
   type ChangeProposal,
@@ -10,7 +11,7 @@ import {
 import { LESSON_HTML_TEXT_CASES } from '#core/domain/lesson-html-text-cases.js';
 
 import { readLessonHtml, type LessonHtmlNode } from './lesson-content-check.js';
-import { lessonHtmlText, lessonHtmlTextsOf } from './lesson-html-text.js';
+import { groupLessonHtmlTexts, lessonHtmlText, lessonHtmlTextsOf, proposalLessonHtmlTexts } from './lesson-html-text.js';
 
 const MARKERS: LessonHtmlTextMarkerWords = { 'horizontal-rule': 'rule' };
 const WHITE_SPACE = /[\t\n\f\r ]/gu;
@@ -75,17 +76,66 @@ describe('lessonHtmlTextsOf', () => {
     const refused = { type: 'html', html: '<p class="note">Clay</p>' };
     const link = { type: 'link', url: 'https://acme.example/kiln' };
     const video = { type: 'video', storageKey: 'acme/clay.mp4' };
-    expect(lessonHtmlTextsOf(lessonContent([{ kept: 0 }, notes, link, refused], [video, notes, link, refused]))).toEqual([
+    expect(proposalLessonHtmlTexts(lessonContent([{ kept: 0 }, notes, link, refused], [video, notes, link, refused]))).toEqual([
       { entry: 2, text: lessonHtmlText(notes.html) },
       { entry: 4, text: { available: false } },
     ]);
-    expect(lessonHtmlTextsOf(lessonContent([{ kept: 0 }], [video]))).toEqual([]);
+    expect(proposalLessonHtmlTexts(lessonContent([{ kept: 0 }], [video]))).toEqual([]);
   });
 
   it('gives nothing for another operation or for an item it cannot read', () => {
     const notes = { type: 'html', html: '<p>Clay</p>' };
-    expect(lessonHtmlTextsOf({ ...lessonContent([notes], [notes]), operation: 'lesson.update' })).toBeNull();
-    expect(lessonHtmlTextsOf({ ...lessonContent([notes], [notes]), effect: { contents: { before: [], after: [notes] } } })).toBeNull();
+    expect(proposalLessonHtmlTexts({ ...lessonContent([notes], [notes]), operation: 'lesson.update' })).toBeNull();
+    expect(proposalLessonHtmlTexts({ ...lessonContent([notes], [notes]), effect: { contents: { before: [], after: [notes] } } })).toBeNull();
+  });
+});
+
+const viewBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
+
+describe('the byte budget of the text views', () => {
+  const blocks = ['<p>Wedge</p>', '<p>Centre the clay</p>', '<p>Open</p>'].map((html) => ({ type: 'html', html }));
+  const sizes = blocks.map(({ html }) => viewBytes(lessonHtmlText(html)));
+  const proposal = lessonContent(blocks, blocks);
+
+  it('gives views in entry order until the next view would pass the budget, then not available for that block and every block after it', () => {
+    const first = sizes[0] ?? 0;
+    const within = lessonHtmlTextsOf(proposal, first + (sizes[1] ?? 0) - 1);
+    expect(within.texts).toEqual([
+      { entry: 1, text: lessonHtmlText('<p>Wedge</p>') },
+      { entry: 2, text: { available: false } },
+      { entry: 3, text: { available: false } },
+    ]);
+    expect(within.remainingBytes).toBe(0);
+    expect(lessonHtmlTextsOf(proposal, sizes.reduce((total, size) => total + size, 0))).toEqual({
+      texts: blocks.map(({ html }, index) => ({ entry: index + 1, text: lessonHtmlText(html) })),
+      remainingBytes: 0,
+    });
+    expect(lessonHtmlTextsOf(proposal, 0).texts?.every(({ text }) => !text.available)).toBe(true);
+  });
+
+  it('spends nothing on a view that is not available and keeps the budget of an item it cannot read', () => {
+    const refused = { type: 'html', html: '<p class="note">Clay</p>' };
+    const mixed = lessonContent([refused, ...blocks], [refused, ...blocks]);
+    const total = sizes.reduce((sum, size) => sum + size, 0);
+    expect(lessonHtmlTextsOf(mixed, total)).toMatchObject({ texts: [{ entry: 1, text: { available: false } }, {}, {}, {}], remainingBytes: 0 });
+    expect(lessonHtmlTextsOf({ ...proposal, operation: 'lesson.update' }, 7)).toEqual({ texts: null, remainingBytes: 7 });
+  });
+
+  it('carries one budget across the items of a group in item order', () => {
+    const large = { type: 'html', html: `<pre>${'clay '.repeat(3_900)}</pre>` };
+    const count = LESSON_CONTENT_PROPOSAL_LIMITS.entries;
+    expect(4 * count * viewBytes(lessonHtmlText(large.html))).toBeGreaterThan(2 * LESSON_HTML_TEXT_BUDGET.groupBytes);
+    const items = Array.from({ length: 4 }, (_, index) => ({
+      id: `item-${String(index + 1)}`,
+      ...lessonContent(Array.from({ length: count }, () => large), Array.from({ length: count }, () => large)),
+    }));
+    const textsOf = groupLessonHtmlTexts(items);
+    const views = items.map((item) => textsOf(item) ?? []);
+    const shown = views.flat().filter(({ text }) => text.available);
+    expect(viewBytes(shown.map(({ text }) => text))).toBeLessThanOrEqual(LESSON_HTML_TEXT_BUDGET.groupBytes);
+    expect(shown.length).toBeGreaterThan(count);
+    expect(views.flat().map(({ text }) => text.available)).toEqual(views.flat().map((_, index) => index < shown.length));
+    expect(textsOf({ id: 'item-other' })).toBeNull();
   });
 });
 
@@ -139,7 +189,7 @@ const isSubsequence = (needle: string, haystack: string): boolean => {
 };
 
 describe('lessonHtmlText over generated sources', () => {
-  it('shows every character of the text and numbers every address', () => {
+  it('shows every non-white-space character of the text in source order, and the address marks numbered 1 to n in source order', () => {
     const pick = seeded(20_261_201);
     let checked = 0;
     for (let round = 0; round < 400; round += 1) {
@@ -151,7 +201,8 @@ describe('lessonHtmlText over generated sources', () => {
       const shown = view.lines.map((line) => lessonHtmlTextLine(line, MARKERS)).join('\n').replace(WHITE_SPACE, '');
       expect(isSubsequence(textOf(reading.nodes).replace(WHITE_SPACE, ''), shown), html).toBe(true);
       const numbers = view.lines.flat().flatMap((part) => (part.kind === 'address' ? [part.number] : []));
-      expect([...numbers].sort((left, right) => left - right), html).toEqual(view.addresses.map((_, index) => index + 1));
+      expect(numbers, html).toEqual(view.addresses.map((_, index) => index + 1));
+      expect(view.addresses, html).toEqual([...html.matchAll(/<a href="([^"]*)">/gu)].map((match) => match[1] ?? ''));
       checked += 1;
     }
     expect(checked).toBeGreaterThan(100);

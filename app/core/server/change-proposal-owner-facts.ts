@@ -20,7 +20,7 @@ import {
 
 import { keyNamed } from './change-proposal-access.js';
 import type { KeyDownloadFileRepository } from './key-download-ports.js';
-import { lessonHtmlTextsOf } from './lesson-html-text.js';
+import { proposalLessonHtmlTexts } from './lesson-html-text.js';
 import type {
   ChangeProposalGroupRepository,
   ChangeProposalPeopleReader,
@@ -161,7 +161,7 @@ export const changeProposalOwnerFacts = async (
   deps: ChangeProposalOwnerViewDeps,
   now: string,
   otherPeople: ReadonlyArray<string | null> = [],
-  lessonHtmlTexts: (proposal: FactsSubject) => LessonHtmlTextEntry[] | null = lessonHtmlTextsOf,
+  lessonHtmlTexts: (proposal: FactsSubject) => LessonHtmlTextEntry[] | null = proposalLessonHtmlTexts,
 ): Promise<{
   factsOf: (proposal: FactsSubject) => ChangeProposalOwnerFacts;
   person: (userId: string | null) => ChangeProposalPersonFacts;

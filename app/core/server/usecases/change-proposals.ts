@@ -59,7 +59,7 @@ import { notifyOwnersOfProposal, type ChangeProposalNotifyDeps } from '../change
 import { changeProposalOwnerFacts, type ChangeProposalOwnerViewDeps } from '../change-proposal-owner-facts.js';
 import type { Ctx } from '../context.js';
 import type { KeyDownloadFileRepository } from '../key-download-ports.js';
-import { lessonHtmlTextsOf } from '../lesson-html-text.js';
+import { proposalLessonHtmlTexts } from '../lesson-html-text.js';
 import type {
   ChangeProposalDecision,
   ChangeProposalEventDraft,
@@ -325,7 +325,7 @@ const withinListBudget = (page: ChangeProposalPage): { page: ChangeProposalPage;
   const texts = new Map<string, LessonHtmlTextEntry[] | null>();
   let total = 0;
   for (const proposal of page.proposals) {
-    const listed = lessonHtmlTextsOf(proposal);
+    const listed = proposalLessonHtmlTexts(proposal);
     kept.push(proposal);
     texts.set(proposal.id, listed);
     total += listedBytes(proposal, listed);

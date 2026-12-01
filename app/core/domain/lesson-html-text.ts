@@ -14,6 +14,11 @@ export const LESSON_HTML_TEXT_LIMITS = {
   entries: LESSON_CONTENT_PROPOSAL_LIMITS.entries,
 } as const;
 
+export const LESSON_HTML_TEXT_BUDGET = {
+  proposalBytes: LESSON_CONTENT_PROPOSAL_LIMITS.liveContentMaxBytes,
+  groupBytes: 1024 * 1024,
+} as const;
+
 const lessonHtmlTextMarkerSchema = z.enum(['horizontal-rule']);
 
 export type LessonHtmlTextMarker = z.output<typeof lessonHtmlTextMarkerSchema>;

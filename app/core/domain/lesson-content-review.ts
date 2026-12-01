@@ -108,9 +108,10 @@ export const changeProposalUpdatesLessonContent = (item: Pick<ChangeProposal, 'o
   item.operation === 'lesson.update-content';
 
 export const newLessonHtmlBlocks = (item: Pick<ChangeProposal, 'operation' | 'input' | 'effect'>): { entry: number; html: string }[] | null => {
+  if (!changeProposalUpdatesLessonContent(item)) return null;
   const input = lessonContentProposalInputSchema.safeParse(item.input);
   const effect = effectSchema.safeParse(item.effect);
-  if (!changeProposalUpdatesLessonContent(item) || !input.success || !effect.success) return null;
+  if (!input.success || !effect.success) return null;
   return input.data.contents.flatMap((entry, index) => {
     const after = effect.data.contents.after[index];
     if ('kept' in entry || after?.['type'] !== 'html' || typeof after['html'] !== 'string') return [];

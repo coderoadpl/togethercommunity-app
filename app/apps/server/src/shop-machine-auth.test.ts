@@ -251,7 +251,7 @@ describe('shop management route registration', () => {
       SHOP_COURSE_ROUTES.createCourse.path, SHOP_COURSE_ROUTES.renameCourse.path, SHOP_COURSE_ROUTES.updateCourse.path,
       SHOP_COURSE_ROUTES.archiveCourse.path, SHOP_COURSE_ROUTES.restoreCourse.path, SHOP_COURSE_ROUTES.createLesson.path, SHOP_COURSE_ROUTES.createModule.path,
       SHOP_COURSE_ROUTES.renameLesson.path, SHOP_COURSE_ROUTES.renameModule.path,
-      SHOP_COUPON_ROUTES.createCoupon.path,
+      SHOP_COUPON_ROUTES.createCoupon.path, SHOP_COUPON_ROUTES.archiveCoupon.path,
     ];
     const routes = realApp.routes.filter((route) => route.method === 'POST' && writePaths.includes(route.path));
     expect(routes.map((route) => route.path)).toEqual(writePaths);

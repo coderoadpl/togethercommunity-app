@@ -40,6 +40,7 @@ import {
   type ApproveChangeProposalGroupInput,
   type ChangeProposal,
   type ChangeProposalEffect,
+  type ChangeProposalEvent,
   type ChangeProposalGroup,
   type ChangeProposalGroupKeyReceipt,
   type ChangeProposalGroupOwnerView,
@@ -168,7 +169,7 @@ const ownerView = async (
   const issuerUserId = key?.issuedByUserId ?? first?.proposedByIssuerUserId ?? null;
   const { factsOf, person } = await changeProposalOwnerFacts(group.tenantId, items, deps, now, [issuerUserId], () => null);
   const issuer = person(issuerUserId);
-  const events = [];
+  const events: ChangeProposalEvent[][] = [];
   for (const item of items) events.push(await deps.changeProposalEvents.listByProposal(group.tenantId, item.id));
   const proposer = {
     keyName: key?.name ?? first?.proposedByKeyName ?? null,

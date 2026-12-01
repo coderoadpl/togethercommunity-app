@@ -485,7 +485,8 @@ percent|amount --value <integer> [--currency <code>] (--all-products |
 [--recurring-duration first_invoice|forever] [--starts-at <iso>] [--ends-at
 <iso>] [--max-redemptions <n>] [--max-per-member <n>]` checks the input with
 the server's coupon rule and proposes the coupon; exactly one of
-`--all-products` and `--products` is required, `--value` is the percent, or
+`--all-products` and `--products` is required, `--products` does not accept
+a value starting with `-`, `--value` is the percent, or
 the amount in minor units, `--applies-to` has no default, a coupon proposal
 takes no `--group`, and the command prints the receipt.
 With a propose-mode key holding `shop:courses:write`,

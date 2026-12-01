@@ -676,7 +676,7 @@ const couponCreateSchema = keyOnlySchema.extend({
 });
 
 const couponCreateInput = (options: z.output<typeof couponCreateSchema>) => {
-  if (options.products?.some((id) => id.startsWith('-')) === true) return err(validation('Give product ids after --products; a value starting with "-" is not a product id'));
+  if (options.products?.some((id) => id.startsWith('-')) === true) return err(validation('--products does not accept a value starting with "-"'));
   if ((options.allProducts === true) === (options.products !== undefined)) return err(validation('Provide exactly one of --all-products and --products'));
   return contractInput(shopCouponContracts.createCoupon.input, {
     code: options.code,
@@ -1238,7 +1238,7 @@ export const registerShopKeyCommands = (
     .requiredOption('--value <integer>', 'the percent (1-100), or the amount in minor units of the currency, e.g. 2500 for 25.00')
     .option('--currency <code>', 'the currency of an amount discount, e.g. PLN')
     .option('--all-products', 'the discount applies to every product, including products added later; give this or --products')
-    .option('--products <ids...>', 'limit the discount to these products (at most 50); give this or --all-products')
+    .option('--products <ids...>', 'limit the discount to these products (at most 50); give this or --all-products; this command does not accept a value starting with "-"')
     .requiredOption('--applies-to <kind>', 'one_time, recurring or both')
     .option('--recurring-duration <duration>', 'first_invoice or forever; required unless --applies-to one_time')
     .option('--starts-at <iso>', 'a UTC instant on a whole minute, e.g. 2030-01-31T09:30:00Z')

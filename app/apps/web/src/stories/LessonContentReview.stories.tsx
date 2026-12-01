@@ -23,6 +23,23 @@ const PendingContentChange = ({ proposal }: { proposal: ChangeProposalOwnerView 
   </Stack>
 );
 
+const GLAZING = [
+  '<h2>Glazing</h2>',
+  '<p>Read the <a href="https://studio.example/glaze-notes">glaze notes</a> before you dip.</p>',
+  '<ol><li>Mix<ul><li>stir for <strong>two</strong> minutes</li><li>sieve</li></ul></li><li>Dip</li></ol>',
+  '<pre>cone 6\thold 10 min</pre>',
+].join('\n');
+
+const NOT_CANONICAL = '<p class="note">Glazing</p>';
+
+const CLAY_VIDEO = { type: 'video', storageKey: 'studio/clay-intro.mp4' };
+
+const withHtmlBlock = (html: string): ChangeProposalOwnerView => ({
+  ...lessonContentProposal,
+  input: { id: 'lesson-studio-clay', contents: [{ type: 'html', html }, { kept: 0 }] },
+  effect: { ...lessonContentProposal.effect, contents: { before: [CLAY_VIDEO], after: [{ type: 'html', html }, CLAY_VIDEO] } },
+});
+
 const meta = {
   title: 'Panel/LessonContentReview',
   decorators: [withQueryClient, withAccountPreview],
@@ -34,3 +51,5 @@ type Story = StoryObj<typeof meta>;
 
 export const PendingLessonContentChange: Story = {};
 export const PendingLessonContentChangePolish: Story = { parameters: { locale: 'pl' } };
+export const HtmlBlockTextView: Story = { render: () => <PendingContentChange proposal={withHtmlBlock(GLAZING)} /> };
+export const HtmlBlockTextNotAvailable: Story = { render: () => <PendingContentChange proposal={withHtmlBlock(NOT_CANONICAL)} /> };

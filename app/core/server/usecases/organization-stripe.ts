@@ -92,12 +92,13 @@ const cleanUpAfterCommit = async (
           if (replaced !== null) settled.replaced = replaced.webhookEndpointId === currentId || await removeReplaced(replaced);
           const now = Date.parse(deps.clock.nowIso());
           const orphans = listed.filter((endpoint) => endpoint.webhookEndpointId !== currentId
-            && endpoint.webhookEndpointId !== replaced?.webhookEndpointId
+            && !(settled.replaced && endpoint.webhookEndpointId === replaced?.webhookEndpointId)
             && now - Date.parse(endpoint.createdAt) >= ORPHAN_SWEEP_GRACE_MS);
           let complete = true;
           for (const { webhookEndpointId } of orphans) {
             const removed = await safeProvider(() => remove({ organizationId, mode, restrictedKey, webhookEndpointId }));
             if (!removed.ok || !removed.value.deleted) complete = false;
+            else if (webhookEndpointId === replaced?.webhookEndpointId) settled.replaced = true;
           }
           return complete;
         },

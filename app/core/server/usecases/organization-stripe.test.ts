@@ -231,6 +231,23 @@ describe('organization Stripe configuration', () => {
     expect(h.audit[1]?.data).toEqual({ mode: 'live', keyPreview: '••••5678', rotated: true });
   });
 
+  it('sweeps the aged replaced endpoint with the current key', async () => {
+    const h = harness();
+    const replacement = { ...input, restrictedKey: 'rk_live_replacement_5678' };
+    await configureOrganizationStripe(owner, input, h.deps);
+    h.register.mockResolvedValue(ok({ webhookEndpointId: 'we_rotated_endpoint', webhookSecret: 'whsec_rotated', apiVersion: '2025-09-30.clover' }));
+    h.advanceMinutes(16);
+    h.deps.payment.listOrganizationWebhookEndpoints = vi.fn(async () => ok([{ webhookEndpointId: endpointId, createdAt: at }]));
+    h.remove.mockResolvedValueOnce(err(integrationUnavailable('Provider refused deletion')));
+
+    expect(await configureOrganizationStripe(owner, replacement, h.deps)).toEqual(configuredStatus('••••5678', h.now()));
+    expect(h.deps.payment.listOrganizationWebhookEndpoints).toHaveBeenCalledExactlyOnceWith(replacement);
+    expect(h.remove).toHaveBeenCalledTimes(2);
+    expect(h.remove).toHaveBeenNthCalledWith(1, { ...input, webhookEndpointId: endpointId });
+    expect(h.remove).toHaveBeenNthCalledWith(2, { ...replacement, webhookEndpointId: endpointId });
+    expect(h.deps.logger.error).not.toHaveBeenCalled();
+  });
+
   it.each([
     { inherited: false, missing: true }, { inherited: false, missing: false },
     { inherited: true, missing: true }, { inherited: true, missing: false },

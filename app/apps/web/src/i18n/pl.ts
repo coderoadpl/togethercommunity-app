@@ -1182,7 +1182,7 @@ export const pl: Messages = {
       'content-reach-public': 'To bezpłatna lekcja próbna w publicznym kursie, który nie jest w archiwum: nową treść zaraz po zatwierdzeniu zobaczą zespół, każdy zalogowany uczestnik tej przestrzeni i każdy w internecie.',
       'content-editions-kept': 'Zapisane wydania lekcji zachowają swoją treść.',
       'content-current-edition': 'Zapisane wydanie jest oznaczone jako aktualne tylko wtedy, gdy jego nazwa, treść i czas trwania zgadzają się z lekcją, więc po zmianie treści aktualne może być inne wydanie albo żadne.',
-      'content-stale-check': 'Jeśli w chwili zatwierdzenia treść lekcji będzie inna albo lekcja zacznie lub przestanie być bezpłatną lekcją próbną, nic nie zostanie zmienione.',
+      'content-stale-check': 'Jeśli w chwili zatwierdzenia treść lekcji będzie inna, lekcja zacznie lub przestanie być bezpłatną lekcją próbną albo zmienią się publiczne kursy spoza archiwum, które ją zawierają, nic nie zostanie zmienione.',
     },
     courseContentKind: { html: 'tekst (HTML)', link: 'link', pdf: 'PDF', embed: 'osadzone wideo', video: 'wideo' },
     courseContentNew: (params) => format('{position}. Nowy blok: {kind}', params),

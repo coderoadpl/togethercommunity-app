@@ -13,18 +13,27 @@ import { useTranslations } from '../../../i18n/index.js';
 import { Eyebrow, PreWrapText, ProposedSourceText, WrapAnywhereText } from '../../../theme.js';
 import { FieldDiffList } from '../FieldDiff.js';
 import { lessonContentSentenceText } from './lesson-content-message.js';
-import { Isolated } from './proposal-text.js';
+import { Isolated, Sentence } from './proposal-text.js';
 
 export const lessonContentReviewOf = (
-  proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'operation'>>,
+  proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'operation' | 'target'>>,
 ): LessonContentReview | null =>
-  proposal.operation === undefined ? null : lessonContentReview({ operation: proposal.operation, input: proposal.input, effect: proposal.effect });
+  proposal.operation === undefined || proposal.target === undefined
+    ? null
+    : lessonContentReview({ operation: proposal.operation, target: proposal.target, input: proposal.input, effect: proposal.effect });
 
 const Address = ({ address }: { address: CourseSalesAddress }) => {
   const t = useTranslations().changeProposals;
   return (
     <WrapAnywhereText component="p" variant="body2" data-testid="proposal-lesson-content-address">
-      <Isolated sentence={(slot) => t.courseContentAddress({ address: slot, site: address.site, written: address.writtenHost })} value={address.address} />
+      <Sentence
+        text={(stored = '', site = '', written = '') => t.courseContentAddress({
+          address: stored,
+          site: address.site === null ? null : site,
+          written: address.writtenHost === null ? null : written,
+        })}
+        parts={[<bdi key="address">{address.address}</bdi>, <bdi key="site">{address.site ?? ''}</bdi>, <bdi key="written">{address.writtenHost ?? ''}</bdi>]}
+      />
     </WrapAnywhereText>
   );
 };
@@ -32,10 +41,10 @@ const Address = ({ address }: { address: CourseSalesAddress }) => {
 const StoredBlockLine = ({ block, line }: { block: StoredLessonBlockView; line: (kind: string) => string }) => {
   const t = useTranslations().changeProposals;
   return (
-    <WrapAnywhereText component="p" variant="body2">
+    <PreWrapText component="p" variant="body2">
       {line(t.courseContentKind[block.kind])}
       {block.detail === null ? null : <>{': '}<bdi>{block.detail}</bdi></>}
-    </WrapAnywhereText>
+    </PreWrapText>
   );
 };
 

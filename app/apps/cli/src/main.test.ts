@@ -4171,4 +4171,21 @@ describe('owner review of a lesson content change', () => {
     h.approveChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...content, status: 'applied', appliedResourceId: 'lesson-clay\u200B' } }));
     expect((await printed('proposals', 'approve', 'proposal-4'))[0]).toBe('applied: lesson lesson-clay[U+200B]');
   });
+
+  it.each([
+    ['a target that names another lesson', { kind: 'lesson', id: 'lesson-glaze' }],
+    ['a target of another kind', { kind: 'module', id: 'lesson-clay\u200B' }],
+  ])('prints no numbered review alone or in a group for %s', async (_case, target) => {
+    const mismatched = { ...content, target };
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: mismatched }));
+    const shown = await printed('proposals', 'show', 'proposal-4');
+    expect(shown).toContain('this item could not be read as a lesson content change; its stored changes follow as they are');
+    expect(shown.join('\n')).not.toContain('New: link');
+    expect(shown.join('\n')).not.toContain('once you approve:');
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [groupItem(4, { ...mismatched, groupId: 'group-1', groupTitle: 'Spring launch', groupPosition: 4 })]) }));
+    const group = await printed('proposals', 'group', 'show', 'group-1');
+    expect(group).toContain('  this item could not be read as a lesson content change; its stored changes follow as they are');
+    expect(group.join('\n')).not.toContain('New: link');
+    expect(group.join('\n')).not.toContain('once you approve:');
+  });
 });

@@ -659,7 +659,7 @@ const LESSON_CONTENT_SENTENCE_TEXT: Readonly<Record<LessonContentSentence['kind'
   'content-reach-public': 'This is a free preview lesson in a public course that is not archived: staff, every signed-in member of this workspace and anyone on the internet will read the new content as soon as you approve.',
   'content-editions-kept': 'Saved editions keep their content.',
   'content-current-edition': 'A saved edition is marked as current only while its saved name, content and duration match the lesson, so after this change another edition, or none, can be marked as current.',
-  'content-stale-check': "If the lesson's content differs, or it has become or stopped being a free preview lesson, when you approve, nothing is applied.",
+  'content-stale-check': "If, when you approve, the lesson's content differs, the lesson has become or stopped being a free preview lesson, or the public courses that are not archived and contain it differ, nothing is applied.",
   'no-grants-change': "No member's grants change.",
 };
 

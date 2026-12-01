@@ -86,6 +86,44 @@ describe('the lesson content review on the card', () => {
     expect(sentencesIn(renderCard(lessonContentProposal).container)).not.toContainEqual(['content-reach-public', t.courseContentSentence['content-reach-public']]);
   });
 
+  it.each(LANGUAGES)('names every signed-in member as a reader of a preview lesson that no public course holds (%s)', (language, t) => {
+    languagePreference.save(language);
+    const signedIn = { ...lessonContentProposal, effect: { ...lessonContentProposal.effect, isPreview: { before: true, after: true } } };
+    expect(sentencesIn(renderCard(signedIn).container)).toEqual(sentences(t, 'content-reach-signed-in'));
+  });
+
+  it('puts the address, its site and its written host each in its own bidirectional run', () => {
+    const url = 'https://Studio.Example/kiln';
+    const link = { type: 'link', url };
+    renderCard({
+      ...lessonContentProposal,
+      input: { id: 'lesson-studio-clay', contents: [link] },
+      effect: { ...lessonContentProposal.effect, contents: { before: [], after: [link] } },
+    });
+    const address = screen.getByTestId('proposal-lesson-content-address');
+    expect(normalized(address.textContent)).toBe(normalized(en.changeProposals.courseContentAddress({ address: url, site: 'studio.example', written: 'Studio.Example' })));
+    expect(Array.from(address.querySelectorAll('bdi'), (element) => element.textContent)).toEqual([url, 'studio.example', 'Studio.Example']);
+    expect(Array.from(address.querySelectorAll('bdi'), (element) => element.children.length)).toEqual([0, 0, 0]);
+  });
+
+  it('keeps the spaces of the name or address of a kept and a left-out block', () => {
+    const chart = { type: 'pdf', name: 'Glaze  chart', pdfUrl: 'https://files.studio.example/glaze.pdf' };
+    const video = { type: 'video', storageKey: 'studio/clay  intro.mp4' };
+    const { container } = renderCard({
+      ...lessonContentProposal,
+      input: { id: 'lesson-studio-clay', contents: [{ kept: 0 }] },
+      effect: { ...lessonContentProposal.effect, contents: { before: [chart, video], after: [chart] } },
+    });
+    const kept = within(container).getByTestId('proposal-lesson-content-entries').children[0];
+    const leftOut = within(container).getByTestId('proposal-lesson-content-left-out').children[1];
+    for (const [line, detail] of [[kept, 'Glaze  chart'], [leftOut, 'studio/clay  intro.mp4']] as const) {
+      if (line === undefined) throw new Error('missing block line');
+      expect(line.querySelector('bdi')?.textContent).toBe(detail);
+      expect(getComputedStyle(line).whiteSpace).toBe('pre-wrap');
+      expect(getComputedStyle(line).overflowWrap).toBe('anywhere');
+    }
+  });
+
   it('shows the source line by line as text that keeps its spaces and wraps anywhere, and renders no link, image or frame', () => {
     const withMarkup = {
       ...lessonContentProposal,
@@ -112,7 +150,7 @@ describe('the lesson content review on the card', () => {
   });
 
   it('shows a hidden character of new source as visible text', () => {
-    const html = '<p>a‮b</p>';
+    const html = '<p>a\u202eb</p>';
     renderCard({
       ...lessonContentProposal,
       input: { id: 'lesson-studio-clay', contents: [{ type: 'html', html }] },
@@ -168,5 +206,42 @@ describe('a group with a lesson rename and a lesson content change', () => {
     expect(normalized(step.firstElementChild?.textContent ?? null)).toBe(normalized(t.groupStep({ position: 2, operation: t.operation['lesson.update-content'] })));
     expect(entriesIn(step)).toEqual(entryLines(t));
     expect(leftOutIn(step)).toEqual(leftOutLines(t));
+  });
+});
+
+describe('a lesson content change whose target does not match its input', () => {
+  const TARGETS = [
+    ['a target that names another lesson', { kind: 'lesson', id: 'lesson-studio-other' }],
+    ['a target of another kind', { kind: 'module', id: 'lesson-studio-clay' }],
+  ] as const;
+
+  it.each(TARGETS)('lists the stored fields with no numbered review on the card and in the confirmation (%s)', (_case, target) => {
+    const proposal = { ...lessonContentProposal, target };
+    const card = renderCard(proposal);
+    expect(screen.queryByTestId('proposal-lesson-content')).toBeNull();
+    expect(screen.getByTestId('proposal-structure-unreadable')).toBeTruthy();
+    card.unmount();
+    renderWithProviders(<LanguageProvider><ApprovalSummary proposal={proposal} /></LanguageProvider>);
+    const summary = screen.getByTestId('proposal-approve-summary');
+    expect(within(summary).queryByTestId('proposal-lesson-content')).toBeNull();
+    expect(normalized(summary.textContent)).not.toContain(en.changeProposals.approveCourseStructure);
+    expect(within(summary).getByTestId('proposal-structure-unreadable')).toBeTruthy();
+  });
+
+  it.each(TARGETS)('lists the stored fields with no numbered review on the group item and in the confirmation step (%s)', (_case, target) => {
+    const items = lessonContentGroupProposals.map((item) => (item.id === 'proposal-clay-content' ? { ...item, target } : item));
+    const references = groupReferences(items);
+    renderWithProviders(
+      <LanguageProvider>
+        <GroupItems items={items} references={references} live />
+        <GroupCourseSentences items={items} references={references} />
+      </LanguageProvider>,
+    );
+    const item = screen.getByTestId('proposal-group-item-proposal-clay-content');
+    expect(within(item).queryByTestId('proposal-lesson-content')).toBeNull();
+    expect(within(item).getByTestId('proposal-structure-unreadable')).toBeTruthy();
+    const step = screen.getByTestId('proposal-approve-course-proposal-clay-content');
+    expect(within(step).queryByTestId('proposal-lesson-content')).toBeNull();
+    expect(within(step).getByTestId('proposal-structure-unreadable')).toBeTruthy();
   });
 });

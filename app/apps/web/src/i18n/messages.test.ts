@@ -468,7 +468,7 @@ describe('i18n dictionaries', () => {
       ['the current edition follows the lesson', sentence('content-current-edition'),
         /^A saved edition is marked as current only while its saved name, content and duration match the lesson, so after this change another edition, or none, can be marked as current\.$/u, polish.currentEdition],
       ['a changed lesson applies nothing', sentence('content-stale-check'),
-        /^If the lesson's content differs, or it has become or stopped being a free preview lesson, when you approve, nothing is applied\.$/u, polish.staleCheck],
+        /^If, when you approve, the lesson's content differs, the lesson has become or stopped being a free preview lesson, or the public courses that are not archived and contain it differ, nothing is applied\.$/u, polish.staleCheck],
       ['a new block', (t) => t.courseContentNew({ position: 2, kind: 'KIND' }), /^2\. New: KIND$/u, polish.newBlock],
       ['a kept block', (t) => t.courseContentKept({ position: 2, block: 4, kind: 'KIND' }), /^2\. Kept: block 4 of the current content \(KIND\)$/u, polish.keptBlock],
       ['the left-out heading', (t) => t.courseContentLeftOutHeading, /^These blocks of the current content are not in the new content and will be removed:$/u, polish.leftOutHeading],

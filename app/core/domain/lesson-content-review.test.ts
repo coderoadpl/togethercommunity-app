@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { ChangeProposal } from './change-proposal.js';
-import { lessonContentReview, type LessonContentSentence } from './lesson-content-review.js';
+import { lessonContentReview, type LessonContentReviewFacts, type LessonContentSentence } from './lesson-content-review.js';
 
 type Block = Record<string, string | number | boolean>;
 
@@ -12,13 +11,14 @@ const HTML = '<h2>Clay</h2>\n<p>Read <a href="https://acme.example/a?x=1&amp;y=&
 
 const item = (input: Block[], after: Block[], before: Block[] = [VIDEO, NOTES, CHART], reach: { isPreview?: boolean; publicCourseIds?: string[] } = {}) => ({
   operation: 'lesson.update-content',
+  target: { kind: 'lesson', id: 'lesson-clay' },
   input: { id: 'lesson-clay', contents: input },
   effect: {
     contents: { before, after },
     isPreview: { before: reach.isPreview ?? false, after: reach.isPreview ?? false },
     publicCourseIds: { before: reach.publicCourseIds ?? [], after: reach.publicCourseIds ?? [] },
   },
-}) satisfies Pick<ChangeProposal, 'operation' | 'input' | 'effect'>;
+}) satisfies LessonContentReviewFacts;
 
 const kinds = (review: ReturnType<typeof lessonContentReview>): Array<LessonContentSentence['kind']> => review?.sentences.map((sentence) => sentence.kind) ?? [];
 
@@ -75,7 +75,7 @@ describe('the lesson content review', () => {
   });
 
   it('shows hidden characters of new source and of kept details as visible text', () => {
-    const review = lessonContentReview(item([{ type: 'html', html: '<p>a‮b</p>' }, { kept: 0 }], [{ type: 'html', html: '<p>a‮b</p>' }, { type: 'video', storageKey: 'k​' }], [{ type: 'video', storageKey: 'k​' }]));
+    const review = lessonContentReview(item([{ type: 'html', html: '<p>a\u202eb</p>' }, { kept: 0 }], [{ type: 'html', html: '<p>a\u202eb</p>' }, { type: 'video', storageKey: 'k\u200b' }], [{ type: 'video', storageKey: 'k\u200b' }]));
     expect(review?.entries).toEqual([
       { kept: false, block: { kind: 'html', lines: ['<p>a[U+202E]b</p>'], hrefs: [] } },
       { kept: true, position: 1, kind: 'video', detail: 'k[U+200B]' },
@@ -91,6 +91,9 @@ describe('the lesson content review', () => {
     ['fewer stored blocks than the input', item([{ kept: 0 }, { kept: 1 }], [VIDEO])],
     ['a kept block of an unknown kind', item([{ kept: 0 }], [{ type: 'quiz' }], [{ type: 'quiz' }])],
     ['a left-out block of an unknown kind', item([], [], [{ type: 'quiz' }])],
+    ['a target that names another lesson', { ...item([], []), target: { kind: 'lesson', id: 'lesson-other' } }],
+    ['a target of another kind', { ...item([], []), target: { kind: 'course', id: 'lesson-clay' } }],
+    ['a target without an id', { ...item([], []), target: { kind: 'lesson', id: null } }],
     ['an extra effect field', { ...item([], []), effect: { ...item([], []).effect, name: { before: 'a', after: 'a' } } }],
   ])('reads nothing from %s', (_case, proposal) => {
     expect(lessonContentReview(proposal)).toBeNull();

@@ -547,7 +547,7 @@ describe('changeProposalLessonContentLines', () => {
       '  Staff and members whose access includes this lesson will read the new content as soon as you approve.',
       '  Saved editions keep their content.',
       '  A saved edition is marked as current only while its saved name, content and duration match the lesson, so after this change another edition, or none, can be marked as current.',
-      "  If the lesson's content differs, or it has become or stopped being a free preview lesson, when you approve, nothing is applied.",
+      "  If, when you approve, the lesson's content differs, the lesson has become or stopped being a free preview lesson, or the public courses that are not archived and contain it differ, nothing is applied.",
       "  No member's grants change.",
     ]);
   });
@@ -599,6 +599,17 @@ describe('changeProposalLessonContentLines', () => {
       rest: unreadable.effect,
     });
     expect(changeProposalLessonContentLines({ ...proposal, operation: 'lesson.update' })).toBeNull();
+  });
+
+  it.each([
+    ['a target that names another lesson', { kind: 'lesson', id: 'lesson-2' }],
+    ['a target of another kind', { kind: 'module', id: 'lesson-1' }],
+  ])('prints the stored effect as it is and no numbered review for %s', (_case, target) => {
+    const mismatched = { ...proposal, target };
+    expect(changeProposalLessonContentLines(mismatched)).toEqual({
+      lines: ['this item could not be read as a lesson content change; its stored changes follow as they are'],
+      rest: mismatched.effect,
+    });
   });
 
   it('names the lesson and labels a hidden character of its id in the target and list lines', () => {

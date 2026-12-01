@@ -100,10 +100,13 @@ const reachSentence = (isPreview: boolean, publicCourseIds: readonly string[]): 
 export const changeProposalUpdatesLessonContent = (item: Pick<ChangeProposal, 'operation'>): boolean =>
   item.operation === 'lesson.update-content';
 
-export const lessonContentReview = (item: Pick<ChangeProposal, 'operation' | 'input' | 'effect'>): LessonContentReview | null => {
+export type LessonContentReviewFacts = Pick<ChangeProposal, 'operation' | 'input' | 'effect'> & { target: { kind: string; id: string | null } };
+
+export const lessonContentReview = (item: LessonContentReviewFacts): LessonContentReview | null => {
   const input = lessonContentProposalInputSchema.safeParse(item.input);
   const effect = effectSchema.safeParse(item.effect);
   if (!changeProposalUpdatesLessonContent(item) || !input.success || !effect.success) return null;
+  if (item.target.kind !== 'lesson' || item.target.id !== input.data.id) return null;
   const { contents, isPreview, publicCourseIds } = effect.data;
   if (isPreview.before !== isPreview.after || JSON.stringify(publicCourseIds.before) !== JSON.stringify(publicCourseIds.after)) return null;
   if (contents.after.length !== input.data.contents.length) return null;

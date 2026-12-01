@@ -235,4 +235,24 @@ describe('the stored effect of a proposed coupon archive', () => {
     expect(couponArchiveReview(item)).toBeNull();
     expect(couponReviewSentences(item, [])).toBeNull();
   });
+
+  const archiveKinds = (appliesTo: string, recurringDuration: string): string[] | undefined =>
+    couponReviewSentences(archived({ appliesTo: { before: appliesTo, after: appliesTo }, recurringDuration: { before: recurringDuration, after: recurringDuration } }))
+      ?.map((sentence) => sentence.kind);
+
+  it('names the stored code first and says what an archive leaves, with no warning', () => {
+    const sentences = couponReviewSentences(archived());
+    expect(sentences?.[0]).toEqual({ kind: 'archive-code', code: 'Spring[U+200B]10' });
+    expect(sentences?.some(isCouponWarning)).toBe(false);
+  });
+
+  it.each([
+    ['a forever subscription coupon', 'recurring', 'forever', ['archive-code', 'archive-page-opened', 'archive-renewals', 'archive-final']],
+    ['a forever coupon for both purchase kinds', 'both', 'forever', ['archive-code', 'archive-page-opened', 'archive-renewals', 'archive-final']],
+    ['a first-invoice subscription coupon', 'recurring', 'first_invoice', ['archive-code', 'archive-page-opened', 'archive-final']],
+    ['a one-time coupon', 'one_time', 'first_invoice', ['archive-code', 'archive-page-opened', 'archive-final']],
+    ['a one-time coupon stored with a forever rule', 'one_time', 'forever', ['archive-code', 'archive-page-opened', 'archive-final']],
+  ])('states renewals only for a coupon that is not one-time and is forever: %s', (_label, appliesTo, recurringDuration, expected) => {
+    expect(archiveKinds(appliesTo, recurringDuration)).toEqual(expected);
+  });
 });

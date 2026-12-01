@@ -1214,6 +1214,12 @@ export const pl: Messages = {
     couponFreeShipped: 'Zamówienie z wysyłką nigdy nie zostanie tak złożone: płaci się w nim za wysyłkę albo zostaje odrzucone.',
     couponUnreadable: 'Tej zmiany nie da się odczytać jako nowego kuponu, dlatego poniżej widać jej pola w takiej postaci, w jakiej je zapisano.',
     couponUnreadableEmpty: 'Tej zmiany nie da się odczytać jako nowego kuponu, a nie zapisano dla niej żadnego pola.',
+    couponArchive: ({ code }) => format('Zatwierdzenie archiwizuje kupon z kodem „{code}”: nowe zamówienia nie przyjmą już tego kodu.', { code }),
+    couponArchivePageOpened: 'Stronę płatności otwartą przed zatwierdzeniem można jeszcze opłacić z rabatem; pobrana płatność zachowuje rabat, a użycie nie zostanie zapisane. Jeśli rabat pokrywa całe zamówienie, zostaje ono odrzucone: nie powstaje zamówienie ani dostęp.',
+    couponArchiveRenewals: 'Subskrypcje, które już mają ten rabat, zachowują go przy odnowieniach.',
+    couponArchiveFinal: 'Zarchiwizowanego kuponu nie można ponownie aktywować, a żaden nowy kupon w tej przestrzeni nie może dostać jego kodu, niezależnie od wielkości liter.',
+    couponArchiveUnreadable: 'Tej zmiany nie da się odczytać jako archiwizacji kuponu, dlatego poniżej widać jej pola w takiej postaci, w jakiej je zapisano.',
+    couponArchiveUnreadableEmpty: 'Tej zmiany nie da się odczytać jako archiwizacji kuponu, a nie zapisano dla niej żadnego pola.',
     approveCourseStructure: 'Po zatwierdzeniu:',
     approveCourseRenameUnreadable: 'Tej zmiany nie da się wprowadzić w takiej postaci, w jakiej ją zapisano. Zatwierdzenie tylko oznaczy ją jako niewprowadzoną i w sklepie nic się nie zmieni.',
     approveGroupCourseRenameUnreadable: ({ count }) => plural(

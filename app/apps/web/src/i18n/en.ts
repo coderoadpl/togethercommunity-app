@@ -1171,6 +1171,12 @@ export const en: Messages = {
     couponFreeShipped: 'An order with shipping is never completed this way: it still pays for shipping, or it is refused.',
     couponUnreadable: 'This change could not be read as a new coupon, so its fields are listed below as they were stored.',
     couponUnreadableEmpty: 'This change could not be read as a new coupon, and no field was stored for it.',
+    couponArchive: ({ code }) => format('Approving archives the coupon with the code “{code}”: new checkouts no longer accept it.', { code }),
+    couponArchivePageOpened: 'A payment page opened before the approval can still be paid with the discount; the collected payment keeps the discount and no use is recorded. If the discount makes that order free, it is refused instead: no order and no access are recorded.',
+    couponArchiveRenewals: 'Subscriptions that already have its discount keep it on their renewals.',
+    couponArchiveFinal: 'An archived coupon cannot be made active again, and no new coupon of this workspace can take its code, in any letter case.',
+    couponArchiveUnreadable: 'This change could not be read as a coupon archive, so its fields are listed below as they were stored.',
+    couponArchiveUnreadableEmpty: 'This change could not be read as a coupon archive, and no field was stored for it.',
     approveCourseStructure: 'When you approve:',
     approveCourseRenameUnreadable: 'This change cannot be applied as it was recorded. Approving it only marks it as not applied, and nothing will be changed in your shop.',
     approveGroupCourseRenameUnreadable: ({ count }) => plural(

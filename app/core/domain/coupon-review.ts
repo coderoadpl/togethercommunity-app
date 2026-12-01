@@ -29,7 +29,11 @@ export type CouponReviewSentence =
   | { kind: 'free-full' }
   | { kind: 'free-amount'; amountMinor: number; currency: string }
   | { kind: 'free-rounding'; threshold: number }
-  | { kind: 'free-shipped' };
+  | { kind: 'free-shipped' }
+  | { kind: 'archive-code'; code: string }
+  | { kind: 'archive-page-opened' }
+  | { kind: 'archive-renewals' }
+  | { kind: 'archive-final' };
 
 const WARNING_KINDS: ReadonlySet<CouponReviewSentence['kind']> = new Set(['free-full', 'free-amount', 'free-rounding', 'free-shipped']);
 
@@ -199,10 +203,19 @@ const limitSentences = (effect: CouponCreateEffect): CouponReviewSentence[] => {
   ];
 };
 
+const archiveSentences = (review: CouponArchiveReview): CouponReviewSentence[] => [
+  { kind: 'archive-code', code: review.code },
+  { kind: 'archive-page-opened' },
+  ...(review.appliesTo !== 'one_time' && review.recurringDuration === 'forever' ? [{ kind: 'archive-renewals' as const }] : []),
+  { kind: 'archive-final' },
+];
+
 export const couponReviewSentences = (
   item: StoredCoupon,
   products?: readonly CouponScopeProduct[],
 ): CouponReviewSentence[] | null => {
+  const archive = couponArchiveReview(item);
+  if (archive !== null) return archiveSentences(archive);
   const effect = couponCreateEffect(item);
   if (effect === null) return null;
   const scope = scopeSentence(effect, products);

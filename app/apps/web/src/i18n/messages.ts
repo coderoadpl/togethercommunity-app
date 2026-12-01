@@ -952,6 +952,12 @@ export interface Messages {
     couponFreeShipped: string;
     couponUnreadable: string;
     couponUnreadableEmpty: string;
+    couponArchive: (params: { code: string }) => string;
+    couponArchivePageOpened: string;
+    couponArchiveRenewals: string;
+    couponArchiveFinal: string;
+    couponArchiveUnreadable: string;
+    couponArchiveUnreadableEmpty: string;
     approveCourseStructure: string;
     approveCourseRenameUnreadable: string;
     approveGroupCourseRenameUnreadable: (params: { count: number }) => string;

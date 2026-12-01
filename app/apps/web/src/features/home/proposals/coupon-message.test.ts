@@ -94,4 +94,20 @@ describe('the coupon sentences', () => {
     expect(pl.changeProposals.couponUnreadable).toMatch(claims.unreadable);
     expect(pl.changeProposals.couponUnreadableEmpty).toMatch(claims.unreadable);
   });
+
+  it('words what an archive does in English and in Polish', () => {
+    const archive = expectedCouponReviewPl.archive;
+    expect(english({ kind: 'archive-code', code: 'SPRING60' })).toBe('Approving archives the coupon with the code “SPRING60”: new checkouts no longer accept it.');
+    expect(english({ kind: 'archive-page-opened' })).toBe('A payment page opened before the approval can still be paid with the discount; the collected payment keeps the discount and no use is recorded. '
+      + 'If the discount makes that order free, it is refused instead: no order and no access are recorded.');
+    expect(english({ kind: 'archive-renewals' })).toBe('Subscriptions that already have its discount keep it on their renewals.');
+    expect(english({ kind: 'archive-final' })).toBe('An archived coupon cannot be made active again, and no new coupon of this workspace can take its code, in any letter case.');
+    expect(polish({ kind: 'archive-code', code: 'CODE' })).toBe(archive.code);
+    expect(polish({ kind: 'archive-page-opened' })).toMatch(archive.pageOpened);
+    expect(polish({ kind: 'archive-renewals' })).toMatch(archive.renewals);
+    expect(polish({ kind: 'archive-final' })).toMatch(archive.final);
+    expect(pl.changeProposals.couponArchiveUnreadable).toMatch(archive.unreadable);
+    expect(pl.changeProposals.couponArchiveUnreadableEmpty).toMatch(archive.unreadable);
+    expect(en.changeProposals.couponArchiveUnreadable).toBe('This change could not be read as a coupon archive, so its fields are listed below as they were stored.');
+  });
 });

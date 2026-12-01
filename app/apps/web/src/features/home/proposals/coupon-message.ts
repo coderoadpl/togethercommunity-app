@@ -81,6 +81,14 @@ export const couponMessage = (t: Translations, format: CouponFormat, sentence: C
       return plain(t.couponFreeRounding({ threshold: sentence.threshold, example: format.example(sentence.threshold) }));
     case 'free-shipped':
       return plain(t.couponFreeShipped);
+    case 'archive-code':
+      return { text: (code = '') => t.couponArchive({ code }), parts: [{ kind: 'code', value: sentence.code }] };
+    case 'archive-page-opened':
+      return plain(t.couponArchivePageOpened);
+    case 'archive-renewals':
+      return plain(t.couponArchiveRenewals);
+    case 'archive-final':
+      return plain(t.couponArchiveFinal);
   }
 };
 

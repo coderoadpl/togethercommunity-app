@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { couponReviewScopeProductIds, couponReviewSentences, isCouponWarning, type CouponReviewSentence } from './coupon-review.js';
+import { calculateDiscount } from './coupon.js';
 
 interface Row {
   code: string;
@@ -91,6 +92,22 @@ describe('the sentences of a proposed coupon', () => {
   });
 
   it.each([
+    [49, null],
+    [50, { kind: 'free-rounding', threshold: 1 }],
+    [90, { kind: 'free-rounding', threshold: 5 }],
+    [99, { kind: 'free-rounding', threshold: 50 }],
+    [100, { kind: 'free-full' }],
+  ])('warns at %i%% about exactly the positive totals up to 100 minor units that the checkout discounts in full', (percent, warning) => {
+    const totals = Array.from({ length: 101 }, (_, total) => total);
+    const freeTotals = totals.filter((total) => total > 0 && calculateDiscount(total, { kind: 'percent', value: percent }) === total);
+    const warnedUpTo = warning === null ? 0 : 'threshold' in warning ? warning.threshold : 100;
+    const warned = totals.filter((total) => total > 0 && total <= warnedUpTo);
+    expect(calculateDiscount(0, { kind: 'percent', value: percent })).toBe(0);
+    expect(warnings({ ...PERCENT, value: percent })[0] ?? null).toEqual(warning);
+    expect(freeTotals).toEqual(warned);
+  });
+
+  it.each([
     ['49% first invoice', { value: 49, appliesTo: 'recurring' as const }, ['subscription-invoices']],
     ['50% first invoice', { value: 50, appliesTo: 'recurring' as const }, ['subscription-invoices', 'subscription-created']],
     ['one-time', { value: 100 }, []],
@@ -122,6 +139,11 @@ describe('the sentences of a proposed coupon', () => {
     ['an amount without a currency', stored({ ...PERCENT, kind: 'amount' })],
     ['a percent above 100', stored({ ...PERCENT, value: 101 })],
     ['a start not before the end', stored({ ...PERCENT, startsAt: '2030-02-01T00:00:00.000Z', endsAt: '2030-02-01T00:00:00.000Z' })],
+    ['an end with seconds', stored({ ...PERCENT, endsAt: '2030-02-01T00:00:30.000Z' })],
+    ['an end without its milliseconds', stored({ ...PERCENT, endsAt: '2030-02-01T00:00:00Z' })],
+    ['a start that is no calendar day', stored({ ...PERCENT, startsAt: '2030-02-30T00:00:00.000Z' })],
+    ['a one-time coupon with a forever duration', stored({ ...PERCENT, recurringDuration: 'forever' })],
+    ['a per-buyer limit above the total limit', stored({ ...PERCENT, maxRedemptions: 1, maxRedemptionsPerMember: 2 })],
     ['kept products on an all-products scope', stored(PERCENT, { scopeProducts: { before: ['p-1'], after: ['p-1'] } })],
     ['kept products that differ from the scope', stored({ ...PERCENT, scope: { kind: 'products', productIds: ['p-1'] } }, { scopeProducts: { before: ['p-2'], after: ['p-2'] } })],
     ['a stored value that changed', stored(PERCENT, { codeFree: { before: false, after: true } })],

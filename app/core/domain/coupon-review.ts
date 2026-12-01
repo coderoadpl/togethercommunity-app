@@ -36,7 +36,12 @@ const pair = <B extends z.ZodTypeAny, A extends z.ZodTypeAny>(before: B, after: 
 
 const created = <A extends z.ZodTypeAny>(after: A) => pair(z.null(), after);
 
-const storedInstant = z.string().datetime();
+const STORED_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z$/u;
+
+const storedInstant = z.string().regex(STORED_INSTANT).refine((text) => {
+  const date = new Date(text);
+  return !Number.isNaN(date.getTime()) && date.toISOString() === text;
+});
 
 const storedScopeSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('all') }).strict(),
@@ -77,9 +82,14 @@ const fitsTogether = (effect: CouponCreateEffect): boolean => {
   const valueFits = effect.kind.after === 'percent'
     ? effect.value.after <= 100 && effect.currency === undefined
     : effect.currency !== undefined;
+  const kindsFit = effect.appliesTo.after !== 'one_time' || effect.recurringDuration.after === 'first_invoice';
   const start = effect.startsAt?.after;
   const end = effect.endsAt?.after;
-  return scopeFits && valueFits && (start === undefined || end === undefined || Date.parse(start) < Date.parse(end));
+  const windowFits = start === undefined || end === undefined || Date.parse(start) < Date.parse(end);
+  const total = effect.maxRedemptions?.after;
+  const perBuyer = effect.maxRedemptionsPerMember?.after;
+  const limitsFit = total === undefined || perBuyer === undefined || perBuyer <= total;
+  return scopeFits && valueFits && kindsFit && windowFits && limitsFit;
 };
 
 type StoredCoupon = Pick<ChangeProposal, 'operation' | 'effect'>;
@@ -95,7 +105,6 @@ export const couponReviewScopeProductIds = (item: StoredCoupon): string[] => {
   return scope?.kind === 'products' ? [...scope.productIds].sort(codeUnitOrder) : [];
 };
 
-/** Below this percent no products' total of at least one minor unit rounds to a full discount. */
 const ROUNDING_FREE_FROM_PERCENT = 50;
 
 const freeOrderWarnings = (effect: CouponCreateEffect): CouponReviewSentence[] => {
@@ -148,7 +157,6 @@ const windowSentences = (effect: CouponCreateEffect): CouponReviewSentence[] => 
   ];
 };
 
-/** Reads the stored effect only: a sentence never rests on the proposal input or on live rows other than the product names. */
 export const couponReviewSentences = (
   item: StoredCoupon,
   products?: readonly CouponScopeProduct[],

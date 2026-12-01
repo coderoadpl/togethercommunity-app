@@ -10,9 +10,9 @@ import { repaintLocator, repaintUnreadBadge, type ScreenSpec, type VIEWPORTS } f
 
 const targets = ['course--shadcn--desktop', 'course--shadcn--mobile-375', 'start--shadcn--desktop'] as const;
 const arms = ['control', 'candidate'] as const;
-const iterationsPerArm = 12;
-const budgetMs = 4 * 60_000;
-const comparisonLimitMs = 9 * 60_000;
+const iterationsPerArm = 40;
+const budgetMs = 8 * 60_000;
+const comparisonLimitMs = 8 * 60_000;
 const overlapMargin = 2;
 const enlargement = 8;
 const badgeWrapper = 'notification-badge';

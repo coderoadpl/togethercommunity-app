@@ -984,12 +984,14 @@ that a lesson or module id exists in its workspace, whether a proposed value
 equals the stored one and, through the size refusal, that the stored effect
 of the rename is over the size cap. A key that also holds
 `shop:catalog:write` can learn from the refusal of a group that a product
-access list recorded in an item of that group, the list it proposes or the
-one it replaces or deletes, names the lesson or module; an earlier item keeps
-the list recorded when it was submitted, which can differ from the product's
-current list when staff changed it since, and the key's `shop:catalog:read`
-scope returns the current list. Approval writes the new name,
-title or prefix and records the entity version the live editor records; a
+access list names the lesson or module. When a rename follows a product item,
+that list is the one recorded in the earlier item, the list it proposes or the
+one it replaces or deletes, and can differ from the product's current list when
+staff changed it since. When a product item follows a rename, that list is the
+one the item would set, or the one it would replace or delete as read when it
+is submitted, and nothing of the refused item is stored. The key's
+`shop:catalog:read` scope returns the current list. Approval writes the new
+name, title or prefix and records the entity version the live editor records; a
 renamed preview lesson also moves the workspace's content version. Chapter
 entries keep their own stored labels, which staff can edit, and saved editions of a lesson
 keep the name they were saved with.

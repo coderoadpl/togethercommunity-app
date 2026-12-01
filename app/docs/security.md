@@ -699,11 +699,13 @@ scopes on every shop key.
   that effect records the earlier and the new values and, for a module, also
   the title or prefix the rename keeps. A key that also holds
   `shop:catalog:write` can learn from the refusal of a group that a product
-  access list recorded in an item of that group, the list it proposes or the
-  one it replaces or deletes, names the lesson or module; an earlier item
-  keeps the list recorded when it was submitted, which can differ from the
-  product's current list when staff changed it since, and the key's
-  `shop:catalog:read` scope returns the current list. A rename of a
+  access list names the lesson or module. When a rename follows a product item,
+  that list is the one recorded in the earlier item, the list it proposes or
+  the one it replaces or deletes, and can differ from the product's current
+  list when staff changed it since. When a product item follows a rename, that
+  list is the one the item would set, or the one it would replace or delete as
+  read when it is submitted, and nothing of the refused item is stored. The
+  key's `shop:catalog:read` scope returns the current list. A rename of a
   course that is publicly visible and not archived changes its public page:
   the effect records both facts as they were at submission, the review states
   the public page only then, and an approval ends `stale` when the stored

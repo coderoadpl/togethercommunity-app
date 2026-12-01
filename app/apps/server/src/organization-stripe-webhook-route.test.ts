@@ -206,18 +206,16 @@ describe('organization Stripe webhook route', () => {
     expect(verify.mock.calls.map(([input]) => input.tenantId)).toEqual(tenantId === null ? [null] : [null, tenantId]);
   });
 
-  it('returns unavailable when tenant-bound verification of a signed invoice throws', async () => {
+  it('routes tenant-bound invoice verification rejections through the internal error seam', async () => {
     const t = setup();
     t.findOwners.mockResolvedValue([legacyTenant.id]);
     const findBySubscription = vi.spyOn(t.deps.subscriptions, 'findByProviderSubscriptionId')
       .mockRejectedValueOnce(new Error('Invoice ownership lookup failed'));
     expect(await t.deliver(invoice())).toEqual({
-      status: 503, body: { ok: false, error: {
-        code: 'integration_unavailable', message: 'Organization webhook verification unavailable',
-      } },
+      status: 500, body: { ok: false, error: { code: 'internal', message: 'Internal error' } },
     });
     expect(findBySubscription).toHaveBeenCalledExactlyOnceWith(legacyTenant.id, 'sub_existing');
-    expect(t.seamFailures).toEqual([]);
+    expect(t.seamFailures).toEqual([new Error('Organization webhook processing failed')]);
     t.untouched();
   });
 

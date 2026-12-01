@@ -763,9 +763,9 @@ mode, duplicate and refusal-recording rules. Invoice enrichment uses the
 organization's explicit key, never a workspace key. Pre-signature slot and
 signature failures share one fixed public answer, including a stored slot row
 that exists but cannot be parsed, which also logs
-`[organization-stripe-webhook] slot-unreadable`. A database failure while the
-slot is loaded is not answered that way: it reaches the server's error seam as an
-internal error, as on the workspace webhook route.
+`[organization-stripe-webhook] slot-unreadable`. A database failure while
+loading the slot or a rejected verification promise reaches the server's error
+seam as an internal error, as on the workspace webhook route.
 Configuration and removal do not treat an unparsable slot as empty; they fail. Resolved refusals preserve their
 error code and HTTP status but use a fixed response message per code, including
 in the route's response telemetry. Fulfillment and refusal recording are unchanged.

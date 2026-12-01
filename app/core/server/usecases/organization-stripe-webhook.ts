@@ -1,5 +1,5 @@
 import {
-  appError, err, integrationUnavailable, internal, notFound, ok, stripeModeFromKey, validation,
+  appError, err, internal, notFound, ok, stripeModeFromKey, validation,
   type AppError, type Result, type StripeMode,
 } from '#core/domain/index.js';
 
@@ -57,12 +57,8 @@ const resolveTenant = async (
 const verify = async (
   payment: PaymentProvider, input: Parameters<PaymentProvider['verifyWebhookEvent']>[0],
 ): Promise<Result<PaymentWebhookEvent, AppError>> => {
-  try {
-    const result = await payment.verifyWebhookEvent(input);
-    return result.ok ? result : err(validation('Organization webhook verification failed'));
-  } catch {
-    return err(integrationUnavailable('Organization webhook verification unavailable'));
-  }
+  const result = await payment.verifyWebhookEvent(input);
+  return result.ok ? result : err(validation('Organization webhook verification failed'));
 };
 
 export const routeOrganizationStripeWebhook = async (

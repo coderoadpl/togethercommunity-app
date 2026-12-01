@@ -640,10 +640,13 @@ addresses its links lead to, or `2. Kept: block 3 of the current content
 (link): "<address>"`), and last the blocks of the current content it removes.
 The server computes the text view of each new HTML block and sends it in
 `lessonHtmlTexts`; the CLI does not compute it and prints what it receives,
-after checking that its numbered addresses match the links of the source
-written as `<a href="...">`. The views of one answer share a budget of
-512 KiB per proposal and 1 MiB per group, counted in order; a block past the
-budget prints as not available. The text view starts with `Text of this block without its
+after comparing its numbered addresses, in order, with the address strings
+the literal pattern `<a href="...">` finds in the source. The views of one
+answer share a budget, counted in order: 512 KiB per proposal; per group,
+1 MiB or the room the group's items leave under 4 MiB when that is less, so a
+group whose items alone take 4 MiB gets none, and an item can show fewer views
+in its group than in its own detail. A block past the budget prints as not
+available. The text view starts with `Text of this block without its
 markup. What is saved is the source below.` and prints the text of the block
 without its tags, each line after `:` and through the same labels and
 terminal-safe escapes as the source lines: a line per paragraph, heading,
@@ -652,11 +655,12 @@ with two spaces per nested level, `> ` before a quoted line, `[horizontal
 line]` for an `hr`, and `[n]` after the text of a link, where `n` numbers its
 address in `addresses its links lead to:`, which then lists each address
 after its `[n]`. The source lines that follow are what is saved. A block whose
-answer carries no available view, or a view whose addresses differ from the
-links of its source, prints `The text view is not available for this
-block. Read the source below.` instead, and the addresses of its links written
-as `<a href="...">` without numbers; read the destinations in the source
-lines, since a link written another way is not in that list;
+answer carries no available view, or a view whose addresses differ from
+those address strings, prints `The text view is not available for this
+block. Read the source below.` instead, and those address strings without
+numbers; for a source stored by an older release that list can miss a link
+written another way and can hold text that is not a link, so the source
+lines are what counts;
 `--json` prints the answer as received, `lessonHtmlTexts` included. The rules are in
 [Text view of a new HTML block](change-proposals.md#text-view-of-a-new-html-block).
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,

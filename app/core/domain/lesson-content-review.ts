@@ -9,7 +9,7 @@ import {
   sameLessonContents,
   storedLessonContentsSchema,
 } from './lesson-content-proposal.js';
-import { lessonHtmlText, type LessonHtmlTextLine } from './lesson-html-text.js';
+import type { LessonHtmlText, LessonHtmlTextEntry, LessonHtmlTextLine } from './lesson-html-text.js';
 import { visibleUntrustedText } from './visible-text.js';
 
 export type LessonContentSentence =
@@ -58,15 +58,14 @@ const shownAddress = (address: string): CourseSalesAddress => courseSalesAddress
 
 const ANCHOR = /<a href="([^"]*)">/gu;
 
-const hrefsOf = (html: string): CourseSalesAddress[] =>
-  [...html.matchAll(ANCHOR)].map((match) =>
-    shownAddress((match[1] ?? '').replaceAll('&quot;', '"').replaceAll('&nbsp;', ' ').replaceAll('&amp;', '&')));
+const storedHrefsOf = (html: string): string[] =>
+  [...html.matchAll(ANCHOR)].map((match) => (match[1] ?? '').replaceAll('&quot;', '"').replaceAll('&nbsp;', ' ').replaceAll('&amp;', '&'));
 
-const htmlBlockView = (html: string): NewLessonBlockView => {
+const htmlBlockView = (html: string, received: LessonHtmlText | undefined): NewLessonBlockView => {
   const lines = html.split('\n').map(visibleUntrustedText);
-  const view = lessonHtmlText(html);
-  if (!view.available) return { kind: 'html', lines, text: null, hrefs: hrefsOf(html) };
-  return { kind: 'html', lines, text: view.lines, hrefs: view.addresses.map(shownAddress) };
+  const hrefs = storedHrefsOf(html);
+  const matches = received?.available === true && JSON.stringify(received.addresses) === JSON.stringify(hrefs);
+  return { kind: 'html', lines, text: matches ? received.lines : null, hrefs: hrefs.map(shownAddress) };
 };
 
 const text = (value: unknown): string | null => (typeof value === 'string' ? visibleUntrustedText(value) : null);
@@ -89,9 +88,9 @@ const storedBlockView = (block: Record<string, unknown> | undefined, index: numb
   return { position: index + 1, kind, detail };
 };
 
-const newBlockView = (block: Record<string, unknown>): NewLessonBlockView | null => {
+const newBlockView = (block: Record<string, unknown>, received: LessonHtmlText | undefined): NewLessonBlockView | null => {
   if (block['type'] === 'html' && typeof block['html'] === 'string') {
-    return htmlBlockView(block['html']);
+    return htmlBlockView(block['html'], received);
   }
   if (block['type'] === 'link' && typeof block['url'] === 'string') {
     return { kind: 'link', address: shownAddress(block['url']), description: text(block['description']) };
@@ -108,7 +107,21 @@ const reachSentence = (isPreview: boolean, publicCourseIds: readonly string[]): 
 export const changeProposalUpdatesLessonContent = (item: Pick<ChangeProposal, 'operation'>): boolean =>
   item.operation === 'lesson.update-content';
 
-export type LessonContentReviewFacts = Pick<ChangeProposal, 'operation' | 'input' | 'effect'> & { target: { kind: string; id: string | null } };
+export const newLessonHtmlBlocks = (item: Pick<ChangeProposal, 'operation' | 'input' | 'effect'>): { entry: number; html: string }[] | null => {
+  const input = lessonContentProposalInputSchema.safeParse(item.input);
+  const effect = effectSchema.safeParse(item.effect);
+  if (!changeProposalUpdatesLessonContent(item) || !input.success || !effect.success) return null;
+  return input.data.contents.flatMap((entry, index) => {
+    const after = effect.data.contents.after[index];
+    if ('kept' in entry || after?.['type'] !== 'html' || typeof after['html'] !== 'string') return [];
+    return [{ entry: index + 1, html: after['html'] }];
+  });
+};
+
+export type LessonContentReviewFacts = Pick<ChangeProposal, 'operation' | 'input' | 'effect'> & {
+  target: { kind: string; id: string | null };
+  lessonHtmlTexts?: readonly LessonHtmlTextEntry[] | undefined;
+};
 
 export const lessonContentReview = (item: LessonContentReviewFacts): LessonContentReview | null => {
   const input = lessonContentProposalInputSchema.safeParse(item.input);
@@ -123,7 +136,8 @@ export const lessonContentReview = (item: LessonContentReviewFacts): LessonConte
     const after = contents.after[index] ?? {};
     const expected = 'kept' in entry ? contents.before[entry.kept] : proposedLessonBlock(entry);
     if (expected === undefined || expected === null || !sameLessonContents([expected], [after])) return null;
-    const view = 'kept' in entry ? storedBlockView(expected, entry.kept) : newBlockView(after);
+    const received = item.lessonHtmlTexts?.find((text) => text.entry === index + 1)?.text;
+    const view = 'kept' in entry ? storedBlockView(expected, entry.kept) : newBlockView(after, received);
     if (view === null) return null;
     entries.push('position' in view ? { kept: true, ...view } : { kept: false, block: view });
   }

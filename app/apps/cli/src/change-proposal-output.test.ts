@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { visibleUntrustedText, type ChangeProposal, type CourseReachSentence, type CourseStructureSentence } from '#core/domain/index.js';
+import {
+  visibleUntrustedText,
+  type ChangeProposal,
+  type CourseReachSentence,
+  type CourseStructureSentence,
+  type LessonHtmlText,
+} from '#core/domain/index.js';
 import { LESSON_HTML_TEXT_CASES } from '#core/domain/lesson-html-text-cases.js';
 
 import {
@@ -544,10 +550,19 @@ describe('changeProposalLessonContentLines', () => {
       publicCourseIds: { before: [], after: [] },
     },
   });
-  const proposal = content(
-    [{ type: 'html', html: HTML }, { kept: 0 }, KILN, { type: 'embed', embedUrl: 'https://www.youtube.com/watch?v=abc123DEF45', collapsed: true }, { kept: 2 }],
-    [{ type: 'html', html: HTML }, VIDEO, KILN, { type: 'embed', embedUrl: 'https://www.youtube-nocookie.com/embed/abc123DEF45', collapsed: true }, CHART],
-  );
+  const WEDGING = 'https://studio.example/wedging?step=1&lang=en';
+  const WEDGING_VIEW = {
+    available: true,
+    lines: [[{ kind: 'text', text: 'Wedging' }], [{ kind: 'text', text: 'Read the notes' }, { kind: 'address', number: 1 }, { kind: 'text', text: '.' }]],
+    addresses: [WEDGING],
+  } satisfies LessonHtmlText;
+  const proposal = {
+    ...content(
+      [{ type: 'html', html: HTML }, { kept: 0 }, KILN, { type: 'embed', embedUrl: 'https://www.youtube.com/watch?v=abc123DEF45', collapsed: true }, { kept: 2 }],
+      [{ type: 'html', html: HTML }, VIDEO, KILN, { type: 'embed', embedUrl: 'https://www.youtube-nocookie.com/embed/abc123DEF45', collapsed: true }, CHART],
+    ),
+    lessonHtmlTexts: [{ entry: 1, text: WEDGING_VIEW }],
+  };
   const lines = changeProposalLessonContentLines(proposal)?.lines ?? [];
 
   it('heads a pending proposal with what approving does and states its sentences', () => {
@@ -576,6 +591,21 @@ describe('changeProposalLessonContentLines', () => {
       '     addresses its links lead to:',
       '       [1] "https://studio.example/wedging?step=1&lang=en" (site studio.example)',
     ]);
+  });
+
+  it('prints the sentence that the text view is not available, the source and the unnumbered addresses when the answer carries no view', () => {
+    const withoutViews: Parameters<typeof changeProposalLessonContentLines>[0] = { ...proposal };
+    delete withoutViews.lessonHtmlTexts;
+    for (const received of [withoutViews, { ...proposal, lessonHtmlTexts: [{ entry: 1, text: { available: false as const } }] }]) {
+      expect(changeProposalLessonContentLines(received)?.lines.slice(10, 16)).toEqual([
+        '  1. New: text (HTML)',
+        '     The text view is not available for this block. Read the source below.',
+        '     | <h2>Wedging</h2>',
+        '     | <p>Read <a href="https://studio.example/wedging?step=1&amp;lang=en">the notes</a>.</p>',
+        '     addresses its links lead to:',
+        '       "https://studio.example/wedging?step=1&lang=en" (site studio.example)',
+      ]);
+    }
   });
 
   it('prints a kept block by its position, kind and name, never its text', () => {
@@ -648,7 +678,8 @@ describe('changeProposalLessonContentLines', () => {
     const TABLE = LESSON_HTML_TEXT_CASES.filter(({ html }) => html !== '');
     const MARKERS = { 'horizontal-rule': 'horizontal line' } as const;
     const blocks = TABLE.map(({ html }) => ({ type: 'html', html }));
-    const tableLines = changeProposalLessonContentLines(content(blocks, blocks, []))?.lines ?? [];
+    const lessonHtmlTexts = TABLE.map(({ view }, index) => ({ entry: index + 1, text: view }));
+    const tableLines = changeProposalLessonContentLines({ ...content(blocks, blocks, []), lessonHtmlTexts })?.lines ?? [];
     const entries = tableLines.reduce<string[][]>((found, line) => {
       if (/^ {2}\d+\. New: /u.test(line)) found.push([]);
       found.at(-1)?.push(line);

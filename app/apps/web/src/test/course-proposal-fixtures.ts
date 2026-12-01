@@ -724,6 +724,21 @@ const WEDGING = {
   html: '<h2>Wedging</h2>\n<p>Wedge the clay for <strong>ten minutes</strong>, then read <a href="https://studio.example/wedging?step=1&amp;lang=en">the wedging notes</a>.</p>',
 };
 const KILN_SCHEDULE = { type: 'link', url: 'https://studio.example/kiln', description: 'Kiln firing schedule' };
+const WEDGING_TEXT = [{
+  entry: 1,
+  text: {
+    available: true as const,
+    lines: [
+      [{ kind: 'text' as const, text: 'Wedging' }],
+      [
+        { kind: 'text' as const, text: 'Wedge the clay for ten minutes, then read the wedging notes' },
+        { kind: 'address' as const, number: 1 },
+        { kind: 'text' as const, text: '.' },
+      ],
+    ],
+    addresses: ['https://studio.example/wedging?step=1&lang=en'],
+  },
+}];
 
 const lessonContent = (isPreview: boolean, publicCourseIds: string[]) => ({
   operation: 'lesson.update-content',
@@ -741,6 +756,7 @@ const lessonContent = (isPreview: boolean, publicCourseIds: string[]) => ({
     isPreview: { before: isPreview, after: isPreview },
     publicCourseIds: { before: publicCourseIds, after: publicCourseIds },
   },
+  lessonHtmlTexts: WEDGING_TEXT,
 });
 
 export const lessonContentProposal = single('proposal-lesson-content', '2026-11-30T12:20:00.000Z', lessonContent(false, []));

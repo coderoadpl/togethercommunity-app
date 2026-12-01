@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { lessonContentReview, type LessonContentReviewFacts, type LessonContentSentence } from './lesson-content-review.js';
+import type { LessonHtmlText, LessonHtmlTextEntry } from './lesson-html-text.js';
 
 type Block = Record<string, string | number | boolean>;
 
@@ -8,6 +9,12 @@ const VIDEO: Block = { type: 'video', storageKey: 'acme/clay.mp4' };
 const NOTES: Block = { type: 'html', html: '<p>Old notes</p>' };
 const CHART: Block = { type: 'pdf', name: 'Glaze chart', pdfUrl: 'https://files.acme.example/glaze.pdf' };
 const HTML = '<h2>Clay</h2>\n<p>Read <a href="https://acme.example/a?x=1&amp;y=&quot;2&quot;">the notes</a>.</p>';
+const HTML_ADDRESS = 'https://acme.example/a?x=1&y="2"';
+const HTML_VIEW = {
+  available: true,
+  lines: [[{ kind: 'text', text: 'Clay' }], [{ kind: 'text', text: 'Read the notes' }, { kind: 'address', number: 1 }, { kind: 'text', text: '.' }]],
+  addresses: [HTML_ADDRESS],
+} satisfies LessonHtmlText;
 
 const item = (input: Block[], after: Block[], before: Block[] = [VIDEO, NOTES, CHART], reach: { isPreview?: boolean; publicCourseIds?: string[] } = {}) => ({
   operation: 'lesson.update-content',
@@ -26,10 +33,13 @@ const TAIL = ['content-editions-kept', 'content-current-edition', 'content-stale
 
 describe('the lesson content review', () => {
   it('states a replacement that keeps a block and adds source and a link, and lists the blocks in their final order', () => {
-    const review = lessonContentReview(item(
-      [{ type: 'html', html: HTML }, { kept: 0 }, { type: 'link', url: 'https://acme.example/kiln', description: 'Kiln' }],
-      [{ type: 'html', html: HTML }, VIDEO, { type: 'link', url: 'https://acme.example/kiln', description: 'Kiln' }],
-    ));
+    const review = lessonContentReview({
+      ...item(
+        [{ type: 'html', html: HTML }, { kept: 0 }, { type: 'link', url: 'https://acme.example/kiln', description: 'Kiln' }],
+        [{ type: 'html', html: HTML }, VIDEO, { type: 'link', url: 'https://acme.example/kiln', description: 'Kiln' }],
+      ),
+      lessonHtmlTexts: [{ entry: 1, text: HTML_VIEW }],
+    });
     expect(kinds(review)).toEqual(['content-replaced', 'content-kept', 'content-html-source', 'content-external', 'content-reach-members', ...TAIL]);
     expect(review?.entries).toEqual([
       {
@@ -38,7 +48,7 @@ describe('the lesson content review', () => {
           kind: 'html',
           lines: ['<h2>Clay</h2>', HTML.split('\n')[1]],
           text: [[{ kind: 'text', text: 'Clay' }], [{ kind: 'text', text: 'Read the notes' }, { kind: 'address', number: 1 }, { kind: 'text', text: '.' }]],
-          hrefs: [{ address: 'https://acme.example/a?x=1&y="2"', site: 'acme.example', writtenHost: null }],
+          hrefs: [{ address: HTML_ADDRESS, site: 'acme.example', writtenHost: null }],
         },
       },
       { kept: true, position: 1, kind: 'video', detail: 'acme/clay.mp4' },
@@ -90,12 +100,44 @@ describe('the lesson content review', () => {
     ]);
   });
 
-  it('gives no text view for a stored source the current check refuses, and still lists its addresses', () => {
+  it('gives no text view for a block the answer carries as not available, and still lists its addresses', () => {
     const html = '<p><a href="http://acme.example/kiln">Kiln</a></p>';
-    const review = lessonContentReview(item([{ type: 'html', html }], [{ type: 'html', html }]));
+    const review = lessonContentReview({ ...item([{ type: 'html', html }], [{ type: 'html', html }]), lessonHtmlTexts: [{ entry: 1, text: { available: false } }] });
     expect(review?.entries).toEqual([
       { kept: false, block: { kind: 'html', lines: [html], text: null, hrefs: [{ address: 'http://acme.example/kiln', site: 'acme.example', writtenHost: null }] } },
     ]);
+  });
+
+  describe('the received text views', () => {
+    const htmlBlock = (texts: readonly LessonHtmlTextEntry[] | undefined) => {
+      const review = lessonContentReview({ ...item([{ kept: 0 }, { type: 'html', html: HTML }], [VIDEO, { type: 'html', html: HTML }]), lessonHtmlTexts: texts });
+      const entry = review?.entries[1];
+      if (entry === undefined || entry.kept || entry.block.kind !== 'html') throw new Error('the second entry should be a new HTML block');
+      return entry.block;
+    };
+    const address = { address: HTML_ADDRESS, site: 'acme.example', writtenHost: null };
+
+    it('shows the view received for the entry of the block', () => {
+      expect(htmlBlock([{ entry: 2, text: HTML_VIEW }])).toEqual({ kind: 'html', lines: HTML.split('\n'), text: HTML_VIEW.lines, hrefs: [address] });
+    });
+
+    it('shows the source alone, with its addresses, when the answer carries no view', () => {
+      expect(htmlBlock(undefined)).toEqual({ kind: 'html', lines: HTML.split('\n'), text: null, hrefs: [address] });
+      expect(htmlBlock([])).toMatchObject({ text: null, hrefs: [address] });
+    });
+
+    it('ignores a view received for another entry, a kept entry or a block of another kind', () => {
+      expect(htmlBlock([{ entry: 1, text: HTML_VIEW }, { entry: 3, text: HTML_VIEW }])).toMatchObject({ text: null, hrefs: [address] });
+      const link = { type: 'link', url: 'https://acme.example/kiln', description: 'Kiln' };
+      const review = lessonContentReview({ ...item([link], [link]), lessonHtmlTexts: [{ entry: 1, text: HTML_VIEW }] });
+      expect(review?.entries).toEqual([{ kept: false, block: { kind: 'link', address: { address: 'https://acme.example/kiln', site: 'acme.example', writtenHost: null }, description: 'Kiln' } }]);
+    });
+
+    it('shows the source alone when the addresses of the view are not the addresses of the source', () => {
+      const other = { ...HTML_VIEW, addresses: ['https://studio.example/elsewhere'] };
+      expect(htmlBlock([{ entry: 2, text: other }])).toEqual({ kind: 'html', lines: HTML.split('\n'), text: null, hrefs: [address] });
+      expect(htmlBlock([{ entry: 2, text: { ...HTML_VIEW, addresses: [] } }])).toMatchObject({ text: null, hrefs: [address] });
+    });
   });
 
   it.each([

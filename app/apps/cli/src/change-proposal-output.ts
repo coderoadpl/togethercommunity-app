@@ -713,7 +713,7 @@ const lessonContentEntryLines = (entry: LessonContentEntryView, position: number
 const LESSON_CONTENT_UNREADABLE_LINE = 'this item could not be read as a lesson content change; its stored changes follow as they are';
 
 export const changeProposalLessonContentLines = (
-  proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'status' | 'input' | 'effect'>,
+  proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'status' | 'input' | 'effect' | 'lessonHtmlTexts'>,
   context: CourseStructureContext = null,
 ): ChangeProposalReview | null => {
   if (proposal.operation !== 'lesson.update-content') return null;

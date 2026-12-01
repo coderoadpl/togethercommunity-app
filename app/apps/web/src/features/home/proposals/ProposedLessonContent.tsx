@@ -21,11 +21,17 @@ import { lessonContentSentenceText } from './lesson-content-message.js';
 import { Isolated, Sentence } from './proposal-text.js';
 
 export const lessonContentReviewOf = (
-  proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'operation' | 'target'>>,
+  proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'lessonHtmlTexts'>>,
 ): LessonContentReview | null =>
   proposal.operation === undefined || proposal.target === undefined
     ? null
-    : lessonContentReview({ operation: proposal.operation, target: proposal.target, input: proposal.input, effect: proposal.effect });
+    : lessonContentReview({
+      operation: proposal.operation,
+      target: proposal.target,
+      input: proposal.input,
+      effect: proposal.effect,
+      lessonHtmlTexts: proposal.lessonHtmlTexts,
+    });
 
 const Address = ({ address, mark = null }: { address: CourseSalesAddress; mark?: string | null }) => {
   const t = useTranslations().changeProposals;

@@ -59,7 +59,12 @@ const TABLE = LESSON_HTML_TEXT_CASES.filter(({ html }) => html !== '');
 
 const tableProposal = (): ChangeProposalOwnerView => {
   const blocks = TABLE.map(({ html }) => ({ type: 'html', html }));
-  return { ...lessonContentProposal, input: { id: 'lesson-studio-clay', contents: blocks }, effect: { ...lessonContentProposal.effect, contents: { before: [], after: blocks } } };
+  return {
+    ...lessonContentProposal,
+    input: { id: 'lesson-studio-clay', contents: blocks },
+    effect: { ...lessonContentProposal.effect, contents: { before: [], after: blocks } },
+    lessonHtmlTexts: TABLE.map(({ view }, index) => ({ entry: index + 1, text: view })),
+  };
 };
 
 const renderCard = (proposal: ChangeProposalOwnerView) =>
@@ -145,6 +150,7 @@ describe('the lesson content review on the card', () => {
           after: [{ type: 'html', html: '<p>a  b</p>\n<img src="https://studio.example/x.png">\n<iframe src="https://studio.example"></iframe>' }, { type: 'video', storageKey: 'studio/clay-intro.mp4' }],
         },
       },
+      lessonHtmlTexts: [{ entry: 1, text: { available: false as const } }],
     };
     const table = tableProposal();
     for (const proposal of [lessonContentProposal, withMarkup, table]) {
@@ -168,6 +174,19 @@ describe('the lesson content review on the card', () => {
     expect(source.children).toHaveLength(0);
     expect(getComputedStyle(source).whiteSpace).toBe('pre-wrap');
     expect(getComputedStyle(source).overflowWrap).toBe('anywhere');
+  });
+
+  it.each(LANGUAGES)('shows the sentence that the text view is not available, the source and unnumbered addresses when the answer carries no view (%s)', (language, t) => {
+    languagePreference.save(language);
+    const withoutViews: ChangeProposalOwnerView = { ...lessonContentProposal };
+    delete withoutViews.lessonHtmlTexts;
+    const { container } = renderCard(withoutViews);
+    const [first] = entriesIn(container);
+    expect(first).toEqual([
+      t.courseContentNew({ position: 1, kind: t.courseContentKind.html }), t.courseContentTextUnavailable, SOURCE.join(' '), t.courseContentLinks,
+      site(t, 'https://studio.example/wedging?step=1&lang=en', 'studio.example'),
+    ].map(normalized));
+    expect(screen.queryByTestId('proposal-lesson-content-text')).toBeNull();
   });
 
   it('shows a hidden character of new source as visible text', () => {

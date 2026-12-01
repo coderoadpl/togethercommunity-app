@@ -4223,9 +4223,19 @@ describe('owner review of a lesson content change', () => {
     expect(group.join('\n')).not.toContain('once you approve:');
   });
 
-  it('prints the text of a new HTML block above its source alone and in a group, and keeps the JSON output as stored', async () => {
+  it('prints the received text of a new HTML block above its source alone and in a group, and prints the JSON answer as received', async () => {
     const html = { type: 'html', html: '<p>Read <a href="https://studio.example/notes">the notes</a>.</p>' };
-    const withHtml = { ...content, input: { ...content.input, contents: [html] }, effect: { ...content.effect, contents: { before: [], after: [html] } } };
+    const lessonHtmlTexts = [{
+      entry: 1,
+      text: {
+        available: true,
+        lines: [[{ kind: 'text', text: 'Read the notes' }, { kind: 'address', number: 1 }, { kind: 'text', text: '.' }]],
+        addresses: ['https://studio.example/notes'],
+      },
+    }];
+    const withHtml = {
+      ...content, input: { ...content.input, contents: [html] }, effect: { ...content.effect, contents: { before: [], after: [html] } }, lessonHtmlTexts,
+    };
     const block = [
       '  1. New: text (HTML)',
       '     Text of this block without its markup. What is saved is the source below.',
@@ -4242,8 +4252,22 @@ describe('owner review of a lesson content change', () => {
     expect(group.slice(group.indexOf(`  ${block[0] ?? ''}`), group.indexOf(`  ${block[0] ?? ''}`) + block.length)).toEqual(block.map((line) => `  ${line}`));
     logSpy.mockClear();
     await run('--json', 'proposals', 'show', 'proposal-4');
-    expect(soleJson()).toMatchObject({ ok: true, data: { proposal: { input: withHtml.input, effect: withHtml.effect } } });
+    expect(soleJson()).toMatchObject({ ok: true, data: { proposal: { input: withHtml.input, effect: withHtml.effect, lessonHtmlTexts } } });
     expect(String(logSpy.mock.calls[0]?.[0])).not.toContain('Text of this block');
+  });
+
+  it('prints the source of a new HTML block with unnumbered addresses when the answer carries no text view', async () => {
+    const html = { type: 'html', html: '<p>Read <a href="https://studio.example/notes">the notes</a>.</p>' };
+    const withHtml = { ...content, input: { ...content.input, contents: [html] }, effect: { ...content.effect, contents: { before: [], after: [html] } } };
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: withHtml }));
+    const shown = await printed('proposals', 'show', 'proposal-4');
+    expect(shown.slice(shown.indexOf('  1. New: text (HTML)'), shown.indexOf('history:'))).toEqual([
+      '  1. New: text (HTML)',
+      '     The text view is not available for this block. Read the source below.',
+      '     | <p>Read <a href="https://studio.example/notes">the notes</a>.</p>',
+      '     addresses its links lead to:',
+      '       "https://studio.example/notes" (site studio.example)',
+    ]);
   });
 
   it.each([

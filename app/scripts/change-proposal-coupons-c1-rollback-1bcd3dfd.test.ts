@@ -1,19 +1,52 @@
 // Literal copies of build 1bcd3dfd, the release before the coupon scopes, without `export` and comments: the scope, key and capability code of
 // core/domain/shop-management-key.ts; the target kinds, operation registry, stored proposal reader and statuses of core/domain/change-proposal.ts;
 // decideSingleProposal of core/server/usecases/change-proposals.ts with the shapes core/server/ports.ts declares beside it, ChangeProposalTransition
-// copied as a shape. They must never follow the live code.
+// copied as a shape; applyLockedProposal and GroupContext of core/server/usecases/change-proposal-apply.ts, whose helpers past its not-applicable
+// return are fakes that throw; ownerSessionTenant of core/server/owner-session.ts and the revocation of core/server/usecases/shop-management-keys.ts.
+// They must never follow the live code.
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import {
+  appError,
+  changeProposalStoredRenameFits,
+  describesTheRequest,
+  err,
+  forbidden,
+  notFound,
   ok,
   toShopManagementKeyPublic,
+  type AppError,
   type Capability,
+  type ChangeProposalInput,
   type Identity,
   type Product,
+  type Result,
   type ShopManagementKey as LiveShopManagementKey,
+  type ShopManagementKeyEvent,
+  type ShopManagementKeyPublic,
+  type ShopManagementKeysSwitch,
 } from '#core/domain/index.js';
-import { shopManagementKeyCapabilities, submitChangeProposal, type Ctx } from '#core/server/index.js';
+import type { ApprovalOutcome } from '#core/server/change-proposal-access.js';
+import {
+  authorizeTenant,
+  changeProposalTouchedFieldsMoved,
+  releaseQuarantinedImages,
+  releaseStagedFiles,
+  sameChangeProposalEffect,
+  shopManagementKeyCapabilities,
+  submitChangeProposal,
+  type ApiKeyCrypto,
+  type ChangeProposalFileReleaseDeps,
+  type ChangeProposalImageReleaseDeps,
+  type ChangeProposalProposer,
+  type ChangeProposalRunDeps,
+  type ChangeProposalTransactionScope,
+  type ChangeProposalWithdrawal,
+  type Ctx,
+  type PreparedChangeProposalOperation,
+  type ShopManagementKeyRepository,
+} from '#core/server/index.js';
 import {
   changeProposalOwnerViewFakes,
   createChangeProposalStoreFake,
@@ -24,6 +57,7 @@ import {
   fakeContentHash,
 } from '#core/server/testing/change-proposal-fakes.js';
 import { noProposedFiles } from '#core/server/testing/key-download-fakes.js';
+import type { changeProposalGroupReferences } from '#core/server/usecases/change-proposal-apply.js';
 
 const shopManagementScopeSchema = z.enum([
   'shop:catalog:read',
@@ -445,6 +479,132 @@ const decideSingleProposal = (
   return { kind: 'move', at, transition: transition(at) };
 };
 
+type ChangeProposalGroupReferences = ReturnType<typeof changeProposalGroupReferences>;
+
+interface GroupContext {
+  keyId: string;
+  earlier: readonly ChangeProposal[];
+  references: ChangeProposalGroupReferences;
+}
+
+const notReached = (): never => { throw new Error('An unknown operation returns before this helper'); };
+const runnableOperation: (...args: readonly unknown[]) => PreparedChangeProposalOperation | null = notReached;
+const lockTarget: (...args: readonly unknown[]) => Promise<boolean> = notReached;
+const storedForm: (...args: readonly unknown[]) => ChangeProposalInput = notReached;
+const recordCreated: (...args: readonly unknown[]) => void = notReached;
+
+const applyLockedProposal = async (
+  proposal: ChangeProposal,
+  ctx: Ctx,
+  scope: ChangeProposalTransactionScope,
+  deps: ChangeProposalRunDeps,
+  group: GroupContext | null = null,
+  stage: ChangeProposalProposer['stage'] = 'approval',
+): Promise<ApprovalOutcome> => {
+  const afterProposalLock = deps.clock.nowIso();
+  if (changeProposalExpired(proposal, afterProposalLock)) return { status: 'expired', at: afterProposalLock };
+  const notApplicable = changeProposalNotApplicableNote(proposal);
+  const known = registeredChangeProposalOperation(proposal.operation);
+  if (notApplicable !== null || known === null) return { status: 'stale', note: notApplicable, at: afterProposalLock };
+  const operation = runnableOperation(proposal, known, group);
+  if (operation === null || !changeProposalStoredRenameFits(proposal)) return { status: 'stale', note: null, at: afterProposalLock };
+  const itemContext = group === null ? null : { proposalId: proposal.id, operation: known, references: group.references };
+  const { tenantId } = proposal;
+  const locked = await lockTarget(operation, tenantId, scope);
+  const snapshot = locked || operation.missingTarget === null ? await operation.snapshot(scope.repositories, tenantId, operation.target.id) : null;
+  const at = deps.clock.nowIso();
+  if (changeProposalExpired(proposal, at)) return { status: 'expired', at };
+  if (snapshot === null) return { status: 'stale', note: null, at };
+  const before = storedForm(operation, itemContext, snapshot);
+  if (operation.exceedsBounds(before)) return { status: 'stale', note: operation.tooLarge.note, at };
+  if (changeProposalTouchedFieldsMoved(proposal.effect, before, operation.comparable)) return { status: 'stale', note: null, at };
+  const effectChanged = appError('conflict', 'The live state changed since this change was proposed');
+  const applied = await scope.savepoint(async (nested) => {
+    const ran = await operation.run(ctx, nested, deps, { keyId: proposal.proposedByKeyId, stage, proposalId: proposal.id });
+    if (!ran.ok) return ran;
+    recordCreated(itemContext, ran.value);
+    const after = storedForm(operation, itemContext, await operation.snapshotAfter(nested.repositories, tenantId, ran.value ?? operation.target.id));
+    return sameChangeProposalEffect(operation.effect(before, after), proposal.effect, operation.comparable) ? ran : err(effectChanged);
+  });
+  if (applied.ok) return { status: 'applied', appliedResourceId: applied.value, at };
+  if (applied.error === effectChanged) return { status: 'stale', note: null, at };
+  return describesTheRequest(applied.error) ? { status: 'failed', error: applied.error, at } : { status: 'aborted', error: applied.error };
+};
+
+const ownerSessionTenant = (
+  ctx: Ctx,
+  tenant: Result<string, AppError>,
+  refusal: string,
+): Result<string, AppError> => {
+  if (!tenant.ok) return tenant;
+  const realOwnerSession = ctx.identity.staffRole === 'owner'
+    && ctx.identity.emailVerified
+    && ctx.impersonation === undefined
+    && ctx.capabilities === undefined
+    && ctx.machineActor === undefined;
+  return realOwnerSession ? tenant : err(forbidden(refusal));
+};
+
+interface ShopManagementKeyDeps {
+  shopManagementKeys: ShopManagementKeyRepository;
+  apiKeyCrypto: ApiKeyCrypto;
+  ids: IdGenerator;
+  clock: Clock;
+  shopManagementKeysSwitch: ShopManagementKeysSwitch;
+}
+
+const keyOwnerSession = (ctx: Ctx, tenant: Result<string, AppError>): Result<string, AppError> =>
+  ownerSessionTenant(ctx, tenant, 'Shop management keys require a verified owner session');
+
+const lifecycleEvent = (
+  ctx: Ctx,
+  tenantId: string,
+  kind: 'created' | 'revoked' | 'purged',
+  apiKeyId: string,
+  deps: Pick<ShopManagementKeyDeps, 'ids' | 'clock'>,
+): ShopManagementKeyEvent => ({
+  id: deps.ids.nextId(),
+  tenantId,
+  apiKeyId,
+  kind,
+  actorUserId: ctx.identity.userId,
+  method: null,
+  route: null,
+  resourceId: null,
+  at: deps.clock.nowIso(),
+});
+
+const proposalWithdrawal = (
+  ctx: Ctx,
+  deps: Pick<ShopManagementKeyDeps, 'ids' | 'clock'>,
+): ChangeProposalWithdrawal => ({
+  at: deps.clock.nowIso(),
+  actorUserId: ctx.identity.userId,
+  nextEventId: () => deps.ids.nextId(),
+});
+
+const revokeShopManagementKey = async (
+  ctx: Ctx,
+  input: { id: string },
+  deps: Pick<ShopManagementKeyDeps, 'shopManagementKeys' | 'ids' | 'clock'> & ChangeProposalImageReleaseDeps & ChangeProposalFileReleaseDeps,
+): Promise<Result<ShopManagementKeyPublic, AppError>> => {
+  const tenant = keyOwnerSession(ctx, authorizeTenant(ctx, 'api-key:write'));
+  if (!tenant.ok) return tenant;
+  const revoked = await deps.shopManagementKeys.revoke(
+    tenant.value,
+    input.id,
+    deps.clock.nowIso(),
+    lifecycleEvent(ctx, tenant.value, 'revoked', input.id, deps),
+    proposalWithdrawal(ctx, deps),
+  );
+  if (!revoked) return err(notFound(`No active shop management key "${input.id}" in this tenant`));
+  if (revoked.mode === 'propose') {
+    await releaseQuarantinedImages(tenant.value, { kind: 'key', apiKeyId: revoked.id }, deps);
+    await releaseStagedFiles(tenant.value, { kind: 'key', apiKeyId: revoked.id }, deps);
+  }
+  return ok(toShopManagementKeyPublic(revoked));
+};
+
 const TENANT = 'tenant-acme';
 const NOW = '2026-03-01T10:00:00.000Z';
 const KEY_ID = 'key-coupon-rollback';
@@ -474,7 +634,7 @@ const mug: Product = {
   accessItems: [], legacyId: null, createdAt: '2026-01-01T00:00:00.000Z', vatRate: null, vatExemptionBasis: null,
 };
 
-const thisRelease = async (): Promise<ChangeProposal[]> => {
+const thisRelease = async () => {
   const state = emptyCatalogState();
   state.products.push(mug);
   const store = createChangeProposalStoreFake([proposeKey]);
@@ -512,8 +672,11 @@ const thisRelease = async (): Promise<ChangeProposal[]> => {
     rows.push(storedChangeProposalSchema.parse(JSON.parse(JSON.stringify(store.proposals.find((proposal) => proposal.id === submitted.value.id)))));
   }
   expect(state.coupons).toEqual([]);
-  return rows;
+  return { rows, deps, state };
 };
+
+const recording = <T extends object>(target: T, reached: string[]): T =>
+  new Proxy(target, { get: (object, property, receiver) => { reached.push(String(property)); return Reflect.get(object, property, receiver); } });
 
 const terminal = (status: 'rejected' | 'withdrawn', actor: { actorUserId: string | null; apiKeyId: string | null }) => (at: string): ChangeProposalTransition => ({
   status,
@@ -549,7 +712,7 @@ describe('build 1bcd3dfd beside the coupon scopes and coupon proposals', () => {
   });
 
   it('reads each coupon proposal as pending with the copied reader, knows neither its operation nor its target kind, and gives it the note naming its operation', async () => {
-    const rows = await thisRelease();
+    const { rows } = await thisRelease();
     expect(rows.map((row) => ({ operation: row.operation, target: row.target, status: changeProposalDisplayStatusSchema.parse(changeProposalDisplayStatus(row, NOW)) }))).toEqual([
       { operation: 'coupon.create', target: { kind: 'coupon', id: null }, status: 'pending' },
       { operation: 'coupon.create', target: { kind: 'coupon', id: null }, status: 'pending' },
@@ -563,12 +726,44 @@ describe('build 1bcd3dfd beside the coupon scopes and coupon proposals', () => {
   });
 
   it('moves a pending coupon proposal with the copied single decision, rejected by the owner or withdrawn by its key', async () => {
-    const [row] = await thisRelease();
+    const { rows: [row] } = await thisRelease();
     if (row === undefined) throw new Error('missing proposal');
     const deps = { ids: { nextId: () => 'event-id' }, clock: { nowIso: () => NOW } };
     for (const [status, actor] of [['rejected', { actorUserId: 'user-owner', apiKeyId: null }], ['withdrawn', { actorUserId: null, apiKeyId: KEY_ID }]] as const) {
       const decision = decideSingleProposal(row, deps, actor, terminal(status, actor));
       expect(decision.kind === 'move' ? decision.transition.status : decision.kind).toBe(status);
     }
+  });
+
+  it('closes the approval of a pending coupon proposal as stale with the note naming its operation, through the copied outcome, without touching the transaction scope', async () => {
+    const { rows: [row], deps, state } = await thisRelease();
+    if (row === undefined) throw new Error('missing proposal');
+    const reached: string[] = [];
+    const outcome = await deps.changeProposalTransaction.run(TENANT, async (scope) => ok(await applyLockedProposal(row, { identity }, recording(scope, reached), deps)));
+
+    expect(outcome).toEqual({ ok: true, value: { status: 'stale', note: 'This release does not know the operation "coupon.create", so the proposal cannot be applied; nothing was changed', at: NOW } });
+    expect(reached).toEqual([]);
+    expect(state.coupons).toEqual([]);
+  });
+
+  it('revokes a propose-mode key holding the coupon scopes with the copied revocation, handing the repository one withdrawal and answering the scopes as stored', async () => {
+    const { deps } = await thisRelease();
+    const revocations: Array<{ id: string; revokedAt: string; event: ShopManagementKeyEvent; withdrawal: ChangeProposalWithdrawal }> = [];
+    const shopManagementKeys: ShopManagementKeyRepository = {
+      listByTenant: async () => [proposeKey],
+      create: async () => undefined,
+      findByHash: async () => null,
+      revoke: async (_tenantId, id, revokedAt, event, withdrawal) => {
+        revocations.push({ id, revokedAt, event, withdrawal });
+        return id === proposeKey.id ? { ...proposeKey, revokedAt } : null;
+      },
+      purge: async () => 0,
+    };
+
+    const revoked = await revokeShopManagementKey({ identity }, { id: KEY_ID }, { ...deps, shopManagementKeys });
+
+    if (!revoked.ok) throw new Error(revoked.error.message);
+    expect(shopManagementKeyPublicSchema.parse(revoked.value)).toMatchObject({ id: KEY_ID, scopes: proposeKey.scopes, revokedAt: NOW });
+    expect(revocations).toMatchObject([{ id: KEY_ID, revokedAt: NOW, event: { kind: 'revoked', apiKeyId: KEY_ID }, withdrawal: { at: NOW, actorUserId: identity.userId } }]);
   });
 });

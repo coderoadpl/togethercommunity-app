@@ -79,7 +79,7 @@ the key, inside a transaction that always rolls back. What a key may propose is
 bounded by the operations registry and the
 [route classes](#route-classes), not by the context of the dry run, which
 carries the owner's identity and no capability list of the key. The registry
-holds the twenty-nine operations below.
+holds the thirty operations below.
 
 The dry run never leaves a row, an event, an outbox message or a content
 version behind, and object storage deletes that a live operation would make
@@ -742,14 +742,14 @@ Every shop route that writes declares one class for a propose-mode key in
 `apps/server/src/shop-machine-auth.ts`; the server refuses to start when a
 shop write route declares none, and a test pins the class of every registered
 shop route. A read route may declare the class `refuse` as well. A direct-mode
-key is unaffected on every route except the nine course write routes and the
+key is unaffected on every route except the ten course write routes and the
 coupon create and archive routes, which refuse it with `403` before any handler runs; the
 server also refuses to start when a route that needs `shop:courses:write` or
 `shop:coupons:write`, which a direct-mode key cannot hold, lacks that refusal.
 
 | Class | Routes | A propose-mode key gets |
 |---|---|---|
-| `proposal` | the thirty write routes above | `202` with a receipt; the live handler never runs |
+| `proposal` | the thirty-one write routes above | `202` with a receipt; the live handler never runs |
 | `direct` | branding and product cover image upload and completion; download file upload, completion, copy and discard (`POST /api/m2m/shop/downloads/upload`, `…/complete`, `…/copy`, `DELETE /api/m2m/shop/downloads/staged/:id`) | the handler runs; an image stays private until approval ([Images](#images)), and a staged file stays private and reaches buyers only through an approved proposal ([Download files](#download-files)) |
 | `refuse`, reason `not-in-release` | product gallery image upload and completion | `403 forbidden` |
 | `refuse`, reason `secret` | every other integration write route: the secret routes, Stripe configuration and probe, storage configuration and the ShipX configuration | `403 forbidden` |
@@ -1684,7 +1684,7 @@ key that created a group may add to it, read it or withdraw it: for another
 key or another workspace the group answers `404` exactly like an unknown id.
 A malformed header (anything but letters, digits, `.`, `_` and `-`) is `400`.
 A direct-mode key's writes that its scopes allow ignore the header and apply
-live; the nine course write routes and the coupon create and archive routes
+live; the ten course write routes and the coupon create and archive routes
 refuse a direct-mode key whatever the header. A group is
 *open* while every item is `pending` and unexpired, and an item can join only
 an open group (`409` otherwise). A coupon proposal never joins a group

@@ -424,6 +424,7 @@ import {
 import {
   err,
   internal,
+  isChangeProposalReference,
   ok,
   shopCourseCatalogIdSchema,
   validation,
@@ -3550,6 +3551,7 @@ const shopCouponMethods = (options: ApiClientOptions) => {
     proposeCoupon: (input: z.input<typeof contracts.createCoupon.input>, signal?: AbortSignal) =>
       request(options, routes.createCoupon.method, routes.createCoupon.path, contracts.createCoupon.output, input, signal),
     proposeCouponArchive: async (id: string, signal?: AbortSignal): Promise<WriteResult<ChangeProposalProposedOutput>> => {
+      if (isChangeProposalReference(id)) return err(validation('Invalid coupon id: a coupon archive names a live coupon, never a proposal reference'));
       const path = couponPath(routes.archiveCoupon.path, id);
       return path.ok ? request(options, routes.archiveCoupon.method, path.value, contracts.archiveCoupon.output, {}, signal) : path;
     },

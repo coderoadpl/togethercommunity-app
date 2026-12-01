@@ -411,6 +411,42 @@ describe('coupon archive proposals for a shop management key', () => {
     expect(await proposalCount()).toBe(count);
   });
 
+  describe.each([
+    ['a malformed id', 'coupon\u0000partner'],
+    ['an over-long id', 'c'.repeat(201)],
+  ])('%s in the path', (_label, id) => {
+    it('answers 400 and stores nothing, without a group header', async () => {
+      const count = await proposalCount();
+      const response = await posted('writer', {}, archivePath(id));
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toEqual({ code: 'validation', message: 'Invalid coupon archive' });
+      expect(await proposalCount()).toBe(count);
+    });
+
+    it('answers 400 and stores nothing, with a group header', async () => {
+      const created = await send('POST', SHOP_PROPOSAL_ROUTES.createGroup.path, { 'x-api-key': secrets['writer'] ?? '' }, JSON.stringify({ title: `Archive ${String(id.length)}` }));
+      const { group } = z.object({ ok: z.literal(true), data: shopProposalContracts.createGroup.output }).parse(await created.json()).data;
+      const count = await proposalCount();
+      const response = await send('POST', archivePath(id), { 'x-api-key': secrets['writer'] ?? '', 'x-proposal-group': group.id }, '{}');
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toEqual({ code: 'validation', message: 'Invalid coupon archive' });
+      expect(await proposalCount()).toBe(count);
+    });
+
+    it('answers 401 without a key and 403 without the write scope before reading the id', async () => {
+      expect((await send('POST', archivePath(id), {}, '{}')).status).toBe(401);
+      expect((await posted('reader-propose', {}, archivePath(id))).status).toBe(403);
+    });
+  });
+
+  it.each(['.', '..'])('never reads %s as a coupon id: the path does not reach the archive route and nothing is stored', async (id) => {
+    const count = await proposalCount();
+    const response = await posted('writer', {}, archivePath(id));
+    expect(response.status).toBe(404);
+    expect(await proposalCount()).toBe(count);
+    expect(await liveStatus('coupon-partner')).toBe('active');
+  });
+
   it('answer a malformed group header with 400 before reading the coupon', async () => {
     const response = await send('POST', archivePath('coupon-missing'), { 'x-api-key': secrets['writer'] ?? '', 'x-proposal-group': 'not a group id!' }, '{}');
     expect(response.status).toBe(400);

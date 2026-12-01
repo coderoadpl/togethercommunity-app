@@ -713,11 +713,20 @@ describe('shop management client coupon calls', () => {
     expect((await client.getCoupon('coupon-1')).ok).toBe(false);
   });
 
-  it.each(['coupon-\ud800', 'coupon-\u0000', '', '.', '..'])('answers a coupon read or archive with the path id %j with a validation error and sends nothing', async (id) => {
+  it.each(['coupon-\ud800', 'coupon-\u0000', '', '.', '..', 'c'.repeat(201)])('answers a coupon read or archive with the path id %j with a validation error and sends nothing', async (id) => {
     const fetchImpl = answering({});
     const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
     expect(await client.getCoupon(id)).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid coupon id' } });
     expect(await client.proposeCouponArchive(id)).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid coupon id' } });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('refuses archiving a proposal reference instead of a coupon id and sends nothing', async () => {
+    const fetchImpl = answering({});
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
+    expect(await client.proposeCouponArchive('$proposal:p-1')).toEqual({
+      ok: false, error: expect.objectContaining({ code: 'validation', message: 'Invalid coupon id: a coupon archive names a live coupon, never a proposal reference' }),
+    });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

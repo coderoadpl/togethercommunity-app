@@ -1,7 +1,7 @@
 import type { Context } from 'hono';
 
 import { SHOP_COUPON_ROUTES, shopCouponContracts } from '#core/contract/index.js';
-import { err, ok, validation, type AppError, type Result } from '#core/domain/index.js';
+import { couponArchiveProposalInputSchema, err, ok, validation, type AppError, type Result } from '#core/domain/index.js';
 import { getShopCoupon, listShopCoupons } from '#core/server/index.js';
 
 import type { AppVars } from './app-vars.js';
@@ -17,7 +17,9 @@ const couponCreateInput = async (c: Context<AppVars>): Promise<Result<unknown, A
 
 const couponArchiveInput = async (c: Context<AppVars>): Promise<Result<unknown, AppError>> => {
   const parsed = shopCouponContracts.archiveCoupon.input.safeParse(await readJson(c.req.raw));
-  return parsed.success ? ok({ couponId: c.req.param('id') ?? '' }) : err(validation('Invalid coupon archive', parsed.error.flatten()));
+  if (!parsed.success) return err(validation('Invalid coupon archive', parsed.error.flatten()));
+  const input = couponArchiveProposalInputSchema.safeParse({ couponId: c.req.param('id') ?? '' });
+  return input.success ? ok(input.data) : err(validation('Invalid coupon archive', input.error.flatten()));
 };
 
 export const shopCouponRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => [

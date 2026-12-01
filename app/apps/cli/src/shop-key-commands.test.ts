@@ -2154,6 +2154,10 @@ describe('shop coupon CLI', () => {
 
   it.each([
     ['the id ..', ['..']],
+    ['the id .', ['.']],
+    ['an over-long id', ['i'.repeat(201)]],
+    ['an id holding a NUL character', ['coupon-\u0000']],
+    ['a proposal reference', ['$proposal:p-1']],
     ['a proposal group', ['coupon-1', '--group', 'group-1']],
   ])('refuses archiving with %s before any request', async (_label, args) => {
     await run('shop', 'coupons', 'archive', ...args);

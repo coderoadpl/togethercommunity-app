@@ -536,6 +536,11 @@ const CHANGE_PROPOSAL_PAGE_SIZE = { default: 50, max: 100 } as const;
 
 export const CHANGE_PROPOSAL_LIST_MAX_BYTES = 4 * 1024 * 1024;
 
+export const changeProposalStoredBytes = ({ input, effect }: Pick<ChangeProposal, 'input' | 'effect'>): number => {
+  const utf8 = new TextEncoder();
+  return utf8.encode(JSON.stringify(input)).length + utf8.encode(JSON.stringify(effect)).length;
+};
+
 export const changeProposalListInputSchema = z.object({
   status: changeProposalListStatusSchema.optional(),
   cursor: changeProposalIdentifierSchema.optional(),

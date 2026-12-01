@@ -4,6 +4,7 @@ import {
   appError,
   CHANGE_PROPOSAL_GROUP_LIMITS,
   CHANGE_PROPOSAL_LIMITS,
+  CHANGE_PROPOSAL_LIST_MAX_BYTES,
   changeProposalExpiresAt,
   changeProposalGroupKeyReceiptSchema,
   changeProposalGroupOwnerViewSchema,
@@ -1096,6 +1097,7 @@ describe('reading groups', () => {
     },
   }];
   const bytesOf = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
+  const HOSTED_RESPONSE_LIMIT_BYTES = 4_500_000;
 
   it('gives the owner the text view of a new HTML block on a lesson content item, and the key receipt none', async () => {
     const h = harness();
@@ -1129,18 +1131,19 @@ describe('reading groups', () => {
     const h = harness();
     const groupId = await h.group();
     const html = `<pre>${'clay '.repeat(3_900)}</pre>`;
-    const blocks = Array.from({ length: 30 }, () => ({ type: 'html', html }));
+    const blocks = Array.from({ length: 20 }, () => ({ type: 'html', html }));
     const ids = ['item-1', 'item-2', 'item-3'];
     ids.forEach((id, index) => { seedLessonItem(h, groupId, id, index + 1, blocks); });
     const view = lessonHtmlText(html);
     const shown = Math.floor(LESSON_HTML_TEXT_BUDGET.groupBytes / bytesOf(view));
-    expect(shown).toBeGreaterThan(blocks.length);
-    expect(shown).toBeLessThan(2 * blocks.length);
+    expect(shown).toBeGreaterThan(2 * blocks.length);
+    expect(shown).toBeLessThan(3 * blocks.length);
     const expected = ids.map((_, item) => blocks.map((_block, index) => ({
       entry: index + 1,
       text: item * blocks.length + index < shown ? view : { available: false },
     })));
     const source = h.items(groupId).reduce((total, item) => total + bytesOf(item.input) + bytesOf(item.effect), 0);
+    expect(source + LESSON_HTML_TEXT_BUDGET.groupBytes).toBeLessThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
 
     const detail = changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
     const rejected = changeProposalGroupOwnerViewSchema.parse(unwrap(await rejectChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
@@ -1153,6 +1156,69 @@ describe('reading groups', () => {
       expect(bytesOf(answer)).toBeLessThan(source + LESSON_HTML_TEXT_BUDGET.groupBytes + 64 * 1024);
     }
     expect(rejected.items.map((item) => item.status)).toEqual(['rejected', 'rejected', 'rejected']);
+  });
+
+  it('carries the text view of a new HTML block in the answer of a group approval', async () => {
+    const h = harness();
+    h.state.lessons.push({ id: 'lesson-clay', tenantId: TENANT, name: 'Clay', isPreview: false, contents: [], legacyId: null, createdAt: '2026-01-01T00:00:00.000Z' });
+    const groupId = await h.group();
+    const product = h.lastItemId(await h.add(groupId, 'product.update', { id: 'product-mug', title: 'Big mug' }));
+    seedLessonItem(h, groupId, 'item-lesson', 2, WEDGING);
+
+    const approved = changeProposalGroupOwnerViewSchema.parse(unwrap(await h.approve(groupId)));
+
+    expect(approved.status).toBe('applied');
+    expect(approved.items.map((item) => [item.id, item.status, item.lessonHtmlTexts])).toEqual([
+      [product, 'applied', undefined],
+      ['item-lesson', 'applied', WEDGING_TEXTS],
+    ]);
+    expect(h.state.lessons.find((row) => row.id === 'lesson-clay')?.contents).toEqual(WEDGING);
+  });
+
+  it('gives the text views of a group only the room its items leave under 4 MiB, so the whole answer stays below 4.5 MB', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const html = `<pre>${'clay '.repeat(3_900)}</pre>`;
+    const blocks = Array.from({ length: 25 }, () => ({ type: 'html', html }));
+    const ids = ['item-1', 'item-2', 'item-3', 'item-4'];
+    ids.forEach((id, index) => { seedLessonItem(h, groupId, id, index + 1, blocks); });
+    const view = lessonHtmlText(html);
+    const source = h.items(groupId).reduce((total, item) => total + bytesOf(item.input) + bytesOf(item.effect), 0);
+    const room = CHANGE_PROPOSAL_LIST_MAX_BYTES - source;
+    expect(room).toBeGreaterThan(bytesOf(view));
+    expect(room).toBeLessThan(LESSON_HTML_TEXT_BUDGET.groupBytes / 2);
+    const shown = Math.floor(room / bytesOf(view));
+    expect(shown).toBeLessThan(blocks.length);
+    const expected = ids.map((_, item) => blocks.map((_block, index) => ({
+      entry: index + 1,
+      text: item * blocks.length + index < shown ? view : { available: false },
+    })));
+
+    const detail = changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+    const rejected = changeProposalGroupOwnerViewSchema.parse(unwrap(await rejectChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+
+    for (const answer of [detail, rejected]) {
+      expect(answer.items.map((item) => item.lessonHtmlTexts)).toEqual(expected);
+      const views = answer.items.flatMap((item) => (item.lessonHtmlTexts ?? []).flatMap(({ text }) => (text.available ? [text] : [])));
+      expect(bytesOf(views)).toBeLessThanOrEqual(room);
+      expect(bytesOf(answer)).toBeLessThan(HOSTED_RESPONSE_LIMIT_BYTES);
+    }
+    expect(rejected.items.map((item) => item.status)).toEqual(['rejected', 'rejected', 'rejected', 'rejected']);
+  });
+
+  it('gives no text view to a group whose items alone take more than 4 MiB', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const html = `<pre>${'clay '.repeat(3_900)}</pre>`;
+    const blocks = Array.from({ length: 25 }, () => ({ type: 'html', html }));
+    const ids = ['item-1', 'item-2', 'item-3', 'item-4', 'item-5'];
+    ids.forEach((id, index) => { seedLessonItem(h, groupId, id, index + 1, blocks); });
+    const source = h.items(groupId).reduce((total, item) => total + bytesOf(item.input) + bytesOf(item.effect), 0);
+    expect(source).toBeGreaterThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+
+    const detail = changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+
+    expect(detail.items.map((item) => item.lessonHtmlTexts)).toEqual(ids.map(() => blocks.map((_block, index) => ({ entry: index + 1, text: { available: false } }))));
   });
 });
 

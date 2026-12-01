@@ -9,6 +9,7 @@ import {
   changeProposalCouponGroupRefusal,
   changeProposalCourseReachConflictError,
   changeProposalExpired,
+  changeProposalStoredBytes,
   changeProposalExpiresAt,
   changeProposalIdInputSchema,
   changeProposalNeedsGroup,
@@ -317,8 +318,7 @@ export const withdrawOwnChangeProposal = async (
 const UTF8 = new TextEncoder();
 
 const listedBytes = (proposal: ChangeProposal, texts: LessonHtmlTextEntry[] | null): number =>
-  UTF8.encode(JSON.stringify(proposal.input)).length + UTF8.encode(JSON.stringify(proposal.effect)).length
-  + (texts === null ? 0 : UTF8.encode(JSON.stringify(texts)).length);
+  changeProposalStoredBytes(proposal) + (texts === null ? 0 : UTF8.encode(JSON.stringify(texts)).length);
 
 const withinListBudget = (page: ChangeProposalPage): { page: ChangeProposalPage; texts: Map<string, LessonHtmlTextEntry[] | null> } => {
   const kept: ChangeProposal[] = [];

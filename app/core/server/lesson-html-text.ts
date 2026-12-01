@@ -1,4 +1,6 @@
 import {
+  CHANGE_PROPOSAL_LIST_MAX_BYTES,
+  changeProposalStoredBytes,
   LESSON_CONTENT_PROPOSAL_LIMITS,
   LESSON_HTML_TEXT_BUDGET,
   lessonHtmlAddressNumber,
@@ -215,7 +217,8 @@ export const groupLessonHtmlTexts = (
   items: readonly (LessonHtmlTextSubject & Pick<ChangeProposal, 'id'>)[],
 ): (item: Pick<ChangeProposal, 'id'>) => LessonHtmlTextEntry[] | null => {
   const texts = new Map<string, LessonHtmlTextEntry[] | null>();
-  let remaining: number = LESSON_HTML_TEXT_BUDGET.groupBytes;
+  const itemBytes = items.reduce((total, item) => total + changeProposalStoredBytes(item), 0);
+  let remaining = Math.max(0, Math.min(LESSON_HTML_TEXT_BUDGET.groupBytes, CHANGE_PROPOSAL_LIST_MAX_BYTES - itemBytes));
   for (const item of items) {
     const within = lessonHtmlTextsOf(item, remaining);
     texts.set(item.id, within.texts);

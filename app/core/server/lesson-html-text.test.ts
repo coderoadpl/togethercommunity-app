@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  CHANGE_PROPOSAL_LIST_MAX_BYTES,
   LESSON_CONTENT_PROPOSAL_LIMITS,
   LESSON_HTML_TEXT_BUDGET,
   lessonHtmlTextLine,
@@ -92,9 +93,13 @@ describe('lessonHtmlTextsOf', () => {
 
 const viewBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
 
+const textEntries = (blocks: readonly { html: string }[], from = 1) =>
+  blocks.map(({ html }, index) => ({ entry: from + index, text: lessonHtmlText(html) }));
+
 describe('the byte budget of the text views', () => {
   const blocks = ['<p>Wedge</p>', '<p>Centre the clay</p>', '<p>Open</p>'].map((html) => ({ type: 'html', html }));
   const sizes = blocks.map(({ html }) => viewBytes(lessonHtmlText(html)));
+  const total = sizes.reduce((sum, size) => sum + size, 0);
   const proposal = lessonContent(blocks, blocks);
 
   it('gives views in entry order until the next view would pass the budget, then not available for that block and every block after it', () => {
@@ -106,36 +111,75 @@ describe('the byte budget of the text views', () => {
       { entry: 3, text: { available: false } },
     ]);
     expect(within.remainingBytes).toBe(0);
-    expect(lessonHtmlTextsOf(proposal, sizes.reduce((total, size) => total + size, 0))).toEqual({
-      texts: blocks.map(({ html }, index) => ({ entry: index + 1, text: lessonHtmlText(html) })),
-      remainingBytes: 0,
-    });
+    expect(lessonHtmlTextsOf(proposal, total)).toEqual({ texts: textEntries(blocks), remainingBytes: 0 });
     expect(lessonHtmlTextsOf(proposal, 0).texts?.every(({ text }) => !text.available)).toBe(true);
   });
 
-  it('spends nothing on a view that is not available and keeps the budget of an item it cannot read', () => {
+  it('spends nothing on a view that is not available, and nothing on a lesson content item whose stored effect it cannot read', () => {
     const refused = { type: 'html', html: '<p class="note">Clay</p>' };
     const mixed = lessonContent([refused, ...blocks], [refused, ...blocks]);
-    const total = sizes.reduce((sum, size) => sum + size, 0);
-    expect(lessonHtmlTextsOf(mixed, total)).toMatchObject({ texts: [{ entry: 1, text: { available: false } }, {}, {}, {}], remainingBytes: 0 });
+    expect(lessonHtmlTextsOf(mixed, total)).toEqual({
+      texts: [{ entry: 1, text: { available: false } }, ...textEntries(blocks, 2)],
+      remainingBytes: 0,
+    });
+    const unreadable = { ...proposal, effect: { contents: { before: [], after: blocks } } };
+    expect(lessonHtmlTextsOf(unreadable, total)).toEqual({ texts: null, remainingBytes: total });
     expect(lessonHtmlTextsOf({ ...proposal, operation: 'lesson.update' }, 7)).toEqual({ texts: null, remainingBytes: 7 });
+  });
+
+  it('counts the UTF-8 bytes of a view, not its length in characters', () => {
+    const polish = ['<p>Zażółć gęślą jaźń</p>', '<p>Glazura 🏺 i szkliwo</p>'].map((html) => ({ type: 'html', html }));
+    const views = polish.map(({ html }) => lessonHtmlText(html));
+    const bytes = views.reduce((sum, view) => sum + viewBytes(view), 0);
+    const characters = views.reduce((sum, view) => sum + JSON.stringify(view).length, 0);
+    expect(characters).toBeLessThan(bytes - 1);
+    const polishProposal = lessonContent(polish, polish);
+    expect(lessonHtmlTextsOf(polishProposal, bytes)).toEqual({ texts: textEntries(polish), remainingBytes: 0 });
+    expect(lessonHtmlTextsOf(polishProposal, bytes - 1)).toEqual({
+      texts: [{ entry: 1, text: views[0] }, { entry: 2, text: { available: false } }],
+      remainingBytes: 0,
+    });
   });
 
   it('carries one budget across the items of a group in item order', () => {
     const large = { type: 'html', html: `<pre>${'clay '.repeat(3_900)}</pre>` };
-    const count = LESSON_CONTENT_PROPOSAL_LIMITS.entries;
-    expect(4 * count * viewBytes(lessonHtmlText(large.html))).toBeGreaterThan(2 * LESSON_HTML_TEXT_BUDGET.groupBytes);
+    const count = 15;
     const items = Array.from({ length: 4 }, (_, index) => ({
       id: `item-${String(index + 1)}`,
       ...lessonContent(Array.from({ length: count }, () => large), Array.from({ length: count }, () => large)),
     }));
+    expect(items.reduce((sum, item) => sum + viewBytes(item.input) + viewBytes(item.effect), 0) + LESSON_HTML_TEXT_BUDGET.groupBytes)
+      .toBeLessThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+    expect(4 * count * viewBytes(lessonHtmlText(large.html))).toBeGreaterThan(LESSON_HTML_TEXT_BUDGET.groupBytes);
     const textsOf = groupLessonHtmlTexts(items);
     const views = items.map((item) => textsOf(item) ?? []);
     const shown = views.flat().filter(({ text }) => text.available);
     expect(viewBytes(shown.map(({ text }) => text))).toBeLessThanOrEqual(LESSON_HTML_TEXT_BUDGET.groupBytes);
-    expect(shown.length).toBeGreaterThan(count);
+    expect(shown.length).toBeGreaterThan(2 * count);
     expect(views.flat().map(({ text }) => text.available)).toEqual(views.flat().map((_, index) => index < shown.length));
     expect(textsOf({ id: 'item-other' })).toBeNull();
+  });
+
+  it('gives a group only the room its items leave under 4 MiB, passing over an item it cannot read', () => {
+    const unreadableOf = (padding: number) => ({
+      id: 'item-unreadable',
+      ...proposal,
+      effect: { contents: { before: [], after: [{ type: 'html', html: 'x'.repeat(padding) }] } },
+    });
+    const readable = { id: 'item-readable', ...proposal };
+    const stored = (item: { input: unknown; effect: unknown }): number => viewBytes(item.input) + viewBytes(item.effect);
+    const padding = CHANGE_PROPOSAL_LIST_MAX_BYTES - total - stored(readable) - stored(unreadableOf(0));
+    expect(padding).toBeGreaterThan(0);
+
+    const fits = groupLessonHtmlTexts([unreadableOf(padding), readable]);
+    expect(fits({ id: 'item-unreadable' })).toBeNull();
+    expect(fits(readable)).toEqual(textEntries(blocks));
+
+    const short = groupLessonHtmlTexts([unreadableOf(padding + 1), readable]);
+    expect(short(readable)).toEqual([...textEntries(blocks.slice(0, 2)), { entry: 3, text: { available: false } }]);
+
+    const over = groupLessonHtmlTexts([unreadableOf(CHANGE_PROPOSAL_LIST_MAX_BYTES), readable]);
+    expect(over(readable)).toEqual(blocks.map((_, index) => ({ entry: index + 1, text: { available: false } })));
   });
 });
 

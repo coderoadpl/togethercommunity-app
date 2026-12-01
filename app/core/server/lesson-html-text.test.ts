@@ -1,16 +1,25 @@
 import { describe, expect, it } from 'vitest';
 
-import { LESSON_CONTENT_PROPOSAL_LIMITS } from './lesson-content-proposal.js';
-import { readLessonHtml, type LessonHtmlNode } from './lesson-html.js';
-import { LESSON_HTML_TEXT_CASES } from './lesson-html-text-cases.js';
-import { lessonHtmlText, lessonHtmlTextLine, type LessonHtmlTextMarkerWords } from './lesson-html-text.js';
+import {
+  LESSON_CONTENT_PROPOSAL_LIMITS,
+  lessonHtmlTextLine,
+  lessonHtmlTextSchema,
+  type ChangeProposal,
+  type LessonHtmlTextMarkerWords,
+} from '#core/domain/index.js';
+import { LESSON_HTML_TEXT_CASES } from '#core/domain/lesson-html-text-cases.js';
+
+import { readLessonHtml, type LessonHtmlNode } from './lesson-content-check.js';
+import { lessonHtmlText, lessonHtmlTextsOf } from './lesson-html-text.js';
 
 const MARKERS: LessonHtmlTextMarkerWords = { 'horizontal-rule': 'rule' };
 const WHITE_SPACE = /[\t\n\f\r ]/gu;
 
 describe('lessonHtmlText', () => {
-  it.each(LESSON_HTML_TEXT_CASES)('reads $label', ({ html, lines, addresses }) => {
+  it.each(LESSON_HTML_TEXT_CASES)('reads $label', ({ html, view: expected, lines, addresses }) => {
     const view = lessonHtmlText(html);
+    expect(view).toEqual(expected);
+    expect(lessonHtmlTextSchema.safeParse(view).success).toBe(true);
     if (lines === null) {
       expect(view).toEqual({ available: false });
       return;
@@ -36,6 +45,47 @@ describe('lessonHtmlText', () => {
     const numbers = view.lines.flat().flatMap((part) => (part.kind === 'address' ? [part.number] : []));
     expect(numbers).toEqual([1, 2]);
     expect(view.addresses).toEqual(['https://acme.example/a', 'https://acme.example/b']);
+  });
+
+  it('is not available when the text of a view would pass the bound of the text view schema', () => {
+    const quotes = 31;
+    const shell = `${'<blockquote>'.repeat(quotes)}<pre>`;
+    const close = `</pre>${'</blockquote>'.repeat(quotes)}`;
+    const html = `${shell}${'a\n'.repeat(Math.floor((LESSON_CONTENT_PROPOSAL_LIMITS.htmlMaxLength - shell.length - close.length) / 2))}${close}`;
+    expect(readLessonHtml(html).accepted).toBe(true);
+    expect(lessonHtmlText(html)).toEqual({ available: false });
+  });
+});
+
+type Json = ChangeProposal['input'][string];
+
+const lessonContent = (contents: Json[], after: Json[]): Pick<ChangeProposal, 'operation' | 'input' | 'effect'> => ({
+  operation: 'lesson.update-content',
+  input: { id: 'lesson-clay', contents },
+  effect: {
+    contents: { before: [{ type: 'video', storageKey: 'acme/clay.mp4' }], after },
+    isPreview: { before: false, after: false },
+    publicCourseIds: { before: [], after: [] },
+  },
+});
+
+describe('lessonHtmlTextsOf', () => {
+  it('gives the text view of every new HTML block under its entry number, and none for kept blocks or other kinds', () => {
+    const notes = { type: 'html', html: `<p>Read <a href="https://acme.example/notes">the notes</a>.</p>` };
+    const refused = { type: 'html', html: '<p class="note">Clay</p>' };
+    const link = { type: 'link', url: 'https://acme.example/kiln' };
+    const video = { type: 'video', storageKey: 'acme/clay.mp4' };
+    expect(lessonHtmlTextsOf(lessonContent([{ kept: 0 }, notes, link, refused], [video, notes, link, refused]))).toEqual([
+      { entry: 2, text: lessonHtmlText(notes.html) },
+      { entry: 4, text: { available: false } },
+    ]);
+    expect(lessonHtmlTextsOf(lessonContent([{ kept: 0 }], [video]))).toEqual([]);
+  });
+
+  it('gives nothing for another operation or for an item it cannot read', () => {
+    const notes = { type: 'html', html: '<p>Clay</p>' };
+    expect(lessonHtmlTextsOf({ ...lessonContent([notes], [notes]), operation: 'lesson.update' })).toBeNull();
+    expect(lessonHtmlTextsOf({ ...lessonContent([notes], [notes]), effect: { contents: { before: [], after: [notes] } } })).toBeNull();
   });
 });
 

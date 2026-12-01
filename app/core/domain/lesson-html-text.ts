@@ -1,20 +1,75 @@
-import { LESSON_CONTENT_PROPOSAL_LIMITS } from './lesson-content-proposal.js';
-import { readLessonHtml, type LessonHtmlElement, type LessonHtmlNode } from './lesson-html.js';
+import { z } from 'zod';
 
-export type LessonHtmlTextMarker = 'horizontal-rule';
+import { LESSON_CONTENT_PROPOSAL_LIMITS } from './lesson-content-proposal.js';
+
+const SHORTEST_LINK = '<a href=""></a>';
+
+export const LESSON_HTML_TEXT_LIMITS = {
+  lines: LESSON_CONTENT_PROPOSAL_LIMITS.htmlMaxLength,
+  parts: LESSON_CONTENT_PROPOSAL_LIMITS.htmlMaxLength,
+  textLength: 4 * LESSON_CONTENT_PROPOSAL_LIMITS.htmlMaxLength,
+  addresses: Math.floor(LESSON_CONTENT_PROPOSAL_LIMITS.htmlMaxLength / SHORTEST_LINK.length),
+  addressLength: LESSON_CONTENT_PROPOSAL_LIMITS.addressMaxLength,
+  addressesLength: LESSON_CONTENT_PROPOSAL_LIMITS.htmlMaxLength,
+  entries: LESSON_CONTENT_PROPOSAL_LIMITS.entries,
+} as const;
+
+const lessonHtmlTextMarkerSchema = z.enum(['horizontal-rule']);
+
+export type LessonHtmlTextMarker = z.output<typeof lessonHtmlTextMarkerSchema>;
 
 export type LessonHtmlTextMarkerWords = Readonly<Record<LessonHtmlTextMarker, string>>;
 
-export type LessonHtmlTextPart =
-  | { kind: 'text'; text: string }
-  | { kind: 'address'; number: number }
-  | { kind: 'marker'; marker: LessonHtmlTextMarker };
+const lessonHtmlTextPartSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('text'), text: z.string().min(1).max(LESSON_HTML_TEXT_LIMITS.textLength) }).strict(),
+  z.object({ kind: z.literal('address'), number: z.number().int().min(1).max(LESSON_HTML_TEXT_LIMITS.addresses) }).strict(),
+  z.object({ kind: z.literal('marker'), marker: lessonHtmlTextMarkerSchema }).strict(),
+]);
+
+export type LessonHtmlTextPart = z.output<typeof lessonHtmlTextPartSchema>;
 
 export type LessonHtmlTextLine = readonly LessonHtmlTextPart[];
 
-export type LessonHtmlText =
-  | { available: true; lines: LessonHtmlTextLine[]; addresses: string[] }
-  | { available: false };
+const sum = (values: readonly number[]): number => values.reduce((total, value) => total + value, 0);
+
+export const lessonHtmlTextSchema = z.discriminatedUnion('available', [
+  z.object({
+    available: z.literal(true),
+    lines: z.array(z.array(lessonHtmlTextPartSchema).max(LESSON_HTML_TEXT_LIMITS.parts)).max(LESSON_HTML_TEXT_LIMITS.lines),
+    addresses: z.array(z.string().min(1).max(LESSON_HTML_TEXT_LIMITS.addressLength)).max(LESSON_HTML_TEXT_LIMITS.addresses),
+  }).strict(),
+  z.object({ available: z.literal(false) }).strict(),
+]).superRefine((view, context) => {
+  if (!view.available) return;
+  const parts = view.lines.flat();
+  if (parts.length > LESSON_HTML_TEXT_LIMITS.parts) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: `a text view holds at most ${String(LESSON_HTML_TEXT_LIMITS.parts)} parts` });
+  }
+  if (sum(parts.map((part) => (part.kind === 'text' ? part.text.length : 0))) > LESSON_HTML_TEXT_LIMITS.textLength) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: `a text view holds at most ${String(LESSON_HTML_TEXT_LIMITS.textLength)} characters of text` });
+  }
+  if (sum(view.addresses.map((address) => address.length)) > LESSON_HTML_TEXT_LIMITS.addressesLength) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: `the addresses of a text view hold at most ${String(LESSON_HTML_TEXT_LIMITS.addressesLength)} characters` });
+  }
+  if (parts.some((part) => part.kind === 'address' && part.number > view.addresses.length)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: 'every address mark of a text view names an address in its list' });
+  }
+});
+
+export type LessonHtmlText = z.output<typeof lessonHtmlTextSchema>;
+
+const lessonHtmlTextEntrySchema = z.object({
+  entry: z.number().int().min(1).max(LESSON_HTML_TEXT_LIMITS.entries),
+  text: lessonHtmlTextSchema,
+}).strict();
+
+export type LessonHtmlTextEntry = z.output<typeof lessonHtmlTextEntrySchema>;
+
+export const lessonHtmlTextEntriesSchema = z.array(lessonHtmlTextEntrySchema).max(LESSON_HTML_TEXT_LIMITS.entries).superRefine((entries, context) => {
+  if (entries.some((entry, index) => index > 0 && entry.entry <= (entries[index - 1]?.entry ?? 0))) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: 'the text views are listed once per entry, in entry order' });
+  }
+});
 
 export const lessonHtmlAddressNumber = (index: number): number => index + 1;
 
@@ -25,164 +80,3 @@ export const lessonHtmlTextLine = (line: LessonHtmlTextLine, markers: LessonHtml
     if (part.kind === 'text') return part.text;
     return part.kind === 'address' ? lessonHtmlAddressMark(part.number) : `[${markers[part.marker]}]`;
   }).join('');
-
-const WHITE_SPACE_RUN = /[\t\n\f\r ]+/gu;
-const LIST_INDENT = '  ';
-const QUOTE_PREFIX = '> ';
-
-interface Prefix {
-  first: string;
-  rest: string;
-  used: boolean;
-}
-
-const repeated = (text: string): Prefix => ({ first: text, rest: text, used: false });
-
-const textView = (nodes: readonly LessonHtmlNode[]): { lines: LessonHtmlTextLine[]; addresses: string[] } => {
-  const lines: LessonHtmlTextLine[] = [];
-  const addresses: string[] = [];
-  const prefixes: Prefix[] = [];
-  let line: LessonHtmlTextPart[] | null = null;
-  let space = false;
-
-  const started = (): LessonHtmlTextPart[] => {
-    if (line !== null) return line;
-    let prefix = '';
-    for (const entry of prefixes) {
-      prefix += entry.used ? entry.rest : entry.first;
-      entry.used = true;
-    }
-    const opened: LessonHtmlTextPart[] = prefix === '' ? [] : [{ kind: 'text', text: prefix }];
-    line = opened;
-    return opened;
-  };
-
-  const append = (part: LessonHtmlTextPart): void => {
-    const parts = started();
-    const last = parts.at(-1);
-    if (part.kind === 'text' && last?.kind === 'text') parts[parts.length - 1] = { kind: 'text', text: `${last.text}${part.text}` };
-    else parts.push(part);
-  };
-
-  const end = (force: boolean): void => {
-    if (line === null && !force) return;
-    lines.push(started());
-    line = null;
-    space = false;
-  };
-
-  const inlineText = (text: string): void => {
-    for (const [index, word] of text.replace(WHITE_SPACE_RUN, ' ').split(' ').entries()) {
-      if (index > 0 && line !== null) space = true;
-      if (word === '') continue;
-      append({ kind: 'text', text: space ? ` ${word}` : word });
-      space = false;
-    }
-  };
-
-  const preformattedText = (text: string): void => {
-    for (const [index, segment] of text.split('\n').entries()) {
-      if (index > 0) end(true);
-      if (segment !== '') append({ kind: 'text', text: segment });
-    }
-  };
-
-  const block = (
-    children: readonly LessonHtmlNode[],
-    pre: boolean,
-    prefix: Prefix | null = null,
-    list: LessonHtmlElement | null = null,
-  ): void => {
-    end(false);
-    if (prefix !== null) prefixes.push(prefix);
-    walk(children, pre, list);
-    end(false);
-    if (prefix !== null) prefixes.pop();
-  };
-
-  const listItem = (children: readonly LessonHtmlNode[], pre: boolean, marker: string): void => {
-    const prefix = { first: marker, rest: LIST_INDENT, used: false };
-    block(children, pre, prefix);
-    if (prefix.used) return;
-    prefixes.push(prefix);
-    end(true);
-    prefixes.pop();
-  };
-
-  const link = (href: string, children: readonly LessonHtmlNode[], pre: boolean): void => {
-    addresses.push(href);
-    const number = lessonHtmlAddressNumber(addresses.length - 1);
-    walk(children, pre, null);
-    if (space) append({ kind: 'text', text: ' ' });
-    space = false;
-    append({ kind: 'address', number });
-  };
-
-  const visit = (node: LessonHtmlNode, pre: boolean, list: LessonHtmlElement | null, item: number): void => {
-    if (node.kind === 'text') {
-      if (pre) preformattedText(node.text);
-      else inlineText(node.text);
-      return;
-    }
-    const { name, children } = node;
-    switch (name) {
-      case 'br':
-        end(true);
-        return;
-      case 'hr':
-        end(false);
-        append({ kind: 'marker', marker: 'horizontal-rule' });
-        end(false);
-        return;
-      case 'a':
-        if (node.href === null) walk(children, pre, null);
-        else link(node.href, children, pre);
-        return;
-      case 'ul':
-      case 'ol':
-        block(children, pre, repeated(list === 'ul' || list === 'ol' ? LIST_INDENT : ''), name);
-        return;
-      case 'li':
-        listItem(children, pre, list === 'ol' ? `${String(item)}. ` : '- ');
-        return;
-      case 'blockquote':
-        block(children, pre, repeated(QUOTE_PREFIX));
-        return;
-      case 'pre':
-        block(children, true);
-        return;
-      case 'p':
-      case 'h2':
-      case 'h3':
-      case 'h4':
-        block(children, pre);
-        return;
-      case 'strong':
-      case 'em':
-      case 'b':
-      case 'i':
-      case 'u':
-      case 's':
-      case 'code':
-        walk(children, pre, null);
-    }
-  };
-
-  const walk = (nodes: readonly LessonHtmlNode[], pre: boolean, list: LessonHtmlElement | null): void => {
-    let item = 0;
-    for (const node of nodes) {
-      if (node.kind === 'element' && node.name === 'li') item += 1;
-      visit(node, pre, list, item);
-    }
-  };
-
-  walk(nodes, false, null);
-  end(false);
-  return { lines, addresses };
-};
-
-export const lessonHtmlText = (html: string): LessonHtmlText => {
-  if (html.length === 0 || html.length > LESSON_CONTENT_PROPOSAL_LIMITS.htmlMaxLength) return { available: false };
-  const reading = readLessonHtml(html);
-  return reading.accepted ? { available: true, ...textView(reading.nodes) } : { available: false };
-};

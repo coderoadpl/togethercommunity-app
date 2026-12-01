@@ -448,7 +448,7 @@ describe('the pending coupon proposals of one key', () => {
     for (let index = 0; index < count; index += 1) h.store.seed({ ...template, ...overrides, id: `${label}-${String(index)}` });
   };
 
-  it('refuses the proposal past the cap and counts only unexpired pending coupon proposals of that key', async () => {
+  it('refuses the proposal past the cap before reading the coupon to archive, and counts only unexpired pending coupon proposals of that key', async () => {
     const h = harness();
     unwrap(await h.propose(PERCENT));
     const [template] = h.store.proposals;
@@ -465,6 +465,10 @@ describe('the pending coupon proposals of one key', () => {
     });
     h.state.coupons.push(liveCoupon('LIVE5').coupon);
     expect(await h.archive({ couponId: 'coupon-live-LIVE5' })).toMatchObject({
+      ok: false,
+      error: { code: 'conflict', details: { changeProposalCap: 'key_coupons' } },
+    });
+    expect(await h.archive({ couponId: 'coupon-missing' })).toMatchObject({
       ok: false,
       error: { code: 'conflict', details: { changeProposalCap: 'key_coupons' } },
     });

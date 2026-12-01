@@ -189,7 +189,7 @@ const recordingTransactions = (h: ReturnType<typeof harness>): string[] => {
   return calls;
 };
 
-const COUPON_IN_GROUP_NOTE = 'A coupon cannot be applied as part of a group; propose it on its own';
+const COUPON_IN_GROUP_NOTE = 'A coupon cannot be applied as part of a group; it must be proposed on its own';
 
 const courseRename = (proposal: ChangeProposal): ChangeProposal => ({
   ...proposal, operation: 'course.update', input: { id: 'course-glaze', name: 'Glaze two' },

@@ -240,7 +240,7 @@ const earlierItemCannotBeApplied = (item: ChangeProposal): AppError => appError(
   { changeProposalGroupItem: item.id },
 );
 
-const COUPON_IN_GROUP_NOTE = 'A coupon cannot be applied as part of a group; propose it on its own';
+const COUPON_IN_GROUP_NOTE = 'A coupon cannot be applied as part of a group; it must be proposed on its own';
 
 const groupItemNotApplicableNote = (item: ChangeProposal): string | null =>
   changeProposalNotApplicableNote(item) ?? (isCouponProposalOperation(item.operation) ? COUPON_IN_GROUP_NOTE : null);

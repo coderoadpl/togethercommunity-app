@@ -3730,7 +3730,7 @@ describe('owner change proposal group commands', () => {
     expect(help).toContain('the command that approves exactly them when this version can apply every item, otherwise the command that rejects the group while it is open');
   });
 
-  const couponNote = 'A coupon cannot be applied as part of a group; propose it on its own';
+  const couponNote = 'A coupon cannot be applied as part of a group; it must be proposed on its own';
 
   it.each([
     {

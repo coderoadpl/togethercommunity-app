@@ -4,6 +4,7 @@ import {
   buildCouponCreation,
   capabilitiesForApiKey,
   CHANGE_PROPOSAL_LIMITS,
+  CHANGE_PROPOSAL_LIST_MAX_BYTES,
   changeProposalExpiresAt,
   changeProposalKeyReceiptPageSchema,
   changeProposalKeyReceiptSchema,
@@ -747,6 +748,48 @@ describe('owner-side proposal review', () => {
     const decidedRest = await listChangeProposals(ownerSession, { status: 'decided', limit: 1, cursor: 'p-expired-key' }, h.ownerDeps);
     expect(decidedRest).toMatchObject({ ok: true, value: { proposals: [{ id: 'p-stale', status: 'expired' }], nextCursor: null, hasMore: false } });
     expect(await listChangeProposals(ownerSession, { limit: 0 }, h.ownerDeps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
+
+  describe('the byte budget of one list answer', () => {
+    const listedBytes = (title: string) =>
+      JSON.stringify({ id: 'product-mug', title }).length + JSON.stringify({ title: { before: 'Mug', after: title } }).length;
+    const sized = (id: string, bytes: number, minute: number) => {
+      const title = 'm'.repeat(Math.floor((bytes - listedBytes('')) / 2));
+      return storedProposal({
+        id, input: { id: 'product-mug', title }, effect: { title: { before: 'Mug', after: title } },
+        createdAt: `2026-02-28T10:${String(minute).padStart(2, '0')}:00.000Z`,
+      });
+    };
+    const idsOf = (result: Awaited<ReturnType<typeof listChangeProposals>>) => {
+      if (!result.ok) throw new Error(result.error.message);
+      return { ids: result.value.proposals.map((proposal) => proposal.id), nextCursor: result.value.nextCursor, hasMore: result.value.hasMore };
+    };
+
+    it('ends the page after the item that passes the budget and continues from the next item, listing each item once', async () => {
+      const h = harness(ownerKeys());
+      const ids = ['p-5', 'p-4', 'p-3', 'p-2', 'p-1'];
+      ids.forEach((id, index) => { h.store.seed(sized(id, Math.floor((CHANGE_PROPOSAL_LIST_MAX_BYTES * 3) / 8), 50 - index)); });
+      const first = idsOf(await listChangeProposals(ownerSession, {}, h.ownerDeps));
+      expect(first).toEqual({ ids: ['p-5', 'p-4', 'p-3'], nextCursor: 'p-3', hasMore: true });
+      const second = idsOf(await listChangeProposals(ownerSession, { cursor: 'p-3' }, h.ownerDeps));
+      expect(second).toEqual({ ids: ['p-2', 'p-1'], nextCursor: null, hasMore: false });
+      expect([...first.ids, ...second.ids]).toEqual(ids);
+    });
+
+    it('answers a full page of small items', async () => {
+      const h = harness(ownerKeys());
+      ['p-3', 'p-2', 'p-1'].forEach((id, index) => { h.store.seed(sized(id, 200, 50 - index)); });
+      expect(idsOf(await listChangeProposals(ownerSession, { limit: 2 }, h.ownerDeps))).toEqual({ ids: ['p-3', 'p-2'], nextCursor: 'p-2', hasMore: true });
+      expect(idsOf(await listChangeProposals(ownerSession, {}, h.ownerDeps))).toEqual({ ids: ['p-3', 'p-2', 'p-1'], nextCursor: null, hasMore: false });
+    });
+
+    it('answers an item larger than the whole budget alone', async () => {
+      const h = harness(ownerKeys());
+      h.store.seed(sized('p-large', CHANGE_PROPOSAL_LIST_MAX_BYTES + 2, 50));
+      h.store.seed(sized('p-small', 200, 40));
+      expect(idsOf(await listChangeProposals(ownerSession, {}, h.ownerDeps))).toEqual({ ids: ['p-large'], nextCursor: 'p-large', hasMore: true });
+      expect(idsOf(await listChangeProposals(ownerSession, { cursor: 'p-large' }, h.ownerDeps))).toEqual({ ids: ['p-small'], nextCursor: null, hasMore: false });
+    });
   });
 
   it('shows the full owner view with the events', async () => {

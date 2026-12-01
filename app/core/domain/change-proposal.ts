@@ -532,6 +532,8 @@ export type ChangeProposalKeyReceiptPage = z.output<typeof changeProposalKeyRece
 
 const CHANGE_PROPOSAL_PAGE_SIZE = { default: 50, max: 100 } as const;
 
+export const CHANGE_PROPOSAL_LIST_MAX_BYTES = 4 * 1024 * 1024;
+
 export const changeProposalListInputSchema = z.object({
   status: changeProposalListStatusSchema.optional(),
   cursor: changeProposalIdentifierSchema.optional(),

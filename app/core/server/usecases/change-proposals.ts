@@ -1,4 +1,5 @@
 import {
+  CHANGE_PROPOSAL_LIST_MAX_BYTES,
   changeProposalFileMissingNote,
   changeProposalFileUnavailable,
   changeProposalImageMissingNote,
@@ -62,6 +63,7 @@ import type {
   ChangeProposalEventDraft,
   ChangeProposalEventRepository,
   ChangeProposalListQuery,
+  ChangeProposalPage,
   ChangeProposalRepository,
   ChangeProposalTransaction,
   ChangeProposalTransition,
@@ -310,6 +312,22 @@ export const withdrawOwnChangeProposal = async (
   return err(refusedDecision(current, decision.at));
 };
 
+const UTF8 = new TextEncoder();
+
+const listedBytes = (proposal: ChangeProposal): number =>
+  UTF8.encode(JSON.stringify(proposal.input)).length + UTF8.encode(JSON.stringify(proposal.effect)).length;
+
+const withinListBudget = (page: ChangeProposalPage): ChangeProposalPage => {
+  const kept: ChangeProposal[] = [];
+  let total = 0;
+  for (const proposal of page.proposals) {
+    kept.push(proposal);
+    total += listedBytes(proposal);
+    if (total > CHANGE_PROPOSAL_LIST_MAX_BYTES) break;
+  }
+  return kept.length === page.proposals.length ? page : { proposals: kept, nextCursor: kept.at(-1)?.id ?? null };
+};
+
 export const listChangeProposals = async (
   ctx: Ctx,
   input: ChangeProposalListInput,
@@ -320,7 +338,7 @@ export const listChangeProposals = async (
   const now = deps.clock.nowIso();
   const query = changeProposalListQuery(input, now);
   if (!query.ok) return query;
-  const page = await deps.changeProposals.list(tenant.value, query.value);
+  const page = withinListBudget(await deps.changeProposals.list(tenant.value, query.value));
   const { factsOf } = await changeProposalOwnerFacts(tenant.value, page.proposals, deps, now);
   const proposals: ChangeProposalOwnerView[] = page.proposals.map((proposal) => toChangeProposalOwnerView(proposal, factsOf(proposal), now));
   return ok({ proposals, nextCursor: page.nextCursor, hasMore: page.nextCursor !== null });

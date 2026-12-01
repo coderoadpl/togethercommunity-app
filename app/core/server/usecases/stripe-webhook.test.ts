@@ -719,6 +719,7 @@ const couponHarness = (
       ) {
         return false;
       }
+      if (h.orders.some((order) => order.id === input.order.id)) return false;
       h.orders.push({ ...input.order, verificationToken: 'b'.repeat(64) });
       redemptions.push(input.redemption);
       return true;
@@ -2004,7 +2005,7 @@ describe('fulfillStripeWebhook', () => {
     );
   });
 
-  it('keeps recording a forever coupon on a renewal after the coupon was archived', async () => {
+  it('keeps the discount on a forever renewal order after the coupon was archived and records no further use', async () => {
     const h = couponHarness({ price: monthlyPrice('tenant-a'), coupon: { recurringDuration: 'forever' } });
     await fulfillStripeWebhook(tenantA, completedEvent({
       objectId: 'cs-coupon', priceId: 'price-monthly', subscriptionId: 'sub-forever', invoiceId: 'in-forever-1', amountTotalCents: 2900, couponCheckoutSessionId: 'coupon-session-1',
@@ -2014,9 +2015,13 @@ describe('fulfillStripeWebhook', () => {
     const renewal = await fulfillStripeWebhook(tenantA, invoiceEvent({ id: 'evt-forever-2', type: 'invoice.paid', invoiceId: 'in-forever-2', subscriptionId: 'sub-forever' }), h.deps);
 
     expect(renewal).toEqual({ ok: true, value: { processed: true } });
+    const subscription = Array.from(h.subscriptions.values())[0];
     const renewed = h.orders.find((order) => order.providerObjectIds.invoice === 'in-forever-2');
+    expect(h.orders).toHaveLength(2);
     expect(new Set(h.orders.map((order) => order.id)).size).toBe(2);
-    expect(h.redemptions.map((row) => [row.couponId, row.orderId])).toEqual([['coupon-1', h.orders[0]?.id], ['coupon-1', renewed?.id]]);
+    expect(subscription?.couponDiscountCents).toBe(2450);
+    expect(renewed).toMatchObject({ couponId: 'coupon-1', discountCents: 2450 });
+    expect(h.redemptions.map((row) => [row.couponId, row.orderId])).toEqual([['coupon-1', h.orders[0]?.id]]);
   });
 
   it('appends exactly one order when the same invoice.paid event is retried', async () => {

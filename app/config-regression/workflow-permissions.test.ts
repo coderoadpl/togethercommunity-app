@@ -35,6 +35,11 @@ const cases = [
     },
   },
   {
+    file: 'main-watchdog.yml',
+    defaults: {},
+    jobs: { watch: { contents: 'read', actions: 'read', deployments: 'read' } },
+  },
+  {
     file: 'promotion-guard.yml',
     defaults: { contents: 'read' },
     jobs: { 'promotion-guard': { contents: 'read', 'pull-requests': 'write', actions: 'read' } },
@@ -59,6 +64,7 @@ const cases = [
     defaults: { contents: 'read' },
     jobs: {
       build: { contents: 'read' },
+      assemble: { contents: 'read', pages: 'read' },
       publish: { contents: 'read', pages: 'write', 'id-token': 'write' },
     },
   },

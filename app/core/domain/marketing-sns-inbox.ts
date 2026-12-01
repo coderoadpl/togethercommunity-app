@@ -34,6 +34,16 @@ export type VerifiedSesEvent = {
     action: string | null;
   }
 );
+const singleSesDestinationSchema = z.object({ mail: z.object({ destination: z.tuple([z.string().email()]) }) });
+
+export const sesFeedbackRecipient = (event: VerifiedSesEvent): string | undefined => {
+  if (event.recipient !== undefined || event.recipientHmac !== undefined || (event.kind !== 'complaint' && event.kind !== 'bounce')) {
+    return event.recipient;
+  }
+  const destination = singleSesDestinationSchema.safeParse(event.raw);
+  return destination.success ? destination.data.mail.destination[0] : undefined;
+};
+
 export const storedSnsEnvelopeSchema = z.object({ Message: z.string() });
 export const storedSnsSubscriptionSchema = storedSnsEnvelopeSchema.extend({ SubscribeURL: z.string().optional() });
 const canonicalSnsEnvelopeSchema = z.object({
@@ -47,7 +57,8 @@ export const storedCanonicalSnsEnvelopeSchema = z.discriminatedUnion('Type', [
 export const marketingSnsReceiptSchema = marketingSnsInboxSchema.omit({ rawBody: true });
 const payloadSchema = z.object({
   notificationType: z.string().optional(), eventType: z.string().optional(),
-  mail: z.object({ messageId: z.string().min(1), tags: z.record(z.array(z.string())).optional() }),
+  mail: z.object({ messageId: z.string().min(1), tags: z.record(z.array(z.string())).optional(),
+    destination: z.array(z.string().email()).optional().catch(undefined) }),
   delivery: z.object({ timestamp: z.string().datetime(), recipients: z.array(z.string().email()).optional() }).optional(),
   open: z.object({ timestamp: z.string().datetime() }).optional(),
   click: z.object({ timestamp: z.string().datetime(), link: z.string().min(1) }).optional(),
@@ -72,6 +83,7 @@ export const parseMarketingSesEvents = (raw: unknown, topicArn: string): Verifie
   const value = parsed.data;
   const base = { topicArn, messageId: value.mail.messageId, raw, campaignSendId: value.mail.tags?.['together-send-id']?.[0] };
   const type = value.eventType ?? value.notificationType;
+  const destination = value.mail.destination?.length === 1 ? value.mail.destination[0] : undefined;
   if (type === 'Open' && value.open !== undefined) return [{ ...base, kind: 'open', occurredAt: value.open.timestamp }];
   if (type === 'Click' && value.click !== undefined) return [{ ...base, kind: 'click', occurredAt: value.click.timestamp, linkUrl: value.click.link }];
   if (type === 'Delivery' && value.delivery !== undefined) {
@@ -80,11 +92,13 @@ export const parseMarketingSesEvents = (raw: unknown, topicArn: string): Verifie
   }
   if (type === 'Complaint' && value.complaint !== undefined) {
     const complaint = value.complaint;
-    return (complaint.complainedRecipients?.length ? complaint.complainedRecipients : [{}]).map((recipient) => ({ ...base, kind: 'complaint', occurredAt: complaint.timestamp, recipient: recipient.emailAddress }));
+    return (complaint.complainedRecipients?.length ? complaint.complainedRecipients : [{}]).map((recipient) => ({ ...base, kind: 'complaint', occurredAt: complaint.timestamp, recipient: recipient.emailAddress ?? destination }));
   }
   if (type === 'Bounce' && value.bounce !== undefined) {
     const bounce = value.bounce;
-    return bounce.bouncedRecipients.map((recipient) => ({
+    const recipients: typeof bounce.bouncedRecipients = bounce.bouncedRecipients.length === 0
+      && bounce.bounceType === 'Permanent' && destination !== undefined ? [{}] : bounce.bouncedRecipients;
+    return recipients.map((recipient) => ({
       ...base,
       kind: 'bounce',
       occurredAt: bounce.timestamp,
@@ -93,7 +107,7 @@ export const parseMarketingSesEvents = (raw: unknown, topicArn: string): Verifie
       status: recipient.status ?? null,
       diagnosticCode: recipient.diagnosticCode ?? null,
       action: recipient.action ?? null,
-      recipient: recipient.emailAddress,
+      recipient: recipient.emailAddress ?? destination,
     }));
   }
   return [];

@@ -63,6 +63,7 @@ import { tenantDomainFixture, tenantDomainRepositoryStub } from '#core/server/te
 import { inMemoryChangeSettings } from '#core/server/testing/tenant-settings-fake.js';
 import { collectRuntimeRoutes } from '../../../scripts/generate-route-table.mjs';
 import type { AppDeps, MarketingAppDeps } from './composition.js';
+import { makeErasureBackfillFixture } from '#core/server/testing/erasure-backfill-fakes.js';
 import { selectDevEndpoints, selectDomainProvisioner, selectPlatformReset } from './composition.js';
 import { buildApp } from './app.js';
 import { DEEP_HEALTH_CACHE_TTL_MS } from './deep-health-route.js';
@@ -405,6 +406,15 @@ const deps = (input: {
     changeProposalGroups: changeProposalStore.groups,
     changeProposalTransaction: createChangeProposalTransactionFake(emptyCatalogState(), changeProposalStore),
     quarantinedImages: createQuarantinedImagesFake(emptyCatalogState(), changeProposalStore).repository,
+    purchaseSmoke: {
+      hasCheckout: async () => false,
+      recordAppliedEvent: async () => undefined,
+      findRun: async () => null,
+      countSince: async () => 0,
+      create: async () => undefined,
+      result: async () => null,
+    },
+    purchaseSmokeTransaction: { run: async () => { throw new Error('No route in this suite starts a purchase smoke checkout'); } },
     ...changeProposalOwnerViewFakes(emptyCatalogState()),
     ...unusedKeyDownloadRepositories(),
     shopCourseCatalog: {
@@ -706,6 +716,7 @@ const deps = (input: {
     autoInvoiceDispatchSecret: 'test-auto-invoice-dispatch-secret',
     domainCheckSecret: 'test-domain-check-secret',
     operatorSecret: 'test-operator-secret',
+    erasureBackfill: makeErasureBackfillFixture().deps,
     sanitizeStagingSecrets: input.sanitizeStagingSecrets ?? {
       production: false,
       databaseFingerprint: 'staging-fingerprint',
@@ -2048,6 +2059,7 @@ describe('marketing HTTP surfaces', () => {
         vi.spyOn(marketing.campaigns, 'create'),
         vi.spyOn(marketing.campaignSends, 'listPage'),
         vi.spyOn(marketing.campaignSends, 'findById'),
+        vi.spyOn(marketing.campaignSends, 'findForApi'),
         vi.spyOn(marketing.campaignSends, 'claimRecipient'),
         vi.spyOn(marketing.events, 'listByRef'),
         vi.spyOn(marketing.events, 'append'),
@@ -2108,7 +2120,7 @@ describe('marketing HTTP surfaces', () => {
         expect(await response.json()).toMatchObject({ ok: true });
       }
       expect(suppressions).toHaveBeenCalledWith('t-acme', { limit: 50 });
-      expect(sends).toHaveBeenCalledWith('t-acme', { limit: 50 });
+      expect(sends).toHaveBeenCalledWith('t-acme', { limit: 50 }, marketing.hmac);
     },
   );
 
@@ -4046,7 +4058,7 @@ describe('automatic invoice dispatch route', () => {
 describe('smoke tenant reseed route', () => {
   const smokeTenantReseed = (run: SmokeTenantReseedPort['run']) => ({
     reseed: { run },
-    platformAudit: { record: vi.fn(async () => undefined) },
+    platformAudit: { record: vi.fn<NonNullable<AppDeps['smokeTenantReseed']>['platformAudit']['record']>(async () => undefined) },
     environment: 'production',
     ids: { nextId: () => 'audit-1' },
     clock: { nowIso: () => '2026-09-05T12:00:00.000Z' },
@@ -4072,9 +4084,56 @@ describe('smoke tenant reseed route', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       ok: true,
-      data: { tenantId: 'tenant-acme', environment: 'production', durationMs: 0, wiped: [] },
+      data: { tenantId: 'tenant-acme', environment: 'production', durationMs: 0, wiped: [], testPayments: 'not-configured' },
     });
     expect(composed.platformAudit.record).toHaveBeenCalledOnce();
+  });
+
+  it('answers a thrown test payments failure with a bare internal error and keeps its detail out of the audit', async () => {
+    const leaks = [
+      'params: ["9f2c4e1ab0d3"]',
+      'https://checkout.stripe.com/c/pay/cs_test_a1B2c3D4e5',
+      'https://acme.localhost/api/webhooks/stripe/tenant-acme?mode=test',
+      'Stripe request req_7Hq2LmN9xY failed',
+      `key_hash=${'5eab'.repeat(16)}`,
+    ];
+    const base = deps();
+    const composed = {
+      ...smokeTenantReseed(async () => ({ tenantId: 'tenant-acme', wiped: [] })),
+      testPayments: {
+        restrictedKey: 'rk_test_seam',
+        configure: {
+          ...base,
+          payment: {
+            ...base.payment,
+            configureWebhook: async () => ok({ webhookEndpointId: 'we_seam', webhookSecret: 'whsec_seam' }),
+            deleteWebhookEndpoint: async () => ok({ deleted: true as const }),
+          },
+          tenantSecrets: {
+            ...base.tenantSecrets,
+            upsertMany: async () => { throw new Error(`insert into tenant_secrets failed\n${leaks.join('\n')}`); },
+          },
+        },
+      },
+    };
+    const app = buildApp({ ...base, smokeTenantReseed: composed });
+
+    const response = await app.request(API_PATHS.smokeTenantReseed, {
+      method: 'POST',
+      headers: { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' },
+    });
+
+    expect(response.status).toBe(500);
+    const body = await response.text();
+    expect(JSON.parse(body)).toEqual({ ok: false, error: { code: 'internal', message: expect.any(String) } });
+    const audits = JSON.stringify(composed.platformAudit.record.mock.calls);
+    for (const leak of [...leaks, 'tenant_secrets', 'rk_test_seam', 'whsec_seam']) {
+      expect(body).not.toContain(leak);
+      expect(audits).not.toContain(leak);
+    }
+    expect(composed.platformAudit.record.mock.calls.map(([event]) => event)).toEqual([
+      expect.objectContaining({ action: 'reseed-acme', status: 'succeeded', detail: 'test payments pending' }),
+    ]);
   });
 
   it('reports a deployment that composed no reseed', async () => {
@@ -10519,7 +10578,7 @@ describe('impersonation HTTP surface', () => {
     expect(mutations.length).toBeGreaterThan(100);
     for (const route of mutations) {
       const path = route.path.replaceAll(/:[^/]+/g, 'x').replaceAll('*', 'x');
-      const requestHeaders = [API_PATHS.operatorTenantProvision, API_PATHS.operatorOrganizationCreate, API_PATHS.operatorOrganizationLimits].some((operatorPath) => operatorPath === route.path)
+      const requestHeaders = [API_PATHS.operatorTenantProvision, API_PATHS.operatorErasureBackfill, API_PATHS.operatorOrganizationCreate, API_PATHS.operatorOrganizationLimits].some((operatorPath) => operatorPath === route.path)
         ? { ...impersonated, [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' }
         : impersonated;
       const response = await app.request(path, { method: route.method, headers: requestHeaders });
@@ -11238,7 +11297,7 @@ describe('operator provisioning public-surface regression', () => {
     const base = deps();
     const publicApp = new Hono<AppVars>();
     registerPublicRoutes(publicApp, base);
-    for (const route of [API_ROUTES.operatorTenantProvision, API_ROUTES.operatorTenantReadiness]) {
+    for (const route of [API_ROUTES.operatorTenantProvision, API_ROUTES.operatorTenantReadiness, API_ROUTES.operatorErasureBackfill]) {
       expect(publicRouteManifestEntry(route)).toBeUndefined();
       expect(publicApp.routes.some((candidate) => candidate.path === route.path)).toBe(false);
       expect(selfAuthenticatingRouteManifestEntry(route)?.mechanism).toBe('Operator secret');
@@ -11246,6 +11305,10 @@ describe('operator provisioning public-surface regression', () => {
     }
     const app = buildApp(base);
     expect((await app.request(API_PATHS.operatorTenantProvision, { method: 'POST', body: '{}' })).status).toBe(401);
+    expect(selfAuthenticatingRouteManifestEntry(API_ROUTES.operatorErasureBackfill)).toMatchObject({ capability: 'erasure:backfill' });
+    expect(await app.request(API_PATHS.operatorErasureBackfill, { method: 'POST', body: '{}',
+      headers: { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' },
+    })).toHaveProperty('status', 200);
     expect((await app.request(API_PATHS.operatorTenantReadiness.replace(':slug', 'acme'))).status).toBe(401);
   });
 });
@@ -11265,6 +11328,7 @@ it.each([undefined, 'wrong-operator-secret'])('rejects operator authentication b
     ...(secret === undefined ? {} : { [SCHEDULER_OPERATOR_SECRET_HEADER]: secret }),
   };
   expect((await app.request(API_PATHS.operatorTenantProvision, { method: 'POST', headers, body: '{}' })).status).toBe(401);
+  expect((await app.request(API_PATHS.operatorErasureBackfill, { method: 'POST', headers, body: '{}' })).status).toBe(401);
   expect((await app.request(API_PATHS.operatorTenantReadiness.replace(':slug', 'acme'), { headers })).status).toBe(401);
   expect(getAuthenticatedUser).not.toHaveBeenCalled();
   expect(findBySlug).not.toHaveBeenCalled();
@@ -11644,7 +11708,7 @@ it('exposes only public sales-link fields and accepts its slug for checkout', as
   const response = await h.app.request('/api/public/sales-links/bundle', { headers: { host: 'acme.localhost' } });
   const body = envelopeSchema(salesLinkContracts.getPublicSalesLink.output).parse(await response.json());
   if (!body.ok) throw new Error(body.error.message);
-  expect(body.data.salesLink).toEqual({ slug: 'bundle', heading: 'Complete bundle', description: '', validFrom: null, validTo: null });
+  expect(body.data.salesLink).toEqual({ slug: 'bundle', heading: 'Complete bundle', description: '', validFrom: null, validTo: null, variantGroup: null, variantLabel: null, coverUrl: null });
   expect(response.headers.has('etag')).toBe(false);
   expect(response.headers.get('cache-control')).toBe('no-store');
   const raw = await h.app.request('/api/public/sales-links/bundle', { headers: { host: 'acme.localhost' } });
@@ -11668,21 +11732,47 @@ it('revalidates listed sales links by revision and validity boundaries before re
   now = link.validFrom;
   const first = await requestPublicOffer(h.app, { ...headers, 'if-none-match': before.headers.get('etag') ?? '' });
   expect(first.status).toBe(200);
-  expect((await first.json()).data.salesLinks).toHaveLength(1);
+  expect((await first.json()).data.salesLinks).toMatchObject([{ slug: link.slug, variantGroup: null, variantLabel: null, coverUrl: null, soldOut: false, available: null }]);
   const etag = first.headers.get('etag') ?? '';
   const reads = findByIds.mock.calls.length;
   const second = await requestPublicOffer(h.app, { ...headers, 'if-none-match': etag });
   expect(second.status).toBe(304);
   expect(findByIds).toHaveBeenCalledTimes(reads);
   expect(findBySlug).not.toHaveBeenCalled();
-  link = { ...link, revision: 2, heading: 'Updated bundle' };
+  const presentation = { variantGroup: 'volumes', variantLabel: 'Volume 1', coverUrl: '/api/public/assets/product-cover/volume-1.png' };
+  link = { ...link, ...presentation, revision: 2, heading: 'Updated bundle' };
   const changed = await requestPublicOffer(h.app, { ...headers, 'if-none-match': etag });
   expect(changed.status).toBe(200);
-  expect((await changed.json()).data.salesLinks[0].heading).toBe('Updated bundle');
+  expect((await changed.json()).data.salesLinks).toMatchObject([{ slug: link.slug, heading: 'Updated bundle', ...presentation }]);
+  const offer = await h.app.request(`/api/public/sales-links/${link.slug}`, { headers });
+  expect(offer.status).toBe(200);
+  expect(await offer.json()).toMatchObject({ data: { salesLink: presentation } });
   now = link.validTo;
   const expired = await requestPublicOffer(h.app, { ...headers, 'if-none-match': changed.headers.get('etag') ?? '' });
   expect(expired.status).toBe(200);
   expect((await expired.json()).data.salesLinks).toEqual([]);
+});
+
+it('changes the offer ETag when stock of a listed link product sold only through links changes', async () => {
+  const h = simulatedBundleApp();
+  const print = h.products.find((item) => item.id === 'print');
+  if (print === undefined) throw new Error('Missing bundle product');
+  print.salesChannel = 'sales_links_only';
+  const stock = createStockRepositoryFake();
+  stock.track(acme.id, 'print', 2);
+  h.base.stock = stock.repository;
+  const link = { ...h.link, listed: true };
+  h.base.salesLinkManagement = { salesLinks: { ...h.salesLinks, list: async () => [link] }, products: h.base.products, prices: h.base.prices, tenants: h.base.tenants, clock: h.base.clock, ids: h.base.ids, stock: stock.repository };
+  const headers = { host: 'acme.localhost' };
+  const first = await requestPublicOffer(h.app, headers);
+  expect(first.status).toBe(200);
+  expect((await first.json()).data.salesLinks).toMatchObject([{ slug: link.slug, soldOut: false, available: 2 }]);
+  const now = h.base.clock.nowIso();
+  await stock.repository.reserve(acme.id, { checkoutSnapshotId: 'snapshot-1', items: [{ productId: 'print', quantity: 2 }], expiresAt: new Date(Date.parse(now) + 35 * 60_000).toISOString(), now });
+  const changed = await requestPublicOffer(h.app, { ...headers, 'if-none-match': first.headers.get('etag') ?? '' });
+  expect(changed.status).toBe(200);
+  expect(changed.headers.get('etag')).not.toBe(first.headers.get('etag'));
+  expect((await changed.json()).data.salesLinks).toMatchObject([{ slug: link.slug, soldOut: true, available: 0 }]);
 });
 
 it('uses current bundle price amounts, currencies and identifiers for coupon previews and simulated orders', async () => {

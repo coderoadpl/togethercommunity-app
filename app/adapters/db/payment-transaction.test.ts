@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ok } from '#core/domain/index.js';
 
+import { createEnrollmentTransactionPort } from './email-outbox.js';
 import { createPaymentTransactionPort } from './payment-transaction.js';
 import * as schema from './schema.js';
 
@@ -45,6 +46,18 @@ const expectedChain = JSON.stringify([
     routine: 'ProcessInterrupts',
   },
 ]);
+
+it.each(['payment', 'enrollment'] as const)('takes the tenant erasure lock before the %s operation', async (kind) => {
+  const { db, port, tx } = setup();
+  const transaction = kind === 'payment' ? port : createEnrollmentTransactionPort(db);
+  const execute = vi.spyOn(tx, 'execute').mockResolvedValue({ command: 'SELECT', rowCount: 1, oid: 0, rows: [], fields: [] });
+  const operation = vi.fn(async () => {
+    expect(execute).toHaveBeenCalledOnce();
+    return ok(undefined);
+  });
+  expect(await transaction.run(operation, 'workspace-a')).toEqual(ok(undefined));
+  expect(operation).toHaveBeenCalledOnce();
+});
 
 describe('payment transaction error handling', () => {
   it('awaits a rejected enrollment operation and preserves its Postgres cause without an unhandled rejection', async () => {

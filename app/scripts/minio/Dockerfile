@@ -18,12 +18,12 @@ RUN apt-get update \
     esac \
     && mkdir -p /downloads /out \
     && cd /downloads \
-    && curl --fail --location --silent --show-error --output "minio.${MINIO_RELEASE}" "https://github.com/minio/minio/releases/download/${MINIO_RELEASE}/minio.linux-${TARGETARCH}.${MINIO_RELEASE}" \
-    && curl --fail --location --silent --show-error --output "minio.${MINIO_RELEASE}.sha256sum" "https://github.com/minio/minio/releases/download/${MINIO_RELEASE}/minio.linux-${TARGETARCH}.${MINIO_RELEASE}.sha256sum" \
+    && curl --fail --location --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --connect-timeout 20 --speed-limit 1024 --speed-time 30 --output "minio.${MINIO_RELEASE}" "https://github.com/minio/minio/releases/download/${MINIO_RELEASE}/minio.linux-${TARGETARCH}.${MINIO_RELEASE}" \
+    && curl --fail --location --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --connect-timeout 20 --speed-limit 1024 --speed-time 30 --output "minio.${MINIO_RELEASE}.sha256sum" "https://github.com/minio/minio/releases/download/${MINIO_RELEASE}/minio.linux-${TARGETARCH}.${MINIO_RELEASE}.sha256sum" \
     && test "$(awk '{ print $1 }' "minio.${MINIO_RELEASE}.sha256sum")" = "${MINIO_SHA256}" \
     && sha256sum --check "minio.${MINIO_RELEASE}.sha256sum" \
-    && curl --fail --location --silent --show-error --output "mc.${MINIO_CLIENT_RELEASE}" "https://github.com/minio/mc/releases/download/${MINIO_CLIENT_RELEASE}/mc.linux-${TARGETARCH}.${MINIO_CLIENT_RELEASE}" \
-    && curl --fail --location --silent --show-error --output "mc.${MINIO_CLIENT_RELEASE}.sha256sum" "https://github.com/minio/mc/releases/download/${MINIO_CLIENT_RELEASE}/mc.linux-${TARGETARCH}.${MINIO_CLIENT_RELEASE}.sha256sum" \
+    && curl --fail --location --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --connect-timeout 20 --speed-limit 1024 --speed-time 30 --output "mc.${MINIO_CLIENT_RELEASE}" "https://github.com/minio/mc/releases/download/${MINIO_CLIENT_RELEASE}/mc.linux-${TARGETARCH}.${MINIO_CLIENT_RELEASE}" \
+    && curl --fail --location --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --connect-timeout 20 --speed-limit 1024 --speed-time 30 --output "mc.${MINIO_CLIENT_RELEASE}.sha256sum" "https://github.com/minio/mc/releases/download/${MINIO_CLIENT_RELEASE}/mc.linux-${TARGETARCH}.${MINIO_CLIENT_RELEASE}.sha256sum" \
     && test "$(awk '{ print $1 }' "mc.${MINIO_CLIENT_RELEASE}.sha256sum")" = "${MINIO_CLIENT_SHA256}" \
     && sha256sum --check "mc.${MINIO_CLIENT_RELEASE}.sha256sum" \
     && install --mode=0755 "minio.${MINIO_RELEASE}" /out/minio \

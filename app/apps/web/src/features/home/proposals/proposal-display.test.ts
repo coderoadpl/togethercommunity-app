@@ -92,6 +92,24 @@ describe('proposal display', () => {
       .toMatchObject({ after: { kind: 'text', text: 'https://images.example.org/a.png' } });
   });
 
+  it('shows sales-link variant fields and treats its cover as an existing public URL', () => {
+    const coverUrl = `/api/public/assets/product-cover/${'b'.repeat(64)}.png`;
+    const proposal = {
+      id: 'proposal-1', operation: 'sales-link.update' as const, input: { coverUrl }, effect: {
+        variantGroup: { before: null, after: 'volumes' },
+        variantLabel: { before: null, after: 'Volume 1' },
+        coverUrl: { before: null, after: coverUrl },
+      },
+    };
+
+    expect(proposalRows(proposal, undefined, proposal.id)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ field: 'variantGroup', after: expect.objectContaining({ text: 'volumes' }) }),
+      expect.objectContaining({ field: 'variantLabel', after: expect.objectContaining({ text: 'Volume 1' }) }),
+      expect.objectContaining({ field: 'coverUrl', after: { kind: 'image', path: coverUrl, awaitingApproval: null } }),
+    ]));
+    expect(proposedImagePaths([proposal])).toEqual([]);
+  });
+
   it('shows a content-addressed image of a kind this version does not know as not available, in any field', () => {
     const later = `/api/public/assets/lesson-image/${'a'.repeat(64)}.png`;
     const known = `/api/public/assets/product-cover/${'b'.repeat(64)}.png`;

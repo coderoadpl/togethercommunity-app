@@ -842,7 +842,17 @@ registerSalesLinkCommands(program, cliCtx);
 registerReportCommands(program, cliCtx);
 registerTeamCommands(program, cliCtx);
 registerOrganizationCommands(program, cliCtx);
-registerOperatorCommands(program, cliCtx);
+registerOperatorCommands(program, cliCtx, () => {
+  const globals = parsedInput(globalOptionsSchema.omit({ tenant: true }), rawGlobalOptions(), 'Invalid global CLI options');
+  if (!globals.ok) return globals;
+  const env = parsedInput(cliEnvSchema.omit({ TOGETHER_CLI_TENANT: true }), process.env, 'Invalid CLI environment');
+  if (!env.ok) return env;
+  const { apiUrl } = resolveCliConfig({
+    config: loadConfig(), cwd: process.cwd(), env: env.value,
+    ...(globals.value.apiUrl === undefined ? {} : { apiUrl: globals.value.apiUrl }),
+  });
+  return ok({ api: createApiClient({ baseUrl: apiUrl }), json: globals.value.json });
+});
 (await import('./shop-manifest/commands.js')).registerShopManifestCommands(program, cliCtx);
 registerShopKeyCommands(program, cliCtx);
 
@@ -4248,26 +4258,35 @@ const scopeNotes = (scopes: readonly string[]): string[] => [
   ...(scopes.includes('shop:coupons:write') ? [`note: ${SHOP_COUPONS_WRITE_DISCLOSURE}`] : []),
 ];
 
-const shopManagementKeyCreateOptionsSchema = z.object({
-  scope: z.array(shopManagementScopeSchema).min(1),
-  expiresAt: z.string().datetime(),
-  mode: shopManagementKeyModeSchema.optional(),
-});
+const shopManagementKeyCreateOptionsSchema = z.union([
+  z.object({
+    scope: z.array(shopManagementScopeSchema).min(1),
+    expiresAt: z.string().datetime(),
+    mode: shopManagementKeyModeSchema.optional(),
+  }).strict(),
+  z.object({
+    purpose: z.literal('purchase-smoke'),
+    expiresAt: z.string().datetime(),
+  }).strict(),
+]);
 
 shopManagementKey
   .command('create <name...>')
   .description('Create a shop management key; the secret is shown once')
-  .option('--scope <scope...>', `Shop scopes (required): shop:catalog:read, shop:catalog:write, shop:orders:read, shop:fulfilment:write, shop:settings:read, shop:settings:write, shop:integrations:read, shop:integrations:write, shop:courses:read, shop:courses:write, shop:coupons:read, shop:coupons:write. ${SHOP_COURSES_READ_DISCLOSURE} ${SHOP_COURSES_WRITE_DISCLOSURE} ${SHOP_COUPONS_READ_DISCLOSURE} ${SHOP_COUPONS_WRITE_DISCLOSURE}`)
+  .option('--scope <scope...>', `Shop scopes (required unless --purpose purchase-smoke is set): shop:catalog:read, shop:catalog:write, shop:orders:read, shop:fulfilment:write, shop:settings:read, shop:settings:write, shop:integrations:read, shop:integrations:write, shop:courses:read, shop:courses:write, shop:coupons:read, shop:coupons:write. ${SHOP_COURSES_READ_DISCLOSURE} ${SHOP_COURSES_WRITE_DISCLOSURE} ${SHOP_COUPONS_READ_DISCLOSURE} ${SHOP_COUPONS_WRITE_DISCLOSURE}`)
   .option('--expires-at <iso>', 'ISO datetime when the key expires (required), at most 30 days ahead (7 days is the suggested lifetime)')
   .option('--mode <mode>', 'direct (default): writes change live state; propose: writes become change proposals the owner decides on')
+  .option('--purpose <purpose>', 'purchase-smoke: a key for the purchase smoke of the synthetic workspace only; takes no --scope or --mode')
   .action(
     withInput(z.tuple([z.array(z.string().min(1)).min(1), shopManagementKeyCreateOptionsSchema]), async (ctx, [nameWords, options]) => {
-      const created = await ctx.api.createShopManagementKey({
-        name: nameWords.join(' '),
-        scopes: options.scope,
-        expiresAt: options.expiresAt,
-        ...(options.mode === undefined ? {} : { mode: options.mode }),
-      });
+      const created = await ctx.api.createShopManagementKey('purpose' in options
+        ? { name: nameWords.join(' '), scopes: [], purpose: options.purpose, expiresAt: options.expiresAt }
+        : {
+          name: nameWords.join(' '),
+          scopes: options.scope,
+          expiresAt: options.expiresAt,
+          ...(options.mode === undefined ? {} : { mode: options.mode }),
+        });
       emit(
         created,
         ctx.json,
@@ -4927,7 +4946,7 @@ campaign.command('schedule')
       (data) => `scheduled campaign ${data.campaign.id} for ${data.campaign.sendAt ?? options.sendAt}`);
   }));
 
-campaign.command('sends').option('--contact <id>', 'Filter by contact').option('--campaign <id>', 'Filter by campaign')
+campaign.command('sends').option('--contact <id>', 'Use contact history (masked rows use a placeholder recipient)').option('--campaign <id>', 'Filter by campaign')
   .action(withInput(z.tuple([z.object({ contact: z.string().optional(), campaign: z.string().optional() })]), async (ctx, [options]) => {
     emit(await ctx.api.listEmailSends({ kind: 'marketing', ...(options.contact === undefined ? {} : { contactId: options.contact }), ...(options.campaign === undefined ? {} : { campaignId: options.campaign }) }), ctx.json, (data) => data.sends.map((send) => `${send.id}\t${send.recipient}\t${send.status}\t${send.skipReason ?? ''}`).join('\n'));
   }));
@@ -5078,10 +5097,11 @@ try {
 } catch (error) {
   if (error instanceof CommanderError) {
     if (error.exitCode !== 0) {
-      emit(err(validation(error.message.replace(/^error:\s*/i, ''))), wantsJson, () => '');
+      const message = error.code === 'commander.unknownOption' ? 'Unknown option' : error.message.replace(/^error:\s*/i, '');
+      emit(err(validation(message)), wantsJson, () => '', 'line');
     }
   } else if (error instanceof Error && error.message.startsWith('together:')) {
-    emit(err(internal(error.message)), wantsJson, () => '');
+    emit(err(internal(error.message)), wantsJson, () => '', 'line');
   } else {
     throw error;
   }

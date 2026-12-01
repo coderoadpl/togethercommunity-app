@@ -1781,6 +1781,40 @@ describe('ProposalsPanel course proposals', () => {
     },
   );
 
+  const otherLessonTarget = { target: { kind: 'lesson' as const, id: 'lesson-studio-other' } };
+  const twoContentItems = (first: Partial<ChangeProposalOwnerView>, second: Partial<ChangeProposalOwnerView>): ChangeProposalOwnerView[] =>
+    contentItem.flatMap((item) => [
+      { ...item, ...first },
+      { ...item, ...second, id: 'proposal-clay-content-second', groupPosition: 3, createdAt: '2026-11-30T15:00:03.000Z' },
+    ]);
+
+  it.each([
+    ['en', 'one readable and one unreadable content change', en.changeProposals, twoContentItems({}, otherLessonTarget)],
+    ['pl', 'one readable and one unreadable content change', pl.changeProposals, twoContentItems({}, otherLessonTarget)],
+    ['en', 'only unreadable content changes', en.changeProposals, twoContentItems(otherLessonTarget, { effect: { name: { before: 'Clay', after: 'Glaze' } } })],
+    ['pl', 'only unreadable content changes', pl.changeProposals, twoContentItems(otherLessonTarget, { effect: { name: { before: 'Clay', after: 'Glaze' } } })],
+  ] as const)('offers to approve a group holding %2$s as a whole, led by the sentence that its effect is not shown (%1$s)', async (language, _label, words, items) => {
+    const groupId = items[0]?.groupId ?? '';
+    usePending(items, { ...structureChangeProposalGroup, id: groupId, items: items.map((item) => ({ ...item, events: [] })) });
+    languagePreference.save(language);
+
+    renderPanel('owner', {}, true);
+
+    const group = await screen.findByTestId(`proposal-group-card-${groupId}`);
+    await within(group).findByTestId('proposal-group-item-proposal-clay-content-second');
+    const approve = within(group).getByTestId('proposal-group-approve');
+    expect(approve).toBeEnabled();
+    expect(approve).toHaveAccessibleName(words.approveGroup({ count: 2 }));
+    await userEvent.click(approve);
+    const dialog = await screen.findByTestId('proposal-approve-dialog');
+    expect(within(dialog).getByText(words.approveGroupUnreadable({ count: 2 }))).toBeInTheDocument();
+    expect(within(dialog).queryByText(words.approveGroupBody({ count: 2 }))).toBeNull();
+    expect(within(dialog).queryByText(words.approveGroupCourseRenameUnreadable({ count: 2 }))).toBeNull();
+    expect(within(dialog).getByTestId('proposal-approve-confirm')).toBeEnabled();
+    expect(within(dialog).getByTestId('proposal-approve-confirm')).toHaveAccessibleName(words.approveConfirm);
+    languagePreference.save('en');
+  });
+
   it.each([['en', en.changeProposals], ['pl', pl.changeProposals]] as const)(
     'claims no public page for a rename recorded on a public course that is archived now, and says approving changes nothing (%s)',
     async (language, words) => {

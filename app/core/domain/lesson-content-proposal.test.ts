@@ -174,6 +174,15 @@ describe('proposedLessonBlock', () => {
     expect(proposedLessonBlock({ type: 'html', html: '<p>a</p>' })).toEqual({ type: 'html', html: '<p>a</p>' });
   });
 
+  it('reads the scheme of an embed address from the parsed address, so an upper-case scheme is accepted and stored as https', () => {
+    expect(proposedEntryProblem(embed('HTTPS://youtu.be/dQw4w9WgXcQ'))).toBeNull();
+    expect(proposedEntryProblem(embed('Http://vimeo.com/123456'))).toBeNull();
+    expect(proposedLessonBlock({ type: 'embed', embedUrl: 'HTTPS://youtu.be/dQw4w9WgXcQ' }))
+      .toEqual({ type: 'embed', embedUrl: 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ' });
+    expect(proposedLessonBlock({ type: 'embed', embedUrl: 'Http://vimeo.com/123456' }))
+      .toEqual({ type: 'embed', embedUrl: 'https://player.vimeo.com/video/123456' });
+  });
+
   it('gives no block for an embed address that is not supported', () => {
     expect(proposedLessonBlock({ type: 'embed', embedUrl: 'https://acme.example/video' })).toBeNull();
   });

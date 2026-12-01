@@ -598,8 +598,8 @@ with its error code and message) apply nothing and exit `6`, the conflict exit
 code, as does approving a proposal that is no longer pending.
 Proposals that depend on each other go into a
 [group](change-proposals.md#groups) the owner decides as one unit. The key runs
-`shop proposals group create --title <title>`, then any proposing command with
-`--group <id>`, and reads or withdraws the group with
+`shop proposals group create --title <title>`, then any proposing command
+except `shop coupons create` with `--group <id>`, and reads or withdraws the group with
 `shop proposals group show|withdraw <id>`. An id argument or JSON field of a
 later item names what an earlier item of the same group creates as
 `$proposal:<proposal id>` (the text receipt of a grouped item, and the item

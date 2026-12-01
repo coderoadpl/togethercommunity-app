@@ -282,13 +282,14 @@ A propose-mode key can also put proposals that depend on each other in a
 group the owner approves as one unit: it creates the group
 (`POST /api/m2m/shop/proposals/groups`, CLI `shop proposals group create`)
 and sends each proposal with the header `x-proposal-group: <group id>` (CLI
-`--group <id>` on every proposing command). Only the key that created a group
+`--group <id>` on every proposing command except `shop coupons create`). Only the key that created a group
 can add to it, read it or withdraw it; for any other key the group answers
 `404`. A direct-mode key's writes that its scopes allow ignore the header and
 stay live; the nine [course write routes](#course-write-routes) refuse a
 direct-mode key whatever the header. The coupon create route refuses a
-direct-mode key whatever the header too, and refuses any coupon proposal that
-names a group with `409`.
+direct-mode key whatever the header too. It answers `409` to an authorised
+coupon proposal with a valid input and a well-formed group header; a malformed
+header or input answers `400` first.
 
 A receipt carries the validated input stored for the proposal, the target id
 and the status, and after
@@ -1071,11 +1072,13 @@ bounded in bytes exactly as the [course structure
 lists](#course-structure-routes): by creation instant, ties by id, `limit` 1
 to 100 (50 by default), `cursor` from the previous page's `nextCursor`. A
 cursor is a seek position, not signed, bound to the coupon list, the workspace
-and the `status` filter: a malformed cursor, or one of another list, workspace
-or `status`, answers `400` "Invalid coupons cursor: it is malformed or belongs
-to another list, workspace or status filter", and a changed position only
-moves where the page starts within that list. An unknown query parameter or a `limit` outside
-its range answers `400` "Invalid coupons list query", and an id longer than
+and the `status` filter. A cursor that passes the query check but cannot be
+decoded, or one of another list, workspace or `status`, answers `400` "Invalid
+coupons cursor: it is malformed or belongs to another list, workspace or
+status filter", and a changed position only moves where the page starts within
+that list. An unknown query parameter, a `limit` outside its range, and an
+empty cursor or one longer than 4,096 characters answer `400` "Invalid coupons
+list query", and an id longer than
 200 characters or malformed answers `400` "Invalid coupon id". A well-formed
 id of another workspace answers the same `404` "Coupon not found" as an id
 that does not exist. A stored coupon the answer cannot hold answers `500
@@ -2647,8 +2650,8 @@ release before this one included, reads them this way.
 A retreat from the coupon proposals to `1bcd3dfd`, the release before them,
 needs no data step. Migration `0181_shop_coupons_scopes` is not rolled back:
 the checks it widens and adds stay, so `1bcd3dfd` reports
-`schemaFingerprintMatch: false` and the health monitor alerts once as the note
-above describes. The migration takes an `ACCESS EXCLUSIVE` lock on
+`schemaFingerprintMatch: false`; the health monitor reports the mismatch and
+pages as the note above describes. The migration takes an `ACCESS EXCLUSIVE` lock on
 `shop_management_keys` and on `change_proposals` until the migration
 transaction commits, so key authentication and every proposal read and write
 wait for it, the validation scans included; it waits at most 5 seconds for a
@@ -2661,11 +2664,12 @@ its other scopes grant, and refuses a coupon scope at key creation; that it
 reads a pending `coupon.create` as pending, knows neither the operation nor
 the `coupon` target kind and finds such a proposal not applicable, with the
 unknown-operation note; that the owner can reject it and its key withdraw
-it; that the outcome step of its approval closes such a proposal as stale
-with that note, reaches nothing in its transaction scope and writes no
-coupon; and that its key revocation hands the repository one revocation with a
-`revoked` event and one withdrawal for a key holding the coupon scopes,
-answering the scopes as stored. The
+it, each through a decision step that returns the supplied transition; that
+the outcome step of its approval returns `stale` with that note, reaches
+nothing in its transaction scope and stores no coupon; and that its key
+revocation passes a recording repository one revocation with a `revoked` event
+and one withdrawal request for a key holding the coupon scopes, answering the
+scopes as stored, with no SQL run. The
 approval use-case around that outcome step, the proposal list and the owner
 view of that build are not copied, and the repository statements behind the
 revocation are not run ([Rolling back](change-proposals.md#rolling-back) lists

@@ -1274,7 +1274,7 @@ export const registerShopKeyCommands = (
     .action(run(z.tuple([idSchema, keyOnlySchema]), (client, [id]) => client.withdrawProposal(id), (data) => `withdrawn:\n${receiptLines(data.proposal)}`));
 
   const groups = proposals.command('group').description('Groups of proposals the owner approves or rejects as one unit, applied completely or not at all');
-  keyed(groups.command('create').description('Create an open group; add proposals to it with --group <id> on any proposing command')
+  keyed(groups.command('create').description('Create an open group; add proposals to it with --group <id> on each proposing command except shop coupons create')
     .requiredOption('--title <title>', 'what the group does, shown to the owner (at most 500 characters)'))
     .action(run(z.tuple([keyOnlySchema.extend({ title: z.string() })]), (client, [options]) => {
       const input = contractInput(changeProposalGroupCreateInputSchema, { title: options.title }, 'Invalid change proposal group');

@@ -32,7 +32,15 @@ describe('the lesson content review', () => {
     ));
     expect(kinds(review)).toEqual(['content-replaced', 'content-kept', 'content-html-source', 'content-external', 'content-reach-members', ...TAIL]);
     expect(review?.entries).toEqual([
-      { kept: false, block: { kind: 'html', lines: ['<h2>Clay</h2>', HTML.split('\n')[1]], hrefs: [{ address: 'https://acme.example/a?x=1&y="2"', site: 'acme.example', writtenHost: null }] } },
+      {
+        kept: false,
+        block: {
+          kind: 'html',
+          lines: ['<h2>Clay</h2>', HTML.split('\n')[1]],
+          text: [[{ kind: 'text', text: 'Clay' }], [{ kind: 'text', text: 'Read the notes' }, { kind: 'address', number: 1 }, { kind: 'text', text: '.' }]],
+          hrefs: [{ address: 'https://acme.example/a?x=1&y="2"', site: 'acme.example', writtenHost: null }],
+        },
+      },
       { kept: true, position: 1, kind: 'video', detail: 'acme/clay.mp4' },
       { kept: false, block: { kind: 'link', address: { address: 'https://acme.example/kiln', site: 'acme.example', writtenHost: null }, description: 'Kiln' } },
     ]);
@@ -77,8 +85,16 @@ describe('the lesson content review', () => {
   it('shows hidden characters of new source and of kept details as visible text', () => {
     const review = lessonContentReview(item([{ type: 'html', html: '<p>a\u202eb</p>' }, { kept: 0 }], [{ type: 'html', html: '<p>a\u202eb</p>' }, { type: 'video', storageKey: 'k\u200b' }], [{ type: 'video', storageKey: 'k\u200b' }]));
     expect(review?.entries).toEqual([
-      { kept: false, block: { kind: 'html', lines: ['<p>a[U+202E]b</p>'], hrefs: [] } },
+      { kept: false, block: { kind: 'html', lines: ['<p>a[U+202E]b</p>'], text: null, hrefs: [] } },
       { kept: true, position: 1, kind: 'video', detail: 'k[U+200B]' },
+    ]);
+  });
+
+  it('gives no text view for a stored source the current check refuses, and still lists its addresses', () => {
+    const html = '<p><a href="http://acme.example/kiln">Kiln</a></p>';
+    const review = lessonContentReview(item([{ type: 'html', html }], [{ type: 'html', html }]));
+    expect(review?.entries).toEqual([
+      { kept: false, block: { kind: 'html', lines: [html], text: null, hrefs: [{ address: 'http://acme.example/kiln', site: 'acme.example', writtenHost: null }] } },
     ]);
   });
 

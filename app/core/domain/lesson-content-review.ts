@@ -9,6 +9,7 @@ import {
   sameLessonContents,
   storedLessonContentsSchema,
 } from './lesson-content-proposal.js';
+import { lessonHtmlText, type LessonHtmlTextLine } from './lesson-html-text.js';
 import { visibleUntrustedText } from './visible-text.js';
 
 export type LessonContentSentence =
@@ -35,7 +36,7 @@ export interface StoredLessonBlockView {
 }
 
 export type NewLessonBlockView =
-  | { kind: 'html'; lines: string[]; hrefs: CourseSalesAddress[] }
+  | { kind: 'html'; lines: string[]; text: LessonHtmlTextLine[] | null; hrefs: CourseSalesAddress[] }
   | { kind: 'link'; address: CourseSalesAddress; description: string | null }
   | { kind: 'embed'; address: CourseSalesAddress; collapsed: boolean };
 
@@ -61,6 +62,13 @@ const hrefsOf = (html: string): CourseSalesAddress[] =>
   [...html.matchAll(ANCHOR)].map((match) =>
     shownAddress((match[1] ?? '').replaceAll('&quot;', '"').replaceAll('&nbsp;', ' ').replaceAll('&amp;', '&')));
 
+const htmlBlockView = (html: string): NewLessonBlockView => {
+  const lines = html.split('\n').map(visibleUntrustedText);
+  const view = lessonHtmlText(html);
+  if (!view.available) return { kind: 'html', lines, text: null, hrefs: hrefsOf(html) };
+  return { kind: 'html', lines, text: view.lines, hrefs: view.addresses.map(shownAddress) };
+};
+
 const text = (value: unknown): string | null => (typeof value === 'string' ? visibleUntrustedText(value) : null);
 
 const DETAIL_FIELD: Readonly<Record<LessonBlockKind, readonly string[]>> = {
@@ -83,7 +91,7 @@ const storedBlockView = (block: Record<string, unknown> | undefined, index: numb
 
 const newBlockView = (block: Record<string, unknown>): NewLessonBlockView | null => {
   if (block['type'] === 'html' && typeof block['html'] === 'string') {
-    return { kind: 'html', lines: block['html'].split('\n').map(visibleUntrustedText), hrefs: hrefsOf(block['html']) };
+    return htmlBlockView(block['html']);
   }
   if (block['type'] === 'link' && typeof block['url'] === 'string') {
     return { kind: 'link', address: shownAddress(block['url']), description: text(block['description']) };

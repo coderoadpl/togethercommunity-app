@@ -87,6 +87,7 @@ describe('change proposal operations', () => {
       'course.restore',
       'lesson.create',
       'lesson.update',
+      'lesson.update-content',
       'module.update',
       'coupon.create',
       'coupon.archive',

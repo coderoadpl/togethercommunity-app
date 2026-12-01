@@ -1,6 +1,6 @@
 // Literal copies without `export` and comments from build d7ef083f, the release before lesson content proposals: the registry declarations
 // changeProposalNotApplicableNote uses, decideSingleProposal, applyLockedProposal and labelRequest; they must never follow the live code.
-// The reader, changeProposalExpired and the helpers imported below are this branch's, which carries them unchanged from d7ef083f.
+// The reader, changeProposalExpired and the helpers imported below are this branch's, which carries the reader and changeProposalExpired unchanged from d7ef083f.
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 

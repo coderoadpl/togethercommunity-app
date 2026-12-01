@@ -388,7 +388,7 @@ const PLAIN_KEY = /^\w+$/u;
 
 const literalKey = (key: string): string => (PLAIN_KEY.test(key) ? key : literalText(key));
 
-type UnreadableKind = 'structure' | 'rename' | 'coupon';
+type UnreadableKind = 'structure' | 'rename' | 'coupon' | 'coupon-archive';
 
 const StoredFields = ({ effect, kind }: { effect: ChangeProposalOwnerView['effect']; kind: UnreadableKind }) => {
   const t = useTranslations().changeProposals;
@@ -397,6 +397,7 @@ const StoredFields = ({ effect, kind }: { effect: ChangeProposalOwnerView['effec
     structure: { some: t.courseStructureUnreadable, none: t.courseStructureUnreadableEmpty },
     rename: { some: t.courseRenameUnreadable, none: t.courseRenameUnreadableEmpty },
     coupon: { some: t.couponUnreadable, none: t.couponUnreadableEmpty },
+    'coupon-archive': { some: t.couponArchiveUnreadable, none: t.couponArchiveUnreadableEmpty },
   }[kind];
   if (stored.length === 0) {
     return <FinePrint component="p" data-testid="proposal-structure-unreadable">{note.none}</FinePrint>;
@@ -480,12 +481,12 @@ export const ProposalFieldRows = ({
   if (unreadable || isCourseRename(proposal)) {
     return <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows"><StoredFields effect={proposal.effect} kind={unreadable ? 'structure' : 'rename'} /></Stack>;
   }
-  if (proposal.operation === 'coupon.create') {
+  if (proposal.operation === 'coupon.create' || proposal.operation === 'coupon.archive') {
     const coupon = couponSentencesOf(proposal);
     return (
       <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows">
         {coupon === null
-          ? <StoredFields effect={proposal.effect} kind="coupon" />
+          ? <StoredFields effect={proposal.effect} kind={proposal.operation === 'coupon.create' ? 'coupon' : 'coupon-archive'} />
           : <CouponRows sentences={coupon} labelComponent={labelComponent} pending={pendingProposalId !== null} />}
       </Stack>
     );

@@ -261,13 +261,13 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
         closing: false,
       };
   }
-  if (operation === 'coupon.create') {
+  if (operation === 'coupon.create' || operation === 'coupon.archive') {
     const sentences = couponSentencesOf(proposal);
     return sentences === null
       ? fallback
       : { text: t.approveCourseStructure, list: <CouponSentenceList sentences={sentences} testIdPrefix="proposal-approve-coupon" />, names: 'every-row', closing: false };
   }
-  if (operation === 'course.archive' || operation === 'course.restore' || operation === 'coupon.archive') return fallback;
+  if (operation === 'course.archive' || operation === 'course.restore') return fallback;
   const name = targetName(proposalTarget(proposal));
   if (name === null) return fallback;
   const named = (build: (target: string) => string, names: Coverage): ApprovalSentence =>

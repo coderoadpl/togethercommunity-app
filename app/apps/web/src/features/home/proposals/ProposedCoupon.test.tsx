@@ -1,17 +1,22 @@
 import { screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import type { ChangeProposalOwnerView } from '#core/domain/index.js';
+import { visibleUntrustedText, type ChangeProposalOwnerView } from '#core/domain/index.js';
 
 import { en } from '../../../i18n/en.js';
 import { LanguageProvider } from '../../../i18n/index.js';
 import { pl } from '../../../i18n/pl.js';
 import {
   amountCouponProposal,
+  appliedArchiveProposal,
   goneProductCouponProposal,
   offMinuteCouponProposal,
+  oneTimeArchiveProposal,
   percentCouponProposal,
+  staleArchiveProposal,
+  subscriptionArchiveProposal,
   subscriptionCouponProposal,
+  unreadableArchiveProposal,
   unreadableCouponProposal,
   windowCouponProposal,
 } from '../../../test/coupon-proposal-fixtures.js';
@@ -145,6 +150,67 @@ describe('the approval confirmation of a proposed coupon', () => {
     const t = en.changeProposals;
     renderWithProviders(<LanguageProvider><ApprovalSummary proposal={unreadableCouponProposal} /></LanguageProvider>);
     expect(normalized(screen.getByTestId('proposal-approve-summary').textContent)).toContain(t.approveFallback({ operation: t.operation['coupon.create'] }));
+    expect(screen.queryByTestId(/^proposal-approve-coupon-/u)).toBeNull();
+  });
+});
+
+describe('a proposed coupon archive', () => {
+  it.each(LANGUAGES)('states what archiving a forever subscription coupon does, and leaves renewals out for a one-time coupon (%s)', (language, t) => {
+    languagePreference.save(language);
+    const { container, unmount } = renderCard(subscriptionArchiveProposal);
+    expect(kindsIn(container, 'proposal-coupon')).toEqual(['archive-code', 'archive-page-opened', 'archive-renewals', 'archive-final']);
+    expect(normalized(screen.getByTestId('proposal-coupon').firstElementChild?.textContent ?? null)).toBe(t.courseReachOnceApproved);
+    expect(sentence('archive-code')).toBe(normalized(t.couponArchive({ code: 'STUDIO-SUB' })));
+    expect(sentence('archive-page-opened')).toBe(t.couponArchivePageOpened);
+    expect(sentence('archive-renewals')).toBe(t.couponArchiveRenewals);
+    expect(sentence('archive-final')).toBe(t.couponArchiveFinal);
+    unmount();
+    const oneTime = renderCard(oneTimeArchiveProposal);
+    expect(kindsIn(oneTime.container, 'proposal-coupon')).toEqual(['archive-code', 'archive-page-opened', 'archive-final']);
+  });
+
+  it('heads an applied archive as what the review stated', () => {
+    renderCard(appliedArchiveProposal, false);
+    expect(normalized(screen.getByTestId('proposal-coupon').firstElementChild?.textContent ?? null)).toBe(en.changeProposals.courseReachStated);
+  });
+
+  it.each(LANGUAGES)('names the coupon by its stored code when pending, applied or stale, never as gone, and by its id when the change cannot be read (%s)', (language, t) => {
+    languagePreference.save(language);
+    const hidden = { ...oneTimeArchiveProposal, effect: { ...oneTimeArchiveProposal.effect, code: { before: 'ACME\u202e5', after: 'ACME\u202e5' } } };
+    renderWithProviders(
+      <LanguageProvider>
+        <TargetLine proposal={subscriptionArchiveProposal} />
+        <TargetLine proposal={appliedArchiveProposal} />
+        <TargetLine proposal={staleArchiveProposal} />
+        <TargetLine proposal={unreadableArchiveProposal} />
+        <TargetLine proposal={hidden} />
+      </LanguageProvider>,
+    );
+    const kind = t.targetKind.coupon;
+    expect(screen.getAllByTestId('proposal-target').map((target) => normalized(target.textContent))).toEqual([
+      `${kind}: STUDIO-SUB`, `${kind}: ACME-5`, `${kind}: STUDIO-SUB`, `${kind}: coupon-acme-5`, `${kind}: ${visibleUntrustedText('ACME\u202e5')}`,
+    ]);
+    expect(visibleUntrustedText('ACME\u202e5')).not.toContain('\u202e');
+  });
+
+  it.each(LANGUAGES)('lists the stored fields and no sentence when the stored change cannot be read as a coupon archive (%s)', (language, t) => {
+    languagePreference.save(language);
+    renderCard(unreadableArchiveProposal);
+    expect(screen.queryByTestId('proposal-coupon')).toBeNull();
+    expect(normalized(screen.getByTestId('proposal-structure-unreadable').textContent)).toBe(t.couponArchiveUnreadable);
+    expect(screen.getAllByTestId('proposal-stored-field').length).toBeGreaterThan(0);
+  });
+
+  it.each(LANGUAGES)('repeats the archive sentences in the approval confirmation, and falls back when they cannot be read (%s)', (language, t) => {
+    languagePreference.save(language);
+    const { unmount } = renderWithProviders(<LanguageProvider><ApprovalSummary proposal={subscriptionArchiveProposal} /></LanguageProvider>);
+    const summary = screen.getByTestId('proposal-approve-summary');
+    expect(normalized(summary.firstElementChild?.textContent ?? null)).toBe(t.approveCourseStructure);
+    expect(kindsIn(summary, 'proposal-approve-coupon')).toEqual(['archive-code', 'archive-page-opened', 'archive-renewals', 'archive-final']);
+    expect(normalized(summary.textContent)).not.toContain(t.approveNothingElse);
+    unmount();
+    renderWithProviders(<LanguageProvider><ApprovalSummary proposal={unreadableArchiveProposal} /></LanguageProvider>);
+    expect(normalized(screen.getByTestId('proposal-approve-summary').textContent)).toContain(t.approveFallback({ operation: t.operation['coupon.archive'] }));
     expect(screen.queryByTestId(/^proposal-approve-coupon-/u)).toBeNull();
   });
 });

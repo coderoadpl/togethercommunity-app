@@ -197,14 +197,14 @@ const COUNTS_EVERY_ROW: ReadonlySet<RegisteredChangeProposalOperation> = new Set
 
 const WHOLE_RECORD: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['product.create', 'product.delete-draft', 'sales-link.create', 'sales-link.delete']);
 
-const FACTS_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.create', 'module.create', 'lesson.update', 'module.update']);
+const FACTS_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.create', 'module.create', 'lesson.update', 'module.update', 'coupon.archive']);
 const RENAMES: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.update', 'module.update']);
 
 const TITLE_IN_TABLE: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['module.create']);
 
-const NO_CLOSING: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.update', 'module.update']);
+const NO_CLOSING: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.update', 'module.update', 'coupon.archive']);
 
-const FALLBACK_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['coupon.create', 'coupon.archive']);
+const FALLBACK_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['coupon.create']);
 
 describe('the approval confirmation', () => {
   it('says nothing else changes after every operation sentence that names all of its rows, except a rename whose name has more readers', () => {

@@ -76,3 +76,50 @@ export const offMinuteCouponProposal = {
   id: 'proposal-coupon-off-minute',
   effect: { ...percentCouponProposal.effect, endsAt: { before: null, after: '2030-01-31T22:00:30.000Z' } },
 };
+
+type ArchivedCoupon = { id: string; code: string; appliesTo: 'one_time' | 'recurring' | 'both'; recurringDuration: 'first_invoice' | 'forever' };
+
+const archive = (id: string, row: ArchivedCoupon) =>
+  single(id, '2026-12-01T09:00:00.000Z', {
+    operation: 'coupon.archive',
+    target: { kind: 'coupon' as const, id: row.id },
+    targetLabel: null,
+    input: { couponId: row.id },
+    effect: {
+      status: { before: 'active', after: 'archived' },
+      code: { before: row.code, after: row.code },
+      appliesTo: { before: row.appliesTo, after: row.appliesTo },
+      recurringDuration: { before: row.recurringDuration, after: row.recurringDuration },
+    },
+  });
+
+export const subscriptionArchiveProposal = archive('proposal-coupon-archive-subscription', {
+  id: 'coupon-studio-sub', code: 'STUDIO-SUB', appliesTo: 'both', recurringDuration: 'forever',
+});
+
+export const oneTimeArchiveProposal = archive('proposal-coupon-archive-one-time', {
+  id: 'coupon-acme-5', code: 'ACME-5', appliesTo: 'one_time', recurringDuration: 'first_invoice',
+});
+
+export const appliedArchiveProposal = {
+  ...oneTimeArchiveProposal,
+  status: 'applied' as const,
+  decidedByUserId: 'fixture-user-studio-owner',
+  decidedByEmail: 'creator@together.dev',
+  decidedAt: '2026-12-01T11:00:00.000Z',
+  appliedResourceId: 'coupon-acme-5',
+};
+
+export const staleArchiveProposal = {
+  ...subscriptionArchiveProposal,
+  status: 'stale' as const,
+  decidedByUserId: 'fixture-user-studio-owner',
+  decidedByEmail: 'creator@together.dev',
+  decidedAt: '2026-12-01T11:00:00.000Z',
+};
+
+export const unreadableArchiveProposal = {
+  ...oneTimeArchiveProposal,
+  id: 'proposal-coupon-archive-unreadable',
+  effect: { ...oneTimeArchiveProposal.effect, code: { before: 'ACME-5', after: 'ACME-6' } },
+};

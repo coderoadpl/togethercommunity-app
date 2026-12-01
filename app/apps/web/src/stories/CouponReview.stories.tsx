@@ -5,8 +5,10 @@ import { ProposalFieldRows, TargetLine } from '../features/home/proposals/Propos
 import { ApprovalSummary } from '../features/home/proposals/ProposalApproval.js';
 import {
   amountCouponProposal,
+  appliedArchiveProposal,
   goneProductCouponProposal,
   percentCouponProposal,
+  subscriptionArchiveProposal,
   unreadableCouponProposal,
   windowCouponProposal,
 } from '../test/coupon-proposal-fixtures.js';
@@ -39,3 +41,7 @@ export const AmountCouponForTwoProductsPolish: Story = { parameters: { locale: '
 export const DecidedCouponWithEndDate: Story = { render: () => <SingleCoupon proposal={windowCouponProposal} /> };
 export const UnreadableCoupon: Story = { render: () => <SingleCoupon proposal={unreadableCouponProposal} /> };
 export const CouponWithRemovedScopeProduct: Story = { render: () => <SingleCoupon proposal={goneProductCouponProposal} /> };
+export const PendingCouponArchive: Story = { render: () => <SingleCoupon proposal={subscriptionArchiveProposal} /> };
+export const PendingCouponArchivePolish: Story = { parameters: { locale: 'pl' }, render: () => <SingleCoupon proposal={subscriptionArchiveProposal} /> };
+export const AppliedCouponArchive: Story = { render: () => <SingleCoupon proposal={appliedArchiveProposal} /> };
+export const AppliedCouponArchivePolish: Story = { parameters: { locale: 'pl' }, render: () => <SingleCoupon proposal={appliedArchiveProposal} /> };

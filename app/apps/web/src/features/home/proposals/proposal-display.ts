@@ -4,6 +4,7 @@ import {
   changeProposalChangesCourseStructure,
   changeProposalCreatedKind,
   changeProposalReference,
+  couponArchiveReview,
   couponReviewCode,
   courseReachKeptFields,
   isChangeProposalReference,
@@ -364,6 +365,10 @@ export const proposalTarget = (proposal: TargetFacts, references: GroupReference
   }
   if (created && proposal.operation === 'coupon.create') {
     return { kind: 'created', label: proposal.effect === undefined ? null : couponReviewCode({ operation: proposal.operation, effect: proposal.effect }) };
+  }
+  if (proposal.operation === 'coupon.archive' && id !== null) {
+    const archive = proposal.effect === undefined ? null : couponArchiveReview({ operation: proposal.operation, effect: proposal.effect });
+    return { kind: 'label', label: archive === null ? visibleUntrustedText(id) : archive.code };
   }
   if ((id !== null && !reference) || created) return { kind: 'gone' };
   return { kind: 'pending', label: itemLabel({ ...proposal, targetLabel: null }) };

@@ -937,7 +937,12 @@ describe('owner-side proposal review', () => {
     ];
 
     const approved = await approveChangeProposal(ownerSession, { id: 'p-approve' }, {
-      ...h.decisionDeps, changeProposalTransaction: h.transaction, changeProposals: h.store.repository, contentHash: fakeContentHash,
+      ...h.decisionDeps,
+      ...noProposedFiles(),
+      quarantinedImages: createQuarantinedImagesFake(h.state, h.store).repository,
+      changeProposalTransaction: h.transaction,
+      changeProposals: h.store.repository,
+      contentHash: fakeContentHash,
     });
     if (!approved.ok) throw new Error(approved.error.message);
     expect(approved.value).toMatchObject({ id: 'p-approve', status: 'applied' });

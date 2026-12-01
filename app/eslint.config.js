@@ -845,6 +845,20 @@ export default tseslint.config(
     },
   },
   {
+    // The HTML allow-list check and the review's text view must share one reading of a lesson HTML block.
+    files: ['core/domain/lesson-html.ts'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [{ from: ['core-domain'], allow: ['parse5'] }],
+        },
+      ],
+    },
+  },
+  {
     files: ['adapters/auth/**/*.{ts,tsx}'],
     rules: {
       'no-restricted-syntax': ['error', AS_BAN],

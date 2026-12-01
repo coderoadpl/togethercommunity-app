@@ -626,6 +626,7 @@ describe('Dependency Cruiser gate', () => {
       'no-circular',
       'core-domain-depends-on-nothing',
       'core-domain-external-allowlist',
+      'core-domain-html-external-allowlist',
       'core-server-pure',
       'core-contract-only-domain',
       'core-client-never-server-side',

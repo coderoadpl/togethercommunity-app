@@ -1,5 +1,7 @@
 const external = 'node_modules';
 const coreDomainExternal = 'node_modules/zod(/|$)';
+const coreDomainHtmlExternal = 'node_modules/parse5(/|$)';
+const coreDomainHtmlFile = '^core/domain/lesson-html\\.ts$';
 const coreContractExternal = 'node_modules/zod(/|$)';
 const coreClientExternal = 'node_modules/(@tanstack/query-core|zod)(/|$)';
 const coreClientTestExternal = 'node_modules/(@tanstack/query-core|zod|vitest)(/|$)';
@@ -169,8 +171,14 @@ module.exports = {
     {
       name: 'core-domain-external-allowlist',
       severity: 'error',
-      from: { path: '^core/domain', pathNot: '\\.test\\.tsx?$' },
+      from: { path: '^core/domain', pathNot: ['\\.test\\.tsx?$', coreDomainHtmlFile] },
       to: { path: external, pathNot: coreDomainExternal },
+    },
+    {
+      name: 'core-domain-html-external-allowlist',
+      severity: 'error',
+      from: { path: coreDomainHtmlFile },
+      to: { path: external, pathNot: coreDomainHtmlExternal },
     },
     {
       name: 'core-domain-test-external-allowlist',

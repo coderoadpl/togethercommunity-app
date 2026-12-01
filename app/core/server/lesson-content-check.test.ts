@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  LESSON_CONTENT_PROPOSAL_LIMITS, lessonBlockSchema, proposedLessonBlock, visibleUntrustedText, type ProposedLessonBlock,
+  htmlBlockProblem, LESSON_CONTENT_PROPOSAL_LIMITS, lessonBlockSchema, proposedLessonBlock, visibleUntrustedText, type ProposedLessonBlock,
 } from '#core/domain/index.js';
 import { LESSON_ADDRESS_CASES } from '#core/domain/lesson-address-cases.js';
 
-import { htmlBlockProblem, LESSON_CONTENT_CHECK_MESSAGES, proposedLessonContentRefusal } from './lesson-content-check.js';
+import { LESSON_CONTENT_CHECK_MESSAGES, proposedLessonContentRefusal } from './lesson-content-check.js';
 
 const CANONICAL = '<h2>Clay</h2>\n<p>Clay &amp; kiln&nbsp;notes <strong>a</strong> <em>b</em> <b>c</b> <i>d</i> <u>e</u> <s>f</s> <code>&lt;g&gt;</code><br>line\tend</p>\n'
   + '<ul><li>a</li></ul><ol><li>b</li></ol><pre>x\ny</pre><blockquote>q</blockquote><hr><h3>t</h3><h4>t</h4>'

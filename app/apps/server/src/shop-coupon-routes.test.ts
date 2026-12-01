@@ -452,4 +452,13 @@ describe('coupon archive proposals for a shop management key', () => {
     expect(response.status).toBe(400);
     expect(await errorOf(response)).toMatchObject({ code: 'validation' });
   });
+
+  it('answer a malformed group header with its own 400 before reading an invalid body, storing nothing', async () => {
+    const count = await proposalCount();
+    const response = await send('POST', archivePath('coupon-partner'), { 'x-api-key': secrets['writer'] ?? '', 'x-proposal-group': 'not a group id!' }, '{"note":"x"}');
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toEqual({ code: 'validation', message: 'Invalid x-proposal-group header' });
+    expect(await proposalCount()).toBe(count);
+    expect(await liveStatus('coupon-partner')).toBe('active');
+  });
 });

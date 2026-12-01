@@ -26,19 +26,21 @@ const Frame = ({ children }: { children: ReactNode }) => (
 const SingleRename = ({ proposal }: { proposal: ChangeProposalOwnerView }) => {
   const pending = proposal.status === 'pending';
   return (
-    <Frame>
-      <TargetLine proposal={proposal} />
-      <ProposalFieldRows proposal={proposal} pendingProposalId={pending ? proposal.id : null} />
-      {pending ? <Stack useFlexGap spacing="0.5rem"><ApprovalSummary proposal={proposal} /></Stack> : null}
-    </Frame>
+    <Stack useFlexGap spacing="1.25rem">
+      <Frame>
+        <TargetLine proposal={proposal} />
+        <ProposalFieldRows proposal={proposal} pendingProposalId={pending ? proposal.id : null} />
+      </Frame>
+      {pending ? <Frame><Stack useFlexGap spacing="0.5rem"><ApprovalSummary proposal={proposal} /></Stack></Frame> : null}
+    </Stack>
   );
 };
 
 const RenameGroup = ({ items }: { items: readonly ChangeProposalOwnerView[] }) => (
-  <Frame>
-    <GroupItems items={items} references={groupReferences(items)} live />
-    <GroupCourseSentences items={items} references={groupReferences(items)} />
-  </Frame>
+  <Stack useFlexGap spacing="1.25rem">
+    <Frame><GroupItems items={items} references={groupReferences(items)} live /></Frame>
+    <Frame><GroupCourseSentences items={items} references={groupReferences(items)} /></Frame>
+  </Stack>
 );
 
 const meta = {

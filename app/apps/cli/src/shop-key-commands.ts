@@ -1180,8 +1180,8 @@ export const registerShopKeyCommands = (
       }, 'Invalid module');
       return input.ok ? client.proposeModule(input.value, undefined, { groupId }) : input;
     }, proposedLines));
-  const renameNote = 'refused when nothing would change; the receipt carries the key\'s own input, the status, a generic failure code and the decision note, and the outcomes tell the key that the id exists in its workspace, whether a proposed value equals the stored one and that the stored values the rename would replace are very large';
-  const moduleRename = proposableKeyed(modules.command('rename <id>').description(`Propose a new title, a new prefix or the removal of the prefix of a module; once the owner approves, members, staff and the product access review see the new name wherever the module is shown (${renameNote}; ${courseWriteNote})`)
+  const renameNote = 'refused when nothing would change; the receipt carries the key\'s own input, the status, a generic failure code and the note the owner writes when rejecting it, and the outcomes tell the key that the id exists in its workspace, whether a proposed value equals the stored one and that the stored effect of the rename, which for a module also records the title or prefix the rename keeps, is over the size cap; the refusal of a group can tell a key that also proposes product changes that a product access list names the lesson or module, one recorded in an earlier product item of that group or one the refused product item would set, replace or delete, while its shop:catalog:read scope already returns each product\'s current access list';
+  const moduleRename = proposableKeyed(modules.command('rename <id>').description(`Propose a new title, a new prefix or the removal of the prefix of a module. When the displayed name changes, once the owner approves, the outlines for members and staff and the public course pages that list the module show its new name, though a browser that already loaded a public course page can keep the earlier one. A change of the stored title or prefix that leaves the displayed name the same shows nothing new (${renameNote}; ${courseWriteNote})`)
     .option('--title <title>', 'the new module title, one line')
     .option('--prefix <prefix>', 'the new prefix shown before the title as "<prefix> - <title>", one line')
     .option('--no-prefix', 'remove the prefix'));
@@ -1209,7 +1209,7 @@ export const registerShopKeyCommands = (
       const input = contractInput(shopCourseContracts.createLesson.input, { name: options.name }, 'Invalid lesson');
       return input.ok ? client.proposeLesson(input.value, undefined, proposal) : input;
     }, proposedLines));
-  proposableKeyed(lessons.command('rename <id>').description(`Propose a new name for a lesson; once the owner approves, members and staff see the new name wherever the lesson is listed, while the chapter entries of the staff module editor and the saved editions of the lesson keep the name stored with them (${renameNote}; ${courseWriteNote})`)
+  proposableKeyed(lessons.command('rename <id>').description(`Propose a new name for a lesson; once the owner approves, the outlines for members and staff and the public course pages that list the lesson show its new name, though a browser that already loaded a public course page can keep the earlier one unless the lesson is a preview lesson; chapter entry labels and saved editions keep their stored text (${renameNote}; ${courseWriteNote})`)
     .requiredOption('--name <name>', 'the new lesson name, one line'))
     .action(run(z.tuple([shopCourseCatalogIdSchema, keyOnlySchema.extend({ name: z.string() })]), (client, [id, options], proposal) => {
       const input = contractInput(shopCourseContracts.renameLesson.input, { name: options.name }, 'Invalid lesson rename');

@@ -496,7 +496,7 @@ describe('build 9bd1e113 beside lesson and module renames', () => {
     const release = thisRelease();
     const owner = { actorUserId: 'user-owner', apiKeyId: null };
     for (const row of [await release.lessonRename(), await release.moduleRename()]) {
-      expect(decideSingleProposal(row, { ids, clock }, owner, (at) => terminal('rejected', owner)(row, at)).kind, row.operation).toBe('move');
+      expect(decideSingleProposal(row, { ids, clock }, owner, (at) => terminal('rejected', owner)(row, at)), row.operation).toMatchObject({ kind: 'move', transition: { status: 'rejected' } });
     }
     const group = await release.renameGroup();
     expect(changeProposalGroupStatusSchema.parse(changeProposalGroupStatus(group.group, group.items, NOW))).toBe('open');

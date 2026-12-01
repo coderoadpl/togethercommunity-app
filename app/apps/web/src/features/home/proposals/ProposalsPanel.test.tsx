@@ -74,6 +74,7 @@ import {
   RENAMED_COURSE_GROUP_ID,
   renamedCourseChangeProposalGroup,
   renamedCourseGroupProposals,
+  renameGroupProposals,
   STRUCTURE_GROUP_ID,
   structureChangeProposalGroup,
   structureGroupProposals,
@@ -1712,6 +1713,29 @@ describe('ProposalsPanel course proposals', () => {
     },
   );
 
+  const unreadableRenameGroup: ChangeProposalOwnerView[] = renameGroupProposals
+    .filter((item) => item.operation !== 'course.update')
+    .map((item) => (item.operation === 'lesson.update' ? { ...item, effect: {} } : item));
+
+  it.each([
+    ['en', 1, en.changeProposals], ['en', 2, en.changeProposals], ['pl', 1, pl.changeProposals], ['pl', 2, pl.changeProposals],
+  ] as const)('leads the confirmation of a group holding an unreadable rename with a lead that applies none of its changes (%s, %i items)', async (language, count, words) => {
+    const items = unreadableRenameGroup.slice(0, count);
+    const groupId = items[0]?.groupId ?? '';
+    usePending(items, { ...structureChangeProposalGroup, id: groupId, items: items.map((item) => ({ ...item, events: [] })) });
+    languagePreference.save(language);
+
+    renderPanel('owner', {}, true);
+
+    const group = await screen.findByTestId(`proposal-group-card-${groupId}`);
+    await within(group).findByTestId(`proposal-group-item-${items[0]?.id ?? ''}`);
+    await userEvent.click(within(group).getByTestId('proposal-group-approve'));
+    const dialog = await screen.findByTestId('proposal-approve-dialog');
+    expect(within(dialog).getByText(words.approveGroupCourseRenameUnreadable({ count }))).toBeInTheDocument();
+    expect(within(dialog).queryByText(words.approveGroupBody({ count }))).toBeNull();
+    languagePreference.save('en');
+  });
+
   it.each([['en', en.changeProposals], ['pl', pl.changeProposals]] as const)(
     'claims no public page for a rename recorded on a public course that is archived now, and says approving changes nothing (%s)',
     async (language, words) => {
@@ -1834,6 +1858,47 @@ describe('ProposalsPanel course structure proposals', () => {
       languagePreference.save('en');
     },
   );
+
+  it('labels each hidden character of a created course, a reference to it, its access line and a new lesson once, on the group card and in the confirmation', async () => {
+    const course = '$proposal:proposal-ceramics-course';
+    const named = (item: ChangeProposalOwnerView, name: string): ChangeProposalOwnerView =>
+      ({ ...item, input: { ...item.input, name }, effect: { ...item.effect, name: { before: null, after: name } } });
+    const shown: ChangeProposalOwnerView[] = structureGroupProposals.map((item) =>
+      item.id === 'proposal-ceramics-course' ? named(item, 'Cera\u00ADmics') : item.id === 'proposal-ceramics-clay' ? named(item, 'Cl\u200Bay') : item);
+    const [created] = shown;
+    if (created === undefined) throw new Error('fixture');
+    shown.push({
+      ...created,
+      id: 'proposal-ceramics-rename',
+      groupPosition: 8,
+      operation: 'course.update',
+      target: { kind: 'course', id: course },
+      input: { id: course, name: 'Pottery\u2060' },
+      effect: { name: { before: 'Cera\u00ADmics', after: 'Pottery\u2060' } },
+    });
+    usePending(shown, { ...structureChangeProposalGroup, items: shown.map((item) => ({ ...item, events: [] })) });
+
+    renderPanel('owner', {}, true);
+
+    const group = await screen.findByTestId(`proposal-group-card-${STRUCTURE_GROUP_ID}`);
+    const step = (id: string) => within(group).getByTestId(`proposal-group-item-${id}`);
+    expect(await within(group).findByTestId('proposal-group-item-proposal-ceramics-rename')).toHaveTextContent(
+      `${t.targetKind.course}: ${t.referenceWithLabel({ thing: t.referenceKind.course, position: 1, label: 'Cera[U+00AD]mics' })}`,
+    );
+    expect(within(step('proposal-ceramics-course')).getByTestId('proposal-field-name')).toHaveTextContent('Cera[U+00AD]mics');
+    expect(within(step('proposal-ceramics-pack')).getByTestId('access-created-course')).toHaveTextContent(t.accessCreatedCourse({ name: 'Pottery[U+2060]', position: 1 }));
+    expect(within(step('proposal-ceramics-clay')).getByTestId('proposal-course-reach-lesson-created')).toHaveTextContent(t.courseStructureLessonCreated({ name: 'Cl[U+200B]ay' }));
+
+    await userEvent.click(within(group).getByTestId('proposal-group-approve'));
+    const dialog = await screen.findByTestId('proposal-approve-dialog');
+    expect(within(dialog).getByTestId('proposal-approve-course-proposal-ceramics-course')).toHaveTextContent(t.approveCourseCreate({ name: 'Cera[U+00AD]mics' }));
+    expect(within(dialog).getByTestId('proposal-approve-course-proposal-ceramics-clay')).toHaveTextContent(t.courseStructureLessonCreated({ name: 'Cl[U+200B]ay' }));
+    expect(dialog).toHaveTextContent(t.accessCreatedCourse({ name: 'Pottery[U+2060]', position: 1 }));
+    for (const scope of [group, dialog]) {
+      expect(scope.textContent).not.toMatch(/[\u00AD\u200B\u2060]/u);
+      expect(scope.textContent).not.toContain('[U+005B]');
+    }
+  });
 
   it.each([['en', en.changeProposals], ['pl', pl.changeProposals]] as const)(
     'opens a decided step of a group split across two history pages with the whole group, and names what was created (%s)',

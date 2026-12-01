@@ -191,6 +191,7 @@ const COUNTS_EVERY_ROW: ReadonlySet<RegisteredChangeProposalOperation> = new Set
 const WHOLE_RECORD: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['product.create', 'product.delete-draft', 'sales-link.create', 'sales-link.delete']);
 
 const FACTS_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.create', 'module.create', 'lesson.update', 'module.update']);
+const RENAMES: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.update', 'module.update']);
 
 const TITLE_IN_TABLE: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['module.create']);
 
@@ -247,19 +248,17 @@ describe('the approval confirmation', () => {
     expect(summary).toBe(`${t.approveCourseCreate({ name: 'Intro course' })} ${t.approveOtherFields({ count: 4 })}`);
   });
 
-  it('confirms a lesson or module rename with its sentences and no closing line, and with the generic sentence only when the rename cannot be read', () => {
+  it('confirms a lesson or module rename with its sentences and no closing line, and says that an unreadable rename applies nothing', () => {
     expect(summaryOf(samples['lesson.update'])).toBe([
       t.approveCourseStructure, t.courseRenameLessonRenamed({ before: 'Clay', after: 'Glaze' }), t.courseRenameLessonShown,
-      t.courseRenameLessonEditionsKept, t.courseRenameLessonCurrentEdition, t.courseRenameLessonKept, t.courseRenameNoGrants,
+      t.courseRenameLessonPublicPageKept, t.courseRenameLessonCopiesKept, t.courseRenameLessonCurrentEdition, t.courseRenameNoGrants,
     ].join(''));
     expect(summaryOf(samples['module.update'])).toBe([
       t.approveCourseStructure, t.courseRenameModulePrefixRemoved({ prefix: 'Part 1' }), t.courseRenameModuleShownAs({ before: 'Part 1 - Basics', after: 'Basics' }),
-      t.courseRenameModuleShown, t.courseRenameNoGrants,
+      t.courseRenameModuleShown, t.courseRenameModulePublicPageKept, t.courseRenameNoGrants,
     ].join(''));
     for (const operation of ['lesson.update', 'module.update'] as const) {
-      const summary = summaryOf({ ...samples[operation], effect: { ...samples[operation].effect, extra: { before: 1, after: 2 } } });
-      expect(summary, operation).toContain(t.approveFallback({ operation: t.operation[operation] }));
-      expect(summary, operation).not.toContain(t.approveNothingElse);
+      expect(summaryOf({ ...samples[operation], effect: { ...samples[operation].effect, extra: { before: 1, after: 2 } } }), operation).toBe(t.approveCourseRenameUnreadable);
     }
   });
 
@@ -274,7 +273,7 @@ describe('the approval confirmation', () => {
       if (COUNTS_EVERY_ROW.has(operation) || WHOLE_RECORD.has(operation)) {
         expect(summary, operation).toMatch(new RegExp(`${t.approveNothingElse}$`, 'u'));
       } else if (FACTS_ONLY.has(operation) || FALLBACK_ONLY.has(operation)) {
-        expect(summary, operation).toContain(t.approveFallback({ operation: t.operation[operation] }));
+        expect(summary, operation).toContain(RENAMES.has(operation) ? t.approveCourseRenameUnreadable : t.approveFallback({ operation: t.operation[operation] }));
         expect(summary, operation).not.toContain(t.approveNothingElse);
       } else {
         expect(summary, operation).not.toContain(t.approveNothingElse);
@@ -677,13 +676,6 @@ const EVERY_KIND: StoredAccessItem[] = [
   { level: 'lessons', courseId: 'course-intro', lessonIds: ['lesson-welcome', 'lesson-goodbye'] },
 ];
 
-const textOutsideBdi = (element: Element): string => {
-  const outside = element.cloneNode(true);
-  if (!(outside instanceof Element)) throw new Error('not an element');
-  outside.querySelectorAll('bdi').forEach((bdi) => bdi.remove());
-  return outside.textContent ?? '';
-};
-
 const groupWithNewProduct = groupReferences([
   { id: 'item-product', operation: 'product.create', input: { title: 'Starter pack' }, targetLabel: null, groupPosition: 1 },
 ]);
@@ -732,8 +724,9 @@ describe('the approval confirmation of what a product grants', () => {
     expect(pl.changeProposals.accessNameWithId({ name: 'Intro', id: 'lesson-first' })).toBe('„Intro” (lesson-first)');
   });
 
-  it('isolates every course, module and lesson title in the sentence', () => {
+  it('isolates every course, module and lesson title in the sentence, its hidden characters labelled', () => {
     const marked = (title: string) => `${title}${OVERRIDE}desrever`;
+    const shown = (title: string) => `${title}[U+202E]desrever`;
     const labels = {
       ...LABELS,
       courses: LABELS.courses.map((entry) => ({ ...entry, title: marked(entry.title) })),
@@ -743,9 +736,9 @@ describe('the approval confirmation of what a product grants', () => {
     render(<ApprovalSummary proposal={accessChange(EVERY_KIND, labels)} />);
     const summary = screen.getByTestId('proposal-approve-summary');
     expect([...summary.querySelectorAll('bdi')].map((bdi) => bdi.textContent)).toEqual([
-      'Mug', marked('Intro course'), marked('Extras'), marked('Basics'), marked('Deep course'), marked('Welcome'), marked('Goodbye'), marked('Intro course'),
+      'Mug', shown('Intro course'), shown('Extras'), shown('Basics'), shown('Deep course'), shown('Welcome'), shown('Goodbye'), shown('Intro course'),
     ]);
-    expect(textOutsideBdi(summary)).not.toContain(OVERRIDE);
+    expect(summary.textContent).not.toContain(OVERRIDE);
   });
 
   it('says that approving would change nothing as the shop is now, and what the list grants if it passes when the owner approves', () => {
@@ -987,10 +980,10 @@ describe('the approval confirmation of a course proposal', () => {
     expect(text).not.toContain('Field pack');
   });
 
-  it('isolates a course name written by a key in the sentences', () => {
+  it('isolates a course name written by a key in the sentences, its hidden characters labelled', () => {
     const name = 'Field \u202ecourse';
     const { container, unmount } = render(<GroupCourseSentences items={[{ ...newCourse, effect: { ...newCourse.effect, name: { before: null, after: name } } }]} />);
-    expect([...container.querySelectorAll('bdi')].map((element) => element.textContent)).toEqual([name]);
+    expect([...container.querySelectorAll('bdi')].map((element) => element.textContent)).toEqual(['Field [U+202E]course']);
     unmount();
   });
 });

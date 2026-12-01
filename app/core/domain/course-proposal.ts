@@ -109,7 +109,7 @@ export const changeProposalCourseReview = (
 ): ChangeProposalCourseReview | null => {
   if (proposal.operation === 'course.create') {
     const created = createdNameSchema.safeParse(proposal.effect['name']);
-    return created.success ? { operation: 'course.create', name: created.data.after } : null;
+    return created.success ? { operation: 'course.create', name: visibleUntrustedText(created.data.after) } : null;
   }
   if (proposal.operation !== 'course.update') return null;
   if (courseUpdateChangesReach(proposal.input)) return null;

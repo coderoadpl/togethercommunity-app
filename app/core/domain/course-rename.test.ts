@@ -66,9 +66,9 @@ describe('what the owner is told about a rename', () => {
     expect(courseRenameSentences(item('p1', 'lesson.update', { id: 'lesson-1', name: 'Glaze' }, { name: change('Clay', 'Glaze') }))).toEqual([
       { kind: 'lesson-renamed', before: 'Clay', after: 'Glaze' },
       { kind: 'lesson-name-shown' },
-      { kind: 'lesson-editions-kept' },
+      { kind: 'lesson-public-page-kept' },
+      { kind: 'lesson-copies-kept' },
       { kind: 'lesson-current-edition' },
-      { kind: 'lesson-name-kept' },
       { kind: 'no-grants-change' },
     ]);
   });
@@ -79,6 +79,7 @@ describe('what the owner is told about a rename', () => {
       { kind: 'module-title-changed', before: 'Basics', after: 'Firing' },
       { kind: 'module-shown-as', before: 'Part 1 - Basics', after: 'Part 1 - Firing' },
       { kind: 'module-name-shown' },
+      { kind: 'module-public-page-kept' },
       { kind: 'no-grants-change' },
     ]);
     expect(module({ prefix: 'Part 2' }, { title: change('Basics', 'Basics'), prefix: change(null, 'Part 2') })?.slice(0, 2)).toEqual([
@@ -118,8 +119,13 @@ describe('group rules of renames', () => {
   const moduleRename = item('p-module', 'module.update', { id: 'module-1', title: 'Firing' });
   const reach = item('p-reach', 'course.update', { id: 'course-1', publiclyVisible: true });
   const nameOnly = item('p-name', 'course.update', { id: 'course-1', name: 'Ceramics' });
-  const productNaming = (field: 'lessonIds' | 'moduleIds' | 'excludedModuleIds', id: string) =>
-    item('p-product', 'product.set-access', { id: 'product-1', accessItems: [{ level: field === 'lessonIds' ? 'lessons' : 'course', courseId: 'course-1', [field]: [id] }] });
+  const LEVELS = { lessonIds: 'lessons', moduleIds: 'modules', excludedModuleIds: 'course' } as const;
+  const productNaming = (field: keyof typeof LEVELS, id: string) =>
+    item('p-product', 'product.set-access', { id: 'product-1', accessItems: [{ level: LEVELS[field], courseId: 'course-1', [field]: [id] }] });
+  const draftDeletion = (lessonIds: string[]) => item('p-delete', 'product.delete-draft', { productId: 'product-1' }, {
+    exists: change(true, false),
+    accessItems: { before: [{ level: 'lessons', courseId: 'course-1', lessonIds }], after: null },
+  });
   const conflict = (items: ChangeProposal[], candidate: ChangeProposal) => changeProposalCourseGroupConflict(items, candidate)?.kind ?? null;
 
   it('allows one rename per lesson and per module', () => {
@@ -142,6 +148,12 @@ describe('group rules of renames', () => {
     expect(conflict([moduleRename], productNaming('moduleIds', 'module-1'))).toBe('product_access_after_structure_rename');
     expect(conflict([lessonRename], productNaming('lessonIds', 'lesson-2'))).toBeNull();
     expect(conflict([productNaming('moduleIds', 'lesson-1')], lessonRename)).toBeNull();
+  });
+
+  it('keeps a rename and a draft deletion whose earlier access list names the row apart in either order', () => {
+    expect(conflict([draftDeletion(['lesson-1'])], lessonRename)).toBe('structure_rename_after_product');
+    expect(conflict([lessonRename], draftDeletion(['lesson-1']))).toBe('product_access_after_structure_rename');
+    expect(conflict([lessonRename], draftDeletion(['lesson-2']))).toBeNull();
   });
 
   it('says how to split the group and names the earlier item', () => {

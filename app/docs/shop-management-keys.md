@@ -82,7 +82,7 @@ access.
 | `shop:integrations:read` | Read the masked secret list and the masked ShipX settings |
 | `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials, sender and two workspace ShipX sending methods, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF); on a propose-mode key only read and propose the InPost sender ([Integration data](change-proposals.md#integration-data)) |
 | `shop:courses:read` | Read the names and structure of every course, module and lesson of the workspace, including unpublished, unattached and archived ones and those of paid courses, which block types each lesson holds and how many ready attachments it has; names and titles are shown exactly as written, and the scope has no field for lesson content, course descriptions or addresses and none about members or buyers ([Course structure routes](#course-structure-routes)). Valid in direct and propose mode |
-| `shop:courses:write` | Propose a new course by its name, created private, not archived, without modules or lessons and off the public course list, and propose a new name for a course of the workspace, archived ones included; propose making a course public or private, a new sales address for it or its removal, and archiving or restoring it; propose a new lesson by its name, without content, and, in a group, a new module that places lessons the group creates in a course the group creates; propose a new name for a lesson and a new title or prefix for a module, or the removal of its prefix, whose outcomes tell the key that the lesson or module id exists in the workspace, whether a proposed value equals the stored one and that the stored values the rename would replace are very large; keys issued with the scope before these proposals existed can propose them too ([Course write routes](#course-write-routes)). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:courses:read` |
+| `shop:courses:write` | Propose a new course by its name, created private, not archived, without modules or lessons and off the public course list, and propose a new name for a course of the workspace, archived ones included; propose making a course public or private, a new sales address for it or its removal, and archiving or restoring it; propose a new lesson by its name, without content, and, in a group, a new module that places lessons the group creates in a course the group creates; propose a new name for a lesson and a new title or prefix for a module, or the removal of its prefix; keys issued with the scope before these proposals existed can propose them too. What the outcomes of these proposals tell the key: [Course write routes](#course-write-routes). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:courses:read` |
 | `shop:coupons:read` | Read every coupon of the workspace, archived ones included: its id, code, discount, products, subscription rule, validity window, limits, status and creation time; no partner label, payment provider id, redemption record or count and nothing about members or buyers ([Coupon routes](#coupon-routes)). Anyone who learns an active code can enter it at checkout. Valid in direct and propose mode |
 | `shop:coupons:write` | Propose a new coupon of the workspace, for every product or for products named by id, never in a group; its refusals tell the key whether a code is used by a coupon of the workspace, archived ones included, and whether a product id exists, both of which its read scopes answer, and it shares the [count limits](change-proposals.md#limits) of every proposal, among them the workspace queue limit, which tells it only that the queue is full ([Coupon routes](#coupon-routes)). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:coupons:read` and `shop:catalog:read` |
 
@@ -993,20 +993,28 @@ holds one rename per lesson or module, no rename beside an item that sets the
 visibility or sales address of a course, archives it or restores it, and no
 rename beside a product item that names the same lesson or module by its id
 (`409` in either order, naming the earlier item, with nothing stored). The
-effect records the stored values the rename replaces, so a rename of a row
-whose stored values are very large answers `409` with
-`details.changeProposalCap: 'effect_size'`
+effect records the earlier and the new values and, for a module, also the
+title or prefix the rename keeps, so a rename whose stored effect is over the
+size cap answers `409` with `details.changeProposalCap: 'effect_size'`
 ([Limits](change-proposals.md#limits)). The receipt is the usual one: the
 key's own validated input, the status, a generic failure code when the
-approval failed and the decision note; it has no field for the stored name or
-the effect. From these outcomes the key learns that a lesson or module id
-exists in its workspace, whether a proposed value equals the stored one and,
-through the size refusal, that the stored values the rename would replace are
-very large. Approval writes the new name, title or prefix and records the
-entity version the live editor records; a renamed preview lesson also moves
-the workspace's content version. The chapter entries that already place a
-lesson keep the name they stored, and saved editions of a lesson keep the
-name they were saved with.
+approval failed and the note the owner writes when rejecting it; it has no
+field for the stored name or the effect. From these outcomes the key learns
+that a lesson or module id exists in its workspace, whether a proposed value
+equals the stored one and, through the size refusal, that the stored effect
+of the rename is over the size cap. A key that also holds
+`shop:catalog:write` can learn from the refusal of a group that a product
+access list names the lesson or module. When a rename follows a product item,
+that list is the one recorded in the earlier item, the list it proposes or the
+one it replaces or deletes, and can differ from the product's current list when
+staff changed it since. When a product item follows a rename, that list is the
+one the item would set, or the one it would replace or delete as read when it
+is submitted, and nothing of the refused item is stored. The key's
+`shop:catalog:read` scope returns the current list. Approval writes the new
+name, title or prefix and records the entity version the live editor records; a
+renamed preview lesson also moves the workspace's content version. Chapter
+entries keep their own stored labels, which staff can edit, and saved editions of a lesson
+keep the name they were saved with.
 
 ```bash
 curl -s -H "$KEY" -H "$JSON" -d '{"name":"Glazing"}' "$SHOP/lessons/<lesson-id>"

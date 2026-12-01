@@ -40,4 +40,11 @@ describe('visibleUntrustedText', () => {
   ])('prints %s unchanged', (_label, text) => {
     expect(visibleUntrustedText(text)).toBe(text);
   });
+
+  it('reads a long run of modifiers and joiners to the same result as a short one', () => {
+    const joined = `\u{1f469}${'\u{1f3fd}'.repeat(200_000)}\u200D\u{1f4bb}`;
+    expect(visibleUntrustedText(joined)).toBe(joined);
+    expect(visibleUntrustedText('\u{1f3fd}\u200D'.repeat(100_000))).toBe('\u{1f3fd}[U+200D]'.repeat(100_000));
+    expect(visibleUntrustedText(`[U+${'0'.repeat(200_000)}`)).toBe(`[U+${'0'.repeat(200_000)}`);
+  });
 });

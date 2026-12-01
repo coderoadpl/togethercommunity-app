@@ -1938,6 +1938,13 @@ describe('shop lesson and module proposal CLI', () => {
     for (const call of calls) expect(call.headers.get('x-api-key')).toBe('shop-secret-from-env');
   });
 
+  it('proposes a module title together with the removal of its prefix in one request', async () => {
+    await run('shop', 'modules', 'rename', 'module-1', '--title', 'Firing', '--no-prefix');
+    expect(calls.map((call) => ({ method: call.method, path: call.path, body: call.body }))).toEqual([
+      { method: 'POST', path: '/api/m2m/shop/modules/module-1', body: { title: 'Firing', prefix: null } },
+    ]);
+  });
+
   it.each([
     ['a lesson name on two lines', ['shop', 'lessons', 'rename', 'lesson-1', '--name', 'Glazing\nbasics']],
     ['an empty lesson name', ['shop', 'lessons', 'rename', 'lesson-1', '--name', '   ']],
@@ -1975,10 +1982,15 @@ describe('shop lesson and module proposal CLI', () => {
       return help;
     };
     for (const group of ['lessons', 'modules']) {
-      expect(await helpOf(group), group).toContain('refused when nothing would change; the receipt carries the key\'s own input, the status, a generic failure code and the decision note, and the outcomes tell the key that the id exists in its workspace, whether a proposed value equals the stored one and that the stored values the rename would replace are very large');
+      const help = await helpOf(group);
+      expect(help, group).toContain('refused when nothing would change; the receipt carries the key\'s own input, the status, a generic failure code and the note the owner writes when rejecting it, and the outcomes tell the key that the id exists in its workspace, whether a proposed value equals the stored one and that the stored effect of the rename, which for a module also records the title or prefix the rename keeps, is over the size cap; the refusal of a group can tell a key that also proposes product changes that a product access list names the lesson or module, one recorded in an earlier product item of that group or one the refused product item would set, replace or delete, while its shop:catalog:read scope already returns each product\'s current access list');
+      expect(help, group).toContain(`the outlines for members and staff and the public course pages that list the ${group.slice(0, -1)} show its new name`);
     }
-    expect(await helpOf('modules')).toContain('--no-prefix');
-    expect(await helpOf('lessons')).toContain('the saved editions of the lesson keep the name stored with them');
+    const moduleHelp = await helpOf('modules');
+    expect(moduleHelp).toContain('of a module. When the displayed name changes, once the owner approves, the outlines for members and staff and the public course pages that list the module show its new name, though a browser that already loaded a public course page can keep the earlier one. A change of the stored title or prefix that leaves the displayed name the same shows nothing new (');
+    expect(moduleHelp).toContain('--no-prefix');
+    expect(moduleHelp).not.toContain('chapter entry labels');
+    expect(await helpOf('lessons')).toContain('can keep the earlier one unless the lesson is a preview lesson; chapter entry labels and saved editions keep their stored text (');
     expect(calls).toEqual([]);
   });
 });

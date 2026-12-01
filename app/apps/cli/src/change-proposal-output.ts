@@ -72,12 +72,15 @@ const APPLIED_RESOURCE_LABEL: Record<RegisteredChangeProposalOperation, string |
   'coupon.create': 'coupon',
 };
 
+export const changeProposalIdText = (operation: string, id: string): string =>
+  terminalSafeText(changeProposalRenamesCourseStructure({ operation }) ? visibleUntrustedText(id) : id);
+
 export const changeProposalAppliedLine = (operation: string, appliedResourceId: string | null): string => {
   const known = registeredChangeProposalOperation(operation);
   if (known !== null && APPLIED_RESOURCE_LABEL[known] === null) return 'applied: settings';
   if (appliedResourceId === null) return 'applied';
   const label = known === null ? null : APPLIED_RESOURCE_LABEL[known];
-  const resource = terminalSafeText(appliedResourceId);
+  const resource = changeProposalIdText(operation, appliedResourceId);
   return label === null ? `applied: ${resource}` : `applied: ${label} ${resource}`;
 };
 
@@ -199,7 +202,7 @@ export const changeProposalGroupCourseNames = (items: readonly GroupCourseItem[]
   for (const item of items) {
     const name = inputText(item.input, 'name');
     const id = item.operation === 'course.create' ? changeProposalReference(item.id) : item.operation === 'course.update' ? inputText(item.input, 'id') : null;
-    if (id !== null && name !== null) names.set(id, name);
+    if (id !== null && name !== null) names.set(id, visibleUntrustedText(name));
   }
   return names;
 };
@@ -219,7 +222,7 @@ export const changeProposalAccessCourseTitle = (
   if (createdBefore.has(entry.id)) return finalName === undefined ? CREATED_IN_GROUP : `${quoted(finalName)} (${CREATED_IN_GROUP})`;
   if (entry.title === null) return grouped && isChangeProposalReference(entry.id) ? 'a reference to an item of its group' : 'no longer exists';
   const renamed = renamedLiveCourse(entry.id, finalNames);
-  return renamed === null ? terminalSafeText(entry.title) : `${quoted(renamed)} (renamed in this group)`;
+  return renamed === null ? terminalSafeText(visibleUntrustedText(entry.title)) : `${quoted(renamed)} (renamed in this group)`;
 };
 
 export const changeProposalCreatedProductCourseLines = (
@@ -436,13 +439,13 @@ export const courseRenameSentenceText = (sentence: CourseRenameSentence): string
     case 'lesson-renamed':
       return `The lesson's name changes from ${quoted(sentence.before)} to ${quoted(sentence.after)}.`;
     case 'lesson-name-shown':
-      return 'Course outlines that list this lesson show the new name, for members and on public course pages.';
-    case 'lesson-editions-kept':
-      return 'Saved editions of this lesson keep the name they were saved with.';
+      return "The new name is shown wherever the lesson's name is read live, such as course outlines for members, public course pages and the preview lessons of the public offer.";
+    case 'lesson-public-page-kept':
+      return 'Unless the lesson is a preview lesson, a browser that already loaded a public course page can keep showing the earlier name there.';
+    case 'lesson-copies-kept':
+      return 'Copies stored earlier keep their text: saved editions, chapter entry labels, and notifications and e-mails already created.';
     case 'lesson-current-edition':
-      return 'The saved edition marked as current for readers can change.';
-    case 'lesson-name-kept':
-      return 'Chapter entries that place this lesson keep the name stored in them.';
+      return 'A saved edition is marked as current only while its saved name, content and duration match the lesson, so after this rename another edition, or none, can be marked as current.';
     case 'module-title-changed':
       return `The module's title changes from ${quoted(sentence.before)} to ${quoted(sentence.after)}.`;
     case 'module-prefix-set':
@@ -454,7 +457,9 @@ export const courseRenameSentenceText = (sentence: CourseRenameSentence): string
     case 'module-shown-as':
       return `It is shown as ${quoted(sentence.after)} (before: ${quoted(sentence.before)}).`;
     case 'module-name-shown':
-      return 'Course outlines that list this module show the new name, for members and on public course pages.';
+      return "The new name is shown wherever the module's name is read live, such as course outlines for members and public course pages.";
+    case 'module-public-page-kept':
+      return 'A browser that already loaded a public course page can keep showing the earlier name there.';
     case 'no-grants-change':
       return "No member's grants change.";
   }
@@ -563,6 +568,32 @@ export const changeProposalCouponLines = (
 
 const RENAME_UNREADABLE_LINE = 'this item could not be read as a lesson or module rename; its stored changes follow as they are';
 
+export const changeProposalRenameTargetText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'targetLabel'>): string | null => {
+  const { id } = proposal.target;
+  if (!changeProposalRenamesCourseStructure(proposal) || id === null) return null;
+  const label = proposal.targetLabel === null ? 'no longer exists' : quoted(visibleUntrustedText(proposal.targetLabel));
+  return `${terminalSafeText(visibleUntrustedText(proposal.target.kind))} ${label}, id ${changeProposalIdText(proposal.operation, id)}`;
+};
+
+type JsonValue = Extract<ChangeProposalEffect[string], { before: unknown }>['before'];
+
+const visibleStoredValue = (value: JsonValue): JsonValue => {
+  if (typeof value === 'string') return visibleUntrustedText(value);
+  if (Array.isArray(value)) return value.map(visibleStoredValue);
+  return value === null || typeof value !== 'object'
+    ? value
+    : Object.fromEntries(Object.entries(value).map(([field, entry]) => [visibleUntrustedText(field), visibleStoredValue(entry)]));
+};
+
+export const changeProposalLiteralEffectLines = (effect: ChangeProposalEffect, operation: string): string[] => {
+  const visible = changeProposalRenamesCourseStructure({ operation });
+  const shown = (value: JsonValue): string => terminalSafeText(JSON.stringify(visible ? visibleStoredValue(value) : value));
+  return Object.entries(effect).map(([field, change]) => {
+    const name = terminalSafeText(visible ? visibleUntrustedText(field) : field);
+    return 'delta' in change ? `  ${name}: ${change.delta > 0 ? '+' : ''}${String(change.delta)}` : `  ${name}: ${shown(change.before)} -> ${shown(change.after)}`;
+  });
+};
+
 export const changeProposalCourseRenameLines = (
   proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'status' | 'input' | 'effect'>,
   context: CourseStructureContext = null,
@@ -571,10 +602,8 @@ export const changeProposalCourseRenameLines = (
   const pointer = context !== null && 'shownAloneFromGroup' in context && proposal.status === 'pending' ? [groupShownLine(context.shownAloneFromGroup)] : [];
   const sentences = changeProposalApplicable(proposal) ? courseRenameSentences(proposal) : null;
   if (sentences === null) return { lines: [RENAME_UNREADABLE_LINE, ...pointer], rest: proposal.effect };
-  const id = proposal.input['id'];
   return {
     lines: [
-      `${proposal.operation === 'lesson.update' ? 'lesson' : 'module'} ${typeof id === 'string' ? terminalSafeText(id) : '(unknown)'}:`,
       proposal.status === 'pending' ? 'once you approve:' : 'what the review stated:',
       ...sentences.map((sentence) => `  ${courseRenameSentenceText(sentence)}`),
       ...pointer,

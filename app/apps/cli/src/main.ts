@@ -1,4 +1,4 @@
-import { changeProposalApplicable, changeProposalListStatusSchema, isCouponProposalOperation, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
+import { changeProposalApplicable, visibleUntrustedText, changeProposalListStatusSchema, isCouponProposalOperation, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
 import { registerSurveyCommands } from './survey-commands.js';
@@ -95,7 +95,10 @@ import {
   changeProposalCourseStructureLines,
   changeProposalCreatedProductCourseLines,
   changeProposalGroupCourseNames,
+  changeProposalIdText,
+  changeProposalLiteralEffectLines,
   changeProposalNoteText,
+  changeProposalRenameTargetText,
   changeProposalSenderLines,
   changeProposalStaleReason,
   effectOutsideSenderReview,
@@ -4366,11 +4369,6 @@ const changeProposalListOptionsSchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).optional(),
 });
 
-const changeProposalEffectLines = (effect: ChangeProposalEffect): string[] =>
-  Object.entries(effect).map(([field, change]) => 'delta' in change
-    ? `  ${terminalSafeText(field)}: ${change.delta > 0 ? '+' : ''}${String(change.delta)}`
-    : `  ${terminalSafeText(field)}: ${terminalSafeText(JSON.stringify(change.before))} -> ${terminalSafeText(JSON.stringify(change.after))}`);
-
 type ReviewedProposal = Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'target' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse' | 'accessLabels' | 'scopeProducts'>>;
 
 const changeProposalReview = (
@@ -4386,16 +4384,16 @@ const changeProposalReview = (
 const changeProposalChangeLines = (proposal: ReviewedProposal & Pick<ChangeProposalOwnerView, 'groupId'>): string[] => {
   const alone = proposal.groupId === null ? null : { shownAloneFromGroup: proposal.groupId };
   const review = changeProposalReview(proposal, alone, alone);
-  if (review === null) return ['effect:', ...changeProposalEffectLines(proposal.effect)];
-  const rest = changeProposalEffectLines(review.rest);
+  if (review === null) return ['effect:', ...changeProposalLiteralEffectLines(proposal.effect, proposal.operation)];
+  const rest = changeProposalLiteralEffectLines(review.rest, proposal.operation);
   return [...review.lines, ...(rest.length === 0 ? [] : ['effect:', ...rest])];
 };
 
 const changeProposalItemChangeLines = (item: ReviewedProposal, followUp: CourseGroupFollowUp, structure: CourseStructureContext): string[] => {
   const review = changeProposalReview(item, followUp, structure);
   return review === null
-    ? changeProposalEffectLines(item.effect)
-    : [...review.lines.map((line) => `  ${line}`), ...changeProposalEffectLines(review.rest)];
+    ? changeProposalLiteralEffectLines(item.effect, item.operation)
+    : [...review.lines.map((line) => `  ${line}`), ...changeProposalLiteralEffectLines(review.rest, item.operation)];
 };
 
 const changeProposalGroupLabel = (proposal: Pick<ChangeProposalOwnerView, 'groupId' | 'groupTitle' | 'groupPosition'>): string =>
@@ -4412,7 +4410,7 @@ const operationText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'ta
   `${terminalSafeText(proposal.operation)}${notApplicableLabel(proposal)}`;
 
 const changeProposalSummary = (proposal: ChangeProposalOwnerView): string =>
-  `${proposal.createdAt}\t${proposal.status}\t${operationText(proposal)}\t${terminalSafeText(proposal.target.kind)}:${terminalSafeText(proposal.target.id ?? '(new)')}\t${terminalSafeText(proposal.proposedBy.keyName)}\t${changeProposalGroupLabel(proposal)}\t(${proposal.id})`;
+  `${proposal.createdAt}\t${proposal.status}\t${operationText(proposal)}\t${terminalSafeText(proposal.target.kind)}:${proposal.target.id === null ? '(new)' : changeProposalIdText(proposal.operation, proposal.target.id)}\t${terminalSafeText(proposal.proposedBy.keyName)}\t${changeProposalGroupLabel(proposal)}\t(${proposal.id})`;
 
 const changeProposalFileState = (pending: boolean, available: boolean): string => {
   if (!pending) return '';
@@ -4438,16 +4436,20 @@ const changeProposalAccessLabelLines = (
   if (labels === undefined) return changeProposalCreatedProductCourseLines(proposal, createdCourses, finalCourseNames);
   const grouped = proposal.groupId !== null;
   const lines = (kind: string, entries: ReadonlyArray<{ id: string; title: string | null }>) =>
-    entries.map((entry) => `  ${kind} ${terminalSafeText(entry.id)}: ${entry.title === null ? missingTitle(entry.id, grouped) : terminalSafeText(entry.title)}`);
+    entries.map((entry) => `  ${kind} ${terminalSafeText(entry.id)}: ${entry.title === null ? missingTitle(entry.id, grouped) : terminalSafeText(visibleUntrustedText(entry.title))}`);
   const courses = labels.courses.map((entry) =>
     `  course ${terminalSafeText(entry.id)}: ${changeProposalAccessCourseTitle(entry, grouped, createdCourses, finalCourseNames)}`);
   return ['names:', ...courses, ...lines('module', labels.modules), ...lines('lesson', labels.lessons)];
 };
 
+const changeProposalTargetText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'targetLabel'>): string =>
+  changeProposalRenameTargetText(proposal)
+  ?? `${terminalSafeText(proposal.target.kind)}${proposal.target.id === null ? ' (new)' : ` ${terminalSafeText(proposal.target.id)}`}`;
+
 const changeProposalDetail = (proposal: ChangeProposalOwnerView): string[] => [
   `proposal ${proposal.id}: ${terminalSafeText(proposal.operation)} [${proposal.status}]${notApplicableLabel(proposal)}`,
   ...(proposal.groupId === null ? [] : [`in ${changeProposalGroupLabel(proposal)}; decide it with the whole group`]),
-  `target: ${terminalSafeText(proposal.target.kind)}${proposal.target.id === null ? ' (new)' : ` ${terminalSafeText(proposal.target.id)}`}`,
+  `target: ${changeProposalTargetText(proposal)}`,
   `proposed by key: ${terminalSafeText(proposal.proposedBy.keyName)} (${proposal.proposedBy.keyId}, ${proposal.proposedBy.keyState}), issued by ${proposal.proposedBy.issuerUserId}`,
   `created: ${proposal.createdAt}`,
   `expires: ${proposal.expiresAt}`,
@@ -4570,7 +4572,7 @@ const coursesCreatedBefore = (items: ChangeProposalGroupOwnerView['items'], inde
 const changeProposalGroupItemLines = (group: ChangeProposalGroupOwnerView): string[] => {
   const finalCourseNames = changeProposalGroupCourseNames(group.items);
   return group.items.flatMap((item, index) => [
-    `item ${String(item.groupPosition ?? 0)}: ${operationText(item)} [${item.status}] ${terminalSafeText(item.target.kind)}${item.target.id === null ? ' (new)' : ` ${terminalSafeText(item.target.id)}`} (${item.id})`,
+    `item ${String(item.groupPosition ?? 0)}: ${operationText(item)} [${item.status}] ${changeProposalTargetText(item)} (${item.id})`,
     ...changeProposalItemChangeLines(item, courseGroupFollowUp(group.items, index), { items: group.items, index }),
     ...changeProposalAccessLabelLines(item, coursesCreatedBefore(group.items, index), finalCourseNames).map((line) => `  ${line}`),
     ...(item.proposedFiles === undefined ? [] : ['  files:', ...changeProposalFileLines(item).map((line) => `  ${line}`)]),

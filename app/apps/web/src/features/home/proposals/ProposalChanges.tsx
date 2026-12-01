@@ -64,12 +64,15 @@ const contentAddressCaption = (path: string): ReactNode => {
   return short === null ? undefined : <ContentAddress path={path} short={short} />;
 };
 
+const STORED_NAME_KINDS: ReadonlySet<string> = new Set(['course', 'lesson', 'module']);
+
 const ReferenceText = ({ reference }: { reference: GroupItemReference }) => {
   const t = useTranslations().changeProposals;
   const thing = t.referenceKind[reference.thing];
-  return reference.label === null
+  const label = reference.label !== null && STORED_NAME_KINDS.has(reference.thing) ? visibleUntrustedText(reference.label) : reference.label;
+  return label === null
     ? <>{t.reference({ thing, position: reference.position })}</>
-    : <Isolated sentence={(label) => t.referenceWithLabel({ thing, position: reference.position, label })} value={reference.label} />;
+    : <Isolated sentence={(slot) => t.referenceWithLabel({ thing, position: reference.position, label: slot })} value={label} />;
 };
 
 export const titleNamesTarget = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target'>): boolean =>
@@ -77,11 +80,15 @@ export const titleNamesTarget = (proposal: Pick<ChangeProposalOwnerView, 'operat
 
 type TargetLineFacts = TargetFacts & Pick<ChangeProposalOwnerView, 'operation'> & Partial<Pick<ChangeProposalOwnerView, 'targetPrice'>>;
 
-const STORED_NAME_KINDS: ReadonlySet<ChangeProposalTargetKind> = new Set(['course', 'lesson', 'module']);
-
 const TargetId = ({ proposal }: { proposal: TargetLineFacts }) => {
+  const t = useTranslations().changeProposals;
   const { id } = proposal.target;
-  return isCourseRename(proposal) && id !== null ? <>{' '}<FinePrint component="span" data-testid="proposal-target-id">{id}</FinePrint></> : null;
+  if (!isCourseRename(proposal) || id === null) return null;
+  return (
+    <FinePrint component="span" data-testid="proposal-target-id">
+      <Isolated sentence={(slot) => t.targetId({ id: slot })} value={visibleUntrustedText(id)} />
+    </FinePrint>
+  );
 };
 
 const TargetText = ({ proposal, references }: { proposal: TargetLineFacts; references: GroupReferences | undefined }) => {

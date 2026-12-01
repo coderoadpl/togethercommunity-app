@@ -405,13 +405,12 @@ show` of an item of a group, a line that who can see the course can depend on
 later items of its group, with the `proposals group show` command that prints
 them, as
 [Course review](change-proposals.md#course-review) describes, in place of the
-fields of its raw effect that the review accounts for. A new course name is
-printed with control, direction and line separator characters and backslashes
-as escapes and a double quote as `\"`; the earlier and the new name of a
-course rename show their control, line break, bidirectional formatting,
-invisible and tag characters as `[U+XXXX]` labels, as
+fields of its raw effect that the review accounts for. A new course name, the
+earlier and the new name of a course rename, and the module and lesson titles
+a sentence names show the characters that
 [Lesson and module renames](change-proposals.md#lesson-and-module-renames)
-describes, and then backslashes as escapes and a double quote as `\"`. They print a proposal that changes who
+lists as `[U+XXXX]` labels, then backslashes as escapes and a double quote as
+`\"`. They print a proposal that changes who
 can see a course as `course (now -> after approval):` with each changed entry,
 then, under `once you approve:` (`what the review stated:` once decided), one
 line per sentence of its review, in the English wording of the owner panel, and
@@ -543,15 +542,21 @@ of the course reads or that is `.` or `..`, a module rename that names
 nothing, and `--prefix` together with `--no-prefix` ("Pass either --prefix
 <prefix> or --no-prefix, not both"). The server refuses a `'$proposal:<id>'`
 id, an id that names no lesson or module of the workspace, a rename that
-would change nothing, and a rename whose effect, with the stored values it
-replaces, exceeds the size limit. The receipt carries the key's own input,
-the status, a generic failure code and the decision note; from these outcomes
-the key learns that an id exists in its workspace, whether a proposed value
-equals the stored one and that the stored values the rename would replace are
-very large ([Lesson and module renames](change-proposals.md#lesson-and-module-renames)).
+would change nothing, and a rename whose stored effect is over the size cap;
+that effect records the earlier and the new values and, for a module, also the
+title or prefix the rename keeps. The receipt carries the key's own input,
+the status, a generic failure code and the note the owner writes when
+rejecting it; from these outcomes the key learns that an id exists in its
+workspace, whether a proposed value equals the stored one and that the stored
+effect of the rename is over the size cap. A key that also proposes product
+changes can learn from the refusal of a group that a product access list
+names the lesson or module, one recorded in an earlier product item of that
+group or one the refused product item would set, replace or delete, while its
+`shop:catalog:read` scope already returns each product's current access list
+([Lesson and module renames](change-proposals.md#lesson-and-module-renames)).
 The owner's `proposals show` and group outputs state a rename in English,
-with control, line break, bidirectional formatting, invisible and tag
-characters of the earlier and the proposed value shown as `[U+XXXX]` labels.
+with the characters that section lists shown as `[U+XXXX]` labels in the
+earlier and the proposed value.
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,
@@ -643,7 +648,12 @@ scopes of `api-keys shop-management list`, a stored operation, target kind,
 target id, event note, decision note or key scope shows any control, direction
 or line separator character and any backslash as an escape (`\u001b`, `\\`);
 so do the stored operation, target kind and target id in the key's proposal
-lists, receipts and group receipts. `--json` prints the stored values.
+lists, receipts and group receipts. The target id of a lesson or module
+rename in the owner's `proposals list` and target line and on every `applied:`
+line, and the target kind on the owner's target line, first show the
+characters that
+[Lesson and module renames](change-proposals.md#lesson-and-module-renames)
+lists as `[U+XXXX]` labels. `--json` prints the stored values.
 
 Supply the secret through an environment variable, using the same
 `--api-key-env <name>` mechanism as marketing commands. Reports default to

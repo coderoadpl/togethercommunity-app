@@ -310,8 +310,10 @@ describe('the course write scope', () => {
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('new lessons, by name and without content, and, in a group, new modules that place lessons proposed earlier in the same group in a course proposed earlier in the same group');
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('cannot be granted to a direct-mode key');
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('a new name for a lesson or a new title or prefix for a module, or the removal of its prefix');
-    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('carries the key\'s own input, the status, a generic failure code and the decision note');
-    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('the key learns that the lesson or module id exists in this workspace, whether a proposed value equals the stored one and, through the size refusal, that the stored values the rename would replace are very large');
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('carries the key\'s own input, the status, a generic failure code and the note the owner writes when rejecting it');
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('the key learns that the lesson or module id exists in this workspace, whether a proposed value equals the stored one and, through the size refusal, that the stored effect of the rename is over the size cap; that effect records the earlier and the new values and, for a module, also the title or prefix the rename keeps');
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('can learn from the refusal of a group that a product access list names the lesson or module. When a rename follows a product item, that list is the one recorded in the earlier item, the list it proposes or the one it replaces or deletes, and can differ from the product\'s current list when staff changed it since. When a product item follows a rename, that list is the one the item would set, or the one it would replace or delete as read when it is submitted, and nothing of the refused item is stored. The key\'s shop:catalog:read scope returns the current list.');
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).not.toMatch(/very large/u);
   });
 });
 

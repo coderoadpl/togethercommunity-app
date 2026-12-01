@@ -355,6 +355,7 @@ describe('i18n dictionaries', () => {
         /^KIND: .NAME., created when this change was approved$/u, expectedCourseReviewPl.targets.created],
       ['an unnamed target created on approval', (t) => t.targetCreatedUnnamed({ kind: 'KIND' }),
         /^KIND: created when this change was approved$/u, expectedCourseReviewPl.targets.createdUnnamed],
+      ['the id of a renamed row follows its label after a comma', (t) => t.targetId({ id: 'ID' }), /^, id ID$/u, expectedCourseReviewPl.targets.id],
     ];
     for (const [claim, text, english, polish] of claims) {
       expect(text(en.changeProposals), claim).toMatch(english);
@@ -364,11 +365,12 @@ describe('i18n dictionaries', () => {
 
   it('words every lesson and module rename sentence as one complete message, distinct in each language and neutral in Polish', () => {
     const texts = (t: Messages['changeProposals']): string[] => [
-      t.courseRenameLessonRenamed({ before: 'BEFORE', after: 'AFTER' }), t.courseRenameLessonShown, t.courseRenameLessonEditionsKept,
-      t.courseRenameLessonCurrentEdition, t.courseRenameLessonKept, t.courseRenameModuleTitle({ before: 'BEFORE', after: 'AFTER' }), t.courseRenameModulePrefixSet({ prefix: 'PREFIX' }),
+      t.courseRenameLessonRenamed({ before: 'BEFORE', after: 'AFTER' }), t.courseRenameLessonShown, t.courseRenameLessonPublicPageKept,
+      t.courseRenameLessonCopiesKept, t.courseRenameLessonCurrentEdition, t.courseRenameModuleTitle({ before: 'BEFORE', after: 'AFTER' }), t.courseRenameModulePrefixSet({ prefix: 'PREFIX' }),
       t.courseRenameModulePrefixChanged({ before: 'BEFORE', after: 'AFTER' }), t.courseRenameModulePrefixRemoved({ prefix: 'PREFIX' }),
-      t.courseRenameModuleShownAs({ before: 'BEFORE', after: 'AFTER' }), t.courseRenameModuleShown, t.courseRenameNoGrants,
-      t.courseRenameUnreadable, t.courseRenameUnreadableEmpty,
+      t.courseRenameModuleShownAs({ before: 'BEFORE', after: 'AFTER' }), t.courseRenameModuleShown, t.courseRenameModulePublicPageKept, t.courseRenameNoGrants,
+      t.courseRenameUnreadable, t.courseRenameUnreadableEmpty, t.approveCourseRenameUnreadable,
+      t.approveGroupCourseRenameUnreadable({ count: 1 }), t.approveGroupCourseRenameUnreadable({ count: 2 }),
     ];
     for (const messages of Object.values(dictionaries)) {
       const t = messages.changeProposals;
@@ -381,10 +383,10 @@ describe('i18n dictionaries', () => {
     const polish = texts(pl.changeProposals);
     const english = texts(en.changeProposals);
     expect(polish.filter((text) => GENDERED_PAST_TENSE.test(text))).toEqual([]);
-    expect(polish.filter((text) => expectedCourseReviewPl.renameClaims.publicPages.test(text)))
-      .toEqual([pl.changeProposals.courseRenameLessonShown, pl.changeProposals.courseRenameModuleShown]);
-    expect(english.filter((text) => /page|visitor|public|internet/iu.test(text)))
-      .toEqual([en.changeProposals.courseRenameLessonShown, en.changeProposals.courseRenameModuleShown]);
+    const publicSentences = (t: Messages['changeProposals']) =>
+      [t.courseRenameLessonShown, t.courseRenameLessonPublicPageKept, t.courseRenameModuleShown, t.courseRenameModulePublicPageKept];
+    expect(polish.filter((text) => expectedCourseReviewPl.renameClaims.publicPages.test(text))).toEqual(publicSentences(pl.changeProposals));
+    expect(english.filter((text) => /page|visitor|public|internet/iu.test(text))).toEqual(publicSentences(en.changeProposals));
     expect(polish.filter((text, index) => text === english[index])).toEqual([]);
   });
 
@@ -393,14 +395,14 @@ describe('i18n dictionaries', () => {
     const claims: ReadonlyArray<readonly [string, (t: Messages['changeProposals']) => string, RegExp, RegExp]> = [
       ['a lesson name changes', (t) => t.courseRenameLessonRenamed({ before: 'BEFORE', after: 'AFTER' }),
         /^The lesson's name changes from .BEFORE. to .AFTER.\.$/u, polishClaims.lessonRenamed],
-      ['outlines show the new lesson name', (t) => t.courseRenameLessonShown,
-        /^Course outlines that list this lesson show the new name, for members and on public course pages\.$/u, polishClaims.lessonShown],
-      ['saved editions keep their name', (t) => t.courseRenameLessonEditionsKept,
-        /^Saved editions of this lesson keep the name they were saved with\.$/u, polishClaims.lessonEditionsKept],
-      ['the current edition can change', (t) => t.courseRenameLessonCurrentEdition,
-        /^The saved edition marked as current for readers can change\.$/u, polishClaims.lessonCurrentEdition],
-      ['chapter entries keep their stored name', (t) => t.courseRenameLessonKept,
-        /^Chapter entries that place this lesson keep the name stored in them\.$/u, polishClaims.lessonKept],
+      ['live readers show the new lesson name', (t) => t.courseRenameLessonShown,
+        /^The new name is shown wherever the lesson's name is read live, such as course outlines for members, public course pages and the preview lessons of the public offer\.$/u, polishClaims.lessonShown],
+      ['a loaded public page can keep the earlier lesson name', (t) => t.courseRenameLessonPublicPageKept,
+        /^Unless the lesson is a preview lesson, a browser that already loaded a public course page can keep showing the earlier name there\.$/u, polishClaims.lessonPublicPageKept],
+      ['stored copies keep their text', (t) => t.courseRenameLessonCopiesKept,
+        /^Copies stored earlier keep their text: saved editions, chapter entry labels, and notifications and e-mails already created\.$/u, polishClaims.lessonCopiesKept],
+      ['the current edition follows the live lesson', (t) => t.courseRenameLessonCurrentEdition,
+        /^A saved edition is marked as current only while its saved name, content and duration match the lesson, so after this rename another edition, or none, can be marked as current\.$/u, polishClaims.lessonCurrentEdition],
       ['a module title changes', (t) => t.courseRenameModuleTitle({ before: 'BEFORE', after: 'AFTER' }),
         /^The module's title changes from .BEFORE. to .AFTER.\.$/u, polishClaims.moduleTitle],
       ['a module gets a prefix', (t) => t.courseRenameModulePrefixSet({ prefix: 'PREFIX' }), /^The module gets the prefix .PREFIX.\.$/u, polishClaims.modulePrefixSet],
@@ -409,13 +411,21 @@ describe('i18n dictionaries', () => {
       ['a module prefix is removed', (t) => t.courseRenameModulePrefixRemoved({ prefix: 'PREFIX' }), /^The module's prefix .PREFIX. is removed\.$/u, polishClaims.modulePrefixRemoved],
       ['the shown module name changes', (t) => t.courseRenameModuleShownAs({ before: 'BEFORE', after: 'AFTER' }),
         /^It is shown as .AFTER. \(before: .BEFORE.\)\.$/u, polishClaims.moduleShownAs],
-      ['outlines show the new module name', (t) => t.courseRenameModuleShown,
-        /^Course outlines that list this module show the new name, for members and on public course pages\.$/u, polishClaims.moduleShown],
+      ['live readers show the new module name', (t) => t.courseRenameModuleShown,
+        /^The new name is shown wherever the module's name is read live, such as course outlines for members and public course pages\.$/u, polishClaims.moduleShown],
+      ['a loaded public page can keep the earlier module name', (t) => t.courseRenameModulePublicPageKept,
+        /^A browser that already loaded a public course page can keep showing the earlier name there\.$/u, polishClaims.modulePublicPageKept],
       ['no grant changes', (t) => t.courseRenameNoGrants, /^No member's grants change\.$/u, polishClaims.noGrants],
       ['an unreadable rename lists its stored fields', (t) => t.courseRenameUnreadable,
         /^This change could not be read as a lesson or module rename, so its fields are listed below as they were stored\.$/u, polishClaims.unreadable],
       ['an unreadable rename stored no field', (t) => t.courseRenameUnreadableEmpty,
         /^This change could not be read as a lesson or module rename, and no field was stored for it\.$/u, polishClaims.unreadableEmpty],
+      ['approving an unreadable rename applies nothing', (t) => t.approveCourseRenameUnreadable,
+        /^This change cannot be applied as it was recorded\. Approving it only marks it as not applied, and nothing will be changed in your shop\.$/u, polishClaims.approveUnreadable],
+      ['approving a one-item group with an unreadable rename changes nothing', (t) => t.approveGroupCourseRenameUnreadable({ count: 1 }),
+        /^This change cannot be applied as it was recorded\. Approving it changes nothing in your shop\.$/u, polishClaims.approveGroupUnreadableOne],
+      ['approving a larger group with an unreadable rename applies none of its changes', (t) => t.approveGroupCourseRenameUnreadable({ count: 5 }),
+        /^This group holds a change that cannot be applied as it was recorded\. Approving the group applies none of its changes\.$/u, polishClaims.approveGroupUnreadableMany],
     ];
     for (const [claim, text, english, polish] of claims) {
       expect(text(en.changeProposals), claim).toMatch(english);

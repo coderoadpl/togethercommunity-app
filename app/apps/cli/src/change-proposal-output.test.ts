@@ -9,6 +9,7 @@ import {
   changeProposalCourseRenameLines,
   changeProposalCourseReviewLines,
   changeProposalCourseStructureLines,
+  changeProposalRenameTargetText,
   changeProposalSenderLines,
   courseReachSentenceText,
   courseStructureSentenceText,
@@ -35,10 +36,12 @@ describe('changeProposalAppliedLine', () => {
     expect(changeProposalAppliedLine(operation, appliedResourceId)).toBe(line);
   });
 
-  it('prints control, direction and backslash characters of an applied id as visible escapes', () => {
+  it('prints control, direction and backslash characters of an applied id as visible escapes, and those of a renamed row as labels', () => {
     expect(changeProposalAppliedLine('course.create', 'course\u001b[2J\u202e\\1')).toBe(String.raw`applied: course course\u001b[2J\u202e\\1`);
     expect(changeProposalAppliedLine('course.update', 'course-\\u202e')).toBe(String.raw`applied: course course-\\u202e`);
     expect(changeProposalAppliedLine('image.attach', 'image\u2028-1')).toBe(String.raw`applied: image\u2028-1`);
+    expect(changeProposalAppliedLine('lesson.update', 'lesson\u200B-1')).toBe('applied: lesson lesson[U+200B]-1');
+    expect(changeProposalAppliedLine('module.update', 'module\u001b-1')).toBe('applied: module module[U+001B]-1');
   });
 });
 
@@ -447,16 +450,15 @@ describe('changeProposalCourseRenameLines', () => {
     effect: { title: { before: 'Firing', after: 'Firing' }, prefix: { before: 'Part 1\u202e\n', after: null } },
   };
 
-  it('prints a lesson rename with the outlines, the saved editions, the stored chapter entry names and the grants, and leaves nothing to the generic rows', () => {
+  it('prints a lesson rename with where the new name shows, the stored copies, the current edition and the grants, and leaves nothing to the generic rows', () => {
     expect(changeProposalCourseRenameLines(lesson)).toEqual({
       lines: [
-        'lesson lesson-1:',
         'once you approve:',
         '  The lesson\'s name changes from "Glaze" to "Kiln".',
-        '  Course outlines that list this lesson show the new name, for members and on public course pages.',
-        '  Saved editions of this lesson keep the name they were saved with.',
-        '  The saved edition marked as current for readers can change.',
-        '  Chapter entries that place this lesson keep the name stored in them.',
+        "  The new name is shown wherever the lesson's name is read live, such as course outlines for members, public course pages and the preview lessons of the public offer.",
+        '  Unless the lesson is a preview lesson, a browser that already loaded a public course page can keep showing the earlier name there.',
+        '  Copies stored earlier keep their text: saved editions, chapter entry labels, and notifications and e-mails already created.',
+        '  A saved edition is marked as current only while its saved name, content and duration match the lesson, so after this rename another edition, or none, can be marked as current.',
         "  No member's grants change.",
       ],
       rest: {},
@@ -467,11 +469,11 @@ describe('changeProposalCourseRenameLines', () => {
     const review = changeProposalCourseRenameLines(module);
     expect(review).toEqual({
       lines: [
-        'module module-1:',
         'what the review stated:',
         '  The module\'s prefix "Part 1[U+202E][U+000A]" is removed.',
         '  It is shown as "Firing" (before: "Part 1[U+202E][U+000A] - Firing").',
-        '  Course outlines that list this module show the new name, for members and on public course pages.',
+        "  The new name is shown wherever the module's name is read live, such as course outlines for members and public course pages.",
+        '  A browser that already loaded a public course page can keep showing the earlier name there.',
         "  No member's grants change.",
       ],
       rest: {},
@@ -484,10 +486,10 @@ describe('changeProposalCourseRenameLines', () => {
     ['a direction override', 'Glaze\u202EezalG', '"Glaze[U+202E]ezalG"'],
   ])('prints %s in an old lesson name and an old module title as a visible label', (_character, before, shown) => {
     const lessonLines = changeProposalCourseRenameLines({ ...lesson, effect: { name: { before, after: 'Kiln' } } })?.lines ?? [];
-    expect(lessonLines[2]).toBe(`  The lesson's name changes from ${shown} to "Kiln".`);
+    expect(lessonLines[1]).toBe(`  The lesson's name changes from ${shown} to "Kiln".`);
     const titled = { ...module, input: { id: 'module-1', title: 'Kiln' }, effect: { title: { before, after: 'Kiln' }, prefix: { before: null, after: null } } };
     const moduleLines = changeProposalCourseRenameLines(titled)?.lines ?? [];
-    expect(moduleLines[2]).toBe(`  The module's title changes from ${shown} to "Kiln".`);
+    expect(moduleLines[1]).toBe(`  The module's title changes from ${shown} to "Kiln".`);
     expect([...lessonLines, ...moduleLines].join('')).not.toMatch(/[\u202E\n]/u);
   });
 
@@ -498,6 +500,11 @@ describe('changeProposalCourseRenameLines', () => {
       rest: unreadable.effect,
     });
     expect(changeProposalCourseRenameLines({ ...lesson, operation: 'course.update' })).toBeNull();
+  });
+
+  it('names the stored target kind, also when it is not the kind the operation renames', () => {
+    expect(changeProposalRenameTargetText({ ...lesson, targetLabel: 'Glaze' })).toBe('lesson "Glaze", id lesson-1');
+    expect(changeProposalRenameTargetText({ ...lesson, target: { kind: 'module', id: 'module-1' }, targetLabel: 'Firing' })).toBe('module "Firing", id module-1');
   });
 });
 

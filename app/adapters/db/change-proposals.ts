@@ -519,7 +519,7 @@ export const createChangeProposalTargetLabelReader = (db: Db): ChangeProposalTar
         course: { publiclyVisible: row.publiclyVisible, archived: row.archivedAt !== null },
       })),
       ...lessonRows.map((row) => ({ kind: 'lesson' as const, ...row, price: null, course: null })),
-      ...moduleRows.map((row) => ({ kind: 'module' as const, id: row.id, label: computeCourseModuleName(row.prefix, row.title), price: null, course: null })),
+      ...moduleRows.map((row) => ({ kind: 'module' as const, id: row.id, label: computeCourseModuleName(row.prefix, row.title.trim()), price: null, course: null })),
     ];
   },
   accessTitles: async (tenantId, ids) => ({
@@ -529,7 +529,7 @@ export const createChangeProposalTargetLabelReader = (db: Db): ChangeProposalTar
     modules: (await inIdChunks(ids.moduleIds, (chunk) => db.select({ id: courseModules.id, prefix: courseModules.prefix, title: courseModules.title })
       .from(courseModules)
       .where(and(eq(courseModules.tenantId, tenantId), inArray(courseModules.id, chunk)))))
-      .map((row) => ({ id: row.id, title: computeCourseModuleName(row.prefix, row.title) })),
+      .map((row) => ({ id: row.id, title: computeCourseModuleName(row.prefix, row.title.trim()) })),
     lessons: await inIdChunks(ids.lessonIds, (chunk) => db.select({ id: courseLessons.id, title: courseLessons.name }).from(courseLessons)
       .where(and(eq(courseLessons.tenantId, tenantId), inArray(courseLessons.id, chunk)))),
   }),

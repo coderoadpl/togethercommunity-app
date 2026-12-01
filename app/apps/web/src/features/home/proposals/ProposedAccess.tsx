@@ -1,7 +1,7 @@
 import { Fragment } from 'react';
 import { Alert, Stack } from '@mui/material';
 
-import { sameAccessItems, type AccessItem, type ChangeProposalAccessChange, type ChangeProposalAccessLabels } from '#core/domain/index.js';
+import { sameAccessItems, visibleUntrustedText, type AccessItem, type ChangeProposalAccessChange, type ChangeProposalAccessLabels } from '#core/domain/index.js';
 
 import { useTranslations } from '../../../i18n/index.js';
 import { WrapAnywhereText } from '../../../theme.js';
@@ -47,7 +47,7 @@ const CreatedCourseName = ({ course }: { course: GroupItemReference }) => {
   const t = useTranslations().changeProposals;
   return course.finalLabel === null
     ? <>{t.accessCreatedCourseUnnamed({ position: course.position })}</>
-    : <Isolated sentence={(name) => t.accessCreatedCourse({ name, position: course.position })} value={course.finalLabel} />;
+    : <Isolated sentence={(name) => t.accessCreatedCourse({ name, position: course.position })} value={visibleUntrustedText(course.finalLabel)} />;
 };
 
 const CourseName = ({ id, labels, references }: { id: string; labels: Labels; references: References }) => {
@@ -60,7 +60,7 @@ const CourseName = ({ id, labels, references }: { id: string; labels: Labels; re
   }
   return (
     <span data-testid="access-renamed-course">
-      <Isolated sentence={(name) => t.accessRenamedCourse({ name, position: renamed.position })} value={renamed.name} />
+      <Isolated sentence={(name) => t.accessRenamedCourse({ name, position: renamed.position })} value={visibleUntrustedText(renamed.name)} />
     </span>
   );
 };
@@ -72,12 +72,13 @@ const AccessName = ({ kind, id, labels }: { kind: NamedKind; id: string; labels:
   }
   const title = labels?.[kind].find((candidate) => candidate.id === id)?.title ?? id;
   const archived = kind === 'courses' && labels?.archivedCourses?.includes(id) === true;
+  const shown = visibleUntrustedText(title);
   if (titleShared(labels, kind, id, title)) {
     const named = archived ? t.accessArchivedWithId : t.accessNameWithId;
-    return <Sentence text={(name, idSlot) => named({ name, id: idSlot })} parts={[<bdi key="name">{title}</bdi>, <bdi key="id">{id}</bdi>]} />;
+    return <Sentence text={(name, idSlot) => named({ name, id: idSlot })} parts={[<bdi key="name">{shown}</bdi>, <bdi key="id">{id}</bdi>]} />;
   }
   const name = archived ? t.accessArchived : t.accessName;
-  return <Isolated sentence={(slot) => name({ name: slot })} value={title} />;
+  return <Isolated sentence={(slot) => name({ name: slot })} value={shown} />;
 };
 
 const AccessNames = ({ kind, ids, labels }: { kind: NamedKind; ids: readonly string[]; labels: Labels }) => (

@@ -65,7 +65,7 @@ import { notifyOwnersOfProposal, type ChangeProposalNotifyDeps } from '../change
 import { changeProposalOwnerFacts, type ChangeProposalOwnerViewDeps } from '../change-proposal-owner-facts.js';
 import type { Ctx } from '../context.js';
 import type { KeyDownloadFileRepository } from '../key-download-ports.js';
-import { groupLessonHtmlTexts } from '../lesson-html-text.js';
+import { groupLessonHtmlTexts, groupOwnerViewWithinListBudget } from '../lesson-html-text.js';
 import type {
   ChangeProposalEventDraft,
   ChangeProposalEventRepository,
@@ -173,14 +173,14 @@ const ownerView = async (
     const events = await deps.changeProposalEvents.listByProposal(group.tenantId, item.id);
     details.push(toChangeProposalOwnerDetail(item, factsOf(item), events, now));
   }
-  return toChangeProposalGroupOwnerView(group, items, {
+  return groupOwnerViewWithinListBudget(toChangeProposalGroupOwnerView(group, items, {
     keyName: key?.name ?? first?.proposedByKeyName ?? null,
     issuerUserId,
     issuerEmail: issuer.email,
     issuerIsVerifiedOwner: issuer.verifiedOwner,
     issuerIsFormerTeamMember: issuer.formerTeamMember,
     keyState: changeProposalKeyState(key, now),
-  }, details, now);
+  }, details, now));
 };
 
 const everyItem = (

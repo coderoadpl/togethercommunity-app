@@ -7,6 +7,7 @@ import {
   lessonHtmlTextSchema,
   newLessonHtmlBlocks,
   type ChangeProposal,
+  type ChangeProposalGroupOwnerView,
   type LessonHtmlText,
   type LessonHtmlTextEntry,
   type LessonHtmlTextLine,
@@ -184,6 +185,8 @@ export const lessonHtmlText = (html: string): LessonHtmlText => {
 
 const UTF8 = new TextEncoder();
 
+const utf8Bytes = (value: unknown): number => UTF8.encode(JSON.stringify(value)).length;
+
 type LessonHtmlTextSubject = Pick<ChangeProposal, 'operation' | 'input' | 'effect'>;
 
 interface LessonHtmlTextsWithinBudget {
@@ -199,7 +202,7 @@ export const lessonHtmlTextsOf = (proposal: LessonHtmlTextSubject, budgetBytes: 
     if (remaining <= 0) return { entry, text: NOT_AVAILABLE };
     const text = lessonHtmlText(html);
     if (!text.available) return { entry, text };
-    const bytes = UTF8.encode(JSON.stringify(text)).length;
+    const bytes = utf8Bytes(text);
     if (bytes > remaining) {
       remaining = 0;
       return { entry, text: NOT_AVAILABLE };
@@ -217,7 +220,11 @@ export const groupLessonHtmlTexts = (
   items: readonly (LessonHtmlTextSubject & Pick<ChangeProposal, 'id'>)[],
 ): (item: Pick<ChangeProposal, 'id'>) => LessonHtmlTextEntry[] | null => {
   const texts = new Map<string, LessonHtmlTextEntry[] | null>();
-  const itemBytes = items.reduce((total, item) => total + changeProposalStoredBytes(item), 0);
+  let itemBytes = 0;
+  for (const item of items) {
+    itemBytes += changeProposalStoredBytes(item);
+    if (itemBytes >= CHANGE_PROPOSAL_LIST_MAX_BYTES) break;
+  }
   let remaining = Math.max(0, Math.min(LESSON_HTML_TEXT_BUDGET.groupBytes, CHANGE_PROPOSAL_LIST_MAX_BYTES - itemBytes));
   for (const item of items) {
     const within = lessonHtmlTextsOf(item, remaining);
@@ -225,4 +232,17 @@ export const groupLessonHtmlTexts = (
     remaining = within.remainingBytes;
   }
   return (item) => texts.get(item.id) ?? null;
+};
+
+const hasAvailableView = (view: ChangeProposalGroupOwnerView): boolean =>
+  view.items.some((item) => item.lessonHtmlTexts?.some(({ text }) => text.available) === true);
+
+export const groupOwnerViewWithinListBudget = (view: ChangeProposalGroupOwnerView): ChangeProposalGroupOwnerView => {
+  if (!hasAvailableView(view) || utf8Bytes(view) <= CHANGE_PROPOSAL_LIST_MAX_BYTES) return view;
+  return {
+    ...view,
+    items: view.items.map((item) => (item.lessonHtmlTexts === undefined
+      ? item
+      : { ...item, lessonHtmlTexts: item.lessonHtmlTexts.map(({ entry }) => ({ entry, text: NOT_AVAILABLE })) })),
+  };
 };

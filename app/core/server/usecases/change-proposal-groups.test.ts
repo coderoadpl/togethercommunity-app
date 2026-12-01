@@ -26,7 +26,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
-import { lessonHtmlText } from '../lesson-html-text.js';
+import { groupLessonHtmlTexts, lessonHtmlText } from '../lesson-html-text.js';
 import type { ChangeProposalGroupRepository, ChangeProposalTransaction, StorageProvider } from '../ports.js';
 import {
   createChangeProposalStoreFake,
@@ -1204,6 +1204,36 @@ describe('reading groups', () => {
       expect(bytesOf(answer)).toBeLessThan(HOSTED_RESPONSE_LIMIT_BYTES);
     }
     expect(rejected.items.map((item) => item.status)).toEqual(['rejected', 'rejected', 'rejected', 'rejected']);
+  });
+
+  it('answers every text view of a group as not available when the views would take the whole answer past 4 MiB', async () => {
+    const h = harness();
+    const title = 'Glaze café — crème 🏺 '.repeat(30).slice(0, CHANGE_PROPOSAL_LIMITS.groupTitleMaxLength).trim();
+    const note = 'Later, after the kiln — crème brûlée 🏺 '.repeat(20).slice(0, CHANGE_PROPOSAL_LIMITS.decisionNoteMaxLength).trim();
+    expect(bytesOf(title)).toBeGreaterThan(title.length);
+    expect(bytesOf(note)).toBeGreaterThan(note.length);
+    const groupId = await h.group(title);
+    const html = `<pre>${'clay '.repeat(3_900)}</pre>`;
+    const blocks = [{ type: 'html', html }, { type: 'html', html }];
+    const ids = Array.from({ length: CHANGE_PROPOSAL_GROUP_LIMITS.itemsPerGroup }, (_, index) => `item-${String(index + 1)}`);
+    ids.forEach((id, index) => { seedLessonItem(h, groupId, id, index + 1, blocks); });
+    const source = h.items(groupId).reduce((total, item) => total + bytesOf(item.input) + bytesOf(item.effect), 0);
+    expect(source).toBeLessThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+    expect(CHANGE_PROPOSAL_LIST_MAX_BYTES - source).toBeGreaterThan(bytesOf(lessonHtmlText(html)));
+    const textsOf = groupLessonHtmlTexts(h.items(groupId));
+    const notAvailable = blocks.map((_block, index) => ({ entry: index + 1, text: { available: false } }));
+
+    const detail = changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+    const rejected = changeProposalGroupOwnerViewSchema.parse(unwrap(await rejectChangeProposalGroup(ownerSession, { id: groupId, note }, h.deps)));
+
+    for (const answer of [detail, rejected]) {
+      expect(answer.items.map((item) => item.lessonHtmlTexts)).toEqual(ids.map(() => notAvailable));
+      expect(bytesOf(answer)).toBeLessThanOrEqual(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+      const withViews = { ...answer, items: answer.items.map((item) => ({ ...item, lessonHtmlTexts: textsOf(item) })) };
+      expect(withViews.items.some((item) => item.lessonHtmlTexts?.some(({ text }) => text.available) === true)).toBe(true);
+      expect(bytesOf(withViews)).toBeGreaterThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+    }
+    expect(rejected.items.map((item) => [item.status, item.groupTitle, item.decisionNote])).toEqual(ids.map(() => ['rejected', title, note]));
   });
 
   it('gives no text view to a group whose items alone take more than 4 MiB', async () => {

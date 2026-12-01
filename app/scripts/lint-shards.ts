@@ -57,9 +57,20 @@ export const overallExitCode = (ends: readonly ProcessEnd[]): number => {
 const appRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const eslintBin = join(appRoot, 'node_modules', '.bin', 'eslint');
 
-const runEslint = (args: readonly string[]): Promise<ProcessEnd> =>
+export type RunProcess = (args: readonly string[]) => Promise<ProcessEnd>;
+type WriteOutput = (text: string) => void;
+
+interface StartProcessOptions {
+  stdio?: 'inherit' | 'ignore';
+}
+
+export const startProcess = (
+  executable: string,
+  args: readonly string[],
+  options: StartProcessOptions = {},
+): Promise<ProcessEnd> =>
   new Promise((resolve) => {
-    const child = spawn(eslintBin, args, { cwd: appRoot, stdio: 'inherit' });
+    const child = spawn(executable, args, { cwd: appRoot, stdio: options.stdio ?? 'inherit' });
     child.once('error', (error) => {
       process.stderr.write(`lint-shards: ${error.message}\n`);
       resolve({ kind: 'exit', code: 1 });
@@ -69,25 +80,38 @@ const runEslint = (args: readonly string[]): Promise<ProcessEnd> =>
     });
   });
 
-const main = async (argv: readonly string[]): Promise<number> => {
+export const runLintShards = async (
+  argv: readonly string[],
+  run: RunProcess,
+  write: WriteOutput,
+): Promise<number> => {
   const { printPlan, extraArgs } = parseLintArguments(argv);
   const plan = planLintProcesses(LINT_SHARDS, extraArgs);
   if (printPlan) {
-    process.stdout.write(formatPlan(plan));
+    write(formatPlan(plan));
     return 0;
   }
   const ends: ProcessEnd[] = [];
   for (const [index, entry] of plan.entries()) {
     const position = `[${String(index + 1)}/${String(plan.length)}] ${entry.label}`;
-    process.stdout.write(`lint-shards: ${position}: eslint ${entry.args.join(' ')}\n`);
+    write(`lint-shards: ${position}: eslint ${entry.args.join(' ')}\n`);
     const started = performance.now();
-    const end = await runEslint(entry.args);
+    const end = await run(entry.args);
     const seconds = ((performance.now() - started) / 1000).toFixed(1);
-    process.stdout.write(`lint-shards: ${position}: ${describeEnd(end)} after ${seconds} s\n`);
+    write(`lint-shards: ${position}: ${describeEnd(end)} after ${seconds} s\n`);
     ends.push(end);
   }
   return overallExitCode(ends);
 };
+
+const main = (argv: readonly string[]): Promise<number> =>
+  runLintShards(
+    argv,
+    (args) => startProcess(eslintBin, args),
+    (text) => {
+      process.stdout.write(text);
+    },
+  );
 
 const invokedDirectly =
   process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));

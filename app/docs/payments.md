@@ -809,14 +809,14 @@ inspection performs no provider lookup. The organization route records a test
 last-event timestamp only on the resolved active workspace. Suspension of an
 organization does not stop delivery. No command here writes a workspace source row.
 
-A rollback to production `779b7198` leaves the additive endpoint table unused.
+A rollback to production `d48eaaa1` leaves the additive endpoint table unused.
 The rollback test parses the organization secret and audit rows produced by
 configuration and removal with literal copies of that release's zod schemas,
 including its workspace secret key enum and the organization key subset it
 extracts from that enum. It also
 checks that configuration did not create workspace payment credentials for the
-workspace in the inheritance fixture. That release reads only workspace payment
-rows for payment readiness and has no organization webhook route. Coordinate a
+workspace in the inheritance fixture. That release reports an inherited mode
+as not configured and has no organization webhook route. Coordinate a
 rollback before enabling inherited payments; it does not preserve organization
 webhook fulfillment.
 

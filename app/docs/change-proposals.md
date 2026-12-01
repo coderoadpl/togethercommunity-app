@@ -693,11 +693,11 @@ copies from that build of its target kind list, its operation registry with
 its applicability check and unknown-operation note, its stored proposal reader
 with its statuses, its decision on a single pending proposal, the outcome step
 of its approval (`applyLockedProposal`, with stand-ins for the helpers that an
-unknown operation never reaches), and the part of its owner view that a
-coupon proposal reaches: the target label request, the owner facts of the
-proposals over keys, groups and people the test hands in, and the projection
-into the owner view. The copies call today's helpers whose code this release
-does not change. The test does not run that build. Over one active coupon, a
+unknown operation never reaches), its owner facts (`changeProposalOwnerFacts`
+with every helper of its module, run over this release's test ports for keys,
+groups, target labels, people and download files, each recording its calls),
+and the projection into the owner view. The copies call today's helpers whose
+code this release does not change. The test does not run that build. Over one active coupon, a
 propose-mode key holding `shop:catalog:read` and both coupon scopes, and a
 `coupon.create` and a `coupon.archive` proposal stored by this release's
 submission, its assertions show:
@@ -709,16 +709,20 @@ submission, its assertions show:
   operation "coupon.archive", so the proposal cannot be applied; nothing was
   changed";
 - the copied single decision, given a rejection by the owner or a withdrawal
-  by its key, returns that transition for the pending archive, and the coupon
-  stays active with only its `created` event;
+  by its key, returns that transition for the pending archive and writes no
+  row: it is handed only an id generator and a clock, and the coupon stays
+  active with only its `created` event;
 - the copied approval outcome, run over a fake proposal transaction, returns
   `stale` with that note, reaches nothing in the transaction scope and leaves
   the coupon active with only its `created` event;
-- the copied owner facts ask for no target label, and the copied projection
-  shows the archive as pending beside the creation, with its operation, its
-  coupon target, its stored input and change, its key as active with its
-  issuer, no target label or price, and no product list, proposed file,
-  access labels or course facts.
+- the copied owner facts, over the creation and the archive, read the key
+  list, the group list with no group id and the person who issued the key,
+  and make no other port call: no target label, access title or proposed file
+  is read;
+- the copied projection shows the archive as pending beside the creation, with
+  its operation, its coupon target, its stored input and change, its key as
+  active with its issuer, no target label or price, and no product list,
+  proposed file, access labels or course facts.
 
 The approval use-case around the outcome step, which records the decision,
 the owner list query and the owner panel of that build are not copied, and
@@ -1116,7 +1120,7 @@ or any item of the group, carries a proposed image under its digest (the
 images the card loads through the owner preview), the confirmation adds one
 more sentence, counted per distinct image: approving makes the proposed image
 public at the address shown unless it is public there already, and if it no
-longer exists nothing is changed (for a group: none of the changes is applied). A file proposal, alone or as a group
+longer exists nothing is changed (for a group: none of the changes is applied); a coupon proposal never adds it ([Coupon archive](#coupon-archive)). A file proposal, alone or as a group
 item, adds the sentences described under [Download files](#download-files),
 and a product access proposal, alone or as a group item, the sentence described
 under [Product access](#product-access). A sender proposal has its own sentences,
@@ -4560,15 +4564,23 @@ check finds the coupon archived:
   recorded, and for a subscription whose first invoice the discount makes
   free, no local subscription either.
 
-The check runs before the claim takes the coupon's lock, so a payment whose
-check passed before the approval committed is recorded with its use, also
-when the approval takes the coupon first; the coupon stays archived.
+The check runs before the claim takes the coupon's lock, and the claim does
+not read the coupon's status, so the archive alone does not stop the claim of
+a payment whose check passed before the approval committed, also when the
+approval takes the coupon first. That claim records a use only when the
+coupon's use limits, counted again under the coupon's lock, still allow it,
+and only once for the same payment. The coupon stays archived.
 
-A subscription that already has the discount on every invoice keeps it: each
-renewal order names the coupon and carries its discount. A renewal is never
-recorded as a use, before or after the archive. No command makes an archived
-coupon active again, and its code stays taken: a new coupon of the workspace,
-created by staff or by a proposal, cannot use it.
+A local subscription that already records the coupon with a discount on every
+invoice keeps it: each of its renewal orders names the coupon and carries its
+discount, also after the archive. A renewal is never recorded as a use, before
+or after the archive. Separately, the payment provider keeps the discount on
+every invoice of a subscription it started from a checkout that handed it a
+coupon with a discount on every invoice, also when that checkout completes
+after the approval: the checkout handed the provider that discount, and an
+approval calls no provider. No command makes an archived coupon active again,
+and its code stays taken: a new coupon of the workspace, created by staff or
+by a proposal, cannot use it.
 
 **Locks.** A dry run and an approval write the coupon row, so they wait for a
 live write or a checkout claim that holds that row. Inside the proposal
@@ -4610,12 +4622,20 @@ approval confirmation. In English they read:
   longer accept it."
 - "A checkout that already accepted the code can still be paid at the
   discounted price."
+- only when the coupon is not one-time only, whatever its subscription
+  duration: "A subscription checkout whose first invoice the discount makes
+  free is refused if it completes after the approval: no order and no access,
+  although the payment provider has already started the subscription."
 - only when the coupon is not one-time only and its subscription discount
-  covers every invoice: "A subscription started from such a checkout keeps
-  the discount on every renewal." and "Subscriptions that already have its
-  discount keep it on their renewals."
+  covers every invoice: "The payment provider keeps the discount on every
+  invoice of a subscription started from such a checkout." and "Subscriptions
+  that already have its discount keep it on their renewals."
 - "An archived coupon cannot be made active again, and its code stays taken:
   no new coupon of this workspace can use it."
+
+The confirmation of a coupon proposal, a new coupon or an archive, never adds
+the sentence that approving makes a proposed image public, also when its
+stored change holds an image address, which it lists literally.
 
 When the stored effect can be read, the target line names the coupon by the
 code it records and by its id, in the panel and in the CLI; the panel keeps

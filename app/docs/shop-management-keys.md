@@ -2708,12 +2708,14 @@ literal copies of that build's code,
 `scripts/change-proposal-coupons-c2-rollback-cae873d9.test.ts` shows that
 `cae873d9` reads a pending archive proposal, knows `coupon.create` but not
 `coupon.archive` and finds the archive not applicable, with the
-unknown-operation note; that its single decision moves the archive to
-rejected by the owner or withdrawn by its key; that the outcome step of its
-approval returns `stale` with that note, reaches nothing in its transaction
-scope and leaves the coupon active; and that its owner view shows the archive
-as pending beside a coupon creation, with its stored input and change and
-without a target label ([Rolling back](change-proposals.md#rolling-back) lists what the
+unknown-operation note; that its single decision, given a rejection by the
+owner or a withdrawal by its key, returns that transition and writes no row;
+that the outcome step of its approval returns `stale` with that note, reaches
+nothing in its transaction scope and leaves the coupon active; that its owner
+facts read only the key list, the group list and the person who issued the
+key, and no target label; and that its projection into the owner view shows
+the archive as pending beside a coupon creation, with its stored input and
+change and without a target label ([Rolling back](change-proposals.md#rolling-back) lists what the
 test copies and the query that counts the pending coupon archive proposals).
 
 A retreat from the lesson and module proposals to `bdb6f525`, the release

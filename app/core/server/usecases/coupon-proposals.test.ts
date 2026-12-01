@@ -389,6 +389,31 @@ describe('a coupon proposal and a group', () => {
     expect(h.state.courses.map((row) => row.name)).toEqual(['Glaze']);
   });
 
+  it.each([
+    ['the outer read shows the coupon', (): void => undefined, 0],
+    ['only the read under the transaction finds the coupon', outerReadWithoutCoupon, 1],
+  ])('reads the staged file of another item of a group holding a coupon before the transaction only when %s', async (_label, outerRead, stagedReads) => {
+    const h = harness();
+    const groupId = await groupHoldingCoupon(h);
+    const [course] = h.store.proposals;
+    if (course === undefined) throw new Error('No stored course rename');
+    h.store.proposals.push({
+      ...course, id: 'grouped-download', operation: 'download.add', input: { productId: 'product-bowl', stagedFileId: 'staged-1' },
+      target: { kind: 'product', id: 'product-bowl' }, effect: {}, groupPosition: 3,
+    });
+    const shown = unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps));
+    outerRead(h);
+    const findStaged = vi.fn(h.deps.keyDownloadFiles.findStaged);
+    h.deps.keyDownloadFiles = { ...h.deps.keyDownloadFiles, findStaged };
+
+    const decided = unwrap(await approveChangeProposalGroup(ownerSession, { id: groupId, itemIds: shown.items.map((item) => item.id) }, h.deps));
+
+    expect(decided.items.map((item) => item.status)).toEqual(['stale', 'stale', 'stale']);
+    expect(decided.items[1]?.events.at(-1)).toMatchObject({ kind: 'stale', note: COUPON_IN_GROUP_NOTE });
+    expect(findStaged).toHaveBeenCalledTimes(stagedReads);
+    expect(h.state.coupons).toEqual([]);
+  });
+
   it('refuses a key adding to a group that holds a coupon item before any target lock or earlier item', async () => {
     const h = harness();
     const groupId = await groupHoldingCoupon(h);

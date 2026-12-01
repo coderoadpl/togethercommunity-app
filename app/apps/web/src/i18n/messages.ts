@@ -977,6 +977,7 @@ export interface Messages {
     approveCourseStructure: string;
     approveCourseRenameUnreadable: string;
     approveGroupCourseRenameUnreadable: (params: { count: number }) => string;
+    approveGroupUnreadable: (params: { count: number }) => string;
     approveConfirm: string;
     rejectTitle: string;
     rejectGroupTitle: string;

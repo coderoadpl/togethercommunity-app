@@ -31,6 +31,7 @@ import { FinePrint, WrapAnywhereText } from '../../../theme.js';
 import { ApprovalFilesNote, ApprovalImagesNote, ApprovalSummary, GroupAccessSentences, GroupFileSentences } from './ProposalApproval.js';
 import { GroupCourseSentences, ProposalFieldRows, TargetLine, titleNamesTarget, type StockNow } from './ProposalChanges.js';
 import { courseRenameSentencesOf, isCourseRename, type CourseStructureGroup } from './ProposedCourse.js';
+import { lessonContentReviewOf } from './ProposedLessonContent.js';
 import { GroupSenderSentences } from './ProposedSender.js';
 import {
   groupReferences,
@@ -514,6 +515,10 @@ export const GroupItems = ({ items, references, live }: { items: readonly Change
 
 const ID_SEPARATOR = '\n';
 
+const showsUnreadableReview = (item: ChangeProposalOwnerView): boolean =>
+  (isCourseRename(item) && courseRenameSentencesOf(item) === null)
+  || (item.operation === 'lesson.update-content' && lessonContentReviewOf(item) === null);
+
 type GroupChange = 'while-reviewing' | 'while-deciding';
 
 export const GroupProposalCard = ({
@@ -596,7 +601,10 @@ export const GroupProposalCard = ({
   const approvable = open && items.length > 0 && items.every(changeProposalApplicable);
   const references = groupReferences(items);
   const shownItems = items.filter((item) => shownIds.includes(item.id));
-  const holdsUnreadableRename = shownItems.some((item) => isCourseRename(item) && courseRenameSentencesOf(item) === null);
+  const unreadable = shownItems.filter(showsUnreadableReview);
+  const approveLead = unreadable.length === 0
+    ? t.changeProposals.approveGroupBody
+    : unreadable.some(isCourseRename) ? t.changeProposals.approveGroupCourseRenameUnreadable : t.changeProposals.approveGroupUnreadable;
 
   return (
     <SectionCard
@@ -642,7 +650,7 @@ export const GroupProposalCard = ({
         approveBody={(
           <>
             <Typography variant="body2">
-              {(holdsUnreadableRename ? t.changeProposals.approveGroupCourseRenameUnreadable : t.changeProposals.approveGroupBody)({ count: shownIds.length })}
+              {approveLead({ count: shownIds.length })}
             </Typography>
             <GroupCourseSentences items={shownItems} references={references} />
             <GroupAccessSentences items={shownItems} references={references} />

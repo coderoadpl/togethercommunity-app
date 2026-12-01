@@ -1216,6 +1216,11 @@ export const en: Messages = {
       'This change cannot be applied as it was recorded. Approving it changes nothing in your shop.',
       'This group holds a change that cannot be applied as it was recorded. Approving the group applies none of its changes.',
     ),
+    approveGroupUnreadable: ({ count }) => format(plural(
+      count,
+      'This change could not be read, so what approving it changes is not shown here.',
+      'This group holds a change that could not be read, so what approving the group changes is not shown here. All {count} changes will be applied together, or none.',
+    ), { count }),
     approveConfirm: 'Approve',
     rejectTitle: 'Reject this change?',
     rejectGroupTitle: 'Reject the whole group?',

@@ -228,6 +228,14 @@ describe('a lesson content change whose target does not match its input', () => 
     expect(within(summary).getByTestId('proposal-structure-unreadable')).toBeTruthy();
   });
 
+  it('lists the stored fields with no numbered review when the rows receive no target', () => {
+    const { id, operation, input, effect } = lessonContentProposal;
+    const withoutTarget = { id, operation, input, effect };
+    renderWithProviders(<LanguageProvider><ProposalFieldRows proposal={withoutTarget} pendingProposalId={withoutTarget.id} labelComponent="h3" /></LanguageProvider>);
+    expect(screen.queryByTestId('proposal-lesson-content')).toBeNull();
+    expect(screen.getByTestId('proposal-structure-unreadable')).toBeTruthy();
+  });
+
   it.each(TARGETS)('lists the stored fields with no numbered review on the group item and in the confirmation step (%s)', (_case, target) => {
     const items = lessonContentGroupProposals.map((item) => (item.id === 'proposal-clay-content' ? { ...item, target } : item));
     const references = groupReferences(items);

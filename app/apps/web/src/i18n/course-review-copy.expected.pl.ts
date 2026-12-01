@@ -79,7 +79,7 @@ export const expectedCourseReviewPl = {
     reachPublic: /^To bezpłatna lekcja próbna w publicznym kursie, który nie jest w archiwum: nową treść zaraz po zatwierdzeniu zobaczą zespół, każdy zalogowany uczestnik tej przestrzeni i każdy w internecie\.$/u,
     editionsKept: /^Zapisane wydania lekcji zachowają swoją treść\.$/u,
     currentEdition: /^Zapisane wydanie jest oznaczone jako aktualne tylko wtedy, gdy jego nazwa, treść i czas trwania zgadzają się z lekcją, więc po zmianie treści aktualne może być inne wydanie albo żadne\.$/u,
-    staleCheck: /^Jeśli w chwili zatwierdzenia treść lekcji będzie inna, lekcja zacznie lub przestanie być bezpłatną lekcją próbną albo zmienią się publiczne kursy spoza archiwum, które ją zawierają, nic nie zostanie zmienione\.$/u,
+    staleCheck: /^Jeśli w chwili zatwierdzenia treść lekcji będzie inna, lekcja zacznie lub przestanie być bezpłatną lekcją próbną albo zmieni się lista publicznych kursów, które nie są w archiwum i zawierają tę lekcję, nic nie zostanie zmienione\.$/u,
     newBlock: /^2\. Nowy blok: KIND$/u,
     keptBlock: /^2\. Zachowany blok 4 obecnej treści \(KIND\)$/u,
     leftOutHeading: /^Tych bloków obecnej treści nie ma w nowej treści i zostaną usunięte:$/u,
@@ -92,6 +92,9 @@ export const expectedCourseReviewPl = {
     collapsed: /^Zapisany jako zwinięty\.$/u,
     unreadable: /^Tej zmiany nie da się odczytać jako zmiany treści lekcji, dlatego poniżej widać jej pola w takiej postaci, w jakiej je zapisano\.$/u,
     unreadableEmpty: /^Tej zmiany nie da się odczytać jako zmiany treści lekcji, a nie zapisano dla niej żadnego pola\.$/u,
+    approveGroupUnreadableOne: /^Tej zmiany nie da się odczytać, więc nie widać tu, co zmieni jej zatwierdzenie\.$/u,
+    approveGroupUnreadableFew: /^Ta grupa zawiera zmianę, której nie da się odczytać, więc nie widać tu, co zmieni zatwierdzenie grupy\. Wszystkie 2 zmiany zostaną wprowadzone razem albo wcale\.$/u,
+    approveGroupUnreadableMany: /^Ta grupa zawiera zmianę, której nie da się odczytać, więc nie widać tu, co zmieni zatwierdzenie grupy\. Wszystkich 5 zmian zostanie wprowadzonych razem albo wcale\.$/u,
   },
   storedFields: {
     unreadable: /^Tej zmiany nie da się odczytać jako nowej lekcji ani nowego modułu, dlatego poniżej widać jej pola w takiej postaci, w jakiej je zapisano\.$/u,

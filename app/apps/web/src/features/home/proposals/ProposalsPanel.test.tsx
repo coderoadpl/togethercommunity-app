@@ -63,6 +63,7 @@ import {
   coursePublicRenameProposal,
   courseRenameMovedProposal,
   courseRenameProposal,
+  lessonContentGroupProposals,
   lessonCreateProposal,
   LIVE_RENAME_GROUP_ID,
   liveRenameChangeProposalGroup,
@@ -1735,6 +1736,50 @@ describe('ProposalsPanel course proposals', () => {
     expect(within(dialog).queryByText(words.approveGroupBody({ count }))).toBeNull();
     languagePreference.save('en');
   });
+
+  const contentItem = lessonContentGroupProposals.filter((item) => item.operation === 'lesson.update-content');
+
+  it.each([
+    ['en', 'a target id other than its input id', en.changeProposals, { target: { kind: 'lesson' as const, id: 'lesson-studio-other' } }],
+    ['pl', 'a target id other than its input id', pl.changeProposals, { target: { kind: 'lesson' as const, id: 'lesson-studio-other' } }],
+    ['en', 'an effect of another shape', en.changeProposals, { effect: { name: { before: 'Clay', after: 'Glaze' } } }],
+    ['pl', 'an effect of another shape', pl.changeProposals, { effect: { name: { before: 'Clay', after: 'Glaze' } } }],
+  ] as const)('leads the confirmation of a one-item group whose content change has %2$s with the neutral lead (%1$s)', async (language, _label, words, change) => {
+    const items = contentItem.map((item) => ({ ...item, ...change }));
+    const groupId = items[0]?.groupId ?? '';
+    usePending(items, { ...structureChangeProposalGroup, id: groupId, items: items.map((item) => ({ ...item, events: [] })) });
+    languagePreference.save(language);
+
+    renderPanel('owner', {}, true);
+
+    const group = await screen.findByTestId(`proposal-group-card-${groupId}`);
+    await within(group).findByTestId(`proposal-group-item-${items[0]?.id ?? ''}`);
+    await userEvent.click(within(group).getByTestId('proposal-group-approve'));
+    const dialog = await screen.findByTestId('proposal-approve-dialog');
+    expect(within(dialog).getByText(words.approveGroupUnreadable({ count: 1 }))).toBeInTheDocument();
+    expect(within(dialog).queryByText(words.approveGroupBody({ count: 1 }))).toBeNull();
+    expect(within(dialog).queryByText(words.approveGroupCourseRenameUnreadable({ count: 1 }))).toBeNull();
+    languagePreference.save('en');
+  });
+
+  it.each([['en', en.changeProposals], ['pl', pl.changeProposals]] as const)(
+    'leads the confirmation of a one-item group with a readable content change with the usual lead (%s)',
+    async (language, words) => {
+      const groupId = contentItem[0]?.groupId ?? '';
+      usePending(contentItem, { ...structureChangeProposalGroup, id: groupId, items: contentItem.map((item) => ({ ...item, events: [] })) });
+      languagePreference.save(language);
+
+      renderPanel('owner', {}, true);
+
+      const group = await screen.findByTestId(`proposal-group-card-${groupId}`);
+      await within(group).findByTestId(`proposal-group-item-${contentItem[0]?.id ?? ''}`);
+      await userEvent.click(within(group).getByTestId('proposal-group-approve'));
+      const dialog = await screen.findByTestId('proposal-approve-dialog');
+      expect(within(dialog).getByText(words.approveGroupBody({ count: 1 }))).toBeInTheDocument();
+      expect(within(dialog).queryByText(words.approveGroupUnreadable({ count: 1 }))).toBeNull();
+      languagePreference.save('en');
+    },
+  );
 
   it.each([['en', en.changeProposals], ['pl', pl.changeProposals]] as const)(
     'claims no public page for a rename recorded on a public course that is archived now, and says approving changes nothing (%s)',

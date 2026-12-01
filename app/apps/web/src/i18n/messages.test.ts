@@ -483,6 +483,12 @@ describe('i18n dictionaries', () => {
         /^This change could not be read as a lesson content change, so its fields are listed below as they were stored\.$/u, polish.unreadable],
       ['an unreadable change stored no field', (t) => t.courseContentUnreadableEmpty,
         /^This change could not be read as a lesson content change, and no field was stored for it\.$/u, polish.unreadableEmpty],
+      ['approving a one-item group with an unreadable change promises no change', (t) => t.approveGroupUnreadable({ count: 1 }),
+        /^This change could not be read, so what approving it changes is not shown here\.$/u, polish.approveGroupUnreadableOne],
+      ['approving a two-item group with an unreadable change applies all or none', (t) => t.approveGroupUnreadable({ count: 2 }),
+        /^This group holds a change that could not be read, so what approving the group changes is not shown here\. All 2 changes will be applied together, or none\.$/u, polish.approveGroupUnreadableFew],
+      ['approving a five-item group with an unreadable change applies all or none', (t) => t.approveGroupUnreadable({ count: 5 }),
+        /^This group holds a change that could not be read, so what approving the group changes is not shown here\. All 5 changes will be applied together, or none\.$/u, polish.approveGroupUnreadableMany],
     ];
     for (const [claim, text, english, polishText] of claims) {
       expect(text(en.changeProposals), claim).toMatch(english);

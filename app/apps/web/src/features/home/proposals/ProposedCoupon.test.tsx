@@ -90,10 +90,18 @@ describe('a proposed coupon on the card', () => {
     expect(sentence('total-limit')).toBe(en.changeProposals.couponTotalLimit({ count: 22 }));
   });
 
-  it.each(LANGUAGES)('names an applied coupon by its stored code as created, never as gone (%s)', (language, t) => {
+  it.each(LANGUAGES)('names an applied coupon by its stored code as created, never as gone, and with no name when its stored change cannot be read (%s)', (language, t) => {
     languagePreference.save(language);
-    renderWithProviders(<LanguageProvider><TargetLine proposal={windowCouponProposal} /></LanguageProvider>);
-    expect(normalized(screen.getByTestId('proposal-target').textContent)).toBe(normalized(t.targetCreated({ kind: t.targetKind.coupon, name: 'AKADEMIA10' })));
+    renderWithProviders(
+      <LanguageProvider>
+        <TargetLine proposal={windowCouponProposal} />
+        <TargetLine proposal={{ ...windowCouponProposal, effect: unreadableCouponProposal.effect }} />
+      </LanguageProvider>,
+    );
+    expect(screen.getAllByTestId('proposal-target').map((target) => normalized(target.textContent))).toEqual([
+      normalized(t.targetCreated({ kind: t.targetKind.coupon, name: 'AKADEMIA10' })),
+      normalized(t.targetCreatedUnnamed({ kind: t.targetKind.coupon })),
+    ]);
   });
 
   it.each(LANGUAGES)('leaves the sales link out of a subscription-only coupon, on the card and in the confirmation (%s)', (language, t) => {

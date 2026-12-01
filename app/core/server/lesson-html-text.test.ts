@@ -128,14 +128,14 @@ describe('the byte budget of the text views', () => {
   });
 
   it('counts the UTF-8 bytes of a view, not its length in characters', () => {
-    const polish = ['<p>Zażółć gęślą jaźń</p>', '<p>Glazura 🏺 i szkliwo</p>'].map((html) => ({ type: 'html', html }));
-    const views = polish.map(({ html }) => lessonHtmlText(html));
+    const accented = ['<p>Glaze café — crème</p>', '<p>Kiln 🏺 at 1 200 °C</p>'].map((html) => ({ type: 'html', html }));
+    const views = accented.map(({ html }) => lessonHtmlText(html));
     const bytes = views.reduce((sum, view) => sum + viewBytes(view), 0);
     const characters = views.reduce((sum, view) => sum + JSON.stringify(view).length, 0);
     expect(characters).toBeLessThan(bytes - 1);
-    const polishProposal = lessonContent(polish, polish);
-    expect(lessonHtmlTextsOf(polishProposal, bytes)).toEqual({ texts: textEntries(polish), remainingBytes: 0 });
-    expect(lessonHtmlTextsOf(polishProposal, bytes - 1)).toEqual({
+    const accentedProposal = lessonContent(accented, accented);
+    expect(lessonHtmlTextsOf(accentedProposal, bytes)).toEqual({ texts: textEntries(accented), remainingBytes: 0 });
+    expect(lessonHtmlTextsOf(accentedProposal, bytes - 1)).toEqual({
       texts: [{ entry: 1, text: views[0] }, { entry: 2, text: { available: false } }],
       remainingBytes: 0,
     });

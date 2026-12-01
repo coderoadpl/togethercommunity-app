@@ -433,7 +433,7 @@ automatic retries by a re-registration. Do not re-register while a paid event
 is still retrying; let the fixed handler record it first. An event lost this way
 can still be resent from the Dashboard (**Resend**, up to 15 days after the
 event) or with `stripe events resend <event_id> --webhook-endpoint=<endpoint_id>`
-(up to 30 days).
+(with `--live` for a live-mode event; up to 30 days).
 
 ## Order campaign attribution
 
@@ -753,11 +753,12 @@ event list goes back 30 days. For every recorded and every listed event,
 confirm that the application reflects it: not only a payment, but also a
 refund, a dispute or a subscription change. Resend each event that the
 application does not reflect to the new endpoint with
-`stripe events resend <event_id> --webhook-endpoint=<endpoint_id>`, which
-works up to 30 days after the event was created, and confirm that the
-delivery succeeded. Resend the events of one order or subscription in
-order: its checkout session events first, then the others in the order in
-which Stripe created them, each only after the one before it is reflected
+`stripe events resend <event_id> --webhook-endpoint=<endpoint_id>` (with
+`--live` for a live-mode event), which works up to 30 days after the event
+was created, and confirm that the delivery succeeded. Resend the events of
+one order or subscription in order: its checkout session events first, then
+the others in the order in which Stripe created them, each only after the
+one before it is reflected
 or closed as described below. If a delivery failed, remove the cause when
 that is appropriate and resend the event within the same 30 days; an event
 answered `404 Not found` because its workspace is inactive is resent only
@@ -793,13 +794,17 @@ nothing for it. Keep the id of every other event, including one that could
 not be delivered within its 30 days and one that was not resent because an
 event before it is outstanding, as outstanding for manual reconciliation,
 and do not count it as applied.
-This guide gives no way to deliver an event of the previous account once the
-key is replaced with one from another Stripe account. Replace the key with
-one from another account only when no further event of the previous account
-needs to reach this installation: make the check above immediately before
-the replacement, and replace the key only when every recorded and every
-listed event that the rule above does not leave out is reflected or closed
-as described above.
+Once the key is replaced with one from another Stripe account, this guide
+gives no way to deliver an event of the previous account to the
+organization's endpoint; an event of a workspace that has switched back can
+still be resent to that workspace's own endpoint as described above. Replace
+the key with one from another account only when no further event of the
+previous account needs to reach the organization's endpoint: make the check
+above immediately before the replacement, then list in the previous account
+the events of the types the old endpoint is registered for that Stripe
+created in that mode since four days before that check, and replace the key
+only when every recorded and every listed event that the rule above does not
+leave out is reflected or closed as described above.
 
 `GET /api/organizations/:organizationId/stripe` is readable by organization
 owners and admins and returns masked status for both modes. Only owners may

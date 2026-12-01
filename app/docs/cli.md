@@ -24,15 +24,23 @@ pnpm --silent run cli --tenant studio lesson list
 or `{ "ok": false, "error": ... }`. Errors use the shared taxonomy and exit-code
 mapping, including validation = 2, unauthorized = 3, forbidden = 4, not found = 5,
 conflict = 6, and internal = 10. Human output goes to stdout; errors go to stderr.
-The envelope writes every C1 control character (U+0080–U+009F), U+061C, the
-direction marks U+200E and U+200F, U+2028–U+202E, U+2066–U+2069 and the tag
-characters U+E0000–U+E007F as JSON `\uXXXX` escapes (a surrogate pair above
-U+FFFF), as JSON already does for C0 control characters, so none of them
-reaches the terminal raw; a JSON parser reads back the same values. Other
-text, Polish letters and emoji included, is written as it is. The text output
-of the proposal, group and key commands, which shows a stored value's
-control, direction and line separator characters as escapes, shows a tag
-character the same way, as `\u{e0041}`; the ShipX sender lines do not.
+The envelope writes two sets of characters as JSON `\uXXXX` escapes (a
+surrogate pair above U+FFFF): the terminal-safety ranges, which are the
+control characters U+0000–U+001F (JSON escapes these already), U+007F with
+the C1 controls U+0080–U+009F, U+061C, the direction marks U+200E and
+U+200F, U+2028–U+202E, U+2066–U+2069 and the tag characters
+U+E0000–U+E007F; and every character the owner review labels at its
+position in the document (the list in
+[Lesson and module renames](change-proposals.md#lesson-and-module-renames)),
+such as U+00AD, U+200B or U+FEFF, a zero width joiner that does not join
+two pictographs, and the `[` that opens text written like a label, as in
+`[U+200B]`. None of them reaches the terminal raw, and a JSON parser reads
+back the same values. Other text is written as it is: Polish letters, an
+emoji with a variation selector and a family emoji whose zero width joiners
+join pictographs. The text output of the proposal, group and key commands,
+which shows a stored value's control, direction and line separator
+characters as escapes, shows a tag character the same way, as `\u{e0041}`,
+and so do the ShipX sender lines.
 
 ## Lesson previews
 
@@ -595,10 +603,14 @@ not valid UTF-8 or not valid JSON, each with a message that names the path or
 `stdin`, and entries that break the entry rules ("Invalid lesson content");
 the server accepts a request body of at most 100 KiB and applies the
 content rules of
-[Lesson content](change-proposals.md#lesson-content). The receipt carries
+[Lesson content](change-proposals.md#lesson-content). When the server
+refuses an HTML element or attribute (`html_element_not_allowed` or
+`html_attribute_not_allowed`), the error line ends with the refused name, as
+`(<span>)` or `(attribute target on <a>)`, cut at 64 characters and written
+through its terminal-safe text; no other error adds it. The receipt carries
 the key's own input with its kept positions, never the blocks they name; a
-proposal equal to the current content is accepted and its approval writes
-nothing; the refusals tell the key that the id exists in its workspace, that
+proposal equal to the current content is accepted and its approval leaves
+the lesson as it is; the refusals tell the key that the id exists in its workspace, that
 a kept position is past the block count the lesson list already shows, and
 whether the current content is larger than 512 KiB. The owner's `proposals
 show` and group outputs print a content change as `once you approve:` or
@@ -692,7 +704,10 @@ grouped item. A grouped item cannot be approved, rejected or withdrawn alone.
 this version cannot apply after its operation: `(unknown to this version,
 cannot be applied)` when the operation is one it does not know, and
 `(cannot be applied by this version)` when the operation is stored with a
-target kind other than the one it changes. In their text output, and in the
+target kind other than the one it changes. `proposals list` also marks a
+lesson content change this version can apply but whose review it cannot
+read, such as one whose target id differs from its input id or whose stored
+effect has another shape, as `(cannot be read by this version)`. In their text output, and in the
 scopes of `api-keys shop-management list`, a stored operation, target kind,
 target id, event note, decision note or key scope shows any control, direction
 or line separator character and any backslash as an escape (`\u001b`, `\\`);

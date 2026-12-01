@@ -4417,10 +4417,11 @@ A key with `shop:courses:write` in propose mode can propose the whole content
 of a lesson that exists in its workspace: new text, link and embedded video
 blocks, and blocks of the current content that it keeps by their position.
 Keys issued earlier with that scope gain it. The proposal may stand alone or
-join a group. A direct-mode key gets `403` and no handler of the route runs;
-that refusal comes after the 100 KiB request body limit, the key's
-authentication, its rate limit and its scope check, and after the request is
-written to the key's request history.
+join a group. The 100 KiB request body limit, the key's authentication, its
+rate limit and its scope check come first, in that order, and a request they
+refuse is not written to the key's request history. Only a propose-mode key
+can hold the scope, so a direct-mode key gets `403` at the scope check and no
+handler of the route runs.
 
 | Operation | Shop route | Body | Stored input |
 |---|---|---|---|
@@ -4470,41 +4471,51 @@ The content rules then refuse a new block with `400` and the message
   refuses them too, except line feed and tab. The message names the first
   one: `remove U+200B from the description; the review cannot show it as
   written`.
-- **Addresses.** A link `url` and every `href` of an HTML block must be at
-  most 2,048 characters, hold no space, tab or line break, hold no `<` or
-  `>`, start with a literal lowercase `https://` followed directly by a
-  letter, a digit or `[`, hold no
-  backslash, be written in printable ASCII (a host outside ASCII in its
-  punycode `xn--` form, any other character percent-encoded), hold no
-  percent-encoded character in its host, parse as a full address and hold no
-  user name or password. Its path, query and fragment, percent-decoded, must
-  be UTF-8 text without a character the review labels, as the lesson page
-  would show it decoded. The message names the address and the rule, for
-  example `the address of link 2 in the HTML must be a full address starting
-  with https://`, `the link address must not hold a backslash` or `remove the
-  percent-encoded U+202E from the link address; the lesson page would show it
-  decoded`. An embed address follows the embed rule below instead.
+- **Addresses.** A link `url` and every `href` of an HTML block are checked
+  in this order: at most 2,048 characters; no space, tab or line break; no
+  character the review labels; no `<` or `>`; a value that starts with
+  `https://` must be written in printable ASCII (a host outside ASCII in its
+  punycode `xn--` form, any other character percent-encoded); it must start
+  with a literal lowercase `https://` followed directly by a letter, a digit
+  or `[`; no backslash; no `%` in its host; it must parse as a full address;
+  and no user name or password. Last, its path, query and fragment are
+  percent-decoded as written, before dot segments are removed: every run of
+  escapes must decode as UTF-8 text, a decoded byte order mark is kept, and
+  the decoded text must hold no character the review labels. The message
+  names the address and the first rule it breaks, for example `the address of
+  link 2 in the HTML must be a full address starting with https://`, `the
+  link address must not hold a backslash` or `remove the percent-encoded
+  U+202E from the link address; an address must not hold this character in
+  any written form`. An embed address follows the embed rule below instead.
 - **Code sandboxes.** A link the lesson page would show as an embedded code
   sandbox, such as `https://codesandbox.io/s/clay-demo` or
   `https://codepen.io/studio/pen/abc`, answers `the lesson page would show
   this link as an embedded code sandbox; add it in the panel`.
-- **Embeds.** An embed address must be a YouTube, Vimeo or Bunny Stream video
-  address; the message names what is missing, for example `Must be a YouTube,
-  Vimeo or Bunny Stream URL`. An embed address may start with `http://` or
-  `https://`; the stored block holds the normalised `https` embed address the
-  live editor stores: `https://youtu.be/dQw4w9WgXcQ` is stored as
-  `https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ`.
+- **Embeds.** An embed address refuses the characters the review labels and
+  must then be a YouTube, Vimeo or Bunny Stream video address: a full
+  `http://` or `https://` address on a host of one of those providers whose
+  path, or for a YouTube `watch` address its `v` parameter, holds a video id
+  in the form that provider uses. The message names what is missing, for
+  example `Must be a YouTube, Vimeo or Bunny Stream URL`. The link address
+  rules above do not apply to it. The stored block holds the `https` embed
+  address the live editor stores, built from the video id:
+  `https://youtu.be/dQw4w9WgXcQ` is stored as
+  `https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ`; a Vimeo address keeps
+  only its privacy hash and a Bunny Stream address keeps its query.
 - **HTML.** An HTML block holds only `p`, `h2`, `h3`, `h4`, `ul`, `ol`, `li`,
   `strong`, `em`, `b`, `i`, `u`, `s`, `code`, `pre`, `blockquote`, `br`, `hr`
   and `a`, no comment, and no attribute except `href` on `a`; an `a` without
   `href` is allowed. Its elements nest at most 32 deep. The messages are fixed
   texts: `the HTML holds an element that is not allowed`, `the HTML holds an
   attribute that is not allowed`, `the HTML may nest elements at most 32 deep`
-  and `HTML comments are not allowed`; the refused name is in
-  `details.refusedElement` and `details.refusedAttribute`, which the key CLI
-  adds to its error line, as `(<span>)` or `(attribute target on <a>)`,
-  through its terminal-safe text. It must be written
-  in the form the HTML parser writes it back: `<p>a & b</p>` and
+  and `HTML comments are not allowed`. The first two carry
+  `details.changeProposalRefusal`, `html_element_not_allowed` or
+  `html_attribute_not_allowed`, and the refused name in
+  `details.refusedElement` and `details.refusedAttribute`, each cut at 64
+  characters. For these two refusals only, the key CLI adds the name to its
+  error line, as `(<span>)` or `(attribute target on <a>)`, cut at 64
+  characters and written through its terminal-safe text. An HTML block must
+  be written in the form the HTML parser writes it back: `<p>a & b</p>` and
   `<p>a<br/>b</p>` answer `write the HTML in its canonical form`, while a
   block that writes `&amp;`, `&nbsp;` and `<br>`, as in `<p>Clay &amp;
   kiln&nbsp;notes …</p>`, is accepted.
@@ -4524,13 +4535,16 @@ UTF-8 bytes of its JSON, the proposal answers `400` "The current lesson
 content is too large to change through a proposal" with
 `details.changeProposalRefusal: 'lesson_content_too_large'`. A kept position
 past the current content answers `400` `Block 3: there is no block at position
-3`. The request body is bounded at 100 KiB. When the stored effect, the
-current and the new content together with the kept facts, would be larger
-than 1,280 KiB as UTF-8 JSON, the proposal answers `409` "The proposed change
-is larger than 1310720 bytes" with `details.changeProposalCap: 'effect_size'`,
-as every proposal does. None of these refusals stores a proposal or a group
-item; the request is still written to the key's request history, as every
-request a key makes to a write route is.
+3`. When the stored effect, the current and the new content together with
+the kept facts, would be larger than 1,280 KiB as UTF-8 JSON, the proposal
+answers `409` "The proposed change is larger than 1310720 bytes" with
+`details.changeProposalCap: 'effect_size'`, as every proposal does. None of
+these refusals, nor a group rule below, stores a proposal or a group item;
+each comes after the request is written to the key's request history, as
+every request a key makes to a write route is once it passes the body limit,
+the key's authentication, its rate limit and its scope check. A request body
+larger than 100 KiB answers `400` before the key is checked and leaves no
+history row.
 
 **Effect.** The effect holds `contents`, with the stored content as `before`
 and the content the approval would write as `after`, and two kept entries
@@ -4543,7 +4557,9 @@ order, is accepted; its approval ends `applied`, does not write the lesson,
 adds no entity version and does not move the workspace's content version.
 
 At approval the item ends `stale` when the lesson no longer exists, when its
-stored content, its preview flag or that course list differs from the effect,
+stored content or its preview flag differs from the effect, when the set of
+ids of the public, not archived courses that contain it differs from
+`publicCourseIds`,
 when its current content has grown past 512 KiB, or when a kept position is
 gone. A stale item does not write the lesson, adds no entity version and does
 not move the workspace's content version.
@@ -4553,12 +4569,13 @@ lessons of the [renames](#lesson-and-module-renames), after the courses and the
 renamed modules, in id order. Only the lesson row is locked for the content
 change: the visibility and archive state of the courses and the chapters of
 the modules that place the lesson are read without a lock, after the lesson
-lock is taken, and compared with the effect. A course made public, private,
-archived or restored, or a module edit that adds or removes the lesson, that
-commits before that read makes the item stale; one that commits after that
-read and before the approval commits is not seen by the approval, which
-applies the content, so the content can reach the readers of a course that
-the review did not name, or stop reaching one it named.
+lock is taken, and the set of course ids they give is compared with
+`publicCourseIds`. A course made public, private, archived or restored, or a
+module edit that adds or removes the lesson, that commits before that read
+makes the item stale; one that commits after that read and before the
+approval commits is not seen by the approval, which applies the content, so
+when the approval commits the public, not archived courses that contain the
+lesson can already differ from the set the effect recorded.
 
 **Writes.** Approval resolves each kept entry to the block at its position in
 the content read under the lock, writes the new content to the lesson and
@@ -4583,7 +4600,8 @@ shared cache keeps the earlier content; a player page that is already open
 keeps the content it loaded until it reads the lesson again.
 
 **Group rules.** Each of these answers `409` with `changeProposalGroupItem`
-naming the earlier item; nothing is stored:
+naming the earlier item; no proposal or group item is stored, and the request
+stays in the key's request history:
 
 | Refused | Message |
 |---|---|
@@ -4659,7 +4677,11 @@ can change what it serves later, and an embed loads the video the key chose
 from its provider. Only the lesson row is locked at approval; the courses and
 modules that decide who reads the content are not (see Locks above). A
 proposal's stored effect is at most 1,280 KiB, the current content it
-replaces at most 512 KiB and the request body at most 100 KiB. An owner list
+replaces at most 512 KiB and the request body at most 100 KiB. The effect
+holds the current content, the new content with every kept block written
+out, the preview flag and the ids of the public, not archived courses that
+contain the lesson, so a proposal within the content and body limits can
+still answer `409` for the size of its effect. An owner list
 page ends after the proposal that passes its 4 MiB budget, so a page of large
 content changes can hold fewer than `limit` proposals and continues with
 `nextCursor`.

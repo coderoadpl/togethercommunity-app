@@ -706,10 +706,13 @@ scopes on every shop key.
   formatting elements of an allow-list and `href` on links, in the form the
   HTML parser writes back, nested at most 32 deep; a link address and every
   `href` start with a literal `https://`, are printable ASCII without a
-  backslash, a user name or a password, and hold no percent-encoded sequence
-  that decodes to text the review would label; an embed is a YouTube, Vimeo or
-  Bunny Stream video, written with `http://` or `https://` and stored in its
-  normalised `https` form; every new block must be one the lesson page
+  backslash, a user name, a password or a `%` in the host, and their path,
+  query and fragment, percent-decoded as written, are UTF-8 text the review
+  would not label; an embed is a YouTube, Vimeo or Bunny Stream address,
+  written with `http://` or `https://`, on a host of that provider and
+  holding a video id in the form the provider uses, and is stored as the
+  `https` embed address built from that id, a Vimeo privacy hash or a Bunny
+  Stream query included; every new block must be one the lesson page
   accepts, and text the review would label is refused. The key
   cannot read lesson content: the receipt of a content proposal carries its
   own input with its kept positions, never the blocks they name, and its

@@ -2017,6 +2017,8 @@ describe('shop lesson and module proposal CLI', () => {
     output.mockRestore();
     expect(help).toContain('the receipt carries the key\'s own input with its kept positions, never the blocks they name');
     expect(help).toContain('whether the current content is larger than 512 KiB');
+    expect(help).toContain('a proposal equal to the current content is accepted and its approval leaves the lesson as it is');
+    expect(help).not.toContain('writes nothing');
     expect(help).toContain('a new video or PDF block is added in the panel');
     expect(help).toContain('--group <id> propose-mode key: add the proposal to this change proposal group; the lesson id is the id of a live lesson, never a reference to what an earlier item of the group creates');
     expect(help).not.toContain('$proposal:');

@@ -491,7 +491,7 @@ describe('permission inventory', () => {
     expect(content?.modes?.direct).toEqual(routes.get('POST /api/m2m/shop/lessons/:id')?.modes?.direct);
     expect(content?.modes?.propose).toMatchObject({
       capabilities: ['proposal:submit:courses', 'course:catalog:read'],
-      effect: 'stores a lesson.update-content proposal, which only an owner approval applies; a refusal names only the block number and the rule it breaks, a lesson whose current content exceeds 512 KiB is refused with lesson_content_too_large and tells the key nothing more of that content, and a missing lesson and a lesson of another workspace get the same 404',
+      effect: 'stores a lesson.update-content proposal, which only an owner approval applies; a refusal names only the block number and the rule it breaks, and an HTML element or attribute refusal also carries the refused name cut at 64 characters, a lesson whose current content exceeds 512 KiB is refused with lesson_content_too_large and tells the key nothing more of that content, and a missing lesson and a lesson of another workspace get the same 404',
     });
     expect(routes.get('POST /api/m2m/shop/products/access')?.modes?.direct).toMatchObject({ capability: 'product:access:write', before: [], after: [] });
     expect(table.find((line) => line.startsWith('| `POST /api/m2m/shop/products/access (direct-mode key)` |'))).toContain('| product:access:write | none | none |');

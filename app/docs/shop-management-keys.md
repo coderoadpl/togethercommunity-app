@@ -1049,17 +1049,23 @@ PDF block is added in the panel. HTML holds only the listed formatting
 elements and `href` on links, written in its canonical form and nested at
 most 32 deep; a link address and every `href` start with a literal
 `https://` and are printable ASCII without a backslash, a user name or a
-password; an embed is a YouTube, Vimeo or Bunny Stream video, written with
-`http://` or `https://` and stored in its normalised `https` form; every new
-block must be one the lesson page accepts; a link the lesson page would show
-as a code sandbox is refused. A refused
-entry answers `400` naming it as `Block <n>`. The id follows the id rule above
+password, with no `%` in the host; their path, query and fragment,
+percent-decoded as written, must be UTF-8 text without a character the
+review labels; an embed is a YouTube, Vimeo or Bunny Stream address, written
+with `http://` or `https://`, on a host of that provider and holding a video
+id in the form the provider uses, and is stored as the `https` embed address
+built from that id, a Vimeo privacy hash or a Bunny Stream query included;
+every new block must be one the lesson page accepts; a link the lesson page
+would show as a code sandbox is refused. A refused entry answers `400`
+naming it as `Block <n>`; an element or attribute outside the allow-list
+answers with `details.changeProposalRefusal` `html_element_not_allowed` or
+`html_attribute_not_allowed` and the refused name, cut at 64 characters. The id follows the id rule above
 and is never a `$proposal:` reference; an id that names no lesson of the
 workspace answers `404 Lesson not found`. A group holds one content item per
 lesson and no content item beside an item that sets the visibility or sales
 address of a course, archives it or restores it (`409` in either order,
-naming the earlier item, with nothing stored); a rename of the same lesson may
-share it. The receipt carries the key's own input with its kept positions,
+naming the earlier item, with no proposal or group item stored); a rename of
+the same lesson may share it. The receipt carries the key's own input with its kept positions,
 never the blocks they name, the status, a generic failure code and the note
 the owner writes when rejecting it. From the outcomes the key learns that the
 lesson id exists, that a kept position is past the block count the lesson
@@ -1068,7 +1074,8 @@ list already shows, and whether the current content is larger than 512 KiB
 key route returns lesson content. No receipt field and no refusal of its own
 says whether the proposed content equals the current content; the timing of
 an answer is not made uniform. A proposal equal to the current content is
-accepted and its approval writes nothing. Approval writes only the content
+accepted and its approval leaves the lesson, its entity versions and the
+workspace's content version as they are. Approval writes only the content
 and records one entity version as the live editor does, unless the latest
 stored version is already identical; a preview lesson also moves the
 workspace's content version.

@@ -547,7 +547,7 @@ export const KEY_MODE_ROUTES: Readonly<Record<string, KeyModeRoute>> = {
     direct: courseProposalBranches('lesson.update-content').direct,
     propose: {
       capabilities: [CHANGE_PROPOSAL_FAMILY_CAPABILITIES.courses.submit, CHANGE_PROPOSAL_FAMILY_CAPABILITIES.courses.read],
-      effect: 'stores a lesson.update-content proposal, which only an owner approval applies; a refusal names only the block number and the rule it breaks, a lesson whose current content exceeds 512 KiB is refused with lesson_content_too_large and tells the key nothing more of that content, and a missing lesson and a lesson of another workspace get the same 404',
+      effect: 'stores a lesson.update-content proposal, which only an owner approval applies; a refusal names only the block number and the rule it breaks, and an HTML element or attribute refusal also carries the refused name cut at 64 characters, a lesson whose current content exceeds 512 KiB is refused with lesson_content_too_large and tells the key nothing more of that content, and a missing lesson and a lesson of another workspace get the same 404',
     },
   },
   [`POST ${SHOP_COUPON_ROUTES.createCoupon.path}`]: couponProposalBranches('coupon.create'),

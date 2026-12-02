@@ -11,6 +11,7 @@ import {
   changeProposalReference,
   changeProposalRenameTarget,
   changeProposalStoredRenameFits,
+  changeProposalsBusy,
   checkChangeProposalReferences,
   checkUngroupedChangeProposalReferences,
   describesTheRequest,
@@ -34,7 +35,7 @@ import {
 
 import { sameTarget, type ApprovalOutcome } from '../change-proposal-access.js';
 import type { Ctx } from '../context.js';
-import type { ChangeProposalTransactionScope } from '../ports.js';
+import type { ChangeProposalTransactionScope, LessonPlacementIds } from '../ports.js';
 import {
   CHANGE_PROPOSAL_OPERATIONS,
   CHANGE_PROPOSAL_RUN_STALE,
@@ -69,6 +70,7 @@ interface GroupItemContext {
   proposalId: string;
   operation: RegisteredChangeProposalOperation;
   references: ChangeProposalGroupReferences;
+  held: LessonPlacementIds;
 }
 
 const storedForm = (
@@ -83,10 +85,27 @@ const recordCreated = (group: GroupItemContext | null, resourceId: string | null
   group.references.record(group.proposalId, resourceId, kind);
 };
 
-const lockTarget = async (operation: PreparedChangeProposalOperation, tenantId: string, scope: ChangeProposalTransactionScope): Promise<boolean> => {
-  if (operation.lockedCourseIds.length > 0) await scope.repositories.targets.lockCourses(tenantId, operation.lockedCourseIds);
-  return scope.repositories.targets.lock(tenantId, operation.target, operation.lockPurpose);
+const NOTHING_HELD: LessonPlacementIds = { courseIds: [], moduleIds: [] };
+
+// A group took its placement locks before any lesson, so an item of it locks only its own row and never a course or
+// module out of that order.
+const lockTarget = async (
+  operation: PreparedChangeProposalOperation,
+  tenantId: string,
+  scope: ChangeProposalTransactionScope,
+  groupHeld: LessonPlacementIds | null,
+): Promise<{ found: boolean; held: LessonPlacementIds }> => {
+  const { targets } = scope.repositories;
+  if (operation.lockedCourseIds.length > 0) await targets.lockCourses(tenantId, operation.lockedCourseIds);
+  const lessonId = operation.target.id;
+  const held = operation.placementHeld === null || lessonId === null
+    ? NOTHING_HELD
+    : groupHeld ?? await targets.lockLessonPlacement(tenantId, await scope.repositories.structure.lessonPlacement(tenantId, lessonId));
+  return { found: await targets.lock(tenantId, operation.target, operation.lockPurpose), held };
 };
+
+const placementHeld = (operation: PreparedChangeProposalOperation, before: ChangeProposalInput, held: LessonPlacementIds): boolean =>
+  operation.placementHeld === null || operation.placementHeld(before, held);
 
 const coursesLockedBy = (item: Pick<ChangeProposal, 'operation' | 'input' | 'target'>): readonly string[] => {
   const known = registeredChangeProposalOperation(item.operation);
@@ -121,27 +140,34 @@ const renameTargetsOf = (items: readonly LockedGroupItem[], kind: 'lesson' | 'mo
 // A course the group itself creates exists only inside the transaction, so no other writer can hold it. Renamed
 // modules and then the lessons renamed or given new content, duration or preview flag follow, each in id order, so two
 // groups that change the same rows take them in one order. The courses and modules that place a lesson whose preview
-// flag changes join those sets, so its own lock later finds them held instead of taking them out of order.
+// flag changes join those sets as they stood when this step read them; `held` names the rows it locked, and an item
+// whose placement has since moved to a row outside it is refused as busy instead of locking that row out of order.
 export const lockGroupRows = async <T extends LockedGroupItem>(
   tenantId: string,
   items: readonly T[],
   scope: ChangeProposalTransactionScope,
-): Promise<T | null> => {
+): Promise<{ missing: T | null; held: LessonPlacementIds }> => {
+  const { targets } = scope.repositories;
   const previewLessons = [...new Set(items.flatMap((item) => previewLessonOf(item) ?? []))].sort();
-  const placements: Array<{ courseIds: string[]; moduleIds: string[] }> = [];
+  const placements: LessonPlacementIds[] = [];
   for (const lessonId of previewLessons) placements.push(await scope.repositories.structure.lessonPlacement(tenantId, lessonId));
-  const courseIds = [...new Set([...items.flatMap(coursesLockedBy), ...placements.flatMap((placement) => placement.courseIds)])].sort();
-  if (courseIds.length > 0) await scope.repositories.targets.lockCourses(tenantId, courseIds);
+  const placingCourses = [...new Set(placements.flatMap((placement) => placement.courseIds))].sort();
+  const courseIds = [...new Set([...items.flatMap(coursesLockedBy), ...placingCourses])].sort();
+  if (courseIds.length > 0) await targets.lockCourses(tenantId, courseIds);
+  const heldCourses = placingCourses.length === 0 ? [] : (await targets.lockLessonPlacement(tenantId, { courseIds: placingCourses, moduleIds: [] })).courseIds;
   const renamedModules = new Set(renameTargetsOf(items, 'module'));
-  const placingModules = [...new Set(placements.flatMap((placement) => placement.moduleIds))].filter((id) => !renamedModules.has(id));
-  for (const id of [...renamedModules, ...placingModules].sort()) {
-    const found = await scope.repositories.targets.lock(tenantId, { kind: 'module', id });
-    if (!found && renamedModules.has(id)) return items.find((item) => lockedRenameTarget(item, 'module') === id) ?? null;
+  const placingModules = new Set(placements.flatMap((placement) => placement.moduleIds));
+  const heldModules: string[] = [];
+  const held = (): LessonPlacementIds => ({ courseIds: heldCourses, moduleIds: heldModules });
+  for (const id of [...new Set([...renamedModules, ...placingModules])].sort()) {
+    const found = await targets.lock(tenantId, { kind: 'module', id });
+    if (found && placingModules.has(id)) heldModules.push(id);
+    if (!found && renamedModules.has(id)) return { missing: items.find((item) => lockedRenameTarget(item, 'module') === id) ?? null, held: held() };
   }
   for (const id of renameTargetsOf(items, 'lesson')) {
-    if (!(await scope.repositories.targets.lock(tenantId, { kind: 'lesson', id }))) return items.find((item) => lockedRenameTarget(item, 'lesson') === id) ?? null;
+    if (!(await targets.lock(tenantId, { kind: 'lesson', id }))) return { missing: items.find((item) => lockedRenameTarget(item, 'lesson') === id) ?? null, held: held() };
   }
-  return null;
+  return { missing: null, held: held() };
 };
 
 export const previewChangeProposal = async (
@@ -153,9 +179,11 @@ export const previewChangeProposal = async (
   group: GroupItemContext | null,
   proposer: ChangeProposalProposer,
 ): Promise<Result<ChangeProposalEffect, AppError>> => {
-  const locked = await lockTarget(operation, tenantId, scope);
-  if (!locked && operation.missingTarget !== null) return err(operation.missingTarget);
-  const before = storedForm(operation, group, await operation.snapshot(scope.repositories, tenantId, operation.target.id));
+  const locked = await lockTarget(operation, tenantId, scope, group?.held ?? null);
+  if (!locked.found && operation.missingTarget !== null) return err(operation.missingTarget);
+  const snapshot = await operation.snapshot(scope.repositories, tenantId, operation.target.id);
+  if (!placementHeld(operation, snapshot, locked.held)) return err(changeProposalsBusy());
+  const before = storedForm(operation, group, snapshot);
   if (operation.exceedsBounds(before)) return err({ ...operation.tooLarge.error });
   const refused = operation.snapshotRefusal(before);
   if (refused !== null) return err(refused);
@@ -174,6 +202,7 @@ interface GroupContext {
   keyId: string;
   earlier: readonly ChangeProposal[];
   references: ChangeProposalGroupReferences;
+  held: LessonPlacementIds;
 }
 
 const referencesFit = (input: ChangeProposalInput, known: RegisteredChangeProposalOperation, group: GroupContext | null): boolean =>
@@ -212,13 +241,14 @@ export const applyLockedProposal = async (
   if (notApplicable !== null || known === null) return { status: 'stale', note: notApplicable, at: afterProposalLock };
   const operation = runnableOperation(proposal, known, group);
   if (operation === null || !changeProposalStoredRenameFits(proposal)) return { status: 'stale', note: null, at: afterProposalLock };
-  const itemContext = group === null ? null : { proposalId: proposal.id, operation: known, references: group.references };
+  const itemContext = group === null ? null : { proposalId: proposal.id, operation: known, references: group.references, held: group.held };
   const { tenantId } = proposal;
-  const locked = await lockTarget(operation, tenantId, scope);
-  const snapshot = locked || operation.missingTarget === null ? await operation.snapshot(scope.repositories, tenantId, operation.target.id) : null;
+  const locked = await lockTarget(operation, tenantId, scope, group?.held ?? null);
+  const snapshot = locked.found || operation.missingTarget === null ? await operation.snapshot(scope.repositories, tenantId, operation.target.id) : null;
   const at = deps.clock.nowIso();
   if (changeProposalExpired(proposal, at)) return { status: 'expired', at };
   if (snapshot === null) return { status: 'stale', note: null, at };
+  if (!placementHeld(operation, snapshot, locked.held)) return { status: 'aborted', error: changeProposalsBusy() };
   const before = storedForm(operation, itemContext, snapshot);
   if (operation.exceedsBounds(before)) return { status: 'stale', note: operation.tooLarge.note, at };
   if (changeProposalTouchedFieldsMoved(proposal.effect, before, operation.comparable) || operation.snapshotRefusal(before) !== null) {

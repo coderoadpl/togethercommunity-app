@@ -406,10 +406,15 @@ export interface CourseStructureRepository {
   lessonDurationForProposal(tenantId: string, lessonId: string): Promise<{ durationMinutes: number | null } | null>;
   setLessonDuration(tenantId: string, lessonId: string, durationMinutes: number | null, version: EntityVersionRecord): Promise<boolean>;
   /** Read without a lock, so a caller locks what it returns before relying on it. */
-  lessonPlacement(tenantId: string, lessonId: string): Promise<{ courseIds: string[]; moduleIds: string[] }>;
-  /** The courses that contain the lesson through a module chapter, archived ones included, ordered by id. */
-  lessonPreviewForProposal(tenantId: string, lessonId: string): Promise<{ isPreview: boolean; placingCourses: LessonPlacingCourse[] } | null>;
+  lessonPlacement(tenantId: string, lessonId: string): Promise<LessonPlacementIds>;
+  /** Reads the placement in one statement, so the modules it names are the ones behind the courses it names. */
+  lessonPreviewForProposal(tenantId: string, lessonId: string): Promise<{ isPreview: boolean; placingCourses: LessonPlacingCourse[]; placingModuleIds: string[] } | null>;
   setLessonPreview(tenantId: string, lessonId: string, isPreview: boolean, version: EntityVersionRecord): Promise<boolean>;
+}
+
+export interface LessonPlacementIds {
+  courseIds: readonly string[];
+  moduleIds: readonly string[];
 }
 
 interface StoredLessonContent {
@@ -3537,15 +3542,13 @@ export interface ChangeProposalOwnerNotifier {
   ): Promise<ChangeProposalWrite<Notification[]>>;
 }
 
-export type ChangeProposalTargetLockPurpose = 'change' | 'delete' | 'files' | 'preview';
+export type ChangeProposalTargetLockPurpose = 'change' | 'delete' | 'files';
 
 export interface ChangeProposalTargetLocks {
   /**
    * Locks the live row a proposal changes until the surrounding transaction ends; false when it does not exist or its kind is not one this release knows.
    * `delete` takes the row exclusively and locks what the deletion destroys with it, so nothing referencing it can be added or changed meanwhile.
    * `files` takes a product the way live file writes do (key-share compatibly, its stock row, then exclusively), so they serialise with it.
-   * `preview` takes a lesson after sharing the courses and then the modules that place it, each in id order, so no
-   * placement or course visibility changes while the lesson's preview flag is decided.
    */
   lock(tenantId: string, target: ChangeProposalStoredTarget, purpose?: ChangeProposalTargetLockPurpose): Promise<boolean>;
   /**
@@ -3553,6 +3556,11 @@ export interface ChangeProposalTargetLocks {
    * product row; a `course` target takes its row the same way.
    */
   lockCourses(tenantId: string, courseIds: readonly string[]): Promise<void>;
+  /**
+   * Shares the courses and then the modules, each in id order, and returns the ids of the rows it locked, so a caller
+   * can refuse a decision that rests on a row it did not lock.
+   */
+  lockLessonPlacement(tenantId: string, placement: LessonPlacementIds): Promise<LessonPlacementIds>;
 }
 
 export interface SalesLinkRepository {

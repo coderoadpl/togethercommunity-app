@@ -46,7 +46,6 @@ import {
 import { quarantinedImagesPresent } from './change-proposal-images.js';
 import type { Db } from './client.js';
 import { lockActiveCourses } from './course-reference-lock.js';
-import { lessonPlacementOf } from './course-structure.js';
 import { holdProposedFiles, linkProposedFiles, lockProductFiles } from './key-download-files.js';
 import {
   changeProposalEvents,
@@ -556,19 +555,7 @@ const lockProductForDeletion = async (db: Db, tenantId: string, productId: strin
   return true;
 };
 
-const lockLessonForPreview = async (db: Db, tenantId: string, lessonId: string): Promise<boolean> => {
-  const placement = await lessonPlacementOf(db, tenantId, lessonId);
-  if (placement.courseIds.length > 0) {
-    await db.select({ id: courses.id }).from(courses)
-      .where(and(eq(courses.tenantId, tenantId), inArray(courses.id, placement.courseIds))).orderBy(asc(courses.id)).for('share');
-  }
-  if (placement.moduleIds.length > 0) {
-    await db.select({ id: courseModules.id }).from(courseModules)
-      .where(and(eq(courseModules.tenantId, tenantId), inArray(courseModules.id, placement.moduleIds))).orderBy(asc(courseModules.id)).for('share');
-  }
-  return lockedRowExists(db.select({ id: courseLessons.id }).from(courseLessons)
-    .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, lessonId))).for('update'));
-};
+const lockedIdsIn = async (rows: PromiseLike<ReadonlyArray<{ id: string }>>): Promise<string[]> => (await rows).map((row) => row.id);
 
 export const createChangeProposalTargetLocks = (db: Db): ChangeProposalTargetLocks => ({
   lock: async (tenantId, target, purpose = 'change') => {
@@ -599,7 +586,6 @@ export const createChangeProposalTargetLocks = (db: Db): ChangeProposalTargetLoc
           .where(and(eq(courses.tenantId, tenantId), eq(courses.id, target.id))).for('update'));
       case 'lesson':
         if (target.id === null) return true;
-        if (purpose === 'preview') return lockLessonForPreview(db, tenantId, target.id);
         return lockedRowExists(db.select({ id: courseLessons.id }).from(courseLessons)
           .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, target.id))).for('update'));
       case 'module':
@@ -620,5 +606,12 @@ export const createChangeProposalTargetLocks = (db: Db): ChangeProposalTargetLoc
   },
   lockCourses: async (tenantId, courseIds) => {
     await lockActiveCourses(db, tenantId, [...courseIds]);
+  },
+  lockLessonPlacement: async (tenantId, placement) => {
+    const courseIds = placement.courseIds.length === 0 ? [] : await lockedIdsIn(db.select({ id: courses.id }).from(courses)
+      .where(and(eq(courses.tenantId, tenantId), inArray(courses.id, [...placement.courseIds]))).orderBy(asc(courses.id)).for('share'));
+    const moduleIds = placement.moduleIds.length === 0 ? [] : await lockedIdsIn(db.select({ id: courseModules.id }).from(courseModules)
+      .where(and(eq(courseModules.tenantId, tenantId), inArray(courseModules.id, [...placement.moduleIds]))).orderBy(asc(courseModules.id)).for('share'));
+    return { courseIds, moduleIds };
   },
 });

@@ -68,6 +68,7 @@ import type {
   ChangeProposalTransactionScope,
   Clock,
   IdGenerator,
+  LessonPlacementIds,
   StorageProvider,
 } from '../ports.js';
 import {
@@ -127,6 +128,8 @@ export interface PreparedChangeProposalOperation {
   target: ChangeProposalTarget;
   lockPurpose: ChangeProposalTargetLockPurpose;
   lockedCourseIds: readonly string[];
+  /** Set when the decision rests on where a lesson is placed: the placement is locked first and must be among the rows the lock step took. */
+  placementHeld: ((before: ChangeProposalSnapshot, held: LessonPlacementIds) => boolean) | null;
   snapshot(repositories: ChangeProposalRepositories, tenantId: string, resourceId: string | null): Promise<ChangeProposalSnapshot>;
   snapshotAfter(repositories: ChangeProposalRepositories, tenantId: string, resourceId: string | null): Promise<ChangeProposalSnapshot>;
   /** Where the snapshot holds an id an earlier item of a group may have created, so it is compared in its reference form. */
@@ -161,6 +164,7 @@ interface ChangeProposalOperationDefinition<I> {
   target(input: I): ChangeProposalTarget;
   lockPurpose?: ChangeProposalTargetLockPurpose;
   lockedCourseIds?(input: I): string[];
+  placementHeld?(input: I, before: ChangeProposalSnapshot, held: LessonPlacementIds): boolean;
   snapshot(repositories: ChangeProposalRepositories, tenantId: string, input: I, resourceId: string | null): Promise<ChangeProposalSnapshot>;
   snapshotAfter?(repositories: ChangeProposalRepositories, tenantId: string, input: I, resourceId: string | null): Promise<ChangeProposalSnapshot>;
   snapshotReferences?: readonly ChangeProposalReferencePath[];
@@ -544,11 +548,13 @@ const define = <I>(definition: ChangeProposalOperationDefinition<I>) => (rawInpu
   const replayed = definition.schema.safeParse(stored.data);
   if (!replayed.success) return err(validation(definition.invalidInputMessage, replayed.error.flatten()));
   const input = replayed.data;
+  const { placementHeld } = definition;
   return ok({
     input: stored.data,
     target: definition.target(input),
     lockPurpose: definition.lockPurpose ?? 'change',
     lockedCourseIds: definition.lockedCourseIds?.(input) ?? [],
+    placementHeld: placementHeld === undefined ? null : (before, held) => placementHeld(input, before, held),
     snapshot: (repositories, tenantId, resourceId) => definition.snapshot(repositories, tenantId, input, resourceId),
     snapshotAfter: (repositories, tenantId, resourceId) => (definition.snapshotAfter ?? definition.snapshot)(repositories, tenantId, input, resourceId),
     snapshotReferences: definition.snapshotReferences ?? [],
@@ -731,6 +737,15 @@ const lessonPreviewSnapshotRefusal = (input: LessonPreviewProposalInput, before:
   const placing = lessonPlacingCourseSchema.array().safeParse(before['placingCourses']);
   if (!placing.success) return CHANGE_PROPOSAL_RUN_STALE;
   return lessonPreviewAllowed(placing.data) ? null : validation(LESSON_PREVIEW_NEEDS_PUBLIC_COURSE);
+};
+
+const lessonPreviewPlacementHeld = (input: LessonPreviewProposalInput, before: ChangeProposalSnapshot, held: LessonPlacementIds): boolean => {
+  if (!input.isPreview || before['exists'] !== true) return true;
+  const placing = lessonPlacingCourseSchema.array().safeParse(before['placingCourses']);
+  const moduleIds = before['placingModuleIds'];
+  if (!placing.success || !Array.isArray(moduleIds)) return false;
+  return placing.data.every((course) => held.courseIds.includes(course.id))
+    && moduleIds.every((id) => typeof id === 'string' && held.moduleIds.includes(id));
 };
 
 const moduleNotFound = (): AppError => notFound('Module not found');
@@ -1132,7 +1147,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['lesson.set-preview'],
     invalidInputMessage: 'Invalid lesson preview flag',
     target: (input: LessonPreviewProposalInput) => ({ kind: 'lesson', id: input.id }),
-    lockPurpose: 'preview',
+    placementHeld: lessonPreviewPlacementHeld,
     snapshot: (repositories, tenantId, input) => lessonPreviewSnapshot(repositories, tenantId, input.id),
     unorderedById: ['placingCourses'],
     refusesEmptyEffect: true,

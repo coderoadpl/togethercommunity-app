@@ -310,12 +310,12 @@ export const submitGroupedChangeProposal = async (
     if (!sameItemIds(inside.items, earlier)) return err(changeProposalGroupConflict(inside.group, inside.items, readAt, GROUP_CHANGED_MESSAGE));
     const references = changeProposalGroupReferences();
     const candidate = { operation: operationName, input: prepared.value.input, target: prepared.value.target };
-    const missing = await lockGroupRows(tenantId, [...earlier, candidate], scope);
+    const { missing, held } = await lockGroupRows(tenantId, [...earlier, candidate], scope);
     if (missing === candidate && prepared.value.missingTarget !== null) return err(prepared.value.missingTarget);
     const missingEarlier = earlier.find((item) => item === missing);
     if (missingEarlier !== undefined) return err(earlierItemNoLongerApplies(missingEarlier));
     for (const [index, item] of earlier.entries()) {
-      const outcome = await applyLockedProposal(item, ownerEquivalent, scope, deps, { keyId, earlier: earlier.slice(0, index), references }, 'submission');
+      const outcome = await applyLockedProposal(item, ownerEquivalent, scope, deps, { keyId, earlier: earlier.slice(0, index), references, held }, 'submission');
       if (outcome.status === 'aborted') return err(outcome.error);
       if (outcome.status !== 'applied') return err(earlierItemNoLongerApplies(item));
     }
@@ -323,7 +323,7 @@ export const submitGroupedChangeProposal = async (
     if (resolved === null) return err(validation('A proposal reference names an item that created nothing'));
     const runnable = operation.prepare(resolved);
     if (!runnable.ok) return runnable;
-    return previewChangeProposal(runnable.value, tenantId, ownerEquivalent, scope, deps, { proposalId, operation: operationName, references }, { keyId, stage: 'submission', proposalId });
+    return previewChangeProposal(runnable.value, tenantId, ownerEquivalent, scope, deps, { proposalId, operation: operationName, references, held }, { keyId, stage: 'submission', proposalId });
   }, { groupId }), files.value, checkFiles);
   if (!dryRun.ok) return dryRun;
   const courseAfter = changeProposalCourseGroupConflict(earlier, { operation: operationName, input: prepared.value.input, effect: dryRun.value, target: prepared.value.target });
@@ -599,14 +599,15 @@ export const approveChangeProposalGroup = async (
     if (expiredUnderLock !== null) return expiredUnderLock;
     const halt: { current: GroupHalt | null } = { current: null };
     const notApplicable = firstInapplicable(locked.items);
-    if (notApplicable === undefined) {
-      const missing = await lockGroupRows(tenantId, locked.items, scope);
+    const rows = notApplicable === undefined ? await lockGroupRows(tenantId, locked.items, scope) : null;
+    const held = rows?.held ?? { courseIds: [], moduleIds: [] };
+    if (notApplicable !== undefined) {
+      halt.current = { item: notApplicable, outcome: { status: 'stale', note: groupItemNotApplicableNote(notApplicable), at: afterLock } };
+    } else if (rows !== null) {
       const afterRowLocks = deps.clock.nowIso();
       const expiredAfterCourseLocks = await expiry(afterRowLocks);
       if (expiredAfterCourseLocks !== null) return expiredAfterCourseLocks;
-      if (missing !== null) halt.current = { item: missing, outcome: { status: 'stale', note: null, at: afterRowLocks } };
-    } else {
-      halt.current = { item: notApplicable, outcome: { status: 'stale', note: groupItemNotApplicableNote(notApplicable), at: afterLock } };
+      if (rows.missing !== null) halt.current = { item: rows.missing, outcome: { status: 'stale', note: null, at: afterRowLocks } };
     }
     const references = changeProposalGroupReferences();
     const halted = appError('conflict', 'An item of the group did not apply');
@@ -626,7 +627,7 @@ export const approveChangeProposalGroup = async (
     const applied = halt.current !== null ? err(halted) : await scope.savepoint(async (nested) => {
       const outcomes: Array<{ item: ChangeProposal; appliedResourceId: string | null; at: string }> = [];
       for (const [index, item] of locked.items.entries()) {
-        const outcome = await applyLockedProposal(item, ctx, nested, deps, { keyId: locked.group.proposedByKeyId, earlier: locked.items.slice(0, index), references });
+        const outcome = await applyLockedProposal(item, ctx, nested, deps, { keyId: locked.group.proposedByKeyId, earlier: locked.items.slice(0, index), references, held });
         if (outcome.status !== 'applied') {
           halt.current = { item, outcome };
           return err(halted);

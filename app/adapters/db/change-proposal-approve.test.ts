@@ -12,6 +12,7 @@ import {
   CHANGE_PROPOSAL_COURSE_REACH_TOO_LARGE_NOTE,
   changeProposalExpiresAt,
   changeProposalReference,
+  changeProposalsBusy,
   err,
   ok,
   type ChangeProposalOperation,
@@ -2003,6 +2004,91 @@ describe('approving course reach proposals over the database', () => {
         courseShared: 'free', courseExclusive: 'held', moduleShared: 'free', moduleExclusive: 'held', lesson: 'held', otherLesson: 'free', foreignCourse: 'free', foreignLesson: 'free',
       });
       expect(probes.approved).toMatchObject({ ok: true, value: { status: 'applied' } });
+    }, 30_000);
+
+    it('answers busy and leaves the proposal pending when a module placing the lesson commits while the approval waits for a placing course, then applies on the next approval', async () => {
+      await seedReachCourse('flags-late-module', { publiclyVisible: true });
+      const id = await submit('lesson.set-preview', { id: 'flags-late-module-paid', isPreview: true });
+      const work = startedWork();
+      try {
+        const approved = await holdingRow('select id from courses where tenant_id = $1 and id = $2 for update', [TENANT, 'flags-late-module'], async (holder, holderPid, observer) => {
+          const approving = work.start(() => approveHeld(id));
+          await untilBlockedBy(observer, holderPid);
+          await placeModule('flags-late-module-late', ['flags-late-module'], ['flags-late-module-paid']);
+          await holder.query('rollback');
+          return approving;
+        });
+        expect(approved).toEqual({ ok: false, error: changeProposalsBusy() });
+      } finally {
+        await work.settled();
+      }
+      expect(await statusOf(id)).toBe('pending');
+      expect(await flagsOf('flags-late-module-paid')).toEqual({ durationMinutes: null, isPreview: false });
+
+      expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'applied' } });
+      expect(await flagsOf('flags-late-module-paid')).toEqual({ durationMinutes: null, isPreview: true });
+    }, 30_000);
+
+    it('answers busy when a module moves the lesson back into a recorded course while the approval waits, and ends stale once that course went public', async () => {
+      await seedReachCourse('flags-bridge', { publiclyVisible: true });
+      await database.db.insert(courses).values({ id: 'flags-bridge-other', tenantId: TENANT, name: 'Other', description: '', createdAt: NOW });
+      await placeModule('flags-bridge-link', ['flags-bridge-other'], ['flags-bridge-paid']);
+      const id = await submit('lesson.set-preview', { id: 'flags-bridge-paid', isPreview: true });
+      expect(await storedEffect(id)).toMatchObject({ placingCourses: { before: [{ id: 'flags-bridge' }, { id: 'flags-bridge-other', publiclyVisible: false }] } });
+      await database.db.update(courseModules).set({ courseIds: [] }).where(and(eq(courseModules.tenantId, TENANT), eq(courseModules.id, 'flags-bridge-link')));
+      const work = startedWork();
+      try {
+        const approved = await holdingRow('select id from courses where tenant_id = $1 and id = $2 for update', [TENANT, 'flags-bridge'], async (holder, holderPid, observer) => {
+          const approving = work.start(() => approveHeld(id));
+          await untilBlockedBy(observer, holderPid);
+          await holder.query('update course_modules set course_ids = $3::jsonb where tenant_id = $1 and id = $2', [TENANT, 'flags-bridge-link', JSON.stringify(['flags-bridge-other'])]);
+          await holder.query('commit');
+          return approving;
+        });
+        expect(approved).toEqual({ ok: false, error: changeProposalsBusy() });
+      } finally {
+        await work.settled();
+      }
+      expect(await statusOf(id)).toBe('pending');
+      expect(await flagsOf('flags-bridge-paid')).toEqual({ durationMinutes: null, isPreview: false });
+
+      await database.db.update(courses).set({ publiclyVisible: true }).where(and(eq(courses.tenantId, TENANT), eq(courses.id, 'flags-bridge-other')));
+      expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'stale' } });
+      expect(await flagsOf('flags-bridge-paid')).toEqual({ durationMinutes: null, isPreview: false });
+    }, 30_000);
+
+    it('locks the placing course and module of a preview item in a group before its lesson', async () => {
+      await seedReachCourse('flags-group-order', { publiclyVisible: true });
+      const proposer = deps();
+      const group = await createChangeProposalGroup(keyCtx, { title: 'Lesson flags' }, proposer);
+      if (!group.ok) throw new Error(group.error.message);
+      const joined = await submitGroupedChangeProposal(keyCtx, { groupId: group.value.id, operation: 'lesson.set-preview', input: { id: 'flags-group-order-paid', isPreview: true } }, proposer);
+      if (!joined.ok) throw new Error(joined.error.message);
+      const shown = await getChangeProposalGroup(ownerSession, { id: group.value.id }, deps());
+      if (!shown.ok) throw new Error(shown.error.message);
+      const work = startedWork();
+      let approving: Promise<unknown> = Promise.resolve(null);
+      try {
+        const probes = await holdingRow('select id from course_lessons where tenant_id = $1 and id = $2 for update', [TENANT, 'flags-group-order-paid'], async (_holder, holderPid, observer) => {
+          approving = work.start(() => approveChangeProposalGroup(ownerSession, { id: group.value.id, itemIds: shown.value.items.map((item) => item.id) }, approvalDeps()));
+          await untilBlockedBy(observer, holderPid);
+          const probe = await connectedClient();
+          const attempt = probeOn(probe);
+          try {
+            return {
+              course: await attempt('select id from courses where tenant_id = $1 and id = $2 for update nowait', [TENANT, 'flags-group-order']),
+              module: await attempt('select id from course_modules where tenant_id = $1 and id = $2 for update nowait', [TENANT, 'flags-group-order-module']),
+            };
+          } finally {
+            await probe.end();
+          }
+        });
+        expect(probes).toEqual({ course: 'held', module: 'held' });
+        expect(await approving).toMatchObject({ ok: true, value: { status: 'applied' } });
+      } finally {
+        await work.settled();
+      }
+      expect(await flagsOf('flags-group-order-paid')).toEqual({ durationMinutes: null, isPreview: true });
     }, 30_000);
 
     it('rolls back the duration item of a group when its later preview item ends stale', async () => {

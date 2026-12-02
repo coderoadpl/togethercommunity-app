@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   changeProposalCourseGroupConflictError,
+  changeProposalsBusy,
   lessonFlagsSentences,
   ok,
   type AppError,
@@ -18,6 +19,7 @@ import type { Ctx } from '../context.js';
 import type { StorageProvider } from '../ports.js';
 import {
   changeProposalOwnerViewFakes,
+  type FakeChangeProposalTransactionHooks,
   createChangeProposalStoreFake,
   createChangeProposalTransactionFake,
   createQuarantinedImagesFake,
@@ -93,7 +95,7 @@ const unwrap = <T>(result: Result<T, AppError>): T => {
 
 type Operation = 'lesson.set-duration' | 'lesson.set-preview' | 'lesson.update' | 'lesson.update-content' | 'course.update' | 'course.archive';
 
-const harness = () => {
+const harness = (hooks: FakeChangeProposalTransactionHooks = {}) => {
   const state = emptyCatalogState();
   state.courses.push(
     course('course-private'),
@@ -117,7 +119,7 @@ const harness = () => {
   );
   const keys = [shopKey(KEY_ID)];
   const store = createChangeProposalStoreFake(keys);
-  const transaction = createChangeProposalTransactionFake(state, store, noSecrets);
+  const transaction = createChangeProposalTransactionFake(state, store, noSecrets, hooks);
   const accounts = [
     { userId: ISSUER, email: 'issuer@example.test', ownerOf: [TENANT] },
     { userId: OWNER, email: 'owner@example.test', ownerOf: [TENANT] },
@@ -152,7 +154,7 @@ const harness = () => {
   const courseRow = (id: string) => state.courses.find((row) => row.tenantId === TENANT && row.id === id);
   const moduleRow = (id: string) => state.modules.find((row) => row.tenantId === TENANT && row.id === id);
   const show = async (id: string) => unwrap(await getChangeProposal(ownerSession, { id }, deps));
-  return { state, store, transaction, propose, approve, show, group, join, approveGroup, lessonRow, courseRow, moduleRow };
+  return { state, store, transaction, deps, propose, approve, show, group, join, approveGroup, lessonRow, courseRow, moduleRow };
 };
 
 type Harness = ReturnType<typeof harness>;
@@ -439,6 +441,39 @@ describe('lesson duration and preview items in a group', () => {
     expect(approvalLocks[0]).toEqual({ kind: 'module', id: 'module-public' });
     expect(approvalLocks.slice(1).every((lock) => lock.kind === 'lesson')).toBe(true);
     expect(h.state.entityVersionAuthors).toEqual([OWNER, OWNER, OWNER]);
+  });
+
+  it('answers busy when a course comes to place the lesson after the group locked its placement, taking no lock out of order', async () => {
+    const attach = { armed: false };
+    const h = harness({
+      afterTargetLock: (tenantId, target, _found, state) => {
+        if (!attach.armed || target.kind !== 'lesson' || target.id !== 'lesson-public') return;
+        attach.armed = false;
+        const bridge = state.modules.find((row) => row.tenantId === tenantId && row.id === 'module-bridge');
+        if (bridge !== undefined) bridge.courseIds = ['course-private'];
+      },
+    });
+    h.state.modules.push(courseModule('module-bridge', [], ['lesson-public']));
+    const groupId = await h.group();
+    unwrap(await h.join(groupId, PREVIEW_ON[0], PREVIEW_ON[1]));
+    const shown = unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps));
+    const before = structuredClone(h.state);
+    const locksBefore = h.transaction.locks.length;
+    const courseLocksBefore = h.transaction.courseLocks.length;
+    const placementLocksBefore = h.transaction.lessonPlacementLocks.length;
+    attach.armed = true;
+
+    expect(await approveChangeProposalGroup(ownerSession, { id: groupId, itemIds: shown.items.map((item) => item.id) }, h.deps))
+      .toEqual({ ok: false, error: changeProposalsBusy() });
+
+    expect(h.lessonRow('lesson-public')?.isPreview).toBe(false);
+    expect(h.state.lessons).toEqual(before.lessons);
+    const approvalLocks = h.transaction.locks.slice(locksBefore);
+    const firstLesson = approvalLocks.findIndex((lock) => lock.kind === 'lesson');
+    expect(approvalLocks.slice(firstLesson).every((lock) => lock.kind === 'lesson')).toBe(true);
+    expect(h.transaction.courseLocks.slice(courseLocksBefore).every((lock) => lock.targetLocksBefore <= locksBefore + firstLesson)).toBe(true);
+    expect(h.transaction.lessonPlacementLocks.slice(placementLocksBefore).every((lock) => lock.targetLocksBefore <= locksBefore + firstLesson)).toBe(true);
+    expect(h.store.proposals[0]?.status).toBe('pending');
   });
 
   it('allows a duration item beside a content item and a reach item, and a preview item of one lesson beside a content item of another', async () => {

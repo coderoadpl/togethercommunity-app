@@ -1,7 +1,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import { chapterSchema, courseSchema, storedLessonContentsSchema } from '#core/domain/index.js';
-import type { CourseStructureRepository } from '#core/server/index.js';
+import type { CourseStructureRepository, LessonPlacementIds } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { insertEntityVersion } from './entity-versions.js';
@@ -46,7 +46,7 @@ const placingCourses = (db: Db, tenantId: string, lessonId: string) => db.select
   .where(and(eq(courses.tenantId, tenantId), chaptersHoldLesson(lessonId)))
   .orderBy(courses.id);
 
-export const lessonPlacementOf = async (db: Db, tenantId: string, lessonId: string): Promise<{ courseIds: string[]; moduleIds: string[] }> => {
+const lessonPlacementOf = async (db: Db, tenantId: string, lessonId: string): Promise<LessonPlacementIds> => {
   const placed = await placingCourses(db, tenantId, lessonId);
   const modules = await db.select({ id: courseModules.id }).from(courseModules)
     .where(and(eq(courseModules.tenantId, tenantId), chaptersHoldLesson(lessonId)))
@@ -166,10 +166,20 @@ export const createCourseStructureRepository = (db: Db): CourseStructureReposito
       .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, lessonId)))
       .for('update');
     if (row === undefined) return null;
-    const placed = await placingCourses(db, tenantId, lessonId);
+    const pairs = await db.select({
+      moduleId: courseModules.id,
+      courseId: courses.id,
+      publiclyVisible: courses.publiclyVisible,
+      archivedAt: courses.archivedAt,
+    }).from(courseModules)
+      .innerJoin(courses, and(eq(courses.tenantId, courseModules.tenantId), sql`${courseModules.courseIds} @> jsonb_build_array(${courses.id})`))
+      .where(and(eq(courseModules.tenantId, tenantId), chaptersHoldLesson(lessonId)))
+      .orderBy(courses.id, courseModules.id);
+    const placing = new Map(pairs.map((pair) => [pair.courseId, { id: pair.courseId, publiclyVisible: pair.publiclyVisible, archived: pair.archivedAt !== null }]));
     return {
       isPreview: row.isPreview,
-      placingCourses: placed.map((course) => ({ id: course.id, publiclyVisible: course.publiclyVisible, archived: course.archivedAt !== null })),
+      placingCourses: [...placing.values()],
+      placingModuleIds: [...new Set(pairs.map((pair) => pair.moduleId))].sort(),
     };
   },
   setLessonPreview: async (tenantId, lessonId, isPreview, version) => {

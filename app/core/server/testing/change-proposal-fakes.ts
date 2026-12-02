@@ -243,6 +243,12 @@ interface FakeCourseLock {
   targetLocksBefore: number;
 }
 
+interface FakeLessonPlacementLock {
+  courseIds: string[];
+  moduleIds: string[];
+  targetLocksBefore: number;
+}
+
 const lessonIdsOf = (module: CourseModule): string[] => module.chapters.flatMap((chapter) => chapter.contents.map((content) => content.lessonId));
 
 const fakeCoursePlacement = (
@@ -318,6 +324,7 @@ const catalogRepositoriesOver = (
   repositoryCourseLocks: FakeCourseLock[],
   hooks: FakeChangeProposalTransactionHooks,
   structureCalls: FakeStructureCall[],
+  lessonPlacementLocks: FakeLessonPlacementLock[],
 ): ChangeProposalRepositories => {
   const product = (tenantId: string, id: string) => state.products.find((candidate) => candidate.tenantId === tenantId && candidate.id === id) ?? null;
   return {
@@ -581,7 +588,11 @@ const catalogRepositoriesOver = (
           .filter((course) => course.tenantId === tenantId && courseIds.includes(course.id))
           .map((course) => ({ id: course.id, publiclyVisible: course.publiclyVisible, archived: Boolean(course.archivedAt) }))
           .sort((left, right) => (left.id < right.id ? -1 : 1));
-        return { isPreview: found.isPreview, placingCourses };
+        const placingModuleIds = state.modules
+          .filter((module) => module.tenantId === tenantId && lessonIdsOf(module).includes(lessonId) && module.courseIds.some((id) => courseIds.includes(id)))
+          .map((module) => module.id)
+          .sort();
+        return { isPreview: found.isPreview, placingCourses, placingModuleIds };
       },
       setLessonPreview: async (tenantId, lessonId, isPreview, version) => {
         structureCalls.push('setLessonPreview');
@@ -620,6 +631,13 @@ const catalogRepositoriesOver = (
       },
       lockCourses: async (_tenantId, courseIds) => {
         courseLocks.push({ courseIds: [...courseIds], targetLocksBefore: locks.length });
+      },
+      lockLessonPlacement: async (tenantId, placement) => {
+        lessonPlacementLocks.push({ courseIds: [...placement.courseIds], moduleIds: [...placement.moduleIds], targetLocksBefore: locks.length });
+        return {
+          courseIds: state.courses.filter((course) => course.tenantId === tenantId && placement.courseIds.includes(course.id)).map((course) => course.id).sort(),
+          moduleIds: state.modules.filter((module) => module.tenantId === tenantId && placement.moduleIds.includes(module.id)).map((module) => module.id).sort(),
+        };
       },
     },
     keyDownloadAttach: { attach: unavailable('keyDownloadAttach.attach'), remove: unavailable('keyDownloadAttach.remove') },
@@ -1245,6 +1263,7 @@ export interface FakeChangeProposalTransaction extends ChangeProposalTransaction
   placementLocks: string[];
   courseLocks: FakeCourseLock[];
   repositoryCourseLocks: FakeCourseLock[];
+  lessonPlacementLocks: FakeLessonPlacementLock[];
   structureCalls: FakeStructureCall[];
   deferredDropped: number;
 }
@@ -1264,9 +1283,10 @@ export const createChangeProposalTransactionFake = (
   const courseLocks: FakeCourseLock[] = [];
   const repositoryCourseLocks: FakeCourseLock[] = [];
   const structureCalls: FakeStructureCall[] = [];
+  const lessonPlacementLocks: FakeLessonPlacementLock[] = [];
   const dropped = (count: number) => { fake.deferredDropped += count; };
   const scopeOver = (target: FakeCatalogState, effects: Array<() => Promise<void>>): ChangeProposalTransactionScope => ({
-    repositories: catalogRepositoriesOver(target, store, locks, placementLocks, courseLocks, repositoryCourseLocks, hooks, structureCalls),
+    repositories: catalogRepositoriesOver(target, store, locks, placementLocks, courseLocks, repositoryCourseLocks, hooks, structureCalls, lessonPlacementLocks),
     secretResolver,
     afterCommit: { defer: (effect) => { effects.push(effect); } },
     savepoint: async (operation) => {
@@ -1289,6 +1309,7 @@ export const createChangeProposalTransactionFake = (
     placementLocks,
     courseLocks,
     repositoryCourseLocks,
+    lessonPlacementLocks,
     structureCalls,
     deferredDropped: 0,
     run: async (_tenantId, operation) => {

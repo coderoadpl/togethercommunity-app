@@ -1,4 +1,4 @@
-import { changeProposalApplicable, lessonContentReview, visibleUntrustedText, changeProposalListStatusSchema, isCouponProposalOperation, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
+import { changeProposalApplicable, changeProposalSetsLessonFlag, lessonContentReview, lessonFlagsSentences, visibleUntrustedText, changeProposalListStatusSchema, isCouponProposalOperation, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
 import { registerSurveyCommands } from './survey-commands.js';
@@ -98,6 +98,7 @@ import {
   changeProposalGroupCourseNames,
   changeProposalIdText,
   changeProposalLessonContentLines,
+  changeProposalLessonFlagsLines,
   changeProposalLiteralEffectLines,
   changeProposalNoteText,
   changeProposalRenameTargetText,
@@ -4399,7 +4400,7 @@ const changeProposalReview = (
 ): ChangeProposalReview | null => {
   const sender = changeProposalSenderLines(proposal);
   if (sender !== null) return { lines: sender, rest: effectOutsideSenderReview(proposal.effect) };
-  return changeProposalCouponLines(proposal) ?? changeProposalLessonContentLines(proposal, structure) ?? changeProposalCourseRenameLines(proposal, structure) ?? changeProposalCourseStructureLines(proposal, structure) ?? changeProposalCourseReachLines(proposal) ?? changeProposalCourseReviewLines(proposal, context);
+  return changeProposalCouponLines(proposal) ?? changeProposalLessonContentLines(proposal, structure) ?? changeProposalLessonFlagsLines(proposal, structure) ?? changeProposalCourseRenameLines(proposal, structure) ?? changeProposalCourseStructureLines(proposal, structure) ?? changeProposalCourseReachLines(proposal) ?? changeProposalCourseReviewLines(proposal, context);
 };
 
 const changeProposalChangeLines = (proposal: ReviewedProposal & Pick<ChangeProposalOwnerView, 'groupId'>): string[] => {
@@ -4430,10 +4431,14 @@ const notApplicableLabel = (proposal: Pick<ChangeProposalOwnerView, 'operation' 
 const operationText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target'>): string =>
   `${terminalSafeText(proposal.operation)}${notApplicableLabel(proposal)}`;
 
+const unreadableByThisVersion = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'input' | 'effect'>): boolean => {
+  if (!changeProposalApplicable(proposal)) return false;
+  if (proposal.operation === 'lesson.update-content') return lessonContentReview(proposal) === null;
+  return changeProposalSetsLessonFlag(proposal) && lessonFlagsSentences(proposal) === null;
+};
+
 const listedOperationText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'input' | 'effect'>): string =>
-  changeProposalApplicable(proposal) && proposal.operation === 'lesson.update-content' && lessonContentReview(proposal) === null
-    ? `${operationText(proposal)} (cannot be read by this version)`
-    : operationText(proposal);
+  unreadableByThisVersion(proposal) ? `${operationText(proposal)} (cannot be read by this version)` : operationText(proposal);
 
 const changeProposalSummary = (proposal: ChangeProposalOwnerView): string =>
   `${proposal.createdAt}\t${proposal.status}\t${listedOperationText(proposal)}\t${terminalSafeText(proposal.target.kind)}:${proposal.target.id === null ? '(new)' : changeProposalIdText(proposal.operation, proposal.target.id)}\t${terminalSafeText(proposal.proposedBy.keyName)}\t${changeProposalGroupLabel(proposal)}\t(${proposal.id})`;

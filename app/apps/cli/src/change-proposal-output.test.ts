@@ -12,6 +12,7 @@ import {
   changeProposalCourseStructureLines,
   changeProposalIdText,
   changeProposalLessonContentLines,
+  changeProposalLessonFlagsLines,
   changeProposalRenameTargetText,
   changeProposalSenderLines,
   courseReachSentenceText,
@@ -638,6 +639,85 @@ describe('changeProposalLessonContentLines', () => {
     expect(escaped).toContain('     | <p>a[U+001B][2Jb</p>');
     expect(escaped).toContain('     description: "Kiln[U+001B][31m"');
     expect(escaped.join('')).not.toContain('\u001b');
+  });
+});
+
+describe('changeProposalLessonFlagsLines', () => {
+  const duration = {
+    operation: 'lesson.set-duration',
+    target: { kind: 'lesson', id: 'lesson-1' },
+    status: 'pending' as const,
+    input: { id: 'lesson-1', durationMinutes: 45 },
+    effect: { durationMinutes: { before: 30, after: 45 } },
+  };
+  const previewOn = {
+    operation: 'lesson.set-preview',
+    target: { kind: 'lesson', id: 'lesson-1' },
+    status: 'pending' as const,
+    input: { id: 'lesson-1', isPreview: true },
+    effect: {
+      isPreview: { before: false, after: true },
+      placingCourses: {
+        before: [{ id: 'course-1', publiclyVisible: true, archived: false }, { id: 'course-2', publiclyVisible: true, archived: false }],
+        after: [{ id: 'course-1', publiclyVisible: true, archived: false }, { id: 'course-2', publiclyVisible: true, archived: false }],
+      },
+    },
+    accessLabels: { courses: [{ id: 'course-1', title: 'Studio\u202e\npottery' }, { id: 'course-2', title: null }], modules: [], lessons: [] },
+  };
+
+  it('prints a duration change with who reads it, the current edition, the stale rule and the grants, and leaves nothing to the generic rows', () => {
+    expect(changeProposalLessonFlagsLines(duration)).toEqual({
+      lines: [
+        'once you approve:',
+        "  The lesson's duration changes from 30 min to 45 min.",
+        '  The duration is shown in course outlines to members and staff and, on the page of a public course that is not archived, to anyone on the internet.',
+        '  A saved edition is marked as current only while its saved name, content and duration match the lesson, so after this change another edition, or none, can be marked as current.',
+        "  If the lesson's duration differs when you approve, nothing is applied.",
+        "  No member's grants change.",
+      ],
+      rest: {},
+    });
+    expect(changeProposalLessonFlagsLines({ ...duration, input: { id: 'lesson-1', durationMinutes: null }, effect: { durationMinutes: { before: 30, after: null } } })?.lines[1])
+      .toBe("  The lesson's duration of 30 min is removed.");
+  });
+
+  it('names the public courses of a preview turned on, with hidden characters escaped and a gone course by its id', () => {
+    const lines = changeProposalLessonFlagsLines(previewOn)?.lines ?? [];
+    expect(lines[0]).toBe('once you approve:');
+    expect(lines[1]).toMatch(/^ {2}The lesson becomes a free preview lesson\. Every signed-in member of this workspace can open it/u);
+    expect(lines[2]).toBe('  It is in these public courses that are not archived: "Studio\\u202e\\u000apottery", something that no longer exists (course-2).');
+    expect(lines.slice(3)).toEqual([
+      '  If, when you approve, the lesson is already a free preview lesson, or the courses that contain it, or whether they are public or archived, differ, nothing is applied.',
+      "  No member's grants change.",
+    ]);
+    expect(lines.join('')).not.toMatch(/[\u202e\n]/u);
+  });
+
+  it('heads a decided proposal as what the review stated and points a group step shown alone to its group', () => {
+    const off = { ...duration, operation: 'lesson.set-preview', status: 'applied' as const, input: { id: 'lesson-1', isPreview: false }, effect: { isPreview: { before: true, after: false } } };
+    expect(changeProposalLessonFlagsLines(off)?.lines).toEqual([
+      'what the review stated:',
+      '  The lesson stops being a free preview lesson: only staff and members whose access includes it can open it, its attachments and its editions, and public course pages no longer offer it as a preview.',
+      '  If, when you approve, the lesson is no longer a free preview lesson, nothing is applied.',
+      "  No member's grants change.",
+    ]);
+    expect(changeProposalLessonFlagsLines(duration, { shownAloneFromGroup: 'group-1' })?.lines.at(-1))
+      .toBe('  this item is one step of a group; read the whole group with: together proposals group show group-1');
+  });
+
+  it('says in words that a stored effect it cannot read follows as stored, and has no flag review for another operation', () => {
+    const unreadable = { ...duration, effect: { durationMinutes: { before: 30, after: 60 } } };
+    expect(changeProposalLessonFlagsLines(unreadable)).toEqual({
+      lines: ['this item could not be read as a lesson duration or free preview lesson change; its stored changes follow as they are'],
+      rest: unreadable.effect,
+    });
+    expect(changeProposalLessonFlagsLines({ ...duration, operation: 'lesson.update-content' })).toBeNull();
+  });
+
+  it('names the lesson in the target line of either flag operation', () => {
+    expect(changeProposalRenameTargetText({ ...duration, targetLabel: 'Clay' })).toBe('lesson "Clay", id lesson-1');
+    expect(changeProposalRenameTargetText({ ...previewOn, targetLabel: null })).toBe('lesson no longer exists, id lesson-1');
+    expect(changeProposalIdText('lesson.set-preview', 'lesson\u202e-1')).toBe('lesson[U+202E]-1');
   });
 });
 

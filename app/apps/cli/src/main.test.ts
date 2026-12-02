@@ -4235,6 +4235,68 @@ describe('owner review of a lesson content change', () => {
   });
 });
 
+describe('owner review of a lesson duration and free preview lesson change', () => {
+  const placing = [{ id: 'course-pottery', publiclyVisible: true, archived: false }, { id: 'course-drafts', publiclyVisible: false, archived: false }];
+  const preview = groupItem(5, {
+    groupId: null, groupTitle: null, groupPosition: null,
+    operation: 'lesson.set-preview', target: { kind: 'lesson', id: 'lesson-clay\u200B' }, targetLabel: 'Clay', input: { id: 'lesson-clay\u200B', isPreview: true },
+    effect: { isPreview: { before: false, after: true }, placingCourses: { before: placing, after: placing } },
+    accessLabels: { courses: [{ id: 'course-pottery', title: 'Pottery\u202e' }], modules: [], lessons: [] },
+  });
+  const duration = groupItem(6, {
+    groupId: null, groupTitle: null, groupPosition: null,
+    operation: 'lesson.set-duration', target: { kind: 'lesson', id: 'lesson-clay\u200B' }, targetLabel: 'Clay', input: { id: 'lesson-clay\u200B', durationMinutes: 45 },
+    effect: { durationMinutes: { before: 30, after: 45 } },
+  });
+  const printed = async (...args: string[]): Promise<string[]> => {
+    logSpy.mockClear();
+    await run(...args);
+    return String(logSpy.mock.calls[0]?.[0]).split('\n');
+  };
+
+  it('prints the list lines and the review of each change with the public course named and hidden characters labelled', async () => {
+    h.listChangeProposals.mockReset().mockResolvedValue(ok({ proposals: [preview, duration], nextCursor: null }));
+    expect(await printed('proposals', 'list')).toEqual([
+      '1998-08-01T00:00:00.000Z\tpending\tlesson.set-preview\tlesson:lesson-clay[U+200B]\tCatalogue agent\t-\t(proposal-5)',
+      '1998-08-01T00:00:00.000Z\tpending\tlesson.set-duration\tlesson:lesson-clay[U+200B]\tCatalogue agent\t-\t(proposal-6)',
+    ]);
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: preview }));
+    const shown = await printed('proposals', 'show', 'proposal-5');
+    expect(shown[1]).toBe('target: lesson "Clay", id lesson-clay[U+200B]');
+    expect(shown).toContain('  It is in this public course that is not archived: "Pottery\\u202e".');
+    expect(shown.join('\n')).not.toContain('course-drafts');
+    expect(shown.join('\n')).not.toContain('effect:');
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: duration }));
+    expect(await printed('proposals', 'show', 'proposal-6')).toContain("  The lesson's duration changes from 30 min to 45 min.");
+    logSpy.mockClear();
+    await run('--json', 'proposals', 'show', 'proposal-6');
+    expect(soleJson()).toEqual({ ok: true, data: { proposal: duration } });
+  });
+
+  it('prints the review of a group item and points a pending group item shown alone to its group', async () => {
+    const item = groupItem(5, { ...preview, groupId: 'group-1', groupTitle: 'Spring launch', groupPosition: 5 });
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [item]) }));
+    const group = await printed('proposals', 'group', 'show', 'group-1');
+    expect(group).toContain('item 5: lesson.set-preview [pending] lesson "Clay", id lesson-clay[U+200B] (proposal-5)');
+    expect(group).toContain('    It is in this public course that is not archived: "Pottery\\u202e".');
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: item }));
+    expect(await printed('proposals', 'show', 'proposal-5'))
+      .toContain('  this item is one step of a group; read the whole group with: together proposals group show group-1');
+  });
+
+  it('marks the list row and prints the stored effect of a change it cannot read', async () => {
+    const unreadable = { ...duration, effect: { durationMinutes: { before: 30, after: 60 } } };
+    h.listChangeProposals.mockReset().mockResolvedValue(ok({ proposals: [unreadable], nextCursor: null }));
+    expect(await printed('proposals', 'list')).toEqual([
+      '1998-08-01T00:00:00.000Z\tpending\tlesson.set-duration (cannot be read by this version)\tlesson:lesson-clay[U+200B]\tCatalogue agent\t-\t(proposal-6)',
+    ]);
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: unreadable }));
+    const shown = await printed('proposals', 'show', 'proposal-6');
+    expect(shown).toContain('this item could not be read as a lesson duration or free preview lesson change; its stored changes follow as they are');
+    expect(shown.join('\n')).not.toContain('once you approve:');
+  });
+});
+
 const backfillArgs = ['operator', 'erasure', 'backfill-erased-addresses'];
 const backfillSummary = { mode: 'dry-run' as const, tenants: 0, unverifiedTenantIds: [], addressKeys: 0,
   suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, receiptsDeferred: 0, written: 0 };

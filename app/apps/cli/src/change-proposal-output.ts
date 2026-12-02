@@ -4,6 +4,7 @@ import {
   changeProposalChangesCourseStructure,
   changeProposalCourseSummary,
   changeProposalRenamesCourseStructure,
+  changeProposalSetsLessonFlag,
   changeProposalUpdatesLessonContent,
   couponArchiveReview,
   couponReviewSentences,
@@ -12,6 +13,7 @@ import {
   formatMinorUnits,
   isCouponWarning,
   lessonContentReview,
+  lessonFlagsSentences,
   courseReachKeptFields,
   courseReachSentences,
   changeProposalCreatedProductAccess,
@@ -39,6 +41,7 @@ import {
   type LessonBlockKind,
   type LessonContentEntryView,
   type LessonContentSentence,
+  type LessonFlagsSentence,
   type StoredLessonBlockView,
   type RegisteredChangeProposalOperation,
   type ShipxSenderField,
@@ -83,8 +86,11 @@ const APPLIED_RESOURCE_LABEL: Record<RegisteredChangeProposalOperation, string |
   'coupon.archive': 'coupon',
 };
 
+const namesStoredStructure = (operation: string): boolean =>
+  changeProposalRenamesCourseStructure({ operation }) || changeProposalUpdatesLessonContent({ operation }) || changeProposalSetsLessonFlag({ operation });
+
 export const changeProposalIdText = (operation: string, id: string): string =>
-  terminalSafeText(changeProposalRenamesCourseStructure({ operation }) || changeProposalUpdatesLessonContent({ operation }) ? visibleUntrustedText(id) : id);
+  terminalSafeText(namesStoredStructure(operation) ? visibleUntrustedText(id) : id);
 
 export const changeProposalAppliedLine = (operation: string, appliedResourceId: string | null): string => {
   const known = registeredChangeProposalOperation(operation);
@@ -607,7 +613,7 @@ const RENAME_UNREADABLE_LINE = 'this item could not be read as a lesson or modul
 
 export const changeProposalRenameTargetText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'targetLabel'>): string | null => {
   const { id } = proposal.target;
-  if ((!changeProposalRenamesCourseStructure(proposal) && !changeProposalUpdatesLessonContent(proposal)) || id === null) return null;
+  if (!namesStoredStructure(proposal.operation) || id === null) return null;
   const label = proposal.targetLabel === null ? 'no longer exists' : quoted(visibleUntrustedText(proposal.targetLabel));
   return `${terminalSafeText(visibleUntrustedText(proposal.target.kind))} ${label}, id ${changeProposalIdText(proposal.operation, id)}`;
 };
@@ -623,7 +629,7 @@ const visibleStoredValue = (value: JsonValue): JsonValue => {
 };
 
 export const changeProposalLiteralEffectLines = (effect: ChangeProposalEffect, operation: string): string[] => {
-  const visible = changeProposalRenamesCourseStructure({ operation }) || changeProposalUpdatesLessonContent({ operation });
+  const visible = namesStoredStructure(operation);
   const shown = (value: JsonValue): string => terminalSafeText(JSON.stringify(visible ? visibleStoredValue(value) : value));
   return Object.entries(effect).map(([field, change]) => {
     const name = terminalSafeText(visible ? visibleUntrustedText(field) : field);
@@ -709,6 +715,65 @@ export const changeProposalLessonContentLines = (
       ...(review.leftOut.length === 0
         ? []
         : ['  These blocks of the current content are not in the new content and will be removed:', ...review.leftOut.map((block) => `    block ${String(block.position)} ${storedBlockText(block)}`)]),
+      ...pointer,
+    ],
+    rest: {},
+  };
+};
+
+export const lessonFlagsSentenceText = (sentence: LessonFlagsSentence): string => {
+  switch (sentence.kind) {
+    case 'duration-changed':
+      return `The lesson's duration changes from ${String(sentence.before)} min to ${String(sentence.after)} min.`;
+    case 'duration-added':
+      return `The lesson gets a duration of ${String(sentence.after)} min.`;
+    case 'duration-removed':
+      return `The lesson's duration of ${String(sentence.before)} min is removed.`;
+    case 'duration-readers':
+      return 'The duration is shown in course outlines to members and staff and, on the page of a public course that is not archived, to anyone on the internet.';
+    case 'duration-current-edition':
+      return 'A saved edition is marked as current only while its saved name, content and duration match the lesson, so after this change another edition, or none, can be marked as current.';
+    case 'duration-stale-check':
+      return "If the lesson's duration differs when you approve, nothing is applied.";
+    case 'preview-on':
+      return "The lesson becomes a free preview lesson. Every signed-in member of this workspace can open it, with its content, video, attachments and every edition marked for readers, as they are when you approve and after any later change; while a public course that is not archived contains it, so can anyone on the internet, and that course's public page offers it as a preview.";
+    case 'preview-public-courses':
+      return plural(
+        sentence.courses.length,
+        `It is in this public course that is not archived: ${nameList(sentence.courses)}.`,
+        `It is in these public courses that are not archived: ${nameList(sentence.courses)}.`,
+      );
+    case 'preview-archived-courses':
+      return plural(
+        sentence.courses.length,
+        `No public course that is not archived contains it, so anyone on the internet can open it only once such a course contains it; it is in the archived public course ${nameList(sentence.courses)}, and restoring that course opens it to anyone on the internet.`,
+        `No public course that is not archived contains it, so anyone on the internet can open it only once such a course contains it; it is in the archived public courses ${nameList(sentence.courses)}, and restoring any of them opens it to anyone on the internet.`,
+      );
+    case 'preview-on-stale-check':
+      return 'If, when you approve, the lesson is already a free preview lesson, or the courses that contain it, or whether they are public or archived, differ, nothing is applied.';
+    case 'preview-off':
+      return 'The lesson stops being a free preview lesson: only staff and members whose access includes it can open it, its attachments and its editions, and public course pages no longer offer it as a preview.';
+    case 'preview-off-stale-check':
+      return 'If, when you approve, the lesson is no longer a free preview lesson, nothing is applied.';
+    case 'no-grants-change':
+      return "No member's grants change.";
+  }
+};
+
+const LESSON_FLAGS_UNREADABLE_LINE = 'this item could not be read as a lesson duration or free preview lesson change; its stored changes follow as they are';
+
+export const changeProposalLessonFlagsLines = (
+  proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'accessLabels'>>,
+  context: CourseStructureContext = null,
+): ChangeProposalReview | null => {
+  if (!changeProposalSetsLessonFlag(proposal)) return null;
+  const pointer = context !== null && 'shownAloneFromGroup' in context && proposal.status === 'pending' ? [groupShownLine(context.shownAloneFromGroup)] : [];
+  const sentences = changeProposalApplicable(proposal) ? lessonFlagsSentences(proposal, { courses: proposal.accessLabels?.courses ?? [] }) : null;
+  if (sentences === null) return { lines: [LESSON_FLAGS_UNREADABLE_LINE, ...pointer], rest: proposal.effect };
+  return {
+    lines: [
+      proposal.status === 'pending' ? 'once you approve:' : 'what the review stated:',
+      ...sentences.map((sentence) => `  ${lessonFlagsSentenceText(sentence)}`),
       ...pointer,
     ],
     rest: {},

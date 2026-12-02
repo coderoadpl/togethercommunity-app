@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import type { CourseReachLabel, CourseRenameSentence, CourseReviewSentence, CourseSalesAddress, CourseStructureSentence, LessonContentSentence } from '#core/domain/index.js';
+import type { CourseReachLabel, CourseRenameSentence, CourseReviewSentence, CourseSalesAddress, CourseStructureSentence, LessonContentSentence, LessonFlagsSentence } from '#core/domain/index.js';
 
-import { courseReachSentenceText, courseRenameSentenceText, courseStructureSentenceText, lessonContentSentenceText } from '../apps/cli/src/change-proposal-output.js';
+import { courseReachSentenceText, courseRenameSentenceText, courseStructureSentenceText, lessonContentSentenceText, lessonFlagsSentenceText } from '../apps/cli/src/change-proposal-output.js';
 import { courseReachMessageText } from '../apps/web/src/features/home/proposals/course-reach-message.js';
 import { lessonContentSentenceText as lessonContentMessageText } from '../apps/web/src/features/home/proposals/lesson-content-message.js';
 import { en } from '../apps/web/src/i18n/en.js';
@@ -136,6 +136,37 @@ const CONTENT_SENTENCES: { [Kind in LessonContentSentence['kind']]: Extract<Less
 describe('the owner CLI lesson content sentences', () => {
   it.each(Object.values(CONTENT_SENTENCES))('say in English what the panel says for %j', (sentence) => {
     expect(lessonContentSentenceText(sentence)).toBe(lessonContentMessageText(en.changeProposals, sentence));
+  });
+});
+
+type FlagsFixtures = { [Kind in LessonFlagsSentence['kind']]: ReadonlyArray<Extract<LessonFlagsSentence, { kind: Kind }>> };
+
+const FLAGS_FIXTURES: FlagsFixtures = {
+  'duration-changed': [{ kind: 'duration-changed', before: 30, after: 45 }, { kind: 'duration-changed', before: 1, after: 1440 }],
+  'duration-added': [{ kind: 'duration-added', after: 1 }, { kind: 'duration-added', after: 90 }],
+  'duration-removed': [{ kind: 'duration-removed', before: 1 }, { kind: 'duration-removed', before: 25 }],
+  'duration-readers': [{ kind: 'duration-readers' }],
+  'duration-current-edition': [{ kind: 'duration-current-edition' }],
+  'duration-stale-check': [{ kind: 'duration-stale-check' }],
+  'preview-on': [{ kind: 'preview-on' }],
+  'preview-public-courses': [
+    { kind: 'preview-public-courses', courses: [label('course-1', 'Pottery')] },
+    { kind: 'preview-public-courses', courses: [label('course-1', 'Pottery'), label('course-2', null)] },
+    { kind: 'preview-public-courses', courses: [label('course-1', ESCAPED)] },
+  ],
+  'preview-archived-courses': [
+    { kind: 'preview-archived-courses', courses: [label('course-1', 'Pottery')] },
+    { kind: 'preview-archived-courses', courses: [label('course-1', null), label('course-2', 'Glazing')] },
+  ],
+  'preview-on-stale-check': [{ kind: 'preview-on-stale-check' }],
+  'preview-off': [{ kind: 'preview-off' }],
+  'preview-off-stale-check': [{ kind: 'preview-off-stale-check' }],
+  'no-grants-change': [{ kind: 'no-grants-change' }],
+};
+
+describe('the owner CLI lesson duration and free preview lesson sentences', () => {
+  it.each(Object.values(FLAGS_FIXTURES).flat())('say in English what the panel formatter says for %j', (sentence) => {
+    expect(lessonFlagsSentenceText(sentence)).toBe(straightQuotes(courseReachMessageText(en.changeProposals, sentence)));
   });
 });
 

@@ -661,9 +661,11 @@ not archived, which a browser that already loaded it can keep showing with
 the earlier duration unless the lesson is a free preview lesson; for a
 preview turned on, its content, video and editions marked for readers open
 to anyone on the internet while a public course that is not archived contains
-the lesson, without the list of its attachments or links to download them;
-for a preview turned off, that a signed link handed out before can keep
-working until it expires and that a public or unsigned video address stays
+the lesson, without the list of its attachments or links to download them,
+though a download link already handed out works for anyone holding it until
+it expires; for a preview turned off, that a signed link handed out before
+can keep working until it expires and that a media address that is public on
+its own, such as an external video or document, is not revoked and stays
 usable by anyone who kept it), the
 public courses that are not archived and contain the lesson (or, when there
 is none, the archived public ones) by their titles, and when approving

@@ -4861,7 +4861,9 @@ its duration differs from the effect's `before`. A preview item ends `stale`
 when the lesson no longer exists, its flag differs from the effect's
 `before`, or, for an item that turns the flag on, when a course that contains
 the lesson was added or removed, made public or private, archived or
-restored, so that `placingCourses` differs; the rule that a publicly visible
+restored, so that `placingCourses` differs, when every course and module of
+that placement read was locked (otherwise approval answers busy first, see
+**Locks**); the rule that a publicly visible
 course must contain the lesson is checked again on the facts read at
 approval. A stale item does not write the lesson, adds no entity version and
 does not move the workspace's content version.
@@ -4960,7 +4962,8 @@ at approval and after any later change, and that, while a public course that
 is not archived contains it, anyone on the internet can open its content,
 video and editions marked for readers, but the public preview neither lists
 its attachments nor hands out links to download them, which only signed-in
-members and staff get; then the public courses
+members and staff get, and that a download link already handed out works for
+anyone holding it until it expires; then the public courses
 that are not archived and contain the lesson, by title, or, when there is
 none, the archived public courses that contain it and that restoring one
 opens the lesson to anyone on the internet; then that nothing is applied
@@ -4976,9 +4979,9 @@ members whose access includes the lesson can open it, its attachments and its
 editions or get new links to its attachments and media, and public course
 pages stop offering it as a preview; that a signed link handed out before,
 such as a download link for an attachment, can keep working until it expires,
-and that a video address that is public or not signed (an external embed, or
-a video served without a signing key) stays usable by anyone who kept it,
-whether or not the lesson is a preview; that nothing is applied when the
+and that a media address that is public on its own (an external video or
+document, or a video served without a signing key) is not revoked and stays
+usable by anyone who kept it; that nothing is applied when the
 lesson is no longer a preview lesson at approval; and `No member's grants
 change.`.
 

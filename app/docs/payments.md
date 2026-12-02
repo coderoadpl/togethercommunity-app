@@ -318,9 +318,10 @@ event.
 
 An order with nothing to pay (a zero price, or a coupon that covers a one-time
 order without delivery) never reaches Stripe: it still needs the email and the
-terms acceptance from the page. When the server cannot record such an order, the
-buyer gets the generic `internal` error and the reason goes only to the server
-log. A coupon without a per-member limit no longer
+terms acceptance from the page. When recording such an order fails with a
+server error, the buyer gets the generic `internal` error and the reason goes
+only to the server log; refusals keep their own answers. A coupon without a
+per-member limit no longer
 needs an email before a paid order. A workspace with only one legal URL, or none,
 keeps the earlier behaviour: the page asks for the terms when one URL is set, and
 a sales link still refuses to start without both. The cart checkout

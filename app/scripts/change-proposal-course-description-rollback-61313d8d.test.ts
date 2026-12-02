@@ -364,7 +364,7 @@ describe('build 61313d8d beside pending course description proposals', () => {
     }
   });
 
-  it('refuses each stored description input with the copied strict schema and the copied rename dispatch, which accept the stored rename', async () => {
+  it('accepts the stored rename with the copied strict schema and refuses each stored description input with that schema and the copied rename dispatch', async () => {
     const { rename, rows } = await thisBranch();
     expect(courseUpdateProposalInputSchema.safeParse(rename.input).success).toBe(true);
     for (const row of rows) {

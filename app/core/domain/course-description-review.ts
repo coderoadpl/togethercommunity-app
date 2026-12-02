@@ -58,3 +58,6 @@ export const courseDescriptionReview = (item: CourseDescriptionReviewFacts): Cou
     after: shownLines(description.after),
   };
 };
+
+export const changeProposalStoredDescriptionFits = (item: CourseDescriptionReviewFacts): boolean =>
+  !changeProposalSetsCourseDescription(item) || courseDescriptionReview(item) !== null;

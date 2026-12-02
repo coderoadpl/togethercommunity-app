@@ -145,18 +145,27 @@ describe('the course description variant', () => {
     expect(issues(courseUpdateProposalBodySchema.safeParse({ description: 'About', ...extra }))).toEqual([[field, 'Send the description as its own item']]);
   });
 
-  it('refuses an unknown field, a description over 5,000 characters and a carriage return or tab', () => {
-    expect(courseDescriptionProposalInputSchema.safeParse({ id: 'course-1', description: 'About', imageUrl: null }).success).toBe(false);
+  it.each([
+    ['an unknown field', { imageUrl: null }, 'imageUrl'],
+    ['a known field of the wrong type', { publiclyVisible: 'yes' }, 'publiclyVisible'],
+    ['a known field holding an object', { name: { text: 'Basics' } }, 'name'],
+  ])('refuses %s beside the description with the same message before reading its value', (_case, extra, field) => {
+    expect(issues(courseDescriptionProposalInputSchema.safeParse({ id: 'course-1', description: 'About', ...extra }))).toEqual([[field, 'Send the description as its own item']]);
+    expect(issues(courseUpdateProposalBodySchema.safeParse({ description: 'About', ...extra }))).toEqual([[field, 'Send the description as its own item']]);
+  });
+
+  it('refuses a description over 5,000 characters and a carriage return or tab', () => {
     expect(courseDescriptionProposalInputSchema.safeParse({ id: 'course-1', description: 'a'.repeat(5_000) }).success).toBe(true);
     expect(issues(courseDescriptionProposalInputSchema.safeParse({ id: 'course-1', description: 'a'.repeat(5_001) }))).toEqual([['description', 'at most 5,000 characters']]);
     expect(issues(courseDescriptionProposalInputSchema.safeParse({ id: 'course-1', description: 'a\r\nb' }))).toEqual([['description', 'remove U+000D from the description; the review cannot show it as written']]);
     expect(issues(courseDescriptionProposalInputSchema.safeParse({ id: 'course-1', description: 'a\tb' }))).toEqual([['description', 'remove U+0009 from the description; the review cannot show it as written']]);
   });
 
-  it('keeps the rename and reach body unchanged and names the description in the empty-body message', () => {
+  it('accepts a rename or a description body, names the description in the empty-body message and leaves it out of the stored rename and reach message', () => {
     expect(courseUpdateProposalBodySchema.safeParse({ name: 'Basics' }).success).toBe(true);
     expect(courseUpdateProposalBodySchema.safeParse({ description: '' }).success).toBe(true);
     expect(issues(courseUpdateProposalBodySchema.safeParse({}))).toEqual([['', 'A course update names at least one of name, publiclyVisible, salesUrl and description']]);
+    expect(issues(courseUpdateProposalInputSchema.safeParse({ id: 'course-1' }))).toEqual([['', 'A course update names at least one of name, publiclyVisible and salesUrl']]);
   });
 
   it('tells a description item by its own description field and leaves its review to the description branch', () => {

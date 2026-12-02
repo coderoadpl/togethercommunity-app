@@ -154,6 +154,7 @@ describe('proposing a course description', () => {
       publiclyVisible: { before: false, after: false },
       archived: { before: false, after: false },
     });
+    expect(h.transaction.courseLocks.map((lock) => lock.courseIds)).toEqual([['course-private']]);
     expect(h.state).toEqual(before);
   });
 
@@ -242,6 +243,15 @@ describe('approving a course description', () => {
     expect(h.state.contentVersionBumps).toBe(1);
   });
 
+  it('moves the content version for a public course while it is archived, as the live course save does', async () => {
+    const h = harness();
+    h.replaceCourse('course-archived', { publiclyVisible: true });
+    const receipt = unwrap(await h.propose({ id: 'course-archived', description: 'Wheel throwing' }));
+    expect(await h.approve(receipt.id)).toMatchObject({ status: 'applied' });
+    expect(h.courseRow('course-archived')).toMatchObject({ publiclyVisible: true, archivedAt: '2026-02-01T00:00:00.000Z', description: 'Wheel throwing' });
+    expect(h.state.contentVersionBumps).toBe(1);
+  });
+
   it('clears the description with an empty text', async () => {
     const h = harness();
     const receipt = unwrap(await h.propose({ id: 'course-archived', description: '' }));
@@ -261,6 +271,20 @@ describe('approving a course description', () => {
     const before = structuredClone(h.state);
     expect(await h.approve(receipt.id)).toMatchObject({ status: 'stale', appliedResourceId: null });
     expect(h.state).toEqual(before);
+  });
+
+  it('ends stale, writing nothing, when the stored effect lost its entries though the live text still equals the stored one', async () => {
+    const h = harness();
+    const receipt = unwrap(await h.propose({ id: 'course-private', description: 'Wheel throwing' }));
+    const stored = h.store.proposals[0];
+    if (stored === undefined) throw new Error('No proposal');
+    stored.effect = {};
+    h.replaceCourse('course-private', { description: 'Wheel throwing' });
+    const before = structuredClone(h.state);
+    expect(await h.approve(receipt.id)).toMatchObject({ status: 'stale', appliedResourceId: null });
+    expect(h.state).toEqual(before);
+    expect(h.state.entityVersionAuthors).toEqual([]);
+    expect(h.state.contentVersionBumps).toBe(0);
   });
 
   it('applies when only a field outside the snapshot moved', async () => {
@@ -312,6 +336,22 @@ describe('a course description in a group', () => {
       expect((await h.approveGroup(groupId)).status, order).toBe('applied');
       expect(h.courseRow('course-private'), order).toMatchObject({ name: 'Ceramics', description: 'Wheel throwing' });
     }
+  });
+
+  it('ends the whole group stale and applies no item when a description item lost its stored effect', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    unwrap(await h.join(groupId, 'course.update', { id: 'course-public', name: 'Ceramics' }));
+    unwrap(await h.join(groupId, DESCRIBE[0], DESCRIBE[1]));
+    const described = h.store.proposals[1];
+    if (described === undefined) throw new Error('No proposal');
+    described.effect = {};
+    h.replaceCourse('course-private', { description: 'Wheel throwing' });
+    const before = structuredClone(h.state);
+    expect((await h.approveGroup(groupId)).status).toBe('stale');
+    expect(h.state).toEqual(before);
+    expect(h.courseRow('course-public')?.name).toBe('course-public');
+    expect(h.state.entityVersionAuthors).toEqual([]);
   });
 
   it('accepts descriptions of different courses beside a reach change of another course', async () => {

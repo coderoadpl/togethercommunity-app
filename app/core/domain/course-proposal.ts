@@ -66,7 +66,9 @@ const courseUpdateFields = z.object({
 const namesAField = (input: Partial<Record<(typeof COURSE_UPDATE_FIELDS)[number], unknown>>): boolean =>
   COURSE_UPDATE_FIELDS.some((field) => input[field] !== undefined);
 
-const AT_LEAST_ONE_FIELD = { message: 'A course update names at least one of name, publiclyVisible, salesUrl and description' };
+const AT_LEAST_ONE_FIELD = { message: 'A course update names at least one of name, publiclyVisible and salesUrl' };
+
+const AT_LEAST_ONE_BODY_FIELD = { message: 'A course update names at least one of name, publiclyVisible, salesUrl and description' };
 
 export const courseUpdateProposalInputSchema = strictInput(
   courseUpdateFields.extend({ id: shopCourseCatalogIdSchema }).strict().refine(namesAField, AT_LEAST_ONE_FIELD),
@@ -85,34 +87,42 @@ const proposedCourseDescriptionSchema = z.string()
     if (problem !== null) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
   });
 
-const notBesideDescription = z.never({ message: DESCRIPTION_ALONE }).optional();
+const setsDescription = (input: unknown): input is object =>
+  input !== null && typeof input === 'object' && !Array.isArray(input) && Object.hasOwn(input, 'description');
 
-export const courseDescriptionProposalInputSchema = strictInput(z.object({
+export const courseUpdateSetsDescription = (input: unknown): boolean => setsDescription(input);
+
+// Runs before `schema` parses any field, so a sibling of the description is refused by name whatever its value or type.
+const descriptionAlone = <T extends z.ZodTypeAny>(schema: T, allowed: readonly string[]): z.ZodEffects<T> => new z.ZodEffects<T>({
+  schema,
+  typeName: z.ZodFirstPartyTypeKind.ZodEffects,
+  effect: {
+    type: 'preprocess',
+    transform: (raw, ctx) => {
+      if (!setsDescription(raw)) return raw;
+      for (const field of Object.keys(raw)) {
+        if (field !== 'description' && !allowed.includes(field)) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: DESCRIPTION_ALONE, fatal: true });
+        }
+      }
+      return raw;
+    },
+  },
+});
+
+export const courseDescriptionProposalInputSchema = descriptionAlone(strictInput(z.object({
   id: shopCourseCatalogIdSchema,
   description: proposedCourseDescriptionSchema,
-  name: notBesideDescription,
-  publiclyVisible: notBesideDescription,
-  salesUrl: notBesideDescription,
-}).strict());
+}).strict()), ['id']);
 
 export type CourseDescriptionProposalInput = z.output<typeof courseDescriptionProposalInputSchema>;
 
-export const courseUpdateSetsDescription = (input: unknown): boolean =>
-  input !== null && typeof input === 'object' && !Array.isArray(input) && Object.hasOwn(input, 'description');
-
 export const courseUpdateVariantsInputSchema = z.union([courseDescriptionProposalInputSchema, courseUpdateProposalInputSchema]);
 
-export const courseUpdateProposalBodySchema = strictInput(
-  courseUpdateFields.extend({ description: proposedCourseDescriptionSchema.optional() }).strict().superRefine((body, ctx) => {
-    if (body.description === undefined) {
-      if (!namesAField(body)) ctx.addIssue({ code: z.ZodIssueCode.custom, ...AT_LEAST_ONE_FIELD });
-      return;
-    }
-    for (const field of COURSE_UPDATE_FIELDS) {
-      if (body[field] !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: DESCRIPTION_ALONE });
-    }
-  }),
-);
+export const courseUpdateProposalBodySchema = descriptionAlone(strictInput(
+  courseUpdateFields.extend({ description: proposedCourseDescriptionSchema.optional() }).strict()
+    .refine((body) => body.description !== undefined || namesAField(body), AT_LEAST_ONE_BODY_FIELD),
+), []);
 
 const courseIdProposalInputSchema = strictInput(z.object({ courseId: shopCourseCatalogIdSchema }).strict());
 

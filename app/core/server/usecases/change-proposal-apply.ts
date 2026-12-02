@@ -10,6 +10,7 @@ import {
   changeProposalNotApplicableNote,
   changeProposalReference,
   changeProposalRenameTarget,
+  changeProposalStoredDescriptionFits,
   changeProposalStoredRenameFits,
   changeProposalsBusy,
   checkChangeProposalReferences,
@@ -241,7 +242,9 @@ export const applyLockedProposal = async (
   const known = registeredChangeProposalOperation(proposal.operation);
   if (notApplicable !== null || known === null) return { status: 'stale', note: notApplicable, at: afterProposalLock };
   const operation = runnableOperation(proposal, known, group);
-  if (operation === null || !changeProposalStoredRenameFits(proposal)) return { status: 'stale', note: null, at: afterProposalLock };
+  if (operation === null || !changeProposalStoredRenameFits(proposal) || !changeProposalStoredDescriptionFits(proposal)) {
+    return { status: 'stale', note: null, at: afterProposalLock };
+  }
   const itemContext = group === null ? null : { proposalId: proposal.id, operation: known, references: group.references, held: group.held };
   const { tenantId } = proposal;
   const locked = await lockTarget(operation, tenantId, scope, group?.held ?? null);

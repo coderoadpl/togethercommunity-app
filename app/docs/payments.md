@@ -545,6 +545,8 @@ Checkout Session delivery address location is read for the same reason (see
 [Webhook API version](#webhook-api-version)). Signature
 verification and the signed mode check happen before any lookup.
 
+## Stripe webhook ownership
+
 Checkout Sessions propagate `tenantId` to subscription metadata and, for one-time
 payments, PaymentIntent metadata. Signature-verified webhook metadata explicitly
 naming a different tenant is acknowledged with HTTP 200 and `processed: false`,
@@ -786,14 +788,14 @@ workspace's event, and a refusal of it can leave a record and notify staff.
 A successful delivery confirms receipt, not that the event was applied: an
 invoice, refund, dispute or subscription event delivered before the event
 that creates its order or subscription can also receive `200` with
-`processed: false` without being applied. Close an event only when the
-application reflects it, or when its delivery succeeded after every event
-that the resend order above places before it was reflected or closed, and
-the rules for the organization webhook below explain why the webhook acts on
-nothing for it. Keep the id of every other event, including one that could
-not be delivered within its 30 days and one that was not resent because an
-event before it is outstanding, as outstanding for manual reconciliation,
-and do not count it as applied.
+`processed: false` without being applied. Close an unapplied event only after
+confirming that it is permanently inapplicable under the [webhook ownership](#stripe-webhook-ownership)
+and fulfillment rules. An ownership conflict or a missing prerequisite remains
+outstanding; resolve it and resend. A successful delivery alone is not
+sufficient. Keep the id of every other unapplied event, including one that
+could not be delivered within its 30 days and one that was not resent because
+an event before it is outstanding, for manual reconciliation. Do not count it
+as applied.
 Once the key is replaced with one from another Stripe account, this guide
 gives no way to deliver an event of the previous account to the
 organization's endpoint; an event of a workspace that has switched back can

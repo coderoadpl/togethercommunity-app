@@ -19,6 +19,7 @@ import {
   createStaffRefund,
   dispatchOrderRefundJobs,
   exportOrders,
+  fulfillStripeWebhook,
   getOrder,
   listOrders,
   previewStaffRefund,
@@ -29,15 +30,17 @@ import {
   type Ctx,
   type DispatchOrderRefundJobsOptions,
 } from '#core/server/index.js';
+import { createLegacyCheckoutHarness, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 import { createRefundProviderFake, type RefundProviderStep } from '#core/server/testing/refund-provider-fake.js';
 import { createInMemoryTenantDomainRepository } from '#core/server/testing/tenant-domain-fakes.js';
 
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { createOrderStaffRefundRepository } from './order-staff-refunds.js';
+import { createPaymentTransactionPort } from './payment-transaction.js';
 import { deadlockDetected, uniqueViolation } from './pg-errors.js';
 import { createRefundJobQueue } from './refund-job-queue.js';
 import { createShipxShipmentRepository } from './shipx.js';
-import { createMemberRepository, createOrderRepository } from './repositories.js';
+import { createMemberRepository, createOrderRepository, createProcessedPaymentEventRepository } from './repositories.js';
 import {
   emailEvents,
   emailOutbox,
@@ -47,6 +50,7 @@ import {
   orders,
   orderShipments,
   orderStaffRefunds,
+  processedPaymentEvents,
   products,
   productStock,
   stockEvents,
@@ -207,6 +211,7 @@ beforeEach(async () => {
   await database.db.delete(productStock);
   await database.db.delete(orderChanges);
   await database.db.delete(orderShipments);
+  await database.db.delete(processedPaymentEvents);
   await database.db.delete(orders);
   await insertOrder('order-1', { shipping, fulfilmentStatus: 'to_pack' });
 });
@@ -214,6 +219,15 @@ beforeEach(async () => {
 describe('external refund fulfilment against a real database', () => {
   const refund = { orderId: 'order-1', providerEventId: 'evt-refund', now: start };
   const apply = (input = refund) => createOrderStaffRefundRepository(database.db).applyExternalRefundFulfilment('tenant-a', input);
+  const deliver = (eventId = refund.providerEventId, at = start) => fulfillStripeWebhook(legacyTenant, {
+    id: eventId, type: 'charge.refunded', objectId: 'ch_order-1', checkoutSession: null,
+    adjustment: { chargeId: 'ch_order-1', paymentIntentId: 'pi_order-1', invoiceId: null, refund: { full: true, amountCents: 4099, amountRefundedCents: 4099 } },
+  }, {
+    ...createLegacyCheckoutHarness().webhookDeps,
+    clock: { nowIso: () => at },
+    paymentTransaction: createPaymentTransactionPort(database.db),
+    processedPaymentEvents: createProcessedPaymentEventRepository(database.db),
+  });
   const stockOnHand = async () => (await database.db.select({ onHand: productStock.onHand }).from(productStock)
     .where(and(eq(productStock.tenantId, 'tenant-a'), eq(productStock.productId, 'book'))))[0]?.onHand;
   const stockReturns = () => database.db.select({ quantity: stockEvents.quantity, reference: stockEvents.reference, actorUserId: stockEvents.actorUserId })
@@ -239,10 +253,52 @@ describe('external refund fulfilment against a real database', () => {
     expect(await stockOnHand()).toBe(3);
   });
 
+  it.each(['live', 'test'] as const)('preserves Ship anyway after a second refund event in %s mode', async (mode) => {
+    await database.db.update(orders).set({ mode }).where(eq(orders.id, refund.orderId));
+    expect(await apply()).toBe('applied');
+    const h = harness();
+    expect(unwrap(await shipRefundedOrderAnyway(staff('tenant-a'), refund.orderId, h.deps)).fulfilmentStatus).toBe('to_pack');
+
+    const result = await apply({ ...refund, providerEventId: 'evt-refund-2' });
+    expect(await fulfilmentOf(refund.orderId)).toBe('to_pack');
+    expect(await stockOnHand()).toBe(3);
+    expect(await stockReturns()).toHaveLength(mode === 'live' ? 1 : 0);
+    expect(result).not.toBe('applied');
+  });
+
+  it('retries the same webhook after a token-only carrier claim is released', async () => {
+    const shipments = createShipxShipmentRepository(database.db);
+    expect(await shipments.acquire('tenant-a', { ...carrierClaim, now: start })).toMatchObject({
+      kind: 'acquired', shipment: { operationToken: carrierClaim.token, shipxShipmentId: null, createAttemptedAt: null },
+    });
+    const first = await deliver();
+    expect(await fulfilmentOf(refund.orderId)).toBe('to_pack');
+    expect(await stockOnHand()).toBe(3);
+    expect(first).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(await database.db.select().from(processedPaymentEvents)).toEqual([]);
+    expect(await createOrderRepository(database.db).findById('tenant-a', refund.orderId)).toMatchObject({ status: 'paid' });
+
+    expect(await shipments.release('tenant-a', refund.orderId, carrierClaim.token, { actorUserId: null, at: start })).toEqual({ kind: 'released' });
+    expect(await deliver()).toEqual(ok({ processed: true }));
+    expect(await fulfilmentOf(refund.orderId)).toBeNull();
+    expect(await stockOnHand()).toBe(5);
+    expect(await deliver()).toEqual(ok({ processed: false }));
+  });
+
+  it('discards an expired carrier claim that did not reach the carrier', async () => {
+    const shipments = createShipxShipmentRepository(database.db);
+    expect(await shipments.acquire('tenant-a', { ...carrierClaim, now: start })).toMatchObject({ kind: 'acquired' });
+    expect(await deliver(refund.providerEventId, minutes(2))).toEqual(ok({ processed: true }));
+    expect(await shipments.findByOrder('tenant-a', refund.orderId)).toBeNull();
+    expect(await fulfilmentOf(refund.orderId)).toBeNull();
+    expect(await stockOnHand()).toBe(5);
+  });
+
   it.each([
     [{ status: 'confirmed', trackingNumber: 'tracking-1' }, 'label_bought'],
     [{ status: 'confirmed', boughtAt: start }, 'label_bought'],
     [{ status: 'offer_selected', operationToken: 'operation-1' }, 'shipment_exists'],
+    [{ status: 'unconfirmed', providerShipmentId: null, createAttemptedAt: start, operationToken: 'operation-1' }, 'shipment_exists'],
     [{ status: 'canceled', trackingNumber: 'tracking-1', boughtAt: start }, 'applied'],
   ] as const)('handles a carrier row %j as %s', async (shipment, outcome) => {
     await database.db.insert(orderShipments).values({
@@ -254,7 +310,19 @@ describe('external refund fulfilment against a real database', () => {
     expect(await stockOnHand()).toBe(outcome === 'applied' ? 5 : 3);
   });
 
-  it('keeps the packing choice on any existing staff refund', async () => {
+  it('updates fulfilment after a failed partial staff refund without a stock or packing change', async () => {
+    const h = harness({ steps: [{ outcome: 'refund', status: 'failed' }] });
+    unwrap(await h.refund(refund.orderId, { requestKey: 'refund-request', amountCents: 1000, expectedRemainderCents: 4099 }));
+    await h.dispatch(minutes(1));
+    expect(await refundRows(refund.orderId)).toMatchObject([{ kind: 'amount', status: 'failed', restocked: false, removedFromPackingList: false }]);
+    h.provider.refundByHand(handRefund(4099));
+
+    expect(await deliver()).toEqual(ok({ processed: true }));
+    expect(await fulfilmentOf(refund.orderId)).toBeNull();
+    expect(await stockOnHand()).toBe(5);
+  });
+
+  it('keeps the packing choice on an existing full staff refund', async () => {
     const h = harness();
     unwrap(await h.refund(refund.orderId, { requestKey: 'refund-request', expectedAmountCents: 4099, restock: false, removeFromPackingList: false }));
     expect(await apply()).toBe('staff_refund_exists');

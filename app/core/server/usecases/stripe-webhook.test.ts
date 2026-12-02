@@ -11,6 +11,7 @@ import {
   internal,
   newOrderStaffRefund,
   ok,
+  refundCoverage,
   renderEmailOutboxPayload,
   stockCheckoutExpiry,
   tenantSettingsSchema,
@@ -3969,6 +3970,19 @@ describe('external refund fulfilment', () => {
     expect(h.orders[0]?.fulfilmentStatus).toBe('to_pack');
     expect(h.refundStockReturns).toEqual([]);
     expect(h.warnings).toEqual([]);
+  });
+
+  it('does not use missing refund amounts as evidence for restocking', async () => {
+    const { h } = await physicalOrder();
+    const incompleteRefund = adjustmentEvent({ refund: refundCoverage({ refunded: false, amount: 13899 }) });
+    expect(await fulfillStripeWebhook(tenantA, incompleteRefund, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders[0]?.fulfilmentStatus).toBe('to_pack');
+    expect(h.refundStockReturns).toEqual([]);
+
+    const verifiedRefund = adjustmentEvent({ id: 'evt-refund-confirmed', refund: refundCoverage({ refunded: true }) });
+    expect(await fulfillStripeWebhook(tenantA, verifiedRefund, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders[0]).toMatchObject({ status: 'refunded', fulfilmentStatus: null });
+    expect(h.refundStockReturns).toHaveLength(1);
   });
 
   it('takes a test order off the list without returning live stock', async () => {

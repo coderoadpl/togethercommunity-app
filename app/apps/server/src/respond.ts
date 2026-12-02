@@ -29,9 +29,19 @@ export const respond = <T>(
   });
 };
 
+const EMAIL_ADDRESS = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
+const URL_QUERY_OR_FRAGMENT = /(\bhttps?:\/\/[^\s?#]*)[?#]\S*/giu;
+const CONTROL_CHARACTERS = /[\p{Cc}\u2028\u2029]+/gu;
+
+const routeLogCause = (message: string): string =>
+  safeLogMessage(message)
+    .replace(EMAIL_ADDRESS, '[email]')
+    .replace(URL_QUERY_OR_FRAGMENT, '$1')
+    .replace(CONTROL_CHARACTERS, ' ');
+
 export const plainInternalError = (error: AppError, logger: { error(message: string): void }, context: string): AppError => {
   if (error.code !== 'internal') return error;
-  logger.error(`${context} error=internal:${safeLogMessage(error.message)}`);
+  logger.error(`${context} error=internal:${routeLogCause(error.message)}`);
   return internal();
 };
 

@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
-import { retapDisclosureOnPhone } from './storybook-component-screens.js';
+import { componentScreens, retapDisclosureOnPhone } from './storybook-component-screens.js';
 import { pageScreens } from './storybook-page-screens.js';
 import { includesViewport, repaintForStableAntialiasing, SCREENS, VIEWPORTS, type AntialiasRepaint, type ScreenSpec } from './visual-screen-inventory.js';
 
@@ -126,12 +126,13 @@ describe('antialias repaint', () => {
   });
 
   it('keeps the repainted testids in sync with the components that render them', async () => {
-    const [imageField, courseDetail, anonSidebar, lessonPlayer, notificationBell] = await Promise.all([
+    const [imageField, courseDetail, anonSidebar, lessonPlayer, notificationBell, telemetryStore] = await Promise.all([
       readFile('apps/web/src/components/ui/ImageAssetField.tsx', 'utf8'),
       readFile('apps/web/src/features/home/courses/CourseDetail.tsx', 'utf8'),
       readFile('apps/web/src/features/member/shell/AnonSidebar.tsx', 'utf8'),
       readFile('apps/web/src/features/member/LessonPlayerPage.tsx', 'utf8'),
       readFile('apps/web/src/NotificationBell.tsx', 'utf8'),
+      readFile('apps/web/src/stories/TelemetryStore.stories.tsx', 'utf8'),
     ]);
     expect(imageField).toContain('data-testid={`${testId}-upload`}');
     expect(courseDetail).toContain('testId="course-image"');
@@ -139,6 +140,7 @@ describe('antialias repaint', () => {
     expect(lessonPlayer).toMatch(/<LessonFooterBar\b[^>]*\bcomponent="footer"/);
     expect(lessonPlayer).toContain('data-testid="prev-lesson"');
     expect(notificationBell).toMatch(/<NotificationCountBadge\b[^>]*\bdata-testid="notification-badge"/u);
+    expect(telemetryStore).toContain('data-testid="telemetry-overview"');
   });
 
   it.each(['course', 'course-long-curriculum'])('hides and shows the bell wrapper itself in the %s capture', async (name) => {
@@ -149,6 +151,18 @@ describe('antialias repaint', () => {
     expect(probe.repaints).toEqual([
       { target: 'testId:notification-badge', visibility: 'hidden' },
       { target: 'testId:notification-badge', visibility: '' },
+    ]);
+  });
+
+  it('hides and shows the whole telemetry overview container in its capture', async () => {
+    const name = 'telemetry-overview';
+    const probe = recordingPage();
+    const settled = componentScreens.find((entry) => entry.name === name)?.settled;
+    if (settled === undefined || !isCapturePage(probe.page)) throw new Error(`${name} has no settled hook the recording page can run`);
+    await settled(probe.page);
+    expect(probe.repaints).toEqual([
+      { target: 'testId:telemetry-overview', visibility: 'hidden' },
+      { target: 'testId:telemetry-overview', visibility: '' },
     ]);
   });
 });

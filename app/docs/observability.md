@@ -652,11 +652,22 @@ refunds: the whole digital order and 5.00 PLN of the parcel-locker order. The
 runner checks both the order's reconciled refund and the provider refund of the
 same payment naming the staff refund job.
 
-Running the staging mode from CI (the bypass value in a staging purchase job,
-CI writing the fixture's test webhook secret and the staging secrets below) is
-Decision 1 of [the purchase end-to-end record](decisions/2026-11-25-purchase-e2e.md),
-confirmed by the owner and recorded in `app/CLAUDE.md` (Staging purchase run).
-The owner may also run the staging mode by hand from their own machine.
+Running the staging mode from CI is Decision 1 of
+[the purchase end-to-end record](decisions/2026-11-25-purchase-e2e.md), described
+in `app/CLAUDE.md` (Staging purchase run). It takes effect with the repository
+owner's approving review on PR #548; the date of that review is the decision
+date. The owner may also run the staging mode by hand from their own machine.
+
+The job signs in as the staging fixture creator/owner account and holds that
+account's full staging session for the fixture workspace. The runner uses the
+session to write the fixture's test webhook secret. The risk accepted upon
+approval is that whoever controls the job can use that session to change any
+tenant secret or setting in the staging fixture workspace, create test-mode
+orders and refunds there, and send requests past staging deployment protection.
+The session would also carry any other staging roles assigned to that account,
+but the grant authorizes use only in the fixture workspace. The grant includes
+no hosting login, no hosting session and no deployment token, and reaches
+neither production data nor live money.
 
 The provider cannot deliver to staging behind deployment protection. The
 runner generates a signing secret, stores it as `stripe.testWebhookSecret`,
@@ -678,8 +689,8 @@ endpoints for the workspace and slot in its sandbox.
 
 The staging and production credentials are independent. Neither environment
 falls back to the other environment's secrets. The staging values are read from
-the environment of a run started by hand or from the staging purchase job's
-repository secrets (see Staging checks and forwarding).
+the environment of a run started by hand or, once Decision 1 takes effect, from
+the staging purchase job's repository secrets (see Staging checks and forwarding).
 
 | Variable | staging | production |
 | --- | --- | --- |
@@ -688,7 +699,7 @@ repository secrets (see Staging checks and forwarding).
 | `PRODUCTION_DATABASE_FINGERPRINT` | database staging must not use | pinned production database |
 | `STRIPE_TEST_RESTRICTED_KEY_STAGING` | staging sandbox restricted test key | not read |
 | `STRIPE_TEST_PUBLISHABLE_KEY_STAGING` | staging sandbox publishable test key | not read |
-| `PURCHASE_E2E_STAFF_PASSWORD_STAGING` | optional; defaults to the seeded demo password | not read |
+| `PURCHASE_E2E_STAFF_PASSWORD_STAGING` | optional fixture owner password; defaults to the seeded demo password | not read |
 | `VERCEL_AUTOMATION_BYPASS_SECRET` | the staging bypass value (in CI read only by the staging smoke and the staging purchase job) | not read |
 | `PURCHASE_E2E_PRODUCTION_SHOP_KEY` | not read | exclusive purchase-smoke machine key issued by the fixture workspace's verified owner |
 | `PURCHASE_E2E_PRODUCTION_STRIPE_KEY` | not read | runner restricted `rk_test_` key of the dedicated production fixture sandbox |

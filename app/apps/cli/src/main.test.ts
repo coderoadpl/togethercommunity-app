@@ -6,7 +6,7 @@ import type * as ClientModule from '#core/client/index.js';
 import { REDACTED_OPERATOR_SECRET, REDACTED_SECRET_FINGERPRINT_READ_SECRET } from '#core/client/index.js';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
-import { EXIT_CODE_BY_ERROR_CODE, SECRET_FINGERPRINT_READ_SECRET_HEADER } from '#core/contract/index.js';
+import { API_PATHS, EXIT_CODE_BY_ERROR_CODE, SECRET_FINGERPRINT_READ_SECRET_HEADER, TENANT_HEADER, type SecretFingerprint } from '#core/contract/index.js';
 import { appError, changeProposalGroupItemsDigest, err, ok, PASSWORD_MIN_LENGTH, salesLinkUpdateSchema, SHOP_COURSES_READ_DISCLOSURE, type AppError, type Result, type ShipxOrderView } from '#core/domain/index.js';
 
 import pkg from '../../../package.json' with { type: 'json' };
@@ -52,7 +52,8 @@ interface Hoisted {
   backfillRequestHeaders: ReturnType<typeof vi.fn<(headers: Record<string, string>) => void>>;
   operatorErasureBackfillChunk: ReturnType<typeof vi.fn<ClientModule.ApiClient['operatorErasureBackfillChunk']>>;
   getOperatorTenantReadiness: ReturnType<typeof vi.fn>;
-  getSecretFingerprints: ReturnType<typeof vi.fn>;
+  getSecretFingerprints: ReturnType<typeof vi.fn<ClientModule.ApiClient['getSecretFingerprints']>>;
+  fingerprintClientOptions: ReturnType<typeof vi.fn<(options: ClientModule.ApiClientOptions) => void>>;
   activitySummary: ReturnType<typeof vi.fn>;
   memberActivity: ReturnType<typeof vi.fn>;
   createApiKey: ReturnType<typeof vi.fn>;
@@ -169,7 +170,8 @@ const h = vi.hoisted(
     backfillRequestHeaders: vi.fn<(headers: Record<string, string>) => void>(),
     operatorErasureBackfillChunk: vi.fn<ClientModule.ApiClient['operatorErasureBackfillChunk']>(),
     getOperatorTenantReadiness: vi.fn(),
-    getSecretFingerprints: vi.fn(),
+    getSecretFingerprints: vi.fn<ClientModule.ApiClient['getSecretFingerprints']>(),
+    fingerprintClientOptions: vi.fn<(options: ClientModule.ApiClientOptions) => void>(),
     activitySummary: vi.fn(),
     memberActivity: vi.fn(),
     createApiKey: vi.fn(),
@@ -336,7 +338,10 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
       return h.operatorErasureBackfillChunk(...args);
     },
     getOperatorTenantReadiness: h.getOperatorTenantReadiness,
-    getSecretFingerprints: h.getSecretFingerprints,
+    getSecretFingerprints: (secret: string) => {
+      h.fingerprintClientOptions(options);
+      return h.getSecretFingerprints(secret);
+    },
     activitySummary: h.activitySummary,
     memberActivity: h.memberActivity,
     createApiKey: h.createApiKey,
@@ -1884,12 +1889,14 @@ describe('operator tenant commands', () => {
 
 
 describe('operator secret fingerprint command', () => {
-  const secrets = [
+  const secrets: SecretFingerprint[] = [
     { name: 'CRON_SECRET', set: true, fingerprint: '0123456789abcdef' },
     { name: 'SMTP_PASSWORD', set: false, fingerprint: null },
   ];
   beforeEach(() => {
     h.getSecretFingerprints.mockReset().mockResolvedValue(ok({ secrets }));
+    h.fingerprintClientOptions.mockClear();
+    vi.stubEnv('SECRET_FINGERPRINT_BASE_URL', h.config.currentOrigin);
     vi.stubEnv('SECRET_FINGERPRINT_READ_SECRET', 'hidden-read-secret');
     vi.stubEnv('OPERATOR_SECRET', 'hidden-operator-secret');
   });
@@ -1901,6 +1908,31 @@ describe('operator secret fingerprint command', () => {
     expect(JSON.stringify(logSpy.mock.calls)).not.toContain('hidden-read-secret');
     expect(logSpy).toHaveBeenCalledWith('CRON_SECRET=0123456789abcdef\nSMTP_PASSWORD=not-set');
     expect(JSON.stringify(logSpy.mock.calls)).not.toContain('hidden-operator-secret');
+  });
+
+  it('normalizes the URL and sends no saved session or tenant headers', async () => {
+    const baseUrl = 'https://one.example/edge';
+    vi.stubEnv('SECRET_FINGERPRINT_BASE_URL', baseUrl);
+    const { createApiClient } = await vi.importActual<typeof ClientModule>('#core/client/index.js');
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ ok: true, data: { secrets } }));
+    h.getSecretFingerprints.mockImplementation((secret: string) => {
+      const options = h.fingerprintClientOptions.mock.lastCall?.[0];
+      if (options === undefined) throw new Error('No fingerprint client options');
+      return createApiClient({ ...options, fetchImpl }).getSecretFingerprints(secret);
+    });
+    await run('--json', '--api-url', baseUrl + '/', 'operator', 'secrets', 'fingerprints');
+    expect(soleJson()).toEqual({ ok: true, data: { secrets } });
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(baseUrl + API_PATHS.secretFingerprints, expect.anything());
+    const headers = new Headers(fetchImpl.mock.lastCall?.[1]?.headers);
+    expect(headers.get(SECRET_FINGERPRINT_READ_SECRET_HEADER)).toBe('hidden-read-secret');
+    expect(headers.has('authorization')).toBe(false);
+    expect(headers.has(TENANT_HEADER)).toBe(false);
+  });
+
+  it('refuses another origin before sending the read credential', async () => {
+    await run('--json', '--api-url', 'https://two.example', 'operator', 'secrets', 'fingerprints');
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'The API URL must match SECRET_FINGERPRINT_BASE_URL' } });
+    expect(h.getSecretFingerprints).not.toHaveBeenCalled();
   });
 
   it('emits the list as one JSON envelope', async () => {
@@ -2046,6 +2078,7 @@ describe('operator API URL check', () => {
 
   it.each(['https://platform.example.test', 'http://localhost:48730', 'http://127.0.0.1:48730'])(
     'accepts %s', async (apiUrl) => {
+      vi.stubEnv('SECRET_FINGERPRINT_BASE_URL', apiUrl);
       await run('--json', '--api-url', apiUrl, 'operator', 'secrets', 'fingerprints');
       expect(soleJson()).toEqual({ ok: true, data: { secrets: [] } });
       expect(h.getSecretFingerprints).toHaveBeenCalledExactlyOnceWith('hidden-read-secret');

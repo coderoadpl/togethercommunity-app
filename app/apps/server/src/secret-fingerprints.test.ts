@@ -75,6 +75,12 @@ const harness = (env: Parameters<typeof secretFingerprintsOf>[0] = envSchema.par
 };
 
 describe('fingerprinted secret names', () => {
+  it('treats a blank read secret as disabled and still rejects a short configured secret', () => {
+    const env = envSchema.parse({ ...values, SECRET_FINGERPRINT_READ_SECRET: '' });
+    expect(selectSecretFingerprintReadSecret(env, processEnv, operatorSecret)).toBeUndefined();
+    expect(envSchema.safeParse({ ...values, SECRET_FINGERPRINT_READ_SECRET: 'too-short' }).success).toBe(false);
+  });
+
   it('classify every variable the server env schema reads exactly once', () => {
     const schemaNames = Object.keys(envSchema._def.schema.shape).sort();
     const classified = [...FINGERPRINTED_SECRET_NAMES, ...NOT_FINGERPRINTED_ENV_NAMES];

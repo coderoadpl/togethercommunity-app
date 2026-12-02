@@ -1467,7 +1467,10 @@ The CLI prints the server's list, one `NAME=fingerprint` line per variable
 (`not-set` when absent), or the usual envelope with `--json`. The command sits
 in the `operator` group but reads its credential only from
 `SECRET_FINGERPRINT_READ_SECRET`, never from `OPERATOR_SECRET` or a flag, and
-replaces the sent value in a server error before printing it:
+replaces the sent value in a server error before printing it. It does not send
+the saved session bearer or workspace header. The API URL must match
+`SECRET_FINGERPRINT_BASE_URL`, loaded with the read credential from the same
+trusted 1Password item:
 
 ```bash
 pnpm --silent run cli --api-url https://platform.example operator secrets fingerprints
@@ -1479,34 +1482,38 @@ example per environment, and each references only its own 1Password item:
 
 - [`scripts/secrets-verify.production.env.example`](../scripts/secrets-verify.production.env.example)
   reads the item `togethercommunity-app prod secrets`, including its
-  `SECRET_FINGERPRINT_READ_SECRET` field, and carries `PROD_OPERATOR_SECRET`,
+  `SECRET_FINGERPRINT_READ_SECRET` and `SECRET_FINGERPRINT_BASE_URL` fields, and carries `PROD_OPERATOR_SECRET`,
   with no staging operator field.
 - [`scripts/secrets-verify.staging.env.example`](../scripts/secrets-verify.staging.env.example)
   reads the item `togethercommunity-app preview secrets`, for staging and
-  preview, including its own `SECRET_FINGERPRINT_READ_SECRET` field, and carries
+  preview, including its own `SECRET_FINGERPRINT_READ_SECRET` and
+  `SECRET_FINGERPRINT_BASE_URL` fields, and carries
   no production operator field. Its field names are assumed to mirror the
   production item; a field named differently in the preview item needs a
   one-line edit of the owner's local copy.
 
-Copy the example for the target environment, replace `<vault>`, and run it under
-`op run` so the values come from 1Password at run time and never touch the disk
-or the terminal. Production:
+In each 1Password item, set `SECRET_FINGERPRINT_BASE_URL` to the canonical
+HTTPS base URL of that deployment, including its path prefix if any. Keep the
+read credentials and their base URLs distinct. Copy the env example for the
+target environment and replace `<vault>`. Both tools compare the selected URL
+with that trusted value before sending any request; a mismatch exits with code 2.
+
+For production, start from a clean checkout of the exact approved release.
+Independently verify that `git rev-parse HEAD` matches the approved release SHA
+and that `git status --porcelain` is empty. Run `pnpm install --frozen-lockfile`
+from `app/` before injecting any credentials. Never run this procedure from a
+pull request, agent checkout, or other unapproved code. From that trusted
+checkout, use `op run` to inject the values only into the local verifier process:
 
 ```bash
 op run --env-file secrets-verify.production.env -- pnpm --silent run secrets:verify -- --base-url https://platform.example
 ```
 
-Staging or preview:
-
-```bash
-op run --env-file secrets-verify.staging.env -- pnpm --silent run secrets:verify -- --base-url https://staging.platform.example
-```
-
-**Never use an env file written for one environment against another host.** The
-tool cannot tell production from staging: a production env file pointed at a
-staging or preview host sends the production read secret to a deployment built
-from branches that agents can change. Never copy a production field into the
-staging file either.
+The staging example is for a staging or preview endpoint reachable by the
+owner without an additional edge credential (for example, on a private
+network). The verifier does not support [deployment protection on the hosted
+staging endpoint](observability.md#staging-smoke); do not use a CI bypass value
+with it. Never copy a production field into a staging item.
 
 The tool authenticates only with `SECRET_FINGERPRINT_READ_SECRET` and exits 2
 before any request when it is absent. The operator secrets in the env file are

@@ -729,10 +729,12 @@ for storage, rotation and the current delivery boundary.
 The instance operator compares the secrets a deployment runs with against a
 trusted copy without reading any value back. The command reads its own
 credential from `SECRET_FINGERPRINT_READ_SECRET`, never `OPERATOR_SECRET`, and
+requires the selected API URL to match `SECRET_FINGERPRINT_BASE_URL` from the
+same trusted item. It does not use a saved session or tenant header, and
 refuses an API URL that is not https, apart from http on a local host:
 
 ```bash
-SECRET_FINGERPRINT_READ_SECRET=... pnpm --silent run cli --json operator secrets fingerprints
+pnpm --silent run cli --json --api-url https://platform.example operator secrets fingerprints
 ```
 
 It prints one line per secret name with its fingerprint or `not-set`. See

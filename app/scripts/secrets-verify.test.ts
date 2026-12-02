@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
 import { secretFingerprint } from '#adapters/crypto/secret-fingerprint.js';
-import { REDACTED_SECRET_FINGERPRINT_READ_SECRET } from '#core/client/index.js';
 import {
   API_PATHS,
   SCHEDULER_OPERATOR_SECRET_HEADER,
@@ -12,6 +11,7 @@ import {
 import { compareSecretFingerprints, formatVerdict, runSecretsVerify, verificationPassed } from './secrets-verify.js';
 
 const local = {
+  SECRET_FINGERPRINT_BASE_URL: 'https://platform.example.test',
   BETTER_AUTH_SECRET: 'test-only-better-auth-secret',
   CRON_SECRET: '  test-only-cron-secret\n',
   MARKETING_TICK_SECRET: 'test-only-marketing-local',
@@ -126,17 +126,18 @@ describe('runSecretsVerify', () => {
     expect(output).toContain('NOT SET ON SERVER    SECRETS_MASTER_KEY');
     expect(output).toContain('NOT IN LOCAL ENV     SMTP_PASSWORD');
     expect(output).toContain('secrets:verify: FAIL (3 of 8 matched)');
-    for (const value of [...Object.values(local), 'test-only']) expect(output).not.toContain(value.trim());
+    for (const [name, value] of Object.entries(local)) if (name !== 'SECRET_FINGERPRINT_BASE_URL') expect(output).not.toContain(value.trim());
   });
 
   it('keeps a path prefix of the base URL', async () => {
     const { calls, fetchImpl } = fakeServer(server, local.SECRET_FINGERPRINT_READ_SECRET);
-    await verify(['--base-url', 'https://platform.example.test/edge/'], local, fetchImpl);
+    await verify(['--base-url', 'https://platform.example.test/edge/'], { ...local, SECRET_FINGERPRINT_BASE_URL: 'https://platform.example.test/edge' }, fetchImpl);
     expect(calls.map((call) => call.url)).toEqual([`https://platform.example.test/edge${API_PATHS.secretFingerprints}`]);
   });
 
   it('compares every operator secret as an ordinary entry and exits 0 when every present name matches', async () => {
     const env = {
+      SECRET_FINGERPRINT_BASE_URL: 'http://localhost:48730',
       OPERATOR_SECRET: 'test-only-preferred-operator',
       PROD_OPERATOR_SECRET: 'test-only-prod-operator',
       STAGING_OPERATOR_SECRET: 'test-only-staging-operator',
@@ -163,7 +164,7 @@ describe('runSecretsVerify', () => {
   });
 
   it('fails with its own line when the server list omits a supported name set locally', async () => {
-    const env = { SECRET_FINGERPRINT_READ_SECRET: local.SECRET_FINGERPRINT_READ_SECRET, BETTER_AUTH_SECRET: local.BETTER_AUTH_SECRET };
+    const env = { SECRET_FINGERPRINT_BASE_URL: local.SECRET_FINGERPRINT_BASE_URL, SECRET_FINGERPRINT_READ_SECRET: local.SECRET_FINGERPRINT_READ_SECRET, BETTER_AUTH_SECRET: local.BETTER_AUTH_SECRET };
     const { fetchImpl } = fakeServer([set('SECRET_FINGERPRINT_READ_SECRET', env.SECRET_FINGERPRINT_READ_SECRET)], env.SECRET_FINGERPRINT_READ_SECRET);
     const { code, output } = await verify(['--base-url', 'https://platform.example.test'], env, fetchImpl);
     expect(code).toBe(1);
@@ -178,21 +179,21 @@ describe('runSecretsVerify', () => {
     const { fetchImpl } = fakeServer(server, 'test-only-other-read-secret');
     const { code, output } = await verify(['--base-url', 'https://platform.example.test'], local, fetchImpl);
     expect(code).toBe(1);
-    expect(output).toBe('secrets:verify: FAIL unauthorized: Invalid operator secret');
+    expect(output).toBe('secrets:verify: FAIL unauthorized');
   });
 
-  it('replaces the sent read secret in a server error that reflects it', async () => {
+  it('does not print server-supplied error text, including new lines and control characters', async () => {
     const reflecting: typeof fetch = async (_url, init) => {
       const sent = new Headers(init?.headers).get(SECRET_FINGERPRINT_READ_SECRET_HEADER) ?? '';
-      return Response.json({ ok: false, error: { code: 'unauthorized', message: `Rejected ${sent}`, details: { sent } } }, { status: 401 });
+      return Response.json({ ok: false, error: { code: 'unauthorized', message: `Rejected ${sent}\nsecrets:verify: PASS\u001b[1A`, details: { sent } } }, { status: 401 });
     };
     const { code, output } = await verify(['--base-url', 'https://platform.example.test'], local, reflecting);
     expect(code).toBe(1);
-    expect(output).toBe(`secrets:verify: FAIL unauthorized: Rejected ${REDACTED_SECRET_FINGERPRINT_READ_SECRET}`);
+    expect(output).toBe('secrets:verify: FAIL unauthorized');
     expect(output).not.toContain(local.SECRET_FINGERPRINT_READ_SECRET);
   });
 
-  it('replaces a read secret with surrounding whitespace when the server echoes its header-normalized form', async () => {
+  it('suppresses a reflected whitespace-normalized read secret', async () => {
     const reflecting: typeof fetch = async (_url, init) => {
       const received = new Headers(init?.headers).get(SECRET_FINGERPRINT_READ_SECRET_HEADER) ?? '';
       return Response.json({ ok: false, error: { code: 'unauthorized', message: `Rejected ${received}`, details: { received } } }, { status: 401 });
@@ -200,7 +201,7 @@ describe('runSecretsVerify', () => {
     const env = { ...local, SECRET_FINGERPRINT_READ_SECRET: ` ${local.SECRET_FINGERPRINT_READ_SECRET}\n` };
     const { code, output } = await verify(['--base-url', 'https://platform.example.test'], env, reflecting);
     expect(code).toBe(1);
-    expect(output).toBe(`secrets:verify: FAIL unauthorized: Rejected ${REDACTED_SECRET_FINGERPRINT_READ_SECRET}`);
+    expect(output).toBe('secrets:verify: FAIL unauthorized');
     expect(output).not.toContain(local.SECRET_FINGERPRINT_READ_SECRET);
   });
 
@@ -241,9 +242,17 @@ describe('runSecretsVerify', () => {
     expect(calls).toEqual([]);
   });
 
+  it.each(['https://staging.example.test', 'https://platform.example.test/other'])('refuses %s before the first request', async (baseUrl) => {
+    const { calls, fetchImpl } = fakeServer(server, local.SECRET_FINGERPRINT_READ_SECRET);
+    const { code, output } = await verify(['--base-url', baseUrl], local, fetchImpl);
+    expect(code).toBe(2);
+    expect(output).toBe('secrets:verify: --base-url must match SECRET_FINGERPRINT_BASE_URL');
+    expect(calls).toEqual([]);
+  });
+
   it('refuses to run without the read secret, even when operator secrets are present', async () => {
     const { calls, fetchImpl } = fakeServer(server, local.SECRET_FINGERPRINT_READ_SECRET);
-    const env = { OPERATOR_SECRET: 'test-only-operator', PROD_OPERATOR_SECRET: local.PROD_OPERATOR_SECRET, SECRET_FINGERPRINT_READ_SECRET: '' };
+    const env = { ...local, OPERATOR_SECRET: 'test-only-operator', SECRET_FINGERPRINT_READ_SECRET: '' };
     const { code, output } = await verify(['--base-url', 'https://platform.example.test'], env, fetchImpl);
     expect(code).toBe(2);
     expect(output).toBe('secrets:verify: SECRET_FINGERPRINT_READ_SECRET is required in the environment');

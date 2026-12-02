@@ -133,7 +133,7 @@ export const envSchema = z
     OPERATOR_SECRET: z.string().min(16).optional(),
     PROD_OPERATOR_SECRET: z.string().min(16).optional(),
     STAGING_OPERATOR_SECRET: z.string().min(16).optional(),
-    SECRET_FINGERPRINT_READ_SECRET: z.string().min(16).optional(),
+    SECRET_FINGERPRINT_READ_SECRET: optionalNonEmptyString.pipe(z.string().min(16).optional()),
     SMOKE_MEMBER_PASSWORD: optionalNonEmptyString,
     SMOKE_CREATOR_PASSWORD: optionalNonEmptyString,
     SMOKE_PURCHASE_STRIPE_TEST_KEY: optionalNonEmptyString,

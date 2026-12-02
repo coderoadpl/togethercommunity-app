@@ -1,7 +1,7 @@
 import type { Command } from 'commander';
 import { z } from 'zod';
 
-import { isRedirectRefusal, type ApiClient } from '#core/client/index.js';
+import { createApiClient, isRedirectRefusal, type ApiClient } from '#core/client/index.js';
 import { createOrganizationInputSchema, erasureBackfillInputSchema, erasureBackfillSummarySchema, operatorTenantSlugSchema, organizationLimitsSchema, provisionTenantInputSchema, type ErasureBackfillInput, type ErasureBackfillSummary, type OperatorTenantReadiness, type SecretFingerprints } from '#core/contract/index.js';
 import { err, internal, ok, validation, type AppError, type Result } from '#core/domain/index.js';
 import { secureApiBaseUrl } from '#core/domain/network.js';
@@ -9,7 +9,7 @@ import { secureApiBaseUrl } from '#core/domain/network.js';
 import { emit, terminalSafeText } from './output.js';
 
 type OperatorCliContext = {
-  api: Pick<ApiClient, 'provisionOperatorTenant' | 'getOperatorTenantReadiness' | 'getSecretFingerprints' | 'operatorCreateOrganization' | 'operatorSetOrganizationLimits' | 'operatorErasureBackfillChunk'>;
+  api: Pick<ApiClient, 'provisionOperatorTenant' | 'getOperatorTenantReadiness' | 'operatorCreateOrganization' | 'operatorSetOrganizationLimits' | 'operatorErasureBackfillChunk'>;
   apiUrl: string;
   json: boolean;
 };
@@ -91,12 +91,17 @@ export const registerOperatorCommands = (
   const operator = program.command('operator').description('Instance operator commands');
   const tenant = operator.command('tenant').description('Operator workspace provisioning and readiness');
   const withSecretFrom = (envName: 'OPERATOR_SECRET' | 'SECRET_FINGERPRINT_READ_SECRET') => (
-    action: (ctx: OperatorCliContext, secret: string, raw: unknown) => Promise<void>,
+    action: (ctx: OperatorCliContext, secret: string, raw: unknown, baseUrl: string) => Promise<void>,
   ) => async (raw: unknown) => {
     const ctx = context();
     if (!ctx.ok) { emit(ctx, program.opts()['json'] === true, () => ''); return; }
-    if (secureApiBaseUrl(ctx.value.apiUrl) === null) {
+    const baseUrl = secureApiBaseUrl(ctx.value.apiUrl);
+    if (baseUrl === null) {
       emit(err(validation('Operator commands need an https API URL, or http on a local host')), ctx.value.json, () => '');
+      return;
+    }
+    if (envName === 'SECRET_FINGERPRINT_READ_SECRET' && secureApiBaseUrl(process.env['SECRET_FINGERPRINT_BASE_URL'] ?? '') !== baseUrl) {
+      emit(err(validation('The API URL must match SECRET_FINGERPRINT_BASE_URL')), ctx.value.json, () => '');
       return;
     }
     const secret = process.env[envName];
@@ -105,7 +110,7 @@ export const registerOperatorCommands = (
       return;
     }
     try {
-      await action(ctx.value, secret, raw);
+      await action(ctx.value, secret, raw, baseUrl);
     } catch {
       emit(err(internal('Operator request failed')), ctx.value.json, () => '');
     }
@@ -132,8 +137,10 @@ export const registerOperatorCommands = (
     }
     emit(await ctx.api.getOperatorTenantReadiness(parsed.data.slug, secret), ctx.json, checklist);
   });
-  const fingerprints = withSecretFrom('SECRET_FINGERPRINT_READ_SECRET')(async (ctx, secret) => {
-    emit(await ctx.api.getSecretFingerprints(secret), ctx.json, fingerprintLines);
+  const fingerprints = withSecretFrom('SECRET_FINGERPRINT_READ_SECRET')(async (ctx, secret, _raw, baseUrl) => {
+    const result = await createApiClient({ baseUrl }).getSecretFingerprints(secret);
+    emit(result.ok || ctx.json ? result : err({ code: result.error.code, message: terminalSafeText(result.error.message) }),
+      ctx.json, fingerprintLines);
   });
   tenant.command('provision').description('Create a workspace for an existing verified owner')
     .requiredOption('--slug <slug>', 'Workspace slug')

@@ -101,16 +101,20 @@ export const runSecretsVerify = async (input: {
     input.write(`secrets:verify: ${options.message}`);
     return 2;
   }
+  const { baseUrl } = options;
+  if (secureApiBaseUrl(input.env['SECRET_FINGERPRINT_BASE_URL'] ?? '') !== baseUrl) {
+    input.write('secrets:verify: --base-url must match SECRET_FINGERPRINT_BASE_URL');
+    return 2;
+  }
   const readSecret = input.env[READ_SECRET_NAME];
   if (!present(readSecret)) {
     input.write(`secrets:verify: ${READ_SECRET_NAME} is required in the environment`);
     return 2;
   }
-  const { baseUrl } = options;
   const api = createApiClient({ baseUrl, ...(input.fetchImpl === undefined ? {} : { fetchImpl: input.fetchImpl }) });
   const result = await api.getSecretFingerprints(readSecret);
   if (!result.ok) {
-    input.write(`secrets:verify: FAIL ${result.error.code}: ${result.error.message}`);
+    input.write(`secrets:verify: FAIL ${result.error.code}`);
     return 1;
   }
   const verdicts = compareSecretFingerprints(result.value.secrets, input.env);

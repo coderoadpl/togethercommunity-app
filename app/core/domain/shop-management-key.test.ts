@@ -328,6 +328,7 @@ describe('the course write scope', () => {
     expect(SHOP_COURSES_WRITE_DISCLOSURE).not.toMatch(/very large/u);
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('propose the whole content of a lesson: new text, link and embedded video blocks it writes, and blocks of the current content it keeps by their position; keys issued with this scope before this release can propose this too. It cannot read lesson content, and its refusals tell it whether the current content of a lesson is larger than 512 KiB.');
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('It can also propose a lesson\'s duration, up to 1,440 minutes, or its removal, and whether a lesson is a free preview lesson; keys issued with this scope before this release can propose these too. A preview proposal is refused when no publicly visible course contains the lesson, which the course reads already tell the key.');
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('It can also propose a course\'s description as plain text of at most 5,000 characters, or its removal; keys issued with this scope before this release can propose this too. It cannot read course descriptions, and a description proposal equal to the stored description is refused, so the refusal tells the key whether the stored description is the one it proposed.');
   });
 });
 

@@ -1733,6 +1733,39 @@ describe('shop course proposal CLI', () => {
     expect(calls.at(-1)?.headers.get('x-proposal-group')).toBe('group-1');
   });
 
+  it('proposes a course description from stdin as written, and its removal, through the course update route', async () => {
+    vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(async function* (): AsyncGenerator<Buffer, undefined> {
+      yield Buffer.from('Wheel throwing\nfor ');
+      yield Buffer.from('beginners \u{1F3FA}');
+      return undefined;
+    });
+    await run('shop', 'courses', 'describe', 'course-1', '--description-file', '-');
+    await run('shop', 'courses', 'describe', 'course-1', '--clear', '--group', 'group-1');
+    expect(calls.map((call) => ({ method: call.method, path: call.path, body: call.body }))).toEqual([
+      { method: 'POST', path: '/api/m2m/shop/courses/course-1/update', body: { description: 'Wheel throwing\nfor beginners \u{1F3FA}' } },
+      { method: 'POST', path: '/api/m2m/shop/courses/course-1/update', body: { description: '' } },
+    ]);
+    expect(calls.at(-1)?.headers.get('x-proposal-group')).toBe('group-1');
+  });
+
+  it.each([
+    ['neither source', [], null],
+    ['both sources', ['--description-file', '-', '--clear'], null],
+    ['a carriage return', ['--description-file', '-'], 'Clay\r\nglaze'],
+    ['a description over 5,000 characters', ['--description-file', '-'], 'a'.repeat(5_001)],
+  ])('refuses a description with %s before any request', async (_label, options, text) => {
+    if (text !== null) {
+      vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(async function* (): AsyncGenerator<Buffer, undefined> {
+        yield Buffer.from(text);
+        return undefined;
+      });
+    }
+    await run('shop', 'courses', 'describe', 'course-1', ...options);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+    expect(calls).toEqual([]);
+  });
+
   it('describes an archive and a restore with the member list rule and a public page only when the course has one', async () => {
     const helpOf = async (action: string): Promise<string> => {
       const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);

@@ -2,7 +2,14 @@ import { describe, expect, it } from 'vitest';
 
 import type { ChangeProposalEffect } from './change-proposal.js';
 import { changeProposalCreatedProductAccess } from './change-proposal-inputs.js';
-import { changeProposalCourseSummary, courseUpdateProposalInputSchema } from './course-proposal.js';
+import {
+  changeProposalCourseReview,
+  changeProposalCourseSummary,
+  courseDescriptionProposalInputSchema,
+  courseUpdateProposalBodySchema,
+  courseUpdateProposalInputSchema,
+  courseUpdateSetsDescription,
+} from './course-proposal.js';
 
 const created: ChangeProposalEffect = {
   exists: { before: false, after: true },
@@ -115,5 +122,50 @@ describe('courseUpdateProposalInputSchema', () => {
     for (const id of ['', 'c'.repeat(201), 'course\u00001', 'course-\ud800']) {
       expect(courseUpdateProposalInputSchema.safeParse({ id, name: 'Basics' }).success, JSON.stringify(id)).toBe(false);
     }
+  });
+});
+
+describe('the course description variant', () => {
+  const issues = (result: { success: boolean; error?: { issues: ReadonlyArray<{ path: PropertyKey[]; message: string }> } }) =>
+    result.error?.issues.map((issue) => [issue.path.join('.'), issue.message]) ?? [];
+
+  it('takes an id and a description alone, the empty text included', () => {
+    expect(courseDescriptionProposalInputSchema.safeParse({ id: 'course-1', description: 'Clay\nand glaze' })).toMatchObject({ success: true, data: { id: 'course-1', description: 'Clay\nand glaze' } });
+    expect(courseDescriptionProposalInputSchema.safeParse({ id: 'course-1', description: '' })).toMatchObject({ success: true });
+    expect(courseDescriptionProposalInputSchema.safeParse({ id: 'course-1' }).success).toBe(false);
+  });
+
+  it.each([
+    ['name', { name: 'Basics' }],
+    ['publiclyVisible', { publiclyVisible: true }],
+    ['salesUrl', { salesUrl: null }],
+  ])('refuses %s beside the description, in the variant and in the route body', (field, extra) => {
+    const input = { id: 'course-1', description: 'About', ...extra };
+    expect(issues(courseDescriptionProposalInputSchema.safeParse(input))).toContainEqual([field, 'Send the description as its own item']);
+    expect(issues(courseUpdateProposalBodySchema.safeParse({ description: 'About', ...extra }))).toEqual([[field, 'Send the description as its own item']]);
+  });
+
+  it('refuses an unknown field, a description over 5,000 characters and a carriage return or tab', () => {
+    expect(courseDescriptionProposalInputSchema.safeParse({ id: 'course-1', description: 'About', imageUrl: null }).success).toBe(false);
+    expect(courseDescriptionProposalInputSchema.safeParse({ id: 'course-1', description: 'a'.repeat(5_000) }).success).toBe(true);
+    expect(issues(courseDescriptionProposalInputSchema.safeParse({ id: 'course-1', description: 'a'.repeat(5_001) }))).toEqual([['description', 'at most 5,000 characters']]);
+    expect(issues(courseDescriptionProposalInputSchema.safeParse({ id: 'course-1', description: 'a\r\nb' }))).toEqual([['description', 'remove U+000D from the description; the review cannot show it as written']]);
+    expect(issues(courseDescriptionProposalInputSchema.safeParse({ id: 'course-1', description: 'a\tb' }))).toEqual([['description', 'remove U+0009 from the description; the review cannot show it as written']]);
+  });
+
+  it('keeps the rename and reach body unchanged and names the description in the empty-body message', () => {
+    expect(courseUpdateProposalBodySchema.safeParse({ name: 'Basics' }).success).toBe(true);
+    expect(courseUpdateProposalBodySchema.safeParse({ description: '' }).success).toBe(true);
+    expect(issues(courseUpdateProposalBodySchema.safeParse({}))).toEqual([['', 'A course update names at least one of name, publiclyVisible, salesUrl and description']]);
+  });
+
+  it('tells a description item by its own description field and leaves its review to the description branch', () => {
+    expect(courseUpdateSetsDescription({ id: 'course-1', description: '' })).toBe(true);
+    expect(courseUpdateSetsDescription({ id: 'course-1', name: 'Basics' })).toBe(false);
+    expect(courseUpdateSetsDescription(null)).toBe(false);
+    expect(changeProposalCourseReview({
+      operation: 'course.update', input: { id: 'course-1', description: 'About' },
+      effect: { description: { before: '', after: 'About' }, publiclyVisible: { before: false, after: false }, archived: { before: false, after: false } },
+    })).toBeNull();
   });
 });

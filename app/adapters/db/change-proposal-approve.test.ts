@@ -768,6 +768,93 @@ describe('approving course proposals over the database', () => {
   }, 30_000);
 });
 
+describe('approving a course description over the database', () => {
+  const courseRow = async (id: string) => (await database.db.select().from(courses).where(and(eq(courses.tenantId, TENANT), eq(courses.id, id))))[0];
+
+  const contentVersion = async () => (await database.db.select({ contentVersion: tenants.contentVersion }).from(tenants).where(eq(tenants.id, TENANT)))[0]?.contentVersion;
+
+  const versionsOf = async (courseId: string) =>
+    database.db.select({ createdBy: entityVersions.createdBy, payload: entityVersions.payload }).from(entityVersions)
+      .where(and(eq(entityVersions.tenantId, TENANT), eq(entityVersions.entityId, courseId)));
+
+  const columnsBesideDescription = async (id: string) => {
+    const client = await connectedClient();
+    try {
+      const found = await client.query<{ rest: string }>("select (to_jsonb(c) - 'description')::text as rest from courses c where tenant_id = $1 and id = $2", [TENANT, id]);
+      return found.rows[0]?.rest;
+    } finally {
+      await client.end();
+    }
+  };
+
+  it('writes only the description of a private course, keeping every other column byte for byte, with the previous version of the approving owner and no content version', async () => {
+    await database.db.insert(courses).values({
+      id: 'course-described', tenantId: TENANT, name: ' Described course ', description: 'Old text', imageUrl: '/covers/described.png',
+      salesUrl: '  https://acme.example.test/described  ', moduleOrder: ['module-basics'], publiclyVisible: false, legacyId: 'legacy-described', createdAt: NOW,
+    });
+    const columnsBefore = await columnsBesideDescription('course-described');
+    const id = await submit('course.update', { id: 'course-described', description: 'New text\nsecond line' });
+    const versionBefore = await contentVersion();
+
+    expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'applied', appliedResourceId: 'course-described' } });
+
+    expect(await courseRow('course-described')).toMatchObject({ description: 'New text\nsecond line' });
+    expect(await columnsBesideDescription('course-described')).toBe(columnsBefore);
+    expect(await versionsOf('course-described')).toEqual([{ createdBy: OWNER, payload: expect.objectContaining({ name: 'Described course', description: 'Old text', moduleOrder: ['module-basics'] }) }]);
+    expect(await contentVersion()).toBe(versionBefore);
+  });
+
+  it('clears the description of a public course and moves the content version once', async () => {
+    await database.db.insert(courses).values({ id: 'course-described-public', tenantId: TENANT, name: 'Public described', description: 'Shown text', publiclyVisible: true, createdAt: NOW });
+    const id = await submit('course.update', { id: 'course-described-public', description: '' });
+    const versionBefore = await contentVersion();
+
+    expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'applied' } });
+
+    expect(await courseRow('course-described-public')).toMatchObject({ description: '', publiclyVisible: true });
+    expect(await contentVersion()).toBe((versionBefore ?? 0) + 1);
+  });
+
+  it.each([
+    ['the description', { description: 'Edited in the panel' }],
+    ['the visibility', { publiclyVisible: true }],
+    ['the archive state', { archivedAt: NOW }],
+  ])('ends stale, writing nothing, once %s moved after submission', async (label, moved) => {
+    const id = `course-described-${label.replaceAll(' ', '-')}`;
+    await database.db.insert(courses).values({ id, tenantId: TENANT, name: 'Moving course', description: 'Old text', createdAt: NOW });
+    const proposal = await submit('course.update', { id, description: 'New text' });
+    await database.db.update(courses).set(moved).where(and(eq(courses.tenantId, TENANT), eq(courses.id, id)));
+    const rowBefore = await courseRow(id);
+    const versionBefore = await contentVersion();
+
+    expect(await approve(proposal)).toMatchObject({ ok: true, value: { status: 'stale' } });
+
+    expect(await courseRow(id)).toEqual(rowBefore);
+    expect(await versionsOf(id)).toEqual([]);
+    expect(await contentVersion()).toBe(versionBefore);
+  });
+
+  it('waits for a live writer holding the course row and then writes over its committed state', async () => {
+    await database.db.insert(courses).values({ id: 'course-described-held', tenantId: TENANT, name: 'Held described', description: 'Old text', createdAt: NOW });
+    const id = await submit('course.update', { id: 'course-described-held', description: 'New text' });
+    const liveWriter = await connectedClient();
+    const observer = await connectedClient();
+    try {
+      await liveWriter.query('begin');
+      await liveWriter.query('select id from courses where tenant_id = $1 and id = $2 for update', [TENANT, 'course-described-held']);
+      const approving = approve(id);
+      await untilLockWaiters(observer, 1);
+      await liveWriter.query("update courses set name = 'Held described, renamed' where tenant_id = $1 and id = $2", [TENANT, 'course-described-held']);
+      await liveWriter.query('commit');
+      expect(await approving).toMatchObject({ ok: true, value: { status: 'applied' } });
+    } finally {
+      await liveWriter.end();
+      await observer.end();
+    }
+    expect(await courseRow('course-described-held')).toMatchObject({ name: 'Held described, renamed', description: 'New text' });
+  }, 30_000);
+});
+
 describe('approving lessons and modules of a new course over the database', () => {
   const STUDIO = 't-change-proposal-approve-studio';
 

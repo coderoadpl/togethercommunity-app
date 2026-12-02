@@ -11,6 +11,7 @@ import {
   lessonContentTooLarge,
   proposedAddressProblem,
   proposedCharacterProblem,
+  proposedMultilineTextProblem,
   proposedEntryProblem,
   proposedLessonBlock,
   type ProposedLessonContentEntry,
@@ -216,6 +217,14 @@ describe('the character rule and the review text', () => {
       const exempt = sample === 'a\nb' || sample === 'a\tb';
       return (proposedCharacterProblem(sample, 'the description') !== null) !== labelled
         || (proposedCharacterProblem(sample, 'the HTML', true) !== null) !== (labelled && !exempt);
+    });
+    expect(mismatches).toEqual([]);
+  });
+
+  it('refuses in multiline text exactly the labelled characters except line feed', () => {
+    const mismatches = samples.filter((sample) => {
+      const labelled = visibleUntrustedText(sample) !== sample;
+      return (proposedMultilineTextProblem(sample, 'the description') !== null) !== (labelled && sample !== 'a\nb');
     });
     expect(mismatches).toEqual([]);
   });

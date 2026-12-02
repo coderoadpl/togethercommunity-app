@@ -112,6 +112,16 @@ describe('proposal text', () => {
     expect(proposalTitle(en.changeProposals, { operation: 'course.archive', input: { courseId: 'course-1' }, target: course })).toBe('Archive course');
   });
 
+  it('titles a course update that sets or clears the description as a description change', () => {
+    const course = { kind: 'course' };
+    for (const description of ['About', '']) {
+      const item = { operation: 'course.update', input: { id: 'course-1', description }, target: course };
+      expect(proposalTitle(en.changeProposals, item)).toBe('Course description change');
+      expect(proposalTitle(pl.changeProposals, item)).toBe(pl.changeProposals.courseDescriptionUpdateTitle);
+    }
+    expect(pl.changeProposals.courseDescriptionUpdateTitle).not.toBe(pl.changeProposals.courseReachUpdateTitle);
+  });
+
   it('sets the document language to the active language', () => {
     languagePreference.save('pl');
     render(<LanguageProvider><span>content</span></LanguageProvider>);

@@ -411,3 +411,58 @@ describe('group rules of lesson duration and preview items', () => {
     expect(changeProposalCourseGroupConflict([duration, content], rename)).toBeNull();
   });
 });
+
+describe('group rules of course description items', () => {
+  const courseItem = (id: string, operation: string, input: ChangeProposalInput, courseId = 'course-live') =>
+    ({ ...item(id, operation, input, 1), target: { kind: 'course', id: courseId } });
+  const description = courseItem('p-description', 'course.update', { id: 'course-live', description: 'About' });
+  const otherDescription = courseItem('p-description-2', 'course.update', { id: 'course-live', description: '' });
+  const elsewhere = courseItem('p-description-3', 'course.update', { id: 'course-other', description: 'About' }, 'course-other');
+  const visibility = courseItem('p-visibility', 'course.update', { id: 'course-live', publiclyVisible: true });
+  const sales = courseItem('p-sales', 'course.update', { id: 'course-live', salesUrl: null });
+  const archive = courseItem('p-archive', 'course.archive', { courseId: 'course-live' });
+  const restore = courseItem('p-restore', 'course.restore', { courseId: 'course-live' });
+  const rename = courseItem('p-rename', 'course.update', { id: 'course-live', name: 'Ceramics' });
+  const archiveElsewhere = courseItem('p-archive-2', 'course.archive', { courseId: 'course-other' }, 'course-other');
+
+  const REPEATED = 'An earlier item of this group already changes the description of this course; send one description change of this course; nothing was stored';
+  const AFTER_REACH = 'An earlier item of this group sets the visibility or sales address of this course, archives it or restores it; send the description change and that course change in separate groups; nothing was stored';
+  const BEFORE_REACH = 'An earlier item of this group changes the description of this course; send the course change and the description change in separate groups; nothing was stored';
+
+  it.each([
+    ['a second description item of the course', [description], otherDescription, 'p-description', REPEATED],
+    ['a description after a visibility item', [visibility], description, 'p-visibility', AFTER_REACH],
+    ['a description after a sales address item', [sales], description, 'p-sales', AFTER_REACH],
+    ['a description after an archive', [archive], description, 'p-archive', AFTER_REACH],
+    ['a description after a restore', [restore], description, 'p-restore', AFTER_REACH],
+    ['a visibility item after a description', [description], visibility, 'p-description', BEFORE_REACH],
+    ['a sales address item after a description', [description], sales, 'p-description', BEFORE_REACH],
+    ['an archive after a description', [description], archive, 'p-description', BEFORE_REACH],
+    ['a restore after a description', [description], restore, 'p-description', BEFORE_REACH],
+  ] as const)('refuses %s and names the earlier item', (_label, items, candidate, existingId, message) => {
+    const found = changeProposalCourseGroupConflict(items, candidate);
+    expect(found === null ? null : changeProposalCourseGroupConflictError(found)).toEqual({ code: 'conflict', message, details: { changeProposalGroupItem: existingId } });
+  });
+
+  it.each([
+    ['a rename after a description of the course', [description], rename],
+    ['a description after a rename of the course', [rename], description],
+    ['a description of another course after one of this course', [description], elsewhere],
+    ['a description after an archive of another course', [archiveElsewhere], description],
+  ] as const)('allows %s', (_label, items, candidate) => {
+    expect(changeProposalCourseGroupConflict(items, candidate)).toBeNull();
+  });
+
+  it('allows an archive of another course after a description', () => {
+    expect(changeProposalCourseGroupConflict([description], { operation: archiveElsewhere.operation, input: archiveElsewhere.input, target: archiveElsewhere.target })).toBeNull();
+  });
+
+  it('refuses a group reference in a description item and keeps it for a rename', () => {
+    const referenced = checkChangeProposalReferences('course.update', { id: ref('p-course'), description: 'About' }, [course]);
+    expect(referenced.ok ? null : referenced.error.message).toBe(
+      '"id" cannot hold a proposal reference: a course description change names a live course by its id; propose the description of a course an item of this group creates once that group is approved',
+    );
+    expect(checkChangeProposalReferences('course.update', { id: ref('p-course'), name: 'Basics' }, [course])).toEqual({ ok: true, value: undefined });
+    expect(checkChangeProposalReferences('course.update', { id: 'course-live', description: 'About' }, [course])).toEqual({ ok: true, value: undefined });
+  });
+});

@@ -585,6 +585,22 @@ describe('course write routes for a shop management key', () => {
       .toEqual([{ route: SHOP_COURSE_ROUTES.updateCourse.path, resourceId: 'course-paid' }]);
   });
 
+  it('store a description of the course in the path with the key\'s own receipt, naming neither the stored description nor a kept fact', async () => {
+    const response = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.updateCourse, 'course-paid'), { description: 'For buyers\nand gift givers' });
+    expect(response.status).toBe(202);
+    const accepted: unknown = await response.json();
+    const raw = z.object({ data: z.object({ proposal: z.record(z.unknown()) }) }).parse(accepted).data;
+    expect(Object.keys(raw.proposal).sort()).toEqual(receiptKeys);
+    expect(raw.proposal).toMatchObject({ operation: 'course.update', target: { kind: 'course', id: 'course-paid' }, input: { id: 'course-paid', description: 'For buyers\nand gift givers' } });
+    expect(JSON.stringify(accepted)).not.toMatch(/"For buyers"|publiclyVisible|archived/u);
+    const stored = (await database.db.select().from(changeProposals)).find((row) => row.id === raw.proposal['id']);
+    expect(stored?.effect).toEqual({
+      description: { before: 'For buyers', after: 'For buyers\nand gift givers' },
+      publiclyVisible: { before: true, after: true },
+      archived: { before: false, after: false },
+    });
+  });
+
   it('store a restore of an archived course, and refuse an archive while a product names the course without naming the product', async () => {
     const restored = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.restoreCourse, 'course-private'), {});
     expect(restored.status).toBe(202);
@@ -599,7 +615,12 @@ describe('course write routes for a shop management key', () => {
   });
 
   it.each([
-    ['a description in an update', SHOP_COURSE_ROUTES.updateCourse, { description: 'New' }],
+    ['a description beside a name', SHOP_COURSE_ROUTES.updateCourse, { description: 'New', name: 'Paid, renamed' }],
+    ['a description beside a visibility change', SHOP_COURSE_ROUTES.updateCourse, { description: 'New', publiclyVisible: false }],
+    ['a description equal to the stored one', SHOP_COURSE_ROUTES.updateCourse, { description: 'For buyers' }],
+    ['a description with a tab', SHOP_COURSE_ROUTES.updateCourse, { description: 'For\tbuyers' }],
+    ['a description over 5,000 characters', SHOP_COURSE_ROUTES.updateCourse, { description: 'a'.repeat(5_001) }],
+    ['a description on the rename route', SHOP_COURSE_ROUTES.renameCourse, { description: 'New' }],
     ['an empty update', SHOP_COURSE_ROUTES.updateCourse, {}],
     ['an http sales address', SHOP_COURSE_ROUTES.updateCourse, { salesUrl: 'http://acme.example.test/' }],
     ['a sales address without slashes after the scheme', SHOP_COURSE_ROUTES.updateCourse, { salesUrl: 'https:acme.example.test' }],

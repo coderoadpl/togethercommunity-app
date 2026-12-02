@@ -1031,14 +1031,14 @@ it.each(['promotion', 'capture'] as const)('fails direct checkout instead of cha
   if (stage === 'promotion') h.deps.payment.ensureCouponPromotion = async () => err(integrationUnavailable('Promotion creation failed'));
   else delete h.deps.couponCheckoutSessions;
   expect(await h.start(undefined, 'SAVE')).toMatchObject({
-    ok: false, error: { message: stage === 'promotion' ? 'Promotion creation failed' : 'Coupon checkout is not configured' },
+    ok: false, error: { message: stage === 'promotion' ? 'The payment could not start because of a temporary problem. Try again in a moment.' : 'Coupon checkout is not configured' },
   });
   expect(h.calls).toHaveLength(0);
   expect(h.snapshots).toHaveLength(0);
   expect(h.sessions).toHaveLength(0);
   expect(h.attach).not.toHaveBeenCalled();
   expect(h.deps.logger.warn).toHaveBeenCalledExactlyOnceWith(stage === 'promotion'
-    ? '[direct-checkout] Coupon promotion unavailable tenant=tenant-a: Promotion creation failed'
+    ? '[direct-checkout] Coupon promotion unavailable tenant=tenant-a: integration_unavailable'
     : '[direct-checkout] Coupon capture unavailable tenant=tenant-a: Coupon checkout is not configured');
 });
 

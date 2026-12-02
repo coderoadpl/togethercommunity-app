@@ -4,8 +4,8 @@ import { buildCheckoutLines } from './checkout-lines.js';
 import { getPaymentConfig, validateCheckoutSelection, type CheckoutDeps, type CheckoutSelection } from './checkout.js';
 import { cleanUpFailedCheckout, releaseCheckoutStock, reserveCheckoutStock, withCheckoutStockHold } from './stock.js';
 
-const checkoutProviderFailure = (error: AppError) => err(isStripeTermsUrlMissing(error)
-  ? stripeTermsUrlMissing() : appError(error.code, DIRECT_CHECKOUT_PROVIDER_FAILURE));
+const checkoutProviderFailure = (error: AppError): AppError => isStripeTermsUrlMissing(error)
+  ? stripeTermsUrlMissing() : appError(error.code, DIRECT_CHECKOUT_PROVIDER_FAILURE);
 
 type DirectSalesLinkCoupon =
   | { kind: 'none' | 'invalid' | 'together' }
@@ -99,10 +99,10 @@ export const createDirectSalesLinkCheckout = async (
   if (disclosureMessage !== undefined && disclosureMessage.length > 1200) return err(validation('Checkout coupon disclosure text exceeds 1200 characters'));
   let applied: { promotionCodeId: string; couponCheckoutSessionId: string } | undefined;
   if (coupon.value.kind === 'applied') {
-    const promotion = await ensureCheckoutCouponPromotion(tenant.id, coupon.value, deps);
+    const promotion = await ensureCheckoutCouponPromotion(tenant.id, coupon.value, deps, checkoutProviderFailure);
     if (!promotion.ok) {
       deps.logger.warn(`[direct-checkout] Coupon promotion unavailable tenant=${tenant.id}: ${promotion.error.code}`);
-      return checkoutProviderFailure(promotion.error);
+      return promotion;
     }
     const captured = await captureCouponCheckout(tenant.id, { ...coupon.value, memberEmail: null }, selection.value, deps);
     if (!captured.ok) {
@@ -153,7 +153,7 @@ export const createDirectSalesLinkCheckout = async (
       ...(hold.value === null ? {} : { expiresAt: hold.value.sessionExpiresAt }),
     });
   });
-  if (!created.ok) return checkoutProviderFailure(created.error);
+  if (!created.ok) return err(checkoutProviderFailure(created.error));
   try {
     if (applied !== undefined && deps.couponCheckoutSessions !== undefined) {
       await deps.couponCheckoutSessions.attachProviderSession(tenant.id, applied.couponCheckoutSessionId, created.value.sessionId);

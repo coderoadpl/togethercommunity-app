@@ -1,4 +1,4 @@
-import { err, ok, validation, type Coupon, type CouponCheckoutBreakdown } from '#core/domain/index.js';
+import { err, ok, validation, type AppError, type Coupon, type CouponCheckoutBreakdown } from '#core/domain/index.js';
 import type { Clock, CouponCheckoutSessionRepository, CouponRedemptionRepository, CouponRepository, IdGenerator, PaymentProvider, ProductPriceHistoryRepository } from '../ports.js';
 import { selectionLineQuantity, type CheckoutSelection } from './checkout-selection.js';
 import { evaluateCouponForCheckout, requireCouponEmail } from './coupon-checkout.js';
@@ -66,6 +66,7 @@ export const ensureCheckoutCouponPromotion = async (
   tenantId: string,
   input: { coupon: Coupon; breakdown: CouponCheckoutBreakdown },
   deps: CheckoutCouponDeps,
+  mapProviderError?: (error: AppError) => AppError,
 ) => {
   if (deps.payment.ensureCouponPromotion === undefined || deps.coupons === undefined) {
     return err(validation('Coupon checkout is not configured'));
@@ -76,7 +77,7 @@ export const ensureCheckoutCouponPromotion = async (
     recurringDuration: input.coupon.recurringDuration,
     stripeCouponId: input.coupon.stripeCouponId, stripePromotionCodeId: input.coupon.stripePromotionCodeId,
   });
-  if (!promotion.ok) return promotion;
+  if (!promotion.ok) return mapProviderError === undefined ? promotion : err(mapProviderError(promotion.error));
   await deps.coupons.cacheStripeIds(tenantId, input.coupon.id, promotion.value);
   return promotion;
 };

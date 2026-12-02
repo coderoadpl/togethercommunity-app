@@ -85,7 +85,7 @@ beforeAll(async () => {
 describe('KSeF invoice numbering', () => {
   it('allocates a unique immutable sequence under concurrency', async () => {
     const repository = createKsefNumberRepository(db);
-    const allocated = await Promise.all(
+    const settled = await Promise.allSettled(
       Array.from({ length: 20 }, (_, index) =>
         repository.allocate('tenant-ksef', {
           orderId: `order-${String(index + 1)}`,
@@ -96,6 +96,8 @@ describe('KSeF invoice numbering', () => {
         })),
     );
 
+    expect(settled.filter((item) => item.status === 'rejected')).toEqual([]);
+    const allocated = settled.flatMap((item) => item.status === 'fulfilled' ? [item.value] : []);
     expect(allocated.every((item) => item.ok)).toBe(true);
     expect(new Set(allocated.map((item) => item.ok ? item.value.p2 : null)).size).toBe(20);
     expect(allocated.map((item) => item.ok ? item.value.sequence : 0).sort((a, b) => a - b))

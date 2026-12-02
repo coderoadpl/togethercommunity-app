@@ -3,12 +3,12 @@ import { and, eq, exists, inArray, isNotNull, isNull, lt, notInArray, or, sql, t
 import { emailEventSchema, normalizeEmail, REDACTED_AUTH_EMAIL_KINDS, REDACTED_MARKETING_SEND_SUBJECT } from '#core/domain/index.js';
 
 import type { Db } from './client.js';
-import { buyerRefundNoticeMatch, campaignSendMayUseIndirectErasure, erasedConsentRedaction, isOwnerlessSend, type Tx } from './email-send-ownership.js';
+import { buyerRefundNoticeMatch, campaignSendMayUseIndirectErasure, erasedConsentRedaction, erasedRecordedOutboxOwner, isOwnerlessSend, type Tx } from './email-send-ownership.js';
 import { campaignSends, emailEvents, emailOutbox, marketingConsents, orders, orderStaffRefunds, tenants } from './schema.js';
 
 type ErasedSendOwner = { memberId: string; contactIds: readonly string[]; at: string };
 
-const CANCELLED_OUTBOX_ATTEMPTS = 2147483647;
+export const CANCELLED_OUTBOX_ATTEMPTS = 2147483647;
 const SKIPPED_EVENT_BATCH_SIZE = 1000;
 
 const neutralOutboxPayload = sql`jsonb_set(${emailOutbox.payload}, '{subject}', to_jsonb(${emailOutbox.kind}))`;
@@ -66,31 +66,54 @@ export const markOwnerSendsRedacted = async (
   await db.update(campaignSends).set(redactedCampaignValues(input.at)).where(matches(campaignSends));
 };
 
+const cancelledOutboxValues = () => ({
+  status: 'failed' as const, attempts: CANCELLED_OUTBOX_ATTEMPTS, lastErrorCode: 'suppressed', lastError: 'Recipient erased',
+  payload: redactedOutboxPayload(sql`true`),
+});
+
+const notToSupportAddress = sql`lower(btrim(${emailOutbox.to})) is distinct from (
+  select lower(btrim(${tenants.supportEmail})) from ${tenants} where ${tenants.id} = ${emailOutbox.tenantId})`;
+
+const cancellableOutboxSend = and(
+  lt(emailOutbox.attempts, CANCELLED_OUTBOX_ATTEMPTS),
+  notInArray(emailOutbox.kind, REDACTED_AUTH_EMAIL_KINDS),
+  notToSupportAddress,
+);
+
+const recordSkippedErasureEvents = async (tx: Tx, cancelled: readonly { id: string; tenantId: string | null }[], at: string) => {
+  for (let start = 0; start < cancelled.length; start += SKIPPED_EVENT_BATCH_SIZE) {
+    const events = cancelled.slice(start, start + SKIPPED_EVENT_BATCH_SIZE).flatMap(({ id, tenantId }) => tenantId === null ? [] : [emailEventSchema.parse({
+      id: `${id}:skipped:erasure`, tenantId, mailKind: 'transactional', refId: id, type: 'skipped',
+      occurredAt: at, createdAt: at, meta: { reason: 'erasure' },
+    })]);
+    if (events.length > 0) await tx.insert(emailEvents).values(events).onConflictDoNothing();
+  }
+};
+
 export const cancelOwnedQueuedSends = async (tx: Tx, tenantId: string, input: ErasedSendOwner): Promise<number> => {
-  const supportAddress = tx.select({ email: sql`lower(btrim(${tenants.supportEmail}))` }).from(tenants).where(eq(tenants.id, tenantId));
-  const cancelled = await tx.update(emailOutbox).set({
-    status: 'failed', attempts: CANCELLED_OUTBOX_ATTEMPTS, lastErrorCode: 'suppressed', lastError: 'Recipient erased',
-    payload: redactedOutboxPayload(sql`true`),
-  }).where(and(
+  const cancelled = await tx.update(emailOutbox).set(cancelledOutboxValues()).where(and(
     eq(emailOutbox.tenantId, tenantId),
     or(eq(emailOutbox.ownerMemberId, input.memberId), input.contactIds.length === 0 ? undefined : and(
       isNull(emailOutbox.ownerMemberId), inArray(emailOutbox.ownerContactId, input.contactIds),
     )),
     isNotNull(emailOutbox.ownerRecordedAt),
     inArray(emailOutbox.status, ['queued', 'failed']),
-    lt(emailOutbox.attempts, CANCELLED_OUTBOX_ATTEMPTS),
-    notInArray(emailOutbox.kind, REDACTED_AUTH_EMAIL_KINDS),
-    sql`lower(btrim(${emailOutbox.to})) is distinct from (${supportAddress})`,
-  )).returning({ id: emailOutbox.id });
-
-  for (let start = 0; start < cancelled.length; start += SKIPPED_EVENT_BATCH_SIZE) {
-    const events = cancelled.slice(start, start + SKIPPED_EVENT_BATCH_SIZE).map(({ id }) => emailEventSchema.parse({
-      id: `${id}:skipped:erasure`, tenantId, mailKind: 'transactional', refId: id, type: 'skipped',
-      occurredAt: input.at, createdAt: input.at, meta: { reason: 'erasure' },
-    }));
-    await tx.insert(emailEvents).values(events).onConflictDoNothing();
-  }
+    cancellableOutboxSend,
+  )).returning({ id: emailOutbox.id, tenantId: emailOutbox.tenantId });
+  await recordSkippedErasureEvents(tx, cancelled, input.at);
   return cancelled.length;
+};
+
+export const cancelErasedOwnerOutboxSends = async (tx: Tx, ids: readonly string[], at: string): Promise<ReadonlySet<string>> => {
+  if (ids.length === 0) return new Set();
+  const cancelled = await tx.update(emailOutbox).set(cancelledOutboxValues()).where(and(
+    sql`${emailOutbox.id} = any(${sql.param([...ids])}::text[])`,
+    isNotNull(emailOutbox.tenantId),
+    erasedRecordedOutboxOwner(tx),
+    cancellableOutboxSend,
+  )).returning({ id: emailOutbox.id, tenantId: emailOutbox.tenantId });
+  await recordSkippedErasureEvents(tx, cancelled, at);
+  return new Set(cancelled.map(({ id }) => id));
 };
 
 export const markSendsByAddressOrConsent = async (

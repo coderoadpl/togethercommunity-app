@@ -1,8 +1,13 @@
 name: Approve signed rollback candidate
+run-name: Rollback ${{ inputs.delivery_context }} ${{ inputs.current_digest }} ${{ inputs.rollback_digest }}
 
 on:
   workflow_dispatch:
     inputs:
+      delivery_context:
+        description: SHA-256 of the owner delivery base SHA (lowercase, without newline)
+        required: true
+        type: string
       current_digest:
         description: Digest currently pinned in the owner delivery repository
         required: true
@@ -36,12 +41,16 @@ jobs:
           cosign-release: v2.6.1
       - name: Fetch and verify the prior release
         env:
+          DELIVERY_CONTEXT: ${{ inputs.delivery_context }}
           CURRENT: ${{ inputs.current_digest }}
           ROLLBACK: ${{ inputs.rollback_digest }}
+          GHCR_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           digest='^sha256:[a-f0-9]{64}$'
-          [[ "$CURRENT" =~ $digest && "$ROLLBACK" =~ $digest && "$CURRENT" != "$ROLLBACK" ]]
+          [[ "$DELIVERY_CONTEXT" =~ ^[a-f0-9]{64}$ && "$CURRENT" =~ $digest && "$ROLLBACK" =~ $digest && "$CURRENT" != "$ROLLBACK" ]]
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          unset GHCR_TOKEN
           curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
             'https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_linux_amd64.tar.gz' \
             -o "$RUNNER_TEMP/flux.tgz"

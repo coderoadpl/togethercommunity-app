@@ -889,11 +889,13 @@ timestamp only on the resolved active workspace. Suspension of an
 organization does not stop delivery. None of the commands in this section writes
 a workspace source row.
 
-A rollback to production `d48eaaa1` leaves the additive endpoint table unused.
+A rollback to `d48eaaa1`, the release before the organization webhook route,
+leaves the additive endpoint table unused.
 The rollback test parses the organization secret and audit rows produced by
 configuration and removal with literal copies of that release's zod schemas,
 including its workspace secret key enum and the organization key subset it
-extracts from that enum. It also
+extracts from that enum. Production `d07834db` parses these rows with the same
+schemas. It also
 checks that configuration did not create workspace payment credentials for the
 workspace in the inheritance fixture. That release reports an inherited mode
 as not configured and has no organization webhook route. Coordinate a
@@ -1272,15 +1274,16 @@ An older release lists every stored field of organization audit events,
 including the credential fingerprint, a digest of encrypted values that
 carries no key material.
 
-A release that has the organization webhook route but not this switch keeps
-delivering the events of inheriting workspaces. It is not equivalent, though:
+A release that has the organization webhook route but not this switch, such
+as production `d07834db`, keeps delivering the events of inheriting workspaces.
+It is not equivalent, though:
 it has no adoption refusal, so it re-opens subscription listing and adoption on
 the organization's account for inheriting workspaces, and it has no way to
 switch a workspace back. Before such a retreat switch the inheriting workspaces
 back, or do not retreat.
 
-A release without the organization webhook route, such as production
-`d48eaaa1`, answers the organization webhook with `404`. The events of a fresh
+A release without the organization webhook route, such as `d48eaaa1`,
+answers the organization webhook with `404`. The events of a fresh
 inheriting workspace then stay undelivered until Stripe stops retrying (for up
 to three days in live mode and three times over a few hours in a sandbox,
 according to Stripe's [webhook documentation](https://docs.stripe.com/webhooks)).

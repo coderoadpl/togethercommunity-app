@@ -13,7 +13,7 @@ import type { PaymentProvider } from '#core/server/ports.js';
 import { configureOrganizationStripe, removeOrganizationStripeMode } from '#core/server/usecases/organization-stripe.js';
 import { switchOrganizationWorkspacePaymentSource } from '#core/server/usecases/workspace-payment-source.js';
 
-// Literal copies of what the production release (d48eaaa1) parses when it reads organization secret and audit rows; importing the current schemas would prove nothing.
+// Literal copies of what release d48eaaa1 parses when it reads organization secret and audit rows (unchanged in production d07834db); importing the current schemas would prove nothing.
 const previousRelease = (() => {
   const organizationAuditEventKindSchema = z.enum([
     'organization.created',
@@ -126,7 +126,7 @@ const previousRelease = (() => {
 const at = '2026-11-25T12:00:00.000Z';
 const crypto = createSecretCrypto(Buffer.alloc(32, 26).toString('base64'));
 
-describe('organization Stripe rollback to production d48eaaa1', () => {
+describe('organization Stripe rollback to d48eaaa1 and production d07834db', () => {
   let database: Awaited<ReturnType<typeof createTestDatabase>>;
   beforeAll(async () => {
     database = await createTestDatabase('together_orgstripe_rollback_test', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');

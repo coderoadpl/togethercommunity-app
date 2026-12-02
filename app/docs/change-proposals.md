@@ -862,18 +862,19 @@ select count(*) from change_proposals where status = 'pending'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
-Rolling back to `61313d8d`, the release before
-[course description proposals](#course-description): they add no migration,
-so the database keeps what it has.
+Rolling back to `edaddf8b5`, the lesson flags base before
+[course description proposals](#course-description), requires no migration
+step: the database keeps what it has.
 `scripts/change-proposal-course-description-rollback-61313d8d.test.ts` holds
-literal copies from that build of its course update input schema with the
+literal copies from `61313d8d` of its course update input schema with the
 declarations it uses, its dispatch between a rename and a reach item, its
 reach and rename readers of the owner list, its decision on a single pending
 proposal, its check of the operation an approval runs and the outcome step of
-its approval (`applyLockedProposal`). The stored proposal reader, the
-applicability check and the other helpers the copies call are this
-release's, and match that build for an input outside a group. The test does
-not run that build. Over a public course, a propose-mode key holding
+its approval (`applyLockedProposal`). The files these copies come from are
+unchanged between `61313d8d` and `edaddf8b5`. The stored proposal reader,
+the applicability check and the other helpers the copies call are this
+release's, and match those builds for an input outside a group. The test does
+not run either build. Over a public course, a propose-mode key holding
 `shop:courses:read` and `shop:courses:write`, a rename and two description
 proposals, one setting a text with a line break and one removing the
 description, stored by this release's submission, its assertions show:

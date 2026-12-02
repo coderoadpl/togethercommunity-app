@@ -3929,6 +3929,17 @@ describe('external refund fulfilment', () => {
     return { h, order };
   };
 
+  it('holds a fully covered order off the packing list without returning unconfirmed stock', async () => {
+    const { h, order } = await physicalOrder();
+    const unconfirmed = adjustmentEvent({ refund: { full: true, amountRefundedCents: 13899, amountCents: 13899 } });
+    expect(await fulfillStripeWebhook(tenantA, unconfirmed, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders[0]).toMatchObject({ status: 'refunded', fulfilmentStatus: null });
+    expect(h.refundStockReturns).toEqual([]);
+    expect(h.warnings).toContain(`[order-refund] external refund needs a stock decision tenant=${tenantA.id} order=${order.id} event=${unconfirmed.id} reason=refund_success_unconfirmed`);
+    expect(await fulfillStripeWebhook(tenantA, unconfirmed, h.deps)).toEqual(ok({ processed: false }));
+    expect(h.refundStockReturns).toEqual([]);
+  });
+
   it('takes an unpacked order off the list and returns stock only once', async () => {
     const { h, order } = await physicalOrder();
     expect(await fulfillStripeWebhook(tenantA, fullRefund, h.deps)).toEqual(ok({ processed: true }));

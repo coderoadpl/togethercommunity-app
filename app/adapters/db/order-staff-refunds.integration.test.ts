@@ -36,6 +36,7 @@ import { createInMemoryTenantDomainRepository } from '#core/server/testing/tenan
 
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { createOrderStaffRefundRepository } from './order-staff-refunds.js';
+import { createOrderVerificationRepository } from './order-verification.js';
 import { createPaymentTransactionPort } from './payment-transaction.js';
 import { deadlockDetected, uniqueViolation } from './pg-errors.js';
 import { createRefundJobQueue } from './refund-job-queue.js';
@@ -309,6 +310,49 @@ describe('external refund fulfilment against a real database', () => {
     expect(await apply()).toBe(outcome);
     expect(await fulfilmentOf(refund.orderId)).toBe(outcome === 'applied' ? null : 'to_pack');
     expect(await stockOnHand()).toBe(outcome === 'applied' ? 5 : 3);
+  });
+
+  it('returns only the unissued part of a line partially handed over at pickup', async () => {
+    await database.db.update(orders).set({ lines: [{
+      productId: 'book', name: 'Book', productType: 'physical', quantity: 2, grossCents: 2100,
+      netCents: 2100, vatRate: 'exempt', vatCents: 0, vatExemptionBasis: null, issuedCount: 0,
+    }] }).where(and(eq(orders.tenantId, 'tenant-a'), eq(orders.id, refund.orderId)));
+    unwrap(await createOrderVerificationRepository(database.db).issueLine('tenant-a', {
+      orderId: refund.orderId, productId: 'book', count: 1, staffUserId: 'staff-tenant-a', occurredAt: start,
+    }));
+    expect(await fulfilmentOf(refund.orderId)).toBe('to_pack');
+
+    expect(await deliver()).toEqual(ok({ processed: true }));
+    expect(await fulfilmentOf(refund.orderId)).toBeNull();
+    expect(await stockOnHand()).toBe(4);
+    expect(await stockReturns()).toMatchObject([{ quantity: 1 }]);
+  });
+
+  it('does not treat a succeeded partial staff refund as a packing choice', async () => {
+    const h = harness();
+    unwrap(await h.refund(refund.orderId, { requestKey: 'refund-request', amountCents: 1000, expectedRemainderCents: 4099 }));
+    await h.dispatch(minutes(1));
+    expect(await refundRows(refund.orderId)).toMatchObject([{ kind: 'amount', status: 'succeeded' }]);
+    h.provider.refundByHand(handRefund(3099));
+
+    expect(await deliver(refund.providerEventId, minutes(2))).toEqual(ok({ processed: true }));
+    expect(await fulfilmentOf(refund.orderId)).toBeNull();
+    expect(await stockOnHand()).toBe(5);
+  });
+
+  it('preserves the keep-packing choice of a failed typed refund for the remainder', async () => {
+    const h = harness({ steps: [{ outcome: 'refund', status: 'failed' }] });
+    h.provider.refundByHand(handRefund(1000));
+    unwrap(await h.refund(refund.orderId, {
+      requestKey: 'refund-request', amountCents: 3099, expectedRemainderCents: 3099, restock: false, removeFromPackingList: false,
+    }));
+    await h.dispatch(minutes(1));
+    expect(await refundRows(refund.orderId)).toMatchObject([{ kind: 'amount', status: 'failed', restocked: false, removedFromPackingList: false }]);
+    h.provider.refundByHand({ ...handRefund(3099), refundId: 're_hand_remaining' });
+
+    expect(await deliver(refund.providerEventId, minutes(2))).toEqual(ok({ processed: true }));
+    expect(await fulfilmentOf(refund.orderId)).toBe('to_pack');
+    expect(await stockOnHand()).toBe(3);
   });
 
   it('updates fulfilment after a failed partial staff refund without a stock or packing change', async () => {

@@ -59,6 +59,12 @@ describe('Furgonetka selection and shipping snapshots', () => {
     } });
   });
 
+  it('requires a pickup point for a Furgonetka point rate', () => {
+    const input = checkoutShippingInputSchema.parse({ rateId: 'broker', phone: '500000000' });
+    expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], [shippingRateSchema.parse(rawRate)], input, 4900, 'sandbox'))
+      .toEqual({ ok: false, error: { code: 'validation', message: 'Choose a pickup point for the selected delivery option' } });
+  });
+
   it('requires a Polish phone for door delivery without accepting a point', () => {
     const doorRate = shippingRateSchema.parse({ ...rawRate, pickupPoint: 'none', furgonetka: { ...rawRate.furgonetka, pointType: undefined } });
     const products = [{ deliveryMethod: 'shipping' as const }];

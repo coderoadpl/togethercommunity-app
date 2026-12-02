@@ -24,6 +24,7 @@ const TestForm = ({ map }: { map: boolean }) => {
   const [state, dispatch] = useReducer(reduceCheckoutState, '', createCheckoutState);
   return <>
     <DeliveryStep rates={rates} state={state} dispatch={dispatch} checkLocker={async () => null} currency="PLN" language="en"
+      productsTotalCents={4500} productsPayableCents={4500}
       geowidget={{ status: 'unavailable' }} furgonetkaMap={map ? { apiKey: 'example-map-key' } : undefined} disabled={false} />
     <output data-testid="selection">{JSON.stringify(selectDelivery(state, { required: true, rates }))}</output>
   </>;

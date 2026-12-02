@@ -315,7 +315,9 @@ export const resolveCheckoutShipping = (
     return err(validation('The selected delivery option does not use a pickup point'));
   }
   if (rate.pickupPoint !== 'none' && input.pickupPoint === undefined) {
-    return err(validation('Choose a pickup point for the selected delivery option'));
+    return err(validation(rate.pickupPoint === 'inpost_locker'
+      ? 'Choose a parcel locker for the selected delivery option'
+      : 'Choose a pickup point for the selected delivery option'));
   }
   const point = input.pickupPoint;
   if (point !== undefined && point.provider !== (rate.carrier === 'furgonetka' ? 'furgonetka' : 'inpost')) {

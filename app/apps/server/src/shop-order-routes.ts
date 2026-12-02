@@ -20,6 +20,7 @@ import {
 
 import type { AppVars } from './app-vars.js';
 import type { AppDeps } from './composition.js';
+import { furgonetkaOrderMachineRoutes } from './furgonetka-order-routes.js';
 import { issueCountOf } from './order-verification-routes.js';
 import { readJson } from './read-json.js';
 import { respond as respondResult } from './respond.js';
@@ -119,6 +120,7 @@ export const shopOrderRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => [
       ));
     },
   },
+  ...furgonetkaOrderMachineRoutes(deps.furgonetkaFakePurchase),
   {
     ...SHOP_ORDER_ROUTES.shipxShipment,
     handler: async (c, { ctx }) => {

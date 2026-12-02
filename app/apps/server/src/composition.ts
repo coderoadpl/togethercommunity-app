@@ -616,6 +616,7 @@ export interface AppDeps {
   shipxIntegration?: ShipxIntegrationDeps;
   furgonetka?: FurgonetkaSettingsDeps;
   furgonetkaPurchase?: FurgonetkaPurchaseDeps;
+  furgonetkaFakePurchase?: FurgonetkaPurchaseDeps;
   furgonetkaWebhook?: FurgonetkaWebhookDeps;
   furgonetkaCheckout?: FurgonetkaCheckoutDirectory;
 
@@ -1723,8 +1724,11 @@ export const createDeps = (
     ids,
     ship: { ...routing, tenantDomains, tenants, members, ids, clock, dispatchEmail, orderDetails: orderRepository, fulfilment: createOrderFulfilmentRepository(db) },
   };
-  const furgonetkaFulfilment = purchase === undefined ? {} : { furgonetkaPurchase: purchase,
-    furgonetkaWebhook: { repository: createFurgonetkaTrackingRepository(db), purchase, limiter: { buckets: publicRateLimitBuckets, clock } } };
+  const furgonetkaFulfilment = purchase === undefined ? {} : {
+    furgonetkaPurchase: purchase,
+    ...(env.PAYMENT_PROVIDER === 'fake' ? { furgonetkaFakePurchase: purchase } : {}),
+    furgonetkaWebhook: { repository: createFurgonetkaTrackingRepository(db), purchase, limiter: { buckets: publicRateLimitBuckets, clock } },
+  };
 
   const deps: AppDeps = {
     ...(options.trackBackgroundWork === undefined ? {} : { trackBackgroundWork: options.trackBackgroundWork }),

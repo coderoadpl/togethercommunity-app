@@ -236,9 +236,7 @@ describe('checkout shipping resolution', () => {
     const parsed = checkoutShippingInputSchema.parse({
       rateId: 'locker', phone: '500000000', pickupPoint: { provider: 'inpost', code: 'waw01m', name: `Kiosk${nul}`, address: `Main Street ${loneHigh}` },
     });
-    expect(parsed.pickupPoint).toMatchObject({ provider: 'inpost', code: 'WAW01M' });
-    expect(parsed.pickupPoint?.name).toBeUndefined();
-    expect(parsed.pickupPoint?.address).toBeUndefined();
+    expect(parsed.pickupPoint).toEqual({ provider: 'inpost', code: 'WAW01M' });
     expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], rates, parsed, 4900)).toMatchObject({ ok: true, value: {
       pickupPoint: { provider: 'inpost', code: 'WAW01M', name: null, address: null },
     } });

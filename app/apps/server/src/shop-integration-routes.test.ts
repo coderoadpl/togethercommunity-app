@@ -10,6 +10,7 @@ import {
   apiKeysShopManagementCreateOutputSchema,
   changeProposalProposedOutputSchema,
   SHOP_INTEGRATION_ROUTES,
+  SHOP_ORDER_ROUTES,
   shopIntegrationContracts,
 } from '#core/contract/index.js';
 import { err, integrationUnavailable, ok, type StorageConfiguration, type TenantSecretKey } from '#core/domain/index.js';
@@ -25,6 +26,11 @@ const email = 'shop-integrations-owner@example.test';
 const password = 'shop-integrations-password-15';
 const now = '2026-11-15T10:00:00.000Z';
 const expiresAt = '2026-11-22T00:00:00.000Z';
+const testEnv = {
+  NODE_ENV: 'test', REALTIME_TRANSPORT: 'in-process',
+  APP_BASE_URL: baseUrl, APP_BASE_DOMAIN: 'localhost',
+  BETTER_AUTH_SECRET: 'shop-integration-routes-test-secret-at-least-32-characters',
+};
 const READ = 'shop:integrations:read';
 const WRITE = 'shop:integrations:write';
 const validNip = '1234563218';
@@ -103,11 +109,7 @@ beforeAll(async () => {
     'together_shop_integration_routes_test',
     process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/postgres',
   );
-  deps = createDeps(envSchema.parse({
-    NODE_ENV: 'test', DATABASE_URL: database.url, REALTIME_TRANSPORT: 'in-process',
-    APP_BASE_URL: baseUrl, APP_BASE_DOMAIN: 'localhost',
-    BETTER_AUTH_SECRET: 'shop-integration-routes-test-secret-at-least-32-characters',
-  }), { db: database.db, clock: { nowIso: () => now } });
+  deps = createDeps(envSchema.parse({ ...testEnv, DATABASE_URL: database.url }), { db: database.db, clock: { nowIso: () => now } });
   let endpointSequence = 0;
   app = buildApp({
     ...deps,
@@ -159,6 +161,35 @@ beforeAll(async () => {
 
 afterAll(async () => { await database?.close(); });
 
+describe('Furgonetka order routes in each provider mode', () => {
+  it('only enables keyed fulfilment for the fake provider and preserves real-provider session access', async () => {
+    const writer = await createShopKey(['shop:orders:read', 'shop:fulfilment:write']);
+    const orderId = 'unknown-order';
+    const shipmentPath = SHOP_ORDER_ROUTES.furgonetkaShipment.path.replace(':orderId', orderId);
+    const fakeRead = await keyed(writer.secret, 'GET', shipmentPath);
+    expect(fakeRead.status).toBe(404);
+    expect(await errorOf(fakeRead)).toMatchObject({ code: 'not_found' });
+
+    const realApp = buildApp(createDeps(envSchema.parse({
+      ...testEnv, DATABASE_URL: database.url, PAYMENT_PROVIDER: 'stripe', FURGONETKA_HTTP: 'enabled',
+    }), { db: database.db, clock: { nowIso: () => now } }));
+    const routes = [SHOP_ORDER_ROUTES.furgonetkaShipment, SHOP_ORDER_ROUTES.furgonetkaQuote, SHOP_ORDER_ROUTES.furgonetkaBuy,
+      SHOP_ORDER_ROUTES.furgonetkaRefresh, SHOP_ORDER_ROUTES.furgonetkaDiscard, SHOP_ORDER_ROUTES.furgonetkaLabel];
+    for (const { method, path } of routes) {
+      const response = await realApp.request(`${baseUrl}${path.replace(':orderId', orderId)}`, {
+        method, headers: { host: acmeHost, 'x-api-key': writer.secret },
+      });
+      expect(response.status, `${method} ${path}`).toBe(412);
+      expect(await errorOf(response)).toMatchObject({ code: 'integration_not_configured' });
+    }
+    const sessionRead = await realApp.request(`${baseUrl}${API_ROUTES.furgonetkaShipment.path.replace(':orderId', orderId)}`, {
+      headers: { host: acmeHost, authorization: `Bearer ${ownerToken}` },
+    });
+    expect(sessionRead.status).toBe(404);
+    expect(await errorOf(sessionRead)).toMatchObject({ code: 'not_found' });
+  });
+});
+
 describe('Furgonetka configuration and browser OAuth', () => {
   it('separates integrations read and write, refuses cross-tenant, mixed and proposed writes, and honors the deployment switch', async () => {
     const configure = SHOP_INTEGRATION_ROUTES.furgonetkaConfigure.path;
@@ -205,7 +236,11 @@ describe('Furgonetka configuration and browser OAuth', () => {
     expect((await callback(url)).headers.get('location')).toBe('/panel/settings?furgonetka=failed#shipping');
     const services = await ownerRequest('GET', `${API_ROUTES.furgonetkaServices.path}?slot=${slot}`);
     expect(services.status).toBe(200);
-    expect(await services.json()).toMatchObject({ ok: true, data: [{ carrierCode: 'dpd', companyId: slot === 'sandbox' ? 101 : 201 }] });
+    const companyId = slot === 'sandbox' ? 101 : 201;
+    expect(await services.json()).toMatchObject({ ok: true, data: [
+      { carrierCode: 'dpd', companyId, serviceId: companyId + 1, owner: 'furgonetka' },
+      { carrierCode: 'dpd', companyId, serviceId: companyId + 2, owner: 'client' },
+    ] });
   });
 });
 

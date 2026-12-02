@@ -1,11 +1,11 @@
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it } from 'vitest';
 import { and, asc, eq } from 'drizzle-orm';
 import { orderShippingSchema } from '#core/domain/index.js';
 import { createFurgonetkaShipmentRepository } from './furgonetka-shipments.js';
 import { createOrderFulfilmentRepository } from './order-fulfilment.js';
 import { furgonetkaSlots } from './furgonetka-schema.js';
 import { createFurgonetkaTrackingRepository } from './furgonetka-tracking.js';
-import { orders, orderShipmentEvents, tenants } from './schema.js';
+import { members, orders, orderShipmentEvents, products, tenants, user } from './schema.js';
 import { createShipxShipmentRepository } from './shipx.js';
 import { createTestDatabase } from './test-database-name.js';
 
@@ -22,21 +22,33 @@ const shipping = orderShippingSchema.parse({
 });
 let database: Awaited<ReturnType<typeof createTestDatabase>> | undefined;
 
-beforeAll(async () => {
+beforeEach(async () => {
   database = await createTestDatabase('together_furgonetka_shipments', baseUrl);
   await database.db.insert(tenants).values([
     { id: 'workspace', slug: 'workspace', name: 'Example workspace', createdAt: now },
     { id: 'other', slug: 'other', name: 'Other workspace', createdAt: now },
   ]);
+  await database.db.insert(user).values({ id: 'buyer', email: 'buyer@example.org', name: 'Example Receiver' });
+  await database.db.insert(members).values({ id: 'member', tenantId: 'workspace', userId: 'buyer', email: 'buyer@example.org', createdAt: now });
+  await database.db.insert(products).values({ id: 'product', tenantId: 'workspace', type: 'physical', deliveryMethod: 'shipping',
+    description: '', slug: 'product', title: 'Example product', priceCents: 1001, currency: 'PLN', published: true, vatRate: 23, createdAt: now });
   await database.db.insert(furgonetkaSlots).values({ tenantId: 'workspace', ...binding, grant: { ciphertext: 'test-envelope' } });
   expect(await createFurgonetkaTrackingRepository(database.db).rotateWebhook('workspace', binding, 'example-nonce', hash)).toBe(true);
-  await database.db.insert(orders).values(['workflow', 'shipx', 'discard', 'manual', 'tracking', 'old-tracking', 'consent', 'canceled'].map((id) => ({
-    id, tenantId: 'workspace', memberId: 'member', productId: 'product', kind: 'one_time' as const, status: 'paid' as const,
-    fulfilmentStatus: 'to_pack' as const, amountCents: 1500, currency: 'PLN', provider: 'stripe' as const, mode: 'test' as const, shipping, createdAt: now,
+  await database.db.insert(orders).values(['workflow', 'shipx', 'discard', 'manual', 'tracking', 'old-tracking', 'consent', 'canceled'].map<typeof orders.$inferInsert>((id) => ({
+    id, tenantId: 'workspace', memberId: 'member', productId: 'product', kind: 'one_time', status: 'paid',
+    fulfilmentStatus: 'to_pack', amountCents: 1500, currency: 'PLN', provider: 'stripe', mode: 'test', shipping, createdAt: now,
+    lines: [
+      { productId: 'product', name: 'Example product', productType: 'physical', grossCents: 1001, netCents: 814, vatCents: 187, vatRate: 23, vatExemptionBasis: null, issuedCount: 0 },
+      { productId: 'shipping:rate', name: 'Delivery', productType: 'shipping', grossCents: 499, netCents: 406, vatCents: 93, vatRate: 23, vatExemptionBasis: null, issuedCount: null },
+    ],
   })));
 });
 
-afterAll(async () => { await database?.close(); });
+afterEach(async () => {
+  const current = database;
+  database = undefined;
+  await current?.close();
+});
 
 const repos = () => {
   if (database === undefined) throw new Error('Test database unavailable');

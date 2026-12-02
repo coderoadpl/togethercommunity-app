@@ -183,17 +183,17 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /api/m2m/shop/orders/:orderId` | self-authenticating | read | api m2m shop orders orderId |
 | `POST /api/m2m/shop/orders/:orderId/ship` | self-authenticating | mutating | api m2m shop orders orderId ship |
 | `POST /api/m2m/shop/orders/:orderId/lines/:productId/issue` | self-authenticating | mutating | api m2m shop orders orderId lines productId issue |
-| `GET /api/m2m/shop/orders/:orderId/shipx` | self-authenticating | read | api m2m shop orders orderId shipx |
-| `POST /api/m2m/shop/orders/:orderId/shipx` | self-authenticating | mutating | api m2m shop orders orderId shipx |
-| `POST /api/m2m/shop/orders/:orderId/shipx/refresh` | self-authenticating | mutating | api m2m shop orders orderId shipx refresh |
-| `POST /api/m2m/shop/orders/:orderId/shipx/discard` | self-authenticating | mutating | api m2m shop orders orderId shipx discard |
-| `POST /api/m2m/shop/orders/:orderId/shipx/label` | self-authenticating | mutating | api m2m shop orders orderId shipx label |
 | `GET /api/m2m/shop/orders/:orderId/furgonetka` | self-authenticating | read | api m2m shop orders orderId furgonetka |
 | `POST /api/m2m/shop/orders/:orderId/furgonetka/quote` | self-authenticating | mutating | api m2m shop orders orderId furgonetka quote |
 | `POST /api/m2m/shop/orders/:orderId/furgonetka` | self-authenticating | mutating | api m2m shop orders orderId furgonetka |
 | `POST /api/m2m/shop/orders/:orderId/furgonetka/refresh` | self-authenticating | mutating | api m2m shop orders orderId furgonetka refresh |
 | `POST /api/m2m/shop/orders/:orderId/furgonetka/discard` | self-authenticating | mutating | api m2m shop orders orderId furgonetka discard |
 | `POST /api/m2m/shop/orders/:orderId/furgonetka/label` | self-authenticating | mutating | api m2m shop orders orderId furgonetka label |
+| `GET /api/m2m/shop/orders/:orderId/shipx` | self-authenticating | read | api m2m shop orders orderId shipx |
+| `POST /api/m2m/shop/orders/:orderId/shipx` | self-authenticating | mutating | api m2m shop orders orderId shipx |
+| `POST /api/m2m/shop/orders/:orderId/shipx/refresh` | self-authenticating | mutating | api m2m shop orders orderId shipx refresh |
+| `POST /api/m2m/shop/orders/:orderId/shipx/discard` | self-authenticating | mutating | api m2m shop orders orderId shipx discard |
+| `POST /api/m2m/shop/orders/:orderId/shipx/label` | self-authenticating | mutating | api m2m shop orders orderId shipx label |
 | `GET /api/m2m/shop/settings` | self-authenticating | read | api m2m shop settings |
 | `POST /api/m2m/shop/settings` | self-authenticating | mutating | api m2m shop settings |
 | `POST /api/m2m/shop/image-assets/branding/upload` | self-authenticating | mutating | api m2m shop image-assets branding upload |

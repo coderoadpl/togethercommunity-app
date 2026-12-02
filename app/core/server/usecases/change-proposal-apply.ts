@@ -140,8 +140,9 @@ const renameTargetsOf = (items: readonly LockedGroupItem[], kind: 'lesson' | 'mo
 // A course the group itself creates exists only inside the transaction, so no other writer can hold it. Renamed
 // modules and then the lessons renamed or given new content, duration or preview flag follow, each in id order, so two
 // groups that change the same rows take them in one order. The courses and modules that place a lesson whose preview
-// flag changes join those sets as they stood when this step read them; `held` names the rows it locked, and an item
-// whose placement has since moved to a row outside it is refused as busy instead of locking that row out of order.
+// flag changes join those sets as they stood when this step read them. `held` names only the rows these ordered passes
+// returned, so no decision rests on a row they did not lock; an item whose placement names a row outside `held` is
+// refused as busy instead of locking that row out of order.
 export const lockGroupRows = async <T extends LockedGroupItem>(
   tenantId: string,
   items: readonly T[],
@@ -153,8 +154,8 @@ export const lockGroupRows = async <T extends LockedGroupItem>(
   for (const lessonId of previewLessons) placements.push(await scope.repositories.structure.lessonPlacement(tenantId, lessonId));
   const placingCourses = [...new Set(placements.flatMap((placement) => placement.courseIds))].sort();
   const courseIds = [...new Set([...items.flatMap(coursesLockedBy), ...placingCourses])].sort();
-  if (courseIds.length > 0) await targets.lockCourses(tenantId, courseIds);
-  const heldCourses = placingCourses.length === 0 ? [] : (await targets.lockLessonPlacement(tenantId, { courseIds: placingCourses, moduleIds: [] })).courseIds;
+  const lockedCourses = new Set(courseIds.length === 0 ? [] : await targets.lockCourses(tenantId, courseIds));
+  const heldCourses = placingCourses.filter((id) => lockedCourses.has(id));
   const renamedModules = new Set(renameTargetsOf(items, 'module'));
   const placingModules = new Set(placements.flatMap((placement) => placement.moduleIds));
   const heldModules: string[] = [];

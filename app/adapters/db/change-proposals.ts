@@ -45,7 +45,7 @@ import {
 } from './change-proposal-bounds.js';
 import { quarantinedImagesPresent } from './change-proposal-images.js';
 import type { Db } from './client.js';
-import { lockActiveCourses } from './course-reference-lock.js';
+import { lockCourseRows } from './course-reference-lock.js';
 import { holdProposedFiles, linkProposedFiles, lockProductFiles } from './key-download-files.js';
 import {
   changeProposalEvents,
@@ -604,9 +604,7 @@ export const createChangeProposalTargetLocks = (db: Db): ChangeProposalTargetLoc
           .where(and(eq(salesLinks.tenantId, tenantId), eq(salesLinks.id, target.id), isNull(salesLinks.deletedAt))).for('no key update'));
     }
   },
-  lockCourses: async (tenantId, courseIds) => {
-    await lockActiveCourses(db, tenantId, [...courseIds]);
-  },
+  lockCourses: async (tenantId, courseIds) => (await lockCourseRows(db, tenantId, courseIds)).map((row) => row.id),
   lockLessonPlacement: async (tenantId, placement) => {
     const courseIds = placement.courseIds.length === 0 ? [] : await lockedIdsIn(db.select({ id: courses.id }).from(courses)
       .where(and(eq(courses.tenantId, tenantId), inArray(courses.id, [...placement.courseIds]))).orderBy(asc(courses.id)).for('share'));

@@ -629,8 +629,9 @@ const catalogRepositoriesOver = (
         hooks.afterTargetLock?.(tenantId, target, found, state);
         return found;
       },
-      lockCourses: async (_tenantId, courseIds) => {
+      lockCourses: async (tenantId, courseIds) => {
         courseLocks.push({ courseIds: [...courseIds], targetLocksBefore: locks.length });
+        return state.courses.filter((course) => course.tenantId === tenantId && courseIds.includes(course.id)).map((course) => course.id).sort();
       },
       lockLessonPlacement: async (tenantId, placement) => {
         lessonPlacementLocks.push({ courseIds: [...placement.courseIds], moduleIds: [...placement.moduleIds], targetLocksBefore: locks.length });

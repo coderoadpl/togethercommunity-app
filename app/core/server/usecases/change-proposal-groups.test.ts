@@ -1014,8 +1014,9 @@ describe('a group holding an item this release cannot apply', () => {
           targets: {
             ...scope.repositories.targets,
             lockCourses: async (lockTenantId, courseIds) => {
-              await scope.repositories.targets.lockCourses(lockTenantId, courseIds);
+              const locked = await scope.repositories.targets.lockCourses(lockTenantId, courseIds);
               h.clock.now = observed;
+              return locked;
             },
           },
         },

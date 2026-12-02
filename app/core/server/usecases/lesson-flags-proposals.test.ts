@@ -17,7 +17,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
-import type { StorageProvider } from '../ports.js';
+import type { ChangeProposalTransaction, StorageProvider } from '../ports.js';
 import {
   changeProposalOwnerViewFakes,
   type FakeChangeProposalTransactionHooks,
@@ -497,6 +497,38 @@ describe('lesson duration and preview items in a group', () => {
     expect(approvalLocks.slice(firstLesson).every((lock) => lock.kind === 'lesson')).toBe(true);
     expect(h.transaction.courseLocks.slice(courseLocksBefore).every((lock) => lock.targetLocksBefore <= locksBefore + firstLesson)).toBe(true);
     expect(h.transaction.lessonPlacementLocks.slice(placementLocksBefore).every((lock) => lock.targetLocksBefore <= locksBefore + firstLesson)).toBe(true);
+    expect(h.store.proposals[0]?.status).toBe('pending');
+  });
+
+  it('answers busy when the ordered course pass does not return a placing course, taking no second course lock', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    unwrap(await h.join(groupId, PREVIEW_ON[0], PREVIEW_ON[1]));
+    const shown = unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps));
+    const passing: ChangeProposalTransaction = {
+      ...h.transaction,
+      run: (tenantId, operation) => h.transaction.run(tenantId, (scope) => operation({
+        ...scope,
+        repositories: {
+          ...scope.repositories,
+          targets: {
+            ...scope.repositories.targets,
+            lockCourses: async (lockTenantId, courseIds) =>
+              (await scope.repositories.targets.lockCourses(lockTenantId, courseIds)).filter((id) => id !== 'course-public'),
+          },
+        },
+      })),
+    };
+    const before = structuredClone(h.state);
+    const courseLocksBefore = h.transaction.courseLocks.length;
+    const placementLocksBefore = h.transaction.lessonPlacementLocks.length;
+
+    expect(await approveChangeProposalGroup(ownerSession, { id: groupId, itemIds: shown.items.map((item) => item.id) }, { ...h.deps, changeProposalTransaction: passing }))
+      .toEqual({ ok: false, error: changeProposalsBusy() });
+
+    expect(h.state.lessons).toEqual(before.lessons);
+    expect(h.transaction.courseLocks.slice(courseLocksBefore).map((lock) => lock.courseIds)).toEqual([['course-public']]);
+    expect(h.transaction.lessonPlacementLocks.slice(placementLocksBefore)).toEqual([]);
     expect(h.store.proposals[0]?.status).toBe('pending');
   });
 

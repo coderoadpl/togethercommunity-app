@@ -3553,9 +3553,9 @@ export interface ChangeProposalTargetLocks {
   lock(tenantId: string, target: ChangeProposalStoredTarget, purpose?: ChangeProposalTargetLockPurpose): Promise<boolean>;
   /**
    * Locks the workspace's courses among `courseIds` the way the live write of a product's access items does, before any
-   * product row; a `course` target takes its row the same way.
+   * product row; a `course` target takes its row the same way. Returns the ids of the rows it locked, in id order.
    */
-  lockCourses(tenantId: string, courseIds: readonly string[]): Promise<void>;
+  lockCourses(tenantId: string, courseIds: readonly string[]): Promise<readonly string[]>;
   /**
    * Shares the courses and then the modules, each in id order, and returns the ids of the rows it locked, so a caller
    * can refuse a decision that rests on a row it did not lock.

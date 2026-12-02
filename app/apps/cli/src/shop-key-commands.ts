@@ -223,25 +223,30 @@ const readAtMost = async (input: AsyncIterable<unknown>, limit: number): Promise
   return Buffer.concat(chunks);
 };
 
-const jsonFileInput = async (source: string, subject: 'chapters' | 'content'): Promise<Result<unknown, AppError>> => {
+const textFileInput = async (source: string, what: string): Promise<Result<string, AppError>> => {
   const where = source === '-' ? 'stdin' : `"${terminalSafeText(source)}"`;
   let raw: Buffer | null;
   try {
-    if (source !== '-' && !(await stat(source)).isFile()) return err(validation(`The ${subject} JSON path ${where} is not a regular file`));
+    if (source !== '-' && !(await stat(source)).isFile()) return err(validation(`The ${what} path ${where} is not a regular file`));
     raw = await readAtMost(source === '-' ? process.stdin : createReadStream(source, { end: JSON_FILE_MAX_BYTES }), JSON_FILE_MAX_BYTES);
   } catch {
-    return err(validation(`Could not read the ${subject} JSON from ${where}`));
+    return err(validation(`Could not read the ${what} from ${where}`));
   }
-  if (raw === null) return err(validation(`The ${subject} JSON from ${where} is larger than 1 MiB; at most 1 MiB is accepted`));
-  let text: string;
+  if (raw === null) return err(validation(`The ${what} from ${where} is larger than 1 MiB; at most 1 MiB is accepted`));
   try {
-    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
+    return ok(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw));
   } catch {
-    return err(validation(`The ${subject} JSON from ${where} is not valid UTF-8`));
+    return err(validation(`The ${what} from ${where} is not valid UTF-8`));
   }
+};
+
+const jsonFileInput = async (source: string, subject: 'chapters' | 'content'): Promise<Result<unknown, AppError>> => {
+  const text = await textFileInput(source, `${subject} JSON`);
+  if (!text.ok) return text;
   try {
-    return ok(JSON.parse(text));
+    return ok(JSON.parse(text.value));
   } catch {
+    const where = source === '-' ? 'stdin' : `"${terminalSafeText(source)}"`;
     return err(validation(`The ${subject} JSON from ${where} is not valid JSON`));
   }
 };
@@ -1154,6 +1159,19 @@ export const registerShopKeyCommands = (
         ...visibility,
         ...salesUrl,
       }, 'Invalid course update');
+      return input.ok ? client.proposeCourseUpdate(id, input.value, undefined, proposal) : input;
+    }, proposedLines));
+  proposableKeyed(courses.command('describe <id>').description(`Propose a new description for a course of the key's workspace, archived ones included, as plain text of at most 5,000 characters, or its removal; line breaks are kept and tabs, carriage returns and other characters the review cannot show as written are refused; the description must be sent on its own, without a new name, visibility or sales address (${courseReachNote}; ${courseWriteNote})`)
+    .option('--description-file <path>', 'file with the new description, read as written, or - for stdin')
+    .option('--clear', 'remove the description'))
+    .action(run(z.tuple([shopCourseContracts.getCourse.input.shape.id, keyOnlySchema.extend({
+      descriptionFile: z.string().min(1).optional(),
+      clear: z.literal(true).optional(),
+    })]), async (client, [id, options], proposal) => {
+      if ((options.descriptionFile === undefined) === (options.clear === undefined)) return err(validation('Pass exactly one of --description-file and --clear'));
+      const description = options.descriptionFile === undefined ? ok('') : await textFileInput(options.descriptionFile, 'description text');
+      if (!description.ok) return description;
+      const input = contractInput(shopCourseContracts.updateCourse.input, { description: description.value }, 'Invalid course description');
       return input.ok ? client.proposeCourseUpdate(id, input.value, undefined, proposal) : input;
     }, proposedLines));
   proposableKeyed(courses.command('archive <id>').description(`Propose archiving a course: once approved, an archived course is not on the course list of any member, and if the course has a public page, it closes and the course leaves the public course list; refused while a product's access list names it (${courseReachNote}; ${courseWriteNote})`))

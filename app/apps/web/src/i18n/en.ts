@@ -772,6 +772,7 @@ export const en: Messages = {
       'coupon.archive': 'Archive coupon',
     },
     courseReachUpdateTitle: 'Course change',
+    courseDescriptionUpdateTitle: 'Course description change',
     unknownOperation: 'Change of an unknown kind',
     unknownOperationName: ({ operation }) => format('Technical name: {operation}', { operation }),
     unknownOperationNotApprovable: 'This version of the app cannot apply this kind of change, so it can only be rejected here.',

@@ -779,6 +779,7 @@ export const pl: Messages = {
       'coupon.archive': 'Archiwizacja kuponu',
     },
     courseReachUpdateTitle: 'Zmiana kursu',
+    courseDescriptionUpdateTitle: 'Zmiana opisu kursu',
     unknownOperation: 'Zmiana nieznanego rodzaju',
     unknownOperationName: ({ operation }) => format('Nazwa techniczna: {operation}', { operation }),
     unknownOperationNotApprovable: 'Ta wersja aplikacji nie umie wprowadzić takiej zmiany, więc tutaj możesz ją tylko odrzucić.',

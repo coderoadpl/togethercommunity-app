@@ -736,6 +736,7 @@ export interface Messages {
     navBadge: (params: { count: number }) => string;
     operation: Record<RegisteredChangeProposalOperation, string>;
     courseReachUpdateTitle: string;
+    courseDescriptionUpdateTitle: string;
     unknownOperation: string;
     unknownOperationName: (params: { operation: string }) => string;
     unknownOperationNotApprovable: string;

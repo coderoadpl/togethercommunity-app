@@ -6,6 +6,7 @@ import {
   PRODUCT_TYPES,
   changeProposalApplicable,
   changeProposalChangesCourseReach,
+  courseUpdateSetsDescription,
   registeredChangeProposalOperation,
   type ChangeProposalInput,
   type ChangeProposalTargetKind,
@@ -70,8 +71,11 @@ export const operationTitle = (t: Translations, operation: string): string => {
   return known === null ? t.unknownOperation : t.operation[known];
 };
 
-export const itemOperationTitle = (t: Translations, proposal: { operation: string; input: ChangeProposalInput }): string =>
-  proposal.operation === 'course.update' && changeProposalChangesCourseReach(proposal) ? t.courseReachUpdateTitle : operationTitle(t, proposal.operation);
+export const itemOperationTitle = (t: Translations, proposal: { operation: string; input: ChangeProposalInput }): string => {
+  if (proposal.operation !== 'course.update') return operationTitle(t, proposal.operation);
+  if (courseUpdateSetsDescription(proposal.input)) return t.courseDescriptionUpdateTitle;
+  return changeProposalChangesCourseReach(proposal) ? t.courseReachUpdateTitle : operationTitle(t, proposal.operation);
+};
 
 export const proposalTitle = (t: Translations, proposal: { operation: string; input: ChangeProposalInput; target: { kind: string } }): string =>
   changeProposalApplicable(proposal) ? itemOperationTitle(t, proposal) : t.unknownOperation;

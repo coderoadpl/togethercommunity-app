@@ -4869,9 +4869,9 @@ does not move the workspace's content version.
 **Locks.** A duration proposal locks its lesson row. A preview proposal first
 reads, without a lock, the courses and modules that place the lesson, then
 locks those courses and then those modules `FOR SHARE`, each in id order, and
-then the lesson row `FOR UPDATE`. After these locks it reads the flag and the
-placement, the courses that contain the lesson and the modules that place it
-in them, in one statement. A change committed before that read is compared
+then the lesson row `FOR UPDATE`. After these locks it reads the flag, then,
+in one statement, the placement: the courses that contain the lesson and the
+modules that place it in them. A change committed before that read is compared
 with the effect, so a course added or removed, made public or private,
 archived or restored ends a turn-on item `stale`. When a course or a module
 of that placement is not one the lock step took, such as a module that came

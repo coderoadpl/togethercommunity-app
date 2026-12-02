@@ -771,8 +771,8 @@ single pending proposal, the outcome step of its approval
 operation never reaches) and the target label request of its owner facts.
 The stored proposal reader, the expiry check and the other helpers the copies
 call are this release's, whose code this release does not change. The files
-the copies come from are unchanged in `839686c9`, which holds `d7ef083f`
-merged with later changes of `staging` and of the earlier steps of the stack.
+the copies come from are unchanged in `8db3f8614`, the coupon archive base,
+which contains `d7ef083f` and the later changes from `staging`.
 The test does not run that build. Over two lessons, a propose-mode key holding
 `shop:catalog:read`, `shop:catalog:write`, `shop:courses:read` and
 `shop:courses:write`, and a `lesson.update` and a `lesson.update-content`

@@ -21,7 +21,7 @@ const readSource = async (db: Db, tenantId: string, mode: StripeMode) => {
     latestSwitch: latest === null ? null : {
       id: latest.id, organizationId: latest.organizationId, at: latest.at, change: parsed.success ? parsed.data : null,
     },
-    credentialDigest: paymentCredentialDigest(evidence),
+    credentialDigest: paymentCredentialDigest(evidence, row.linkRevision),
     observedAt,
   };
   return { state, restrictedKey: source === 'organization' ? evidence.organizationKey : evidence.workspaceKey };

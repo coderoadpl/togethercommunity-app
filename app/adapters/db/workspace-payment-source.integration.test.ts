@@ -16,8 +16,9 @@ import {
 } from '#core/domain/index.js';
 import type { Ctx, OrganizationCtx } from '#core/server/context.js';
 import type { PaymentProvider, WorkspacePaymentSourceChange } from '#core/server/ports.js';
+import { linkOrganizationWorkspace, unlinkOrganizationWorkspace } from '#core/server/usecases/organization-workspaces.js';
 import { m2mAdoptStripeSubscription, m2mListStripeSubscriptions, type StripeSubscriptionAdoptionDeps } from '#core/server/usecases/stripe-subscription-adoption.js';
-import { checkStripeWebhookSource } from '#core/server/usecases/stripe-webhook-source.js';
+import { admitStripeWebhookSource, checkStripeWebhookSource } from '#core/server/usecases/stripe-webhook-source.js';
 import { restoreWorkspacePaymentSource, switchOrganizationWorkspacePaymentSource } from '#core/server/usecases/workspace-payment-source.js';
 
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
@@ -305,6 +306,25 @@ describe('workspace payment source repository', () => {
         data: { group: 'payments_live', to: target, sameAccountProof: true },
       }).where(eq(organizationAuditEvents.subjectTenantId, h.tenantId));
       expect(await h.eligible()).toBe(false);
+    });
+
+    it('admits organization grace only while the link has stayed unchanged since the switch', async () => {
+      const h = await switchForGrace('workspace');
+      const admission = { endpoint: { kind: 'organization' as const, organizationId: h.org }, mode: 'live' as const,
+        stripeWebhookSource: h.stripeWebhookSource, secretCrypto: crypto };
+      const inspect = () => admitStripeWebhookSource(h.tenantId, admission);
+      expect(await inspect()).not.toBeNull();
+      await h.target.db.insert(tenantAdmins).values({ id: `${h.tenantId}-organization-owner`, tenantId: h.tenantId, userId: h.owner, role: 'owner' });
+      const linkDeps = { ...h.deps, organizationWorkspaces: createOrganizationWorkspaceRepository(h.target.db) };
+      const selection = { organizationId: h.org, tenantId: h.tenantId };
+      expect(await unlinkOrganizationWorkspace(h.octx, selection, linkDeps)).toMatchObject({ ok: true, value: { changed: true } });
+      expect(await inspect()).toBeNull();
+      expect(await linkOrganizationWorkspace(h.octx, selection, linkDeps)).toMatchObject({ ok: true, value: { changed: true } });
+      expect(await h.eligible()).toBe(false);
+      expect(await inspect()).toBeNull();
+      expect(await h.switchTo('organization')).toEqual(changed);
+      expect(await h.switchTo('workspace')).toEqual(changed);
+      expect(await inspect()).not.toBeNull();
     });
 
     it('selects the switch of the currently linked organization', async () => {

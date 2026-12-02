@@ -14,7 +14,7 @@ import { boundedAdvisoryLock, lockWaitMs } from './bounded-advisory-lock.js';
 import type { Db } from './client.js';
 import { lockOrganizationStripeSlot } from './organization-stripe.js';
 import { holdsDirectOwnerGrant, holdsOrganizationOwnership } from './organizations.js';
-import { paymentCredentialDigest, paymentDatabaseClockIso, paymentDatabaseTime, paymentSwitchRows } from './payment-source-evidence.js';
+import { paymentCredentialDigest, paymentDatabaseClockIso, paymentDatabaseTime, paymentLinkRevisionRows, paymentSwitchRows } from './payment-source-evidence.js';
 import {
   checkoutConsentCaptures,
   checkoutSnapshots,
@@ -59,6 +59,7 @@ const workspaceEndpointId = alias(tenantSecrets, 'workspace_endpoint_id');
 export const readWorkspacePaymentModeRows = async (db: Db, tenantId: string, mode: StripeMode, observeSwitch: boolean) => {
   const keys = WORKSPACE_STRIPE_KEYS[mode];
   const latest = paymentSwitchRows(db, tenantId, mode, tenants.organizationId).as('latest_switch');
+  const link = paymentLinkRevisionRows(db, tenantId).as('payment_link');
   const [row] = await db.select({
     organizationId: tenants.organizationId,
     source: tenantConfigSources.source,
@@ -68,6 +69,7 @@ export const readWorkspacePaymentModeRows = async (db: Db, tenantId: string, mod
     workspaceWebhookSecret: getTableColumns(workspaceWebhookSecret),
     workspaceEndpointId: getTableColumns(workspaceEndpointId),
     latestSwitch: { id: latest.id, organizationId: latest.organizationId, at: latest.at, data: latest.data },
+    linkRevision: link.revision,
     observedAt: observeSwitch ? paymentDatabaseClockIso : sql<null>`null`,
   }).from(tenants)
     .leftJoin(tenantConfigSources, and(eq(tenantConfigSources.tenantId, tenants.id), eq(tenantConfigSources.configGroup, paymentGroupOfStripeMode(mode))))
@@ -76,7 +78,8 @@ export const readWorkspacePaymentModeRows = async (db: Db, tenantId: string, mod
     .leftJoin(workspaceKey, and(eq(workspaceKey.tenantId, tenants.id), eq(workspaceKey.key, keys.key)))
     .leftJoin(workspaceWebhookSecret, and(eq(workspaceWebhookSecret.tenantId, tenants.id), eq(workspaceWebhookSecret.key, keys.webhookSecret)))
     .leftJoin(workspaceEndpointId, and(eq(workspaceEndpointId.tenantId, tenants.id), eq(workspaceEndpointId.key, keys.endpointId)))
-    .leftJoinLateral(latest, observeSwitch ? sql`true` : sql`false`).where(eq(tenants.id, tenantId));
+    .leftJoinLateral(latest, observeSwitch ? sql`true` : sql`false`)
+    .leftJoinLateral(link, observeSwitch ? sql`true` : sql`false`).where(eq(tenants.id, tenantId));
   return row;
 };
 
@@ -253,11 +256,12 @@ export const createWorkspacePaymentSourceRepository = (db: Db, options: { lockWa
         await tx.delete(tenantConfigSources).where(sourceRow(tenantId, input.mode));
       }
       const group = paymentGroupOfStripeMode(input.mode);
+      const [link] = await paymentLinkRevisionRows(tx, tenantId);
       await tx.insert(organizationAuditEvents).values({
         ...input.organizationAudit, organizationId: linked, at,
         data: {
           group, from: current.source, to: input.source, sameAccountProof: input.sameAccountProven,
-          credentialDigest: paymentCredentialDigest(current.evidence),
+          credentialDigest: paymentCredentialDigest(current.evidence, link?.revision ?? null),
         },
       });
       await tx.insert(tenantAuditEvents).values({ ...input.tenantAudit, tenantId, at, reason: `${group}:${current.source}->${input.source}` });

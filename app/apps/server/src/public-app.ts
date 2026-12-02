@@ -1024,6 +1024,10 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       validateInvoiceTenant: (invoice) => validateStripeInvoiceTenant(tenantId, { ...invoice, mode }, deps),
     });
     if (!event.ok) return respond(event);
+    if ((await deps.paymentSource.read(tenantId, mode)).source === 'organization') {
+      deps.logger.error(`[stripe-webhook] inherited-source tenant=${tenantId} mode=${mode}`);
+      return respond(ok({ received: true as const, processed: false }));
+    }
     if (mode === 'test' && event.value.livemode === false) {
       const now = deps.clock.nowIso();
       await deps.tenantSecrets.upsert(tenantId, {

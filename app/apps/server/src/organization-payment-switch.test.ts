@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
@@ -117,17 +117,16 @@ const storedSecret = async (tenantId: string): Promise<string> => {
   if (decrypted?.ok !== true) throw new Error('The workspace has no readable signing secret');
   return decrypted.value;
 };
-const deliver = async (route: 'organization' | 'workspace', tenantId: string, raw: string) => {
+const deliver = async (route: 'organization' | 'workspace', tenantId: string, raw: string, appDeps = deps) => {
   const path = route === 'organization' ? '/api/webhooks/stripe-organization/org-1' : API_PATHS.stripeWebhook.replace(':tenantId', tenantId);
   const secret = route === 'organization' ? organizationSecret : await storedSecret(tenantId);
-  const response = await buildApp(deps).request(`${baseUrl}${path}`, {
+  const response = await buildApp(appDeps).request(`${baseUrl}${path}`, {
     method: 'POST', body: raw, headers: { 'stripe-signature': signStripeFixture(raw, secret) },
   });
   return { status: response.status, body: await response.json() };
 };
 const processed = (value: boolean) => ({ status: 200, body: { ok: true, data: { received: true, processed: value } } });
-const inProgress = (route: 'organization' | 'workspace') => ({ status: 409, body: { ok: false, error: { code: 'conflict',
-  message: route === 'organization' ? 'Organization webhook refused: conflict' : 'Payment event is being processed' } } });
+const refundJobsOf = async (tenantId: string) => database.db.query.orderRefundJobs.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
 const ordersOf = async (tenantId: string) => database.db.query.orders.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
 const sourcesOf = async (tenantId: string) => database.db.query.tenantConfigSources.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
 const snapshotsOf = async (tenantId: string) => database.db.query.checkoutSnapshots.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
@@ -188,14 +187,25 @@ describe('switching the payment source end to end', () => {
 
     const second = await checkout('shared', 'second-buyer@example.test');
     const answers = await Promise.all([deliver('workspace', 'shared', second), deliver('organization', 'shared', second)]);
-    expect(answers.filter((answer) => JSON.stringify(answer) === JSON.stringify(processed(true)))).toHaveLength(1);
-    for (const [index, route] of (['workspace', 'organization'] as const).entries()) {
-      const answer = answers[index];
-      if (JSON.stringify(answer) === JSON.stringify(processed(true))) continue;
-      expect([processed(false), inProgress(route)]).toContainEqual(answer);
-      expect(await deliver(route, 'shared', second)).toEqual(processed(false));
-    }
+    expect(answers).toEqual([processed(false), processed(true)]);
+    expect(await deliver('organization', 'shared', second)).toEqual(processed(false));
     expect(await ordersOf('shared')).toHaveLength(before + 2);
+
+    const soldOut = await checkout('shared', 'sold-out-buyer@example.test');
+    expect(await deps.stock.enableTracking('shared', {
+      productId: productOf('shared'), onHand: 0, lowStockThreshold: null, actorUserId: 'org-owner', now: at,
+    })).toMatchObject({ ok: true });
+    const appDeps = { ...deps, logger: { ...deps.logger, error: vi.fn() }, dispatchOrderRefunds: vi.fn() };
+    expect(await deliver('workspace', 'shared', soldOut, appDeps)).toEqual(processed(false));
+    expect(appDeps.logger.error).toHaveBeenCalledExactlyOnceWith('[stripe-webhook] inherited-source tenant=shared mode=live');
+    expect(await ordersOf('shared')).toHaveLength(before + 2);
+    expect(await refundJobsOf('shared')).toEqual([]);
+    expect(appDeps.dispatchOrderRefunds).not.toHaveBeenCalled();
+
+    expect(await switchSource('shared', 'workspace')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
+    expect(await deliver('workspace', 'shared', soldOut, appDeps)).toEqual(processed(true));
+    expect(await ordersOf('shared')).toHaveLength(before + 3);
+    expect(await refundJobsOf('shared')).toEqual([expect.objectContaining({ reason: 'out_of_stock' })]);
   });
 
   it('switches back only to an enabled endpoint addressed to the workspace, which then fulfils events of objects created while it inherited', async () => {

@@ -959,8 +959,9 @@ still infer inheritance by comparing its Stripe mode with the stored key
 previews.
 
 Events delivered to `/api/webhooks/stripe/<tenantId>` are verified with the
-workspace's own signing secret, also while the group is inherited. When
-verifying an `invoice.paid` or `invoice.payment_failed` event needs the
+workspace's own signing secret, also while the group is inherited. The
+workspace endpoint does not apply events while the workspace inherits that
+mode. When verifying an `invoice.paid` or `invoice.payment_failed` event needs the
 invoice's payments from the Stripe API, the lookup uses the workspace's own
 restricted key, because that endpoint receives events from the workspace's own
 Stripe account. The stored key and signing secret must therefore belong to the

@@ -2110,10 +2110,11 @@ describe('approving course reach proposals over the database', () => {
       const { itemId, approveGroup } = await groupedPreview('flags-group-late');
       const work = startedWork();
       try {
-        const approved = await holdingRow('select id from course_lessons where tenant_id = $1 and id = $2 for update', [TENANT, 'flags-group-late-paid'], async (_holder, holderPid, observer) => {
+        const approved = await holdingRow('select id from course_lessons where tenant_id = $1 and id = $2 for update', [TENANT, 'flags-group-late-paid'], async (holder, holderPid, observer) => {
           const approving = work.start(approveGroup);
           await untilBlockedBy(observer, holderPid);
           await placeModule('flags-group-late-late', ['flags-group-late'], ['flags-group-late-paid']);
+          await holder.query('rollback');
           return approving;
         });
         expect(approved).toEqual({ ok: false, error: changeProposalsBusy() });

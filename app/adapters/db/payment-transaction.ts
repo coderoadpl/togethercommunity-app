@@ -3,7 +3,8 @@ import { serializeErrorChain } from '#core/server/log-safety.js';
 import type { EnrollmentTransactionPort, PaymentTransactionPort } from '#core/server/index.js';
 
 import { lockEmailEventErasure } from './email-event-erasure.js';
-import { createCouponRedemptionRepository } from './coupon-repositories.js';
+import { createCouponCheckoutSessionRepository, createCouponRedemptionRepository, createCouponRepository, createProductPriceHistoryRepository } from './coupon-repositories.js';
+import { createCheckoutSnapshotRepository } from './checkout-snapshots.js';
 import { createCheckoutConsentJobRepository } from './checkout-consent-jobs.js';
 import { createAutoInvoiceJobRepository } from './auto-invoice-jobs.js';
 import { createOrderRefundJobRepository } from './order-refund-jobs.js';
@@ -18,11 +19,22 @@ import {
   createPaymentRefundRepository,
   createProcessedPaymentEventRepository,
   createProductGrantRepository,
+  createProductPriceRepository,
+  createProductRepository,
   createTermsConsentRepository,
+  createTenantAccessReader,
+  createTenantDomainRepository,
+  createTenantRepository,
 } from './repositories.js';
-import { createMarketingConsentRepository, createConsentConfirmationTokenRepository } from './marketing-repositories.js';
+import { createMarketingConsentRepository, createConsentConfirmationTokenRepository, createConsentDefinitionRepository } from './marketing-repositories.js';
 import type { Db } from './client.js';
 import { createPurchaseSmokeRepository } from './purchase-smoke.js';
+
+export const createStripeWebhookTenantReaders = (db: Db) => ({
+  tenants: createTenantRepository(db),
+  tenantDomains: createTenantDomainRepository(db),
+  tenantAccess: createTenantAccessReader(db),
+});
 
 export const createPaymentTransactionPort = (db: Db): PaymentTransactionPort => ({
   run: async (operation, tenantId) => {
@@ -70,6 +82,16 @@ export const createPaymentTransactionPort = (db: Db): PaymentTransactionPort => 
           orderRefundJobs: createOrderRefundJobRepository(tx),
           orderStaffRefunds: createOrderStaffRefundRepository(tx),
           checkoutConsentJobs: createCheckoutConsentJobRepository(tx),
+          checkoutSnapshots: createCheckoutSnapshotRepository(tx),
+          webhookReads: {
+            ...createStripeWebhookTenantReaders(tx),
+            prices: createProductPriceRepository(tx),
+            products: createProductRepository(tx),
+            coupons: createCouponRepository(tx),
+            couponCheckoutSessions: createCouponCheckoutSessionRepository(tx),
+            priceHistory: createProductPriceHistoryRepository(tx),
+            marketing: { definitions: createConsentDefinitionRepository(tx) },
+          },
           consentTransaction: createPaymentTransactionPort(tx),
           consents: createTermsConsentRepository(tx),
           checkoutConsentCaptures: createCheckoutConsentCaptureRepository(tx),

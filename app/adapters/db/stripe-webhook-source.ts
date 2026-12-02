@@ -8,7 +8,7 @@ import type { Db } from './client.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
 import { paymentCredentialDigest, paymentDatabaseTime, paymentSwitchRows } from './payment-source-evidence.js';
 import { createPaymentEventRejectionRepository } from './payment-event-rejections.js';
-import { createPaymentTransactionPort } from './payment-transaction.js';
+import { createPaymentTransactionPort, createStripeWebhookTenantReaders } from './payment-transaction.js';
 import { createPaymentRefundRepository, createProcessedPaymentEventRepository, createTenantSecretRepository } from './repositories.js';
 import { tenants } from './schema.js';
 import { lockWorkspacePaymentMode, readWorkspacePaymentMode } from './workspace-payment-source.js';
@@ -41,6 +41,7 @@ export const createStripeWebhookSourcePort = (db: Db, options: { lockWaitMs?: nu
       const { state, restrictedKey } = await readSource(tx, tenantId, mode);
       return operation({
         state,
+        tenantReaders: createStripeWebhookTenantReaders(tx),
         readRestrictedKey: async (requestedTenantId) => requestedTenantId === tenantId ? restrictedKey : null,
         paymentTransaction: createPaymentTransactionPort(tx),
         paymentRefunds: createPaymentRefundRepository(tx),

@@ -47,7 +47,7 @@ export const applyStripeWebhookDelivery = async (
         }
         let emailsQueued = false;
         await recordStripeWebhookOutcome(tenant, event, outcome, {
-          ...deps, ...tx, dispatchEmail: () => { emailsQueued = true; },
+          ...deps, ...tx, ...tx.tenantReaders, dispatchEmail: () => { emailsQueued = true; },
         });
         return emailsQueued;
       });

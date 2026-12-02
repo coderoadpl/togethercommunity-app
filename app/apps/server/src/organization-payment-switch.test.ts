@@ -1,9 +1,11 @@
+import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
+import { closeDb, createDb } from '#adapters/db/client.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import {
-  coupons, organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, products, productPrices, salesLinks, tenants, tenantSecrets,
+  checkoutSnapshots, coupons, organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, products, productPrices, salesLinks, tenants, tenantSecrets,
 } from '#adapters/db/schema.js';
 import { STRIPE_WEBHOOK_EVENTS } from '#adapters/payment/stripe.js';
 import { createRecordedStripeProvider, signStripeFixture } from '#adapters/payment/stripe-testing.js';
@@ -30,12 +32,17 @@ const sessions = new Map<string, Record<string, string>>();
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let deps: AppDeps;
 
-const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3', restoring: '4', 'refused-checkout': '5', 'free-checkout': '6', 'direct-checkout': '7', 'refused-terms': '8', 'refused-stock': '9' };
+const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3', restoring: '4', 'refused-checkout': '5', 'free-checkout': '6', 'direct-checkout': '7', 'refused-terms': '8', 'refused-stock': '9', 'single-connection-workspace': 'a', 'single-connection-organization': 'b' };
 const productOf = (tenantId: string) => `00000000-0000-4000-8000-00000000000${PRODUCT_NUMBER[tenantId] ?? '9'}`;
+
+const environmentFor = (databaseUrl: string) => envSchema.parse({
+  NODE_ENV: 'test', DATABASE_URL: databaseUrl, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: baseUrl, APP_BASE_DOMAIN: 'localhost',
+  PAYMENT_PROVIDER: 'fake', BETTER_AUTH_SECRET: 'payment-switch-e2e-test-secret-32-characters',
+});
 
 beforeAll(async () => {
   database = await createTestDatabase('together_payment_switch_e2e_test', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
-  deps = createDeps(envSchema.parse({ NODE_ENV: 'test', DATABASE_URL: database.url, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: baseUrl, APP_BASE_DOMAIN: 'localhost', PAYMENT_PROVIDER: 'fake', BETTER_AUTH_SECRET: 'payment-switch-e2e-test-secret-32-characters' }), { db: database.db, clock: { nowIso: () => at } });
+  deps = createDeps(environmentFor(database.url), { db: database.db, clock: { nowIso: () => at } });
   deps.logger = { error: () => undefined, warn: () => undefined };
   deps.devEndpoints = { simulatedPayments: true, exposeMagicLinks: false };
   deps.dispatchEmail = () => undefined;
@@ -179,6 +186,33 @@ describe('switching the payment source end to end', () => {
     const next = await checkout('fresh', 'second-fresh-buyer@example.test');
     expect(await deliver('workspace', 'fresh', next)).toEqual(processed(false));
     expect(await deliver('organization', 'fresh', next)).toEqual(processed(true));
+  });
+
+  it.each(['workspace', 'organization'] as const)('fulfills a %s checkout with a single database connection', async (route) => {
+    const tenantId = `single-connection-${route}`;
+    if (route === 'organization') {
+      expect(await switchSource(tenantId, 'organization')).toMatchObject({ status: 200 });
+    } else {
+      await database.db.insert(tenantSecrets).values([
+        { id: `${tenantId}-key`, tenantId, key: 'stripe.restrictedKey', ...deps.secretCrypto.encrypt(sharedKey), maskedPreview: '', updatedAt: at },
+        { id: `${tenantId}-signing`, tenantId, key: 'stripe.webhookSecret', ...deps.secretCrypto.encrypt(sharedSecret), maskedPreview: '', updatedAt: at },
+      ]);
+    }
+    const event = await checkout(tenantId, 'single-connection-buyer@example.test');
+    await database.db.update(checkoutSnapshots).set({ providerSessionId: null }).where(eq(checkoutSnapshots.tenantId, tenantId));
+    const single = createDb('node-postgres', database.url, { max: 1, connectionTimeoutMillis: 1_000 });
+    try {
+      const singleDeps = createDeps(environmentFor(database.url), { db: single, clock: deps.clock });
+      const outcome = await deliver(route, tenantId, event, {
+        ...singleDeps, payment: deps.payment, logger: deps.logger, dispatchEmail: deps.dispatchEmail,
+        authPort: { ...singleDeps.authPort, ensureUser: deps.authPort.ensureUser, createEnrollmentMagicLink: deps.authPort.createEnrollmentMagicLink },
+      });
+      expect(outcome).toEqual(processed(true));
+      expect(await ordersOf(tenantId)).toEqual([expect.objectContaining({ status: 'paid', amountCents: 4900 })]);
+      expect(await snapshotsOf(tenantId)).toEqual([expect.objectContaining({ providerSessionId: expect.stringMatching(/^cs_switch_/) })]);
+    } finally {
+      await closeDb(single);
+    }
   });
 
   it('lets a workspace without credentials switch immediately after a checkout is refused for missing credentials', async () => {

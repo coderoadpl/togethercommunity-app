@@ -205,6 +205,7 @@ import type {
 import type { ChangeProposalProductFiles, KeyDownloadAttachRepository } from './key-download-ports.js';
 import type { ProductDraftRepository } from './product-draft-ports.js';
 import type { ShipxSenderStore } from './shipx-sender-ports.js';
+import type { CheckoutSnapshotRepository } from './checkout-snapshot-ports.js';
 import type { StockRepository } from './stock-ports.js';
 
 /**
@@ -1314,8 +1315,15 @@ export interface StripeWebhookSourceState {
   observedAt: string;
 }
 
+interface StripeWebhookTenantReaders {
+  tenants: TenantRepository;
+  tenantDomains: TenantDomainRepository;
+  tenantAccess: Pick<TenantAccessReader, 'listStaffForTenant'>;
+}
+
 export interface StripeWebhookSourceTransaction {
   state: StripeWebhookSourceState | null;
+  tenantReaders?: StripeWebhookTenantReaders;
   readRestrictedKey(tenantId: string): Promise<StoredSecretEnvelope | null>;
   paymentTransaction: PaymentTransactionPort;
   paymentRefunds: PaymentRefundRepository;
@@ -2316,6 +2324,15 @@ export interface PaymentTransactionPort {
       orderRefundJobs: OrderRefundJobRepository;
       orderStaffRefunds?: Pick<OrderStaffRefundRepository, 'noteChargeRefunded'>;
       checkoutConsentJobs: CheckoutConsentJobRepository;
+      checkoutSnapshots?: Omit<CheckoutSnapshotRepository, 'markProviderPending'>;
+      webhookReads?: StripeWebhookTenantReaders & {
+        prices: ProductPriceRepository;
+        products: ProductRepository;
+        coupons: CouponRepository;
+        couponCheckoutSessions: CouponCheckoutSessionRepository;
+        priceHistory: ProductPriceHistoryRepository;
+        marketing: { definitions: ConsentDefinitionRepository };
+      };
       consentTransaction: PaymentTransactionPort;
       consents: TermsConsentRepository;
       checkoutConsentCaptures?: CheckoutConsentCaptureRepository;

@@ -1,4 +1,4 @@
-import { context, propagation, SpanStatusCode, trace, type Span } from '@opentelemetry/api';
+import { context, propagation, SpanStatusCode, trace, type Exception, type Span } from '@opentelemetry/api';
 import {
   ATTR_HTTP_ROUTE,
   ATTR_HTTP_REQUEST_METHOD,
@@ -9,6 +9,7 @@ import { matchedRoutes } from 'hono/route';
 
 import type { AppError, Identity, ImpersonationPrincipal } from '#core/domain/index.js';
 import type { ShopKeyAttribution } from '#core/server/index.js';
+import { safeLogMessage } from '#core/server/log-safety.js';
 
 export type ApiKeyAttribution = (ShopKeyAttribution | { match: 'switch_off' | 'mixed_credentials' }) & { tenantId?: string };
 
@@ -33,14 +34,34 @@ export const recordAppError = (error: AppError): void => {
   const span = trace.getActiveSpan();
   if (!span) return;
   span.setAttribute('app.error.code', error.code);
-  span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
+  span.setStatus({ code: SpanStatusCode.ERROR, message: safeLogMessage(error.message) });
+};
+
+const exceptionCode = (error: Error): string | undefined =>
+  'code' in error && error.code ? String(error.code) : undefined;
+
+const traceSafeException = (error: Error): Exception => {
+  if (typeof error.message !== 'string') return error;
+  const message = safeLogMessage(error.message);
+  if (message === error.message) return error;
+  const code = exceptionCode(error);
+  const stack =
+    typeof error.stack === 'string' && error.stack.includes(error.message)
+      ? error.stack.split(error.message).join(message)
+      : undefined;
+  return {
+    name: error.name,
+    message,
+    ...(stack === undefined ? {} : { stack }),
+    ...(code === undefined ? {} : { code }),
+  };
 };
 
 /** Attach an unhandled exception to the active request span. */
 export const recordException = (error: unknown): void => {
   const span = trace.getActiveSpan();
   if (!span) return;
-  span.recordException(error instanceof Error ? error : new Error(String(error)));
+  span.recordException(traceSafeException(error instanceof Error ? error : new Error(String(error))));
   span.setStatus({ code: SpanStatusCode.ERROR });
 };
 

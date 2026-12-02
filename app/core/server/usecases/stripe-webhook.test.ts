@@ -2607,12 +2607,12 @@ describe('fulfillStripeWebhook', () => {
       source: 'organization', organizationId: switchRow.organizationId, latestSwitch: switchRow,
       credentialDigest, observedAt: '1998-07-14T10:59:00.000Z',
     };
-    const cancelSubscription = vi.fn(async () => {
+    const cancelSubscription = vi.fn<PaymentProvider['cancelSubscription']>(async () => {
       const observedAt = '1998-07-14T11:01:00.000Z';
       state = { ...state, observedAt, latestSwitch: switchChanges ? {
         ...switchRow, id: 'switch-later', at: observedAt, change: { ...switchRow.change, sameAccountProof: false },
       } : switchRow };
-      return ok(undefined);
+      return ok({ canceled: true, alreadySettled: false });
     });
     h.deps.payment.cancelSubscription = cancelSubscription;
     const { secretCrypto, tenantSecrets } = createLegacyCheckoutHarness().checkoutDeps;

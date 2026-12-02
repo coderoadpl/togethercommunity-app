@@ -1240,7 +1240,7 @@ it('surfaces the snapshot binding failure and still releases the SPA stock hold 
   const { createCheckoutSession } = await import('./checkout.js');
   await expect(createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, salesLinkId: h.link.id }, h.deps)).rejects.toThrow('Storage unavailable');
   expect(held.release).toHaveBeenCalledOnce();
-  expect(logger.error).toHaveBeenCalledExactlyOnceWith('[checkout] cleanup after a failed checkout failed: Stripe unavailable');
+  expect(logger.error).toHaveBeenCalledExactlyOnceWith('[checkout] Could not expire session=bundle-session');
   expect(held.stock.levels.get(tenant.id, 'physical-1')).toMatchObject({ onHand: 1, reserved: 0 });
 });
 

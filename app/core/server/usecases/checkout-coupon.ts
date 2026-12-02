@@ -1,4 +1,4 @@
-import { err, ok, validation, type AppError, type Coupon, type CouponCheckoutBreakdown } from '#core/domain/index.js';
+import { err, ok, validation, type AppError, type Coupon, type CouponCheckoutBreakdown, type Result } from '#core/domain/index.js';
 import type { Clock, CouponCheckoutSessionRepository, CouponRedemptionRepository, CouponRepository, IdGenerator, PaymentProvider, ProductPriceHistoryRepository } from '../ports.js';
 import { selectionLineQuantity, type CheckoutSelection } from './checkout-selection.js';
 import { evaluateCouponForCheckout, requireCouponEmail } from './coupon-checkout.js';

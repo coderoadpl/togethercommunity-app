@@ -1,11 +1,10 @@
-import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { closeDb, createDb } from '#adapters/db/client.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import {
-  checkoutSnapshots, coupons, organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, processedPaymentEvents, products, productPrices, salesLinks, tenants, tenantSecrets,
+  coupons, organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, products, productPrices, salesLinks, tenants, tenantSecrets,
 } from '#adapters/db/schema.js';
 import { STRIPE_WEBHOOK_EVENTS } from '#adapters/payment/stripe.js';
 import { createRecordedStripeProvider, signStripeFixture } from '#adapters/payment/stripe-testing.js';
@@ -110,13 +109,13 @@ const switchSource = async (tenantId: string, source: 'organization' | 'workspac
   });
   return { status: response.status, body: await response.json() };
 };
-const requestCheckout = (tenantId: string, email: string) => buildApp(deps).request(`${baseUrl}${API_PATHS.checkoutSession}`, {
+const requestCheckout = (tenantId: string, email: string, appDeps = deps) => buildApp(appDeps).request(`${baseUrl}${API_PATHS.checkoutSession}`, {
   method: 'POST', headers: { [TENANT_HEADER]: tenantId, 'content-type': 'application/json' },
   body: JSON.stringify({ productId: productOf(tenantId), email, language: 'en' }),
 });
-const checkout = async (tenantId: string, email: string) => {
+const checkout = async (tenantId: string, email: string, appDeps = deps) => {
   const before = sessions.size;
-  const response = await requestCheckout(tenantId, email);
+  const response = await requestCheckout(tenantId, email, appDeps);
   expect(response.status).toBe(200);
   expect(sessions.size).toBe(before + 1);
   const id = [...sessions.keys()].at(-1) ?? '';
@@ -124,6 +123,15 @@ const checkout = async (tenantId: string, email: string) => {
     data: { object: { id, metadata: sessions.get(id), customer: `cus_${id}`, customer_email: email,
       payment_status: 'paid', payment_intent: `pi_${id}`, amount_total: 4900, currency: 'pln' } } });
 };
+const checkoutSnapshotRepository = () => {
+  const repository = deps.checkoutSnapshots;
+  if (repository === undefined) throw new Error('Missing checkout snapshots fixture');
+  return repository;
+};
+const checkoutWithoutAttachedSession = (tenantId: string, email: string) => checkout(tenantId, email, {
+  ...deps,
+  checkoutSnapshots: { ...checkoutSnapshotRepository(), attachProviderSession: async () => undefined },
+});
 const storedSecret = async (tenantId: string): Promise<string> => {
   const stored = await deps.tenantSecrets.findByKey(tenantId, 'stripe.webhookSecret');
   const decrypted = stored === null ? null : deps.secretCrypto.decrypt(stored);
@@ -201,8 +209,7 @@ describe('switching the payment source end to end', () => {
     } else {
       await configureWorkspaceWebhook(tenantId);
     }
-    const event = await checkout(tenantId, 'single-connection-buyer@example.test');
-    await database.db.update(checkoutSnapshots).set({ providerSessionId: null }).where(eq(checkoutSnapshots.tenantId, tenantId));
+    const event = await checkoutWithoutAttachedSession(tenantId, 'single-connection-buyer@example.test');
     const single = createDb('node-postgres', database.url, { max: 1, connectionTimeoutMillis: 1_000 });
     try {
       const singleDeps = createDeps(environmentFor(database.url), { db: single, clock: deps.clock });
@@ -221,15 +228,20 @@ describe('switching the payment source end to end', () => {
   it('rolls back a checkout application and asks for another delivery if the claim is no longer held', async () => {
     const tenantId = 'lease-lost';
     await configureWorkspaceWebhook(tenantId);
-    const event = await checkout(tenantId, 'lease-buyer@example.test');
-    await database.db.update(checkoutSnapshots).set({ providerSessionId: null }).where(eq(checkoutSnapshots.tenantId, tenantId));
+    const event = await checkoutWithoutAttachedSession(tenantId, 'lease-buyer@example.test');
+    const reclaimedAt = '2026-11-25T12:06:00.000Z';
+    const claimsOfTenant = () => database.db.query.processedPaymentEvents.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
     let guards = 0;
     const stripeWebhookSource: AppDeps['stripeWebhookSource'] = {
       ...deps.stripeWebhookSource,
       run: async (id, mode, operation) => {
         const result = await deps.stripeWebhookSource.run(id, mode, operation);
         if (++guards === 1) {
-          await database.db.update(processedPaymentEvents).set({ workerId: 'other-worker' }).where(eq(processedPaymentEvents.tenantId, tenantId));
+          const [eventClaim] = await claimsOfTenant();
+          if (eventClaim === undefined) throw new Error('Missing event claim fixture');
+          expect(await deps.processedPaymentEvents.claim(tenantId, eventClaim, {
+            workerId: 'other-worker', now: reclaimedAt, leaseExpiresAt: reclaimedAt,
+          })).toBe('claimed');
         }
         return result;
       },
@@ -237,10 +249,8 @@ describe('switching the payment source end to end', () => {
     expect(await deliver('workspace', tenantId, event, { ...deps, stripeWebhookSource })).toMatchObject({ status: 500, body: { ok: false, error: { code: 'internal' } } });
     expect(await ordersOf(tenantId)).toEqual([]);
     expect(await snapshotsOf(tenantId)).toEqual([expect.objectContaining({ providerSessionId: null })]);
-    expect(await database.db.query.processedPaymentEvents.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) }))
-      .toEqual([expect.objectContaining({ status: 'processing', workerId: 'other-worker' })]);
-    await database.db.update(processedPaymentEvents).set({ leaseExpiresAt: at }).where(eq(processedPaymentEvents.tenantId, tenantId));
-    expect(await deliver('workspace', tenantId, event)).toEqual(processed(true));
+    expect(await claimsOfTenant()).toEqual([expect.objectContaining({ status: 'processing', workerId: 'other-worker' })]);
+    expect(await deliver('workspace', tenantId, event, { ...deps, clock: { nowIso: () => reclaimedAt } })).toEqual(processed(true));
     expect(await ordersOf(tenantId)).toHaveLength(1);
   });
 
@@ -262,10 +272,13 @@ describe('switching the payment source end to end', () => {
     const tenant = await deps.tenants.findById(tenantId);
     if (tenant === null) throw new Error('Missing checkout workspace fixture');
     const productId = productOf(tenantId);
-    const input = { productId, email: 'buyer@example.test' };
+    const noStock = tenantId === 'refused-stock';
+    const input = { productId, email: 'buyer@example.test', ...(noStock ? {} : { couponCode: 'TERMS' }) };
+    if (!noStock) {
+      await database.db.insert(coupons).values({ id: 'coupon-terms', tenantId, code: 'TERMS', kind: 'percent', value: 10, scope: { kind: 'all' }, appliesTo: 'both', createdAt: at });
+    }
     const selection = await validateCheckoutSelection(tenantId, input, deps);
     if (!selection.ok) throw new Error('Checkout selection failed');
-    const noStock = tenantId === 'refused-stock';
     if (noStock) {
       expect(await deps.stock.enableTracking(tenantId, {
         productId, onHand: 0, lowStockThreshold: null, actorUserId: 'org-owner', now: at,
@@ -275,10 +288,14 @@ describe('switching the payment source end to end', () => {
       termsUrl: 'https://example.test/terms', privacyUrl: 'https://example.test/privacy', termsAcceptanceMessage: 'x'.repeat(1201),
     };
     const callCount = calls.length;
-    const response = await startCheckoutSession(tenant, baseUrl, input, selection.value, { ...deps, tenantSecrets: configuredCheckoutSecrets() }, undefined, undefined, terms);
+    const ensureCouponPromotion = vi.fn(async () => ok({ stripeCouponId: 'coupon_fixture', stripePromotionCodeId: 'promo_fixture' }));
+    const response = await startCheckoutSession(tenant, baseUrl, input, selection.value, {
+      ...deps, tenantSecrets: configuredCheckoutSecrets(), payment: { ...deps.payment, ensureCouponPromotion },
+    }, undefined, undefined, terms);
     expect(response).toMatchObject({ ok: false, error: noStock ? { code: 'sold_out' }
       : { code: 'validation', message: 'Checkout terms acceptance text exceeds 1200 characters' } });
     expect(calls).toHaveLength(callCount);
+    expect(ensureCouponPromotion).not.toHaveBeenCalled();
     expect(await snapshotsOf(tenantId)).toEqual([expect.objectContaining({ providerSessionId: null, mode: null, createdAt: at })]);
     expect(await switchSource(tenantId, 'organization')).toMatchObject({ status: 200, body: { ok: true, data: { changed: true } } });
   });
@@ -319,6 +336,7 @@ describe('switching the payment source end to end', () => {
     const tenant = await deps.tenants.findById(tenantId);
     if (tenant === null) throw new Error('Missing direct checkout workspace');
     await database.db.insert(coupons).values({ id: 'coupon-direct', tenantId, code: 'DIRECT', kind: 'percent', value: 10, scope: { kind: 'all' }, appliesTo: 'both', createdAt: at });
+    const snapshots = checkoutSnapshotRepository();
     const stages: string[] = [];
     let pendingSnapshotId: string | undefined;
     const sessionId = 'cs_direct_coupon';
@@ -326,8 +344,8 @@ describe('switching the payment source end to end', () => {
       slug: 'guide', couponCode: 'DIRECT', termsAcceptanceMessage: () => 'I accept the terms.', couponDisclosureMessage: () => 'Coupon applied.',
     }, {
       ...deps, tenantSecrets: configuredCheckoutSecrets(),
-      checkoutSnapshots: { ...deps.checkoutSnapshots, create: async (id, snapshot) => {
-        await deps.checkoutSnapshots.create(id, snapshot);
+      checkoutSnapshots: { ...snapshots, create: async (id, snapshot) => {
+        await snapshots.create(id, snapshot);
         stages.push('snapshot');
         pendingSnapshotId = snapshot.id;
       } },
@@ -335,7 +353,7 @@ describe('switching the payment source end to end', () => {
         ...deps.payment,
         ensureCouponPromotion: async () => {
           stages.push('promotion');
-          expect(await deps.checkoutSnapshots.findById(tenantId, pendingSnapshotId ?? '')).toMatchObject({ mode: 'live', providerSessionId: null });
+          expect(await snapshots.findById(tenantId, pendingSnapshotId ?? '')).toMatchObject({ mode: 'live', providerSessionId: null });
           return ok({ stripeCouponId: 'coupon_fixture', stripePromotionCodeId: 'promo_fixture' });
         },
         createCheckoutSession: async (input) => {

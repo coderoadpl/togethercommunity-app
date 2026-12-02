@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { ok, err, validation } from '#core/domain/index.js';
@@ -130,6 +130,61 @@ describe('KSeF invoice numbering', () => {
     expect(await db.select().from(ksefNumberSequences).where(eq(ksefNumberSequences.invoiceType, 'VAT_TEST')))
       .toMatchObject([{ nextValue: 2 }]);
     expect(await db.select().from(ksefNumberSequences).where(eq(ksefNumberSequences.invoiceType, 'VAT'))).toEqual(liveBefore);
+  });
+
+  it('advances only the sequence of the allocating tenant', async () => {
+    await db.insert(tenants).values({ id: 'tenant-ksef-other', slug: 'ksef-other', name: 'KSeF other', createdAt: now });
+    await db.insert(members).values({
+      id: 'member-ksef-other',
+      tenantId: 'tenant-ksef-other',
+      userId: 'user-ksef-other',
+      email: 'other-buyer@example.com',
+      createdAt: now,
+    });
+    await db.insert(products).values({
+      id: 'product-ksef-other',
+      tenantId: 'tenant-ksef-other',
+      type: 'course',
+      slug: 'course',
+      title: 'Course',
+      description: '',
+      priceCents: 7900,
+      currency: 'PLN',
+      createdAt: now,
+    });
+    const paidOrder = {
+      kind: 'one_time' as const,
+      status: 'paid' as const,
+      amountCents: 7900,
+      currency: 'PLN',
+      provider: 'simulated' as const,
+      createdAt: now,
+    };
+    await db.insert(orders).values([
+      { ...paidOrder, id: 'order-ksef-other', tenantId: 'tenant-ksef-other', memberId: 'member-ksef-other', productId: 'product-ksef-other' },
+      { ...paidOrder, id: 'order-ksef-isolation', tenantId: 'tenant-ksef', memberId: 'member-ksef', productId: 'product-ksef' },
+    ]);
+    const repository = createKsefNumberRepository(db);
+    const input = { invoiceType: 'VAT', environment: 'production', year: 2026, allocatedAt: now } as const;
+    const vatSequenceOf = async (tenantId: string) => db
+      .select()
+      .from(ksefNumberSequences)
+      .where(and(
+        eq(ksefNumberSequences.tenantId, tenantId),
+        eq(ksefNumberSequences.invoiceType, 'VAT'),
+        eq(ksefNumberSequences.year, 2026),
+      ));
+
+    const firstBefore = await vatSequenceOf('tenant-ksef');
+    expect(await repository.allocate('tenant-ksef-other', { ...input, orderId: 'order-ksef-other' }))
+      .toEqual(ok({ p2: 'FV/2026/000001', sequence: 1 }));
+    expect(await vatSequenceOf('tenant-ksef')).toEqual(firstBefore);
+
+    const otherBefore = await vatSequenceOf('tenant-ksef-other');
+    expect(otherBefore).toMatchObject([{ nextValue: 2 }]);
+    expect(await repository.allocate('tenant-ksef', { ...input, orderId: 'order-ksef-isolation' })).toMatchObject({ ok: true });
+    expect(await vatSequenceOf('tenant-ksef-other')).toEqual(otherBefore);
+    expect(await vatSequenceOf('tenant-ksef')).toMatchObject([{ nextValue: (firstBefore[0]?.nextValue ?? 1) + 1 }]);
   });
 });
 

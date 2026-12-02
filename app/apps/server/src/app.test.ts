@@ -6205,7 +6205,7 @@ describe('new route authorization', () => {
     const base = deps();
     const response = await scopedApp('member', {
       overrides: {
-        emailOutbox: { ...base.emailOutbox, enqueue: async () => err(internal('Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)')) },
+        emailOutbox: { ...base.emailOutbox, enqueue: async () => err(internal('Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)\nparams: member@example.org')) },
         logger: { error: (message) => errors.push(message), warn: () => undefined },
       },
     }).request(API_PATHS.supportMessage, {

@@ -752,7 +752,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       }
     },
     retrieveStripeSubscription: async (tenantId, subscriptionId) => {
-      const client = await clientFor(tenantId);
+      const client = await clientFor(tenantId, 'live', config.workspaceResolver);
       if (!client.ok) return client;
       let raw: unknown;
       try {
@@ -783,7 +783,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       }));
     },
     listStripeSubscriptions: async (tenantId, input) => {
-      const client = await clientFor(tenantId);
+      const client = await clientFor(tenantId, 'live', config.workspaceResolver);
       if (!client.ok) return client;
       try {
         const page = await client.value.subscriptions.list({

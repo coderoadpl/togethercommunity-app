@@ -1189,7 +1189,7 @@ it.each([true, false])('preserves the signed event livemode=%s', async (livemode
     .toMatchObject({ ok: true, value: { livemode } });
 });
 
-it('reads adoption state using the tenant key without mutating Stripe', async () => {
+it('reads adoption state using the workspace key without mutating Stripe', async () => {
   const requests: Request[] = [];
   const resolved: string[] = [];
   const httpClient = Stripe.createFetchHttpClient(async (input: string | URL | Request, init?: RequestInit) => {
@@ -1199,15 +1199,18 @@ it('reads adoption state using the tenant key without mutating Stripe', async ()
       items: { data: [{ current_period_end: 904608000, price: { id: 'price_existing', unit_amount: 3500,
         currency: 'eur', recurring: { interval: 'week', interval_count: 2 } } }] } });
   });
-  const adoptionProvider = createStripePaymentProvider(withWorkspaceOnlyResolver({
-    resolver: { resolve: async (tenantId) => { resolved.push(tenantId); return ok('rk_live_tenant'); } },
-    clientFactory: (key) => new Stripe(key, { httpClient, maxNetworkRetries: 0 }),
-  }));
+  const clientFactory = vi.fn((key: string) => new Stripe(key, { httpClient, maxNetworkRetries: 0 }));
+  const adoptionProvider = createStripePaymentProvider({
+    resolver: { resolve: async () => ok('rk_live_organization') },
+    workspaceResolver: { scope: 'workspace', resolve: async (tenantId) => { resolved.push(tenantId); return ok('rk_live_tenant'); } },
+    clientFactory,
+  });
   const result = await adoptionProvider.retrieveStripeSubscription?.('tenant-1', 'sub_existing');
   expect(result).toMatchObject({ ok: true, value: { id: 'sub_existing', status: 'past_due', cancelAtPeriodEnd: true,
     customerId: 'cus_existing', metadataTenantId: null,
     price: { id: 'price_existing', amountCents: 3500, currency: 'EUR', interval: 'week', intervalCount: 2 } } });
   expect(resolved).toEqual(['tenant-1']);
+  expect(clientFactory).toHaveBeenCalledExactlyOnceWith('rk_live_tenant');
   expect(requests.map((request) => request.method)).toEqual(['GET']);
   expect(requests[0]?.headers.get('authorization')).toBe('Bearer rk_live_tenant');
   expect(requests[0]?.url).toContain('/v1/subscriptions/sub_existing');
@@ -1238,14 +1241,17 @@ it('lists subscriptions with their customer and metadata tenant and the raw page
         items: { object: 'list', data: [] } },
     ] });
   });
-  const listingProvider = createStripePaymentProvider(withWorkspaceOnlyResolver({
-    resolver: { resolve: async () => ok('rk_live_tenant') },
-    clientFactory: (key) => new Stripe(key, { httpClient, maxNetworkRetries: 0 }),
-  }));
+  const clientFactory = vi.fn((key: string) => new Stripe(key, { httpClient, maxNetworkRetries: 0 }));
+  const listingProvider = createStripePaymentProvider({
+    resolver: { resolve: async () => ok('rk_live_organization') },
+    workspaceResolver: { scope: 'workspace', resolve: async () => ok('rk_live_tenant') },
+    clientFactory,
+  });
   expect(await listingProvider.listStripeSubscriptions?.('tenant-1', { startingAfter: 'sub_previous' })).toEqual(ok({ subscriptions: [
     { id: 'sub_owned', status: 'active', providerPriceId: 'price_owned', customerId: 'cus_owned', metadataTenantId: 'tenant-1' },
     { id: 'sub_legacy', status: 'past_due', providerPriceId: null, customerId: 'cus_legacy', metadataTenantId: null },
   ], nextCursor: 'sub_legacy' }));
+  expect(clientFactory).toHaveBeenCalledExactlyOnceWith('rk_live_tenant');
   expect(requests.map((request) => request.method)).toEqual(['GET']);
   expect(requests[0]?.url).toContain('starting_after=sub_previous');
 });

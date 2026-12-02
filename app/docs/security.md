@@ -1291,10 +1291,12 @@ active optional marketing consent definitions can collect signups. The
 oversized signup requests return 413. Names are limited to 120 characters.
 Addresses are normalized and never included in route logs or error details.
 When the sign-up step returns a server failure, a JSON post gets the generic
-`internal` error and an HTML post gets the form page with its generic alert;
-the cause, without query parameters, goes only to the server log, with the
-workspace id and the form slug. Other server errors reach the shared error
-handler and answer the generic `internal` error.
+`internal` error and an HTML post gets the form page with its generic alert
+while the form is still active (otherwise the unavailable page). The cause goes
+only to the server log, on one line with the workspace id and the form slug;
+query parameters, email addresses, link parameters and control characters are
+removed from it first. Other server errors reach the shared error handler and
+answer the generic `internal` error.
 
 The shared public rate-limit repository enforces separate signup buckets:
 `PUBLIC_RATE_LIMIT_SIGNUPS_PER_IP_PER_MINUTE` defaults to 10 in production,

@@ -3820,7 +3820,7 @@ describe('public rate limiting', () => {
 });
 
 describe('public sign-up server failure', () => {
-  const failingSignup = async () => {
+  const failingSignup = async (cause = 'Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)\nparams: reader@example.org') => {
     const errors: string[] = [];
     const configured = deps({ logger: { error: (message) => errors.push(message), warn: () => undefined } });
     const consentVersion = { id: 'newsletter-v1', tenantId: acme.id, definitionId: 'newsletter', version: 1, label: 'the monthly newsletter', documentVersionRef: { mode: 'url', url: 'https://studio.example.org/privacy' }, createdAt: '2026-07-01T00:00:00.000Z', createdBy: null } as const;
@@ -3840,7 +3840,7 @@ describe('public sign-up server failure', () => {
     configured.marketingSignup = {
       dispatchEmail: () => undefined,
       forms,
-      transaction: { run: async () => err(internal('Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)\nparams: reader@example.org')) },
+      transaction: { run: async () => err(internal(cause)) },
       clock: { nowIso: () => '2026-07-01T00:00:00.000Z' },
       ids: { nextId: () => 'id-1' },
       tokens: { nextToken: () => 'token-1' },
@@ -3884,6 +3884,19 @@ describe('public sign-up server failure', () => {
     expect(html).not.toContain('email_outbox');
     expect(html).not.toContain('enqueue');
     expect(errors).toEqual([loggedCause]);
+  });
+
+  it('logs a sign-up failure cause on one line without addresses or link parameters', async () => {
+    const { app, errors } = await failingSignup('Could not enqueue email for reader@example.org\r\nfrom https://studio.example.org/join?ref=reader@example.org&token=abc#form\nparams: reader@example.org');
+
+    const response = await app.request('/api/public/marketing/forms/newsletter/submit?lang=en', {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', 'content-type': 'application/json' },
+      body: JSON.stringify(submission),
+    });
+
+    expect(response.status).toBe(500);
+    expect(errors).toEqual([`[signup] tenant=${acme.id} form=newsletter error=internal:Could not enqueue email for [email] from https://studio.example.org/join`]);
   });
 });
 

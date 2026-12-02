@@ -31,7 +31,7 @@ const sessions = new Map<string, Record<string, string>>();
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let deps: AppDeps;
 
-const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3', restoring: '4', 'refused-checkout': '5', 'free-checkout': '6', 'direct-checkout': '7', 'refused-terms': '8', 'refused-stock': '9', 'single-connection-workspace': 'a', 'single-connection-organization': 'b', 'lease-lost': 'c' };
+const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3', restoring: '4', 'refused-checkout': '5', 'free-checkout': '6', 'direct-checkout': '7', 'refused-terms': '8', 'refused-stock': '9', 'single-connection-workspace': 'a', 'single-connection-organization': 'b', 'lease-lost': 'c', 'refused-coupon-stock': 'd' };
 const productOf = (tenantId: string) => `00000000-0000-4000-8000-00000000000${PRODUCT_NUMBER[tenantId] ?? '9'}`;
 
 const environmentFor = (databaseUrl: string) => envSchema.parse({
@@ -298,6 +298,37 @@ describe('switching the payment source end to end', () => {
     expect(ensureCouponPromotion).not.toHaveBeenCalled();
     expect(await snapshotsOf(tenantId)).toEqual([expect.objectContaining({ providerSessionId: null, mode: null, createdAt: at })]);
     expect(await switchSource(tenantId, 'organization')).toMatchObject({ status: 200, body: { ok: true, data: { changed: true } } });
+  });
+
+  it('retains the provider promotion of a stock-refused paid coupon checkout and blocks a fresh switch', async () => {
+    const tenantId = 'refused-coupon-stock';
+    const tenant = await deps.tenants.findById(tenantId);
+    if (tenant === null) throw new Error('Missing checkout workspace fixture');
+    const productId = productOf(tenantId);
+    const input = { productId, email: 'buyer@example.test', couponCode: 'SAVE' };
+    await database.db.insert(coupons).values({ id: 'coupon-stock', tenantId, code: 'SAVE', kind: 'percent', value: 10,
+      scope: { kind: 'all' }, appliesTo: 'both', createdAt: at });
+    const selection = await validateCheckoutSelection(tenantId, input, deps);
+    if (!selection.ok) throw new Error('Checkout selection failed');
+    const providerIds = { stripeCouponId: 'coupon_stock', stripePromotionCodeId: 'promo_stock' };
+    const ensureCouponPromotion = vi.fn(async () => {
+      expect(await deps.stock.enableTracking(tenantId, {
+        productId, onHand: 0, lowStockThreshold: null, actorUserId: 'org-owner', now: at,
+      })).toMatchObject({ ok: true });
+      return ok(providerIds);
+    });
+    const createCheckoutSession = vi.fn(deps.payment.createCheckoutSession);
+    expect(await startCheckoutSession(tenant, baseUrl, input, selection.value, {
+      ...deps, tenantSecrets: configuredCheckoutSecrets(), payment: { ...deps.payment, ensureCouponPromotion, createCheckoutSession },
+    })).toMatchObject({ ok: false, error: { code: 'sold_out' } });
+    expect(ensureCouponPromotion).toHaveBeenCalledOnce();
+    expect(createCheckoutSession).not.toHaveBeenCalled();
+    expect(await database.db.query.coupons.findFirst({ where: (row, { eq }) => eq(row.tenantId, tenantId) })).toMatchObject(providerIds);
+    expect(await snapshotsOf(tenantId)).toEqual([expect.objectContaining({ providerSessionId: null, mode: 'live', createdAt: at })]);
+    expect(await database.db.query.couponCheckoutSessions.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) }))
+      .toEqual([expect.objectContaining({ providerSessionId: null })]);
+    expect(await switchSource(tenantId, 'organization', '2026-11-25T13:01:00.000Z')).toMatchObject({ status: 409, body: { ok: false,
+      error: { code: 'conflict', details: { reason: 'provider_objects_present' } } } });
   });
 
   it('blocks a fresh payment source switch while direct checkout is waiting for its provider session', async () => {

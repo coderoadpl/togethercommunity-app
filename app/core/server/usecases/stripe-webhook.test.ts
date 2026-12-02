@@ -2594,7 +2594,7 @@ describe('fulfillStripeWebhook', () => {
     ]);
   });
 
-  it.each(['credential change', 'claim takeover'] as const)('settles an admitted provider cancellation according to its claim after a %s', async (scenario) => {
+  it.each(['grace expiry', 'credential change', 'claim takeover'] as const)('settles an admitted provider cancellation according to its claim after %s', async (scenario) => {
     const h = await subscribedHarness();
     await fulfillStripeWebhook(tenantA, invoiceEvent({
       id: 'evt-renew-before-grace', type: 'invoice.paid', invoiceId: 'in-renew-before-grace', subscriptionId: 'sub-1',
@@ -2615,9 +2615,10 @@ describe('fulfillStripeWebhook', () => {
     const cancelSubscription = vi.fn<PaymentProvider['cancelSubscription']>(async () => {
       const observedAt = '1998-07-14T11:01:00.000Z';
       h.setNow(observedAt);
-      state = { ...state, observedAt, credentialDigest: 'b'.repeat(64), latestSwitch: {
-        ...switchRow, id: 'switch-later', at: '1998-07-14T11:00:00.000Z',
-      } };
+      state = scenario === 'grace expiry' ? { ...state, observedAt } : {
+        ...state, observedAt, credentialDigest: 'b'.repeat(64),
+        latestSwitch: { ...switchRow, id: 'switch-later', at: '1998-07-14T11:00:00.000Z' },
+      };
       if (scenario === 'claim takeover') finalize.mockRejectedValueOnce(new Error('Payment event claim is no longer held'));
       return ok({ canceled: true, alreadySettled: false });
     });
@@ -2632,9 +2633,8 @@ describe('fulfillStripeWebhook', () => {
     const read = vi.fn(async () => state);
     const stripeWebhookSource = createStripeWebhookSourceFake(() => deps, read);
     stripeWebhookSource.inspect = async (tenantId, mode, decide) => decide({ state: await stripeWebhookSource.read(tenantId, mode), restrictedKey: envelope });
-    const outcome = await applyStripeWebhookDelivery(tenantA, event, {
-      endpoint: { kind: 'workspace' }, mode: 'live', secretCrypto, stripeWebhookSource,
-    }, deps);
+    const admission: StripeWebhookAdmission = { endpoint: { kind: 'workspace' }, mode: 'live', secretCrypto, stripeWebhookSource };
+    const outcome = await applyStripeWebhookDelivery(tenantA, event, admission, deps);
     if (scenario === 'claim takeover') {
       expect(outcome).toMatchObject({ ok: false, error: { code: 'internal' } });
       expect(h.subscriptions.get(h.subscription.id)?.status).toBe('active');
@@ -2651,6 +2651,13 @@ describe('fulfillStripeWebhook', () => {
     expect(read).toHaveBeenCalledOnce();
     expect(record).not.toHaveBeenCalled();
     expect(h.errors.join(' ')).not.toContain('inherited-source');
+    if (scenario === 'grace expiry') {
+      expect(await applyStripeWebhookDelivery(tenantA, { ...event, id: 'evt-refund-after-grace' }, admission, deps))
+        .toEqual(ok({ received: true, processed: false }));
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(cancelSubscription).toHaveBeenCalledOnce();
+      expect(h.errors).toEqual([`[stripe-webhook] inherited-source tenant=${tenantA.id} mode=live`]);
+    }
   });
 
   it('keeps local recurring access intact when Stripe cancellation fails', async () => {

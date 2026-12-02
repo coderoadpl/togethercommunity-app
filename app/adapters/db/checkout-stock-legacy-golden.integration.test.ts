@@ -169,7 +169,7 @@ describe('legacy checkout stock on Postgres', () => {
       snapshots: [
         {
           attribution: null,
-          mode: null,
+          mode: 'live',
           providerSessionId: 'cs_live_golden1',
           id: 'checkout-id-1',
           tenantId: 'tenant-a',
@@ -330,7 +330,7 @@ describe('legacy checkout stock on Postgres', () => {
       snapshots: [
         {
           attribution: null,
-          mode: null,
+          mode: 'live',
           providerSessionId: 'cs_live_golden1',
           id: 'checkout-id-1',
           tenantId: 'tenant-a',

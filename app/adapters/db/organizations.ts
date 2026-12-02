@@ -26,7 +26,7 @@ import type {
 import { user } from './auth-schema.js';
 import type { Db } from './client.js';
 import { tenantAdmins, tenantAuditEvents, tenantConfigSources, tenants } from './app-schema.js';
-import { organizationAuditEvents, organizationMembers, organizationSecrets, organizations } from './organization-schema.js';
+import { organizationAuditEvents, organizationMembers, organizationSecrets, organizationStripeEndpoints, organizations } from './organization-schema.js';
 
 type OrganizationRow = typeof organizations.$inferSelect;
 
@@ -154,6 +154,13 @@ export const createOrganizationSecretRepository = (db: Db): OrganizationSecretRe
   }),
   delete: async (organizationId, { key, group, audit }) => db.transaction(async (tx) => {
     if ((await lockOrganization(tx, organizationId))?.status === 'suspended') return organizationSuspended;
+    if (key === 'stripe.restrictedKey' || key === 'stripe.testRestrictedKey') {
+      const [endpoint] = await tx.select({ mode: organizationStripeEndpoints.mode }).from(organizationStripeEndpoints).where(and(
+        eq(organizationStripeEndpoints.organizationId, organizationId),
+        eq(organizationStripeEndpoints.mode, key === 'stripe.restrictedKey' ? 'live' : 'test'),
+      ));
+      if (endpoint !== undefined) return { status: 'stripe_endpoint_configured' } as const;
+    }
     const rows = await tx.select().from(organizationSecrets).where(secretRow(organizationId, key)).for('update');
     const current = rows[0];
     if (current === undefined) return { status: 'not_found' } as const;

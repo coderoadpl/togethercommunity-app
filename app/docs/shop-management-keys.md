@@ -742,9 +742,9 @@ its one JSON envelope.
   and parses their scopes with a closed list, so it fails on such a key: its
   key authentication, the workspace's key list and revocation fail on that
   row;
-- `6befddc8` and the later releases that predate `a4a2e295`, the release
-  before the course shells, do not know `shop:courses:read`; they read a scope they do
-  not know, keep it as stored and grant nothing for it;
+- `6befddc8` and the later releases that predate `a4a2e295` do not know
+  `shop:courses:read`; they read a scope they do not know, keep it as stored
+  and grant nothing for it;
 - `a4a2e295` and the later releases, this one included, grant
   `course:catalog:read` for `shop:courses:read`.
 
@@ -754,8 +754,8 @@ with `shop:courses:read` exists, no release before `6befddc8`, such as a
 production release deployed before the promotion that carries `6befddc8`, may
 be a rollback target. This release adds `shop:courses:write`, which meets the
 same ranges: a release from `0159` on that predates `6befddc8` fails on a key
-that holds it, releases from `6befddc8` up to `a4a2e295` keep it as stored and
-grant nothing for it, and this release grants `proposal:submit:courses` for it
+that holds it, releases from `6befddc8` that predate course proposals keep it as
+stored and grant nothing for it, and this release grants `proposal:submit:courses` for it
 on a propose-mode key. Once a key with `shop:courses:write` exists, no release
 before `6befddc8` may be a rollback target either. See [Rollback](#rollback).
 
@@ -2461,10 +2461,11 @@ step and group approval, over proposals this release stored
 ([Rolling back](change-proposals.md#rolling-back) lists what it copies and
 the query that counts the pending reach proposals).
 
-A retreat from the course shells to `a4a2e295`, the release before them, which holds
-the readers of [Unknown scopes](#unknown-scopes), the sender proposal, the
-atomic course writes and the course structure reads, needs no data step. Migration
-`0182_shop_courses_write_scope` replaces the check
+For the course proposal changes, a retreat to build `a4a2e295`
+needs no data step. That build holds the readers of
+[Unknown scopes](#unknown-scopes), the sender proposal, the atomic course
+writes and the course structure reads. Migration
+`0183_shop_courses_write_scope` replaces the check
 `shop_management_keys_scopes_check` with one whose list also holds
 `shop:courses:write`, adds `shop_management_keys_direct_courses_write_check`
 (a direct-mode row may not hold that scope), replaces

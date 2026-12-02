@@ -157,10 +157,11 @@ The owner adds `promotion-guard` to the `main` ruleset as a required check.
 
 ## Required checks
 
-The `staging` and `main` rulesets require one CI check, `dispatch-ci`, plus
-three checks that report from their own workflows. What CI runs and what blocks
-a merge is decided in the repository by `app/ci/dispatch-ci.manifest.json`, so
-adding, removing or relaxing a CI job never needs a ruleset edit.
+After the [transition from per-job checks](#transition-from-per-job-checks),
+the `staging` and `main` rulesets will require one CI check, `dispatch-ci`, plus
+their separate workflow checks. What CI runs and what blocks a merge is decided
+in the repository by `app/ci/dispatch-ci.manifest.json`, so adding, removing or
+relaxing a CI job never needs a ruleset edit.
 
 ### Manifest, plan and gate
 
@@ -231,31 +232,43 @@ continues with anonymous pulls.
 The jobs that need a database (`check`, `smoke`, `e2e`, `telemetry-mongodb`)
 declare no `services:`; they start Postgres or MongoDB with the composite action
 `.github/actions/service-container`, which starts the image on the same
-`localhost` port and waits for its health check. The Actions cache is keyed by
-its generation, runner platform and pinned reference. The script reuses an
-accepted ID already in Docker. Otherwise it lists archive members before loading:
-paths must be valid, one `manifest.json` must describe one untagged image, and
-an optional `index.json` must contain no image names. After loading, Docker must
-find an accepted ID: the pinned digest or an ID listed for the reference and
-runner architecture in `app/ci/service-images.json`. When changing a reference
-digest, add its platform manifest and image config digests there.
+`localhost` port and waits for its health check. Service image keys
+(`service-image-v3-…`) include runner OS and architecture, the Docker storage
+driver and the pinned reference. Job image keys (`job-images-v2-…`) include
+runner OS and architecture, the same driver, the job name and a hash of its
+ordered image list from `app/ci/job-images.json`. The driver lookup has a
+20-second deadline and leaves the driver empty on failure. To retire an entry,
+raise the affected generation in both its restore and save keys in
+`.github/actions/service-container/action.yml`. Each family has its own generation.
+A successful save writes to the run's own cache scope; a pull request looks in
+its scope before its base branch's.
 
-An unusable entry, including an exact hit with no archive, warns and falls back
-to a pinned pull. The pull path logs the reported ID when metadata is usable.
-If verification fails, the script warns and runs the pinned reference. It saves
-only on a miss, by verified ID, and checks the new archive before upload.
-To retire an entry, raise the generation for the affected pair of restore
-and save keys in `.github/actions/service-container/action.yml`. The service
-image keys (`service-image-v2-…`) and job image keys (`job-images-v1-…`)
-have independent generations.
-Service image restore, start and save, and job image planning, restore,
-loading and save all run within the calling step's six-minute limit. Job
-image planning has its own 20-second limit and loading has a two-minute
-limit. The cache downloader has its own socket timeout and retries; a restore
-that still stalls fails the step at the six-minute limit. Pulls use the error
-patterns and bounded backoff of `app/scripts/docker-pull.ts` (six attempts,
-about a minute of waiting at most). A pull request can read its base branch's
-cache, and `main` writes its own entry on a successful save.
+Both paths reuse accepted IDs already in Docker. Otherwise, they read and load
+only regular-file archives from exact cache hits, with a real index directory
+for each job image. The archive must have valid member paths, one manifest
+describing one untagged image, and no image names in its optional OCI index.
+The script compares named references and IDs from
+Docker's stdout before and after an attempted load. A failed or malformed
+listing, failed load or new or moved name makes the entry unusable. The script
+tries to remove new names and restore moved tags. Both paths save by verified
+ID on a miss and check the resulting archives before upload. Each tar read and
+Docker image inspection, listing, removal or re-tag command has a 30-second
+limit; `docker load` and `docker save` each have a 60-second limit. Job image
+planning is limited to 20 seconds; the job image load command budgets 110
+seconds inside its two-minute limit and skips loads, pulls or saves that cannot
+fit. The service path budgets 110 seconds for cache work before falling back to
+a pinned pull; saving after health is outside that budget.
+Cache restore and save failures are non-fatal, but a restore that stalls despite
+the downloader's socket timeout and retries still fails the job at the calling
+step's six-minute limit.
+
+The service path accepts the pinned digest as well as the IDs listed for the
+reference and runner architecture in `app/ci/service-images.json`. An unusable
+entry warns and falls back to a pinned pull. The script logs the reported ID and
+runs the pinned reference if verification fails. On a miss it saves the verified
+ID to an empty directory only after the container is healthy. Service pulls use
+the error patterns and bounded backoff of `app/scripts/docker-pull.ts` (six
+attempts, about a minute of waiting). Tests compare these rules in both scripts.
 The step is named `<serviceContainerStepPrefix>: <service>` (manifest
 field, `Start service container`). Docker and tar output, when logged, is wrapped
 with workflow command processing disabled. Fatal pull and run errors print the
@@ -270,13 +283,13 @@ shows any failure of that step as
 `failed: check (service container: step "Start service container: postgres")`;
 the verdict stays red.
 
-`app/ci/job-images.json` lists additional images by CI job. The service container
-action restores them separately and applies the same archive checks. It
-accepts only the platform manifest and image config IDs listed for that
-reference and runner architecture in `app/ci/service-images.json`, not the
-reference digest itself. Job image errors are non-fatal: the Caddyfile test
-runs the verified local image when present and otherwise pulls the pinned
-reference with its own retries. To change the Caddy pin, update
+The job image path accepts only the platform manifest and image config IDs
+listed for the reference and runner architecture in `app/ci/service-images.json`,
+not the reference digest itself. It tries at most two pulls per image and
+uploads on a miss only if the directory reset and every checked save succeeded.
+Job image preparation is best-effort: the Caddyfile test runs a verified local
+image when present and otherwise pulls the pinned reference with its own
+retries. To change the Caddy pin, update
 `app/docker-compose.yml`. Add the new reference and both IDs for each
 architecture to `app/ci/service-images.json`, then replace the reference in
 `app/ci/job-images.json`.

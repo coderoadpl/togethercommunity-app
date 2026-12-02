@@ -792,4 +792,3 @@ describe('course write routes for a shop management key', () => {
     });
   });
 });
-

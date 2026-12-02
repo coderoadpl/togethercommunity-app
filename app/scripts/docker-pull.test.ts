@@ -80,11 +80,14 @@ describe('pinnedImageOrPull', () => {
   const image = `registry.example/caddy@${digest('1')}`;
   const pins = { amd64: [digest('2'), digest('3')], arm64: [digest('4'), digest('5')] } as const;
   const [platformId, configId] = process.arch === 'arm64' ? pins.arm64 : pins.amd64;
-  const withPins = async (verify: (imageIdsFile: string) => Promise<void>) => {
+  const withPins = async (
+    verify: (imageIdsFile: string) => Promise<void>,
+    contents = JSON.stringify({ [image]: pins }),
+  ) => {
     const directory = mkdtempSync(join(tmpdir(), 'docker-pull-'));
     try {
       const file = join(directory, 'service-images.json');
-      writeFileSync(file, JSON.stringify({ [image]: pins }));
+      writeFileSync(file, contents);
       await verify(file);
     } finally {
       rmSync(directory, { recursive: true, force: true });
@@ -117,6 +120,23 @@ describe('pinnedImageOrPull', () => {
     await expect(pinnedImageOrPull(unlisted, { runner, imageIdsFile })).resolves.toBe(unlisted);
     expect(runner.mock.calls).toEqual([['docker', ['pull', unlisted]]]);
   }));
+
+  it('returns the first pinned id without inspecting later ids or pulling', async () => withPins(async (imageIdsFile) => {
+    const runner = vi.fn().mockResolvedValueOnce({ code: 0, stdout: `${platformId}\n`, stderr: '' });
+
+    await expect(pinnedImageOrPull(image, { runner, imageIdsFile })).resolves.toBe(platformId);
+    expect(runner.mock.calls).toEqual([inspect(platformId)]);
+  }));
+
+  it.each([
+    ['invalid JSON', '{'],
+    ['an invalid image entry', JSON.stringify({ [image]: { amd64: ['not a digest'] } })],
+  ])('pulls without inspecting when the ids file contains %s', async (_case, contents) => withPins(async (imageIdsFile) => {
+    const runner = vi.fn().mockResolvedValue(success);
+
+    await expect(pinnedImageOrPull(image, { runner, imageIdsFile })).resolves.toBe(image);
+    expect(runner.mock.calls).toEqual([['docker', ['pull', image]]]);
+  }, contents));
 
   it('pulls without inspecting when the ids file is unreadable', async () => {
     const runner = vi.fn().mockResolvedValue(success);

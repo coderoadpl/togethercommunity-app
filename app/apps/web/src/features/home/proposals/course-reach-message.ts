@@ -1,4 +1,4 @@
-import type { CourseReachLabel, CourseRenameSentence, CourseReviewSentence, CourseSalesAddress, CourseStructureChapterLesson } from '#core/domain/index.js';
+import type { CourseReachLabel, CourseRenameSentence, CourseReviewSentence, CourseSalesAddress, CourseStructureChapterLesson, LessonFlagsSentence } from '#core/domain/index.js';
 
 import type { Messages } from '../../../i18n/index.js';
 import type { CourseReachAddressParams } from '../../../i18n/messages.js';
@@ -12,7 +12,7 @@ type CourseReachPart =
 
 type CourseReachTemplate = (...slots: string[]) => string;
 
-export type CourseSentence = CourseReviewSentence | CourseRenameSentence;
+export type CourseSentence = CourseReviewSentence | CourseRenameSentence | LessonFlagsSentence;
 
 export interface CourseReachMessage {
   text: CourseReachTemplate;
@@ -177,6 +177,30 @@ export const courseReachMessage = (t: Translations, sentence: CourseSentence): C
       return plain(t.courseRenameModulePublicPageKept);
     case 'no-grants-change':
       return plain(t.courseRenameNoGrants);
+    case 'duration-changed':
+      return plain(t.lessonFlagsDurationChanged({ before: sentence.before, after: sentence.after }));
+    case 'duration-added':
+      return plain(t.lessonFlagsDurationAdded({ after: sentence.after }));
+    case 'duration-removed':
+      return plain(t.lessonFlagsDurationRemoved({ before: sentence.before }));
+    case 'duration-readers':
+      return plain(t.lessonFlagsDurationReaders);
+    case 'duration-current-edition':
+      return plain(t.lessonFlagsDurationCurrentEdition);
+    case 'duration-stale-check':
+      return plain(t.lessonFlagsDurationStaleCheck);
+    case 'preview-on':
+      return plain(t.lessonFlagsPreviewOn);
+    case 'preview-public-courses':
+      return namesMessage(t.lessonFlagsPreviewPublicCourses, sentence.courses);
+    case 'preview-archived-courses':
+      return namesMessage(t.lessonFlagsPreviewArchivedCourses, sentence.courses);
+    case 'preview-on-stale-check':
+      return plain(t.lessonFlagsPreviewOnStaleCheck);
+    case 'preview-off':
+      return plain(t.lessonFlagsPreviewOff);
+    case 'preview-off-stale-check':
+      return plain(t.lessonFlagsPreviewOffStaleCheck);
   }
 };
 

@@ -4,6 +4,7 @@ import { Box, Button, Paper, Stack, Typography } from '@mui/material';
 import {
   changeProposalAccessChange,
   changeProposalChangesCourseStructure,
+  changeProposalSetsLessonFlag,
   changeProposalCreatedProductAccess,
   couponArchiveReview,
   courseGroupFollowUp,
@@ -51,6 +52,7 @@ import {
   courseStructureSentencesOf,
   courseSummaryOf,
   isCourseRename,
+  lessonFlagsSentencesOf,
   type CourseStructureGroup,
 } from './ProposedCourse.js';
 import { CouponRows, couponSentencesOf } from './ProposedCoupon.js';
@@ -86,10 +88,13 @@ const couponNamedByCode = (proposal: TargetLineFacts): boolean =>
   proposal.operation === 'coupon.archive' && proposal.effect !== undefined
   && couponArchiveReview({ operation: proposal.operation, effect: proposal.effect }) !== null;
 
+const namesLessonById = (proposal: Pick<ChangeProposalOwnerView, 'operation'>): boolean =>
+  proposal.operation === 'lesson.update-content' || changeProposalSetsLessonFlag(proposal);
+
 const TargetId = ({ proposal }: { proposal: TargetLineFacts }) => {
   const t = useTranslations().changeProposals;
   const { id } = proposal.target;
-  if ((!isCourseRename(proposal) && proposal.operation !== 'lesson.update-content' && !couponNamedByCode(proposal)) || id === null) return null;
+  if ((!isCourseRename(proposal) && !namesLessonById(proposal) && !couponNamedByCode(proposal)) || id === null) return null;
   return (
     <FinePrint component="span" data-testid="proposal-target-id">
       <Isolated sentence={(slot) => t.targetId({ id: slot })} value={visibleUntrustedText(id)} />
@@ -399,7 +404,7 @@ const PLAIN_KEY = /^\w+$/u;
 
 const literalKey = (key: string): string => (PLAIN_KEY.test(key) ? key : literalText(key));
 
-type UnreadableKind = 'structure' | 'rename' | 'coupon' | 'coupon-archive' | 'lesson-content';
+type UnreadableKind = 'structure' | 'rename' | 'coupon' | 'coupon-archive' | 'lesson-content' | 'lesson-flags';
 
 export const StoredFields = ({ effect, kind }: { effect: ChangeProposalOwnerView['effect']; kind: UnreadableKind }) => {
   const t = useTranslations().changeProposals;
@@ -410,6 +415,7 @@ export const StoredFields = ({ effect, kind }: { effect: ChangeProposalOwnerView
     coupon: { some: t.couponUnreadable, none: t.couponUnreadableEmpty },
     'coupon-archive': { some: t.couponArchiveUnreadable, none: t.couponArchiveUnreadableEmpty },
     'lesson-content': { some: t.courseContentUnreadable, none: t.courseContentUnreadableEmpty },
+    'lesson-flags': { some: t.lessonFlagsUnreadable, none: t.lessonFlagsUnreadableEmpty },
   }[kind];
   if (stored.length === 0) {
     return <FinePrint component="p" data-testid="proposal-structure-unreadable">{note.none}</FinePrint>;
@@ -500,6 +506,16 @@ export const ProposalFieldRows = ({
         {content === null
           ? <StoredFields effect={proposal.effect} kind="lesson-content" />
           : <ProposedLessonContent review={content} labelComponent={labelComponent} pending={pendingProposalId !== null} />}
+      </Stack>
+    );
+  }
+  if (proposal.operation !== undefined && changeProposalSetsLessonFlag({ operation: proposal.operation })) {
+    const flags = lessonFlagsSentencesOf(proposal);
+    return (
+      <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows">
+        {flags === null
+          ? <StoredFields effect={proposal.effect} kind="lesson-flags" />
+          : <CourseReachRows sentences={flags} labelComponent={labelComponent} pending={pendingProposalId !== null} />}
       </Stack>
     );
   }
@@ -626,7 +642,7 @@ const GroupRenameStep = ({ item, index, references }: { item: GroupCourseItem; i
   const t = useTranslations().changeProposals;
   const testId = `proposal-approve-course-${item.id}`;
   const lead = t.groupStep({ position: item.groupPosition ?? index + 1, operation: operationTitle(t, item.operation) });
-  const sentences = courseRenameSentencesOf(item);
+  const sentences = changeProposalSetsLessonFlag(item) ? lessonFlagsSentencesOf(item) : courseRenameSentencesOf(item);
   const target = <TargetLine proposal={item} references={references} />;
   const content = item.operation === 'lesson.update-content' ? lessonContentReviewOf(item) : null;
   if (content !== null) {
@@ -654,7 +670,7 @@ export const GroupCourseSentences = ({ items, references }: { items: readonly Gr
   return (
     <>
       {items.flatMap((item, index) => {
-        if (isCourseRename(item) || item.operation === 'lesson.update-content') {
+        if (isCourseRename(item) || namesLessonById(item)) {
           return [<GroupRenameStep key={item.id} item={item} index={index} references={references} />];
         }
         if (changeProposalChangesCourseStructure(item)) {

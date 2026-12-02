@@ -221,27 +221,26 @@ const FACTS_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set([
   'lesson.create', 'module.create', 'lesson.update', 'module.update', 'coupon.archive', 'lesson.update-content', 'lesson.set-duration', 'lesson.set-preview',
 ]);
 
-const FALLBACK_SENTENCE: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.set-duration', 'lesson.set-preview']);
 const RENAMES: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.update', 'module.update']);
 
 const TITLE_IN_TABLE: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['module.create']);
 
-const NO_CLOSING: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.update', 'module.update', 'coupon.archive', 'lesson.update-content']);
+const NO_CLOSING: ReadonlySet<RegisteredChangeProposalOperation> = new Set([
+  'lesson.update', 'module.update', 'coupon.archive', 'lesson.update-content', 'lesson.set-duration', 'lesson.set-preview',
+]);
 
 const UNREADABLE_LISTED: Readonly<Partial<Record<RegisteredChangeProposalOperation, string>>> = {
   'coupon.create': t.couponUnreadable,
   'coupon.archive': t.couponArchiveUnreadable,
   'lesson.update-content': t.courseContentUnreadable,
+  'lesson.set-duration': t.lessonFlagsUnreadable,
+  'lesson.set-preview': t.lessonFlagsUnreadable,
 };
 
 describe('the approval confirmation', () => {
   it('says nothing else changes after every operation sentence that names all of its rows, except a rename whose name has more readers', () => {
     expect(registeredChangeProposalOperationSchema.options).toHaveLength(32);
     for (const operation of registeredChangeProposalOperationSchema.options) {
-      if (FALLBACK_SENTENCE.has(operation)) {
-        expect(summaryOf(samples[operation]), operation).toBe(`${t.approveFallback({ operation: t.operation[operation] })} ${t.approveFieldCount({ count: Object.keys(samples[operation].effect).length })}`);
-        continue;
-      }
       if (operation === 'coupon.create') {
         expect(summaryOf(samples[operation]), operation).toContain(t.couponUnreadable);
         expect(summaryOf(samples[operation]), operation).not.toContain(t.approveNothingElse);
@@ -304,6 +303,27 @@ describe('the approval confirmation', () => {
 
   it('confirms a lesson content change with its sentences and no closing line', () => {
     expect(summaryOf(samples['lesson.update-content'])).toBe(`${t.approveCourseStructure}${t.courseContentSentence['content-unchanged']}`);
+  });
+
+  it('confirms a lesson duration or free preview lesson change with its sentences and no closing line, naming the public course by its title', () => {
+    expect(summaryOf(samples['lesson.set-duration'])).toBe([
+      t.approveCourseStructure, t.lessonFlagsDurationAdded({ after: 45 }), t.lessonFlagsDurationReaders, t.lessonFlagsDurationCurrentEdition,
+      t.lessonFlagsDurationStaleCheck, t.courseRenameNoGrants,
+    ].join(''));
+    const labelled = { ...samples['lesson.set-preview'], accessLabels: { courses: [{ id: 'course-intro', title: 'Intro course' }], modules: [], lessons: [] } };
+    expect(summaryOf(labelled)).toBe([
+      t.approveCourseStructure, t.lessonFlagsPreviewOn, t.lessonFlagsPreviewPublicCourses({ names: t.accessName({ name: 'Intro course' }), count: 1 }),
+      t.lessonFlagsPreviewOnStaleCheck, t.courseRenameNoGrants,
+    ].join(''));
+    expect(summaryOf(samples['lesson.set-preview'])).toContain(t.lessonFlagsPreviewPublicCourses({ names: t.accessGone({ id: 'course-intro' }), count: 1 }));
+  });
+
+  it('lists the stored fields of a lesson flag change it cannot read and never confirms its sentences', () => {
+    const unreadable = { ...samples['lesson.set-duration'], effect: { durationMinutes: { before: null, after: 60 } } };
+    const summary = summaryOf(unreadable);
+    expect(summary).toContain(t.lessonFlagsUnreadable);
+    expect(summary).not.toContain(t.lessonFlagsDurationStaleCheck);
+    expect(summary).not.toContain(t.approveNothingElse);
   });
 
   it('names the changed sender fields instead of the fallback sentence', () => {

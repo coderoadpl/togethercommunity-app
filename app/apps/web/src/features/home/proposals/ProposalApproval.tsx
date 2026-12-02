@@ -8,6 +8,7 @@ import {
   changeProposalChangesCourseStructure,
   changeProposalCreatedProductAccess,
   changeProposalReference,
+  changeProposalSetsLessonFlag,
   changeProposalStagedFileIds,
   isCouponProposalOperation,
   registeredChangeProposalOperation,
@@ -50,6 +51,7 @@ import {
   courseStructureSentencesOf,
   courseSummaryOf,
   isCourseRename,
+  lessonFlagsSentencesOf,
 } from './ProposedCourse.js';
 import { CouponSentenceList, couponSentencesOf } from './ProposedCoupon.js';
 import { lessonContentReviewOf, ProposedLessonContent } from './ProposedLessonContent.js';
@@ -275,7 +277,18 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
       ? { text: null, list: <StoredFields effect={proposal.effect} kind="lesson-content" />, names: [], closing: false }
       : { text: t.approveCourseStructure, list: <ProposedLessonContent review={content} pending />, names: 'every-row', closing: false };
   }
-  if (operation === 'course.archive' || operation === 'course.restore' || operation === 'lesson.set-duration' || operation === 'lesson.set-preview') return fallback;
+  if (operation === 'lesson.set-duration' || operation === 'lesson.set-preview') {
+    const sentences = lessonFlagsSentencesOf(proposal);
+    return sentences === null
+      ? { text: null, list: <StoredFields effect={proposal.effect} kind="lesson-flags" />, names: [], closing: false }
+      : {
+        text: t.approveCourseStructure,
+        list: <CourseReachSentenceList sentences={sentences} testIdPrefix={COURSE_REACH_APPROVAL_LIST} />,
+        names: 'every-row',
+        closing: false,
+      };
+  }
+  if (operation === 'course.archive' || operation === 'course.restore') return fallback;
   const name = targetName(proposalTarget(proposal));
   if (name === null) return fallback;
   const named = (build: (target: string) => string, names: Coverage): ApprovalSentence =>
@@ -560,6 +573,7 @@ export const ApprovalSummary = ({ proposal }: { proposal: ApprovalFacts }) => {
   const sentence = useApprovalSentence(proposal, rows);
   const closing = sentence.closing === false ? null : closingSentence(t, rows, sentence.names);
   const namesTarget = isCourseRename(proposal) || proposal.operation === 'coupon.archive' || proposal.operation === 'lesson.update-content'
+    || changeProposalSetsLessonFlag(proposal)
     || (proposal.operation === 'coupon.create' && couponSentencesOf(proposal) === null);
   return (
     <>

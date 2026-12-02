@@ -9,6 +9,7 @@ import {
   courseReachSentences,
   courseRenameSentences,
   courseStructureSentences,
+  lessonFlagsSentences,
   type ChangeProposalCourseSummary,
   type CourseGroupFollowUp,
   type ChangeProposalOwnerView,
@@ -18,6 +19,7 @@ import {
   type CourseStructureChapterLesson,
   type CourseStructureSentence,
   type CourseStructureSentenceOptions,
+  type LessonFlagsSentence,
   visibleUntrustedText,
 } from '#core/domain/index.js';
 
@@ -172,6 +174,17 @@ export const courseRenameSentencesOf = (proposal: StructureFacts): CourseRenameS
   const { operation, target } = proposal;
   if (operation === undefined || (target !== undefined && !changeProposalApplicable({ operation, target }))) return null;
   return courseRenameSentences({ operation, input: proposal.input, effect: proposal.effect });
+};
+
+export const lessonFlagsSentencesOf = (
+  proposal: StructureFacts & Partial<Pick<ChangeProposalOwnerView, 'accessLabels'>>,
+): LessonFlagsSentence[] | null => {
+  const { operation, target } = proposal;
+  if (operation === undefined || target === undefined || !changeProposalApplicable({ operation, target })) return null;
+  return lessonFlagsSentences(
+    { operation, target, input: proposal.input, effect: proposal.effect },
+    { courses: proposal.accessLabels?.courses ?? [] },
+  );
 };
 
 const ReachName = ({ label }: { label: CourseReachLabel }) => {

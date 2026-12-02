@@ -751,3 +751,56 @@ export const lessonContentGroupProposals = [
   { ...groupItem(1, 'proposal-clay-rename', '2026-11-30T15:00:01.000Z', lessonRename('Clay', 'Clay and glaze')), groupId: 'proposal-group-clay', groupTitle: 'Rewrite the clay lesson' },
   { ...groupItem(2, 'proposal-clay-content', '2026-11-30T15:00:02.000Z', lessonContent(false, [])), groupId: 'proposal-group-clay', groupTitle: 'Rewrite the clay lesson' },
 ];
+
+const lessonDuration = (before: number | null, after: number | null) => ({
+  operation: 'lesson.set-duration',
+  target: { kind: 'lesson' as const, id: 'lesson-studio-clay' },
+  targetLabel: 'Clay',
+  input: { id: 'lesson-studio-clay', durationMinutes: after },
+  effect: { durationMinutes: { before, after } },
+});
+
+const POTTERY_PLACEMENTS = [
+  { id: 'course-studio-pottery', publiclyVisible: true, archived: false },
+  { id: 'course-studio-drafts', publiclyVisible: false, archived: false },
+];
+
+const lessonPreviewOn = (placing: Array<{ id: string; publiclyVisible: boolean; archived: boolean }>, titles: ReadonlyArray<{ id: string; title: string | null }>) => ({
+  operation: 'lesson.set-preview',
+  target: { kind: 'lesson' as const, id: 'lesson-studio-clay' },
+  targetLabel: 'Clay',
+  input: { id: 'lesson-studio-clay', isPreview: true },
+  effect: { isPreview: { before: false, after: true }, placingCourses: { before: [...placing], after: [...placing] } },
+  accessLabels: { courses: [...titles], modules: [], lessons: [] },
+});
+
+export const lessonDurationProposal = single('proposal-lesson-duration', '2026-11-30T12:30:00.000Z', lessonDuration(30, 45));
+
+export const lessonPreviewOnProposal = single(
+  'proposal-lesson-preview-on',
+  '2026-11-30T12:35:00.000Z',
+  lessonPreviewOn(POTTERY_PLACEMENTS, [{ id: 'course-studio-pottery', title: 'Studio pottery' }]),
+);
+
+export const archivedLessonPreviewOnProposal = single(
+  'proposal-lesson-preview-archived',
+  '2026-11-30T12:40:00.000Z',
+  lessonPreviewOn([{ id: 'course-studio-pottery', publiclyVisible: true, archived: true }], [{ id: 'course-studio-pottery', title: 'Studio pottery' }]),
+);
+
+export const lessonPreviewOffProposal = single('proposal-lesson-preview-off', '2026-11-30T12:45:00.000Z', {
+  operation: 'lesson.set-preview',
+  target: { kind: 'lesson' as const, id: 'lesson-studio-clay' },
+  targetLabel: 'Clay',
+  input: { id: 'lesson-studio-clay', isPreview: false },
+  effect: { isPreview: { before: true, after: false } },
+});
+
+export const lessonFlagsGroupProposals = [
+  { ...groupItem(1, 'proposal-clay-duration', '2026-11-30T16:00:01.000Z', lessonDuration(null, 20)), groupId: 'proposal-group-clay-flags', groupTitle: 'Open the clay lesson' },
+  {
+    ...groupItem(2, 'proposal-clay-preview', '2026-11-30T16:00:02.000Z', lessonPreviewOn(POTTERY_PLACEMENTS, [{ id: 'course-studio-pottery', title: 'Studio pottery' }])),
+    groupId: 'proposal-group-clay-flags',
+    groupTitle: 'Open the clay lesson',
+  },
+];

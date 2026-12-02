@@ -310,7 +310,7 @@ describe('shop management key authentication over HTTP', () => {
     const events = async () => (await database.db.select().from(shopManagementKeyEvents)).length;
     const before = await events();
     const writeRoutes = Object.values(SHOP_COURSE_ROUTES).filter((route) => route.scope === 'shop:courses:write');
-    expect(writeRoutes).toHaveLength(10);
+    expect(writeRoutes).toHaveLength(12);
     for (const { method, path: template } of writeRoutes) {
       const path = template.replace(':id', 'course-1');
       const response = await realApp.request(`${baseUrl}${path}`, {

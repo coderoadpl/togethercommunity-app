@@ -225,6 +225,8 @@ exports[`enumerates the mounted application surface and authorizes exactly the t
   "GET | /api/m2m/shop/lessons/:id | Shop management key | session |  | shop:courses:read | deny",
   "POST | /api/m2m/shop/lessons/:id | Shop management key | api-key | proposal | shop:courses:write | deny",
   "POST | /api/m2m/shop/lessons/:id/content | Shop management key | api-key | proposal | shop:courses:write | deny",
+  "POST | /api/m2m/shop/lessons/:id/duration | Shop management key | api-key | proposal | shop:courses:write | deny",
+  "POST | /api/m2m/shop/lessons/:id/preview | Shop management key | api-key | proposal | shop:courses:write | deny",
   "GET | /api/m2m/shop/modules | Shop management key | session |  | shop:courses:read | deny",
   "POST | /api/m2m/shop/modules | Shop management key | api-key | proposal | shop:courses:write | deny",
   "POST | /api/m2m/shop/modules/:id | Shop management key | api-key | proposal | shop:courses:write | deny",

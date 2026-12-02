@@ -143,7 +143,9 @@ describe('organization-side payment source switch', () => {
     const switchAt = '2026-11-25T00:15:13.429Z';
     const deps = { ...h.deps, clock: { nowIso: () => switchAt } };
     expect(await switchOrganizationWorkspacePaymentSource(octx(), switchInput(), deps)).toEqual(ok({ changed: true }));
-    expect(h.changes[0]).toMatchObject({ checkoutInFlightSince: '2026-11-24T23:15:13.429Z', organizationAudit: { at: switchAt }, tenantAudit: { at: switchAt } });
+    expect(h.changes[0]).toMatchObject({ checkoutInFlightSince: '2026-11-24T23:15:13.429Z' });
+    expect(h.changes[0]?.organizationAudit).not.toHaveProperty('at');
+    expect(h.changes[0]?.tenantAudit).not.toHaveProperty('at');
   });
 
   it('maps a checkout in progress to a conflict with a retry message', async () => {

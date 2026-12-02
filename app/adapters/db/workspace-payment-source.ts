@@ -1,4 +1,5 @@
-import { and, eq, exists, gte, inArray, isNotNull, isNull, like, not, notLike, or, sql } from 'drizzle-orm';
+import { and, eq, exists, getTableColumns, gte, isNotNull, isNull, like, not, notLike, or, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 
 import { organizationStripeEndpointSchema, paymentGroupOfStripeMode, type StripeMode } from '#core/domain/index.js';
 import type {
@@ -13,7 +14,7 @@ import { boundedAdvisoryLock, lockWaitMs } from './bounded-advisory-lock.js';
 import type { Db } from './client.js';
 import { lockOrganizationStripeSlot } from './organization-stripe.js';
 import { holdsDirectOwnerGrant, holdsOrganizationOwnership } from './organizations.js';
-import { paymentCredentialDigest, paymentDatabaseTime, paymentSwitchRows } from './payment-source-evidence.js';
+import { paymentCredentialDigest, paymentDatabaseClockIso, paymentDatabaseTime, paymentSwitchRows } from './payment-source-evidence.js';
 import {
   checkoutConsentCaptures,
   checkoutSnapshots,
@@ -44,38 +45,61 @@ const WORKSPACE_STRIPE_KEYS = {
 
 const ORGANIZATION_KEY = { live: 'stripe.restrictedKey', test: 'stripe.testRestrictedKey' } as const;
 
-const envelopeOf = (row: StoredSecretEnvelope | undefined): StoredSecretEnvelope | null =>
-  row === undefined ? null : { ciphertext: row.ciphertext, iv: row.iv, authTag: row.authTag };
+const envelopeOf = (row: StoredSecretEnvelope | null | undefined): StoredSecretEnvelope | null =>
+  row == null ? null : { ciphertext: row.ciphertext, iv: row.iv, authTag: row.authTag };
 
 const sourceRow = (tenantId: string, mode: StripeMode) => and(
   eq(tenantConfigSources.tenantId, tenantId), eq(tenantConfigSources.configGroup, paymentGroupOfStripeMode(mode)),
 );
 
-export const readWorkspacePaymentMode = async (db: Db, tenantId: string, organizationId: string | null, mode: StripeMode): Promise<WorkspacePaymentModeSnapshot> => {
+const workspaceKey = alias(tenantSecrets, 'workspace_key');
+const workspaceWebhookSecret = alias(tenantSecrets, 'workspace_webhook_secret');
+const workspaceEndpointId = alias(tenantSecrets, 'workspace_endpoint_id');
+
+export const readWorkspacePaymentModeRows = async (db: Db, tenantId: string, mode: StripeMode, observeSwitch: boolean) => {
   const keys = WORKSPACE_STRIPE_KEYS[mode];
-  const own = await db.select({ key: tenantSecrets.key, ciphertext: tenantSecrets.ciphertext, iv: tenantSecrets.iv, authTag: tenantSecrets.authTag })
-    .from(tenantSecrets).where(and(eq(tenantSecrets.tenantId, tenantId), inArray(tenantSecrets.key, [keys.key, keys.webhookSecret, keys.endpointId])));
-  const [source] = await db.select({ source: tenantConfigSources.source }).from(tenantConfigSources).where(sourceRow(tenantId, mode));
-  const [organizationKey] = organizationId === null ? [] : await db
-    .select({ ciphertext: organizationSecrets.ciphertext, iv: organizationSecrets.iv, authTag: organizationSecrets.authTag })
-    .from(organizationSecrets)
-    .where(and(eq(organizationSecrets.organizationId, organizationId), eq(organizationSecrets.key, ORGANIZATION_KEY[mode])));
-  const [endpoint] = organizationId === null ? [] : await db.select().from(organizationStripeEndpoints)
-    .where(and(eq(organizationStripeEndpoints.organizationId, organizationId), eq(organizationStripeEndpoints.mode, mode)));
-  const ownRow = (key: string) => envelopeOf(own.find((row) => row.key === key));
+  const latest = paymentSwitchRows(db, tenantId, mode, tenants.organizationId).as('latest_switch');
+  const [row] = await db.select({
+    organizationId: tenants.organizationId,
+    source: tenantConfigSources.source,
+    organizationKey: getTableColumns(organizationSecrets),
+    organizationEndpoint: getTableColumns(organizationStripeEndpoints),
+    workspaceKey: getTableColumns(workspaceKey),
+    workspaceWebhookSecret: getTableColumns(workspaceWebhookSecret),
+    workspaceEndpointId: getTableColumns(workspaceEndpointId),
+    latestSwitch: { id: latest.id, organizationId: latest.organizationId, at: latest.at, data: latest.data },
+    observedAt: observeSwitch ? paymentDatabaseClockIso : sql<null>`null`,
+  }).from(tenants)
+    .leftJoin(tenantConfigSources, and(eq(tenantConfigSources.tenantId, tenants.id), eq(tenantConfigSources.configGroup, paymentGroupOfStripeMode(mode))))
+    .leftJoin(organizationSecrets, and(eq(organizationSecrets.organizationId, tenants.organizationId), eq(organizationSecrets.key, ORGANIZATION_KEY[mode])))
+    .leftJoin(organizationStripeEndpoints, and(eq(organizationStripeEndpoints.organizationId, tenants.organizationId), eq(organizationStripeEndpoints.mode, mode)))
+    .leftJoin(workspaceKey, and(eq(workspaceKey.tenantId, tenants.id), eq(workspaceKey.key, keys.key)))
+    .leftJoin(workspaceWebhookSecret, and(eq(workspaceWebhookSecret.tenantId, tenants.id), eq(workspaceWebhookSecret.key, keys.webhookSecret)))
+    .leftJoin(workspaceEndpointId, and(eq(workspaceEndpointId.tenantId, tenants.id), eq(workspaceEndpointId.key, keys.endpointId)))
+    .leftJoinLateral(latest, observeSwitch ? sql`true` : sql`false`).where(eq(tenants.id, tenantId));
+  return row;
+};
+
+export const workspacePaymentModeSnapshot = (
+  row: Awaited<ReturnType<typeof readWorkspacePaymentModeRows>>,
+): WorkspacePaymentModeSnapshot => {
+  const endpoint = row?.organizationEndpoint;
   return {
-    source: source === undefined ? 'workspace' : 'organization',
+    source: row?.source ?? 'workspace',
     organizationEndpointReadable: organizationStripeEndpointSchema.safeParse(endpoint).success,
     evidence: {
-      organizationKey: envelopeOf(organizationKey),
-      organizationEndpoint: endpoint === undefined ? null
+      organizationKey: envelopeOf(row?.organizationKey),
+      organizationEndpoint: endpoint == null ? null
         : { endpointId: endpoint.endpointId, ciphertext: endpoint.ciphertext, iv: endpoint.iv, authTag: endpoint.authTag },
-      workspaceKey: ownRow(keys.key),
-      workspaceWebhookSecret: ownRow(keys.webhookSecret),
-      workspaceEndpointId: ownRow(keys.endpointId),
+      workspaceKey: envelopeOf(row?.workspaceKey),
+      workspaceWebhookSecret: envelopeOf(row?.workspaceWebhookSecret),
+      workspaceEndpointId: envelopeOf(row?.workspaceEndpointId),
     },
   };
 };
+
+const readWorkspacePaymentMode = async (db: Db, tenantId: string, mode: StripeMode) =>
+  workspacePaymentModeSnapshot(await readWorkspacePaymentModeRows(db, tenantId, mode, false));
 
 const holdsOwnCredential = (evidence: WorkspacePaymentEvidence): boolean =>
   evidence.workspaceKey !== null || evidence.workspaceWebhookSecret !== null || evidence.workspaceEndpointId !== null;
@@ -166,7 +190,7 @@ const snapshotOf = async (
   return {
     workspaceSlug: workspace?.slug ?? null,
     organization: organization ?? null,
-    modes: { live: await readWorkspacePaymentMode(db, tenantId, organizationId, 'live'), test: await readWorkspacePaymentMode(db, tenantId, organizationId, 'test') },
+    modes: { live: await readWorkspacePaymentMode(db, tenantId, 'live'), test: await readWorkspacePaymentMode(db, tenantId, 'test') },
   };
 };
 
@@ -205,7 +229,7 @@ export const createWorkspacePaymentSourceRepository = (db: Db, options: { lockWa
       if (input.actor.side === 'workspace' && !await holdsDirectOwnerGrant(tx, tenantId, input.actor.userId)) {
         return { status: 'workspace_owner_required' } as const;
       }
-      const current = await readWorkspacePaymentMode(tx, tenantId, linked, input.mode);
+      const current = await readWorkspacePaymentMode(tx, tenantId, input.mode);
       if (current.source === input.source) return { status: 'unchanged' } as const;
       if (linked === null || current.source !== input.expectedSource || !sameEvidence(current.evidence, input.expected)) {
         return { status: 'configuration_changed' } as const;

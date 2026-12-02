@@ -36,7 +36,7 @@ and no session route accepts it. The shop routes look keys up only in
 | What a product grants: proposed by a propose-mode key, refused to a direct-mode key ([below](#what-a-product-grants)) | Available |
 | The InPost sender: read and proposed by a propose-mode key with `shop:integrations:write`, saved alone by a direct-mode key ([Integration data](change-proposals.md#integration-data)) | Available |
 | Course structure reads: the names and structure of courses, modules and lessons for a key with `shop:courses:read`, in either mode ([below](#course-structure-routes)) | Available |
-| Course proposals: a new private course without modules, a new course name, making a course public or private, its sales address, archiving and restoring it, a new lesson without content, a new name for a lesson, the whole content of a lesson, a new title or prefix for a module, and in a group a new module of a course the group creates, proposed by a propose-mode key with `shop:courses:write` ([below](#course-write-routes)) | Available |
+| Course proposals: a new private course without modules, a new course name, making a course public or private, its sales address, archiving and restoring it, a new lesson without content, a new name for a lesson, the whole content of a lesson, a lesson's duration and whether it is a free preview lesson, a course's description, a new title or prefix for a module, and in a group a new module of a course the group creates, proposed by a propose-mode key with `shop:courses:write` ([below](#course-write-routes)) | Available |
 | Coupons: reads for a key with `shop:coupons:read`, in either mode, and a new coupon or the archive of an active coupon proposed by a propose-mode key with `shop:coupons:write`, never in a group ([below](#coupon-routes)) | Available |
 | Invoices and refunds | Not offered with a shop key; staff session routes only. A shop key never refunds; a propose-mode key never refunds |
 
@@ -84,7 +84,7 @@ access.
 | `shop:integrations:read` | Read the masked secret list and the masked ShipX settings |
 | `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials, sender and two workspace ShipX sending methods, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF); on a propose-mode key only read and propose the InPost sender ([Integration data](change-proposals.md#integration-data)) |
 | `shop:courses:read` | Read the names and structure of every course, module and lesson of the workspace, including unpublished, unattached and archived ones and those of paid courses, which block types each lesson holds and how many ready attachments it has; names and titles are shown exactly as written, and the scope has no field for lesson content, course descriptions or addresses and none about members or buyers ([Course structure routes](#course-structure-routes)). Valid in direct and propose mode |
-| `shop:courses:write` | Propose a new course by its name, created private, not archived, without modules or lessons and off the public course list, and propose a new name for a course of the workspace, archived ones included; propose making a course public or private, a new sales address for it or its removal, and archiving or restoring it; propose a new lesson by its name, without content, and, in a group, a new module that places lessons the group creates in a course the group creates; propose a new name for a lesson and a new title or prefix for a module, or the removal of its prefix; propose the whole content of a lesson, from new text, link and embedded video blocks and blocks of the current content kept by their position, without reading that content; propose a lesson's duration, up to 1,440 minutes, or its removal, and whether a lesson is a free preview lesson; keys issued with the scope before these proposals existed can propose them too. What the outcomes of these proposals tell the key: [Course write routes](#course-write-routes). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:courses:read` |
+| `shop:courses:write` | Propose a new course by its name, created private, not archived, without modules or lessons and off the public course list, and propose a new name for a course of the workspace, archived ones included; propose making a course public or private, a new sales address for it or its removal, and archiving or restoring it; propose a new lesson by its name, without content, and, in a group, a new module that places lessons the group creates in a course the group creates; propose a new name for a lesson and a new title or prefix for a module, or the removal of its prefix; propose the whole content of a lesson, from new text, link and embedded video blocks and blocks of the current content kept by their position, without reading that content; propose a lesson's duration, up to 1,440 minutes, or its removal, and whether a lesson is a free preview lesson; propose a course's description as plain text of at most 5,000 characters, or its removal, without reading course descriptions; keys issued with the scope before these proposals existed can propose them too. What the outcomes of these proposals tell the key: [Course write routes](#course-write-routes). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:courses:read` |
 | `shop:coupons:read` | Read every coupon of the workspace, archived ones included: its id, code, discount, products, subscription rule, validity window, limits, status and creation time; no partner label, payment provider id, redemption record or count and nothing about members or buyers ([Coupon routes](#coupon-routes)). Anyone who learns an active code can enter it at checkout. Valid in direct and propose mode |
 | `shop:coupons:write` | Propose a new coupon of the workspace, for every product or for products named by id, or the archive of an active coupon by its id, never in a group; its refusals tell the key whether a code is used by a coupon of the workspace, archived ones included, whether a product id exists, and whether a coupon id exists and is active, all of which its read scopes answer, and it shares the [count limits](change-proposals.md#limits) of every proposal, among them the workspace queue limit, which tells it only that the queue is full ([Coupon routes](#coupon-routes)). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:coupons:read` and `shop:catalog:read` |
 
@@ -792,7 +792,7 @@ a new course, a new name for a course, and changes of who can see a course:
 making it public or private, its sales address, archiving and restoring it;
 a new lesson; a new name for a lesson and a new title or prefix for a module;
 a lesson's whole content, its duration and whether it is a free preview
-lesson; and, in a group, a new module of a course the group creates. Keys issued with the scope before these proposals existed can propose them as
+lesson; a course's description; and, in a group, a new module of a course the group creates. Keys issued with the scope before these proposals existed can propose them as
 well. Every route only ever stores a
 [change proposal](change-proposals.md#courses) and answers `202` with its
 receipt; nothing changes until the workspace owner approves it. A direct-mode
@@ -803,7 +803,7 @@ key never holds the scope and is refused on every one of these routes with
 |---|---|---|---|
 | `POST /api/m2m/shop/courses` | `shop:courses:write` | `{ "name": "…" }` | `course.create` |
 | `POST /api/m2m/shop/courses/:id` | `shop:courses:write` | `{ "name": "…" }` | `course.update` of the course in the path |
-| `POST /api/m2m/shop/courses/:id/update` | `shop:courses:write` | at least one of `name`, `publiclyVisible` (`true` or `false`) and `salesUrl` (an address or `null`) | `course.update` of the course in the path |
+| `POST /api/m2m/shop/courses/:id/update` | `shop:courses:write` | at least one of `name`, `publiclyVisible` (`true` or `false`) and `salesUrl` (an address or `null`), or `description` alone (plain text of at most 5,000 characters, `""` to remove it; [Course description](change-proposals.md#course-description)) | `course.update` of the course in the path |
 | `POST /api/m2m/shop/courses/:id/archive` | `shop:courses:write` | `{}` | `course.archive` of the course in the path |
 | `POST /api/m2m/shop/courses/:id/restore` | `shop:courses:write` | `{}` | `course.restore` of the course in the path |
 | `POST /api/m2m/shop/lessons` | `shop:courses:write` | `{ "name": "…" }` | `lesson.create` |
@@ -820,8 +820,8 @@ must not be empty, the live course name rule. The rename body is checked with
 the same schema as the body of a new course. The id in the path of a rename
 follows the id rule of the course read routes (at most 200 characters, no
 NUL, well-formed Unicode) and answers `400` otherwise. The rename body takes
-`name` and nothing else (`400` otherwise); a description or an image cannot
-be proposed on any of these routes, and the body of a new course, a rename or
+`name` and nothing else (`400` otherwise); an image cannot be proposed on
+any of these routes, a description only on the update route, on its own, and the body of a new course, a rename or
 an update names no module: modules are proposed only as new modules of a
 course a group creates (`module.create`, below). A new course is created private, not archived,
 with no modules or lessons, no description, no image and no sales address, and
@@ -905,12 +905,37 @@ curl -s -H "$KEY" -H "$JSON" -d '{"salesUrl":"https://acme.example.test/field"}'
 curl -s -H "$KEY" -H "$JSON" -d '{}' "$SHOP/courses/<course-id>/archive"
 ```
 
+The update route with `description` alone proposes a new description of a
+live course, archived ones included, or its removal with `""`
+([Course description](change-proposals.md#course-description)). The text is
+plain text of at most 5,000 characters, stored as sent; line feeds are kept,
+and a tab, a carriage return and every other character the owner's review
+would show as a visible label are refused with `400`. A description beside
+`name`, `publiclyVisible` or `salesUrl` answers `400` "Send the description as
+its own item", a `$proposal:` reference answers `400`, and a description equal
+to the stored one answers `400` as a change of nothing. The key cannot read
+course descriptions; that refusal tells it whether the stored description is
+the one it proposed. A group holds at most one description item per course
+and none beside a visibility, sales address, archive or restore item of the
+same course (`409` otherwise). The approval ends `stale` when the
+description, the public flag or the archive state of the course differs from
+the one recorded at submission, and otherwise writes the description only.
+The owner's review states who reads the new text and shows the current and the
+proposed text as plain text.
+
+```bash
+printf 'Wheel throwing for beginners.\nBring an apron.' > description.txt
+curl -s -H "$KEY" -H "$JSON" -d '{"description":"Wheel throwing for beginners."}' "$SHOP/courses/<course-id>/update"
+pnpm --silent run cli --tenant acme shop courses describe <course-id> --description-file description.txt
+```
+
 The typed client calls are `proposeCourse(input, signal?, options?)`,
 `proposeCourseRename(id, input, signal?, options?)`,
 `proposeCourseUpdate(id, input, signal?, options?)`,
 `proposeCourseArchive(id, signal?, options?)` and
 `proposeCourseRestore(id, signal?, options?)`, where `input` is `{ name }`
-(for an update, at least one of `name`, `publiclyVisible` and `salesUrl`) and
+(for an update, at least one of `name`, `publiclyVisible` and `salesUrl`, or
+`description` alone) and
 `options` is `{ groupId }`: the options come after the optional
 `AbortSignal`, so a call without one passes `undefined` there, as in
 `proposeCourse({ name: 'Field course' }, undefined, { groupId })`. Each
@@ -921,6 +946,7 @@ the id rule above with a `validation` error without sending a request. The CLI
 commands are `shop courses create --name <name>`,
 `shop courses rename <id> --name <name>`,
 `shop courses update <id> [--name <name>] [--public | --private] [--sales-url <url> | --clear-sales-url]`,
+`shop courses describe <id> (--description-file <path> | --clear)`,
 `shop courses archive <id>` and `shop courses restore <id>`, each with
 `--group <id>`:
 

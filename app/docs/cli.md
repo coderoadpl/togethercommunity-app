@@ -672,6 +672,39 @@ is none, the archived public ones) by their titles, and when approving
 applies nothing; a change whose review this version cannot read prints `this
 item could not be read as a lesson duration or free preview lesson change;
 its stored changes follow as they are` and its stored fields.
+`shop courses describe <id> --description-file <path>` proposes a new
+description for a live course of the workspace, archived ones included, and
+`--clear` instead of `--description-file` its removal; it takes `--group <id>`
+and prints the receipt. The file is read as written, without trimming, `-`
+reads standard input, and the description is sent alone, never beside a new
+name, visibility or sales address. The command reads at most 1 MiB and
+refuses, before any request, a path that is not a regular file, a larger
+payload and one that is not valid UTF-8, each with a message that names the
+path or `stdin` and quotes none of the content, both `--description-file` and
+`--clear` or neither ("Pass exactly one of --description-file and --clear"),
+an id that breaks the id rule of the course reads, and a text longer than
+5,000 characters or holding a tab, a carriage return or another character the
+review would show as a label ("Invalid course description"). The server
+refuses a `'$proposal:<id>'` id, an id that names no course of the workspace,
+a description equal to the stored one, and, in a group, a second description
+item for the same course and a description item beside a visibility, sales
+address, archive or restore item of the same course
+([Course description](change-proposals.md#course-description)). The receipt
+carries the key's own input, the status, a generic failure code and the note
+the owner writes when rejecting it; the key cannot read course descriptions,
+and the refusal of a description equal to the stored one tells it that the
+stored description is the one it proposed. The owner's `proposals show` and
+group outputs print the change as `once you approve:` or `what the review
+stated:`, its sentences (the new text or the removal, who reads it from the
+visibility and archive state recorded at submission, that nothing is applied
+when the description, the visibility or the archive state differs at
+approval, and that no member's grants change), then `description now:` and
+`description after approval:` (`description proposed:` once decided), each
+line after `|` through its terminal-safe text, or `(empty)`; a change whose
+review this version cannot read prints `this item could not be read as a
+course description change; its stored changes follow as they are` and its
+stored fields, and `proposals list` marks it `(cannot be read by this
+version)`.
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,

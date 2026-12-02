@@ -756,7 +756,21 @@ scopes on every shop key.
   a change of nothing whether a proposed address equals the stored one or
   whether one is stored, an archive that at least one product names the
   course, and an opening that the stored address fails the rule. A course id of another workspace answers
-  the same `404` as an id that does not exist and is never touched.
+  the same `404` as an id that does not exist and is never touched. A key
+  also proposes a course's description, as plain text of at most 5,000
+  characters, or its removal, on the course update route and on its own;
+  keys issued with the scope earlier can propose this too. The text keeps
+  its line feeds, and a tab, a carriage return and every character the review
+  would show as a label are refused. The key cannot read course
+  descriptions, and a description proposal equal to the stored description is
+  refused, so the refusal tells the key whether the stored description is the
+  one it proposed; the receipt carries the key's own input and never the
+  stored description. The owner's review shows the current and the proposed
+  text as plain text, never as markup, and its approval writes only the
+  description, after it compares the description, the public flag and the
+  archive state of the course, read under a lock of the course row, with the
+  ones recorded at submission; any difference ends the proposal stale
+  ([Course description](change-proposals.md#course-description)).
 - **Coupon scopes.** `shop:coupons:read` grants `coupon:catalog:read` in
   both modes. The two coupon reads under `/api/m2m/shop/coupons` need it and
   answer only a shop management key: a request that reaches the key check

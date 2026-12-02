@@ -43,9 +43,10 @@ A proposal stores two things:
   parsed by the operation's strict proposal validator (an unknown key at any
   depth is refused), with every default filled in. Most operations take the
   live route's validation; `course.create` takes only a name, `course.update`
-  an id with a name, a visibility or a sales address, and `course.archive` and
-  `course.restore` only a course id ([Courses](#courses),
-  [Course reach](#course-reach)), `lesson.create` only a name,
+  an id with a name, a visibility or a sales address, or with a description
+  alone, and `course.archive` and `course.restore` only a course id
+  ([Courses](#courses), [Course reach](#course-reach),
+  [Course description](#course-description)), `lesson.create` only a name,
   `module.create` a course reference, a title, an optional prefix and its
   chapters ([Lessons and modules](#lessons-and-modules)), `lesson.update` a
   lesson id with a name, `module.update` a module id with a title, a
@@ -117,7 +118,7 @@ course read's fixed `404 Course not found`; no proposal is stored.
 | `download.remove` | `POST /api/m2m/shop/products/downloads/remove` | product |
 | `shipx.set-sender` | `POST /api/m2m/shop/integrations/shipx/sender` | the InPost sender, stored on the workspace row ([Integration data](#integration-data)) |
 | `course.create` | `POST /api/m2m/shop/courses` | a new course ([Courses](#courses)) |
-| `course.update` | `POST /api/m2m/shop/courses/:id` (a name) and `POST /api/m2m/shop/courses/:id/update` | course ([Courses](#courses), [Course reach](#course-reach)) |
+| `course.update` | `POST /api/m2m/shop/courses/:id` (a name) and `POST /api/m2m/shop/courses/:id/update` | course ([Courses](#courses), [Course reach](#course-reach), [Course description](#course-description)) |
 | `course.archive` | `POST /api/m2m/shop/courses/:id/archive` | course ([Course reach](#course-reach)) |
 | `course.restore` | `POST /api/m2m/shop/courses/:id/restore` | course ([Course reach](#course-reach)) |
 | `lesson.create` | `POST /api/m2m/shop/lessons` | a new lesson ([Lessons and modules](#lessons-and-modules)) |
@@ -863,6 +864,50 @@ pending lesson duration and preview proposals:
 ```sql
 select count(*) from change_proposals where status = 'pending'
   and operation in ('lesson.set-duration', 'lesson.set-preview')
+  and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+```
+
+Rolling back to `61313d8d`, the release before
+[course description proposals](#course-description): they add no migration,
+so the database keeps what it has.
+`scripts/change-proposal-course-description-rollback-61313d8d.test.ts` holds
+literal copies from that build of its course update input schema with the
+declarations it uses, its dispatch between a rename and a reach item, its
+reach and rename readers of the owner list, its decision on a single pending
+proposal, its check of the operation an approval runs and the outcome step of
+its approval (`applyLockedProposal`). The stored proposal reader, the
+applicability check and the other helpers the copies call are this
+release's, and match that build for an input outside a group. The test does
+not run that build. Over a public course, a propose-mode key holding
+`shop:courses:read` and `shop:courses:write`, a rename and two description
+proposals, one setting a text with a line break and one removing the
+description, stored by this release's submission, its assertions show:
+
+- this release stores all three as pending `course.update` proposals of the
+  course, with no group; `course.update` is an operation that build knows,
+  so no row carries a note that names an unknown operation;
+- the copied strict schema accepts the stored rename and refuses each stored
+  description input, and the copied dispatch sends each to the rename, which
+  refuses it with "Invalid course rename";
+- the copied approval outcome, run over a fake proposal transaction, returns
+  `stale` without a note for each description proposal, reaches nothing in
+  the transaction scope and leaves the course as it was;
+- the copied single decision, given a rejection by the owner or a withdrawal
+  by its key, returns that transition for each pending description proposal,
+  and the course keeps its description;
+- the copied readers of the owner list give the rename its rename review and
+  no reach mark, and give a description proposal neither.
+
+So that build ends an approved description proposal `stale` with no note and
+writes nothing, and the owner can still reject one and its key withdraw it.
+Its panel, its CLI, its group approval, the approval use-case around the
+outcome step, the projection into the owner view and the owner list query are
+not copied, and no repository statement runs. Before such a rollback, count
+the pending course description proposals:
+
+```sql
+select count(*) from change_proposals where status = 'pending'
+  and operation = 'course.update' and input ? 'description'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
@@ -2084,8 +2129,8 @@ in `changeProposalStatuses`.
 
 Before any item runs, the approval locks, in course-id order, every live
 course the group's items name: the courses that the `product.set-access` items
-name, the `product.create` items grant, the `course.update` items rename or
-change who can see, and the `course.archive` and `course.restore` items name.
+name, the `product.create` items grant, the `course.update` items rename,
+change who can see or give a new description, and the `course.archive` and `course.restore` items name.
 A course the group creates is not locked in advance, since no other writer can
 see it; it is locked when its item runs. The approval then locks the modules that the
 `module.update` items rename, in id order, and the lessons that the
@@ -3767,8 +3812,9 @@ and the modules and products whose exclusions close again, with the query in
 
 A propose-mode key with `shop:courses:write` (which needs `shop:courses:read`)
 proposes a new course and a new course name, each through its own route
-([Course write routes](shop-management-keys.md#course-write-routes)), and
-changes of who can see a course ([Course reach](#course-reach)). All of them
+([Course write routes](shop-management-keys.md#course-write-routes)),
+changes of who can see a course ([Course reach](#course-reach)) and a new
+description of a course ([Course description](#course-description)). All of them
 belong to the courses family: the submission needs `proposal:submit:courses`
 and `course:catalog:read`, checked by the same `authorizeProposalFamily` as
 every other family, for a single and a grouped proposal alike.
@@ -3779,10 +3825,11 @@ every other family, for a single and a grouped proposal alike.
 | `course.update` | `{ id, name }` | the course `id` | changes the name of that course and nothing else; an archived course can be renamed |
 
 This section describes `course.update` with a name alone, a rename; with a
-visibility or a sales address it is a [reach item](#course-reach). The input
-is strict: any other key is refused with `400`, so a `course.create` or
-`course.update` can never set the description, the image or the modules of a
-course; a course a group creates gets new modules from
+visibility or a sales address it is a [reach item](#course-reach), and with a
+description alone a [description item](#course-description). The input is
+strict: any other key is refused with `400`, so a `course.create` or
+`course.update` can never set the image or the modules of a course, and a
+`course.create` never sets a description; a course a group creates gets new modules from
 [`module.create`](#lessons-and-modules) items of that group. The name as sent must be
 well-formed Unicode on one line, without control, bidirectional formatting or
 line separator characters, as the fields of a sender proposal; it is then
@@ -3847,7 +3894,7 @@ item, of a course its group created. A pending `course.create` and a pending
 in `core/domain` reads the proposed name of a `course.create`, and the names
 before and after of a `course.update` with the live visibility of
 `targetCourse`, `null` when no live course is read, and has no review for a
-reach item. The owner panel and the owner CLI show a new course and a rename
+reach item or a [description item](#course-description). The owner panel and the owner CLI show a new course and a rename
 as their own review ([Course review](#course-review)), which takes the reach of a rename from its
 effect and compares it with `targetCourse`.
 
@@ -4117,6 +4164,138 @@ lists as visible labels, such as `[U+202E]`, in the panel and in the CLI. The
 CLI prints a sales address, its site and written host, and the id of a row
 that no longer exists with control, bidirectional formatting and line
 separator characters as `\uXXXX` escapes.
+
+## Course description
+
+A key with `shop:courses:write` in propose mode can propose a new description
+for a course of its workspace, archived ones included, or the removal of its
+description. Keys issued earlier with that scope gain it. The proposal may
+stand alone or join a group. It is a `course.update` sent to the update route
+of [Course reach](#course-reach), with the description as the only field:
+
+| Operation | Shop route | Body | Stored input |
+|---|---|---|---|
+| `course.update` | `POST /api/m2m/shop/courses/:id/update` | `{ "description": "…" }`, or `{ "description": "" }` to remove the description | `{ id, description }` |
+
+**Inputs.** The description is plain text of at most 5,000 characters,
+stored as sent, without trimming. Line feeds are kept. A tab, a carriage
+return and every other character that
+[Lesson and module renames](#lesson-and-module-renames) lists as shown with a
+visible label, a `[` that opens a literal text shaped like such a label
+included, answers `400` with `remove U+XXXX from the description; the review
+cannot show it as written`, naming the first such character; a longer text
+answers `400` with `at most 5,000 characters`. A body that also names `name`,
+`publiclyVisible` or `salesUrl` answers `400` with `Send the description as
+its own item` on each of those fields, any other field, an image included,
+answers `400`, and the rename route `POST /api/m2m/shop/courses/:id` takes no
+description. The id names a live course: a
+[reference](#references) answers `400` on its own, as for every proposal
+outside a group, and in an item of a group with `"id" cannot hold a proposal
+reference: a course description change names a live course by its id; propose
+the description of a course an item of this group creates once that group is
+approved`. An id outside the catalogue id rules answers `400`, and an id that
+names no course of the workspace, one of another workspace included, answers
+`404` "Course not found". A description equal to the stored one, the empty
+text for a course without a description included, answers `400` "Invalid
+course description: it would change nothing the owner can see". None of these
+refusals, nor a group rule below, stores a proposal or a group item; each
+comes after the request is written to the key's request history.
+
+**Effect.** The effect stores `description`, with the stored description as
+`before` and the proposed one as `after`, and two kept entries whose `before`
+and `after` are equal: `publiclyVisible` and `archived`, as the course had them
+at submission. At approval the item ends `stale` when the course no longer
+exists, or when its description, its public flag or its archive state
+differs from the effect's `before`; a change of its name or sales address
+since submission does not end it stale. A stale item writes nothing.
+
+**Locks and writes.** The submission and the approval lock the course row
+`FOR UPDATE` before they read it, the lock the course editor's save takes, so
+a save in the editor waits for the approval and then runs after it. In a group
+the course joins the courses the group locks in advance
+([Approval as one unit](#approval-as-one-unit)). Approval runs
+`setCourseDescriptionInScope` of `core/server/usecases/course-management.ts`
+with the session of the approving owner: it records one version of the course
+as it was read before the write, the record the course editor makes, writes
+the description column and no other column of the course row, and moves the
+workspace's public content version when the course is public, also while it is
+archived, the rule of the course editor's save. No member's grants change.
+
+**Group rules.** Each of these answers `409` with `changeProposalGroupItem`
+naming the earlier item; no proposal or group item is stored, and the request
+stays in the key's request history:
+
+| Refused | Message |
+|---|---|
+| a second description item for the same course | An earlier item of this group already changes the description of this course; send one description change of this course; nothing was stored |
+| a description item after a [reach item](#course-reach) of the same course: a visibility or sales address change, an archive or a restore | An earlier item of this group sets the visibility or sales address of this course, archives it or restores it; send the description change and that course change in separate groups; nothing was stored |
+| a reach item of the same course after a description item | An earlier item of this group changes the description of this course; send the course change and the description change in separate groups; nothing was stored |
+
+A description item may share a group with a rename of the same course, in
+either order, and with items of other courses, reach items included; the
+items apply in their order.
+
+**What the key learns.** The receipt carries the key's own input, the
+status, a generic failure code and the note the owner writes when rejecting
+it, as every [receipt](#receipts); it never carries the effect, the stored
+description, the visibility or the archive state. A key cannot read course
+descriptions with `shop:courses:read`. The refusal of a change of nothing
+tells it whether the stored description equals the one it proposed; its
+other outcomes tell it that a course id exists in its workspace, which the
+course reads already show.
+
+**Review.** The owner CLI prints the target line, then `once you approve:`
+while the item is pending or `what the review stated:` once it is decided,
+and these sentences, in this order:
+
+- `The course's description is replaced by the text below, shown as plain
+  text.` or `The course's description is removed.`;
+- who reads the change, from the visibility and archive state the effect
+  recorded at submission. For a public course that is not archived: `The
+  course is public and not archived, so anyone on the internet will see this
+  change on its public page and the public course list; members whose access
+  includes one of its modules or lessons will see it on their course list and
+  the course's page, and staff will see it too.`. For a course that is not
+  public: that it has no public page and that staff and members whose access
+  includes one of its modules or lessons will see the change on their course
+  list and the course's page. For an archived course: that until it is
+  restored only staff will see the change, in the panel, and who will see it
+  once it is restored, the public page and the public course list included
+  only for a public course;
+- `If, when you approve, the course's description, or whether the course is
+  public or archived, differs, nothing is applied.` and `No member's grants
+  change.`.
+
+Then it prints `description now:` and `description after approval:`
+(`description proposed:` once decided), each followed by its text one line
+per line, each line after `|`, or `(empty)` for an empty text. Both texts are
+shown as text, never rendered as markup; the characters that
+[Lesson and module renames](#lesson-and-module-renames) lists show as visible
+labels such as `[U+202E]`, which a stored description written in the course
+editor can hold, and the CLI writes each line through its terminal-safe text.
+`proposals show` of a pending item of a group adds the line that names the
+`proposals group show` command for its group. An item the
+review cannot read prints `this item could not be read as a course
+description change; its stored changes follow as they are` and its stored
+fields, and `proposals list` marks it `(cannot be read by this version)`.
+`scripts/course-reach-sentence-parity.test.ts` compares every sentence of the
+CLI with the panel's English text.
+
+The owner panel titles the card "Course description change" and states the
+same sentences in the owner's language, English or Polish, under "Once you
+approve" or "What the review stated", followed by the description in two
+columns, "Now" and "After approval", each a plain text block that keeps its
+line breaks; an empty text reads "— empty —". A single confirmation names the
+course and repeats the sentences and both texts, and a group view and a group
+confirmation show the same on the item's step. An item the review cannot read
+lists its stored fields.
+
+**Recorded limits.** The course editor sends a description only when the
+text in its form differs from the one it loaded, and then writes that text,
+so a save of a form opened before an approval can replace the approved
+description. An import that updates a course it imported earlier writes the
+course's description from its record, and run after an approval replaces the
+approved description (see [Residual lost update](#residual-lost-update)).
 
 ## Lessons and modules
 
@@ -5306,12 +5485,11 @@ names the coupon by its id alone.
 
 ## Not yet available
 
-- **Other course changes.** The description and the image of a course,
-  a new module in a course that existed before
+- **Other course changes.** The image of a course, a description of a course
+  its own group creates, a new module in a course that existed before
   its group, a lesson placed in a module that existed before its group, other
-  lesson placements, the preview flag and duration of a lesson, and new video
-  and PDF blocks in its content cannot be proposed; an owner session sets them
-  as before.
+  lesson placements, and new video and PDF blocks in a lesson's content cannot
+  be proposed; an owner session sets them as before.
 - **Other coupon changes.** Restoring an archived coupon, a partner label and
   any other change to an existing coupon cannot be proposed. An owner session
   can set a partner label when it creates a coupon and can archive a coupon,
@@ -5356,7 +5534,9 @@ names the coupon by its id alone.
   `sender: null` in its `input` and, in its `effect`, the previous values of
   the fields it clears with the state and digest of the stored value. A
   lesson content proposal keeps its new blocks in its `input` and the whole
-  earlier and new content of the lesson in its `effect`.
+  earlier and new content of the lesson in its `effect`, and a course
+  description proposal keeps the proposed description in its `input` and the
+  earlier and the proposed description in its `effect`.
 
 ## Residual lost update
 
@@ -5389,3 +5569,10 @@ An approved duration or preview flag is reached the same way: the live lesson
 save writes the duration and the flag its request supplies or, when it
 supplies none, the ones it read, so a save that read the lesson before an
 approval and writes after it puts the earlier duration or flag back.
+
+An approved course description is reached by the course editor, which sends
+a description only when the text in its form differs from the one it loaded:
+a form opened before an approval whose text was edited writes that text after
+it. An import that updates a course it imported earlier writes the course's
+description from its record; run after an approval, it replaces the approved
+description.

@@ -457,6 +457,8 @@ const SAFE_REFUND_LOOKUP_CODES: ReadonlySet<string> = new Set([
 
 type RefundLookupDiagnostic = { errorClass: string; errorCode: string; message: string };
 
+const logSafeId = (value: string): string => /^[A-Za-z0-9_-]{1,128}$/.test(value) ? value : 'invalid';
+
 const refundLookupDiagnostic = (cause: unknown, fallbackCode: AppError['code'], message: string): RefundLookupDiagnostic => {
   if (!(cause instanceof Stripe.errors.StripeError)) return { errorClass: 'Error', errorCode: fallbackCode, message };
   const { code, statusCode } = cause;
@@ -582,7 +584,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     if ((event.account !== undefined && (typeof event.account !== 'string' || event.account.length === 0)) ||
       (event.context !== undefined && (typeof event.context !== 'string' || event.context.length === 0))) return coverage;
     const warn = ({ errorClass, errorCode, message }: RefundLookupDiagnostic): PaymentRefundCoverage => {
-      console.warn(`[stripe-refund-lookup] tenant=${tenantId} event=${event.id} charge=${charge.id} errorClass=${errorClass} errorCode=${errorCode} message=${message}`);
+      console.warn(`[stripe-refund-lookup] tenant=${logSafeId(tenantId)} event=${logSafeId(event.id)} charge=${logSafeId(charge.id)} errorClass=${errorClass} errorCode=${errorCode} message=${message}`);
       return coverage;
     };
     try {
@@ -1016,7 +1018,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       const client = await clientFor(input.tenantId, input.mode);
       if (!client.ok) return err(refundFailure('credentials_unavailable', client.error.message));
       const refunds = await listRefundPages(client.value, { payment_intent: input.paymentIntentId }, REFUND_REQUEST_OPTIONS, input.deadlineAt);
-      return refunds.ok ? refunds : err(refunds.error);
+      return refunds.ok ? ok(refunds.value) : err(refunds.error);
     },
     verifyWebhookEvent: async (input): Promise<Result<PaymentWebhookEvent, AppError>> => {
       // constructEvent verifies the HMAC locally and never calls the API, so a

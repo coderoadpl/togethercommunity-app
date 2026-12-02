@@ -1202,6 +1202,21 @@ describe('verifyWebhookEvent', () => {
     }
   });
 
+  it('logs event and charge ids that are not provider ids as invalid', async () => {
+    const api = webhookProviderOverHttp(() => stripeJson({ error: { type: 'api_error', message: 'Unavailable' } }, 500));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const event = await api.verify(refundWebhook({ id: 'evt customer@example.test' }, { id: 'customer@example.test' }));
+      expect(event).toMatchObject({ ok: true, value: { adjustment: { refund: { full: true } } } });
+      if (event.ok) expect(event.value.adjustment?.refund).not.toHaveProperty('allRefundsSucceeded');
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toContain('event=invalid charge=invalid');
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('customer@example.test');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('does not trust an expanded older event when the refund API cannot be read', async () => {
     const api = webhookProviderOverHttp(() => { throw new Error('Stripe connection failed'); });
     const event = await api.verify(refundWebhook({ api_version: '2022-08-01' }, {

@@ -146,6 +146,12 @@ describe('workspace payment source routes', () => {
     expect(await answer(await request('org-owner', 'POST', organizationPath('org-1', 'acme'), { body: live('organization') }))).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
     expect(await answer(await request('org-owner', 'POST', organizationPath('org-1', 'acme'), { body: live('organization') }))).toEqual({ status: 200, body: { ok: true, data: { changed: false } } });
     expect((await database.db.query.tenantConfigSources.findMany({ where: (row, { eq }) => eq(row.tenantId, 'acme') })).map((row) => row.configGroup)).toEqual(['payments_live']);
+    const publicAudit = await answer(await request('org-owner', 'GET', API_PATHS.organizationAuditEvents.replace(':organizationId', 'org-1')));
+    expect(publicAudit).toMatchObject({ status: 200, body: { ok: true, data: { events: [{
+      kind: 'config_source.changed', subjectTenantId: 'acme',
+      data: { group: 'payments_live', from: 'workspace', to: 'organization', sameAccountProof: false },
+    }] } } });
+    expect(JSON.stringify(publicAudit.body)).not.toContain('credentialDigest');
   });
 
   it('lets only a direct workspace owner switch back, also while the organization is suspended', async () => {

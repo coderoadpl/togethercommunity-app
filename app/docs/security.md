@@ -678,7 +678,9 @@ id. Refusals of the switch's own preconditions carry a fixed reason token;
 authorization, not-found and provider-unavailable refusals carry their fixed
 message without one. The audit rows record the validated group, the source
 before and after the change (from the locked state), whether the proof was made,
-the subject workspace and the acting user.
+the subject workspace and the acting user. The stored credential fingerprint is
+internal audit evidence used to check webhook grace; it is never returned,
+exported or logged.
 
 `GET /api/tenant/config-sources` answers only the linked organization's slug and
 name and, per mode, the source and two usability flags; it carries no key,

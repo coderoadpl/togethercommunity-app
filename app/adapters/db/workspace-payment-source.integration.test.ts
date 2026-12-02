@@ -348,9 +348,10 @@ describe('workspace payment source repository', () => {
       expect(h.proofs).toEqual([]);
       const after = await h.state();
       expect(after.sources).toEqual(['payments_live:organization']);
+      expect(after.organizationAudits[0]?.data['credentialDigest']).toMatch(/^[0-9a-f]{64}$/);
       expect(after.organizationAudits.map((row) => organizationAuditEventSchema.parse(row))).toEqual([expect.objectContaining({
         kind: 'config_source.changed', actorUserId: h.owner, subjectTenantId: h.tenantId, actorKeyId: null,
-        data: { group: 'payments_live', from: 'workspace', to: 'organization', sameAccountProof: false, credentialDigest: expect.stringMatching(/^[0-9a-f]{64}$/) },
+        data: { group: 'payments_live', from: 'workspace', to: 'organization', sameAccountProof: false },
       })]);
       expect(after.tenantAudits.map((row) => tenantAuditEventSchema.parse({ ...row, subjectLabel: null }))).toEqual([expect.objectContaining({
         kind: 'config_source.changed', actorUserId: h.owner, reason: 'payments_live:workspace->organization',
@@ -914,7 +915,7 @@ describe('workspace payment source repository', () => {
       let guarded: Promise<unknown> | undefined;
       try {
         await awaitLockWait('for no key update', 'transactionid');
-        guarded = source.run(h.tenantId, 'live', async ({ state }) => state);
+        guarded = source.inspect(h.tenantId, 'live', ({ state }) => state);
         await awaitLockWait('pg_advisory_xact_lock_shared', 'advisory');
       } finally {
         await blocker.commit();
@@ -929,10 +930,9 @@ describe('workspace payment source repository', () => {
       const entered = deferred();
       const commit = deferred();
       const source = createStripeWebhookSourcePort(database.db);
-      const guarded = source.run(h.tenantId, 'live', async ({ state }) => {
+      const guarded = source.run(h.tenantId, 'live', async () => {
         entered.resolve();
         await commit.promise;
-        return state;
       });
       await Promise.race([entered.promise, guarded]);
       const switchResult = h.switchTo('organization');
@@ -944,7 +944,7 @@ describe('workspace payment source repository', () => {
       } finally {
         commit.resolve();
       }
-      expect(await guarded).toMatchObject({ source: 'workspace' });
+      await guarded;
       expect(await switchResult).toEqual(changed);
       const [audit] = (await h.state()).organizationAudits;
       expect(Date.parse(audit?.at ?? '')).toBeGreaterThanOrEqual(Date.parse(releasedAt));

@@ -118,15 +118,20 @@ the baselines. The pass removes that observed cause but does not make a
 differing frame impossible, so the comparison limit is unchanged and nothing is
 retried. Panel stories load their shell
 fonts before mounting to reproduce navigation within an already loaded panel.
-Course captures repaint their asynchronously settled notification badge, public
+The course and long-curriculum captures repaint the notification bell and its
+badge once the unread count has settled, and other captures repaint the public
 sidebar icons and editor upload control before the screenshot: repeated runs of
 those screens alternated between two antialias states for the same geometry, and
-forcing a re-raster once the chrome is final made them byte-stable. The mobile
+forcing a re-raster once the chrome is final made them byte-stable. The bell and
+its badge are repainted together, because repainting only the badge can change
+antialiasing where it overlaps the bell. The mobile
 lesson lightbox captures repaint the lesson footer bar behind the scrim for the
 same reason: the lesson image can finish loading after the overlay opens and move
 that bar, and repeated runs left its outlined previous-lesson button one pixel
 apart. The differences were seen only in the mobile captures, so the repaint runs
-below 900 px. Each repaint
+below 900 px. The telemetry overview story repaints its whole container for the
+same reason, because repeated runs left its alert icons and rounded card corners
+in one of two antialias states. Each repaint
 first waits for its target, so a selector that stops matching fails the capture
 instead of silently skipping the re-raster.
 The mobile long-curriculum capture moves the pointer off the program button and

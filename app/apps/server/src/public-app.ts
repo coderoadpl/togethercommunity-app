@@ -1,9 +1,11 @@
 import { SALES_LINK_VARIANT_PARAM, parseSalesLinkVariantParams, trimTrailing } from '#core/domain/index.js';
 import { createHash } from 'node:crypto';
+import { buyerFacingPayment } from './buyer-payment.js';
 import { isStripeTermsUrlMissing, publicShippingRates, SALES_LINK_TIME_ZONE, salesLinkAvailable } from '#core/domain/index.js';
 import { getCookie, deleteCookie } from 'hono/cookie';
 import { registerPublicMetaCapiRoutes } from './meta-capi-routes.js';
 import { registerPublicMarketingSignupRoutes } from './marketing-signup-routes.js';
+import { registerOrganizationStripeWebhookRoute } from './organization-stripe-webhook-route.js';
 import { type Context, type Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { z } from 'zod';
@@ -851,7 +853,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       baseUrl,
       testMode && testEmail !== undefined ? { ...input, email: testEmail } : input,
       selection,
-      { ...deps, paymentSource: paymentSource.value },
+      { ...deps, payment: buyerFacingPayment(deps.payment, deps.logger), paymentSource: paymentSource.value },
       captureConsent ? checkoutConsentCaptureId : undefined,
       testMember?.ok === true ? { mode: 'test', memberId: testMember.value.id } : undefined,
       stripeTerms,
@@ -907,7 +909,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       }
       if (!fulfilled.ok) {
         await releaseHold();
-        return respondPublic(fulfilled);
+        return respondPublic(fulfilled.error.code === 'internal' ? err(internal()) : fulfilled);
       }
     }
     if (!session.ok && stripeTerms !== undefined && isStripeTermsUrlMissing(session.error)) {
@@ -997,6 +999,8 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
 
   registerPublicMarketingRoutes(app, deps);
   registerPublicMarketingSignupRoutes(app, deps);
+
+  registerOrganizationStripeWebhookRoute(app, { ...deps, exposeMagicLinks: deps.devEndpoints.exposeMagicLinks });
 
   app.post(STRIPE_WEBHOOK_PATH_PATTERN, async (c) => {
     const tenantId = c.req.param('tenantId');

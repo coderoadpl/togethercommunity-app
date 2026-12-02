@@ -513,21 +513,6 @@ The audit allowlist contains these reviewed advisories:
   `drizzle-kit` resolves esbuild 0.25 only from 1.0, which in turn requires
   `drizzle-orm` 1.0 while `better-auth` still declares a `drizzle-orm` 0.45
   peer, so revisit when `better-auth` supports `drizzle-orm` 1.0.
-- `GHSA-ghv9-86vm-4v8m` (cross-spawn, critical): on Windows, spawning a batch
-  file passes arguments through `cmd.exe` without complete escaping, so an
-  argument an attacker controls can inject a command. In the production
-  dependency set cross-spawn 7.0.6 is reached only through
-  `@vercel/functions` → `@vercel/oidc` → `@vercel/cli-exec` → `execa`; eslint,
-  a development dependency, reaches the same package. No Together code spawns
-  a process through cross-spawn or execa, and the only importer of
-  `@vercel/functions`, `apps/server/src/entry.vercel.ts`, takes `getDeadline`
-  and `waitUntil` from the package root, which never loads `@vercel/oidc`
-  (only the `@vercel/functions/oidc` subpath does). The flaw also needs
-  Windows: every CI job runs on Ubuntu except the macOS visual job, and the
-  container image builds on Debian. Remove this entry in the pull request
-  that bumps cross-spawn to a patched 7.x release, once that release satisfies
-  the `minimumReleaseAge` of `app/pnpm-workspace.yaml` and its package diff
-  has been read.
 - `GHSA-mrhx-c7xc-m3w5` (zod, high): parsing a very large array against an
   array schema without a length constraint accumulates one validation issue per
   failing element with no cap, so an attacker can drive the process out of
@@ -612,6 +597,43 @@ holds an `organization:*` capability.
   `tenant_api_keys` was created by a direct owner of the workspace. After
   removing or demoting an organization member, a direct owner of each linked
   workspace should review those settings.
+
+## Organization Stripe credentials
+
+The organization's Stripe configuration routes require a member's session;
+application, tenant and shop management keys do not authorize them. The
+`organization:secret:write` capability grants configuration and removal only
+to organization owners. `organization:secret:read` grants masked status to
+owners and admins. Suspension blocks writes without blocking reads. Each
+write takes the lock of its organization and mode, then locks the organization
+and rechecks the actor's owner membership and the organization's status inside
+its database transaction.
+
+Keys use the existing organization secret keys and encryption envelope.
+Endpoint signing secrets use that envelope in a separate table, with one
+organization-and-mode slot and an expiring previous-secret envelope.
+Configuration returns the mode, masked key preview, endpoint presence, API
+version and timestamp; status returns the same fields for both modes.
+Neither a signing secret nor an endpoint id is part of the wire view, logs or
+audit. `stripe.credential_configured` records the mode, masked preview and
+rotation flag; removal uses the existing `secret.deleted` kind.
+
+Rotation requires a same-account proof while any linked workspace inherits
+the mode, and the transaction checks both the endpoint snapshot and inheritance
+again. Removal is refused for an inherited mode. These operations do not write
+workspace secrets, select a source, or change workspace webhook verification.
+The organization webhook is authorized by its signing secret, not a session or
+application key. Signature verification precedes workspace resolution and any
+provider lookup. All signed workspace ids must agree and identify a linked
+workspace inheriting the selected mode. With no workspace metadata, stored
+ownership is restricted to this organization's inheriting workspaces and must
+identify exactly one. An unresolved event is acknowledged without workspace
+writes. The current secret and the unexpired previous secret are accepted;
+live and test slots remain separate. Resolved events retain the existing
+workspace ownership and duplicate checks. Invoice lookups use the explicit
+organization key, while the workspace webhook retains its own key and secret.
+See [payments](payments.md#organization-stripe-configuration) for configuration,
+readiness and the rollback boundary.
 
 ## Tenant API keys
 
@@ -1268,6 +1290,13 @@ active optional marketing consent definitions can collect signups. The
 16 KiB body limit is applied before parsing or rate-limit email extraction;
 oversized signup requests return 413. Names are limited to 120 characters.
 Addresses are normalized and never included in route logs or error details.
+When the sign-up step returns a server failure, a JSON post gets the generic
+`internal` error and an HTML post gets the form page with its generic alert
+while the form is still active (otherwise the unavailable page). The cause goes
+only to the server log, on one line with the workspace id and the form slug;
+query parameters, email addresses, link parameters and control characters are
+removed from it first. Other server errors reach the shared error handler and
+answer the generic `internal` error.
 
 The shared public rate-limit repository enforces separate signup buckets:
 `PUBLIC_RATE_LIMIT_SIGNUPS_PER_IP_PER_MINUTE` defaults to 10 in production,

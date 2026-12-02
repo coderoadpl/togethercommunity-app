@@ -643,6 +643,31 @@ describe('course write routes for a shop management key', () => {
     expect((await database.db.select().from(changeProposals)).length).toBe(count);
   });
 
+  it.each([
+    ['constructor', { description: 'New', constructor: 'x' }],
+    ['toString', { description: 'New', toString: 'x' }],
+    ['__proto__', JSON.parse('{"description": "New", "__proto__": "x"}')],
+  ])('answer 400 naming the description-alone rule to a description beside %s, and store nothing', async (field, body) => {
+    expect(JSON.stringify(body)).toContain(`"${field}":"x"`);
+    const count = (await database.db.select().from(changeProposals)).length;
+    const response = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.updateCourse, 'course-paid'), body);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: { code: 'validation', message: 'Invalid course update', details: { formErrors: ['Send the description as its own item'], fieldErrors: {} } },
+    });
+    expect((await database.db.select().from(changeProposals)).length).toBe(count);
+  });
+
+  it('answer 400 naming the description-alone rule on the id field to a description beside an id in the body', async () => {
+    const response = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.updateCourse, 'course-paid'), { description: 'New', id: 'course-paid' });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: { code: 'validation', message: 'Invalid course update', details: { formErrors: [], fieldErrors: { id: ['Send the description as its own item'] } } },
+    });
+  });
+
   it('answer a course of another workspace with the read route\'s 404 on the reach routes', async () => {
     for (const route of [SHOP_COURSE_ROUTES.updateCourse, SHOP_COURSE_ROUTES.archiveCourse, SHOP_COURSE_ROUTES.restoreCourse]) {
       const response = await posted('course-writer', pathOf(route, 'course-studio'), route === SHOP_COURSE_ROUTES.updateCourse ? { publiclyVisible: true } : {});

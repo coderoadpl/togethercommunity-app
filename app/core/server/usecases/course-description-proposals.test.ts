@@ -218,6 +218,14 @@ describe('proposing a course description', () => {
     unwrap(await h.join(groupId, 'course.update', { id: `$proposal:${created}`, name: 'Raku firing' }));
     expect(h.store.proposals).toHaveLength(2);
   });
+
+  it('refuses a description starting with the reference prefix, outside a group and in one', async () => {
+    const h = harness();
+    expect(await h.propose({ id: 'course-private', description: '$proposal:abc' })).toMatchObject({ ok: false, error: { code: 'validation' } });
+    const groupId = await h.group();
+    expect(await h.join(groupId, 'course.update', { id: 'course-private', description: '$proposal-based pricing' })).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(h.store.proposals).toEqual([]);
+  });
 });
 
 describe('approving a course description', () => {
@@ -285,6 +293,24 @@ describe('approving a course description', () => {
     expect(h.state).toEqual(before);
     expect(h.state.entityVersionAuthors).toEqual([]);
     expect(h.state.contentVersionBumps).toBe(0);
+  });
+
+  it('refuses a submission with a field named after an object member beside the description', async () => {
+    const h = harness();
+    expect(validationMessage(await h.propose({ id: 'course-private', description: 'New text', constructor: 'x' }))).toContain('Send the description as its own item');
+    expect(h.store.proposals).toEqual([]);
+  });
+
+  it('ends stale, writing nothing, when the stored input holds a field named after an object member beside the description', async () => {
+    const h = harness();
+    const receipt = unwrap(await h.propose({ id: 'course-private', description: 'Wheel throwing' }));
+    const stored = h.store.proposals[0];
+    if (stored === undefined) throw new Error('No proposal');
+    stored.input = { ...stored.input, constructor: 'x' };
+    const before = structuredClone(h.state);
+    expect(await h.approve(receipt.id)).toMatchObject({ status: 'stale', appliedResourceId: null, decisionNote: null });
+    expect(h.state).toEqual(before);
+    expect(h.state.entityVersionAuthors).toEqual([]);
   });
 
   it('applies when only a field outside the snapshot moved', async () => {

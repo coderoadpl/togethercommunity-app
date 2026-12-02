@@ -92,6 +92,9 @@ const setsDescription = (input: unknown): input is object =>
 
 export const courseUpdateSetsDescription = (input: unknown): boolean => setsDescription(input);
 
+// zod's flatten() collects field errors in a plain object, so a path named after an Object.prototype member makes it throw.
+const fieldIssuePath = (field: string): string[] => (Object.hasOwn(Object.prototype, field) ? [] : [field]);
+
 // Runs before `schema` parses any field, so a sibling of the description is refused by name whatever its value or type.
 const descriptionAlone = <T extends z.ZodTypeAny>(schema: T, allowed: readonly string[]): z.ZodEffects<T> => new z.ZodEffects<T>({
   schema,
@@ -102,7 +105,7 @@ const descriptionAlone = <T extends z.ZodTypeAny>(schema: T, allowed: readonly s
       if (!setsDescription(raw)) return raw;
       for (const field of Object.keys(raw)) {
         if (field !== 'description' && !allowed.includes(field)) {
-          ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: DESCRIPTION_ALONE, fatal: true });
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: fieldIssuePath(field), message: DESCRIPTION_ALONE, fatal: true });
         }
       }
       return raw;

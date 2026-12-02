@@ -154,6 +154,24 @@ describe('the course description variant', () => {
     expect(issues(courseUpdateProposalBodySchema.safeParse({ description: 'About', ...extra }))).toEqual([[field, 'Send the description as its own item']]);
   });
 
+  it.each([
+    ['constructor', { constructor: 'x' }],
+    ['toString', { toString: 'x' }],
+    ['hasOwnProperty', { hasOwnProperty: 'x' }],
+    ['__proto__', JSON.parse('{"__proto__": "x"}')],
+  ])('refuses %s beside the description on the input itself, and flatten() reads the refusal', (_field, extra) => {
+    const variant = courseDescriptionProposalInputSchema.safeParse({ id: 'course-1', description: 'About', ...extra });
+    const body = courseUpdateProposalBodySchema.safeParse({ description: 'About', ...extra });
+    expect(issues(variant)).toEqual([['', 'Send the description as its own item']]);
+    expect(issues(body)).toEqual([['', 'Send the description as its own item']]);
+    expect(variant.error?.flatten()).toEqual({ formErrors: ['Send the description as its own item'], fieldErrors: {} });
+    expect(body.error?.flatten()).toEqual({ formErrors: ['Send the description as its own item'], fieldErrors: {} });
+  });
+
+  it('refuses an id beside the description in the route body', () => {
+    expect(issues(courseUpdateProposalBodySchema.safeParse({ description: 'About', id: 'course-1' }))).toEqual([['id', 'Send the description as its own item']]);
+  });
+
   it('refuses a description over 5,000 characters and a carriage return or tab', () => {
     expect(courseDescriptionProposalInputSchema.safeParse({ id: 'course-1', description: 'a'.repeat(5_000) }).success).toBe(true);
     expect(issues(courseDescriptionProposalInputSchema.safeParse({ id: 'course-1', description: 'a'.repeat(5_001) }))).toEqual([['description', 'at most 5,000 characters']]);

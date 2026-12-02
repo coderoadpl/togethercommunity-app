@@ -652,7 +652,15 @@ that would change nothing, and turning the flag on when no publicly visible
 course contains the lesson ("Preview requires a publicly visible course")
 ([Lesson duration and preview flag](change-proposals.md#lesson-duration-and-preview-flag)).
 The receipt carries the key's own input, the status, a generic failure code
-and the note the owner writes when rejecting it.
+and the note the owner writes when rejecting it. The owner's `proposals show`
+and group outputs print either change as `once you approve:` or `what the
+review stated:` and its sentences: the duration before and after in minutes,
+or the free preview lesson turned on or off, who reads the result, the
+public courses that are not archived and contain the lesson (or, when there
+is none, the archived public ones) by their titles, and when approving
+applies nothing; a change whose review this version cannot read prints `this
+item could not be read as a lesson duration or free preview lesson change;
+its stored changes follow as they are` and its stored fields.
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,
@@ -744,14 +752,14 @@ version)`. Approving either changes nothing and ends the proposal `stale`
 with the reason (`stale: This release does not know the operation …` or
 `stale: This release applies the operation … only to a lesson target …`),
 and `proposals group approve` sends nothing for a group that holds one.
-Only then, and only in `proposals list`, a `lesson.update-content` proposal
-whose review this version cannot read gets `(cannot be read by this
-version)`: when its target id differs from its input id, approving it ends
-`stale` and leaves the lesson as it is; when its stored effect has another
-shape, approving it applies the content only if this version computes
-exactly the stored effect from the current lesson, and otherwise ends
-`stale`. No other operation, a course rename included, gets that third
-marker. In their text output, and in the
+Only then, and only in `proposals list`, a `lesson.update-content`,
+`lesson.set-duration` or `lesson.set-preview` proposal whose review this
+version cannot read gets `(cannot be read by this version)`: when its target
+id differs from its input id, approving it ends `stale` and leaves the lesson
+as it is; when its stored effect has another shape, approving it applies the
+change only if this version computes exactly the stored effect from the
+current lesson, and otherwise ends `stale`. No other operation, a course
+rename included, gets that third marker. In their text output, and in the
 scopes of `api-keys shop-management list`, a stored operation, target kind,
 target id, event note, decision note or key scope shows any character of the
 terminal-safety ranges above and any backslash as an escape (`\u001b`, `\\`,

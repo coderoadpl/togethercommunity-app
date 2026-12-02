@@ -817,6 +817,23 @@ select count(*) from change_proposals where status = 'pending'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
+Rolling back to `0d86bb1d`, the release before
+[lesson duration and preview proposals](#lesson-duration-and-preview-flag):
+they add no migration, so the database keeps what it has. That build's
+operation registry does not list `lesson.set-duration` or
+`lesson.set-preview`, so its approval of a pending one ends `stale` with the
+note "This release does not know the operation …", its owner CLI marks the
+operation `(unknown to this version, cannot be applied)`, and its owner panel
+shows "Change of an unknown kind", which can only be rejected; a group that
+holds one can only be rejected as a whole. No test runs that build. Before
+such a rollback, count the pending lesson duration and preview proposals:
+
+```sql
+select count(*) from change_proposals where status = 'pending'
+  and operation in ('lesson.set-duration', 'lesson.set-preview')
+  and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+```
+
 ## Route classes
 
 Every shop route that writes declares one class for a propose-mode key in
@@ -4860,6 +4877,53 @@ it, as every [receipt](#receipts); it never carries the effect. From the
 outcomes a key learns that a lesson id exists in its workspace and whether a
 publicly visible course contains the lesson, which the course reads of
 `shop:courses:read` already show.
+
+**Review.** The owner CLI prints the target line `target: lesson "<label>",
+id <id>`, then `once you approve:` while the item is pending or `what the
+review stated:` once it is decided, and these sentences, in this order. For a
+duration item:
+
+- `The lesson's duration changes from 30 min to 45 min.`, `The lesson gets a
+  duration of 45 min.` or `The lesson's duration of 30 min is removed.`;
+- `The duration is shown in course outlines to members and staff and, on the
+  page of a public course that is not archived, to anyone on the internet.`;
+- `A saved edition is marked as current only while its saved name, content
+  and duration match the lesson, so after this change another edition, or
+  none, can be marked as current.`;
+- `If the lesson's duration differs when you approve, nothing is applied.`
+  and `No member's grants change.`.
+
+For an item that turns the flag on: that the lesson becomes a free preview
+lesson which every signed-in member of the workspace can open, with its
+content, video, attachments and every edition marked for readers, as they are
+at approval and after any later change, and anyone on the internet while a
+public course that is not archived contains it; then the public courses that
+are not archived and contain the lesson, by title, or, when there is none,
+the archived public courses that contain it and that restoring one opens the
+lesson to anyone on the internet; then that nothing is applied when, at
+approval, the lesson is already a preview lesson or the courses that contain
+it, or whether they are public or archived, differ; and `No member's grants
+change.`. A private course that contains the lesson is not named. For an item
+that turns the flag off: that only staff and members whose access includes
+the lesson can open it, its attachments and its editions, and public course
+pages stop offering it as a preview; that nothing is applied when the lesson
+is no longer a preview lesson at approval; and `No member's grants change.`.
+
+A course the owner view finds no title for, such as one deleted since, reads
+`something that no longer exists (<id>)`. In the CLI, course titles print in
+quotes through its terminal-safe text. An
+item the review cannot read, because its target is not the lesson its input
+names or its stored effect has another shape, prints `this item could not be
+read as a lesson duration or free preview lesson change; its stored changes
+follow as they are` and its stored fields, and `proposals list` marks it
+`(cannot be read by this version)`.
+
+The owner panel titles the card "Lesson duration change" or "Free preview
+lesson change" and states the same sentences in the owner's language,
+English or Polish: on the card under "Once you approve" or "What the review
+stated", in a single confirmation under "When you approve:", and on the
+item's step in a group view and a
+group confirmation. An item the review cannot read lists its stored fields.
 
 **Recorded limits.** A live lesson save reads the lesson without a lock and
 writes the whole row, so a save that read before an approval can put the

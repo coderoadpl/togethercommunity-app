@@ -319,10 +319,11 @@ event.
 An order with nothing to pay (a zero price, or a coupon that covers a one-time
 order without delivery) never reaches Stripe: it still needs the email and the
 terms acceptance from the page. When recording such an order fails with a
-server error, the buyer gets the generic `internal` error and the reason goes
-only to the server log; refusals keep their own answers. A coupon without a
-per-member limit no longer
-needs an email before a paid order. A workspace with only one legal URL, or none,
+server error, the buyer gets the generic `internal` error: a failure that the
+fulfilment returns has its reason in the server log, and a thrown one is
+recorded only by the server's standard error telemetry. Refusals keep their own
+answers. A coupon without a per-member limit no longer needs an email before a
+paid order. A workspace with only one legal URL, or none,
 keeps the earlier behaviour: the page asks for the terms when one URL is set, and
 a sales link still refuses to start without both. The cart checkout
 (`/checkout/cart/pay`) keeps the terms and the email on its page. Both the cart
@@ -364,12 +365,16 @@ each new buyer first tries the Stripe terms, so setting the Dashboard URL takes
 effect at once.
 
 Buyer-facing checkout routes (the workspace checkout session and the direct
-sales-link checkout) answer every other failure of a Stripe session start or
-coupon promotion with `integration_unavailable`, the fixed message "The payment
-could not be started; try again later" and `details.paymentRefusal:
-'checkout_payment_unavailable'`. The provider reason goes only to the server
-log, with the workspace id, credentials redacted and control characters replaced
-by spaces. Staff and machine routes keep the provider reason in their answers.
+sales-link checkout) answer every other failure that the payment adapter returns
+from a Stripe session start or coupon promotion with `integration_unavailable`,
+the fixed message "The payment could not be started; try again later" and
+`details.paymentRefusal: 'checkout_payment_unavailable'`. The provider reason of
+such a failure goes only to the server log, with the workspace id, credentials
+redacted and control characters replaced by spaces; the logged text is not
+otherwise anonymised. An exception thrown on the way (for example while the
+payment configuration is read) is not covered: it ends in the generic `internal`
+answer (500) and the server's standard error telemetry, without that log line.
+Staff and machine routes keep the provider reason in their answers.
 
 Parcel-locker delivery keeps Stripe's shipping address collection: Stripe does
 not document whether `shipping_options` works without

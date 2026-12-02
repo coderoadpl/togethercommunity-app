@@ -908,7 +908,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       }
       if (!fulfilled.ok) {
         await releaseHold();
-        return respondPublic(fulfilled);
+        return respondPublic(fulfilled.error.code === 'internal' ? err(internal()) : fulfilled);
       }
     }
     if (!session.ok && stripeTerms !== undefined && isStripeTermsUrlMissing(session.error)) {

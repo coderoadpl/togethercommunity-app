@@ -10952,6 +10952,21 @@ describe('unlisted and free checkout', () => {
     expect(stock.levels.get('t-acme', hidden.id)).toMatchObject({ onHand: 1, reserved: 0 });
     expect(stock.events.map((event) => event.type)).toEqual(['reserved', 'released']);
   });
+
+  it('answers a free fulfilment failure with the generic internal error and logs the cause', async () => {
+    const { base, stock, start } = trackedFreeCheckout();
+    base.paymentTransaction.run = async () => { throw new Error('Order storage unavailable on db-node-7'); };
+    const logger = { error: vi.fn(), warn: vi.fn() };
+    base.logger = logger;
+    const response = await start(buildApp(base), 'first@example.com');
+    expect(response.status).toBe(500);
+    const text = await response.text();
+    expect(text).not.toContain('Order storage unavailable');
+    expect(JSON.parse(text)).toMatchObject({ ok: false, error: { code: 'internal', message: 'Internal error' } });
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('[stripe-webhook] tenant=t-acme'));
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Order storage unavailable on db-node-7'));
+    expect(stock.levels.get('t-acme', hidden.id)).toMatchObject({ onHand: 1, reserved: 0 });
+  });
 });
 
 describe('post purge route', () => {
@@ -13728,5 +13743,14 @@ describe('buyer-facing payment provider failures', () => {
     await expectBuyerAnswer(await startCheckout(h, { productId: 'digital' }));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('Stripe rejected the checkout request: [credential]'));
     expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('rk_live_abcdefghijklmnop'));
+  });
+
+  it('keeps the logged provider reason on one line', async () => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.create.mockResolvedValueOnce(err(validation('Stripe rejected the checkout request:\r\ncode=forged\u2028tenant=forged')));
+    await expectBuyerAnswer(await startCheckout(h, { productId: 'digital' }));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Stripe rejected the checkout request: code=forged tenant=forged'));
+    expect(warn.mock.calls.map(([line]) => line).join('|')).not.toMatch(/[\r\n\u2028]/u);
   });
 });

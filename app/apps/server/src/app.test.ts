@@ -10955,6 +10955,13 @@ describe('unlisted and free checkout', () => {
 
   it('answers a free fulfilment failure with the generic internal error and logs the cause', async () => {
     const { base, stock, start } = trackedFreeCheckout();
+    const snapshots = new Map<string, CheckoutSnapshot>();
+    base.checkoutSnapshots = {
+      create: async (_, snapshot) => { snapshots.set(snapshot.id, snapshot); },
+      attachProviderSession: async () => undefined,
+      findById: async (_, id) => snapshots.get(id) ?? null,
+      findByProviderSession: async () => null,
+    };
     base.paymentTransaction.run = async () => { throw new Error('Order storage unavailable on db-node-7'); };
     const logger = { error: vi.fn(), warn: vi.fn() };
     base.logger = logger;

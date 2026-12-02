@@ -87,8 +87,8 @@ const recordCreated = (group: GroupItemContext | null, resourceId: string | null
 
 const NOTHING_HELD: LessonPlacementIds = { courseIds: [], moduleIds: [] };
 
-// In a group the placement comes from `held`, taken in the group's order; the courses an operation names are still
-// locked here, possibly after a lesson, where a lock wait or deadlock rolls the group back as busy.
+// A course the group's ordered pass did not find can exist again when its item runs, so in a group this course lock
+// can come after a lesson; only a lock timeout or deadlock there answers busy, a wait that ends in time applies.
 const lockTarget = async (
   operation: PreparedChangeProposalOperation,
   tenantId: string,
@@ -141,8 +141,8 @@ const renameTargetsOf = (items: readonly LockedGroupItem[], kind: 'lesson' | 'mo
 // modules and then the lessons renamed or given new content, duration or preview flag follow, each in id order, so two
 // groups that change the same rows take them in one order. The courses and modules that place a lesson whose preview
 // flag changes join those sets as they stood when this step read them. `held` names only the rows these ordered passes
-// returned, so no placement decision rests on a row they did not lock; an item whose placement names a row outside
-// `held` is refused as busy instead of locking that row out of order.
+// returned, so no placement decision rests on a row they did not lock; an item turning the preview flag on whose
+// placement names a row outside `held` is refused as busy instead of locking that row out of order.
 export const lockGroupRows = async <T extends LockedGroupItem>(
   tenantId: string,
   items: readonly T[],

@@ -3549,7 +3549,10 @@ first lock, in one statement and in id order, the courses that the
 `product.set-access` items name, the `product.create` items grant, the
 `course.update` items rename or change who can see, and the `course.archive`
 and `course.restore` items name, before any item locks a product row; each of
-those items requests its courses again when it runs, which takes nothing new.
+those items requests its courses again when it runs, which takes nothing new
+for a course that pass locked; a course the pass did not find and that
+exists again by then is locked at that point, after other rows, where a lock
+timeout or deadlock answers busy.
 A course that an earlier item of the group creates exists only inside the
 transaction, so it is not locked in advance; it is locked when its item runs. The dry run and the approval of a group
 that holds an item this release cannot apply lock no course, and neither does
@@ -4862,8 +4865,9 @@ when the lesson no longer exists, its flag differs from the effect's
 `before`, or, for an item that turns the flag on, when a course that contains
 the lesson was added or removed, made public or private, archived or
 restored, so that `placingCourses` differs, when every course and module of
-that placement read was locked (otherwise approval answers busy first, see
-**Locks**); the rule that a publicly visible
+that placement read is one the lock step took for the placement (a row
+locked only for another item does not count; otherwise approval answers busy
+first, see **Locks**); the rule that a publicly visible
 course must contain the lesson is checked again on the facts read at
 approval. A stale item does not write the lesson, adds no entity version and
 does not move the workspace's content version.

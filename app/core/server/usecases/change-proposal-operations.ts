@@ -15,6 +15,9 @@ import {
   couponCreateFieldsOf,
   couponEventSchema,
   couponProposalWindowRefusal,
+  courseDescriptionProposalInputSchema,
+  courseUpdateProposalInputSchema,
+  courseUpdateSetsDescription,
   keptPositionRefusal,
   LESSON_PREVIEW_NEEDS_PUBLIC_COURSE,
   lessonContentTooLarge,
@@ -42,6 +45,7 @@ import {
   type CouponArchiveProposalInput,
   type CouponCreateProposalInput,
   type CourseIdProposalInput,
+  type CourseDescriptionProposalInput,
   type CourseUpdateProposalInput,
   type LessonContentProposalInput,
   type LessonDurationProposalInput,
@@ -80,6 +84,7 @@ import {
   renameLessonInScope,
   renameModuleInScope,
   replaceLessonContentsInScope,
+  setCourseDescriptionInScope,
   setLessonDurationInScope,
   setLessonPreviewInScope,
   updateCourseReach,
@@ -572,10 +577,10 @@ const define = <I>(definition: ChangeProposalOperationDefinition<I>) => (rawInpu
   });
 };
 
-const courseUpdateTarget = (input: CourseUpdateProposalInput): ChangeProposalTarget => ({ kind: 'course', id: input.id });
+const courseUpdateTarget = (input: { id: string }): ChangeProposalTarget => ({ kind: 'course', id: input.id });
 
 const prepareCourseRename = define<CourseUpdateProposalInput>({
-  schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['course.update'],
+  schema: courseUpdateProposalInputSchema,
   invalidInputMessage: 'Invalid course rename',
   target: courseUpdateTarget,
   lockedCourseIds: (input) => [input.id],
@@ -594,7 +599,7 @@ const namesCourseReach = (rawInput: unknown): boolean =>
   && Object.entries(rawInput).some(([field, value]) => REACH_FIELDS.includes(field) && value !== undefined);
 
 const prepareCourseReachUpdate = define<CourseUpdateProposalInput>({
-  schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['course.update'],
+  schema: courseUpdateProposalInputSchema,
   invalidInputMessage: 'Invalid course update',
   target: courseUpdateTarget,
   lockedCourseIds: (input) => [input.id],
@@ -614,6 +619,34 @@ const prepareCourseReachUpdate = define<CourseUpdateProposalInput>({
     ...(input.salesUrl === undefined ? {} : { salesUrl: input.salesUrl }),
   }, courseDeps(scope, deps)))),
 });
+
+const courseDescriptionSnapshot = async (
+  repositories: ChangeProposalRepositories,
+  tenantId: string,
+  courseId: string,
+): Promise<ChangeProposalSnapshot> => {
+  const course = await repositories.courses.findById(tenantId, courseId);
+  return course === null
+    ? { exists: false }
+    : { exists: true, description: course.description, publiclyVisible: course.publiclyVisible, archived: Boolean(course.archivedAt) };
+};
+
+const prepareCourseDescription = define<CourseDescriptionProposalInput>({
+  schema: courseDescriptionProposalInputSchema,
+  invalidInputMessage: 'Invalid course description',
+  target: courseUpdateTarget,
+  lockedCourseIds: (input) => [input.id],
+  snapshot: (repositories, tenantId, input) => courseDescriptionSnapshot(repositories, tenantId, input.id),
+  refusesEmptyEffect: true,
+  effect: courseReachEffect(['description'], ['publiclyVisible', 'archived']),
+  missingTarget: courseNotFound,
+  run: async (ctx, input, scope, deps) => courseMissingForKey(resourceIdOf(await setCourseDescriptionInScope(ctx, input, courseDeps(scope, deps)))),
+});
+
+const courseUpdateVariant = (rawInput: unknown) => {
+  if (courseUpdateSetsDescription(rawInput)) return prepareCourseDescription;
+  return namesCourseReach(rawInput) ? prepareCourseReachUpdate : prepareCourseRename;
+};
 
 const courseArchiveDefinition = (archived: boolean): ChangeProposalOperationDefinition<CourseIdProposalInput> => ({
   schema: CHANGE_PROPOSAL_INPUT_SCHEMAS[archived ? 'course.archive' : 'course.restore'],
@@ -1083,7 +1116,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
   'course.update': {
     capability: changeProposalSubmitCapability('course.update'),
     invalidInputMessage: 'Invalid course rename',
-    prepare: (rawInput) => (namesCourseReach(rawInput) ? prepareCourseReachUpdate : prepareCourseRename)(rawInput),
+    prepare: (rawInput) => courseUpdateVariant(rawInput)(rawInput),
   },
   'course.archive': entry('course.archive', courseArchiveDefinition(true)),
   'course.restore': entry('course.restore', courseArchiveDefinition(false)),

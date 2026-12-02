@@ -401,6 +401,9 @@ export const submitGroupedChangeProposal = async (
     case 'course_reach_after_structure_rename':
     case 'structure_rename_after_product':
     case 'product_access_after_structure_rename':
+    case 'course_description_repeated':
+    case 'course_description_with_reach':
+    case 'course_reach_with_description':
     case 'lesson_content_repeated':
     case 'lesson_content_with_reach':
     case 'course_reach_with_lesson_content':

@@ -46,7 +46,7 @@ The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. 
 
 `proposal:submit:coupons` is listed for `owner` only so that the intersection of a propose-mode shop management key with its issuing owner keeps it; no owner-session route uses it. The direct-mode rows of `POST /api/m2m/shop/coupons` and `POST /api/m2m/shop/coupons/:id/archive` list no capability, their capability cell reading `none (refused in this mode)`, and no principal: `shop:coupons:write` cannot be granted to a direct-mode key, which key creation and a database check refuse, and both routes refuse a direct-mode key before any handler runs. A propose-mode key reaches them only as a `coupon.create` or `coupon.archive` proposal, neither of which can be part of a group. Each operation runs in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner, and needs `coupon:write`, which the owner holds: `coupon.create` inserts the coupon and `coupon.archive` changes only the status of an active coupon to archived.
 
-Closed capability count: 153. Route rows: 617. Exported `Ctx` use-case rows: 453.
+Closed capability count: 153. Route rows: 617. Exported `Ctx` use-case rows: 454.
 
 ## Human-readable diff
 
@@ -748,6 +748,7 @@ no changes
 | `course-management.ts#createCourse` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
 | `course-management.ts#updateCourse` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
 | `course-management.ts#renameCourse` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
+| `course-management.ts#setCourseDescriptionInScope` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
 | `course-management.ts#updateCourseReach` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
 | `course-management.ts#changeCourseArchiveInScope` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
 | `course-management.ts#createLessonShell` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |

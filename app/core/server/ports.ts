@@ -347,6 +347,10 @@ export interface CourseRenameRepository {
   findStoredRenameState(tenantId: string, courseId: string): Promise<CourseStoredRenameState | null>;
 }
 
+export interface CourseDescriptionRepository {
+  setDescription(tenantId: string, courseId: string, description: string, version: EntityVersionRecord): Promise<Course | null>;
+}
+
 export interface CourseStoredReachState {
   name: string;
   publiclyVisible: boolean;
@@ -3724,7 +3728,7 @@ export interface ChangeProposalRepositories {
   tenants: Pick<TenantRepository, 'findSettings' | 'changeSettings'>;
   downloadAssets: Pick<ProductDownloadAssetRepository, 'listByProduct' | 'listReadyByProduct'>;
   spaces: Pick<SpaceRepository, 'list' | 'findById'>;
-  courses: Pick<CourseRepository, 'findByIds' | 'findById' | 'create'> & CourseRenameRepository & CourseReachRepository & CourseArchiveRepository;
+  courses: Pick<CourseRepository, 'findByIds' | 'findById' | 'create'> & CourseRenameRepository & CourseDescriptionRepository & CourseReachRepository & CourseArchiveRepository;
   modules: Pick<CourseModuleRepository, 'findByIds' | 'list'>;
   lessons: CourseLessonIdLookup & Pick<CourseLessonRepository, 'findByIds'>;
   structure: CourseStructureRepository;

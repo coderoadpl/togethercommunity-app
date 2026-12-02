@@ -147,20 +147,32 @@ export const storedLessonContentsSchema = z.array(z.record(z.string(), z.unknown
 
 const hex = (character: string): string => (character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0');
 
-const labelledCharacterIn = (text: string, insideHtml: boolean): string | null => {
+type ExemptCharacter = (character: string) => boolean;
+
+const NOTHING_EXEMPT: ExemptCharacter = () => false;
+
+const HTML_LAYOUT_WHITESPACE: ExemptCharacter = (character) => character === '\n' || character === '\t';
+
+const LINE_FEED: ExemptCharacter = (character) => character === '\n';
+
+const labelledCharacterIn = (text: string, exempt: ExemptCharacter): string | null => {
   let index = 0;
   for (const character of text) {
-    const exempt = insideHtml && (character === '\n' || character === '\t');
-    if (!exempt && isLabelledCharacterAt(text, index)) return character;
+    if (!exempt(character) && isLabelledCharacterAt(text, index)) return character;
     index += character.length;
   }
   return null;
 };
 
-export const proposedCharacterProblem = (text: string, subject: string, insideHtml = false): string | null => {
-  const character = labelledCharacterIn(text, insideHtml);
+const characterProblem = (text: string, subject: string, exempt: ExemptCharacter): string | null => {
+  const character = labelledCharacterIn(text, exempt);
   return character === null ? null : `remove U+${hex(character)} from ${subject}; the review cannot show it as written`;
 };
+
+export const proposedCharacterProblem = (text: string, subject: string, insideHtml = false): string | null =>
+  characterProblem(text, subject, insideHtml ? HTML_LAYOUT_WHITESPACE : NOTHING_EXEMPT);
+
+export const proposedMultilineTextProblem = (text: string, subject: string): string | null => characterProblem(text, subject, LINE_FEED);
 
 const parsedAddress = (value: string): URL | null => {
   try {
@@ -204,7 +216,7 @@ const authorityOf = (value: string): string => value.slice(HTTPS_SCHEME.length).
 const encodedProblem = (value: string, subject: string): string | null => {
   const decoded = percentDecoded(value.slice(HTTPS_SCHEME.length + authorityOf(value).length));
   if (decoded === null) return `${subject} holds a percent-encoded sequence that is not UTF-8 text`;
-  const character = labelledCharacterIn(decoded, false);
+  const character = labelledCharacterIn(decoded, NOTHING_EXEMPT);
   return character === null
     ? null
     : `${subject}, with its percent-encoded characters decoded, holds U+${hex(character)} where the review would label it; remove that character or the percent-encoded characters that make the review label it`;

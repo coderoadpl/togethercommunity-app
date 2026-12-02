@@ -13,7 +13,7 @@ import {
   courseArchiveProposalInputSchema,
   courseCreateProposalInputSchema,
   courseRestoreProposalInputSchema,
-  courseUpdateProposalInputSchema,
+  courseUpdateVariantsInputSchema,
 } from './course-proposal.js';
 import { lessonUpdateProposalInputSchema, moduleUpdateProposalInputSchema } from './course-rename.js';
 import { lessonCreateProposalInputSchema, moduleCreateProposalInputSchema } from './course-structure.js';
@@ -65,7 +65,7 @@ export const CHANGE_PROPOSAL_INPUT_SCHEMAS = {
   'download.replace': strictInput(keyDownloadReplaceInputSchema),
   'download.remove': strictInput(keyDownloadRemoveInputSchema),
   'course.create': courseCreateProposalInputSchema,
-  'course.update': courseUpdateProposalInputSchema,
+  'course.update': courseUpdateVariantsInputSchema,
   'course.archive': courseArchiveProposalInputSchema,
   'course.restore': courseRestoreProposalInputSchema,
   'lesson.create': lessonCreateProposalInputSchema,

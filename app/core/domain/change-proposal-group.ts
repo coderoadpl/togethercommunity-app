@@ -207,6 +207,17 @@ const LIVE_ID_ONLY: Readonly<Partial<Record<RegisteredChangeProposalOperation, s
   'module.update': 'a module rename names a live module by its id; a module an item of a group creates is named in that item',
 };
 
+const COURSE_DESCRIPTION_LIVE_ID_ONLY = 'a course description change names a live course by its id; propose the description of a course an item of this group creates once that group is approved';
+
+const setsCourseDescription = (operation: RegisteredChangeProposalOperation, input: Record<string, unknown>): boolean =>
+  operation === 'course.update' && Object.hasOwn(input, 'description');
+
+const referencePositionsOf = (operation: RegisteredChangeProposalOperation, input: Record<string, unknown>): readonly ChangeProposalReferencePath[] =>
+  setsCourseDescription(operation, input) ? [] : REFERENCE_POSITIONS[operation];
+
+const liveIdOnlyOf = (operation: RegisteredChangeProposalOperation, input: Record<string, unknown>): string | undefined =>
+  setsCourseDescription(operation, input) ? COURSE_DESCRIPTION_LIVE_ID_ONLY : LIVE_ID_ONLY[operation];
+
 // A module of this release goes only into a course and places only lessons that earlier items of its group create, so
 // these positions hold a reference at submission and at approval; a literal id there is refused, never resolved.
 const REQUIRED_REFERENCE_POSITIONS: Readonly<Partial<Record<RegisteredChangeProposalOperation, readonly ChangeProposalReferencePath[]>>> = {
@@ -298,14 +309,14 @@ const referenceRefused = (message: string): Result<never, AppError> => err(valid
 
 const referenceUses = (operation: RegisteredChangeProposalOperation, input: unknown): Result<ReferenceUse[], AppError> => {
   if (!isRecord(input)) return ok([]);
-  const positions = typedPaths(REFERENCE_POSITIONS[operation], input);
+  const positions = typedPaths(referencePositionsOf(operation, input), input);
   const found: Array<{ path: InputPath; value: string }> = [];
   referenceLikeStrings(input, [], found);
   const uses: ReferenceUse[] = [];
   for (const { path, value } of found) {
     const kind = positions.get(pathKey(path));
     if (kind === undefined) {
-      const liveOnly = LIVE_ID_ONLY[operation];
+      const liveOnly = liveIdOnlyOf(operation, input);
       if (liveOnly !== undefined) return referenceRefused(`"${pathLabel(path)}" cannot hold a proposal reference: ${liveOnly}`);
       return referenceRefused(`"${pathLabel(path)}" cannot hold a proposal reference; a reference stands only where ${operation} takes the id of a product, price, sales link, course or lesson`);
     }

@@ -49,6 +49,7 @@ import { authorizeTenant } from '../authorize.js';
 import type {
   Clock,
   CourseArchiveRepository,
+  CourseDescriptionRepository,
   CourseFieldChanges,
   CourseLessonRepository,
   CourseModuleFieldChanges,
@@ -375,6 +376,23 @@ export const renameCourse = async (
   const saved = await deps.courses.rename(tenant.value, existing.id, parsed.data.name, snapshot.value);
   if (!saved) return err(notFound(`No course "${parsed.data.id}" in this tenant`));
   if (saved.publiclyVisible && saved.name !== existing.name) await deps.products.bumpContentVersion(tenant.value);
+  return ok(saved);
+};
+
+export const setCourseDescriptionInScope = async (
+  ctx: Ctx,
+  input: { id: string; description: string },
+  deps: CourseShellDeps & { courses: Pick<CourseRepository, 'findById'> & CourseDescriptionRepository },
+): Promise<Result<Course, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const existing = await deps.courses.findById(tenant.value, input.id);
+  if (!existing) return err(notFound(`No course "${input.id}" in this tenant`));
+  const snapshot = snapshotOf(ctx, 'course', existing.id, existing, deps);
+  if (!snapshot.ok) return snapshot;
+  const saved = await deps.courses.setDescription(tenant.value, existing.id, input.description, snapshot.value);
+  if (!saved) return err(notFound(`No course "${input.id}" in this tenant`));
+  if (saved.publiclyVisible && saved.description !== existing.description) await deps.products.bumpContentVersion(tenant.value);
   return ok(saved);
 };
 

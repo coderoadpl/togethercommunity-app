@@ -4,6 +4,7 @@ import type { ChangeProposalEffect, ChangeProposalInput, ChangeProposalOwnerView
 import { hasControlOrBidiCharacters } from './change-proposal-download.js';
 import { isChangeProposalReference } from './change-proposal-group.js';
 import { courseSchema } from './course.js';
+import { proposedMultilineTextProblem } from './lesson-content-proposal.js';
 import { shopCourseCatalogIdSchema } from './shop-course-catalog.js';
 import { singleLine } from './shipx-sender-proposal.js';
 import { strictInput } from './strict-input.js';
@@ -65,15 +66,53 @@ const courseUpdateFields = z.object({
 const namesAField = (input: Partial<Record<(typeof COURSE_UPDATE_FIELDS)[number], unknown>>): boolean =>
   COURSE_UPDATE_FIELDS.some((field) => input[field] !== undefined);
 
-const AT_LEAST_ONE_FIELD = { message: 'A course update names at least one of name, publiclyVisible and salesUrl' };
+const AT_LEAST_ONE_FIELD = { message: 'A course update names at least one of name, publiclyVisible, salesUrl and description' };
 
 export const courseUpdateProposalInputSchema = strictInput(
   courseUpdateFields.extend({ id: shopCourseCatalogIdSchema }).strict().refine(namesAField, AT_LEAST_ONE_FIELD),
 );
 
-export const courseUpdateProposalBodySchema = strictInput(courseUpdateFields.refine(namesAField, AT_LEAST_ONE_FIELD));
-
 export type CourseUpdateProposalInput = z.output<typeof courseUpdateProposalInputSchema>;
+
+export const COURSE_DESCRIPTION_MAX_LENGTH = 5_000;
+
+const DESCRIPTION_ALONE = 'Send the description as its own item';
+
+const proposedCourseDescriptionSchema = z.string()
+  .max(COURSE_DESCRIPTION_MAX_LENGTH, `at most ${COURSE_DESCRIPTION_MAX_LENGTH.toLocaleString('en-US')} characters`)
+  .superRefine((text, ctx) => {
+    const problem = proposedMultilineTextProblem(text, 'the description');
+    if (problem !== null) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
+  });
+
+const notBesideDescription = z.never({ message: DESCRIPTION_ALONE }).optional();
+
+export const courseDescriptionProposalInputSchema = strictInput(z.object({
+  id: shopCourseCatalogIdSchema,
+  description: proposedCourseDescriptionSchema,
+  name: notBesideDescription,
+  publiclyVisible: notBesideDescription,
+  salesUrl: notBesideDescription,
+}).strict());
+
+export type CourseDescriptionProposalInput = z.output<typeof courseDescriptionProposalInputSchema>;
+
+export const courseUpdateSetsDescription = (input: unknown): boolean =>
+  input !== null && typeof input === 'object' && !Array.isArray(input) && Object.hasOwn(input, 'description');
+
+export const courseUpdateVariantsInputSchema = z.union([courseDescriptionProposalInputSchema, courseUpdateProposalInputSchema]);
+
+export const courseUpdateProposalBodySchema = strictInput(
+  courseUpdateFields.extend({ description: proposedCourseDescriptionSchema.optional() }).strict().superRefine((body, ctx) => {
+    if (body.description === undefined) {
+      if (!namesAField(body)) ctx.addIssue({ code: z.ZodIssueCode.custom, ...AT_LEAST_ONE_FIELD });
+      return;
+    }
+    for (const field of COURSE_UPDATE_FIELDS) {
+      if (body[field] !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: DESCRIPTION_ALONE });
+    }
+  }),
+);
 
 const courseIdProposalInputSchema = strictInput(z.object({ courseId: shopCourseCatalogIdSchema }).strict());
 
@@ -112,7 +151,7 @@ export const changeProposalCourseReview = (
     return created.success ? { operation: 'course.create', name: visibleUntrustedText(created.data.after) } : null;
   }
   if (proposal.operation !== 'course.update') return null;
-  if (courseUpdateChangesReach(proposal.input)) return null;
+  if (courseUpdateChangesReach(proposal.input) || courseUpdateSetsDescription(proposal.input)) return null;
   const renamed = nameChangeSchema.safeParse(proposal.effect['name']);
   if (!renamed.success) return null;
   return {

@@ -27,6 +27,7 @@ import type { Db } from './client.js';
 import { createCouponProposalRepository } from './coupon-proposals.js';
 import { createCourseReachRepository } from './course-reach.js';
 import { createCourseStructureRepository } from './course-structure.js';
+import { updateCourseFields } from './course-writes.js';
 import { createChangeProposalProductFiles, createKeyDownloadAttachRepository } from './key-download-files.js';
 import { createProductDraftRepository } from './product-drafts.js';
 import {
@@ -76,6 +77,7 @@ const repositoriesOver = (tx: Db, bounds: ChangeProposalBounds): ChangeProposalR
       create: (tenantId, course) => courses.create(tenantId, course),
       rename: (tenantId, courseId, name, version) => courses.rename(tenantId, courseId, name, version),
       findStoredRenameState: (tenantId, courseId) => courses.findStoredRenameState(tenantId, courseId),
+      setDescription: (tenantId, courseId, description, version) => updateCourseFields(tx, tenantId, courseId, { description }, version),
       findStoredReachState: (tenantId, courseId) => courseReach.findStoredReachState(tenantId, courseId),
       lockPlacement: (tenantId, courseId, limits) => courseReach.lockPlacement(tenantId, courseId, limits),
       patchReach: (tenantId, courseId, changes, version) => courseReach.patchReach(tenantId, courseId, changes, version),

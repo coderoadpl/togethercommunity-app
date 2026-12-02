@@ -440,6 +440,16 @@ const catalogRepositoriesOver = (
         const found = state.courses.find((course) => course.tenantId === tenantId && course.id === courseId);
         return found === undefined ? null : { name: found.name, publiclyVisible: found.publiclyVisible, archived: Boolean(found.archivedAt) };
       },
+      setDescription: async (tenantId, courseId, description, version) => {
+        const index = state.courses.findIndex((course) => course.tenantId === tenantId && course.id === courseId);
+        const found = state.courses[index];
+        if (found === undefined) return null;
+        const described = { ...found, description };
+        state.courses[index] = described;
+        state.entityVersions += 1;
+        state.entityVersionAuthors.push(version.createdBy);
+        return { ...described };
+      },
       findStoredReachState: async (tenantId, courseId) => {
         const found = state.courses.find((course) => course.tenantId === tenantId && course.id === courseId);
         return found === undefined

@@ -274,10 +274,16 @@ export type LessonFlagsGroupConflict =
   | { kind: 'lesson_preview_with_reach'; existingId: string }
   | { kind: 'course_reach_with_lesson_preview'; existingId: string };
 
+export type CourseDescriptionGroupConflict =
+  | { kind: 'course_description_repeated'; existingId: string }
+  | { kind: 'course_description_with_reach'; existingId: string }
+  | { kind: 'course_reach_with_description'; existingId: string };
+
 export type CourseGroupConflict =
   | CourseReachGroupConflict
   | CourseStructureGroupConflict
   | CourseRenameGroupConflict
+  | CourseDescriptionGroupConflict
   | LessonContentGroupConflict
   | LessonFlagsGroupConflict;
 
@@ -371,12 +377,41 @@ const lessonFlagsConflict = (items: readonly ConflictItem[], candidate: Conflict
   return preview === undefined ? null : { kind: 'course_reach_with_lesson_preview', existingId: preview.id };
 };
 
+export const changeProposalCourseDescriptionTarget = (item: { operation: string; input: ChangeProposal['input'] }): string | null => {
+  const id = item.operation === 'course.update' && Object.hasOwn(item.input, 'description') ? item.input['id'] : undefined;
+  return typeof id === 'string' ? id : null;
+};
+
+const courseDescriptionConflict = (items: readonly ConflictItem[], candidate: ConflictCandidate): CourseDescriptionGroupConflict | null => {
+  const courseId = changeProposalCourseDescriptionTarget(candidate);
+  if (courseId !== null) {
+    const repeated = items.find((item) => changeProposalCourseDescriptionTarget(item) === courseId);
+    if (repeated !== undefined) return { kind: 'course_description_repeated', existingId: repeated.id };
+    const reach = items.find((item) => reachCourseOf(item) === courseId);
+    return reach === undefined ? null : { kind: 'course_description_with_reach', existingId: reach.id };
+  }
+  const reachCourse = reachCourseOf(candidate);
+  if (reachCourse === null) return null;
+  const description = items.find((item) => changeProposalCourseDescriptionTarget(item) === reachCourse);
+  return description === undefined ? null : { kind: 'course_reach_with_description', existingId: description.id };
+};
+
 export const changeProposalCourseGroupConflict = (items: readonly ConflictItem[], candidate: ConflictCandidate): CourseGroupConflict | null =>
   lessonFlagsConflict(items, candidate)
   ?? lessonContentConflict(items, candidate)
   ?? structureConflict(items, candidate)
+  ?? courseDescriptionConflict(items, candidate)
   ?? changeProposalCourseRenameConflict(items, candidate)
   ?? changeProposalCourseReachConflict(items, candidate);
+
+const COURSE_DESCRIPTION_CONFLICT_MESSAGES: Readonly<Record<CourseDescriptionGroupConflict['kind'], string>> = {
+  course_description_repeated:
+    'An earlier item of this group already changes the description of this course; send one description change of this course; nothing was stored',
+  course_description_with_reach:
+    'An earlier item of this group sets the visibility or sales address of this course, archives it or restores it; send the description change and that course change in separate groups; nothing was stored',
+  course_reach_with_description:
+    'An earlier item of this group changes the description of this course; send the course change and the description change in separate groups; nothing was stored',
+};
 
 const LESSON_CONTENT_CONFLICT_MESSAGES: Readonly<Record<LessonContentGroupConflict['kind'], string>> = {
   lesson_content_repeated:
@@ -435,6 +470,10 @@ export const changeProposalCourseGroupConflictError = (conflict: CourseGroupConf
     case 'structure_rename_after_product':
     case 'product_access_after_structure_rename':
       return changeProposalCourseRenameConflictError(conflict);
+    case 'course_description_repeated':
+    case 'course_description_with_reach':
+    case 'course_reach_with_description':
+      return appError('conflict', COURSE_DESCRIPTION_CONFLICT_MESSAGES[conflict.kind], { changeProposalGroupItem: conflict.existingId });
     case 'lesson_content_repeated':
     case 'lesson_content_with_reach':
     case 'course_reach_with_lesson_content':

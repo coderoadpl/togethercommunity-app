@@ -318,7 +318,9 @@ event.
 
 An order with nothing to pay (a zero price, or a coupon that covers a one-time
 order without delivery) never reaches Stripe: it still needs the email and the
-terms acceptance from the page. A coupon without a per-member limit no longer
+terms acceptance from the page. When the server cannot record such an order, the
+buyer gets the generic `internal` error and the reason goes only to the server
+log. A coupon without a per-member limit no longer
 needs an email before a paid order. A workspace with only one legal URL, or none,
 keeps the earlier behaviour: the page asks for the terms when one URL is set, and
 a sales link still refuses to start without both. The cart checkout
@@ -344,13 +346,7 @@ refusal (an `invalid_request_error` on a session that asked for the terms, whose
 message names the terms of service and the Dashboard or the public details, or
 whose parameter is `consent_collection[terms_of_service]`) and returns
 `integration_not_configured` with `details.paymentRefusal:
-'stripe_terms_url_missing'`. Buyer-facing checkout routes (the workspace
-checkout session and the direct sales-link checkout) answer every other failure
-of a Stripe session start or coupon promotion with `integration_unavailable`,
-the fixed message "The payment could not be started; try again later" and
-`details.paymentRefusal: 'checkout_payment_unavailable'`; the provider reason,
-with credentials redacted, goes only to the server log with the workspace id.
-Staff and machine routes keep the provider reason in their answers.
+'stripe_terms_url_missing'`; other failures are answered as described below.
 The stock reserved for the attempt is released like after any failed session
 start, and the server logs a warning naming the workspace. The Together page
 then switches to its own terms mode for this buyer: it shows the terms checkbox
@@ -365,6 +361,14 @@ for the same reason redirects to the Together page with `terms=page`, so that pa
 starts in its terms mode. Together does not remember the refusal between buyers:
 each new buyer first tries the Stripe terms, so setting the Dashboard URL takes
 effect at once.
+
+Buyer-facing checkout routes (the workspace checkout session and the direct
+sales-link checkout) answer every other failure of a Stripe session start or
+coupon promotion with `integration_unavailable`, the fixed message "The payment
+could not be started; try again later" and `details.paymentRefusal:
+'checkout_payment_unavailable'`. The provider reason goes only to the server
+log, with the workspace id, credentials redacted and control characters replaced
+by spaces. Staff and machine routes keep the provider reason in their answers.
 
 Parcel-locker delivery keeps Stripe's shipping address collection: Stripe does
 not document whether `shipping_options` works without

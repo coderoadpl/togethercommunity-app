@@ -748,7 +748,11 @@ from the contract, such as `sold_out` or `shipping_required`, in program logic.
 A checkout session that the payment provider could not start answers
 `integration_unavailable` with `details.paymentRefusal:
 'checkout_payment_unavailable'` and a fixed message; the provider reason stays in
-the server log. Show the buyer a retry option rather than the message text.
+the server log. Offer the buyer a retry or another way to buy rather than the
+message text. A workspace whose payment account cannot collect the terms answers
+`integration_not_configured` with `details.paymentRefusal:
+'stripe_terms_url_missing'` instead; see
+[Stripe accounts without a Dashboard terms URL](payments.md#stripe-accounts-without-a-dashboard-terms-url).
 
 Back off on `429`; respect `Retry-After` when readable and otherwise use bounded
 backoff. Cross-origin CORS does not expose every response header to JavaScript.

@@ -241,7 +241,7 @@ export const transactionalEmailMessagesPl: TransactionalEmailMessages = {
     },
   },
   externalRefundStockReviewEmail: {
-    subject: 'Sprawdź stan magazynowy po zwrocie w panelu Stripe',
+    subject: 'Sprawdź stan magazynowy po zwrocie wykonanym poza Together',
     summaries: {
       refund_success_unconfirmed: 'Zamówienie zdjęto z listy pakowania. Towar nie wrócił na stan, ponieważ nie ma potwierdzenia, że zwrot się powiódł.',
       issued_stock_unmapped: 'Zamówienie nadal jest na liście pakowania, a towar nie wrócił na stan: nie udało się powiązać wydanych sztuk z historią magazynową. Nie pakuj zamówienia przed sprawdzeniem.',

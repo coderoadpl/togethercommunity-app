@@ -34,6 +34,10 @@ import {
 import { createLegacyCheckoutHarness, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 import { createRefundProviderFake, type RefundProviderStep } from '#core/server/testing/refund-provider-fake.js';
 import { createInMemoryTenantDomainRepository } from '#core/server/testing/tenant-domain-fakes.js';
+import { withWorkspaceOnlyResolver } from '#core/server/testing/payment-source-fake.js';
+
+import { createRecordedStripeProvider, signStripeFixture } from '../payment/stripe-testing.js';
+import { STRIPE_WEBHOOK_API_VERSION } from '../payment/stripe.js';
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
@@ -246,15 +250,7 @@ beforeEach(async () => {
 describe('external refund fulfilment against a real database', () => {
   const refund = { orderId: 'order-1', providerEventId: 'evt-refund', now: start, refundSucceeded: true };
   const apply = (input = refund) => createOrderStaffRefundRepository(database.db).applyExternalRefundFulfilment('tenant-a', input);
-  const deliver = (
-    eventId = refund.providerEventId, at = start, mode: 'live' | 'test' = 'live', refundSucceeded = true,
-    { db = database.db, orderId = refund.orderId }: { db?: Db; orderId?: string } = {},
-  ) => fulfillStripeWebhook(legacyTenant, {
-    id: eventId, mode, livemode: mode === 'live', type: 'charge.refunded', objectId: `ch_${orderId}`, checkoutSession: null,
-    adjustment: { chargeId: `ch_${orderId}`, paymentIntentId: `pi_${orderId}`, invoiceId: null, refund: {
-      full: true, amountCents: 4099, amountRefundedCents: 4099, ...(refundSucceeded ? { allRefundsSucceeded: true } : {}),
-    } },
-  }, {
+  const webhookDeps = (db: Db, at: string) => ({
     ...createLegacyCheckoutHarness().webhookDeps,
     clock: { nowIso: () => at },
     tenants: createTenantRepository(db),
@@ -264,6 +260,30 @@ describe('external refund fulfilment against a real database', () => {
     paymentTransaction: createPaymentTransactionPort(db),
     processedPaymentEvents: createProcessedPaymentEventRepository(db),
   });
+  const deliver = (
+    eventId = refund.providerEventId, at = start, mode: 'live' | 'test' = 'live', refundSucceeded = true,
+    { db = database.db, orderId = refund.orderId }: { db?: Db; orderId?: string } = {},
+  ) => fulfillStripeWebhook(legacyTenant, {
+    id: eventId, mode, livemode: mode === 'live', type: 'charge.refunded', objectId: `ch_${orderId}`, checkoutSession: null,
+    adjustment: { chargeId: `ch_${orderId}`, paymentIntentId: `pi_${orderId}`, invoiceId: null, refund: {
+      full: true, amountCents: 4099, amountRefundedCents: 4099, ...(refundSucceeded ? { allRefundsSucceeded: true } : {}),
+    } },
+  }, webhookDeps(db, at));
+  const deliverSignedRefund = async (respond: (request: Request) => Promise<Response>) => {
+    const provider = createRecordedStripeProvider(withWorkspaceOnlyResolver({
+      resolver: { resolve: async () => ok('rk_live_test_fixture') },
+    }), respond);
+    const webhookSecret = 'whsec_external_refund_fixture';
+    const payloadRaw = JSON.stringify({
+      id: refund.providerEventId, type: 'charge.refunded', livemode: true, api_version: STRIPE_WEBHOOK_API_VERSION,
+      data: { object: { id: 'ch_order-1', object: 'charge', payment_intent: 'pi_order-1', refunded: true, amount: 4099, amount_refunded: 4099 } },
+    });
+    const verified = unwrap(await provider.verifyWebhookEvent({
+      tenantId: legacyTenant.id, mode: 'live', payloadRaw, webhookSecret, signatureHeader: signStripeFixture(payloadRaw, webhookSecret),
+    }));
+    return fulfillStripeWebhook(legacyTenant, { ...verified, mode: 'live' }, webhookDeps(database.db, start));
+  };
+  const refundPage = (status: string) => Response.json({ has_more: false, data: [{ id: 're_external', status, amount: 4099 }] });
   const stockOnHand = async (productId = 'book') => (await database.db.select({ onHand: productStock.onHand }).from(productStock)
     .where(and(eq(productStock.tenantId, 'tenant-a'), eq(productStock.productId, productId))))[0]?.onHand;
   const stockReturns = () => database.db.select({ quantity: stockEvents.quantity, reference: stockEvents.reference, actorUserId: stockEvents.actorUserId })
@@ -407,7 +427,28 @@ describe('external refund fulfilment against a real database', () => {
     expect(await stockReturns()).toEqual([]);
   });
 
-  it('returns only the unissued part of a line partially handed over at pickup', async () => {
+  it('dedupes a packing warning by normalized recipient rather than list position', async () => {
+    await database.db.insert(orderShipments).values({
+      id: 'shipment-1', tenantId: 'tenant-a', orderId: refund.orderId, provider: 'inpost_shipx', environment: 'sandbox', organizationId: 'org-1',
+      providerShipmentId: 'shipment-provider-id', status: 'confirmed', boughtAt: start, createdAt: start, updatedAt: start,
+    });
+    const supportEmail = (email: string | null) => database.db.update(tenants).set({ supportEmail: email }).where(eq(tenants.id, 'tenant-a'));
+    try {
+      expect(await deliver()).toEqual(ok({ processed: true }));
+      await supportEmail('OWNER@example.test');
+      expect(await deliver('evt-same-recipient', minutes(1))).toEqual(ok({ processed: true }));
+      await supportEmail('packing@example.test');
+      expect(await deliver('evt-new-recipient', minutes(2))).toEqual(ok({ processed: true }));
+      expect(await deliver('evt-new-recipient', minutes(2))).toEqual(ok({ processed: false }));
+      expect(await database.db.select({ to: emailOutbox.to }).from(emailOutbox).orderBy(asc(emailOutbox.to))).toEqual([
+        { to: 'owner@example.test' }, { to: 'packing@example.test' },
+      ]);
+    } finally {
+      await supportEmail(null);
+    }
+  });
+
+  it('returns only unissued units after confirming a signed Clover refund with the Stripe API', async () => {
     await database.db.update(orders).set({ lines: [{
       productId: 'book', name: 'Book', productType: 'physical', quantity: 2, grossCents: 2100,
       netCents: 2100, vatRate: 'exempt', vatCents: 0, vatExemptionBasis: null, issuedCount: 0,
@@ -417,10 +458,27 @@ describe('external refund fulfilment against a real database', () => {
     }));
     expect(await fulfilmentOf(refund.orderId)).toBe('to_pack');
 
-    expect(await deliver()).toEqual(ok({ processed: true }));
+    const list = vi.fn<(request: Request) => Promise<Response>>(async () => refundPage('succeeded'));
+    expect(await deliverSignedRefund(list)).toEqual(ok({ processed: true }));
+    expect(list.mock.calls.map(([request]) => new URL(request.url).searchParams.get('charge'))).toEqual(['ch_order-1']);
     expect(await fulfilmentOf(refund.orderId)).toBeNull();
     expect(await stockOnHand()).toBe(4);
     expect(await stockReturns()).toMatchObject([{ quantity: 1 }]);
+  });
+
+  it.each(['pending', 'failed', 'connection error'] as const)('holds stock and alerts staff for a Stripe refund list with %s', async (status) => {
+    const list = vi.fn(async () => {
+      if (status === 'connection error') throw new Error('Stripe connection failed');
+      return refundPage(status);
+    });
+    expect(await deliverSignedRefund(list)).toEqual(ok({ processed: true }));
+    expect(list).toHaveBeenCalledOnce();
+    expect(await fulfilmentOf(refund.orderId)).toBeNull();
+    expect(await stockOnHand()).toBe(3);
+    expect(await stockReturns()).toEqual([]);
+    expect(await database.db.select({ to: emailOutbox.to, payload: emailOutbox.payload }).from(emailOutbox)).toEqual([
+      { to: 'owner@example.test', payload: expect.objectContaining({ text: expect.stringContaining('No stock was returned') }) },
+    ]);
   });
 
   it('restocks a tracked digital line and the unissued part of a tracked physical line in the same order', async () => {

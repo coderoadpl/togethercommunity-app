@@ -951,6 +951,11 @@ const noteStaffRefundsDue = async (tenant: Tenant, order: Order, event: PaymentW
   return due.length > 0;
 };
 
+const refundReviewRecipientKey = async (email: string): Promise<string> => {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(normalizeEmail(email)));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+};
+
 const queueExternalRefundStockReview = async (
   tenant: Tenant, order: Order, eventId: string, reason: ExternalRefundStockReviewReason, deps: CheckoutCompletionDeps,
 ): Promise<Result<boolean, AppError>> => {
@@ -965,9 +970,9 @@ const queueExternalRefundStockReview = async (
   const origin = await resolveTenantOrigin(tenant, { ...deps, tenantDomains: readers.tenantDomains });
   const orderUrl = `${origin}/panel/sales/${encodeURIComponent(order.id)}`;
   const now = deps.clock.nowIso();
-  for (const [index, recipient] of recipients.entries()) {
+  for (const recipient of recipients) {
     const queued = await deps.emailOutbox.enqueue({
-      id: `external-refund-stock-review:${tenant.id}:${order.id}:${reason}:${String(index)}`,
+      id: `external-refund-stock-review:${tenant.id}:${order.id}:${reason}:${await refundReviewRecipientKey(recipient.email)}`,
       tenantId: tenant.id,
       to: recipient.email,
       owner: { memberId: null, contactId: null },

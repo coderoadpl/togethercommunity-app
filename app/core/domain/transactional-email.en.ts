@@ -241,7 +241,7 @@ export const transactionalEmailMessagesEn: TransactionalEmailMessages = {
     },
   },
   externalRefundStockReviewEmail: {
-    subject: 'Review stock after a Stripe Dashboard refund',
+    subject: 'Review stock after a refund made outside Together',
     summaries: {
       refund_success_unconfirmed: 'The order was taken off the packing list. No stock was returned because the refund has not been confirmed as successful.',
       issued_stock_unmapped: 'The order remains on the packing list and no stock was returned because the units already handed over could not be matched to the stock history. Do not pack the order before reviewing it.',

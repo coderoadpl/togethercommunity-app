@@ -372,44 +372,34 @@ const toInvoiceEvent = (eventId: string, type: string, object: unknown): Payment
   };
 };
 
-const chargeRefundCoverage = (charge: { refunded?: boolean | undefined; amount?: number | undefined; amount_refunded?: number | undefined; refunds?: unknown }): PaymentRefundCoverage => {
-  const coverage = refundCoverage({ refunded: charge.refunded ?? null, amount: charge.amount ?? null, amountRefunded: charge.amount_refunded ?? null });
-  const refunds = stripeChargeRefundListSchema.safeParse(charge.refunds);
-  if (!refunds.success || coverage.amountCents === null || !Number.isSafeInteger(coverage.amountCents)) return coverage;
-  if (coverage.amountRefundedCents !== null && coverage.amountRefundedCents !== coverage.amountCents) return coverage;
-  const uniqueRefunds = new Set(refunds.data.data.map((refund) => refund.id));
-  const succeededCents = refunds.data.data.reduce((total, refund) => total + refund.amount, 0);
-  return uniqueRefunds.size === refunds.data.data.length && succeededCents === coverage.amountCents
-    ? { ...coverage, allRefundsSucceeded: true }
-    : coverage;
+type StripeCharge = ReturnType<typeof stripeChargeObjectSchema.parse>;
+
+const legacyRefundSnapshotDoesNotConflict = (snapshot: unknown, refunds: ReadonlyMap<string, number>, amountCents: number): boolean => {
+  const parsed = stripeChargeRefundListSchema.safeParse(snapshot);
+  if (!parsed.success) return true;
+  const entries = parsed.data.data;
+  if (new Set(entries.map(({ id }) => id)).size !== entries.length ||
+    entries.reduce((sum, { amount }) => sum + amount, 0) !== amountCents) return true;
+  return entries.length === refunds.size && entries.every(({ id, amount }) => refunds.get(id) === amount);
 };
 
-const toAdjustmentEvent = (
-  eventId: string,
-  type: 'charge.refunded' | 'charge.dispute.created',
-  object: unknown,
-): PaymentWebhookEvent | null => {
-  if (type === 'charge.refunded') {
-    const charge = stripeChargeObjectSchema.safeParse(object);
-    if (!charge.success) return null;
-    return {
-      id: eventId,
-      type,
-      objectId: charge.data.id,
-      checkoutSession: null,
-      adjustment: {
-        chargeId: charge.data.id,
-        paymentIntentId: idOrNull(charge.data.payment_intent),
-        invoiceId: idOrNull(charge.data.invoice),
-        refund: chargeRefundCoverage(charge.data),
-      },
-    };
+const hasSuccessfulChargeRefunds = (charge: StripeCharge, refunds: readonly ProviderRefund[], amountCents: number): boolean => {
+  const amounts = new Map<string, number>();
+  let total = 0;
+  for (const refund of refunds) {
+    if (refund.status !== 'succeeded' || !Number.isSafeInteger(refund.amountCents) || refund.amountCents <= 0 || amounts.has(refund.refundId)) return false;
+    amounts.set(refund.refundId, refund.amountCents);
+    total += refund.amountCents;
   }
+  return total === amountCents && legacyRefundSnapshotDoesNotConflict(charge.refunds, amounts, amountCents);
+};
+
+const toDisputeEvent = (eventId: string, object: unknown): PaymentWebhookEvent | null => {
   const dispute = stripeDisputeObjectSchema.safeParse(object);
   if (!dispute.success) return null;
   return {
     id: eventId,
-    type,
+    type: 'charge.dispute.created',
     objectId: dispute.data.id,
     checkoutSession: null,
     adjustment: {
@@ -519,34 +509,73 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     return ok(createClient(key.value));
   };
 
-  const listRefundPages = async (input: { mode: 'live' | 'test'; tenantId: string; paymentIntentId: string; deadlineAt?: number }): Promise<Result<ProviderRefund[], AppError>> => {
-    const client = await clientFor(input.tenantId, input.mode);
-    if (!client.ok) return err(refundFailure('credentials_unavailable', client.error.message));
+  const webhookClientFor = (
+    tenantId: string, mode: 'live' | 'test', credentialSource: Parameters<PaymentProvider['verifyWebhookEvent']>[0]['credentialSource'],
+  ) => clientFor(tenantId, mode, credentialSource?.kind === 'organization' ? credentialSource : config.workspaceResolver);
+
+  const listRefundPages = async (
+    client: Stripe,
+    filter: { payment_intent: string } | { charge: string },
+    requestOptions: Stripe.RequestOptions,
+    deadlineAt?: number,
+  ): Promise<Result<ProviderRefund[], AppError>> => {
     const refunds: ProviderRefund[] = [];
+    const cursors = new Set<string>();
     let startingAfter: string | undefined;
     for (let pageCount = 0; pageCount < REFUND_LIST_MAX_PAGES; pageCount += 1) {
-      if (pageCount > 0 && input.deadlineAt !== undefined && Date.now() + REFUND_REQUEST_WORST_CASE_MS > input.deadlineAt) {
+      if (pageCount > 0 && deadlineAt !== undefined && Date.now() + REFUND_REQUEST_WORST_CASE_MS > deadlineAt) {
         return err(refundFailure('transient', 'The refund list of the payment could not be read in full before the run deadline', null, false, false, { token: REFUND_LIST_INCOMPLETE }));
       }
       let page: { data: unknown[]; has_more: boolean };
       try {
-        page = await client.value.refunds.list({
-          payment_intent: input.paymentIntentId,
+        page = await client.refunds.list({
+          ...filter,
           limit: REFUND_LIST_LIMIT,
           ...(startingAfter === undefined ? {} : { starting_after: startingAfter }),
-        }, REFUND_REQUEST_OPTIONS);
+        }, requestOptions);
       } catch (cause) {
         return err(stripeRefundFailure('Stripe could not list the refunds', cause));
       }
+      if (!Array.isArray(page.data) || typeof page.has_more !== 'boolean') {
+        return err(refundFailure('transient', 'Stripe returned a refund page in an unexpected shape'));
+      }
+      const pageStart = refunds.length;
       for (const raw of page.data) {
         const refund = providerRefund(raw);
         if (!refund.ok) return refund;
         refunds.push(refund.value);
       }
+      if (!page.has_more) return ok(refunds);
       startingAfter = refunds.at(-1)?.refundId;
-      if (!page.has_more || startingAfter === undefined) return ok(refunds);
+      if (refunds.length === pageStart || startingAfter === undefined || cursors.has(startingAfter)) {
+        return err(refundFailure('transient', 'The refund list did not advance to the next page', null, false, false, { token: REFUND_LIST_INCOMPLETE }));
+      }
+      cursors.add(startingAfter);
     }
     return err(refundFailure('transient', `The refund list of the payment is longer than ${String(REFUND_LIST_MAX_PAGES * REFUND_LIST_LIMIT)} refunds and could not be read in full`, null, false, false, { token: REFUND_LIST_INCOMPLETE }));
+  };
+
+  const confirmChargeRefund = async (
+    charge: StripeCharge, event: Stripe.Event, input: Parameters<PaymentProvider['verifyWebhookEvent']>[0],
+  ): Promise<PaymentRefundCoverage> => {
+    const coverage = refundCoverage({ refunded: charge.refunded ?? null, amount: charge.amount ?? null, amountRefunded: charge.amount_refunded ?? null });
+    const { amountCents, amountRefundedCents } = coverage;
+    if (input.tenantId === null || input.mode !== 'live' || event.livemode !== true || !coverage.full ||
+      charge.id.length === 0 || amountCents === null || !Number.isSafeInteger(amountCents) || amountCents <= 0 || amountRefundedCents !== amountCents) return coverage;
+    if ((event.account !== undefined && (typeof event.account !== 'string' || event.account.length === 0)) ||
+      (event.context !== undefined && (typeof event.context !== 'string' || event.context.length === 0))) return coverage;
+    try {
+      const client = await webhookClientFor(input.tenantId, input.mode, input.credentialSource);
+      if (!client.ok) return coverage;
+      const accountOptions = event.account !== undefined ? { stripeAccount: event.account }
+        : event.context !== undefined ? { stripeContext: event.context } : {};
+      const refunds = await listRefundPages(client.value, { charge: charge.id }, { ...REFUND_REQUEST_OPTIONS, ...accountOptions });
+      return refunds.ok && hasSuccessfulChargeRefunds(charge, refunds.value, amountCents)
+        ? { ...coverage, allRefundsSucceeded: true }
+        : coverage;
+    } catch {
+      return coverage;
+    }
   };
 
   const probePermissions = async (client: Stripe, input: {
@@ -959,7 +988,11 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       }
       return providerRefund(raw);
     },
-    listRefunds: listRefundPages,
+    listRefunds: async (input) => {
+      const client = await clientFor(input.tenantId, input.mode);
+      if (!client.ok) return err(refundFailure('credentials_unavailable', client.error.message));
+      return listRefundPages(client.value, { payment_intent: input.paymentIntentId }, REFUND_REQUEST_OPTIONS, input.deadlineAt);
+    },
     verifyWebhookEvent: async (input): Promise<Result<PaymentWebhookEvent, AppError>> => {
       // constructEvent verifies the HMAC locally and never calls the API, so a
       // throwaway key is enough to build the instance for signature checking.
@@ -1025,9 +1058,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           }
           let payments = invoice.data.payments;
           if (input.tenantId !== null && (payments?.data.length ?? 0) === 0 && event.livemode === (input.mode === 'live')) {
-            const paymentClient = input.credentialSource?.kind === 'organization'
-              ? ok(createClient(input.credentialSource.restrictedKey))
-              : await clientFor(input.tenantId, input.mode, config.workspaceResolver);
+            const paymentClient = await webhookClientFor(input.tenantId, input.mode, input.credentialSource);
             if (!paymentClient.ok) return paymentClient;
             const retrieved = stripeInvoiceObjectSchema.parse(await paymentClient.value.invoices.retrieve(
               invoice.data.id,
@@ -1051,8 +1082,20 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         );
         if (mapped) return ok({ ...mapped, ...tenantMetadata, livemode: event.livemode });
       }
-      if (event.type === 'charge.refunded' || event.type === 'charge.dispute.created') {
-        const mapped = toAdjustmentEvent(event.id, event.type, event.data.object);
+      if (event.type === 'charge.refunded') {
+        const charge = stripeChargeObjectSchema.safeParse(object);
+        if (charge.success) return ok({
+          ...bareEvent,
+          adjustment: {
+            chargeId: charge.data.id,
+            paymentIntentId: idOrNull(charge.data.payment_intent),
+            invoiceId: idOrNull(charge.data.invoice),
+            refund: await confirmChargeRefund(charge.data, event, input),
+          },
+        });
+      }
+      if (event.type === 'charge.dispute.created') {
+        const mapped = toDisputeEvent(event.id, object);
         if (mapped) return ok({ ...mapped, ...tenantMetadata, livemode: event.livemode });
       }
       return ok(bareEvent);

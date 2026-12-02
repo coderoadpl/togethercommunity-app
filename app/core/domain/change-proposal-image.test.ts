@@ -8,6 +8,8 @@ import {
   changeProposalImageReferences,
   changeProposalUnproposableImageChanges,
   isChangeProposalImageMissingNote,
+  knownProposalImagePublication,
+  knownQuarantinedImageAsset,
   parseProposalImagePath,
   parseUploadedImagePath,
   proposalImagePublicPath,
@@ -17,6 +19,25 @@ import {
 import { changeProposalNotificationFacts, notificationSchema } from './community.js';
 
 const DIGEST = 'ab'.repeat(32);
+
+describe('stored image rows of a kind this release does not know', () => {
+  const row = { tenantId: 't', apiKeyId: 'k', kind: 'product-cover', digest: DIGEST, extension: 'png', sizeBytes: 10, createdAt: '2026-03-01T10:00:00.000Z' };
+  const publication = { attemptId: 'a', image: { kind: 'logo', digest: DIGEST, extension: 'png' }, startedAt: '2026-03-01T10:00:00.000Z' };
+
+  it('reads a known kind as before and answers null for an unknown one', () => {
+    expect(knownQuarantinedImageAsset(row)).toEqual(row);
+    expect(knownQuarantinedImageAsset({ ...row, kind: 'lesson-image' })).toBeNull();
+    expect(knownQuarantinedImageAsset({ ...row, kind: 'course-cover' })).toBeNull();
+    expect(knownProposalImagePublication(publication)).toEqual(publication);
+    expect(knownProposalImagePublication({ ...publication, image: { ...publication.image, kind: 'lesson-image' } })).toBeNull();
+  });
+
+  it('still refuses a row whose other fields are malformed', () => {
+    expect(() => knownQuarantinedImageAsset({ ...row, kind: 'lesson-image', digest: 'not-a-digest' })).toThrow();
+    expect(() => knownQuarantinedImageAsset({ ...row, kind: '' })).toThrow();
+    expect(() => knownProposalImagePublication({ ...publication, image: { ...publication.image, kind: 'lesson-image', extension: 'gif' } })).toThrow();
+  });
+});
 
 describe('content-addressed image paths', () => {
   it('parses only a quarantine-shaped path whose extension the kind accepts', () => {
@@ -90,6 +111,17 @@ describe('the image fields of a proposal', () => {
       expect(changeProposalUnproposableImageChanges('product.update', { images: { before: [front, back], after } })).toEqual([]);
     }
     expect(changeProposalUnproposableImageChanges('settings.update', { images: { before: null, after: [front] } })).toEqual([]);
+  });
+
+  it('lists a new sales link cover address, never a kept, cleared or product cover', () => {
+    const live = 'https://cdn.example.test/volume-1.png';
+    const added = 'https://cdn.example.test/volume-2.png';
+    expect(changeProposalUnproposableImageChanges('sales-link.update', { coverUrl: { before: live, after: added } })).toEqual([{ field: 'coverUrl', name: added }]);
+    expect(changeProposalUnproposableImageChanges('sales-link.create', { coverUrl: { before: null, after: added } })).toEqual([{ field: 'coverUrl', name: added }]);
+    for (const after of [null, '', live]) {
+      expect(changeProposalUnproposableImageChanges('sales-link.update', { coverUrl: { before: live, after } })).toEqual([]);
+    }
+    expect(changeProposalUnproposableImageChanges('product.update', { coverUrl: { before: null, after: added } })).toEqual([]);
   });
 
   it('names the gallery rule in the refusal of a new gallery address', () => {

@@ -10,10 +10,13 @@ import {
   changeProposalSchema,
   changeProposalTargetPriceSchema,
   computeCourseModuleName,
+  knownChangeProposalTargetKind,
+  storedChangeProposalSchema,
   type ChangeProposal,
   type ChangeProposalCountCap,
   type ChangeProposalEvent,
   type ChangeProposalEventKind,
+  type NewChangeProposal,
 } from '#core/domain/index.js';
 import type {
   ChangeProposalCreation,
@@ -60,7 +63,7 @@ import {
 
 type ChangeProposalRow = typeof changeProposals.$inferSelect;
 
-export const parseProposal = (row: ChangeProposalRow): ChangeProposal => changeProposalSchema.parse({
+export const parseProposal = (row: ChangeProposalRow): ChangeProposal => storedChangeProposalSchema.parse({
   id: row.id,
   tenantId: row.tenantId,
   groupId: row.groupId,
@@ -214,7 +217,7 @@ const lockPendingRow = async (
 export const insertProposal = async (
   executor: Db,
   tenantId: string,
-  parsed: ChangeProposal,
+  parsed: NewChangeProposal,
   event: ChangeProposalEventDraft,
 ): Promise<ChangeProposal> => {
   const [row] = await executor.insert(changeProposals).values({
@@ -515,7 +518,9 @@ const lockProductForDeletion = async (db: Db, tenantId: string, productId: strin
 
 export const createChangeProposalTargetLocks = (db: Db): ChangeProposalTargetLocks => ({
   lock: async (tenantId, target, purpose = 'change') => {
-    switch (target.kind) {
+    const kind = knownChangeProposalTargetKind(target.kind);
+    if (kind === null) return false;
+    switch (kind) {
       case 'settings':
         return lockedRowExists(db.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update'));
       case 'product': {

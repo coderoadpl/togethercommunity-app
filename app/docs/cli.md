@@ -138,11 +138,43 @@ changes before the correction is saved, it exits with code 38
 ## InPost labels and dispatch
 
 `order shipx create <orderId>` creates and pays for the label, stores the
-tracking number and leaves the order **to pack**. This default changed: label
-creation no longer marks an order as shipped or e-mails the buyer.
-`order shipx create <orderId> --mark-shipped` restores the one-step flow.
+tracking number and leaves the order **to pack** without e-mailing the buyer.
+`order shipx create <orderId> --mark-shipped` buys the label and marks the
+order as shipped in one step (a test-mode order is marked shipped without an
+e-mail).
 The shop management key command has the same opt-in:
 `shop orders shipx create <orderId> --mark-shipped`.
+
+Every new shipment explicitly sends `custom_attributes.sending_method` to
+ShipX; it never uses the carrier account default. Workspace defaults apply to
+both the sandbox and production connections:
+
+- `--locker-sending-method <parcel_locker|pop|dispatch_order>` sets the
+  method for locker shipments.
+- `--courier-sending-method <pop|dispatch_order>` sets the method for
+  courier shipments.
+
+Omitting either flag leaves that stored setting unchanged. A workspace that
+has never set these methods uses `parcel_locker` (locker drop-off) for lockers
+and `pop` (InPost point drop-off) for couriers. Courier pickup (`dispatch_order`)
+has to be selected. Neither flag needs `--slot`. Use them with
+`tenant shipx-set` or `shop integrations shipx configure` (scope
+`shop:integrations:write` on a direct-mode key).
+For a single new shipment, pass `--sending-method` to either create
+command. The allowed values depend on the order's service, as above. A retry
+that finishes or reconciles an existing attempt rejects `--sending-method`
+with `409 conflict`. Omit the flag to continue the existing shipment, or
+choose a method for a new shipment after a successful discard.
+
+On rollback to a release that predates migration `0175_shipx_sending_method`,
+new shipments are again created without `sending_method` until a release with
+it is restored; a rollback to `6befddc8` or a later release keeps it. The
+InPost account default applies in the meantime and may be courier pickup.
+Stored settings stay in the database and apply again after rolling forward.
+The CLI and typed shop-management client from that migration on need a server
+that has it for the ShipX settings and order shipment views because those
+responses gained required fields. See
+[InPost ShipX setup](shop.md#inpost-shipx) for the API settings.
 
 In plain mode both create commands print one line on success, based on the
 returned order:
@@ -246,12 +278,26 @@ scopes. Expiry is optional with `--expires-at <ISO>`; revoke with
 `api-keys revoke <id>`. Studio integrations also supports report keys.
 
 `api-keys shop-management create <name> --scope <shop:*...> --expires-at <ISO> [--mode direct|propose]`
-creates a [shop management key](shop-management-keys.md); it requires `shop:*`
-scopes and an expiry at most 30 days ahead. `--mode propose` creates a key whose
+or `api-keys shop-management create <name> --purpose purchase-smoke --expires-at <ISO>`
+creates a [shop management key](shop-management-keys.md). `--scope` with `shop:*`
+scopes is required unless `--purpose purchase-smoke` is set; that purpose takes
+neither `--scope` nor `--mode`. `--expires-at` is always required and must be at
+most 30 days ahead. `--mode propose` creates a key whose
 writes become [change proposals](change-proposals.md) instead of live changes;
-each write scope of such a key needs its read scope (`shop:catalog:write` with
-`shop:catalog:read`, `shop:settings:write` with `shop:settings:read`); `direct`
-is the default. `api-keys shop-management list` (the mode is its last column) and
+each catalogue or settings write scope of such a key needs its read scope
+(`shop:catalog:write` with `shop:catalog:read`, `shop:settings:write` with
+`shop:settings:read`), `shop:integrations:write` needs none and cannot be
+combined with `shop:integrations:read`, and `shop:fulfilment:write` is refused;
+`direct` is the default. With `shop:courses:read` among the scopes the command prints,
+after the secret, a note on what that scope shows: the names and structure of
+every course, module and lesson of the workspace, including unpublished,
+unattached and archived ones and those of paid courses, the block types of each
+lesson and its ready attachment count; names and titles are shown exactly as
+written, and the scope has no field for lesson content, course descriptions or
+addresses and none about members or buyers; the `--scope` help says the same.
+With `--json` that note goes to standard error and standard output keeps its
+one JSON envelope.
+`api-keys shop-management list` (the mode is its last column) and
 `api-keys shop-management revoke <id>` list and revoke them; `api-keys list`,
 `create` and `revoke` handle only the other keys.
 `api-keys shop-management purge --yes` deletes every shop management key of the
@@ -259,7 +305,7 @@ workspace, revoked or not, and prints the count; it refuses without `--yes`.
 `api-keys shop-management events [--key <id>] [--cursor <event-id>] [--limit <n>]`
 lists the workspace's shop management key history (creation, revocation, purge
 and keyed mutating requests handed to a shop route handler), newest first.
-The `shop products|prices|stock|orders|settings|branding|cover|images|files|sales-links|integrations|proposals` commands use such a key from the environment
+The `shop products|prices|stock|orders|settings|branding|cover|images|files|sales-links|integrations|proposals|courses|modules|lessons` commands use such a key from the environment
 variable named by `--api-key-env` (default `TOGETHER_SHOP_KEY`) and never send
 the stored session; see the guide for the full command list. With a
 propose-mode key the catalogue, `shop settings set` and
@@ -300,6 +346,39 @@ mixes these forms is refused before any request. With a propose-mode key it
 prints the proposal receipt and accepts `--group <id>`, and the product may be
 a `'$proposal:<id>'`; a direct-mode key gets `forbidden` from the server and
 changes nothing ([What a product grants](shop-management-keys.md#what-a-product-grants)).
+`shop integrations shipx sender show` prints the narrow read a propose-mode key
+with `shop:integrations:write` holds: one line per carrier connection
+(`sandbox: configured` or `sandbox: not configured`, then the same for
+`production`) and the line
+`sender: <name>, <street> <building number>, <post code> <city>`, or
+`sender: (no sender to show)`; the company, e-mail and phone are not printed. `tenant shipx` and `shop integrations shipx show` print the same
+sender line after the sending methods, or `sender: (not set; InPost uses the
+organization data)`. In each of these lines a control character, a
+bidirectional formatting character, either Unicode line separator and a
+backslash in a sender value are printed as visible escapes (`\u{1b}`, `\\`);
+`--json` prints the values unchanged. `shop integrations shipx sender set
+--json-file <path>` (or `-` for stdin) replaces the whole sender and `--clear`
+removes it. A direct-mode key saves the sender alone, live; a propose-mode key
+prints the proposal receipt and accepts `--group <id>`
+([Integration data](change-proposals.md#integration-data)). `proposals show`
+and `proposals group show` print a sender proposal as its review: all eight
+sender fields, each with the value now and after approval and its state
+(unchanged, set, changed, removed, or replaced when the stored sender could not
+be read), in place of the sender fields of its raw effect
+([InPost sender review](change-proposals.md#inpost-sender-review)).
+With a key holding `shop:courses:read`, in either mode,
+`shop courses list [--cursor <cursor>] [--limit <n>]`, `shop courses show <id>`,
+`shop modules list [--cursor <cursor>] [--limit <n>]`,
+`shop lessons list [--cursor <cursor>] [--limit <n>]` and `shop lessons show <id>`
+print the [course structure](shop-management-keys.md#course-structure-routes)
+of the workspace: courses with their visibility, archived state and module
+count in the list, and with the ids of their modules in display order in
+`show`; modules with their courses and the lesson ids of each chapter; and
+lessons with their preview flag, duration, block types and ready attachment
+count. In text output a list prints `next: --cursor <cursor>` when another page
+follows, and stored names and ids are printed with control, direction and line
+separator characters shown as escapes; with `--json` each prints one envelope
+whose field values, `nextCursor` included, are those of the answer, unchanged.
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,
@@ -333,7 +412,9 @@ outcome first: `applied` exits `0` and names the resource by the operation
 `applied: file <id>` for an attached file, `applied: settings`); `stale` (the live state changed since the
 proposal was made, or an image or file it attaches is no longer available, in
 which case it prints that reason from the proposal's history without its code,
-`stale: The proposed file <id> is no longer available, …`) and `failed` (the live use-case refused the stored change,
+`stale: The proposed file <id> is no longer available, …`, or this version
+cannot apply the proposal, in which case it prints why, `stale: This release
+does not know the operation …`, and that the change needs a new proposal) and `failed` (the live use-case refused the stored change,
 with its error code and message) apply nothing and exit `6`, the conflict exit
 code, as does approving a proposal that is no longer pending.
 Proposals that depend on each other go into a
@@ -351,10 +432,18 @@ effects and, for an item that attaches a staged file, the same file lines as
 `proposals show`: the file, whether it is a copy of a version of another
 product, whether the item still holds it and the `proposals file` command; then
 the items digest and the exact approve command; `itemsDigest` and
-`approveCommand` with `--json`),
+`approveCommand` with `--json`; for a group that holds an item this version
+cannot apply, that item instead of the approve command and, while the group is
+open, the command that rejects it, otherwise the group's status,
+`notApplicableItem` and, for an open group, `rejectCommand` with `--json`),
 `proposals group approve <id> --items-digest <digest>` (the digest that `show`
-printed is required; the command reads the group again and, when its items
-changed since, prints the current items with their new digest and exits `6`
+printed is required; the command reads the group again and, when it holds an
+item this version cannot apply, sends nothing and exits `6`: in text output it
+prints the group, and with `--json` it answers a `conflict` error with the item
+(`changeProposalGroupItem`) and, for an open group, the reject command
+(`rejectCommand`), otherwise the group's status (`changeProposalGroupStatus`);
+when its items
+changed since, it prints the current items with their new digest and exits `6`
 without sending anything; otherwise it prints those items with the same file
 lines and approves exactly them: `0` when every item was applied, `6` when the
 group ends `stale` or `failed`, as for a single approval, with
@@ -362,6 +451,16 @@ group ends `stale` or `failed`, as for a single approval, with
 `proposals group reject <id> [--note <text>]`; `proposals list --group <id>`
 lists one group and `proposals list` shows the group and position of each
 grouped item. A grouped item cannot be approved, rejected or withdrawn alone.
+`proposals list`, `proposals show` and `proposals group show` mark a proposal
+this version cannot apply after its operation: `(unknown to this version,
+cannot be applied)` when the operation is one it does not know, and
+`(cannot be applied by this version)` when the operation is stored with a
+target kind other than the one it changes. In their text output, and in the
+scopes of `api-keys shop-management list`, a stored operation, target kind,
+target id, event note, decision note or key scope shows any control, direction
+or line separator character and any backslash as an escape (`\u001b`, `\\`);
+so do the stored operation, target kind and target id in the key's proposal
+lists, receipts and group receipts. `--json` prints the stored values.
 
 Supply the secret through an environment variable, using the same
 `--api-key-env <name>` mechanism as marketing commands. Reports default to
@@ -384,6 +483,40 @@ string cells are neutralised with a leading apostrophe, like the member export;
 numeric values are unchanged. Errors retain the normal CLI taxonomy and produce
 no partial CSV.
 See [report definitions and limitations](reports-api.md).
+
+## Operator erasure
+
+Preview or apply the [erased-address backfill](member-erasure.md#operator-erased-address-backfill)
+with the instance secret in `OPERATOR_SECRET`. From `app/` in the release
+checkout, set the API URL and run:
+
+```bash
+TOGETHER_CLI_API_URL=... OPERATOR_SECRET=... pnpm --silent run cli --json operator erasure backfill-erased-addresses [--tenant-id <id>] [--apply]
+```
+
+The default is a dry run across every workspace. Only `--tenant-id` selects a
+workspace; pass an ID matching `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`, not a slug.
+The global `--tenant`, `TOGETHER_CLI_TENANT`, and profile workspace are ignored.
+Without `--tenant-id`, `--apply` writes redactions across all workspaces. The CLI
+follows all chunks and prints one JSON summary line without `--json`.
+`receiptsDeferred` counts stored feedback the backfill does not redact because
+it cannot match the send. Deferred receipts count toward neither
+`receiptsToScrub` nor `written`. Process the stored feedback or replay receipts
+in `retry` or `dead_letter`. Otherwise, run the command again after the send is
+assigned or retention clears the receipt body.
+With `--json`, stdout contains exactly one line: the standard success envelope
+or an error envelope with only `code` and `message`. A failed run prints no
+partial summary. `--help` works without API or credential configuration.
+
+Exit codes: `0` success, `2` validation (including a missing secret, an invalid
+or expired cursor, or more than 250 workspaces in one run), `3` unauthorized,
+`6` conflict, `7` workspace not found, `10` internal, `20` unavailable, and
+`41` erasure key mismatch (no scrub writes). To stay within the workspace limit,
+run separately for each `--tenant-id`.
+
+Exit `10` includes `Backfill did not finish` when the command reaches its chunk
+limit or receives the same cursor twice in a row. A rerun is safe. A redirect
+also exits `10`; the operator secret is not forwarded.
 
 ## Organizations
 
@@ -543,11 +676,50 @@ pnpm --silent run cli org secret delete smtp.password --org holding
 ```
 
 The generic setter accepts the iFirma, KSeF, SES, SMTP, Resend and ShipX keys.
-The Stripe keys and the telemetry connection are stored only through their
-dedicated flows, and webhook secrets, endpoint ids, storage, video and Meta
-conversions credentials stay per workspace, so these are `validation` errors.
-Deleting a secret is a `conflict` while a workspace of the organization takes
-that key's group from the organization. Each change is recorded as `secret.set`
-or `secret.deleted` with the key name and its configuration group, never any
-character of the value. A masked preview shows the last four characters only
+It refuses the Stripe keys and the telemetry connection. Stripe keys use the
+dedicated organization flow below; workspace webhook secrets and endpoint ids,
+storage, video and Meta conversions credentials stay per workspace. Each
+generic-setter refusal is a `validation` error.
+Deleting a secret is a `conflict` while a workspace inherits that key's group
+from the organization. A Stripe key also requires `org stripe remove` while
+its mode has a stored organization endpoint. Each change is recorded as
+`secret.set` or `secret.deleted` with the key name and its configuration group,
+never any character of the value. A masked preview shows the last four characters only
 for a value of at least twelve characters; a shorter value shows only the mask.
+
+### Organization Stripe configuration
+
+```bash
+pnpm --silent run cli --json org stripe configure --org holding --mode live --value-env ORG_STRIPE_KEY
+pnpm --silent run cli --json org stripe configure --org holding --mode test < stripe-test-key.txt
+pnpm --silent run cli --json org stripe status --org holding
+pnpm --silent run cli --json org stripe remove --org holding --mode test
+```
+
+These commands require a session, never an API key. Only an organization owner
+can configure or remove a mode; owners and admins can read status. Suspension
+refuses writes but keeps status readable. Both write commands require an
+explicit `--mode live|test`; configuration reads the restricted key from the
+named environment variable or stdin, never from an argument. Status returns
+`modes`, each with `mode`, `maskedKeyPreview`, `endpointConfigured`, `apiVersion`
+and `updatedAt`; configuration returns that view for the selected mode.
+Neither response includes the key, signing secret or endpoint id.
+
+Configuration probes the submitted key before registration. For a completed
+probe, the CLI shows `stripe_permissions_missing` when the list of checks is
+empty or any check reports a missing permission. If the list contains an error
+but no missing permission, the CLI shows `integration_unavailable`. If the
+probe itself fails without returning a list, the CLI also shows
+`integration_unavailable`.
+Configuration reports `configuration_changed` when the endpoint snapshot
+changes or the slot lock wait expires (5 seconds by default), and
+`provider_account_mismatch` when an inherited mode has no stored endpoint or
+the check reports that the key cannot access it. Removal reports
+`config_inherited` when a workspace still inherits the mode. An unavailable
+proof returns `integration_unavailable`, not an account mismatch. The CLI
+prints reason tokens on stderr in human mode and in `error.details.reason`
+in JSON mode. After a timeout or a lost response from configuration or removal,
+run `org stripe status` before repeating the command.
+Configuration never selects a payment source for a workspace. See
+[organization payment configuration](payments.md#organization-stripe-configuration)
+for storage, rotation and the current delivery boundary.

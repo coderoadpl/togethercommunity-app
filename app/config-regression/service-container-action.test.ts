@@ -1,11 +1,13 @@
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { z } from 'zod';
 
-import { loadManifest } from '../scripts/dispatch-ci.js';
+import { decideGate, loadManifest, parseRunJobs, planDispatch } from '../scripts/dispatch-ci.js';
 
 const githubDir = join(import.meta.dirname, '..', '..', '.github');
 const read = (...segments: string[]): string => readFileSync(join(githubDir, ...segments), 'utf8');
@@ -23,7 +25,10 @@ const workflowSchema = z.object({
   jobs: z.record(z.object({
     services: z.unknown().optional(),
     env: z.record(z.string()).optional(),
-    steps: z.array(stepSchema),
+    steps: z.array(stepSchema.extend({
+      'continue-on-error': z.boolean().optional(),
+      'timeout-minutes': z.number().optional(),
+    }).passthrough()),
   }).passthrough()),
 });
 
@@ -31,7 +36,11 @@ const actionSchema = z.object({
   inputs: z.record(z.object({ required: z.boolean().optional(), default: z.string().optional() })),
   runs: z.object({
     using: z.literal('composite'),
-    steps: z.array(stepSchema.extend({ id: z.string().optional(), shell: z.string().optional() })),
+    steps: z.array(stepSchema.extend({
+      id: z.string().optional(),
+      shell: z.string().optional(),
+      'continue-on-error': z.boolean().optional(),
+    }).strict()),
   }),
 });
 
@@ -108,48 +117,171 @@ describe('service containers in ci.yml', () => {
 
 describe('service-container composite action', () => {
   const cachePath = '${{ runner.temp }}/service-container/${{ inputs.name }}';
+  const serviceSteps = action.runs.steps.slice(0, 4);
+  const [store, restore, start, save] = serviceSteps;
 
-  it('restores, starts the service, then saves a fresh image only on a cache miss', () => {
-    const [restore, start, save] = action.runs.steps;
+  it('detects the storage driver before restore, starts the service, then saves only on a cache miss', () => {
     const cache = {
       path: cachePath,
-      key: expect.stringMatching(/^service-image-v[1-9][0-9]*-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-\$\{\{ inputs\.image \}\}$/),
+      key: expect.stringMatching(/^service-image-v[1-9]\d*-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-\$\{\{ steps\.store\.outputs\.driver \}\}-\$\{\{ inputs\.image \}\}$/),
     };
     const restorePin = /^actions\/cache\/restore@([0-9a-f]{40})$/.exec(restore?.uses ?? '')?.[1];
 
-    expect(action.runs.steps).toHaveLength(3);
+    expect(serviceSteps).toHaveLength(4);
+    expect(store).toMatchObject({ id: 'store', shell: 'bash' });
     expect(restorePin).toBe('55cc8345863c7cc4c66a329aec7e433d2d1c52a9');
-    expect(restore?.with).toEqual(cache);
+    expect(restore).toEqual({ id: 'restore', uses: `actions/cache/restore@${restorePin ?? ''}`, 'continue-on-error': true, with: cache });
     expect(start?.run).toBeDefined();
-    expect(save?.uses).toBe(`actions/cache/save@${restorePin ?? ''}`);
-    expect(save?.with).toEqual(cache);
+    expect(save).toEqual({
+      if: `\${{ steps.${restore?.id ?? ''}.outputs.cache-hit != 'true' && steps.${start?.id ?? ''}.outputs.saved == 'true' }}`,
+      uses: `actions/cache/save@${restorePin ?? ''}`,
+      'continue-on-error': true,
+      with: cache,
+    });
     expect(save?.with?.['key']).toBe(restore?.with?.['key']);
-    expect(restore?.id).toBeTruthy();
-    expect(start?.id).toBeTruthy();
-    expect(save?.if).toBe(`\${{ steps.${restore?.id ?? ''}.outputs.cache-hit != 'true' && steps.${start?.id ?? ''}.outputs.saved == 'true' }}`);
+  });
+
+  it('adds a best-effort job-image plan, restore, load and save after the service steps', () => {
+    const path = '${{ runner.temp }}/service-container-job-images';
+    const key = 'job-images-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ github.job }}-${{ steps.job-images.outputs.key }}';
+    const count = "steps.job-images.outputs.count != '0' && steps.job-images.outputs.count != ''";
+    const condition = `\${{ ${count} }}`;
+    const pin = '55cc8345863c7cc4c66a329aec7e433d2d1c52a9';
+    const [plan, jobRestore, load, jobSave] = action.runs.steps.slice(serviceSteps.length);
+
+    expect(action.runs.steps).toHaveLength(8);
+    expect(plan).toEqual({
+      id: 'job-images',
+      shell: 'bash',
+      run: 'if ! timeout --signal=KILL 20 node "$GITHUB_WORKSPACE/app/scripts/service-container.ts" job-images-plan; then\n'
+        + "  printf '%s\\n' '::warning title=Job image cache::Planning failed; the job will pull its images itself.' || true\n"
+        + `  printf 'count=0\\n' >> "$GITHUB_OUTPUT" || true\nfi\n`,
+    });
+    expect(jobRestore).toEqual({
+      id: 'job-images-restore',
+      if: condition,
+      uses: `actions/cache/restore@${pin}`,
+      'continue-on-error': true,
+      with: { path, key },
+    });
+    expect(load).toEqual({
+      id: 'job-images-load',
+      if: condition,
+      shell: 'bash',
+      env: {
+        SERVICE_CONTAINER_JOB_IMAGES_DIR: path,
+        SERVICE_CONTAINER_JOB_IMAGES_HIT: '${{ steps.job-images-restore.outputs.cache-hit }}',
+      },
+      run: 'timeout --signal=KILL 120 node "$GITHUB_WORKSPACE/app/scripts/service-container.ts" job-images-load || '
+        + "printf '%s\\n' '::warning title=Job image cache::Loading failed; the job will pull its images itself.' || true\n",
+    });
+    expect(jobSave).toEqual({
+      if: `\${{ ${count} && steps.job-images-restore.outputs.cache-hit != 'true' && steps.job-images-load.outputs.saved == 'true' }}`,
+      uses: `actions/cache/save@${pin}`,
+      'continue-on-error': true,
+      with: { path, key },
+    });
+    expect(jobSave?.with?.['key']).toBe(jobRestore?.with?.['key']);
+    expect(action.runs.steps.filter((step) => step['continue-on-error'] !== undefined)).toEqual([restore, save, jobRestore, jobSave]);
+  });
+
+  it.each([
+    { id: 'job-images', warning: 'Planning failed', output: 'count=0\n' },
+    { id: 'job-images-load', warning: 'Loading failed', output: '' },
+  ])('keeps the $id shell step successful after a timeout', ({ id, warning, output }) => {
+    const script = action.runs.steps.find((step) => step.id === id)?.run;
+    if (script === undefined) throw new Error(`Missing shell script for ${id}`);
+    const directory = mkdtempSync(join(tmpdir(), 'job-images-step-'));
+    try {
+      const outputFile = join(directory, 'output');
+      writeFileSync(outputFile, '');
+      const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', `timeout() { return 137; }\n${script}`], {
+        encoding: 'utf8',
+        timeout: 5_000,
+        env: { ...process.env, GITHUB_WORKSPACE: directory, GITHUB_OUTPUT: outputFile },
+      });
+      if (result.error !== undefined) throw result.error;
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe(`::warning title=Job image cache::${warning}; the job will pull its images itself.\n`);
+      expect(readFileSync(outputFile, 'utf8')).toBe(output);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['succeeds', 'printf "overlay2\\n"', 'overlay2'],
+    ['fails', 'printf "partial\\n"; exit 1', ''],
+    ['times out', 'printf "partial\\n"; exec sleep 10', ''],
+    ['prints more than one line', 'printf "overlay2\\nextra line\\n"', ''],
+    ['prints a value with a space', 'printf "over lay\\n"', ''],
+  ])('writes the storage driver output and exits successfully when docker info %s', (_case, body, driver) => {
+    if (store?.run === undefined) throw new Error('Missing storage driver step');
+    const directory = mkdtempSync(join(tmpdir(), 'service-container-driver-'));
+    try {
+      const output = join(directory, 'output');
+      const args = join(directory, 'args');
+      writeFileSync(output, 'existing=value\n');
+      writeFileSync(join(directory, 'docker'), `#!/bin/sh\nprintf '%s\\n' "$@" > "$DOCKER_ARGS"\n${body}\n`, { mode: 0o755 });
+
+      const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', store.run], {
+        encoding: 'utf8',
+        timeout: 2_000,
+        env: {
+          PATH: `${directory}:${process.env['PATH'] ?? ''}`,
+          DOCKER_ARGS: args,
+          GITHUB_OUTPUT: output,
+          SERVICE_CONTAINER_DRIVER_TIMEOUT: '0.2',
+        },
+      });
+
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(0);
+      expect(readFileSync(args, 'utf8')).toBe('info\n--format\n{{.Driver}}\n');
+      expect(readFileSync(output, 'utf8')).toBe(`existing=value\ndriver=${driver}\n`);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('continues on cache restore and save errors, but not on service start errors', () => {
+    expect(restore?.['continue-on-error']).toBe(true);
+    expect(save?.['continue-on-error']).toBe(true);
+    expect(start?.['continue-on-error']).toBeUndefined();
   });
 
   it('does not set a segment timeout on the cache restore', () => {
-    const [restore] = action.runs.steps;
-
     expect(restore?.env?.['SEGMENT_DOWNLOAD_TIMEOUT_MINS']).toBeUndefined();
   });
 
   it('passes the restore hit to the script through the environment', () => {
-    const [restore, start] = action.runs.steps;
-
     expect(start?.env?.['SERVICE_CONTAINER_CACHE_HIT']).toBe(`\${{ steps.${restore?.id ?? ''}.outputs.cache-hit }}`);
   });
 
   it('passes every input to the script through the environment, never through shell text', () => {
-    const [restore, step] = action.runs.steps;
-
-    expect(action.runs.steps.filter((entry) => entry.run !== undefined)).toHaveLength(1);
-    expect(step?.uses).toBeUndefined();
-    expect(step?.run).toBe('node "$GITHUB_WORKSPACE/app/scripts/service-container.ts"');
-    expect(step?.run).not.toContain('${{');
-    expect(step?.env?.['SERVICE_CONTAINER_CACHE_DIR']).toBe(cachePath);
-    expect(Object.values(step?.env ?? {}).sort()).toEqual([
+    expect(serviceSteps.filter((entry) => entry.run !== undefined)).toEqual([store, start]);
+    expect(store?.run).not.toContain('${{');
+    expect(start?.uses).toBeUndefined();
+    expect(start).toEqual({
+      id: 'start',
+      shell: 'bash',
+      run: 'node "$GITHUB_WORKSPACE/app/scripts/service-container.ts"',
+      env: {
+        SERVICE_CONTAINER_CACHE_DIR: cachePath,
+        SERVICE_CONTAINER_CACHE_HIT: `\${{ steps.${restore?.id ?? ''}.outputs.cache-hit }}`,
+        SERVICE_CONTAINER_NAME: '${{ inputs.name }}',
+        SERVICE_CONTAINER_IMAGE: '${{ inputs.image }}',
+        SERVICE_CONTAINER_PORT: '${{ inputs.port }}',
+        SERVICE_CONTAINER_ENV: '${{ inputs.container-env }}',
+        SERVICE_CONTAINER_HEALTH_CMD: '${{ inputs.health-cmd }}',
+        SERVICE_CONTAINER_HEALTH_INTERVAL: '${{ inputs.health-interval }}',
+        SERVICE_CONTAINER_HEALTH_TIMEOUT: '${{ inputs.health-timeout }}',
+        SERVICE_CONTAINER_HEALTH_RETRIES: '${{ inputs.health-retries }}',
+      },
+    });
+    expect(start?.run).not.toContain('${{');
+    expect(Object.values(start?.env ?? {}).sort()).toEqual([
       ...Object.keys(action.inputs).map((input) => `\${{ inputs.${input} }}`), cachePath,
       `\${{ steps.${restore?.id ?? ''}.outputs.cache-hit }}`,
     ].sort());
@@ -158,6 +290,176 @@ describe('service-container composite action', () => {
   it('requires the image, name, port and health command', () => {
     for (const input of ['name', 'image', 'port', 'health-cmd']) {
       expect(action.inputs[input]?.required).toBe(true);
+    }
+  });
+});
+
+describe('registry-login composite action', () => {
+  const registryAction = './.github/actions/registry-login';
+  const loginName = 'Sign in to the image registry';
+  const text = () => read('actions', 'registry-login', 'action.yml');
+  const registrySchema = actionSchema.extend({ outputs: z.never().optional() });
+  const loginAction = () => registrySchema.parse(parse(text()));
+  const shellStep = (index: number): string => {
+    const script = loginAction().runs.steps[index]?.run;
+    if (script === undefined) throw new Error(`Missing registry-login script at step ${index + 1}`);
+    return script;
+  };
+  const runBash = (script: string, cwd: string, path: string, env: Record<string, string> = {}) => {
+    const result = spawnSync('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+      cwd,
+      encoding: 'utf8',
+      timeout: 5_000,
+      env: { ...env, PATH: path },
+    });
+    if (result.error !== undefined) throw result.error;
+    return result;
+  };
+
+  it('keeps the AWS credentials out of the job environment and pipes the password with no shell interpolation', () => {
+    const pin = 'aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd';
+    const configured = "${{ inputs.role-arn != '' }}";
+    const registry = loginAction();
+
+    expect(text()).toContain(`uses: ${pin} # v6.3.0\n`);
+    expect(registry.inputs).toEqual({ 'role-arn': { required: false, default: '' } });
+    expect(registry.runs.steps).toEqual([
+      {
+        if: configured,
+        shell: 'bash',
+        env: { REGISTRY_LOGIN_ROLE_ARN: '${{ inputs.role-arn }}' },
+        run: 'if [[ "$REGISTRY_LOGIN_ROLE_ARN" =~ :iam::([0-9]{12}): ]]; '
+          + 'then printf \'::add-mask::%s\\n\' "${BASH_REMATCH[1]}"; fi\n',
+      },
+      {
+        id: 'aws',
+        if: configured,
+        uses: pin,
+        with: {
+          'role-to-assume': '${{ inputs.role-arn }}',
+          'aws-region': 'us-east-1',
+          'role-session-name': 'ci-registry-login',
+          'retry-max-attempts': 3,
+          'role-duration-seconds': 900,
+          'output-credentials': true,
+          'output-env-credentials': false,
+        },
+      },
+      {
+        if: configured,
+        shell: 'bash',
+        env: {
+          AWS_ACCESS_KEY_ID: '${{ steps.aws.outputs.aws-access-key-id }}',
+          AWS_SECRET_ACCESS_KEY: '${{ steps.aws.outputs.aws-secret-access-key }}',
+          AWS_SESSION_TOKEN: '${{ steps.aws.outputs.aws-session-token }}',
+        },
+        run: 'aws ecr-public get-login-password --region us-east-1 | docker login --username AWS --password-stdin public.ecr.aws\n'
+          + "printf '%s\\n' 'registry-login: signed in to public.ecr.aws'\n",
+      },
+      {
+        if: "${{ inputs.role-arn == '' }}",
+        shell: 'bash',
+        run: "printf '%s\\n' 'registry-login: not configured, pulling anonymously'",
+      },
+    ]);
+  });
+
+  it('only logs the anonymous fallback when unconfigured', () => {
+    const result = runBash(shellStep(3), tmpdir(), '');
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe('registry-login: not configured, pulling anonymously\n');
+    expect(result.stderr).toBe('');
+  });
+
+  it.each([
+    { arn: 'arn:aws:iam::123456789012:role/ci-registry-login', stdout: '::add-mask::123456789012\n' },
+    { arn: 'arn:aws-us-gov:iam::210987654321:role/path/ci', stdout: '::add-mask::210987654321\n' },
+    { arn: ' arn:aws:iam::123456789012:role/ci-registry-login\n', stdout: '::add-mask::123456789012\n' },
+    { arn: 'arn:aws:iam::12345:role/ci-registry-login', stdout: '' },
+    { arn: 'arn:aws:iam::1234567890123:role/ci-registry-login', stdout: '' },
+    { arn: 'ci-registry-login', stdout: '' },
+  ])('masks the account number of $arn before the AWS action runs', ({ arn, stdout }) => {
+    const result = runBash(shellStep(0), tmpdir(), '', { REGISTRY_LOGIN_ROLE_ARN: arn });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe(stdout);
+    expect(result.stderr).toBe('');
+  });
+
+  it.each([true, false])('hands Docker only stdin and propagates AWS failures (AWS success: %s)', (awsSucceeds) => {
+    const script = shellStep(2);
+    const directory = mkdtempSync(join(tmpdir(), 'registry-login-step-'));
+    try {
+      const password = 'stub-registry-password';
+      const aws = awsSucceeds ? `printf '%s\\n' '${password}'` : 'exit 7';
+      writeFileSync(join(directory, 'aws'), `#!/bin/bash\n${aws}\n`, { mode: 0o700 });
+      writeFileSync(join(directory, 'docker'), '#!/bin/bash\nprintf \'%s\\n\' "$@" > args\ncat > stdin\n', { mode: 0o700 });
+
+      const result = runBash(script, directory, `${directory}:/usr/bin:/bin`);
+
+      expect(readFileSync(join(directory, 'args'), 'utf8').trimEnd().split('\n')).toEqual([
+        'login', '--username', 'AWS', '--password-stdin', 'public.ecr.aws',
+      ]);
+      expect(readFileSync(join(directory, 'stdin'), 'utf8')).toBe(awsSucceeds ? `${password}\n` : '');
+      expect(result.status).toBe(awsSucceeds ? 0 : 7);
+      expect(result.stdout).toBe(awsSucceeds ? 'registry-login: signed in to public.ecr.aws\n' : '');
+      expect(result.stderr).toBe('');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each(SERVICE_JOBS)('makes sign-in optional and bounded immediately before $service starts in $job', ({ job, service }) => {
+    const { steps } = jobOf(job);
+    const start = steps.findIndex((step) => step.name === `${manifest.serviceContainerStepPrefix}: ${service}`);
+    const login = steps[start - 1];
+
+    expect(steps.filter((step) => step.uses === registryAction)).toHaveLength(1);
+    expect(login?.name?.startsWith(manifest.serviceContainerStepPrefix)).toBe(false);
+    expect(login).toEqual({
+      name: loginName,
+      uses: registryAction,
+      'continue-on-error': true,
+      'timeout-minutes': 2,
+      with: { 'role-arn': '${{ secrets.ECR_PUBLIC_ROLE_ARN }}' },
+    });
+  });
+
+  it('calls the action only in the service container jobs', () => {
+    const callers = Object.entries(ci.jobs)
+      .filter(([, entry]) => entry.steps.some((step) => step.uses === registryAction))
+      .map(([id]) => id);
+
+    expect(callers.sort()).toEqual(SERVICE_JOBS.map((entry) => entry.job).sort());
+  });
+
+  it.each(['success', 'failure'])('keeps the gate verdict when optional sign-in fails and check is %s', (conclusion) => {
+    const { steps } = jobOf('check');
+    const serviceName = steps.find((step) => step.uses === actionPath)?.name;
+    const signInName = steps.find((step) => step.uses === registryAction)?.name;
+    if (serviceName === undefined || signInName === undefined) throw new Error('Missing service or sign-in step name');
+    const plan = planDispatch(manifest, { event: 'pull_request', branch: 'staging' });
+    const needs = Object.fromEntries([manifest.planJob, ...plan.jobs.map((job) => job.id)]
+      .map((id) => [id, { result: id === 'check' ? conclusion : 'success' }]));
+    const gate = (jobs: ReturnType<typeof parseRunJobs>) => decideGate({
+      planJob: manifest.planJob,
+      planRaw: JSON.stringify(plan),
+      needsRaw: JSON.stringify(needs),
+      details: { available: true, jobs },
+      serviceContainerStepPrefix: manifest.serviceContainerStepPrefix,
+    });
+    const service = { name: serviceName, conclusion };
+    const jobs = (steps: { name: string; conclusion: string }[]) =>
+      parseRunJobs({ jobs: [{ name: 'check', conclusion, steps }] }, manifest.advisorySteps);
+    const withoutLogin = gate(jobs([service]));
+    const withLogin = gate(jobs([{ name: signInName, conclusion: 'failure' }, service]));
+
+    expect(withoutLogin.green).toBe(conclusion === 'success');
+    expect(withLogin).toEqual(withoutLogin);
+    if (conclusion === 'failure') {
+      expect(withLogin.headline).toContain(`service container: step "${serviceName}"`);
+      expect(withLogin.headline).not.toContain(signInName);
     }
   });
 });

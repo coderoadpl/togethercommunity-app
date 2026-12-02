@@ -48,7 +48,7 @@ export interface SimulatePurchaseDeps extends SubscriptionLifecycleDeps, Omit<Co
   furgonetkaCheckout?: FurgonetkaCheckoutDirectory;
   pickupPoints?: PickupPointDirectory;
   paymentTransaction?: {
-    run<T>(operation: (transaction: Pick<SimulatePurchaseDeps, 'members' | 'orders' | 'grants' | 'stock'> & { emailOutbox: Pick<EmailOutboxRepository, 'enqueue'> }) => Promise<Result<T, AppError>>): Promise<Result<T, AppError>>;
+    run<T>(operation: (transaction: Pick<SimulatePurchaseDeps, 'members' | 'orders' | 'grants' | 'stock'> & { emailOutbox: Pick<EmailOutboxRepository, 'enqueue'> }) => Promise<Result<T, AppError>>, tenantId?: string): Promise<Result<T, AppError>>;
   };
 }
 
@@ -121,7 +121,7 @@ export const simulateValidatedPurchase = async (
         await commitCheckoutStock(tenant, { checkoutSnapshotId: checkoutSession, orderId: order.id, items: stockQuantitiesFromLines(built.value.lines) }, { ...deps, stock: transaction.stock, emailOutbox: transaction.emailOutbox });
       }
       return ok({ memberId: member.value.id, productId: product.id, alreadyOwned: false, subscriptionId: null, orderId: order.id });
-    });
+    }, tenantId);
   }
 
   if (price?.kind === 'recurring') {

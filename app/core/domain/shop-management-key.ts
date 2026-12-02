@@ -13,9 +13,16 @@ export const shopManagementScopeSchema = z.enum([
   'shop:settings:write',
   'shop:integrations:read',
   'shop:integrations:write',
+  'shop:courses:read',
 ]);
 
 export type ShopManagementScope = z.output<typeof shopManagementScopeSchema>;
+
+export const isKnownShopManagementScope = (scope: string): scope is ShopManagementScope =>
+  shopManagementScopeSchema.safeParse(scope).success;
+
+// A later release may store a scope this one does not know; the key must still read, list and revoke.
+const storedShopManagementScopeSchema = z.string().min(1);
 
 export const shopManagementKeyModeSchema = z.enum(['direct', 'propose']);
 
@@ -23,8 +30,12 @@ export type ShopManagementKeyMode = z.output<typeof shopManagementKeyModeSchema>
 
 export const SHOP_MANAGEMENT_SCOPES_REFUSED_IN_PROPOSE_MODE = [
   'shop:fulfilment:write',
-  'shop:integrations:write',
 ] as const satisfies readonly ShopManagementScope[];
+
+// shop:integrations:read on a propose-mode key reads secret names and masked previews, which a key proposing integration data must not hold.
+const SHOP_MANAGEMENT_SCOPE_PAIRS_REFUSED_IN_PROPOSE_MODE = [
+  ['shop:integrations:read', 'shop:integrations:write'],
+] as const satisfies ReadonlyArray<readonly [ShopManagementScope, ShopManagementScope]>;
 
 const scopeRefusedInProposeMode = (scope: ShopManagementScope): boolean =>
   SHOP_MANAGEMENT_SCOPES_REFUSED_IN_PROPOSE_MODE.some((refused) => refused === scope);
@@ -40,12 +51,13 @@ export const shopManagementKeysSwitchSchema = z.enum(['enabled', 'disabled']);
 
 export type ShopManagementKeysSwitch = z.output<typeof shopManagementKeysSwitchSchema>;
 
-export const shopManagementKeySchema = z.object({
+const shopManagementKeyObjectSchema = z.object({
   id: z.string().min(1),
   tenantId: z.string().min(1),
   name: z.string(),
   keyHash: z.string().min(1),
-  scopes: z.array(shopManagementScopeSchema).min(1),
+  scopes: z.array(storedShopManagementScopeSchema),
+  purpose: z.literal('purchase-smoke').optional(),
   mode: shopManagementKeyModeSchema,
   issuedByUserId: z.string().min(1),
   createdAt: z.string().datetime(),
@@ -53,9 +65,20 @@ export const shopManagementKeySchema = z.object({
   revokedAt: z.string().datetime().nullable(),
 });
 
+const purchaseSmokeScopeRule = (key: { purpose?: 'purchase-smoke' | undefined; scopes: readonly string[] }): boolean =>
+  key.purpose === 'purchase-smoke' ? key.scopes.length === 0 : key.scopes.length > 0;
+
+const purchaseSmokeScopeIssue = { path: ['scopes'], message: 'A purchase smoke key has no scopes; every other key has at least one' };
+
+export const shopManagementKeySchema = shopManagementKeyObjectSchema.refine(purchaseSmokeScopeRule, purchaseSmokeScopeIssue);
+
 export type ShopManagementKey = z.infer<typeof shopManagementKeySchema>;
 
-export const shopManagementKeyPublicSchema = shopManagementKeySchema.omit({ keyHash: true });
+export const issuableShopManagementKeySchema = shopManagementKeyObjectSchema.extend({
+  scopes: z.array(shopManagementScopeSchema),
+}).refine(purchaseSmokeScopeRule, purchaseSmokeScopeIssue);
+
+export const shopManagementKeyPublicSchema = shopManagementKeyObjectSchema.omit({ keyHash: true });
 
 export type ShopManagementKeyPublic = z.infer<typeof shopManagementKeyPublicSchema>;
 
@@ -65,6 +88,7 @@ export const toShopManagementKeyPublic = (key: ShopManagementKey): ShopManagemen
   name: key.name,
   scopes: key.scopes,
   mode: key.mode,
+  ...(key.purpose === undefined ? {} : { purpose: key.purpose }),
   issuedByUserId: key.issuedByUserId,
   createdAt: key.createdAt,
   expiresAt: key.expiresAt,
@@ -73,10 +97,18 @@ export const toShopManagementKeyPublic = (key: ShopManagementKey): ShopManagemen
 
 export const createShopManagementKeyInputSchema = z.object({
   name: z.string().trim().min(1).max(120),
-  scopes: z.array(shopManagementScopeSchema).min(1),
+  scopes: z.array(shopManagementScopeSchema),
+  purpose: z.literal('purchase-smoke').optional(),
   expiresAt: z.string().datetime(),
   mode: shopManagementKeyModeSchema.default('direct'),
 }).strict().superRefine((input, context) => {
+  if (input.purpose === 'purchase-smoke') {
+    if (input.scopes.length !== 0 || input.mode !== 'direct') {
+      context.addIssue({ code: z.ZodIssueCode.custom, message: 'Purchase smoke purpose requires direct mode and no scopes' });
+    }
+    return;
+  }
+  if (input.scopes.length === 0) context.addIssue({ code: z.ZodIssueCode.custom, path: ['scopes'], message: 'Choose at least one scope' });
   if (input.mode !== 'propose') return;
   input.scopes.forEach((scope, index) => {
     if (scopeRefusedInProposeMode(scope)) {
@@ -95,6 +127,15 @@ export const createShopManagementKeyInputSchema = z.object({
       });
     }
   });
+  for (const [first, second] of SHOP_MANAGEMENT_SCOPE_PAIRS_REFUSED_IN_PROPOSE_MODE) {
+    if (input.scopes.includes(first) && input.scopes.includes(second)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['scopes', input.scopes.indexOf(second)],
+        message: `${first} and ${second} cannot be granted together to a propose-mode key: ${second} reads the sender through its own narrow read, and ${first} would add secret names and masked previews`,
+      });
+    }
+  }
 });
 
 export type CreateShopManagementKeyInput = z.input<typeof createShopManagementKeyInputSchema>;
@@ -108,6 +149,7 @@ const capabilitiesByShopManagementScope: Record<ShopManagementScope, readonly Ca
   'shop:settings:write': ['tenant:settings:write'],
   'shop:integrations:read': ['tenant:secret:read'],
   'shop:integrations:write': ['tenant:secret:write'],
+  'shop:courses:read': ['course:catalog:read'],
 };
 
 const proposeModeCapabilitiesByShopManagementScope: Record<ShopManagementScope, readonly Capability[]> = {
@@ -118,8 +160,11 @@ const proposeModeCapabilitiesByShopManagementScope: Record<ShopManagementScope, 
   'shop:settings:read': ['tenant:settings:read'],
   'shop:settings:write': ['proposal:submit:settings', 'proposal:asset:upload'],
   'shop:integrations:read': ['tenant:secret:read'],
-  'shop:integrations:write': [],
+  'shop:integrations:write': ['proposal:submit:integrations', 'integration:settings:read'],
+  'shop:courses:read': ['course:catalog:read'],
 };
+
+export const SHOP_COURSES_READ_DISCLOSURE = 'shop:courses:read shows the names and structure of every course, module and lesson of this workspace, including unpublished, unattached and archived ones and those of paid courses, which block types each lesson holds and how many ready attachments it has; names and titles are shown exactly as written, and the scope has no field for lesson content, course descriptions or addresses and none about members or buyers.';
 
 const capabilitiesByShopManagementKeyMode: Record<ShopManagementKeyMode, Record<ShopManagementScope, readonly Capability[]>> = {
   direct: capabilitiesByShopManagementScope,
@@ -132,11 +177,11 @@ const scopeIndependentCapabilitiesByMode: Record<ShopManagementKeyMode, readonly
 };
 
 export const shopManagementCapabilities = (
-  scopes: readonly ShopManagementScope[],
+  scopes: readonly string[],
   mode: ShopManagementKeyMode,
 ): readonly Capability[] =>
   [...new Set([
-    ...scopes.flatMap((scope) => capabilitiesByShopManagementKeyMode[mode][scope]),
+    ...scopes.filter(isKnownShopManagementScope).flatMap((scope) => capabilitiesByShopManagementKeyMode[mode][scope]),
     ...scopeIndependentCapabilitiesByMode[mode],
   ])];
 

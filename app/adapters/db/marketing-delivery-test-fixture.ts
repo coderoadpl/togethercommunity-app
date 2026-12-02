@@ -39,8 +39,8 @@ export const createDeliveryFixture = async () => {
   await database.db.insert(tenants).values([{ id: 'delivery-a', slug: 'delivery-a', name: 'Example A', createdAt: DELIVERY_NOW }, { id: 'delivery-b', slug: 'delivery-b', name: 'Example B', createdAt: DELIVERY_NOW }]);
   await database.db.insert(tenantSesSettings).values({ tenantId: 'delivery-a', fromAddress: 'sender@example.test', fromName: 'Example', replyTo: 'reply@example.test', identity: 'example.test', identityVerifiedAt: DELIVERY_NOW, webhookToken: 'delivery-webhook-token-123456', configurationSet: 'marketing', snsTopicArn: 'topic-a', webhookVerifiedAt: DELIVERY_NOW, quotaRefreshedAt: DELIVERY_NOW, quotaRatePerSec: 5, quotaDaily: 10000, inSandbox: false, broadcastsEnabled: true, footerLegalName: 'Example Company', footerAddress: '123 Example Street' });
   await deps.definitions.create('delivery-a', { id: 'consent', tenantId: 'delivery-a', key: 'updates', kind: 'optional_marketing', channel: 'email', doubleOptIn: false, documentRef: { mode: 'url', url: 'https://courses.example.org/legal' }, status: 'active', createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW }, { id: 'consent-v1', tenantId: 'delivery-a', definitionId: 'consent', version: 1, label: 'Course updates', documentVersionRef: { mode: 'url', url: 'https://courses.example.org/legal' }, createdAt: DELIVERY_NOW, createdBy: 'owner' });
-  const consent = async (email: string) => deps.consents.record('delivery-a', {
-    id: crypto.randomUUID(), tenantId: 'delivery-a', memberId: null, email, definitionId: 'consent', definitionVersion: 1,
+  const consent = async (email: string, memberId: string | null = null) => deps.consents.record('delivery-a', {
+    id: crypto.randomUUID(), tenantId: 'delivery-a', memberId, email, definitionId: 'consent', definitionVersion: 1,
     wordingSnapshot: 'Course updates', documentRefSnapshot: { mode: 'url', url: 'https://courses.example.org/legal' }, status: 'granted', previousId: null, source: 'api', evidence: { collectedAt: DELIVERY_NOW }, occurredAt: DELIVERY_NOW,
   });
   return { ...database, deps, sent, consent, setNow: (value: string) => { now = Date.parse(value); } };

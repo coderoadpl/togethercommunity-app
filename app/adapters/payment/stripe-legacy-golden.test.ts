@@ -6,6 +6,7 @@ import { createDirectSalesLinkCheckout, fulfillStripeWebhook, startCheckoutSessi
 import { createLegacyCheckoutHarness, legacyBaseUrl, legacyNow, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 
 import { createStripePaymentProvider, stripeCheckoutSessionParams } from './stripe.js';
+import { withWorkspaceOnlyResolver } from '#core/server/testing/payment-source-fake.js';
 
 type PortInput = Parameters<PaymentProvider['createCheckoutSession']>[0];
 type Harness = ReturnType<typeof createLegacyCheckoutHarness>;
@@ -22,10 +23,10 @@ const withStripeAdapter = (h: Harness) => {
       status: 200, headers: { 'content-type': 'application/json', 'request-id': 'req_golden' },
     });
   };
-  const provider = createStripePaymentProvider({
+  const provider = createStripePaymentProvider(withWorkspaceOnlyResolver({
     resolver: { resolve: async () => ok('rk_live_golden') },
     clientFactory: (key) => new Stripe(key, { maxNetworkRetries: 0, httpClient: Stripe.createFetchHttpClient(fetchImpl) }),
-  });
+  }));
   h.checkoutDeps.payment = {
     ...provider,
     createCheckoutSession: async (input) => {
@@ -117,6 +118,7 @@ const courseBody = [
 ];
 
 const courseEvent: PaymentWebhookEvent = {
+  apiVersion: '2025-03-31.basil',
   id: 'evt_legacy_golden',
   type: 'checkout.session.completed',
   objectId: 'cs_live_golden1',
@@ -265,6 +267,7 @@ const printedBody = [
 ];
 
 const printedEvent: PaymentWebhookEvent = {
+  apiVersion: '2025-03-31.basil',
   id: 'evt_legacy_golden',
   type: 'checkout.session.completed',
   objectId: 'cs_live_golden1',
@@ -440,6 +443,7 @@ const bundleBody = [
 ];
 
 const bundleEvent: PaymentWebhookEvent = {
+  apiVersion: '2025-03-31.basil',
   id: 'evt_legacy_golden',
   type: 'checkout.session.completed',
   objectId: 'cs_live_golden1',
@@ -589,6 +593,7 @@ const directBody = [
 ];
 
 const directEvent: PaymentWebhookEvent = {
+  apiVersion: '2025-03-31.basil',
   id: 'evt_legacy_golden',
   type: 'checkout.session.completed',
   objectId: 'cs_live_golden1',

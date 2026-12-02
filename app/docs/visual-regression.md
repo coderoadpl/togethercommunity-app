@@ -21,6 +21,21 @@ states remain available for review without separate committed PNG baselines.
 
 Lesson player captures derive long text in the page story from the unchanged recorded fixture and show the full page, including the centred reading preview, its control, and the discussion below it at desktop and both mobile widths.
 
+## Rasterization pin
+
+Under the default launch on the CI runner, the browser drew the same small
+shapes with one of two antialiasing results, producing two different images of
+one settled page. The capture browser is therefore launched with the browser's
+`msaa_is_slow_2` GPU workaround (`--msaa_is_slow_2`), which produced one image
+in each of 12 measured launches on the CI runner.
+
+Goldens are recorded and compared under this workaround. Before the first
+screenshot, comparison and authoring read the browser's GPU workaround list and
+stop when `msaa_is_slow_2` is missing, so a browser version that drops or
+renames the workaround fails the job instead of comparing on an unpinned path.
+`measurements.json` records `driverBugWorkarounds` and `featureStatus`
+alongside `browserVersion`.
+
 ## Storybook
 
 The shared screen inventory in `scripts/visual-screen-inventory.ts` defines
@@ -75,18 +90,48 @@ frame navigation, so capture readiness does not use its network-idle wait.
 It fixes Date to the recording time and sets locale to `pl-PL`,
 timezone to UTC, color scheme to light, scale to 1 and reduced motion. It shares
 the live harness's request policy, stream suppression, font readiness and
-animation freezing. Each story must finish its fixture calls and queries before capture; fonts and
-image decoding also settle before screenshots. Panel stories load their shell
+animation freezing. The request policy first aborts the mutation paths it lists
+and lets other local requests through. Of the remaining external requests, an
+image gets a fixed placeholder and a navigation of an identified child frame to
+an external document gets a blank black stand-in document, so an embedded player
+does not show the browser's own error page, whose layout depends on when the
+frame was sized; every other external request, including a document whose frame
+cannot be identified, is aborted. Each
+story must finish its fixture calls and queries before capture; fonts and
+image decoding also settle, every attached child frame showing an `http` or
+`https` document finishes loading within 20 seconds or fails the capture (a
+frame that detaches during the wait is skipped, and nothing is retried), then a
+paint is requested in it and awaited for at most two seconds without failing
+the capture (Chrome does not run animation frames in a hidden cross-origin
+frame, so a paint cannot always be confirmed), and
+data grids finish sizing their content to their measured rows before screenshots.
+Before a full-page Storybook capture, after those waits and after the screen's
+own settle step, the page is scrolled from the top down one visible height at a
+time to the bottom with a paint wait at each stop, then returned to its previous
+scroll position for a final paint wait right before the single screenshot;
+viewport captures skip this pass. A full-page shot
+composites tiles that Chrome may have rasterised only off-screen, and repeated
+frames of one page on the CI runner differed in such regions (the disclosure
+icons of the mobile sales-link offer, and on another capture a mobile survey
+editor left blank below the first viewport); frames taken after the pass matched
+the baselines. The pass removes that observed cause but does not make a
+differing frame impossible, so the comparison limit is unchanged and nothing is
+retried. Panel stories load their shell
 fonts before mounting to reproduce navigation within an already loaded panel.
-Course captures repaint their asynchronously settled notification badge, public
+The course and long-curriculum captures repaint the notification bell and its
+badge once the unread count has settled, and other captures repaint the public
 sidebar icons and editor upload control before the screenshot: repeated runs of
 those screens alternated between two antialias states for the same geometry, and
-forcing a re-raster once the chrome is final made them byte-stable. The mobile
+forcing a re-raster once the chrome is final made them byte-stable. The bell and
+its badge are repainted together, because repainting only the badge can change
+antialiasing where it overlaps the bell. The mobile
 lesson lightbox captures repaint the lesson footer bar behind the scrim for the
 same reason: the lesson image can finish loading after the overlay opens and move
 that bar, and repeated runs left its outlined previous-lesson button one pixel
 apart. The differences were seen only in the mobile captures, so the repaint runs
-below 900 px. Each repaint
+below 900 px. The telemetry overview story repaints its whole container for the
+same reason, because repeated runs left its alert icons and rounded card corners
+in one of two antialias states. Each repaint
 first waits for its target, so a selector that stops matching fails the capture
 instead of silently skipping the re-raster.
 The mobile long-curriculum capture moves the pointer off the program button and
@@ -233,8 +278,8 @@ password and magic-link sign-in establish creator and member sessions. The boot
 splash holds `/api/me`, waits for public branding, captures the pending state,
 then releases the request and requires the dashboard to replace the splash.
 The lesson requires the server's HTTPS frame policy and script nonce and a real
-HTTPS media embed. External media delivery remains blocked by the shared request
-policy; provider uptime is outside this gate.
+HTTPS media embed. The shared request policy replaces the external embed with a
+blank stand-in document, so provider uptime is outside this gate.
 
 This e2e subset asserts live behavior and retains screenshots in
 `out/visual-app/current`. Pixel comparison belongs to the Storybook gate, so
@@ -314,8 +359,9 @@ The owner decision names ten baselines: six changed by #448, and four changed by
 #450 and recorded again in #452. Each one is byte for byte the capture in the
 `current` directory of the `visual` artifact of the source run below. The
 SHA-256 is that of the PNG committed under `tasks/visual-goldens/` by the named
-baseline commit; `staging` still carries those bytes. Each baseline commit
-changes PNG files only.
+baseline commit. Each baseline commit changes PNG files only. All ten were
+recorded again when the rasterization pin was introduced (see Rasterization
+pin), so the files now under `tasks/visual-goldens/` no longer hold these bytes.
 
 In both source runs the `visual` job ran on the `macos-26` runner with browser
 152.0.7977.82 and measured all 240 captures of the catalogue. Their

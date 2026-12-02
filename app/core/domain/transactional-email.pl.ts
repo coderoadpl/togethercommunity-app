@@ -240,6 +240,16 @@ export const transactionalEmailMessagesPl: TransactionalEmailMessages = {
       };
     },
   },
+  externalRefundStockReviewEmail: {
+    subject: 'Sprawdź stan magazynowy po zwrocie wykonanym poza Together',
+    summaries: {
+      refund_success_unconfirmed: 'Zamówienie zdjęto z listy pakowania. Towar nie wrócił na stan, ponieważ nie ma potwierdzenia, że zwrot się powiódł.',
+      issued_stock_unmapped: 'Zamówienie nadal jest na liście pakowania, a towar nie wrócił na stan: nie udało się powiązać wydanych sztuk z historią magazynową. Nie pakuj zamówienia przed sprawdzeniem.',
+      shipment_exists: 'Zamówienie nadal jest na liście pakowania, a towar nie wrócił na stan: dla tego zamówienia utworzono przesyłkę lub kupiono etykietę. Nie pakuj zamówienia przed sprawdzeniem.',
+    },
+    review: 'Sprawdź zwrot w panelu Stripe i ustal, które sztuki już wydano, zanim zmienisz stan magazynowy lub wyślesz zamówienie.',
+    openOrder: 'Otwórz zamówienie w Studio',
+  },
   staffRefundAlertEmail: {
     subjects: {
       retrying: 'Zwrot zlecony przez zespół jeszcze niezrealizowany, ponawiamy',

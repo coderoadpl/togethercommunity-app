@@ -64,6 +64,7 @@ export const PUBLIC_ROUTE_MANIFEST: readonly PublicRouteManifestEntry[] = [
   { path: BETTER_AUTH_API_PATH_PATTERN, methods: ['POST'], mutating: true, why: 'Login, recovery, and magic-link authentication surface' },
   { path: API_ROUTES.furgonetkaWebhookReceiver.path, methods: ['POST'], mutating: true, why: 'Capability-scoped Furgonetka tracking signal' },
   { path: '/api/webhooks/stripe/:tenantId', methods: ['POST'], mutating: true, why: 'Stripe payment webhook' },
+  { path: '/api/webhooks/stripe-organization/:organizationId', methods: ['POST'], mutating: true, why: 'Stripe payment webhook' },
   { path: '/api/webhooks/ses/:webhookToken', methods: ['POST'], mutating: true, why: 'Amazon SNS delivery webhook' },
   { path: '/u/:token', methods: ['GET'], mutating: false, why: 'Unsubscribe preference page' },
   { path: '/u/:token', methods: ['POST'], mutating: true, why: 'Unsubscribe preference changes' },

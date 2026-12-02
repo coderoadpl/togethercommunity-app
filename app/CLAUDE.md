@@ -230,20 +230,41 @@ Shop management keys (owner decision 2026-11-14, approved for PR #410 and #411):
 configure and operate a workspace's shop with tokens and without manual steps,
 including delivery, carrier and payment configuration. Workspace-bound,
 expiring, revocable keys with explicit scopes may therefore call the shop
-management routes under `/api/m2m/shop`; a key with `shop:integrations:write`
+management routes under `/api/m2m/shop`; a direct-mode key with `shop:integrations:write`
 may configure the payment account of its workspace, including the live slot,
-its carrier credentials and sender, its invoicing credentials and its object
-storage connection, and nothing else: a key never writes webhook signing
+its carrier credentials, sender and the two ShipX sending methods, its
+invoicing credentials and its object storage connection, and nothing else: a key never writes webhook signing
 secrets or webhook endpoint ids directly (the payment configuration creates
 them), the Meta Conversions API token, video-hosting, marketing or telemetry
 credentials, or any secret not on the allow-list in
 `core/domain/shop-management-key.ts`.
+On a propose-mode key `shop:integrations:write` grants only the InPost sender
+proposal and its narrow read.
 A key with `shop:fulfilment:write` can create carrier shipments (InPost ShipX)
 for its workspace's orders, which the carrier charges for.
 Keys are created and revoked only by a verified owner in their own session,
 never by another key. Risk accepted by the owner: whoever holds such a key can
-change that workspace's shop and, with the integration scope, its payment
-configuration, until the key expires or is revoked.
+change that workspace's shop and, with the integration scope on a direct-mode
+key, its payment configuration, until the key expires or is revoked.
+
+Purchase smoke key (owner decision 2026-11-29, approved for PR #500 and #493): a
+program may buy and refund in payment test mode on production to prove that
+payments work. A shop management key with the purpose `purchase-smoke` therefore
+exists for the synthetic `tenant-acme` workspace only. It carries no scope,
+holds only the closed `purchase-smoke:run` capability, which no session, role or
+other key holds, and is admitted on exactly two routes: starting one of four
+fixed test-mode checkouts for the seeded synthetic member, and reading the
+result of a checkout the same key started. The caller chooses no buyer, product,
+amount, mode, workspace or URL. It is issued, revoked and expires like any shop
+management key (a verified owner in their own session, 30 days at most), and the
+fixture reseed keeps it without minting, extending or restoring it. The
+workspace's payment slot uses a provider sandbox that serves only this fixture;
+the runner holds a separate restricted key of that sandbox, which the owner must
+restrict to reading checkouts, events and webhook endpoints and to creating and
+reading refunds. Risk accepted by the owner: whoever holds the key can start up
+to 40 test-mode checkouts per day in the fixture workspace and read their
+results, and whoever holds the runner's provider key can refund test payments in
+that sandbox, until the keys expire or are revoked; neither reaches live money.
 
 `pnpm run tenant-neutral-lint` (part of `pnpm run check`) fails on the denied
 patterns across every tracked file. An exception needs a line in

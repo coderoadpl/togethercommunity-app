@@ -52,7 +52,9 @@ export const withCheckoutShipping = async (
   const products = selection.products ?? [selection.product];
   const settings = products.some((product) => product.deliveryMethod === 'shipping') ? await deps.tenants?.findSettings(tenantId) : null;
   const slot = mode === 'test' ? 'sandbox' : 'production';
-  const resolved = resolveCheckoutShipping(products, settings?.shippingRates, shippingInput?.data, slot);
+  const pricing = checkoutProductPricing(selection);
+  if (!pricing.ok) return pricing;
+  const resolved = resolveCheckoutShipping(products, settings?.shippingRates, shippingInput?.data, pricing.value.totalCents, slot);
   if (!resolved.ok) return resolved;
   if (resolved.value === null) return ok(selection);
   const point = shippingInput?.data.pickupPoint;
@@ -92,6 +94,21 @@ export const resolveSalesLinkPrices = (
   }
   if (new Set(resolved.map((price) => price.currency)).size !== 1) return err(validation('Sales-link products must use the same currency'));
   return ok(resolved);
+};
+
+export const checkoutProductPricing = (selection: CheckoutSelection): Result<{
+  productPrices: ProductPrice[] | undefined;
+  totalCents: number;
+}, AppError> => {
+  if (selection.products === undefined) {
+    return ok({ productPrices: undefined, totalCents: selection.price?.amountCents ?? selection.product.priceCents });
+  }
+  const prices = resolveSalesLinkPrices(selection.products, selection.productPrices ?? []);
+  if (!prices.ok) return prices;
+  return ok({
+    productPrices: prices.value,
+    totalCents: prices.value.reduce((total, price) => total + price.amountCents * selectionLineQuantity(selection, price.productId), 0),
+  });
 };
 
 export const resolveCartPrices = (

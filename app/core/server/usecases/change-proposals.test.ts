@@ -83,7 +83,7 @@ const shopKey = (overrides: Partial<ShopManagementKey> = {}): ShopManagementKey 
 });
 
 const CATALOG_PROPOSER: ShopManagementScope[] = ['shop:catalog:read', 'shop:catalog:write'];
-const FULL_PROPOSER: ShopManagementScope[] = [...CATALOG_PROPOSER, 'shop:settings:read', 'shop:settings:write'];
+const FULL_PROPOSER: ShopManagementScope[] = [...CATALOG_PROPOSER, 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write'];
 
 const keyCtx = (
   scopes: ShopManagementScope[] = CATALOG_PROPOSER,
@@ -147,7 +147,7 @@ const downloadAsset = (overrides: Partial<ProductDownloadAsset> = {}): ProductDo
 
 const salesLink = (overrides: Partial<SalesLink> = {}): SalesLink & { deleted: boolean } => ({
   id: 'link-spring', tenantId: TENANT, slug: 'spring', title: 'Spring', heading: 'Spring sale', description: '',
-  productIds: ['product-live'], active: false, listed: false, validFrom: null, validTo: null, cancelReturnUrl: null,
+  productIds: ['product-live'], active: false, listed: false, validFrom: null, validTo: null, variantGroup: null, variantLabel: null, coverUrl: null, cancelReturnUrl: null,
   revision: 1, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', deleted: false, ...overrides,
 });
 
@@ -286,6 +286,9 @@ const OPERATION_INPUTS: Record<ChangeProposalOperation, unknown> = {
   'sales-link.delete': { id: 'link-spring' },
   'settings.update': { name: 'Acme shop', supportEmail: 'help@acme.example.test' },
   'product.set-access': { id: 'product-draft', accessItems: [{ level: 'course', courseId: 'course-intro' }] },
+  'shipx.set-sender': {
+    sender: { name: 'Acme Studio', email: 'parcels@acme.example.test', phone: '600000000', street: 'Main', buildingNumber: '1', city: 'Warsaw', postCode: '00-001' },
+  },
 };
 
 describe('submitChangeProposal dry run', () => {

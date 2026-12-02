@@ -48,6 +48,9 @@ jobs:
     if: needs.plan.outputs.run-check == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
     defaults:
       run:
         working-directory: app
@@ -70,6 +73,12 @@ jobs:
           node-version: 24
           cache: pnpm
           cache-dependency-path: app/pnpm-lock.yaml
+      - name: Sign in to the image registry
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/registry-login
+        with:
+          role-arn: ${{ secrets.ECR_PUBLIC_ROLE_ARN }}
       - name: 'Start service container: postgres'
         timeout-minutes: 6
         uses: ./.github/actions/service-container
@@ -225,6 +234,9 @@ jobs:
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
     defaults:
       run:
         working-directory: app
@@ -243,6 +255,12 @@ jobs:
           node-version: 24
           cache: pnpm
           cache-dependency-path: app/pnpm-lock.yaml
+      - name: Sign in to the image registry
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/registry-login
+        with:
+          role-arn: ${{ secrets.ECR_PUBLIC_ROLE_ARN }}
       - name: 'Start service container: mongodb'
         timeout-minutes: 6
         uses: ./.github/actions/service-container
@@ -318,6 +336,9 @@ jobs:
     if: needs.plan.outputs.run-smoke == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
     defaults:
       run:
         working-directory: app
@@ -338,6 +359,12 @@ jobs:
           node-version: 24
           cache: pnpm
           cache-dependency-path: app/pnpm-lock.yaml
+      - name: Sign in to the image registry
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/registry-login
+        with:
+          role-arn: ${{ secrets.ECR_PUBLIC_ROLE_ARN }}
       - name: 'Start service container: postgres'
         timeout-minutes: 6
         uses: ./.github/actions/service-container
@@ -374,6 +401,9 @@ jobs:
     if: needs.plan.outputs.run-e2e == 'true' && needs.plan.outputs.matrix-e2e != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -398,6 +428,12 @@ jobs:
           node-version: 24
           cache: pnpm
           cache-dependency-path: app/pnpm-lock.yaml
+      - name: Sign in to the image registry
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/registry-login
+        with:
+          role-arn: ${{ secrets.ECR_PUBLIC_ROLE_ARN }}
       - name: 'Start service container: postgres'
         timeout-minutes: 6
         uses: ./.github/actions/service-container

@@ -6,10 +6,10 @@ import type {
   ShipxLabel,
   ShipxOperationOutcome,
   ShipxRemoteShipment,
-  ShipxSender,
   ShipxShipment,
   ShipxShipmentEventType,
   ShipxShipmentRequest,
+  ShipxWorkspaceSettings,
 } from '#core/domain/index.js';
 
 export interface ShipxCredentials {
@@ -41,7 +41,8 @@ export type ShipxShipmentAcquisition =
   | { kind: 'acquired'; shipment: ShipxShipmentRecord }
   | { kind: 'in_progress'; shipment: ShipxShipmentRecord }
   | { kind: 'order_changed' }
-  | { kind: 'other_provider' };
+  | { kind: 'other_provider' }
+  | { kind: 'shipment_already_attempted'; shipment: ShipxShipmentRecord };
 
 export interface ShipxLockedOrder {
   status: string;
@@ -102,6 +103,7 @@ export interface ShipxShipmentRepository {
     now: string;
     leaseExpiredBefore: string;
     actorUserId: string | null;
+    requireNewShipment?: boolean;
     // A label purchase must serialise with a staff refund that takes the order off the packing list.
     orderShippable(order: ShipxLockedOrder | null): boolean;
   }): Promise<ShipxShipmentAcquisition>;
@@ -122,8 +124,8 @@ export interface ShipxShipmentRepository {
 }
 
 export interface ShipxSettingsRepository {
-  findSender(tenantId: string): Promise<ShipxSender | null>;
-  saveSender(tenantId: string, sender: ShipxSender | null): Promise<void>;
+  findSettings(tenantId: string): Promise<ShipxWorkspaceSettings>;
+  saveSettings(tenantId: string, patch: Partial<ShipxWorkspaceSettings>): Promise<void>;
   /**
    * The environment the previous release stored on the workspace. Its single
    * connection (the legacy credential rows) keeps serving the slot of this name

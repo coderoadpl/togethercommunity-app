@@ -2,6 +2,7 @@ import {
   changeProposalFileMissingNote,
   changeProposalFileUnavailable,
   changeProposalImageMissingNote,
+  changeProposalApplicable,
   changeProposalCapExceeded,
   changeProposalExpired,
   changeProposalExpiresAt,
@@ -37,7 +38,7 @@ import {
 import { authorizeTenant } from '../authorize.js';
 import {
   type ApprovalOutcome,
-  bothAuthorized,
+  authorizeProposalFamily,
   invalid,
   keyNamed,
   outcomeFields,
@@ -169,9 +170,7 @@ export const submitChangeProposal = async (
   const parsedRequest = submitChangeProposalInputSchema.safeParse(request);
   if (!parsedRequest.success) return invalid('Invalid change proposal', parsedRequest.error);
   const operation = CHANGE_PROPOSAL_OPERATIONS[parsedRequest.data.operation];
-  const key = proposingKey(ctx, operation.capability === 'proposal:submit:catalog'
-    ? bothAuthorized(authorizeTenant(ctx, 'proposal:submit:catalog'), authorizeTenant(ctx, 'product:read'))
-    : bothAuthorized(authorizeTenant(ctx, 'proposal:submit:settings'), authorizeTenant(ctx, 'tenant:settings:read')));
+  const key = authorizeProposalFamily(ctx, parsedRequest.data.operation);
   if (!key.ok) return key;
   const { tenantId, keyId } = key.value;
 
@@ -418,12 +417,13 @@ export const approveChangeProposal = async (
     }
     return err(recorded.kind === 'busy' ? changeProposalsBusy() : settledConflict(proposal, now));
   }
-  const bindings = await preflightFurgonetkaProposals(tenantId, [proposal], deps.furgonetkaCheckout);
+  const preparedProposals = changeProposalApplicable(proposal) ? [proposal] : [];
+  const bindings = await preflightFurgonetkaProposals(tenantId, preparedProposals, deps.furgonetkaCheckout);
   if (!bindings.ok) return bindings;
   const applyDeps = { ...deps, verifiedFurgonetkaBindings: bindings.value };
-  const fileChecks = await checkApprovalFiles(tenantId, [proposal], deps);
+  const fileChecks = await checkApprovalFiles(tenantId, preparedProposals, deps);
   if (!fileChecks.ok) return fileChecks;
-  const publication = await recordApprovalPublications(tenantId, [proposal], deps);
+  const publication = await recordApprovalPublications(tenantId, preparedProposals, deps);
   if (!publication.ok) return publication;
   const writes = noApprovalImageWrites();
   const approve = () => deps.changeProposalTransaction.run(tenantId, async (scope): Promise<Result<ApprovalDecision, AppError>> => {
@@ -435,11 +435,11 @@ export const approveChangeProposal = async (
     }
     if (locked.groupId !== null) return err(groupedChangeProposalDecisionRefused(locked));
     const expired = changeProposalExpired(locked, deps.clock.nowIso());
-    const images = expired
+    const images = expired || !changeProposalApplicable(locked)
       ? { kind: 'ready' as const, images: [], configuration: null }
       : await prepareApprovalImages(tenantId, [locked], publication.value, scope, deps);
     if (images.kind === 'failed') return err(images.error);
-    const files = expired || images.kind === 'missing'
+    const files = expired || !changeProposalApplicable(locked) || images.kind === 'missing'
       ? { kind: 'ready' as const }
       : await prepareApprovalFiles(tenantId, [locked], fileChecks.value, scope);
     const outcome: ApprovalOutcome = images.kind === 'missing'

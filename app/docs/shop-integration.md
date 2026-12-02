@@ -75,9 +75,13 @@ Equivalent configuration reads include:
 | Anonymous `GET /api/public/payment-config` | `stripeConfigured`, test/simulation capability flags, public `shippingRates` and `checkoutReturnOrigins`, optional analytics configuration and Geowidget fields; a Furgonetka map key is reserved for eligible hosted checkout only and is currently gated |
 | Anonymous `GET /api/public/offer` | `tenant`, `contentVersion`, `products`, `salesLinks`, `previewLessons`, `shippingRates`, `inpostGeowidgetToken` |
 
-For a live paid checkout, `stripeConfigured` checks for the workspace's live
-restricted key **and** webhook signing secret, including a key-mode conflict
-check. A creator checklist flag or a stored key alone is not a live-payment
+For a live paid checkout using workspace credentials, `stripeConfigured` checks
+for the workspace's live restricted key **and** webhook signing secret, including
+a key-mode conflict check. A workspace that inherits live payments reports `true`
+only when the organization's key decrypts with a live prefix, its current live
+endpoint row is valid, and that endpoint's signing secret decrypts. There is no
+fallback to workspace credentials (see [Workspaces linked to an organization](payments.md#workspaces-linked-to-an-organization)).
+A creator checklist flag or a stored key alone is not a live-payment
 certification. Leave an already configured provider alone. Creating or replacing
 provider configuration is a real external operation: obtain separate operational
 approval and verify the provider-side result before opening sales. A platform
@@ -109,6 +113,7 @@ Content-Type: application/json
       "id": "courier",
       "label": "Courier",
       "amountCents": 1500,
+      "freeFromCents": 9900,
       "vatRatePercent": 23,
       "carrier": "other",
       "pickupPoint": "none",
@@ -132,10 +137,12 @@ settings are `invoiceVatMode`, `invoiceExemptionBasisKind` and
 merely to make an integration run.
 
 Shipping supports Poland and at most five uniquely identified rates. A rate uses
-`amountCents`, `vatRatePercent`, `carrier`, `pickupPoint` and `active`. The
-existing `other` and `inpost` carriers support `none` or, for InPost only,
-`inpost_locker`. Only active, eligible rates are public; the public projection
-omits `vatRatePercent` and Furgonetka service and company IDs. `deliveryEstimateDays: { "min": 2, "max": 4 }`
+`amountCents`, `vatRatePercent`, `carrier` (`other`, `inpost` or `furgonetka`),
+`pickupPoint` (`none`, `inpost_locker` or `furgonetka_point`) and `active`. `freeFromCents` is an optional positive
+integer in the checkout currency. It waives `amountCents` once the product
+subtotal qualifies, as long as some amount remains payable for products. Omit
+it to always charge `amountCents`. Set it per rate in Studio under Settings → Shipping
+or send it with the rate settings. `deliveryEstimateDays: { "min": 2, "max": 4 }`
 is optional. `carrier: other` with `pickupPoint: none` supports manual shipping
 without ShipX credentials. Every InPost rate (parcel locker or courier) also
 requires `shipping.phone` at checkout. A locker rate additionally requires a
@@ -150,6 +157,19 @@ catalogue. For `pickupPoint: "furgonetka_point"` add `pointType` (`any`,
 `parcel_machine` or `service_point`) to `furgonetka`; door rates use
 `pickupPoint: "none"` and omit `pointType`. Furgonetka checkout is currently
 fake-only. See the [setup and release gate](shop.md#furgonetka).
+
+The public `shippingRates` list in `GET /api/public/offer` and
+`GET /api/public/payment-config` includes only active rates. Each entry includes
+`id`, `label`, the base `amountCents`, `carrier`, `pickupPoint`, and
+`freeFromCents` and `deliveryEstimateDays` when configured; it omits
+`vatRatePercent` and Furgonetka service and company IDs. For a custom storefront, compare the threshold with the gross
+list-price subtotal of all product lines (unit price × quantity), excluding delivery
+and before coupon discounts. This applies to single-product, sales-link and cart
+checkout. A partial discount does not change delivery eligibility. If a coupon
+makes products free, the rate's base `amountCents` applies and Stripe collects
+the address. A shipped order with nothing to pay, including delivery, is refused
+because there is no Stripe session to collect the address. Send only the
+selection; Together calculates the fee on the server.
 
 The CLI `tenant settings-set --shipping-rates '<json-array>'` can update rates;
 use HTTP for the complete seller/legal/branding settings. Supplying
@@ -394,6 +414,17 @@ session route then answers `sold_out` (409). The sales-link offer carries
 `available` (whole sets left) and `lines[].maxQuantity` and buys one set per
 checkout; see [Sales links: public offer](sales-links.md#public-offer).
 
+Each `salesLinks[]` entry carries `soldOut` and `available`, the number of full
+sets that can still be bought, or `null` when none of the link’s products track
+stock. Use these fields to mark sold-out or low-stock entries; the offer ETag
+covers them too, including products sold only through sales links.
+
+To show several sales links as one catalogue entry, group `salesLinks[]` by a
+non-null `variantGroup`; links with a null group stay separate. Use each link's
+`variantLabel` for its chip and `coverUrl` for its image, and send the buyer to
+that link's hosted `/offer/<slug>`. The per-link public GET returns the same
+three fields in `salesLink`. See [Catalogue variants](sales-links.md#catalogue-variants).
+
 For the smallest custom UI, read the public offer, render its cover and active
 prices, then navigate the browser to the workspace's `/checkout/<product-id>`.
 For a fixed sales-link bundle use `/offer/<slug>?checkout=together`. For a cart
@@ -608,9 +639,11 @@ quantity there.
 
 To check a coupon for a cart, send `{ "lines": [...], "couponCode": "SPRING" }`
 (and the optional `email`) to `POST /api/public/checkout/coupon`. The discount
-applies to the subtotal of the product lines without the delivery fee. A coupon
-limited to some products is valid only when every product of the cart is in its
-scope; otherwise the answer is the usual unavailable-coupon `validation` error.
+applies to the subtotal of the product lines without the delivery fee. Free delivery
+uses the same subtotal before the discount, but if a coupon makes every product
+free, the selected rate's base `amountCents` applies. A coupon limited to some
+products is valid only when every product of the cart is in its scope; otherwise
+the answer is the usual unavailable-coupon `validation` error.
 
 The cart answers with the same error envelope as the other routes:
 
@@ -731,6 +764,15 @@ Useful error mappings are `validation`, `shipping_required` and
 `integration_not_configured` (412), `rate_limited` (429) and
 `integration_unavailable` (503). Use the actual underscore-separated `error.code`
 from the contract, such as `sold_out` or `shipping_required`, in program logic.
+A checkout session that the payment provider refused to start answers
+`integration_unavailable` with `details.paymentRefusal:
+'checkout_payment_unavailable'` and a fixed message; the provider reason stays in
+the server log. An unexpected server failure on the way answers the generic
+`internal` error (500) instead. Offer the buyer a retry or another way to buy
+rather than the message text in both cases. A workspace whose payment account
+cannot collect the terms answers `integration_not_configured` with
+`details.paymentRefusal: 'stripe_terms_url_missing'` instead; see
+[Stripe accounts without a Dashboard terms URL](payments.md#stripe-accounts-without-a-dashboard-terms-url).
 
 Back off on `429`; respect `Retry-After` when readable and otherwise use bounded
 backoff. Cross-origin CORS does not expose every response header to JavaScript.
@@ -849,11 +891,17 @@ The corresponding staff-session read is
 `GET /api/orders?mode=live&status=paid&page=1&pageSize=100`. Success has
 `data.orders`, `total`, `page`, `pageSize` and `sources`. `pageSize` is at most
 100. The list also accepts `productId`, `kind`, `couponId`, `fulfilmentStatus`,
-`search`, `source` and `sourceMatch` (`exact`). Omitted mode preserves the mixed
+`search`, `source`, `sourceMatch` (`exact`), `invoice` (`with`, `without`),
+`billing` (`requested`, `company`, `private`, `none`), `invoiceRequested`
+(`yes`, `no`, `unknown`), `sortBy` (`createdAt`, `amountCents`) and
+`sortDirection` (`asc`, `desc`); `GET /api/orders/export` accepts the same
+filters and sort. Omitted mode preserves the mixed
 live/test list; `mode=test` selects test rows; an unknown or empty mode is a
 validation error. Workspace authorization still applies independently of mode.
 
-The list is newest-first offset pagination: new orders can shift page
+By default the list is newest-first (`sortBy=createdAt`,
+`sortDirection=desc`); `sortBy` and `sortDirection` change that order. It is
+offset pagination: new orders can shift page
 boundaries, and older orders can change state. To follow every new order and
 every later change, read the change feed below instead of rescanning the list.
 Use `GET /api/orders/<order-id>` for protected detail (`data.order` and nullable
@@ -1022,8 +1070,10 @@ or certify a live provider/KSeF submission.
   current behavior). Download, course and other non-physical products allow
   quantity 1 only; membership products cannot be in a cart. The single-product
   and sales-link requests buy one unit of each product.
-- **One delivery fee per order.** The fee of the chosen delivery option is
-  charged once, whatever the number of products and units.
+- **One delivery fee per order.** The chosen delivery option is charged once,
+  not per product or unit: its price, or zero once the list-price product
+  subtotal reaches that option's free-delivery threshold. If a coupon makes the
+  products free, the option's price applies again.
 - **Coupon scope.** A coupon limited to some products applies only when every
   product of the cart is in its scope.
 - **Server-side prices.** The server sets every price; a request cannot override

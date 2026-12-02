@@ -833,6 +833,21 @@ export const orderRefundIssuedEmail = (
   }));
 };
 
+export type ExternalRefundStockReviewReason = keyof TransactionalEmailMessages['externalRefundStockReviewEmail']['summaries'];
+
+export const externalRefundStockReviewEmail = (
+  language: string,
+  input: { tenantName: string; orderId: string; orderUrl: string; reason: ExternalRefundStockReviewReason },
+): EmailMessage => {
+  const messages = transactionalMessages[languageOrDefault(language)].externalRefundStockReviewEmail;
+  const summary = messages.summaries[input.reason];
+  return emailMessageSchema.parse({
+    subject: `[${input.tenantName}] ${messages.subject}: ${input.orderId}`,
+    html: `<p>${escapeHtml(summary)}</p><p>${escapeHtml(messages.review)}</p><p>${link(input.orderUrl, messages.openOrder)}</p>`,
+    text: `${summary}\n${messages.review}\n${input.orderUrl}`,
+  });
+};
+
 export const staffRefundAlertEmail = (
   language: string,
   input: {

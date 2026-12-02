@@ -298,6 +298,7 @@ const timelineDetails = (event: MemberTimelineEvent, t: Messages, language: 'pl'
     case 'email-sent': {
       const { mailKind, source, subject, subjectRedacted } = event.payload;
       const kind = EMAIL_SEND_SOURCE_KINDS.find((candidate) => candidate === subject);
+      if (subjectRedacted && mailKind === 'marketing' && source === 'api') return t.members.timelineEmail({ subject: t.marketing.apiCampaignLabel });
       if (subjectRedacted) return t.members.timelineEmail({ subject: kind === undefined ? sendKindLabel(mailKind, t) : sourceKindLabel(kind, t) });
       return t.members.timelineEmail({ subject: isRedactedAuthEmailKind(source) ? sourceKindLabel(source, t) : subject });
     }

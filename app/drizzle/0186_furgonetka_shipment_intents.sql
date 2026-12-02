@@ -1,3 +1,7 @@
+SET LOCAL lock_timeout = '5s';
+--> statement-breakpoint
+SET LOCAL statement_timeout = '30s';
+--> statement-breakpoint
 ALTER TABLE "order_shipments"
   DROP CONSTRAINT "order_shipments_provider_check",
   ADD CONSTRAINT "order_shipments_provider_check" CHECK ("provider" IN ('inpost_shipx', 'furgonetka')),
@@ -15,3 +19,7 @@ ALTER TABLE "order_shipment_events"
 CREATE UNIQUE INDEX "order_shipments_furgonetka_package_uidx" ON "order_shipments" ("tenant_id", "environment", "organization_id", "provider_shipment_id") WHERE "provider" = 'furgonetka' AND "provider_shipment_id" IS NOT NULL;
 --> statement-breakpoint
 CREATE INDEX "order_shipments_furgonetka_due_idx" ON "order_shipments" ("tracking_refresh_due_at") WHERE "provider" = 'furgonetka' AND "tracking_refresh_due_at" IS NOT NULL;
+--> statement-breakpoint
+SET LOCAL statement_timeout = DEFAULT;
+--> statement-breakpoint
+SET LOCAL lock_timeout = DEFAULT;

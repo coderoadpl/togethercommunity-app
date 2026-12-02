@@ -1,9 +1,10 @@
-import { and, eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { orderSchema, type OrderShipment } from '#core/domain/index.js';
+import { and, eq, sql } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { DELETED_MEMBER_DISPLAY, memberTombstone, orderSchema, type OrderShipment } from '#core/domain/index.js';
 import type { OrderShipmentEmail } from '#core/server/index.js';
+import { lockEmailEventErasure } from './email-event-erasure.js';
 import { createOrderFulfilmentRepository } from './order-fulfilment.js';
-import { createOrderRepository } from './repositories.js';
+import { createMemberErasureRepository, createOrderRepository } from './repositories.js';
 import { emailOutbox, members, orderFulfilmentEvents, orderShipments, orders, products, tenantAdmins, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
@@ -16,6 +17,12 @@ const shipping = {
   pickupPoint: { provider: 'inpost', code: 'WAW01M', name: null, address: null },
   address: { name: 'Jane Buyer', line1: 'Garden Street 5', line2: null, postalCode: '00-950', city: 'Warsaw', country: 'PL' },
   phone: null,
+};
+
+const gate = () => {
+  let open: () => void = () => undefined;
+  const opened = new Promise<void>((resolve) => { open = resolve; });
+  return { opened, open };
 };
 
 const order = (id: string, status: 'paid' | 'pending' = 'paid') => orderSchema.parse({
@@ -162,5 +169,44 @@ describe('order fulfilment storage', () => {
   it('filters the order list by the shipped status', async () => {
     const listed = await createOrderRepository(database.db).list('workspace', { fulfilmentStatus: 'shipped', page: 1, pageSize: 20 });
     expect(listed.orders.map((item) => item.id).sort()).toEqual(['concurrent', 'corrected-mail', 'refunded', 'repeat']);
+  });
+  it('waits for erasure before locking the order for a shipment notice', async () => {
+    const { db } = database;
+    const id = 'erasure-shipment';
+    const memberId = 'erasure-buyer';
+    const tenantId = 'workspace';
+    await db.insert(user).values({ id: memberId, email: 'erasure-buyer@example.test', name: 'Buyer' });
+    await db.insert(members).values({ id: memberId, tenantId, userId: memberId, email: 'erasure-buyer@example.test', createdAt: now });
+    await createOrderRepository(db).create(tenantId, { ...order(id), memberId, shipping: orderSchema.shape.shipping.parse({ ...shipping, pickupPoint: null }) });
+    const held = gate();
+    const resume = gate();
+    const erased = db.transaction(async (tx) => {
+      await lockEmailEventErasure(tx, tenantId);
+      await tx.select({ id: members.id }).from(members).where(and(eq(members.tenantId, tenantId), eq(members.id, memberId))).for('update');
+      held.open();
+      await resume.opened;
+      const tombstone = memberTombstone(memberId);
+      return createMemberErasureRepository(tx, { compute: (scope, address) => scope + ':' + address }).pseudonymize(tenantId, {
+        memberId, deletedAt: now, tombstoneEmail: tombstone.email, severedUserId: tombstone.userId, postAuthorDisplay: DELETED_MEMBER_DISPLAY,
+      });
+    });
+    await Promise.race([held.opened, erased]);
+    const shipped = createOrderFulfilmentRepository(db).ship(tenantId, {
+      orderId: id, eventId: id, shipment: shipment('first-staff', 'RACE01'), email: { ...email(id, 'RACE01'), to: 'erasure-buyer@example.test' },
+    });
+    try {
+      const wait = await vi.waitFor(async () => {
+        const result = await db.execute(sql`select wait_event as "lock" from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`);
+        expect(result).toMatchObject({ rows: [expect.objectContaining({ lock: expect.any(String) })] });
+        return result;
+      });
+      expect(wait).toMatchObject({ rows: [{ lock: 'advisory' }] });
+    } finally {
+      resume.open();
+      await Promise.allSettled([erased, shipped]);
+    }
+    expect(await erased).not.toBeNull();
+    expect(await shipped).toMatchObject({ ok: true });
+    expect(await outboxFor([id])).toMatchObject([{ ownerMemberId: memberId, payload: { shipment: { delivery: { address: { line1: DELETED_MEMBER_DISPLAY } } } } }]);
   });
 });

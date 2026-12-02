@@ -1,6 +1,6 @@
 import type { RouterRoute } from 'hono/types';
 
-import { API_ROUTES, SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_PROPOSAL_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
+import { API_ROUTES, PURCHASE_SMOKE_ROUTES, SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_PROPOSAL_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
 import {
   BETTER_AUTH_API_PATH_PATTERN,
   BETTER_AUTH_EMAIL_VERIFICATION_PATH,
@@ -19,6 +19,7 @@ const classify = (policy: RequestOriginPolicy, routes: readonly Route[]): Entry[
 const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
   ...classify('secret', [
     API_ROUTES.operatorTenantProvision,
+    API_ROUTES.operatorErasureBackfill,
     API_ROUTES.operatorOrganizationCreate,
     API_ROUTES.operatorOrganizationLimits,
     API_ROUTES.emailDispatch,
@@ -233,6 +234,8 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.organizationUpdate,
     API_ROUTES.organizationSecretSet,
     API_ROUTES.organizationSecretDelete,
+    API_ROUTES.organizationStripeConfigure,
+    API_ROUTES.organizationStripeRemove,
     API_ROUTES.organizationMemberAdd,
     API_ROUTES.organizationMemberRole,
     API_ROUTES.organizationMemberRemove,
@@ -252,6 +255,7 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.onboardingDismiss,
   ]),
   ...classify('api-key', [
+    PURCHASE_SMOKE_ROUTES.start,
     ...Object.values(SHOP_ASSETS_ROUTES).filter((route) => route.method !== 'GET'),
     ...Object.values(SHOP_DOWNLOAD_ROUTES).filter((route) => route.method !== 'GET'),
     ...Object.values(SHOP_CATALOG_ROUTES).filter((route) => route.method === 'POST'),
@@ -313,6 +317,7 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
   ]),
   ...classify('signature', [
     API_ROUTES.stripeWebhook,
+    API_ROUTES.organizationStripeWebhook,
     { method: 'POST', path: '/api/webhooks/ses/:webhookToken' },
   ]),
   ...classify('token', [

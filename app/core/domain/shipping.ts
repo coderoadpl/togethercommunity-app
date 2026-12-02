@@ -92,6 +92,8 @@ const deliveryEstimateDaysSchema = z
     path: ['max'],
   });
 
+const freeFromCentsSchema = z.number().int().positive().optional();
+
 const shippingRateIdSchema = z
   .string()
   .regex(/^[a-z0-9-]{1,40}$/, 'Rate id must be 1–40 lowercase letters, digits or hyphens');
@@ -100,6 +102,7 @@ export const shippingRateFieldsSchema = z.object({
   id: shippingRateIdSchema,
   label: z.string().trim().min(1).max(100),
   amountCents: z.number().int().safe().nonnegative(),
+  freeFromCents: freeFromCentsSchema,
   vatRatePercent: shippingVatRateSchema.default(23),
   carrier: deliveryCarrierSchema,
   pickupPoint: pickupPointKindSchema,
@@ -114,6 +117,12 @@ export const shippingRateSchema = shippingRateFieldsSchema.refine((rate) => vali
 
 export type ShippingRate = z.output<typeof shippingRateSchema>;
 
+export const effectiveShippingCents = (
+  rate: Pick<ShippingRate, 'amountCents' | 'freeFromCents'>,
+  productsTotalCents: number,
+  productsPayableCents = productsTotalCents,
+): number => productsPayableCents > 0 && rate.freeFromCents !== undefined && productsTotalCents >= rate.freeFromCents ? 0 : rate.amountCents;
+
 export const shippingRatesSchema = z
   .array(shippingRateSchema)
   .max(SHIPPING_RATES_MAX, `At most ${SHIPPING_RATES_MAX} shipping rates are supported`)
@@ -125,6 +134,7 @@ export const publicShippingRateSchema = z.object({
   id: z.string(),
   label: z.string(),
   amountCents: z.number().int().nonnegative(),
+  freeFromCents: freeFromCentsSchema,
   carrier: deliveryCarrierSchema,
   pickupPoint: pickupPointKindSchema,
   furgonetka: z.object(furgonetkaPublicFields).optional(),
@@ -139,6 +149,7 @@ export const publicShippingRates = (rates: ShippingRate[] | null | undefined, co
     id: rate.id,
     label: rate.label,
     amountCents: rate.amountCents,
+    ...(rate.freeFromCents === undefined ? {} : { freeFromCents: rate.freeFromCents }),
     carrier: rate.carrier,
     pickupPoint: rate.pickupPoint,
     ...(rate.furgonetka === undefined ? {} : { furgonetka: { carrierCode: rate.furgonetka.carrierCode, carrierLabel: rate.furgonetka.carrierLabel, pointType: rate.furgonetka.pointType } }),
@@ -229,7 +240,10 @@ export const checkoutShippingSnapshotSchema = checkoutShippingSnapshotFieldsSche
 
 export type CheckoutShippingSnapshot = z.infer<typeof checkoutShippingSnapshotSchema>;
 
-export type CheckoutShippingSelection = CheckoutShippingSnapshot & { deliveryEstimateDays?: { min: number; max: number } };
+export type CheckoutShippingSelection = CheckoutShippingSnapshot & {
+  baseAmountCents?: number;
+  deliveryEstimateDays?: { min: number; max: number };
+};
 
 export const SHIPPING_FIELD_MAX_LENGTH = { name: 200, line1: 300, line2: 300, postalCode: 30, city: 120, phone: 40 } as const;
 
@@ -287,6 +301,7 @@ export const resolveCheckoutShipping = (
   products: Array<{ deliveryMethod?: DeliveryMethod | undefined }>,
   rates: ShippingRate[] | null | undefined,
   input: z.output<typeof checkoutShippingInputSchema> | undefined,
+  productsTotalCents: number,
   slot?: FurgonetkaSlot,
 ): Result<CheckoutShippingSelection | null, AppError> => {
   const required = products.some(needsShipping);
@@ -319,11 +334,13 @@ export const resolveCheckoutShipping = (
     return err(appError('locker_phone_invalid', rate.carrier === 'inpost' ? 'InPost deliveries need a Polish mobile number (9 digits, optional +48)'
       : 'Furgonetka deliveries need a Polish phone number (9 digits, optional +48)'));
   }
+  const amountCents = effectiveShippingCents(rate, productsTotalCents);
   return ok({
     ...(phone === null ? {} : { phone }),
     rateId: rate.id,
     label: rate.label,
-    amountCents: rate.amountCents,
+    amountCents,
+    ...(amountCents === rate.amountCents ? {} : { baseAmountCents: rate.amountCents }),
     vatRatePercent: rate.vatRatePercent,
     carrier: rate.carrier,
     ...(furgonetka === undefined ? {} : { furgonetka }),

@@ -17,12 +17,12 @@ const cases = [
     defaults: { contents: 'read' },
     jobs: {
       plan: { contents: 'read' },
-      check: { contents: 'read' },
+      check: { contents: 'read', 'id-token': 'write' },
       'dependency-audit': { contents: 'read' },
-      'telemetry-mongodb': { contents: 'read' },
+      'telemetry-mongodb': { contents: 'read', 'id-token': 'write' },
       visual: { contents: 'read' },
-      smoke: { contents: 'read' },
-      e2e: { contents: 'read' },
+      smoke: { contents: 'read', 'id-token': 'write' },
+      e2e: { contents: 'read', 'id-token': 'write' },
       'dispatch-ci': { contents: 'read', actions: 'read' },
       'release-tag': { contents: 'write' },
     },
@@ -33,6 +33,11 @@ const cases = [
     jobs: {
       cla: { contents: 'write', 'pull-requests': 'write', issues: 'write', statuses: 'write' },
     },
+  },
+  {
+    file: 'main-watchdog.yml',
+    defaults: {},
+    jobs: { watch: { contents: 'read', actions: 'read', deployments: 'read' } },
   },
   {
     file: 'promotion-guard.yml',
@@ -59,6 +64,7 @@ const cases = [
     defaults: { contents: 'read' },
     jobs: {
       build: { contents: 'read' },
+      assemble: { contents: 'read', pages: 'read' },
       publish: { contents: 'read', pages: 'write', 'id-token': 'write' },
     },
   },

@@ -35,7 +35,7 @@ describe('Furgonetka selection and shipping snapshots', () => {
 
   it('stores only the selected mode’s service, server carrier, canonical phone and original code', () => {
     const input = checkoutShippingInputSchema.parse({ rateId: 'broker', phone: '+48 500 000 000', pickupPoint: { ...point, code: ` ${point.code} `, pointId: 'internal-42' } });
-    const result = resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], [shippingRateSchema.parse(rawRate)], input, 'sandbox');
+    const result = resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], [shippingRateSchema.parse(rawRate)], input, 4900, 'sandbox');
     if (!result.ok || result.value === null) throw new Error('Expected a shipping selection');
     const snapshot = checkoutShippingSnapshotSchema.parse(JSON.parse(JSON.stringify(result.value)));
     const order = orderShippingFrom(snapshot, SIMULATED_SHIPPING_DETAILS);
@@ -49,10 +49,20 @@ describe('Furgonetka selection and shipping snapshots', () => {
     expect(checkoutShippingSnapshotSchema.safeParse({ ...snapshot, pickupPoint: { ...snapshot.pickupPoint, carrierCode: 'orlen' } }).success).toBe(false);
   });
 
+  it('applies the free-delivery threshold without losing the verified service binding', () => {
+    const rate = shippingRateSchema.parse({ ...rawRate, freeFromCents: 5000 });
+    const products = [{ deliveryMethod: 'shipping' as const }];
+    const input = checkoutShippingInputSchema.parse({ rateId: 'broker', phone: '500000000', pickupPoint: point });
+    expect(resolveCheckoutShipping(products, [rate], input, 4999, 'production')).toMatchObject({ ok: true, value: { amountCents: 1437 } });
+    expect(resolveCheckoutShipping(products, [rate], input, 5000, 'production')).toMatchObject({ ok: true, value: {
+      amountCents: 0, baseAmountCents: 1437, furgonetka: { serviceId: 301, companyId: 901 },
+    } });
+  });
+
   it('requires a Polish phone for door delivery without accepting a point', () => {
     const doorRate = shippingRateSchema.parse({ ...rawRate, pickupPoint: 'none', furgonetka: { ...rawRate.furgonetka, pointType: undefined } });
     const products = [{ deliveryMethod: 'shipping' as const }];
-    const resolve = (input: unknown) => resolveCheckoutShipping(products, [doorRate], checkoutShippingInputSchema.parse(input), 'production');
+    const resolve = (input: unknown) => resolveCheckoutShipping(products, [doorRate], checkoutShippingInputSchema.parse(input), 4900, 'production');
     expect(resolve({ rateId: 'broker' })).toMatchObject({ ok: false, error: { code: 'locker_phone_invalid' } });
     expect(resolve({ rateId: 'broker', phone: '500000000', pickupPoint: point })).toMatchObject({ ok: false });
     expect(resolve({ rateId: 'broker', phone: '500000000' })).toMatchObject({ ok: true, value: { phone: '+48500000000', pickupPoint: null, furgonetka: { serviceId: 301, companyId: 901 } } });

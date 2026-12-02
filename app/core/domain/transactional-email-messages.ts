@@ -299,6 +299,12 @@ export interface TransactionalEmailMessages {
       shopLink: string;
     }) => TransactionalEmailMessageContent;
   };
+  externalRefundStockReviewEmail: {
+    subject: string;
+    summaries: Record<'refund_success_unconfirmed' | 'issued_stock_unmapped' | 'shipment_exists', string>;
+    review: string;
+    openOrder: string;
+  };
   staffRefundAlertEmail: {
     subjects: Record<OrderRefundAlert, string>;
     retryingOutcomeUnknownSubject: string;

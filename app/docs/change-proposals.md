@@ -811,9 +811,9 @@ select count(*) from change_proposals where status = 'pending'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
-Rolling back to `0d86bb1d`, the release before
-[lesson duration and preview proposals](#lesson-duration-and-preview-flag):
-they add no migration, so the database keeps what it has.
+Rolling back to `4ad633d9b`, the lesson content base before
+[lesson duration and preview proposals](#lesson-duration-and-preview-flag),
+requires no migration step: the database keeps what it has.
 `scripts/change-proposal-lesson-flags-rollback-0d86bb1d.test.ts` holds
 literal copies from that build of its target kind list and operation registry
 with its applicability check and unknown-operation note, its decision on a
@@ -822,7 +822,9 @@ single pending proposal, the outcome step of its approval
 operation never reaches), the target label request of its owner facts and
 the operation marker of its owner CLI. The stored proposal reader, the
 expiry check and the other helpers the copies call are this release's, whose
-code this release does not change. The test does not run that build. Over
+code this release does not change. The files the copies come from are
+unchanged between `0d86bb1d` and `4ad633d9b`. The test does not run either
+build. Over
 three lessons placed by a public course, a propose-mode key holding
 `shop:courses:read` and `shop:courses:write`, and a `lesson.update`, a
 `lesson.set-duration` and a `lesson.set-preview` proposal stored by this

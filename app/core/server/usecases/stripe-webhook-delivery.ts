@@ -71,6 +71,7 @@ export const applyStripeWebhookDelivery = async (
     await recordOutcome(err(internal()));
     throw cause;
   });
+  if (outcome.ok && outcome.value.sourceRefused === true) return rejectStripeWebhookSource(tenant.id, admission, deps.logger);
   const recorded = await recordOutcome(outcome);
   if (!recorded.ok) return fulfillmentError(recorded.error);
   return outcome.ok ? ok({ received: true, processed: outcome.value.processed }) : fulfillmentError(outcome.error);

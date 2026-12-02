@@ -1,6 +1,6 @@
 import type {
   EffectiveTenantConfigReader, PaymentSourceReader, TenantSecretResolver, WorkspacePaymentModeSnapshot, WorkspacePaymentSourceRepository,
-  WorkspaceTenantSecretResolver, StripeWebhookSourcePort, StripeWebhookSourceTransaction,
+  WorkspaceTenantSecretResolver, StoredSecretEnvelope, StripeWebhookSourcePort, StripeWebhookSourceTransaction,
 } from '../ports.js';
 
 export const workspaceOnlyPaymentSource: PaymentSourceReader = { read: async () => ({ source: 'workspace' }) };
@@ -35,8 +35,14 @@ const workspaceWebhookSource = async (): ReturnType<StripeWebhookSourcePort['rea
 export const createStripeWebhookSourceFake = (
   dependencies: () => StripeWebhookSourceTransaction,
   read: StripeWebhookSourcePort['read'] = workspaceWebhookSource,
+  restrictedKey: () => StoredSecretEnvelope | null = () => null,
 ): StripeWebhookSourcePort => ({
   read,
-  inspect: async (tenantId, mode, decide) => decide({ state: await read(tenantId, mode), restrictedKey: null }),
+  inspect: async (tenantId, mode, decide) => decide({ state: await read(tenantId, mode), restrictedKey: restrictedKey() }),
+  recheckAndRun: async (tenantId, mode, admits, action) => {
+    if (!admits(await read(tenantId, mode))) return { admitted: false };
+    const key = restrictedKey();
+    return { admitted: true, value: await action(dependencies()), restrictedKey: key };
+  },
   run: (_tenantId, _mode, action) => action(dependencies()),
 });

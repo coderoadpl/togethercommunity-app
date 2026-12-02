@@ -35,7 +35,7 @@ import { createOrderRefundJobFake } from '../testing/order-refund-job-fake.js';
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
 import { createStripeWebhookSourceFake, workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
 
-import type { CheckoutConsentJob, AutoInvoiceJob, PaymentProvider, PaymentWebhookEvent, StripeWebhookSourceState } from '../ports.js';
+import type { CheckoutConsentJob, AutoInvoiceJob, PaymentProvider, PaymentWebhookEvent, StripeWebhookSourcePort, StripeWebhookSourceState } from '../ports.js';
 import { createLegacyCheckoutHarness, legacyTenant } from '../testing/legacy-checkout-harness.js';
 import { applyStripeWebhookDelivery } from './stripe-webhook-delivery.js';
 import { type StripeWebhookAdmission } from './stripe-webhook-source.js';
@@ -991,6 +991,31 @@ describe('fulfillStripeWebhook', () => {
       expect(h.autoInvoiceJobs).toHaveLength(1);
     },
   );
+
+  it('keeps pending consent unchanged when the duplicate delivery source is refused', async () => {
+    const h = await consentHarness();
+    delete h.deps.marketing;
+    const event = { ...completedEvent({ id: 'evt-pending-source', checkoutConsentCaptureId: 'capture-pending-source' }), mode: 'live' as const, livemode: true };
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    h.deps.marketing = { definitions: h.definitions };
+    const { secretCrypto, tenantSecrets } = createLegacyCheckoutHarness().checkoutDeps;
+    if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
+    const resolve = vi.fn(async () => undefined);
+    const deps = { ...h.deps, tenantSecrets, paymentEventRejections: {
+      record: async () => { throw new Error('Unexpected rejection'); }, resolve, listUnresolved: async () => [],
+    } };
+    const read = vi.fn<StripeWebhookSourcePort['read']>().mockResolvedValue(null).mockResolvedValueOnce({
+      organizationId: null, source: 'workspace', latestSwitch: null, credentialDigest: '', observedAt: now,
+    });
+    const admission: StripeWebhookAdmission = { endpoint: { kind: 'workspace' }, mode: 'live', secretCrypto,
+      stripeWebhookSource: createStripeWebhookSourceFake(() => deps, read),
+    };
+    expect(await applyStripeWebhookDelivery(tenantA, event, admission, deps)).toEqual(ok({ received: true, processed: false }));
+    expect(h.consentJobs).toMatchObject([{ completedAt: null }]);
+    expect(h.consents).toHaveLength(0);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(h.errors.at(-1)).toBe(`[stripe-webhook] inherited-source tenant=${tenantA.id} mode=live`);
+  });
 
   it('retries pending consent after an outbox failure without rolling back paid access or duplicating consent', async () => {
     const h = await consentHarness();
@@ -2594,7 +2619,7 @@ describe('fulfillStripeWebhook', () => {
     ]);
   });
 
-  it.each(['grace expiry', 'credential change', 'claim takeover'] as const)('settles an admitted provider cancellation according to its claim after %s', async (scenario) => {
+  it.each(['grace expiry', 'credential change', 'claim takeover', 'credential refresh'] as const)('settles an admitted provider cancellation according to its claim after %s', async (scenario) => {
     const h = await subscribedHarness();
     await fulfillStripeWebhook(tenantA, invoiceEvent({
       id: 'evt-renew-before-grace', type: 'invoice.paid', invoiceId: 'in-renew-before-grace', subscriptionId: 'sub-1',
@@ -2625,15 +2650,23 @@ describe('fulfillStripeWebhook', () => {
     h.deps.payment.cancelSubscription = cancelSubscription;
     const { secretCrypto, tenantSecrets } = createLegacyCheckoutHarness().checkoutDeps;
     if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
-    const envelope = secretCrypto.encrypt('rk_live_golden');
+    let envelope = secretCrypto.encrypt('rk_live_golden');
     const record = vi.fn(async () => { throw new Error('Unexpected rejection'); });
     const deps = { ...h.deps, tenantSecrets,
       paymentEventRejections: { record, resolve: async () => undefined, listUnresolved: async () => [] },
     };
     const read = vi.fn(async () => state);
-    const stripeWebhookSource = createStripeWebhookSourceFake(() => deps, read);
-    stripeWebhookSource.inspect = async (tenantId, mode, decide) => decide({ state: await stripeWebhookSource.read(tenantId, mode), restrictedKey: envelope });
-    const admission: StripeWebhookAdmission = { endpoint: { kind: 'workspace' }, mode: 'live', secretCrypto, stripeWebhookSource };
+    const stripeWebhookSource = createStripeWebhookSourceFake(() => deps, read, () => envelope);
+    if (scenario === 'credential refresh') {
+      state = { ...state, source: 'workspace', latestSwitch: null };
+      deps.payment.enrichWebhookInvoice = async (enriched) => {
+        envelope = secretCrypto.encrypt('rk_live_refreshed');
+        return ok(enriched);
+      };
+    }
+    const admission: StripeWebhookAdmission = { endpoint: { kind: 'workspace' }, mode: 'live', stripeWebhookSource,
+      secretCrypto: { ...secretCrypto, decrypt: ({ ciphertext }) => ok(ciphertext) },
+    };
     const outcome = await applyStripeWebhookDelivery(tenantA, event, admission, deps);
     if (scenario === 'claim takeover') {
       expect(outcome).toMatchObject({ ok: false, error: { code: 'internal' } });
@@ -2647,14 +2680,14 @@ describe('fulfillStripeWebhook', () => {
       expect(h.refundTransitions()).toBe(1);
     }
     expect(finalize).toHaveBeenCalledWith(tenantA.id, event.id, expect.any(String), state.observedAt);
-    expect(cancelSubscription).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ providerSubscriptionId: 'sub-1' }), { restrictedKey: 'rk_live_golden' });
-    expect(read).toHaveBeenCalledOnce();
+    expect(cancelSubscription).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ providerSubscriptionId: 'sub-1' }), { restrictedKey: scenario === 'credential refresh' ? 'rk_live_refreshed' : 'rk_live_golden' });
+    expect(read).toHaveBeenCalledTimes(2);
     expect(record).not.toHaveBeenCalled();
     expect(h.errors.join(' ')).not.toContain('inherited-source');
     if (scenario === 'grace expiry') {
       expect(await applyStripeWebhookDelivery(tenantA, { ...event, id: 'evt-refund-after-grace' }, admission, deps))
         .toEqual(ok({ received: true, processed: false }));
-      expect(read).toHaveBeenCalledTimes(2);
+      expect(read).toHaveBeenCalledTimes(3);
       expect(cancelSubscription).toHaveBeenCalledOnce();
       expect(h.errors).toEqual([`[stripe-webhook] inherited-source tenant=${tenantA.id} mode=live`]);
     }
@@ -2930,6 +2963,40 @@ const testCheckout = async (recurring = false) => {
   return { h, event, liveOrder };
 };
 
+it('releases the claim without applying or recording a delivery refused by the transactional source check', async () => {
+  const h = createLegacyCheckoutHarness();
+  const claim = h.webhookDeps.processedPaymentEvents;
+  const acquire = claim.claim.bind(claim);
+  const release = vi.spyOn(claim, 'release');
+  const resolve = vi.fn(async () => undefined);
+  const record = vi.fn(async () => { throw new Error('Unexpected rejection'); });
+  const { secretCrypto, tenantSecrets } = h.checkoutDeps;
+  if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
+  const deps = { ...h.webhookDeps, tenantSecrets, paymentEventRejections: { record, resolve, listUnresolved: async () => [] } };
+  const digest = 'a'.repeat(64);
+  let observedAt = '2026-01-01T00:59:59.999Z';
+  const stripeWebhookSource = createStripeWebhookSourceFake(() => deps, async () => ({
+    source: 'organization', organizationId: 'org-fixture', credentialDigest: digest, observedAt,
+    latestSwitch: { id: 'switch', organizationId: 'org-fixture', at: '2026-01-01T00:00:00.000Z',
+      change: { to: 'organization', sameAccountProof: true, credentialDigest: digest } },
+  }));
+  const acquireSpy = vi.spyOn(claim, 'claim').mockImplementation(async (...input) => {
+    const status = await acquire(...input);
+    observedAt = '2026-01-01T01:00:00.000Z';
+    return status;
+  });
+  const admission: StripeWebhookAdmission = { endpoint: { kind: 'workspace' }, mode: 'live', secretCrypto, stripeWebhookSource };
+  const event = { ...completedEvent({ tenantId: legacyTenant.id, productId: 'course-1' }), mode: 'live' as const, livemode: true };
+  expect(await applyStripeWebhookDelivery(legacyTenant, event, admission, deps)).toEqual(ok({ received: true, processed: false }));
+  expect(acquireSpy).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledExactlyOnceWith(legacyTenant.id, event.id, expect.any(String));
+  expect(h.orders).toEqual([]);
+  expect(h.refundJobs).toEqual([]);
+  expect(record).not.toHaveBeenCalled();
+  expect(resolve).not.toHaveBeenCalled();
+  expect(h.errors).toEqual([`[stripe-webhook] inherited-source tenant=${legacyTenant.id} mode=live`]);
+});
+
 it.each(['lock', 'receipt'] as const)('retries a failed test-mode %s after applying the event only once', async (failure) => {
   const { h, event } = await testCheckout();
   const { secretCrypto, tenantSecrets } = createLegacyCheckoutHarness().checkoutDeps;
@@ -2946,7 +3013,7 @@ it.each(['lock', 'receipt'] as const)('retries a failed test-mode %s after apply
     stripeWebhookSource: {
       ...source,
       run: (tenantId, mode, action) => {
-        if (++guards === 3 && failure === 'lock') throw new Error('Lock failure details');
+        if (++guards === 2 && failure === 'lock') throw new Error('Lock failure details');
         return source.run(tenantId, mode, action);
       },
     },
@@ -2974,7 +3041,7 @@ it.each(['lock', 'record'] as const)('returns a retryable error when the guarded
     stripeWebhookSource: {
       ...source,
       run: (tenantId, mode, action) => {
-        if (++guards === 3 && failure === 'lock') throw new Error('Lock failure details');
+        if (++guards === 2 && failure === 'lock') throw new Error('Lock failure details');
         return source.run(tenantId, mode, action);
       },
     },

@@ -1,5 +1,5 @@
 import { paymentSourceWebhookSwitchSchema, type StripeMode } from '#core/domain/index.js';
-import type { StripeWebhookSourcePort, StripeWebhookSourceState } from '#core/server/ports.js';
+import type { StripeWebhookSourcePort, StripeWebhookSourceState, StripeWebhookSourceTransaction } from '#core/server/ports.js';
 
 import { lockWaitMs } from './bounded-advisory-lock.js';
 import type { Db } from './client.js';
@@ -33,17 +33,23 @@ export const createStripeWebhookSourcePort = (db: Db, options: { lockWaitMs?: nu
     if (!await lockWorkspacePaymentMode(tx, tenantId, mode, waitMs, 'shared')) throw new Error('Stripe webhook source lock timed out');
     return operation(tx);
   }, { isolationLevel: 'read committed' });
+  const transactionDeps = (tx: Db): StripeWebhookSourceTransaction => ({
+    tenantReaders: createStripeWebhookTenantReaders(tx),
+    paymentTransaction: createPaymentTransactionPort(tx),
+    paymentRefunds: createPaymentRefundRepository(tx),
+    processedPaymentEvents: createProcessedPaymentEventRepository(tx),
+    paymentEventRejections: createPaymentEventRejectionRepository(tx),
+    tenantSecrets: createTenantSecretRepository(tx),
+    emailOutbox: createEmailOutboxRepository(tx),
+  });
   return {
     read: async (tenantId, mode) => (await readSource(db, tenantId, mode)).state,
     inspect: (tenantId, mode, decide) => withModeLock(tenantId, mode, async (tx) => decide(await readSource(tx, tenantId, mode))),
-    run: (tenantId, mode, operation) => withModeLock(tenantId, mode, (tx) => operation({
-      tenantReaders: createStripeWebhookTenantReaders(tx),
-      paymentTransaction: createPaymentTransactionPort(tx),
-      paymentRefunds: createPaymentRefundRepository(tx),
-      processedPaymentEvents: createProcessedPaymentEventRepository(tx),
-      paymentEventRejections: createPaymentEventRejectionRepository(tx),
-      tenantSecrets: createTenantSecretRepository(tx),
-      emailOutbox: createEmailOutboxRepository(tx),
-    })),
+    recheckAndRun: (tenantId, mode, admits, operation) => withModeLock(tenantId, mode, async (tx) => {
+      const { state, restrictedKey } = await readSource(tx, tenantId, mode);
+      if (!admits(state)) return { admitted: false };
+      return { admitted: true, value: await operation(transactionDeps(tx)), restrictedKey };
+    }),
+    run: (tenantId, mode, operation) => withModeLock(tenantId, mode, (tx) => operation(transactionDeps(tx))),
   };
 };

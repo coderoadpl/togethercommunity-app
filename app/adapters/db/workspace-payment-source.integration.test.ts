@@ -15,10 +15,12 @@ import {
   type StripeMode,
 } from '#core/domain/index.js';
 import type { Ctx, OrganizationCtx } from '#core/server/context.js';
-import type { PaymentProvider, WorkspacePaymentSourceChange } from '#core/server/ports.js';
+import type { PaymentProvider, PaymentWebhookEvent, WorkspacePaymentSourceChange } from '#core/server/ports.js';
+import { createLegacyCheckoutHarness, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 import { linkOrganizationWorkspace, unlinkOrganizationWorkspace } from '#core/server/usecases/organization-workspaces.js';
 import { m2mAdoptStripeSubscription, m2mListStripeSubscriptions, type StripeSubscriptionAdoptionDeps } from '#core/server/usecases/stripe-subscription-adoption.js';
-import { admitStripeWebhookSource, checkStripeWebhookSource } from '#core/server/usecases/stripe-webhook-source.js';
+import { applyStripeWebhookDelivery } from '#core/server/usecases/stripe-webhook-delivery.js';
+import { admitStripeWebhookSource, checkStripeWebhookSource, type StripeWebhookAdmission } from '#core/server/usecases/stripe-webhook-source.js';
 import { restoreWorkspacePaymentSource, switchOrganizationWorkspacePaymentSource } from '#core/server/usecases/workspace-payment-source.js';
 
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
@@ -27,7 +29,8 @@ import { createOrganizationStripeRepository } from './organization-stripe.js';
 import { createOrganizationWorkspaceRepository } from './organizations.js';
 import * as paymentEvidence from './payment-source-evidence.js';
 import { createPaymentSourceReader } from './payment-source.js';
-import { createMemberSubscriptionRepository, createTenantSecretRepository, createTenantSecretScan } from './repositories.js';
+import { createPaymentEventRejectionRepository } from './payment-event-rejections.js';
+import { createMemberSubscriptionRepository, createPaymentRefundRepository, createProcessedPaymentEventRepository, createTenantSecretRepository, createTenantSecretScan } from './repositories.js';
 import * as dbSchema from './schema.js';
 import {
   checkoutSnapshots,
@@ -325,6 +328,74 @@ describe('workspace payment source repository', () => {
       expect(await h.switchTo('organization')).toEqual(changed);
       expect(await h.switchTo('workspace')).toEqual(changed);
       expect(await inspect()).not.toBeNull();
+    });
+
+    it.each(['a restored source with expired grace', 'an unlinked workspace'])('refuses a delivery for %s before applying or recording it', async (scenario) => {
+      const h = await harness();
+      const { db, url } = h.target;
+      const mode = 'test';
+      await h.configureOrganization(mode);
+      await h.configureWorkspace(mode);
+      await h.inherit(mode);
+      await db.insert(tenantAdmins).values({ id: `${h.tenantId}-organization-owner`, tenantId: h.tenantId, userId: h.owner, role: 'owner' });
+      if (scenario === 'an unlinked workspace') expect(await h.switchTo('workspace', mode)).toEqual(changed);
+      await db.insert(members).values({ id: 'buyer', tenantId: h.tenantId, userId: 'buyer', email: 'buyer@example.test', createdAt: at });
+      await db.insert(products).values({ id: 'course', tenantId: h.tenantId, slug: 'course', title: 'Course', description: '', priceCents: 4900, currency: 'PLN', createdAt: at });
+      await db.insert(orders).values({ id: `order-${h.n}`, tenantId: h.tenantId, memberId: 'buyer', productId: 'course', kind: 'one_time',
+        status: 'paid', mode, amountCents: 4900, currency: 'PLN', provider: 'stripe', providerObjectIds: { charge: 'ch_order' }, createdAt: at });
+      const event: PaymentWebhookEvent = {
+        id: 'evt_refund', type: 'charge.refunded', objectId: 'ch_order', mode, livemode: false, checkoutSession: null,
+        adjustment: { invoiceId: null, paymentIntentId: null, chargeId: 'ch_order', refund: { full: false, amountRefundedCents: 100, amountCents: 4900 } },
+      };
+      const { webhookDeps, errors } = createLegacyCheckoutHarness();
+      const tenantSecrets = createTenantSecretRepository(db);
+      const paymentRefunds = createPaymentRefundRepository(db);
+      const eventClaims = createProcessedPaymentEventRepository(db);
+      const release = vi.spyOn(eventClaims, 'release');
+      const deps = { ...webhookDeps, paymentRefunds, tenantSecrets, processedPaymentEvents: eventClaims,
+        ids: { nextId: () => `${h.tenantId}-${webhookDeps.ids.nextId()}` },
+        paymentEventRejections: createPaymentEventRejectionRepository(db),
+      };
+      const tenant = { ...legacyTenant, id: h.tenantId, slug: h.tenantId };
+      const realSource = createStripeWebhookSourcePort(db);
+      const second = new pg.Client({ connectionString: url });
+      await second.connect();
+      const secondDb = drizzle(second, { schema: dbSchema });
+      try {
+        const admission: StripeWebhookAdmission = { endpoint: { kind: 'organization', organizationId: h.org }, mode, secretCrypto: crypto,
+          stripeWebhookSource: {
+            ...realSource,
+            inspect: async (tenantId, stripeMode, decide) => {
+              const result = await realSource.inspect(tenantId, stripeMode, decide);
+              expect(result).not.toBeNull();
+              if (scenario === 'a restored source with expired grace') {
+                const prior = new Date(Date.parse(await paymentEvidence.paymentDatabaseTime(secondDb)) - 61 * 60_000).toISOString();
+                const databaseTime = vi.spyOn(paymentEvidence, 'paymentDatabaseTime').mockResolvedValueOnce(prior);
+                try {
+                  expect(await h.switchTo('workspace', mode, { workspacePaymentSources: createWorkspacePaymentSourceRepository(secondDb) })).toEqual(changed);
+                } finally {
+                  databaseTime.mockRestore();
+                }
+              } else {
+                const selection = { organizationId: h.org, tenantId: h.tenantId };
+                const linkDeps = { ...h.deps, organizationWorkspaces: createOrganizationWorkspaceRepository(secondDb) };
+                expect(await unlinkOrganizationWorkspace(h.octx, selection, linkDeps)).toMatchObject(changed);
+              }
+              return result;
+            },
+          },
+        };
+        const ignored = ok({ received: true, processed: false });
+        expect(await applyStripeWebhookDelivery(tenant, event, admission, deps)).toEqual(ignored);
+        expect(await applyStripeWebhookDelivery(tenant, event, { ...admission, stripeWebhookSource: realSource }, deps)).toEqual(ignored);
+        expect(release).toHaveBeenCalledExactlyOnceWith(tenant.id, `test:${event.id}`, expect.any(String));
+        expect(await db.select().from(processedPaymentEvents).where(eq(processedPaymentEvents.tenantId, tenant.id))).toEqual([]);
+        expect(await paymentRefunds.findOrderByProviderObjectIds(tenant.id, { charge: 'ch_order' }, mode)).toMatchObject({ status: 'paid' });
+        expect(await tenantSecrets.findByKey(tenant.id, 'stripe.testLastEventAt')).toBeNull();
+        expect(errors).toEqual(Array.from({ length: 2 }, () => `[organization-stripe-webhook] inactive-source tenant=${tenant.id} mode=test`));
+      } finally {
+        await second.end();
+      }
     });
 
     it('selects the switch of the currently linked organization', async () => {

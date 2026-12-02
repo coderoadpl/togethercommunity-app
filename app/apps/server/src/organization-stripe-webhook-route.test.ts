@@ -346,6 +346,21 @@ describe('organization Stripe webhook route', () => {
     expect(t.h.orders).toEqual([]);
   });
 
+  it('rechecks inheritance before any workspace write', async () => {
+    const t = setup();
+    const state = await t.readSource(legacyTenant.id, 'live');
+    t.readSource.mockClear().mockResolvedValueOnce(state).mockResolvedValue(null);
+    const release = vi.spyOn(t.deps.processedPaymentEvents, 'release');
+    expect(await t.deliver()).toEqual(ignored);
+    expect(t.claim).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledExactlyOnceWith(legacyTenant.id, 'evt_paid', expect.any(String));
+    expect(t.h.orders).toEqual([]);
+    expect(t.upsert).not.toHaveBeenCalled();
+    expect(t.deps.paymentEventRejections.record).not.toHaveBeenCalled();
+    expect(t.deps.paymentEventRejections.resolve).not.toHaveBeenCalled();
+    expect(t.h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${legacyTenant.id} mode=live`]);
+  });
+
   it('checks locked admission before enriching or writing a provider event', async () => {
     const t = setup();
     t.deps.stripeWebhookSource.inspect = async (_tenantId, _mode, decide) => decide({ state: null, restrictedKey: null });

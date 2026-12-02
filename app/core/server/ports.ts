@@ -1331,12 +1331,20 @@ export interface StripeWebhookSourceTransaction {
   emailOutbox: EmailOutboxRepository;
 }
 
+export type StripeWebhookSourceDecision<T> =
+  | { admitted: false }
+  | { admitted: true; value: T; restrictedKey: StoredSecretEnvelope | null };
+
 export interface StripeWebhookSourcePort {
   read(tenantId: string, mode: StripeMode): Promise<StripeWebhookSourceState | null>;
   inspect<T>(tenantId: string, mode: StripeMode, decide: (snapshot: {
     state: StripeWebhookSourceState | null;
     restrictedKey: StoredSecretEnvelope | null;
   }) => T): Promise<T>;
+  recheckAndRun<T>(
+    tenantId: string, mode: StripeMode, admits: (state: StripeWebhookSourceState | null) => boolean,
+    operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>,
+  ): Promise<StripeWebhookSourceDecision<T>>;
   run<T>(tenantId: string, mode: StripeMode, operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>): Promise<T>;
 }
 

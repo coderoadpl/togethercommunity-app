@@ -1,6 +1,6 @@
 import { PAYMENT_SOURCE_WEBHOOK_GRACE_MINUTES, type StripeMode } from '#core/domain/index.js';
 
-import type { SecretCrypto, StoredSecretEnvelope, StripeWebhookSourcePort, StripeWebhookSourceState, StripeWebhookSourceTransaction } from '../ports.js';
+import type { SecretCrypto, StripeWebhookSourceDecision, StripeWebhookSourcePort, StripeWebhookSourceState, StripeWebhookSourceTransaction } from '../ports.js';
 
 type StripeWebhookEndpoint = { kind: 'workspace' } | { kind: 'organization'; organizationId: string };
 
@@ -33,19 +33,26 @@ export const checkStripeWebhookSource = async (tenantId: string, admission: Stri
 
 export interface AdmittedStripeWebhookSource {
   runAdmitted<T>(tenantId: string, operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>): Promise<T>;
-  restrictedKey: StoredSecretEnvelope | null;
+  recheckAndRun<T>(tenantId: string, operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>): Promise<StripeWebhookSourceDecision<T>>;
   secretCrypto: SecretCrypto;
 }
 
 export const admitStripeWebhookSource = (tenantId: string, admission: StripeWebhookAdmission): Promise<AdmittedStripeWebhookSource | null> =>
-  admission.stripeWebhookSource.inspect(tenantId, admission.mode, ({ state, restrictedKey }) => {
-    if (!stripeWebhookSourceAllows(state, admission.endpoint)) return null;
+  admission.stripeWebhookSource.inspect(tenantId, admission.mode, ({ state }) => {
+    const admits = (current: StripeWebhookSourceState | null) => stripeWebhookSourceAllows(current, admission.endpoint);
+    if (!admits(state)) return null;
+    const assertWorkspace = (requestedTenantId: string) => {
+      if (requestedTenantId !== tenantId) throw new Error('Stripe webhook admission belongs to another workspace');
+    };
     return {
       runAdmitted: (requestedTenantId, operation) => {
-        if (requestedTenantId !== tenantId) throw new Error('Stripe webhook admission belongs to another workspace');
+        assertWorkspace(requestedTenantId);
         return admission.stripeWebhookSource.run(tenantId, admission.mode, operation);
       },
-      restrictedKey,
+      recheckAndRun: (requestedTenantId, operation) => {
+        assertWorkspace(requestedTenantId);
+        return admission.stripeWebhookSource.recheckAndRun(tenantId, admission.mode, admits, operation);
+      },
       secretCrypto: admission.secretCrypto,
     };
   });

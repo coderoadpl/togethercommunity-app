@@ -154,12 +154,10 @@ const FLAGS_FIXTURES: FlagsFixtures = {
   'preview-public-courses': [
     { kind: 'preview-public-courses', courses: [label('course-1', 'Pottery')] },
     { kind: 'preview-public-courses', courses: [label('course-1', 'Pottery'), label('course-2', null)] },
-    { kind: 'preview-public-courses', courses: [label('course-1', HIDDEN)] },
   ],
   'preview-archived-courses': [
     { kind: 'preview-archived-courses', courses: [label('course-1', 'Pottery')] },
     { kind: 'preview-archived-courses', courses: [label('course-1', null), label('course-2', 'Glazing')] },
-    { kind: 'preview-archived-courses', courses: [label(`course-${HIDDEN}`, null)] },
   ],
   'preview-on-stale-check': [{ kind: 'preview-on-stale-check' }],
   'preview-off': [{ kind: 'preview-off' }],
@@ -167,12 +165,31 @@ const FLAGS_FIXTURES: FlagsFixtures = {
   'no-grants-change': [{ kind: 'no-grants-change' }],
 };
 
+const panelFlagsText = (sentence: LessonFlagsSentence): string => courseReachMessageText(en.changeProposals, visibleLessonFlagsSentence(sentence));
+
+const ARCHIVED_HIDDEN_ID = 'No public course that is not archived contains it, so anyone on the internet can open it only once such a course contains it; it is in the archived public course something that no longer exists';
+
 describe('the owner CLI lesson duration and free preview lesson sentences', () => {
-  it.each(Object.values(FLAGS_FIXTURES).flat())('say in English what the panel formatter says for %j', (sentence) => {
-    const shown = visibleLessonFlagsSentence(sentence);
-    expect(lessonFlagsSentenceText(shown)).toBe(straightQuotes(courseReachMessageText(en.changeProposals, shown)));
-    expect(courseReachMessageText(en.changeProposals, shown)).not.toMatch(/[\u000a\u202e]/u);
-    expect(lessonFlagsSentenceText(sentence)).not.toMatch(/[\u000a\u202e]/u);
+  it.each(Object.values(FLAGS_FIXTURES).flat())('use the wording of the panel for %j', (sentence) => {
+    expect(lessonFlagsSentenceText(sentence)).toBe(straightQuotes(panelFlagsText(sentence)));
+  });
+
+  it.each([
+    [
+      'title',
+      { kind: 'preview-public-courses', courses: [label('course-1', HIDDEN)] },
+      `It is in this public course that is not archived: "${ESCAPED}".`,
+      'It is in this public course that is not archived: "Clay\\u000a\\u202e".',
+    ],
+    [
+      'fallback id',
+      { kind: 'preview-archived-courses', courses: [label(`course-${HIDDEN}`, null)] },
+      `${ARCHIVED_HIDDEN_ID} (course-${ESCAPED}), and restoring that course opens it to anyone on the internet.`,
+      `${ARCHIVED_HIDDEN_ID} (course-Clay\\u000a\\u202e), and restoring that course opens it to anyone on the internet.`,
+    ],
+  ] satisfies ReadonlyArray<readonly [string, LessonFlagsSentence, string, string]>)('use equal wording and each escape a course %s the way its own surface does', (_part, sentence, panel, cli) => {
+    expect(straightQuotes(panelFlagsText(sentence))).toBe(panel);
+    expect(lessonFlagsSentenceText(sentence)).toBe(cli);
   });
 });
 

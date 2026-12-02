@@ -1,0 +1,39 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: together-edge-acme-contact
+  labels:
+    app.kubernetes.io/part-of: together
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: together-edge
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments"]
+  matchConditions:
+    - name: caddy-deployment
+      expression: object.metadata.name == 'caddy'
+  validations:
+    - expression: >-
+        object.spec.template.spec.containers.exists(c, c.name == 'caddy') &&
+        object.spec.template.spec.containers.filter(c, c.name == 'caddy').all(c,
+        has(c.env) && c.env.exists(e, e.name == 'ACME_EMAIL' && has(e.value) &&
+        e.value.matches(r'^[^@\s]+@[^@\s]+\.[^@\s]+\z')))
+      message: >-
+        The caddy container needs ACME_EMAIL set to an e-mail address; Caddy refuses to start
+        with an empty one and the Recreate edge would go dark. Set ACME_EMAIL in together-release.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: together-edge-acme-contact
+  labels:
+    app.kubernetes.io/part-of: together
+spec:
+  policyName: together-edge-acme-contact
+  validationActions: ["Deny"]

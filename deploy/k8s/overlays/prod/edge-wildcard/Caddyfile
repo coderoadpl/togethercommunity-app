@@ -1,0 +1,48 @@
+{
+	admin off
+	http_port 8080
+	https_port 8443
+	auto_https disable_redirects
+	email {$ACME_EMAIL}
+	grace_period 10s
+	on_demand_tls {
+		ask {$TOGETHER_ASK_URL}
+	}
+	servers {
+		strict_sni_host on
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			read_body 120s
+			idle 2m
+		}
+	}
+}
+
+import together.caddy
+
+togethercommunity.app, *.togethercommunity.app {
+	tls {
+		issuer acme {
+			dir https://acme-v02.api.letsencrypt.org/directory
+			disable_http_challenge
+			disable_tlsalpn_challenge
+			dns desec {
+				token {env.DESEC_TOKEN}
+			}
+			dns_challenge_override_domain {$TOGETHER_ACME_CHALLENGE_TARGET}
+		}
+	}
+	import together_site
+}
+
+https:// {
+	tls {
+		on_demand
+	}
+	import together_site
+}
+
+http:// {
+	redir https://{host}{uri} permanent
+}

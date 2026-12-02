@@ -1,0 +1,66 @@
+(together_upstream) {
+	header_up X-Forwarded-For {remote_host}
+	header_up -Forwarded
+	header_up -X-Real-IP
+	header_up -X-Client-IP
+	header_up -True-Client-IP
+	header_up -CF-Connecting-IP
+	header_up -X-Cluster-Client-IP
+	header_up -X-Vercel-Forwarded-For
+	transport http {
+		dial_timeout 5s
+		response_header_timeout 310s
+		keepalive {$TOGETHER_UPSTREAM_KEEPALIVE}
+	}
+}
+
+(together_site) {
+	import vercel-routes.caddy
+
+	encode {
+		zstd
+		gzip
+		minimum_length 1024
+		match {
+			header Content-Type text/html*
+			header Content-Type text/css*
+			header Content-Type text/plain*
+			header Content-Type text/javascript*
+			header Content-Type application/javascript*
+			header Content-Type application/json*
+			header Content-Type application/manifest+json*
+			header Content-Type application/xml*
+			header Content-Type text/xml*
+			header Content-Type image/svg+xml*
+		}
+	}
+
+	request_body {
+		max_size 11MiB
+	}
+
+	@assets path /assets/*
+	handle @assets {
+		reverse_proxy {$TOGETHER_APP_UPSTREAM} {
+			import together_upstream
+			@spa_fallback {
+				status 200
+				header Content-Type text/html*
+			}
+			handle_response @spa_fallback {
+				header Cache-Control "no-store"
+				respond 404
+			}
+		}
+	}
+
+	handle {
+		reverse_proxy {$TOGETHER_APP_UPSTREAM} {
+			import together_upstream
+		}
+	}
+}
+
+:8090 {
+	respond /healthz 200
+}

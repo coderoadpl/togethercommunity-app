@@ -1,0 +1,52 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../base/together/app
+images:
+  - name: ghcr.io/coderoadpl/togethercommunity-app
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+configMapGenerator:
+  - name: together-site-config
+    namespace: together
+    literals:
+      - APP_ENV=production
+      - PAYMENT_PROVIDER=stripe
+      - KSEF_ENVIRONMENT=production
+patches:
+  - patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: together-app
+        namespace: together
+      spec:
+        template:
+          metadata:
+            annotations:
+              togethercommunity.app/rollout-generation: "${APP_ROLLOUT_GENERATION}"
+          spec:
+            containers:
+              - name: app
+                env:
+                  - name: APP_BASE_URL
+                    value: ${APP_BASE_URL}
+                  - name: APP_BASE_DOMAIN
+                    value: ${APP_BASE_DOMAIN}
+                  - name: APP_CUSTOM_DOMAIN_TARGET
+                    value: ${APP_CUSTOM_DOMAIN_TARGET}
+                  - name: TENANT_CREATION
+                    value: ${TENANT_CREATION}
+                  - name: EMAIL_PROVIDER
+                    value: ${EMAIL_PROVIDER}
+                  - name: EMAIL_FROM
+                    value: ${EMAIL_FROM}
+                  - name: AWS_REGION
+                    value: ${AWS_REGION}
+                  - name: PLATFORM_EGRESS_IP
+                    value: ${PLATFORM_EGRESS_IP:=}
+  - target:
+      kind: CronJob
+    patch: |
+      - op: replace
+        path: /spec/suspend
+        value: ${TOGETHER_CRONJOBS_SUSPENDED:=true}

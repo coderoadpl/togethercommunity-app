@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: together-edge
+  namespace: together-edge
+spec:
+  limits:
+    - type: Container
+      default:
+        cpu: 200m
+        memory: 128Mi
+        ephemeral-storage: 128Mi
+      defaultRequest:
+        cpu: 20m
+        memory: 32Mi
+        ephemeral-storage: 32Mi
+      max:
+        cpu: "1"
+        memory: 512Mi
+        ephemeral-storage: 1Gi

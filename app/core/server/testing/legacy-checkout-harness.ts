@@ -81,6 +81,10 @@ export const createLegacyCheckoutHarness = (options: {
   const snapshotRows: CheckoutSnapshot[] = [];
   const checkoutSnapshots: CheckoutSnapshotRepository = options.checkoutSnapshots ?? {
     create: async (_tenantId, snapshot) => { snapshotRows.push(structuredClone(snapshot)); },
+    markProviderPending: async (tenantId, id, mode) => {
+      const row = snapshotRows.find((item) => item.tenantId === tenantId && item.id === id);
+      if (row !== undefined) row.mode = mode;
+    },
     attachProviderSession: async (tenantId, id, providerSessionId) => {
       const row = snapshotRows.find((item) => item.tenantId === tenantId && item.id === id);
       if (row !== undefined && row.providerSessionId == null) row.providerSessionId = providerSessionId;

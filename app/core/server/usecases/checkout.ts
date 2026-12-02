@@ -296,6 +296,9 @@ export const startCheckoutSession = async (
     ? '' : `&${CHECKOUT_RETURN_PARAM}=${encodeURIComponent(selection.returnUrl)}`;
   const purchaseKind = price?.kind === 'recurring' ? 'subscription' : 'one_time';
   const reserveStock = () => mode === 'test' ? Promise.resolve(ok(null)) : reserveCheckoutStock(tenant.id, { checkoutSnapshotId, products: selection.products ?? [product], lines }, deps);
+  const markProviderPending = async (): Promise<void> => {
+    if (checkoutSnapshotId !== undefined) await deps.checkoutSnapshots?.markProviderPending(tenant.id, checkoutSnapshotId, mode);
+  };
   let applied:
     | {
         breakdown: CouponCheckoutBreakdown;
@@ -339,6 +342,7 @@ export const startCheckoutSession = async (
         free: true,
       });
     }
+    await markProviderPending();
     const promotion = await ensureCheckoutCouponPromotion(tenant.id, validated.value, deps);
     if (!promotion.ok) return promotion;
     applied = {
@@ -361,6 +365,7 @@ export const startCheckoutSession = async (
   if (stripeTerms !== undefined && stripeTerms.termsAcceptanceMessage.length > 1200) {
     return err(validation('Checkout terms acceptance text exceeds 1200 characters'));
   }
+  if (applied === undefined) await markProviderPending();
   const tenantSettings = await deps.tenants?.findSettings(tenant.id);
   const checkoutBranding = tenantSettings == null ? undefined : resolveCheckoutBranding(tenantSettings, tenantBaseUrl);
   const couponQuery = applied === undefined || input.couponCode === undefined ? '' : `&code=${encodeURIComponent(normalizeCouponCode(input.couponCode))}`;

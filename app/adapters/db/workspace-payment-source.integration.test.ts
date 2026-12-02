@@ -440,11 +440,11 @@ describe('workspace payment source repository', () => {
       ['a member with a stored provider customer', async (h) => { await member(h, { stripe: `cus_${h.tenantId}` }); }, both],
       ['a member with only a non-Stripe customer ID', async (h) => { await member(h, { other: 'customer_other' }); }, []],
       ['a member with an empty Stripe customer ID', async (h) => { await member(h, { stripe: '' }); }, []],
-      ['a checkout snapshot without a mode and without a session', (h) => snapshot(h, at), both, 'checkout_in_progress'],
+      ['a checkout snapshot without a mode and without a session', (h) => snapshot(h, at), []],
       ['a fresh session-less test checkout snapshot', (h) => snapshot(h, at, null, 'test'), ['test'], 'checkout_in_progress'],
-      ['a session-less checkout snapshot at the in-flight bound', (h) => snapshot(h, '2026-11-25T11:00:00.000Z'), both, 'checkout_in_progress'],
-      ['a session-less checkout snapshot one millisecond before the bound', (h) => snapshot(h, '2026-11-25T10:59:59.999Z'), []],
-      ['a session-less checkout snapshot after the switch instant', (h) => snapshot(h, '2026-11-25T12:00:00.001Z'), both, 'checkout_in_progress'],
+      ['a session-less checkout snapshot at the in-flight bound', (h) => snapshot(h, '2026-11-25T11:00:00.000Z', null, 'live'), ['live'], 'checkout_in_progress'],
+      ['a session-less checkout snapshot one millisecond before the bound', (h) => snapshot(h, '2026-11-25T10:59:59.999Z', null, 'live'), []],
+      ['a session-less checkout snapshot after the switch instant', (h) => snapshot(h, '2026-11-25T12:00:00.001Z', null, 'live'), ['live'], 'checkout_in_progress'],
       ['an old checkout snapshot with a provider session and no mode', (h) => snapshot(h, old, 'cs_snapshot'), both],
       ['old and fresh checkout snapshots with free session ids', async (h) => {
         await snapshot(h, old, 'free_old');

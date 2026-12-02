@@ -135,7 +135,7 @@ const providerObjectsPresent = (db: Db, tenantId: string, mode: StripeMode) => {
 const checkoutInFlight = (db: Db, tenantId: string, mode: StripeMode, since: string) =>
   exists(db.select({ one: sql`1` }).from(checkoutSnapshots).where(and(
     eq(checkoutSnapshots.tenantId, tenantId), isNull(checkoutSnapshots.providerSessionId),
-    or(eq(checkoutSnapshots.mode, mode), isNull(checkoutSnapshots.mode)), gte(checkoutSnapshots.createdAt, since),
+    eq(checkoutSnapshots.mode, mode), gte(checkoutSnapshots.createdAt, since),
   )));
 
 const freshSwitchRefusal = async (db: Db, tenantId: string, mode: StripeMode, since: string) => {

@@ -153,7 +153,7 @@ describe('switching the payment source end to end', () => {
     expect(await deps.tenantSecrets.listByTenant('fresh')).toEqual([]);
   });
 
-  it('lets a workspace without credentials switch after a refused checkout is no longer recent', async () => {
+  it('lets a workspace without credentials switch immediately after a checkout is refused for missing credentials', async () => {
     const tenantId = 'refused-checkout';
     const callCount = calls.length;
     const response = await requestCheckout(tenantId, 'buyer@example.test');
@@ -163,9 +163,7 @@ describe('switching the payment source end to end', () => {
     const snapshots = await snapshotsOf(tenantId);
     expect(snapshots).toEqual([expect.objectContaining({ providerSessionId: null, mode: null, createdAt: at })]);
 
-    expect(await switchSource(tenantId, 'organization')).toEqual({ status: 409, body: { ok: false,
-      error: { code: 'conflict', message: expect.any(String), details: { reason: 'checkout_in_progress' } } } });
-    expect(await switchSource(tenantId, 'organization', '2026-11-25T13:00:00.001Z')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
+    expect(await switchSource(tenantId, 'organization')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
     expect(await snapshotsOf(tenantId)).toEqual(snapshots);
   });
 

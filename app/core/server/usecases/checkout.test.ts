@@ -563,6 +563,10 @@ const bundleCheckout = () => {
     },
     checkoutSnapshots: {
       create: async (_tenantId, snapshot) => { snapshots.push(snapshot); },
+      markProviderPending: async (tenantId, id, mode) => {
+        const row = snapshots.find((item) => item.tenantId === tenantId && item.id === id);
+        if (row !== undefined) row.mode = mode;
+      },
       attachProviderSession: async (tenantId, id, providerSessionId) => {
         const snapshot = snapshots.find((item) => item.tenantId === tenantId && item.id === id);
         if (snapshot !== undefined) snapshot.providerSessionId = providerSessionId;

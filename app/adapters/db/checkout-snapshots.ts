@@ -17,6 +17,13 @@ export const createCheckoutSnapshotRepository = (db: Db): CheckoutSnapshotReposi
   create: async (tenantId, snapshot) => {
     await db.insert(checkoutSnapshots).values({ ...snapshot, tenantId });
   },
+  markProviderPending: async (tenantId, id, mode) => {
+    const [updated] = await db.update(checkoutSnapshots).set({ mode }).where(and(
+      eq(checkoutSnapshots.tenantId, tenantId), eq(checkoutSnapshots.id, id),
+      isNull(checkoutSnapshots.providerSessionId),
+    )).returning({ id: checkoutSnapshots.id });
+    if (updated === undefined) throw new Error('Checkout snapshot could not be marked pending');
+  },
   attachProviderSession: async (tenantId, id, providerSessionId) => {
     const [updated] = await db.update(checkoutSnapshots).set({ providerSessionId }).where(and(
       eq(checkoutSnapshots.tenantId, tenantId), eq(checkoutSnapshots.id, id),

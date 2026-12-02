@@ -79,7 +79,7 @@ interface OrderRefundDispatchTrigger {
 
 export interface StripeWebhookDeps extends FulfillEnrollmentDeps, SubscriptionLifecycleDeps, FulfilledCheckoutConsentDeps, OrderRefundDispatchTrigger {
   stripeWebhookOwnership: StripeWebhookOwnershipReader;
-  checkoutSnapshots?: CheckoutSnapshotRepository;
+  checkoutSnapshots?: Omit<CheckoutSnapshotRepository, 'markProviderPending'>;
   emailOutbox: EmailOutboxRepository;
   processedPaymentEvents: ProcessedPaymentEventRepository;
   paymentRefunds: PaymentRefundRepository;

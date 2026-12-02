@@ -449,7 +449,22 @@ const REFUND_LIST_MAX_PAGES = 10;
 const ORGANIZATION_ENDPOINT_LIST_LIMIT = 100;
 const ORGANIZATION_ENDPOINT_LIST_MAX_PAGES = 100;
 const REFUND_LIST_INCOMPLETE = 'refund_list_incomplete';
+const REFUND_LIST_REQUEST_FAILED = 'Stripe could not list the refunds';
 const REFUND_REQUEST_OPTIONS = { timeout: REFUND_REQUEST_TIMEOUT_MS, maxNetworkRetries: REFUND_REQUEST_MAX_NETWORK_RETRIES } as const;
+const SAFE_REFUND_LOOKUP_CODES: ReadonlySet<string> = new Set([
+  'api_key_expired', 'lock_timeout', 'permission_denied', 'rate_limit', 'resource_missing',
+]);
+
+type RefundLookupDiagnostic = { errorClass: string; errorCode: string; message: string };
+
+const refundLookupDiagnostic = (cause: unknown, fallbackCode: AppError['code'], message: string): RefundLookupDiagnostic => {
+  if (!(cause instanceof Stripe.errors.StripeError)) return { errorClass: 'Error', errorCode: fallbackCode, message };
+  const { code, statusCode } = cause;
+  const errorCode = typeof code === 'string' && SAFE_REFUND_LOOKUP_CODES.has(code) ? code
+    : typeof statusCode === 'number' && Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599
+      ? `http_${String(statusCode)}` : fallbackCode;
+  return { errorClass: cause.type, errorCode, message };
+};
 
 const providerRefund = (raw: unknown): Result<ProviderRefund, AppError> => {
   const parsed = stripeRefundObjectSchema.safeParse(raw);
@@ -518,7 +533,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     filter: { payment_intent: string } | { charge: string },
     requestOptions: Stripe.RequestOptions,
     deadlineAt?: number,
-  ): Promise<Result<ProviderRefund[], AppError>> => {
+  ): Promise<Result<ProviderRefund[], AppError> & { diagnostic?: RefundLookupDiagnostic }> => {
     const refunds: ProviderRefund[] = [];
     const cursors = new Set<string>();
     let startingAfter: string | undefined;
@@ -534,7 +549,8 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
           ...(startingAfter === undefined ? {} : { starting_after: startingAfter }),
         }, requestOptions);
       } catch (cause) {
-        return err(stripeRefundFailure('Stripe could not list the refunds', cause));
+        const error = stripeRefundFailure(REFUND_LIST_REQUEST_FAILED, cause);
+        return { ...err(error), diagnostic: refundLookupDiagnostic(cause, error.code, REFUND_LIST_REQUEST_FAILED) };
       }
       if (!Array.isArray(page.data) || typeof page.has_more !== 'boolean') {
         return err(refundFailure('transient', 'Stripe returned a refund page in an unexpected shape'));
@@ -560,21 +576,29 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
   ): Promise<PaymentRefundCoverage> => {
     const coverage = refundCoverage({ refunded: charge.refunded ?? null, amount: charge.amount ?? null, amountRefunded: charge.amount_refunded ?? null });
     const { amountCents, amountRefundedCents } = coverage;
-    if (input.tenantId === null || input.mode !== 'live' || event.livemode !== true || !coverage.full ||
+    const { tenantId, mode, credentialSource } = input;
+    if (tenantId === null || mode !== 'live' || event.livemode !== true || !coverage.full ||
       charge.id.length === 0 || amountCents === null || !Number.isSafeInteger(amountCents) || amountCents <= 0 || amountRefundedCents !== amountCents) return coverage;
     if ((event.account !== undefined && (typeof event.account !== 'string' || event.account.length === 0)) ||
       (event.context !== undefined && (typeof event.context !== 'string' || event.context.length === 0))) return coverage;
+    const warn = ({ errorClass, errorCode, message }: RefundLookupDiagnostic): PaymentRefundCoverage => {
+      console.warn(`[stripe-refund-lookup] tenant=${tenantId} event=${event.id} charge=${charge.id} errorClass=${errorClass} errorCode=${errorCode} message=${message}`);
+      return coverage;
+    };
     try {
-      const client = await webhookClientFor(input.tenantId, input.mode, input.credentialSource);
-      if (!client.ok) return coverage;
+      const client = await webhookClientFor(tenantId, mode, credentialSource);
+      if (!client.ok) return warn({ errorClass: 'AppError', errorCode: client.error.code, message: 'Could not resolve Stripe webhook credentials' });
       const accountOptions = event.account !== undefined ? { stripeAccount: event.account }
         : event.context !== undefined ? { stripeContext: event.context } : {};
       const refunds = await listRefundPages(client.value, { charge: charge.id }, { ...REFUND_REQUEST_OPTIONS, ...accountOptions });
-      return refunds.ok && hasSuccessfulChargeRefunds(charge, refunds.value, amountCents)
+      if (!refunds.ok) return warn(refunds.diagnostic ?? {
+        errorClass: 'AppError', errorCode: refunds.error.code, message: 'Stripe returned an invalid or incomplete refund list',
+      });
+      return hasSuccessfulChargeRefunds(charge, refunds.value, amountCents)
         ? { ...coverage, allRefundsSucceeded: true }
         : coverage;
-    } catch {
-      return coverage;
+    } catch (cause) {
+      return warn(refundLookupDiagnostic(cause, 'internal', 'Unexpected error while confirming Stripe refund coverage'));
     }
   };
 
@@ -991,7 +1015,8 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     listRefunds: async (input) => {
       const client = await clientFor(input.tenantId, input.mode);
       if (!client.ok) return err(refundFailure('credentials_unavailable', client.error.message));
-      return listRefundPages(client.value, { payment_intent: input.paymentIntentId }, REFUND_REQUEST_OPTIONS, input.deadlineAt);
+      const refunds = await listRefundPages(client.value, { payment_intent: input.paymentIntentId }, REFUND_REQUEST_OPTIONS, input.deadlineAt);
+      return refunds.ok ? refunds : err(refunds.error);
     },
     verifyWebhookEvent: async (input): Promise<Result<PaymentWebhookEvent, AppError>> => {
       // constructEvent verifies the HMAC locally and never calls the API, so a

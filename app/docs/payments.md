@@ -1259,6 +1259,9 @@ or reconciled automatically outstanding for manual reconciliation.
 
 The switch uses the source value `organization` and the existing audit kinds.
 A switch record without a credential digest does not grant webhook grace.
+An older release lists every stored field of organization audit events,
+including the credential fingerprint, a digest of encrypted values that
+carries no key material.
 
 A release that has the organization webhook route but not this switch keeps
 delivering the events of inheriting workspaces. It is not equivalent, though:

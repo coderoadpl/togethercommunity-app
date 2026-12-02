@@ -60,6 +60,17 @@ const buildProbeApp = () => {
   app.get('/api/boom-query', () => {
     throw Object.assign(new Error(QUERY_FAILURE), { code: 'query_failed' });
   });
+  app.get('/api/boom-query-stack/:shape', (c) => {
+    const error = new Error(QUERY_FAILURE);
+    error.stack =
+      c.req.param('shape') === 'repeated'
+        ? `Error: ${QUERY_FAILURE}\n    at first\nError: ${QUERY_FAILURE}\n    at second`
+        : 'Error: custom stack\n    at first';
+    throw Object.assign(error, { code: 23505 });
+  });
+  app.get('/api/boom-numeric-message', () => {
+    throw Object.assign(new Error('placeholder'), { message: 42 });
+  });
   app.get('/api/query-answer', () => {
     recordAppError(validation(QUERY_FAILURE));
     return new Response(JSON.stringify(err(validation('Invalid input'))), { status: 400 });
@@ -153,6 +164,35 @@ describe('telemetryMiddleware', () => {
     expect(exception?.attributes?.['exception.message']).toBe(QUERY_FAILURE_WITHOUT_PARAMS);
     expect(String(exception?.attributes?.['exception.stacktrace'])).toContain(`Error: ${QUERY_FAILURE_WITHOUT_PARAMS}\n    at `);
     expect(JSON.stringify({ attributes: span.attributes, events: span.events, status: span.status })).not.toContain('example.test');
+  });
+
+  it.each([
+    {
+      shape: 'repeated',
+      stacktrace: `Error: ${QUERY_FAILURE_WITHOUT_PARAMS}\n    at first\nError: ${QUERY_FAILURE_WITHOUT_PARAMS}\n    at second`,
+    },
+    { shape: 'custom', stacktrace: undefined },
+  ])('records a query failure with a $shape stack without its parameters', async ({ shape, stacktrace }) => {
+    const response = await buildProbeApp().request(`/api/boom-query-stack/${shape}`);
+    expect(response.status).toBe(500);
+
+    const span = await soleSpan();
+    const exception = span.events.find((event) => event.name === 'exception');
+    expect(exception?.attributes?.['exception.type']).toBe('23505');
+    expect(exception?.attributes?.['exception.message']).toBe(QUERY_FAILURE_WITHOUT_PARAMS);
+    expect(exception?.attributes?.['exception.stacktrace']).toBe(stacktrace);
+    expect(JSON.stringify({ attributes: span.attributes, events: span.events, status: span.status })).not.toContain('example.test');
+  });
+
+  it('records a thrown error whose message is not a string as it is', async () => {
+    const response = await buildProbeApp().request('/api/boom-numeric-message');
+    expect(response.status).toBe(500);
+
+    const span = await soleSpan();
+    const exceptions = span.events.filter((event) => event.name === 'exception');
+    expect(exceptions).toHaveLength(1);
+    expect(exceptions[0]?.attributes?.['exception.type']).toBe('Error');
+    expect(exceptions[0]?.attributes?.['exception.message']).toBe(42);
   });
 
   it('records a returned error status without its query parameters', async () => {

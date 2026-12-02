@@ -37,18 +37,18 @@ export const recordAppError = (error: AppError): void => {
   span.setStatus({ code: SpanStatusCode.ERROR, message: safeLogMessage(error.message) });
 };
 
-const exceptionCode = (error: Error): string | number | undefined =>
-  'code' in error && (typeof error.code === 'string' || typeof error.code === 'number') ? error.code : undefined;
+const exceptionCode = (error: Error): string | undefined =>
+  'code' in error && error.code ? String(error.code) : undefined;
 
 const traceSafeException = (error: Error): Exception => {
+  if (typeof error.message !== 'string') return error;
   const message = safeLogMessage(error.message);
   if (message === error.message) return error;
   const code = exceptionCode(error);
-  const start = error.stack?.indexOf(error.message) ?? -1;
   const stack =
-    error.stack === undefined || start < 0
-      ? undefined
-      : `${error.stack.slice(0, start)}${message}${error.stack.slice(start + error.message.length)}`;
+    typeof error.stack === 'string' && error.stack.includes(error.message)
+      ? error.stack.split(error.message).join(message)
+      : undefined;
   return {
     name: error.name,
     message,

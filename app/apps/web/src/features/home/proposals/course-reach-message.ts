@@ -1,4 +1,12 @@
-import type { CourseReachLabel, CourseRenameSentence, CourseReviewSentence, CourseSalesAddress, CourseStructureChapterLesson, LessonFlagsSentence } from '#core/domain/index.js';
+import {
+  visibleUntrustedText,
+  type CourseReachLabel,
+  type CourseRenameSentence,
+  type CourseReviewSentence,
+  type CourseSalesAddress,
+  type CourseStructureChapterLesson,
+  type LessonFlagsSentence,
+} from '#core/domain/index.js';
 
 import type { Messages } from '../../../i18n/index.js';
 import type { CourseReachAddressParams } from '../../../i18n/messages.js';
@@ -32,6 +40,12 @@ export const chapterLessonMessage = (t: Translations, lesson: CourseStructureCha
     ? { sentence: (name) => t.accessName({ name }), value: lesson.name }
     : { sentence: (name) => t.courseStructureChapterLessonInStep({ name, step }), value: lesson.name };
 };
+
+const visibleLabel = ({ id, title }: CourseReachLabel): CourseReachLabel =>
+  ({ id: visibleUntrustedText(id), title: title === null ? null : visibleUntrustedText(title) });
+
+export const visibleLessonFlagsSentence = (sentence: LessonFlagsSentence): LessonFlagsSentence =>
+  'courses' in sentence ? { ...sentence, courses: sentence.courses.map(visibleLabel) } : sentence;
 
 const text = (value: string): CourseReachPart => ({ kind: 'text', value });
 

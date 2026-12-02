@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { CourseReachLabel, CourseRenameSentence, CourseReviewSentence, CourseSalesAddress, CourseStructureSentence, LessonContentSentence, LessonFlagsSentence } from '#core/domain/index.js';
 
 import { courseReachSentenceText, courseRenameSentenceText, courseStructureSentenceText, lessonContentSentenceText, lessonFlagsSentenceText } from '../apps/cli/src/change-proposal-output.js';
-import { courseReachMessageText } from '../apps/web/src/features/home/proposals/course-reach-message.js';
+import { courseReachMessageText, visibleLessonFlagsSentence } from '../apps/web/src/features/home/proposals/course-reach-message.js';
 import { lessonContentSentenceText as lessonContentMessageText } from '../apps/web/src/features/home/proposals/lesson-content-message.js';
 import { en } from '../apps/web/src/i18n/en.js';
 
@@ -22,6 +22,8 @@ type ReviewSentence = CourseReviewSentence | CourseRenameSentence;
 type SentenceFixtures = { [Kind in ReviewSentence['kind']]: ReadonlyArray<Extract<ReviewSentence, { kind: Kind }>> };
 
 const ESCAPED = 'Clay[U+000A][U+202E]';
+
+const HIDDEN = 'Clay\u000a\u202e';
 
 const FIXTURES: SentenceFixtures = {
   renamed: [
@@ -152,11 +154,12 @@ const FLAGS_FIXTURES: FlagsFixtures = {
   'preview-public-courses': [
     { kind: 'preview-public-courses', courses: [label('course-1', 'Pottery')] },
     { kind: 'preview-public-courses', courses: [label('course-1', 'Pottery'), label('course-2', null)] },
-    { kind: 'preview-public-courses', courses: [label('course-1', ESCAPED)] },
+    { kind: 'preview-public-courses', courses: [label('course-1', HIDDEN)] },
   ],
   'preview-archived-courses': [
     { kind: 'preview-archived-courses', courses: [label('course-1', 'Pottery')] },
     { kind: 'preview-archived-courses', courses: [label('course-1', null), label('course-2', 'Glazing')] },
+    { kind: 'preview-archived-courses', courses: [label(`course-${HIDDEN}`, null)] },
   ],
   'preview-on-stale-check': [{ kind: 'preview-on-stale-check' }],
   'preview-off': [{ kind: 'preview-off' }],
@@ -166,7 +169,10 @@ const FLAGS_FIXTURES: FlagsFixtures = {
 
 describe('the owner CLI lesson duration and free preview lesson sentences', () => {
   it.each(Object.values(FLAGS_FIXTURES).flat())('say in English what the panel formatter says for %j', (sentence) => {
-    expect(lessonFlagsSentenceText(sentence)).toBe(straightQuotes(courseReachMessageText(en.changeProposals, sentence)));
+    const shown = visibleLessonFlagsSentence(sentence);
+    expect(lessonFlagsSentenceText(shown)).toBe(straightQuotes(courseReachMessageText(en.changeProposals, shown)));
+    expect(courseReachMessageText(en.changeProposals, shown)).not.toMatch(/[\u000a\u202e]/u);
+    expect(lessonFlagsSentenceText(sentence)).not.toMatch(/[\u000a\u202e]/u);
   });
 });
 

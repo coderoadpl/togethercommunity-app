@@ -26,7 +26,7 @@ import {
 import { useTranslations, type Messages } from '../../../i18n/index.js';
 import { Eyebrow, FinePrint, WrapAnywhereText } from '../../../theme.js';
 import { FieldDiffList, FieldDiffRow, FieldDiffText } from '../FieldDiff.js';
-import { chapterLessonMessage, COURSE_REACH_NAME_SEPARATOR, courseReachMessage, courseReachNameMessage, type CourseSentence } from './course-reach-message.js';
+import { chapterLessonMessage, COURSE_REACH_NAME_SEPARATOR, courseReachMessage, courseReachNameMessage, visibleLessonFlagsSentence, type CourseSentence } from './course-reach-message.js';
 import { Isolated, Sentence } from './proposal-text.js';
 
 type CourseFacts = Pick<ChangeProposalOwnerView, 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'operation' | 'targetCourse'>>;
@@ -181,10 +181,11 @@ export const lessonFlagsSentencesOf = (
 ): LessonFlagsSentence[] | null => {
   const { operation, target } = proposal;
   if (operation === undefined || target === undefined || !changeProposalApplicable({ operation, target })) return null;
-  return lessonFlagsSentences(
+  const sentences = lessonFlagsSentences(
     { operation, target, input: proposal.input, effect: proposal.effect },
     { courses: proposal.accessLabels?.courses ?? [] },
   );
+  return sentences === null ? null : sentences.map(visibleLessonFlagsSentence);
 };
 
 const ReachName = ({ label }: { label: CourseReachLabel }) => {

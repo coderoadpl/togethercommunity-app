@@ -45,6 +45,22 @@ const PREVIEW_ON: LessonFlagsSentence[] = [
   { kind: 'no-grants-change' },
 ];
 
+const HIDDEN_ID = 'course-‮yrettop\u000a';
+
+const withPlacingCourse = (id: string, title: string | null): ChangeProposalOwnerView => {
+  const placing = [{ id, publiclyVisible: true, archived: false }];
+  return {
+    ...lessonPreviewOnProposal,
+    effect: { isPreview: { before: false, after: true }, placingCourses: { before: placing, after: placing } },
+    accessLabels: { courses: title === null ? [] : [{ id, title }], modules: [], lessons: [] },
+  };
+};
+
+const HIDDEN_NAMES = [
+  ['a course title', withPlacingCourse('course-studio-pottery', 'Studio\u000a‮yrettop'), en.changeProposals.accessName({ name: 'Studio[U+000A][U+202E]yrettop' })],
+  ['the id of a course whose title is gone', withPlacingCourse(HIDDEN_ID, null), en.changeProposals.accessGone({ id: 'course-[U+202E]yrettop[U+000A]' })],
+] as const;
+
 const expected = (t: Words, sentences: readonly LessonFlagsSentence[]): Array<[string, string]> =>
   sentences.map((sentence) => [sentence.kind, normalized(courseReachMessageText(t, sentence))]);
 
@@ -88,6 +104,19 @@ describe('the lesson duration and free preview lesson review on the card', () =>
     renderCard({ ...lessonPreviewOnProposal, accessLabels: { courses: [], modules: [], lessons: [] } });
     expect(normalized(screen.getByTestId('proposal-course-reach-preview-public-courses').textContent))
       .toBe(normalized(en.changeProposals.lessonFlagsPreviewPublicCourses({ names: en.changeProposals.accessGone({ id: 'course-studio-pottery' }), count: 1 })));
+  });
+
+  it.each(HIDDEN_NAMES)('shows the hidden characters of %s as visible text on the card and in the confirmation', (_label, proposal, shown) => {
+    const t = en.changeProposals;
+    const sentence = t.lessonFlagsPreviewPublicCourses({ names: shown, count: 1 });
+    const { unmount } = renderCard(proposal);
+    const card = screen.getByTestId('proposal-course-reach-preview-public-courses').textContent ?? '';
+    expect(card).toBe(sentence);
+    unmount();
+    renderWithProviders(<LanguageProvider><ApprovalSummary proposal={proposal} /></LanguageProvider>);
+    const confirmation = screen.getByTestId('proposal-approve-course-reach-preview-public-courses').textContent ?? '';
+    expect(confirmation).toBe(sentence);
+    for (const text of [card, confirmation]) expect(text).not.toMatch(/[\u000a‮]/u);
   });
 
   it.each(LANGUAGES)('states a preview turned off with its stale rule (%s)', (language, t) => {

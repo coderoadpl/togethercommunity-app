@@ -523,7 +523,7 @@ import {
   SSE_HEADERS,
   SSE_LIFETIME_MS,
 } from './notifications-sse.js';
-import { respond } from './respond.js';
+import { plainInternalError, respond } from './respond.js';
 import { secretEquals } from './secret-equals.js';
 import {
   assertSelfAuthenticatingRouteManifest,
@@ -3610,7 +3610,9 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     if (!parsed.success) {
       return respond(err(validation('Invalid support message', parsed.error.flatten())));
     }
-    return respond(await sendSupportMessage(ctxOf(c), parsed.data, deps));
+    const ctx = ctxOf(c);
+    const sent = await sendSupportMessage(ctx, parsed.data, deps);
+    return respond(sent.ok ? sent : err(plainInternalError(sent.error, (cause) => deps.logger.error(`[support-message] tenant=${ctx.identity.tenantId ?? 'none'} error=internal:${cause}`))));
   });
 
   if (deps.platformReset !== undefined) {

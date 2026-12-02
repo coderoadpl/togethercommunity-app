@@ -1,5 +1,5 @@
 import { HTTP_STATUS_BY_ERROR_CODE, toEnvelope } from '#core/contract/index.js';
-import type { AppError, Result } from '#core/domain/index.js';
+import { internal, type AppError, type Result } from '#core/domain/index.js';
 
 import { recordAppError } from './telemetry.js';
 
@@ -26,6 +26,12 @@ export const respond = <T>(
       : HTTP_STATUS_BY_ERROR_CODE[envelope.error.code],
     headers,
   });
+};
+
+export const plainInternalError = (error: AppError, logCause: (message: string) => void): AppError => {
+  if (error.code !== 'internal') return error;
+  logCause(error.message);
+  return internal();
 };
 
 export const retryAfterHeaders = (error: AppError): HeadersInit => {

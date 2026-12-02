@@ -9,7 +9,7 @@ import type { AppDeps } from './composition.js';
 import type { AppVars } from './app-vars.js';
 import { ctxOf } from './ctx-of.js';
 import { readJson } from './read-json.js';
-import { respond, retryAfterHeaders } from './respond.js';
+import { plainInternalError, respond, retryAfterHeaders } from './respond.js';
 import { trustedClientIp } from './auth-network.js';
 import { isMarketingSignupSubmissionPath } from './body-limits.js';
 import { languageFromRequest, renderSignupFormPage, renderSignupUnavailablePage, type SignupFormError } from './public-marketing-pages.js';
@@ -164,7 +164,10 @@ export const registerPublicMarketingSignupRoutes = (app: Hono<AppVars>, deps: Ap
       confirmationBaseUrl: `${await authLinkBaseUrl(resolved, deps)}/marketing/confirm`,
     }, deps.marketingSignup);
     await new Promise((resolve) => setTimeout(resolve, Math.max(0, 500 - (performance.now() - started))));
-    if (!result.ok) return formPost ? rejectedFormPage(c, workspace.value, slug, result.error, fields.data) : respond(result);
+    if (!result.ok) {
+      const error = plainInternalError(result.error, (cause) => deps.logger.error(`[signup] tenant=${form.tenantId} form=${form.slug} error=internal:${cause}`));
+      return formPost ? rejectedFormPage(c, workspace.value, slug, error, fields.data) : respond(err(error));
+    }
     if (json) return c.json({ status: result.value.status }, 200, { 'cache-control': 'no-store' });
     return c.redirect(result.value.form.redirectUrl ?? `${formPath(form.slug)}/thanks?lang=${language}`, 303);
   });

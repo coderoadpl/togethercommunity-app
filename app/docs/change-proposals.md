@@ -4187,15 +4187,19 @@ cannot show it as written`, naming the first such character; a longer text
 answers `400` with `at most 5,000 characters`. A body that names any other
 field beside the description, `name`, `publiclyVisible`, `salesUrl`, an image
 or a field the route does not know, answers `400` with `Send the description
-as its own item` on each of those fields, before any of their values is read,
-and an empty body answers `400` with `A course update names at least one of
-name, publiclyVisible, salesUrl and description`. The rename route
+as its own item` on each of those fields, or as a form error for a field
+named after a member every JavaScript object inherits, such as `constructor`,
+before any of their values is read, and an empty JSON object (`{}`) answers `400` with `A course update names at
+least one of name, publiclyVisible, salesUrl and description`. The rename route
 `POST /api/m2m/shop/courses/:id` takes no description. The id names a live course: a
 [reference](#references) answers `400` on its own, as for every proposal
 outside a group, and in an item of a group with `"id" cannot hold a proposal
 reference: a course description change names a live course by its id; propose
 the description of a course an item of this group creates once that group is
-approved`. An id outside the catalogue id rules answers `400`, and an id that
+approved`. The description text is checked as every text of an input is
+([References](#references)): outside a group a description that starts with
+`$proposal:` answers `400`, and in an item of a group one that starts with
+`$proposal` answers `400`. An id outside the catalogue id rules answers `400`, and an id that
 names no course of the workspace, one of another workspace included, answers
 `404` "Course not found". A description equal to the stored one, the empty
 text for a course without a description included, answers `400` "Invalid

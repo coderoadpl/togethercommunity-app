@@ -109,3 +109,18 @@ it('keeps a request without a client reference free of the field on the snapshot
   expect(persisted.detail).not.toHaveProperty('clientReference');
   expect(persisted.list.orders[0]).not.toHaveProperty('clientReference');
 });
+
+it('only attaches a checkout snapshot once, with idempotent retries for the same session', async () => {
+  const repository = createCheckoutSnapshotRepository(database.db);
+  const sessionId = 'cs_live_fixture';
+  const snapshotId = 'snapshot-attach';
+  await expect(repository.attachProviderSession(legacyTenant.id, snapshotId, sessionId)).rejects.toThrow('could not be attached');
+  const paid = await payPoster(posterRequest);
+  expect(paid.snapshot).not.toBeNull();
+  if (paid.snapshot === null) throw new Error('Missing checkout snapshot fixture');
+  await repository.create(legacyTenant.id, { ...paid.snapshot, id: snapshotId, providerSessionId: null });
+  await expect(repository.attachProviderSession(legacyTenant.id, snapshotId, sessionId)).resolves.toBeUndefined();
+  await expect(repository.attachProviderSession(legacyTenant.id, snapshotId, sessionId)).resolves.toBeUndefined();
+  await expect(repository.attachProviderSession(legacyTenant.id, snapshotId, 'cs_live_other')).rejects.toThrow('could not be attached');
+  expect(await repository.findByProviderSession(legacyTenant.id, sessionId)).toMatchObject({ id: snapshotId });
+});

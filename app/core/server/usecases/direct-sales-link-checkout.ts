@@ -59,7 +59,7 @@ export const createDirectSalesLinkCheckout = async (
     termsAcceptanceMessage: (legal: { termsUrl: string; privacyUrl: string }, language: 'en' | 'pl') => string;
     couponDisclosureMessage: (breakdown: CouponCheckoutBreakdown, language: 'en' | 'pl') => string;
   },
-  deps: CheckoutDeps & { logger: { warn(message: string): void } },
+  deps: CheckoutDeps & { logger: { warn(message: string): void; error(message: string): void } },
 ) => {
   const link = await deps.salesLinks?.findBySlug(tenant.id, input.slug);
   const productId = link?.productIds[0];
@@ -161,7 +161,15 @@ export const createDirectSalesLinkCheckout = async (
     await checkoutSnapshots.attachProviderSession(tenant.id, checkoutSnapshotId, created.value.sessionId);
   } catch (cause) {
     await cleanUpFailedCheckout([
-      () => deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId: created.value.sessionId, mode }),
+      async () => {
+        const sessionId = created.value.sessionId;
+        try {
+          const expired = await deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId, mode });
+          if (!expired.ok) deps.logger.error(`[direct-checkout] Could not expire session=${sessionId} error=${expired.error.code}`);
+        } catch {
+          deps.logger.error(`[direct-checkout] Could not expire session=${sessionId}`);
+        }
+      },
       () => releaseCheckoutStock(tenant.id, hold.value, 'checkout_failed', deps),
     ], deps.logger);
     throw cause;

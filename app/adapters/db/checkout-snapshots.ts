@@ -18,10 +18,16 @@ export const createCheckoutSnapshotRepository = (db: Db): CheckoutSnapshotReposi
     await db.insert(checkoutSnapshots).values({ ...snapshot, tenantId });
   },
   attachProviderSession: async (tenantId, id, providerSessionId) => {
-    await db.update(checkoutSnapshots).set({ providerSessionId }).where(and(
+    const [updated] = await db.update(checkoutSnapshots).set({ providerSessionId }).where(and(
       eq(checkoutSnapshots.tenantId, tenantId), eq(checkoutSnapshots.id, id),
       isNull(checkoutSnapshots.providerSessionId),
+    )).returning({ id: checkoutSnapshots.id });
+    if (updated !== undefined) return;
+    const [existing] = await db.select({ id: checkoutSnapshots.id }).from(checkoutSnapshots).where(and(
+      eq(checkoutSnapshots.tenantId, tenantId), eq(checkoutSnapshots.id, id),
+      eq(checkoutSnapshots.providerSessionId, providerSessionId),
     ));
+    if (existing === undefined) throw new Error('Checkout snapshot could not be attached to the provider session');
   },
   findById: async (tenantId, id) => findOne(db, eq(checkoutSnapshots.tenantId, tenantId), eq(checkoutSnapshots.id, id)),
   findByProviderSession: async (tenantId, providerSessionId) =>

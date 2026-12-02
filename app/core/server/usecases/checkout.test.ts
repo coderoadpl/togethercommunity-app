@@ -852,14 +852,17 @@ it('requires the Together fallback when any bundle product has purchase consents
   expect(h.calls).toHaveLength(0);
 });
 
-it('expires a direct session when its durable correlation cannot be stored', async () => {
+it('logs a failed direct session expiry without replacing the snapshot attach error', async () => {
   const h = await directCheckout();
-  const expire = vi.fn(h.deps.payment.expireCheckoutSession);
+  const error = vi.fn();
+  h.deps.logger = { ...h.deps.logger, error };
+  const expire = vi.fn(async () => err(validation('Provider diagnostic')));
   h.deps.payment.expireCheckoutSession = expire;
   if (h.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
   h.deps.checkoutSnapshots.attachProviderSession = async () => { throw new Error('Storage unavailable'); };
   await expect(h.start()).rejects.toThrow('Storage unavailable');
   expect(expire).toHaveBeenCalledWith({ tenantId: tenant.id, sessionId: 'bundle-session', mode: 'live' });
+  expect(error).toHaveBeenCalledExactlyOnceWith('[direct-checkout] Could not expire session=bundle-session error=validation');
 });
 
 it('applies tenant checkout appearance to existing single-product and subscription sessions', async () => {

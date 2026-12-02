@@ -290,7 +290,7 @@ can add to it, read it or withdraw it; for any other key the group answers
 `404`. A direct-mode key's writes that its scopes allow ignore the header and
 stay live; the nine [course write routes](#course-write-routes) refuse a
 direct-mode key whatever the header. The coupon create and archive routes
-refuse a direct-mode key whatever the header too. It answers `409` to an authorised
+refuse a direct-mode key whatever the header too. They answer `409` to an authorised
 coupon proposal with a valid input and a well-formed group header; a malformed
 header or input answers `400` first.
 
@@ -768,9 +768,9 @@ its one JSON envelope.
   and parses their scopes with a closed list, so it fails on such a key: its
   key authentication, the workspace's key list and revocation fail on that
   row;
-- `6befddc8` and the later releases that predate `a4a2e295`, the release
-  before the course shells, do not know `shop:courses:read`; they read a scope they do
-  not know, keep it as stored and grant nothing for it;
+- `6befddc8` and the later releases that predate `a4a2e295` do not know
+  `shop:courses:read`; they read a scope they do not know, keep it as stored
+  and grant nothing for it;
 - `a4a2e295` and the later releases, this one included, grant
   `course:catalog:read` for `shop:courses:read`.
 
@@ -780,8 +780,8 @@ with `shop:courses:read` exists, no release before `6befddc8`, such as a
 production release deployed before the promotion that carries `6befddc8`, may
 be a rollback target. This release adds `shop:courses:write`, which meets the
 same ranges: a release from `0159` on that predates `6befddc8` fails on a key
-that holds it, releases from `6befddc8` up to `a4a2e295` keep it as stored and
-grant nothing for it, and this release grants `proposal:submit:courses` for it
+that holds it, releases from `6befddc8` that predate course proposals keep it as
+stored and grant nothing for it, and this release grants `proposal:submit:courses` for it
 on a propose-mode key. Once a key with `shop:courses:write` exists, no release
 before `6befddc8` may be a rollback target either. See [Rollback](#rollback).
 
@@ -2686,7 +2686,7 @@ know](change-proposals.md#rolling-back). Every release from `6befddc8` on, the
 release before this one included, reads them this way.
 
 A retreat from the coupon proposals to `1bcd3dfd`, the release before them,
-needs no data step. Migration `0184_shop_coupons_scopes` is not rolled back:
+needs no data step. Migration `0185_shop_coupons_scopes` is not rolled back:
 the checks it widens and adds stay, so `1bcd3dfd` reports
 `schemaFingerprintMatch: false`; the health monitor reports the mismatch, and
 paging follows its existing alert policy. The migration takes an `ACCESS EXCLUSIVE` lock on
@@ -2713,9 +2713,9 @@ approval use-case around that outcome step, the proposal list and the owner
 view of that build are not copied, and the repository statements behind the
 revocation are not run ([Rolling back](change-proposals.md#rolling-back) lists
 what the test copies and the query that counts the pending coupon
-proposals). The files the copies come from are unchanged in `9f024b28`, which
-holds `1bcd3dfd` merged with later changes of `staging` and of the lesson and
-module renames, except for the [purchase-smoke purpose](#purchase-smoke-purpose)
+proposals). The files the copies come from are unchanged in `405fc9d78`,
+the merged course renames base, except for the
+[purchase-smoke purpose](#purchase-smoke-purpose)
 in the key schemas, the public key projection and key creation, which the
 copies leave out; it adds no scope, maps no scope to other capabilities, and
 leaves the stored scope schema and the key revocation as they were.
@@ -2743,9 +2743,9 @@ link and the ports module gaining the ports of the
 [purchase-smoke purpose](#purchase-smoke-purpose), send ownership and the
 erased-address backfill, which the copies leave out.
 
-A retreat from the lesson and module proposals to `bdb6f525`, the release
-before them, needs no data step. Migration `0183_change_proposal_structure_targets`, which lets the
-target kind check allow `lesson` and `module`, is not rolled back. In
+For the lesson and module proposals, a retreat to build `bdb6f525` needs
+no data step. Migration `0184_change_proposal_structure_targets`, which
+lets the target kind check allow `lesson` and `module`, is not rolled back. In
 `bdb6f525` `shop:courses:write` carries the same capabilities as in this
 release, and that build has no lesson or module write route. It does not know
 `lesson.create` and `module.create`: it reads such rows with their stored
@@ -2777,10 +2777,11 @@ step and group approval, over proposals this release stored
 ([Rolling back](change-proposals.md#rolling-back) lists what it copies and
 the query that counts the pending reach proposals).
 
-A retreat from the course shells to `a4a2e295`, the release before them, which holds
-the readers of [Unknown scopes](#unknown-scopes), the sender proposal, the
-atomic course writes and the course structure reads, needs no data step. Migration
-`0182_shop_courses_write_scope` replaces the check
+For the course proposal changes, a retreat to build `a4a2e295`
+needs no data step. That build holds the readers of
+[Unknown scopes](#unknown-scopes), the sender proposal, the atomic course
+writes and the course structure reads. Migration
+`0183_shop_courses_write_scope` replaces the check
 `shop_management_keys_scopes_check` with one whose list also holds
 `shop:courses:write`, adds `shop_management_keys_direct_courses_write_check`
 (a direct-mode row may not hold that scope), replaces

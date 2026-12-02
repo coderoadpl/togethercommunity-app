@@ -135,7 +135,7 @@ const harness = (options: {
     },
     claimBatch: async () => ok([]),
     markSent: async () => ok(undefined),
-    markFailed: async () => ok(undefined),
+    markFailed: async () => ok({ redacted: false }),
   };
 
   const devMagicLinks: DevMagicLinkReader = {

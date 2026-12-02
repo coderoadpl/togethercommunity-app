@@ -68,16 +68,15 @@ const readEmailLink = async (
     assert(response.ok, `Dev email sink failed (HTTP ${response.status})`);
     const envelope = envelopeSchema(devEmailOutputSchema).parse(await response.json());
     assert(envelope.ok, 'Dev email sink returned an error');
-    const candidate = envelope.data.email?.text.match(/https?:\/\/\S+/)?.[0];
+    const links = envelope.data.email?.text.match(/https?:\/\/\S+/g) ?? [];
+    const candidate = links.find((link) => new URL(link).pathname === path);
     if (candidate !== undefined) {
-      const url = new URL(candidate);
-      assert(origins.includes(url.origin), 'Email link used an unexpected origin');
-      assert(url.pathname === path, `Email did not contain the expected ${path} link`);
+      assert(origins.includes(new URL(candidate).origin), 'Email link used an unexpected origin');
       return candidate;
     }
     await delay(100);
   }
-  throw new Error(`Email for ${email} did not reach the dev sink`);
+  throw new Error(`Email for ${email} with a ${path} link did not reach the dev sink`);
 };
 
 const currentTotp = async (secret: string): Promise<string> => {

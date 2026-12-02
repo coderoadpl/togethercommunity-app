@@ -513,6 +513,21 @@ The audit allowlist contains these reviewed advisories:
   `drizzle-kit` resolves esbuild 0.25 only from 1.0, which in turn requires
   `drizzle-orm` 1.0 while `better-auth` still declares a `drizzle-orm` 0.45
   peer, so revisit when `better-auth` supports `drizzle-orm` 1.0.
+- `GHSA-ghv9-86vm-4v8m` (cross-spawn, critical): on Windows, spawning a batch
+  file passes arguments through `cmd.exe` without complete escaping, so an
+  argument an attacker controls can inject a command. In the production
+  dependency set cross-spawn 7.0.6 is reached only through
+  `@vercel/functions` → `@vercel/oidc` → `@vercel/cli-exec` → `execa`; eslint,
+  a development dependency, reaches the same package. No Together code spawns
+  a process through cross-spawn or execa, and the only importer of
+  `@vercel/functions`, `apps/server/src/entry.vercel.ts`, takes `getDeadline`
+  and `waitUntil` from the package root, which never loads `@vercel/oidc`
+  (only the `@vercel/functions/oidc` subpath does). The flaw also needs
+  Windows: every CI job runs on Ubuntu except the macOS visual job, and the
+  container image builds on Debian. Remove this entry in the pull request
+  that bumps cross-spawn to a patched 7.x release, once that release satisfies
+  the `minimumReleaseAge` of `app/pnpm-workspace.yaml` and its package diff
+  has been read.
 - `GHSA-mrhx-c7xc-m3w5` (zod, high): parsing a very large array against an
   array schema without a length constraint accumulates one validation issue per
   failing element with no cap, so an attacker can drive the process out of
@@ -597,6 +612,43 @@ holds an `organization:*` capability.
   `tenant_api_keys` was created by a direct owner of the workspace. After
   removing or demoting an organization member, a direct owner of each linked
   workspace should review those settings.
+
+## Organization Stripe credentials
+
+The organization's Stripe configuration routes require a member's session;
+application, tenant and shop management keys do not authorize them. The
+`organization:secret:write` capability grants configuration and removal only
+to organization owners. `organization:secret:read` grants masked status to
+owners and admins. Suspension blocks writes without blocking reads. Each
+write takes the lock of its organization and mode, then locks the organization
+and rechecks the actor's owner membership and the organization's status inside
+its database transaction.
+
+Keys use the existing organization secret keys and encryption envelope.
+Endpoint signing secrets use that envelope in a separate table, with one
+organization-and-mode slot and an expiring previous-secret envelope.
+Configuration returns the mode, masked key preview, endpoint presence, API
+version and timestamp; status returns the same fields for both modes.
+Neither a signing secret nor an endpoint id is part of the wire view, logs or
+audit. `stripe.credential_configured` records the mode, masked preview and
+rotation flag; removal uses the existing `secret.deleted` kind.
+
+Rotation requires a same-account proof while any linked workspace inherits
+the mode, and the transaction checks both the endpoint snapshot and inheritance
+again. Removal is refused for an inherited mode. These operations do not write
+workspace secrets, select a source, or change workspace webhook verification.
+The organization webhook is authorized by its signing secret, not a session or
+application key. Signature verification precedes workspace resolution and any
+provider lookup. All signed workspace ids must agree and identify a linked
+workspace inheriting the selected mode. With no workspace metadata, stored
+ownership is restricted to this organization's inheriting workspaces and must
+identify exactly one. An unresolved event is acknowledged without workspace
+writes. The current secret and the unexpired previous secret are accepted;
+live and test slots remain separate. Resolved events retain the existing
+workspace ownership and duplicate checks. Invoice lookups use the explicit
+organization key, while the workspace webhook retains its own key and secret.
+See [payments](payments.md#organization-stripe-configuration) for configuration,
+readiness and the rollback boundary.
 
 ## Tenant API keys
 
@@ -1243,7 +1295,7 @@ scopes on every shop key.
   four ranges of releases: one that predates 0159 has no shop keys and reads
   none; one from 0159 on that predates `6befddc8` reads key scopes with a
   closed list and fails on the key; `6befddc8` and the later releases that
-  predate `a4a2e295`, the release before the course shells, read a scope they do not
+  predate `a4a2e295` read a scope they do not
   know and do not know `shop:courses:read`, so it grants nothing there;
   `a4a2e295` and the later releases grant `course:catalog:read` for it.
   `a4a2e295` keeps
@@ -1254,9 +1306,9 @@ scopes on every shop key.
   before the proposals of who can see a course, refuses their inputs of
   `course.update` by its strict schema and does not know `course.archive` and
   `course.restore`, so it applies none of them
-  ([Rolling back](change-proposals.md#rolling-back)). `bdb6f525`, the
-  release before the lesson and module proposals, does not know
-  `lesson.create` and `module.create`; its approval, as read from its code,
+  ([Rolling back](change-proposals.md#rolling-back)). Build `bdb6f525`, which
+  predates the lesson and module proposals, does not know `lesson.create`
+  and `module.create`; its approval, as read from its code,
   applies no item of a group that holds one. Such rows keep their stored
   status there, and a pending single proposal or an open group holding one
   can still be rejected by the owner or withdrawn by its key. `1bcd3dfd`, the

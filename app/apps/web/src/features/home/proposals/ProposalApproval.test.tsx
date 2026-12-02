@@ -738,6 +738,9 @@ describe('the approval confirmation of what a product grants', () => {
     expect(dialogText(<GroupAccessSentences items={items} references={groupReferences([])} />)).toBe(
       `${t.approveGroupProductSetAccessRefused({ target: 'Mug' })} ${t.approveProductSetAccess({ target: 'Mug', access: 'the whole course “Deep course”' })}`,
     );
+    expect(dialogText(<GroupAccessSentences items={items} references={groupReferences([])} conditional />)).toBe(
+      `${t.approveGroupProductSetAccessRefused({ target: 'Mug' })} ${t.approveProposedAccess({ target: 'Mug', access: 'the whole course “Deep course”' })}`,
+    );
     expect(t.approveGroupProductSetAccessRefused({ target: 'Mug' })).toMatch(/would apply none of the changes; only if every change of the group passes its checks when you approve/u);
     expect(pl.changeProposals.approveGroupProductSetAccessRefused({ target: 'TARGET' })).toContain('„TARGET”');
     expect(pl.changeProposals.approveGroupProductSetAccessRefused({ target: 'TARGET' }))

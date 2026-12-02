@@ -220,13 +220,12 @@ export const AccessApprovalText = ({
       ]}
     />
   );
-  if (conditional) {
-    if (newProduct || refused) return list;
-    const effect = unchanged ? t.approveGroupAccessUnchanged
-      : items.length === 0 ? t.approveGroupAccessRemoval : t.approveGroupAccessReplacement;
-    return <>{list}{' '}{effect}</>;
+  if (refused) {
+    const warning = group ? t.approveGroupProductSetAccessRefused : t.approveProductSetAccessRefused;
+    return <><Isolated sentence={(slot) => warning({ target: slot })} value={target} />{' '}{list}</>;
   }
-  if (!refused) return list;
-  const warning = group ? t.approveGroupProductSetAccessRefused : t.approveProductSetAccessRefused;
-  return <><Isolated sentence={(slot) => warning({ target: slot })} value={target} />{' '}{list}</>;
+  if (!conditional || newProduct) return list;
+  const effect = unchanged ? t.approveGroupAccessUnchanged
+    : items.length === 0 ? t.approveGroupAccessRemoval : t.approveGroupAccessReplacement;
+  return <>{list}{' '}{effect}</>;
 };

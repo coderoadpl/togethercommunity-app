@@ -315,8 +315,11 @@ and the request evidence. Regular checkout captures the selection first. For a
 paid checkout, it records the payment mode immediately before its first Stripe
 operation: coupon promotion setup for a paid coupon checkout, or session
 creation after the stock hold otherwise. For a paid coupon checkout, the stock
-hold precedes session creation. Direct sales-link checkout also records the mode
-before its first Stripe operation. A refusal before the first Stripe operation
+hold precedes session creation. If stock cannot be held after Stripe sets up
+the promotion, the coupon keeps the provider coupon and promotion code IDs;
+these count against a fresh payment source switch even without a session.
+Direct sales-link checkout also records the mode before its first Stripe
+operation. A refusal before the first Stripe operation
 does not mark a pending provider snapshot. Free checkouts do not mark one.
 
 The webhook refuses a paid session without
@@ -766,8 +769,10 @@ Stripe retries a delivery automatically for up to three days, so no
 automatic retry of an older event was still due at that check; Stripe's
 event list goes back 30 days. For every recorded and every listed event,
 confirm that the application reflects it: not only a payment, but also a
-refund, a dispute or a subscription change. Resend each event that the
-application does not reflect to the new endpoint with
+refund, a dispute or a subscription change. For each event that the
+application does not reflect, resend from its originating Stripe account and
+mode to a registered endpoint there that is eligible for the workspace. For
+the replacement organization endpoint, use
 `stripe events resend <event_id> --webhook-endpoint=<endpoint_id>` (with
 `--live` for a live-mode event), which works up to 30 days after the event
 was created, and confirm that the delivery succeeded. Resend the events of
@@ -808,7 +813,12 @@ outstanding; resolve it and resend. A successful delivery alone is not
 sufficient. Keep the id of every other unapplied event, including one that
 could not be delivered within its 30 days and one that was not resent because
 an event before it is outstanding, for manual reconciliation. Do not count it
-as applied.
+as applied. If Stripe canceled a subscription but the application did not
+record the outcome, check the subscription and order in the originating
+account and mode. Resend the event that triggered the cancellation if an
+eligible endpoint is available, then verify the order, subscription and access
+in the app. If redelivery cannot reconcile them, keep the event outstanding
+for manual reconciliation; do not cancel the subscription again.
 Once the key is replaced with one from another Stripe account, this guide
 gives no way to deliver an event of the previous account to the
 organization's endpoint; an event of a workspace that has switched back can
@@ -1086,8 +1096,10 @@ of the payment source reader). Otherwise the answer is `conflict` with
   stored with a `test:` prefix), consent captures of a provider checkout session,
   and for the live mode recorded paid-event refusals and adopted-subscription
   member events.
-  Any of them answers `conflict` with `provider_objects_present`. Local
-  simulated history does not count: simulated orders and subscriptions,
+  Any of them answers `conflict` with `provider_objects_present`. A paid
+  coupon checkout declined for stock after promotion setup retains its coupon
+  and promotion code IDs, which count even if no checkout session was created.
+  Local simulated history does not count: simulated orders and subscriptions,
   processed events whose id carries the simulator's
   `sim_evt_` prefix or whose object is the checkout session of a simulated order
   of the workspace, and coupon checkout sessions whose session id carries the
@@ -1155,14 +1167,16 @@ the requested source in force made no proof and no readiness check, so it never
 reaches the decision. A decision without a proof that finds an own credential of
 the mode, or a way back without a proof, answers `configuration_changed` as
 well. A fresh switch checks for payment objects and recent session-less
-snapshots inside this transaction. If the switch can proceed, it inserts or
-deletes the one source row and writes the existing audit kinds
-`config_source.changed` on the organization side (data: group, from, to,
-same-account proof, and a digest of both sides' stored credentials) and on the
-workspace side (reason `<group>:<from>-><to>`). The timestamps use one database
-clock reading under the lock and are strictly ordered per workspace and mode.
-The source row and both audit entries use the same timestamp. A refused request
-writes nothing.
+snapshots inside this transaction. If the switch can proceed, it samples the
+database clock under the lock. The logical switch time starts at that sample;
+if it would not be later than the previous switch for this workspace and mode,
+it is set to one millisecond after that switch. Both audit entries use the
+logical time. Switching to the organization inserts a source row with that
+time; switching back deletes the source row. The switch records
+`config_source.changed` on the organization side (group, from, to, same-account
+proof, and internal evidence of the stored credentials and workspace link) and
+on the workspace side (reason `<group>:<from>-><to>`). A refused request writes
+nothing.
 
 Because of this order, a switch either commits before an organization key
 rotation, a removal of the mode, an unlink or another switch of the same slot,
@@ -1204,36 +1218,42 @@ grant commits. Every other workspace adopts as before.
 
 ### Webhook delivery during a switch
 
-For a workspace and mode, the current payment source's endpoint is eligible.
-The organization endpoint requires a workspace currently linked to that
-organization. The other endpoint is eligible only when the latest switch for
-that workspace, mode, and organization led to the current source, less than
-60 minutes have elapsed, and both sides' credentials match the digest recorded
-for that switch. The hour is measured on the database clock from the
-commit-ordered switch time. Eligibility for a new delivery ends immediately if a stored key,
-signing secret, or endpoint identifier on either side changes.
+The app judges a delivery once, at its first check under the shared lock for
+its workspace and payment mode. The current source's endpoint is eligible. The
+organization endpoint always requires a current link to that organization.
+The other endpoint is eligible during grace only if the latest switch for the
+workspace, mode and organization led to the current source, less than one
+hour of database time has passed since the switch, the stored credential
+fingerprint still matches, and the workspace has not been linked or unlinked
+since the switch. The fingerprint shows that the stored payment configuration
+is unchanged since the switch; it does not identify which credential signed a
+request.
 
-The workspace endpoint additionally needs a same-account switch before it can
-apply events during grace. The switch proves both keys can reach the same
-provider account, and the hour ends when either side's credentials change. A
-fresh switch to the organization therefore gives the workspace endpoint no
-grace. After switching back, the organization endpoint has the same hour of
-grace while the workspace stays linked and both sides' credentials stay unchanged.
+The workspace endpoint also needs same-account proof for grace. A fresh switch
+to the organization therefore gives the workspace endpoint no grace. After a
+switch back, the organization endpoint can use grace under the same time,
+credential and link checks. Grace needs no further provider confirmation: an
+eligible delivery can only affect the workspace's own records. The only
+provider write the delivery performs is cancellation of a subscription for
+that workspace's own order. Workspace staff can already use the current
+payment configuration to cancel such a subscription by removing a member.
+Only a workspace owner can set the workspace signing secret.
 
-The app checks eligibility under a shared advisory lock for the workspace and
-mode before writing. Grace is judged once per delivery: later guarded writes
-retain that admission unless a different switch is observed, in which case the
-current rule applies. A webhook-driven subscription cancellation uses the key
-of the source confirmed in its first application transaction. Both endpoints
-claim the same event for the workspace (with a `test:` prefix in test mode), so
-redelivery does not apply an event twice. A source refusal is acknowledged with
-`processed: false` without recording a rejection.
+If the provider cancels a subscription, the app records the outcome on that
+first judgment, under the same shared lock and inside the payment transaction.
+Finalization requires a live claim; if it was lost or expired, the app rolls
+back and returns a retryable error. A replacement worker uses the same provider
+idempotency key. Both endpoints claim the same event for a workspace (with a
+`test:` prefix in test mode). A source refusal is acknowledged before any
+provider operation, with `processed: false` and without recording a rejection.
 
 Switching does not replay a failed delivery. Check outstanding deliveries in
-Stripe before switching. To recover a delivery after the grace period, resend
-it to the mode's current endpoint and verify the resulting order, subscription
-or access change in the app. Keep any deliveries that still need manual
-reconciliation in the outstanding list.
+Stripe before switching. To recover a delivery after grace, resend it from the
+originating Stripe account and mode to an eligible endpoint registered there,
+then verify the order, subscription and access in the app. If Stripe canceled a
+subscription without a local settlement, reconcile the provider status and
+local records before closing the event. Keep deliveries that cannot be replayed
+or reconciled automatically outstanding for manual reconciliation.
 
 ### Rollback
 
@@ -1271,15 +1291,10 @@ retreat, as for a key replacement.
 - A change made at the provider to the endpoint between the proof and the
   commit (disabling it, changing its address or events, deleting it) is not
   seen; the transaction compares only the stored rows.
-- A fresh switch does not synchronize with checkout requests. A provider call
-  already under way with a workspace key can still be missed after that key is
-  deleted, for example if the request has not recorded a snapshot yet or has
-  outlasted the in-flight window.
-- The guard counts only provider objects the application stored a reference
-  to. A checkout request that failed part-way at the provider can leave an
-  object there, for example a discount, that no stored row names; once the
-  in-flight window has passed, a fresh switch does not see it. No later
-  checkout refers to it.
+- Before enabling the first switch after deploying the release that introduces
+  switching, let checkouts started by the previous release finish or expire.
+- Fresh-switch eligibility counts provider objects referenced in the app's
+  records.
 - Deleting the workspace's own endpoint after a switch back stops the delivery
   of events for objects created while the workspace inherited, as for any
   workspace that removes its payment configuration.

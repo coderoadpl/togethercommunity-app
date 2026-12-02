@@ -1378,7 +1378,7 @@ export const fulfillStripeWebhook = async (
   const completePreparation = await prepare();
   const prepared = admission === undefined
     ? await completePreparation(deps.processedPaymentEvents)
-    : await admission.runAdmitted((tx) => completePreparation(tx.processedPaymentEvents));
+    : await admission.runAdmitted(tenant.id, (tx) => completePreparation(tx.processedPaymentEvents));
   if (!prepared.ok) return prepared;
   if (!('claim' in prepared.value)) return ok(prepared.value);
   const { claim: claimed, workerId } = prepared.value;
@@ -1387,7 +1387,7 @@ export const fulfillStripeWebhook = async (
     operation: (transaction: PaymentTransactionDeps) => Promise<Result<EventApplication, AppError>>,
   ): Promise<Result<EventApplication, AppError>> => admission === undefined
     ? deps.paymentTransaction.run(operation, tenant.id)
-    : admission.runAdmitted((tx) => tx.paymentTransaction.run(operation, tenant.id));
+    : admission.runAdmitted(tenant.id, (tx) => tx.paymentTransaction.run(operation, tenant.id));
   if (claimed === 'processed') {
     if (!CHECKOUT_SESSION_EVENT_TYPES.has(event.type)) return ok({ processed: false });
     const retried = await guardedApplication(async (transaction) => {

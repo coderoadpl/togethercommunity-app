@@ -1,4 +1,4 @@
-import { err, internal, notFound, ok, type AppError, type Result, type StripeMode, type Tenant } from '#core/domain/index.js';
+import { appError, err, internal, notFound, ok, type AppError, type Result, type StripeMode, type Tenant } from '#core/domain/index.js';
 
 import type { PaymentProvider, PaymentWebhookEvent, TenantSecretResolver } from '../ports.js';
 import { recordStripeWebhookOutcome, type PaymentEventRejectionDeps } from './payment-event-rejections.js';
@@ -38,12 +38,15 @@ export const applyStripeWebhookDelivery = async (
   const deliveryGuard = await admitStripeWebhookSource(tenant.id, admission);
   if (deliveryGuard === null) return rejectStripeWebhookSource(tenant.id, admission, deps.logger);
   if (admission.endpoint.kind === 'organization' && tenant.status !== 'active') return err(notFound());
+  const fulfillmentError = (error: AppError) => admission.endpoint.kind === 'workspace'
+    ? err(error)
+    : err(appError(error.code, `Organization webhook refused: ${error.code}`));
   const enriched = await enrichStripeWebhookDelivery(tenant.id, verifiedEvent, deps, organizationCredential);
-  if (!enriched.ok) return enriched;
+  if (!enriched.ok) return fulfillmentError(enriched.error);
   const event = enriched.value;
   const recordOutcome = async (outcome: Result<{ processed: boolean }, AppError>): Promise<Result<void, AppError>> => {
     try {
-      const recorded = await deliveryGuard.runAdmitted(async (tx) => {
+      const recorded = await deliveryGuard.runAdmitted(tenant.id, async (tx) => {
         if (admission.mode === 'test' && event.livemode === false) {
           const now = deps.clock.nowIso();
           await tx.tenantSecrets.upsert(tenant.id, {
@@ -69,8 +72,8 @@ export const applyStripeWebhookDelivery = async (
     throw cause;
   });
   const recorded = await recordOutcome(outcome);
-  if (!recorded.ok) return recorded;
-  return outcome.ok ? ok({ received: true, processed: outcome.value.processed }) : outcome;
+  if (!recorded.ok) return fulfillmentError(recorded.error);
+  return outcome.ok ? ok({ received: true, processed: outcome.value.processed }) : fulfillmentError(outcome.error);
 };
 
 export const routeWorkspaceStripeWebhook = async (

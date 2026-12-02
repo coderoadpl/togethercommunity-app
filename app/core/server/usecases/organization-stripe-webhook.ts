@@ -1,5 +1,5 @@
 import {
-  appError, err, notFound, ok, stripeModeFromKey, validation,
+  err, ok, stripeModeFromKey, validation,
   type AppError, type Result, type StripeMode,
 } from '#core/domain/index.js';
 
@@ -107,9 +107,7 @@ export const routeOrganizationStripeWebhook = async (
   });
   if (!verified.ok) return verified;
   const event: PaymentWebhookEvent = { ...verified.value, mode };
-  const fulfilled = await applyStripeWebhookDelivery(tenant, event, admission, deps, credentialSource).catch(() => {
+  return applyStripeWebhookDelivery(tenant, event, admission, deps, credentialSource).catch(() => {
     throw new Error('Organization webhook processing failed');
   });
-  if (fulfilled.ok) return fulfilled;
-  return err(fulfilled.error.code === 'not_found' ? notFound() : appError(fulfilled.error.code, `Organization webhook refused: ${fulfilled.error.code}`));
 };

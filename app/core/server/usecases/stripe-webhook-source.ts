@@ -32,7 +32,7 @@ export const checkStripeWebhookSource = async (tenantId: string, admission: Stri
 };
 
 export interface AdmittedStripeWebhookSource {
-  runAdmitted<T>(operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>): Promise<T>;
+  runAdmitted<T>(tenantId: string, operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>): Promise<T>;
   restrictedKey: StoredSecretEnvelope | null;
   secretCrypto: SecretCrypto;
 }
@@ -41,7 +41,10 @@ export const admitStripeWebhookSource = (tenantId: string, admission: StripeWebh
   admission.stripeWebhookSource.inspect(tenantId, admission.mode, ({ state, restrictedKey }) => {
     if (!stripeWebhookSourceAllows(state, admission.endpoint)) return null;
     return {
-      runAdmitted: (operation) => admission.stripeWebhookSource.run(tenantId, admission.mode, operation),
+      runAdmitted: (requestedTenantId, operation) => {
+        if (requestedTenantId !== tenantId) throw new Error('Stripe webhook admission belongs to another workspace');
+        return admission.stripeWebhookSource.run(tenantId, admission.mode, operation);
+      },
       restrictedKey,
       secretCrypto: admission.secretCrypto,
     };

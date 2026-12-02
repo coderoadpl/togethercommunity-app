@@ -20,6 +20,8 @@ export const paymentGroupOfStripeMode = (mode: StripeMode): PaymentConfigGroup =
 
 const paymentSourceSchema = z.enum(['organization', 'workspace']);
 
+export const paymentSourceWebhookSwitchSchema = z.object({ to: paymentSourceSchema, sameAccountProof: z.boolean() });
+
 export type PaymentSourceChoice = z.infer<typeof paymentSourceSchema>;
 
 export const organizationWorkspacePaymentSourceInputSchema = z.object({

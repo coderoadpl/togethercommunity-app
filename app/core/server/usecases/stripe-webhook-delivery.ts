@@ -1,9 +1,9 @@
-import { err, internal, ok, type AppError, type Result, type Tenant } from '#core/domain/index.js';
+import { err, internal, ok, type AppError, type Result, type StripeMode, type Tenant } from '#core/domain/index.js';
 
-import type { PaymentProvider, PaymentWebhookEvent } from '../ports.js';
+import type { PaymentProvider, PaymentWebhookEvent, TenantSecretResolver } from '../ports.js';
 import { recordStripeWebhookOutcome, type PaymentEventRejectionDeps } from './payment-event-rejections.js';
 import { fulfillStripeWebhook, validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
-import { withStripeWebhookSource, type StripeWebhookAdmission } from './stripe-webhook-source.js';
+import { checkStripeWebhookSource, withStripeWebhookSource, type StripeWebhookAdmission } from './stripe-webhook-source.js';
 
 type DeliveryOutcome = Result<{ received: true; processed: boolean }, AppError>;
 
@@ -62,4 +62,25 @@ export const applyStripeWebhookDelivery = async (
   if (outcome.ok && outcome.value.sourceRefused === true) return rejectStripeWebhookSource(tenant.id, admission, deps.logger);
   await recordOutcome(outcome);
   return outcome.ok ? ok({ received: true, processed: outcome.value.processed }) : outcome;
+};
+
+export const routeWorkspaceStripeWebhook = async (
+  tenant: Tenant,
+  input: { mode: StripeMode; signatureHeader: string; payloadRaw: string },
+  deps: StripeWebhookDeps & PaymentEventRejectionDeps & Pick<StripeWebhookAdmission, 'secretCrypto' | 'stripeWebhookSource'> & {
+    payment: PaymentProvider;
+    secretResolver: TenantSecretResolver;
+  },
+): Promise<DeliveryOutcome> => {
+  await deps.authPort.initialize();
+  const { mode } = input;
+  const webhookSecret = await deps.secretResolver.resolve(tenant.id, mode === 'test' ? 'stripe.testWebhookSecret' : 'stripe.webhookSecret');
+  if (!webhookSecret.ok) return webhookSecret;
+  const event = await deps.payment.verifyWebhookEvent({ ...input, tenantId: tenant.id, webhookSecret: webhookSecret.value });
+  if (!event.ok) return event;
+  const admission: StripeWebhookAdmission = { endpoint: { kind: 'workspace' }, mode, ...deps };
+  if (!await checkStripeWebhookSource(tenant.id, admission, deps.clock)) return rejectStripeWebhookSource(tenant.id, admission, deps.logger);
+  const enriched = await enrichStripeWebhookDelivery(tenant.id, { ...event.value, mode }, deps);
+  if (!enriched.ok) return enriched;
+  return applyStripeWebhookDelivery(tenant, enriched.value, admission, deps);
 };

@@ -2,7 +2,7 @@ import { PAYMENT_SOURCE_WEBHOOK_GRACE_MINUTES, type StripeMode } from '#core/dom
 
 import type { Clock, SecretCrypto, StripeWebhookSourcePort, StripeWebhookSourceState, StripeWebhookSourceTransaction } from '../ports.js';
 
-export type StripeWebhookEndpoint = { kind: 'workspace' } | { kind: 'organization'; organizationId: string };
+type StripeWebhookEndpoint = { kind: 'workspace' } | { kind: 'organization'; organizationId: string };
 
 export interface StripeWebhookAdmission {
   endpoint: StripeWebhookEndpoint;
@@ -11,7 +11,7 @@ export interface StripeWebhookAdmission {
   secretCrypto: SecretCrypto;
 }
 
-export const stripeWebhookSourceAllows = (state: StripeWebhookSourceState | null, endpoint: StripeWebhookEndpoint, now: string): boolean => {
+const stripeWebhookSourceAllows = (state: StripeWebhookSourceState | null, endpoint: StripeWebhookEndpoint, now: string): boolean => {
   if (state === null) return false;
   if (endpoint.kind === 'organization' && state.organizationId !== endpoint.organizationId) return false;
   if (state.source === endpoint.kind) return true;
@@ -20,7 +20,7 @@ export const stripeWebhookSourceAllows = (state: StripeWebhookSourceState | null
   const elapsed = Date.parse(now) - Date.parse(latest.at);
   if (!(elapsed >= 0 && elapsed < PAYMENT_SOURCE_WEBHOOK_GRACE_MINUTES * 60_000)) return false;
   if (endpoint.kind === 'organization') return true;
-  return latest.sameAccountProof && state.workspaceSigningSecretUpdatedAt !== null
+  return latest.sameAccountProof && !state.workspaceSigningSecretChangedAfterSwitch && state.workspaceSigningSecretUpdatedAt !== null
     && Date.parse(state.workspaceSigningSecretUpdatedAt) <= Date.parse(latest.at);
 };
 

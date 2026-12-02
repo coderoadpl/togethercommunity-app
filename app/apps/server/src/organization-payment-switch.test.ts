@@ -258,7 +258,7 @@ describe('switching the payment source end to end', () => {
     const soldOut = await checkout('shared', 'sold-out-buyer@example.test');
     await deps.tenantSecrets.upsert('shared', {
       id: 'shared-secret-rotated', tenantId: 'shared', key: 'stripe.webhookSecret', ...deps.secretCrypto.encrypt('whsec_rotated_fixture'),
-      maskedPreview: '', updatedAt: '2026-11-25T12:05:00.000Z',
+      maskedPreview: '', updatedAt: at,
     });
     expect(await deps.stock.enableTracking('shared', {
       productId: productOf('shared'), onHand: 0, lowStockThreshold: null, actorUserId: 'org-owner', now: at,

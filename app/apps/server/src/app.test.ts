@@ -9153,6 +9153,7 @@ describe('checkout consent ordering', () => {
         processedPaymentEvents: webhookDeps.processedPaymentEvents,
       })),
     };
+    webhookDeps.stripeWebhookSource = createStripeWebhookSourceFake(() => webhookDeps);
     const app = buildApp(webhookDeps);
     const deliver = () =>
       app.request('/api/webhooks/stripe/t-acme', {
@@ -9696,6 +9697,7 @@ describe('checkout consent ordering', () => {
 
   it('asks stripe to retry while another worker holds the payment event lease', async () => {
     const base = deps({ tenants: [acme] });
+    base.processedPaymentEvents.claim = async () => 'in_progress';
     const app = buildApp({
       ...base,
       payment: {
@@ -9718,10 +9720,6 @@ describe('checkout consent ordering', () => {
             },
           },
         }),
-      },
-      processedPaymentEvents: {
-        ...base.processedPaymentEvents,
-        claim: async () => 'in_progress',
       },
     } satisfies AppDeps);
 
@@ -12384,7 +12382,7 @@ describe('direct public sales-link checkout', () => {
     });
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ ok: false, error: {
-      code: 'validation', message: 'Stripe rejected the checkout request: Keys [credential] [credential] [credential] were rejected',
+      code: 'validation', message: 'The payment could not start because of a temporary problem. Try again in a moment.',
     } });
     expect(respond).toHaveBeenCalledOnce();
     const logged = JSON.stringify([logger.error.mock.calls, logger.warn.mock.calls]);

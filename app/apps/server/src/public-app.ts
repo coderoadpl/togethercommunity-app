@@ -74,10 +74,7 @@ import {
   checkoutPaymentSource,
   cleanUpFailedCheckout,
   fulfillStripeWebhook,
-  applyStripeWebhookDelivery,
-  checkStripeWebhookSource,
-  rejectStripeWebhookSource,
-  enrichStripeWebhookDelivery,
+  routeWorkspaceStripeWebhook,
   getPaymentConfig,
   getCheckoutSessionStatus,
   testCheckoutRejection,
@@ -1012,27 +1009,11 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       );
       return respond(err(notFound()));
     }
-    await deps.authPort.initialize();
     const mode = c.req.query('mode') === 'test' ? 'test' : 'live';
-    const webhookSecret = await deps.secretResolver.resolve(tenantId, mode === 'test' ? 'stripe.testWebhookSecret' : 'stripe.webhookSecret');
-    if (!webhookSecret.ok) return respond(webhookSecret);
-    const payloadRaw = await c.req.text();
-    const event = await deps.payment.verifyWebhookEvent({
-      tenantId,
-      mode,
-      payloadRaw,
-      signatureHeader: c.req.header('stripe-signature') ?? '',
-      webhookSecret: webhookSecret.value,
-    });
-    if (!event.ok) return respond(event);
-    const admission = { endpoint: { kind: 'workspace' as const }, mode, ...deps };
-    if (!await checkStripeWebhookSource(tenantId, admission, deps.clock)) {
-      return respond(rejectStripeWebhookSource(tenantId, admission, deps.logger));
-    }
-    const webhookDeps = { ...deps, exposeMagicLinks: deps.devEndpoints.exposeMagicLinks };
-    const enriched = await enrichStripeWebhookDelivery(tenantId, { ...event.value, mode }, webhookDeps);
-    if (!enriched.ok) return respond(enriched);
-    return respond(await applyStripeWebhookDelivery(tenant, enriched.value, admission, webhookDeps));
+    const result = await routeWorkspaceStripeWebhook(tenant, {
+      mode, payloadRaw: await c.req.text(), signatureHeader: c.req.header('stripe-signature') ?? '',
+    }, { ...deps, exposeMagicLinks: deps.devEndpoints.exposeMagicLinks });
+    return respond(result);
   });
 
 };

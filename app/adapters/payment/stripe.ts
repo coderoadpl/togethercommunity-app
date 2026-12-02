@@ -2,7 +2,6 @@ import { attributionFromMetadata, attributionMetadata } from '#core/domain/index
 import { checkoutProductIdsMetadata } from './metadata.js';
 import Stripe from 'stripe';
 import { randomInt } from 'node:crypto';
-import type { z } from 'zod';
 
 import {
   adoptionRefusal,
@@ -348,7 +347,7 @@ const toCheckoutSessionEvent = (
   },
 });
 
-const mostRecentInvoicePayment = (payments: z.infer<typeof stripeInvoiceObjectSchema>['payments']) =>
+const mostRecentInvoicePayment = (payments: ReturnType<typeof stripeInvoiceObjectSchema.parse>['payments']) =>
   payments?.data.toSorted((left, right) => Number(right.status === 'paid') - Number(left.status === 'paid')
     || (right.created ?? 0) - (left.created ?? 0))[0]?.payment;
 
@@ -1053,15 +1052,13 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       }
       return ok(bareEvent);
     },
-    enrichWebhookInvoice: async ({ invoiceNeedsPaymentLookup, ...event }, input) => {
-      if (event.invoice == null || event.objectId === null || event.foreignTenant === true) return ok(event);
+    enrichWebhookInvoice: async ({ invoiceNeedsPaymentLookup, invoice, ...bare }, input) => {
+      const event = invoice === undefined ? bare : { ...bare, invoice };
+      if (invoice == null || event.objectId === null || event.foreignTenant === true) return ok(event);
       if (input.validateInvoiceTenant !== undefined) {
         const ownership = await input.validateInvoiceTenant(event);
         if (!ownership.ok) return ownership;
-        if (ownership.value === 'foreign') {
-          const { invoice: _invoice, ...bare } = event;
-          return ok({ ...bare, foreignTenant: true });
-        }
+        if (ownership.value === 'foreign') return ok({ ...bare, foreignTenant: true });
         if (ownership.value === 'conflict') return ok(event);
         if (ownership.value === 'unknown') return ok({ ...event, invoice: null });
       }
@@ -1070,13 +1067,13 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       try {
         const client = await clientFor(input.tenantId, input.mode, input.organizationCredential ?? config.workspaceResolver);
         if (!client.ok) return err(appError(client.error.code, message));
-        const invoice = stripeInvoiceObjectSchema.safeParse(await client.value.invoices.retrieve(event.objectId, { expand: ['payments'] }));
-        if (!invoice.success || invoice.data.id !== event.objectId || invoice.data.payments == null) return err(internal(message));
-        const payment = mostRecentInvoicePayment(invoice.data.payments);
+        const retrieved = stripeInvoiceObjectSchema.safeParse(await client.value.invoices.retrieve(event.objectId, { expand: ['payments'] }));
+        if (!retrieved.success || retrieved.data.id !== event.objectId || retrieved.data.payments == null) return err(internal(message));
+        const payment = mostRecentInvoicePayment(retrieved.data.payments);
         return ok({ ...event, invoice: {
-          ...event.invoice,
-          chargeId: idOrNull(payment?.charge) ?? event.invoice.chargeId ?? null,
-          paymentIntentId: idOrNull(payment?.payment_intent) ?? event.invoice.paymentIntentId ?? null,
+          ...invoice,
+          chargeId: idOrNull(payment?.charge) ?? invoice.chargeId ?? null,
+          paymentIntentId: idOrNull(payment?.payment_intent) ?? invoice.paymentIntentId ?? null,
         } });
       } catch {
         return err(internal(message));

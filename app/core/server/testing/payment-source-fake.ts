@@ -28,8 +28,8 @@ export const withWorkspaceOnlyResolver = <Config extends { resolver: TenantSecre
   config: Config,
 ): NoInfer<Config> & { workspaceResolver: WorkspaceTenantSecretResolver } => ({ ...config, workspaceResolver: workspaceOnlySecretResolver(config.resolver) });
 
-export const workspaceWebhookSource = async (): ReturnType<StripeWebhookSourcePort['read']> => ({
-  organizationId: null, source: 'workspace', latestSwitch: null, workspaceSigningSecretUpdatedAt: null,
+const workspaceWebhookSource = async (): ReturnType<StripeWebhookSourcePort['read']> => ({
+  organizationId: null, source: 'workspace', latestSwitch: null, workspaceSigningSecretUpdatedAt: null, workspaceSigningSecretChangedAfterSwitch: false,
 });
 
 export const createStripeWebhookSourceFake = (

@@ -1396,7 +1396,7 @@ export const fulfillStripeWebhook = async (
     const guarded = await withStripeWebhookSource(tenant.id, admission, deps.clock, async (tx) => {
       const applied = await tx.paymentTransaction.run(operation, tenant.id);
       if (!applied.ok || applied.value.cancellationIntent === undefined) return applied;
-      const encrypted = await tx.readRestrictedKey();
+      const encrypted = await tx.readRestrictedKey(tenant.id);
       if (encrypted === null) return err(integrationNotConfigured('Stripe credentials are not configured'));
       const decrypted = admission.secretCrypto.decrypt(encrypted);
       if (!decrypted.ok) return err(integrationNotConfigured('Stripe credentials are not configured'));

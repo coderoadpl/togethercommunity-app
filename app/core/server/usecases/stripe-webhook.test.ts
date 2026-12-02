@@ -4285,11 +4285,12 @@ it('releases the claim without applying or recording a delivery refused by the t
   };
   const deps = { ...h.webhookDeps, tenantSecrets: { ...h.checkoutDeps.tenantSecrets, upsert }, paymentEventRejections };
   let state: StripeWebhookSourceState = {
-    source: 'workspace', organizationId: 'org-fixture', latestSwitch: null, workspaceSigningSecretUpdatedAt: now,
+    source: 'workspace', organizationId: 'org-fixture', latestSwitch: null, workspaceSigningSecretUpdatedAt: now, workspaceSigningSecretChangedAfterSwitch: false,
   };
+  const secretCrypto = h.checkoutDeps.secretCrypto;
+  if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
   const admission: StripeWebhookAdmission = {
-    endpoint: { kind: 'workspace' }, mode: 'live',
-    secretCrypto: h.checkoutDeps.secretCrypto,
+    endpoint: { kind: 'workspace' }, mode: 'live', secretCrypto,
     stripeWebhookSource: createStripeWebhookSourceFake(() => deps, async () => state),
   };
   const claimSpy = vi.spyOn(claims, 'claim').mockImplementation(async (...input) => {

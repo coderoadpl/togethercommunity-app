@@ -1308,11 +1308,12 @@ export interface StripeWebhookSourceState {
   source: 'workspace' | 'organization';
   latestSwitch: { organizationId: string; at: string; to: 'workspace' | 'organization'; sameAccountProof: boolean } | null;
   workspaceSigningSecretUpdatedAt: string | null;
+  workspaceSigningSecretChangedAfterSwitch: boolean;
 }
 
 export interface StripeWebhookSourceTransaction {
   state: StripeWebhookSourceState | null;
-  readRestrictedKey(): Promise<StoredSecretEnvelope | null>;
+  readRestrictedKey(tenantId: string): Promise<StoredSecretEnvelope | null>;
   paymentTransaction: PaymentTransactionPort;
   paymentRefunds: PaymentRefundRepository;
   processedPaymentEvents: ProcessedPaymentEventRepository;

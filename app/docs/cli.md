@@ -655,7 +655,13 @@ The receipt carries the key's own input, the status, a generic failure code
 and the note the owner writes when rejecting it. The owner's `proposals show`
 and group outputs print either change as `once you approve:` or `what the
 review stated:` and its sentences: the duration before and after in minutes,
-or the free preview lesson turned on or off, who reads the result, the
+or the free preview lesson turned on or off, who reads the result (course
+outlines for members and staff and the outline of a public course that is
+not archived, which a browser that already loaded it can keep showing with
+the earlier duration unless the lesson is a free preview lesson; for a
+preview turned on, its content, video and editions marked for readers open
+to anyone on the internet but not its attachments; for a preview turned off,
+that links handed out before can keep working for a limited time), the
 public courses that are not archived and contain the lesson (or, when there
 is none, the archived public ones) by their titles, and when approving
 applies nothing; a change whose review this version cannot read prints `this

@@ -811,7 +811,7 @@ key never holds the scope and is refused on every one of these routes with
 | `POST /api/m2m/shop/lessons/:id` | `shop:courses:write` | `{ "name": "…" }` | `lesson.update` of the lesson in the path |
 | `POST /api/m2m/shop/modules/:id` | `shop:courses:write` | at least one of `title` and `prefix` (a prefix or `null`) | `module.update` of the module in the path |
 | `POST /api/m2m/shop/lessons/:id/content` | `shop:courses:write` | `{ "contents": [...] }`: new `html`, `link` and `embed` blocks and `{ "kept": <position> }` entries, at most 50 | `lesson.update-content` of the lesson in the path |
-| `POST /api/m2m/shop/lessons/:id/duration` | `shop:courses:write` | `{ "durationMinutes": <1 to 1440> }`, or `null` to remove the duration ([Lesson duration and preview flag](change-proposals.md#lesson-duration-and-preview-flag)) | `lesson.set-duration` of the lesson in the path |
+| `POST /api/m2m/shop/lessons/:id/duration` | `shop:courses:write` | `{ "durationMinutes": <1 to 1440> }`, or `{ "durationMinutes": null }` to remove the duration, never a bare `null` ([Lesson duration and preview flag](change-proposals.md#lesson-duration-and-preview-flag)) | `lesson.set-duration` of the lesson in the path |
 | `POST /api/m2m/shop/lessons/:id/preview` | `shop:courses:write` | `{ "isPreview": true }` or `{ "isPreview": false }`; turning it on needs a publicly visible course that contains the lesson | `lesson.set-preview` of the lesson in the path |
 
 The name as sent must be well-formed Unicode on one line, without control,
@@ -1111,8 +1111,9 @@ id rule, or that is `.` or `..`, before any request; the client answers
 pnpm --silent run cli --tenant acme shop lessons set-content <lesson-id> --file content.json
 ```
 
-A key proposes a lesson's duration in minutes, from 1 to 1,440, or `null` to
-remove it, and whether the lesson is a free preview lesson
+A key proposes a lesson's duration in minutes, from 1 to 1,440, or its
+removal with the body `{"durationMinutes":null}` (a bare `null` body answers
+`400`), and whether the lesson is a free preview lesson
 ([Lesson duration and preview flag](change-proposals.md#lesson-duration-and-preview-flag)).
 Both bodies are strict and their field is required; a value equal to the
 stored one answers `400` "… it would change nothing the owner can see", and

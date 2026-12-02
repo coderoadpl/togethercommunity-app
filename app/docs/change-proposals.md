@@ -819,14 +819,46 @@ select count(*) from change_proposals where status = 'pending'
 
 Rolling back to `0d86bb1d`, the release before
 [lesson duration and preview proposals](#lesson-duration-and-preview-flag):
-they add no migration, so the database keeps what it has. That build's
-operation registry does not list `lesson.set-duration` or
-`lesson.set-preview`, so its approval of a pending one ends `stale` with the
-note "This release does not know the operation …", its owner CLI marks the
-operation `(unknown to this version, cannot be applied)`, and its owner panel
-shows "Change of an unknown kind", which can only be rejected; a group that
-holds one can only be rejected as a whole. No test runs that build. Before
-such a rollback, count the pending lesson duration and preview proposals:
+they add no migration, so the database keeps what it has.
+`scripts/change-proposal-lesson-flags-rollback-0d86bb1d.test.ts` holds
+literal copies from that build of its target kind list and operation registry
+with its applicability check and unknown-operation note, its decision on a
+single pending proposal, the outcome step of its approval
+(`applyLockedProposal`, with stand-ins for the helpers that an unknown
+operation never reaches), the target label request of its owner facts and
+the operation marker of its owner CLI. The stored proposal reader, the
+expiry check and the other helpers the copies call are this release's, whose
+code this release does not change. The test does not run that build. Over
+three lessons placed by a public course, a propose-mode key holding
+`shop:courses:read` and `shop:courses:write`, and a `lesson.update`, a
+`lesson.set-duration` and a `lesson.set-preview` proposal stored by this
+release's submission, its assertions show:
+
+- this release stores all three as pending, with their lesson targets and
+  no group; the copied registry knows `lesson.update` but neither
+  `lesson.set-duration` nor `lesson.set-preview`, and the copied
+  applicability check finds the rename applicable and gives each flag
+  proposal the note "This release does not know the operation "<operation>",
+  so the proposal cannot be applied; nothing was changed";
+- the copied marker of the owner CLI is `(unknown to this version, cannot be
+  applied)` for each flag proposal and none for the rename;
+- the copied single decision, given a rejection by the owner or a withdrawal
+  by its key, returns that transition for each pending flag proposal and
+  writes no row: it is handed only an id generator and a clock, and the
+  lessons keep their name, duration and flag;
+- the copied approval outcome, run over a fake proposal transaction, returns
+  `stale` with that note for each, reaches nothing in the transaction scope
+  and leaves the lessons as they were;
+- the copied target label request asks for the label of the lesson for the
+  rename and for no label for either flag proposal.
+
+That build's owner panel shows "Change of an unknown kind", which can only
+be rejected, and a group that holds one of these proposals can only be
+rejected as a whole; these statements come from reading that build's code,
+and its panel, its group approval, the approval use-case around the outcome
+step, the projection into the owner view and the owner list query are not
+copied, and no repository statement runs. Before such a rollback, count the
+pending lesson duration and preview proposals:
 
 ```sql
 select count(*) from change_proposals where status = 'pending'
@@ -4790,14 +4822,18 @@ missing field answers `400` "Invalid lesson duration". The 1,440-minute bound
 applies to proposals only: the live lesson editor sets no upper bound, so a
 lesson can already hold a longer duration, which a proposal can replace or
 remove. A preview flag that is not `true` or `false`, or a missing field,
-answers `400` "Invalid lesson preview flag". The id names a live lesson; a
-[reference](#references) there answers `400` with `"id" cannot hold a
-proposal reference: a lesson duration change names a live lesson by its id;
-propose the duration of a lesson an item of this group creates once that
-group is approved`, or the same sentence for the preview flag. Another id
-answers `400` with the operation's message, and an id that names no lesson of
-the workspace, one of another workspace included, answers `404` "Lesson not
-found".
+answers `400` "Invalid lesson preview flag". The id names a live lesson. A
+[reference](#references) there answers `400` on both routes, with a message
+that depends on where it is sent: a proposal outside a group gets the message
+every proposal outside a group gets, `"id" starts with $proposal:: a proposal
+reference stands only in an item of a group, and no value of a proposal
+outside a group may start like one`, and an item of a group gets `"id" cannot
+hold a proposal reference: a lesson duration change names a live lesson by its
+id; propose the duration of a lesson an item of this group creates once that
+group is approved`, or the same sentence for the preview flag. An id outside
+the catalogue id rules answers `400` with the operation's message, and an id
+that names no lesson of the workspace, one of another workspace included,
+answers `404` "Lesson not found".
 
 A proposal that would change nothing, a duration equal to the stored one
 (`null` for a lesson without a duration) or the flag the lesson already has,
@@ -4831,22 +4867,35 @@ approval. A stale item does not write the lesson, adds no entity version and
 does not move the workspace's content version.
 
 **Locks.** A duration proposal locks its lesson row. A preview proposal first
-reads, without a lock, the courses and modules that contain the lesson, then
+reads, without a lock, the courses and modules that place the lesson, then
 locks those courses and then those modules `FOR SHARE`, each in id order, and
-then the lesson row `FOR UPDATE`; the flag and `placingCourses` are read after
-these locks. The live module editor and the course editor lock the module or
-the course row for update, so a module edit, a course visibility change, an
-archive or a restore waits for a preview approval that holds the rows and
-then runs after it. A module that starts to place the lesson while the lock
-statement waits is not compared: it counts as placing the lesson after the
-approval. In a group, these courses and modules join the courses and
-modules the group locks in advance ([Approval as one unit](#approval-as-one-unit)).
+then the lesson row `FOR UPDATE`. After these locks it reads the flag and the
+placement, the courses that contain the lesson and the modules that place it
+in them, in one statement. A change committed before that read is compared
+with the effect, so a course added or removed, made public or private,
+archived or restored ends a turn-on item `stale`. When a course or a module
+of that placement is not one the lock step took, such as a module that came
+to place the lesson while the locks were taken, a turn-on item applies
+nothing and the approval answers `503` busy ("Change proposals of this
+workspace are busy; nothing was changed, retry the request"); the proposal
+stays pending and the owner approves again. The live module editor and the
+course editor lock the module or the course row for update, so a module edit,
+a course visibility change, an archive or a restore waits for a preview
+approval that holds the rows and then runs after it. In a group, these
+courses and modules join the courses and modules the group locks in advance,
+before any lesson ([Approval as one unit](#approval-as-one-unit)); a turn-on
+item whose placement needs a course or a module outside those rows gets the same
+busy answer, and nothing of the group is applied.
 
 **Writes.** Approval writes only the lesson's duration or only its preview
 flag and records one entity version of the lesson as it was read before the
 write, the record the live lesson editor makes. A preview change always moves
 the workspace's content version; a duration change moves it when the lesson
-is a preview lesson. No other column of the lesson changes: its name,
+is a preview lesson, the rule of the live lesson save. A public course page
+answers a conditional read with `304` while its validator is unchanged, and
+that validator follows the content version, so after a duration change of a
+lesson that is not a preview lesson a browser that already loaded the page
+can keep the earlier duration. No other column of the lesson changes: its name,
 content, places in chapters, saved editions and every member's grants stay as
 they are.
 
@@ -4866,10 +4915,16 @@ stays in the key's request history:
 | a reach item after a preview item | An earlier item of this group changes whether a lesson is a free preview lesson; send the course change and the lesson preview change in separate groups; nothing was stored |
 
 No registered operation removes a lesson from a chapter, so no item of a
-group unplaces a lesson. A duration item may share a group with any other
-item, a rename, a content change or a preview change of the same lesson
-included, and a preview item may share one with a rename of the same lesson;
-the items apply in their order.
+group unplaces a lesson. A `module.create` item places only lessons that
+earlier items of its own group create, named by reference, and a preview item
+names a live lesson by its id, which a reference cannot stand for; the
+reference rules refuse such an item before the placement rule above is
+reached, so that rule is a second guard. Apart from the second duration item
+for the same lesson above, and the rule that a coupon proposal never joins a
+group, a duration item may share a group with any other item, a rename, a
+content change or a preview change of the same lesson included, and a preview
+item may share one with a rename of the same lesson; the items apply in their
+order.
 
 **What the key learns.** The receipt carries the key's own input, the
 status, a generic failure code and the note the owner writes when rejecting
@@ -4886,7 +4941,9 @@ duration item:
 - `The lesson's duration changes from 30 min to 45 min.`, `The lesson gets a
   duration of 45 min.` or `The lesson's duration of 30 min is removed.`;
 - `The duration is shown in course outlines to members and staff and, on the
-  page of a public course that is not archived, to anyone on the internet.`;
+  page of a public course that is not archived, to anyone on the internet.
+  Unless the lesson is a free preview lesson, a browser that already loaded
+  such a page can keep showing the earlier duration there.`;
 - `A saved edition is marked as current only while its saved name, content
   and duration match the lesson, so after this change another edition, or
   none, can be marked as current.`;
@@ -4896,27 +4953,37 @@ duration item:
 For an item that turns the flag on: that the lesson becomes a free preview
 lesson which every signed-in member of the workspace can open, with its
 content, video, attachments and every edition marked for readers, as they are
-at approval and after any later change, and anyone on the internet while a
-public course that is not archived contains it; then the public courses that
-are not archived and contain the lesson, by title, or, when there is none,
-the archived public courses that contain it and that restoring one opens the
-lesson to anyone on the internet; then that nothing is applied when, at
-approval, the lesson is already a preview lesson or the courses that contain
-it, or whether they are public or archived, differ; and `No member's grants
-change.`. A private course that contains the lesson is not named. For an item
-that turns the flag off: that only staff and members whose access includes
-the lesson can open it, its attachments and its editions, and public course
-pages stop offering it as a preview; that nothing is applied when the lesson
-is no longer a preview lesson at approval; and `No member's grants change.`.
+at approval and after any later change, and that, while a public course that
+is not archived contains it, anyone on the internet can open its content,
+video and editions marked for readers, but not its attachments, which only
+signed-in members and staff can list or download; then the public courses
+that are not archived and contain the lesson, by title, or, when there is
+none, the archived public courses that contain it and that restoring one
+opens the lesson to anyone on the internet; then that nothing is applied
+when, at approval, the lesson is already a preview lesson or the courses that
+contain it, or whether they are public or archived, differ; and `No member's
+grants change.`. Which courses are public or archived, and which contain the
+lesson, is read from the effect recorded at submission, and the titles are
+read when the owner opens the review: a course that was private in that
+record is not named, even if it is public by then, and a course that was
+public in it is named by its current title, even if it is private by then.
+For an item that turns the flag off: that, once approved, only staff and
+members whose access includes the lesson can open it, its attachments and its
+editions or get new links to its attachments and media, and public course
+pages stop offering it as a preview, while a link handed out before can keep
+working for a limited time; that nothing is applied when the lesson is no
+longer a preview lesson at approval; and `No member's grants change.`.
 
 A course the owner view finds no title for, such as one deleted since, reads
 `something that no longer exists (<id>)`. In the CLI, course titles print in
 quotes through its terminal-safe text. An
-item the review cannot read, because its target is not the lesson its input
-names or its stored effect has another shape, prints `this item could not be
-read as a lesson duration or free preview lesson change; its stored changes
-follow as they are` and its stored fields, and `proposals list` marks it
-`(cannot be read by this version)`.
+item the review cannot read prints `this item could not be read as a lesson
+duration or free preview lesson change; its stored changes follow as they
+are` and its stored fields. Its marker in `proposals list` depends on why:
+an item stored with a target kind other than a lesson gets `(cannot be
+applied by this version)`, and approving it ends it `stale` with that reason;
+an item whose lesson target names another id than its input, or whose stored
+effect has another shape, gets `(cannot be read by this version)`.
 
 The owner panel titles the card "Lesson duration change" or "Free preview
 lesson change" and states the same sentences in the owner's language,

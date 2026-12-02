@@ -19,6 +19,7 @@ import oldApiAddressPaid from './fixtures/checkout-completed-2020-03-02-address-
 import oldApiLockerFree from './fixtures/checkout-completed-2020-03-02-locker-free.json' with { type: 'json' };
 import cloverAddressPaid from './fixtures/checkout-completed-2025-09-30-address-paid.json' with { type: 'json' };
 import cloverLockerFree from './fixtures/checkout-completed-2025-09-30-locker-free.json' with { type: 'json' };
+import { verifyAndEnrichStripeFixture } from './stripe-testing.js';
 import { withWorkspaceOnlyResolver } from '#core/server/testing/payment-source-fake.js';
 
 const webhookSecret = 'whsec_test_secret';
@@ -82,7 +83,7 @@ const invoiceWebhook = (type: 'invoice.paid' | 'invoice.payment_failed', payment
 
 const invoiceProviderOverHttp = (
   respond: (request: Request) => Response,
-  validateInvoiceTenant?: Parameters<PaymentProvider['verifyWebhookEvent']>[0]['validateInvoiceTenant'],
+  validateInvoiceTenant?: Parameters<NonNullable<PaymentProvider['enrichWebhookInvoice']>>[1]['validateInvoiceTenant'],
 ) => {
   const requests: Request[] = [];
   const resolvedSecrets: Array<{ tenantId: string; key: string }> = [];
@@ -103,7 +104,7 @@ const invoiceProviderOverHttp = (
   return {
     requests, resolvedSecrets,
     verify: (payloadRaw: string, mode: 'live' | 'test' = 'live', signedPayload = payloadRaw) =>
-      payment.verifyWebhookEvent({
+      verifyAndEnrichStripeFixture(payment, {
         tenantId: 'tenant-a', mode, payloadRaw, webhookSecret,
         ...(validateInvoiceTenant === undefined ? {} : { validateInvoiceTenant }),
         signatureHeader: stripe.webhooks.generateTestHeaderString({ payload: signedPayload, secret: webhookSecret }),
@@ -870,12 +871,12 @@ describe('verifyWebhookEvent', () => {
         clientFactory,
       });
       const payloadRaw = invoiceWebhook(type);
-      const result = await payment.verifyWebhookEvent({
+      const result = await verifyAndEnrichStripeFixture(payment, {
         tenantId: 'tenant-a', mode: 'live', payloadRaw, webhookSecret,
         signatureHeader: stripe.webhooks.generateTestHeaderString({ payload: payloadRaw, secret: webhookSecret }),
       });
 
-      expect(result).toStrictEqual(err(workspaceError));
+      expect(result).toStrictEqual(err(validation('Stripe invoice enrichment failed')));
       expect(resolveWorkspace).toHaveBeenCalledExactlyOnceWith('tenant-a', 'stripe.restrictedKey');
       expect(resolveEffective).not.toHaveBeenCalled();
       expect(clientFactory).not.toHaveBeenCalled();
@@ -895,7 +896,7 @@ describe('verifyWebhookEvent', () => {
       const api = invoiceProviderOverHttp(() => stripeJson({
         error: { type: 'api_error', message: 'Invoice payment lookup unavailable' },
       }, status));
-      await expect(api.verify(invoiceWebhook(type))).rejects.toThrow('Invoice payment lookup unavailable');
+      expect(await api.verify(invoiceWebhook(type))).toMatchObject({ ok: false, error: { code: 'internal', message: 'Stripe invoice enrichment failed' } });
       expect(api.requests).toHaveLength(1);
     });
 
@@ -905,7 +906,7 @@ describe('verifyWebhookEvent', () => {
       { id: 'in_wrong', payments: { data: [] } },
     ])('rejects an unusable lookup response %j', async (response) => {
       const api = invoiceProviderOverHttp(() => stripeJson(response));
-      await expect(api.verify(invoiceWebhook(type))).rejects.toThrow('Stripe invoice lookup returned no matching payment list');
+      expect(await api.verify(invoiceWebhook(type))).toMatchObject({ ok: false, error: { code: 'internal', message: 'Stripe invoice enrichment failed' } });
     });
 
     it('allows invoices with no associated payment after lookup', async () => {

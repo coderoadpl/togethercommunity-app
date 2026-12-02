@@ -7,9 +7,9 @@ import type {
   OrganizationStripeRepository, OrganizationStripeWebhookReader, PaymentEventRejectionRepository, PaymentProvider, PaymentWebhookEvent,
   SecretCrypto, StripeWebhookSourcePort, TenantRepository,
 } from '../ports.js';
-import { applyStripeWebhookDelivery, rejectStripeWebhookSource } from './stripe-webhook-delivery.js';
+import { applyStripeWebhookDelivery, enrichStripeWebhookDelivery, rejectStripeWebhookSource } from './stripe-webhook-delivery.js';
 import { checkStripeWebhookSource, type StripeWebhookAdmission } from './stripe-webhook-source.js';
-import { validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
+import type { StripeWebhookDeps } from './stripe-webhook.js';
 
 export interface OrganizationStripeWebhookDeps extends StripeWebhookDeps {
   organizationStripe: OrganizationStripeRepository;
@@ -106,11 +106,14 @@ export const routeOrganizationStripeWebhook = async (
   if (tenant.status !== 'active') return err(notFound());
   const verified = await verify(deps.payment, {
     ...input, tenantId, credentialSource, webhookSecret: inspected.secret,
-    validateInvoiceTenant: (event) => validateStripeInvoiceTenant(tenantId, { ...event, mode }, deps),
   });
   if (!verified.ok) return verified;
   const event: PaymentWebhookEvent = { ...verified.value, mode };
-  const fulfilled = await applyStripeWebhookDelivery(tenant, event, admission, deps).catch(() => {
+  const fulfilled = await (async () => {
+    const enriched = await enrichStripeWebhookDelivery(tenantId, event, deps, credentialSource);
+    if (!enriched.ok) return enriched;
+    return applyStripeWebhookDelivery(tenant, enriched.value, admission, deps);
+  })().catch(() => {
     throw new Error('Organization webhook processing failed');
   });
   return fulfilled.ok ? fulfilled

@@ -245,6 +245,16 @@ describe('switching the payment source end to end', () => {
 
     const afterWindow = await checkout('shared', 'after-window@example.test');
     expect(await deliver('workspace', 'shared', afterWindow, { ...deps, clock: { nowIso: () => afterGrace } })).toEqual(processed(false));
+    const callCount = calls.length;
+    const invoice = JSON.stringify({ id: 'evt_refused_invoice_fixture', type: 'invoice.paid', livemode: true,
+      data: { object: { id: 'in_fixture', subscription: 'sub_fixture', metadata: { tenantId: 'shared' }, amount_paid: 4900, currency: 'pln' } },
+    });
+    const enrich = vi.fn(deps.payment.enrichWebhookInvoice);
+    expect(await deliver('workspace', 'shared', invoice, {
+      ...deps, clock: { nowIso: () => afterGrace }, payment: { ...deps.payment, enrichWebhookInvoice: enrich },
+    })).toEqual(processed(false));
+    expect(enrich).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(callCount);
     const soldOut = await checkout('shared', 'sold-out-buyer@example.test');
     await deps.tenantSecrets.upsert('shared', {
       id: 'shared-secret-rotated', tenantId: 'shared', key: 'stripe.webhookSecret', ...deps.secretCrypto.encrypt('whsec_rotated_fixture'),

@@ -1,4 +1,5 @@
 import Stripe from 'stripe';
+import type { PaymentProvider } from '#core/server/ports.js';
 
 import { createStripePaymentProvider, type StripePaymentProviderConfig } from './stripe.js';
 
@@ -16,3 +17,21 @@ export const createRecordedStripeProvider = (
       respond(new Request(input, init))),
   }),
 });
+
+
+export const verifyAndEnrichStripeFixture = async (
+  provider: PaymentProvider,
+  input: Parameters<PaymentProvider['verifyWebhookEvent']>[0] & {
+    validateInvoiceTenant?: NonNullable<Parameters<NonNullable<PaymentProvider['enrichWebhookInvoice']>>[1]['validateInvoiceTenant']>;
+  },
+) => {
+  const { validateInvoiceTenant, ...verification } = input;
+  const verified = await provider.verifyWebhookEvent(verification);
+  if (!verified.ok || input.tenantId === null) return verified;
+  if (provider.enrichWebhookInvoice === undefined) throw new Error('Stripe invoice enrichment is unavailable');
+  return provider.enrichWebhookInvoice(verified.value, {
+    tenantId: input.tenantId, mode: input.mode,
+    ...(input.credentialSource?.kind !== 'organization' ? {} : { organizationCredential: input.credentialSource }),
+    ...(validateInvoiceTenant === undefined ? {} : { validateInvoiceTenant }),
+  });
+};

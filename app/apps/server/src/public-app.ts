@@ -77,7 +77,7 @@ import {
   applyStripeWebhookDelivery,
   checkStripeWebhookSource,
   rejectStripeWebhookSource,
-  validateStripeInvoiceTenant,
+  enrichStripeWebhookDelivery,
   getPaymentConfig,
   getCheckoutSessionStatus,
   testCheckoutRejection,
@@ -1023,16 +1023,16 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       payloadRaw,
       signatureHeader: c.req.header('stripe-signature') ?? '',
       webhookSecret: webhookSecret.value,
-      validateInvoiceTenant: (invoice) => validateStripeInvoiceTenant(tenantId, { ...invoice, mode }, deps),
     });
     if (!event.ok) return respond(event);
     const admission = { endpoint: { kind: 'workspace' as const }, mode, ...deps };
     if (!await checkStripeWebhookSource(tenantId, admission, deps.clock)) {
       return respond(rejectStripeWebhookSource(tenantId, admission, deps.logger));
     }
-    return respond(await applyStripeWebhookDelivery(tenant, { ...event.value, mode }, admission, {
-      ...deps, exposeMagicLinks: deps.devEndpoints.exposeMagicLinks,
-    }));
+    const webhookDeps = { ...deps, exposeMagicLinks: deps.devEndpoints.exposeMagicLinks };
+    const enriched = await enrichStripeWebhookDelivery(tenantId, { ...event.value, mode }, webhookDeps);
+    if (!enriched.ok) return respond(enriched);
+    return respond(await applyStripeWebhookDelivery(tenant, enriched.value, admission, webhookDeps));
   });
 
 };

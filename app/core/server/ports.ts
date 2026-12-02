@@ -1264,6 +1264,7 @@ export interface PaymentWebhookEvent {
       productIds?: string | null;
     };
   } | null;
+  invoiceNeedsPaymentLookup?: true;
   invoice?: {
     subscriptionId: string | null;
     chargeId?: string | null;
@@ -1470,7 +1471,6 @@ export interface PaymentProvider {
     payloadRaw: string;
     signatureHeader: string;
     webhookSecret: string;
-    validateInvoiceTenant?: (event: PaymentWebhookEvent) => Promise<Result<'owned' | 'unknown' | 'foreign' | 'conflict', AppError>>;
   } & ({
     tenantId: string;
     credentialSource?: { kind: 'workspace' } | { kind: 'organization'; restrictedKey: string };
@@ -1478,6 +1478,12 @@ export interface PaymentProvider {
     tenantId: null;
     credentialSource: { kind: 'organization'; restrictedKey: string };
   })): Promise<Result<PaymentWebhookEvent, AppError>>;
+  enrichWebhookInvoice?(event: PaymentWebhookEvent, input: {
+    tenantId: string;
+    mode: StripeMode;
+    organizationCredential?: { restrictedKey: string };
+    validateInvoiceTenant?: (event: PaymentWebhookEvent) => Promise<Result<'owned' | 'unknown' | 'foreign' | 'conflict', AppError>>;
+  }): Promise<Result<PaymentWebhookEvent, AppError>>;
   test(input: {
     tenantId: string;
     appBaseUrl: string;

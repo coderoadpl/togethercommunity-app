@@ -9530,7 +9530,6 @@ describe('checkout consent ordering', () => {
       payloadRaw: '{}',
       signatureHeader: signatureHeader ?? '',
       webhookSecret: 'plaintext',
-      validateInvoiceTenant: expect.any(Function),
     });
   });
 
@@ -11214,7 +11213,6 @@ describe('staff Stripe test mode routes', () => {
       payloadRaw: '{}',
       signatureHeader: '',
       webhookSecret: 'plaintext',
-      validateInvoiceTenant: expect.any(Function),
     });
     expect(createOrder).not.toHaveBeenCalled();
   });

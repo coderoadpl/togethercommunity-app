@@ -1,8 +1,8 @@
 import { err, internal, ok, type AppError, type Result, type Tenant } from '#core/domain/index.js';
 
-import type { PaymentWebhookEvent } from '../ports.js';
+import type { PaymentProvider, PaymentWebhookEvent } from '../ports.js';
 import { recordStripeWebhookOutcome, type PaymentEventRejectionDeps } from './payment-event-rejections.js';
-import { fulfillStripeWebhook, type StripeWebhookDeps } from './stripe-webhook.js';
+import { fulfillStripeWebhook, validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
 import { withStripeWebhookSource, type StripeWebhookAdmission } from './stripe-webhook-source.js';
 
 type DeliveryOutcome = Result<{ received: true; processed: boolean }, AppError>;
@@ -14,6 +14,19 @@ export const rejectStripeWebhookSource = (tenantId: string, admission: StripeWeb
     : `[organization-stripe-webhook] inactive-source tenant=${tenantId} mode=${mode}`);
   return ok({ received: true, processed: false });
 };
+
+export const enrichStripeWebhookDelivery = (
+  tenantId: string,
+  event: PaymentWebhookEvent,
+  deps: StripeWebhookDeps & { payment: PaymentProvider },
+  organizationCredential?: { restrictedKey: string },
+): Promise<Result<PaymentWebhookEvent, AppError>> => event.mode === undefined || deps.payment.enrichWebhookInvoice === undefined
+  ? Promise.resolve(ok(event))
+  : deps.payment.enrichWebhookInvoice(event, {
+    tenantId, mode: event.mode,
+    ...(organizationCredential === undefined ? {} : { organizationCredential }),
+    validateInvoiceTenant: (invoice) => validateStripeInvoiceTenant(tenantId, invoice, deps),
+  });
 
 export const applyStripeWebhookDelivery = async (
   tenant: Tenant,

@@ -1,8 +1,11 @@
-import { attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, type Attribution, type AppError, type Coupon, type CouponCheckoutBreakdown, type Result, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
+import { appError, attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, DIRECT_CHECKOUT_PROVIDER_FAILURE, isStripeTermsUrlMissing, stripeTermsUrlMissing, type Attribution, type AppError, type Coupon, type CouponCheckoutBreakdown, type Result, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
 import { captureCouponCheckout, ensureCheckoutCouponPromotion, evaluateSelectionCoupon } from './checkout-coupon.js';
 import { buildCheckoutLines } from './checkout-lines.js';
 import { getPaymentConfig, validateCheckoutSelection, type CheckoutDeps, type CheckoutSelection } from './checkout.js';
 import { cleanUpFailedCheckout, releaseCheckoutStock, reserveCheckoutStock, withCheckoutStockHold } from './stock.js';
+
+const checkoutProviderFailure = (error: AppError) => err(isStripeTermsUrlMissing(error)
+  ? stripeTermsUrlMissing() : appError(error.code, DIRECT_CHECKOUT_PROVIDER_FAILURE));
 
 type DirectSalesLinkCoupon =
   | { kind: 'none' | 'invalid' | 'together' }
@@ -98,8 +101,8 @@ export const createDirectSalesLinkCheckout = async (
   if (coupon.value.kind === 'applied') {
     const promotion = await ensureCheckoutCouponPromotion(tenant.id, coupon.value, deps);
     if (!promotion.ok) {
-      deps.logger.warn(`[direct-checkout] Coupon promotion unavailable tenant=${tenant.id}: ${promotion.error.message}`);
-      return promotion;
+      deps.logger.warn(`[direct-checkout] Coupon promotion unavailable tenant=${tenant.id}: ${promotion.error.code}`);
+      return checkoutProviderFailure(promotion.error);
     }
     const captured = await captureCouponCheckout(tenant.id, { ...coupon.value, memberEmail: null }, selection.value, deps);
     if (!captured.ok) {
@@ -150,7 +153,7 @@ export const createDirectSalesLinkCheckout = async (
       ...(hold.value === null ? {} : { expiresAt: hold.value.sessionExpiresAt }),
     });
   });
-  if (!created.ok) return created;
+  if (!created.ok) return checkoutProviderFailure(created.error);
   try {
     if (applied !== undefined && deps.couponCheckoutSessions !== undefined) {
       await deps.couponCheckoutSessions.attachProviderSession(tenant.id, applied.couponCheckoutSessionId, created.value.sessionId);

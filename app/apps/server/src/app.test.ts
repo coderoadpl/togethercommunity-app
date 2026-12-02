@@ -74,6 +74,7 @@ import { PUBLIC_ROUTE_MANIFEST, publicRouteManifestEntry } from './public-route-
 import { selectPublicRateLimitPolicies } from './public-rate-limit.js';
 import { selfAuthenticatingRouteManifestEntry } from './self-authenticating-route-manifest.js';
 import {
+  appError,
   err,
   emailEventSchema,
   listLayoutSchema,
@@ -13151,6 +13152,21 @@ describe('workspace checkout terms collected by Stripe', () => {
     expect(Object.fromEntries(url.searchParams)).toEqual({ utm_source: 'newsletter', checkout: 'together', terms: 'page' });
     expect(h.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ directCheckout: expect.objectContaining({ termsUrl: stripeTerms.termsUrl }) }));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining(`[direct-checkout] Stripe refused to collect the terms without a Dashboard terms URL; sending the buyer to the workspace checkout page tenant=${acme.id}`));
+  });
+
+  it('returns a constant public error without provider diagnostics', async () => {
+    const h = await directSalesLinkApp();
+    h.create.mockResolvedValueOnce(err(appError('integration_unavailable', 'Provider diagnostic', {
+      trace: 'cs_live_Fixture123_secret_FixtureToken123',
+    })));
+    const response = await h.app.request('/api/public/sales-links/bundle/checkout', {
+      method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' }, body: '{}',
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toStrictEqual({ ok: false, error: {
+      code: 'integration_unavailable',
+      message: 'The payment could not start because of a temporary problem. Try again in a moment.',
+    } });
   });
 
   it('keeps the terms on the page for a workspace with only one legal URL', async () => {

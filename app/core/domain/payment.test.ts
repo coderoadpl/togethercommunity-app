@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { checkoutShippingFromStripe } from './payment.js';
+import { redactProviderCredentials } from './refund.js';
 
 const address = (line1: string) => ({ line1, line2: null, postal_code: '00-950', city: 'Warsaw', state: null, country: 'PL' });
 
@@ -62,3 +63,9 @@ describe('checkoutShippingFromStripe', () => {
     expect(checkoutShippingFromStripe(null)).toEqual({ shipping: null, shippingCostCents: null });
   });
 });
+
+it.each(['cs_live_Fixture123', 'cs_test_Fixture123', 'pi_Fixture123', 'seti_Fixture123'])(
+  'redacts a client secret for %s but keeps the object id', (id) => {
+    expect(redactProviderCredentials(`Object ${id}: ${id}_secret_FixtureToken123.`)).toBe(`Object ${id}: [credential].`);
+  },
+);

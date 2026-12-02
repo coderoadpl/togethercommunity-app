@@ -286,6 +286,8 @@ export const stripeRequestErrorSchema = z.object({
   message: z.string(),
 });
 
+export const DIRECT_CHECKOUT_PROVIDER_FAILURE = 'The payment could not start because of a temporary problem. Try again in a moment.';
+
 const STRIPE_TERMS_URL_MISSING = 'stripe_terms_url_missing';
 export const CHECKOUT_TERMS_PARAM = 'terms';
 export const CHECKOUT_TERMS_ON_PAGE = 'page';

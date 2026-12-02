@@ -971,4 +971,3 @@ describe('course write routes for a shop management key', () => {
     expect(await proposalCount()).toBe(count);
   });
 });
-

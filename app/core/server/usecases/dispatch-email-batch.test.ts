@@ -337,4 +337,23 @@ describe('transactional email event lifecycle', () => {
     )).map((event) => event.type))
       .toEqual(['queued', 'claimed', 'rendered', 'failed']);
   });
+
+  it('reports only the error code and no recipient for a failure the outbox recorded as redacted', async () => {
+    const deps = await setup();
+    const markFailed = deps.emailOutbox.markFailed.bind(deps.emailOutbox);
+    vi.spyOn(deps.emailOutbox, 'markFailed').mockImplementation(async (input) => {
+      const marked = await markFailed(input);
+      return marked.ok ? ok({ redacted: true }) : marked;
+    });
+    const finalize = vi.spyOn(deps.runs, 'finalize');
+    const logged: string[] = [];
+    await dispatchEmailBatch({
+      ...deps,
+      attemptsCap: 1,
+      logger: { error: (line: string) => { logged.push(line); } },
+      email: { send: async () => err(internal('Mailbox member@example.test rejected the message')) },
+    });
+    expect(finalize.mock.calls[0]?.[1].tenants.map((tenant) => tenant.errors)).toEqual([['internal']]);
+    expect(logged).toEqual(['[email-outbox] terminal failure id=outbox-1 attempts=1 code=internal']);
+  });
 });

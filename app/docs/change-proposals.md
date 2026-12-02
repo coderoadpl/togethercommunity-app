@@ -385,11 +385,10 @@ select count(*) from change_proposals where status = 'pending' and operation = '
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
-Rolling back from the course shells to `a4a2e295`, the release before them, which holds the
+The course shell proposal rollback test models build `a4a2e295`, which holds the
 readers described under Values this release does not know, above, the sender
-proposal, the atomic course writes and the course structure reads, and the one
-its rollback test checks: migration
-`0182_shop_courses_write_scope` widens the scope check of
+proposal, the atomic course writes and the course structure reads. Migration
+`0183_shop_courses_write_scope` widens the scope check of
 `shop_management_keys` with `shop:courses:write`, adds a check that refuses
 that scope on a direct-mode row, requires `shop:courses:read` beside it on a
 propose-mode row, and widens `change_proposals_target_kind_check` with
@@ -461,15 +460,15 @@ course shells, and the one the rollback test of the
 [reach proposals](#course-reach) checks: the reach proposals add no migration. The names `course.archive` and
 `course.restore` have the shape the check on `change_proposals.operation`
 allows, their target kind `course` is allowed since
-`0182_shop_courses_write_scope`, and their inputs and effects are JSON objects
+`0183_shop_courses_write_scope`, and their inputs and effects are JSON objects
 like every other. `scripts/change-proposal-courses-c2b-rollback-4c7512f0.test.ts`
 holds literal copies of that build's strict inputs of `course.create` and
 `course.update` with the helpers they use, its stored operation shape, its
 operation registry with its applicability checks, its reader of a stored
 proposal row, its decision on a single pending proposal, and its course review
 and summary, taken from the course shells build `ed68e6e77`, whose files they
-come from are unchanged in `4c7512f0` and in `78085800`, which merges
-`4c7512f0` with later changes of `staging`; around them it models that build's approval step up to the target
+come from are unchanged in `4c7512f0` and in `44229300c`, the head of the
+course shells branch after merging `staging`; around them it models that build's approval step up to the target
 lock, the write of a rejection that decision allows, and its group approval, which replays the items in one savepoint over a course
 collection, its history count and its content version, and rolls the savepoint
 back once an item does not apply. It does not run that build. Over proposals

@@ -685,6 +685,7 @@ describe('changeProposalLessonFlagsLines', () => {
     const lines = changeProposalLessonFlagsLines(previewOn)?.lines ?? [];
     expect(lines[0]).toBe('once you approve:');
     expect(lines[1]).toMatch(/^ {2}The lesson becomes a free preview lesson\. Every signed-in member of this workspace can open it/u);
+    expect(lines[1]).toMatch(/ A download link already handed out works for anyone holding it until it expires\.$/u);
     expect(lines[2]).toBe('  It is in these public courses that are not archived: "Studio\\u202e\\u000apottery", something that no longer exists (course-2).');
     expect(lines.slice(3)).toEqual([
       '  If, when you approve, the lesson is already a free preview lesson, or the courses that contain it, or whether they are public or archived, differ, nothing is applied.',
@@ -697,7 +698,7 @@ describe('changeProposalLessonFlagsLines', () => {
     const off = { ...duration, operation: 'lesson.set-preview', status: 'applied' as const, input: { id: 'lesson-1', isPreview: false }, effect: { isPreview: { before: true, after: false } } };
     expect(changeProposalLessonFlagsLines(off)?.lines).toEqual([
       'what the review stated:',
-      '  The lesson stops being a free preview lesson: once you approve, only staff and members whose access includes it can open it, its attachments and its editions or get new links to its attachments and media, and public course pages no longer offer it as a preview. A signed link handed out before, such as a download link for an attachment, can keep working until it expires; a video address that is public or not signed (an external embed, or a video served without a signing key) stays usable by anyone who kept it, whether or not the lesson is a preview.',
+      '  The lesson stops being a free preview lesson: once you approve, only staff and members whose access includes it can open it, its attachments and its editions or get new links to its attachments and media, and public course pages no longer offer it as a preview. A signed link handed out before, such as a download link for an attachment, can keep working until it expires; a media address that is public on its own (an external video or document, or a video served without a signing key) is not revoked and stays usable by anyone who kept it.',
       '  If, when you approve, the lesson is no longer a free preview lesson, nothing is applied.',
       "  No member's grants change.",
     ]);

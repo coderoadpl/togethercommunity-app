@@ -1236,7 +1236,7 @@ export const registerShopKeyCommands = (
       const input = contractInput(shopCourseContracts.setLessonDuration.input, { durationMinutes: minutes }, 'Invalid lesson duration');
       return input.ok ? client.proposeLessonDuration(id, input.value, undefined, proposal) : input;
     }, proposedLines));
-  liveLessonProposableKeyed(lessons.command('set-preview <id>').description(`Propose whether a lesson is a free preview lesson; turning it on is refused when no publicly visible course contains the lesson, and once the owner approves, a preview lesson opens to every signed-in member of the workspace and, through a public course that is not archived, to anyone on the internet, without the list of its attachments or links to download them (${flagNote}; ${courseWriteNote})`)
+  liveLessonProposableKeyed(lessons.command('set-preview <id>').description(`Propose whether a lesson is a free preview lesson; turning it on is refused when no publicly visible course contains the lesson, and once the owner approves, a preview lesson opens to every signed-in member of the workspace and, through a public course that is not archived, to anyone on the internet, without the list of its attachments or links to download them, though a download link already handed out works for anyone holding it until it expires (${flagNote}; ${courseWriteNote})`)
     .requiredOption('--preview <on-or-off>', 'on or off'))
     .action(run(z.tuple([shopCourseCatalogIdSchema, keyOnlySchema.extend({ preview: z.enum(['on', 'off']) })]), (client, [id, options], proposal) => {
       const input = contractInput(shopCourseContracts.setLessonPreview.input, { isPreview: options.preview === 'on' }, 'Invalid lesson preview flag');

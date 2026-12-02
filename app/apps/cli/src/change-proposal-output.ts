@@ -736,7 +736,7 @@ export const lessonFlagsSentenceText = (sentence: LessonFlagsSentence): string =
     case 'duration-stale-check':
       return "If the lesson's duration differs when you approve, nothing is applied.";
     case 'preview-on':
-      return "The lesson becomes a free preview lesson. Every signed-in member of this workspace can open it, with its content, video, attachments and every edition marked for readers, as they are when you approve and after any later change; while a public course that is not archived contains it, anyone on the internet can open its content, video and editions marked for readers, but not the list of its attachments or links to download them, and that course's public page offers it as a preview.";
+      return "The lesson becomes a free preview lesson. Every signed-in member of this workspace can open it, with its content, video, attachments and every edition marked for readers, as they are when you approve and after any later change; while a public course that is not archived contains it, anyone on the internet can open its content, video and editions marked for readers, but not the list of its attachments or links to download them, and that course's public page offers it as a preview. A download link already handed out works for anyone holding it until it expires.";
     case 'preview-public-courses':
       return plural(
         sentence.courses.length,
@@ -752,7 +752,7 @@ export const lessonFlagsSentenceText = (sentence: LessonFlagsSentence): string =
     case 'preview-on-stale-check':
       return 'If, when you approve, the lesson is already a free preview lesson, or the courses that contain it, or whether they are public or archived, differ, nothing is applied.';
     case 'preview-off':
-      return 'The lesson stops being a free preview lesson: once you approve, only staff and members whose access includes it can open it, its attachments and its editions or get new links to its attachments and media, and public course pages no longer offer it as a preview. A signed link handed out before, such as a download link for an attachment, can keep working until it expires; a video address that is public or not signed (an external embed, or a video served without a signing key) stays usable by anyone who kept it, whether or not the lesson is a preview.';
+      return 'The lesson stops being a free preview lesson: once you approve, only staff and members whose access includes it can open it, its attachments and its editions or get new links to its attachments and media, and public course pages no longer offer it as a preview. A signed link handed out before, such as a download link for an attachment, can keep working until it expires; a media address that is public on its own (an external video or document, or a video served without a signing key) is not revoked and stays usable by anyone who kept it.';
     case 'preview-off-stale-check':
       return 'If, when you approve, the lesson is no longer a free preview lesson, nothing is applied.';
     case 'no-grants-change':

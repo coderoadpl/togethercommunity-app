@@ -2065,7 +2065,7 @@ describe('shop lesson and module proposal CLI', () => {
     expect(duration).toContain('from 1 to 1,440, or its removal; once the owner approves, the course outline shows the new duration to members and staff and, when a public course that is not archived places the lesson, so does that course\'s public outline, where a browser that already loaded the page can keep the earlier duration unless the lesson is a free preview lesson');
     expect(duration).not.toContain('lesson page');
     expect(preview).toContain('turning it on is refused when no publicly visible course contains the lesson');
-    expect(preview).toContain('to every signed-in member of the workspace and, through a public course that is not archived, to anyone on the internet, without the list of its attachments or links to download them');
+    expect(preview).toContain('to every signed-in member of the workspace and, through a public course that is not archived, to anyone on the internet, without the list of its attachments or links to download them, though a download link already handed out works for anyone holding it until it expires');
     expect(calls).toEqual([]);
   });
 

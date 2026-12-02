@@ -603,6 +603,268 @@ not mark fulfillment complete; a later delivery can process after checkout has
 created the subscription. Checkout completion remains responsible for the initial
 order and enrollment.
 
+## Organization Stripe configuration
+
+An organization owner can configure one Stripe endpoint per organization and
+mode through `org stripe configure` or
+`POST /api/organizations/:organizationId/stripe`. The restricted key is checked
+for the selected mode and probed before registration, including a read-only
+invoice-list check for `invoice_read`. Missing invoice-read access returns the
+same `validation` error and `stripe_permissions_missing` reason as other missing
+permissions. The workspace permission probe is unchanged.
+The destination uses the
+origin of `APP_BASE_URL`, not a workspace host:
+`/api/webhooks/stripe-organization/:organizationId`, with `?mode=test` for test.
+Registration uses the workspace flow's event list and pinned API version.
+It does not remove workspace endpoints. Stripe endpoints are recognized by
+organization id and mode, excluding endpoints marked with a workspace id.
+Restoring an installation in place from its own database does not create a
+second installation. A database copied to run as a second installation
+shares its organization ids with the source and contains the source
+installation's organization Stripe keys and endpoint records. Before
+starting such a copy, delete the organization Stripe rows from its database:
+the rows of `organization_stripe_endpoints` and the `stripe.restrictedKey`
+and `stripe.testRestrictedKey` rows of `organization_secrets`. Do not use the
+API or the CLI to remove the configuration copied from the source
+installation. Configure organization Stripe in the copy only with a Stripe
+account or sandbox that no other installation uses. Never configure the same
+organization id in two installations against the same Stripe account and
+mode. After the rows are deleted, a mode that a workspace of the copy
+inherits cannot be configured there: configuration needs the stored endpoint
+while a workspace inherits the mode, and a key that passes the permission
+probe is refused with `conflict` and `provider_account_mismatch`. Checkout
+and the public payment configuration report that mode as not configured.
+
+The organization key is encrypted in `organization_secrets` under
+`stripe.restrictedKey` or `stripe.testRestrictedKey`. The endpoint id and
+API version are stored in `organization_stripe_endpoints`, alongside the
+encrypted signing secret. A rotation keeps the previous encrypted secret only
+when same-account continuity was proven, with an expiry 24 hours after the new
+configuration timestamp. Without that proof all four previous-secret fields are
+cleared. There is one previous-secret slot: a second rotation within 24 hours
+ends acceptance of the first generation. The audit records only the mode,
+masked key preview and whether this is a rotation.
+
+Each organization and mode is one slot with one transaction-scoped database
+lock. Configuration, the reconciliation of a failed save, the orphan sweep and
+removal each take that lock first, then, where they write, the organization
+row lock, and each runs in one transaction on one connection. Each of these
+transactions starts at the read committed isolation level whatever the database
+or role default is, so every statement after the lock wait sees what the
+previous holder of the lock committed. The wait for the
+slot lock is bounded at 5 seconds. Configuration and removal that do
+not obtain it in time return `conflict` with `configuration_changed`.
+
+The permission probe and the same-account proof run before the transaction.
+Inside it, configuration takes the slot lock, locks the organization and
+rechecks ownership, suspension, the endpoint snapshot read before the
+transaction and inheritance. Only after these checks pass does it register the
+provider endpoint, and then it writes the key, the endpoint row and the
+`stripe.credential_configured` audit row and answers the status of what it
+wrote. A refused configuration therefore registers nothing. The organization
+row lock is held during the registration call, as it is during a removal, so
+other writes to that organization, including the other mode's configuration,
+wait for that one provider call. A second configuration of the same slot waits
+for the first and is then judged against its own snapshot: when its snapshot was
+read before the first committed, it returns `conflict` with
+`configuration_changed`; a configuration that reads its snapshot after the first
+committed is not refused and can rotate the slot again.
+
+If the save throws after the provider endpoint was registered, configuration
+opens a new transaction, takes the slot lock, which waits for a transaction of
+that slot whose commit is still outstanding, and reads the audit row with this
+operation's id in this organization and the slot's current endpoint. The
+configuration committed when that audit row exists and the current endpoint is
+no longer the one it set out to replace (for a first configuration: an endpoint
+exists). It then succeeds with the slot status read in that transaction, even
+when a later operation has replaced it since. Otherwise the registered endpoint
+is deleted through the guarded removal while the lock is held, and the request
+fails with an internal error; a first configuration that a removal has already
+undone is answered this way too. A failed deletion returns a fixed cleanup error and logs
+`[organization-stripe] cleanup-incomplete`. If the lock is not obtained in time
+or the database fails before the reconciliation decides, nothing is deleted;
+configuration returns a fixed error and logs
+`[organization-stripe] cleanup-state-unavailable`. Once its provider deletion has
+started, a later failure of the reconciliation returns the same error and
+marker, and the deletion's outcome may be unknown. After a confirmed commit the
+answer comes from the confirmed write; no further database read can turn it
+into an error.
+
+After a configuration or a removal has committed, a sweep lists the account's
+webhook endpoints with the key of that operation, outside any transaction. The
+listing follows pages of 100 endpoints; when more pages remain after the 100th,
+the listing fails as incomplete. Then, in one transaction, the sweep takes the
+slot lock and reads the committed row. After a rotation it first deletes the
+endpoint the rotation replaced, unless the committed row names that endpoint as
+current. It then deletes, through the same guarded removal, each
+listed endpoint that carries this organization id in its metadata, no
+workspace id, and the mode's live or test flag, unless the committed row names
+it as current or the provider reports it created less than 15 minutes ago.
+Every provider deletion for a slot therefore runs on the connection that holds
+its slot lock. When the slot lock is not obtained in time, the sweep is skipped
+and deletes nothing; it writes no sweep marker, and it logs
+`[organization-stripe] old-endpoint-cleanup-incomplete` when a replaced endpoint
+was waiting to be deleted. An endpoint whose configuration can still commit exists only while that
+configuration's transaction holds the slot lock, so the sweep never deletes
+one; the 15-minute rule is a second guard. The sweep is best effort: a failed listing, read or
+orphan deletion logs the fixed marker `[organization-stripe] sweep-incomplete` and
+leaves the committed operation and its answer unchanged. A failed listing still
+lets the locked step delete a replaced endpoint. An endpoint left by a
+failed cleanup or a registration whose response was lost can stay until a
+later sweep of that mode lists and deletes it. A sweep does not list endpoints
+in a different Stripe account from the key it uses.
+
+While a linked workspace inherits the mode, the submitted key must retrieve
+the currently stored endpoint before rotation, and removal is refused. Definite
+absence or an endpoint that does not match the organization and mode returns
+`conflict` with `provider_account_mismatch`; other proof failures return
+`integration_unavailable`. If the stored endpoint was deleted at the provider
+or its account closed, the mode can be neither rotated nor removed until no
+workspace inherits it. Switching back is outside this feature. Without an
+inheriting workspace, the same-account check is not required.
+
+After commit, the locked sweep step attempts to remove the old endpoint with its
+old key, or the replacement key when the old key is unavailable. Cleanup checks the
+endpoint's organization and mode and refuses workspace endpoints. A missing
+or unreadable old key does not prevent storing a replacement. If the first
+attempt does not confirm deletion, the sweep can still delete the replaced
+endpoint with the current key when it appears in the listing and meets the
+grace rule. If the replaced endpoint is neither kept as current nor
+confirmed deleted, configuration logs
+`[organization-stripe] old-endpoint-cleanup-incomplete` once and leaves the
+committed configuration and its answer unchanged. Without same-account proof,
+an absence reported by a replacement key alone is not confirmation because
+the endpoint may still exist in the other account.
+Immediately before replacing the key, check the old endpoint's **Event
+deliveries** tab in Stripe and record every event whose delivery there is
+pending or failed; if the replacement does not follow at once, repeat the
+check. The previous secret does not preserve the old endpoint, and Stripe
+stops retrying events for a deleted endpoint, so a delivery that has not
+succeeded when the replacement removes the old endpoint is not retried.
+Immediately after a replacement with a key of the same Stripe account and
+mode, list the events of the types the new endpoint is registered for (its
+`enabled_events` in Stripe) that Stripe created in that account and mode
+from four days before the last check until the end of the replacement.
+Stripe retries a delivery automatically for up to three days, so no
+automatic retry of an older event was still due at that check; Stripe's
+event list goes back 30 days. For every recorded and every listed event,
+confirm that the application reflects it: not only a payment, but also a
+refund, a dispute or a subscription change. Resend each event that the
+application does not reflect to the new endpoint with
+`stripe events resend <event_id> --webhook-endpoint=<endpoint_id>`, which
+works up to 30 days after the event was created, and confirm that the
+delivery succeeded. Resend the events of one order or subscription in
+order: its checkout session events first, then the others in the order in
+which Stripe created them, each only after the one before it is reflected
+or closed as described below. If a delivery failed, remove the cause when
+that is appropriate and resend the event within the same 30 days; an event
+answered `404 Not found` because its workspace is inactive is resent only
+if that workspace becomes active again within those 30 days. `<endpoint_id>`
+is the id in Stripe of the endpoint that the replacement registered for this
+installation's `/api/webhooks/stripe-organization/:organizationId` address
+(with `?mode=test` for test), not the id of the old endpoint; this
+application's API and CLI do not return endpoint ids.
+An event may be left out only when it belongs to no workspace that is linked
+to this organization and inherits this mode's payment group. An event with a
+workspace id in the metadata of its object or of any object nested in it
+belongs to that workspace; an event without one, such as a dispute, belongs
+to a workspace that stores its subscription, customer, invoice, payment,
+charge or checkout session, or that will store one of them once another
+recorded or listed event is applied. A payment taken by another system on
+the same Stripe account may be left out when neither applies to it. When it
+is unclear whether an event that the application does not reflect may be
+left out, resend it: an event that resolves to no eligible workspace
+receives `200` with `processed: false` and writes nothing for a workspace.
+A successful delivery confirms receipt, not that the event was applied: an
+invoice, refund, dispute or subscription event delivered before the event
+that creates its order or subscription can also receive `200` with
+`processed: false` without being applied. Close an event only when the
+application reflects it, or when its delivery succeeded after every event
+that the resend order above places before it was reflected or closed, and
+the rules for the organization webhook below explain why the webhook acts on
+nothing for it. Keep the id of every other event, including one that could
+not be delivered within its 30 days and one that was not resent because an
+event before it is outstanding, as outstanding for manual reconciliation,
+and do not count it as applied.
+This guide gives no way to deliver an event of the previous account once the
+key is replaced with one from another Stripe account. Replace the key with
+one from another account only when no further event of the previous account
+needs to reach this installation: make the check above immediately before
+the replacement, and replace the key only when the application reflects
+every recorded event that the rule above does not leave out.
+
+`GET /api/organizations/:organizationId/stripe` is readable by organization
+owners and admins and returns masked status for both modes. Only owners may
+call `DELETE /api/organizations/:organizationId/stripe/:mode`. Removal takes
+the slot lock, locks the organization, refuses while any linked workspace inherits the selected
+mode, removes the endpoint at the provider, then deletes that mode's stored
+rows and writes `secret.deleted`. Removal holds the organization's row lock
+while calling the provider, so other writes to that organization wait for those
+calls. An already empty mode succeeds without an audit row. A definite provider `404` / `resource_missing` invalid-request answer
+counts as already removed, so removal can be retried after a local transaction
+failure; permission and network failures do not count as absence. After the
+removal commits, the sweep above runs with the removed key when it decrypts as
+a key of that mode. It deletes the aged endpoints of this organization and mode
+that its listing found and that the committed row then read does not name as
+current; another configuration may already have committed by then. No removal
+intent is stored, and
+readiness does not check provider-side endpoint existence.
+Generic organization secret deletion refuses a Stripe key while its mode has an
+endpoint row and directs the caller to this dedicated removal. Key-only slots
+keep their earlier deletion behavior. The other mode and every workspace's own
+credentials remain unchanged. Suspended organizations keep reads but refuse
+both writes. All three routes require a session, never a key.
+
+The organization webhook verifies the raw body with the current signing secret,
+or the retained previous secret strictly before its expiry, unless a later
+rotation has already replaced or cleared that slot. Live and test use
+separate key and endpoint slots. A signed event must match the slot's mode.
+Every workspace id found in signed metadata must name the same workspace,
+linked to this organization and inheriting that mode's payment group. Without
+workspace metadata, a stored subscription takes precedence over customer
+ownership, as on the workspace route. The organization route looks for other
+stored references only when no eligible workspace stores the subscription.
+Zero or multiple eligible owners, or ineligible or conflicting metadata,
+receive `200` with `processed: false` and write nothing for a workspace.
+For multiple eligible stored owners the route logs
+`[organization-stripe-webhook] owner-conflict` once. If a resolved workspace
+exists but is inactive, the route returns the same fixed `404 Not found` as
+the workspace webhook. It neither claims the event nor writes or records
+anything for that workspace, so a later delivery can still be processed.
+
+An event resolved to an active workspace passes through the existing fulfillment, ownership,
+mode, duplicate and refusal-recording rules. Invoice enrichment uses the
+organization's explicit key, never a workspace key. Pre-signature slot and
+signature failures share one fixed public answer, including a stored slot row
+that exists but cannot be parsed, which also logs
+`[organization-stripe-webhook] slot-unreadable`. A database failure while
+loading the slot or a rejected verification promise reaches the server's error
+seam as an internal error, as on the workspace webhook route.
+Configuration and removal do not treat an unparsable slot as empty; they fail. Resolved refusals preserve their
+error code and HTTP status but use a fixed response message per code, including
+in the route's response telemetry. Fulfillment and refusal recording are unchanged.
+Signature and ownership
+inspection performs no provider lookup. The organization route records a test
+last-event timestamp only on the resolved active workspace. Suspension of an
+organization does not stop delivery. No command here writes a workspace source row.
+
+A rollback to production `d48eaaa1` leaves the additive endpoint table unused.
+The rollback test parses the organization secret and audit rows produced by
+configuration and removal with literal copies of that release's zod schemas,
+including its workspace secret key enum and the organization key subset it
+extracts from that enum. It also
+checks that configuration did not create workspace payment credentials for the
+workspace in the inheritance fixture. That release reports an inherited mode
+as not configured and has no organization webhook route. Coordinate a
+rollback before enabling inherited payments; it does not preserve organization
+webhook fulfillment.
+
+Keep the additive table when rolling back the binary. The older release's
+`/api/health` reports `schemaFingerprintMatch: false` against the new schema.
+The hourly production health workflow fails its health check and sends an SMS
+if the alert gate sees a new failing state, not on every run. Expect the
+mismatch while the older release runs.
+
 ## Workspaces linked to an organization
 
 A workspace linked to an organization takes the payment configuration of a mode
@@ -614,8 +876,8 @@ the workspace's own, exactly as for an unlinked workspace.
 
 The server readers below first look up which source is in force for the
 workspace and mode. That lookup reads the source row, joined to the workspace's
-linked organization, and, for the organization source, the organization's key;
-it never reads the workspace's own secrets.
+linked organization, and, for the organization source, the organization's key
+and the mode's endpoint envelope; it never reads the workspace's own secrets.
 
 - Checkout: public product and cart checkout, sales-link checkout, direct sales
   links and staff test checkout.
@@ -637,16 +899,19 @@ See [Shipping in Stripe Checkout](#shipping-in-stripe-checkout) for free product
 with delivery and [Direct sales-link checkout](#direct-sales-link-checkout) for
 the direct handoff.
 
-**Organization source**: the payment provider would use the organization's key
-for that mode, but no organization webhook endpoint exists yet, so no checkout
-can be started for the mode. Checkout and the public payment configuration
-report that mode as not configured, also when the workspace still holds its own
-key and signing secret. The onboarding step and the setup checklist read the
-live group only: they report not configured when the live group is inherited,
+**Organization source**: the payment provider uses the organization's key for
+that mode. `webhookReady` is true only when the key decrypts with a recognized
+prefix for the requested mode and the current endpoint row for that organization
+and mode passes its schema and decrypts. `keyPresent` describes stored row
+presence, not usability. Checkout and the public payment configuration report
+an inherited mode as not configured if either credential is missing or unreadable,
+or if the key is for the wrong mode. They do not fall back to the workspace's
+own key and signing secret. The onboarding step and the setup checklist read the
+live group only: they use the same checks when the live group is inherited,
 and they keep answering from the workspace's own live rows when only the test
-group is inherited. Operator
-readiness does not count the inherited slot; when only one group is inherited
-it can still be ready through the other slot. The masked list answers a key
+group is inherited. Operator readiness counts each mode independently; an
+unready inherited slot does not prevent readiness through the other slot. The
+masked list answers a key
 mode, not a configured flag: while the live group is inherited, its Stripe mode
 is the mode of the organization's key. Local simulated payments mark the
 onboarding step done only for the workspace source. A suspended organization
@@ -671,7 +936,7 @@ buyer's e-mail is needed for the provider's terms collection. An invalid selecti
 a product out of stock is answered first, with its own error. A direct sales
 link checks its link, products and legal settings first and refuses at its
 readiness check, before any checkout record or provider call.
-`startCheckoutSession` refuses an inherited mode at its own start as well.
+`startCheckoutSession` also refuses an unready inherited mode at its own start.
 
 The changed payment answers gain no field: none of them carries the source, the
 organization's key, its preview or an organization identifier. There is no
@@ -698,13 +963,19 @@ Known limitations until a product flow can create a source row:
   organization's key.
 - The connection test, the permission check and Studio coupon promotions use
   the key in force, which for an inherited group is the organization's key.
+  The connection test and permission check need no earlier payment of the
+  workspace to reach the organization's account.
 - Refunds and subscription cancellations (in webhook payment adjustments and in
   member removal) also use the key in force, and a subscription the provider
   does not know counts as already cancelled. For an existing payment or
   subscription, that key can belong to another Stripe account than the one
-  that holds the object.
+  that holds the object. Old-account objects are not migrated.
 - Subscription adoption looks the subscription up with the key in force as
-  well; it does not depend on earlier payments of the workspace.
+  well; it does not depend on earlier payments of the workspace. Adoption can
+  list eligible, unclaimed subscriptions of the shared account.
+- Workspace registration's stale-list cleanup skips organization-tagged endpoints.
+  Direct workspace endpoint deletion still sends one delete request and is not
+  covered by the organization flow's ownership check.
 - The source is read on each call, so a source that changes while a checkout
   is being started is not coordinated with that checkout.
 

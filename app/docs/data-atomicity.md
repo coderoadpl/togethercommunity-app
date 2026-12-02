@@ -290,7 +290,7 @@ These transactions take it:
 
 - Member erasure: `MemberErasurePort.pseudonymize`, `repairErasedEmailEvents`,
   and the erased-address backfill pages and suppression-key scrubs.
-- E-mail outbox: tenant `enqueue`, `markSent` for a tenant row, the platform
+- E-mail outbox: tenant `enqueue`, `markSent` and `markFailed` for a tenant row, the platform
   auth e-mail `settle` for a tenant, and `EnrollmentTransactionPort.run` when
   the caller passes a tenant.
 - Payments and orders: `PaymentTransactionPort.run` when the caller passes a
@@ -302,8 +302,8 @@ These transactions take it:
   marketing-consent batches of the consent evidence purge, and the send
   ownership backfill in apply mode.
 
-Each of these transactions takes the lock before any other lock. `markSent`
-reads the outbox row's tenant with a plain `SELECT` first, which takes no row
+Each of these transactions takes the lock before any other lock. `markSent` and
+`markFailed` read the outbox row's tenant with a plain `SELECT` first, which takes no row
 lock. After the tenant lock come the narrower locks: per-address advisory
 locks (seed `815` on the address HMAC, seed `0` on the marketing address,
 seed `3` on an import batch, each set taken in sorted key order), then row locks

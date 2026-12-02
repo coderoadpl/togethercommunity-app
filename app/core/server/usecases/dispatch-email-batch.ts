@@ -160,11 +160,13 @@ export const dispatchEmailBatch = async (
           const metrics = tenantMetrics.get(item.tenantId);
           if (metrics !== undefined) {
             metrics.failed += 1;
-            metrics.errors.push(sent.error.message);
+            metrics.errors.push(marked.value.redacted ? sent.error.code : sent.error.message);
           }
         }
         if (attempts >= deps.attemptsCap) {
-          deps.logger.error(`[email-outbox] terminal failure id=${item.id} to=${item.to} attempts=${String(attempts)} error=${sent.error.message}`);
+          deps.logger.error(marked.value.redacted
+            ? `[email-outbox] terminal failure id=${item.id} attempts=${String(attempts)} code=${sent.error.code}`
+            : `[email-outbox] terminal failure id=${item.id} to=${item.to} attempts=${String(attempts)} error=${sent.error.message}`);
         }
       }
       result ??= ok({ attemptsMade, sentCount, failedCount });

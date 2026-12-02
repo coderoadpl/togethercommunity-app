@@ -221,7 +221,7 @@ export const createLegacyCheckoutHarness = (options: {
     enqueue: async (message) => ok({ id: message.id }),
     claimBatch: async () => ok([]),
     markSent: async () => ok(undefined),
-    markFailed: async () => ok(undefined),
+    markFailed: async () => ok({ redacted: false }),
   };
   const processedPaymentEvents: StripeWebhookDeps['processedPaymentEvents'] = {
     claim: async (_tenantId, event, lease) => {

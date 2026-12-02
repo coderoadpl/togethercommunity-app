@@ -83,6 +83,17 @@ describe('redirect hit rate limit configuration', () => {
   });
 });
 
+describe('email dispatch attempt cap configuration', () => {
+  it('accepts the supported range and rejects the erasure cancellation marker', () => {
+    expect(envSchema.parse({}).EMAIL_DISPATCH_ATTEMPTS_CAP).toBe(5);
+    expect(envSchema.parse({ EMAIL_DISPATCH_ATTEMPTS_CAP: '1' }).EMAIL_DISPATCH_ATTEMPTS_CAP).toBe(1);
+    expect(envSchema.parse({ EMAIL_DISPATCH_ATTEMPTS_CAP: '2147483646' }).EMAIL_DISPATCH_ATTEMPTS_CAP).toBe(2147483646);
+    for (const value of ['0', '2147483647', '9007199254740991']) {
+      expect(envSchema.safeParse({ EMAIL_DISPATCH_ATTEMPTS_CAP: value }).success).toBe(false);
+    }
+  });
+});
+
 describe('database pool size configuration', () => {
   it('keeps the driver default when the variable is unset or empty', () => {
     expect(selectDatabasePoolOptions(envSchema.parse({}))).toBeUndefined();

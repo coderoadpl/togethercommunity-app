@@ -1996,6 +1996,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     expect(await repo.claim(ACME, event, lease)).toBe('claimed');
     expect(await repo.claim(ACME, event, lease)).toBe('in_progress');
     expect(await repo.claim(ACME, { ...event, id: 'evt-2' }, lease)).toBe('in_progress');
+    await expect(repo.finalize(ACME, event.id, lease.workerId, lease.leaseExpiresAt)).rejects.toThrow('Payment event claim is no longer held');
     const reclaimed = {
       workerId: 'worker-2',
       now: '1998-07-14T10:06:00.000Z',

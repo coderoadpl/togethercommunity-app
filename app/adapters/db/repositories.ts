@@ -4402,12 +4402,12 @@ export const createProcessedPaymentEventRepository = (db: Db): ProcessedPaymentE
         ));
       }
     },
-    finalize: async (tenantId, eventId, workerId, processedAt) => {
+    finalize: async (tenantId, eventId, workerId, finalizedAt) => {
       const [finalized] = await db
         .update(processedPaymentEvents)
         .set({
           status: 'processed',
-          processedAt,
+          processedAt: finalizedAt,
           workerId: null,
           claimedAt: null,
           leaseExpiresAt: null,
@@ -4417,6 +4417,7 @@ export const createProcessedPaymentEventRepository = (db: Db): ProcessedPaymentE
           eq(processedPaymentEvents.id, eventId),
           eq(processedPaymentEvents.workerId, workerId),
           eq(processedPaymentEvents.status, 'processing'),
+          gt(processedPaymentEvents.leaseExpiresAt, finalizedAt),
         )).returning({ id: processedPaymentEvents.id });
       if (finalized === undefined) throw new Error('Payment event claim is no longer held');
     },

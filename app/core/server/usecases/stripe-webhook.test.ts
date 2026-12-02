@@ -450,11 +450,12 @@ const harness = (
         });
         return 'claimed';
       },
-      finalize: async (_tenantId, eventId, workerId) => {
+      finalize: async (_tenantId, eventId, workerId, finalizedAt) => {
         const claim = eventClaims.get(eventId);
-        if (claim?.workerId === workerId && claim.status === 'processing') {
-          eventClaims.set(eventId, { ...claim, status: 'processed' });
+        if (claim?.workerId !== workerId || claim.status !== 'processing' || Date.parse(claim.leaseExpiresAt) <= Date.parse(finalizedAt)) {
+          throw new Error('Payment event claim is no longer held');
         }
+        eventClaims.set(eventId, { ...claim, status: 'processed' });
       },
       release: async (_tenantId, eventId, workerId) => {
         if (eventClaims.get(eventId)?.workerId !== workerId) return;

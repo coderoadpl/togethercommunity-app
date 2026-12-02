@@ -2116,12 +2116,11 @@ export interface ProcessedPaymentEventRepository {
     event: ProcessedPaymentEvent,
     lease: { workerId: string; now: string; leaseExpiresAt: string },
   ): Promise<PaymentEventClaim>;
-  /** Marks the claim terminal after its effects committed. */
   finalize(
     tenantId: string,
     eventId: string,
     workerId: string,
-    processedAt: string,
+    finalizedAt: string,
   ): Promise<void>;
   /** Undoes a claim whose effects did not apply, so a later redelivery can reprocess it. */
   release(tenantId: string, eventId: string, workerId: string): Promise<void>;

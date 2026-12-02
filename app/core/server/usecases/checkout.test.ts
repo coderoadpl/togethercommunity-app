@@ -857,7 +857,7 @@ it('expires a direct session when its durable correlation cannot be stored', asy
   const expire = vi.fn(h.deps.payment.expireCheckoutSession);
   h.deps.payment.expireCheckoutSession = expire;
   if (h.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
-  h.deps.checkoutSnapshots.create = async () => { throw new Error('Storage unavailable'); };
+  h.deps.checkoutSnapshots.attachProviderSession = async () => { throw new Error('Storage unavailable'); };
   await expect(h.start()).rejects.toThrow('Storage unavailable');
   expect(expire).toHaveBeenCalledWith({ tenantId: tenant.id, sessionId: 'bundle-session', mode: 'live' });
 });
@@ -1317,15 +1317,16 @@ it('surfaces the original failure when releasing the stock hold after a failed S
   expect(logger.error).toHaveBeenCalledExactlyOnceWith('[checkout] cleanup after a failed checkout failed: Stock storage unavailable');
 });
 
-it('surfaces the direct snapshot insert failure and still releases the stock hold when the session expiry fails too', async () => {
+it('releases the stock hold without opening a session when the direct snapshot cannot be created', async () => {
   const h = await directCheckout();
   const held = trackPrintedItem(h.deps);
   if (h.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
   h.deps.checkoutSnapshots.create = async () => { throw new Error('Storage unavailable'); };
-  h.deps.payment.expireCheckoutSession = async () => { throw new Error('Stripe unavailable'); };
+  const expire = vi.spyOn(h.deps.payment, 'expireCheckoutSession');
   await expect(h.start()).rejects.toThrow('Storage unavailable');
+  expect(h.calls).toHaveLength(0);
+  expect(expire).not.toHaveBeenCalled();
   expect(held.release).toHaveBeenCalledOnce();
-  expect(h.deps.logger.error).toHaveBeenCalledExactlyOnceWith('[checkout] cleanup after a failed checkout failed: Stripe unavailable');
   expect(held.stock.levels.get(tenant.id, 'physical-1')).toMatchObject({ onHand: 1, reserved: 0 });
 });
 

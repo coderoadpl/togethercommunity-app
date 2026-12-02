@@ -135,6 +135,11 @@ const processed = (value: boolean) => ({ status: 200, body: { ok: true, data: { 
 const refundJobsOf = async (tenantId: string) => database.db.query.orderRefundJobs.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
 const ordersOf = async (tenantId: string) => database.db.query.orders.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
 const sourcesOf = async (tenantId: string) => database.db.query.tenantConfigSources.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
+const deferred = <T>() => {
+  let resolve: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((settle) => { resolve = settle; });
+  return { promise, resolve };
+};
 const snapshotsOf = async (tenantId: string) => database.db.query.checkoutSnapshots.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
 
 describe('switching the payment source end to end', () => {
@@ -168,8 +173,8 @@ describe('switching the payment source end to end', () => {
     const tenantId = 'direct-checkout';
     const tenant = await deps.tenants.findById(tenantId);
     if (tenant === null) throw new Error('Missing direct checkout workspace');
-    const started = Promise.withResolvers<string>();
-    const provider = Promise.withResolvers<Awaited<ReturnType<AppDeps['payment']['createCheckoutSession']>>>();
+    const started = deferred<string>();
+    const provider = deferred<Awaited<ReturnType<AppDeps['payment']['createCheckoutSession']>>>();
     const providerSession = { sessionId: 'cs_direct_pending', url: 'https://checkout.example.test/cs_direct_pending' };
     const checkout = createDirectSalesLinkCheckout(tenant, baseUrl, {
       slug: 'guide', termsAcceptanceMessage: () => 'I accept the terms.', couponDisclosureMessage: () => '',
@@ -193,8 +198,8 @@ describe('switching the payment source end to end', () => {
         error: { code: 'conflict', details: { reason: 'checkout_in_progress' } } } });
     } finally {
       provider.resolve(ok(providerSession));
-      expect(await checkout).toEqual(ok({ url: providerSession.url }));
     }
+    expect(await checkout).toEqual(ok({ url: providerSession.url }));
     expect(await snapshotsOf(tenantId)).toEqual([expect.objectContaining({ id: snapshotId, providerSessionId: providerSession.sessionId })]);
   });
 

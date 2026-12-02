@@ -411,7 +411,7 @@ describe('refund permission probe', () => {
     ['the permission message', { message: "The provided key 'rk_live_x' does not have the required permissions for this endpoint" },
       "The provided key '[credential]' does not have the required permissions for this endpoint"],
     ['permission_denied', { code: 'permission_denied', message: 'Permission denied' }],
-  ] as const)('reports a 403 with %s as missing', async (_label, error, detail) => {
+  ] as const)('reports a 403 with %s as missing', async (...[, error, detail]) => {
     const { check } = await refundCheck(() => stripeError(403, error));
     expect(check).toEqual({ resource: 'Charges and Refunds', permission: 'write', status: 'missing', detail: detail ?? error.message });
   });

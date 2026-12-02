@@ -4184,11 +4184,13 @@ return and every other character that
 visible label, a `[` that opens a literal text shaped like such a label
 included, answers `400` with `remove U+XXXX from the description; the review
 cannot show it as written`, naming the first such character; a longer text
-answers `400` with `at most 5,000 characters`. A body that also names `name`,
-`publiclyVisible` or `salesUrl` answers `400` with `Send the description as
-its own item` on each of those fields, any other field, an image included,
-answers `400`, and the rename route `POST /api/m2m/shop/courses/:id` takes no
-description. The id names a live course: a
+answers `400` with `at most 5,000 characters`. A body that names any other
+field beside the description, `name`, `publiclyVisible`, `salesUrl`, an image
+or a field the route does not know, answers `400` with `Send the description
+as its own item` on each of those fields, before any of their values is read,
+and an empty body answers `400` with `A course update names at least one of
+name, publiclyVisible, salesUrl and description`. The rename route
+`POST /api/m2m/shop/courses/:id` takes no description. The id names a live course: a
 [reference](#references) answers `400` on its own, as for every proposal
 outside a group, and in an item of a group with `"id" cannot hold a proposal
 reference: a course description change names a live course by its id; propose
@@ -4207,7 +4209,11 @@ and `after` are equal: `publiclyVisible` and `archived`, as the course had them
 at submission. At approval the item ends `stale` when the course no longer
 exists, or when its description, its public flag or its archive state
 differs from the effect's `before`; a change of its name or sales address
-since submission does not end it stale. A stale item writes nothing.
+since submission does not end it stale. It also ends `stale` when the stored
+item is not one the review reads: a target that is not the course its input
+names, an input the strict description schema refuses, or an effect other
+than those three entries. A stale item writes nothing, and in a group the
+whole group ends stale.
 
 **Locks and writes.** The submission and the approval lock the course row
 `FOR UPDATE` before they read it, the lock the course editor's save takes, so
@@ -4244,7 +4250,8 @@ tells it whether the stored description equals the one it proposed; its
 other outcomes tell it that a course id exists in its workspace, which the
 course reads already show.
 
-**Review.** The owner CLI prints the target line, then `once you approve:`
+**Review.** The owner CLI prints the target line, `course "<name>", id <id>`
+with both shown through visible labels, then `once you approve:`
 while the item is pending or `what the review stated:` once it is decided,
 and these sentences, in this order:
 
@@ -4259,14 +4266,19 @@ and these sentences, in this order:
   public: that it has no public page and that staff and members whose access
   includes one of its modules or lessons will see the change on their course
   list and the course's page. For an archived course: that until it is
-  restored only staff will see the change, in the panel, and who will see it
-  once it is restored, the public page and the public course list included
-  only for a public course;
+  restored only staff can read the change, and who will see it once it is
+  restored. For a public archived course that includes anyone on the internet,
+  on its public page and the public course list. For an archived course that
+  is not public, the sentence adds that restoring it does not publish the
+  description and that, if the course is public when it is restored, anyone on
+  the internet can read the description on its public page and the public
+  course list;
 - `If, when you approve, the course's description, or whether the course is
   public or archived, differs, nothing is applied.` and `No member's grants
   change.`.
 
-Then it prints `description now:` and `description after approval:`
+Then it prints `description at submission:`, the description the course had
+when the key sent the change, and `description after approval:`
 (`description proposed:` once decided), each followed by its text one line
 per line, each line after `|`, or `(empty)` for an empty text. Both texts are
 shown as text, never rendered as markup; the characters that
@@ -4277,16 +4289,18 @@ editor can hold, and the CLI writes each line through its terminal-safe text.
 `proposals group show` command for its group. An item the
 review cannot read prints `this item could not be read as a course
 description change; its stored changes follow as they are` and its stored
-fields, and `proposals list` marks it `(cannot be read by this version)`.
+fields, the stored texts with the same visible labels, and `proposals list`
+marks it `(cannot be read by this version)`.
 `scripts/course-reach-sentence-parity.test.ts` compares every sentence of the
 CLI with the panel's English text.
 
-The owner panel titles the card "Course description change" and states the
+The owner panel titles the card "Course description change", names the
+course and its id on the target line and states the
 same sentences in the owner's language, English or Polish, under "Once you
 approve" or "What the review stated", followed by the description in two
-columns, "Now" and "After approval", each a plain text block that keeps its
+columns, "At submission" and "After approval", each a plain text block that keeps its
 line breaks; an empty text reads "— empty —". A single confirmation names the
-course and repeats the sentences and both texts, and a group view and a group
+course and its id and repeats the sentences and both texts, and a group view and a group
 confirmation show the same on the item's step. An item the review cannot read
 lists its stored fields.
 

@@ -57,7 +57,7 @@ import type { StockRepository } from '../stock-ports.js';
 import type { CheckoutSnapshotRepository } from '../checkout-snapshot-ports.js';
 import { readCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import { serializeErrorChain } from '../log-safety.js';
-import type { withStripeWebhookSource } from './stripe-webhook-source.js';
+import type { AdmittedStripeWebhookSource } from './stripe-webhook-source.js';
 import { recordFulfilledCheckoutConsents, type FulfilledCheckoutConsentDeps } from './fulfilled-checkout-consents.js';
 import { resolveTenantOrigin } from '../tenant-url.js';
 import { ensureMember } from './ensure-member.js';
@@ -89,7 +89,7 @@ export interface StripeWebhookDeps extends FulfillEnrollmentDeps, SubscriptionLi
   couponRedemptions?: CouponRedemptionRepository;
   couponCheckoutSessions?: CouponCheckoutSessionRepository;
   priceHistory?: ProductPriceHistoryRepository;
-  payment: Pick<PaymentProvider, 'cancelSubscription'>;
+  payment: Pick<PaymentProvider, 'cancelSubscription' | 'enrichWebhookInvoice'>;
   paymentTransaction: PaymentTransactionPort;
   stock?: StockRepository;
   tenantAccess?: Pick<TenantAccessReader, 'listStaffForTenant'>;
@@ -118,7 +118,6 @@ interface EventApplication {
   pendingConsent?: string;
   refundQueued?: boolean;
   cancellationIntent?: PaymentAdjustmentCancellation;
-  cancellationCredential?: { restrictedKey: string };
 }
 
 const ignorePaymentMode = (
@@ -1330,20 +1329,13 @@ const validateStoredStripeWebhookTenant = async (
   return (event.tenantIds?.length ?? 0) > 0 || event.checkoutSession !== null ? 'conflict' : 'foreign';
 };
 
-interface WebhookApplicationOutcome {
-  processed: boolean;
-  sourceRefused?: true;
-}
-
-const sourceRefused = () => ok({ processed: false, sourceRefused: true as const });
-
 export const fulfillStripeWebhook = async (
   tenant: Tenant,
   received: PaymentWebhookEvent,
   deps: StripeWebhookDeps,
   provider: 'stripe' | 'simulated' = 'stripe',
-  admission?: ReturnType<typeof withStripeWebhookSource>,
-): Promise<Result<WebhookApplicationOutcome, AppError>> => {
+  admission?: AdmittedStripeWebhookSource,
+): Promise<Result<{ processed: boolean }, AppError>> => {
   const receivedEventId = received.id;
   const event = received.mode === 'test' ? { ...received, id: `test:${received.id}` } : received;
   const prepare = async (): Promise<(repository: ProcessedPaymentEventRepository) => Promise<Result<
@@ -1384,29 +1376,18 @@ export const fulfillStripeWebhook = async (
     };
   };
   const completePreparation = await prepare();
-  const prepared = admission === undefined ? await completePreparation(deps.processedPaymentEvents) : await (async () => {
-    const guarded = await admission.run((tx) => completePreparation(tx.processedPaymentEvents));
-    return guarded.allowed ? guarded.value : sourceRefused();
-  })();
+  const prepared = admission === undefined
+    ? await completePreparation(deps.processedPaymentEvents)
+    : await admission.runAdmitted((tx) => completePreparation(tx.processedPaymentEvents));
   if (!prepared.ok) return prepared;
   if (!('claim' in prepared.value)) return ok(prepared.value);
   const { claim: claimed, workerId } = prepared.value;
 
   const guardedApplication = async (
     operation: (transaction: PaymentTransactionDeps) => Promise<Result<EventApplication, AppError>>,
-  ): Promise<Result<EventApplication & { sourceRefused?: true }, AppError>> => {
-    if (admission === undefined) return deps.paymentTransaction.run(operation, tenant.id);
-    const guarded = await admission.run(async (tx) => {
-      const applied = await tx.paymentTransaction.run(operation, tenant.id);
-      if (!applied.ok || applied.value.cancellationIntent === undefined) return applied;
-      const encrypted = await tx.readRestrictedKey(tenant.id);
-      if (encrypted === null) return err(integrationNotConfigured('Stripe credentials are not configured'));
-      const decrypted = admission.secretCrypto.decrypt(encrypted);
-      if (!decrypted.ok) return err(integrationNotConfigured('Stripe credentials are not configured'));
-      return ok({ ...applied.value, cancellationCredential: { restrictedKey: decrypted.value } });
-    });
-    return guarded.allowed ? guarded.value : sourceRefused();
-  };
+  ): Promise<Result<EventApplication, AppError>> => admission === undefined
+    ? deps.paymentTransaction.run(operation, tenant.id)
+    : admission.runAdmitted((tx) => tx.paymentTransaction.run(operation, tenant.id));
   if (claimed === 'processed') {
     if (!CHECKOUT_SESSION_EVENT_TYPES.has(event.type)) return ok({ processed: false });
     const retried = await guardedApplication(async (transaction) => {
@@ -1432,7 +1413,6 @@ export const fulfillStripeWebhook = async (
       logPaymentFailure(tenant, event, deps, retried.error);
       return retried;
     }
-    if (retried.value.sourceRefused === true) return sourceRefused();
     if (retried.value.emailsQueued) deps.dispatchEmail();
     return ok({ processed: retried.value.processed });
   }
@@ -1458,6 +1438,9 @@ export const fulfillStripeWebhook = async (
               : event.type === 'charge.refunded' || event.type === 'charge.dispute.created'
                 ? await applyPaymentAdjustment(tenant, event, branchDeps, settledCancellation)
                 : await applySubscriptionEvent(tenant, event, branchDeps);
+      if (settledCancellation !== undefined && result.ok && !result.value.processed) {
+        return err(appError('conflict', 'The provider cancellation could not be recorded'));
+      }
       if (result.ok && (result.value.processed || result.value.consumed === true)) {
         if (result.value.processed) {
           await enqueueAutoInvoice(tenant.id, event, deps, transactionDeps);
@@ -1500,10 +1483,12 @@ export const fulfillStripeWebhook = async (
     applied = await runApplication();
     if (applied.ok && applied.value.cancellationIntent !== undefined) {
       const intent = applied.value.cancellationIntent;
-      const credential = applied.value.cancellationCredential;
-      const canceled = credential === undefined
+      const credential = admission?.restrictedKey == null ? null : admission.secretCrypto.decrypt(admission.restrictedKey);
+      const canceled = admission === undefined
         ? await deps.payment.cancelSubscription(intent.input)
-        : await deps.payment.cancelSubscription(intent.input, credential);
+        : credential?.ok === true
+          ? await deps.payment.cancelSubscription(intent.input, { restrictedKey: credential.value })
+          : err(integrationNotConfigured('Stripe credentials are not configured'));
       applied = canceled.ok ? await runApplication(intent) : canceled;
     }
   } catch (cause) {
@@ -1517,10 +1502,6 @@ export const fulfillStripeWebhook = async (
     logPaymentFailure(tenant, event, deps, applied.error);
     await deps.processedPaymentEvents.release(tenant.id, event.id, workerId);
     return applied;
-  }
-  if (applied.value.sourceRefused === true) {
-    await deps.processedPaymentEvents.release(tenant.id, event.id, workerId);
-    return sourceRefused();
   }
   if (applied.value.emailsQueued) deps.dispatchEmail();
   if (applied.value.refundQueued === true) deps.dispatchOrderRefunds?.();

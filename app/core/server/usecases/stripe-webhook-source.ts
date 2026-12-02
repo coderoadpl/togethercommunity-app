@@ -1,6 +1,6 @@
 import { PAYMENT_SOURCE_WEBHOOK_GRACE_MINUTES, type StripeMode } from '#core/domain/index.js';
 
-import type { SecretCrypto, StripeWebhookSourcePort, StripeWebhookSourceState, StripeWebhookSourceTransaction } from '../ports.js';
+import type { SecretCrypto, StoredSecretEnvelope, StripeWebhookSourcePort, StripeWebhookSourceState, StripeWebhookSourceTransaction } from '../ports.js';
 
 type StripeWebhookEndpoint = { kind: 'workspace' } | { kind: 'organization'; organizationId: string };
 
@@ -14,13 +14,11 @@ export interface StripeWebhookAdmission {
 const stripeWebhookSourceAllows = (
   state: StripeWebhookSourceState | null,
   endpoint: StripeWebhookEndpoint,
-  admittedSwitchId?: string | null,
 ): boolean => {
   if (state === null) return false;
   if (endpoint.kind === 'organization' && state.organizationId !== endpoint.organizationId) return false;
   if (state.source === endpoint.kind) return true;
   const latest = state.latestSwitch;
-  if ((latest?.id ?? null) === admittedSwitchId) return true;
   if (latest === null || latest.organizationId !== state.organizationId || latest.change?.to !== state.source) return false;
   const elapsed = Date.parse(state.observedAt) - Date.parse(latest.at);
   if (!(elapsed >= 0 && elapsed < PAYMENT_SOURCE_WEBHOOK_GRACE_MINUTES * 60_000)) return false;
@@ -33,14 +31,18 @@ export const checkStripeWebhookSource = async (tenantId: string, admission: Stri
   return stripeWebhookSourceAllows(state, admission.endpoint);
 };
 
-export const withStripeWebhookSource = (tenantId: string, admission: StripeWebhookAdmission) => {
-  let admittedSwitchId: string | null | undefined;
-  const run = <T>(
-    operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>,
-  ): Promise<{ allowed: false } | { allowed: true; value: T }> => admission.stripeWebhookSource.run(tenantId, admission.mode, async (transaction) => {
-    if (!stripeWebhookSourceAllows(transaction.state, admission.endpoint, admittedSwitchId)) return { allowed: false };
-    if (admittedSwitchId === undefined) admittedSwitchId = transaction.state?.latestSwitch?.id ?? null;
-    return { allowed: true, value: await operation(transaction) };
+export interface AdmittedStripeWebhookSource {
+  runAdmitted<T>(operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>): Promise<T>;
+  restrictedKey: StoredSecretEnvelope | null;
+  secretCrypto: SecretCrypto;
+}
+
+export const admitStripeWebhookSource = (tenantId: string, admission: StripeWebhookAdmission): Promise<AdmittedStripeWebhookSource | null> =>
+  admission.stripeWebhookSource.inspect(tenantId, admission.mode, ({ state, restrictedKey }) => {
+    if (!stripeWebhookSourceAllows(state, admission.endpoint)) return null;
+    return {
+      runAdmitted: (operation) => admission.stripeWebhookSource.run(tenantId, admission.mode, operation),
+      restrictedKey,
+      secretCrypto: admission.secretCrypto,
+    };
   });
-  return { run, secretCrypto: admission.secretCrypto };
-};

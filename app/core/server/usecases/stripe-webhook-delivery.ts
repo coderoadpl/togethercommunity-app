@@ -1,13 +1,13 @@
-import { err, internal, ok, type AppError, type Result, type StripeMode, type Tenant } from '#core/domain/index.js';
+import { err, internal, notFound, ok, type AppError, type Result, type StripeMode, type Tenant } from '#core/domain/index.js';
 
 import type { PaymentProvider, PaymentWebhookEvent, TenantSecretResolver } from '../ports.js';
 import { recordStripeWebhookOutcome, type PaymentEventRejectionDeps } from './payment-event-rejections.js';
 import { fulfillStripeWebhook, validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
-import { checkStripeWebhookSource, withStripeWebhookSource, type StripeWebhookAdmission } from './stripe-webhook-source.js';
+import { admitStripeWebhookSource, type StripeWebhookAdmission } from './stripe-webhook-source.js';
 
 type DeliveryOutcome = Result<{ received: true; processed: boolean }, AppError>;
 
-export const rejectStripeWebhookSource = (tenantId: string, admission: StripeWebhookAdmission, logger: StripeWebhookDeps['logger']): DeliveryOutcome => {
+const rejectStripeWebhookSource = (tenantId: string, admission: StripeWebhookAdmission, logger: StripeWebhookDeps['logger']): DeliveryOutcome => {
   const { endpoint, mode } = admission;
   logger.error(endpoint.kind === 'workspace'
     ? `[stripe-webhook] inherited-source tenant=${tenantId} mode=${mode}`
@@ -15,10 +15,10 @@ export const rejectStripeWebhookSource = (tenantId: string, admission: StripeWeb
   return ok({ received: true, processed: false });
 };
 
-export const enrichStripeWebhookDelivery = (
+const enrichStripeWebhookDelivery = (
   tenantId: string,
   event: PaymentWebhookEvent,
-  deps: StripeWebhookDeps & { payment: PaymentProvider },
+  deps: StripeWebhookDeps,
   organizationCredential?: { restrictedKey: string },
 ): Promise<Result<PaymentWebhookEvent, AppError>> => event.mode === undefined || deps.payment.enrichWebhookInvoice === undefined
   ? Promise.resolve(ok(event))
@@ -30,14 +30,20 @@ export const enrichStripeWebhookDelivery = (
 
 export const applyStripeWebhookDelivery = async (
   tenant: Tenant,
-  event: PaymentWebhookEvent,
+  verifiedEvent: PaymentWebhookEvent,
   admission: StripeWebhookAdmission,
   deps: StripeWebhookDeps & PaymentEventRejectionDeps,
+  organizationCredential?: { restrictedKey: string },
 ): Promise<DeliveryOutcome> => {
-  const deliveryGuard = withStripeWebhookSource(tenant.id, admission);
+  const deliveryGuard = await admitStripeWebhookSource(tenant.id, admission);
+  if (deliveryGuard === null) return rejectStripeWebhookSource(tenant.id, admission, deps.logger);
+  if (admission.endpoint.kind === 'organization' && tenant.status !== 'active') return err(notFound());
+  const enriched = await enrichStripeWebhookDelivery(tenant.id, verifiedEvent, deps, organizationCredential);
+  if (!enriched.ok) return enriched;
+  const event = enriched.value;
   const recordOutcome = async (outcome: Result<{ processed: boolean }, AppError>): Promise<Result<void, AppError>> => {
     try {
-      const recorded = await deliveryGuard.run(async (tx) => {
+      const recorded = await deliveryGuard.runAdmitted(async (tx) => {
         if (admission.mode === 'test' && event.livemode === false) {
           const now = deps.clock.nowIso();
           await tx.tenantSecrets.upsert(tenant.id, {
@@ -51,7 +57,7 @@ export const applyStripeWebhookDelivery = async (
         });
         return emailsQueued;
       });
-      if (recorded.allowed && recorded.value) deps.dispatchEmail();
+      if (recorded) deps.dispatchEmail();
       return ok(undefined);
     } catch {
       deps.logger.error(`[stripe-webhook] could not record outcome tenant=${tenant.id} event=${event.id}`);
@@ -62,7 +68,6 @@ export const applyStripeWebhookDelivery = async (
     await recordOutcome(err(internal()));
     throw cause;
   });
-  if (outcome.ok && outcome.value.sourceRefused === true) return rejectStripeWebhookSource(tenant.id, admission, deps.logger);
   const recorded = await recordOutcome(outcome);
   if (!recorded.ok) return recorded;
   return outcome.ok ? ok({ received: true, processed: outcome.value.processed }) : outcome;
@@ -83,8 +88,5 @@ export const routeWorkspaceStripeWebhook = async (
   const event = await deps.payment.verifyWebhookEvent({ ...input, tenantId: tenant.id, webhookSecret: webhookSecret.value });
   if (!event.ok) return event;
   const admission: StripeWebhookAdmission = { endpoint: { kind: 'workspace' }, mode, ...deps };
-  if (!await checkStripeWebhookSource(tenant.id, admission)) return rejectStripeWebhookSource(tenant.id, admission, deps.logger);
-  const enriched = await enrichStripeWebhookDelivery(tenant.id, { ...event.value, mode }, deps);
-  if (!enriched.ok) return enriched;
-  return applyStripeWebhookDelivery(tenant, enriched.value, admission, deps);
+  return applyStripeWebhookDelivery(tenant, { ...event.value, mode }, admission, deps);
 };

@@ -71,7 +71,7 @@ const setup = () => {
   const upsert = vi.fn(h.checkoutDeps.tenantSecrets.upsert);
   if (h.checkoutDeps.tenants === undefined) throw new Error('Missing tenant repository');
   const deps: OrganizationStripeWebhookDeps & { tenantSecrets: typeof h.checkoutDeps.tenantSecrets } = {
-    ...h.webhookDeps, tenants: h.checkoutDeps.tenants, payment: provider,
+    ...h.webhookDeps, tenants: { ...h.checkoutDeps.tenants, findById: async (id) => ({ ...legacyTenant, id }) }, payment: provider,
     organizationStripe: organization.repository, organizationStripeWebhook: { findOwners },
     stripeWebhookSource: createStripeWebhookSourceFake(() => deps, readSource),
     secretCrypto: crypto, tenantSecrets: { ...h.checkoutDeps.tenantSecrets, upsert },
@@ -346,10 +346,12 @@ describe('organization Stripe webhook route', () => {
     expect(t.h.orders).toEqual([]);
   });
 
-  it('rechecks inheritance before any workspace write', async () => {
+  it('checks locked admission before enriching or writing a provider event', async () => {
     const t = setup();
-    t.readSource.mockResolvedValueOnce(await t.readSource(legacyTenant.id, 'live')).mockResolvedValue(null);
+    t.deps.stripeWebhookSource.inspect = async (_tenantId, _mode, decide) => decide({ state: null, restrictedKey: null });
+    const enrich = vi.spyOn(t.provider, 'enrichWebhookInvoice');
     expect(await t.deliver()).toEqual(ignored);
     t.untouched([`[organization-stripe-webhook] inactive-source tenant=${legacyTenant.id} mode=live`]);
+    expect(enrich).not.toHaveBeenCalled();
   });
 });

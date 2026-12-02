@@ -1322,9 +1322,7 @@ interface StripeWebhookTenantReaders {
 }
 
 export interface StripeWebhookSourceTransaction {
-  state: StripeWebhookSourceState | null;
   tenantReaders?: StripeWebhookTenantReaders;
-  readRestrictedKey(tenantId: string): Promise<StoredSecretEnvelope | null>;
   paymentTransaction: PaymentTransactionPort;
   paymentRefunds: PaymentRefundRepository;
   processedPaymentEvents: ProcessedPaymentEventRepository;
@@ -1335,6 +1333,10 @@ export interface StripeWebhookSourceTransaction {
 
 export interface StripeWebhookSourcePort {
   read(tenantId: string, mode: StripeMode): Promise<StripeWebhookSourceState | null>;
+  inspect<T>(tenantId: string, mode: StripeMode, decide: (snapshot: {
+    state: StripeWebhookSourceState | null;
+    restrictedKey: StoredSecretEnvelope | null;
+  }) => T): Promise<T>;
   run<T>(tenantId: string, mode: StripeMode, operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>): Promise<T>;
 }
 

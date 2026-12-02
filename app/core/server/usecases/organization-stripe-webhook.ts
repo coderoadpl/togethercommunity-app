@@ -7,7 +7,7 @@ import type {
   OrganizationStripeRepository, OrganizationStripeWebhookReader, PaymentEventRejectionRepository, PaymentProvider, PaymentWebhookEvent,
   SecretCrypto, StripeWebhookSourcePort, TenantRepository,
 } from '../ports.js';
-import { applyStripeWebhookDelivery, enrichStripeWebhookDelivery, rejectStripeWebhookSource } from './stripe-webhook-delivery.js';
+import { applyStripeWebhookDelivery } from './stripe-webhook-delivery.js';
 import { checkStripeWebhookSource, type StripeWebhookAdmission } from './stripe-webhook-source.js';
 import type { StripeWebhookDeps } from './stripe-webhook.js';
 
@@ -102,20 +102,14 @@ export const routeOrganizationStripeWebhook = async (
   if (tenantId === null) return ignored;
   const tenant = await deps.tenants.findById(tenantId);
   if (tenant === null) return ignored;
-  if (!await eligible(tenantId)) return rejectStripeWebhookSource(tenantId, admission, deps.logger);
-  if (tenant.status !== 'active') return err(notFound());
   const verified = await verify(deps.payment, {
     ...input, tenantId, credentialSource, webhookSecret: inspected.secret,
   });
   if (!verified.ok) return verified;
   const event: PaymentWebhookEvent = { ...verified.value, mode };
-  const fulfilled = await (async () => {
-    const enriched = await enrichStripeWebhookDelivery(tenantId, event, deps, credentialSource);
-    if (!enriched.ok) return enriched;
-    return applyStripeWebhookDelivery(tenant, enriched.value, admission, deps);
-  })().catch(() => {
+  const fulfilled = await applyStripeWebhookDelivery(tenant, event, admission, deps, credentialSource).catch(() => {
     throw new Error('Organization webhook processing failed');
   });
-  return fulfilled.ok ? fulfilled
-    : err(appError(fulfilled.error.code, `Organization webhook refused: ${fulfilled.error.code}`));
+  if (fulfilled.ok) return fulfilled;
+  return err(fulfilled.error.code === 'not_found' ? notFound() : appError(fulfilled.error.code, `Organization webhook refused: ${fulfilled.error.code}`));
 };

@@ -33,9 +33,10 @@ const workspaceWebhookSource = async (): ReturnType<StripeWebhookSourcePort['rea
 });
 
 export const createStripeWebhookSourceFake = (
-  dependencies: () => Omit<StripeWebhookSourceTransaction, 'state' | 'readRestrictedKey'>,
+  dependencies: () => StripeWebhookSourceTransaction,
   read: StripeWebhookSourcePort['read'] = workspaceWebhookSource,
 ): StripeWebhookSourcePort => ({
   read,
-  run: async (tenantId, mode, action) => action({ ...dependencies(), state: await read(tenantId, mode), readRestrictedKey: async () => null }),
+  inspect: async (tenantId, mode, decide) => decide({ state: await read(tenantId, mode), restrictedKey: null }),
+  run: (_tenantId, _mode, action) => action(dependencies()),
 });

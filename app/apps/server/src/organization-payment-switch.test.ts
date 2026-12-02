@@ -173,14 +173,14 @@ const afterGraceDepsFor = async (tenantId: string): Promise<AppDeps> => {
   const initial = await deps.stripeWebhookSource.read(tenantId, 'live');
   const expired = initial?.latestSwitch;
   if (expired == null) throw new Error('Missing switch fixture');
+  const afterWindow = (state: typeof initial) => state?.latestSwitch?.id !== expired.id ? state : {
+    ...state, observedAt: new Date(Date.parse(expired.at) + 60 * 60_000).toISOString(),
+  };
   return { ...deps, stripeWebhookSource: {
     ...deps.stripeWebhookSource,
-    read: async (...input) => {
-      const state = await deps.stripeWebhookSource.read(...input);
-      return state?.latestSwitch?.id !== expired.id ? state : {
-        ...state, observedAt: new Date(Date.parse(expired.at) + 60 * 60_000).toISOString(),
-      };
-    },
+    read: async (...input) => afterWindow(await deps.stripeWebhookSource.read(...input)),
+    inspect: (workspace, mode, decide) => deps.stripeWebhookSource.inspect(workspace, mode, (snapshot) =>
+      decide({ ...snapshot, state: afterWindow(snapshot.state) })),
   } };
 };
 

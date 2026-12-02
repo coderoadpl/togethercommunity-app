@@ -29,22 +29,21 @@ const readSource = async (db: Db, tenantId: string, mode: StripeMode) => {
 
 export const createStripeWebhookSourcePort = (db: Db, options: { lockWaitMs?: number } = {}): StripeWebhookSourcePort => {
   const waitMs = lockWaitMs(options.lockWaitMs);
+  const withModeLock = <T>(tenantId: string, mode: StripeMode, operation: (tx: Db) => Promise<T>) => db.transaction(async (tx) => {
+    if (!await lockWorkspacePaymentMode(tx, tenantId, mode, waitMs, 'shared')) throw new Error('Stripe webhook source lock timed out');
+    return operation(tx);
+  }, { isolationLevel: 'read committed' });
   return {
     read: async (tenantId, mode) => (await readSource(db, tenantId, mode)).state,
-    run: (tenantId, mode, operation) => db.transaction(async (tx) => {
-      if (!await lockWorkspacePaymentMode(tx, tenantId, mode, waitMs, 'shared')) throw new Error('Stripe webhook source lock timed out');
-      const { state, restrictedKey } = await readSource(tx, tenantId, mode);
-      return operation({
-        state,
-        tenantReaders: createStripeWebhookTenantReaders(tx),
-        readRestrictedKey: async (requestedTenantId) => requestedTenantId === tenantId ? restrictedKey : null,
-        paymentTransaction: createPaymentTransactionPort(tx),
-        paymentRefunds: createPaymentRefundRepository(tx),
-        processedPaymentEvents: createProcessedPaymentEventRepository(tx),
-        paymentEventRejections: createPaymentEventRejectionRepository(tx),
-        tenantSecrets: createTenantSecretRepository(tx),
-        emailOutbox: createEmailOutboxRepository(tx),
-      });
-    }, { isolationLevel: 'read committed' }),
+    inspect: (tenantId, mode, decide) => withModeLock(tenantId, mode, async (tx) => decide(await readSource(tx, tenantId, mode))),
+    run: (tenantId, mode, operation) => withModeLock(tenantId, mode, (tx) => operation({
+      tenantReaders: createStripeWebhookTenantReaders(tx),
+      paymentTransaction: createPaymentTransactionPort(tx),
+      paymentRefunds: createPaymentRefundRepository(tx),
+      processedPaymentEvents: createProcessedPaymentEventRepository(tx),
+      paymentEventRejections: createPaymentEventRejectionRepository(tx),
+      tenantSecrets: createTenantSecretRepository(tx),
+      emailOutbox: createEmailOutboxRepository(tx),
+    })),
   };
 };

@@ -172,7 +172,7 @@ it('previews and applies the same tenant-scoped redactions without removing a li
   expect(findBlock('replaced-erasure')).toMatchObject({ email: null, meta: null, reason: 'erasure', sourceRef: 'former', liftedBy: 'system:erasure' });
   for (const id of ['lifted-manual', 'event-contact-block', 'legacy-contact-block']) expect(findBlock(id)).toMatchObject({ email: null, meta: null, sourceRef: null });
   for (const id of ['source-only-block', 'other-workspace-block', 'imported-placeholder-block']) expect(findBlock(id)).toEqual(seeded.blocks.find((row) => row.id === id));
-  expect(await createEmailSendRepository(database.db).findById(tenantId, 'marketing', 'holder-send')).toMatchObject({ subject: 'News', recipient: address });
+  expect(await createEmailSendRepository(database.db, hmac).findById(tenantId, 'marketing', 'holder-send')).toMatchObject({ subject: 'News', recipient: address });
   for (const id of ['former-send', 'event-contact-send', 'former-outbox', 'former-nonplaceholder-send', 'legacy-contact-send', 'legacy-placeholder-send']) expect(result.events.find((row) => row.refId === id)?.meta).toEqual(scrubbedDelivery);
   for (const id of ['holder-send', 'source-only-send', 'holder-historic-send', 'imported-placeholder-send', 'holder-verify-outbox', 'legacy-unattributed-outbox', 'holder-sold-out-outbox', 'holder-placeholder-send', holderRefundNoticeId]) expect(result.events.find((row) => row.refId === id)?.meta).toEqual(delivery);
   for (const id of ['by-send', 'by-recipients']) {

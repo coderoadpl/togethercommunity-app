@@ -1,5 +1,5 @@
 import { DownloadCopyLookup } from '../downloads/DownloadCopies.js';
-import { useRef, useState, type FormEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Alert,
   Box,
@@ -20,14 +20,17 @@ import {
   Typography,
   TextField,
 } from '@mui/material';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 
 import { DeleteProductDraftAction } from './DeleteProductDraftAction.js';
 
 import {
   DEFAULT_PARCEL_TEMPLATE,
+  PRODUCT_IMAGE_ALT_MAX_LENGTH,
+  PRODUCT_IMAGES_MAX,
   priceMajorSchema,
+  productImagesSchema,
   productSalesChannelSchema,
   productVisibilitySchema,
   productVatRateSchema,
@@ -36,6 +39,7 @@ import {
   type Product,
   type ProductPrice,
   type ProductDownloadAssetMetadata,
+  type ProductImage,
   type ProductSalesChannel,
   type ProductVisibility,
 } from '#core/domain/index.js';
@@ -44,19 +48,42 @@ import { DeliveryMethodField } from './DeliveryMethodField.js';
 import { ParcelTemplateField } from './ParcelTemplateField.js';
 import { ProductComplianceFields, ProductVariantFields, complianceDraftFrom, complianceFromDraft, type ComplianceFailure } from './ProductComplianceFields.js';
 import { ProductPersonalizationFields, personalizationDraftFrom, personalizationFromDraft } from './ProductPersonalizationFields.js';
+import { ProductGalleryField } from './ProductGalleryField.js';
 
 import { actions } from '../../../api.js';
 import { PanelPage, ResponsiveTable, SectionCard, StatusView } from '../../../components/layout/index.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { HtmlEditor } from '../../../components/ui/HtmlEditor.js';
-import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
+import type { GalleryAppendFeedback } from '../../../components/ui/ProductGalleryEditor.js';
+import { errorDetailsOf, localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDate, formatFileSize, formatPrice } from '../../../lib/format.js';
+import { fieldErrorEntries } from '../../../lib/validation-details.js';
 import { PanelBackLink } from '../PanelBackLink.js';
 import { ImageAssetField } from '../ImageAssetField.js';
 import { ProductAccessEditor } from './ProductAccessEditor.js';
 import { ProductStockSection } from './ProductStockSection.js';
 
-const ProductDetailsSection = ({ product }: { product: Product }) => {
+type GalleryIssue = { path: readonly PropertyKey[]; code: string };
+
+const EMPTY_GALLERY: readonly ProductImage[] = [];
+
+const galleryIssueMessage = (issues: readonly GalleryIssue[], t: ReturnType<typeof useTranslations>): string => {
+  const [issue] = issues;
+  if (issue === undefined) return t.productGalleryField.invalid;
+  const [index, field] = issue.path;
+  if (typeof index !== 'number') return issue.code === 'too_big' ? t.productGalleryField.full({ max: PRODUCT_IMAGES_MAX }) : t.productGalleryField.invalid;
+  const position = index + 1;
+  if (field === 'url') return issue.code === 'custom' ? t.productGalleryField.duplicate : t.productGalleryField.invalidUrlAt({ position });
+  if (field === 'alt') return t.productGalleryField.altTooLong({ position, max: PRODUCT_IMAGE_ALT_MAX_LENGTH });
+  return t.productGalleryField.invalid;
+};
+
+const sameImages = (left: readonly ProductImage[], right: readonly ProductImage[]): boolean =>
+  left.length === right.length && left.every((image, index) => image.url === right[index]?.url && image.alt === right[index]?.alt);
+
+type ProductEditorProps = { product: Product; productsDataUpdatedAt: number };
+
+const ProductDetailsSection = ({ product, productsDataUpdatedAt }: ProductEditorProps) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
   const [visibilityDraft, setVisibilityDraft] = useState<ProductVisibility | null>(null);
@@ -74,9 +101,30 @@ const ProductDetailsSection = ({ product }: { product: Product }) => {
   const [personalization, setPersonalization] = useState(personalizationDraftFrom(product.personalization));
   const [personalizationTouched, setPersonalizationTouched] = useState(false);
   const [personalizationInvalid, setPersonalizationInvalid] = useState(false);
+  const [confirmedGallery, setConfirmedGallery] = useState<{
+    images: readonly ProductImage[];
+    dataUpdatedAt: number;
+  } | null>(null);
+  const usesConfirmedGallery = confirmedGallery !== null && productsDataUpdatedAt <= confirmedGallery.dataUpdatedAt;
+  if (confirmedGallery !== null && !usesConfirmedGallery) setConfirmedGallery(null);
+  const storedImages = usesConfirmedGallery ? confirmedGallery.images : product.images ?? EMPTY_GALLERY;
+  const latestStoredImages = useRef(storedImages);
+  useLayoutEffect(() => {
+    latestStoredImages.current = storedImages;
+  }, [storedImages]);
+  const [{ imagesDraft, appendFeedback }, setGallery] = useState<{
+    imagesDraft: ProductImage[] | null;
+    appendFeedback: GalleryAppendFeedback | undefined;
+  }>({ imagesDraft: null, appendFeedback: undefined });
+  const [galleryIssue, setGalleryIssue] = useState<string | null>(null);
+  const galleryUploading = useIsMutating({ mutationKey: actions.uploadProductImage.mutationKey }) > 0;
   const save = useMutation({
     ...actions.updateProduct,
-    onSuccess: async () => {
+    onSuccess: async ({ product: savedProduct }, { images }) => {
+      if (images !== undefined) {
+        const dataUpdatedAt = queryClient.getQueryState(actions.products.queryKey)?.dataUpdatedAt ?? productsDataUpdatedAt;
+        setConfirmedGallery({ images: savedProduct.images ?? EMPTY_GALLERY, dataUpdatedAt });
+      }
       await Promise.all([
         queryClient.invalidateQueries(actions.productsInvalidates()),
         queryClient.invalidateQueries(actions.publicOfferInvalidates()),
@@ -89,11 +137,15 @@ const ProductDetailsSection = ({ product }: { product: Product }) => {
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (galleryUploading) return;
+    const parsedImages = productImagesSchema.safeParse(imagesDraft ?? storedImages);
+    setGalleryIssue(parsedImages.success ? null : galleryIssueMessage(parsedImages.error.issues, t));
     const parsedCompliance = complianceFromDraft(compliance);
     setComplianceFailing(parsedCompliance.ok ? [] : parsedCompliance.failing);
     const parsedPersonalization = personalizationTouched && product.type !== 'membership' ? personalizationFromDraft(personalization) : null;
     setPersonalizationInvalid(parsedPersonalization?.ok === false);
-    if (!parsedCompliance.ok || parsedPersonalization?.ok === false) return;
+    if (!parsedCompliance.ok || parsedPersonalization?.ok === false || !parsedImages.success) return;
+    const images = imagesDraft !== null && !sameImages(parsedImages.data, storedImages) ? parsedImages.data : undefined;
     save.mutate({
       id: product.id,
       title: title.trim(),
@@ -111,19 +163,30 @@ const ProductDetailsSection = ({ product }: { product: Product }) => {
       ...(parsedPersonalization?.ok === true ? { personalization: parsedPersonalization.value } : {}),
       description,
       coverUrl: coverUrl.trim() === '' ? null : coverUrl.trim(),
+      ...(images === undefined ? {} : { images }),
+    }, {
+      onSuccess: () => {
+        if (imagesDraft === null) return;
+        setGallery((current) => current.imagesDraft !== null && sameImages(current.imagesDraft, imagesDraft)
+          ? { ...current, imagesDraft: null }
+          : current);
+      },
     });
   };
 
   const resetFeedback = () => {
     if (save.isSuccess || save.isError) save.reset();
   };
+  const serverGalleryIssue = save.isError && fieldErrorEntries(errorDetailsOf(save.error)).some(([field]) => field === 'images')
+    ? t.productGalleryField.serverInvalid
+    : null;
 
   return (
     <SectionCard
       title={t.products.detailsHeading}
       onSubmit={submit}
       actions={(
-        <Button type="submit" variant="contained" disabled={save.isPending || title.trim().length === 0}>
+        <Button type="submit" variant="contained" disabled={save.isPending || galleryUploading || title.trim().length === 0}>
           {save.isPending ? t.products.savingDetails : t.products.saveDetails}
         </Button>
       )}
@@ -213,6 +276,21 @@ const ProductDetailsSection = ({ product }: { product: Product }) => {
         }}
         kind="product-cover"
         testId="product-cover"
+      />
+      <ProductGalleryField
+        images={imagesDraft ?? storedImages}
+        appendFeedback={appendFeedback}
+        error={galleryIssue ?? serverGalleryIssue}
+        onChange={(update) => {
+          resetFeedback();
+          setGalleryIssue(null);
+          setGallery((current) => {
+            const next = update(current.imagesDraft ?? latestStoredImages.current);
+            const draft = next.images ?? current.imagesDraft;
+            const undone = !save.isPending && draft !== null && sameImages(draft, latestStoredImages.current);
+            return { imagesDraft: undone ? null : draft, appendFeedback: next.appendFeedback };
+          });
+        }}
       />
       {product.type === 'physical' ? (
         <>
@@ -633,7 +711,7 @@ const DownloadAssetsSection = ({ productId }: { productId: string }) => {
   );
 };
 
-export const ProductEditorPage = ({ product }: { product: Product }) => {
+export const ProductEditorPage = ({ product, productsDataUpdatedAt }: ProductEditorProps) => {
   const t = useTranslations();
   const navigate = useNavigate();
 
@@ -643,7 +721,7 @@ export const ProductEditorPage = ({ product }: { product: Product }) => {
       backTo={<PanelBackLink to="/panel/products">{t.products.allProducts}</PanelBackLink>}
       action={product.published ? undefined : <DeleteProductDraftAction product={product} onDeleted={() => void navigate({ to: '/panel/products' })} />}
     >
-      <ProductDetailsSection product={product} />
+      <ProductDetailsSection product={product} productsDataUpdatedAt={productsDataUpdatedAt} />
       <Box id="prices" sx={{ scrollMarginTop: '1rem' }}>
         <PricesSection product={product} />
       </Box>

@@ -3,11 +3,13 @@ import { ok, productSchema, salesLinkOfferSchema, salesLinkSchema, type Product 
 import type { Ctx } from '../context.js';
 import type { SalesLinkDeps } from '../sales-link-ports.js';
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
-import { createSalesLink, deleteSalesLink, getPublicSalesLink, getSalesLink, listSalesLinks, updateSalesLink } from './sales-links.js';
+import { createSalesLink, deleteSalesLink, getPublicSalesLink, getSalesLink, listPublicSalesLinks, listSalesLinks, updateSalesLink } from './sales-links.js';
 
 const now = '2026-10-08T12:00:00.000Z';
 const link = salesLinkSchema.parse({ id: 'link', tenantId: 'workspace', slug: 'collection', title: 'Collection offer', heading: 'Your collection', productIds: ['print', 'digital'], active: true, revision: 1, createdAt: now, updatedAt: now });
 const input = { slug: link.slug, title: link.title, heading: link.heading, productIds: link.productIds, active: true };
+const presentation = { variantGroup: 'volumes', variantLabel: 'Volume 1', coverUrl: '/api/public/assets/product-cover/cover.png' };
+const noPresentation = { variantGroup: null, variantLabel: null, coverUrl: null };
 const products: Product[] = ['print', 'digital'].map((id, index) => productSchema.parse({ id, tenantId: 'workspace', type: index === 0 ? 'physical' : 'digital_download', slug: id, title: index === 0 ? 'Printed item' : 'Digital item', description: '', coverUrl: null, priceCents: index === 0 ? 1050 : 1080, currency: 'PLN', published: true, accessItems: [], legacyId: null, vatRate: index === 0 ? 5 : 8, createdAt: now }));
 const ctx: Ctx = { identity: { userId: 'staff', email: 'staff@example.org', name: 'Staff', emailVerified: true, image: null, tenantAccess: 'staff', tenantId: 'workspace', tenantSlug: 'workspace', tenantName: 'Workspace', staffRole: 'owner', memberId: null, memberDisplayName: null, memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: false } };
 const findBySlug = vi.fn<SalesLinkDeps['salesLinks']['findBySlug']>(async () => link);
@@ -56,6 +58,28 @@ describe('sales links', () => {
     for (const result of await Promise.all([listSalesLinks(anonymous, deps), getSalesLink(anonymous, { id: link.id }, deps), createSalesLink(anonymous, input, deps), updateSalesLink(anonymous, { ...input, id: link.id, expectedRevision: 1 }, deps), deleteSalesLink(anonymous, { id: link.id }, deps)])) expect(result).toMatchObject({ ok: false });
     expect(await getSalesLink(ctx, { id: 'foreign' }, deps)).toMatchObject({ ok: false, error: { code: 'not_found' } });
   });
+  it('creates a link with its catalogue variant and cover', async () => {
+    expect(await createSalesLink(ctx, { ...input, ...presentation }, deps)).toMatchObject({ ok: true, value: { salesLink: presentation } });
+    expect(save).toHaveBeenCalledWith('workspace', expect.objectContaining(presentation), null);
+  });
+  it('keeps omitted fields, supports editing either part of an existing pair and clears explicit nulls', async () => {
+    const existing = { ...link, ...presentation };
+    const current = { ...deps, salesLinks: { ...deps.salesLinks, findById: async () => existing } };
+    const update = { ...input, id: link.id, expectedRevision: link.revision };
+    expect(await updateSalesLink(ctx, update, current)).toMatchObject({ ok: true, value: { salesLink: presentation } });
+    expect(await updateSalesLink(ctx, { ...update, variantLabel: 'Volume 2', coverUrl: null }, current)).toMatchObject({
+      ok: true, value: { salesLink: { variantGroup: presentation.variantGroup, variantLabel: 'Volume 2', coverUrl: null } },
+    });
+    expect(await updateSalesLink(ctx, { ...update, ...noPresentation }, current)).toMatchObject({ ok: true, value: { salesLink: noPresentation } });
+    expect(save).toHaveBeenLastCalledWith('workspace', expect.objectContaining({ ...noPresentation, revision: 2 }), 1);
+  });
+  it('refuses an update that leaves only one member of the pair', async () => {
+    const update = { ...input, id: link.id, expectedRevision: link.revision };
+    expect(await updateSalesLink(ctx, { ...update, variantGroup: 'volumes' }, deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    const current = { ...deps, salesLinks: { ...deps.salesLinks, findById: async () => ({ ...link, ...presentation }) } };
+    expect(await updateSalesLink(ctx, { ...update, variantLabel: null }, current)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(save).not.toHaveBeenCalled();
+  });
   it('renders shared sanitized Markdown for the public description', async () => {
     findBySlug.mockResolvedValue({ ...link, description: '**Included** <script>alert(1)</script>' });
     const result = await getPublicSalesLink('workspace', 'collection', deps);
@@ -82,9 +106,20 @@ it.each(['missing', 'ambiguous', 'imported', 'inactive', 'currency'])('rejects a
   expect(await getPublicSalesLink('workspace', link.slug, current)).toMatchObject({ ok: false, error: { code: 'not_found' } });
 });
 
+it('returns each eligible sales-link variant without grouping or changing eligibility', async () => {
+  const first = { ...link, ...presentation, listed: true };
+  const second = { ...first, id: 'volume-2', slug: 'volume-2', variantLabel: 'Volume 2', coverUrl: null };
+  const hidden = { ...first, id: 'hidden', listed: false };
+  const expired = { ...first, id: 'expired', validTo: now };
+  expect(await listPublicSalesLinks('workspace', deps, [first, second, hidden, expired])).toMatchObject([
+    { id: first.id, slug: first.slug, ...presentation, totalCents: 2130 },
+    { id: second.id, slug: second.slug, variantGroup: presentation.variantGroup, variantLabel: 'Volume 2', coverUrl: null, totalCents: 2130 },
+  ]);
+});
+
 it('exposes only public sales-link fields', async () => {
   const result = await getPublicSalesLink('workspace', link.slug, deps);
-  expect(result.ok && result.value.salesLink).toEqual({ slug: link.slug, heading: link.heading, description: link.description, validFrom: null, validTo: null });
+  expect(result.ok && result.value.salesLink).toEqual({ slug: link.slug, heading: link.heading, description: link.description, validFrom: null, validTo: null, ...noPresentation });
 });
 
 it('leaves the stored responsible person out of a line whose manufacturer is in the EU', async () => {
@@ -143,6 +178,25 @@ it('carries the personalisation setting of each offer line and parses through th
   if (!result.ok) throw new Error('offer failed');
   expect(result.value.lines.map((line) => line.personalization)).toEqual([personalization, null]);
   expect(salesLinkOfferSchema.parse(result.value).lines.map((line) => line.personalization)).toEqual([personalization, null]);
+});
+
+describe('listed sales link stock', () => {
+  it.each([
+    { tracked: true, print: 7, reserved: 5, digital: 3, soldOut: false, available: 2 },
+    { tracked: true, print: 5, reserved: 0, digital: 0, soldOut: true, available: 0 },
+    { tracked: false, print: 0, reserved: 0, digital: 0, soldOut: false, available: null },
+  ])('lists stock state %j', async ({ tracked, print, reserved, digital, soldOut, available }) => {
+    const stock = createStockRepositoryFake();
+    if (tracked) {
+      stock.track('workspace', 'print', print);
+      stock.track('workspace', 'digital', digital);
+      const level = stock.levels.get('workspace', 'print');
+      if (level !== null) level.reserved = reserved;
+    }
+    const listed = { ...link, listed: true };
+    expect(await listPublicSalesLinks('workspace', { ...deps, stock: stock.repository }, [listed]))
+      .toMatchObject([{ id: link.id, soldOut, available }]);
+  });
 });
 
 describe('how many sets a buyer can take', () => {

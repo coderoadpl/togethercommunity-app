@@ -17,9 +17,10 @@ it('lets a live owner override erasure evidence from the contact, placeholder an
     contactId: 'erased-contact', memberId: null, placeholder }], (email) => email, true);
   if (!evidence.ok) throw new Error(evidence.error.message);
   const row = { id: 'unattributed', email: placeholder, sesMessageId: 'old-ses', contactId: 'erased-contact',
-    createdAt: '2026-10-03T12:00:00.000Z', ownerId: null, ownerDeletedAt: null };
-  const refs = historicDeliveryRefs({ marketing: [row, { ...row, id: 'live', sesMessageId: 'live-ses', ownerId: 'live-owner' },
-    { ...row, id: 'live-earlier', email: 'former@example.test', createdAt: erasedAt, ownerId: 'live-owner' }], transactional: [] }, evidence.value);
+    createdAt: '2026-10-03T12:00:00.000Z', ownerId: null, ownerDeletedAt: null, liveOwner: false, erasedSubject: false };
+  const live = { ...row, ownerId: 'live-owner', liveOwner: true };
+  const refs = historicDeliveryRefs({ marketing: [row, { ...live, id: 'live', sesMessageId: 'live-ses' },
+    { ...live, id: 'live-earlier', email: 'former@example.test', createdAt: erasedAt }], transactional: [] }, evidence.value);
   expect([...refs.marketing]).toEqual(['unattributed']);
   expect([...refs.marketingByMessage]).toEqual([['old-ses', 'unattributed']]);
 });
@@ -36,4 +37,14 @@ it('requires key confirmation for substitution evidence but retains independent 
   expect(recipients.value.contact('explicit-contact')).toBe(true);
   expect(recipients.value.contact('inferred-contact')).toBe(false);
   expect(recipients.value.placeholder(placeholder)).toBe(false);
+});
+
+it('attributes a redacted send or one whose recorded owner was erased without address evidence', () => {
+  const evidence = historicalRecipients('workspace', [], (email) => email, true);
+  if (!evidence.ok) throw new Error(evidence.error.message);
+  const row = { id: 'owned', email: 'former@example.test', sesMessageId: null, createdAt: erasedAt,
+    ownerId: 'live-owner', ownerDeletedAt: null, liveOwner: true, erasedSubject: true };
+  const refs = historicDeliveryRefs({ marketing: [{ ...row, contactId: null }], transactional: [{ ...row, id: 'kept', erasedSubject: false }] }, evidence.value);
+  expect([...refs.marketing]).toEqual(['owned']);
+  expect([...refs.transactional]).toEqual([]);
 });

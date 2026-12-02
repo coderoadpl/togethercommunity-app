@@ -327,6 +327,7 @@ describe('the course write scope', () => {
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('can learn from the refusal of a group that a product access list names the lesson or module. When a rename follows a product item, that list is the one recorded in the earlier item, the list it proposes or the one it replaces or deletes, and can differ from the product\'s current list when staff changed it since. When a product item follows a rename, that list is the one the item would set, or the one it would replace or delete as read when it is submitted, and nothing of the refused item is stored. The key\'s shop:catalog:read scope returns the current list.');
     expect(SHOP_COURSES_WRITE_DISCLOSURE).not.toMatch(/very large/u);
     expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('propose the whole content of a lesson: new text, link and embedded video blocks it writes, and blocks of the current content it keeps by their position; keys issued with this scope before this release can propose this too. It cannot read lesson content, and its refusals tell it whether the current content of a lesson is larger than 512 KiB.');
+    expect(SHOP_COURSES_WRITE_DISCLOSURE).toContain('It can also propose a lesson\'s duration, up to 1,440 minutes, or its removal, and whether a lesson is a free preview lesson; keys issued with this scope before this release can propose these too. A preview proposal is refused when no publicly visible course contains the lesson, which the course reads already tell the key.');
   });
 });
 

@@ -357,3 +357,57 @@ describe('group rules of lessons and modules', () => {
     expect(found === null ? null : changeProposalCourseGroupConflictError(found)).toEqual({ code: 'conflict', message, details: { changeProposalGroupItem: existingId } });
   });
 });
+
+describe('group rules of lesson duration and preview items', () => {
+  const lessonItem = (id: string, operation: string, input: ChangeProposalInput) => ({ ...item(id, operation, input, 1), target: { kind: 'lesson', id: 'lesson-live' } });
+  const duration = lessonItem('p-duration', 'lesson.set-duration', { id: 'lesson-live', durationMinutes: 30 });
+  const otherDuration = lessonItem('p-duration-2', 'lesson.set-duration', { id: 'lesson-live', durationMinutes: null });
+  const preview = lessonItem('p-preview', 'lesson.set-preview', { id: 'lesson-live', isPreview: true });
+  const otherPreview = lessonItem('p-preview-2', 'lesson.set-preview', { id: 'lesson-live', isPreview: false });
+  const content = lessonItem('p-content', 'lesson.update-content', { id: 'lesson-live', contents: [] });
+  const rename = lessonItem('p-rename', 'lesson.update', { id: 'lesson-live', name: 'Kiln' });
+  const placing = item('p-placing', 'module.create', moduleInput({ chapters: [{ name: 'Start', lessons: ['lesson-live'] }] }), 2);
+  const reach = { ...item('p-reach', 'course.archive', { courseId: 'course-other' }, 2), target: { kind: 'course', id: 'course-other' } };
+  const previewElsewhere = { ...lessonItem('p-preview-3', 'lesson.set-preview', { id: 'lesson-other', isPreview: true }), target: { kind: 'lesson', id: 'lesson-other' } };
+
+  it.each([
+    ['a second duration item for the same lesson', [duration], otherDuration, 'p-duration',
+      'An earlier item of this group already changes the duration of this lesson; send one duration change of this lesson; nothing was stored'],
+    ['a second preview item for the same lesson', [preview], otherPreview, 'p-preview',
+      'An earlier item of this group already changes whether this lesson is a free preview lesson; send one preview change of this lesson; nothing was stored'],
+    ['a preview item after a content item of the lesson', [content], preview, 'p-content',
+      'An earlier item of this group changes the content of this lesson; send the preview change and the content change of this lesson in separate groups; nothing was stored'],
+    ['a content item after a preview item of the lesson', [preview], content, 'p-preview',
+      'An earlier item of this group changes whether this lesson is a free preview lesson; send the content change and the preview change of this lesson in separate groups; nothing was stored'],
+    ['a preview item after a module that places the lesson', [placing], preview, 'p-placing',
+      'An earlier item of this group places this lesson in a module; send the preview change of this lesson in a separate group; nothing was stored'],
+    ['a module that places the lesson after its preview item', [preview], placing, 'p-preview',
+      'An earlier item of this group changes whether a lesson this module places is a free preview lesson; send the module and that preview change in separate groups; nothing was stored'],
+    ['a preview item after a reach item of any course', [reach], preview, 'p-reach',
+      'An earlier item of this group sets the visibility or sales address of a course, archives it or restores it; send the lesson preview change and that course change in separate groups; nothing was stored'],
+    ['a reach item of any course after a preview item', [previewElsewhere], reach, 'p-preview-3',
+      'An earlier item of this group changes whether a lesson is a free preview lesson; send the course change and the lesson preview change in separate groups; nothing was stored'],
+  ] as const)('refuses %s and names the earlier item', (_label, items, candidate, existingId, message) => {
+    const found = changeProposalCourseGroupConflict(items, candidate);
+    expect(found === null ? null : changeProposalCourseGroupConflictError(found)).toEqual({ code: 'conflict', message, details: { changeProposalGroupItem: existingId } });
+  });
+
+  it.each([
+    ['a duration item after a content, rename, preview and reach item', [content, rename, preview], duration],
+    ['a duration item after a reach item and a placing module', [reach, placing], duration],
+    ['a content item after a duration item', [duration], content],
+    ['a rename after a preview item of the lesson', [preview], rename],
+    ['a preview item after a rename of the lesson', [rename], preview],
+    ['a preview item of another lesson after a content item', [content], previewElsewhere],
+    ['a content item after a preview item of another lesson', [previewElsewhere], content],
+    ['a module that places another lesson after a preview item', [previewElsewhere], placing],
+  ] as const)('allows %s', (_label, items, candidate) => {
+    expect(changeProposalCourseGroupConflict(items, candidate)).toBeNull();
+  });
+
+  it('allows a reach item and a placing module after a duration item', () => {
+    expect(changeProposalCourseGroupConflict([duration], { operation: reach.operation, input: reach.input, target: reach.target })).toBeNull();
+    expect(changeProposalCourseGroupConflict([duration], placing)).toBeNull();
+    expect(changeProposalCourseGroupConflict([duration, content], rename)).toBeNull();
+  });
+});

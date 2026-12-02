@@ -171,6 +171,18 @@ const samples: Record<RegisteredChangeProposalOperation, ApprovalFacts> = {
       isPreview: { before: false, after: false }, publicCourseIds: { before: [], after: [] },
     },
   },
+  'lesson.set-duration': {
+    ...product, operation: 'lesson.set-duration', target: { kind: 'lesson', id: 'lesson-clay' }, targetLabel: null,
+    input: { id: 'lesson-clay', durationMinutes: 45 }, effect: { durationMinutes: { before: null, after: 45 } },
+  },
+  'lesson.set-preview': {
+    ...product, operation: 'lesson.set-preview', target: { kind: 'lesson', id: 'lesson-clay' }, targetLabel: null,
+    input: { id: 'lesson-clay', isPreview: true },
+    effect: {
+      isPreview: { before: false, after: true },
+      placingCourses: { before: [{ id: 'course-intro', publiclyVisible: true, archived: false }], after: [{ id: 'course-intro', publiclyVisible: true, archived: false }] },
+    },
+  },
   'module.update': {
     ...product, operation: 'module.update', target: { kind: 'module', id: 'module-basics' }, targetLabel: null,
     input: { id: 'module-basics', prefix: null }, effect: { title: { before: 'Basics', after: 'Basics' }, prefix: { before: 'Part 1', after: null } },
@@ -205,7 +217,11 @@ const COUNTS_EVERY_ROW: ReadonlySet<RegisteredChangeProposalOperation> = new Set
 
 const WHOLE_RECORD: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['product.create', 'product.delete-draft', 'sales-link.create', 'sales-link.delete']);
 
-const FACTS_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.create', 'module.create', 'lesson.update', 'module.update', 'coupon.archive', 'lesson.update-content']);
+const FACTS_ONLY: ReadonlySet<RegisteredChangeProposalOperation> = new Set([
+  'lesson.create', 'module.create', 'lesson.update', 'module.update', 'coupon.archive', 'lesson.update-content', 'lesson.set-duration', 'lesson.set-preview',
+]);
+
+const FALLBACK_SENTENCE: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.set-duration', 'lesson.set-preview']);
 const RENAMES: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['lesson.update', 'module.update']);
 
 const TITLE_IN_TABLE: ReadonlySet<RegisteredChangeProposalOperation> = new Set(['module.create']);
@@ -220,8 +236,12 @@ const UNREADABLE_LISTED: Readonly<Partial<Record<RegisteredChangeProposalOperati
 
 describe('the approval confirmation', () => {
   it('says nothing else changes after every operation sentence that names all of its rows, except a rename whose name has more readers', () => {
-    expect(registeredChangeProposalOperationSchema.options).toHaveLength(30);
+    expect(registeredChangeProposalOperationSchema.options).toHaveLength(32);
     for (const operation of registeredChangeProposalOperationSchema.options) {
+      if (FALLBACK_SENTENCE.has(operation)) {
+        expect(summaryOf(samples[operation]), operation).toBe(`${t.approveFallback({ operation: t.operation[operation] })} ${t.approveFieldCount({ count: Object.keys(samples[operation].effect).length })}`);
+        continue;
+      }
       if (operation === 'coupon.create') {
         expect(summaryOf(samples[operation]), operation).toContain(t.couponUnreadable);
         expect(summaryOf(samples[operation]), operation).not.toContain(t.approveNothingElse);

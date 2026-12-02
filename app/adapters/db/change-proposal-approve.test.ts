@@ -7,6 +7,7 @@ import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
 import { createTenantSecretResolver } from '#adapters/crypto/tenant-secret-resolver.js';
 import {
   appError,
+  capabilitiesForPrincipal,
   CHANGE_PROPOSAL_COURSE_REACH_LIMITS,
   CHANGE_PROPOSAL_COURSE_REACH_TOO_LARGE_NOTE,
   changeProposalExpiresAt,
@@ -25,6 +26,7 @@ import {
   attachModuleToCourse,
   createChangeProposalGroup,
   detachModuleFromCourse,
+  getAccessibleLesson,
   getChangeProposal,
   getChangeProposalGroup,
   getChangeProposalSummary,
@@ -1876,6 +1878,158 @@ describe('approving course reach proposals over the database', () => {
       expect(approved).toMatchObject({ ok: false, error: { code: 'unavailable' } });
       expect([await statusOf(id), (await lessonRow('content-bound-paid'))?.contents, await versionsOf('content-bound-paid')]).toEqual(['pending', STORED, []]);
     }, 30_000);
+  });
+
+  describe('lesson duration and preview proposals', () => {
+    const flagsOf = async (id: string) =>
+      (await database.db.select({ durationMinutes: courseLessons.durationMinutes, isPreview: courseLessons.isPreview }).from(courseLessons)
+        .where(and(eq(courseLessons.tenantId, TENANT), eq(courseLessons.id, id))))[0];
+
+    const accessDeps = () => ({
+      grants: createProductGrantRepository(database.db), courses: createCourseRepository(database.db), modules: createCourseModuleRepository(database.db),
+      lessons: createCourseLessonRepository(database.db), progress: createMemberCourseProgressRepository(database.db), products: createProductRepository(database.db),
+      clock: { nowIso: () => NOW },
+    });
+
+    const anonymous: Ctx = {
+      identity: { ...identity('user-visitor'), tenantAccess: 'none', staffRole: null, memberId: null },
+      capabilities: capabilitiesForPrincipal('public'),
+    };
+
+    const signedIn: Ctx = { identity: { ...identity('user-flags-reader'), tenantAccess: 'member', staffRole: null, memberId: 'member-flags-reader' } };
+
+    const approvedPreview = async (courseId: string) => {
+      const id = await submit('lesson.set-preview', { id: `${courseId}-paid`, isPreview: true });
+      expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'applied', appliedResourceId: `${courseId}-paid` } });
+      expect(await flagsOf(`${courseId}-paid`)).toEqual({ durationMinutes: null, isPreview: true });
+    };
+
+    it('opens a lesson turned into a preview to an anonymous visitor through a public course, and to a signed-in member without a grant', async () => {
+      await seedReachCourse('flags-reach-open', { publiclyVisible: true });
+      expect(await getAccessibleLesson(signedIn, 'flags-reach-open-paid', accessDeps())).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+
+      await approvedPreview('flags-reach-open');
+
+      expect(await getAccessibleLesson(anonymous, 'flags-reach-open-paid', accessDeps())).toMatchObject({ ok: true, value: { id: 'flags-reach-open-paid', isPreview: true } });
+      expect(await getAccessibleLesson(signedIn, 'flags-reach-open-paid', accessDeps())).toMatchObject({ ok: true, value: { id: 'flags-reach-open-paid' } });
+    });
+
+    it('turns a lesson of an archived public course into a preview that a signed-in member reads and an anonymous visitor does not', async () => {
+      await seedReachCourse('flags-reach-shelved', { publiclyVisible: true });
+      await database.db.update(courses).set({ archivedAt: NOW }).where(and(eq(courses.tenantId, TENANT), eq(courses.id, 'flags-reach-shelved')));
+
+      await approvedPreview('flags-reach-shelved');
+
+      expect(await getAccessibleLesson(anonymous, 'flags-reach-shelved-paid', accessDeps())).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+      expect(await getAccessibleLesson(signedIn, 'flags-reach-shelved-paid', accessDeps())).toMatchObject({ ok: true, value: { id: 'flags-reach-shelved-paid' } });
+    });
+
+    it('stores the placing courses read in SQL, archived and private ones included, in id order, and refuses a lesson only private courses contain', async () => {
+      await seedReachCourse('flags-reach-pair-b', { publiclyVisible: true });
+      await database.db.insert(courses).values({ id: 'flags-reach-pair-a', tenantId: TENANT, name: 'Pair a', description: '', archivedAt: NOW, createdAt: NOW });
+      await placeModule('flags-reach-pair-a-module', ['flags-reach-pair-a'], ['flags-reach-pair-b-paid']);
+      await seedReachCourse('flags-reach-pair-b', { publiclyVisible: true, tenantId: OTHER });
+      const id = await submit('lesson.set-preview', { id: 'flags-reach-pair-b-paid', isPreview: true });
+      const placingCourses = [
+        { id: 'flags-reach-pair-a', publiclyVisible: false, archived: true },
+        { id: 'flags-reach-pair-b', publiclyVisible: true, archived: false },
+      ];
+      expect(await storedEffect(id)).toEqual({ isPreview: { before: false, after: true }, placingCourses: { before: placingCourses, after: placingCourses } });
+
+      await seedReachCourse('flags-reach-private');
+      const refused = await submitChangeProposal(keyCtx, { operation: 'lesson.set-preview', input: { id: 'flags-reach-private-paid', isPreview: true } }, deps());
+      expect(refused).toEqual({ ok: false, error: { code: 'validation', message: 'Preview requires a publicly visible course' } });
+    });
+
+    it('writes only the duration with one version by the owner, moving the content version only for a preview lesson, and ends stale once it moved', async () => {
+      await seedReachCourse('flags-duration');
+      const paid = await submit('lesson.set-duration', { id: 'flags-duration-paid', durationMinutes: 45 });
+      const preview = await submit('lesson.set-duration', { id: 'flags-duration-preview', durationMinutes: 1440 });
+      const moved = await submit('lesson.set-duration', { id: 'flags-duration-paid', durationMinutes: 60 });
+      expect(await storedEffect(paid)).toEqual({ durationMinutes: { before: null, after: 45 } });
+      const versionBefore = await contentVersion();
+
+      expect(await approve(paid)).toMatchObject({ ok: true, value: { status: 'applied' } });
+      expect(await contentVersion()).toBe(versionBefore);
+      expect(await approve(preview)).toMatchObject({ ok: true, value: { status: 'applied' } });
+      expect(await contentVersion()).toBe((versionBefore ?? 0) + 1);
+      expect(await approve(moved)).toMatchObject({ ok: true, value: { status: 'stale' } });
+
+      expect(await flagsOf('flags-duration-paid')).toEqual({ durationMinutes: 45, isPreview: false });
+      expect(await flagsOf('flags-duration-preview')).toEqual({ durationMinutes: 1440, isPreview: true });
+      expect(await versionsOf('flags-duration-paid')).toEqual([{ createdBy: OWNER }]);
+    });
+
+    it.each([
+      ['an edit of the module that places the lesson', (courseId: string) => updateModule(staff, { id: `${courseId}-module`, title: 'Edited while held' }, liveDeps())],
+      ['a visibility change of the course that places the lesson', (courseId: string) => updateCourse(staff, { id: courseId, publiclyVisible: false }, liveDeps())],
+    ])('makes %s wait for a preview approval that holds its locks, then lets it commit', async (_label, write) => {
+      const courseId = `flags-held-${String(++sequence)}`;
+      await seedReachCourse(courseId, { publiclyVisible: true });
+      const id = await submit('lesson.set-preview', { id: `${courseId}-paid`, isPreview: true });
+      let writing: Promise<unknown> = Promise.resolve(null);
+      const { approved } = await whileApprovalHolds(id, async (approvalPid, observer, start) => {
+        writing = start<unknown>(() => write(courseId));
+        expect(await untilBlockedBy(observer, approvalPid)).toHaveLength(1);
+      });
+      expect(approved).toMatchObject({ ok: true, value: { status: 'applied' } });
+      expect(await writing).toMatchObject({ ok: true });
+      expect(await flagsOf(`${courseId}-paid`)).toMatchObject({ isPreview: true });
+    }, 30_000);
+
+    it('holds the placing course and module shared and the lesson exclusively, and no row of another workspace', async () => {
+      await seedReachCourse('flags-modes', { publiclyVisible: true });
+      await seedReachCourse('flags-modes', { publiclyVisible: true, tenantId: OTHER });
+      const id = await submit('lesson.set-preview', { id: 'flags-modes-paid', isPreview: true });
+      const probes = await whileApprovalHolds(id, async () => {
+        const probe = await connectedClient();
+        const attempt = probeOn(probe);
+        try {
+          return {
+            courseShared: await attempt('select id from courses where tenant_id = $1 and id = $2 for share nowait', [TENANT, 'flags-modes']),
+            courseExclusive: await attempt('select id from courses where tenant_id = $1 and id = $2 for update nowait', [TENANT, 'flags-modes']),
+            moduleShared: await attempt('select id from course_modules where tenant_id = $1 and id = $2 for share nowait', [TENANT, 'flags-modes-module']),
+            moduleExclusive: await attempt('select id from course_modules where tenant_id = $1 and id = $2 for update nowait', [TENANT, 'flags-modes-module']),
+            lesson: await attempt('select id from course_lessons where tenant_id = $1 and id = $2 for key share nowait', [TENANT, 'flags-modes-paid']),
+            otherLesson: await attempt('select id from course_lessons where tenant_id = $1 and id = $2 for update nowait', [TENANT, 'flags-modes-preview']),
+            foreignCourse: await attempt('select id from courses where tenant_id = $1 and id = $2 for update nowait', [OTHER, 'flags-modes']),
+            foreignLesson: await attempt('select id from course_lessons where tenant_id = $1 and id = $2 for update nowait', [OTHER, 'flags-modes-paid']),
+          };
+        } finally {
+          await probe.end();
+        }
+      });
+      expect(probes.result).toEqual({
+        courseShared: 'free', courseExclusive: 'held', moduleShared: 'free', moduleExclusive: 'held', lesson: 'held', otherLesson: 'free', foreignCourse: 'free', foreignLesson: 'free',
+      });
+      expect(probes.approved).toMatchObject({ ok: true, value: { status: 'applied' } });
+    }, 30_000);
+
+    it('rolls back the duration item of a group when its later preview item ends stale', async () => {
+      await seedReachCourse('flags-group', { publiclyVisible: true });
+      const proposer = deps();
+      const group = await createChangeProposalGroup(keyCtx, { title: 'Lesson flags' }, proposer);
+      if (!group.ok) throw new Error(group.error.message);
+      for (const [operation, input] of [
+        ['lesson.set-duration', { id: 'flags-group-preview', durationMinutes: 25 }],
+        ['lesson.set-preview', { id: 'flags-group-paid', isPreview: true }],
+      ] as const) {
+        const joined = await submitGroupedChangeProposal(keyCtx, { groupId: group.value.id, operation, input }, proposer);
+        if (!joined.ok) throw new Error(`${operation}: ${joined.error.message}`);
+      }
+      await database.db.update(courses).set({ publiclyVisible: false }).where(and(eq(courses.tenantId, TENANT), eq(courses.id, 'flags-group')));
+      const versionBefore = await contentVersion();
+      const shown = await getChangeProposalGroup(ownerSession, { id: group.value.id }, deps());
+      if (!shown.ok) throw new Error(shown.error.message);
+
+      const approved = await approveChangeProposalGroup(ownerSession, { id: group.value.id, itemIds: shown.value.items.map((item) => item.id) }, deps());
+
+      expect(approved).toMatchObject({ ok: true, value: { status: 'stale' } });
+      expect(await flagsOf('flags-group-preview')).toEqual({ durationMinutes: null, isPreview: true });
+      expect(await flagsOf('flags-group-paid')).toEqual({ durationMinutes: null, isPreview: false });
+      expect(await versionsOf('flags-group-preview')).toEqual([]);
+      expect(await contentVersion()).toBe(versionBefore);
+    });
   });
 });
 

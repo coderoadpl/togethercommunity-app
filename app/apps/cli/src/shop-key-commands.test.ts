@@ -2017,6 +2017,57 @@ describe('shop lesson and module proposal CLI', () => {
     }
   });
 
+  it('proposes a lesson duration, its removal and the preview flag on and off for the id in the path', async () => {
+    await run('shop', 'lessons', 'set-duration', 'lesson-1', '--minutes', '45');
+    await run('shop', 'lessons', 'set-duration', 'lesson-1', '--minutes', '1440', '--group', 'group-1');
+    await run('shop', 'lessons', 'set-duration', 'lesson-1', '--none');
+    await run('shop', 'lessons', 'set-preview', 'lesson-1', '--preview', 'on');
+    await run('shop', 'lessons', 'set-preview', 'lesson-1', '--preview', 'off', '--group', 'group-1');
+    expect(calls.map((call) => ({ method: call.method, path: call.path, body: call.body, group: call.headers.get('x-proposal-group') }))).toEqual([
+      { method: 'POST', path: '/api/m2m/shop/lessons/lesson-1/duration', body: { durationMinutes: 45 }, group: null },
+      { method: 'POST', path: '/api/m2m/shop/lessons/lesson-1/duration', body: { durationMinutes: 1440 }, group: 'group-1' },
+      { method: 'POST', path: '/api/m2m/shop/lessons/lesson-1/duration', body: { durationMinutes: null }, group: null },
+      { method: 'POST', path: '/api/m2m/shop/lessons/lesson-1/preview', body: { isPreview: true }, group: null },
+      { method: 'POST', path: '/api/m2m/shop/lessons/lesson-1/preview', body: { isPreview: false }, group: 'group-1' },
+    ]);
+    for (const call of calls) expect(call.headers.get('x-api-key')).toBe('shop-secret-from-env');
+  });
+
+  it.each([
+    ['a zero duration', ['set-duration', 'lesson-1', '--minutes', '0'], 'Invalid lesson duration'],
+    ['a duration over 1,440 minutes', ['set-duration', 'lesson-1', '--minutes', '1441'], 'Invalid lesson duration'],
+    ['a fractional duration', ['set-duration', 'lesson-1', '--minutes', '2.5'], 'Invalid lesson duration'],
+    ['a duration with no minutes and no removal', ['set-duration', 'lesson-1'], 'Pass either --minutes <minutes> or --none'],
+    ['a duration and its removal', ['set-duration', 'lesson-1', '--minutes', '45', '--none'], 'Pass either --minutes <minutes> or --none'],
+    ['a preview flag that is not on or off', ['set-preview', 'lesson-1', '--preview', 'yes'], ''],
+    ['a lesson id the server would refuse', ['set-preview', 'lesson\u00001', '--preview', 'on'], ''],
+  ])('refuses %s before any request', async (_label, args, message) => {
+    await run('shop', 'lessons', ...args);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(JSON.stringify(soleJson())).toContain(message);
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+    expect(calls).toEqual([]);
+  });
+
+  it('tells the key what a duration or preview proposal lets it learn', async () => {
+    const helpOf = async (command: string): Promise<string> => {
+      const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      await runPlain('shop', 'lessons', command, '--help');
+      const help = output.mock.calls.map((call) => String(call[0])).join('').replace(/\s+/gu, ' ');
+      output.mockRestore();
+      return help;
+    };
+    const duration = await helpOf('set-duration');
+    const preview = await helpOf('set-preview');
+    for (const help of [duration, preview]) {
+      expect(help).toContain('refused when nothing would change; the receipt carries the key\'s own input, the status, a generic failure code and the note the owner writes when rejecting it, and the outcomes tell the key that the id exists in its workspace');
+    }
+    expect(duration).toContain('from 1 to 1,440, or its removal; once the owner approves, the course outline, the lesson page and the public course page show the new duration');
+    expect(preview).toContain('turning it on is refused when no publicly visible course contains the lesson');
+    expect(preview).toContain('to every signed-in member of the workspace and, through a public course that is not archived, to anyone on the internet');
+    expect(calls).toEqual([]);
+  });
+
   it('tells the key what a content proposal lets it learn', async () => {
     const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
     await runPlain('shop', 'lessons', 'set-content', '--help');

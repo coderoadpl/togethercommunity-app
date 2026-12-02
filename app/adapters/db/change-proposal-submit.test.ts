@@ -209,6 +209,8 @@ const INPUTS: Record<ChangeProposalOperation, unknown> = {
   'lesson.create': { name: 'Tea basics' },
   'lesson.update': { id: 'lesson-tea', name: 'Green tea' },
   'lesson.update-content': { id: 'lesson-tea', contents: [{ type: 'html', html: '<p>Green tea</p>' }] },
+  'lesson.set-duration': { id: 'lesson-tea', durationMinutes: 45 },
+  'lesson.set-preview': { id: 'lesson-tea', isPreview: false },
   'module.update': { id: 'module-tea', prefix: 'Part 1' },
   'coupon.create': { code: 'spring10', kind: 'amount', value: 500, currency: 'PLN', scope: { kind: 'products', productIds: ['mug', 'live'] }, appliesTo: 'one_time' },
   'coupon.archive': { couponId: 'coupon-live' },

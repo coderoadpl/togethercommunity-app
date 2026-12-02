@@ -97,6 +97,7 @@ const WRITE_ROUTES = [
   SHOP_COURSE_ROUTES.createCourse, SHOP_COURSE_ROUTES.renameCourse, SHOP_COURSE_ROUTES.updateCourse,
   SHOP_COURSE_ROUTES.archiveCourse, SHOP_COURSE_ROUTES.restoreCourse, SHOP_COURSE_ROUTES.createLesson, SHOP_COURSE_ROUTES.createModule,
   SHOP_COURSE_ROUTES.renameLesson, SHOP_COURSE_ROUTES.renameModule, SHOP_COURSE_ROUTES.setLessonContent,
+  SHOP_COURSE_ROUTES.setLessonDuration, SHOP_COURSE_ROUTES.setLessonPreview,
 ] as const;
 
 const proposedSchema = z.object({ ok: z.literal(true), data: shopCourseContracts.createCourse.output }).strict();
@@ -1032,6 +1033,71 @@ describe('course write routes for a shop management key', () => {
     expect((await keyEventsAfter(history)).map(({ route, resourceId }) => ({ route, resourceId })))
       .toEqual([{ route: SHOP_COURSE_ROUTES.setLessonContent.path, resourceId: 'lesson-kiln' }]);
     expect((await database.db.select().from(courseLessons)).find((row) => row.tenantId === 'acme' && row.id === 'lesson-kiln')?.contents).toEqual(live);
+  });
+
+  it('store a lesson duration change and a preview change from the path and the body, answering the key only its own receipt and changing nothing live until approval', async () => {
+    await seedOwnCourse('course-flags', { publiclyVisible: true });
+    await database.db.execute(`update course_lessons set duration_minutes = 20 where tenant_id = 'acme' and id = 'course-flags-preview'`);
+    const history = await keyEventIds();
+    const durationSubmitted: Submitted = {
+      operation: 'lesson.set-duration', target: { kind: 'lesson', id: 'course-flags-preview' }, input: { id: 'course-flags-preview', durationMinutes: 45 }, groupId: null,
+    };
+    const previewSubmitted: Submitted = {
+      operation: 'lesson.set-preview', target: { kind: 'lesson', id: 'course-flags-preview' }, input: { id: 'course-flags-preview', isPreview: false }, groupId: null,
+    };
+    const duration = await proposedBy(pathOf(SHOP_COURSE_ROUTES.setLessonDuration, 'course-flags-preview'), { durationMinutes: 45 });
+    expect(duration.raw).toEqual({ ok: true, data: { outcome: 'proposed', proposal: expectedReceipt(duration.generated, durationSubmitted, PENDING) } });
+    expect(Object.keys(z.object({ data: z.object({ proposal: z.record(z.unknown()) }) }).parse(duration.raw).data.proposal).sort()).toEqual(receiptKeys);
+    const preview = await proposedBy(pathOf(SHOP_COURSE_ROUTES.setLessonPreview, 'course-flags-preview'), { isPreview: false });
+    expect(preview.raw).toEqual({ ok: true, data: { outcome: 'proposed', proposal: expectedReceipt(preview.generated, previewSubmitted, PENDING) } });
+    expect(await storedEffectOf(duration.generated.id)).toEqual({ durationMinutes: { before: 20, after: 45 } });
+    expect(await storedEffectOf(preview.generated.id)).toEqual({ isPreview: { before: true, after: false } });
+    expect((await keyEventsAfter(history)).map(({ route, resourceId }) => ({ route, resourceId })).sort((a, b) => (a.route ?? '').localeCompare(b.route ?? ''))).toEqual([
+      { route: SHOP_COURSE_ROUTES.setLessonDuration.path, resourceId: 'course-flags-preview' },
+      { route: SHOP_COURSE_ROUTES.setLessonPreview.path, resourceId: 'course-flags-preview' },
+    ]);
+    const lessonRow = async () => (await database.db.select().from(courseLessons)).find((row) => row.tenantId === 'acme' && row.id === 'course-flags-preview');
+    expect(await lessonRow()).toMatchObject({ durationMinutes: 20, isPreview: true });
+    expect(await approveChangeProposal(ownerOf('acme'), { id: duration.generated.id }, createdDeps())).toMatchObject({ ok: true, value: { status: 'applied', appliedResourceId: 'course-flags-preview' } });
+    expect(await approveChangeProposal(ownerOf('acme'), { id: preview.generated.id }, createdDeps())).toMatchObject({ ok: true, value: { status: 'applied', appliedResourceId: 'course-flags-preview' } });
+    expect(await lessonRow()).toMatchObject({ durationMinutes: 45, isPreview: false, name: 'Preview', contents: [] });
+  });
+
+  it('refuse a lesson duration or preview change that breaks the body, changes nothing or turns the flag on without a publicly visible course, and answer the same 404 for another workspace and a missing lesson', async () => {
+    const count = await proposalCount();
+    const duration = (id: string) => pathOf(SHOP_COURSE_ROUTES.setLessonDuration, id);
+    const preview = (id: string) => pathOf(SHOP_COURSE_ROUTES.setLessonPreview, id);
+    for (const body of [{ durationMinutes: 0 }, { durationMinutes: 1441 }, { durationMinutes: 2.5 }, {}, { durationMinutes: 30, name: 'Extra' }]) {
+      const response = await posted('course-writer', duration('lesson-paid'), body);
+      expect(response.status, JSON.stringify(body)).toBe(400);
+      expect(await errorOf(response), JSON.stringify(body)).toEqual({ code: 'validation', message: 'Invalid lesson duration' });
+    }
+    for (const body of [{}, { isPreview: 'yes' }, { isPreview: true, durationMinutes: 5 }]) {
+      const response = await posted('course-writer', preview('lesson-paid'), body);
+      expect(response.status, JSON.stringify(body)).toBe(400);
+      expect(await errorOf(response), JSON.stringify(body)).toEqual({ code: 'validation', message: 'Invalid lesson preview flag' });
+    }
+    await seedOwnCourse('course-flags-same');
+    const sameDuration = await posted('course-writer', duration('course-flags-same-preview'), { durationMinutes: null });
+    expect(sameDuration.status).toBe(400);
+    expect(await errorOf(sameDuration)).toEqual({ code: 'validation', message: 'Invalid lesson duration: it would change nothing the owner can see' });
+    const sameFlag = await posted('course-writer', preview('course-flags-same-preview'), { isPreview: true });
+    expect(sameFlag.status).toBe(400);
+    expect(await errorOf(sameFlag)).toEqual({ code: 'validation', message: 'Invalid lesson preview flag: it would change nothing the owner can see' });
+    const unplaced = await posted('course-writer', preview('lesson-extra'), { isPreview: true });
+    expect(unplaced.status).toBe(400);
+    expect(await errorOf(unplaced)).toEqual({ code: 'validation', message: 'Preview requires a publicly visible course' });
+    for (const [path, body] of [[duration, { durationMinutes: 30 }], [preview, { isPreview: true }]] as const) {
+      const answers = [];
+      for (const id of ['lesson-studio', 'lesson-missing']) {
+        const response = await posted('course-writer', path(id), body);
+        expect(response.status, id).toBe(404);
+        answers.push(await response.text());
+      }
+      expect(answers[1]).toBe(answers[0]);
+      expect(z.unknown().parse(JSON.parse(answers[0] ?? ''))).toEqual({ ok: false, error: { code: 'not_found', message: 'Lesson not found' } });
+    }
+    expect(await proposalCount()).toBe(count);
   });
 
   it('answer a lesson content change with the group header refusal, then the body refusal, then the same 404 for another workspace and a missing lesson', async () => {

@@ -36,6 +36,8 @@ describe('changeProposalAppliedLine', () => {
     ['lesson.create', 'lesson-1', 'applied: lesson lesson-1'],
     ['module.create', 'module-1', 'applied: module module-1'],
     ['lesson.update-content', 'lesson-1', 'applied: lesson lesson-1'],
+    ['lesson.set-duration', 'lesson-1', 'applied: lesson lesson-1'],
+    ['lesson.set-preview', 'lesson-1', 'applied: lesson lesson-1'],
   ] as const)('labels the resource %s applied as it is', (operation, appliedResourceId, line) => {
     expect(changeProposalAppliedLine(operation, appliedResourceId)).toBe(line);
   });

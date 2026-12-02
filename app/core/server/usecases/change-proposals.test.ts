@@ -232,7 +232,10 @@ const harness = (keys: ShopManagementKey[] = [shopKey()], accounts: FakeProposal
     id: 'course-old', tenantId: TENANT, name: 'Old course', description: '', imageUrl: null, moduleOrder: [], publiclyVisible: false,
     archivedAt: '2026-01-02T00:00:00.000Z', legacyId: null, createdAt: '2026-01-01T00:00:00.000Z',
   });
-  state.lessons.push({ id: 'lesson-tea', tenantId: TENANT, name: 'Tea', isPreview: false, contents: [], legacyId: null, createdAt: '2026-01-01T00:00:00.000Z' });
+  state.lessons.push(
+    { id: 'lesson-tea', tenantId: TENANT, name: 'Tea', isPreview: false, contents: [], legacyId: null, createdAt: '2026-01-01T00:00:00.000Z' },
+    { id: 'lesson-free', tenantId: TENANT, name: 'Free tea', isPreview: true, contents: [], legacyId: null, createdAt: '2026-01-01T00:00:00.000Z' },
+  );
   state.modules.push({
     id: 'module-tea', tenantId: TENANT, courseIds: [], title: 'Tea', prefix: null, name: 'Tea', chapters: [], legacyId: null, createdAt: '2026-01-01T00:00:00.000Z',
   });
@@ -316,6 +319,8 @@ const OPERATION_INPUTS: Record<ChangeProposalOperation, unknown> = {
   'lesson.create': { name: 'Tea basics' },
   'lesson.update': { id: 'lesson-tea', name: 'Green tea' },
   'lesson.update-content': { id: 'lesson-tea', contents: [{ type: 'html', html: '<p>Green tea</p>' }] },
+  'lesson.set-duration': { id: 'lesson-tea', durationMinutes: 45 },
+  'lesson.set-preview': { id: 'lesson-free', isPreview: false },
   'module.update': { id: 'module-tea', prefix: 'Part 1' },
   'coupon.create': { code: 'spring10', kind: 'percent', value: 10, scope: { kind: 'products', productIds: ['product-mug'] }, appliesTo: 'one_time' },
   'coupon.archive': { couponId: 'coupon-live' },

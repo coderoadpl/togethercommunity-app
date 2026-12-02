@@ -2062,9 +2062,10 @@ describe('shop lesson and module proposal CLI', () => {
     for (const help of [duration, preview]) {
       expect(help).toContain('refused when nothing would change; the receipt carries the key\'s own input, the status, a generic failure code and the note the owner writes when rejecting it, and the outcomes tell the key that the id exists in its workspace');
     }
-    expect(duration).toContain('from 1 to 1,440, or its removal; once the owner approves, the course outline, the lesson page and the public course page show the new duration');
+    expect(duration).toContain('from 1 to 1,440, or its removal; once the owner approves, the course outline shows the new duration to members and staff and, when a public course that is not archived places the lesson, so does that course\'s public outline, where a browser that already loaded the page can keep the earlier duration unless the lesson is a free preview lesson');
+    expect(duration).not.toContain('lesson page');
     expect(preview).toContain('turning it on is refused when no publicly visible course contains the lesson');
-    expect(preview).toContain('to every signed-in member of the workspace and, through a public course that is not archived, to anyone on the internet');
+    expect(preview).toContain('to every signed-in member of the workspace and, through a public course that is not archived, to anyone on the internet, without its attachments');
     expect(calls).toEqual([]);
   });
 

@@ -670,7 +670,7 @@ describe('changeProposalLessonFlagsLines', () => {
       lines: [
         'once you approve:',
         "  The lesson's duration changes from 30 min to 45 min.",
-        '  The duration is shown in course outlines to members and staff and, on the page of a public course that is not archived, to anyone on the internet.',
+        '  The duration is shown in course outlines to members and staff and, on the page of a public course that is not archived, to anyone on the internet. Unless the lesson is a free preview lesson, a browser that already loaded such a page can keep showing the earlier duration there.',
         '  A saved edition is marked as current only while its saved name, content and duration match the lesson, so after this change another edition, or none, can be marked as current.',
         "  If the lesson's duration differs when you approve, nothing is applied.",
         "  No member's grants change.",
@@ -697,7 +697,7 @@ describe('changeProposalLessonFlagsLines', () => {
     const off = { ...duration, operation: 'lesson.set-preview', status: 'applied' as const, input: { id: 'lesson-1', isPreview: false }, effect: { isPreview: { before: true, after: false } } };
     expect(changeProposalLessonFlagsLines(off)?.lines).toEqual([
       'what the review stated:',
-      '  The lesson stops being a free preview lesson: only staff and members whose access includes it can open it, its attachments and its editions, and public course pages no longer offer it as a preview.',
+      '  The lesson stops being a free preview lesson: once you approve, only staff and members whose access includes it can open it, its attachments and its editions or get new links to its attachments and media, and public course pages no longer offer it as a preview; a link handed out before can keep working for a limited time.',
       '  If, when you approve, the lesson is no longer a free preview lesson, nothing is applied.',
       "  No member's grants change.",
     ]);

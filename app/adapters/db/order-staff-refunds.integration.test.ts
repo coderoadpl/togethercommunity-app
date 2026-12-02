@@ -57,6 +57,7 @@ import {
   emailOutbox,
   members,
   orderChanges,
+  orderIssueEvents,
   orderRefundJobs,
   orders,
   orderShipments,
@@ -235,6 +236,7 @@ beforeEach(async () => {
   await database.db.delete(stockEvents);
   await database.db.delete(productStock);
   await database.db.delete(orderChanges);
+  await database.db.delete(orderIssueEvents);
   await database.db.delete(orderShipments);
   await database.db.delete(processedPaymentEvents);
   await database.db.delete(orders);

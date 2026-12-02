@@ -312,10 +312,12 @@ keeps its own invoice data and coupon rows.
 The page stores its consent capture before the session starts, with the
 selected marketing consents, the attached consent definitions, the invoice data
 and the request evidence. Regular checkout captures the selection first. For a
-paid checkout, after payment readiness is confirmed, it marks the snapshot
-with the payment mode before its stock hold or Stripe calls. A checkout refused
-for missing payment credentials leaves no pending provider snapshot. Free
-checkouts do not mark a snapshot for a provider call.
+paid checkout, it records the payment mode immediately before its first Stripe
+operation: coupon promotion setup for a paid coupon checkout, or session
+creation after the stock hold otherwise. For a paid coupon checkout, the stock
+hold precedes session creation. Direct sales-link checkout also records the mode
+before its first Stripe operation. A refusal before the first Stripe operation
+does not mark a pending provider snapshot. Free checkouts do not mark one.
 
 The webhook refuses a paid session without
 `consent.terms_of_service === 'accepted'` or without both URLs in its metadata,
@@ -845,11 +847,13 @@ The organization webhook verifies the raw body with the current signing secret,
 or the retained previous secret strictly before its expiry, unless a later
 rotation has already replaced or cleared that slot. Live and test use
 separate key and endpoint slots. A signed event must match the slot's mode.
-Every workspace id found in signed metadata must name the same workspace,
-linked to this organization and inheriting that mode's payment group. Without
-workspace metadata, a stored subscription takes precedence over customer
-ownership, as on the workspace route. The organization route looks for other
-stored references only when no eligible workspace stores the subscription.
+Every workspace id found in signed metadata must name the same workspace.
+The workspace must be linked to this organization and eligible under the same
+[payment source rules as the workspace endpoint](#webhook-delivery-during-a-switch),
+including grace after switching back. Without workspace metadata, a stored
+subscription takes precedence over customer ownership, as on the workspace route.
+The organization route looks for other stored references only when no eligible
+workspace stores the subscription.
 Zero or multiple eligible owners, or ineligible or conflicting metadata,
 receive `200` with `processed: false` and write nothing for a workspace.
 For multiple eligible stored owners the route logs
@@ -866,11 +870,11 @@ that exists but cannot be parsed, which also logs
 `[organization-stripe-webhook] slot-unreadable`. A database failure while
 loading the slot or a rejected verification promise reaches the server's error
 seam as an internal error, as on the workspace webhook route.
-Configuration and removal do not treat an unparsable slot as empty; they fail. Resolved refusals preserve their
-error code and HTTP status but use a fixed response message per code, including
-in the route's response telemetry. Fulfillment and refusal recording are unchanged.
-Signature and ownership
-inspection performs no provider lookup. The organization route records a test
+Configuration and removal do not treat an unparsable slot as empty; they fail.
+Resolved refusals use a fixed response message per code, including in the
+route's response telemetry. A failure to write a refusal or a test receipt
+returns a retryable server error. Signature and ownership inspection performs
+no provider lookup. The organization route records a test
 last-event timestamp only on the resolved active workspace. Suspension of an
 organization does not stop delivery. None of the commands in this section writes
 a workspace source row.
@@ -1089,12 +1093,12 @@ of the payment source reader). Otherwise the answer is `conflict` with
   of the workspace, and coupon checkout sessions whose session id carries the
   simulator's `simulated_` prefix or is the checkout session of a simulated
   order of the workspace.
-  If no provider object blocks the switch, a snapshot without a session counts
-  only for the mode it was marked for, and for 60 minutes from its creation,
-  including the end of that window. A marked snapshot newer than the switch's
-  reference time also counts. A session-less snapshot with no mode does not
-  count. The switch then answers `conflict` with `checkout_in_progress` and can
-  be retried later.
+  If no provider object blocks the switch, the switch counts recent checkouts
+  that recorded this payment mode before calling Stripe but have not yet
+  recorded a session. The window is 60 minutes from snapshot creation,
+  including its boundary. Marked snapshots newer than the switch's reference
+  time also count. A session-less snapshot with no mode does not count. The
+  switch answers `conflict` with `checkout_in_progress` and can be retried later.
 - **Same account**: when the workspace holds any own credential row for the
   mode, the organization's key and the workspace's own key must both retrieve
   the workspace's stored webhook endpoint of that mode, and the endpoint each
@@ -1153,10 +1157,12 @@ the mode, or a way back without a proof, answers `configuration_changed` as
 well. A fresh switch checks for payment objects and recent session-less
 snapshots inside this transaction. If the switch can proceed, it inserts or
 deletes the one source row and writes the existing audit kinds
-`config_source.changed` on the organization side (data: group, from, to and
-whether the same-account proof was made) and on the workspace side (reason
-`<group>:<from>-><to>`), with `from` and `to` taken from the locked state, and
-the answer comes from that transaction. A refused request writes nothing.
+`config_source.changed` on the organization side (data: group, from, to,
+same-account proof, and a digest of both sides' stored credentials) and on the
+workspace side (reason `<group>:<from>-><to>`). The timestamps use one database
+clock reading under the lock and are strictly ordered per workspace and mode.
+The source row and both audit entries use the same timestamp. A refused request
+writes nothing.
 
 Because of this order, a switch either commits before an organization key
 rotation, a removal of the mode, an unlink or another switch of the same slot,
@@ -1198,21 +1204,30 @@ grant commits. Every other workspace adopts as before.
 
 ### Webhook delivery during a switch
 
-The workspace endpoint applies events for a mode that uses its own payments.
-For less than 60 minutes after a same-account switch to the organization, it
-also applies events if the workspace's signing secret for that mode has not
-been created or changed since the switch. A fresh switch to the organization
-has no workspace-endpoint grace period. The organization endpoint applies
-events for a still-linked workspace that inherits the mode, and for less than
-60 minutes after that workspace switches the mode back to its own payments.
-After the grace period only the current source's endpoint applies the event.
+For a workspace and mode, the current payment source's endpoint is eligible.
+The organization endpoint requires a workspace currently linked to that
+organization. The other endpoint is eligible only when the latest switch for
+that workspace, mode, and organization led to the current source, less than
+60 minutes have elapsed, and both sides' credentials match the digest recorded
+for that switch. The hour is measured on the database clock from the
+commit-ordered switch time. Eligibility for a new delivery ends immediately if a stored key,
+signing secret, or endpoint identifier on either side changes.
 
-The app checks the source again under a shared advisory lock for the workspace
-and mode before making event writes. Both endpoints claim the same event for
-the workspace (with a `test:` prefix in test mode), so it is applied only once
-even during grace. A source refusal is acknowledged with `processed: false`
-without recording a rejection. A webhook-driven subscription cancellation uses
-the key of the source confirmed in its first application transaction.
+The workspace endpoint additionally needs a same-account switch before it can
+apply events during grace. The switch proves both keys can reach the same
+provider account, and the hour ends when either side's credentials change. A
+fresh switch to the organization therefore gives the workspace endpoint no
+grace. After switching back, the organization endpoint has the same hour of
+grace while the workspace stays linked and both sides' credentials stay unchanged.
+
+The app checks eligibility under a shared advisory lock for the workspace and
+mode before writing. Grace is judged once per delivery: later guarded writes
+retain that admission unless a different switch is observed, in which case the
+current rule applies. A webhook-driven subscription cancellation uses the key
+of the source confirmed in its first application transaction. Both endpoints
+claim the same event for the workspace (with a `test:` prefix in test mode), so
+redelivery does not apply an event twice. A source refusal is acknowledged with
+`processed: false` without recording a rejection.
 
 Switching does not replay a failed delivery. Check outstanding deliveries in
 Stripe before switching. To recover a delivery after the grace period, resend
@@ -1222,8 +1237,8 @@ reconciliation in the outstanding list.
 
 ### Rollback
 
-No stored value is new: the switch writes only source rows with the existing
-value `organization` and the existing audit kinds.
+The switch uses the source value `organization` and the existing audit kinds.
+A switch record without a credential digest does not grant webhook grace.
 
 A release that has the organization webhook route but not this switch keeps
 delivering the events of inheriting workspaces. It is not equivalent, though:

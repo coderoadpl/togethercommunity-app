@@ -1470,7 +1470,7 @@ export const fulfillStripeWebhook = async (
           tenant.id,
           event.id,
           workerId,
-          deps.clock.nowIso(),
+          () => deps.clock.nowIso(),
         );
         if (result.value.paidOrder !== undefined) {
           const consent = await processCheckoutConsent(tenant, event, result.value.paidOrder, branchDeps, transactionDeps);

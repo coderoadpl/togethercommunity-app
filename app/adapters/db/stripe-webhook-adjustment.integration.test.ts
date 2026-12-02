@@ -1,5 +1,6 @@
 import { eq, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import pg from 'pg';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import { err, internal, memberSubscriptionSchema, ok, orderSchema } from '#core/domain/index.js';
 import { fulfillStripeWebhook, type PaymentProvider, type PaymentWebhookEvent } from '#core/server/index.js';
@@ -24,7 +25,7 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(async () => { await database?.close(); });
 
-it.each(['success', 'provider retry', 'lease expiry', 'claim takeover'] as const)('cancels outside the payment transaction on %s and settles the event once', async (scenario) => {
+it.each(['success', 'provider retry', 'lease expiry', 'lease expiry while waiting for the row', 'claim takeover'] as const)('cancels outside the payment transaction on %s and settles the event once', async (scenario) => {
   const { db } = database;
   const fixture = scenario.replaceAll(' ', '-');
   const subscriptionId = `subscription-${fixture}`;
@@ -55,6 +56,11 @@ it.each(['success', 'provider retry', 'lease expiry', 'claim takeover'] as const
     .where(eq(processedPaymentEvents.id, event.id)))[0]?.status;
   const { webhookDeps, setNow } = createLegacyCheckoutHarness();
   const eventClaims = createProcessedPaymentEventRepository(db);
+  const expiredAt = new Date(Date.parse(legacyNow) + 5 * 60_000 + 1).toISOString();
+  const blocker = scenario === 'lease expiry while waiting for the row' ? new pg.Client({ connectionString: database.url }) : null;
+  if (blocker !== null) await blocker.connect();
+  let notifyRowLocked: (pid: number) => void = () => undefined;
+  const rowLocked = new Promise<number>((resolve) => { notifyRowLocked = resolve; });
   const deliver = () => fulfillStripeWebhook(legacyTenant, event, {
     ...webhookDeps,
     paymentRefunds,
@@ -77,8 +83,14 @@ it.each(['success', 'provider retry', 'lease expiry', 'claim takeover'] as const
         if (!alreadySettled) {
           providerCancellations.add(input.idempotencyKey);
           if (scenario === 'provider retry') return err(internal('Provider response was lost'));
+          if (blocker !== null) {
+            await blocker.query('begin');
+            await blocker.query('select id from processed_events where tenant_id = $1 and id = $2 for update', [tenantId, event.id]);
+            const pid = (await blocker.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid;
+            if (pid === undefined) throw new Error('Missing blocker connection');
+            notifyRowLocked(pid);
+          }
           if (scenario === 'lease expiry' || scenario === 'claim takeover') {
-            const expiredAt = new Date(Date.parse(legacyNow) + 5 * 60_000).toISOString();
             setNow(expiredAt);
             if (scenario === 'claim takeover') {
               expect(await eventClaims.claim(tenantId, {
@@ -92,7 +104,24 @@ it.each(['success', 'provider retry', 'lease expiry', 'claim takeover'] as const
     },
   });
 
-  const first = await deliver();
+  const delivery = deliver();
+  try {
+    if (blocker !== null) {
+      const blockerPid = await Promise.race([rowLocked, delivery.then(() => null)]);
+      if (blockerPid === null) throw new Error('Delivery settled before the row was locked');
+      await vi.waitFor(async () => {
+        expect(await db.execute(sql`select exists (
+          select 1 from pg_stat_activity where datname = current_database()
+          and wait_event_type = 'Lock' and query like '%processed_events%' and ${blockerPid} = any(pg_blocking_pids(pid))
+        ) as waiting`)).toMatchObject({ rows: [{ waiting: true }] });
+      }, { timeout: 4_000, interval: 20 });
+      setNow(expiredAt);
+      await blocker.query('commit');
+    }
+  } finally {
+    await blocker?.end();
+  }
+  const first = await delivery;
   const unlocked = { rows: [{ erasureLocked: false, transactionOpen: false }] };
   expect(locksAtCancellation).toMatchObject([unlocked]);
   if (scenario !== 'success') {

@@ -1996,17 +1996,17 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     expect(await repo.claim(ACME, event, lease)).toBe('claimed');
     expect(await repo.claim(ACME, event, lease)).toBe('in_progress');
     expect(await repo.claim(ACME, { ...event, id: 'evt-2' }, lease)).toBe('in_progress');
-    await expect(repo.finalize(ACME, event.id, lease.workerId, lease.leaseExpiresAt)).rejects.toThrow('Payment event claim is no longer held');
+    await expect(repo.finalize(ACME, event.id, lease.workerId, () => lease.leaseExpiresAt)).rejects.toThrow('Payment event claim is no longer held');
     const reclaimed = {
       workerId: 'worker-2',
       now: '1998-07-14T10:06:00.000Z',
       leaseExpiresAt: '1998-07-14T10:11:00.000Z',
     };
     expect(await repo.claim(ACME, event, reclaimed)).toBe('claimed');
-    await expect(repo.finalize(ACME, event.id, lease.workerId, reclaimed.now)).rejects.toThrow('Payment event claim is no longer held');
+    await expect(repo.finalize(ACME, event.id, lease.workerId, () => reclaimed.now)).rejects.toThrow('Payment event claim is no longer held');
     await repo.release(ACME, event.id, lease.workerId);
     expect(await repo.claim(ACME, event, reclaimed)).toBe('in_progress');
-    await repo.finalize(ACME, event.id, reclaimed.workerId, reclaimed.now);
+    await repo.finalize(ACME, event.id, reclaimed.workerId, () => reclaimed.now);
     expect(
       await repo.claim(ACME, event, {
         ...reclaimed,
@@ -2046,7 +2046,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
 
     expect(await repo.claim(ACME, completed, lease)).toBe('claimed');
     expect(await repo.claim(ACME, { ...completed, id: 'evt-cs-2' }, lease)).toBe('in_progress');
-    await repo.finalize(ACME, completed.id, lease.workerId, NOW);
+    await repo.finalize(ACME, completed.id, lease.workerId, () => NOW);
     expect(await repo.claim(ACME, { ...completed, id: 'evt-cs-2' }, lease)).toBe('processed');
     expect(
       await repo.claim(GLOBEX, { ...completed, id: 'evt-cs-3', tenantId: GLOBEX }, lease),
@@ -2098,7 +2098,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
         expect(claimed).toBe('claimed');
         const result = await transaction.run(async (repositories) => {
           await repositories.orders.create(ACME, paidOrder);
-          await repositories.processedPaymentEvents.finalize(ACME, eventId, lease.workerId, NOW);
+          await repositories.processedPaymentEvents.finalize(ACME, eventId, lease.workerId, () => NOW);
           if (fail && failurePoint === 'before-consent') throw new Error('Consent processing interrupted');
           const consent = await recordFulfilledCheckoutConsents(tenant, {
             id: eventId, type: event.type, objectId: eventId,
@@ -2220,7 +2220,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     };
     expect(await transaction.run(async (repositories) => {
       await repositories.orders.create(ACME, paidOrder);
-      await repositories.processedPaymentEvents.finalize(ACME, eventId, lease.workerId, NOW);
+      await repositories.processedPaymentEvents.finalize(ACME, eventId, lease.workerId, () => NOW);
       const result = await repositories.consentTransaction.run(async (nested) => {
         await nested.consents.record(ACME, consent);
         return err(validation('Marketing definition is unavailable'));
@@ -2426,7 +2426,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
         ACME,
         claimedEvent.id,
         claimLease.workerId,
-        NOW,
+        () => NOW,
       );
       await transactionDeps.enrollmentTransaction.run(async (nestedDeps) => {
         await nestedDeps.members.create(ACME, nestedMember);

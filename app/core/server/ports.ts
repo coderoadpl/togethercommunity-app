@@ -2128,7 +2128,7 @@ export interface ProcessedPaymentEventRepository {
     tenantId: string,
     eventId: string,
     workerId: string,
-    finalizedAt: string,
+    now: () => string,
   ): Promise<void>;
   /** Undoes a claim whose effects did not apply, so a later redelivery can reprocess it. */
   release(tenantId: string, eventId: string, workerId: string): Promise<void>;

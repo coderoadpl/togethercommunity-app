@@ -4402,8 +4402,17 @@ export const createProcessedPaymentEventRepository = (db: Db): ProcessedPaymentE
         ));
       }
     },
-    finalize: async (tenantId, eventId, workerId, finalizedAt) => {
-      const [finalized] = await db
+    finalize: (tenantId, eventId, workerId, now) => db.transaction(async (tx) => {
+      const claim = and(
+        eq(processedPaymentEvents.tenantId, tenantId),
+        eq(processedPaymentEvents.id, eventId),
+        eq(processedPaymentEvents.workerId, workerId),
+        eq(processedPaymentEvents.status, 'processing'),
+      );
+      const [locked] = await tx.select({ id: processedPaymentEvents.id }).from(processedPaymentEvents).where(claim).for('update');
+      if (locked === undefined) throw new Error('Payment event claim is no longer held');
+      const finalizedAt = now();
+      const [finalized] = await tx
         .update(processedPaymentEvents)
         .set({
           status: 'processed',
@@ -4412,15 +4421,10 @@ export const createProcessedPaymentEventRepository = (db: Db): ProcessedPaymentE
           claimedAt: null,
           leaseExpiresAt: null,
         })
-        .where(and(
-          eq(processedPaymentEvents.tenantId, tenantId),
-          eq(processedPaymentEvents.id, eventId),
-          eq(processedPaymentEvents.workerId, workerId),
-          eq(processedPaymentEvents.status, 'processing'),
-          gt(processedPaymentEvents.leaseExpiresAt, finalizedAt),
-        )).returning({ id: processedPaymentEvents.id });
+        .where(and(claim, gt(processedPaymentEvents.leaseExpiresAt, finalizedAt)))
+        .returning({ id: processedPaymentEvents.id });
       if (finalized === undefined) throw new Error('Payment event claim is no longer held');
-    },
+    }),
     release: async (tenantId, eventId, workerId) => {
       await db
         .delete(processedPaymentEvents)

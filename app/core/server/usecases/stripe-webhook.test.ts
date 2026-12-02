@@ -450,9 +450,9 @@ const harness = (
         });
         return 'claimed';
       },
-      finalize: async (_tenantId, eventId, workerId, finalizedAt) => {
+      finalize: async (_tenantId, eventId, workerId, readNow) => {
         const claim = eventClaims.get(eventId);
-        if (claim?.workerId !== workerId || claim.status !== 'processing' || Date.parse(claim.leaseExpiresAt) <= Date.parse(finalizedAt)) {
+        if (claim?.workerId !== workerId || claim.status !== 'processing' || Date.parse(claim.leaseExpiresAt) <= Date.parse(readNow())) {
           throw new Error('Payment event claim is no longer held');
         }
         eventClaims.set(eventId, { ...claim, status: 'processed' });
@@ -2679,7 +2679,8 @@ describe('fulfillStripeWebhook', () => {
       expect(h.orders.map((order) => order.status)).toEqual(['paid', 'refunded']);
       expect(h.refundTransitions()).toBe(1);
     }
-    expect(finalize).toHaveBeenCalledWith(tenantA.id, event.id, expect.any(String), state.observedAt);
+    expect(finalize).toHaveBeenCalledWith(tenantA.id, event.id, expect.any(String), expect.any(Function));
+    expect(finalize.mock.calls[0]?.[3]()).toBe(state.observedAt);
     expect(cancelSubscription).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ providerSubscriptionId: 'sub-1' }), { restrictedKey: scenario === 'credential refresh' ? 'rk_live_refreshed' : 'rk_live_golden' });
     expect(read).toHaveBeenCalledTimes(2);
     expect(record).not.toHaveBeenCalled();

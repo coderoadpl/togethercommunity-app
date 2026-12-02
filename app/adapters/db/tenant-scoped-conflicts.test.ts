@@ -97,7 +97,7 @@ describe('tenant-scoped conflicts', () => {
     expect(await repo.claim(ACME, paymentEvent(id, ACME), { ...nextLease, workerId: 'worker-acme' }))
       .toBe('claimed');
     expect(await paymentRow(STUDIO, id)).toEqual(other);
-    await expect(repo.finalize(ACME, id, lease.workerId, LATER)).rejects.toThrow('Payment event claim is no longer held');
+    await expect(repo.finalize(ACME, id, lease.workerId, () => LATER)).rejects.toThrow('Payment event claim is no longer held');
     await repo.release(ACME, id, lease.workerId);
     expect(await paymentRow(ACME, id)).toEqual([expect.objectContaining({
       status: 'processing', workerId: 'worker-acme',
@@ -117,7 +117,7 @@ describe('tenant-scoped conflicts', () => {
     expect(await repo.claim(STUDIO, paymentEvent(id, STUDIO), lease)).toBe('claimed');
     const other = await paymentRow(STUDIO, id);
     const finalizedAt = '1998-07-14T10:04:00.000Z';
-    await repo.finalize(ACME, id, lease.workerId, finalizedAt);
+    await repo.finalize(ACME, id, lease.workerId, () => finalizedAt);
     expect(await paymentRow(STUDIO, id)).toEqual(other);
     const finalized = await paymentRow(ACME, id);
     expect(finalized).toEqual([expect.objectContaining({ status: 'processed', processedAt: finalizedAt })]);

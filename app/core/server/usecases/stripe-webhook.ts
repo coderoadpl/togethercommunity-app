@@ -44,8 +44,6 @@ import type {
   CouponRepository,
   ProductPriceHistoryRepository,
   EmailOutboxRepository,
-  OrderRefundJobRepository,
-  OrderStaffRefundRepository,
   PaymentProvider,
   PaymentTransactionPort,
   PurchaseSmokeRefundAdvance,
@@ -465,10 +463,7 @@ const shippingFields = (shipping: OrderShipping | null): CheckoutOrderFulfilment
 const outOfStockFields = (shipping: OrderShipping | null): CheckoutOrderFulfilment =>
   ({ ...(shipping === null ? {} : { shipping }), cancelReason: 'out_of_stock' });
 
-type CheckoutCompletionDeps = StripeWebhookDeps & {
-  orderRefundJobs: OrderRefundJobRepository;
-  orderStaffRefunds?: Pick<OrderStaffRefundRepository, 'noteChargeRefunded'>;
-};
+type CheckoutCompletionDeps = StripeWebhookDeps & Pick<PaymentTransactionDeps, 'orderRefundJobs' | 'orderStaffRefunds'>;
 
 const outOfStockProductIds = async (
   tenant: Tenant,
@@ -952,6 +947,16 @@ const noteStaffRefundsDue = async (tenant: Tenant, order: Order, event: PaymentW
   return due.length > 0;
 };
 
+const applyExternalRefundFulfilment = async (tenant: Tenant, order: Order, event: PaymentWebhookEvent, deps: CheckoutCompletionDeps): Promise<void> => {
+  if (event.type !== 'charge.refunded' || event.adjustment?.refund?.full !== true || deps.orderStaffRefunds === undefined) return;
+  const outcome = await deps.orderStaffRefunds.applyExternalRefundFulfilment(tenant.id, {
+    orderId: order.id, providerEventId: event.id, now: deps.clock.nowIso(),
+  });
+  if (outcome !== 'applied') {
+    deps.logger.warn(`[order-refund] external refund fulfilment skipped tenant=${tenant.id} order=${order.id} event=${event.id} reason=${outcome}`);
+  }
+};
+
 const applyPaymentAdjustment = async (
   tenant: Tenant,
   event: PaymentWebhookEvent,
@@ -1016,6 +1021,7 @@ const applyPaymentAdjustment = async (
   const refundedOrder = order.status !== 'refunded'
     ? await deps.paymentRefunds.markOrderRefunded(tenant.id, order.id) : null;
   if (order.status !== 'refunded' && refundedOrder === null) return ok({ processed: false });
+  await applyExternalRefundFulfilment(tenant, order, event, deps);
   let refundQueued = false;
   if (order.cancelReason == null) {
     await revokeRefundedAccess(tenant, order, deps);

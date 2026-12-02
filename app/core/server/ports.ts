@@ -1609,6 +1609,10 @@ export interface OrderStaffRefundRepository {
   refundedCentsByOrder(tenantId: string, orderIds: readonly string[]): Promise<Map<string, number>>;
   activeRefundByOrder(tenantId: string, orderIds: readonly string[]): Promise<Map<string, Pick<OrderStaffRefund, 'status' | 'amountCents'>>>;
   noteChargeRefunded(tenantId: string, orderId: string, now: string): Promise<OrderStaffRefund[]>;
+  applyExternalRefundFulfilment(
+    tenantId: string,
+    input: { orderId: string; providerEventId: string; now: string },
+  ): Promise<'applied' | 'order_missing' | 'cancelled_order' | 'not_to_pack' | 'staff_refund_exists' | 'label_bought' | 'shipment_exists'>;
   shipAnyway(tenantId: string, orderId: string, input: { actorUserId: string; now: string }): Promise<Result<Order, AppError>>;
 }
 
@@ -2234,7 +2238,7 @@ export interface PaymentTransactionPort {
       emailOutbox: EmailOutboxRepository;
       autoInvoiceJobs: AutoInvoiceJobRepository;
       orderRefundJobs: OrderRefundJobRepository;
-      orderStaffRefunds?: Pick<OrderStaffRefundRepository, 'noteChargeRefunded'>;
+      orderStaffRefunds?: Pick<OrderStaffRefundRepository, 'noteChargeRefunded' | 'applyExternalRefundFulfilment'>;
       checkoutConsentJobs: CheckoutConsentJobRepository;
       consentTransaction: PaymentTransactionPort;
       consents: TermsConsentRepository;

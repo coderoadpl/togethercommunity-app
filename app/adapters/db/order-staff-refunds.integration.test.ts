@@ -211,6 +211,67 @@ beforeEach(async () => {
   await insertOrder('order-1', { shipping, fulfilmentStatus: 'to_pack' });
 });
 
+describe('external refund fulfilment against a real database', () => {
+  const refund = { orderId: 'order-1', providerEventId: 'evt-refund', now: start };
+  const apply = (input = refund) => createOrderStaffRefundRepository(database.db).applyExternalRefundFulfilment('tenant-a', input);
+  const stockOnHand = async () => (await database.db.select({ onHand: productStock.onHand }).from(productStock)
+    .where(and(eq(productStock.tenantId, 'tenant-a'), eq(productStock.productId, 'book'))))[0]?.onHand;
+  const stockReturns = () => database.db.select({ quantity: stockEvents.quantity, reference: stockEvents.reference, actorUserId: stockEvents.actorUserId })
+    .from(stockEvents).where(and(eq(stockEvents.tenantId, 'tenant-a'), eq(stockEvents.type, 'returned')));
+
+  beforeEach(async () => {
+    await database.db.insert(productStock).values({ tenantId: 'tenant-a', productId: 'book', onHand: 3, reserved: 1, updatedAt: start });
+    await database.db.insert(stockEvents).values({
+      tenantId: 'tenant-a', productId: 'book', type: 'committed', quantity: -2, reference: { orderId: refund.orderId, checkoutSnapshotId: 'snapshot-1' }, occurredAt: start,
+    });
+  });
+
+  it('serializes competing deliveries and records one return that ship anyway can reverse', async () => {
+    const [first, second] = await Promise.all([apply(), apply({ ...refund, providerEventId: 'evt-refund-2' })]);
+    expect([first, second].toSorted()).toEqual(['applied', 'not_to_pack']);
+    const providerEventId = first === 'applied' ? refund.providerEventId : 'evt-refund-2';
+    expect(await fulfilmentOf(refund.orderId)).toBeNull();
+    expect(await stockOnHand()).toBe(5);
+    expect(await stockReturns()).toEqual([{ quantity: 2, reference: { orderId: refund.orderId, reason: 'staff_refund', providerEventId }, actorUserId: null }]);
+
+    const h = harness();
+    expect(unwrap(await shipRefundedOrderAnyway(staff('tenant-a'), refund.orderId, h.deps)).fulfilmentStatus).toBe('to_pack');
+    expect(await stockOnHand()).toBe(3);
+  });
+
+  it.each([
+    [{ status: 'confirmed', trackingNumber: 'tracking-1' }, 'label_bought'],
+    [{ status: 'confirmed', boughtAt: start }, 'label_bought'],
+    [{ status: 'offer_selected', operationToken: 'operation-1' }, 'shipment_exists'],
+    [{ status: 'canceled', trackingNumber: 'tracking-1', boughtAt: start }, 'applied'],
+  ] as const)('handles a carrier row %j as %s', async (shipment, outcome) => {
+    await database.db.insert(orderShipments).values({
+      id: 'shipment-1', tenantId: 'tenant-a', orderId: refund.orderId, provider: 'inpost_shipx', environment: 'sandbox', organizationId: 'org-1',
+      providerShipmentId: 'shipment-provider-id', createdAt: start, updatedAt: start, ...shipment,
+    });
+    expect(await apply()).toBe(outcome);
+    expect(await fulfilmentOf(refund.orderId)).toBe(outcome === 'applied' ? null : 'to_pack');
+    expect(await stockOnHand()).toBe(outcome === 'applied' ? 5 : 3);
+  });
+
+  it('keeps the packing choice on any existing staff refund', async () => {
+    const h = harness();
+    unwrap(await h.refund(refund.orderId, { requestKey: 'refund-request', expectedAmountCents: 4099, restock: false, removeFromPackingList: false }));
+    expect(await apply()).toBe('staff_refund_exists');
+    expect(await fulfilmentOf(refund.orderId)).toBe('to_pack');
+    expect(await stockOnHand()).toBe(3);
+    expect(await stockReturns()).toEqual([]);
+  });
+
+  it('removes a test order without modifying stock', async () => {
+    await database.db.update(orders).set({ mode: 'test' }).where(and(eq(orders.tenantId, 'tenant-a'), eq(orders.id, refund.orderId)));
+    expect(await apply()).toBe('applied');
+    expect(await fulfilmentOf(refund.orderId)).toBeNull();
+    expect(await stockOnHand()).toBe(3);
+    expect(await stockReturns()).toEqual([]);
+  });
+});
+
 describe('staff refunds against a real database', () => {
   it('answers a double submit with the same request key with one refund', async () => {
     const h = harness();

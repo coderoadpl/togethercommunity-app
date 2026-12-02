@@ -2201,6 +2201,15 @@ to refund the payment in the Stripe Dashboard.
   (`on_hand - reserved`); when fewer are free than it must take back, it is
   refused with `conflict` naming the products, and staff adjust the stock
   first.
+- **Full refund in Stripe Dashboard**: when Stripe reports that the payment
+  was fully refunded, the platform removes an order still waiting to be packed
+  and returns its committed stock once. It leaves the packing list and stock
+  unchanged if the order was cancelled, is no longer waiting to be packed,
+  has an active carrier shipment, label or shipment attempt, or already has a
+  staff refund record. A cancelled label does not block the change. Partial
+  refunds do not change fulfilment, and test-mode refunds never change live
+  stock. Stock returns record the payment event instead of a staff user, and
+  **Ship anyway** takes those units back out of stock as it does for a staff refund.
 - **Access and subscriptions**: the existing `charge.refunded` handler marks a
   fully refunded order `refunded` and revokes the grants of its products unless
   another purchase keeps them; a partial refund changes no grant. When the

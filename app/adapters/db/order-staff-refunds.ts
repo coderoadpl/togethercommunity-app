@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 
 import {
   appError,
+  deliveryCorrectionAllowed,
   err,
   isActiveStaffRefundStatus,
   notFound,
@@ -49,6 +50,12 @@ const parseOrder = (row: Order): Order => orderSchema.parse(normalizeOrderDates(
 
 const ofOrder = (tenantId: string, orderId: string) =>
   and(eq(orderStaffRefunds.tenantId, tenantId), eq(orderStaffRefunds.orderId, orderId));
+
+const removeFromPackingList = async (tx: Executor, tenantId: string, orderId: string): Promise<void> => {
+  await tx.update(orders)
+    .set({ fulfilmentStatus: null })
+    .where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId), eq(orders.fulfilmentStatus, 'to_pack')));
+};
 
 type Counted = 'committed' | 'observed';
 
@@ -124,11 +131,7 @@ export const createOrderStaffRefundRepository = (db: Db): OrderStaffRefundReposi
     const returnedToStock = refund.restocked
       ? await returnCommittedOrderStock(tx, tenantId, { orderId: input.orderId, reason: STAFF_REFUND_STOCK_REASON, actorUserId: input.actorUserId, now: input.now })
       : [];
-    if (refund.removedFromPackingList) {
-      await tx.update(orders)
-        .set({ fulfilmentStatus: null })
-        .where(and(eq(orders.tenantId, tenantId), eq(orders.id, input.orderId), eq(orders.fulfilmentStatus, 'to_pack')));
-    }
+    if (refund.removedFromPackingList) await removeFromPackingList(tx, tenantId, input.orderId);
     return ok({ refund: toStaffRefund(inserted), created: true, returnedToStock });
   }),
   listByOrder: async (tenantId, orderId) =>
@@ -181,6 +184,29 @@ export const createOrderStaffRefundRepository = (db: Db): OrderStaffRefundReposi
       )))
       .returning())
       .map(toStaffRefund),
+  applyExternalRefundFulfilment: async (tenantId, input) => db.transaction(async (tx) => {
+    const [order] = await tx.select({
+      status: orders.status, fulfilmentStatus: orders.fulfilmentStatus, cancelReason: orders.cancelReason, mode: orders.mode,
+    }).from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, input.orderId))).for('update');
+    if (order === undefined) return 'order_missing';
+    if (order.cancelReason !== null) return 'cancelled_order';
+    if (order.fulfilmentStatus !== 'to_pack') return 'not_to_pack';
+
+    const [staffRefund] = await tx.select({ id: orderStaffRefunds.id }).from(orderStaffRefunds)
+      .where(ofOrder(tenantId, input.orderId)).limit(1);
+    if (staffRefund !== undefined) return 'staff_refund_exists';
+
+    const shipments = await tx.select().from(orderShipments)
+      .where(and(eq(orderShipments.tenantId, tenantId), eq(orderShipments.orderId, input.orderId))).for('update');
+    const shipmentCheck = deliveryCorrectionAllowed(order, shipments);
+    if (!shipmentCheck.ok) return shipmentCheck.error.code === 'delivery_correction_shipment_bought' ? 'label_bought' : 'shipment_exists';
+
+    await removeFromPackingList(tx, tenantId, input.orderId);
+    if (order.mode !== 'test') {
+      await returnCommittedOrderStock(tx, tenantId, { ...input, reason: STAFF_REFUND_STOCK_REASON, actorUserId: null });
+    }
+    return 'applied';
+  }),
   shipAnyway: async (tenantId, orderId, input) => db.transaction(async (tx) => {
     const [row] = await tx.select().from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId))).for('update');
     if (row === undefined) return err(notFound('Order not found'));

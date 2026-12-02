@@ -40,7 +40,15 @@ const staffRefunds: Pick<OrderStaffRefundRepository, 'platformCommittedCents' | 
 const preview = async (order: OrderListItem, input: { latest?: Order | null; current?: MemberSubscription | null; listed?: ProviderRefund[] } = {}) => {
   const result = await previewStaffRefund(owner, order.id, {
     orderDetails: { findById: async (tenantId, orderId) => (tenantId === order.tenantId && orderId === order.id ? order : null) },
-    staffRefunds: { ...staffRefunds, create: async () => { throw new Error('Not used'); }, refundedCentsByOrder: async () => new Map(), activeRefundByOrder: async () => new Map(), noteChargeRefunded: async () => [], shipAnyway: async () => { throw new Error('Not used'); } },
+    staffRefunds: {
+      ...staffRefunds,
+      create: async () => { throw new Error('Not used'); },
+      refundedCentsByOrder: async () => new Map(),
+      activeRefundByOrder: async () => new Map(),
+      noteChargeRefunded: async () => [],
+      applyExternalRefundFulfilment: async () => { throw new Error('Not used'); },
+      shipAnyway: async () => { throw new Error('Not used'); },
+    },
     payment: { listRefunds: async () => ok(input.listed ?? []) },
     subscriptionOrders: { findLatestSubscriptionOrder: async () => (input.latest === undefined ? order : input.latest) },
     subscriptions: { findByProviderSubscriptionId: async () => (input.current === undefined ? subscription() : input.current) },

@@ -210,6 +210,8 @@ const harness = (
   const refundJobs = createOrderRefundJobFake();
   const staffRefundNotes: string[] = [];
   const waitingStaffRefunds: OrderStaffRefund[] = [];
+  const ordersWithBoughtLabels = new Set<string>();
+  const refundStockReturns: { tenantId: string; orderId: string; providerEventId: string }[] = [];
   let refundKicks = 0;
   const consents: TermsConsent[] = [];
   const consentJobs: CheckoutConsentJob[] = [];
@@ -465,6 +467,7 @@ const harness = (
         const eventSnapshot = new Map(events);
         const claimSnapshot = new Map(eventClaims);
         const orderSnapshot = [...orders];
+        const refundStockReturnsSnapshot = [...refundStockReturns];
         const subscriptionSnapshot = new Map(subscriptions);
         const sentSnapshot = [...sent];
         const enrollmentEmailSnapshot = [...enrollmentEmails];
@@ -503,7 +506,19 @@ const harness = (
           orderStaffRefunds: {
             noteChargeRefunded: async (tenantId, orderId, at) => {
               staffRefundNotes.push(`${tenantId}:${orderId}:${at}`);
-              return waitingStaffRefunds.filter((refund) => refund.tenantId === tenantId && refund.orderId === orderId);
+              return waitingStaffRefunds.filter((refund) => refund.tenantId === tenantId && refund.orderId === orderId && refund.status === 'pending');
+            },
+            applyExternalRefundFulfilment: async (tenantId, { orderId, providerEventId }) => {
+              const index = orders.findIndex((order) => order.tenantId === tenantId && order.id === orderId);
+              const current = orders[index];
+              if (current === undefined) return 'order_missing';
+              if (current.cancelReason != null) return 'cancelled_order';
+              if (current.fulfilmentStatus !== 'to_pack') return 'not_to_pack';
+              if (waitingStaffRefunds.some((refund) => refund.tenantId === tenantId && refund.orderId === orderId)) return 'staff_refund_exists';
+              if (ordersWithBoughtLabels.has(orderId)) return 'label_bought';
+              orders[index] = { ...current, fulfilmentStatus: null };
+              if (current.mode !== 'test') refundStockReturns.push({ tenantId, orderId, providerEventId });
+              return 'applied';
             },
           },
           consents: {
@@ -536,6 +551,7 @@ const harness = (
         eventClaims.clear();
         claimSnapshot.forEach((value, key) => eventClaims.set(key, value));
         orders.splice(0, orders.length, ...orderSnapshot);
+        refundStockReturns.splice(0, refundStockReturns.length, ...refundStockReturnsSnapshot);
         subscriptions.clear();
         subscriptionSnapshot.forEach((value, key) => subscriptions.set(key, value));
         sent.splice(0, sent.length, ...sentSnapshot);
@@ -617,6 +633,8 @@ const harness = (
     refundTransitions: () => refundTransitions,
     staffRefundNotes,
     waitingStaffRefunds,
+    ordersWithBoughtLabels,
+    refundStockReturns,
     refundKicks: () => refundKicks,
     setNow: (iso: string) => {
       clockNow = iso;
@@ -2750,7 +2768,9 @@ describe('staff refunds on charge.refunded', () => {
     expect(h.staffRefundNotes).toStrictEqual([`${tenantA.id}:${order.id}:${now}`]);
     expect(h.refundKicks()).toBe(1);
     expect(h.warnings).toContain(`[order-refund] staff refund due again after charge.refunded tenant=${tenantA.id} order=${order.id} refund=refund-1`);
-    expect(h.warnings.filter((warning) => warning.includes('evt-'))).toStrictEqual([]);
+    expect(h.warnings.filter((warning) => warning.includes('evt-'))).toStrictEqual(refund.full
+      ? [`[order-refund] external refund fulfilment skipped tenant=${tenantA.id} order=${order.id} event=evt-${status} reason=not_to_pack`]
+      : []);
   });
 
   it('notes no staff refund for a dispute and does not kick the dispatcher without a waiting refund', async () => {
@@ -3895,6 +3915,70 @@ const shippedPayment = (productLinesFor: (lines: OrderLine[]) => OrderLine[] = (
   bundle.event.checkoutSession.shipping = collectedShipping;
   return { ...bundle, lines, snapshot, session: bundle.event.checkoutSession };
 };
+
+describe('external refund fulfilment', () => {
+  const fullRefund = adjustmentEvent({ refund: { full: true, amountRefundedCents: 13899, amountCents: 13899 } });
+
+  const physicalOrder = async () => {
+    const h = shippedPayment();
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+    const order = h.orders[0];
+    if (order === undefined) throw new Error('Order missing');
+    expect(order.fulfilmentStatus).toBe('to_pack');
+    return { h, order };
+  };
+
+  it('takes an unpacked order off the list and returns stock only once', async () => {
+    const { h, order } = await physicalOrder();
+    expect(await fulfillStripeWebhook(tenantA, fullRefund, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders[0]).toMatchObject({ status: 'refunded', fulfilmentStatus: null });
+    expect(await fulfillStripeWebhook(tenantA, fullRefund, h.deps)).toEqual(ok({ processed: false }));
+    const secondEvent = { ...fullRefund, id: 'evt-refund-2' };
+    expect(await fulfillStripeWebhook(tenantA, secondEvent, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.refundStockReturns).toEqual([{ tenantId: tenantA.id, orderId: order.id, providerEventId: fullRefund.id }]);
+  });
+
+  it.each(['label_bought', 'not_to_pack', 'staff_refund_exists', 'cancelled_order'] as const)('leaves fulfilment and stock unchanged and warns on %s', async (reason) => {
+    const { h, order } = await physicalOrder();
+    if (reason === 'label_bought') h.ordersWithBoughtLabels.add(order.id);
+    if (reason === 'not_to_pack') h.orders[0] = { ...order, fulfilmentStatus: 'shipped' };
+    if (reason === 'cancelled_order') h.orders[0] = { ...order, cancelReason: 'out_of_stock', fulfilmentStatus: null };
+    if (reason === 'staff_refund_exists') {
+      h.waitingStaffRefunds.push({
+        ...newOrderStaffRefund({
+          id: 'refund-record', tenantId: tenantA.id, orderId: order.id, paymentIntentId: 'pi-1', currency: 'PLN', kind: 'remainder',
+          amountCents: 13899, requestKey: 'refund-request', requestedByUserId: 'staff', requestedByEmail: 'staff@example.com',
+          note: null, restocked: false, removedFromPackingList: false, now,
+        }),
+        status: 'succeeded',
+      });
+    }
+    const fulfilmentStatus = h.orders[0]?.fulfilmentStatus;
+    expect(await fulfillStripeWebhook(tenantA, fullRefund, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders[0]).toMatchObject({ status: 'refunded', fulfilmentStatus });
+    expect(h.refundStockReturns).toEqual([]);
+    expect(h.warnings).toContain(`[order-refund] external refund fulfilment skipped tenant=${tenantA.id} order=${order.id} event=${fullRefund.id} reason=${reason}`);
+  });
+
+  it.each(['partial refund', 'dispute', 'refund without coverage'] as const)('does not change physical fulfilment for a %s', async (scenario) => {
+    const { h } = await physicalOrder();
+    const event = scenario === 'partial refund'
+      ? adjustmentEvent({ refund: { full: false, amountRefundedCents: 100, amountCents: 13899 } })
+      : adjustmentEvent(scenario === 'dispute' ? { type: 'charge.dispute.created' } : {});
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders[0]?.fulfilmentStatus).toBe('to_pack');
+    expect(h.refundStockReturns).toEqual([]);
+    expect(h.warnings).toEqual([]);
+  });
+
+  it('takes a test order off the list without returning live stock', async () => {
+    const { h, order } = await physicalOrder();
+    h.orders[0] = { ...order, mode: 'test' };
+    expect(await fulfillStripeWebhook(tenantA, { ...fullRefund, mode: 'test', livemode: false }, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders[0]).toMatchObject({ status: 'refunded', fulfilmentStatus: null });
+    expect(h.refundStockReturns).toEqual([]);
+  });
+});
 
 describe('shipped checkout fulfilment', () => {
   it('stores the delivery address, marks the order to pack and grants only purchased products', async () => {

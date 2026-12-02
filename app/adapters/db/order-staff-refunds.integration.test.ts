@@ -40,7 +40,7 @@ import { createPaymentTransactionPort } from './payment-transaction.js';
 import { deadlockDetected, uniqueViolation } from './pg-errors.js';
 import { createRefundJobQueue } from './refund-job-queue.js';
 import { createShipxShipmentRepository } from './shipx.js';
-import { createMemberRepository, createOrderRepository, createProcessedPaymentEventRepository } from './repositories.js';
+import { createMemberRepository, createOrderRepository, createPaymentRefundRepository, createProcessedPaymentEventRepository } from './repositories.js';
 import {
   emailEvents,
   emailOutbox,
@@ -225,6 +225,7 @@ describe('external refund fulfilment against a real database', () => {
   }, {
     ...createLegacyCheckoutHarness().webhookDeps,
     clock: { nowIso: () => at },
+    paymentRefunds: createPaymentRefundRepository(database.db),
     paymentTransaction: createPaymentTransactionPort(database.db),
     processedPaymentEvents: createProcessedPaymentEventRepository(database.db),
   });
@@ -317,14 +318,16 @@ describe('external refund fulfilment against a real database', () => {
     expect(await refundRows(refund.orderId)).toMatchObject([{ kind: 'amount', status: 'failed', restocked: false, removedFromPackingList: false }]);
     h.provider.refundByHand(handRefund(4099));
 
-    expect(await deliver()).toEqual(ok({ processed: true }));
+    expect(await deliver(refund.providerEventId, minutes(2))).toEqual(ok({ processed: true }));
     expect(await fulfilmentOf(refund.orderId)).toBeNull();
     expect(await stockOnHand()).toBe(5);
   });
 
-  it('keeps the packing choice on an existing full staff refund', async () => {
-    const h = harness();
+  it.each(['pending', 'failed'] as const)('keeps the packing choice on a %s full staff refund', async (status) => {
+    const h = harness({ steps: [{ outcome: 'refund', status: 'failed' }] });
     unwrap(await h.refund(refund.orderId, { requestKey: 'refund-request', expectedAmountCents: 4099, restock: false, removeFromPackingList: false }));
+    if (status === 'failed') await h.dispatch(minutes(1));
+    expect(await refundRows(refund.orderId)).toMatchObject([{ status }]);
     expect(await apply()).toBe('staff_refund_exists');
     expect(await fulfilmentOf(refund.orderId)).toBe('to_pack');
     expect(await stockOnHand()).toBe(3);

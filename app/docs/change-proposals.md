@@ -815,7 +815,7 @@ Rolling back to `4ad633d9b`, the lesson content base before
 [lesson duration and preview proposals](#lesson-duration-and-preview-flag),
 requires no migration step: the database keeps what it has.
 `scripts/change-proposal-lesson-flags-rollback-0d86bb1d.test.ts` holds
-literal copies from that build of its target kind list and operation registry
+literal copies from `0d86bb1d` of its target kind list and operation registry
 with its applicability check and unknown-operation note, its decision on a
 single pending proposal, the outcome step of its approval
 (`applyLockedProposal`, with stand-ins for the helpers that an unknown
@@ -824,8 +824,7 @@ the operation marker of its owner CLI. The stored proposal reader, the
 expiry check and the other helpers the copies call are this release's, whose
 code this release does not change. The files the copies come from are
 unchanged between `0d86bb1d` and `4ad633d9b`. The test does not run either
-build. Over
-three lessons placed by a public course, a propose-mode key holding
+build. Over three lessons placed by a public course, a propose-mode key holding
 `shop:courses:read` and `shop:courses:write`, and a `lesson.update`, a
 `lesson.set-duration` and a `lesson.set-preview` proposal stored by this
 release's submission, its assertions show:

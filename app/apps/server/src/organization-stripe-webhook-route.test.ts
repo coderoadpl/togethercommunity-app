@@ -346,7 +346,7 @@ describe('organization Stripe webhook route', () => {
     expect(t.h.orders).toEqual([]);
   });
 
-  it('rechecks inheritance before any workspace write', async () => {
+  it('rechecks inheritance before applying the event and releases the claim', async () => {
     const t = setup();
     const state = await t.readSource(legacyTenant.id, 'live');
     t.readSource.mockClear().mockResolvedValueOnce(state).mockResolvedValue(null);

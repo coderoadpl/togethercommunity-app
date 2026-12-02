@@ -882,10 +882,10 @@ loading the slot or a rejected verification promise reaches the server's error
 seam as an internal error, as on the workspace webhook route.
 Configuration and removal do not treat an unparsable slot as empty; they fail.
 Resolved refusals use a fixed response message per code, including in the
-route's response telemetry. A failure to write a refusal or a test receipt
-returns a retryable server error. Signature and ownership inspection performs
-no provider lookup. The organization route records a test
-last-event timestamp only on the resolved active workspace. Suspension of an
+route's response telemetry. A failed write of a refusal or a test receipt is
+only logged and does not change the answer. Signature and ownership inspection
+performs no provider lookup. The organization route records a test last-event
+timestamp only on the resolved active workspace. Suspension of an
 organization does not stop delivery. None of the commands in this section writes
 a workspace source row.
 
@@ -1246,10 +1246,15 @@ Both endpoints claim the same event for a workspace (with a `test:` prefix in
 test mode). The shared lock also applies to workspaces that have never
 switched, and the fulfillment check adds one read of the switch audit per
 delivery that reaches it. An eligible delivery can only affect the workspace's
-own records. The only provider write is cancellation of a subscription for
-that workspace's own order. Workspace staff can use the current payment
-configuration to cancel such a subscription by removing a member. Only a
-workspace owner can set the workspace signing secret.
+own records. Its provider writes are the cancellation of a subscription for
+that workspace's own order and, when a paid order is canceled because its
+product sold out, the refund of that order's payment, which the refund worker
+makes later with the current payment configuration. That configuration
+reaches the same Stripe account: the workspace endpoint needs the switch's
+same-account proof, and every switch back to the workspace requires that
+proof. Workspace staff can use the current payment configuration to cancel
+such a subscription by removing a member, and owners and admins can refund
+such an order. Only a workspace owner can set the workspace signing secret.
 
 Switching does not replay a failed delivery. Check outstanding deliveries in
 Stripe before switching. To recover a delivery after grace, resend it from the

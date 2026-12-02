@@ -2057,38 +2057,75 @@ describe('approving course reach proposals over the database', () => {
       expect(await flagsOf('flags-bridge-paid')).toEqual({ durationMinutes: null, isPreview: false });
     }, 30_000);
 
-    it('locks the placing course and module of a preview item in a group before its lesson', async () => {
-      await seedReachCourse('flags-group-order', { publiclyVisible: true });
+    const groupedPreview = async (courseId: string) => {
       const proposer = deps();
       const group = await createChangeProposalGroup(keyCtx, { title: 'Lesson flags' }, proposer);
       if (!group.ok) throw new Error(group.error.message);
-      const joined = await submitGroupedChangeProposal(keyCtx, { groupId: group.value.id, operation: 'lesson.set-preview', input: { id: 'flags-group-order-paid', isPreview: true } }, proposer);
+      const joined = await submitGroupedChangeProposal(keyCtx, { groupId: group.value.id, operation: 'lesson.set-preview', input: { id: `${courseId}-paid`, isPreview: true } }, proposer);
       if (!joined.ok) throw new Error(joined.error.message);
-      const shown = await getChangeProposalGroup(ownerSession, { id: group.value.id }, deps());
-      if (!shown.ok) throw new Error(shown.error.message);
+      const groupId = group.value.id;
+      const approveGroup = async () => {
+        const shown = await getChangeProposalGroup(ownerSession, { id: groupId }, deps());
+        if (!shown.ok) throw new Error(shown.error.message);
+        return approveChangeProposalGroup(ownerSession, { id: groupId, itemIds: shown.value.items.map((item) => item.id) }, approvalDeps());
+      };
+      return { itemId: joined.value.items.at(-1)?.id ?? '', approveGroup };
+    };
+
+    it.each([
+      ['its module', 'course_modules', 'module', 'free'],
+      ['its lesson', 'course_lessons', 'paid', 'held'],
+    ] as const)('locks the placing course, then the placing module, then the lesson of a preview item in a group: waiting on %s', async (_label, table, held, lesson) => {
+      const courseId = `flags-group-order-${held}`;
+      await seedReachCourse(courseId, { publiclyVisible: true });
+      const { approveGroup } = await groupedPreview(courseId);
       const work = startedWork();
       let approving: Promise<unknown> = Promise.resolve(null);
       try {
-        const probes = await holdingRow('select id from course_lessons where tenant_id = $1 and id = $2 for update', [TENANT, 'flags-group-order-paid'], async (_holder, holderPid, observer) => {
-          approving = work.start(() => approveChangeProposalGroup(ownerSession, { id: group.value.id, itemIds: shown.value.items.map((item) => item.id) }, approvalDeps()));
+        const probes = await holdingRow(`select id from ${table} where tenant_id = $1 and id = $2 for update`, [TENANT, `${courseId}-${held}`], async (_holder, holderPid, observer) => {
+          approving = work.start(approveGroup);
           await untilBlockedBy(observer, holderPid);
           const probe = await connectedClient();
           const attempt = probeOn(probe);
           try {
             return {
-              course: await attempt('select id from courses where tenant_id = $1 and id = $2 for update nowait', [TENANT, 'flags-group-order']),
-              module: await attempt('select id from course_modules where tenant_id = $1 and id = $2 for update nowait', [TENANT, 'flags-group-order-module']),
+              course: await attempt('select id from courses where tenant_id = $1 and id = $2 for update nowait', [TENANT, courseId]),
+              module: await attempt('select id from course_modules where tenant_id = $1 and id = $2 for update nowait', [TENANT, `${courseId}-module`]),
+              lesson: await attempt('select id from course_lessons where tenant_id = $1 and id = $2 for update nowait', [TENANT, `${courseId}-paid`]),
             };
           } finally {
             await probe.end();
           }
         });
-        expect(probes).toEqual({ course: 'held', module: 'held' });
+        expect(probes).toEqual({ course: 'held', module: 'held', lesson });
         expect(await approving).toMatchObject({ ok: true, value: { status: 'applied' } });
       } finally {
         await work.settled();
       }
-      expect(await flagsOf('flags-group-order-paid')).toEqual({ durationMinutes: null, isPreview: true });
+      expect(await flagsOf(`${courseId}-paid`)).toEqual({ durationMinutes: null, isPreview: true });
+    }, 30_000);
+
+    it('answers busy and leaves a group pending when a module placing its preview lesson commits after the group locked the placement, then applies on the next approval', async () => {
+      await seedReachCourse('flags-group-late', { publiclyVisible: true });
+      const { itemId, approveGroup } = await groupedPreview('flags-group-late');
+      const work = startedWork();
+      try {
+        const approved = await holdingRow('select id from course_lessons where tenant_id = $1 and id = $2 for update', [TENANT, 'flags-group-late-paid'], async (_holder, holderPid, observer) => {
+          const approving = work.start(approveGroup);
+          await untilBlockedBy(observer, holderPid);
+          await placeModule('flags-group-late-late', ['flags-group-late'], ['flags-group-late-paid']);
+          return approving;
+        });
+        expect(approved).toEqual({ ok: false, error: changeProposalsBusy() });
+      } finally {
+        await work.settled();
+      }
+      expect(await statusOf(itemId)).toBe('pending');
+      expect(await flagsOf('flags-group-late-paid')).toEqual({ durationMinutes: null, isPreview: false });
+
+      expect(await approveGroup()).toMatchObject({ ok: true, value: { status: 'applied' } });
+      expect(await statusOf(itemId)).toBe('applied');
+      expect(await flagsOf('flags-group-late-paid')).toEqual({ durationMinutes: null, isPreview: true });
     }, 30_000);
 
     it('rolls back the duration item of a group when its later preview item ends stale', async () => {

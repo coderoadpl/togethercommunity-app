@@ -9,7 +9,7 @@ import { checkoutShippingInputSchema, type CollectedShipping } from './shipping.
 import { cartLinesSchema } from './checkout-cart.js';
 import { checkoutReturnUrlSchema } from './checkout-return.js';
 import { checkoutPersonalizationsSchema } from './personalization.js';
-import { integrationNotConfigured, type AppError } from './errors.js';
+import { integrationNotConfigured, integrationUnavailable, type AppError } from './errors.js';
 
 export const checkoutSessionStatusInputSchema = z.object({
   session_id: z.string().regex(/^cs_(live|test)_[A-Za-z0-9]{1,200}$/),
@@ -290,6 +290,13 @@ export const stripeTermsUrlMissing = (): AppError => integrationNotConfigured(
 
 export const isStripeTermsUrlMissing = (error: Pick<AppError, 'code' | 'details'>): boolean =>
   error.code === 'integration_not_configured' && stripeTermsUrlMissingDetailsSchema.safeParse(error.details).success;
+
+const CHECKOUT_PAYMENT_UNAVAILABLE = 'checkout_payment_unavailable';
+
+export const checkoutPaymentUnavailable = (): AppError => integrationUnavailable(
+  'The payment could not be started; try again later',
+  { paymentRefusal: CHECKOUT_PAYMENT_UNAVAILABLE },
+);
 
 export type ProcessedPaymentEvent = {
   id: string;

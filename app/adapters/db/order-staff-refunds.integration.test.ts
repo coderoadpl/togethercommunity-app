@@ -381,6 +381,32 @@ describe('external refund fulfilment against a real database', () => {
     expect(await stockOnHand()).toBe(outcome === 'applied' ? 5 : 3);
   });
 
+  it.each([
+    [true, true], [true, false], [false, true], [false, false],
+  ])('queues one packing warning with bought label %s and confirmed refund success %s', async (boughtLabel, refundSucceeded) => {
+    await database.db.update(orders).set({ lines: [{ ...orderLine('book', 'physical', 3), issuedCount: 1 }] })
+      .where(and(eq(orders.tenantId, 'tenant-a'), eq(orders.id, refund.orderId)));
+    await database.db.insert(orderShipments).values({
+      id: 'shipment-1', tenantId: 'tenant-a', orderId: refund.orderId, provider: 'inpost_shipx', environment: 'sandbox', organizationId: 'org-1',
+      providerShipmentId: 'shipment-provider-id', status: boughtLabel ? 'confirmed' : 'offer_selected', boughtAt: boughtLabel ? start : null,
+      createdAt: start, updatedAt: start,
+    });
+
+    expect(await deliver(refund.providerEventId, start, 'live', refundSucceeded)).toEqual(ok({ processed: true }));
+    expect(await database.db.select({ to: emailOutbox.to, payload: emailOutbox.payload }).from(emailOutbox)).toEqual([
+      { to: 'owner@example.test', payload: expect.objectContaining({
+        kind: 'm2m-transactional', text: expect.stringContaining('a shipment exists or its label was already bought. Do not pack the order before reviewing it.'),
+      }) },
+    ]);
+    expect(await deliver(refund.providerEventId, start, 'live', refundSucceeded)).toEqual(ok({ processed: false }));
+    await database.db.update(orderShipments).set({ status: 'confirmed', boughtAt: start }).where(eq(orderShipments.id, 'shipment-1'));
+    expect(await deliver('evt-later-succeeded', minutes(1))).toEqual(ok({ processed: true }));
+    expect(await database.db.select().from(emailOutbox)).toHaveLength(1);
+    expect(await fulfilmentOf(refund.orderId)).toBe('to_pack');
+    expect(await stockOnHand()).toBe(3);
+    expect(await stockReturns()).toEqual([]);
+  });
+
   it('returns only the unissued part of a line partially handed over at pickup', async () => {
     await database.db.update(orders).set({ lines: [{
       productId: 'book', name: 'Book', productType: 'physical', quantity: 2, grossCents: 2100,

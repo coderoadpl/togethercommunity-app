@@ -212,7 +212,7 @@ const harness = (
   const refundJobs = createOrderRefundJobFake();
   const staffRefundNotes: string[] = [];
   const waitingStaffRefunds: OrderStaffRefund[] = [];
-  const ordersWithBoughtLabels = new Set<string>();
+  const carrierRefundOutcomes = new Map<string, 'label_bought' | 'shipment_in_progress'>();
   const externalRefundApplied = new Set<string>();
   const refundStockReturns: { tenantId: string; orderId: string; providerEventId: string }[] = [];
   let refundKicks = 0;
@@ -520,7 +520,8 @@ const harness = (
               if (current.cancelReason != null) return 'cancelled_order';
               if (current.fulfilmentStatus !== 'to_pack') return 'not_to_pack';
               if (waitingStaffRefunds.some((refund) => refund.tenantId === tenantId && refund.orderId === orderId)) return 'staff_refund_exists';
-              if (ordersWithBoughtLabels.has(orderId)) return 'label_bought';
+              const carrierOutcome = carrierRefundOutcomes.get(orderId);
+              if (carrierOutcome !== undefined) return carrierOutcome;
               orders[index] = { ...current, fulfilmentStatus: null };
               externalRefundApplied.add(orderId);
               if (current.mode === 'test') return 'applied';
@@ -643,7 +644,7 @@ const harness = (
     refundTransitions: () => refundTransitions,
     staffRefundNotes,
     waitingStaffRefunds,
-    ordersWithBoughtLabels,
+    carrierRefundOutcomes,
     refundStockReturns,
     refundKicks: () => refundKicks,
     setNow: (iso: string) => {
@@ -3964,9 +3965,26 @@ describe('external refund fulfilment', () => {
     expect(h.refundStockReturns).toEqual([{ tenantId: tenantA.id, orderId: order.id, providerEventId: fullRefund.id }]);
   });
 
-  it.each(['label_bought', 'not_to_pack', 'staff_refund_exists', 'cancelled_order'] as const)('leaves fulfilment and stock unchanged and warns on %s', async (reason) => {
+  it('does not write the refund while the carrier is still creating a shipment', async () => {
     const { h, order } = await physicalOrder();
-    if (reason === 'label_bought') h.ordersWithBoughtLabels.add(order.id);
+    h.carrierRefundOutcomes.set(order.id, 'shipment_in_progress');
+    const markRefunded = vi.spyOn(h.deps.paymentRefunds, 'markOrderRefunded');
+    expect(await fulfillStripeWebhook(tenantA, fullRefund, h.deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(markRefunded).not.toHaveBeenCalled();
+  });
+
+  it('warns without queuing a packing warning when support and staff recipients are absent', async () => {
+    const { h, order } = await physicalOrder();
+    h.deps.tenantAccess = { listStaffForTenant: async () => [] };
+    h.carrierRefundOutcomes.set(order.id, 'label_bought');
+    const emailsBeforeRefund = h.queued.length;
+    expect(await fulfillStripeWebhook(tenantA, fullRefund, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.warnings).toContain(`[order-refund] external refund review has no recipient tenant=${tenantA.id} order=${order.id} event=${fullRefund.id}`);
+    expect(h.queued).toHaveLength(emailsBeforeRefund);
+  });
+
+  it.each(['not_to_pack', 'staff_refund_exists', 'cancelled_order'] as const)('leaves fulfilment and stock unchanged and warns on %s', async (reason) => {
+    const { h, order } = await physicalOrder();
     if (reason === 'not_to_pack') h.orders[0] = { ...order, fulfilmentStatus: 'shipped' };
     if (reason === 'cancelled_order') h.orders[0] = { ...order, cancelReason: 'out_of_stock', fulfilmentStatus: null };
     if (reason === 'staff_refund_exists') {

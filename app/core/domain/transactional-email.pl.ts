@@ -242,8 +242,11 @@ export const transactionalEmailMessagesPl: TransactionalEmailMessages = {
   },
   externalRefundStockReviewEmail: {
     subject: 'Sprawdź stan magazynowy po zwrocie w panelu Stripe',
-    packingPaused: 'Zamówienie zdjęto z listy pakowania. Towar nie wrócił na stan, ponieważ nie ma potwierdzenia, że zwrot się powiódł.',
-    issuedStockUnmapped: 'Zamówienie nadal jest na liście pakowania, a towar nie wrócił na stan: nie udało się powiązać wydanych sztuk z historią magazynową. Nie pakuj zamówienia przed sprawdzeniem.',
+    summaries: {
+      refund_success_unconfirmed: 'Zamówienie zdjęto z listy pakowania. Towar nie wrócił na stan, ponieważ nie ma potwierdzenia, że zwrot się powiódł.',
+      issued_stock_unmapped: 'Zamówienie nadal jest na liście pakowania, a towar nie wrócił na stan: nie udało się powiązać wydanych sztuk z historią magazynową. Nie pakuj zamówienia przed sprawdzeniem.',
+      shipment_exists: 'Zamówienie nadal jest na liście pakowania, a towar nie wrócił na stan: dla tego zamówienia utworzono przesyłkę lub kupiono etykietę. Nie pakuj zamówienia przed sprawdzeniem.',
+    },
     review: 'Sprawdź zwrot w panelu Stripe i ustal, które sztuki już wydano, zanim zmienisz stan magazynowy lub wyślesz zamówienie.',
     openOrder: 'Otwórz zamówienie w Studio',
   },

@@ -206,7 +206,7 @@ export const createOrderStaffRefundRepository = (db: Db): OrderStaffRefundReposi
       .map(toStaffRefund),
   applyExternalRefundFulfilment: async (tenantId, input) => db.transaction(async (tx) => {
     const [order] = await tx.select({
-      status: orders.status, fulfilmentStatus: orders.fulfilmentStatus, cancelReason: orders.cancelReason, mode: orders.mode,
+      fulfilmentStatus: orders.fulfilmentStatus, cancelReason: orders.cancelReason, mode: orders.mode,
       lines: orders.lines, amountCents: orders.amountCents, externalRefundFulfilmentEventId: orders.externalRefundFulfilmentEventId,
     }).from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, input.orderId))).for('update');
     if (order === undefined) return 'order_missing';
@@ -228,7 +228,7 @@ export const createOrderStaffRefundRepository = (db: Db): OrderStaffRefundReposi
 
     const shipments = await tx.select().from(orderShipments)
       .where(and(eq(orderShipments.tenantId, tenantId), eq(orderShipments.orderId, input.orderId))).for('update');
-    const shipmentCheck = deliveryCorrectionAllowed(order, shipments);
+    const shipmentCheck = deliveryCorrectionAllowed({ status: 'refunded', fulfilmentStatus: order.fulfilmentStatus }, shipments);
     if (!shipmentCheck.ok) {
       if (shipmentCheck.error.code === 'delivery_correction_shipment_bought') return 'label_bought';
       const claimed = shipments.find((shipment) => shipment.status !== SHIPX_STATUS_CANCELED

@@ -301,8 +301,7 @@ export interface TransactionalEmailMessages {
   };
   externalRefundStockReviewEmail: {
     subject: string;
-    packingPaused: string;
-    issuedStockUnmapped: string;
+    summaries: Record<'refund_success_unconfirmed' | 'issued_stock_unmapped' | 'shipment_exists', string>;
     review: string;
     openOrder: string;
   };

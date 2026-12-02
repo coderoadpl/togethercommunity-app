@@ -23,6 +23,7 @@ import {
   stockQuantitiesFromLines,
   validation,
   type AppError,
+  type ExternalRefundStockReviewReason,
   type ProcessedPaymentEvent,
   type Result,
   type Tenant,
@@ -951,13 +952,16 @@ const noteStaffRefundsDue = async (tenant: Tenant, order: Order, event: PaymentW
 };
 
 const queueExternalRefundStockReview = async (
-  tenant: Tenant, order: Order, reason: 'refund_success_unconfirmed' | 'issued_stock_unmapped', deps: CheckoutCompletionDeps,
+  tenant: Tenant, order: Order, eventId: string, reason: ExternalRefundStockReviewReason, deps: CheckoutCompletionDeps,
 ): Promise<Result<boolean, AppError>> => {
   if (order.mode === 'test') return ok(false);
   const readers = deps.externalRefundReviewReaders ?? deps;
-  if (readers.tenantAccess === undefined) return ok(false);
-  const recipients = await tenantStaffRecipients(tenant.id, { tenants: readers.tenants, tenantAccess: readers.tenantAccess });
-  if (recipients.length === 0) return ok(false);
+  const recipients = readers.tenantAccess === undefined ? []
+    : await tenantStaffRecipients(tenant.id, { tenants: readers.tenants, tenantAccess: readers.tenantAccess });
+  if (recipients.length === 0) {
+    deps.logger.warn(`[order-refund] external refund review has no recipient tenant=${tenant.id} order=${order.id} event=${eventId}`);
+    return ok(false);
+  }
   const origin = await resolveTenantOrigin(tenant, { ...deps, tenantDomains: readers.tenantDomains });
   const orderUrl = `${origin}/panel/sales/${encodeURIComponent(order.id)}`;
   const now = deps.clock.nowIso();
@@ -968,7 +972,7 @@ const queueExternalRefundStockReview = async (
       to: recipient.email,
       owner: { memberId: null, contactId: null },
       payload: prerenderedTransactionalPayload(externalRefundStockReviewEmail(recipient.language, {
-        tenantName: tenant.name, orderId: order.id, orderUrl, packingPaused: reason === 'refund_success_unconfirmed',
+        tenantName: tenant.name, orderId: order.id, orderUrl, reason,
       })),
       sourceApp: 'staff-refunds',
       tenantTransportRequired: false,
@@ -987,9 +991,10 @@ const applyExternalRefundFulfilment = async (tenant: Tenant, order: Order, event
     orderId: order.id, providerEventId: event.id, now: deps.clock.nowIso(), refundSucceeded: refund.allRefundsSucceeded === true,
   });
   if (outcome === 'shipment_in_progress') return err(appError('conflict', 'Carrier shipment creation is in progress; retry this refund event'));
-  if (outcome === 'refund_success_unconfirmed' || outcome === 'issued_stock_unmapped') {
+  const reviewReason = outcome === 'label_bought' ? 'shipment_exists' : outcome;
+  if (reviewReason === 'refund_success_unconfirmed' || reviewReason === 'issued_stock_unmapped' || reviewReason === 'shipment_exists') {
     deps.logger.warn(`[order-refund] external refund needs a stock decision tenant=${tenant.id} order=${order.id} event=${event.id} reason=${outcome}`);
-    return queueExternalRefundStockReview(tenant, order, outcome, deps);
+    return queueExternalRefundStockReview(tenant, order, event.id, reviewReason, deps);
   }
   if (outcome !== 'applied' && outcome !== 'already_applied') {
     deps.logger.warn(`[order-refund] external refund fulfilment skipped tenant=${tenant.id} order=${order.id} event=${event.id} reason=${outcome}`);
@@ -1058,11 +1063,11 @@ const applyPaymentAdjustment = async (
     }
   }
 
+  const fulfilment = await applyExternalRefundFulfilment(tenant, order, event, deps);
+  if (!fulfilment.ok) return fulfilment;
   const refundedOrder = order.status !== 'refunded'
     ? await deps.paymentRefunds.markOrderRefunded(tenant.id, order.id) : null;
   if (order.status !== 'refunded' && refundedOrder === null) return ok({ processed: false });
-  const fulfilment = await applyExternalRefundFulfilment(tenant, order, event, deps);
-  if (!fulfilment.ok) return fulfilment;
   let refundQueued = false;
   if (order.cancelReason == null) {
     await revokeRefundedAccess(tenant, order, deps);

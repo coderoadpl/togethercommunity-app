@@ -580,19 +580,19 @@ select count(*) from change_proposals where status = 'pending'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
-Rolling back to `9bd1e113`, the release before the lesson and module
-renames, needs no migration step: that build already knows the target kinds
+The lesson and module rename rollback test models build `9bd1e113`.
+No migration is rolled back: that build already knows the target kinds
 `lesson` and `module`, but not the operations `lesson.update` and
 `module.update`. `scripts/change-proposal-courses-l3-rollback-9bd1e113.test.ts`
 holds literal copies from that build of its target kind list, its operation
 registry with its applicability checks and unknown-operation note, its stored
 proposal reader, its statuses, its decision on a single pending proposal, and
 its decision on an open group and the search for its first item that does
-not apply; the files they come from are unchanged in `d34199e0`, which holds
-`9bd1e113` merged with later changes of `staging`. It does not run that
-build. Over a single `lesson.update`, a
-single `module.update` and a group of a `lesson.create`, a `lesson.update`
-and a `module.update` that this release stored, its assertions show:
+not apply. The copied proposal logic is unchanged in `ca6265e98`, the merged
+course structure base. The test does not run the rollback build. Over a
+single `lesson.update`, a single `module.update` and a group of a
+`lesson.create`, a `lesson.update` and a `module.update` that this release
+stored, its assertions show:
 
 - the copied reader reads every row as pending; the copied target kind list
   accepts both kinds, the copied registry knows neither rename, each rename

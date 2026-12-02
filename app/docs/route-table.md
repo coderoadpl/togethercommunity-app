@@ -78,6 +78,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /marketing/forms/:slug/thanks` | public | read | Generic signup acknowledgement without recipient information |
 | `OPTIONS /api/public/marketing/forms/:slug/submit` | public | read | Form-specific allow-listed JSON submission preflight |
 | `POST /api/public/marketing/forms/:slug/submit` | public | mutating | Rate-limited public signup recording contacts, consent evidence and confirmation mail requests |
+| `POST /api/webhooks/stripe-organization/:organizationId` | public | mutating | Stripe payment webhook |
 | `POST /api/webhooks/stripe/:tenantId` | public | mutating | Stripe payment webhook |
 | `POST /api/internal/tenants/provision` | self-authenticating | mutating | operator tenant provision |
 | `GET /api/internal/tenants/:slug/readiness` | self-authenticating | read | operator tenant readiness |
@@ -338,6 +339,9 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/organizations/:organizationId/workspaces/unlink` | authenticated | mutating | organization workspace unlink |
 | `POST /api/tenant/organization/unlink` | authenticated | mutating | tenant organization unlink |
 | `GET /api/organizations/:organizationId/workspaces/:tenantId/sources` | authenticated | read | organization workspace sources |
+| `POST /api/organizations/:organizationId/stripe` | authenticated | mutating | organization stripe configure |
+| `GET /api/organizations/:organizationId/stripe` | authenticated | read | organization stripe status |
+| `DELETE /api/organizations/:organizationId/stripe/:mode` | authenticated | mutating | organization stripe remove |
 | `POST /api/marketing/consent-definitions` | authenticated | mutating | marketing consent definitions create |
 | `GET /api/marketing/consent-definitions/:id` | authenticated | read | marketing consent definition |
 | `POST /api/marketing/consent-definitions/update` | authenticated | mutating | marketing consent definition update |

@@ -389,11 +389,10 @@ select count(*) from change_proposals where status = 'pending' and operation = '
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
-Rolling back from the course shells to `a4a2e295`, the release before them, which holds the
+The course shell proposal rollback test models build `a4a2e295`, which holds the
 readers described under Values this release does not know, above, the sender
-proposal, the atomic course writes and the course structure reads, and the one
-its rollback test checks: migration
-`0182_shop_courses_write_scope` widens the scope check of
+proposal, the atomic course writes and the course structure reads. Migration
+`0183_shop_courses_write_scope` widens the scope check of
 `shop_management_keys` with `shop:courses:write`, adds a check that refuses
 that scope on a direct-mode row, requires `shop:courses:read` beside it on a
 propose-mode row, and widens `change_proposals_target_kind_check` with
@@ -465,15 +464,15 @@ course shells, and the one the rollback test of the
 [reach proposals](#course-reach) checks: the reach proposals add no migration. The names `course.archive` and
 `course.restore` have the shape the check on `change_proposals.operation`
 allows, their target kind `course` is allowed since
-`0182_shop_courses_write_scope`, and their inputs and effects are JSON objects
+`0183_shop_courses_write_scope`, and their inputs and effects are JSON objects
 like every other. `scripts/change-proposal-courses-c2b-rollback-4c7512f0.test.ts`
 holds literal copies of that build's strict inputs of `course.create` and
 `course.update` with the helpers they use, its stored operation shape, its
 operation registry with its applicability checks, its reader of a stored
 proposal row, its decision on a single pending proposal, and its course review
 and summary, taken from the course shells build `ed68e6e77`, whose files they
-come from are unchanged in `4c7512f0` and in `78085800`, which merges
-`4c7512f0` with later changes of `staging`; around them it models that build's approval step up to the target
+come from are unchanged in `4c7512f0` and in `44229300c`, the head of the
+course shells branch after merging `staging`; around them it models that build's approval step up to the target
 lock, the write of a rejection that decision allows, and its group approval, which replays the items in one savepoint over a course
 collection, its history count and its content version, and rolls the savepoint
 back once an item does not apply. It does not run that build. Over proposals
@@ -519,7 +518,7 @@ select count(*) from change_proposals where status = 'pending'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
-Migration `0183_change_proposal_structure_targets` lets the check on
+Migration `0184_change_proposal_structure_targets` lets the check on
 `change_proposals.target_kind` also allow `lesson` and `module` for the
 [lesson and module proposals](#lessons-and-modules). It sets
 `lock_timeout` to 5 seconds and `statement_timeout` to 15 seconds for its
@@ -534,8 +533,8 @@ included. The new check allows every kind the old one allowed, so no stored
 row can fail it; a test pins every other check of both tables and every
 stored row as they were.
 
-Rolling back to `bdb6f525`, the release before the lesson and module
-proposals: the migration is not rolled back and the widened check stays.
+The lesson and module rollback test models build `bdb6f525`, which predates
+those proposals. The migration is not rolled back and the widened check stays.
 That build does not know `lesson.create` or `module.create`, nor the target
 kinds `lesson` and `module`. There such rows keep their stored status, a
 pending single proposal can still be rejected by the owner or withdrawn by
@@ -546,11 +545,10 @@ holds literal copies from that build of its target kind list, its operation
 registry with its applicability checks and unknown-operation note, its stored
 proposal reader, its statuses, its decision on a single pending proposal, and
 its decision on an open group and the search for its first item that does
-not apply; the files they come from are unchanged in `70ce131f`, which holds
-`bdb6f525` merged with later changes of `staging`. It does not run that
-build. Over a single `lesson.create` and a
-group of a `course.create`, a `lesson.create` and a `module.create` that this
-release stored, its assertions show:
+not apply. The copied proposal logic is unchanged in `9f018ab2d`, the
+merged course reach base. The test does not run the rollback build. Over a
+single `lesson.create` and a group of a `course.create`, a `lesson.create`
+and a `module.create` that this release stored, its assertions show:
 
 - the copied reader reads every row with its stored status, pending in
   these rows; the copied registry knows neither operation, the copied target

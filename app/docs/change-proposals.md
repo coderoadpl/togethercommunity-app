@@ -409,11 +409,10 @@ select count(*) from change_proposals where status = 'pending' and operation = '
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
-Rolling back from the course shells to `a4a2e295`, the release before them, which holds the
+The course shell proposal rollback test models build `a4a2e295`, which holds the
 readers described under Values this release does not know, above, the sender
-proposal, the atomic course writes and the course structure reads, and the one
-its rollback test checks: migration
-`0182_shop_courses_write_scope` widens the scope check of
+proposal, the atomic course writes and the course structure reads. Migration
+`0183_shop_courses_write_scope` widens the scope check of
 `shop_management_keys` with `shop:courses:write`, adds a check that refuses
 that scope on a direct-mode row, requires `shop:courses:read` beside it on a
 propose-mode row, and widens `change_proposals_target_kind_check` with
@@ -485,15 +484,15 @@ course shells, and the one the rollback test of the
 [reach proposals](#course-reach) checks: the reach proposals add no migration. The names `course.archive` and
 `course.restore` have the shape the check on `change_proposals.operation`
 allows, their target kind `course` is allowed since
-`0182_shop_courses_write_scope`, and their inputs and effects are JSON objects
+`0183_shop_courses_write_scope`, and their inputs and effects are JSON objects
 like every other. `scripts/change-proposal-courses-c2b-rollback-4c7512f0.test.ts`
 holds literal copies of that build's strict inputs of `course.create` and
 `course.update` with the helpers they use, its stored operation shape, its
 operation registry with its applicability checks, its reader of a stored
 proposal row, its decision on a single pending proposal, and its course review
 and summary, taken from the course shells build `ed68e6e77`, whose files they
-come from are unchanged in `4c7512f0` and in `78085800`, which merges
-`4c7512f0` with later changes of `staging`; around them it models that build's approval step up to the target
+come from are unchanged in `4c7512f0` and in `44229300c`, the head of the
+course shells branch after merging `staging`; around them it models that build's approval step up to the target
 lock, the write of a rejection that decision allows, and its group approval, which replays the items in one savepoint over a course
 collection, its history count and its content version, and rolls the savepoint
 back once an item does not apply. It does not run that build. Over proposals
@@ -539,7 +538,7 @@ select count(*) from change_proposals where status = 'pending'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
-Migration `0183_change_proposal_structure_targets` lets the check on
+Migration `0184_change_proposal_structure_targets` lets the check on
 `change_proposals.target_kind` also allow `lesson` and `module` for the
 [lesson and module proposals](#lessons-and-modules). It sets
 `lock_timeout` to 5 seconds and `statement_timeout` to 15 seconds for its
@@ -554,8 +553,8 @@ included. The new check allows every kind the old one allowed, so no stored
 row can fail it; a test pins every other check of both tables and every
 stored row as they were.
 
-Rolling back to `bdb6f525`, the release before the lesson and module
-proposals: the migration is not rolled back and the widened check stays.
+The lesson and module rollback test models build `bdb6f525`, which predates
+those proposals. The migration is not rolled back and the widened check stays.
 That build does not know `lesson.create` or `module.create`, nor the target
 kinds `lesson` and `module`. There such rows keep their stored status, a
 pending single proposal can still be rejected by the owner or withdrawn by
@@ -566,11 +565,10 @@ holds literal copies from that build of its target kind list, its operation
 registry with its applicability checks and unknown-operation note, its stored
 proposal reader, its statuses, its decision on a single pending proposal, and
 its decision on an open group and the search for its first item that does
-not apply; the files they come from are unchanged in `70ce131f`, which holds
-`bdb6f525` merged with later changes of `staging`. It does not run that
-build. Over a single `lesson.create` and a
-group of a `course.create`, a `lesson.create` and a `module.create` that this
-release stored, its assertions show:
+not apply. The copied proposal logic is unchanged in `9f018ab2d`, the
+merged course reach base. The test does not run the rollback build. Over a
+single `lesson.create` and a group of a `course.create`, a `lesson.create`
+and a `module.create` that this release stored, its assertions show:
 
 - the copied reader reads every row with its stored status, pending in
   these rows; the copied registry knows neither operation, the copied target
@@ -602,19 +600,19 @@ select count(*) from change_proposals where status = 'pending'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
-Rolling back to `9bd1e113`, the release before the lesson and module
-renames, needs no migration step: that build already knows the target kinds
+The lesson and module rename rollback test models build `9bd1e113`.
+No migration is rolled back: that build already knows the target kinds
 `lesson` and `module`, but not the operations `lesson.update` and
 `module.update`. `scripts/change-proposal-courses-l3-rollback-9bd1e113.test.ts`
 holds literal copies from that build of its target kind list, its operation
 registry with its applicability checks and unknown-operation note, its stored
 proposal reader, its statuses, its decision on a single pending proposal, and
 its decision on an open group and the search for its first item that does
-not apply; the files they come from are unchanged in `d34199e0`, which holds
-`9bd1e113` merged with later changes of `staging`. It does not run that
-build. Over a single `lesson.update`, a
-single `module.update` and a group of a `lesson.create`, a `lesson.update`
-and a `module.update` that this release stored, its assertions show:
+not apply. The copied proposal logic is unchanged in `ca6265e98`, the merged
+course structure base. The test does not run the rollback build. Over a
+single `lesson.update`, a single `module.update` and a group of a
+`lesson.create`, a `lesson.update` and a `module.update` that this release
+stored, its assertions show:
 
 - the copied reader reads every row as pending; the copied target kind list
   accepts both kinds, the copied registry knows neither rename, each rename
@@ -637,7 +635,7 @@ select count(*) from change_proposals where status = 'pending'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
-Migration `0184_shop_coupons_scopes` lets `shop_management_keys_scopes_check`
+Migration `0185_shop_coupons_scopes` lets `shop_management_keys_scopes_check`
 also allow `shop:coupons:read` and `shop:coupons:write`, adds
 `shop_management_keys_direct_coupons_write_check` (a direct-mode row may not
 hold `shop:coupons:write`), lets
@@ -666,10 +664,9 @@ of its approval (`applyLockedProposal`) and its key revocation use-case with
 the helpers, deps interface and public key projection that use-case reads; the
 revocation calls today's `authorizeTenant`, image and file release functions
 and result helpers, typed with today's repository and event types. The files
-those copies come from are unchanged in `9f024b28`, which holds `1bcd3dfd`
-merged with later changes of `staging` and of the lesson and module renames,
-except `core/domain/shop-management-key.ts` and
-`core/server/usecases/shop-management-keys.ts`: there `9f024b28` adds the
+those copies come from are unchanged in `405fc9d78`, the merged course
+renames base, except `core/domain/shop-management-key.ts` and
+`core/server/usecases/shop-management-keys.ts`: the base adds the
 [purchase-smoke key purpose](shop-management-keys.md#purchase-smoke-purpose)
 to the key schemas, the public key projection and key creation, which the
 copies leave out; it adds no scope, maps no scope to other capabilities,
@@ -724,20 +721,17 @@ unknown operation never reaches), its owner facts (`changeProposalOwnerFacts`
 with every helper of its module, run over this release's test ports for keys,
 groups, target labels, people and download files, each recording its calls),
 and the projection into the owner view. The copies call today's helpers whose
-code this release does not change. The files the copies come from are
-unchanged in `c5146ec1`, which holds `cae873d9` merged with later changes of
-`staging` and of the earlier steps of the stack, except two whose copied parts
-are unchanged: in `core/server/usecases/change-proposal-operations.ts`, of
-which the test copies only the stale conflict of a run, `c5146ec1` adds the
-variant group, variant label and cover of a sales link to the sales link
-snapshot, and in `core/server/ports.ts`, whose identifier, clock, event,
-transition and decision types the test copies, it adds ports of the
-[purchase-smoke key purpose](shop-management-keys.md#purchase-smoke-purpose),
-of send ownership, of the e-mail outbox owner and of the erased-address
-backfill, which the copies leave out. The test does not run that build. Over one active coupon, a
-propose-mode key holding `shop:catalog:read` and both coupon scopes, and a
-`coupon.create` and a `coupon.archive` proposal stored by this release's
-submission, its assertions show:
+code this release does not change. The copied parts are unchanged in the
+merged coupon creation base `1af8a3f00`. Two of their source files have other
+changes: `core/server/usecases/change-proposal-operations.ts` adds the variant
+group, variant label and cover to the sales link snapshot, and
+`core/server/ports.ts` changes other interfaces, including the payment
+provider and organization Stripe ports. The copies take only the stale-run
+error from the former and the identifier, clock, event, transition and
+decision types from the latter. The test does not run the rollback build.
+Over one active coupon, a propose-mode key holding `shop:catalog:read` and
+both coupon scopes, and a `coupon.create` and a `coupon.archive` proposal
+stored by this release's submission, its assertions show:
 
 - the copied reader reads both proposals as pending, the archive with its
   coupon target and no group; the copied registry knows `coupon.create` but
@@ -783,8 +777,8 @@ single pending proposal, the outcome step of its approval
 operation never reaches) and the target label request of its owner facts.
 The stored proposal reader, the expiry check and the other helpers the copies
 call are this release's, whose code this release does not change. The files
-the copies come from are unchanged in `839686c9`, which holds `d7ef083f`
-merged with later changes of `staging` and of the earlier steps of the stack.
+the copies come from are unchanged in `8db3f8614`, the coupon archive base,
+which contains `d7ef083f` and the later changes from `staging`.
 The test does not run that build. Over two lessons, a propose-mode key holding
 `shop:catalog:read`, `shop:catalog:write`, `shop:courses:read` and
 `shop:courses:write`, and a `lesson.update` and a `lesson.update-content`
@@ -818,19 +812,20 @@ select count(*) from change_proposals where status = 'pending'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
-Rolling back to `0d86bb1d`, the release before
-[lesson duration and preview proposals](#lesson-duration-and-preview-flag):
-they add no migration, so the database keeps what it has.
+Rolling back to `4ad633d9b`, the lesson content base before
+[lesson duration and preview proposals](#lesson-duration-and-preview-flag),
+requires no migration step: the database keeps what it has.
 `scripts/change-proposal-lesson-flags-rollback-0d86bb1d.test.ts` holds
-literal copies from that build of its target kind list and operation registry
+literal copies from `0d86bb1d` of its target kind list and operation registry
 with its applicability check and unknown-operation note, its decision on a
 single pending proposal, the outcome step of its approval
 (`applyLockedProposal`, with stand-ins for the helpers that an unknown
 operation never reaches), the target label request of its owner facts and
 the operation marker of its owner CLI. The stored proposal reader, the
 expiry check and the other helpers the copies call are this release's, whose
-code this release does not change. The test does not run that build. Over
-three lessons placed by a public course, a propose-mode key holding
+code this release does not change. The files the copies come from are
+unchanged between `0d86bb1d` and `4ad633d9b`. The test does not run either
+build. Over three lessons placed by a public course, a propose-mode key holding
 `shop:courses:read` and `shop:courses:write`, and a `lesson.update`, a
 `lesson.set-duration` and a `lesson.set-preview` proposal stored by this
 release's submission, its assertions show:

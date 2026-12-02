@@ -46,7 +46,7 @@ The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. 
 
 `proposal:submit:coupons` is listed for `owner` only so that the intersection of a propose-mode shop management key with its issuing owner keeps it; no owner-session route uses it. The direct-mode rows of `POST /api/m2m/shop/coupons` and `POST /api/m2m/shop/coupons/:id/archive` list no capability, their capability cell reading `none (refused in this mode)`, and no principal: `shop:coupons:write` cannot be granted to a direct-mode key, which key creation and a database check refuse, and both routes refuse a direct-mode key before any handler runs. A propose-mode key reaches them only as a `coupon.create` or `coupon.archive` proposal, neither of which can be part of a group. Each operation runs in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner, and needs `coupon:write`, which the owner holds: `coupon.create` inserts the coupon and `coupon.archive` changes only the status of an active coupon to archived.
 
-Closed capability count: 153. Route rows: 617. Exported `Ctx` use-case rows: 454.
+Closed capability count: 153. Route rows: 621. Exported `Ctx` use-case rows: 456.
 
 ## Human-readable diff
 
@@ -127,6 +127,7 @@ no changes
 | `GET /marketing/forms/:slug/thanks` | offer:read | public | public | yes | public route manifest |
 | `OPTIONS /api/public/marketing/forms/:slug/submit` | offer:read | public | public | yes | public route manifest |
 | `POST /api/public/marketing/forms/:slug/submit` | marketing:consent:write | public | public | yes | public route manifest |
+| `POST /api/webhooks/stripe-organization/:organizationId` | webhook:process | webhook | webhook | yes | public route manifest |
 | `POST /api/webhooks/stripe/:tenantId` | webhook:process | webhook | webhook | yes | public route manifest |
 | `POST /api/internal/tenants/provision` | tenant:provision | operator-secret | operator-secret | yes | Operator secret |
 | `GET /api/internal/tenants/:slug/readiness` | tenant:readiness | operator-secret | operator-secret | yes | Operator secret |
@@ -423,6 +424,9 @@ no changes
 | `POST /api/organizations/:organizationId/workspaces/unlink` | organization:workspace:link | organization-owner | organization-owner | yes | identity middleware + use-case guard |
 | `POST /api/tenant/organization/unlink` | tenant:organization:unlink | owner | owner | yes | identity middleware + use-case guard |
 | `GET /api/organizations/:organizationId/workspaces/:tenantId/sources` | organization:read | organization-owner, organization-admin | organization-owner, organization-admin | yes | identity middleware + use-case guard |
+| `POST /api/organizations/:organizationId/stripe` | organization:secret:write | organization-owner | organization-owner | yes | identity middleware + use-case guard |
+| `GET /api/organizations/:organizationId/stripe` | organization:secret:read | organization-owner, organization-admin | organization-owner, organization-admin | yes | identity middleware + use-case guard |
+| `DELETE /api/organizations/:organizationId/stripe/:mode` | organization:secret:write | organization-owner | organization-owner | yes | identity middleware + use-case guard |
 | `POST /api/marketing/consent-definitions` | marketing:consent-definition:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `GET /api/marketing/consent-definitions/:id` | marketing:consent-definition:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/marketing/consent-definitions/update` | marketing:consent-definition:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
@@ -748,7 +752,6 @@ no changes
 | `course-management.ts#createCourse` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
 | `course-management.ts#updateCourse` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
 | `course-management.ts#renameCourse` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
-| `course-management.ts#setCourseDescriptionInScope` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
 | `course-management.ts#updateCourseReach` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
 | `course-management.ts#changeCourseArchiveInScope` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
 | `course-management.ts#createLessonShell` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
@@ -998,6 +1001,9 @@ no changes
 | `organization-secrets.ts#listOrganizationSecrets` | organization:secret:read | organization-owner, organization-admin | organization-owner, organization-admin | yes | core/server/usecases/organization-secrets.ts organization authorization call |
 | `organization-secrets.ts#setOrganizationSecret` | organization:secret:write | organization-owner | organization-owner | yes | core/server/usecases/organization-secrets.ts organization authorization call |
 | `organization-secrets.ts#deleteOrganizationSecret` | organization:secret:write | organization-owner | organization-owner | yes | core/server/usecases/organization-secrets.ts organization authorization call |
+| `organization-stripe.ts#getOrganizationStripeStatus` | organization:secret:read | organization-owner, organization-admin | organization-owner, organization-admin | yes | core/server/usecases/organization-stripe.ts organization authorization call |
+| `organization-stripe.ts#configureOrganizationStripe` | organization:secret:write | organization-owner | organization-owner | yes | core/server/usecases/organization-stripe.ts organization authorization call |
+| `organization-stripe.ts#removeOrganizationStripeMode` | organization:secret:write | organization-owner | organization-owner | yes | core/server/usecases/organization-stripe.ts organization authorization call |
 | `organization-workspaces.ts#listOrganizationWorkspaces` | organization:read | organization-owner, organization-admin | organization-owner, organization-admin | yes | core/server/usecases/organization-workspaces.ts organization authorization call |
 | `organization-workspaces.ts#linkOrganizationWorkspace` | organization:workspace:link | organization-owner | organization-owner | yes | core/server/usecases/organization-workspaces.ts organization authorization call |
 | `organization-workspaces.ts#unlinkOrganizationWorkspace` | organization:workspace:link | organization-owner | organization-owner | yes | core/server/usecases/organization-workspaces.ts organization authorization call |
@@ -1139,14 +1145,14 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 
 | Kind | Location | Expression |
 |---|---|---|
-| api-key | `apps/server/src/internal-app.ts:37` | `API_KEY_HEADER,` |
-| api-key | `apps/server/src/internal-app.ts:222` | `authenticateApiKey,` |
-| api-key | `apps/server/src/internal-app.ts:1334` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
-| api-key | `apps/server/src/internal-app.ts:1336` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
-| api-key | `apps/server/src/internal-app.ts:1358` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| api-key | `apps/server/src/internal-app.ts:1372` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| staff-role | `apps/server/src/internal-app.ts:1906` | `(identity.staffRole \|\| identity.memberId)` |
-| member-scope | `apps/server/src/internal-app.ts:1906` | `(identity.staffRole \|\| identity.memberId)` |
+| api-key | `apps/server/src/internal-app.ts:38` | `API_KEY_HEADER,` |
+| api-key | `apps/server/src/internal-app.ts:223` | `authenticateApiKey,` |
+| api-key | `apps/server/src/internal-app.ts:1335` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
+| api-key | `apps/server/src/internal-app.ts:1337` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
+| api-key | `apps/server/src/internal-app.ts:1359` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| api-key | `apps/server/src/internal-app.ts:1373` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| staff-role | `apps/server/src/internal-app.ts:1908` | `(identity.staffRole \|\| identity.memberId)` |
+| member-scope | `apps/server/src/internal-app.ts:1908` | `(identity.staffRole \|\| identity.memberId)` |
 | api-key | `apps/server/src/marketing-routes.ts:8` | `API_KEY_HEADER,` |
 | api-key | `apps/server/src/marketing-routes.ts:46` | `authenticateApiKey,` |
 | api-key | `apps/server/src/marketing-routes.ts:95` | `const apiIdentity = (tenant: Tenant): Identity => ({` |
@@ -1155,7 +1161,7 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | api-key | `apps/server/src/marketing-routes.ts:120` | `const authenticated = await authenticateApiKey(resolved.value.tenant.id, key, deps);` |
 | api-key | `apps/server/src/marketing-routes.ts:126` | `identity: apiIdentity(resolved.value.tenant),` |
 | api-key | `apps/server/src/marketing-routes.ts:608` | `identity: apiIdentity({ id: settings.tenantId, slug: '', name: '', status: 'active', plan: 'self_hosted', contentVersion: 1 }),` |
-| staff-role | `apps/server/src/public-app.ts:683` | `const canTest = identity?.tenantId === tenant.value.tenant.id && identity.staffRole !== null;` |
+| staff-role | `apps/server/src/public-app.ts:684` | `const canTest = identity?.tenantId === tenant.value.tenant.id && identity.staffRole !== null;` |
 | api-key | `apps/server/src/shop-machine-auth.ts:4` | `import { API_KEY_HEADER, PURCHASE_SMOKE_ROUTES, changeProposalGroupIdSchema, PROPOSAL_GROUP_HEADER, TENANT_HEADER } from '#core/contract/index.js';` |
 | api-key | `apps/server/src/shop-machine-auth.ts:123` | `const key = headers.get(API_KEY_HEADER);` |
 | staff-role | `core/server/usecases/community-access.ts:63` | `if (!ctx.identity.staffRole && !ctx.identity.memberId) {` |

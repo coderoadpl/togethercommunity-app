@@ -2,6 +2,7 @@ import type { ErasureBackfillCursor, ErasureBackfillEventPosition } from '../dom
 import type { MarketingSesCorrelation } from '../domain/marketing-sns-erasure.js';
 
 import type {
+  OrganizationStripeEndpoint,
   PurchaseSmokeReceipt,
   StorageListInput,
   StorageListPage,
@@ -1396,6 +1397,11 @@ export interface StripeWebhookOwnershipReader {
   }): Promise<boolean>;
 }
 
+export interface OrganizationStripeWebhookReader {
+  isInheriting(tenantId: string, organizationId: string, mode: StripeMode): Promise<boolean>;
+  findOwners(organizationId: string, mode: StripeMode, ids: Parameters<StripeWebhookOwnershipReader['hasForeignOwner']>[1]): Promise<string[]>;
+}
+
 export interface StripeTermsCollection {
   termsUrl: string;
   privacyUrl: string;
@@ -1403,6 +1409,35 @@ export interface StripeTermsCollection {
 }
 
 export interface PaymentProvider {
+  probeOrganizationStripePermissions?(input: {
+    organizationId: string;
+    restrictedKey: string;
+    mode: StripeMode;
+    origin: string;
+  }): Promise<Result<Array<StripePermissionCheck | { resource: 'Invoices'; permission: 'read'; status: 'missing' }>, AppError>>;
+  configureOrganizationWebhook?(input: {
+    organizationId: string;
+    restrictedKey: string;
+    mode: StripeMode;
+    webhookUrl: string;
+  }): Promise<Result<{ webhookEndpointId: string; webhookSecret: string; apiVersion: string }, AppError>>;
+  checkOrganizationWebhookEndpoint?(input: {
+    organizationId: string;
+    restrictedKey: string;
+    mode: StripeMode;
+    webhookEndpointId: string;
+  }): Promise<Result<{ accessible: boolean }, AppError>>;
+  deleteOrganizationWebhookEndpoint?(input: {
+    organizationId: string;
+    restrictedKey: string;
+    mode: StripeMode;
+    webhookEndpointId: string;
+  }): Promise<Result<{ deleted: boolean; absent?: true }, AppError>>;
+  listOrganizationWebhookEndpoints?(input: {
+    organizationId: string;
+    restrictedKey: string;
+    mode: StripeMode;
+  }): Promise<Result<Array<{ webhookEndpointId: string; createdAt: string }>, AppError>>;
   probeStripePermissions?(input: {
     tenantId: string;
     mode: StripeMode;
@@ -1497,13 +1532,18 @@ export interface PaymentProvider {
     deadlineAt?: number;
   }): Promise<Result<ProviderRefund[], AppError>>;
   verifyWebhookEvent(input: {
-    tenantId: string;
     mode: 'live' | 'test';
     payloadRaw: string;
     signatureHeader: string;
     webhookSecret: string;
     validateInvoiceTenant?: (event: PaymentWebhookEvent) => Promise<Result<'owned' | 'unknown' | 'foreign' | 'conflict', AppError>>;
-  }): Promise<Result<PaymentWebhookEvent, AppError>>;
+  } & ({
+    tenantId: string;
+    credentialSource?: { kind: 'workspace' } | { kind: 'organization'; restrictedKey: string };
+  } | {
+    tenantId: null;
+    credentialSource: { kind: 'organization'; restrictedKey: string };
+  })): Promise<Result<PaymentWebhookEvent, AppError>>;
   test(input: {
     tenantId: string;
     appBaseUrl: string;
@@ -2262,7 +2302,7 @@ export interface EmailOutboxRepository {
   enqueue(input: EmailOutboxEnqueueInput): Promise<Result<{ id: string }, AppError>>;
   claimBatch(input: { now: string; limit: number; attemptsCap: number; runId: string }): Promise<Result<EmailOutboxItem[], AppError>>;
   markSent(input: { id: string; sentAt: string; sesMessageId: string; transport: TransactionalEmailTransport; runId: string }): Promise<Result<void, AppError>>;
-  markFailed(input: { id: string; attempts: number; nextAttemptAt: string; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string }): Promise<Result<void, AppError>>;
+  markFailed(input: { id: string; attempts: number; nextAttemptAt: string; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string }): Promise<Result<{ redacted: boolean }, AppError>>;
   correlateBySesMessageId?(tenantId: string, sesMessageId: string, hmac?: EmailHmac): Promise<(EmailOutboxItem & { redacted?: boolean }) | null>;
   markDelivery?(input: {
     tenantId: string;
@@ -3090,7 +3130,53 @@ export interface OrganizationSecretRepository {
   delete(
     organizationId: string,
     input: { key: OrganizationSecretKey; group: ConfigGroup; audit: OrganizationSecretAuditInput },
-  ): Promise<{ status: 'deleted'; secret: OrganizationSecret } | { status: 'not_found' } | { status: 'config_inherited' } | OrganizationSuspended>;
+  ): Promise<{ status: 'deleted'; secret: OrganizationSecret } | { status: 'not_found' } | { status: 'config_inherited' } | { status: 'stripe_endpoint_configured' } | OrganizationSuspended>;
+}
+
+export interface OrganizationStripeModeState {
+  key: OrganizationSecret | null;
+  endpoint: OrganizationStripeEndpoint | null;
+  inherited: boolean;
+}
+
+export type OrganizationStripeWriteRefusal =
+  | OrganizationSuspended
+  | { status: 'organization_owner_required' }
+  | { status: 'configuration_changed' }
+  | { status: 'provider_account_mismatch' }
+  | { status: 'config_inherited' };
+
+export type OrganizationStripeSlot = { status: 'loaded'; state: OrganizationStripeModeState } | { status: 'unreadable' };
+
+// A provider deletion cannot be rolled back, so it is decided on the connection holding the slot lock, after the previous holder settled.
+export interface OrganizationStripeRepository {
+  readMode(organizationId: string, mode: StripeMode): Promise<OrganizationStripeModeState>;
+  loadSlot(organizationId: string, mode: StripeMode): Promise<OrganizationStripeSlot>;
+  configure(organizationId: string, input: {
+    mode: StripeMode;
+    actorUserId: string;
+    expectedEndpoint: OrganizationStripeEndpoint | null;
+    sameAccountProven: boolean;
+    key: Omit<OrganizationSecret, 'organizationId'>;
+    audit: Omit<OrganizationAuditEvent, 'organizationId'>;
+    register: () => Promise<Result<OrganizationStripeEndpoint, AppError>>;
+  }): Promise<{ status: 'configured'; state: OrganizationStripeModeState } | OrganizationStripeWriteRefusal | { status: 'provider_failed'; error: AppError }>;
+  reconcileConfiguration(organizationId: string, input: {
+    mode: StripeMode;
+    auditId: string;
+    replacedEndpointId: string | null;
+    removeEndpoint: () => Promise<boolean>;
+  }): Promise<{ status: 'committed'; state: OrganizationStripeModeState } | { status: 'rolled_back'; endpointRemoved: boolean } | { status: 'busy' }>;
+  sweep(organizationId: string, input: {
+    mode: StripeMode;
+    removeOrphans: (committed: OrganizationStripeModeState) => Promise<boolean>;
+  }): Promise<{ status: 'swept'; complete: boolean } | { status: 'busy' }>;
+  remove(organizationId: string, input: {
+    mode: StripeMode;
+    actorUserId: string;
+    audit: Omit<OrganizationAuditEvent, 'organizationId'>;
+    removeEndpoint: (state: OrganizationStripeModeState) => Promise<Result<void, AppError>>;
+  }): Promise<{ status: 'removed' } | OrganizationStripeWriteRefusal | { status: 'provider_failed'; error: AppError }>;
 }
 
 export interface TenantConfigSourceRepository {

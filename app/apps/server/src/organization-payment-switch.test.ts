@@ -9,7 +9,7 @@ import { STRIPE_WEBHOOK_EVENTS } from '#adapters/payment/stripe.js';
 import { createRecordedStripeProvider, signStripeFixture } from '#adapters/payment/stripe-testing.js';
 import { API_PATHS, TENANT_HEADER } from '#core/contract/index.js';
 import { ok } from '#core/domain/index.js';
-import { createDirectSalesLinkCheckout } from '#core/server/index.js';
+import { createDirectSalesLinkCheckout, startCheckoutSession, validateCheckoutSelection } from '#core/server/index.js';
 
 import { buildApp } from './app.js';
 import { createDeps, createPaymentSecretResolvers, stripePaymentProviderConfig, type AppDeps } from './composition.js';
@@ -30,7 +30,7 @@ const sessions = new Map<string, Record<string, string>>();
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let deps: AppDeps;
 
-const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3', restoring: '4', 'refused-checkout': '5', 'free-checkout': '6', 'direct-checkout': '7' };
+const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3', restoring: '4', 'refused-checkout': '5', 'free-checkout': '6', 'direct-checkout': '7', 'refused-terms': '8', 'refused-stock': '9' };
 const productOf = (tenantId: string) => `00000000-0000-4000-8000-00000000000${PRODUCT_NUMBER[tenantId] ?? '9'}`;
 
 beforeAll(async () => {
@@ -141,6 +141,13 @@ const deferred = <T>() => {
   return { promise, resolve };
 };
 const snapshotsOf = async (tenantId: string) => database.db.query.checkoutSnapshots.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
+const configuredCheckoutSecrets = (): AppDeps['tenantSecrets'] => ({
+  ...deps.tenantSecrets,
+  findByKey: async (tenantId, key) => ({
+    id: `stub-${key}`, tenantId, key, ...deps.secretCrypto.encrypt(key === 'stripe.restrictedKey' ? sharedKey : sharedSecret),
+    maskedPreview: '', updatedAt: at,
+  }),
+});
 const afterGraceDepsFor = async (tenantId: string): Promise<AppDeps> => {
   const initial = await deps.stripeWebhookSource.read(tenantId, 'live');
   const expired = initial?.latestSwitch;
@@ -188,6 +195,31 @@ describe('switching the payment source end to end', () => {
     expect(await snapshotsOf(tenantId)).toEqual(snapshots);
   });
 
+  it.each(['refused-terms', 'refused-stock'])('does not count a %s checkout toward a fresh switch', async (tenantId) => {
+    const tenant = await deps.tenants.findById(tenantId);
+    if (tenant === null) throw new Error('Missing checkout workspace fixture');
+    const productId = productOf(tenantId);
+    const input = { productId, email: 'buyer@example.test' };
+    const selection = await validateCheckoutSelection(tenantId, input, deps);
+    if (!selection.ok) throw new Error('Checkout selection failed');
+    const noStock = tenantId === 'refused-stock';
+    if (noStock) {
+      expect(await deps.stock.enableTracking(tenantId, {
+        productId, onHand: 0, lowStockThreshold: null, actorUserId: 'org-owner', now: at,
+      })).toMatchObject({ ok: true });
+    }
+    const terms = noStock ? undefined : {
+      termsUrl: 'https://example.test/terms', privacyUrl: 'https://example.test/privacy', termsAcceptanceMessage: 'x'.repeat(1201),
+    };
+    const callCount = calls.length;
+    const response = await startCheckoutSession(tenant, baseUrl, input, selection.value, { ...deps, tenantSecrets: configuredCheckoutSecrets() }, undefined, undefined, terms);
+    expect(response).toMatchObject({ ok: false, error: noStock ? { code: 'sold_out' }
+      : { code: 'validation', message: 'Checkout terms acceptance text exceeds 1200 characters' } });
+    expect(calls).toHaveLength(callCount);
+    expect(await snapshotsOf(tenantId)).toEqual([expect.objectContaining({ providerSessionId: null, mode: null, createdAt: at })]);
+    expect(await switchSource(tenantId, 'organization')).toMatchObject({ status: 200, body: { ok: true, data: { changed: true } } });
+  });
+
   it('blocks a fresh payment source switch while direct checkout is waiting for its provider session', async () => {
     const tenantId = 'direct-checkout';
     const tenant = await deps.tenants.findById(tenantId);
@@ -199,10 +231,7 @@ describe('switching the payment source end to end', () => {
       slug: 'guide', termsAcceptanceMessage: () => 'I accept the terms.', couponDisclosureMessage: () => '',
     }, {
       ...deps,
-      tenantSecrets: { ...deps.tenantSecrets, findByKey: async (id, key) => ({
-        id: `stub-${key}`, tenantId: id, key, ...deps.secretCrypto.encrypt(key === 'stripe.restrictedKey' ? sharedKey : sharedSecret),
-        maskedPreview: '', updatedAt: at,
-      }) },
+      tenantSecrets: configuredCheckoutSecrets(),
       payment: { ...deps.payment, createCheckoutSession: async (input) => {
         if (input.checkoutSnapshotId === undefined) throw new Error('Missing checkout snapshot reference');
         started.resolve(input.checkoutSnapshotId);
@@ -220,6 +249,41 @@ describe('switching the payment source end to end', () => {
     }
     expect(await checkout).toEqual(ok({ url: providerSession.url }));
     expect(await snapshotsOf(tenantId)).toEqual([expect.objectContaining({ id: snapshotId, providerSessionId: providerSession.sessionId })]);
+  });
+
+  it('records the mode before a direct checkout starts coupon promotion setup', async () => {
+    const tenantId = 'direct-checkout';
+    const tenant = await deps.tenants.findById(tenantId);
+    if (tenant === null) throw new Error('Missing direct checkout workspace');
+    await database.db.insert(coupons).values({ id: 'coupon-direct', tenantId, code: 'DIRECT', kind: 'percent', value: 10, scope: { kind: 'all' }, appliesTo: 'both', createdAt: at });
+    const stages: string[] = [];
+    let pendingSnapshotId: string | undefined;
+    const sessionId = 'cs_direct_coupon';
+    const response = await createDirectSalesLinkCheckout(tenant, baseUrl, {
+      slug: 'guide', couponCode: 'DIRECT', termsAcceptanceMessage: () => 'I accept the terms.', couponDisclosureMessage: () => 'Coupon applied.',
+    }, {
+      ...deps, tenantSecrets: configuredCheckoutSecrets(),
+      checkoutSnapshots: { ...deps.checkoutSnapshots, create: async (id, snapshot) => {
+        await deps.checkoutSnapshots.create(id, snapshot);
+        stages.push('snapshot');
+        pendingSnapshotId = snapshot.id;
+      } },
+      payment: {
+        ...deps.payment,
+        ensureCouponPromotion: async () => {
+          stages.push('promotion');
+          expect(await deps.checkoutSnapshots.findById(tenantId, pendingSnapshotId ?? '')).toMatchObject({ mode: 'live', providerSessionId: null });
+          return ok({ stripeCouponId: 'coupon_fixture', stripePromotionCodeId: 'promo_fixture' });
+        },
+        createCheckoutSession: async (input) => {
+          stages.push('session');
+          expect(input).toMatchObject({ checkoutSnapshotId: pendingSnapshotId, promotionCodeId: 'promo_fixture' });
+          return ok({ sessionId, url: `https://checkout.example.test/${sessionId}` });
+        },
+      },
+    });
+    expect(response).toEqual(ok({ url: `https://checkout.example.test/${sessionId}` }));
+    expect(stages).toEqual(['snapshot', 'promotion', 'session']);
   });
 
   it('lets a workspace without credentials switch after completing a free order', async () => {

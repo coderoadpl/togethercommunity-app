@@ -1034,7 +1034,7 @@ it.each(['promotion', 'capture'] as const)('fails direct checkout instead of cha
     ok: false, error: { message: stage === 'promotion' ? 'The payment could not start because of a temporary problem. Try again in a moment.' : 'Coupon checkout is not configured' },
   });
   expect(h.calls).toHaveLength(0);
-  expect(h.snapshots).toHaveLength(0);
+  expect(h.snapshots).toEqual(stage === 'promotion' ? [expect.objectContaining({ mode: 'live' })] : []);
   expect(h.sessions).toHaveLength(0);
   expect(h.attach).not.toHaveBeenCalled();
   expect(h.deps.logger.warn).toHaveBeenCalledExactlyOnceWith(stage === 'promotion'

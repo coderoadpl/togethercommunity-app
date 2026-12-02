@@ -1,5 +1,5 @@
 import { appError, attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, DIRECT_CHECKOUT_PROVIDER_FAILURE, isStripeTermsUrlMissing, stripeTermsUrlMissing, type Attribution, type AppError, type Coupon, type CouponCheckoutBreakdown, type Result, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
-import { captureCouponCheckout, ensureCheckoutCouponPromotion, evaluateSelectionCoupon } from './checkout-coupon.js';
+import { ensureCheckoutCouponPromotion, evaluateSelectionCoupon, prepareCouponCheckoutCapture } from './checkout-coupon.js';
 import { buildCheckoutLines } from './checkout-lines.js';
 import { getPaymentConfig, validateCheckoutSelection, type CheckoutDeps, type CheckoutSelection } from './checkout.js';
 import { cleanUpFailedCheckout, releaseCheckoutStock, reserveCheckoutStock, withCheckoutStockHold } from './stock.js';
@@ -97,22 +97,19 @@ export const createDirectSalesLinkCheckout = async (
   if (termsAcceptanceMessage.length > 1200) return err(validation('Checkout terms acceptance text exceeds 1200 characters'));
   const disclosureMessage = coupon.value.kind === 'applied' ? input.couponDisclosureMessage(coupon.value.breakdown, language) : undefined;
   if (disclosureMessage !== undefined && disclosureMessage.length > 1200) return err(validation('Checkout coupon disclosure text exceeds 1200 characters'));
-  let applied: { promotionCodeId: string; couponCheckoutSessionId: string } | undefined;
-  if (coupon.value.kind === 'applied') {
-    const promotion = await ensureCheckoutCouponPromotion(tenant.id, coupon.value, deps, checkoutProviderFailure);
-    if (!promotion.ok) {
-      deps.logger.warn(`[direct-checkout] Coupon promotion unavailable tenant=${tenant.id}: ${promotion.error.code}`);
-      return promotion;
-    }
-    const captured = await captureCouponCheckout(tenant.id, { ...coupon.value, memberEmail: null }, selection.value, deps);
-    if (!captured.ok) {
-      deps.logger.warn(`[direct-checkout] Coupon capture unavailable tenant=${tenant.id}: ${captured.error.message}`);
-      return captured;
-    }
-    applied = { promotionCodeId: promotion.value.stripePromotionCodeId, couponCheckoutSessionId: captured.value };
-  }
   const fields = attributionSchema.parse(input.attribution);
   const attribution = fields === undefined ? undefined : { ...fields, capturedAt: clock.nowIso() };
+  const prepareCoupon = () => {
+    if (coupon.value.kind !== 'applied') return ok(null);
+    const capture = prepareCouponCheckoutCapture(tenant.id, { ...coupon.value, memberEmail: null }, selection.value, deps);
+    if (!capture.ok) return capture;
+    return ok({ ...coupon.value, capture: capture.value });
+  };
+  const preparedCoupon = prepareCoupon();
+  if (!preparedCoupon.ok) {
+    deps.logger.warn(`[direct-checkout] Coupon capture unavailable tenant=${tenant.id}: ${preparedCoupon.error.message}`);
+    return preparedCoupon;
+  }
   const checkoutSnapshotId = deps.ids.nextId();
   const checkoutBranding = resolveCheckoutBranding(settings, tenantBaseUrl);
   const checkoutPath = `${tenantBaseUrl}/offer/${encodeURIComponent(input.slug)}`;
@@ -124,15 +121,27 @@ export const createDirectSalesLinkCheckout = async (
     attributionToSearchParams(fields).forEach((value, key) => attributedUrl.searchParams.set(key, value));
     cancelUrl = attributedUrl.toString();
   }
+  const markProviderPending = () => checkoutSnapshots.create(tenant.id, {
+    id: checkoutSnapshotId, tenantId: tenant.id, salesLinkId: link.id,
+    attribution: attribution ?? null,
+    lines: built.value.lines, currency: built.value.currency,
+    mode, createdAt: clock.nowIso(),
+  });
+  let applied: { promotionCodeId: string; couponCheckoutSessionId: string } | undefined;
+  if (preparedCoupon.value !== null) {
+    const promotion = await ensureCheckoutCouponPromotion(tenant.id, preparedCoupon.value, deps, {
+      beforeProvider: markProviderPending, mapProviderError: checkoutProviderFailure,
+    });
+    if (!promotion.ok) {
+      deps.logger.warn(`[direct-checkout] Coupon promotion unavailable tenant=${tenant.id}: ${promotion.error.code}`);
+      return promotion;
+    }
+    applied = { promotionCodeId: promotion.value.stripePromotionCodeId, couponCheckoutSessionId: await preparedCoupon.value.capture() };
+  }
   const hold = await reserveCheckoutStock(tenant.id, { checkoutSnapshotId, products: selection.value.products ?? [selection.value.product], lines: built.value.lines }, deps);
   if (!hold.ok) return hold;
   const created = await withCheckoutStockHold(tenant.id, hold.value, deps, async () => {
-    await checkoutSnapshots.create(tenant.id, {
-      id: checkoutSnapshotId, tenantId: tenant.id, salesLinkId: link.id,
-      attribution: attribution ?? null,
-      lines: built.value.lines, currency: built.value.currency,
-      mode, createdAt: clock.nowIso(),
-    });
+    if (applied === undefined) await markProviderPending();
     return deps.payment.createCheckoutSession({
       tenantId: tenant.id,
       mode,

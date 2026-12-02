@@ -43,41 +43,45 @@ export const validateSelectionCoupon = async (
   deps: CheckoutCouponDeps,
 ) => requireCouponEmail(await evaluateSelectionCoupon(tenantId, input, selection, deps));
 
-export const captureCouponCheckout = async (
+export const prepareCouponCheckoutCapture = (
   tenantId: string,
   input: { coupon: Coupon; breakdown: CouponCheckoutBreakdown; memberEmail: string | null },
   selection: CheckoutSelection,
   deps: CheckoutCouponDeps,
-) => {
-  if (deps.couponCheckoutSessions === undefined || deps.ids === undefined || deps.clock === undefined) {
+): Result<() => Promise<string>, AppError> => {
+  const { couponCheckoutSessions, ids, clock } = deps;
+  if (couponCheckoutSessions === undefined || ids === undefined || clock === undefined) {
     return err(validation('Coupon checkout is not configured'));
   }
-  const checkoutSessionId = deps.ids.nextId();
-  await deps.couponCheckoutSessions.create(tenantId, {
-    id: checkoutSessionId, tenantId, couponId: input.coupon.id, providerSessionId: null,
-    memberEmail: input.memberEmail, productId: selection.product.id, priceId: selection.price?.id ?? null,
-    originalCents: input.breakdown.originalCents, discountCents: input.breakdown.discountCents,
-    finalCents: input.breakdown.finalCents, currency: input.breakdown.currency, startedAt: deps.clock.nowIso(),
+  const id = ids.nextId();
+  return ok(async () => {
+    await couponCheckoutSessions.create(tenantId, {
+      id, tenantId, couponId: input.coupon.id, providerSessionId: null,
+      memberEmail: input.memberEmail, productId: selection.product.id, priceId: selection.price?.id ?? null,
+      originalCents: input.breakdown.originalCents, discountCents: input.breakdown.discountCents,
+      finalCents: input.breakdown.finalCents, currency: input.breakdown.currency, startedAt: clock.nowIso(),
+    });
+    return id;
   });
-  return ok(checkoutSessionId);
 };
 
 export const ensureCheckoutCouponPromotion = async (
   tenantId: string,
   input: { coupon: Coupon; breakdown: CouponCheckoutBreakdown },
   deps: CheckoutCouponDeps,
-  mapProviderError?: (error: AppError) => AppError,
+  options: { beforeProvider: () => Promise<void>; mapProviderError?: (error: AppError) => AppError },
 ) => {
   if (deps.payment.ensureCouponPromotion === undefined || deps.coupons === undefined) {
     return err(validation('Coupon checkout is not configured'));
   }
+  await options.beforeProvider();
   const promotion = await deps.payment.ensureCouponPromotion({
     tenantId, couponId: input.coupon.id, code: input.breakdown.code,
     kind: input.coupon.kind, value: input.coupon.value, currency: input.breakdown.currency,
     recurringDuration: input.coupon.recurringDuration,
     stripeCouponId: input.coupon.stripeCouponId, stripePromotionCodeId: input.coupon.stripePromotionCodeId,
   });
-  if (!promotion.ok) return mapProviderError === undefined ? promotion : err(mapProviderError(promotion.error));
+  if (!promotion.ok) return options.mapProviderError === undefined ? promotion : err(options.mapProviderError(promotion.error));
   await deps.coupons.cacheStripeIds(tenantId, input.coupon.id, promotion.value);
   return promotion;
 };

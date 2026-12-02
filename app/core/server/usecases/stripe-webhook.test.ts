@@ -35,7 +35,7 @@ import { createOrderRefundJobFake } from '../testing/order-refund-job-fake.js';
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
 import { createStripeWebhookSourceFake, workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
 
-import type { CheckoutConsentJob, AutoInvoiceJob, PaymentProvider, PaymentWebhookEvent, StripeWebhookSourcePort, StripeWebhookSourceState } from '../ports.js';
+import type { CheckoutConsentJob, AutoInvoiceJob, PaymentEventRejectionRepository, PaymentProvider, PaymentWebhookEvent, StripeWebhookSourcePort, StripeWebhookSourceState } from '../ports.js';
 import { createLegacyCheckoutHarness, legacyTenant } from '../testing/legacy-checkout-harness.js';
 import { applyStripeWebhookDelivery } from './stripe-webhook-delivery.js';
 import { type StripeWebhookAdmission } from './stripe-webhook-source.js';
@@ -2998,42 +2998,53 @@ it('releases the claim without applying or recording a delivery refused by the t
   expect(h.errors).toEqual([`[stripe-webhook] inherited-source tenant=${legacyTenant.id} mode=live`]);
 });
 
-it.each(['lock', 'receipt'] as const)('retries a failed test-mode %s after applying the event only once', async (failure) => {
-  const { h, event } = await testCheckout();
-  const { secretCrypto, tenantSecrets } = createLegacyCheckoutHarness().checkoutDeps;
-  if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
-  const upsert = vi.fn(tenantSecrets.upsert);
-  if (failure === 'receipt') upsert.mockRejectedValueOnce(new Error('Receipt write details'));
-  const deps = { ...h.deps, tenantSecrets: { ...tenantSecrets, upsert }, paymentEventRejections: {
-    record: async () => { throw new Error('Unexpected rejection'); }, resolve: async () => undefined, listUnresolved: async () => [],
-  } };
-  const source = createStripeWebhookSourceFake(() => deps);
-  let guards = 0;
-  const admission: StripeWebhookAdmission = {
-    endpoint: { kind: 'workspace' }, mode: 'test', secretCrypto,
-    stripeWebhookSource: {
-      ...source,
-      run: (tenantId, mode, action) => {
-        if (++guards === 2 && failure === 'lock') throw new Error('Lock failure details');
-        return source.run(tenantId, mode, action);
+it.each(['lock', 'receipt'] as const)('keeps the accepted delivery answer when outcome %s fails', async (failure) => {
+  const setup = async (fail: boolean) => {
+    const { h, event } = await testCheckout();
+    const { secretCrypto, tenantSecrets } = createLegacyCheckoutHarness().checkoutDeps;
+    if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
+    const upsert = vi.fn(tenantSecrets.upsert);
+    if (fail && failure === 'receipt') upsert.mockRejectedValueOnce(new Error('Receipt write details'));
+    const deps = { ...h.deps, tenantSecrets: { ...tenantSecrets, upsert }, paymentEventRejections: {
+      record: async () => { throw new Error('Unexpected rejection'); }, resolve: async () => undefined, listUnresolved: async () => [],
+    } };
+    const source = createStripeWebhookSourceFake(() => deps);
+    let guards = 0;
+    const admission: StripeWebhookAdmission = {
+      endpoint: { kind: 'workspace' }, mode: 'test', secretCrypto,
+      stripeWebhookSource: {
+        ...source,
+        run: (tenantId, mode, action) => {
+          if (++guards === 2 && fail && failure === 'lock') throw new Error('Lock failure details');
+          return source.run(tenantId, mode, action);
+        },
       },
-    },
+    };
+    const deliver = () => applyStripeWebhookDelivery(tenantA, event, admission, deps);
+    return { h, event, upsert, deliver };
   };
-  expect(await applyStripeWebhookDelivery(tenantA, event, admission, deps)).toEqual(err(internal()));
+  const baseline = await setup(false);
+  const expected = await baseline.deliver();
+  expect(expected).toEqual(ok({ received: true, processed: true }));
+  expect(baseline.h.errors).toEqual([]);
+  const { h, event, upsert, deliver } = await setup(true);
+  expect(await deliver()).toEqual(expected);
   expect(h.errors).toEqual([`[stripe-webhook] could not record outcome tenant=${tenantA.id} event=${event.id}`]);
   expect(h.orders.filter((order) => order.mode === 'test')).toEqual([expect.objectContaining({ status: 'paid' })]);
   expect(h.events.has(`test:${event.id}`)).toBe(true);
-  expect(await applyStripeWebhookDelivery(tenantA, event, admission, deps)).toEqual(ok({ received: true, processed: false }));
+  expect(await deliver()).toEqual(ok({ received: true, processed: false }));
   expect(h.orders).toHaveLength(2);
   expect(h.autoInvoiceJobs).toHaveLength(2);
   expect(upsert).toHaveBeenLastCalledWith(tenantA.id, expect.objectContaining({ key: 'stripe.testLastEventAt' }));
 });
 
-it.each(['lock', 'record'] as const)('returns a retryable error when the guarded refusal %s fails', async (failure) => {
+it.each(['lock', 'record'] as const)('keeps the refused delivery answer when outcome %s fails', async (failure) => {
   const h = createLegacyCheckoutHarness();
   const { secretCrypto, tenantSecrets } = h.checkoutDeps;
   if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
-  const record = vi.fn(async () => { throw new Error('Refusal write details'); });
+  const record = vi.fn<PaymentEventRejectionRepository['record']>(async (tenantId, { seenAt, ...input }) => ({
+    ...input, tenantId, firstSeenAt: seenAt, lastSeenAt: seenAt, attempts: 1, resolvedAt: null,
+  }));
   const deps = { ...h.webhookDeps, tenantSecrets, paymentEventRejections: { record, resolve: async () => undefined, listUnresolved: async () => [] } };
   const source = createStripeWebhookSourceFake(() => deps);
   let guards = 0;
@@ -3042,14 +3053,18 @@ it.each(['lock', 'record'] as const)('returns a retryable error when the guarded
     stripeWebhookSource: {
       ...source,
       run: (tenantId, mode, action) => {
-        if (++guards === 2 && failure === 'lock') throw new Error('Lock failure details');
+        if (++guards === 4 && failure === 'lock') throw new Error('Lock failure details');
         return source.run(tenantId, mode, action);
       },
     },
   };
   const event = { ...completedEvent({ tenantId: legacyTenant.id, productId: '' }), mode: 'live' as const, livemode: true };
-  expect(await applyStripeWebhookDelivery(legacyTenant, event, admission, deps)).toEqual(err(internal()));
-  expect(record).toHaveBeenCalledTimes(failure === 'record' ? 1 : 0);
+  const expected = await applyStripeWebhookDelivery(legacyTenant, event, admission, deps);
+  expect(expected).toMatchObject({ ok: false, error: { code: 'validation' } });
+  expect(record).toHaveBeenCalledOnce();
+  if (failure === 'record') record.mockRejectedValueOnce(new Error('Refusal write details'));
+  expect(await applyStripeWebhookDelivery(legacyTenant, event, admission, deps)).toEqual(expected);
+  expect(record).toHaveBeenCalledTimes(failure === 'record' ? 2 : 1);
   expect(h.errors.at(-1)).toBe(`[stripe-webhook] could not record outcome tenant=${legacyTenant.id} event=${event.id}`);
 });
 

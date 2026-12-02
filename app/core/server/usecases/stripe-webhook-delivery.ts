@@ -1,5 +1,6 @@
 import { appError, err, internal, notFound, ok, type AppError, type Result, type StripeMode, type Tenant } from '#core/domain/index.js';
 
+import { safeLogMessage } from '../log-safety.js';
 import type { PaymentProvider, PaymentWebhookEvent, TenantSecretResolver } from '../ports.js';
 import { recordStripeWebhookOutcome, type PaymentEventRejectionDeps } from './payment-event-rejections.js';
 import { fulfillStripeWebhook, validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
@@ -44,7 +45,7 @@ export const applyStripeWebhookDelivery = async (
   const enriched = await enrichStripeWebhookDelivery(tenant.id, verifiedEvent, deps, organizationCredential);
   if (!enriched.ok) return fulfillmentError(enriched.error);
   const event = enriched.value;
-  const recordOutcome = async (outcome: Result<{ processed: boolean }, AppError>): Promise<Result<void, AppError>> => {
+  const recordOutcome = async (outcome: Result<{ processed: boolean }, AppError>): Promise<void> => {
     try {
       const recorded = await deliveryGuard.runAdmitted(tenant.id, async (tx) => {
         if (admission.mode === 'test' && event.livemode === false) {
@@ -61,10 +62,8 @@ export const applyStripeWebhookDelivery = async (
         return emailsQueued;
       });
       if (recorded) deps.dispatchEmail();
-      return ok(undefined);
     } catch {
-      deps.logger.error(`[stripe-webhook] could not record outcome tenant=${tenant.id} event=${event.id}`);
-      return err(internal());
+      deps.logger.error(safeLogMessage(`[stripe-webhook] could not record outcome tenant=${tenant.id} event=${event.id}`));
     }
   };
   const outcome = await fulfillStripeWebhook(tenant, event, deps, 'stripe', deliveryGuard).catch(async (cause: unknown) => {
@@ -72,8 +71,7 @@ export const applyStripeWebhookDelivery = async (
     throw cause;
   });
   if (outcome.ok && outcome.value.sourceRefused === true) return rejectStripeWebhookSource(tenant.id, admission, deps.logger);
-  const recorded = await recordOutcome(outcome);
-  if (!recorded.ok) return fulfillmentError(recorded.error);
+  await recordOutcome(outcome);
   return outcome.ok ? ok({ received: true, processed: outcome.value.processed }) : fulfillmentError(outcome.error);
 };
 

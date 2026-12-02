@@ -93,8 +93,6 @@ export interface CourseWriteDeps extends CourseManagementDeps {
 const requireStaffTenant = (ctx: Ctx, capability: Capability): Result<string, AppError> =>
   authorizeTenant(ctx, capability);
 
-const PREVIEW_NEEDS_PUBLIC_COURSE = 'Preview requires a publicly visible course';
-
 /**
  * Builds the previous-state snapshot the write-through path persists in the
  * same transaction as the update. Failure means the live entity no longer
@@ -691,7 +689,7 @@ export const createLesson = async (
   if (!tenant.ok) return tenant;
   const parsed = newCourseLessonSchema.safeParse(input);
   if (!parsed.success) return err(validation('Invalid lesson', parsed.error.flatten()));
-  if (parsed.data.isPreview) return err(validation(PREVIEW_NEEDS_PUBLIC_COURSE));
+  if (parsed.data.isPreview) return err(validation(LESSON_PREVIEW_NEEDS_PUBLIC_COURSE));
 
   const lesson: CourseLesson = {
     id: deps.ids.nextId(),
@@ -725,7 +723,7 @@ export const updateLesson = async (
 
   if (parsed.data.isPreview === true && !existing.isPreview) {
     const allowed = await previewAllowed(tenant.value, existing.id, deps);
-    if (!allowed) return err(validation(PREVIEW_NEEDS_PUBLIC_COURSE));
+    if (!allowed) return err(validation(LESSON_PREVIEW_NEEDS_PUBLIC_COURSE));
   }
 
   const snapshot = snapshotOf(ctx, 'course_lesson', existing.id, existing, deps);

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   changeProposalCourseGroupConflictError,
+  changeProposalReference,
   changeProposalsBusy,
   lessonFlagsSentences,
   ok,
@@ -93,7 +94,16 @@ const unwrap = <T>(result: Result<T, AppError>): T => {
   return result.value;
 };
 
-type Operation = 'lesson.set-duration' | 'lesson.set-preview' | 'lesson.update' | 'lesson.update-content' | 'course.update' | 'course.archive';
+type Operation =
+  | 'lesson.set-duration'
+  | 'lesson.set-preview'
+  | 'lesson.update'
+  | 'lesson.update-content'
+  | 'lesson.create'
+  | 'course.create'
+  | 'course.update'
+  | 'course.archive'
+  | 'module.create';
 
 const harness = (hooks: FakeChangeProposalTransactionHooks = {}) => {
   const state = emptyCatalogState();
@@ -474,6 +484,39 @@ describe('lesson duration and preview items in a group', () => {
     expect(h.transaction.courseLocks.slice(courseLocksBefore).every((lock) => lock.targetLocksBefore <= locksBefore + firstLesson)).toBe(true);
     expect(h.transaction.lessonPlacementLocks.slice(placementLocksBefore).every((lock) => lock.targetLocksBefore <= locksBefore + firstLesson)).toBe(true);
     expect(h.store.proposals[0]?.status).toBe('pending');
+  });
+
+  const PREVIEW_LIVE_ID_ONLY = 'a lesson preview change names a live lesson by its id; propose the preview flag of a lesson an item of this group creates once that group is approved';
+
+  it.each([
+    ['lesson.set-duration', { durationMinutes: 30 }, 'a lesson duration change names a live lesson by its id; propose the duration of a lesson an item of this group creates once that group is approved'],
+    ['lesson.set-preview', { isPreview: true }, PREVIEW_LIVE_ID_ONLY],
+  ] as const)('refuses %s naming a lesson an earlier item of the group creates, with the message of that operation', async (operation, fields, message) => {
+    const h = harness();
+    const groupId = await h.group();
+    const created = unwrap(await h.join(groupId, 'lesson.create', { name: 'Clay' })).items.at(-1)?.id ?? '';
+
+    expect(await h.join(groupId, operation, { id: changeProposalReference(created), ...fields }))
+      .toEqual({ ok: false, error: { code: 'validation', message: `"id" cannot hold a proposal reference: ${message}` } });
+    expect(h.store.proposals).toHaveLength(1);
+  });
+
+  it('never reaches the placement rule between a new module and a preview item: each side is refused by its reference rule first', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const courseItem = unwrap(await h.join(groupId, 'course.create', { name: 'Ceramics' })).items.at(-1)?.id ?? '';
+    const lessonItem = unwrap(await h.join(groupId, 'lesson.create', { name: 'Clay' })).items.at(-1)?.id ?? '';
+    unwrap(await h.join(groupId, 'module.create', { courseId: changeProposalReference(courseItem), title: 'Basics', chapters: [{ name: 'Start', lessons: [changeProposalReference(lessonItem)] }] }));
+
+    expect(await h.join(groupId, 'lesson.set-preview', { id: changeProposalReference(lessonItem), isPreview: true })).toEqual({ ok: false, error: { code: 'validation', message: `"id" cannot hold a proposal reference: ${PREVIEW_LIVE_ID_ONLY}` } });
+
+    const other = await h.group();
+    const otherCourse = unwrap(await h.join(other, 'course.create', { name: 'Glazes' })).items.at(-1)?.id ?? '';
+    unwrap(await h.join(other, PREVIEW_ON[0], PREVIEW_ON[1]));
+
+    expect(await h.join(other, 'module.create', { courseId: changeProposalReference(otherCourse), title: 'Basics', chapters: [{ name: 'Start', lessons: ['lesson-public'] }] }))
+      .toEqual({ ok: false, error: { code: 'validation', message: '"chapters.0.lessons.0" must name a lesson an earlier item of this group creates, as $proposal:<item id>; a new module places only lessons proposed in the same group' } });
+    expect(h.store.proposals).toHaveLength(5);
   });
 
   it('allows a duration item beside a content item and a reach item, and a preview item of one lesson beside a content item of another', async () => {

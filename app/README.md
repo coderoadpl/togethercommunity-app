@@ -238,8 +238,7 @@ network failures.
 
 The Vitest projects discover <!--count:test-files-->902<!--/count-->
 test files across the Node suite and the web suite, which runs in jsdom. The
-separate `poc` end-to-end
-leg checks workspace isolation for staff sessions, member sessions, and shop
+separate `poc` end-to-end leg checks workspace isolation for staff sessions, member sessions, and shop
 keys, shop key scopes and revocation, staff refunds, and automatic sold-out refunds.
 The `e2e:coupon` leg checks coupon rules, cart checkout, and courier and locker delivery in the browser.
 

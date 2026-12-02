@@ -455,15 +455,15 @@ course shells, and the one the rollback test of the
 [reach proposals](#course-reach) checks: the reach proposals add no migration. The names `course.archive` and
 `course.restore` have the shape the check on `change_proposals.operation`
 allows, their target kind `course` is allowed since
-`0182_shop_courses_write_scope`, and their inputs and effects are JSON objects
+`0183_shop_courses_write_scope`, and their inputs and effects are JSON objects
 like every other. `scripts/change-proposal-courses-c2b-rollback-4c7512f0.test.ts`
 holds literal copies of that build's strict inputs of `course.create` and
 `course.update` with the helpers they use, its stored operation shape, its
 operation registry with its applicability checks, its reader of a stored
 proposal row, its decision on a single pending proposal, and its course review
 and summary, taken from the course shells build `ed68e6e77`, whose files they
-come from are unchanged in `4c7512f0` and in `78085800`, which merges
-`4c7512f0` with later changes of `staging`; around them it models that build's approval step up to the target
+come from are unchanged in `4c7512f0` and in `44229300c`, the head of the
+course shells branch after merging `staging`; around them it models that build's approval step up to the target
 lock, the write of a rejection that decision allows, and its group approval, which replays the items in one savepoint over a course
 collection, its history count and its content version, and rolls the savepoint
 back once an item does not apply. It does not run that build. Over proposals

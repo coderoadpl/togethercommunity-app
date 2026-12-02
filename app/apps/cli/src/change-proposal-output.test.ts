@@ -6,6 +6,7 @@ import {
   changeProposalAppliedLine,
   changeProposalCouponLines,
   changeProposalCouponTargetText,
+  changeProposalCourseDescriptionLines,
   changeProposalCourseReachLines,
   changeProposalCourseRenameLines,
   changeProposalCourseReviewLines,
@@ -719,6 +720,99 @@ describe('changeProposalLessonFlagsLines', () => {
     expect(changeProposalRenameTargetText({ ...duration, targetLabel: 'Clay' })).toBe('lesson "Clay", id lesson-1');
     expect(changeProposalRenameTargetText({ ...previewOn, targetLabel: null })).toBe('lesson no longer exists, id lesson-1');
     expect(changeProposalIdText('lesson.set-preview', 'lesson\u202e-1')).toBe('lesson[U+202E]-1');
+  });
+});
+
+describe('changeProposalCourseDescriptionLines', () => {
+  const describing = {
+    operation: 'course.update',
+    target: { kind: 'course', id: 'course-acme' },
+    status: 'pending' as const,
+    input: { id: 'course-acme', description: 'Wheel basics\nGlaze <b>bold</b>' },
+    effect: {
+      description: { before: 'Old text', after: 'Wheel basics\nGlaze <b>bold</b>' },
+      publiclyVisible: { before: true, after: true },
+      archived: { before: false, after: false },
+    },
+  };
+  const tail = [
+    "  If, when you approve, the course's description, or whether the course is public or archived, differs, nothing is applied.",
+    "  No member's grants change.",
+  ];
+
+  it('prints a new description with who reads it, the stale rule, the grants and both texts line by line, and leaves nothing to the generic rows', () => {
+    expect(changeProposalCourseDescriptionLines(describing)).toEqual({
+      lines: [
+        'once you approve:',
+        "  The course's description is replaced by the text below, shown as plain text.",
+        "  The course is public and not archived, so anyone on the internet will see this change on its public page and the public course list; members whose access includes one of its modules or lessons will see it on their course list and the course's page, and staff will see it too.",
+        ...tail,
+        '  description now:',
+        '     | Old text',
+        '  description after approval:',
+        '     | Wheel basics',
+        '     | Glaze <b>bold</b>',
+      ],
+      rest: {},
+    });
+  });
+
+  it('states a removed description with an empty text, and who reads it while the course is private or archived', () => {
+    const cleared = { ...describing, input: { id: 'course-acme', description: '' }, effect: { ...describing.effect, description: { before: 'Old text', after: '' } } };
+    expect(changeProposalCourseDescriptionLines(cleared)?.lines).toEqual([
+      'once you approve:',
+      "  The course's description is removed.",
+      expect.stringMatching(/^ {2}The course is public and not archived/u),
+      ...tail,
+      '  description now:',
+      '     | Old text',
+      '  description after approval:',
+      '     (empty)',
+    ]);
+    const kept = (publiclyVisible: boolean, archived: boolean) => ({
+      ...describing,
+      effect: { ...describing.effect, publiclyVisible: { before: publiclyVisible, after: publiclyVisible }, archived: { before: archived, after: archived } },
+    });
+    expect(changeProposalCourseDescriptionLines(kept(false, false))?.lines[2])
+      .toBe("  The course is not public and not archived, so it has no public page: staff and members whose access includes one of its modules or lessons will see this change on their course list and the course's page.");
+    expect(changeProposalCourseDescriptionLines(kept(true, true))?.lines[2])
+      .toMatch(/^ {2}The course is archived, so until it is restored only staff will see this change, in the panel\. .* while the course is public, anyone on the internet will see it on its public page and the public course list\.$/u);
+    expect(changeProposalCourseDescriptionLines(kept(false, true))?.lines[2])
+      .toMatch(/; the course is not public, so it has no public page\.$/u);
+  });
+
+  it('labels line-control and bidi characters of the current text and escapes a backslash of the proposed one', () => {
+    const hidden = {
+      ...describing,
+      input: { id: 'course-acme', description: 'Studio <i>pottery</i>\nkiln\\path' },
+      effect: { ...describing.effect, description: { before: 'Akademia\r\nclay\u2066\u2028glaze\u202e', after: 'Studio <i>pottery</i>\nkiln\\path' } },
+    };
+    const lines = changeProposalCourseDescriptionLines(hidden)?.lines ?? [];
+    expect(lines.slice(-5)).toEqual([
+      '     | Akademia[U+000D]',
+      '     | clay[U+2066][U+2028]glaze[U+202E]',
+      '  description after approval:',
+      '     | Studio <i>pottery</i>',
+      '     | kiln\\\\path',
+    ]);
+    expect(lines.join('')).not.toMatch(/[\u202e\u2028\u2066\r]/u);
+  });
+
+  it('heads a decided proposal as what the review stated and points an item shown alone to its group', () => {
+    const lines = changeProposalCourseDescriptionLines({ ...describing, status: 'applied' as const })?.lines ?? [];
+    expect(lines[0]).toBe('what the review stated:');
+    expect(lines).toContain('  description proposed:');
+    expect(changeProposalCourseDescriptionLines(describing, { shownAloneFromGroup: 'group-1' })?.lines.at(-1))
+      .toBe('  this item is one step of a group; read the whole group with: together proposals group show group-1');
+  });
+
+  it('says in words that a stored effect it cannot read follows as stored, and has no description review for another change', () => {
+    const unreadable = { ...describing, effect: { ...describing.effect, publiclyVisible: { before: false, after: true } } };
+    expect(changeProposalCourseDescriptionLines(unreadable)).toEqual({
+      lines: ['this item could not be read as a course description change; its stored changes follow as they are'],
+      rest: unreadable.effect,
+    });
+    expect(changeProposalCourseDescriptionLines({ ...describing, input: { id: 'course-acme', name: 'Clay' } })).toBeNull();
   });
 });
 

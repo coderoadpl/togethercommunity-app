@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import type { CourseReachLabel, CourseRenameSentence, CourseReviewSentence, CourseSalesAddress, CourseStructureSentence, LessonContentSentence, LessonFlagsSentence } from '#core/domain/index.js';
+import type { CourseDescriptionSentence, CourseReachLabel, CourseRenameSentence, CourseReviewSentence, CourseSalesAddress, CourseStructureSentence, LessonContentSentence, LessonFlagsSentence } from '#core/domain/index.js';
 
-import { courseReachSentenceText, courseRenameSentenceText, courseStructureSentenceText, lessonContentSentenceText, lessonFlagsSentenceText } from '../apps/cli/src/change-proposal-output.js';
+import { courseDescriptionSentenceText, courseReachSentenceText, courseRenameSentenceText, courseStructureSentenceText, lessonContentSentenceText, lessonFlagsSentenceText } from '../apps/cli/src/change-proposal-output.js';
 import { courseReachMessageText, visibleLessonFlagsSentence } from '../apps/web/src/features/home/proposals/course-reach-message.js';
 import { lessonContentSentenceText as lessonContentMessageText } from '../apps/web/src/features/home/proposals/lesson-content-message.js';
 import { en } from '../apps/web/src/i18n/en.js';
@@ -190,6 +190,24 @@ describe('the owner CLI lesson duration and free preview lesson sentences', () =
   ] satisfies ReadonlyArray<readonly [string, LessonFlagsSentence, string, string]>)('use equal wording and each escape a course %s the way its own surface does', (_part, sentence, panel, cli) => {
     expect(straightQuotes(panelFlagsText(sentence))).toBe(panel);
     expect(lessonFlagsSentenceText(sentence)).toBe(cli);
+  });
+});
+
+type DescriptionFixtures = { [Kind in CourseDescriptionSentence['kind']]: ReadonlyArray<Extract<CourseDescriptionSentence, { kind: Kind }>> };
+
+const DESCRIPTION_FIXTURES: DescriptionFixtures = {
+  'description-set': [{ kind: 'description-set' }],
+  'description-cleared': [{ kind: 'description-cleared' }],
+  'description-readers-public': [{ kind: 'description-readers-public' }],
+  'description-readers-private': [{ kind: 'description-readers-private' }],
+  'description-readers-archived': [{ kind: 'description-readers-archived', publiclyVisible: true }, { kind: 'description-readers-archived', publiclyVisible: false }],
+  'description-stale-check': [{ kind: 'description-stale-check' }],
+  'no-grants-change': [{ kind: 'no-grants-change' }],
+};
+
+describe('the owner CLI course description sentences', () => {
+  it.each(Object.values(DESCRIPTION_FIXTURES).flat())('use the wording of the panel for %j', (sentence) => {
+    expect(courseDescriptionSentenceText(sentence)).toBe(straightQuotes(courseReachMessageText(en.changeProposals, sentence)));
   });
 });
 

@@ -4,10 +4,12 @@ import {
   changeProposalChangesCourseStructure,
   changeProposalCourseSummary,
   changeProposalRenamesCourseStructure,
+  changeProposalSetsCourseDescription,
   changeProposalSetsLessonFlag,
   changeProposalUpdatesLessonContent,
   couponArchiveReview,
   couponReviewSentences,
+  courseDescriptionReview,
   courseRenameSentences,
   courseStructureSentences,
   formatMinorUnits,
@@ -29,6 +31,7 @@ import {
   type ChangeProposalOwnerView,
   type CouponReviewSentence,
   type CouponScopeProduct,
+  type CourseDescriptionSentence,
   type CourseReachLabel,
   type CourseReachLabels,
   type CourseGroupFollowUp,
@@ -774,6 +777,52 @@ export const changeProposalLessonFlagsLines = (
     lines: [
       proposal.status === 'pending' ? 'once you approve:' : 'what the review stated:',
       ...sentences.map((sentence) => `  ${lessonFlagsSentenceText(sentence)}`),
+      ...pointer,
+    ],
+    rest: {},
+  };
+};
+
+export const courseDescriptionSentenceText = (sentence: CourseDescriptionSentence): string => {
+  switch (sentence.kind) {
+    case 'description-set':
+      return "The course's description is replaced by the text below, shown as plain text.";
+    case 'description-cleared':
+      return "The course's description is removed.";
+    case 'description-readers-public':
+      return 'The course is public and not archived, so anyone on the internet will see this change on its public page and the public course list; members whose access includes one of its modules or lessons will see it on their course list and the course\'s page, and staff will see it too.';
+    case 'description-readers-private':
+      return "The course is not public and not archived, so it has no public page: staff and members whose access includes one of its modules or lessons will see this change on their course list and the course's page.";
+    case 'description-readers-archived':
+      return sentence.publiclyVisible
+        ? "The course is archived, so until it is restored only staff will see this change, in the panel. Once it is restored, members whose access includes one of its modules or lessons will see it on their course list and the course's page and, while the course is public, anyone on the internet will see it on its public page and the public course list."
+        : "The course is archived, so until it is restored only staff will see this change, in the panel. Once it is restored, staff and members whose access includes one of its modules or lessons will see it on their course list and the course's page; the course is not public, so it has no public page.";
+    case 'description-stale-check':
+      return "If, when you approve, the course's description, or whether the course is public or archived, differs, nothing is applied.";
+    case 'no-grants-change':
+      return "No member's grants change.";
+  }
+};
+
+const COURSE_DESCRIPTION_UNREADABLE_LINE = 'this item could not be read as a course description change; its stored changes follow as they are';
+
+const descriptionTextLines = (heading: string, lines: readonly string[]): string[] =>
+  [heading, ...(lines.length === 0 ? ['     (empty)'] : lines.map((line) => `     | ${terminalSafeText(line)}`))];
+
+export const changeProposalCourseDescriptionLines = (
+  proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'status' | 'input' | 'effect'>,
+  context: CourseStructureContext = null,
+): ChangeProposalReview | null => {
+  if (!changeProposalSetsCourseDescription(proposal)) return null;
+  const pointer = context !== null && 'shownAloneFromGroup' in context && proposal.status === 'pending' ? [groupShownLine(context.shownAloneFromGroup)] : [];
+  const review = changeProposalApplicable(proposal) ? courseDescriptionReview(proposal) : null;
+  if (review === null) return { lines: [COURSE_DESCRIPTION_UNREADABLE_LINE, ...pointer], rest: proposal.effect };
+  return {
+    lines: [
+      proposal.status === 'pending' ? 'once you approve:' : 'what the review stated:',
+      ...review.sentences.map((sentence) => `  ${courseDescriptionSentenceText(sentence)}`),
+      ...descriptionTextLines('  description now:', review.before),
+      ...descriptionTextLines(proposal.status === 'pending' ? '  description after approval:' : '  description proposed:', review.after),
       ...pointer,
     ],
     rest: {},

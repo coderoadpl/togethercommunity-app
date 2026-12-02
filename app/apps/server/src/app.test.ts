@@ -3804,13 +3804,19 @@ describe('public rate limiting', () => {
 });
 
 describe('public sign-up server failure', () => {
-  it('answers a JSON sign-up that fails on the server with the generic internal error and logs the cause with the workspace', async () => {
+  const failingSignup = async () => {
     const errors: string[] = [];
     const configured = deps({ logger: { error: (message) => errors.push(message), warn: () => undefined } });
+    const consentVersion = { id: 'newsletter-v1', tenantId: acme.id, definitionId: 'newsletter', version: 1, label: 'the monthly newsletter', documentVersionRef: { mode: 'url', url: 'https://studio.example.org/privacy' }, createdAt: '2026-07-01T00:00:00.000Z', createdBy: null } as const;
+    const definitions = new InMemoryConsentDefinitionRepository();
+    await definitions.create(acme.id, {
+      id: 'newsletter', tenantId: acme.id, key: 'newsletter', kind: 'optional_marketing', channel: 'email', doubleOptIn: false,
+      documentRef: { mode: 'url', url: 'https://studio.example.org/privacy' }, status: 'active', createdAt: '2026-07-01T00:00:00.000Z', updatedAt: '2026-07-01T00:00:00.000Z',
+    }, consentVersion);
+    configured.marketing = { ...marketingDeps(), definitions };
     const forms = new InMemoryMarketingSignupFormRepository();
     forms.forms.push({
-      id: 'form-1', tenantId: acme.id, slug: 'newsletter', name: 'Newsletter', consentDefinitionId: 'newsletter',
-      consentVersion: { id: 'newsletter-v1', tenantId: acme.id, definitionId: 'newsletter', version: 1, label: 'the monthly newsletter', documentVersionRef: { mode: 'url', url: 'https://studio.example.org/privacy' }, createdAt: '2026-07-01T00:00:00.000Z', createdBy: null },
+      id: 'form-1', tenantId: acme.id, slug: 'newsletter', name: 'Newsletter', consentDefinitionId: 'newsletter', consentVersion,
       listId: null, tags: [], collectName: false, successText: { en: 'Thank you', pl: 'Thank you' },
       redirectUrl: null, allowedOrigins: [], token: 'form_token_1234567890123456', status: 'active', revision: 1,
       createdAt: '2026-07-01T00:00:00.000Z', updatedAt: '2026-07-01T00:00:00.000Z',
@@ -3818,17 +3824,24 @@ describe('public sign-up server failure', () => {
     configured.marketingSignup = {
       dispatchEmail: () => undefined,
       forms,
-      transaction: { run: async () => err(internal('Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)')) },
+      transaction: { run: async () => err(internal('Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)\nparams: reader@example.org')) },
       clock: { nowIso: () => '2026-07-01T00:00:00.000Z' },
       ids: { nextId: () => 'id-1' },
       tokens: { nextToken: () => 'token-1' },
       hmac: { compute: () => 'hash' },
     };
+    return { app: buildApp(configured), errors };
+  };
+  const loggedCause = `[signup] tenant=${acme.id} form=newsletter error=internal:Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)`;
+  const submission = { email: 'reader@example.org', token: 'form_token_1234567890123456' };
 
-    const response = await buildApp(configured).request('/api/public/marketing/forms/newsletter/submit?lang=en', {
+  it('answers a JSON sign-up that fails on the server with the generic internal error and logs the cause with the workspace', async () => {
+    const { app, errors } = await failingSignup();
+
+    const response = await app.request('/api/public/marketing/forms/newsletter/submit?lang=en', {
       method: 'POST',
       headers: { host: 'acme.localhost:48730', 'content-type': 'application/json' },
-      body: JSON.stringify({ email: 'reader@example.org', token: 'form_token_1234567890123456' }),
+      body: JSON.stringify(submission),
     });
 
     expect(response.status).toBe(500);
@@ -3836,7 +3849,25 @@ describe('public sign-up server failure', () => {
     expect(JSON.parse(text)).toMatchObject({ ok: false, error: { code: 'internal', message: 'Internal error' } });
     expect(text).not.toContain('email_outbox');
     expect(text).not.toContain('enqueue');
-    expect(errors).toEqual([`[signup] tenant=${acme.id} form=newsletter error=internal:Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)`]);
+    expect(errors).toEqual([loggedCause]);
+  });
+
+  it('answers a form-page sign-up that fails on the server with the generic alert and logs the cause with the workspace', async () => {
+    const { app, errors } = await failingSignup();
+
+    const response = await app.request('/api/public/marketing/forms/newsletter/submit?lang=en', {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(submission).toString(),
+    });
+
+    expect(response.status).toBe(500);
+    expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
+    const html = await response.text();
+    expect(html).toContain(`<p class="signup-alert" id="signup-error" role="alert" tabindex="-1">${publicMarketingMessagesEn.signupFailed}</p>`);
+    expect(html).not.toContain('email_outbox');
+    expect(html).not.toContain('enqueue');
+    expect(errors).toEqual([loggedCause]);
   });
 });
 

@@ -5,6 +5,8 @@ import {
   courseUpdateProposalBodySchema,
   lessonContentProposalBodySchema,
   lessonCreateProposalInputSchema,
+  lessonDurationProposalBodySchema,
+  lessonPreviewProposalBodySchema,
   lessonUpdateProposalBodySchema,
   moduleCreateProposalInputSchema,
   moduleUpdateProposalBodySchema,
@@ -39,6 +41,8 @@ export const SHOP_COURSE_ROUTES = {
   createModule: { method: 'POST', path: '/api/m2m/shop/modules', scope: WRITE },
   renameLesson: { method: 'POST', path: '/api/m2m/shop/lessons/:id', scope: WRITE },
   setLessonContent: { method: 'POST', path: '/api/m2m/shop/lessons/:id/content', scope: WRITE },
+  setLessonDuration: { method: 'POST', path: '/api/m2m/shop/lessons/:id/duration', scope: WRITE },
+  setLessonPreview: { method: 'POST', path: '/api/m2m/shop/lessons/:id/preview', scope: WRITE },
   renameModule: { method: 'POST', path: '/api/m2m/shop/modules/:id', scope: WRITE },
 } as const;
 
@@ -61,5 +65,7 @@ export const shopCourseContracts = {
   createModule: { input: moduleCreateProposalInputSchema, output: changeProposalProposedOutputSchema },
   renameLesson: { input: lessonUpdateProposalBodySchema, output: changeProposalProposedOutputSchema },
   setLessonContent: { input: lessonContentProposalBodySchema, output: changeProposalProposedOutputSchema },
+  setLessonDuration: { input: lessonDurationProposalBodySchema, output: changeProposalProposedOutputSchema },
+  setLessonPreview: { input: lessonPreviewProposalBodySchema, output: changeProposalProposedOutputSchema },
   renameModule: { input: moduleUpdateProposalBodySchema, output: changeProposalProposedOutputSchema },
 } as const;

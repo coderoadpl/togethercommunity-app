@@ -76,6 +76,8 @@ const APPLIED_RESOURCE_LABEL: Record<RegisteredChangeProposalOperation, string |
   'module.create': 'module',
   'lesson.update': 'lesson',
   'lesson.update-content': 'lesson',
+  'lesson.set-duration': 'lesson',
+  'lesson.set-preview': 'lesson',
   'module.update': 'module',
   'coupon.create': 'coupon',
   'coupon.archive': 'coupon',

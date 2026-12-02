@@ -165,6 +165,8 @@ export const SELF_AUTHENTICATING_ROUTE_MANIFEST: readonly SelfAuthenticatingRout
   { path: SHOP_COURSE_ROUTES.createModule.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
   { path: SHOP_COURSE_ROUTES.renameLesson.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
   { path: SHOP_COURSE_ROUTES.setLessonContent.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
+  { path: SHOP_COURSE_ROUTES.setLessonDuration.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
+  { path: SHOP_COURSE_ROUTES.setLessonPreview.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
   { path: SHOP_COURSE_ROUTES.renameModule.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
   { path: SHOP_COUPON_ROUTES.listCoupons.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'coupon:catalog:read' },
   { path: SHOP_COUPON_ROUTES.getCoupon.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'coupon:catalog:read' },

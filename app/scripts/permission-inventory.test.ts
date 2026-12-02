@@ -37,8 +37,8 @@ describe('course structure and coupon reads', () => {
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(586);
-    expect(inventory.useCases).toHaveLength(446);
+    expect(inventory.routes).toHaveLength(588);
+    expect(inventory.useCases).toHaveLength(448);
     for (const name of ['startPurchaseSmokeCheckout', 'getPurchaseSmokeResult']) {
       expect(inventory.useCases.find((entry) => entry.subject === `purchase-smoke.ts#${name}`))
         .toMatchObject({ capability: 'purchase-smoke:run', before: ['purchase-smoke-key'], after: ['purchase-smoke-key'], derivable: true });
@@ -67,7 +67,7 @@ describe('permission inventory', () => {
     expect(inventory.routes.find((entry) => entry.subject === 'POST /api/m2m/shop/integrations/stripe/configure'))
       .toMatchObject({ capability: 'tenant:secret:write', before: [SHOP_MANAGEMENT_KEY_PRINCIPAL], after: [SHOP_MANAGEMENT_KEY_PRINCIPAL] });
     const shopRoutes = inventory.routes.filter((entry) => entry.subject.includes(' /api/m2m/shop/'));
-    expect(shopRoutes).toHaveLength(85);
+    expect(shopRoutes).toHaveLength(87);
     for (const row of shopRoutes) {
       if (row.subject.includes('/purchase-smoke/')) {
         expect(row).toMatchObject({ capability: 'purchase-smoke:run', before: ['purchase-smoke-key'], after: ['purchase-smoke-key'], derivable: true });
@@ -77,6 +77,7 @@ describe('permission inventory', () => {
         'POST /api/m2m/shop/products/access', 'GET /api/m2m/shop/integrations/shipx/sender', 'POST /api/m2m/shop/courses', 'POST /api/m2m/shop/courses/:id',
         'POST /api/m2m/shop/courses/:id/update', 'POST /api/m2m/shop/courses/:id/archive', 'POST /api/m2m/shop/courses/:id/restore',
         'POST /api/m2m/shop/lessons', 'POST /api/m2m/shop/modules', 'POST /api/m2m/shop/lessons/:id', 'POST /api/m2m/shop/lessons/:id/content', 'POST /api/m2m/shop/modules/:id',
+        'POST /api/m2m/shop/lessons/:id/duration', 'POST /api/m2m/shop/lessons/:id/preview',
         'POST /api/m2m/shop/coupons', 'POST /api/m2m/shop/coupons/:id/archive',
       ].includes(row.subject);
       const principals = isAccessRoute || row.subject.includes(' /api/m2m/shop/proposals')
@@ -320,7 +321,7 @@ describe('permission inventory', () => {
       expect(liveWrites, row.subject).not.toContain(row.capability);
     }
     const modeRows = inventory.routes.filter((row) => row.modes !== undefined);
-    expect(modeRows).toHaveLength(27);
+    expect(modeRows).toHaveLength(29);
     for (const row of modeRows) {
       expect(row.subject, row.subject).toMatch(/^[A-Z]+ \/api\/m2m\/shop\//u);
       expect(row.modes?.propose.capabilities.filter((capability) => liveWrites.includes(capability)), row.subject).toEqual([]);
@@ -502,9 +503,20 @@ describe('permission inventory', () => {
       capabilities: ['proposal:submit:courses', 'course:catalog:read'],
       effect: 'stores a lesson.update-content proposal, which only an owner approval applies; a content rule refusal names only the block number and the rule it breaks, and an HTML element or attribute refusal also carries the refused name cut at 64 code points, a size, entry count or group refusal names no block number and no rule, a lesson whose current content exceeds 512 KiB is refused with lesson_content_too_large and tells the key nothing more of that content, and a missing lesson and a lesson of another workspace get the same 404',
     });
+    for (const [route, operation] of [['POST /api/m2m/shop/lessons/:id/duration', 'lesson.set-duration'], ['POST /api/m2m/shop/lessons/:id/preview', 'lesson.set-preview']] as const) {
+      expect(routes.get(route)?.modes?.direct, route).toEqual(routes.get('POST /api/m2m/shop/lessons/:id')?.modes?.direct);
+      expect(routes.get(route)?.modes?.propose, route).toMatchObject({
+        capability: 'proposal:submit:courses',
+        capabilities: ['proposal:submit:courses', 'course:catalog:read'],
+        before: [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL],
+        after: [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL],
+      });
+      expect(routes.get(route)?.modes?.propose?.effect, route).toMatch(new RegExp(`^stores a ${operation.replace('.', '\\.')} proposal, which only an owner approval applies; `, 'u'));
+      expect(table.find((line) => line.startsWith(`| \`${route} (propose-mode key)\` |`)), route).toContain('| proposal:submit:courses |');
+    }
     expect(routes.get('POST /api/m2m/shop/products/access')?.modes?.direct).toMatchObject({ capability: 'product:access:write', before: [], after: [] });
     expect(table.find((line) => line.startsWith('| `POST /api/m2m/shop/products/access (direct-mode key)` |'))).toContain('| product:access:write | none | none |');
-    expect(table.filter((line) => line.startsWith('| `') && line.includes('| none (refused in this mode) |'))).toHaveLength(12);
+    expect(table.filter((line) => line.startsWith('| `') && line.includes('| none (refused in this mode) |'))).toHaveLength(14);
   });
 
   it('gives the sender read to the propose-mode key, the sender-only save to the direct-mode key and the proposal run to the owner', () => {

@@ -275,7 +275,7 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
       ? { text: null, list: <StoredFields effect={proposal.effect} kind="lesson-content" />, names: [], closing: false }
       : { text: t.approveCourseStructure, list: <ProposedLessonContent review={content} pending />, names: 'every-row', closing: false };
   }
-  if (operation === 'course.archive' || operation === 'course.restore') return fallback;
+  if (operation === 'course.archive' || operation === 'course.restore' || operation === 'lesson.set-duration' || operation === 'lesson.set-preview') return fallback;
   const name = targetName(proposalTarget(proposal));
   if (name === null) return fallback;
   const named = (build: (target: string) => string, names: Coverage): ApprovalSentence =>

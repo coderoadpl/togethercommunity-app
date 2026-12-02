@@ -238,6 +238,8 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/m2m/shop/modules` | self-authenticating | mutating | api m2m shop modules |
 | `POST /api/m2m/shop/lessons/:id` | self-authenticating | mutating | api m2m shop lessons id |
 | `POST /api/m2m/shop/lessons/:id/content` | self-authenticating | mutating | api m2m shop lessons id content |
+| `POST /api/m2m/shop/lessons/:id/duration` | self-authenticating | mutating | api m2m shop lessons id duration |
+| `POST /api/m2m/shop/lessons/:id/preview` | self-authenticating | mutating | api m2m shop lessons id preview |
 | `POST /api/m2m/shop/modules/:id` | self-authenticating | mutating | api m2m shop modules id |
 | `GET /api/m2m/shop/coupons` | self-authenticating | read | api m2m shop coupons |
 | `GET /api/m2m/shop/coupons/:id` | self-authenticating | read | api m2m shop coupons id |

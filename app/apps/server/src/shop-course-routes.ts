@@ -119,6 +119,16 @@ export const shopCourseRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => 
     handler: refusedForDirectMode,
   },
   {
+    ...SHOP_COURSE_ROUTES.setLessonDuration,
+    proposeMode: { kind: 'proposal', operation: 'lesson.set-duration', toInput: renameInput(shopCourseContracts.setLessonDuration.input, 'Invalid lesson duration'), directMode: 'refuse' },
+    handler: refusedForDirectMode,
+  },
+  {
+    ...SHOP_COURSE_ROUTES.setLessonPreview,
+    proposeMode: { kind: 'proposal', operation: 'lesson.set-preview', toInput: renameInput(shopCourseContracts.setLessonPreview.input, 'Invalid lesson preview flag'), directMode: 'refuse' },
+    handler: refusedForDirectMode,
+  },
+  {
     ...SHOP_COURSE_ROUTES.renameModule,
     proposeMode: { kind: 'proposal', operation: 'module.update', toInput: renameInput(shopCourseContracts.renameModule.input, 'Invalid module rename'), directMode: 'refuse' },
     handler: refusedForDirectMode,

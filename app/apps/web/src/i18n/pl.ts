@@ -772,6 +772,8 @@ export const pl: Messages = {
       'module.create': 'Nowy moduł',
       'lesson.update': 'Zmiana nazwy lekcji',
       'lesson.update-content': 'Zmiana treści lekcji',
+      'lesson.set-duration': 'Zmiana czasu trwania lekcji',
+      'lesson.set-preview': 'Zmiana lekcji próbnej',
       'module.update': 'Zmiana nazwy modułu',
       'coupon.create': 'Nowy kupon',
       'coupon.archive': 'Archiwizacja kuponu',

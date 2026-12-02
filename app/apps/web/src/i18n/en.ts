@@ -765,6 +765,8 @@ export const en: Messages = {
       'module.create': 'New module',
       'lesson.update': 'Lesson rename',
       'lesson.update-content': 'Lesson content change',
+      'lesson.set-duration': 'Lesson duration change',
+      'lesson.set-preview': 'Free preview lesson change',
       'module.update': 'Module rename',
       'coupon.create': 'New coupon',
       'coupon.archive': 'Archive coupon',

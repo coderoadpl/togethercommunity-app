@@ -210,7 +210,7 @@ export const returnableOrderStock = async (executor: Pick<Executor, 'select'>, t
 export const returnCommittedOrderStock = async (
   tx: Executor,
   tenantId: string,
-  input: { orderId: string; reason: string; actorUserId: string | null; now: string },
+  input: { orderId: string; reason: string; actorUserId: string | null; now: string; providerEventId?: string },
 ): Promise<Array<{ productId: string; quantity: number }>> => {
   const returned: Array<{ productId: string; quantity: number }> = [];
   for (const line of await returnableOrderStock(tx, tenantId, input.orderId, input.reason)) {
@@ -225,7 +225,11 @@ export const returnCommittedOrderStock = async (
       productId: line.productId,
       type: 'returned',
       quantity: onHand - current.onHand,
-      reference: { orderId: input.orderId, reason: input.reason },
+      reference: {
+        orderId: input.orderId,
+        reason: input.reason,
+        ...(input.providerEventId === undefined ? {} : { providerEventId: input.providerEventId }),
+      },
       actorUserId: input.actorUserId,
       occurredAt: input.now,
     });

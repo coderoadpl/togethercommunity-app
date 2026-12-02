@@ -6,6 +6,7 @@ import {
   emailContactUrl,
   err,
   graceExpiresAt,
+  hasConfirmedFullRefund,
   internal,
   nextPeriodEnd,
   normalizeEmail,
@@ -44,8 +45,6 @@ import type {
   CouponRepository,
   ProductPriceHistoryRepository,
   EmailOutboxRepository,
-  OrderRefundJobRepository,
-  OrderStaffRefundRepository,
   PaymentProvider,
   PaymentTransactionPort,
   PurchaseSmokeRefundAdvance,
@@ -465,10 +464,7 @@ const shippingFields = (shipping: OrderShipping | null): CheckoutOrderFulfilment
 const outOfStockFields = (shipping: OrderShipping | null): CheckoutOrderFulfilment =>
   ({ ...(shipping === null ? {} : { shipping }), cancelReason: 'out_of_stock' });
 
-type CheckoutCompletionDeps = StripeWebhookDeps & {
-  orderRefundJobs: OrderRefundJobRepository;
-  orderStaffRefunds?: Pick<OrderStaffRefundRepository, 'noteChargeRefunded'>;
-};
+type CheckoutCompletionDeps = StripeWebhookDeps & Pick<PaymentTransactionDeps, 'orderRefundJobs' | 'orderStaffRefunds'>;
 
 const outOfStockProductIds = async (
   tenant: Tenant,
@@ -952,6 +948,19 @@ const noteStaffRefundsDue = async (tenant: Tenant, order: Order, event: PaymentW
   return due.length > 0;
 };
 
+const applyExternalRefundFulfilment = async (tenant: Tenant, order: Order, event: PaymentWebhookEvent, deps: CheckoutCompletionDeps): Promise<Result<void, AppError>> => {
+  const refund = event.adjustment?.refund;
+  if (event.type !== 'charge.refunded' || refund == null || !hasConfirmedFullRefund(refund) || deps.orderStaffRefunds === undefined) return ok(undefined);
+  const outcome = await deps.orderStaffRefunds.applyExternalRefundFulfilment(tenant.id, {
+    orderId: order.id, providerEventId: event.id, now: deps.clock.nowIso(),
+  });
+  if (outcome === 'shipment_in_progress') return err(appError('conflict', 'Carrier shipment creation is in progress; retry this refund event'));
+  if (outcome !== 'applied' && outcome !== 'already_applied') {
+    deps.logger.warn(`[order-refund] external refund fulfilment skipped tenant=${tenant.id} order=${order.id} event=${event.id} reason=${outcome}`);
+  }
+  return ok(undefined);
+};
+
 const applyPaymentAdjustment = async (
   tenant: Tenant,
   event: PaymentWebhookEvent,
@@ -1016,6 +1025,8 @@ const applyPaymentAdjustment = async (
   const refundedOrder = order.status !== 'refunded'
     ? await deps.paymentRefunds.markOrderRefunded(tenant.id, order.id) : null;
   if (order.status !== 'refunded' && refundedOrder === null) return ok({ processed: false });
+  const fulfilment = await applyExternalRefundFulfilment(tenant, order, event, deps);
+  if (!fulfilment.ok) return fulfilment;
   let refundQueued = false;
   if (order.cancelReason == null) {
     await revokeRefundedAccess(tenant, order, deps);

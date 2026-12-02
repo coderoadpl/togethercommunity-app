@@ -320,6 +320,20 @@ describe('proposing a lesson preview flag', () => {
     expect(shownOff.accessLabels).toBeUndefined();
   });
 
+  it('names the courses public at submission by the names they hold when the owner reads, whatever their visibility then', async () => {
+    const h = harness();
+    h.moduleRow('module-private')?.chapters[0]?.contents.push({ id: 'module-private-extra', name: 'Public', lessonId: 'lesson-public' });
+    const on = unwrap(await h.propose('lesson.set-preview', { id: 'lesson-public', isPreview: true }));
+    Object.assign(h.courseRow('course-public') ?? {}, { publiclyVisible: false, name: 'Ceramics, now private' });
+    Object.assign(h.courseRow('course-private') ?? {}, { publiclyVisible: true, name: 'Glazes, now public' });
+
+    const shown = await h.show(on.id);
+
+    expect(lessonFlagsSentences(shown, { courses: shown.accessLabels?.courses ?? [] })?.[1])
+      .toEqual({ kind: 'preview-public-courses', courses: [{ id: 'course-public', title: 'Ceramics, now private' }] });
+    expect(shown.accessLabels?.courses).toEqual([{ id: 'course-public', title: 'Ceramics, now private' }]);
+  });
+
   it.each([
     ['on for a preview lesson', 'lesson-free', true],
     ['off for a lesson that is no preview', 'lesson-plain', false],
@@ -499,6 +513,19 @@ describe('lesson duration and preview items in a group', () => {
     expect(await h.join(groupId, operation, { id: changeProposalReference(created), ...fields }))
       .toEqual({ ok: false, error: { code: 'validation', message: `"id" cannot hold a proposal reference: ${message}` } });
     expect(h.store.proposals).toHaveLength(1);
+  });
+
+  it.each([
+    ['lesson.set-duration', { durationMinutes: 30 }],
+    ['lesson.set-preview', { isPreview: true }],
+  ] as const)('refuses %s outside a group naming a reference, with the message shared by every proposal outside a group', async (operation, fields) => {
+    const h = harness();
+
+    expect(await h.propose(operation, { id: changeProposalReference('item-1'), ...fields })).toEqual({ ok: false, error: {
+      code: 'validation',
+      message: '"id" starts with $proposal:: a proposal reference stands only in an item of a group, and no value of a proposal outside a group may start like one',
+    } });
+    expect(h.store.proposals).toEqual([]);
   });
 
   it('never reaches the placement rule between a new module and a preview item: each side is refused by its reference rule first', async () => {

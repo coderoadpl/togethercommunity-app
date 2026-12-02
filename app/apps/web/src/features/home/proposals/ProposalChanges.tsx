@@ -4,6 +4,7 @@ import { Box, Button, Paper, Stack, Typography } from '@mui/material';
 import {
   changeProposalAccessChange,
   changeProposalChangesCourseStructure,
+  changeProposalSetsCourseDescription,
   changeProposalSetsLessonFlag,
   changeProposalCreatedProductAccess,
   couponArchiveReview,
@@ -36,7 +37,7 @@ import {
   type GroupReferences,
   type TargetFacts,
 } from './proposal-display.js';
-import { enumValueLabel, fieldLabel, Isolated, operationTitle, priceTerms, targetPriceTerms } from './proposal-text.js';
+import { enumValueLabel, fieldLabel, Isolated, itemOperationTitle, operationTitle, priceTerms, targetPriceTerms } from './proposal-text.js';
 import { AccessChangeRow, AccessList } from './ProposedAccess.js';
 import {
   CourseApprovalText,
@@ -44,15 +45,18 @@ import {
   CourseName,
   CourseReachApprovalBlock,
   CourseReachApprovalLead,
+  courseDescriptionReviewOf,
   CourseReachRows,
   courseReachSentencesOf,
   CourseRenameRows,
   courseRenameSentencesOf,
   COURSE_STRUCTURE_REVIEWED_FIELDS,
   courseStructureSentencesOf,
+  COURSE_REACH_APPROVAL_LIST,
   courseSummaryOf,
   isCourseRename,
   lessonFlagsSentencesOf,
+  ProposedCourseDescription,
   type CourseStructureGroup,
 } from './ProposedCourse.js';
 import { CouponRows, couponSentencesOf } from './ProposedCoupon.js';
@@ -404,7 +408,7 @@ const PLAIN_KEY = /^\w+$/u;
 
 const literalKey = (key: string): string => (PLAIN_KEY.test(key) ? key : literalText(key));
 
-type UnreadableKind = 'structure' | 'rename' | 'coupon' | 'coupon-archive' | 'lesson-content' | 'lesson-flags';
+type UnreadableKind = 'structure' | 'rename' | 'coupon' | 'coupon-archive' | 'lesson-content' | 'lesson-flags' | 'course-description';
 
 export const StoredFields = ({ effect, kind }: { effect: ChangeProposalOwnerView['effect']; kind: UnreadableKind }) => {
   const t = useTranslations().changeProposals;
@@ -416,6 +420,7 @@ export const StoredFields = ({ effect, kind }: { effect: ChangeProposalOwnerView
     'coupon-archive': { some: t.couponArchiveUnreadable, none: t.couponArchiveUnreadableEmpty },
     'lesson-content': { some: t.courseContentUnreadable, none: t.courseContentUnreadableEmpty },
     'lesson-flags': { some: t.lessonFlagsUnreadable, none: t.lessonFlagsUnreadableEmpty },
+    'course-description': { some: t.courseDescriptionUnreadable, none: t.courseDescriptionUnreadableEmpty },
   }[kind];
   if (stored.length === 0) {
     return <FinePrint component="p" data-testid="proposal-structure-unreadable">{note.none}</FinePrint>;
@@ -516,6 +521,16 @@ export const ProposalFieldRows = ({
         {flags === null
           ? <StoredFields effect={proposal.effect} kind="lesson-flags" />
           : <CourseReachRows sentences={flags} labelComponent={labelComponent} pending={pendingProposalId !== null} />}
+      </Stack>
+    );
+  }
+  if (proposal.operation !== undefined && changeProposalSetsCourseDescription({ operation: proposal.operation, input: proposal.input })) {
+    const description = courseDescriptionReviewOf(proposal);
+    return (
+      <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows">
+        {description === null
+          ? <StoredFields effect={proposal.effect} kind="course-description" />
+          : <ProposedCourseDescription review={description} labelComponent={labelComponent} pending={pendingProposalId !== null} />}
       </Stack>
     );
   }
@@ -641,10 +656,20 @@ const GroupStructureStep = ({ item, index, items, references }: {
 const GroupRenameStep = ({ item, index, references }: { item: GroupCourseItem; index: number; references: GroupReferences | undefined }) => {
   const t = useTranslations().changeProposals;
   const testId = `proposal-approve-course-${item.id}`;
-  const lead = t.groupStep({ position: item.groupPosition ?? index + 1, operation: operationTitle(t, item.operation) });
+  const lead = t.groupStep({ position: item.groupPosition ?? index + 1, operation: itemOperationTitle(t, item) });
   const sentences = changeProposalSetsLessonFlag(item) ? lessonFlagsSentencesOf(item) : courseRenameSentencesOf(item);
   const target = <TargetLine proposal={item} references={references} />;
   const content = item.operation === 'lesson.update-content' ? lessonContentReviewOf(item) : null;
+  const description = courseDescriptionReviewOf(item);
+  if (description !== null) {
+    return (
+      <Stack useFlexGap spacing="0.35rem" data-testid={testId}>
+        <WrapAnywhereText variant="body2">{lead}</WrapAnywhereText>
+        {target}
+        <ProposedCourseDescription review={description} pending testIdPrefix={COURSE_REACH_APPROVAL_LIST} />
+      </Stack>
+    );
+  }
   if (content !== null) {
     return (
       <Stack useFlexGap spacing="0.35rem" data-testid={testId}>
@@ -670,7 +695,7 @@ export const GroupCourseSentences = ({ items, references }: { items: readonly Gr
   return (
     <>
       {items.flatMap((item, index) => {
-        if (isCourseRename(item) || namesLessonById(item)) {
+        if (isCourseRename(item) || namesLessonById(item) || changeProposalSetsCourseDescription(item)) {
           return [<GroupRenameStep key={item.id} item={item} index={index} references={references} />];
         }
         if (changeProposalChangesCourseStructure(item)) {

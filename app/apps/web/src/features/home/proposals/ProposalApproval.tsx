@@ -8,6 +8,7 @@ import {
   changeProposalChangesCourseStructure,
   changeProposalCreatedProductAccess,
   changeProposalReference,
+  changeProposalSetsCourseDescription,
   changeProposalSetsLessonFlag,
   changeProposalStagedFileIds,
   isCouponProposalOperation,
@@ -42,6 +43,7 @@ import {
   COURSE_REACH_APPROVAL_LIST,
   COURSE_REACH_REVIEWED_FIELDS,
   CourseApprovalText,
+  courseDescriptionReviewOf,
   CourseReachApprovalLead,
   CourseReachSentenceList,
   courseReachSentencesOf,
@@ -52,6 +54,7 @@ import {
   courseSummaryOf,
   isCourseRename,
   lessonFlagsSentencesOf,
+  ProposedCourseDescription,
 } from './ProposedCourse.js';
 import { CouponSentenceList, couponSentencesOf } from './ProposedCoupon.js';
 import { lessonContentReviewOf, ProposedLessonContent } from './ProposedLessonContent.js';
@@ -238,6 +241,17 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
         text: <CourseReachApprovalLead course={targetName(proposalTarget(proposal))} />,
         list: <CourseReachSentenceList sentences={sentences} testIdPrefix={COURSE_REACH_APPROVAL_LIST} />,
         names: COURSE_REACH_REVIEWED_FIELDS,
+      };
+  }
+  if (changeProposalSetsCourseDescription({ operation: proposal.operation, input: proposal.input })) {
+    const description = courseDescriptionReviewOf(proposal);
+    return description === null
+      ? { text: null, list: <StoredFields effect={proposal.effect} kind="course-description" />, names: [], closing: false }
+      : {
+        text: <CourseReachApprovalLead course={targetName(proposalTarget(proposal))} />,
+        list: <ProposedCourseDescription review={description} pending testIdPrefix={COURSE_REACH_APPROVAL_LIST} />,
+        names: 'every-row',
+        closing: false,
       };
   }
   if (operation === 'course.create' || operation === 'course.update') {

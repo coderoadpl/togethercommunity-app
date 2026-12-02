@@ -38,6 +38,7 @@ export * from './change-proposal-image.js';
 export * from './change-proposal-download.js';
 export * from './change-proposal-refusals.js';
 export * from './course-proposal.js';
+export * from './course-description-review.js';
 export * from './course-reach.js';
 export * from './course-structure.js';
 export * from './course-rename.js';

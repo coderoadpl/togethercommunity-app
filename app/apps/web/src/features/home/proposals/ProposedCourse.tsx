@@ -6,6 +6,7 @@ import {
   changeProposalChangesCourseReach,
   changeProposalCourseSummary,
   changeProposalRenamesCourseStructure,
+  courseDescriptionReview,
   courseReachSentences,
   courseRenameSentences,
   courseStructureSentences,
@@ -13,6 +14,7 @@ import {
   type ChangeProposalCourseSummary,
   type CourseGroupFollowUp,
   type ChangeProposalOwnerView,
+  type CourseDescriptionReview,
   type CourseReachLabel,
   type CourseReachSentence,
   type CourseRenameSentence,
@@ -24,8 +26,8 @@ import {
 } from '#core/domain/index.js';
 
 import { useTranslations, type Messages } from '../../../i18n/index.js';
-import { Eyebrow, FinePrint, WrapAnywhereText } from '../../../theme.js';
-import { FieldDiffList, FieldDiffRow, FieldDiffText } from '../FieldDiff.js';
+import { Eyebrow, FinePrint, PreWrapText, WrapAnywhereText } from '../../../theme.js';
+import { FieldDiffEmpty, FieldDiffList, FieldDiffRow, FieldDiffText } from '../FieldDiff.js';
 import { chapterLessonMessage, COURSE_REACH_NAME_SEPARATOR, courseReachMessage, courseReachNameMessage, visibleLessonFlagsSentence, type CourseSentence } from './course-reach-message.js';
 import { Isolated, Sentence } from './proposal-text.js';
 
@@ -188,6 +190,12 @@ export const lessonFlagsSentencesOf = (
   return sentences === null ? null : sentences.map(visibleLessonFlagsSentence);
 };
 
+export const courseDescriptionReviewOf = (proposal: StructureFacts): CourseDescriptionReview | null => {
+  const { operation, target } = proposal;
+  if (operation === undefined || target === undefined || !changeProposalApplicable({ operation, target })) return null;
+  return courseDescriptionReview({ operation, target, input: proposal.input, effect: proposal.effect });
+};
+
 const ReachName = ({ label }: { label: CourseReachLabel }) => {
   const name = courseReachNameMessage(useTranslations().changeProposals, label);
   return <Isolated sentence={name.sentence} value={name.value} />;
@@ -290,3 +298,35 @@ export const CourseReachApprovalBlock = ({ sentences, lead, target = null, testI
     <CourseReachSentenceList sentences={sentences} testIdPrefix={COURSE_REACH_APPROVAL_LIST} />
   </Stack>
 );
+
+const DescriptionText = ({ lines }: { lines: readonly string[] }) => {
+  const t = useTranslations().changeProposals;
+  return lines.length === 0
+    ? <FieldDiffEmpty>{t.emptyValue}</FieldDiffEmpty>
+    : <PreWrapText component="p" variant="body2"><bdi>{lines.join('\n')}</bdi></PreWrapText>;
+};
+
+export const ProposedCourseDescription = ({ review, labelComponent = null, pending, testIdPrefix = 'proposal-course-reach' }: {
+  review: CourseDescriptionReview;
+  labelComponent?: 'h3' | 'h4' | null;
+  pending: boolean;
+  testIdPrefix?: string;
+}) => {
+  const t = useTranslations().changeProposals;
+  return (
+    <Stack useFlexGap spacing="0.5rem" data-testid="proposal-course-description">
+      {labelComponent === null ? null : <Eyebrow variant="overline" component={labelComponent}>{pending ? t.courseReachOnceApproved : t.courseReachStated}</Eyebrow>}
+      <CourseReachSentenceList sentences={review.sentences} testIdPrefix={testIdPrefix} />
+      <FieldDiffRow
+        label={t.fields.description}
+        labelComponent={labelComponent ?? 'h4'}
+        changed
+        data-testid="proposal-course-description-text"
+        columns={[
+          { label: t.columnNow, value: <DescriptionText lines={review.before} /> },
+          { label: t.columnAfter, value: <DescriptionText lines={review.after} /> },
+        ]}
+      />
+    </Stack>
+  );
+};

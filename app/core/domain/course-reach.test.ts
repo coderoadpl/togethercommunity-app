@@ -383,6 +383,14 @@ describe('courseGroupFollowUp', () => {
     expect(courseGroupFollowUp([created], 0)).toBeNull();
   });
 
+  it('gives a description item no follow-up when a later item renames the same course, and keeps the rename review of the course', () => {
+    const describing = entry('p0', 'course.update', 'course-1', { id: 'course-1', description: 'Wheel basics' }, {
+      description: { before: '', after: 'Wheel basics' }, ...flags([true, true], [false, false]),
+    });
+    expect(courseGroupFollowUp([describing, rename], 0)).toBeNull();
+    expect(courseGroupFollowUp([rename, describing], 0)).toBeNull();
+  });
+
   it('counts a later visibility item whose effect the review cannot read as one that changes the page', () => {
     expect(courseGroupFollowUp([rename, { ...closing, effect: { publiclyVisible: { before: true, after: false } } }], 0)).toBe('page-changes');
   });

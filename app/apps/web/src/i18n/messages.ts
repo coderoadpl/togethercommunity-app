@@ -990,6 +990,15 @@ export interface Messages {
     lessonFlagsPreviewOffStaleCheck: string;
     lessonFlagsUnreadable: string;
     lessonFlagsUnreadableEmpty: string;
+    courseDescriptionSet: string;
+    courseDescriptionCleared: string;
+    courseDescriptionReadersPublic: string;
+    courseDescriptionReadersPrivate: string;
+    courseDescriptionReadersArchivedPublic: string;
+    courseDescriptionReadersArchivedPrivate: string;
+    courseDescriptionStaleCheck: string;
+    courseDescriptionUnreadable: string;
+    courseDescriptionUnreadableEmpty: string;
     couponCreated: (params: { code: string }) => string;
     couponWhere: string;
     couponWhereNoSalesLink: string;

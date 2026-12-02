@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import type { ChangeProposal } from './change-proposal.js';
 import { changeProposalReference } from './change-proposal-group.js';
-import { changeProposalChangesCourseReach, changeProposalStructureCourse, parsedCourseSalesUrl } from './course-proposal.js';
+import { changeProposalChangesCourseReach, changeProposalStructureCourse, courseUpdateSetsDescription, parsedCourseSalesUrl } from './course-proposal.js';
 import { appError, type AppError } from './errors.js';
 import { visibleUntrustedText } from './visible-text.js';
 
@@ -276,7 +276,7 @@ const changesName = (item: GroupItem): boolean => {
 
 export const courseGroupFollowUp = (items: readonly GroupItem[], index: number): CourseGroupFollowUp => {
   const item = items[index];
-  if (item === undefined || changeProposalChangesCourseReach(item)) return null;
+  if (item === undefined || changeProposalChangesCourseReach(item) || courseUpdateSetsDescription(item.input)) return null;
   const courseId = item.operation === 'course.create' ? changeProposalReference(item.id) : item.operation === 'course.update' ? item.target.id : null;
   if (courseId === null) return null;
   const later = items.slice(index + 1).filter((entry) => entry.target.id === courseId);

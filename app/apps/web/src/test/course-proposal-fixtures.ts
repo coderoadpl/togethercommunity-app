@@ -804,3 +804,43 @@ export const lessonFlagsGroupProposals = [
     groupTitle: 'Open the clay lesson',
   },
 ];
+
+const courseDescription = (before: string, after: string, publiclyVisible: boolean, archived: boolean) => ({
+  operation: 'course.update',
+  target: { kind: 'course' as const, id: 'course-studio-sketching' },
+  targetLabel: 'Sketching from life',
+  input: { id: 'course-studio-sketching', description: after },
+  effect: {
+    description: { before, after },
+    publiclyVisible: { before: publiclyVisible, after: publiclyVisible },
+    archived: { before: archived, after: archived },
+  },
+  targetCourse: { publiclyVisible, archived },
+});
+
+export const courseDescriptionProposal = single(
+  'proposal-course-description',
+  '2026-12-01T09:00:00.000Z',
+  courseDescription('Draw people from life.', 'Draw people from life.\nBring a pencil & a <b>sketchbook</b>.', true, false),
+);
+
+export const courseDescriptionClearedProposal = single(
+  'proposal-course-description-cleared',
+  '2026-12-01T09:05:00.000Z',
+  courseDescription('Draw people from life.', '', false, true),
+);
+
+export const courseDescriptionGroupProposals = [
+  { ...groupItem(1, 'proposal-sketching-description', '2026-12-01T10:00:01.000Z', courseDescription('', 'Weekly studio sessions.', true, false)), groupTitle: 'Refresh the sketching course' },
+  {
+    ...groupItem(2, 'proposal-sketching-rename', '2026-12-01T10:00:02.000Z', {
+      operation: 'course.update',
+      target: { kind: 'course' as const, id: 'course-studio-sketching' },
+      targetLabel: 'Sketching from life',
+      input: { id: 'course-studio-sketching', name: 'Sketching from life, second edition' },
+      effect: renameEffect('Sketching from life', 'Sketching from life, second edition', true),
+      targetCourse: { publiclyVisible: true, archived: false },
+    }),
+    groupTitle: 'Refresh the sketching course',
+  },
+];

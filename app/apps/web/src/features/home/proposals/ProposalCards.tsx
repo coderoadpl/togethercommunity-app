@@ -10,6 +10,7 @@ import {
   changeProposalImageReferences,
   changeProposalNotApplicableNote,
   changeProposalRefusalOf,
+  changeProposalSetsCourseDescription,
   changeProposalSetsLessonFlag,
   changeProposalStagedFileId,
   courseGroupFollowUp,
@@ -31,7 +32,7 @@ import { formatDateTime } from '../../../lib/format.js';
 import { FinePrint, WrapAnywhereText } from '../../../theme.js';
 import { ApprovalFilesNote, ApprovalImagesNote, ApprovalSummary, GroupAccessSentences, GroupFileSentences } from './ProposalApproval.js';
 import { GroupCourseSentences, ProposalFieldRows, TargetLine, titleNamesTarget, type StockNow } from './ProposalChanges.js';
-import { courseRenameSentencesOf, isCourseRename, lessonFlagsSentencesOf, type CourseStructureGroup } from './ProposedCourse.js';
+import { courseDescriptionReviewOf, courseRenameSentencesOf, isCourseRename, lessonFlagsSentencesOf, type CourseStructureGroup } from './ProposedCourse.js';
 import { lessonContentReviewOf } from './ProposedLessonContent.js';
 import { GroupSenderSentences } from './ProposedSender.js';
 import {
@@ -519,7 +520,8 @@ const ID_SEPARATOR = '\n';
 const showsUnreadableReview = (item: ChangeProposalOwnerView): boolean =>
   (isCourseRename(item) && courseRenameSentencesOf(item) === null)
   || (item.operation === 'lesson.update-content' && lessonContentReviewOf(item) === null)
-  || (changeProposalSetsLessonFlag(item) && lessonFlagsSentencesOf(item) === null);
+  || (changeProposalSetsLessonFlag(item) && lessonFlagsSentencesOf(item) === null)
+  || (changeProposalSetsCourseDescription(item) && courseDescriptionReviewOf(item) === null);
 
 type GroupChange = 'while-reviewing' | 'while-deciding';
 

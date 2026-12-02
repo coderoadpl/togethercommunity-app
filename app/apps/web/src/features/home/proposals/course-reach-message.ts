@@ -1,5 +1,6 @@
 import {
   visibleUntrustedText,
+  type CourseDescriptionSentence,
   type CourseReachLabel,
   type CourseRenameSentence,
   type CourseReviewSentence,
@@ -20,7 +21,7 @@ type CourseReachPart =
 
 type CourseReachTemplate = (...slots: string[]) => string;
 
-export type CourseSentence = CourseReviewSentence | CourseRenameSentence | LessonFlagsSentence;
+export type CourseSentence = CourseReviewSentence | CourseRenameSentence | LessonFlagsSentence | CourseDescriptionSentence;
 
 export interface CourseReachMessage {
   text: CourseReachTemplate;
@@ -215,6 +216,18 @@ export const courseReachMessage = (t: Translations, sentence: CourseSentence): C
       return plain(t.lessonFlagsPreviewOff);
     case 'preview-off-stale-check':
       return plain(t.lessonFlagsPreviewOffStaleCheck);
+    case 'description-set':
+      return plain(t.courseDescriptionSet);
+    case 'description-cleared':
+      return plain(t.courseDescriptionCleared);
+    case 'description-readers-public':
+      return plain(t.courseDescriptionReadersPublic);
+    case 'description-readers-private':
+      return plain(t.courseDescriptionReadersPrivate);
+    case 'description-readers-archived':
+      return plain(sentence.publiclyVisible ? t.courseDescriptionReadersArchivedPublic : t.courseDescriptionReadersArchivedPrivate);
+    case 'description-stale-check':
+      return plain(t.courseDescriptionStaleCheck);
   }
 };
 

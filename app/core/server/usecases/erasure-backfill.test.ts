@@ -34,7 +34,7 @@ it('verifies every workspace before scrubbing and runs each phase in workspace o
       readSnapshot: async (tenantId, read) => read({
         readEvidence: async () => [{ emailHmac: `${tenantId}:hidden-address@example.test`, erasedAt: BACKFILL_NOW, memberId: null, contactId: null, placeholder: null }],
         readDeliveryCandidates: async () => {
-          const row = { id: 'send', email: 'hidden-address@example.test', sesMessageId: null, createdAt: BACKFILL_NOW, ownerId: null, ownerDeletedAt: null };
+          const row = { id: 'send', email: 'hidden-address@example.test', sesMessageId: null, createdAt: BACKFILL_NOW, ownerId: null, ownerDeletedAt: null, liveOwner: false, erasedSubject: false };
           return { marketing: [{ ...row, contactId: null }], transactional: [row] };
         },
       }),
@@ -48,7 +48,7 @@ it('verifies every workspace before scrubbing and runs each phase in workspace o
         expect(write.apply).toBe(apply);
         expect(refs).toEqual(['send']);
         phases.push(`${kind}:${id}`);
-        return { changed: 3, next: null };
+        return { changed: 3, suppressions: 0, next: null };
       },
       scrubSuppressionKeys: async (id, _keys, write) => { expect(write.apply).toBe(apply); phases.push(`suppressions:${id}`); return 4; },
     });

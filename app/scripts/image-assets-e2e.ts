@@ -1,7 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { get as httpsGet } from 'node:https';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { en } from '../apps/web/src/i18n/en.js';
 
@@ -20,9 +19,9 @@ import { IMAGE_ASSET_MAX_BYTES } from '#core/domain/index.js';
 
 import { assertSafeE2eDatabaseReset, resolveE2eDatabaseUrl } from './e2e-config.js';
 import { requestMagicLink, signInWithPassword } from './login-flow.js';
+import { MINIO_READINESS_PATH, waitForMinioInitialized } from './minio-readiness.js';
 import {
   bootServer,
-  delay,
   ephemeralPort,
   killServer,
   rootDir,
@@ -95,19 +94,6 @@ const expectRun = (result: Awaited<ReturnType<typeof run>>, label: string): void
   assert(result.code === 0, `${label} failed.\nstdout: ${result.stdout}\nstderr: ${result.stderr}`);
 };
 
-const minioHealthStatus = (endpoint: string): Promise<number> =>
-  new Promise((resolve, reject) => {
-    const request = httpsGet(
-      `${endpoint}/minio/health/live`,
-      { rejectUnauthorized: false },
-      (response) => {
-        response.resume();
-        resolve(response.statusCode ?? 0);
-      },
-    );
-    request.on('error', reject);
-  });
-
 interface MinioRuntime {
   endpoint: string;
   certificatePath: string;
@@ -167,23 +153,11 @@ const startMinio = async (port: number, studioOrigin: string): Promise<MinioRunt
     'MinIO startup',
   );
 
-  const deadline = Date.now() + 60000;
-  let ready = false;
-  let lastError = '';
-  while (Date.now() < deadline && !ready) {
-    try {
-      const status = await minioHealthStatus(endpoint);
-      ready = status === 200;
-      if (!ready) lastError = `HTTP ${String(status)}`;
-    } catch (cause) {
-      lastError = String(cause);
-    }
-    if (!ready) await delay(250);
-  }
-  if (!ready) {
+  const readiness = await waitForMinioInitialized(endpoint, readFileSync(certificatePath, 'utf8'));
+  if (!readiness.ready) {
     const logs = await run('docker', ['logs', minioContainer]);
     throw new E2eFailure(
-      `MinIO did not become ready at ${endpoint}.\n${lastError}\n${logs.stdout}${logs.stderr}`,
+      `MinIO did not report initialized at ${endpoint}${MINIO_READINESS_PATH}.\n${readiness.lastError}\n${logs.stdout}${logs.stderr}`,
     );
   }
 

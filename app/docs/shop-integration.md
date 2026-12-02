@@ -75,10 +75,13 @@ Equivalent configuration reads include:
 | Anonymous `GET /api/public/payment-config` | `stripeConfigured`, test/simulation capability flags, public `shippingRates` and `checkoutReturnOrigins`, optional analytics configuration and Geowidget fields |
 | Anonymous `GET /api/public/offer` | `tenant`, `contentVersion`, `products`, `salesLinks`, `previewLessons`, `shippingRates`, `inpostGeowidgetToken` |
 
-For a live paid checkout, `stripeConfigured` checks for the workspace's live
-restricted key **and** webhook signing secret, including a key-mode conflict
-check. A workspace whose live payments are taken from its organization reports
-`false` (see [Workspaces linked to an organization](payments.md#workspaces-linked-to-an-organization)). A creator checklist flag or a stored key alone is not a live-payment
+For a live paid checkout using workspace credentials, `stripeConfigured` checks
+for the workspace's live restricted key **and** webhook signing secret, including
+a key-mode conflict check. A workspace that inherits live payments reports `true`
+only when the organization's key decrypts with a live prefix, its current live
+endpoint row is valid, and that endpoint's signing secret decrypts. There is no
+fallback to workspace credentials (see [Workspaces linked to an organization](payments.md#workspaces-linked-to-an-organization)).
+A creator checklist flag or a stored key alone is not a live-payment
 certification. Leave an already configured provider alone. Creating or replacing
 provider configuration is a real external operation: obtain separate operational
 approval and verify the provider-side result before opening sales. A platform
@@ -402,6 +405,17 @@ a count can still drop between reading the offer and starting checkout: the
 session route then answers `sold_out` (409). The sales-link offer carries
 `available` (whole sets left) and `lines[].maxQuantity` and buys one set per
 checkout; see [Sales links: public offer](sales-links.md#public-offer).
+
+Each `salesLinks[]` entry carries `soldOut` and `available`, the number of full
+sets that can still be bought, or `null` when none of the link’s products track
+stock. Use these fields to mark sold-out or low-stock entries; the offer ETag
+covers them too, including products sold only through sales links.
+
+To show several sales links as one catalogue entry, group `salesLinks[]` by a
+non-null `variantGroup`; links with a null group stay separate. Use each link's
+`variantLabel` for its chip and `coverUrl` for its image, and send the buyer to
+that link's hosted `/offer/<slug>`. The per-link public GET returns the same
+three fields in `salesLink`. See [Catalogue variants](sales-links.md#catalogue-variants).
 
 For the smallest custom UI, read the public offer, render its cover and active
 prices, then navigate the browser to the workspace's `/checkout/<product-id>`.
@@ -734,6 +748,15 @@ Useful error mappings are `validation`, `shipping_required` and
 `integration_not_configured` (412), `rate_limited` (429) and
 `integration_unavailable` (503). Use the actual underscore-separated `error.code`
 from the contract, such as `sold_out` or `shipping_required`, in program logic.
+A checkout session that the payment provider refused to start answers
+`integration_unavailable` with `details.paymentRefusal:
+'checkout_payment_unavailable'` and a fixed message; the provider reason stays in
+the server log. An unexpected server failure on the way answers the generic
+`internal` error (500) instead. Offer the buyer a retry or another way to buy
+rather than the message text in both cases. A workspace whose payment account
+cannot collect the terms answers `integration_not_configured` with
+`details.paymentRefusal: 'stripe_terms_url_missing'` instead; see
+[Stripe accounts without a Dashboard terms URL](payments.md#stripe-accounts-without-a-dashboard-terms-url).
 
 Back off on `429`; respect `Retry-After` when readable and otherwise use bounded
 backoff. Cross-origin CORS does not expose every response header to JavaScript.

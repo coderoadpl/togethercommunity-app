@@ -202,9 +202,9 @@ step before Stripe with what Together needs before payment:
    when nothing is shipped. It is shown only when the order continues to
    Stripe.
 2. The offer title and one summary row, `N items · total`, with the total after
-   the discount code and the delivery fee. **Details and VAT** opens the cover,
-   the description and, for a sales link, the per-line net amount, VAT rate,
-   VAT amount and gross amount.
+   the discount code and the delivery fee. **Details and VAT** opens the
+   description and any [product photos](#product-photos). For a sales link it
+   also shows the per-line net amount, VAT rate, VAT amount and gross amount.
 3. The variant chips, the price choice when a product has several prices, the
    delivery options with the parcel locker picker under the locker option, the
    Polish mobile number for every InPost option (Stripe still asks for a phone
@@ -1345,15 +1345,33 @@ validation and checkout behaviour.
 
 ## Product photos
 
-A product shows its cover (`coverUrl`) and an ordered gallery of up to 12
-further photos (`images`, each `{ "url", "alt" }` with alternative text of up
-to 250 characters). Storefronts read both from the public offer and fall back
-to the cover when the gallery is empty. Gallery photos are uploaded with the
-`product-image` asset kind and attached by a product update that lists the
-whole gallery; the field rules, upload steps and rollback notes are in
-[Products: Gallery](products.md#gallery) and
-[Shop integration: Product gallery](shop-integration.md#product-gallery).
-Studio has no gallery editor yet; saving a product in Studio keeps its gallery.
+The cover remains the main image. If a product has no cover, its first gallery
+photo takes that place. Products without gallery photos keep their existing
+checkout layout and have no photo viewer.
+
+- On single-product checkout (`/checkout/<productRef>`), **Details and VAT**
+  shows the main image and, when there is more than one photo, a strip of
+  thumbnails for the others. Select the main image or a thumbnail to open the
+  viewer at that photo.
+- On the hosted sales-link offer page (`/offer/<slug>?checkout=together`),
+  **Details and VAT** shows a thumbnail that opens the viewer on each line
+  whose product has gallery photos.
+- On hosted cart checkout (`/checkout/cart/pay`), the line's cover thumbnail
+  opens the viewer when the product has gallery photos. On both line layouts,
+  the thumbnail shows how many more photos are available when there is more
+  than one photo.
+
+In the viewer, Left Arrow and Right Arrow cycle through the photos. Escape
+closes it and returns focus to the button that opened it, or to the main image
+when that button is gone, or to the product's placeholder when every photo
+failed to load. A horizontal one-finger swipe also
+moves between photos. The alt text is shown as the caption; an image with no
+alt text has no caption and is named by the product title and photo position,
+for example “Printed handbook, photo 2”.
+
+See [Products: Gallery](products.md#gallery) for editing in Studio, limits and
+rollback notes, and [Shop integration: Product gallery](shop-integration.md#product-gallery)
+for the public offer fields and upload steps.
 
 ## Personalisation
 
@@ -2183,6 +2201,40 @@ to refund the payment in the Stripe Dashboard.
   (`on_hand - reserved`); when fewer are free than it must take back, it is
   refused with `conflict` naming the products, and staff adjust the stock
   first.
+- **Full refund made outside Together**: when the signed `charge.refunded`
+  event shows full coverage, the platform takes an eligible order off the
+  packing list. Before opening the fulfilment transaction it lists all refund
+  pages for the charge on the Stripe account that sent the event. Committed
+  stock returns only if every refund succeeded, refund IDs are unique, and the
+  total matches the refunded amount of the full charge. Stripe webhooks do not
+  need to include an expanded refund list. An API error or an incomplete list
+  leaves success unconfirmed.
+  Units already handed over never return automatically. When a pickup is
+  recorded, each returnable stock commitment must match its product line.
+  Untracked lines have no stock to return, and digital lines have no pickup
+  quantities. If a commitment cannot be matched, the order stays on the
+  packing list and no stock is returned. If refund success is unconfirmed, the
+  order is taken off the list but no stock is returned. Both outcomes send
+  staff a review email. When a label was bought or a shipment already exists,
+  the order stays on the list, no stock is returned, and the email tells staff
+  not to pack before reviewing the order. Later events do not restock an order
+  already taken off the list.
+  A refund that later fails does not restore the order's payment status or add
+  it back to the list. Studio does not show **Ship anyway** for an external
+  refund alone; after checking Stripe, staff can use `order ship-anyway` or
+  `POST /api/orders/:orderId/packing-list`. This takes back only the units the
+  platform automatically returned.
+  Existing shipments, bought labels and recorded staff packing decisions are
+  preserved. A partial staff refund with no packing choice and a cancelled
+  label do not block removal. For older requests without a recorded choice
+  flag, a failed amount smaller than the original total does not block
+  removal unless staff already changed stock or packing. If the carrier is
+  still creating a shipment, Stripe is asked to retry. An expired attempt
+  that never called the carrier does not block removal. Cancelled orders,
+  partial external refunds and events without proof of full coverage do not
+  change fulfilment. Test-mode refunds never consult or change live stock.
+  Stock returns use the `staff_refund` ledger reason so a rolled-back version
+  can still take them back, with `providerEventId` identifying external refund returns.
 - **Access and subscriptions**: the existing `charge.refunded` handler marks a
   fully refunded order `refunded` and revokes the grants of its products unless
   another purchase keeps them; a partial refund changes no grant. When the

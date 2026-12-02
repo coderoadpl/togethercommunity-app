@@ -1,6 +1,6 @@
 {
-  "hash": "ff584a95d5799a3ce9724a97dd305bb99f17ec686e5956c11f038cbfe5ae15e2",
-  "shortId": "ff584a95d579",
+  "hash": "154a8e277647ce53cb396bfcdd5d6ac5d47c9adac38ed6e9d0ef814b7dfbe281",
+  "shortId": "154a8e277647",
   "schema": {
     "constraints": [
       {
@@ -27,6 +27,11 @@
         "definition": "CHECK ((((kind = 'upload'::text) = (copied_from_asset_id IS NULL)) AND ((copied_from_product_id IS NULL) = (copied_from_asset_id IS NULL)) AND ((copied_from_asset_id IS NULL) = (copied_from_version IS NULL))))",
         "name": "change_proposal_download_uploads_shape_check",
         "table": "change_proposal_download_uploads"
+      },
+      {
+        "definition": "CHECK ((((previous_ciphertext IS NULL) AND (previous_iv IS NULL) AND (previous_auth_tag IS NULL) AND (previous_expires_at IS NULL)) OR ((previous_ciphertext IS NOT NULL) AND (previous_iv IS NOT NULL) AND (previous_auth_tag IS NOT NULL) AND (previous_expires_at IS NOT NULL))))",
+        "name": "organization_stripe_endpoints_previous_secret_check",
+        "table": "organization_stripe_endpoints"
       },
       {
         "definition": "CHECK ((((purpose IS NULL) AND (purpose_expires_at IS NULL)) OR ((purpose = 'purchase-smoke'::text) AND (purpose_expires_at IS NOT NULL) AND (tenant_id = 'tenant-acme'::text) AND (mode = 'direct'::text) AND (scopes = '[\"shop:catalog:read\"]'::jsonb) AND (expires_at = '1970-01-01T00:00:00.000Z'::text))))",
@@ -267,6 +272,11 @@
         "definition": "CHECK (((value >= 0) AND ((kind <> 'percent'::text) OR (value <= 100))))",
         "name": "coupons_value_check",
         "table": "coupons"
+      },
+      {
+        "definition": "CHECK (((variant_group IS NULL) = (variant_label IS NULL)))",
+        "name": "sales_links_variant_pair_check",
+        "table": "sales_links"
       },
       {
         "definition": "CHECK (((vat_rate IS NULL) OR (vat_rate = ANY (ARRAY['5'::jsonb, '8'::jsonb, '23'::jsonb, '\"exempt\"'::jsonb]))))",
@@ -567,6 +577,11 @@
         "definition": "CHECK ((mode = ANY (ARRAY['live'::text, 'test'::text])))",
         "name": "orders_mode_check",
         "table": "orders"
+      },
+      {
+        "definition": "CHECK ((mode = ANY (ARRAY['live'::text, 'test'::text])))",
+        "name": "organization_stripe_endpoints_mode_check",
+        "table": "organization_stripe_endpoints"
       },
       {
         "definition": "CHECK ((mode = ANY (ARRAY['live'::text, 'test'::text])))",
@@ -1027,6 +1042,11 @@
         "definition": "FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE",
         "name": "organization_secrets_organization_id_fkey",
         "table": "organization_secrets"
+      },
+      {
+        "definition": "FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE",
+        "name": "organization_stripe_endpoints_organization_id_fkey",
+        "table": "organization_stripe_endpoints"
       },
       {
         "definition": "FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE RESTRICT",
@@ -1944,6 +1964,26 @@
         "table": "order_refund_jobs"
       },
       {
+        "definition": "FOREIGN KEY (tenant_id, owner_contact_id) REFERENCES marketing_contacts(tenant_id, id)",
+        "name": "campaign_sends_tenant_owner_contact_fk",
+        "table": "campaign_sends"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, owner_contact_id) REFERENCES marketing_contacts(tenant_id, id)",
+        "name": "email_outbox_tenant_owner_contact_fk",
+        "table": "email_outbox"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, owner_member_id) REFERENCES members(tenant_id, id)",
+        "name": "campaign_sends_tenant_owner_member_fk",
+        "table": "campaign_sends"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, owner_member_id) REFERENCES members(tenant_id, id)",
+        "name": "email_outbox_tenant_owner_member_fk",
+        "table": "email_outbox"
+      },
+      {
         "definition": "FOREIGN KEY (tenant_id, product_id) REFERENCES products(tenant_id, id) ON DELETE CASCADE",
         "name": "coupon_checkout_sessions_tenant_product_fk",
         "table": "coupon_checkout_sessions"
@@ -2569,6 +2609,11 @@
         "table": "meta_capi_outbox"
       },
       {
+        "definition": "PRIMARY KEY (organization_id, mode)",
+        "name": "organization_stripe_endpoints_organization_id_mode_pk",
+        "table": "organization_stripe_endpoints"
+      },
+      {
         "definition": "PRIMARY KEY (provider, customer_id)",
         "name": "provider_customer_owners_pkey",
         "table": "provider_customer_owners"
@@ -3033,6 +3078,16 @@
         "table": "campaign_sends"
       },
       {
+        "definition": "CREATE INDEX campaign_sends_tenant_owner_contact_created_id_idx ON campaign_sends USING btree (tenant_id, owner_contact_id, created_at, id) WHERE (owner_contact_id IS NOT NULL)",
+        "name": "campaign_sends_tenant_owner_contact_created_id_idx",
+        "table": "campaign_sends"
+      },
+      {
+        "definition": "CREATE INDEX campaign_sends_tenant_owner_member_created_id_idx ON campaign_sends USING btree (tenant_id, owner_member_id, created_at, id) WHERE (owner_member_id IS NOT NULL)",
+        "name": "campaign_sends_tenant_owner_member_created_id_idx",
+        "table": "campaign_sends"
+      },
+      {
         "definition": "CREATE INDEX campaign_sends_tenant_run_created_id_idx ON campaign_sends USING btree (tenant_id, run_id, created_at, id)",
         "name": "campaign_sends_tenant_run_created_id_idx",
         "table": "campaign_sends"
@@ -3260,6 +3315,16 @@
       {
         "definition": "CREATE INDEX email_outbox_tenant_normalized_to_created_id_idx ON email_outbox USING btree (tenant_id, lower(btrim(\"to\")), created_at, id)",
         "name": "email_outbox_tenant_normalized_to_created_id_idx",
+        "table": "email_outbox"
+      },
+      {
+        "definition": "CREATE INDEX email_outbox_tenant_owner_contact_created_id_idx ON email_outbox USING btree (tenant_id, owner_contact_id, created_at, id) WHERE (owner_contact_id IS NOT NULL)",
+        "name": "email_outbox_tenant_owner_contact_created_id_idx",
+        "table": "email_outbox"
+      },
+      {
+        "definition": "CREATE INDEX email_outbox_tenant_owner_member_created_id_idx ON email_outbox USING btree (tenant_id, owner_member_id, created_at, id) WHERE (owner_member_id IS NOT NULL)",
+        "name": "email_outbox_tenant_owner_member_created_id_idx",
         "table": "email_outbox"
       },
       {
@@ -5600,6 +5665,14 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "external_refund_fulfilment_event_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "fulfilment_status",
             "notNull": false,
             "type": "text"
@@ -7265,6 +7338,14 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "packing_choice_offered",
+            "notNull": false,
+            "type": "boolean"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "payment_intent_id",
             "notNull": true,
             "type": "text"
@@ -8108,9 +8189,41 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "owner_contact_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "owner_member_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "owner_recorded_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "payload",
             "notNull": true,
             "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "redacted_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
           },
           {
             "default": null,
@@ -11300,6 +11413,14 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "cover_url",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "created_at",
             "notNull": true,
             "type": "timestamp with time zone"
@@ -11407,6 +11528,22 @@
             "name": "valid_to",
             "notNull": false,
             "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "variant_group",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "variant_label",
+            "notNull": false,
+            "type": "text"
           }
         ],
         "name": "sales_links"
@@ -13029,6 +13166,115 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "api_version",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "auth_tag",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "ciphertext",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "endpoint_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "iv",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "mode",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "organization_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "previous_auth_tag",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "previous_ciphertext",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "previous_expires_at",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "previous_iv",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "updated_at",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "updated_by_user_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "organization_stripe_endpoints"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "applied_resource_id",
             "notNull": false,
             "type": "text"
@@ -14144,6 +14390,38 @@
             "name": "member_id",
             "notNull": false,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "owner_contact_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "owner_member_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "owner_recorded_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "redacted_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
           },
           {
             "default": null,

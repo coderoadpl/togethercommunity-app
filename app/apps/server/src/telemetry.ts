@@ -1,4 +1,4 @@
-import { context, propagation, SpanStatusCode, trace, type Span } from '@opentelemetry/api';
+import { context, propagation, SpanStatusCode, trace, type Exception, type Span } from '@opentelemetry/api';
 import {
   ATTR_HTTP_ROUTE,
   ATTR_HTTP_REQUEST_METHOD,
@@ -9,6 +9,7 @@ import { matchedRoutes } from 'hono/route';
 
 import type { AppError, Identity, ImpersonationPrincipal } from '#core/domain/index.js';
 import type { ShopKeyAttribution } from '#core/server/index.js';
+import { safeLogMessage } from '#core/server/log-safety.js';
 
 export type ApiKeyAttribution = (ShopKeyAttribution | { match: 'switch_off' | 'mixed_credentials' }) & { tenantId?: string };
 
@@ -33,14 +34,62 @@ export const recordAppError = (error: AppError): void => {
   const span = trace.getActiveSpan();
   if (!span) return;
   span.setAttribute('app.error.code', error.code);
-  span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
+  span.setStatus({ code: SpanStatusCode.ERROR, message: safeLogMessage(error.message) });
+};
+
+const FALLBACK_EXCEPTION_TYPE = 'Error';
+
+const withoutQueryParams = (text: string): string | undefined =>
+  safeLogMessage(text) === text ? text : undefined;
+
+const isExceptionCode = (value: unknown): value is string | number =>
+  (typeof value === 'string' || typeof value === 'number') && Boolean(value);
+
+/** Same priority as the tracing SDK: a non-empty code wins over the name. */
+const exceptionType = (error: Error): unknown => {
+  const code: unknown = 'code' in error ? error.code : undefined;
+  return isExceptionCode(code) ? String(code) : error.name;
+};
+
+const traceSafeType = (error: Error): string => {
+  const type = exceptionType(error);
+  if (typeof type !== 'string' || type === '') return FALLBACK_EXCEPTION_TYPE;
+  return withoutQueryParams(type) ?? FALLBACK_EXCEPTION_TYPE;
+};
+
+const traceSafeStack = (stack: unknown, message: string | undefined, safeMessage: string | undefined): string | undefined => {
+  if (typeof stack !== 'string') return undefined;
+  if (message === undefined || safeMessage === undefined || safeMessage === message) return withoutQueryParams(stack);
+  return stack.includes(message) ? withoutQueryParams(stack.split(message).join(safeMessage)) : undefined;
+};
+
+const readTraceSafeException = (thrown: unknown): Exception => {
+  const error = thrown instanceof Error ? thrown : new Error(String(thrown));
+  const rawMessage: unknown = error.message;
+  const message = typeof rawMessage === 'string' ? rawMessage : undefined;
+  const safeMessage = message === undefined ? undefined : safeLogMessage(message);
+  const stack = traceSafeStack(error.stack, message, safeMessage);
+  return {
+    name: traceSafeType(error),
+    ...(safeMessage ? { message: safeMessage } : {}),
+    ...(stack ? { stack } : {}),
+  };
+};
+
+/** A failure while reading the thrown value must not replace the answer the error handler is building. */
+const traceSafeException = (thrown: unknown): Exception => {
+  try {
+    return readTraceSafeException(thrown);
+  } catch {
+    return { name: FALLBACK_EXCEPTION_TYPE };
+  }
 };
 
 /** Attach an unhandled exception to the active request span. */
 export const recordException = (error: unknown): void => {
   const span = trace.getActiveSpan();
   if (!span) return;
-  span.recordException(error instanceof Error ? error : new Error(String(error)));
+  span.recordException(traceSafeException(error));
   span.setStatus({ code: SpanStatusCode.ERROR });
 };
 

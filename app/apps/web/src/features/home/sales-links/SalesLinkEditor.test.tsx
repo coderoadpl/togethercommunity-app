@@ -51,6 +51,31 @@ it('submits an entered cancel return address', async () => {
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ cancelReturnUrl }));
 });
 
+it('round-trips unchanged variant metadata and accepts a platform cover path', async () => {
+  const save = vi.fn();
+  const { variantGroup, variantLabel } = sampleSalesLink;
+  const coverUrl = '/api/public/assets/product-cover/bundle.png';
+  renderWithProviders(<SalesLinkEditor salesLink={{ ...sampleSalesLink, coverUrl }} products={sampleBundleProducts} onSave={save} onCancel={() => undefined} />);
+  expect(screen.getByRole('textbox', { name: en.salesLinks.variantGroup })).toHaveValue(variantGroup);
+  expect(screen.getByRole('textbox', { name: en.salesLinks.variantLabel })).toHaveValue(variantLabel);
+  expect(screen.getByRole('textbox', { name: en.salesLinks.coverUrl })).toHaveValue(coverUrl);
+  await userEvent.click(screen.getByRole('button', { name: en.salesLinks.save }));
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ variantGroup, variantLabel, coverUrl }));
+});
+
+it('requires a complete variant pair and clears the saved fields when emptied', async () => {
+  const save = vi.fn();
+  renderWithProviders(<SalesLinkEditor salesLink={sampleSalesLink} products={sampleBundleProducts} onSave={save} onCancel={() => undefined} />);
+  await userEvent.clear(screen.getByRole('textbox', { name: en.salesLinks.variantGroup }));
+  await userEvent.click(screen.getByRole('button', { name: en.salesLinks.save }));
+  expect(save).not.toHaveBeenCalled();
+  expect(screen.getByRole('alert')).toHaveTextContent(en.salesLinks.invalid);
+  await userEvent.clear(screen.getByRole('textbox', { name: en.salesLinks.variantLabel }));
+  await userEvent.clear(screen.getByRole('textbox', { name: en.salesLinks.coverUrl }));
+  await userEvent.click(screen.getByRole('button', { name: en.salesLinks.save }));
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ variantGroup: null, variantLabel: null, coverUrl: null }));
+});
+
 describe('workspace validity time', () => {
   it('converts winter and summer wall times independently of the browser timezone', () => {
     expect(parseValidityTime('2026-01-10T12:00', 'Europe/Warsaw')).toBe('2026-01-10T11:00:00.000Z');

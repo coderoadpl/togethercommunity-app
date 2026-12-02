@@ -694,7 +694,7 @@ invoices can be checked locally.
 - [cookie-es@3.1.1](https://github.com/unjs/cookie-es#readme) - MIT
 - [cookie@1.1.1](https://github.com/jshttp/cookie#readme) - MIT
 - [cosmiconfig@7.1.0](https://github.com/davidtheclark/cosmiconfig#readme) - MIT
-- [cross-spawn@7.0.6](https://github.com/moxystudio/node-cross-spawn) - MIT
+- [cross-spawn@7.1.2](https://github.com/moxystudio/node-cross-spawn) - MIT
 - [css-tree@3.2.1](https://github.com/csstree/csstree#readme) - MIT
 - [css.escape@1.5.1](https://mths.be/cssescape) - MIT
 - [csstype@3.2.3](https://github.com/frenic/csstype#readme) - MIT
@@ -1182,7 +1182,7 @@ invoices can be checked locally.
 - [wordwrap@1.0.0](https://github.com/substack/node-wordwrap#readme) - MIT
 - [wrap-ansi@6.2.0](https://github.com/chalk/wrap-ansi#readme) - MIT
 - [wrap-ansi@7.0.0](https://github.com/chalk/wrap-ansi#readme) - MIT
-- [ws@8.21.1](https://github.com/websockets/ws) - MIT
+- [ws@8.23.1](https://github.com/websockets/ws) - MIT
 - [wsl-utils@0.1.0](https://github.com/sindresorhus/wsl-utils#readme) - MIT
 - [xdg-app-paths@5.5.1](https://github.com/rivy/js.xdg-app-paths#readme) - MIT
 - [xdg-portable@7.3.0](https://github.com/rivy/js.xdg-portable#readme) - MIT

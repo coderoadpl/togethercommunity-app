@@ -1061,7 +1061,7 @@ describe('marketing e-mail use-case integration', () => {
     'correlates a transactional SNS $name',
     async (input) => {
     const deps = await setup();
-    await deps.outbox.enqueue({
+    await deps.outbox.enqueue({ owner: { memberId: null, contactId: null },
       id: 'outbox-transactional',
       tenantId: 'tenant-1',
       to: 'transactional@example.test',
@@ -1304,7 +1304,7 @@ describe('marketing e-mail use-case integration', () => {
 
     await runMarketingRetentionJobs(ctx, boundaries, { ...deps, idempotency });
 
-    expect(pending).toHaveBeenCalledWith('tenant-1', boundaries.pendingOlderThan, [definition.id]);
+    expect(pending).toHaveBeenCalledWith('tenant-1', boundaries.pendingOlderThan, [definition.id], NOW);
     expect(rendered).toHaveBeenCalledWith('tenant-1', boundaries.renderedBodiesOlderThan, NOW);
     expect(outbox).toHaveBeenCalledWith('tenant-1', boundaries.renderedBodiesOlderThan, NOW);
     expect(inbox).toHaveBeenCalledWith('tenant-1', boundaries.rawSnsInboxOlderThan);

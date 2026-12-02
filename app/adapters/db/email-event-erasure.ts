@@ -8,6 +8,8 @@ import type { EmailHmac } from '#core/server/index.js';
 
 import { createContentHash } from '../crypto/content-hash.js';
 import type { Db } from './client.js';
+import { campaignSendMayUseIndirectErasure, isOwnerlessSend, sendRedaction } from './email-send-ownership.js';
+import { marketingContactErasureProof } from './marketing-contact-erasure-proof.js';
 import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingContacts, marketingSnsInbox, members, suppressions } from './schema.js';
 
 export const lockEmailEventErasure = async (db: Db, tenantId: string): Promise<void> => {
@@ -84,7 +86,7 @@ const scrubStoredEmailInbox = async (
 export const scrubMemberEmailEvents = async (
   db: Db,
   tenantId: string,
-  input: { memberId: string; email: string; emailHmac: string },
+  input: { memberId: string; email: string; emailHmac: string; markedCampaignSends: { id: string; sesMessageId: string | null }[] },
   hmac: EmailHmac,
 ): Promise<void> => {
   const address = normalizeEmail(input.email);
@@ -96,14 +98,15 @@ export const scrubMemberEmailEvents = async (
   )));
   const outbox = await db.select({ id: emailOutbox.id, sesMessageId: emailOutbox.sesMessageId }).from(emailOutbox)
     .where(and(eq(emailOutbox.tenantId, tenantId), sql`lower(btrim(${emailOutbox.to})) = ${address}`));
-  const sendIds = new Set(sends.map((row) => row.id));
-  const messageIds = new Set([...sends, ...outbox].flatMap((row) => row.sesMessageId === null ? [] : [row.sesMessageId]));
+  const campaignLinks = [...sends, ...input.markedCampaignSends];
+  const sendIds = new Set(campaignLinks.map((row) => row.id));
+  const messageIds = new Set([...campaignLinks, ...outbox].flatMap((row) => row.sesMessageId === null ? [] : [row.sesMessageId]));
   await scrubStoredEmailInbox(db, tenantId, (event) => messageIds.has(event.messageId)
     || (event.campaignSendId !== undefined && sendIds.has(event.campaignSendId))
     || event.recipients.some((email) => normalizeEmail(email) === address), true, hmac);
   const rows = await db.select().from(emailEvents).where(and(eq(emailEvents.tenantId, tenantId), or(
-    and(eq(emailEvents.mailKind, 'marketing'), inArray(emailEvents.refId, [...sendIds])),
-    and(eq(emailEvents.mailKind, 'transactional'), inArray(emailEvents.refId, outbox.map((row) => row.id))),
+    and(eq(emailEvents.mailKind, 'marketing'), sql`${emailEvents.refId} = any(${sql.param([...sendIds])}::text[])`),
+    and(eq(emailEvents.mailKind, 'transactional'), sql`${emailEvents.refId} = any(${sql.param(outbox.map((row) => row.id))}::text[])`),
   )));
   for (const row of rows) await scrubStoredEmailEvent(db, tenantId, row, true);
 };
@@ -115,26 +118,29 @@ export const repairErasedEmailEvents = async (
   apply: boolean,
 ): Promise<{ matched: Partial<Record<EmailEventType, number>>; changed: Partial<Record<EmailEventType, number>>; unlinked: number; inbox: { matched: number; changed: number } }> => db.transaction(async (tx) => {
   await lockEmailEventErasure(tx, tenantId);
-  const erased = await tx.select({ id: members.id, email: members.email }).from(members)
+  const erased = await tx.select({ email: members.email }).from(members)
     .where(and(eq(members.tenantId, tenantId), isNotNull(members.deletedAt)));
   const imports = await tx.select({ emailHmac: erasedMemberImports.emailHmac }).from(erasedMemberImports)
     .where(eq(erasedMemberImports.tenantId, tenantId));
   const tombstones = await tx.select({ emailHmac: suppressions.emailHmac }).from(suppressions)
     .where(and(eq(suppressions.tenantId, tenantId), eq(suppressions.reason, 'erasure')));
-  const contacts = await tx.select({ id: marketingContacts.id, emailHmac: marketingContacts.emailHmac }).from(marketingContacts)
-    .where(and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.source, 'erasure')));
-  const addresses = new Set(erased.map((member) => normalizeEmail(member.email)));
-  const memberIds = new Set(erased.map((member) => member.id));
-  const contactIds = new Set(contacts.map((contact) => contact.id));
-  const hashes = new Set([...imports.map((row) => row.emailHmac), ...tombstones.map((row) => row.emailHmac), ...contacts.map((row) => row.emailHmac)]);
-  const erasedAddress = (email: string) => addresses.has(normalizeEmail(email)) || hashes.has(hmac.compute(tenantId, email));
-  const sends = await tx.select({ id: campaignSends.id, sesMessageId: campaignSends.sesMessageId, email: campaignSends.email, memberId: campaignSends.memberId, contactId: campaignSends.contactId })
-    .from(campaignSends).where(eq(campaignSends.tenantId, tenantId));
-  const outbox = await tx.select({ id: emailOutbox.id, sesMessageId: emailOutbox.sesMessageId, to: emailOutbox.to }).from(emailOutbox).where(eq(emailOutbox.tenantId, tenantId));
-  const erasedSends = new Set(sends.filter((send) => erasedAddress(send.email)
-    || (send.memberId !== null && memberIds.has(send.memberId))
-    || (send.contactId !== null && contactIds.has(send.contactId))).map((send) => send.id));
-  const erasedOutbox = new Set(outbox.filter((row) => erasedAddress(row.to)).map((row) => row.id));
+  const contacts = await tx.select({ emailHmac: marketingContacts.emailHmac }).from(marketingContacts)
+    .where(and(eq(marketingContacts.tenantId, tenantId), marketingContactErasureProof(tx, true)));
+  const addressHashes = new Set([...imports, ...tombstones, ...contacts].map((row) => row.emailHmac));
+  const erasedAddresses = new Set(erased.map((member) => normalizeEmail(member.email)));
+  const erasedReceiptAddress = (email: string) => erasedAddresses.has(normalizeEmail(email)) || addressHashes.has(hmac.compute(tenantId, email));
+  const sends = await tx.select({
+    id: campaignSends.id, sesMessageId: campaignSends.sesMessageId, recipient: campaignSends.email,
+    redacted: sendRedaction(tx, campaignSends), addressErasureEligible: campaignSendMayUseIndirectErasure(tx),
+  }).from(campaignSends).where(eq(campaignSends.tenantId, tenantId));
+  const outbox = await tx.select({
+    id: emailOutbox.id, sesMessageId: emailOutbox.sesMessageId, recipient: emailOutbox.to,
+    redacted: sendRedaction(tx, emailOutbox), addressErasureEligible: isOwnerlessSend(emailOutbox),
+  }).from(emailOutbox).where(eq(emailOutbox.tenantId, tenantId));
+  const masked = (row: { redacted: boolean; addressErasureEligible: boolean; recipient: string }) => row.redacted
+    || (row.addressErasureEligible && addressHashes.has(hmac.compute(tenantId, row.recipient)));
+  const erasedSends = new Set(sends.filter(masked).map((row) => row.id));
+  const erasedOutbox = new Set(outbox.filter(masked).map((row) => row.id));
   const knownSends = new Set(sends.map((send) => send.id));
   const knownOutbox = new Set(outbox.map((row) => row.id));
   const matched: Partial<Record<EmailEventType, number>> = {};
@@ -154,10 +160,12 @@ export const repairErasedEmailEvents = async (
     }
     cursor = rows.at(-1)?.id;
   }
-  const messageIds = new Set([...sends.filter((row) => erasedSends.has(row.id)), ...outbox.filter((row) => erasedOutbox.has(row.id))]
-    .flatMap((row) => row.sesMessageId === null ? [] : [row.sesMessageId]));
+  const receiptSends = sends.filter((row) => erasedSends.has(row.id) || erasedReceiptAddress(row.recipient));
+  const receiptOutbox = outbox.filter((row) => erasedOutbox.has(row.id) || erasedReceiptAddress(row.recipient));
+  const receiptSendIds = new Set(receiptSends.map((row) => row.id));
+  const messageIds = new Set([...receiptSends, ...receiptOutbox].flatMap((row) => row.sesMessageId === null ? [] : [row.sesMessageId]));
   const inbox = await scrubStoredEmailInbox(tx, tenantId, (event) => messageIds.has(event.messageId)
-    || (event.campaignSendId !== undefined && erasedSends.has(event.campaignSendId))
-    || event.recipients.some(erasedAddress), apply, hmac);
+    || (event.campaignSendId !== undefined && receiptSendIds.has(event.campaignSendId))
+    || event.recipients.some(erasedReceiptAddress), apply, hmac);
   return { matched, changed, unlinked, inbox };
 });

@@ -1,13 +1,14 @@
 # Observability
 
-Production is watched by three independent layers. Each one answers a different
-question and none of them depends on the other two.
+Production is watched by four independent layers. Each one answers a different
+question and none of them depends on the others.
 
 | Layer | Surface | Question |
 | --- | --- | --- |
 | Liveness and readiness | `/api/health/live`, `/api/health/ready`, `/api/health` | Does the process answer and is its schema current? |
 | Deep health | `/api/health/deep` | Does every tenant still parse, load and sign? |
 | Post-deploy smoke | `.github/workflows/prod-smoke.yml` | Can a real member sign in and play a lesson on the deployed commit? |
+| Main watchdog | `.github/workflows/main-watchdog.yml` | Did the head of `main` start its CI run and reach production? |
 
 ## Alerting doctrine
 
@@ -15,7 +16,8 @@ An SMS wakes a person up. A monitor that pages for something the owner cannot
 act on — a check that has never worked here, a failure already known and being
 worked on — teaches the owner to ignore the channel, and the next real outage
 arrives on a phone nobody reads. So paging is governed by one rule set, applied
-identically by `prod-health.yml`, `prod-smoke.yml` and `staging-smoke.yml`:
+identically by `prod-health.yml`, `prod-smoke.yml`, `staging-smoke.yml` and
+`main-watchdog.yml`:
 
 1. **Observe-only until green.** Every monitor that can page starts silent on an
    environment it has never been green on. It writes its verdict to the job
@@ -42,8 +44,8 @@ and silence would be the wrong default for a monitor that stopped working.
 
 `.github/actions/alert-gate` is the single place that decides. Each monitor hands
 it the failing set and the full inventory of checks the run measured; the action
-reads the workflow's previous completed run through the Actions API, restores the
-state the previous run recorded, and outputs `should_page`, `recovered`,
+reads the workflow's previous completed run through the Actions API, tries to
+restore the last recorded state, and outputs `should_page`, `recovered`,
 `observe_only`, `pageable` and `reason`. The SMS steps are gated on those outputs
 and on nothing else.
 
@@ -51,19 +53,46 @@ State travels between runs as one workflow artifact per monitor and environment,
 `alert-gate-<workflow>-<environment>`, holding whether the monitor has ever been
 green, whether a page is still outstanding, the failing set that was last paged
 for, and the names cleared to page (every check that has been green here at least
-once). The artifact is overwritten on every run and kept for the repository's
-artifact retention; if it expires or is deleted, the monitor falls back to
-observe-only until its next green run, which is the safe direction.
+once). The artifact is overwritten by every run that records state and kept for
+the repository's artifact retention period.
 
-Only a run that reached the gate records state, so a run that was skipped or died
-before its checks leaves the recorded failing set untouched — an intervening
-skipped run cannot turn a still-unchanged failure back into a page.
+If the artifact list answers and its newest entries hold no unexpired state, the
+gate starts in observe-only. If it reads the recorded state, it uses it and records the next
+state. The gate checks the downloaded archive against the digest GitHub reports
+for the artifact and holds if they differ or it cannot compute the digest. If
+GitHub reports no usable digest, the gate skips the comparison.
+
+The gate treats the recorded state as damaged only if the archive cannot be
+unpacked because it is malformed, truncated or uses an unsupported format, or
+if `state.json` is missing or does not contain a JSON object. It warns, replaces
+the damaged state and starts in observe-only. Any other failure to unpack the
+archive, such as a full disk, makes the gate hold. The gate also holds when the
+list call or download fails, or when reading the extracted file fails for a
+reason other than a missing file. On hold, it warns in the log and summary and
+sends no SMS. If every read fails (for example, the token cannot list artifacts),
+every run stays on hold and warns.
+
+A hold records nothing. A green result seen only during a hold does not arm the
+monitor or clear a check to page. If an armed monitor still has pageable failures
+on the first run that can read the state again, it pages if that failing set
+changed from the recorded set, not from the held run.
+
+A hold preserves the recorded state for as long as the artifact is retained. If
+the hold outlasts the repository's artifact retention period, it does not end by
+itself. The gate starts again in observe-only on the first run whose list call
+succeeds and finds no unexpired state. Any outstanding page gets no `RECOVERED`
+SMS. An expired, deleted or damaged artifact has always had this effect. It is a
+limit of storing the state in an artifact, not a change to the alerting doctrine.
+
+A run that was skipped or died before its checks also leaves the recorded failing
+set untouched — an intervening skipped run cannot turn a still-unchanged failure
+back into a page.
 
 The decision itself is `app/scripts/alert-gate.ts` — a pure function with no
 dependencies, run by the composite action under Node's own type stripping and
 unit-tested in `app/scripts/alert-gate.test.ts`. The workflow wiring is asserted
 in `app/config-regression/alert-gate-action.test.ts`, which fails when any SMS
-step in the three monitors is conditioned on anything other than the gate.
+step in the monitors is conditioned on anything other than the gate.
 
 Because the state starts empty, the first run of each monitor after this doctrine
 landed is observe-only, and the monitor arms itself on its next green run.
@@ -274,9 +303,9 @@ Settings → Secrets and variables → Actions → repository secrets:
 
 | Secret | Used by | Purpose |
 | --- | --- | --- |
-| `ALERT_AWS_ACCESS_KEY_ID` | prod-health, prod-smoke | IAM user allowed to `sns:Publish` only. |
-| `ALERT_AWS_SECRET_ACCESS_KEY` | prod-health, prod-smoke | Its secret key. |
-| `ALERT_SMS_PHONE` | prod-health, prod-smoke | On-call number in E.164 form. |
+| `ALERT_AWS_ACCESS_KEY_ID` | prod-health, prod-smoke, main-watchdog | IAM user allowed to `sns:Publish` only. |
+| `ALERT_AWS_SECRET_ACCESS_KEY` | prod-health, prod-smoke, main-watchdog | Its secret key. |
+| `ALERT_SMS_PHONE` | prod-health, prod-smoke, main-watchdog | On-call number in E.164 form. |
 | `SMOKE_MEMBER_EMAIL` | prod-smoke | Optional override; defaults to `kontakt+smoke-member@togethercommunity.app`. Absent (with no default) → member checks skipped. |
 | `SMOKE_MEMBER_PASSWORD` | prod-smoke | Password the smoke member is seeded with **and** signed in with. Must equal the deployment's `SMOKE_MEMBER_PASSWORD` environment variable. Set exactly one of the pair and the smoke fails. |
 | `OPERATOR_SECRET_PRODUCTION` | prod-smoke | Operator secret for `POST /api/internal/reseed-acme`; must equal the production deployment's `OPERATOR_SECRET`. Falls back to the deprecated `PROD_OPERATOR_SECRET` repository secret. Absent → the reseed step prints a notice and is skipped. Sent only to the tenant host, so a dispatch against another host skips the reseed instead of leaking the secret to it. |
@@ -295,8 +324,9 @@ synthetic demo tenant instead of the deployment that matters.
 
 | Variable | Used by | Fallback when unset |
 | --- | --- | --- |
-| `SMOKE_TENANT` | prod-health, prod-smoke | `acme` — the tenant slug the production smoke variables build their default host from. |
-| `PROD_HEALTH_HOST` | prod-health | `<SMOKE_TENANT>.togethercommunity.app` — the host `/api/health` and `/api/health/deep` are probed on. |
+| `SMOKE_TENANT` | prod-health, prod-smoke, main-watchdog | `acme` — the tenant slug the production smoke variables build their default host from. |
+| `PROD_HEALTH_HOST` | prod-health, main-watchdog | `<SMOKE_TENANT>.togethercommunity.app` — the host `/api/health` and `/api/health/deep` are probed on. |
+| `MAIN_WATCHDOG_ACKNOWLEDGED_SHA` | main-watchdog | Empty — nothing is acknowledged. The owner sets it to the full commit at the head of `main` when that commit can get no `ci` push run (see [Main watchdog](#main-watchdog)). |
 | `PROD_BASE_URL` | prod-smoke | `https://<SMOKE_TENANT>.togethercommunity.app` — the deployment smoked on `deployment` events and on a dispatch that leaves `base_url` empty. |
 | `STAGING_HOST` | staging-links | `acme.staging.togethercommunity.app` — the seeded tenant host published as the deployment's environment URL and pinned on the promotion pull request. |
 | `VERCEL_DEPLOYMENTS_URL` | staging-links | `https://vercel.com/dashboard` — the deployments list linked from the same places. |
@@ -304,6 +334,70 @@ synthetic demo tenant instead of the deployment that matters.
 Pointing `SMOKE_TENANT` at another tenant also skips the reseed with a notice:
 the route rebuilds `tenant-acme` only, and wiping it would serve no run that
 checks something else.
+
+## Main watchdog
+
+`.github/workflows/main-watchdog.yml` catches a merge into `main` that GitHub
+records without delivering its push event: no workflow starts, so `ci` never
+creates the release tag, and the hosting provider builds nothing while
+production keeps serving the previous release. It runs every ten minutes (at
+minutes 7, 17, … 57) and on `workflow_dispatch`, on plain Node without an
+install (`app/scripts/main-watchdog.ts`). The job is conditioned on `main`, so a
+manual run from another ref that carries this workflow unchanged does nothing.
+The condition is read from the dispatched ref's own copy of the workflow, so it
+is a guard against accidents, not against a ref that edits it.
+
+Its check inventory is one check, `main-delivery`, with two parts that appear
+only in the reason text:
+
+| Part | Judged from | Passes when |
+| --- | --- | --- |
+| ci run | 10 minutes after the commit time | A `ci` run with event `push` on `main` exists for the head commit, in any status (a red run belongs to CI; a missing one means no release tag), or the owner acknowledged the head commit (below). |
+| deployment | 30 minutes after the commit time | `/api/health` on `PROD_HEALTH_HOST` reports the head commit as its `sha`. |
+
+The health endpoint's commit is the only deployment evidence. The `Production`
+deployment records for the head are read as one list only to say in the reason
+how many exist; a record never passes the part. Every `main` commit is built
+(`app/vercel.json` has no ignored-build command), so no commit is exempt. The
+30 minutes cover the build's own wait of up to 20 minutes for a parallel build
+(`app/scripts/vercel-build-policy.ts`) plus the build itself; with the
+ten-minute schedule a missing deployment is reported 30 to 40 minutes after the
+merge.
+
+Each run ends in one outcome:
+
+| Outcome | When | Alert gate and SMS | Run |
+| --- | --- | --- | --- |
+| `failing` | At least one part is past its grace and fails (`main-delivery`), or the run could not measure (`unreachable`): a GitHub API read failed (retried once after a short delay on a network error, a server error, a 429, or a 403 that carries `retry-after`, with a bounded wait) or its answer could not be read (for example a commit date that does not parse), or the reads did not finish inside their two-minute deadline (a retry wait that would end past it is not started). | Yes | Red |
+| `green` | Both parts are past their grace and pass. | Yes | Green |
+| `pending` | No part fails and at least one is not measured: inside its grace, or the health read failed for a reason other than the two-minute deadline. | No | Green |
+
+Only `failing` and `green` reach the gate. Because the inventory is one check,
+a delivery incident is one stable failing set: it pages once, and fixing one
+part while the other still fails sends nothing; the `RECOVERED` SMS follows the
+first green run. A run that could not measure hands the gate `unreachable` with
+an empty inventory, the failure outside the inventory that the rule set above
+pages for as soon as the monitor is armed: a GitHub API outage that outlasts the
+retry sends one SMS, stays quiet while it repeats, and is closed by the
+`RECOVERED` SMS of the first green run. `unreachable` and `main-delivery` are
+different failing sets, so a run that cannot measure during an open delivery
+incident pages, and so does the next run that measures the incident again. A
+`pending` run neither arms nor recovers the monitor. The production host never
+appears in the reason, the outputs, the summary or the SMS.
+
+Nothing can produce a `ci` push run for an old head until the next push to
+`main`, so the owner can acknowledge one: the repository variable
+`MAIN_WATCHDOG_ACKNOWLEDGED_SHA` set to the full head commit makes the ci run
+part pass with the reason "acknowledged by the owner". It never affects the
+deployment part, and a value for any other commit changes nothing.
+
+The monitor pages through the alert gate as `main-watchdog.yml` on
+`production`. It starts observe-only, and the first green run arms it.
+Scheduled workflows run from the default branch, so the watchdog, and its
+manual dispatch, start working only once this workflow reaches `main` with a
+promotion; when that promotion is built and deployed normally, its first run
+after the grace periods arms the monitor. Recovery steps are in
+[promotion.md](promotion.md#recovery-the-merge-commit-is-on-main-but-nothing-ran).
 
 ## Staging smoke
 
@@ -317,20 +411,35 @@ gated on them stops running the moment that labelling changes. It runs
 `pnpm run smoke:staging` (`app/scripts/remote-smoke.ts --staging`) against
 `https://` + the `STAGING_HOST` variable (default
 `acme.staging.togethercommunity.app`) and always sends requests as the seeded
-`acme` tenant.
+`acme` tenant. A scheduled run always uses the workflow file on the default
+branch (`main`), so a change to this workflow governs scheduled runs only
+after it is promoted to `main`. A manual run uses the file on the ref it is
+dispatched from, so dispatch manual probes from `staging`.
 
 A push arrives before the deployment it will produce, so the job first waits for
-the host to serve the pushed commit: it polls `/api/health` with the bypass
-header every 20 seconds for up to 15 minutes until `data.sha` equals the
-expected commit. A host still serving the previous commit is a build in flight,
-not a regression, so those attempts only wait. When the 15 minutes pass without
-a match the job fails on `deployment-alias` with the commit it observed instead
-and sends no SMS — nothing about staging's health was measured. A dispatch with
-an empty `expected_sha`, and the scheduled run, smoke whatever the host serves.
+the host to serve the pushed commit. It makes up to 45 requests to `/api/health`
+with the bypass header, stopping when `data.sha` equals the expected commit.
+Each request can take up to 15 seconds, and the job pauses for 20 seconds after
+each unsuccessful attempt, including the last. A host still serving the previous
+commit is a build in flight, not a regression, so those attempts only wait. If
+none of the attempts matches, the job fails on `deployment-alias` and reports
+the commit it observed without running the smoke. Once the monitor and that
+check have both been green, a stale alias can page on a state change if
+`STAGING_SMS_ALERTS` is `true`. A scheduled run or a manual run with an empty
+`expected_sha` smokes whatever the host serves.
+
+All runs share one concurrency group, so only one measures staging at a time.
+A push to `staging` or a re-run of a push run cancels a smoke run in progress,
+while a scheduled or manual run waits without cancelling it. If a push run is
+still pending while its predecessor stops, queuing a scheduled or manual run
+cancels the pending push run. The promotion guard rejects the cancelled run,
+so re-run the push run. See [Promotion Guard](promotion.md#promotion-guard).
 
 Checks, in order:
 
-1. `health-attestation` — `/api/health` answers a parseable attestation.
+1. `health-attestation` — `/api/health` answers a parseable attestation. If an
+   expected commit was supplied, the attestation must report that commit when
+   the smoke measures the deployment, even if the alias matched earlier.
 2. `staging-environment` — the database is `up`, `environment` is `staging`, `production` is `false`, the schema is current.
 3. `database-fingerprint` — `databaseFingerprint` differs from `PRODUCTION_DATABASE_FINGERPRINT` **and** equals `STAGING_DATABASE_FINGERPRINT`.
 4. `health-deep` — `/api/health/deep` answers 200 with `ok: true`.
@@ -362,10 +471,15 @@ smoke prints `smoke:staging: unpinned=true` when the missing pin is its only
 failure, and the workflow turns that into a green run carrying the observed
 fingerprint as a `::notice::`, in the job summary and with the steps that pin it.
 The owner therefore pins it once from a passing run instead of reading it out of
-the database, and an unset variable — a configuration chore, not an incident —
-neither pages nor leaves the branch red. Once the variable is set every mismatch
-fails and pages. A fingerprint matching production pages either way, pin or no
-pin.
+the database. A missing pin alone sends no failure SMS. If an earlier incident
+is still open, the alert gate can send a recovery SMS when `STAGING_SMS_ALERTS`
+is `true`.
+
+Once the variable is set, any mismatch fails `database-fingerprint`. A
+fingerprint matching production fails the check even without a pin. For a
+mismatch to be included in a failure SMS, the monitor and check must be armed,
+the alert gate must detect a change in the pageable failing set, and
+`STAGING_SMS_ALERTS` must be `true`.
 
 ### Secrets after a database branch reset
 
@@ -421,30 +535,30 @@ Staging sits behind Vercel Deployment Protection, so every request carries
 `x-vercel-protection-bypass` with the automation bypass secret. The smoke reads
 JSON APIs only, so it never needs the `x-vercel-set-bypass-cookie` companion
 header that a browser session would. The secret is sent only to
-`STAGING_HOST_URL`: a dispatch naming another host stops before the smoke with a
-notice instead of leaking the header to it.
+`STAGING_HOST_URL`. A manual dispatch targeting another host skips the smoke
+with a notice. If any other event resolves to a different host, the run fails
+with an error saying the staging deployment could not be measured.
 
-When `VERCEL_AUTOMATION_BYPASS_SECRET` is absent the job prints a notice and
-stops before installing anything: protection would answer every probe with its
-own challenge, and failing on that would page the owner about a missing secret
-rather than about staging. No SMS is sent, and the alert gate records nothing,
-so a skipped run neither arms nor disarms the monitor. Any other failure goes
-through the gate and, when it may page, sends one SMS through
-`.github/actions/alert-sms` — the credentials `prod-smoke.yml` uses — carrying
-`Together STAGING smoke FAILED: <failing checks>`.
+A push, scheduled or manual run targeting the staging host fails before
+installing dependencies if `VERCEL_AUTOMATION_BYPASS_SECRET` is missing. The
+error names the secret and says the staging deployment could not be measured.
+No SMS is sent, and the alert gate records no state for that run. Failures
+reported by measured checks go through the gate and, when it may page, send one
+SMS through `.github/actions/alert-sms` using the same credentials as
+`prod-smoke.yml` and carrying `Together STAGING smoke FAILED: <failing checks>`.
 
-The skip lives in the workflow, not in the script: `pnpm run smoke:staging`
-sends the bypass header only when `VERCEL_AUTOMATION_BYPASS_SECRET` is set, so
-it can also probe a staging deployment that sits behind no deployment
-protection.
+The requirement lives in the workflow, not in the script:
+`pnpm run smoke:staging` sends the bypass header only when
+`VERCEL_AUTOMATION_BYPASS_SECRET` is set, so it can also probe a staging
+deployment without deployment protection.
 
 ### Repository secret and variables the owner must add
 
 | Name | Kind | Purpose |
 | --- | --- | --- |
-| `VERCEL_AUTOMATION_BYPASS_SECRET` | secret | Bypasses staging deployment protection. Absent → the whole smoke is skipped with a notice. Sent only to `STAGING_HOST_URL`, so a dispatch against another host skips the smoke instead of leaking the secret to it. |
+| `VERCEL_AUTOMATION_BYPASS_SECRET` | secret | Bypasses staging deployment protection. If absent, any run targeting `STAGING_HOST_URL` fails without measuring it. Only a manual dispatch may skip the smoke when the target is another host; no run sends the secret there. |
 | `PRODUCTION_DATABASE_FINGERPRINT` | variable | The fingerprint staging must **not** answer with. Unset → the workflow falls back to the recorded production value. |
-| `STAGING_DATABASE_FINGERPRINT` | variable | The fingerprint staging must answer with. Unset → the run passes green and prints the value to pin, without an SMS. |
+| `STAGING_DATABASE_FINGERPRINT` | variable | The fingerprint staging must answer with. If the missing pin is the only failure, the run passes and prints the value to pin. It sends no failure SMS but can send a recovery SMS for an open incident if `STAGING_SMS_ALERTS` is `true`. |
 | `STAGING_HOST` | variable | Host the smoke targets, without a scheme. Unset → `acme.staging.togethercommunity.app`. |
 | `OPERATOR_SECRET_STAGING` | secret | The staging deployment's `OPERATOR_SECRET`, used to sanitize secrets and read redacted auth-mail evidence. Falls back to the deprecated `STAGING_OPERATOR_SECRET` repository secret. Unset → the sanitize and the `auth-mail-serverless` check are skipped with a notice, the remaining checks still run. |
 

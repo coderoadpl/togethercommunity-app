@@ -580,6 +580,7 @@ export const orders = pgTable(
     metaCapiConsentWithdrawnAt: timestamp('meta_capi_consent_withdrawn_at', { withTimezone: true, mode: 'string' }),
     shipping: jsonb('shipping').$type<OrderShipping>(),
     fulfilmentStatus: text('fulfilment_status', { enum: ['to_pack', 'shipped'] }),
+    externalRefundFulfilmentEventId: text('external_refund_fulfilment_event_id'),
     shipment: jsonb('shipment').$type<OrderShipment>(),
     cancelReason: text('cancel_reason', { enum: ['out_of_stock'] }),
     verificationToken: text('verification_token').notNull().default(sql`replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')`),
@@ -2004,8 +2005,28 @@ export const emailOutbox = pgTable(
     deliveryOccurredAt: timestamp('delivery_occurred_at', { withTimezone: true, mode: 'string' }),
     sourceApp: text('source_app'),
     tenantTransportRequired: boolean('tenant_transport_required').notNull().default(false),
+    ownerMemberId: text('owner_member_id'),
+    ownerContactId: text('owner_contact_id'),
+    ownerRecordedAt: timestamp('owner_recorded_at', { withTimezone: true, mode: 'string' }),
+    redactedAt: timestamp('redacted_at', { withTimezone: true, mode: 'string' }),
   },
   (table) => [
+    foreignKey({
+      name: 'email_outbox_tenant_owner_member_fk',
+      columns: [table.tenantId, table.ownerMemberId],
+      foreignColumns: [members.tenantId, members.id],
+    }),
+    index('email_outbox_tenant_owner_member_created_id_idx')
+      .on(table.tenantId, table.ownerMemberId, table.createdAt, table.id)
+      .where(sql`${table.ownerMemberId} is not null`),
+    foreignKey({
+      name: 'email_outbox_tenant_owner_contact_fk',
+      columns: [table.tenantId, table.ownerContactId],
+      foreignColumns: [marketingContacts.tenantId, marketingContacts.id],
+    }),
+    index('email_outbox_tenant_owner_contact_created_id_idx')
+      .on(table.tenantId, table.ownerContactId, table.createdAt, table.id)
+      .where(sql`${table.ownerContactId} is not null`),
     index('email_outbox_dispatch_idx').on(table.status, table.nextAttemptAt),
     index('email_outbox_tenant_created_id_idx').on(table.tenantId, table.createdAt, table.id),
     index('email_outbox_buyer_order_timeline_idx')
@@ -2253,8 +2274,28 @@ export const campaignSends = pgTable(
     renderedBodyPurgedAt: timestamp('rendered_body_purged_at', { withTimezone: true, mode: 'string' }),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
     sentAt: timestamp('sent_at', { withTimezone: true, mode: 'string' }),
+    ownerMemberId: text('owner_member_id'),
+    ownerContactId: text('owner_contact_id'),
+    ownerRecordedAt: timestamp('owner_recorded_at', { withTimezone: true, mode: 'string' }),
+    redactedAt: timestamp('redacted_at', { withTimezone: true, mode: 'string' }),
   },
   (table) => [
+    foreignKey({
+      name: 'campaign_sends_tenant_owner_member_fk',
+      columns: [table.tenantId, table.ownerMemberId],
+      foreignColumns: [members.tenantId, members.id],
+    }),
+    index('campaign_sends_tenant_owner_member_created_id_idx')
+      .on(table.tenantId, table.ownerMemberId, table.createdAt, table.id)
+      .where(sql`${table.ownerMemberId} is not null`),
+    foreignKey({
+      name: 'campaign_sends_tenant_owner_contact_fk',
+      columns: [table.tenantId, table.ownerContactId],
+      foreignColumns: [marketingContacts.tenantId, marketingContacts.id],
+    }),
+    index('campaign_sends_tenant_owner_contact_created_id_idx')
+      .on(table.tenantId, table.ownerContactId, table.createdAt, table.id)
+      .where(sql`${table.ownerContactId} is not null`),
     foreignKey({ name: 'campaign_sends_tenant_contact_fk', columns: [table.tenantId, table.contactId], foreignColumns: [marketingContacts.tenantId, marketingContacts.id] }),
     foreignKey({ name: 'campaign_sends_tenant_snapshot_fk', columns: [table.tenantId, table.audienceSnapshotId], foreignColumns: [marketingCampaignAudienceSnapshots.tenantId, marketingCampaignAudienceSnapshots.id] }),
     index('campaign_sends_contact_journal_idx').on(table.tenantId, table.contactId, table.createdAt, table.id),

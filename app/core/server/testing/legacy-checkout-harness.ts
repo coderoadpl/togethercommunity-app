@@ -55,7 +55,7 @@ const legacyPrices: readonly ProductPrice[] = [
 const legacySalesLink: SalesLink = {
   id: 'link-1', tenantId: legacyTenant.id, slug: 'collection', title: 'Collection', heading: 'Collection', description: '',
   productIds: [legacyCourse.id, legacyPoster.id], active: true, listed: false, validFrom: null, validTo: null,
-  cancelReturnUrl: null, createdAt: '2026-11-01T09:00:00.000Z', updatedAt: '2026-11-01T09:00:00.000Z', revision: 1,
+  variantGroup: null, variantLabel: null, coverUrl: null, cancelReturnUrl: null, createdAt: '2026-11-01T09:00:00.000Z', updatedAt: '2026-11-01T09:00:00.000Z', revision: 1,
 };
 
 const legacySettings = tenantSettingsSchema.parse({
@@ -221,7 +221,7 @@ export const createLegacyCheckoutHarness = (options: {
     enqueue: async (message) => ok({ id: message.id }),
     claimBatch: async () => ok([]),
     markSent: async () => ok(undefined),
-    markFailed: async () => ok(undefined),
+    markFailed: async () => ok({ redacted: false }),
   };
   const processedPaymentEvents: StripeWebhookDeps['processedPaymentEvents'] = {
     claim: async (_tenantId, event, lease) => {

@@ -1261,6 +1261,41 @@
       "when": 1795579500000,
       "tag": "0179_purchase_smoke",
       "breakpoints": true
+    },
+    {
+      "idx": 180,
+      "version": "7",
+      "when": 1796058224495,
+      "tag": "0180_sales_link_variants",
+      "breakpoints": true
+    },
+    {
+      "idx": 181,
+      "version": "7",
+      "when": 1796058284495,
+      "tag": "0181_send_ownership",
+      "breakpoints": true
+    },
+    {
+      "idx": 182,
+      "version": "7",
+      "when": 1796058344495,
+      "tag": "0182_organization_stripe_endpoints",
+      "breakpoints": true
+    },
+    {
+      "idx": 183,
+      "version": "7",
+      "when": 1796202600000,
+      "tag": "0183_external_refund_fulfilment",
+      "breakpoints": true
+    },
+    {
+      "idx": 184,
+      "version": "7",
+      "when": 1796202600001,
+      "tag": "0184_staff_refund_packing_choice",
+      "breakpoints": true
     }
   ]
 }

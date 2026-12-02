@@ -112,6 +112,7 @@ export interface NotificationFanoutDrainResult {
 
 interface Recipient {
   userId: string;
+  memberId?: string | null;
   email: string | null;
   language: Language | null;
   courseId?: string | null;
@@ -190,7 +191,7 @@ const spaceRecipients =
     for (const access of accessRows) {
       const eligible = fanoutRecipient(access);
       if (eligible === null || (!eligible.isStaff && !fanoutCanAccessSpace(access, space))) continue;
-      candidates.push({ userId: access.userId, email: eligible.email, language: eligible.language });
+      candidates.push({ userId: access.userId, memberId: eligible.memberId, email: eligible.email, language: eligible.language });
     }
     return {
       recipients: await withoutAuthorBlockers(tenantId, authorUserId, candidates, deps),
@@ -294,12 +295,12 @@ const postPlan = async (
         const recipient = fanoutRecipient(access);
         if (recipient === null) continue;
         if (recipient.isStaff) {
-          candidates.push({ userId: access.userId, email: recipient.email, language: recipient.language });
+          candidates.push({ userId: access.userId, memberId: recipient.memberId, email: recipient.email, language: recipient.language });
           continue;
         }
         const reach = fanoutThreadReach(access, context);
         if (reach === null) continue;
-        candidates.push({ userId: access.userId, email: recipient.email, language: recipient.language, courseId: reach.courseId });
+        candidates.push({ userId: access.userId, memberId: recipient.memberId, email: recipient.email, language: recipient.language, courseId: reach.courseId });
       }
       return {
         recipients: await withoutAuthorBlockers(job.tenantId, post.authorUserId, candidates, deps),
@@ -472,6 +473,7 @@ const runFanout = async (
           : await resolved.courseContextUrl(courseId);
         for (const channel of deps.notificationChannels) {
           const delivered = await channel.deliver(notification, {
+            recipientMemberId: recipient?.memberId ?? null,
             recipientEmail: recipient?.email ?? null,
             tenantName: job.payload.tenantName,
             contextName: resolved.contextName,

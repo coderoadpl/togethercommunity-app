@@ -5,6 +5,8 @@ import type { RefundJobQueue } from '#core/server/index.js';
 
 import { orders } from './app-schema.js';
 import type { Db } from './client.js';
+import { lockEmailEventErasure } from './email-event-erasure.js';
+import { contactForMember } from './email-send-ownership.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
 import { createOrderRefundJobRepository, DUE_STATUSES, toJob } from './order-refund-jobs.js';
@@ -95,11 +97,12 @@ export const createRefundJobQueue = (db: Db): RefundJobQueue => ({
     }
     const { now, ...fields } = update;
     return db.transaction(async (tx) => {
+      if (buyerNotice !== undefined || staffAlerts.length !== 0) await lockEmailEventErasure(tx, tenantId);
       const [owner] = await tx.select({ orderId: orderStaffRefunds.orderId }).from(orderStaffRefunds)
         .where(and(eq(orderStaffRefunds.tenantId, tenantId), eq(orderStaffRefunds.id, jobId)));
       if (owner === undefined) return null;
       // A refund request locks the order before it saves its refund; the status trigger then locks the same order, so take it first.
-      await tx.select({ id: orders.id }).from(orders)
+      const [lockedOrder] = await tx.select({ memberId: orders.memberId }).from(orders)
         .where(and(eq(orders.tenantId, tenantId), eq(orders.id, owner.orderId)))
         .for('update');
       const [row] = await tx.update(orderStaffRefunds)
@@ -125,7 +128,9 @@ export const createRefundJobQueue = (db: Db): RefundJobQueue => ({
         .where(and(eq(orderStaffRefunds.tenantId, tenantId), eq(orderStaffRefunds.id, jobId), isNull(orderStaffRefunds.buyerNotifiedAt)))
         .returning();
       if (notified === undefined) return toStaffRefund(row);
-      const queued = await outbox.enqueue({ ...buyerNotice, onConflict: 'keep-existing' });
+      if (lockedOrder === undefined) throw new Error('Refund notice order was not found');
+      const contactId = await contactForMember(tx, tenantId, lockedOrder.memberId);
+      const queued = await outbox.enqueue({ ...buyerNotice, owner: { memberId: lockedOrder.memberId, contactId }, onConflict: 'keep-existing' });
       if (!queued.ok) throw new Error(`Refund notice ${buyerNotice.id} not queued: ${queued.error.message}`);
       return toStaffRefund(notified);
     });

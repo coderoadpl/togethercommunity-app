@@ -1,4 +1,4 @@
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -464,7 +464,7 @@ describe('marketing database repositories', () => {
     )).resolves.toEqual([]);
     const cutoff = consentEvidenceRetentionCutoff('1998-12-31T23:00:00.000Z');
     await expect(repository.listExpiredTenantIds(cutoff)).resolves.toEqual(['retention-a', 'retention-b']);
-    const purgeOptions = { batchSize: 1, deadlineMs: Date.now() + 60_000 };
+    const purgeOptions = { batchSize: 1, deadlineMs: Date.now() + 60_000, now: NOW };
     await expect(repository.purgeExpired('retention-a', cutoff, purgeOptions)).resolves.toBe(2);
     await expect(repository.purgeExpired('retention-a', cutoff, purgeOptions)).resolves.toBe(0);
     await expect(repository.listExpiredTenantIds(cutoff)).resolves.toEqual(['retention-b']);
@@ -502,6 +502,7 @@ describe('marketing database repositories', () => {
       tenantId,
       '1993-01-01T00:00:00.000Z',
       [consent.definitionId],
+      NOW,
     )).resolves.toBe(1);
     await expect(repository.findById(tenantId, consent.id)).resolves.toBeNull();
     await expect(db.select({ consentRowId: campaignSends.consentRowId }).from(campaignSends)
@@ -625,6 +626,25 @@ describe('marketing database repositories', () => {
     )).map((item) => item.type)).toEqual(['suppressed_written']);
   });
 
+  it('scrubs the suppression event when the address turns out erased under the lock', async () => {
+    const repository = createSuppressionRepository(db);
+    const block: Suppression = {
+      id: 'suppression-erased-a', tenantId: 'tenant-a', email: null, emailHmac: 'email-hmac-erased-a', reason: 'erasure',
+      sourceRef: null, meta: null, createdAt: NOW, liftedAt: null, liftedBy: null,
+    };
+    expect(await repository.record('tenant-a', block)).toBe(true);
+    expect(await repository.record('tenant-a', {
+      ...block, id: 'suppression-erased-b', email: 'erased-late@example.test', reason: 'hard_bounce',
+      sourceRef: 'transactional-erased-a', meta: { recipient: 'erased-late@example.test' },
+    }, emailEventSchema.parse({
+      id: 'suppression-erased-event-a', tenantId: 'tenant-a', mailKind: 'transactional', refId: 'transactional-erased-a',
+      type: 'suppressed_written', occurredAt: NOW, meta: { reason: 'hard_bounce' }, createdAt: NOW,
+    }))).toBe(true);
+    expect(await repository.findActive('tenant-a', block.emailHmac)).toMatchObject({ id: 'suppression-erased-b', email: null, meta: null });
+    expect((await createEmailEventRepository(db).listByRef('tenant-a', 'transactional', 'transactional-erased-a'))
+      .map(({ type, meta }) => ({ type, meta }))).toEqual([{ type: 'suppressed_written', meta: {} }]);
+  });
+
   it('orders same-timestamp email events by append order', async () => {
     const repository = createEmailEventRepository(db);
     const event = (id: string, type: 'queued' | 'claimed') => emailEventSchema.parse({
@@ -716,7 +736,7 @@ describe('marketing database repositories', () => {
         createdAt: NOW,
       }));
     }
-    const firstPage = await sends.listPage(tenantId, { campaignId: `campaign-${tenantId}`, limit: 1 });
+    const firstPage = await sends.listPage(tenantId, { campaignId: `campaign-${tenantId}`, limit: 1 }, { compute: (_, email) => email });
     expect(firstPage.nextCursor).not.toBeNull();
     expect(await sends.engagementStats(tenantId, [`campaign-${tenantId}`])).toEqual(new Map([[
       `campaign-${tenantId}`,
@@ -923,7 +943,7 @@ describe('marketing database repositories', () => {
       createdAt: '1998-07-22T03:00:30.000Z',
     }));
 
-    const repository = createEmailSendRepository(db);
+    const repository = createEmailSendRepository(db, { compute: (tenantId, email) => tenantId + ':' + email });
     const first = await repository.listPage(tenantId, { limit: 1 });
     expect(first.sends.map(({ kind, id }) => ({ kind, id }))).toEqual([
       { kind: 'transactional', id: 'transactional-send-view' },
@@ -1020,8 +1040,8 @@ describe('marketing database repositories', () => {
     expect(await repository.findById('tenant-b', document.id)).toBeNull();
   });
 
-  it('emits a typed member event when a marketing email is sent', async () => {
-    const tenantId = 'tenant-marketing-member-event';
+  it.each([false, true])('emits a typed member event when a marketing email is sent (redacted: %s)', async (redacted) => {
+    const tenantId = `tenant-marketing-member-event-${String(redacted)}`;
     await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Member event', createdAt: NOW });
     await db.insert(members).values({
       id: 'member-marketing-email',
@@ -1033,7 +1053,7 @@ describe('marketing database repositories', () => {
     await createConsentDefinitionRepository(db).create(tenantId, definition(tenantId), version(tenantId));
     await createCampaignRepository(db).create(tenantId, campaign(tenantId));
     const consent: MarketingConsent = {
-      id: 'consent-marketing-member-event',
+      id: `consent-${tenantId}`,
       tenantId,
       memberId: 'member-marketing-email',
       email: 'member-marketing@example.test',
@@ -1049,7 +1069,7 @@ describe('marketing database repositories', () => {
     };
     await createMarketingConsentRepository(db).record(tenantId, consent);
     const pending: CampaignSend = {
-      id: 'marketing-member-event',
+      id: `marketing-member-event-${String(redacted)}`,
       tenantId,
       campaignId: `campaign-${tenantId}`,
       source: 'broadcast',
@@ -1070,10 +1090,11 @@ describe('marketing database repositories', () => {
     };
     const sends = createCampaignSendRepository(db);
     await sends.claimRecipient(tenantId, pending);
+    if (redacted) await db.update(campaignSends).set({ redactedAt: NOW }).where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, pending.id)));
     await sends.update(tenantId, {
       ...pending,
       status: 'sent',
-      sesMessageId: 'ses-marketing-member-event',
+      sesMessageId: `ses-${tenantId}`,
       sentAt: NOW,
     });
 
@@ -1083,9 +1104,9 @@ describe('marketing database repositories', () => {
     )).toContainEqual(expect.objectContaining({
       type: 'email-sent',
       payload: {
-        sendId: 'marketing-member-event',
+        sendId: pending.id,
         mailKind: 'marketing',
-        subject: 'Campaign subject',
+        subject: redacted ? 'marketing-campaign' : 'Campaign subject',
         source: 'broadcast',
         transport: 'tenant-ses',
       },

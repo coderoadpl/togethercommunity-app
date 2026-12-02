@@ -694,7 +694,7 @@ invoices can be checked locally.
 - [cookie-es@3.1.1](https://github.com/unjs/cookie-es#readme) - MIT
 - [cookie@1.1.1](https://github.com/jshttp/cookie#readme) - MIT
 - [cosmiconfig@7.1.0](https://github.com/davidtheclark/cosmiconfig#readme) - MIT
-- [cross-spawn@7.0.6](https://github.com/moxystudio/node-cross-spawn) - MIT
+- [cross-spawn@7.1.2](https://github.com/moxystudio/node-cross-spawn) - MIT
 - [css-tree@3.2.1](https://github.com/csstree/csstree#readme) - MIT
 - [css.escape@1.5.1](https://mths.be/cssescape) - MIT
 - [csstype@3.2.3](https://github.com/frenic/csstype#readme) - MIT

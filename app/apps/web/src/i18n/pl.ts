@@ -777,6 +777,7 @@ export const pl: Messages = {
     columnAfter: 'Po zatwierdzeniu',
     columnRemoved: 'Teraz (do usunięcia)',
     newRecordCaption: 'Powstanie z takimi danymi:',
+    proposedRecordCaption: 'Proponowane dane:',
     imageNotShown: 'Nie udało się wyświetlić tego obrazka.',
     imageUnavailableInThisVersion: 'Ten obrazek nie jest dostępny w tej wersji aplikacji.',
     proposedImageAlt: 'Proponowany obrazek',
@@ -898,6 +899,7 @@ export const pl: Messages = {
     approveFieldCount: ({ count }) => format(plural(count, 'Zmieni się {count} pole.', 'Zmienią się {count} pola.', 'Zmieni się {count} pól.'), { count }),
     approveOtherFields: ({ count }) => format(plural(count, 'Zmieni się też {count} inne pole.', 'Zmienią się też {count} inne pola.', 'Zmieni się też {count} innych pól.'), { count }),
     approveGroupTitle: ({ count }) => plural(count, 'Zatwierdzić tę zmianę?', 'Zatwierdzić całą grupę?', 'Zatwierdzić całą grupę?'),
+    approveGroupCourseNameChanged: 'Nazwa kursu różni się od nazwy zapisanej w grupie. W obecnym stanie zatwierdzenie nie wprowadziłoby żadnej z tych zmian.',
     approveGroupBody: ({ count }) => format(plural(
       count,
       'Zmiana zostanie wprowadzona.',
@@ -982,6 +984,10 @@ export const pl: Messages = {
     accessRenamedCourse: ({ name, position }) => format('„{name}” (nowa nazwa z kroku {position})', { name, position }),
     accessListRefused:
       'Przy obecnym stanie sklepu lista po zatwierdzeniu nie przechodzi kontroli sklepu: czegoś z niej już nie ma albo któryś z jej kursów jest zarchiwizowany. Zatwierdzenie niczego by nie zmieniło, chyba że zmieni się to przed zatwierdzeniem.',
+    approveProposedAccess: ({ target, access }) => format('Proponowany dostęp przez produkt „{target}”: {access}.', { target, access }),
+    approveProposedAccessNothing: ({ target }) => format('Proponowany dostęp przez produkt „{target}”: bez kursów, modułów ani lekcji.', { target }),
+    approveProductCreateAccessRefused: ({ target }) => format('Dostęp wskazany przy tworzeniu produktu „{target}” nie przechodzi kontroli sklepu. W obecnym stanie zatwierdzenie nie utworzyłoby produktu ani nie przyznałoby dostępu.', { target }),
+    approveGroupProductCreateAccessRefused: ({ target }) => format('Dostęp wskazany przy tworzeniu produktu „{target}” nie przechodzi kontroli sklepu. W obecnym stanie zatwierdzenie nie wprowadziłoby żadnej ze zmian w grupie.', { target }),
     approveProductSetAccess: ({ target, access }) => format(
       'Po zatwierdzeniu produkt „{target}” będzie dawał dostęp do następujących treści: {access}. Każdemu, kto ma już dostęp do tego produktu, także obecnym kupującym, produkt od razu zacznie dawać dostęp do tego, co jest na liście, i przestanie dawać dostęp do tego, czego na niej nie ma; dostęp, który daje im coś innego, na przykład inny produkt, bezpłatna lekcja próbna lub rola w zespole, zostaje.',
       { target, access },
@@ -1049,6 +1055,10 @@ export const pl: Messages = {
     courseRenameSeen: 'Każdy, kto może otworzyć ten kurs, zobaczy nową nazwę.',
     courseRenamePublic: 'Ten kurs jest publiczny, więc jego strona publiczna pokaże nową nazwę.',
     courseRenameMaybePublic: 'Jeśli w chwili zatwierdzenia ten kurs będzie publiczny i nie będzie w archiwum, jego strona publiczna pokaże nową nazwę.',
+    courseRenameRecordedBefore: 'Zapisana poprzednia nazwa',
+    courseRenameProposed: 'Proponowana nazwa',
+    courseRenameNameChanged: ({ name }) => format('Kurs nazywa się teraz „{name}”, więc zatwierdzenie tej zmiany nazwy niczego nie zmieni.', { name }),
+    approveCourseRenameRecorded: ({ before, after }) => format('Zapisana poprzednia nazwa: „{before}”. Proponowana nazwa: „{after}”.', { before, after }),
     courseRenameReachChanged: 'Ten kurs ma teraz inną widoczność albo inny stan archiwum niż w chwili zgłoszenia tej zmiany, więc zatwierdzenie niczego nie zmieni.',
     approveCourseCreate: ({ name }) => format('Powstanie nowy kurs: „{name}”.', { name }),
     approveCourseRename: ({ before, after }) => format('Kurs „{before}” otrzyma nową nazwę: „{after}”.', { before, after }),

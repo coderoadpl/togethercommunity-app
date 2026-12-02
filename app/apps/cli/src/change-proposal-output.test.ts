@@ -172,6 +172,18 @@ describe('changeProposalCourseReviewLines', () => {
       .toBe('  if the course is public and not archived when this is approved, its public page shows the new name');
   });
 
+  it('keeps the recorded names and escapes the observed live name in a pending drift warning, not in history', () => {
+    const rename = {
+      operation: 'course.update', input: { id: 'course-1', name: 'B' }, effect: { name: { before: 'A', after: 'B' } },
+      targetCourse: { publiclyVisible: true, archived: false }, targetLabel: 'C\u202e',
+    };
+    expect(changeProposalCourseReviewLines({ ...rename, status: 'pending' })?.lines).toEqual([
+      'course name (recorded before -> proposed): "A" -> "B"',
+      String.raw`  the course is now named "C\u202e", so approving this rename changes nothing`,
+    ]);
+    expect(changeProposalCourseReviewLines({ ...rename, status: 'applied' })?.lines).toEqual(['course name (now -> after approval): "A" -> "B"']);
+  });
+
   it('claims no public page once the live course left the recorded reach, says approving changes nothing, also for an earlier rename of a group', () => {
     const changed = {
       operation: 'course.update', status: 'pending' as const, input: { id: 'course-1', name: 'B' },
@@ -179,11 +191,11 @@ describe('changeProposalCourseReviewLines', () => {
       targetCourse: { publiclyVisible: true, archived: true },
     };
     const lines = [
-      'course name (now -> after approval): "A" -> "B"',
+      'course name (recorded before -> proposed): "A" -> "B"',
       '  the course was made public or private, or archived or restored, after this was proposed, so approving it changes nothing',
     ];
     expect(changeProposalCourseReviewLines(changed)).toEqual({ lines, rest: {} });
     expect(changeProposalCourseReviewLines(changed, false)?.lines).toEqual(lines);
-    expect(changeProposalCourseReviewLines({ ...changed, status: 'stale' })?.lines).toEqual([lines[0]]);
+    expect(changeProposalCourseReviewLines({ ...changed, status: 'stale' })?.lines).toEqual(['course name (now -> after approval): "A" -> "B"']);
   });
 });

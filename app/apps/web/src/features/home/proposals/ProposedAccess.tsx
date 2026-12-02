@@ -137,9 +137,9 @@ export const AccessList = ({ items, labels, references }: { items: readonly Acce
     );
 };
 
-const AccessNotes = ({ change, labels, references }: { change: ChangeProposalAccessChange; labels: Labels; references: References }) => {
+export const AccessRefusedNotice = () => {
   const t = useTranslations().changeProposals;
-  return accessFacts(change, labels, references).refused ? <Alert severity="warning" data-testid="proposal-access-refused">{t.accessListRefused}</Alert> : null;
+  return <Alert severity="warning" data-testid="proposal-access-refused">{t.accessListRefused}</Alert>;
 };
 
 export const AccessChangeRow = ({
@@ -170,7 +170,7 @@ export const AccessChangeRow = ({
           { label: t.columnAfter, value: <AccessList items={change.after} labels={labels} references={references} /> },
         ]}
       />
-      {pending ? <AccessNotes change={change} labels={labels} references={references} /> : null}
+      {pending && accessFacts(change, labels, references).refused ? <AccessRefusedNotice /> : null}
     </Stack>
   );
 };
@@ -183,6 +183,7 @@ export const AccessApprovalText = ({
   newProduct,
   group,
   refused,
+  proposedOnly = false,
 }: {
   target: string;
   change: ChangeProposalAccessChange;
@@ -191,14 +192,15 @@ export const AccessApprovalText = ({
   newProduct: boolean;
   group: boolean;
   refused: boolean;
+  proposedOnly?: boolean;
 }) => {
   const t = useTranslations().changeProposals;
   const items = change.after;
   const unchanged = !newProduct && sameAccessItems(change.before, change.after);
-  const nothing = newProduct
+  const nothing = proposedOnly ? t.approveProposedAccessNothing : newProduct
     ? t.approveProductSetAccessNothingNewProduct
     : unchanged ? t.approveProductSetAccessUnchangedNothing : t.approveProductSetAccessNothing;
-  const grants = newProduct
+  const grants = proposedOnly ? t.approveProposedAccess : newProduct
     ? t.approveProductSetAccessNewProduct
     : unchanged ? t.approveProductSetAccessUnchanged : t.approveProductSetAccess;
   const applied = items.length === 0 ? <Isolated sentence={(slot) => nothing({ target: slot })} value={target} /> : (
@@ -217,7 +219,7 @@ export const AccessApprovalText = ({
       ]}
     />
   );
-  if (!refused) return applied;
+  if (!refused || proposedOnly) return applied;
   const warning = group ? t.approveGroupProductSetAccessRefused : t.approveProductSetAccessRefused;
   return <><Isolated sentence={(slot) => warning({ target: slot })} value={target} />{' '}{applied}</>;
 };

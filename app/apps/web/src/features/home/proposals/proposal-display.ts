@@ -296,7 +296,7 @@ const liveCourseRenames = (items: readonly GroupItemFacts[]): [string, RenamedCo
   return id === null || name === null || isChangeProposalReference(id) ? [] : [[id, { name, position: item.groupPosition ?? index + 1 }]];
 }).toSorted(([, left], [, right]) => left.position - right.position);
 
-export const groupReferences = (items: readonly GroupItemFacts[]): GroupReferences => ({
+export const groupReferences = (items: readonly GroupItemFacts[], courseNameDrift?: ReadonlyMap<string, string>): GroupReferences => ({
   items: new Map(items.map((item, index) => {
     const label = itemLabel(item);
     const renamed = item.operation === 'course.create' ? lastCourseName(items, item.id) : null;
@@ -307,7 +307,7 @@ export const groupReferences = (items: readonly GroupItemFacts[]): GroupReferenc
       finalLabel: renamed ?? label,
     }];
   })),
-  renamedCourses: new Map(liveCourseRenames(items)),
+  renamedCourses: new Map(liveCourseRenames(items).filter(([id]) => !courseNameDrift?.has(id))),
 });
 
 export type TargetDisplay =

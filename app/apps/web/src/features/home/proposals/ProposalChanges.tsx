@@ -27,7 +27,7 @@ import {
   type GroupReferences,
 } from './proposal-display.js';
 import { enumValueLabel, fieldLabel, Isolated, priceTerms } from './proposal-text.js';
-import { AccessChangeRow, AccessList } from './ProposedAccess.js';
+import { accessFacts, AccessChangeRow, AccessList, AccessRefusedNotice } from './ProposedAccess.js';
 import { CourseName, CourseRenameRows, courseSummaryOf } from './ProposedCourse.js';
 import { FileChangeRows } from './ProposedFiles.js';
 import { ContentAddress, ProposedImage } from './ProposedImage.js';
@@ -244,11 +244,11 @@ interface NewRecordEntry {
   value: ReactNode;
 }
 
-const NewRecord = ({ entries, note }: { entries: readonly NewRecordEntry[]; note?: string | null }) => {
+const NewRecord = ({ entries, note, proposed = false }: { entries: readonly NewRecordEntry[]; note?: string | null; proposed?: boolean }) => {
   const t = useTranslations().changeProposals;
   return (
     <Paper variant="outlined" sx={{ p: '1rem' }} data-testid="proposal-new-record">
-      <FinePrint component="p">{t.newRecordCaption}</FinePrint>
+      <FinePrint component="p">{proposed ? t.proposedRecordCaption : t.newRecordCaption}</FinePrint>
       <Box
         component="dl"
         sx={{
@@ -284,21 +284,23 @@ export const ProposalFieldRows = ({
   labelComponent = 'h3',
   pendingProposalId = null,
   audience = true,
+  liveNameChangedTo,
 }: {
-  proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'operation' | 'proposedFiles' | 'accessLabels' | 'targetCourse'>>;
+  proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'operation' | 'proposedFiles' | 'accessLabels' | 'targetCourse' | 'targetLabel'>>;
   targetKind?: ChangeProposalTargetKind;
   references?: GroupReferences;
   stockNow?: StockNow | undefined;
   labelComponent?: HeadingLevel;
   pendingProposalId?: string | null;
   audience?: boolean;
+  liveNameChangedTo?: string | null | undefined;
 }) => {
   const t = useTranslations().changeProposals;
   const { language } = useLanguage();
   const files = proposalFileChanges(proposal);
   const access = proposal.operation === undefined ? null : changeProposalAccessChange({ operation: proposal.operation, effect: proposal.effect });
   const sender = senderReviewOf(proposal);
-  const course = courseSummaryOf(proposal);
+  const course = courseSummaryOf(proposal, liveNameChangedTo);
   const creates = proposalCreatesRecord(proposal) || course?.operation === 'course.create';
   const grants = !creates || proposal.operation === undefined ? null : changeProposalCreatedProductAccess({ operation: proposal.operation, effect: proposal.effect });
   const rows = proposalRows(proposal, references, pendingProposalId)
@@ -321,7 +323,15 @@ export const ProposalFieldRows = ({
         value: <AccessList items={grants} labels={proposal.accessLabels} references={references} />,
       }]),
     ];
-    if (course?.operation !== 'course.create') return <NewRecord entries={entries} />;
+    if (course?.operation !== 'course.create') {
+      const refused = pendingProposalId !== null && grants !== null && accessFacts({ before: [], after: grants }, proposal.accessLabels, references).refused;
+      return (
+        <>
+          <NewRecord entries={entries} proposed={refused} />
+          {refused ? <AccessRefusedNotice /> : null}
+        </>
+      );
+    }
     return (
       <NewRecord
         entries={[{ field: 'name', label: t.fields.courseName, value: <CourseName name={course.name} /> }, ...entries]}

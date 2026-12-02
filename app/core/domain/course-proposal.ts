@@ -61,7 +61,7 @@ type ChangeProposalCoursePublicPage = 'shown' | 'unknown' | 'none' | 'changed';
 
 export type ChangeProposalCourseSummary =
   | { operation: 'course.create'; name: string; privateAndEmpty: boolean; reviewedFields: string[] }
-  | { operation: 'course.update'; nameBefore: string; nameAfter: string; publicPage: ChangeProposalCoursePublicPage; reviewedFields: string[] };
+  | { operation: 'course.update'; nameBefore: string; nameAfter: string; liveNameChangedTo: string | null; publicPage: ChangeProposalCoursePublicPage; reviewedFields: string[] };
 
 const unchangedFlagSchema = z.object({ before: z.boolean(), after: z.boolean() }).strict().refine((flag) => flag.before === flag.after);
 
@@ -95,9 +95,37 @@ const publicPageOf = (recorded: CourseReach | null, live: CourseReach | null, id
 const privateEmptyFields = (effect: ChangeProposalEffect): string[] | null =>
   privateEmptyCourseEffectSchema.safeParse(effect).success ? Object.keys(effect).filter((field) => Object.hasOwn(privateEmptyCourseEffectShape, field)) : null;
 
+type CourseRenameFacts = Pick<ChangeProposalOwnerView, 'operation' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetLabel'>>;
+
+const liveRenameId = (proposal: CourseRenameFacts): string | null => {
+  const id = proposal.input['id'];
+  return proposal.operation === 'course.update' && typeof id === 'string' && !isChangeProposalReference(id) ? id : null;
+};
+
+const changedLiveName = (proposal: CourseRenameFacts): string | null => {
+  const liveName = proposal.targetLabel ?? null;
+  if (liveName === null || liveRenameId(proposal) === null) return null;
+  const name = nameChangeSchema.safeParse(proposal.effect['name']);
+  return name.success && name.data.before !== liveName ? liveName : null;
+};
+
+export const changeProposalGroupCourseNameDrift = (items: readonly CourseRenameFacts[]): ReadonlyMap<string, string> => {
+  const seen = new Set<string>();
+  const drift = new Map<string, string>();
+  for (const item of items) {
+    const id = liveRenameId(item);
+    if (id === null || seen.has(id)) continue;
+    seen.add(id);
+    const name = changedLiveName(item);
+    if (name !== null) drift.set(id, name);
+  }
+  return drift;
+};
+
 // A course created earlier in the same group is private when this release renames it, so a rename of a reference shows no public page.
 export const changeProposalCourseSummary = (
-  proposal: Pick<ChangeProposalOwnerView, 'operation' | 'input' | 'effect' | 'targetCourse'>,
+  proposal: CourseRenameFacts & Pick<ChangeProposalOwnerView, 'targetCourse'>,
+  liveNameChangedTo = changedLiveName(proposal),
 ): ChangeProposalCourseSummary | null => {
   const review = changeProposalCourseReview(proposal);
   if (review === null) return null;
@@ -107,6 +135,7 @@ export const changeProposalCourseSummary = (
       operation: review.operation,
       nameBefore: review.nameBefore,
       nameAfter: review.nameAfter,
+      liveNameChangedTo,
       publicPage: publicPageOf(recorded, proposal.targetCourse ?? null, proposal.input['id']),
       reviewedFields: recorded === null ? ['name'] : ['name', ...REACH_FIELDS],
     };

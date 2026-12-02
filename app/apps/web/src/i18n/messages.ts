@@ -751,6 +751,7 @@ export interface Messages {
     columnAfter: string;
     columnRemoved: string;
     newRecordCaption: string;
+    proposedRecordCaption: string;
     imageNotShown: string;
     imageUnavailableInThisVersion: string;
     proposedImageAlt: string;
@@ -824,6 +825,7 @@ export interface Messages {
     approveFieldCount: (params: { count: number }) => string;
     approveOtherFields: (params: { count: number }) => string;
     approveGroupTitle: (params: { count: number }) => string;
+    approveGroupCourseNameChanged: string;
     approveGroupBody: (params: { count: number }) => string;
     approveImagesPublic: (params: { count: number }) => string;
     approveGroupImagesPublic: (params: { count: number }) => string;
@@ -854,6 +856,10 @@ export interface Messages {
     accessCreatedCourseUnnamed: (params: { position: number }) => string;
     accessRenamedCourse: (params: { name: string; position: number }) => string;
     accessListRefused: string;
+    approveProposedAccess: (params: { target: string; access: string }) => string;
+    approveProposedAccessNothing: (params: { target: string }) => string;
+    approveProductCreateAccessRefused: (params: { target: string }) => string;
+    approveGroupProductCreateAccessRefused: (params: { target: string }) => string;
     approveProductSetAccess: (params: { target: string; access: string }) => string;
     approveProductSetAccessNothing: (params: { target: string }) => string;
     approveProductSetAccessNewProduct: (params: { target: string; access: string }) => string;
@@ -882,6 +888,10 @@ export interface Messages {
     courseRenameSeen: string;
     courseRenamePublic: string;
     courseRenameMaybePublic: string;
+    courseRenameRecordedBefore: string;
+    courseRenameProposed: string;
+    courseRenameNameChanged: (params: { name: string }) => string;
+    approveCourseRenameRecorded: (params: { before: string; after: string }) => string;
     courseRenameReachChanged: string;
     approveCourseCreate: (params: { name: string }) => string;
     approveCourseRename: (params: { before: string; after: string }) => string;

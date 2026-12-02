@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { ChangeProposalEffect } from './change-proposal.js';
 import { changeProposalCreatedProductAccess } from './change-proposal-inputs.js';
-import { changeProposalCourseSummary, courseUpdateProposalInputSchema } from './course-proposal.js';
+import { changeProposalCourseSummary, changeProposalGroupCourseNameDrift, courseUpdateProposalInputSchema } from './course-proposal.js';
 
 const created: ChangeProposalEffect = {
   exists: { before: false, after: true },
@@ -51,7 +51,7 @@ describe('changeProposalCourseSummary', () => {
 
   it('says whether the public page of a renamed course shows the new name', () => {
     expect(changeProposalCourseSummary(rename({ id: 'course-intro', name: 'Basics' }, { publiclyVisible: true, archived: false })))
-      .toEqual({ operation: 'course.update', nameBefore: 'Intro course', nameAfter: 'Basics', publicPage: 'shown', reviewedFields: ['name'] });
+      .toEqual({ operation: 'course.update', nameBefore: 'Intro course', nameAfter: 'Basics', liveNameChangedTo: null, publicPage: 'shown', reviewedFields: ['name'] });
     expect(changeProposalCourseSummary(rename({ id: 'course-intro', name: 'Basics' }, { publiclyVisible: false, archived: true })))
       .toMatchObject({ publicPage: 'none' });
     expect(changeProposalCourseSummary(rename({ id: 'course-intro', name: 'Basics' }))).toMatchObject({ publicPage: 'unknown' });
@@ -65,7 +65,7 @@ describe('changeProposalCourseSummary', () => {
       return { ...base, effect: { ...base.effect, publiclyVisible: { before: publiclyVisible, after: publiclyVisible }, archived: { before: archived, after: archived } } };
     };
     expect(changeProposalCourseSummary(recorded(true, false))).toEqual({
-      operation: 'course.update', nameBefore: 'Intro course', nameAfter: 'Basics', publicPage: 'shown', reviewedFields: ['name', 'publiclyVisible', 'archived'],
+      operation: 'course.update', nameBefore: 'Intro course', nameAfter: 'Basics', liveNameChangedTo: null, publicPage: 'shown', reviewedFields: ['name', 'publiclyVisible', 'archived'],
     });
     expect(changeProposalCourseSummary(recorded(true, true))).toMatchObject({ publicPage: 'none' });
     expect(changeProposalCourseSummary(recorded(true, false, { publiclyVisible: true, archived: false }))).toMatchObject({ publicPage: 'shown' });
@@ -81,11 +81,31 @@ describe('changeProposalCourseSummary', () => {
       return { ...base, effect: { ...base.effect, publiclyVisible: { before: publiclyVisible, after: publiclyVisible }, archived: { before: archived, after: archived } } };
     };
     expect(changeProposalCourseSummary(recorded(true, false, { publiclyVisible: true, archived: true }))).toEqual({
-      operation: 'course.update', nameBefore: 'Intro course', nameAfter: 'Basics', publicPage: 'changed', reviewedFields: ['name', 'publiclyVisible', 'archived'],
+      operation: 'course.update', nameBefore: 'Intro course', nameAfter: 'Basics', liveNameChangedTo: null, publicPage: 'changed', reviewedFields: ['name', 'publiclyVisible', 'archived'],
     });
     expect(changeProposalCourseSummary(recorded(true, false, { publiclyVisible: false, archived: false }))).toMatchObject({ publicPage: 'changed' });
     expect(changeProposalCourseSummary(recorded(false, false, { publiclyVisible: true, archived: false }))).toMatchObject({ publicPage: 'changed' });
     expect(changeProposalCourseSummary(recorded(false, true, { publiclyVisible: false, archived: false }))).toMatchObject({ publicPage: 'changed' });
+  });
+
+  it('flags only an observed live name difference, separately from reach drift and never for a reference', () => {
+    const first = rename({ id: 'course-intro', name: 'Basics' }, { publiclyVisible: true, archived: false });
+    const byName = (targetLabel: string | null) => changeProposalCourseSummary({ ...first, targetLabel });
+    expect(byName('Live name')).toMatchObject({ nameBefore: 'Intro course', nameAfter: 'Basics', liveNameChangedTo: 'Live name', publicPage: 'shown' });
+    expect(byName('Intro course')).toMatchObject({ liveNameChangedTo: null });
+    expect(byName(null)).toMatchObject({ liveNameChangedTo: null });
+    expect(changeProposalCourseSummary({ ...first, input: { ...first.input, id: '$proposal:course-new' }, targetLabel: 'Live name' }))
+      .toMatchObject({ liveNameChangedTo: null });
+  });
+
+  it('compares a live course only to the earliest rename in an ordered group, not to an intermediate before', () => {
+    const first = { ...rename({ id: 'course-intro', name: 'Basics' }), targetLabel: 'Intro course' };
+    const second = { ...first, effect: { name: { before: 'Basics', after: 'Final' } } };
+    const reference = { ...first, input: { ...first.input, id: '$proposal:course-new' }, targetLabel: 'Unrelated' };
+    expect(changeProposalGroupCourseNameDrift([first, second, reference]).size).toBe(0);
+    expect(changeProposalGroupCourseNameDrift([{ ...first, targetLabel: 'Live name' }, second, reference]))
+      .toEqual(new Map([['course-intro', 'Live name']]));
+    expect(changeProposalGroupCourseNameDrift([{ ...first, targetLabel: null }, second]).size).toBe(0);
   });
 
   it('has no summary for another operation or an effect without a name change', () => {

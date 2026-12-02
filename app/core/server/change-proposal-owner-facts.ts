@@ -1,6 +1,7 @@
 import {
   accessItemIds,
   changeProposalAccessChange,
+  changeProposalCreatedProductAccess,
   changeProposalKeyState,
   changeProposalStagedFileId,
   isChangeProposalReference,
@@ -90,7 +91,8 @@ type AccessSubject = Pick<ChangeProposal, 'operation' | 'effect'>;
 
 const accessIdsOf = (proposal: AccessSubject) => {
   const change = changeProposalAccessChange(proposal);
-  return change === null ? null : accessItemIds([...change.before, ...change.after]);
+  const items = change === null ? changeProposalCreatedProductAccess(proposal) : [...change.before, ...change.after];
+  return items === null ? null : accessItemIds(items);
 };
 
 /** Read at view time for display only; the titles never take part in a decision. */
@@ -100,11 +102,10 @@ const readAccessLabels = async (
   deps: Pick<ChangeProposalOwnerViewDeps, 'changeProposalTargetLabels'>,
 ): Promise<(proposal: AccessSubject) => ChangeProposalAccessLabels | null> => {
   const wanted = proposals.map(accessIdsOf).filter((ids) => ids !== null);
-  const titles = wanted.length === 0 ? null : await deps.changeProposalTargetLabels.accessTitles(tenantId, {
-    courseIds: distinct(wanted.flatMap((ids) => ids.courseIds)),
-    moduleIds: distinct(wanted.flatMap((ids) => ids.moduleIds)),
-    lessonIds: distinct(wanted.flatMap((ids) => ids.lessonIds)),
-  });
+  const lookup = (kind: 'courseIds' | 'moduleIds' | 'lessonIds') =>
+    distinct(wanted.flatMap((ids) => ids[kind]).filter((id) => !isChangeProposalReference(id)));
+  const requested = { courseIds: lookup('courseIds'), moduleIds: lookup('moduleIds'), lessonIds: lookup('lessonIds') };
+  const titles = Object.values(requested).some((ids) => ids.length > 0) ? await deps.changeProposalTargetLabels.accessTitles(tenantId, requested) : null;
   const titleById = (found: ReadonlyArray<{ id: string; title: string }>) => new Map(found.map((entry) => [entry.id, entry.title]));
   const courseTitles = titleById(titles?.courses ?? []);
   const moduleTitles = titleById(titles?.modules ?? []);
@@ -113,7 +114,7 @@ const readAccessLabels = async (
   const labelled = (ids: readonly string[], found: ReadonlyMap<string, string>) => ids.map((id) => ({ id, title: found.get(id) ?? null }));
   return (proposal) => {
     const ids = accessIdsOf(proposal);
-    if (ids === null || titles === null) return null;
+    if (ids === null) return null;
     const archivedCourses = ids.courseIds.filter((id) => archived.has(id));
     return {
       courses: labelled(ids.courseIds, courseTitles),

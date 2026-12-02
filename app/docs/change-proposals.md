@@ -606,7 +606,7 @@ the panel reads one page and makes no further call per item:
 | `proposedBy` | `keyId`, `keyName`, `keyState`, `issuerUserId`, `issuerEmail`, `issuerIsVerifiedOwner` (whether that account is still a verified owner of the workspace, the check a key request makes) and `issuerIsFormerTeamMember` |
 | `createdAt`, `expiresAt`, `status` | the times and the derived status |
 | `decidedAt`, `decidedByUserId`, `decidedByEmail`, `decidedByIsFormerTeamMember`, `decisionNote`, `failureCode`, `failureMessage`, `appliedResourceId` | the decision of a settled proposal |
-| `accessLabels` | only on a `product.set-access`, absent on every other proposal: `{ courses, modules, lessons, archivedCourses? }`; the first three are each a list of `{ id, title }` for every course, module (named in `moduleIds` or `excludedModuleIds`) and lesson id of the access lists before and after, read from live state at read time; `title` is `null` for an id that no longer names a course, module or lesson of the workspace; `archivedCourses`, present only when one is, lists the ids of the archived courses of either list ([Product access](#product-access)) |
+| `accessLabels` | on a `product.set-access` with stored before and after lists, and on a `product.create` with a stored nonempty grant: `{ courses, modules, lessons, archivedCourses? }`. The first three are lists of `{ id, title }` for every course, module (in `moduleIds` or `excludedModuleIds`) and lesson id in those lists. Titles are read from the workspace at view time. A missing id has a `null` title; a group reference also has a `null` title but is never looked up as a live id. `archivedCourses`, when present, lists the ids of archived courses. These facts are only in the owner view ([Product access](#product-access)). |
 | `targetCourse` | only on a proposal whose target is a course that exists when the view is read (for an applied `course.create`, or an applied rename of a course its group created, the created course), absent on every other proposal, a pending creation included: `{ publiclyVisible, archived }` of that course, read at read time for display only ([Courses](#courses)) |
 | `proposedFiles` | only on a `download.add` or `download.replace`, absent on every other proposal: `[{ id, available, copiedFrom }]` for the staged file it attaches, read at read time: `available` says whether the proposal still holds that staged file, and `copiedFrom` is `{ productId, productTitle, versionNumber }` for a server-side copy (`productTitle` `null` when that product is gone), `null` for an upload or once the staged file is gone ([Download files](#download-files)) |
 
@@ -1008,27 +1008,23 @@ record, and that sentence is not shown. A field outside those is always a row.
 A `course.update` proposal is titled "New course name". Its target line names
 the course by its live name or, in a group, a course an earlier item creates
 as "the course from step 1" with that step's proposed name. Its card shows one
-row, "Course name", with the name now and after approval. While the proposal is
-pending, a line under the row says "Everyone who can open this course sees the
-new name.", and a notice says "This course is public, so its public page shows
-the new name." when the course is publicly visible and not archived, the only
-case in which it has a public page, or "If this course is public and not
-archived when you approve, its public page shows the new name." when that is
-not known. The review takes both facts from the `publiclyVisible` and
-`archived` that the effect of the rename records as they were at submission
-(an approval ends `stale` when either differs at approval, see
-[Courses](#courses)); only
-for an effect that records neither does it fall back to the owner view's
-`targetCourse`, and with no `targetCourse` for a course of the workspace either,
-the second notice shows. When the effect records both and the owner view's
-`targetCourse` holds a different public flag or archive state, the card shows
-neither the line nor a public page notice and warns instead "This course was
-made public or private, or archived or restored, after this change was
-proposed, so approving it changes nothing." A rename of a course an earlier
-item of the group
-creates has neither notice: that course is private. The two recorded fields
-get no row of their own; any other field of the effect follows as a generic
-row.
+row, "Course name", with the name now and after approval. If the owner view
+already knows the live name differs from the recorded before, the row shows
+"Recorded before" and "Proposed name" instead. It names the current course
+and warns that approving the rename changes nothing. A missing live name is
+not evidence of drift, and a reference to a course the group creates is never
+compared to a live name.
+
+When no drift is known and the proposal is pending, the review says everyone
+who can open the course sees the new name. It also names the public page if the
+course is publicly visible and not archived, or gives a conditional public page
+notice if reach is unknown. The review uses `publiclyVisible` and `archived`
+recorded in the effect, falling back to `targetCourse` for older effects that
+do not record both. If the recorded and live reach disagree, the review also
+uses "Recorded before" and "Proposed name" and warns about the changed
+visibility or archive state. Either warning replaces the audience and public
+page notices. A course the group creates has no public page. The two recorded
+reach fields get no row of their own; any other effect field still does.
 
 Every course name is literal text in its own `<bdi>` element: it is not read as
 a date, a reference or an image. The review is built only from the stored
@@ -1039,19 +1035,19 @@ The confirmation of a new course reads "A new course will be created: “Field
 course”.", followed by the private sentence under the same rule as the record.
 A rename reads "The course “Intro course” will be renamed “Basics course”.
 Everyone who can open this course sees the new name.", followed by the public
-page sentence under the same rule as the card; for a course whose public flag
-or archive state differs from the recorded one, the warning of the card takes
-the place of both sentences. "Nothing else changes." follows
+page sentence under the same rule as the card. With known name or reach drift,
+the confirmation instead names the recorded and proposed names without
+promising the rename and shows the warning. "Nothing else changes." follows
 under the rule above, so a new course whose effect holds a field the sentences
-do not account for says how many other fields change instead. A group's
-confirmation adds one such sentence per course item, without "Nothing else
-changes."; when the group renames one course more than once, only the last of
-those renames carries the sentences about who sees the new name and about the
-public page, and each earlier rename keeps only its own "will be renamed"
-sentence. The cards follow the same rule: each step's card keeps its own name
-now and after approval, and only the card of the last rename shows the line
-about who sees the new name and the public page notice. The warning about a
-changed public flag or archive state is shown for every rename it concerns.
+do not account for says how many other fields change instead. For multiple
+renames of the same existing course in a group, the review compares its live
+name with the first rename's recorded before, not with an intermediate name a
+later step starts from. Each step retains its own stored names. Only the last
+rename shows audience and public page notices, and none of the steps promises
+a rename of that course when the initial name has drifted. In that case the
+group confirmation says no change would apply and any displayed access list
+is proposed only. A decided proposal continues to show its stored effect
+without warnings based on current state.
 
 `proposals show` and `proposals group show` in the owner CLI print a new course
 as `new course: "<name>"` and, while the proposal is pending and under the same
@@ -1059,15 +1055,14 @@ rule as the record, the line `private, not archived, without modules or
 lessons and not on the public course list; staff see it at once, and a
 signed-in member of the workspace who has its id can read its name`. They
 print a rename as `course name (now -> after approval): "<before>" -> "<after>"`
-and, while the proposal is pending, the line `the course is public, so its
-public page shows the new name` or `if the course is public and not archived
-when this is approved, its public page shows the new name` under the same rule
-as the card; in `proposals group show`, an earlier rename of a course the group
-renames again prints neither line. For a course whose public flag or archive
-state differs from the recorded one, a pending rename prints `the course was
-made public or private, or archived or restored, after this was proposed, so
-approving it changes nothing` instead, also as an earlier rename of a group.
-A control
+and gives the public page notice under the same rule as the card while the
+proposal is pending. With known name or reach drift, text mode prints
+`course name (recorded before -> proposed)` and the corresponding warning
+instead. In `proposals group show`, the recorded before of the earliest
+rename is used for the live name comparison, and only the last rename of a
+course can show a public page notice. `proposals show` on a grouped item
+points to the group for review; it does not infer name drift or preview a
+public page from that item alone. A control
 character, a bidirectional formatting character, either Unicode line separator
 and a backslash in a name are printed as visible escapes (`\u001b`, `\u202e`,
 `\\`), and a double quote as `\"`. Any other field of the effect follows as a
@@ -3110,9 +3105,15 @@ adds "Everyone who later gets access to the new product “Starter Pack” will
 get access to: …" after the sentence that creates the product. In a group that
 sentence is given for such an item unless a later `product.set-access` item of
 the group sets the new product's list or a later `product.delete-draft` item
-deletes it. The owner view reads titles only for a `product.set-access`, so a
-live course that a `product.create` grants is shown as its id unless its group
-renames it. A course that
+deletes it. Titles and archive flags are read for the stored initial grant as
+well as for a separate access change. If the initial grant names a missing
+course, module or lesson, or an archived course, the pending card marks it
+and labels the record as proposed. The confirmation says that approving
+would not create the product or apply any item of the group as things stand. Even when a later item replaces
+the list or deletes the product, the group must still pass the initial
+creation's checks. The group confirmation keeps that warning and the
+initial unavailable grant, labels any final access lists still relevant as
+proposed, and does not promise that later steps apply. A course that
 an earlier `course.create` item of the same group creates is named, in the
 rows and in the confirmation, by the last name the group gives it (the name
 of its last `course.update` in the group, otherwise its proposed name)
@@ -3121,7 +3122,8 @@ longer exists. A live course that a `course.update` item of the same group
 renames is named in the rows and the confirmation of a `product.create` or
 `product.set-access` item of that group by the name of the group's last
 rename of it, followed by "(new name from step 2)" with the step of that
-rename, unless the owner view says the course no longer exists or is archived.
+rename, unless the owner view says the course no longer exists or is archived,
+or the pending rename has known name drift.
 
 `proposals show` and `proposals group show` print the titles under `names:`,
 with control and direction characters as visible escapes, and "no longer
@@ -3129,11 +3131,12 @@ exists" for an id that names nothing. `proposals group show` prints the last
 name the group gives a course that a `course.create` item earlier in the shown
 group creates, quoted and followed by "(created by an earlier item of this
 group)", and the last name the group gives a live course it renames, followed
-by "(renamed in this group)"; for a `product.create` item, whose owner view
-holds no titles, it prints `names:` with only those courses. Any other
-`$proposal:` course id of a grouped proposal reads "a reference to an item of
-its group". They do not mark an archived course. `--json` prints the stored
-references and ids unchanged.
+by "(renamed in this group)", unless its name has drifted or the course is
+unavailable. That `names:` section covers both access operations when owner
+facts are present, including "(archived)" for an archived course; older
+responses without grant labels can still name courses from the group itself.
+Any other `$proposal:` course id of a grouped proposal reads "a reference to
+an item of its group". `--json` prints the stored references and ids unchanged.
 
 **What the key learns.** A key with `shop:courses:read` reads the ids, names
 and structure of the workspace's courses, modules and lessons

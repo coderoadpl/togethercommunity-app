@@ -243,8 +243,14 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
     }
     case 'product.create': {
       const created = wholeRecord((target) => t.approveProductCreate({ target }), proposalCreatesRecord(proposal));
-      const grants = changeProposalCreatedProductAccess(proposal);
-      return grants === null ? created : { ...created, text: <>{created.text}{' '}<CreatedAccessText target={name} items={grants} labels={proposal.accessLabels} /></> };
+      const access = createdAccessOf(proposal);
+      if (access === null) return created;
+      if (accessFacts(access, proposal.accessLabels).refused) return {
+        text: <RefusedCreationGrant target={name} change={access} labels={proposal.accessLabels} />,
+        names: 'every-row',
+        closing: false,
+      };
+      return { ...created, text: <>{created.text}{' '}<CreatedAccessText target={name} change={access} labels={proposal.accessLabels} /></> };
     }
     case 'product.delete-draft':
       return wholeRecord((target) => t.approveProductDeleteDraft({ target }), proposalRemovesRecord(proposal));
@@ -299,30 +305,36 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
   }
 };
 
-const CreatedAccessText = ({
-  target,
-  items,
-  labels,
-  references,
-}: {
+const createdAccessOf = (proposal: ApprovalFacts): ChangeProposalAccessChange | null => {
+  const grants = changeProposalCreatedProductAccess(proposal);
+  return grants === null ? null : { before: [], after: grants };
+};
+
+interface CreatedAccessProps {
   target: string;
-  items: ChangeProposalAccessChange['after'];
+  change: ChangeProposalAccessChange;
   labels: ApprovalFacts['accessLabels'];
   references?: GroupReferences;
-}) => {
-  const change = { before: [], after: items };
-  const { refused } = accessFacts(change, labels, references);
-  return (
-    <AccessApprovalText
-      target={target}
-      change={change}
-      labels={labels}
-      references={references}
-      newProduct
-      group={references !== undefined}
-      refused={refused}
-    />
-  );
+  proposedOnly?: boolean;
+}
+
+const CreatedAccessText = ({ target, change, labels, references, proposedOnly = false }: CreatedAccessProps) => (
+  <AccessApprovalText
+    target={target}
+    change={change}
+    labels={labels}
+    references={references}
+    newProduct
+    group={references !== undefined}
+    refused={false}
+    proposedOnly={proposedOnly}
+  />
+);
+
+const RefusedCreationGrant = (props: CreatedAccessProps) => {
+  const t = useTranslations().changeProposals;
+  const warning = props.references === undefined ? t.approveProductCreateAccessRefused : t.approveGroupProductCreateAccessRefused;
+  return <><Isolated sentence={(target) => warning({ target })} value={props.target} />{' '}<CreatedAccessText {...props} proposedOnly /></>;
 };
 
 const FILE_OPERATIONS: ReadonlySet<string> = new Set(['download.add', 'download.replace', 'download.remove']);
@@ -445,15 +457,30 @@ const deletedLater = (items: readonly ApprovalFacts[], last: ApprovalFacts): boo
     (later) => later.operation === 'product.delete-draft' && later.target.id === last.target.id,
   );
 
-export const GroupAccessSentences = ({ items, references }: { items: readonly ApprovalFacts[]; references: GroupReferences }) => {
+const creationGrantRefused = (item: ApprovalFacts, references: GroupReferences): boolean => {
+  const change = createdAccessOf(item);
+  return change !== null && accessFacts(change, item.accessLabels, references).refused;
+};
+
+export const groupHasRefusedCreationGrant = (items: readonly ApprovalFacts[], references: GroupReferences): boolean =>
+  items.some((item) => creationGrantRefused(item, references));
+
+export const GroupAccessSentences = ({ items, references, proposedOnly = false }: {
+  items: readonly ApprovalFacts[];
+  references: GroupReferences;
+  proposedOnly?: boolean;
+}) => {
   const t = useTranslations().changeProposals;
-  const created = items.flatMap((item) => {
-    const grants = changeProposalCreatedProductAccess(item);
+  const blocked = proposedOnly || groupHasRefusedCreationGrant(items, references);
+  const created = items.flatMap<{ item: ApprovalFacts; text: ReactNode }>((item) => {
+    const change = createdAccessOf(item);
+    if (change === null) return [];
     const target = targetName(proposalTarget(item, references));
-    if (grants === null || grantedLaterInGroup(items, item) || deletedLater(items, { ...item, target: { ...item.target, id: changeProposalReference(item.id) } })) return [];
-    return [{ item, text: target === null
-      ? t.approveFallback({ operation: operationTitle(t, item.operation) })
-      : <CreatedAccessText target={target} items={grants} labels={item.accessLabels} references={references} /> }];
+    const refused = accessFacts(change, item.accessLabels, references).refused;
+    if (!refused && (grantedLaterInGroup(items, item) || deletedLater(items, { ...item, target: { ...item.target, id: changeProposalReference(item.id) } }))) return [];
+    if (target === null && !refused) return blocked ? [] : [{ item, text: t.approveFallback({ operation: operationTitle(t, item.operation) }) }];
+    const props = { target: target ?? item.id, change, labels: item.accessLabels, references };
+    return [{ item, text: refused ? <RefusedCreationGrant {...props} /> : <CreatedAccessText {...props} proposedOnly={blocked} /> }];
   });
   const sentences = accessStepsByProduct(items).flatMap((steps) => {
     const [first] = steps;
@@ -469,6 +496,7 @@ export const GroupAccessSentences = ({ items, references }: { items: readonly Ap
         ? [{ item, text: <Isolated sentence={(slot) => t.approveGroupProductSetAccessRefusedDeleted({ target: slot })} value={target} /> }]
         : [];
     }
+    if (blocked && (before === null || after === null || target === null)) return [];
     return [{ item, text: before === null || after === null || target === null
       ? t.approveFallback({ operation: operationTitle(t, item.operation) })
       : (
@@ -480,6 +508,7 @@ export const GroupAccessSentences = ({ items, references }: { items: readonly Ap
           newProduct={shownTarget.kind === 'reference'}
           group
           refused={refused}
+          proposedOnly={blocked}
         />
       ) }];
   });

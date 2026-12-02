@@ -7,6 +7,7 @@ import { ApiError } from '#core/client/index.js';
 import {
   CHANGE_PROPOSAL_LIMITS,
   changeProposalApplicable,
+  changeProposalGroupCourseNameDrift,
   changeProposalImageReferences,
   changeProposalNotApplicableNote,
   changeProposalRefusalOf,
@@ -26,7 +27,7 @@ import { useToast } from '../../../components/ui/Toast.js';
 import { localizePanelError, useLanguage, useTranslations, type Messages } from '../../../i18n/index.js';
 import { formatDateTime } from '../../../lib/format.js';
 import { FinePrint, WrapAnywhereText } from '../../../theme.js';
-import { ApprovalFilesNote, ApprovalImagesNote, ApprovalSummary, GroupAccessSentences, GroupFileSentences } from './ProposalApproval.js';
+import { ApprovalFilesNote, ApprovalImagesNote, ApprovalSummary, GroupAccessSentences, GroupFileSentences, groupHasRefusedCreationGrant } from './ProposalApproval.js';
 import { ProposalFieldRows, ReferenceText, type StockNow } from './ProposalChanges.js';
 import { GroupCourseSentences, renamedLaterInGroup } from './ProposedCourse.js';
 import { GroupSenderSentences } from './ProposedSender.js';
@@ -246,12 +247,14 @@ export const ProposalBody = ({
   live,
   labelComponent,
   audience = true,
+  liveNameChangedTo,
 }: {
-  proposal: Pick<ChangeProposalOwnerView, 'id' | 'groupId' | 'operation' | 'input' | 'effect' | 'target' | 'proposedFiles' | 'accessLabels' | 'targetCourse'>;
+  proposal: Pick<ChangeProposalOwnerView, 'id' | 'groupId' | 'operation' | 'input' | 'effect' | 'target' | 'proposedFiles' | 'accessLabels' | 'targetCourse' | 'targetLabel'>;
   references?: GroupReferences;
   live: boolean;
   labelComponent: 'h3' | 'h4';
   audience?: boolean;
+  liveNameChangedTo?: string | null | undefined;
 }) => {
   const t = useTranslations().changeProposals;
   const stockNow = useStockNow(proposal, live);
@@ -275,6 +278,7 @@ export const ProposalBody = ({
         labelComponent={labelComponent}
         pendingProposalId={live ? proposal.id : null}
         audience={audience}
+        liveNameChangedTo={liveNameChangedTo}
       />
     </Stack>
   );
@@ -515,12 +519,14 @@ const GroupItem = ({
   references,
   live,
   audience,
+  liveNameChangedTo,
 }: {
   item: ChangeProposalOwnerView;
   position: number;
   references: GroupReferences;
   live: boolean;
   audience: boolean;
+  liveNameChangedTo: string | null;
 }) => {
   const t = useTranslations().changeProposals;
   return (
@@ -529,7 +535,7 @@ const GroupItem = ({
         {t.groupStep({ position, operation: proposalTitle(t, item) })}
       </Typography>
       <TargetLine proposal={item} references={references} />
-      <ProposalBody proposal={item} references={references} live={live} labelComponent="h4" audience={audience} />
+      <ProposalBody proposal={item} references={references} live={live} labelComponent="h4" audience={audience} liveNameChangedTo={liveNameChangedTo} />
     </Stack>
   );
 };
@@ -616,8 +622,11 @@ export const GroupProposalCard = ({
   const pending = approve.isPending || reject.isPending;
   const open = groupView?.status === 'open';
   const approvable = open && items.length > 0 && items.every(changeProposalApplicable);
-  const references = groupReferences(items);
+  const courseNameDrift = open ? changeProposalGroupCourseNameDrift(items) : new Map<string, string>();
+  const references = groupReferences(items, courseNameDrift);
   const shownItems = items.filter((item) => shownIds.includes(item.id));
+  const driftedRenames = shownItems.filter((item) => item.operation === 'course.update' && courseNameDrift.has(item.target.id ?? ''));
+  const refusedCreation = groupHasRefusedCreationGrant(shownItems, references);
 
   return (
     <SectionCard
@@ -662,6 +671,7 @@ export const GroupProposalCard = ({
                 references={references}
                 live={open}
                 audience={!renamedLaterInGroup(items, index)}
+                liveNameChangedTo={courseNameDrift.get(item.target.id ?? '') ?? null}
               />
             ))}
           </Stack>
@@ -673,13 +683,27 @@ export const GroupProposalCard = ({
         approveTitle={t.changeProposals.approveGroupTitle({ count: shownIds.length })}
         approveBody={(
           <>
-            <Typography variant="body2">{t.changeProposals.approveGroupBody({ count: shownIds.length })}</Typography>
-            <GroupCourseSentences items={shownItems} />
-            <GroupAccessSentences items={shownItems} references={references} />
-            <GroupFileSentences items={shownItems} references={references} />
-            <GroupSenderSentences items={shownItems} />
-            <ApprovalImagesNote proposals={shownItems} group />
-            <ApprovalFilesNote proposals={shownItems} group />
+            {refusedCreation || driftedRenames.length > 0 ? (
+              <>
+                {driftedRenames.length === 0 ? null : (
+                  <>
+                    <Typography variant="body2">{t.changeProposals.approveGroupCourseNameChanged}</Typography>
+                    <GroupCourseSentences items={driftedRenames} drift={courseNameDrift} />
+                  </>
+                )}
+                <GroupAccessSentences items={shownItems} references={references} proposedOnly />
+              </>
+            ) : (
+              <>
+                <Typography variant="body2">{t.changeProposals.approveGroupBody({ count: shownIds.length })}</Typography>
+                <GroupCourseSentences items={shownItems} drift={courseNameDrift} />
+                <GroupAccessSentences items={shownItems} references={references} />
+                <GroupFileSentences items={shownItems} references={references} />
+                <GroupSenderSentences items={shownItems} />
+                <ApprovalImagesNote proposals={shownItems} group />
+                <ApprovalFilesNote proposals={shownItems} group />
+              </>
+            )}
           </>
         )}
         approveDisabled={group.isFetching || changed !== null}

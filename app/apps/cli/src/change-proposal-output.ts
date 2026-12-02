@@ -114,15 +114,17 @@ export interface ChangeProposalReview {
 }
 
 export const changeProposalCourseReviewLines = (
-  proposal: Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse'>>,
+  proposal: Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse' | 'targetLabel'>>,
   audience = true,
+  liveNameChangedTo?: string | null,
 ): ChangeProposalReview | null => {
   const summary = changeProposalCourseSummary({
     operation: proposal.operation,
     input: proposal.input,
     effect: proposal.effect,
+    targetLabel: proposal.targetLabel ?? null,
     ...(proposal.targetCourse === undefined ? {} : { targetCourse: proposal.targetCourse }),
-  });
+  }, liveNameChangedTo);
   if (summary === null) return null;
   const pending = proposal.status === 'pending';
   const rest = Object.fromEntries(Object.entries(proposal.effect).filter(([field]) => !summary.reviewedFields.includes(field)));
@@ -132,10 +134,14 @@ export const changeProposalCourseReviewLines = (
       : [];
     return { lines: [`new course: ${quoted(summary.name)}`, ...note], rest };
   }
-  const publicPage = pending && (audience || summary.publicPage === 'changed') ? PUBLIC_PAGE_LINE[summary.publicPage] : null;
+  const nameDrift = pending ? summary.liveNameChangedTo : null;
+  const reachDrift = pending && summary.publicPage === 'changed';
+  const heading = nameDrift === null && !reachDrift ? 'now -> after approval' : 'recorded before -> proposed';
+  const publicPage = pending && (reachDrift || (nameDrift === null && audience)) ? PUBLIC_PAGE_LINE[summary.publicPage] : null;
   return {
     lines: [
-      `course name (now -> after approval): ${quoted(summary.nameBefore)} -> ${quoted(summary.nameAfter)}`,
+      `course name (${heading}): ${quoted(summary.nameBefore)} -> ${quoted(summary.nameAfter)}`,
+      ...(nameDrift === null ? [] : [`  the course is now named ${quoted(nameDrift)}, so approving this rename changes nothing`]),
       ...(publicPage === null ? [] : [publicPage]),
     ],
     rest,
@@ -149,12 +155,15 @@ const inputText = (input: ChangeProposalInput, field: string): string | null => 
   return typeof value === 'string' ? value : null;
 };
 
-export const changeProposalGroupCourseNames = (items: readonly GroupCourseItem[]): ReadonlyMap<string, string> => {
+export const changeProposalGroupCourseNames = (
+  items: readonly GroupCourseItem[],
+  nameDrift: ReadonlyMap<string, string>,
+): ReadonlyMap<string, string> => {
   const names = new Map<string, string>();
   for (const item of items) {
     const name = inputText(item.input, 'name');
     const id = item.operation === 'course.create' ? changeProposalReference(item.id) : item.operation === 'course.update' ? inputText(item.input, 'id') : null;
-    if (id !== null && name !== null) names.set(id, name);
+    if (id !== null && name !== null && !nameDrift.has(id)) names.set(id, name);
   }
   return names;
 };
@@ -169,20 +178,22 @@ export const changeProposalAccessCourseTitle = (
   grouped: boolean,
   createdBefore: ReadonlySet<string>,
   finalNames: ReadonlyMap<string, string>,
+  archived = false,
 ): string => {
   const finalName = finalNames.get(entry.id);
   if (createdBefore.has(entry.id)) return finalName === undefined ? CREATED_IN_GROUP : `${quoted(finalName)} (${CREATED_IN_GROUP})`;
   if (entry.title === null) return grouped && isChangeProposalReference(entry.id) ? 'a reference to an item of its group' : 'no longer exists';
+  if (archived) return `${terminalSafeText(entry.title)} (archived)`;
   const renamed = renamedLiveCourse(entry.id, finalNames);
   return renamed === null ? terminalSafeText(entry.title) : `${quoted(renamed)} (renamed in this group)`;
 };
 
 export const changeProposalCreatedProductCourseLines = (
-  proposal: Pick<ChangeProposalOwnerView, 'operation' | 'effect' | 'accessLabels'>,
+  proposal: Pick<ChangeProposalOwnerView, 'operation' | 'effect'>,
   createdBefore: ReadonlySet<string>,
   finalNames: ReadonlyMap<string, string>,
 ): string[] => {
-  const grants = proposal.accessLabels === undefined ? changeProposalCreatedProductAccess(proposal) : null;
+  const grants = changeProposalCreatedProductAccess(proposal);
   if (grants === null) return [];
   const lines = [...new Set(grants.map((item) => item.courseId))].flatMap((id) => {
     const renamed = renamedLiveCourse(id, finalNames);

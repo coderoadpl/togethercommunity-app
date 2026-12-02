@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vitest';
 import {
   changeProposalFileMissingNote,
   changeProposalImageMissingNote,
+  changeProposalReference,
   type ChangeProposalGroupOwnerView,
   type ChangeProposalOwnerView,
 } from '#core/domain/index.js';
@@ -1634,7 +1635,9 @@ describe('ProposalsPanel course proposals', () => {
   it.each([['en', en.changeProposals], ['pl', pl.changeProposals]] as const)(
     'reviews a group that creates a course, renames it twice and grants it, with the last name and one audience sentence (%s)',
     async (language, words) => {
-      usePending(renamedCourseGroupProposals, renamedCourseChangeProposalGroup);
+      const accessLabels = { courses: [{ id: changeProposalReference('proposal-renamed-course'), title: null }], modules: [], lessons: [] };
+      const items = renamedCourseChangeProposalGroup.items.map((item) => item.operation === 'product.create' ? { ...item, accessLabels } : item);
+      usePending(renamedCourseGroupProposals, { ...renamedCourseChangeProposalGroup, items });
       let body: unknown;
       server.use(http.post('/api/change-proposals/groups/:id/approve', async ({ request }) => {
         body = await request.json();
@@ -1720,21 +1723,139 @@ describe('ProposalsPanel course proposals', () => {
       const dialog = await screen.findByTestId('proposal-approve-dialog');
       const summary = normalized(within(dialog).getByTestId('proposal-approve-summary').textContent ?? '');
       expect(summary).toBe([
-        words.approveCourseRename({ before: 'Sketching from life', after: 'Sketching from life, archived' }), words.courseRenameReachChanged, words.approveNothingElse,
+        words.approveCourseRenameRecorded({ before: 'Sketching from life', after: 'Sketching from life, archived' }), words.courseRenameReachChanged, words.approveNothingElse,
       ].join(' '));
       expect(summary).not.toContain(words.courseRenamePublic);
     },
   );
+
+  it.each([['en', en.changeProposals], ['pl', pl.changeProposals]] as const)(
+    'shows the recorded and proposed names rather than promising a public rename when the live name has changed (%s)',
+    async (language, words) => {
+      const proposal = { ...coursePublicRenameProposal, targetLabel: 'Live name C' };
+      usePending([proposal]);
+      languagePreference.save(language);
+      renderPanel('owner', {}, true);
+
+      const card = await screen.findByTestId(`proposal-card-${proposal.id}`);
+      const row = within(card).getByTestId('proposal-course-name');
+      expect(row).toHaveTextContent(words.courseRenameRecordedBefore);
+      expect(row).toHaveTextContent(words.courseRenameProposed);
+      expect(row).not.toHaveTextContent(words.columnAfter);
+      expect([...row.querySelectorAll('bdi')].map((element) => element.textContent))
+        .toEqual(['Sketching from life', 'Sketching from life, second edition']);
+      const warning = words.courseRenameNameChanged({ name: 'Live name C' });
+      expect(within(card).getByTestId('proposal-course-changed')).toHaveTextContent(warning);
+      expect(within(card).queryByTestId('proposal-course-public')).toBeNull();
+      expect(within(card).queryByTestId('proposal-course-seen')).toBeNull();
+
+      await userEvent.click(within(card).getByTestId('proposal-approve'));
+      const dialog = await screen.findByTestId('proposal-approve-dialog');
+      expect(dialog).toHaveTextContent(words.approveCourseRenameRecorded({ before: 'Sketching from life', after: 'Sketching from life, second edition' }));
+      expect(dialog).toHaveTextContent(warning);
+      expect(dialog).not.toHaveTextContent(words.courseRenamePublic);
+      expect(dialog).not.toHaveTextContent(words.courseRenameSeen);
+    },
+  );
+
+  it('does not promise a final public name or use it to identify grants when the first rename of a live course in a group has drifted', async () => {
+    const words = en.changeProposals;
+    const items = liveRenameChangeProposalGroup.items.map((item) => item.operation === 'course.update' ? { ...item, targetLabel: 'Other live name' }
+      : { ...item, accessLabels: { courses: [{ id: 'course-studio-sketching', title: 'Other live name' }], modules: [], lessons: [] } });
+    usePending(liveRenameGroupProposals.filter((item) => items.some((candidate) => candidate.id === item.id)), { ...liveRenameChangeProposalGroup, items });
+    renderPanel('owner', {}, true);
+
+    const group = await screen.findByTestId(`proposal-group-card-${LIVE_RENAME_GROUP_ID}`);
+    const warning = words.courseRenameNameChanged({ name: 'Other live name' });
+    expect(await within(group).findAllByTestId('proposal-course-changed')).toHaveLength(2);
+    expect(within(group).queryByTestId('proposal-course-public')).toBeNull();
+    expect(within(group).queryByTestId('access-renamed-course')).toBeNull();
+    await userEvent.click(within(group).getByTestId('proposal-group-approve'));
+    const dialog = await screen.findByTestId('proposal-approve-dialog');
+    const final = within(dialog).getByTestId('proposal-approve-course-proposal-live-sketching-final');
+    expect(final).toHaveTextContent(words.approveCourseRenameRecorded({ before: 'Sketching, draft', after: 'Sketching, final' }));
+    expect(final).toHaveTextContent(warning);
+    expect(dialog).toHaveTextContent(words.approveGroupCourseNameChanged);
+    expect(dialog).not.toHaveTextContent(words.approveGroupBody({ count: items.length }));
+    expect(within(dialog).getByTestId('proposal-approve-access-proposal-live-sketching-pack'))
+      .toHaveTextContent(words.approveProposedAccess({ target: 'Sketching pack', access: 'the whole course “Other live name”' }));
+    expect(dialog).not.toHaveTextContent(words.courseRenamePublic);
+    expect(dialog).not.toHaveTextContent(words.courseRenameSeen);
+  });
+
+  it.each([false, true])('identifies an unavailable grant of a pending new product without promising that product (archived: %s)', async (archived) => {
+    const words = en.changeProposals;
+    const item = liveRenameGroupProposals.find((candidate) => candidate.operation === 'product.create');
+    if (item === undefined) throw new Error('No proposed product');
+    const id = 'course-studio-sketching';
+    const proposal = {
+      ...item, groupId: null, groupPosition: null, groupTitle: null,
+      accessLabels: {
+        courses: [{ id, title: archived ? 'Sketching from life' : null }], modules: [], lessons: [],
+        ...(archived ? { archivedCourses: [id] } : {}),
+      },
+    };
+    usePending([proposal]);
+    renderPanel('owner', {}, true);
+
+    const card = await screen.findByTestId(`proposal-card-${item.id}`);
+    const grant = archived ? words.accessArchived({ name: 'Sketching from life' }) : words.accessGone({ id });
+    expect(within(card).getByTestId('proposal-new-record')).toHaveTextContent(words.proposedRecordCaption);
+    expect(within(card).getByTestId('proposal-new-record')).not.toHaveTextContent(words.newRecordCaption);
+    expect(within(card).getByTestId('proposal-field-accessItems')).toHaveTextContent(grant);
+    expect(within(card).getByTestId('proposal-access-refused')).toHaveTextContent(words.accessListRefused);
+    await userEvent.click(within(card).getByTestId('proposal-approve'));
+    const dialog = await screen.findByTestId('proposal-approve-dialog');
+    expect(dialog).toHaveTextContent(words.approveProductCreateAccessRefused({ target: 'Sketching pack' }));
+    expect(dialog).toHaveTextContent(grant);
+    expect(dialog).not.toHaveTextContent(words.approveProductCreate({ target: 'Sketching pack' }));
+    expect(dialog).not.toHaveTextContent('will get access');
+  });
+
+  it('keeps a refused initial creation grant in the group dialog and names a different later grant only as proposed', async () => {
+    const words = en.changeProposals;
+    const source = liveRenameChangeProposalGroup.items;
+    const newProduct = source.find((item) => item.operation === 'product.create');
+    const laterAccess = source.find((item) => item.operation === 'product.set-access');
+    if (newProduct === undefined || laterAccess === undefined) throw new Error('Missing product steps');
+    const original = 'course-studio-sketching';
+    const ref = changeProposalReference(newProduct.id);
+    const grants = [{ level: 'course', courseId: 'course-botanical' }];
+    const items = [
+      { ...newProduct, groupPosition: 1, accessLabels: { courses: [{ id: original, title: null }], modules: [], lessons: [] } },
+      {
+        ...laterAccess, groupPosition: 2, target: { kind: 'product', id: ref }, targetLabel: null, input: { id: ref, accessItems: grants },
+        effect: { accessItems: { before: [{ level: 'course', courseId: original }], after: grants } },
+        accessLabels: { courses: [{ id: original, title: null }, { id: 'course-botanical', title: 'Botanical drawing' }], modules: [], lessons: [] },
+      },
+    ];
+    usePending(liveRenameGroupProposals.filter((item) => items.some((candidate) => candidate.id === item.id)), { ...liveRenameChangeProposalGroup, items });
+    renderPanel('owner', {}, true);
+
+    const group = await screen.findByTestId(`proposal-group-card-${LIVE_RENAME_GROUP_ID}`);
+    expect(await within(group).findByTestId('proposal-access-refused')).toHaveTextContent(words.accessListRefused);
+    await userEvent.click(within(group).getByTestId('proposal-group-approve'));
+    const dialog = await screen.findByTestId('proposal-approve-dialog');
+    const initial = within(dialog).getByTestId(`proposal-approve-access-${newProduct.id}`);
+    expect(initial).toHaveTextContent(words.approveGroupProductCreateAccessRefused({ target: 'Sketching pack' }));
+    expect(initial).toHaveTextContent(words.accessGone({ id: original }));
+    const later = within(dialog).getByTestId(`proposal-approve-access-${laterAccess.id}`);
+    expect(later).toHaveTextContent(words.approveProposedAccess({ target: 'Sketching pack', access: 'the whole course “Botanical drawing”' }));
+    expect(dialog).not.toHaveTextContent('will get access');
+    expect(dialog).not.toHaveTextContent(words.approveGroupBody({ count: 2 }));
+  });
 
   it('keeps the review rows of a decided course proposal without the notes of a pending one', () => {
     const { unmount } = renderWithProviders(<ProposalFieldRows proposal={courseCreateProposal} pendingProposalId={null} />);
     expect(screen.getByTestId('proposal-field-name')).toHaveTextContent('Watercolour basics');
     expect(screen.queryByTestId('proposal-new-record-note')).toBeNull();
     unmount();
-    renderWithProviders(<ProposalFieldRows proposal={coursePublicRenameProposal} pendingProposalId={null} />);
+    renderWithProviders(<ProposalFieldRows proposal={{ ...coursePublicRenameProposal, targetLabel: 'Unrelated current name' }} pendingProposalId={null} />);
     expect(screen.getByTestId('proposal-course-name')).toHaveTextContent('Sketching from life, second edition');
     expect(screen.queryByTestId('proposal-course-seen')).toBeNull();
     expect(screen.queryByTestId('proposal-course-public')).toBeNull();
+    expect(screen.queryByTestId('proposal-course-changed')).toBeNull();
+    expect(screen.getByTestId('proposal-course-name')).not.toHaveTextContent('Unrelated current name');
   });
 
   it('shows a new course and a public rename in Polish', () => {

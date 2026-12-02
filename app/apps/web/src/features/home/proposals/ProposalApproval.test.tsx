@@ -177,7 +177,7 @@ describe('the approval confirmation', () => {
     expect(summaryOf(recorded(false, false))).toBe(`${renamed} ${t.approveNothingElse}`);
     expect(summaryOf({ ...recorded(true, false), targetCourse: { publiclyVisible: true, archived: false } })).toBe(`${renamed} ${t.courseRenamePublic} ${t.approveNothingElse}`);
     expect(summaryOf({ ...recorded(false, false), targetCourse: { publiclyVisible: true, archived: false } }))
-      .toBe(`${t.approveCourseRename({ before: 'Intro course', after: 'Basics course' })} ${t.courseRenameReachChanged} ${t.approveNothingElse}`);
+      .toBe(`${t.approveCourseRenameRecorded({ before: 'Intro course', after: 'Basics course' })} ${t.courseRenameReachChanged} ${t.approveNothingElse}`);
     expect(summaryOf({ ...rename, targetCourse: { publiclyVisible: true, archived: true } })).toBe(`${renamed} ${t.approveNothingElse}`);
   });
 
@@ -901,6 +901,26 @@ describe('the approval confirmation of a course proposal', () => {
       target: 'Field pack', access: t.accessWholeCourse({ course: t.accessCreatedCourse({ name: 'Field course', position: 1 }) }),
     }));
     expect(text).not.toContain('Field pack');
+  });
+
+  it('keeps the warning about an initial archived grant when the group deletes the draft', () => {
+    const archived = {
+      ...grantingProduct,
+      effect: { ...grantingProduct.effect, accessItems: { before: null, after: [{ level: 'course', courseId: 'course-intro' }] } },
+      accessLabels: { ...LABELS, archivedCourses: ['course-intro'] },
+      groupPosition: 1,
+    };
+    const deletion = {
+      ...samples['product.delete-draft'], id: 'item-delete', groupPosition: 2, target: { kind: 'product' as const, id: '$proposal:item-pack' }, targetLabel: null,
+      input: { productId: '$proposal:item-pack' },
+    };
+    const items = [archived, deletion];
+    const text = dialogText(<GroupAccessSentences items={items} references={groupReferences(items)} />);
+    expect(text).toBe([
+      t.approveGroupProductCreateAccessRefused({ target: 'Field pack' }),
+      t.approveProposedAccess({ target: 'Field pack', access: 'the whole course “Intro course” (archived)' }),
+    ].join(' '));
+    expect(text).not.toContain('will get access');
   });
 
   it('isolates a course name written by a key in the sentences', () => {

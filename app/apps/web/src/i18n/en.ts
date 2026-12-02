@@ -770,6 +770,7 @@ export const en: Messages = {
     columnAfter: 'After approval',
     columnRemoved: 'Now (will be removed)',
     newRecordCaption: 'Will be created with:',
+    proposedRecordCaption: 'Proposed record:',
     imageNotShown: 'This image could not be shown.',
     imageUnavailableInThisVersion: 'This image is not available in this version of the app.',
     proposedImageAlt: 'Proposed image',
@@ -864,6 +865,7 @@ export const en: Messages = {
     approveFieldCount: ({ count }) => format(plural(count, '{count} field will change.', '{count} fields will change.'), { count }),
     approveOtherFields: ({ count }) => format(plural(count, '{count} other field will change too.', '{count} other fields will change too.'), { count }),
     approveGroupTitle: ({ count }) => plural(count, 'Approve this change?', 'Approve the whole group?'),
+    approveGroupCourseNameChanged: 'A course name differs from the name recorded by the group. As things stand, approving would apply none of these changes.',
     approveGroupBody: ({ count }) =>
       format(plural(count, 'The change will be applied.', 'All {count} changes will be applied together, or none.'), { count }),
     approveImagesPublic: ({ count }) => format(plural(
@@ -939,6 +941,10 @@ export const en: Messages = {
     accessRenamedCourse: ({ name, position }) => format('“{name}” (new name from step {position})', { name, position }),
     accessListRefused:
       'As the shop is now, the list after approval does not pass the shop’s check: something on it no longer exists or a course on it is archived. Approving would change nothing unless that changes before you approve.',
+    approveProposedAccess: ({ target, access }) => format('Proposed access for “{target}”: {access}.', { target, access }),
+    approveProposedAccessNothing: ({ target }) => format('Proposed access for “{target}”: no courses, modules or lessons.', { target }),
+    approveProductCreateAccessRefused: ({ target }) => format('The access requested when creating “{target}” does not pass the shop’s check. As things stand, approving would not create the product or grant access.', { target }),
+    approveGroupProductCreateAccessRefused: ({ target }) => format('The access requested when creating “{target}” does not pass the shop’s check. As things stand, approving would apply none of the group’s changes.', { target }),
     approveProductSetAccess: ({ target, access }) => format(
       'Buyers of “{target}” will get access to: {access}. For everyone who already has access to this product, current buyers included, this product grants what this list names at once and stops granting what it no longer names; access that something else gives them, such as another product, a free preview lesson or a staff role, stays.',
       { target, access },
@@ -1003,6 +1009,10 @@ export const en: Messages = {
     courseRenameSeen: 'Everyone who can open this course sees the new name.',
     courseRenamePublic: 'This course is public, so its public page shows the new name.',
     courseRenameMaybePublic: 'If this course is public and not archived when you approve, its public page shows the new name.',
+    courseRenameRecordedBefore: 'Recorded before',
+    courseRenameProposed: 'Proposed name',
+    courseRenameNameChanged: ({ name }) => format('The course is now named “{name}”, so approving this rename changes nothing.', { name }),
+    approveCourseRenameRecorded: ({ before, after }) => format('Recorded name: “{before}”. Proposed name: “{after}”.', { before, after }),
     courseRenameReachChanged: 'This course was made public or private, or archived or restored, after this change was proposed, so approving it changes nothing.',
     approveCourseCreate: ({ name }) => format('A new course will be created: “{name}”.', { name }),
     approveCourseRename: ({ before, after }) => format('The course “{before}” will be renamed “{after}”.', { before, after }),

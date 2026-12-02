@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   changeProposalCourseReview,
+  changeProposalGroupCourseNameDrift,
   changeProposalOwnerDetailSchema,
   changeProposalReference,
   ok,
@@ -322,6 +323,23 @@ describe('proposing a course rename', () => {
 });
 
 describe('course references inside a group', () => {
+  it.each([false, true])('compares the two ordered renames of a live course with the initial name (moved: %s)', async (moved) => {
+    const h = harness();
+    const groupId = await h.group();
+    await h.lastItem(groupId, 'course.update', { id: 'course-public', name: 'Middle' });
+    await h.lastItem(groupId, 'course.update', { id: 'course-public', name: 'Final' });
+    const live = liveCourse(h, 'course-public');
+    if (live === undefined) throw new Error('No public course');
+    if (moved) live.name = 'Other live name';
+    const { items } = unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps));
+    expect(items.map((item) => item.effect['name'])).toEqual([
+      { before: 'Public course', after: 'Middle' }, { before: 'Middle', after: 'Final' },
+    ]);
+    expect(changeProposalGroupCourseNameDrift(items)).toEqual(new Map(moved ? [['course-public', 'Other live name']] : []));
+    expect(unwrap(await h.approveGroup(groupId)).status).toBe(moved ? 'stale' : 'applied');
+    expect(liveCourse(h, 'course-public')?.name).toBe(moved ? 'Other live name' : 'Final');
+  });
+
   it('renames a course created earlier in the group and grants it with a new product, applied as one unit', async () => {
     const h = harness();
     const groupId = await h.group();
@@ -335,6 +353,11 @@ describe('course references inside a group', () => {
     const [, rename, grant] = h.store.proposals;
     expect(rename?.target).toEqual({ kind: 'course', id: reference });
     expect(grant?.effect['accessItems']).toEqual({ before: null, after: [{ level: 'course', courseId: reference }] });
+
+    const accessTitles = vi.spyOn(h.deps.changeProposalTargetLabels, 'accessTitles');
+    const shown = unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps));
+    expect(shown.items[2]?.accessLabels).toEqual({ courses: [{ id: reference, title: null }], modules: [], lessons: [] });
+    expect(accessTitles).not.toHaveBeenCalled();
 
     const approved = unwrap(await h.approveGroup(groupId));
 

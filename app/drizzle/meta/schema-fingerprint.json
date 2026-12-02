@@ -1,6 +1,6 @@
 {
-  "hash": "f1336b0596f900fe910e382b2d4511d43ccdfab9835bda1bafd31b4059f00e8c",
-  "shortId": "f1336b0596f9",
+  "hash": "38c0807f896aa89a7cdc71fd9b6f433ae2964a3f2ab2d70c3ee4766835b7d1c7",
+  "shortId": "38c0807f896a",
   "schema": {
     "constraints": [
       {
@@ -5639,6 +5639,14 @@
             "identity": "",
             "name": "currency",
             "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "external_refund_fulfilment_event_id",
+            "notNull": false,
             "type": "text"
           },
           {

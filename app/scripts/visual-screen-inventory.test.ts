@@ -47,7 +47,7 @@ interface RecordingLocator {
   evaluateAll: (apply: (elements: RecordedElement[], hide: boolean) => void, hide: boolean) => Promise<void>;
 }
 
-const recordingPage = () => {
+const recordingPage = (width = 390) => {
   const repaints: { target: string; visibility: string }[] = [];
   const elements = new Map<string, RecordedElement>();
   const elementFor = (target: string): RecordedElement => {
@@ -75,7 +75,7 @@ const recordingPage = () => {
   return {
     repaints,
     page: {
-      viewportSize: () => ({ width: 390, height: 844 }),
+      viewportSize: () => ({ width, height: 844 }),
       getByTestId: (testId: string) => locator(`testId:${testId}`),
       locator: (selector: string) => locator(`css:${selector}`),
       evaluate: async () => true,
@@ -140,7 +140,7 @@ describe('antialias repaint', () => {
     expect(lessonPlayer).toMatch(/<LessonFooterBar\b[^>]*\bcomponent="footer"/);
     expect(lessonPlayer).toContain('data-testid="prev-lesson"');
     expect(notificationBell).toMatch(/<NotificationCountBadge\b[^>]*\bdata-testid="notification-badge"/u);
-    expect(telemetryStore).toContain('data-testid="telemetry-overview"');
+    expect(telemetryStore).toContain('render: () => <Box data-testid="telemetry-overview">');
   });
 
   it.each(['course', 'course-long-curriculum'])('hides and shows the bell wrapper itself in the %s capture', async (name) => {
@@ -154,9 +154,9 @@ describe('antialias repaint', () => {
     ]);
   });
 
-  it('hides and shows the whole telemetry overview container in its capture', async () => {
+  it.each([390, 1440])('hides and shows the whole telemetry overview container in its capture at %i px', async (width) => {
     const name = 'telemetry-overview';
-    const probe = recordingPage();
+    const probe = recordingPage(width);
     const settled = componentScreens.find((entry) => entry.name === name)?.settled;
     if (settled === undefined || !isCapturePage(probe.page)) throw new Error(`${name} has no settled hook the recording page can run`);
     await settled(probe.page);

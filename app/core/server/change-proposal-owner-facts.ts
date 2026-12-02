@@ -2,6 +2,7 @@ import {
   accessItemIds,
   changeProposalAccessChange,
   changeProposalRenamesCourseStructure,
+  changeProposalSetsLessonFlag,
   changeProposalUpdatesLessonContent,
   changeProposalKeyState,
   changeProposalStagedFileId,
@@ -9,6 +10,7 @@ import {
   courseReachFacts,
   isChangeProposalReference,
   knownChangeProposalTargetKind,
+  lessonPreviewPlacingCourseIds,
   type ChangeProposal,
   type ChangeProposalAccessLabels,
   type ChangeProposalOwnerFacts,
@@ -51,7 +53,7 @@ const labelRequest = (proposal: FactsSubject): ChangeProposalTargetLabelRequest 
   const kind = knownChangeProposalTargetKind(proposal.target.kind);
   if (kind === null || kind === 'settings' || kind === 'coupon') return null;
   if (kind === 'lesson' || kind === 'module') {
-    const named = changeProposalRenamesCourseStructure(proposal) || changeProposalUpdatesLessonContent(proposal);
+    const named = changeProposalRenamesCourseStructure(proposal) || changeProposalUpdatesLessonContent(proposal) || changeProposalSetsLessonFlag(proposal);
     return named && id !== null && !isChangeProposalReference(id) ? { kind, id } : null;
   }
   const applied = proposal.status === 'applied' ? proposal.appliedResourceId : null;
@@ -103,6 +105,8 @@ const accessIdsOf = (proposal: AccessSubject) => {
       ? null
       : { courseIds: [], moduleIds: reach.placement.placedModuleIds ?? [], lessonIds: reach.placement.previewLessonIds };
   }
+  const previewCourseIds = lessonPreviewPlacingCourseIds(proposal);
+  if (previewCourseIds !== null) return { courseIds: previewCourseIds, moduleIds: [], lessonIds: [] };
   const change = changeProposalAccessChange(proposal);
   return change === null ? null : accessItemIds([...change.before, ...change.after]);
 };

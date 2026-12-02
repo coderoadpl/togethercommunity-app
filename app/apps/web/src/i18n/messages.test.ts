@@ -512,6 +512,49 @@ describe('i18n dictionaries', () => {
     expect(texts(pl.changeProposals).filter((text) => GENDERED_PAST_TENSE.test(text))).toEqual([]);
   });
 
+  it('states the claim of each lesson duration and free preview lesson sentence in the words that carry it, in both languages', () => {
+    const polish = expectedCourseReviewPl.flagsClaims;
+    const claims: ReadonlyArray<readonly [string, (t: Messages['changeProposals']) => string, RegExp, RegExp]> = [
+      ['a changed duration', (t) => t.lessonFlagsDurationChanged({ before: 30, after: 45 }), /^The lesson's duration changes from 30 min to 45 min\.$/u, polish.durationChanged],
+      ['an added duration', (t) => t.lessonFlagsDurationAdded({ after: 45 }), /^The lesson gets a duration of 45 min\.$/u, polish.durationAdded],
+      ['a removed duration', (t) => t.lessonFlagsDurationRemoved({ before: 30 }), /^The lesson's duration of 30 min is removed\.$/u, polish.durationRemoved],
+      ['who sees the duration', (t) => t.lessonFlagsDurationReaders,
+        /^The duration is shown in course outlines to members and staff and, on the page of a public course that is not archived, to anyone on the internet\.$/u, polish.durationReaders],
+      ['the current edition follows the duration', (t) => t.lessonFlagsDurationCurrentEdition,
+        /^A saved edition is marked as current only while its saved name, content and duration match the lesson, so after this change another edition, or none, can be marked as current\.$/u, polish.durationCurrentEdition],
+      ['a changed duration applies nothing', (t) => t.lessonFlagsDurationStaleCheck, /^If the lesson's duration differs when you approve, nothing is applied\.$/u, polish.durationStaleCheck],
+      ['what a preview opens and to whom', (t) => t.lessonFlagsPreviewOn,
+        /^The lesson becomes a free preview lesson\. Every signed-in member of this workspace can open it, with its content, video, attachments and every edition marked for readers, as they are when you approve and after any later change; while a public course that is not archived contains it, so can anyone on the internet, and that course's public page offers it as a preview\.$/u, polish.previewOn],
+      ['one public course', (t) => t.lessonFlagsPreviewPublicCourses({ names: 'NAMES', count: 1 }), /^It is in this public course that is not archived: NAMES\.$/u, polish.publicCourseOne],
+      ['several public courses', (t) => t.lessonFlagsPreviewPublicCourses({ names: 'NAMES', count: 2 }), /^It is in these public courses that are not archived: NAMES\.$/u, polish.publicCourses],
+      ['one archived public course', (t) => t.lessonFlagsPreviewArchivedCourses({ names: 'NAMES', count: 1 }),
+        /^No public course that is not archived contains it, so anyone on the internet can open it only once such a course contains it; it is in the archived public course NAMES, and restoring that course opens it to anyone on the internet\.$/u, polish.archivedCourseOne],
+      ['several archived public courses', (t) => t.lessonFlagsPreviewArchivedCourses({ names: 'NAMES', count: 2 }),
+        /^No public course that is not archived contains it, so anyone on the internet can open it only once such a course contains it; it is in the archived public courses NAMES, and restoring any of them opens it to anyone on the internet\.$/u, polish.archivedCourses],
+      ['a changed placement applies nothing', (t) => t.lessonFlagsPreviewOnStaleCheck,
+        /^If, when you approve, the lesson is already a free preview lesson, or the courses that contain it, or whether they are public or archived, differ, nothing is applied\.$/u, polish.previewOnStaleCheck],
+      ['what turning a preview off closes', (t) => t.lessonFlagsPreviewOff,
+        /^The lesson stops being a free preview lesson: only staff and members whose access includes it can open it, its attachments and its editions, and public course pages no longer offer it as a preview\.$/u, polish.previewOff],
+      ['a lesson no longer a preview applies nothing', (t) => t.lessonFlagsPreviewOffStaleCheck,
+        /^If, when you approve, the lesson is no longer a free preview lesson, nothing is applied\.$/u, polish.previewOffStaleCheck],
+      ['an unreadable change lists its fields', (t) => t.lessonFlagsUnreadable,
+        /^This change could not be read as a lesson duration or free preview lesson change, so its fields are listed below as they were stored\.$/u, polish.unreadable],
+      ['an unreadable change stored no field', (t) => t.lessonFlagsUnreadableEmpty,
+        /^This change could not be read as a lesson duration or free preview lesson change, and no field was stored for it\.$/u, polish.unreadableEmpty],
+    ];
+    for (const [claim, text, english, polishText] of claims) {
+      expect(text(en.changeProposals), claim).toMatch(english);
+      expect(text(pl.changeProposals), claim).toMatch(polishText);
+    }
+    const all = (t: Messages['changeProposals']): string[] => claims.map(([, text]) => text(t));
+    for (const messages of Object.values(dictionaries)) {
+      const texts = all(messages.changeProposals);
+      expect(new Set(texts).size).toBe(texts.length);
+      for (const text of texts) expect(text).not.toMatch(/\{\w+\}/u);
+    }
+    expect(all(pl.changeProposals).filter((text) => GENDERED_PAST_TENSE.test(text))).toEqual([]);
+  });
+
   it('share an identical key structure across every language', () => {
     expect(keyShape(dictionaries.en)).toEqual(keyShape(dictionaries.pl));
   });

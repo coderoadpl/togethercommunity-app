@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   changeProposalCourseGroupConflictError,
+  lessonFlagsSentences,
   ok,
   type AppError,
   type Course,
@@ -26,7 +27,7 @@ import {
 } from '../testing/change-proposal-fakes.js';
 import { noProposedFiles } from '../testing/key-download-fakes.js';
 import { approveChangeProposalGroup, createChangeProposalGroup, getChangeProposalGroup, submitGroupedChangeProposal } from './change-proposal-groups.js';
-import { approveChangeProposal, submitChangeProposal } from './change-proposals.js';
+import { approveChangeProposal, getChangeProposal, submitChangeProposal } from './change-proposals.js';
 import { shopManagementKeyCapabilities } from './shop-machine-auth.js';
 
 const TENANT = 'tenant-acme';
@@ -150,7 +151,8 @@ const harness = () => {
   const lessonRow = (id: string) => state.lessons.find((row) => row.tenantId === TENANT && row.id === id);
   const courseRow = (id: string) => state.courses.find((row) => row.tenantId === TENANT && row.id === id);
   const moduleRow = (id: string) => state.modules.find((row) => row.tenantId === TENANT && row.id === id);
-  return { state, store, transaction, propose, approve, group, join, approveGroup, lessonRow, courseRow, moduleRow };
+  const show = async (id: string) => unwrap(await getChangeProposal(ownerSession, { id }, deps));
+  return { state, store, transaction, propose, approve, show, group, join, approveGroup, lessonRow, courseRow, moduleRow };
 };
 
 type Harness = ReturnType<typeof harness>;
@@ -283,6 +285,27 @@ describe('proposing a lesson preview flag', () => {
     Object.assign(h.courseRow('course-public') ?? {}, { publiclyVisible: false });
     unwrap(await h.propose('lesson.set-preview', { id: 'lesson-free', isPreview: false }));
     expect(h.store.proposals[0]?.effect).toEqual({ isPreview: { before: true, after: false } });
+  });
+
+  it('shows the owner the lesson and the titles of its public placing courses, marking an archived one, and no course for a turn-off', async () => {
+    const h = harness();
+    h.moduleRow('module-private')?.chapters[0]?.contents.push({ id: 'module-private-extra', name: 'Public', lessonId: 'lesson-public' });
+    h.moduleRow('module-shelved')?.chapters[0]?.contents.push({ id: 'module-shelved-extra', name: 'Public', lessonId: 'lesson-public' });
+    const on = unwrap(await h.propose('lesson.set-preview', { id: 'lesson-public', isPreview: true }));
+    const off = unwrap(await h.propose('lesson.set-preview', { id: 'lesson-free', isPreview: false }));
+
+    const shown = await h.show(on.id);
+    expect(shown.targetLabel).toBe('Lesson lesson-public');
+    expect(shown.accessLabels).toEqual({
+      courses: [{ id: 'course-public', title: 'course-public' }, { id: 'course-shelved', title: 'course-shelved' }],
+      modules: [],
+      lessons: [],
+      archivedCourses: ['course-shelved'],
+    });
+    expect(lessonFlagsSentences(shown, { courses: shown.accessLabels?.courses ?? [] })?.[1]).toEqual({ kind: 'preview-public-courses', courses: [{ id: 'course-public', title: 'course-public' }] });
+    const shownOff = await h.show(off.id);
+    expect(shownOff.targetLabel).toBe('Lesson lesson-free');
+    expect(shownOff.accessLabels).toBeUndefined();
   });
 
   it.each([

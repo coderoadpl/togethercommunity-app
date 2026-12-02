@@ -1244,6 +1244,24 @@ export const pl: Messages = {
     courseContentCollapsed: 'Zapisany jako zwinięty.',
     courseContentUnreadable: 'Tej zmiany nie da się odczytać jako zmiany treści lekcji, dlatego poniżej widać jej pola w takiej postaci, w jakiej je zapisano.',
     courseContentUnreadableEmpty: 'Tej zmiany nie da się odczytać jako zmiany treści lekcji, a nie zapisano dla niej żadnego pola.',
+    lessonFlagsDurationChanged: ({ before, after }) => format('Czas trwania lekcji zmieni się z {before} min na {after} min.', { before, after }),
+    lessonFlagsDurationAdded: ({ after }) => format('Lekcja otrzyma czas trwania {after} min.', { after }),
+    lessonFlagsDurationRemoved: ({ before }) => format('Czas trwania lekcji ({before} min) zostanie usunięty.', { before }),
+    lessonFlagsDurationReaders: 'Czas trwania widać w programach kursów pokazywanych uczestnikom i zespołowi, a na stronie publicznego kursu, który nie jest w archiwum, także każdemu w internecie.',
+    lessonFlagsDurationCurrentEdition: 'Zapisane wydanie jest oznaczone jako aktualne tylko wtedy, gdy jego nazwa, treść i czas trwania zgadzają się z lekcją, więc po zmianie czasu trwania aktualne może być inne wydanie albo żadne.',
+    lessonFlagsDurationStaleCheck: 'Jeśli w chwili zatwierdzenia czas trwania lekcji będzie inny, nic nie zostanie zmienione.',
+    lessonFlagsPreviewOn: 'Lekcja stanie się bezpłatną lekcją próbną. Każda osoba zalogowana w tej przestrzeni będzie mogła ją otworzyć razem z treścią, wideo, załącznikami i każdym wydaniem oznaczonym dla czytelników, w takiej postaci, jaką mają w chwili zatwierdzenia, i ze wszystkimi późniejszymi zmianami; dopóki zawiera ją publiczny kurs, który nie jest w archiwum, otworzy ją też każdy w internecie, a publiczna strona tego kursu pokaże ją jako lekcję próbną.',
+    lessonFlagsPreviewPublicCourses: ({ names, count }) => format(count === 1
+      ? 'Zawiera ją publiczny kurs, który nie jest w archiwum: {names}.'
+      : 'Zawierają ją publiczne kursy, które nie są w archiwum: {names}.', { names }),
+    lessonFlagsPreviewArchivedCourses: ({ names, count }) => format(count === 1
+      ? 'Nie zawiera jej żaden publiczny kurs, który nie jest w archiwum, więc każdy w internecie otworzy ją dopiero wtedy, gdy znajdzie się w takim kursie; jest w publicznym kursie {names}, który jest w archiwum, a jego przywrócenie otworzy ją dla każdego w internecie.'
+      : 'Nie zawiera jej żaden publiczny kurs, który nie jest w archiwum, więc każdy w internecie otworzy ją dopiero wtedy, gdy znajdzie się w takim kursie; jest w publicznych kursach {names}, które są w archiwum, a przywrócenie któregoś z nich otworzy ją dla każdego w internecie.', { names }),
+    lessonFlagsPreviewOnStaleCheck: 'Jeśli w chwili zatwierdzenia lekcja będzie już bezpłatną lekcją próbną albo lekcję będą zawierać inne kursy lub któryś z nich będzie miał inną widoczność lub inny stan archiwum, nic nie zostanie zmienione.',
+    lessonFlagsPreviewOff: 'Lekcja przestanie być bezpłatną lekcją próbną: ją, jej załączniki i wydania otworzą tylko zespół i uczestnicy, których dostęp ją obejmuje, a publiczne strony kursów przestaną ją pokazywać jako lekcję próbną.',
+    lessonFlagsPreviewOffStaleCheck: 'Jeśli w chwili zatwierdzenia lekcja nie będzie już bezpłatną lekcją próbną, nic nie zostanie zmienione.',
+    lessonFlagsUnreadable: 'Tej zmiany nie da się odczytać jako zmiany czasu trwania lekcji ani zmiany lekcji próbnej, dlatego poniżej widać jej pola w takiej postaci, w jakiej je zapisano.',
+    lessonFlagsUnreadableEmpty: 'Tej zmiany nie da się odczytać jako zmiany czasu trwania lekcji ani zmiany lekcji próbnej, a nie zapisano dla niej żadnego pola.',
     couponCreated: ({ code }) => format('Zatwierdzenie tworzy kod kuponu „{code}”. Osoba kupująca może go wpisać małymi lub wielkimi literami.', { code }),
     couponWhere: 'Kod działa, gdy osoba kupująca wpisze go przy zakupie albo otworzy link sprzedażowy, który go zawiera. Nie zmienia żadnej ceny w ofercie i sam nie pojawia się na żadnej stronie.',
     couponWhereNoSalesLink: 'Kod działa, gdy osoba kupująca wpisze go przy zakupie. Nie zmienia żadnej ceny w ofercie i sam nie pojawia się na żadnej stronie.',

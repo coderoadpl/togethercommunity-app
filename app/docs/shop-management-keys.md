@@ -2670,7 +2670,7 @@ know](change-proposals.md#rolling-back). Every release from `6befddc8` on, the
 release before this one included, reads them this way.
 
 A retreat from the coupon proposals to `1bcd3dfd`, the release before them,
-needs no data step. Migration `0184_shop_coupons_scopes` is not rolled back:
+needs no data step. Migration `0185_shop_coupons_scopes` is not rolled back:
 the checks it widens and adds stay, so `1bcd3dfd` reports
 `schemaFingerprintMatch: false`; the health monitor reports the mismatch, and
 paging follows its existing alert policy. The migration takes an `ACCESS EXCLUSIVE` lock on
@@ -2697,9 +2697,9 @@ approval use-case around that outcome step, the proposal list and the owner
 view of that build are not copied, and the repository statements behind the
 revocation are not run ([Rolling back](change-proposals.md#rolling-back) lists
 what the test copies and the query that counts the pending coupon
-proposals). The files the copies come from are unchanged in `9f024b28`, which
-holds `1bcd3dfd` merged with later changes of `staging` and of the lesson and
-module renames, except for the [purchase-smoke purpose](#purchase-smoke-purpose)
+proposals). The files the copies come from are unchanged in `405fc9d78`,
+the merged course renames base, except for the
+[purchase-smoke purpose](#purchase-smoke-purpose)
 in the key schemas, the public key projection and key creation, which the
 copies leave out; it adds no scope, maps no scope to other capabilities, and
 leaves the stored scope schema and the key revocation as they were.

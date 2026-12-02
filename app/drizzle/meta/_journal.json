@@ -1298,10 +1298,10 @@
       "breakpoints": true
     },
     {
-      "idx": 184,
+      "idx": 185,
       "version": "7",
       "when": 1796061284495,
-      "tag": "0184_shop_coupons_scopes",
+      "tag": "0185_shop_coupons_scopes",
       "breakpoints": true
     }
   ]

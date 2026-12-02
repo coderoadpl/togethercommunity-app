@@ -624,7 +624,7 @@ select count(*) from change_proposals where status = 'pending'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
-Migration `0184_shop_coupons_scopes` lets `shop_management_keys_scopes_check`
+Migration `0185_shop_coupons_scopes` lets `shop_management_keys_scopes_check`
 also allow `shop:coupons:read` and `shop:coupons:write`, adds
 `shop_management_keys_direct_coupons_write_check` (a direct-mode row may not
 hold `shop:coupons:write`), lets
@@ -653,10 +653,9 @@ of its approval (`applyLockedProposal`) and its key revocation use-case with
 the helpers, deps interface and public key projection that use-case reads; the
 revocation calls today's `authorizeTenant`, image and file release functions
 and result helpers, typed with today's repository and event types. The files
-those copies come from are unchanged in `9f024b28`, which holds `1bcd3dfd`
-merged with later changes of `staging` and of the lesson and module renames,
-except `core/domain/shop-management-key.ts` and
-`core/server/usecases/shop-management-keys.ts`: there `9f024b28` adds the
+those copies come from are unchanged in `405fc9d78`, the merged course
+renames base, except `core/domain/shop-management-key.ts` and
+`core/server/usecases/shop-management-keys.ts`: the base adds the
 [purchase-smoke key purpose](shop-management-keys.md#purchase-smoke-purpose)
 to the key schemas, the public key projection and key creation, which the
 copies leave out; it adds no scope, maps no scope to other capabilities,

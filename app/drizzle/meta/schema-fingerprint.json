@@ -1,6 +1,6 @@
 {
-  "hash": "71a73f5bf70f91d38b3513fe1ee9ce111b173043302dbe2b1956dae0793b8353",
-  "shortId": "71a73f5bf70f",
+  "hash": "29626be04b455257769524694ae85cd1877e865db6e6602202c2000033e73a2e",
+  "shortId": "29626be04b45",
   "schema": {
     "constraints": [
       {
@@ -7338,6 +7338,14 @@
             "name": "order_id",
             "notNull": true,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "packing_choice_offered",
+            "notNull": false,
+            "type": "boolean"
           },
           {
             "default": null,

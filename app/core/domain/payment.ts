@@ -229,6 +229,12 @@ export const stripeChargeObjectSchema = z.object({
   refunded: z.boolean().optional(),
   amount: z.number().int().optional(),
   amount_refunded: z.number().int().optional(),
+  refunds: z.unknown().optional(),
+});
+
+export const stripeChargeRefundListSchema = z.object({
+  has_more: z.literal(false),
+  data: z.array(z.object({ id: z.string().min(1), amount: z.number().int().positive(), status: z.literal('succeeded') })).min(1),
 });
 
 export interface PaymentRefundCoverage {
@@ -236,6 +242,7 @@ export interface PaymentRefundCoverage {
   amountRefundedCents: number | null;
   amountCents: number | null;
   providerMarkedFull?: true;
+  allRefundsSucceeded?: true;
 }
 
 export const refundCoverage = (input: {

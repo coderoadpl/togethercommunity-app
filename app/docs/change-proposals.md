@@ -4869,23 +4869,26 @@ does not move the workspace's content version.
 **Locks.** A duration proposal locks its lesson row. A preview proposal first
 reads, without a lock, the courses and modules that place the lesson, then
 locks those courses and then those modules `FOR SHARE`, each in id order, and
-then the lesson row `FOR UPDATE`. After these locks it reads the flag, then,
-in one statement, the placement: the courses that contain the lesson and the
-modules that place it in them. A change committed before that read is compared
-with the effect, so a course added or removed, made public or private,
-archived or restored ends a turn-on item `stale`. When a course or a module
-of that placement is not one the lock step took, such as a module that came
-to place the lesson while the locks were taken, a turn-on item applies
-nothing and the approval answers `503` busy ("Change proposals of this
-workspace are busy; nothing was changed, retry the request"); the proposal
-stays pending and the owner approves again. The live module editor and the
-course editor lock the module or the course row for update, so a module edit,
-a course visibility change, an archive or a restore waits for a preview
-approval that holds the rows and then runs after it. In a group, these
+then the lesson row `FOR UPDATE`. A turn-on item is then decided in this
+order. First, after the locks, it reads the flag and then, in one statement,
+the placement: the courses that contain the lesson and the modules that place
+it in them. Second, when that placement names a course or a module the lock
+step did not take, such as a module that came to place the lesson while the
+locks were taken, it applies nothing and the approval answers `503` busy
+("Change proposals of this workspace are busy; nothing was changed, retry the
+request"); the proposal stays pending and the owner approves again. Third,
+otherwise, the facts read are compared with the effect, so a course added or
+removed, made public or private, archived or restored since submission ends
+the item `stale`. The live module editor and the course editor lock the
+module or the course row for update, so an edit of a module this approval
+holds, and a visibility change, an archive or a restore of a course it holds,
+waits for it and then runs after it. The locks hold only the rows the lock step took:
+a module that comes to place the lesson after the placement read is a later
+change and does not alter what this approval decided. In a group, these
 courses and modules join the courses and modules the group locks in advance,
 before any lesson ([Approval as one unit](#approval-as-one-unit)); a turn-on
 item whose placement needs a course or a module outside those rows gets the same
-busy answer, and nothing of the group is applied.
+busy answer, nothing of the group is applied and its items stay pending.
 
 **Writes.** Approval writes only the lesson's duration or only its preview
 flag and records one entity version of the lesson as it was read before the
@@ -4955,8 +4958,9 @@ lesson which every signed-in member of the workspace can open, with its
 content, video, attachments and every edition marked for readers, as they are
 at approval and after any later change, and that, while a public course that
 is not archived contains it, anyone on the internet can open its content,
-video and editions marked for readers, but not its attachments, which only
-signed-in members and staff can list or download; then the public courses
+video and editions marked for readers, but the public preview neither lists
+its attachments nor hands out links to download them, which only signed-in
+members and staff get; then the public courses
 that are not archived and contain the lesson, by title, or, when there is
 none, the archived public courses that contain it and that restoring one
 opens the lesson to anyone on the internet; then that nothing is applied
@@ -4970,9 +4974,13 @@ public in it is named by its current title, even if it is private by then.
 For an item that turns the flag off: that, once approved, only staff and
 members whose access includes the lesson can open it, its attachments and its
 editions or get new links to its attachments and media, and public course
-pages stop offering it as a preview, while a link handed out before can keep
-working for a limited time; that nothing is applied when the lesson is no
-longer a preview lesson at approval; and `No member's grants change.`.
+pages stop offering it as a preview; that a signed link handed out before,
+such as a download link for an attachment, can keep working until it expires,
+and that a video address that is public or not signed (an external embed, or
+a video served without a signing key) stays usable by anyone who kept it,
+whether or not the lesson is a preview; that nothing is applied when the
+lesson is no longer a preview lesson at approval; and `No member's grants
+change.`.
 
 A course the owner view finds no title for, such as one deleted since, reads
 `something that no longer exists (<id>)`. In the CLI, course titles print in

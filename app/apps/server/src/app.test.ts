@@ -12343,6 +12343,10 @@ describe('stock-tracked sales links', () => {
     h.create.mockResolvedValueOnce(err(integrationUnavailable('Stripe is down')));
     expect((await checkout()).status).toBe(503);
     expect(stock.levels.get(acme.id, 'print')).toMatchObject({ onHand: 1, reserved: 0 });
+    const failedSnapshotId = h.create.mock.lastCall?.[0].checkoutSnapshotId;
+    if (failedSnapshotId === undefined) throw new Error('Missing failed checkout snapshot reference');
+    expect(h.snapshots.get(failedSnapshotId)).toMatchObject({ mode: 'live', salesLinkId: h.link.id });
+    expect(h.snapshots.get(failedSnapshotId)?.providerSessionId).toBeUndefined();
   });
 
   it('decrements stock on a simulated purchase and returns sold_out for the next buyer', async () => {

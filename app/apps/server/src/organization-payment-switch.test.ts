@@ -3,11 +3,13 @@ import { z } from 'zod';
 
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import {
-  coupons, organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, products, productPrices, tenants, tenantSecrets,
+  coupons, organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, products, productPrices, salesLinks, tenants, tenantSecrets,
 } from '#adapters/db/schema.js';
 import { STRIPE_WEBHOOK_EVENTS } from '#adapters/payment/stripe.js';
 import { createRecordedStripeProvider, signStripeFixture } from '#adapters/payment/stripe-testing.js';
 import { API_PATHS, TENANT_HEADER } from '#core/contract/index.js';
+import { ok } from '#core/domain/index.js';
+import { createDirectSalesLinkCheckout } from '#core/server/index.js';
 
 import { buildApp } from './app.js';
 import { createDeps, createPaymentSecretResolvers, stripePaymentProviderConfig, type AppDeps } from './composition.js';
@@ -28,7 +30,7 @@ const sessions = new Map<string, Record<string, string>>();
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let deps: AppDeps;
 
-const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3', restoring: '4', 'refused-checkout': '5', 'free-checkout': '6' };
+const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3', restoring: '4', 'refused-checkout': '5', 'free-checkout': '6', 'direct-checkout': '7' };
 const productOf = (tenantId: string) => `00000000-0000-4000-8000-00000000000${PRODUCT_NUMBER[tenantId] ?? '9'}`;
 
 beforeAll(async () => {
@@ -73,10 +75,14 @@ beforeAll(async () => {
     apiVersion: '2025-09-30.clover', updatedAt: at, updatedByUserId: 'org-owner' });
   for (const tenantId of Object.keys(PRODUCT_NUMBER)) {
     const amountCents = tenantId === 'free-checkout' ? 0 : 4900;
-    await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: tenantId, organizationId: 'org-1', createdAt: at });
+    await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: tenantId, organizationId: 'org-1', createdAt: at,
+      ...(tenantId === 'direct-checkout' ? { termsUrl: 'https://example.test/terms', privacyUrl: 'https://example.test/privacy' } : {}),
+    });
     await db.insert(products).values({ id: productOf(tenantId), tenantId, type: 'course', slug: 'guide', title: 'Guide', description: '', priceCents: amountCents, currency: 'PLN', published: true, accessItems: [], vatRate: 23, createdAt: at });
     await db.insert(productPrices).values({ id: `price-${tenantId}`, tenantId, productId: productOf(tenantId), kind: 'one_time', amountCents, currency: 'PLN', active: true, createdAt: at });
   }
+  await db.insert(salesLinks).values({ id: 'guide-link', tenantId: 'direct-checkout', slug: 'guide', title: 'Guide', heading: 'Guide', description: '',
+    productIds: [productOf('direct-checkout')], active: true, listed: true, revision: 1, createdAt: at, updatedAt: at });
   await db.insert(productPrices).values({ id: 'price-simulated-monthly', tenantId: 'simulated', productId: productOf('simulated'), kind: 'recurring', interval: 'month',
     amountCents: 1900, currency: 'PLN', active: true, createdAt: at });
   await db.insert(coupons).values({ id: 'coupon-simulated', tenantId: 'simulated', code: 'SIMULATED', kind: 'percent', value: 10, scope: { kind: 'all' }, appliesTo: 'both', createdAt: at });
@@ -156,6 +162,40 @@ describe('switching the payment source end to end', () => {
       error: { code: 'conflict', message: expect.any(String), details: { reason: 'checkout_in_progress' } } } });
     expect(await switchSource(tenantId, 'organization', '2026-11-25T13:00:00.001Z')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
     expect(await snapshotsOf(tenantId)).toEqual(snapshots);
+  });
+
+  it('blocks a fresh payment source switch while direct checkout is waiting for its provider session', async () => {
+    const tenantId = 'direct-checkout';
+    const tenant = await deps.tenants.findById(tenantId);
+    if (tenant === null) throw new Error('Missing direct checkout workspace');
+    const started = Promise.withResolvers<string>();
+    const provider = Promise.withResolvers<Awaited<ReturnType<AppDeps['payment']['createCheckoutSession']>>>();
+    const providerSession = { sessionId: 'cs_direct_pending', url: 'https://checkout.example.test/cs_direct_pending' };
+    const checkout = createDirectSalesLinkCheckout(tenant, baseUrl, {
+      slug: 'guide', termsAcceptanceMessage: () => 'I accept the terms.', couponDisclosureMessage: () => '',
+    }, {
+      ...deps,
+      tenantSecrets: { ...deps.tenantSecrets, findByKey: async (id, key) => ({
+        id: `stub-${key}`, tenantId: id, key, ...deps.secretCrypto.encrypt(key === 'stripe.restrictedKey' ? sharedKey : sharedSecret),
+        maskedPreview: '', updatedAt: at,
+      }) },
+      payment: { ...deps.payment, createCheckoutSession: async (input) => {
+        if (input.checkoutSnapshotId === undefined) throw new Error('Missing checkout snapshot reference');
+        started.resolve(input.checkoutSnapshotId);
+        return provider.promise;
+      } },
+    });
+    let snapshotId: string;
+    try {
+      snapshotId = await Promise.race([started.promise, checkout.then(() => { throw new Error('Checkout finished before calling the provider'); })]);
+      expect(await snapshotsOf(tenantId)).toEqual([expect.objectContaining({ id: snapshotId, mode: 'live', providerSessionId: null })]);
+      expect(await switchSource(tenantId, 'organization')).toMatchObject({ status: 409, body: { ok: false,
+        error: { code: 'conflict', details: { reason: 'checkout_in_progress' } } } });
+    } finally {
+      provider.resolve(ok(providerSession));
+      expect(await checkout).toEqual(ok({ url: providerSession.url }));
+    }
+    expect(await snapshotsOf(tenantId)).toEqual([expect.objectContaining({ id: snapshotId, providerSessionId: providerSession.sessionId })]);
   });
 
   it('lets a workspace without credentials switch after completing a free order', async () => {

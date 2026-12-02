@@ -2206,7 +2206,9 @@ to refund the payment in the Stripe Dashboard.
   packing list. It returns committed stock only when the event also includes
   the complete list of refunds for the charge, every entry is `succeeded`,
   and the total matches the charge. Units already handed over never return
-  automatically. If issued quantities cannot be matched to the stock history,
+  automatically. When a pickup is recorded, each returnable stock commitment
+  must match its product line. Untracked lines have no stock to return, and
+  digital lines have no pickup quantities. If a commitment cannot be matched,
   the order stays on the packing list and no stock is returned. If refund
   success is unconfirmed, the order is taken off the list but no stock is
   returned. Both cases notify staff to check Stripe and decide what to ship or
@@ -2218,13 +2220,15 @@ to refund the payment in the Stripe Dashboard.
   platform automatically returned.
   Existing shipments, bought labels and recorded staff packing decisions are
   preserved. A partial staff refund with no packing choice and a cancelled
-  label do not block removal; older staff rows without a recorded choice
-  status do block it. If the carrier is still creating a shipment, Stripe is
-  asked to retry. An expired attempt that never called the carrier does not
-  block removal. Cancelled orders, partial Dashboard refunds and events
-  without proof of full coverage do not change fulfilment. Test-mode refunds
-  never change live stock. Stock returns record `external_refund` and the
-  payment event instead of a staff user.
+  label do not block removal. For older requests without a recorded choice
+  flag, a failed amount smaller than the original total does not block
+  removal unless staff already changed stock or packing. If the carrier is
+  still creating a shipment, Stripe is asked to retry. An expired attempt
+  that never called the carrier does not block removal. Cancelled orders,
+  partial Dashboard refunds and events without proof of full coverage do not
+  change fulfilment. Test-mode refunds never consult or change live stock.
+  Stock returns use the `staff_refund` ledger reason so a rolled-back version
+  can still take them back, with `providerEventId` identifying Dashboard returns.
 - **Access and subscriptions**: the existing `charge.refunded` handler marks a
   fully refunded order `refunded` and revokes the grants of its products unless
   another purchase keeps them; a partial refund changes no grant. When the

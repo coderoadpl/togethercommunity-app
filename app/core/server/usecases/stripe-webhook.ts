@@ -466,7 +466,7 @@ const shippingFields = (shipping: OrderShipping | null): CheckoutOrderFulfilment
 const outOfStockFields = (shipping: OrderShipping | null): CheckoutOrderFulfilment =>
   ({ ...(shipping === null ? {} : { shipping }), cancelReason: 'out_of_stock' });
 
-type CheckoutCompletionDeps = StripeWebhookDeps & Pick<PaymentTransactionDeps, 'orderRefundJobs' | 'orderStaffRefunds'>;
+type CheckoutCompletionDeps = StripeWebhookDeps & Pick<PaymentTransactionDeps, 'orderRefundJobs' | 'orderStaffRefunds' | 'externalRefundReviewReaders'>;
 
 const outOfStockProductIds = async (
   tenant: Tenant,
@@ -953,10 +953,13 @@ const noteStaffRefundsDue = async (tenant: Tenant, order: Order, event: PaymentW
 const queueExternalRefundStockReview = async (
   tenant: Tenant, order: Order, reason: 'refund_success_unconfirmed' | 'issued_stock_unmapped', deps: CheckoutCompletionDeps,
 ): Promise<Result<boolean, AppError>> => {
-  if (order.mode === 'test' || deps.tenantAccess === undefined) return ok(false);
-  const recipients = await tenantStaffRecipients(tenant.id, { tenants: deps.tenants, tenantAccess: deps.tenantAccess });
+  if (order.mode === 'test') return ok(false);
+  const readers = deps.externalRefundReviewReaders ?? deps;
+  if (readers.tenantAccess === undefined) return ok(false);
+  const recipients = await tenantStaffRecipients(tenant.id, { tenants: readers.tenants, tenantAccess: readers.tenantAccess });
   if (recipients.length === 0) return ok(false);
-  const orderUrl = `${await resolveTenantOrigin(tenant, deps)}/panel/sales/${encodeURIComponent(order.id)}`;
+  const origin = await resolveTenantOrigin(tenant, { ...deps, tenantDomains: readers.tenantDomains });
+  const orderUrl = `${origin}/panel/sales/${encodeURIComponent(order.id)}`;
   const now = deps.clock.nowIso();
   for (const [index, recipient] of recipients.entries()) {
     const queued = await deps.emailOutbox.enqueue({

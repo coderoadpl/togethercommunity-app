@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 
 import {
   appError,
@@ -106,15 +106,13 @@ const insertConflict = async (executor: Pick<Executor, 'select'>, tenantId: stri
 };
 
 const unissuedOrderStock = (stock: readonly StockQuantity[], lines: readonly OrderLine[]): StockQuantity[] | null => {
-  const committedProductIds = new Set(stock.map((item) => item.productId));
-  if (lines.some((line) => (line.issuedCount ?? 0) > 0 && !committedProductIds.has(line.productId))) return null;
   const unissued: StockQuantity[] = [];
   for (const item of stock) {
     const matching = lines.filter((line) => line.productId === item.productId);
     const [line] = matching;
-    if (matching.length !== 1 || line?.issuedCount == null || orderLineQuantity(line) !== item.quantity) return null;
-    const issued = line.issuedCount;
-    if (!Number.isSafeInteger(issued) || issued < 0 || issued > item.quantity) return null;
+    if (line === undefined || matching.length !== 1 || orderLineQuantity(line) !== item.quantity) return null;
+    const issued = line.productType === 'physical' ? line.issuedCount : 0;
+    if (issued === null || !Number.isSafeInteger(issued) || issued < 0 || issued > item.quantity) return null;
     if (issued < item.quantity) unissued.push({ ...item, quantity: item.quantity - issued });
   }
   return unissued;
@@ -209,23 +207,31 @@ export const createOrderStaffRefundRepository = (db: Db): OrderStaffRefundReposi
   applyExternalRefundFulfilment: async (tenantId, input) => db.transaction(async (tx) => {
     const [order] = await tx.select({
       status: orders.status, fulfilmentStatus: orders.fulfilmentStatus, cancelReason: orders.cancelReason, mode: orders.mode,
-      lines: orders.lines, externalRefundFulfilmentEventId: orders.externalRefundFulfilmentEventId,
+      lines: orders.lines, amountCents: orders.amountCents, externalRefundFulfilmentEventId: orders.externalRefundFulfilmentEventId,
     }).from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, input.orderId))).for('update');
     if (order === undefined) return 'order_missing';
     if (order.externalRefundFulfilmentEventId !== null) return 'already_applied';
     if (order.cancelReason !== null) return 'cancelled_order';
     if (order.fulfilmentStatus !== 'to_pack') return 'not_to_pack';
 
-    const preservesStaffFulfilmentChoice = or(eq(orderStaffRefunds.packingChoiceOffered, true), isNull(orderStaffRefunds.packingChoiceOffered));
+    const preservesLegacyStaffChoice = and(isNull(orderStaffRefunds.packingChoiceOffered), or(
+      ne(orderStaffRefunds.status, 'failed'),
+      ne(orderStaffRefunds.kind, 'amount'),
+      gte(orderStaffRefunds.amountCents, order.amountCents),
+      eq(orderStaffRefunds.restocked, true),
+      eq(orderStaffRefunds.removedFromPackingList, true),
+    ));
+    const preservesStaffFulfilmentChoice = or(eq(orderStaffRefunds.packingChoiceOffered, true), preservesLegacyStaffChoice);
     const [staffRefund] = await tx.select({ id: orderStaffRefunds.id }).from(orderStaffRefunds)
       .where(and(ofOrder(tenantId, input.orderId), preservesStaffFulfilmentChoice)).limit(1);
     if (staffRefund !== undefined) return 'staff_refund_exists';
 
-    const physicalLines = (order.lines ?? []).filter((line) => line.productType === 'physical');
-    const hasIssuedStock = physicalLines.some((line) => (line.issuedCount ?? 0) > 0);
-    const restock = order.mode !== 'test' && input.refundSucceeded;
+    const liveOrder = order.mode !== 'test';
+    const productLines = (order.lines ?? []).filter((line) => line.productType !== 'shipping');
+    const hasIssuedStock = liveOrder && productLines.some((line) => line.productType === 'physical' && (line.issuedCount ?? 0) > 0);
+    const restock = liveOrder && input.refundSucceeded;
     const returnable = (restock || hasIssuedStock) ? await returnableOrderStock(tx, tenantId, input.orderId) : [];
-    const stock = hasIssuedStock ? unissuedOrderStock(returnable, physicalLines) : returnable;
+    const stock = hasIssuedStock ? unissuedOrderStock(returnable, productLines) : returnable;
     if (stock === null) return 'issued_stock_unmapped';
 
     const shipments = await tx.select().from(orderShipments)
@@ -247,7 +253,7 @@ export const createOrderStaffRefundRepository = (db: Db): OrderStaffRefundReposi
 
     await removeFromPackingList(tx, tenantId, input.orderId, input.providerEventId);
     if (restock) await returnCommittedOrderStock(tx, tenantId, { ...input, stock, actorUserId: null });
-    return order.mode !== 'test' && !input.refundSucceeded ? 'refund_success_unconfirmed' : 'applied';
+    return liveOrder && !input.refundSucceeded ? 'refund_success_unconfirmed' : 'applied';
   }),
   shipAnyway: async (tenantId, orderId, input) => db.transaction(async (tx) => {
     const [row] = await tx.select().from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId))).for('update');

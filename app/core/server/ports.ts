@@ -2276,6 +2276,11 @@ export interface PaymentTransactionPort {
       autoInvoiceJobs: AutoInvoiceJobRepository;
       orderRefundJobs: OrderRefundJobRepository;
       orderStaffRefunds?: Pick<OrderStaffRefundRepository, 'noteChargeRefunded' | 'applyExternalRefundFulfilment'>;
+      externalRefundReviewReaders?: {
+        tenants: Pick<TenantRepository, 'findSettings'>;
+        tenantAccess: Pick<TenantAccessReader, 'listStaffForTenant'>;
+        tenantDomains: Pick<TenantDomainRepository, 'listByTenant'>;
+      };
       checkoutConsentJobs: CheckoutConsentJobRepository;
       consentTransaction: PaymentTransactionPort;
       consents: TermsConsentRepository;

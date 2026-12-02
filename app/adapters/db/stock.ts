@@ -177,11 +177,10 @@ const unchanged = async (tx: Executor, tenantId: string, productId: string): Pro
 };
 
 const STAFF_REFUND_RETURN = 'staff_refund';
-const EXTERNAL_REFUND_RETURN = 'external_refund';
 const SHIP_ANYWAY_ADJUSTMENT = 'staff_refund_ship_anyway';
 
 const returnedOrderUnits = sql<string>`coalesce(sum(${stockEvents.quantity}) filter (
-  where (${stockEvents.type} = 'returned' and (${stockEvents.reference} ->> 'reason') IN (${STAFF_REFUND_RETURN}, ${EXTERNAL_REFUND_RETURN}))
+  where (${stockEvents.type} = 'returned' and (${stockEvents.reference} ->> 'reason') = ${STAFF_REFUND_RETURN})
      or (${stockEvents.type} = 'adjusted' and (${stockEvents.reference} ->> 'reason') = ${SHIP_ANYWAY_ADJUSTMENT})
 ), 0)`;
 
@@ -230,7 +229,7 @@ export const returnCommittedOrderStock = async (
       quantity: onHand - current.onHand,
       reference: {
         orderId: input.orderId,
-        reason: input.providerEventId === undefined ? STAFF_REFUND_RETURN : EXTERNAL_REFUND_RETURN,
+        reason: STAFF_REFUND_RETURN,
         ...(input.providerEventId === undefined ? {} : { providerEventId: input.providerEventId }),
       },
       actorUserId: input.actorUserId,

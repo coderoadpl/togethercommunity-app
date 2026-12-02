@@ -226,14 +226,6 @@ export const createOrderStaffRefundRepository = (db: Db): OrderStaffRefundReposi
       .where(and(ofOrder(tenantId, input.orderId), preservesStaffFulfilmentChoice)).limit(1);
     if (staffRefund !== undefined) return 'staff_refund_exists';
 
-    const liveOrder = order.mode !== 'test';
-    const productLines = (order.lines ?? []).filter((line) => line.productType !== 'shipping');
-    const hasIssuedStock = liveOrder && productLines.some((line) => line.productType === 'physical' && (line.issuedCount ?? 0) > 0);
-    const restock = liveOrder && input.refundSucceeded;
-    const returnable = (restock || hasIssuedStock) ? await returnableOrderStock(tx, tenantId, input.orderId) : [];
-    const stock = hasIssuedStock ? unissuedOrderStock(returnable, productLines) : returnable;
-    if (stock === null) return 'issued_stock_unmapped';
-
     const shipments = await tx.select().from(orderShipments)
       .where(and(eq(orderShipments.tenantId, tenantId), eq(orderShipments.orderId, input.orderId))).for('update');
     const shipmentCheck = deliveryCorrectionAllowed(order, shipments);
@@ -249,6 +241,18 @@ export const createOrderStaffRefundRepository = (db: Db): OrderStaffRefundReposi
         tenantId, input.orderId, new Date(cutoff).toISOString(), { actorUserId: null, at: input.now },
       );
       if (!discarded) return 'shipment_in_progress';
+    }
+
+    const liveOrder = order.mode !== 'test';
+    const restock = liveOrder && input.refundSucceeded;
+    const productLines = (order.lines ?? []).filter((line) => line.productType !== 'shipping');
+    const hasIssuedStock = restock && productLines.some((line) => line.productType === 'physical' && (line.issuedCount ?? 0) > 0);
+    const returnable = restock ? await returnableOrderStock(tx, tenantId, input.orderId) : [];
+    const stock = hasIssuedStock ? unissuedOrderStock(returnable, productLines) : returnable;
+    if (stock === null) {
+      await tx.update(orders).set({ externalRefundFulfilmentEventId: input.providerEventId })
+        .where(and(eq(orders.tenantId, tenantId), eq(orders.id, input.orderId)));
+      return 'issued_stock_unmapped';
     }
 
     await removeFromPackingList(tx, tenantId, input.orderId, input.providerEventId);

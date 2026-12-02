@@ -436,7 +436,48 @@ describe('external refund fulfilment against a real database', () => {
     expect(await stockReturns()).toMatchObject([{ quantity: 2 }]);
   });
 
-  it('keeps the order and stock unchanged if the issued line cannot be mapped to committed stock', async () => {
+  it('pauses packing without mapping issued stock when refund success is unconfirmed', async () => {
+    await database.db.update(orders).set({ lines: [{ ...orderLine('book', 'physical', 3), issuedCount: 1 }] })
+      .where(and(eq(orders.tenantId, 'tenant-a'), eq(orders.id, refund.orderId)));
+
+    expect(await deliver(refund.providerEventId, start, 'live', false)).toEqual(ok({ processed: true }));
+    expect(await database.db.select({ fulfilmentStatus: orders.fulfilmentStatus, eventId: orders.externalRefundFulfilmentEventId })
+      .from(orders).where(and(eq(orders.tenantId, 'tenant-a'), eq(orders.id, refund.orderId))))
+      .toEqual([{ fulfilmentStatus: null, eventId: refund.providerEventId }]);
+    expect(await stockOnHand()).toBe(3);
+    expect(await stockReturns()).toEqual([]);
+    expect(await database.db.select({ payload: emailOutbox.payload }).from(emailOutbox)).toEqual([{ payload: expect.objectContaining({
+      kind: 'm2m-transactional', text: expect.stringContaining('No stock was returned'),
+    }) }]);
+  });
+
+  it.each([true, false])('retries an unmapped issued-stock refund during a carrier claim with success %s', async (refundSucceeded) => {
+    await database.db.update(orders).set({ lines: [{ ...orderLine('book', 'physical', 3), issuedCount: 1 }] })
+      .where(and(eq(orders.tenantId, 'tenant-a'), eq(orders.id, refund.orderId)));
+    const shipments = createShipxShipmentRepository(database.db);
+    expect(await shipments.acquire('tenant-a', { ...carrierClaim, now: start })).toMatchObject({ kind: 'acquired' });
+
+    expect(await deliver(refund.providerEventId, start, 'live', refundSucceeded))
+      .toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(await database.db.select({ status: orders.status, fulfilmentStatus: orders.fulfilmentStatus, eventId: orders.externalRefundFulfilmentEventId })
+      .from(orders).where(and(eq(orders.tenantId, 'tenant-a'), eq(orders.id, refund.orderId))))
+      .toEqual([{ status: 'paid', fulfilmentStatus: 'to_pack', eventId: null }]);
+    expect(await shipments.findByOrder('tenant-a', refund.orderId)).toMatchObject({ operationToken: carrierClaim.token });
+    expect(await stockOnHand()).toBe(3);
+    expect(await stockReturns()).toEqual([]);
+    expect(await database.db.select().from(processedPaymentEvents)).toEqual([]);
+    expect(await database.db.select().from(emailOutbox)).toEqual([]);
+
+    expect(await shipments.release('tenant-a', refund.orderId, carrierClaim.token, { actorUserId: null, at: start }))
+      .toEqual({ kind: 'released' });
+    expect(await deliver(refund.providerEventId, start, 'live', refundSucceeded)).toEqual(ok({ processed: true }));
+    expect(await fulfilmentOf(refund.orderId)).toBe(refundSucceeded ? 'to_pack' : null);
+    expect(await stockOnHand()).toBe(3);
+    expect(await stockReturns()).toEqual([]);
+    expect(await deliver(refund.providerEventId, start, 'live', refundSucceeded)).toEqual(ok({ processed: false }));
+  });
+
+  it('marks the manual stock decision without changing packing or stock if issued units cannot be mapped', async () => {
     await database.db.update(orders).set({ lines: [{
       productId: 'book', name: 'Book', productType: 'physical', quantity: 3, grossCents: 2100,
       netCents: 2100, vatRate: 'exempt', vatCents: 0, vatExemptionBasis: null, issuedCount: 1,
@@ -446,9 +487,17 @@ describe('external refund fulfilment against a real database', () => {
     expect(await fulfilmentOf(refund.orderId)).toBe('to_pack');
     expect(await stockOnHand()).toBe(3);
     expect(await stockReturns()).toEqual([]);
+    expect(await database.db.select({ eventId: orders.externalRefundFulfilmentEventId }).from(orders)
+      .where(and(eq(orders.tenantId, 'tenant-a'), eq(orders.id, refund.orderId))))
+      .toEqual([{ eventId: refund.providerEventId }]);
     expect(await database.db.select({ payload: emailOutbox.payload }).from(emailOutbox)).toEqual([{ payload: expect.objectContaining({
       kind: 'm2m-transactional', text: expect.stringContaining('remains on the packing list'),
     }) }]);
+    expect(await deliver('evt-later-succeeded', minutes(1))).toEqual(ok({ processed: true }));
+    expect(await fulfilmentOf(refund.orderId)).toBe('to_pack');
+    expect(await stockOnHand()).toBe(3);
+    expect(await stockReturns()).toEqual([]);
+    expect(await database.db.select().from(emailOutbox)).toHaveLength(1);
   });
 
   it('does not treat a succeeded partial staff refund as a packing choice', async () => {

@@ -659,13 +659,15 @@ describe('course write routes for a shop management key', () => {
     expect((await database.db.select().from(changeProposals)).length).toBe(count);
   });
 
-  it('answer 400 naming the description-alone rule on the id field to a description beside an id in the body', async () => {
+  it('answer 400 naming the description-alone rule on the id field to a description beside an id in the body, and store nothing', async () => {
+    const count = (await database.db.select().from(changeProposals)).length;
     const response = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.updateCourse, 'course-paid'), { description: 'New', id: 'course-paid' });
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({
       ok: false,
       error: { code: 'validation', message: 'Invalid course update', details: { formErrors: [], fieldErrors: { id: ['Send the description as its own item'] } } },
     });
+    expect((await database.db.select().from(changeProposals)).length).toBe(count);
   });
 
   it('answer a course of another workspace with the read route\'s 404 on the reach routes', async () => {

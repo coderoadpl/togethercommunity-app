@@ -47,6 +47,8 @@ const CHANGE_PROPOSAL_OPERATION_DEFINITIONS = [
   { operation: 'lesson.create', family: 'courses', targetKind: 'lesson' },
   { operation: 'lesson.update', family: 'courses', targetKind: 'lesson' },
   { operation: 'lesson.update-content', family: 'courses', targetKind: 'lesson' },
+  { operation: 'lesson.set-duration', family: 'courses', targetKind: 'lesson' },
+  { operation: 'lesson.set-preview', family: 'courses', targetKind: 'lesson' },
   { operation: 'module.update', family: 'courses', targetKind: 'module' },
   { operation: 'coupon.create', family: 'coupons', targetKind: 'coupon' },
   { operation: 'coupon.archive', family: 'coupons', targetKind: 'coupon' },

@@ -9,6 +9,8 @@ import {
   deleteCourseLessonInputSchema,
   detachModuleFromCourseInputSchema,
   err,
+  LESSON_PREVIEW_NEEDS_PUBLIC_COURSE,
+  lessonPreviewAllowed,
   newCourseLessonSchema,
   newCourseModuleSchema,
   newCourseSchema,
@@ -510,6 +512,53 @@ export const replaceLessonContentsInScope = async (
     return err(notFound(`No lesson "${input.id}" in this tenant`));
   }
   if (existing.isPreview) await deps.products.bumpContentVersion(tenant.value);
+  return ok({ id: existing.id });
+};
+
+export const setLessonDurationInScope = async (
+  ctx: Ctx,
+  input: { id: string; durationMinutes: number | null },
+  deps: CourseShellDeps & {
+    lessons: Pick<CourseLessonRepository, 'findByIds'>;
+    structure: Pick<CourseStructureRepository, 'lessonDurationForProposal' | 'setLessonDuration'>;
+  },
+): Promise<Result<{ id: string }, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const stored = await deps.structure.lessonDurationForProposal(tenant.value, input.id);
+  const [existing] = await deps.lessons.findByIds(tenant.value, [input.id]);
+  if (stored === null || existing === undefined) return err(notFound(`No lesson "${input.id}" in this tenant`));
+  if (stored.durationMinutes === input.durationMinutes) return ok({ id: existing.id });
+  const snapshot = snapshotOf(ctx, 'course_lesson', existing.id, existing, deps);
+  if (!snapshot.ok) return snapshot;
+  if (!await deps.structure.setLessonDuration(tenant.value, existing.id, input.durationMinutes, snapshot.value)) {
+    return err(notFound(`No lesson "${input.id}" in this tenant`));
+  }
+  if (existing.isPreview) await deps.products.bumpContentVersion(tenant.value);
+  return ok({ id: existing.id });
+};
+
+export const setLessonPreviewInScope = async (
+  ctx: Ctx,
+  input: { id: string; isPreview: boolean },
+  deps: CourseShellDeps & {
+    lessons: Pick<CourseLessonRepository, 'findByIds'>;
+    structure: Pick<CourseStructureRepository, 'lessonPreviewForProposal' | 'setLessonPreview'>;
+  },
+): Promise<Result<{ id: string }, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const stored = await deps.structure.lessonPreviewForProposal(tenant.value, input.id);
+  const [existing] = await deps.lessons.findByIds(tenant.value, [input.id]);
+  if (stored === null || existing === undefined) return err(notFound(`No lesson "${input.id}" in this tenant`));
+  if (stored.isPreview === input.isPreview) return ok({ id: existing.id });
+  if (input.isPreview && !lessonPreviewAllowed(stored.placingCourses)) return err(validation(LESSON_PREVIEW_NEEDS_PUBLIC_COURSE));
+  const snapshot = snapshotOf(ctx, 'course_lesson', existing.id, existing, deps);
+  if (!snapshot.ok) return snapshot;
+  if (!await deps.structure.setLessonPreview(tenant.value, existing.id, input.isPreview, snapshot.value)) {
+    return err(notFound(`No lesson "${input.id}" in this tenant`));
+  }
+  await deps.products.bumpContentVersion(tenant.value);
   return ok({ id: existing.id });
 };
 

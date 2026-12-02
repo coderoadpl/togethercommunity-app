@@ -4,6 +4,8 @@ import {
   changeProposalCreatedKind,
   changeProposalExpired,
   changeProposalLessonContentTarget,
+  changeProposalLessonDurationTarget,
+  changeProposalLessonPreviewTarget,
   changeProposalNeedsGroup,
   changeProposalNotApplicableNote,
   changeProposalReference,
@@ -97,8 +99,13 @@ type LockedGroupItem = Pick<ChangeProposal, 'operation' | 'input' | 'target'>;
 
 const lockedLessonOrModule = (item: LockedGroupItem): { kind: 'lesson' | 'module'; id: string } | null => {
   if (!changeProposalApplicable(item)) return null;
-  const content = changeProposalLessonContentTarget(item);
-  return content === null ? changeProposalRenameTarget(item) : { kind: 'lesson', id: content };
+  const lesson = changeProposalLessonContentTarget(item) ?? changeProposalLessonDurationTarget(item) ?? changeProposalLessonPreviewTarget(item);
+  return lesson === null ? changeProposalRenameTarget(item) : { kind: 'lesson', id: lesson };
+};
+
+const previewLessonOf = (item: LockedGroupItem): string | null => {
+  const lessonId = changeProposalApplicable(item) ? changeProposalLessonPreviewTarget(item) : null;
+  return lessonId === null || isChangeProposalReference(lessonId) ? null : lessonId;
 };
 
 const lockedRenameTarget = (item: LockedGroupItem, kind: 'lesson' | 'module'): string | null => {
@@ -112,19 +119,27 @@ const renameTargetsOf = (items: readonly LockedGroupItem[], kind: 'lesson' | 'mo
 // The live write of a product's access items locks its courses before the product row; taking the courses of every
 // item before any item locks a product keeps that order, so a group never waits on it in a cycle.
 // A course the group itself creates exists only inside the transaction, so no other writer can hold it. Renamed
-// modules and then the lessons renamed or given new content follow, each in id order, so two groups that change the
-// same rows take them in one order.
+// modules and then the lessons renamed or given new content, duration or preview flag follow, each in id order, so two
+// groups that change the same rows take them in one order. The courses and modules that place a lesson whose preview
+// flag changes join those sets, so its own lock later finds them held instead of taking them out of order.
 export const lockGroupRows = async <T extends LockedGroupItem>(
   tenantId: string,
   items: readonly T[],
   scope: ChangeProposalTransactionScope,
 ): Promise<T | null> => {
-  const courseIds = [...new Set(items.flatMap(coursesLockedBy))].sort();
+  const previewLessons = [...new Set(items.flatMap((item) => previewLessonOf(item) ?? []))].sort();
+  const placements: Array<{ courseIds: string[]; moduleIds: string[] }> = [];
+  for (const lessonId of previewLessons) placements.push(await scope.repositories.structure.lessonPlacement(tenantId, lessonId));
+  const courseIds = [...new Set([...items.flatMap(coursesLockedBy), ...placements.flatMap((placement) => placement.courseIds)])].sort();
   if (courseIds.length > 0) await scope.repositories.targets.lockCourses(tenantId, courseIds);
-  for (const kind of ['module', 'lesson'] as const) {
-    for (const id of renameTargetsOf(items, kind)) {
-      if (!(await scope.repositories.targets.lock(tenantId, { kind, id }))) return items.find((item) => lockedRenameTarget(item, kind) === id) ?? null;
-    }
+  const renamedModules = new Set(renameTargetsOf(items, 'module'));
+  const placingModules = [...new Set(placements.flatMap((placement) => placement.moduleIds))].filter((id) => !renamedModules.has(id));
+  for (const id of [...renamedModules, ...placingModules].sort()) {
+    const found = await scope.repositories.targets.lock(tenantId, { kind: 'module', id });
+    if (!found && renamedModules.has(id)) return items.find((item) => lockedRenameTarget(item, 'module') === id) ?? null;
+  }
+  for (const id of renameTargetsOf(items, 'lesson')) {
+    if (!(await scope.repositories.targets.lock(tenantId, { kind: 'lesson', id }))) return items.find((item) => lockedRenameTarget(item, 'lesson') === id) ?? null;
   }
   return null;
 };

@@ -264,7 +264,22 @@ export type LessonContentGroupConflict =
   | { kind: 'lesson_content_with_reach'; existingId: string }
   | { kind: 'course_reach_with_lesson_content'; existingId: string };
 
-export type CourseGroupConflict = CourseReachGroupConflict | CourseStructureGroupConflict | CourseRenameGroupConflict | LessonContentGroupConflict;
+export type LessonFlagsGroupConflict =
+  | { kind: 'lesson_duration_repeated'; existingId: string }
+  | { kind: 'lesson_preview_repeated'; existingId: string }
+  | { kind: 'lesson_preview_with_content'; existingId: string }
+  | { kind: 'lesson_content_with_preview'; existingId: string }
+  | { kind: 'lesson_preview_with_placement'; existingId: string }
+  | { kind: 'lesson_placement_with_preview'; existingId: string }
+  | { kind: 'lesson_preview_with_reach'; existingId: string }
+  | { kind: 'course_reach_with_lesson_preview'; existingId: string };
+
+export type CourseGroupConflict =
+  | CourseReachGroupConflict
+  | CourseStructureGroupConflict
+  | CourseRenameGroupConflict
+  | LessonContentGroupConflict
+  | LessonFlagsGroupConflict;
 
 type ConflictItem = Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'>;
 
@@ -312,8 +327,53 @@ const lessonContentConflict = (items: readonly ConflictItem[], candidate: Confli
   return content === undefined ? null : { kind: 'course_reach_with_lesson_content', existingId: content.id };
 };
 
+const lessonTargetOf = (operation: string) => (item: { operation: string; input: ChangeProposal['input'] }): string | null => {
+  const id = item.operation === operation ? item.input['id'] : undefined;
+  return typeof id === 'string' ? id : null;
+};
+
+export const changeProposalLessonDurationTarget = lessonTargetOf('lesson.set-duration');
+
+export const changeProposalLessonPreviewTarget = lessonTargetOf('lesson.set-preview');
+
+const previewCandidateConflict = (items: readonly ConflictItem[], lessonId: string): LessonFlagsGroupConflict | null => {
+  const repeated = items.find((item) => changeProposalLessonPreviewTarget(item) === lessonId);
+  if (repeated !== undefined) return { kind: 'lesson_preview_repeated', existingId: repeated.id };
+  const content = items.find((item) => changeProposalLessonContentTarget(item) === lessonId);
+  if (content !== undefined) return { kind: 'lesson_preview_with_content', existingId: content.id };
+  const placement = items.find((item) => placedLessonsOf(item).includes(lessonId));
+  if (placement !== undefined) return { kind: 'lesson_preview_with_placement', existingId: placement.id };
+  const reach = items.find(changeProposalChangesCourseReach);
+  return reach === undefined ? null : { kind: 'lesson_preview_with_reach', existingId: reach.id };
+};
+
+const lessonFlagsConflict = (items: readonly ConflictItem[], candidate: ConflictCandidate): LessonFlagsGroupConflict | null => {
+  const durationLesson = changeProposalLessonDurationTarget(candidate);
+  if (durationLesson !== null) {
+    const repeated = items.find((item) => changeProposalLessonDurationTarget(item) === durationLesson);
+    return repeated === undefined ? null : { kind: 'lesson_duration_repeated', existingId: repeated.id };
+  }
+  const previewLesson = changeProposalLessonPreviewTarget(candidate);
+  if (previewLesson !== null) return previewCandidateConflict(items, previewLesson);
+  const previewOf = (lessonId: string | null) => (lessonId === null
+    ? undefined
+    : items.find((item) => changeProposalLessonPreviewTarget(item) === lessonId));
+  const contentPreview = previewOf(changeProposalLessonContentTarget(candidate));
+  if (contentPreview !== undefined) return { kind: 'lesson_content_with_preview', existingId: contentPreview.id };
+  const placed = placedLessonsOf(candidate);
+  const placementPreview = items.find((item) => {
+    const lessonId = changeProposalLessonPreviewTarget(item);
+    return lessonId !== null && placed.includes(lessonId);
+  });
+  if (placementPreview !== undefined) return { kind: 'lesson_placement_with_preview', existingId: placementPreview.id };
+  if (!changeProposalChangesCourseReach(candidate)) return null;
+  const preview = items.find((item) => changeProposalLessonPreviewTarget(item) !== null);
+  return preview === undefined ? null : { kind: 'course_reach_with_lesson_preview', existingId: preview.id };
+};
+
 export const changeProposalCourseGroupConflict = (items: readonly ConflictItem[], candidate: ConflictCandidate): CourseGroupConflict | null =>
-  lessonContentConflict(items, candidate)
+  lessonFlagsConflict(items, candidate)
+  ?? lessonContentConflict(items, candidate)
   ?? structureConflict(items, candidate)
   ?? changeProposalCourseRenameConflict(items, candidate)
   ?? changeProposalCourseReachConflict(items, candidate);
@@ -325,6 +385,25 @@ const LESSON_CONTENT_CONFLICT_MESSAGES: Readonly<Record<LessonContentGroupConfli
     'An earlier item of this group sets the visibility or sales address of a course, archives it or restores it; send the lesson content change and that course change in separate groups; nothing was stored',
   course_reach_with_lesson_content:
     'An earlier item of this group changes the content of a lesson; send the course change and the lesson content change in separate groups; nothing was stored',
+};
+
+const LESSON_FLAGS_CONFLICT_MESSAGES: Readonly<Record<LessonFlagsGroupConflict['kind'], string>> = {
+  lesson_duration_repeated:
+    'An earlier item of this group already changes the duration of this lesson; send one duration change of this lesson; nothing was stored',
+  lesson_preview_repeated:
+    'An earlier item of this group already changes whether this lesson is a free preview lesson; send one preview change of this lesson; nothing was stored',
+  lesson_preview_with_content:
+    'An earlier item of this group changes the content of this lesson; send the preview change and the content change of this lesson in separate groups; nothing was stored',
+  lesson_content_with_preview:
+    'An earlier item of this group changes whether this lesson is a free preview lesson; send the content change and the preview change of this lesson in separate groups; nothing was stored',
+  lesson_preview_with_placement:
+    'An earlier item of this group places this lesson in a module; send the preview change of this lesson in a separate group; nothing was stored',
+  lesson_placement_with_preview:
+    'An earlier item of this group changes whether a lesson this module places is a free preview lesson; send the module and that preview change in separate groups; nothing was stored',
+  lesson_preview_with_reach:
+    'An earlier item of this group sets the visibility or sales address of a course, archives it or restores it; send the lesson preview change and that course change in separate groups; nothing was stored',
+  course_reach_with_lesson_preview:
+    'An earlier item of this group changes whether a lesson is a free preview lesson; send the course change and the lesson preview change in separate groups; nothing was stored',
 };
 
 const STRUCTURE_CONFLICT_MESSAGES: Readonly<Record<CourseStructureGroupConflict['kind'], string>> = {
@@ -360,5 +439,14 @@ export const changeProposalCourseGroupConflictError = (conflict: CourseGroupConf
     case 'lesson_content_with_reach':
     case 'course_reach_with_lesson_content':
       return appError('conflict', LESSON_CONTENT_CONFLICT_MESSAGES[conflict.kind], { changeProposalGroupItem: conflict.existingId });
+    case 'lesson_duration_repeated':
+    case 'lesson_preview_repeated':
+    case 'lesson_preview_with_content':
+    case 'lesson_content_with_preview':
+    case 'lesson_preview_with_placement':
+    case 'lesson_placement_with_preview':
+    case 'lesson_preview_with_reach':
+    case 'course_reach_with_lesson_preview':
+      return appError('conflict', LESSON_FLAGS_CONFLICT_MESSAGES[conflict.kind], { changeProposalGroupItem: conflict.existingId });
   }
 };

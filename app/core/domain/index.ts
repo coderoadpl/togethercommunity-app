@@ -47,6 +47,7 @@ export * from './import.js';
 export * from './course.js';
 export * from './lesson-links.js';
 export * from './lesson-content-proposal.js';
+export * from './lesson-flags-proposal.js';
 export * from './lesson-content-review.js';
 export * from './lesson-attachment.js';
 export * from './product-download.js';

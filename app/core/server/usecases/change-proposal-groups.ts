@@ -404,6 +404,14 @@ export const submitGroupedChangeProposal = async (
     case 'lesson_content_repeated':
     case 'lesson_content_with_reach':
     case 'course_reach_with_lesson_content':
+    case 'lesson_duration_repeated':
+    case 'lesson_preview_repeated':
+    case 'lesson_preview_with_content':
+    case 'lesson_content_with_preview':
+    case 'lesson_preview_with_placement':
+    case 'lesson_placement_with_preview':
+    case 'lesson_preview_with_reach':
+    case 'course_reach_with_lesson_preview':
       return err(changeProposalCourseGroupConflictError(added));
   }
 };

@@ -18,6 +18,7 @@ import type {
   CourseGroupConflict,
   CourseLesson,
   LessonAttachment,
+  LessonPlacingCourse,
   CourseModule,
   DmBlockDirections,
   DmConversation,
@@ -402,6 +403,13 @@ export interface CourseStructureRepository {
   /** Locks the lesson row and returns its contents as stored, because parsing a lesson rewrites embed addresses. */
   lessonContentForProposal(tenantId: string, lessonId: string): Promise<StoredLessonContent | null>;
   replaceLessonContents(tenantId: string, lessonId: string, contents: readonly Record<string, unknown>[], version: EntityVersionRecord): Promise<boolean>;
+  lessonDurationForProposal(tenantId: string, lessonId: string): Promise<{ durationMinutes: number | null } | null>;
+  setLessonDuration(tenantId: string, lessonId: string, durationMinutes: number | null, version: EntityVersionRecord): Promise<boolean>;
+  /** Read without a lock, so a caller locks what it returns before relying on it. */
+  lessonPlacement(tenantId: string, lessonId: string): Promise<{ courseIds: string[]; moduleIds: string[] }>;
+  /** The courses that contain the lesson through a module chapter, archived ones included, ordered by id. */
+  lessonPreviewForProposal(tenantId: string, lessonId: string): Promise<{ isPreview: boolean; placingCourses: LessonPlacingCourse[] } | null>;
+  setLessonPreview(tenantId: string, lessonId: string, isPreview: boolean, version: EntityVersionRecord): Promise<boolean>;
 }
 
 interface StoredLessonContent {
@@ -3529,13 +3537,15 @@ export interface ChangeProposalOwnerNotifier {
   ): Promise<ChangeProposalWrite<Notification[]>>;
 }
 
-export type ChangeProposalTargetLockPurpose = 'change' | 'delete' | 'files';
+export type ChangeProposalTargetLockPurpose = 'change' | 'delete' | 'files' | 'preview';
 
 export interface ChangeProposalTargetLocks {
   /**
    * Locks the live row a proposal changes until the surrounding transaction ends; false when it does not exist or its kind is not one this release knows.
    * `delete` takes the row exclusively and locks what the deletion destroys with it, so nothing referencing it can be added or changed meanwhile.
    * `files` takes a product the way live file writes do (key-share compatibly, its stock row, then exclusively), so they serialise with it.
+   * `preview` takes a lesson after sharing the courses and then the modules that place it, each in id order, so no
+   * placement or course visibility changes while the lesson's preview flag is decided.
    */
   lock(tenantId: string, target: ChangeProposalStoredTarget, purpose?: ChangeProposalTargetLockPurpose): Promise<boolean>;
   /**

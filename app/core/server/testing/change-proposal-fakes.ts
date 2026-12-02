@@ -267,6 +267,15 @@ const fakeCoursePlacement = (
   };
 };
 
+const fakeLessonPlacement = (state: Pick<FakeCatalogState, 'courses' | 'modules'>, tenantId: string, lessonId: string) => {
+  const modules = state.modules.filter((module) => module.tenantId === tenantId && lessonIdsOf(module).includes(lessonId));
+  const named = new Set(modules.flatMap((module) => module.courseIds));
+  return {
+    courseIds: state.courses.filter((course) => course.tenantId === tenantId && named.has(course.id)).map((course) => course.id).sort(),
+    moduleIds: modules.map((module) => module.id).sort(),
+  };
+};
+
 const fakeTargetFound = (state: FakeCatalogState, tenantId: string, target: ChangeProposalStoredTarget): boolean => {
   const kind = knownChangeProposalTargetKind(target.kind);
   if (kind === null) return false;
@@ -537,6 +546,49 @@ const catalogRepositoriesOver = (
         const found = state.lessons[index];
         if (found === undefined) return false;
         state.lessons[index] = { ...found, contents: lessonBlockSchema.array().parse(contents) };
+        state.entityVersions += 1;
+        state.entityVersionAuthors.push(version.createdBy);
+        return true;
+      },
+      lessonDurationForProposal: async (tenantId, lessonId) => {
+        structureCalls.push('lessonDurationForProposal');
+        const found = state.lessons.find((lesson) => lesson.tenantId === tenantId && lesson.id === lessonId);
+        return found === undefined ? null : { durationMinutes: found.durationMinutes ?? null };
+      },
+      setLessonDuration: async (tenantId, lessonId, durationMinutes, version) => {
+        structureCalls.push('setLessonDuration');
+        const index = state.lessons.findIndex((lesson) => lesson.tenantId === tenantId && lesson.id === lessonId);
+        const found = state.lessons[index];
+        if (found === undefined) return false;
+        const updated: CourseLesson = { ...found };
+        if (durationMinutes !== null) updated.durationMinutes = durationMinutes;
+        if (durationMinutes === null) delete updated.durationMinutes;
+        state.lessons[index] = updated;
+        state.entityVersions += 1;
+        state.entityVersionAuthors.push(version.createdBy);
+        return true;
+      },
+      lessonPlacement: async (tenantId, lessonId) => {
+        structureCalls.push('lessonPlacement');
+        return fakeLessonPlacement(state, tenantId, lessonId);
+      },
+      lessonPreviewForProposal: async (tenantId, lessonId) => {
+        structureCalls.push('lessonPreviewForProposal');
+        const found = state.lessons.find((lesson) => lesson.tenantId === tenantId && lesson.id === lessonId);
+        if (found === undefined) return null;
+        const { courseIds } = fakeLessonPlacement(state, tenantId, lessonId);
+        const placingCourses = state.courses
+          .filter((course) => course.tenantId === tenantId && courseIds.includes(course.id))
+          .map((course) => ({ id: course.id, publiclyVisible: course.publiclyVisible, archived: Boolean(course.archivedAt) }))
+          .sort((left, right) => (left.id < right.id ? -1 : 1));
+        return { isPreview: found.isPreview, placingCourses };
+      },
+      setLessonPreview: async (tenantId, lessonId, isPreview, version) => {
+        structureCalls.push('setLessonPreview');
+        const index = state.lessons.findIndex((lesson) => lesson.tenantId === tenantId && lesson.id === lessonId);
+        const found = state.lessons[index];
+        if (found === undefined) return false;
+        state.lessons[index] = { ...found, isPreview };
         state.entityVersions += 1;
         state.entityVersionAuthors.push(version.createdBy);
         return true;

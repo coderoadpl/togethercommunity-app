@@ -30,6 +30,30 @@ const storedChapters = (value: unknown) => {
   return parsed.success ? parsed.data : unreadable();
 };
 
+const chaptersHoldLesson = (lessonId: string) => sql`exists (
+  select 1
+  from jsonb_array_elements(${courseModules.chapters}) as chapter(value)
+  cross join lateral jsonb_array_elements(coalesce(chapter.value->'contents', '[]'::jsonb)) as content(value)
+  where content.value->>'lessonId' = ${lessonId}
+)`;
+
+const placingCourses = (db: Db, tenantId: string, lessonId: string) => db.selectDistinct({
+  id: courses.id,
+  publiclyVisible: courses.publiclyVisible,
+  archivedAt: courses.archivedAt,
+}).from(courses)
+  .innerJoin(courseModules, and(eq(courseModules.tenantId, courses.tenantId), sql`${courseModules.courseIds} @> jsonb_build_array(${courses.id})`))
+  .where(and(eq(courses.tenantId, tenantId), chaptersHoldLesson(lessonId)))
+  .orderBy(courses.id);
+
+export const lessonPlacementOf = async (db: Db, tenantId: string, lessonId: string): Promise<{ courseIds: string[]; moduleIds: string[] }> => {
+  const placed = await placingCourses(db, tenantId, lessonId);
+  const modules = await db.select({ id: courseModules.id }).from(courseModules)
+    .where(and(eq(courseModules.tenantId, tenantId), chaptersHoldLesson(lessonId)))
+    .orderBy(courseModules.id);
+  return { courseIds: placed.map((course) => course.id), moduleIds: modules.map((module) => module.id) };
+};
+
 export const createCourseStructureRepository = (db: Db): CourseStructureRepository => ({
   lessonShells: async (tenantId, lessonIds) => lessonIds.length === 0 ? [] : db.select({
     id: courseLessons.id,
@@ -111,12 +135,7 @@ export const createCourseStructureRepository = (db: Db): CourseStructureReposito
         eq(courses.tenantId, tenantId),
         eq(courses.publiclyVisible, true),
         sql`${courses.archivedAt} is null`,
-        sql`exists (
-          select 1
-          from jsonb_array_elements(${courseModules.chapters}) as chapter(value)
-          cross join lateral jsonb_array_elements(coalesce(chapter.value->'contents', '[]'::jsonb)) as content(value)
-          where content.value->>'lessonId' = ${lessonId}
-        )`,
+        chaptersHoldLesson(lessonId),
       ))
       .orderBy(courses.id);
     return { contents: storedContents(row.contents), isPreview: row.isPreview, publicCourseIds: placing.map((course) => course.id) };
@@ -124,6 +143,38 @@ export const createCourseStructureRepository = (db: Db): CourseStructureReposito
   replaceLessonContents: async (tenantId, lessonId, contents, version) => {
     await insertEntityVersion(db, tenantId, version);
     const written = await db.update(courseLessons).set({ contents: sql`${JSON.stringify(contents)}::jsonb` })
+      .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, lessonId)))
+      .returning({ id: courseLessons.id });
+    return written.length > 0;
+  },
+  lessonDurationForProposal: async (tenantId, lessonId) => {
+    const [row] = await db.select({ durationMinutes: courseLessons.durationMinutes }).from(courseLessons)
+      .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, lessonId)))
+      .for('update');
+    return row === undefined ? null : { durationMinutes: row.durationMinutes };
+  },
+  setLessonDuration: async (tenantId, lessonId, durationMinutes, version) => {
+    await insertEntityVersion(db, tenantId, version);
+    const written = await db.update(courseLessons).set({ durationMinutes })
+      .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, lessonId)))
+      .returning({ id: courseLessons.id });
+    return written.length > 0;
+  },
+  lessonPlacement: (tenantId, lessonId) => lessonPlacementOf(db, tenantId, lessonId),
+  lessonPreviewForProposal: async (tenantId, lessonId) => {
+    const [row] = await db.select({ isPreview: courseLessons.isPreview }).from(courseLessons)
+      .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, lessonId)))
+      .for('update');
+    if (row === undefined) return null;
+    const placed = await placingCourses(db, tenantId, lessonId);
+    return {
+      isPreview: row.isPreview,
+      placingCourses: placed.map((course) => ({ id: course.id, publiclyVisible: course.publiclyVisible, archived: course.archivedAt !== null })),
+    };
+  },
+  setLessonPreview: async (tenantId, lessonId, isPreview, version) => {
+    await insertEntityVersion(db, tenantId, version);
+    const written = await db.update(courseLessons).set({ isPreview })
       .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, lessonId)))
       .returning({ id: courseLessons.id });
     return written.length > 0;

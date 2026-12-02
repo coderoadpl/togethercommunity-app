@@ -16,8 +16,11 @@ import {
   couponEventSchema,
   couponProposalWindowRefusal,
   keptPositionRefusal,
+  LESSON_PREVIEW_NEEDS_PUBLIC_COURSE,
   lessonContentTooLarge,
   lessonContentTooLargeError,
+  lessonPlacingCourseSchema,
+  lessonPreviewAllowed,
   comparableAccessList,
   computeCourseModuleName,
   err,
@@ -41,6 +44,8 @@ import {
   type CourseIdProposalInput,
   type CourseUpdateProposalInput,
   type LessonContentProposalInput,
+  type LessonDurationProposalInput,
+  type LessonPreviewProposalInput,
   type LessonUpdateProposalInput,
   type ModuleCreateProposalInput,
   type ModuleUpdateProposalInput,
@@ -74,6 +79,8 @@ import {
   renameLessonInScope,
   renameModuleInScope,
   replaceLessonContentsInScope,
+  setLessonDurationInScope,
+  setLessonPreviewInScope,
   updateCourseReach,
   updateProductAccessItems,
 } from './course-management.js';
@@ -709,6 +716,23 @@ const lessonContentSnapshotRefusal = (input: LessonContentProposalInput, before:
   return lessonContentInputRefusal(input) ?? (kept === null ? null : validation(kept.message));
 };
 
+const lessonDurationSnapshot = async (repositories: ChangeProposalRepositories, tenantId: string, lessonId: string): Promise<ChangeProposalSnapshot> => {
+  const stored = await repositories.structure.lessonDurationForProposal(tenantId, lessonId);
+  return stored === null ? { exists: false } : { exists: true, durationMinutes: stored.durationMinutes };
+};
+
+const lessonPreviewSnapshot = async (repositories: ChangeProposalRepositories, tenantId: string, lessonId: string): Promise<ChangeProposalSnapshot> => {
+  const stored = await repositories.structure.lessonPreviewForProposal(tenantId, lessonId);
+  return stored === null ? { exists: false } : toSnapshot({ exists: true, ...stored });
+};
+
+const lessonPreviewSnapshotRefusal = (input: LessonPreviewProposalInput, before: ChangeProposalSnapshot): AppError | null => {
+  if (before['exists'] !== true || !input.isPreview || before['isPreview'] !== false) return null;
+  const placing = lessonPlacingCourseSchema.array().safeParse(before['placingCourses']);
+  if (!placing.success) return CHANGE_PROPOSAL_RUN_STALE;
+  return lessonPreviewAllowed(placing.data) ? null : validation(LESSON_PREVIEW_NEEDS_PUBLIC_COURSE);
+};
+
 const moduleNotFound = (): AppError => notFound('Module not found');
 
 const missingAs = (refusal: () => AppError) => <T>(result: Result<T, AppError>): Result<T, AppError> =>
@@ -1081,6 +1105,41 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     submissionRefusal: lessonContentInputRefusal,
     snapshotRefusal: lessonContentSnapshotRefusal,
     run: async (ctx, input, scope, deps) => missingAs(lessonNotFound)(resourceIdOf(await replaceLessonContentsInScope(ctx, input, {
+      lessons: scope.repositories.lessons,
+      structure: scope.repositories.structure,
+      products: scope.repositories.products,
+      ids: deps.ids,
+      clock: deps.clock,
+    }))),
+  }),
+  'lesson.set-duration': entry('lesson.set-duration', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['lesson.set-duration'],
+    invalidInputMessage: 'Invalid lesson duration',
+    target: (input: LessonDurationProposalInput) => ({ kind: 'lesson', id: input.id }),
+    snapshot: (repositories, tenantId, input) => lessonDurationSnapshot(repositories, tenantId, input.id),
+    refusesEmptyEffect: true,
+    effect: courseReachEffect(['durationMinutes'], []),
+    missingTarget: lessonNotFound,
+    run: async (ctx, input, scope, deps) => missingAs(lessonNotFound)(resourceIdOf(await setLessonDurationInScope(ctx, input, {
+      lessons: scope.repositories.lessons,
+      structure: scope.repositories.structure,
+      products: scope.repositories.products,
+      ids: deps.ids,
+      clock: deps.clock,
+    }))),
+  }),
+  'lesson.set-preview': entry('lesson.set-preview', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['lesson.set-preview'],
+    invalidInputMessage: 'Invalid lesson preview flag',
+    target: (input: LessonPreviewProposalInput) => ({ kind: 'lesson', id: input.id }),
+    lockPurpose: 'preview',
+    snapshot: (repositories, tenantId, input) => lessonPreviewSnapshot(repositories, tenantId, input.id),
+    unorderedById: ['placingCourses'],
+    refusesEmptyEffect: true,
+    effectOf: (input) => courseReachEffect(['isPreview'], input.isPreview ? ['placingCourses'] : []),
+    missingTarget: lessonNotFound,
+    snapshotRefusal: lessonPreviewSnapshotRefusal,
+    run: async (ctx, input, scope, deps) => missingAs(lessonNotFound)(resourceIdOf(await setLessonPreviewInScope(ctx, input, {
       lessons: scope.repositories.lessons,
       structure: scope.repositories.structure,
       products: scope.repositories.products,

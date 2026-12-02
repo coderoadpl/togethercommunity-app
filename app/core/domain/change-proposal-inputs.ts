@@ -18,6 +18,7 @@ import {
 import { lessonUpdateProposalInputSchema, moduleUpdateProposalInputSchema } from './course-rename.js';
 import { lessonCreateProposalInputSchema, moduleCreateProposalInputSchema } from './course-structure.js';
 import { lessonContentProposalInputSchema } from './lesson-content-proposal.js';
+import { lessonDurationProposalInputSchema, lessonPreviewProposalInputSchema } from './lesson-flags-proposal.js';
 import {
   accessItemSchema,
   newProductSchema,
@@ -71,6 +72,8 @@ export const CHANGE_PROPOSAL_INPUT_SCHEMAS = {
   'module.create': moduleCreateProposalInputSchema,
   'lesson.update': lessonUpdateProposalInputSchema,
   'lesson.update-content': lessonContentProposalInputSchema,
+  'lesson.set-duration': lessonDurationProposalInputSchema,
+  'lesson.set-preview': lessonPreviewProposalInputSchema,
   'module.update': moduleUpdateProposalInputSchema,
   'coupon.create': couponCreateProposalInputSchema,
   'coupon.archive': couponArchiveProposalInputSchema,

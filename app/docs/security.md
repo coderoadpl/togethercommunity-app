@@ -1208,7 +1208,7 @@ scopes on every shop key.
   four ranges of releases: one that predates 0159 has no shop keys and reads
   none; one from 0159 on that predates `6befddc8` reads key scopes with a
   closed list and fails on the key; `6befddc8` and the later releases that
-  predate `a4a2e295`, the release before this one, read a scope they do not
+  predate `a4a2e295` read a scope they do not
   know and do not know `shop:courses:read`, so it grants nothing there;
   `a4a2e295` and the later releases grant `course:catalog:read` for it.
   `a4a2e295` keeps

@@ -1284,10 +1284,10 @@
       "breakpoints": true
     },
     {
-      "idx": 182,
+      "idx": 183,
       "version": "7",
       "when": 1796059284495,
-      "tag": "0182_shop_courses_write_scope",
+      "tag": "0183_shop_courses_write_scope",
       "breakpoints": true
     }
   ]

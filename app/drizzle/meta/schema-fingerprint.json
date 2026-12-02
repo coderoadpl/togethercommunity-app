@@ -1,6 +1,6 @@
 {
-  "hash": "7799394a16e2893597c14391961b7e5672a5f60e8dc7e913f1b9e71e94280d17",
-  "shortId": "7799394a16e2",
+  "hash": "71a73f5bf70f91d38b3513fe1ee9ce111b173043302dbe2b1956dae0793b8353",
+  "shortId": "71a73f5bf70f",
   "schema": {
     "constraints": [
       {
@@ -159,7 +159,7 @@
         "table": "change_proposals"
       },
       {
-        "definition": "CHECK (((jsonb_typeof(scopes) = 'array'::text) AND (scopes <> '[]'::jsonb) AND (scopes <@ '[\"shop:catalog:read\", \"shop:catalog:write\", \"shop:orders:read\", \"shop:fulfilment:write\", \"shop:settings:read\", \"shop:settings:write\", \"shop:integrations:read\", \"shop:integrations:write\", \"shop:courses:read\"]'::jsonb)))",
+        "definition": "CHECK (((jsonb_typeof(scopes) = 'array'::text) AND (scopes <> '[]'::jsonb) AND (scopes <@ '[\"shop:catalog:read\", \"shop:catalog:write\", \"shop:orders:read\", \"shop:fulfilment:write\", \"shop:settings:read\", \"shop:settings:write\", \"shop:integrations:read\", \"shop:integrations:write\", \"shop:courses:read\", \"shop:courses:write\"]'::jsonb)))",
         "name": "shop_management_keys_scopes_check",
         "table": "shop_management_keys"
       },
@@ -179,7 +179,12 @@
         "table": "marketing_contacts"
       },
       {
-        "definition": "CHECK (((mode <> 'propose'::text) OR (((NOT (scopes ? 'shop:catalog:write'::text)) OR (scopes ? 'shop:catalog:read'::text)) AND ((NOT (scopes ? 'shop:settings:write'::text)) OR (scopes ? 'shop:settings:read'::text)))))",
+        "definition": "CHECK (((mode <> 'direct'::text) OR (NOT (scopes ? 'shop:courses:write'::text))))",
+        "name": "shop_management_keys_direct_courses_write_check",
+        "table": "shop_management_keys"
+      },
+      {
+        "definition": "CHECK (((mode <> 'propose'::text) OR (((NOT (scopes ? 'shop:catalog:write'::text)) OR (scopes ? 'shop:catalog:read'::text)) AND ((NOT (scopes ? 'shop:settings:write'::text)) OR (scopes ? 'shop:settings:read'::text)) AND ((NOT (scopes ? 'shop:courses:write'::text)) OR (scopes ? 'shop:courses:read'::text)))))",
         "name": "shop_management_keys_propose_read_scopes_check",
         "table": "shop_management_keys"
       },
@@ -789,7 +794,7 @@
         "table": "meta_capi_events"
       },
       {
-        "definition": "CHECK ((target_kind = ANY (ARRAY['product'::text, 'price'::text, 'sales-link'::text, 'settings'::text])))",
+        "definition": "CHECK ((target_kind = ANY (ARRAY['product'::text, 'price'::text, 'sales-link'::text, 'settings'::text, 'course'::text])))",
         "name": "change_proposals_target_kind_check",
         "table": "change_proposals"
       },

@@ -377,7 +377,7 @@ select count(*) from change_proposals where status = 'pending' and operation = '
 The course proposal rollback test models build `a4a2e295`, which holds the
 readers described under Values this release does not know, above, the sender
 proposal, the atomic course writes and the course structure reads. Migration
-`0183_shop_courses_write_scope` widens the scope check of
+`0184_shop_courses_write_scope` widens the scope check of
 `shop_management_keys` with `shop:courses:write`, adds a check that refuses
 that scope on a direct-mode row, requires `shop:courses:read` beside it on a
 propose-mode row, and widens `change_proposals_target_kind_check` with

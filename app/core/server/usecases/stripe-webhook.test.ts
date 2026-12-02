@@ -21,6 +21,7 @@ import {
   type MemberSubscription,
   type Order,
   type OrderStaffRefund,
+  type PaymentRefundCoverage,
   type ProcessedPaymentEvent,
   type Product,
   type ProductGrant,
@@ -150,7 +151,7 @@ const adjustmentEvent = (input: {
   id?: string;
   type?: 'charge.refunded' | 'charge.dispute.created';
   paymentIntentId?: string;
-  refund?: { full: boolean; amountRefundedCents: number | null; amountCents: number | null };
+  refund?: PaymentRefundCoverage;
 } = {}): PaymentWebhookEvent => ({
   id: input.id ?? 'evt-refund',
   type: input.type ?? 'charge.refunded',
@@ -212,6 +213,7 @@ const harness = (
   const staffRefundNotes: string[] = [];
   const waitingStaffRefunds: OrderStaffRefund[] = [];
   const ordersWithBoughtLabels = new Set<string>();
+  const externalRefundApplied = new Set<string>();
   const refundStockReturns: { tenantId: string; orderId: string; providerEventId: string }[] = [];
   let refundKicks = 0;
   const consents: TermsConsent[] = [];
@@ -469,6 +471,7 @@ const harness = (
         const claimSnapshot = new Map(eventClaims);
         const orderSnapshot = [...orders];
         const refundStockReturnsSnapshot = [...refundStockReturns];
+        const externalRefundAppliedSnapshot = new Set(externalRefundApplied);
         const subscriptionSnapshot = new Map(subscriptions);
         const sentSnapshot = [...sent];
         const enrollmentEmailSnapshot = [...enrollmentEmails];
@@ -509,16 +512,20 @@ const harness = (
               staffRefundNotes.push(`${tenantId}:${orderId}:${at}`);
               return waitingStaffRefunds.filter((refund) => refund.tenantId === tenantId && refund.orderId === orderId && refund.status === 'pending');
             },
-            applyExternalRefundFulfilment: async (tenantId, { orderId, providerEventId }) => {
+            applyExternalRefundFulfilment: async (tenantId, { orderId, providerEventId, refundSucceeded }) => {
               const index = orders.findIndex((order) => order.tenantId === tenantId && order.id === orderId);
               const current = orders[index];
               if (current === undefined) return 'order_missing';
+              if (externalRefundApplied.has(orderId)) return 'already_applied';
               if (current.cancelReason != null) return 'cancelled_order';
               if (current.fulfilmentStatus !== 'to_pack') return 'not_to_pack';
               if (waitingStaffRefunds.some((refund) => refund.tenantId === tenantId && refund.orderId === orderId)) return 'staff_refund_exists';
               if (ordersWithBoughtLabels.has(orderId)) return 'label_bought';
               orders[index] = { ...current, fulfilmentStatus: null };
-              if (current.mode !== 'test') refundStockReturns.push({ tenantId, orderId, providerEventId });
+              externalRefundApplied.add(orderId);
+              if (current.mode === 'test') return 'applied';
+              if (!refundSucceeded) return 'refund_success_unconfirmed';
+              refundStockReturns.push({ tenantId, orderId, providerEventId });
               return 'applied';
             },
           },
@@ -553,6 +560,8 @@ const harness = (
         claimSnapshot.forEach((value, key) => eventClaims.set(key, value));
         orders.splice(0, orders.length, ...orderSnapshot);
         refundStockReturns.splice(0, refundStockReturns.length, ...refundStockReturnsSnapshot);
+        externalRefundApplied.clear();
+        externalRefundAppliedSnapshot.forEach((value) => externalRefundApplied.add(value));
         subscriptions.clear();
         subscriptionSnapshot.forEach((value, key) => subscriptions.set(key, value));
         sent.splice(0, sent.length, ...sentSnapshot);
@@ -3918,7 +3927,7 @@ const shippedPayment = (productLinesFor: (lines: OrderLine[]) => OrderLine[] = (
 };
 
 describe('external refund fulfilment', () => {
-  const fullRefund = adjustmentEvent({ refund: { full: true, amountRefundedCents: 13899, amountCents: 13899 } });
+  const fullRefund = adjustmentEvent({ refund: { full: true, amountRefundedCents: 13899, amountCents: 13899, allRefundsSucceeded: true } });
 
   const physicalOrder = async () => {
     const h = shippedPayment();
@@ -3931,12 +3940,17 @@ describe('external refund fulfilment', () => {
 
   it('holds a fully covered order off the packing list without returning unconfirmed stock', async () => {
     const { h, order } = await physicalOrder();
+    h.deps.tenantAccess = { listStaffForTenant: async () => [{ userId: 'owner', email: 'owner@example.test', staffRole: 'owner', language: 'en' }] };
     const unconfirmed = adjustmentEvent({ refund: { full: true, amountRefundedCents: 13899, amountCents: 13899 } });
     expect(await fulfillStripeWebhook(tenantA, unconfirmed, h.deps)).toEqual(ok({ processed: true }));
     expect(h.orders[0]).toMatchObject({ status: 'refunded', fulfilmentStatus: null });
     expect(h.refundStockReturns).toEqual([]);
     expect(h.warnings).toContain(`[order-refund] external refund needs a stock decision tenant=${tenantA.id} order=${order.id} event=${unconfirmed.id} reason=refund_success_unconfirmed`);
     expect(await fulfillStripeWebhook(tenantA, unconfirmed, h.deps)).toEqual(ok({ processed: false }));
+    expect(await fulfillStripeWebhook(tenantA, { ...fullRefund, id: 'evt-later-succeeded' }, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.queued.filter(({ to }) => to === 'owner@example.test')).toEqual([{ to: 'owner@example.test', payload: expect.objectContaining({
+      kind: 'm2m-transactional', text: expect.stringContaining('No stock was returned'),
+    }) }]);
     expect(h.refundStockReturns).toEqual([]);
   });
 
@@ -3990,7 +4004,7 @@ describe('external refund fulfilment', () => {
     expect(h.orders[0]?.fulfilmentStatus).toBe('to_pack');
     expect(h.refundStockReturns).toEqual([]);
 
-    const verifiedRefund = adjustmentEvent({ id: 'evt-refund-confirmed', refund: refundCoverage({ refunded: true }) });
+    const verifiedRefund = adjustmentEvent({ id: 'evt-refund-confirmed', refund: { ...refundCoverage({ refunded: true, amount: 13899 }), allRefundsSucceeded: true } });
     expect(await fulfillStripeWebhook(tenantA, verifiedRefund, h.deps)).toEqual(ok({ processed: true }));
     expect(h.orders[0]).toMatchObject({ status: 'refunded', fulfilmentStatus: null });
     expect(h.refundStockReturns).toHaveLength(1);

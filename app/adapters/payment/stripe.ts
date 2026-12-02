@@ -28,6 +28,8 @@ import {
   stripeSubscriptionListEntrySchema,
   stripeSubscriptionSnapshotSchema,
   stripeChargeObjectSchema,
+  stripeChargeRefundListSchema,
+  type PaymentRefundCoverage,
   stripeDisputeObjectSchema,
   stripeInvoiceObjectSchema,
   stripeWebhookOwnershipSchema,
@@ -370,6 +372,18 @@ const toInvoiceEvent = (eventId: string, type: string, object: unknown): Payment
   };
 };
 
+const chargeRefundCoverage = (charge: { refunded?: boolean | undefined; amount?: number | undefined; amount_refunded?: number | undefined; refunds?: unknown }): PaymentRefundCoverage => {
+  const coverage = refundCoverage({ refunded: charge.refunded ?? null, amount: charge.amount ?? null, amountRefunded: charge.amount_refunded ?? null });
+  const refunds = stripeChargeRefundListSchema.safeParse(charge.refunds);
+  if (!refunds.success || coverage.amountCents === null || !Number.isSafeInteger(coverage.amountCents)) return coverage;
+  if (coverage.amountRefundedCents !== null && coverage.amountRefundedCents !== coverage.amountCents) return coverage;
+  const uniqueRefunds = new Set(refunds.data.data.map((refund) => refund.id));
+  const succeededCents = refunds.data.data.reduce((total, refund) => total + refund.amount, 0);
+  return uniqueRefunds.size === refunds.data.data.length && succeededCents === coverage.amountCents
+    ? { ...coverage, allRefundsSucceeded: true }
+    : coverage;
+};
+
 const toAdjustmentEvent = (
   eventId: string,
   type: 'charge.refunded' | 'charge.dispute.created',
@@ -387,11 +401,7 @@ const toAdjustmentEvent = (
         chargeId: charge.data.id,
         paymentIntentId: idOrNull(charge.data.payment_intent),
         invoiceId: idOrNull(charge.data.invoice),
-        refund: refundCoverage({
-          refunded: charge.data.refunded ?? null,
-          amount: charge.data.amount ?? null,
-          amountRefunded: charge.data.amount_refunded ?? null,
-        }),
+        refund: chargeRefundCoverage(charge.data),
       },
     };
   }

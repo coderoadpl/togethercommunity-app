@@ -1156,7 +1156,10 @@ refund metadata carries `tenantId`, `orderId`, `reason: staff` and
 `refundJobId`; never personal data or the staff note. A refund made in the
 Stripe Dashboard still reaches the platform through `charge.refunded`, counts
 against the refundable remainder and makes waiting staff refunds of that order
-due at once. The buyer's refund notice and the staff refund alerts are stored
+due at once. The refunded amount proves coverage, not success. Automatic stock
+return for a Dashboard refund requires the signed charge event to include a
+complete list of successful refunds covering the charge. The dispatcher
+reconciles platform jobs, not Dashboard refunds with no job. The buyer's refund notice and the staff refund alerts are stored
 pre-rendered as `m2m-transactional` messages with source `staff-refunds` (see
 [the shop guide](shop.md#staff-refunds)). Refund failure messages lose Stripe
 API keys and webhook secrets before they are stored or e-mailed. The refund list is read page by page

@@ -176,17 +176,20 @@ const unchanged = async (tx: Executor, tenantId: string, productId: string): Pro
   };
 };
 
-const takeBackReasonOf = (reason: string): string => `${reason}_ship_anyway`;
+const STAFF_REFUND_RETURN = 'staff_refund';
+const EXTERNAL_REFUND_RETURN = 'external_refund';
+const SHIP_ANYWAY_ADJUSTMENT = 'staff_refund_ship_anyway';
 
-const returnedOrderUnits = (reason: string) =>
-  sql<string>`coalesce(sum(${stockEvents.quantity}) filter (where (${stockEvents.type} = 'returned' and (${stockEvents.reference} ->> 'reason') = ${reason})
-    or (${stockEvents.type} = 'adjusted' and (${stockEvents.reference} ->> 'reason') = ${takeBackReasonOf(reason)})), 0)`;
+const returnedOrderUnits = sql<string>`coalesce(sum(${stockEvents.quantity}) filter (
+  where (${stockEvents.type} = 'returned' and (${stockEvents.reference} ->> 'reason') IN (${STAFF_REFUND_RETURN}, ${EXTERNAL_REFUND_RETURN}))
+     or (${stockEvents.type} = 'adjusted' and (${stockEvents.reference} ->> 'reason') = ${SHIP_ANYWAY_ADJUSTMENT})
+), 0)`;
 
-const committedOrderStock = async (executor: Pick<Executor, 'select'>, tenantId: string, orderId: string, reason: string) => {
+const committedOrderStock = async (executor: Pick<Executor, 'select'>, tenantId: string, orderId: string) => {
   const committed = await executor.select({
     productId: stockEvents.productId,
     committed: sql<string>`coalesce(sum(${stockEvents.quantity}) filter (where ${stockEvents.type} IN ('committed', 'committed_late')), 0)`,
-    returned: returnedOrderUnits(reason),
+    returned: returnedOrderUnits,
   })
     .from(stockEvents)
     .innerJoin(productStock, and(eq(productStock.tenantId, stockEvents.tenantId), eq(productStock.productId, stockEvents.productId)))
@@ -202,18 +205,18 @@ const committedOrderStock = async (executor: Pick<Executor, 'select'>, tenantId:
     .filter((line) => Number.isSafeInteger(line.quantity) && line.quantity > 0);
 };
 
-export const returnableOrderStock = async (executor: Pick<Executor, 'select'>, tenantId: string, orderId: string, reason: string) =>
-  (await committedOrderStock(executor, tenantId, orderId, reason))
+export const returnableOrderStock = async (executor: Pick<Executor, 'select'>, tenantId: string, orderId: string): Promise<StockQuantity[]> =>
+  (await committedOrderStock(executor, tenantId, orderId))
     .filter((line) => !line.alreadyReturned)
     .map(({ productId, quantity }) => ({ productId, quantity }));
 
 export const returnCommittedOrderStock = async (
   tx: Executor,
   tenantId: string,
-  input: { orderId: string; reason: string; actorUserId: string | null; now: string; providerEventId?: string },
-): Promise<Array<{ productId: string; quantity: number }>> => {
-  const returned: Array<{ productId: string; quantity: number }> = [];
-  for (const line of await returnableOrderStock(tx, tenantId, input.orderId, input.reason)) {
+  input: { orderId: string; stock: readonly StockQuantity[]; actorUserId: string | null; now: string; providerEventId?: string },
+): Promise<StockQuantity[]> => {
+  const returned: StockQuantity[] = [];
+  for (const line of input.stock) {
     const current = await lockStock(tx, tenantId, line.productId);
     if (current === null) continue;
     const onHand = Math.min(current.onHand + line.quantity, MAX_STOCK_QUANTITY);
@@ -227,7 +230,7 @@ export const returnCommittedOrderStock = async (
       quantity: onHand - current.onHand,
       reference: {
         orderId: input.orderId,
-        reason: input.reason,
+        reason: input.providerEventId === undefined ? STAFF_REFUND_RETURN : EXTERNAL_REFUND_RETURN,
         ...(input.providerEventId === undefined ? {} : { providerEventId: input.providerEventId }),
       },
       actorUserId: input.actorUserId,
@@ -241,9 +244,9 @@ export const returnCommittedOrderStock = async (
 export const takeBackReturnedOrderStock = async (
   tx: Executor,
   tenantId: string,
-  input: { orderId: string; reason: string; actorUserId: string | null; now: string },
-): Promise<Result<Array<{ productId: string; quantity: number }>, AppError>> => {
-  const outstanding = (await tx.select({ productId: stockEvents.productId, title: products.title, returned: returnedOrderUnits(input.reason) })
+  input: { orderId: string; actorUserId: string | null; now: string },
+): Promise<Result<StockQuantity[], AppError>> => {
+  const outstanding = (await tx.select({ productId: stockEvents.productId, title: products.title, returned: returnedOrderUnits })
     .from(stockEvents)
     .innerJoin(products, and(eq(products.tenantId, stockEvents.tenantId), eq(products.id, stockEvents.productId)))
     .where(and(
@@ -273,7 +276,7 @@ export const takeBackReturnedOrderStock = async (
       productId: line.productId,
       type: 'adjusted',
       quantity: -line.quantity,
-      reference: { orderId: input.orderId, reason: takeBackReasonOf(input.reason) },
+      reference: { orderId: input.orderId, reason: SHIP_ANYWAY_ADJUSTMENT },
       actorUserId: input.actorUserId,
       occurredAt: input.now,
     });

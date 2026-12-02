@@ -218,14 +218,17 @@ beforeEach(async () => {
 });
 
 describe('external refund fulfilment against a real database', () => {
-  const refund = { orderId: 'order-1', providerEventId: 'evt-refund', now: start };
+  const refund = { orderId: 'order-1', providerEventId: 'evt-refund', now: start, refundSucceeded: true };
   const apply = (input = refund) => createOrderStaffRefundRepository(database.db).applyExternalRefundFulfilment('tenant-a', input);
-  const deliver = (eventId = refund.providerEventId, at = start, mode: 'live' | 'test' = 'live') => fulfillStripeWebhook(legacyTenant, {
+  const deliver = (eventId = refund.providerEventId, at = start, mode: 'live' | 'test' = 'live', refundSucceeded = true) => fulfillStripeWebhook(legacyTenant, {
     id: eventId, mode, livemode: mode === 'live', type: 'charge.refunded', objectId: 'ch_order-1', checkoutSession: null,
-    adjustment: { chargeId: 'ch_order-1', paymentIntentId: 'pi_order-1', invoiceId: null, refund: { full: true, amountCents: 4099, amountRefundedCents: 4099 } },
+    adjustment: { chargeId: 'ch_order-1', paymentIntentId: 'pi_order-1', invoiceId: null, refund: {
+      full: true, amountCents: 4099, amountRefundedCents: 4099, ...(refundSucceeded ? { allRefundsSucceeded: true } : {}),
+    } },
   }, {
     ...createLegacyCheckoutHarness().webhookDeps,
     clock: { nowIso: () => at },
+    tenantAccess: { listStaffForTenant: async () => [{ userId: 'owner', email: 'owner@example.test', staffRole: 'owner', language: 'en' }] },
     paymentRefunds: createPaymentRefundRepository(database.db),
     paymentTransaction: createPaymentTransactionPort(database.db),
     processedPaymentEvents: createProcessedPaymentEventRepository(database.db),
@@ -248,7 +251,7 @@ describe('external refund fulfilment against a real database', () => {
     const providerEventId = first === 'applied' ? refund.providerEventId : 'evt-refund-2';
     expect(await fulfilmentOf(refund.orderId)).toBeNull();
     expect(await stockOnHand()).toBe(5);
-    expect(await stockReturns()).toEqual([{ quantity: 2, reference: { orderId: refund.orderId, reason: 'staff_refund', providerEventId }, actorUserId: null }]);
+    expect(await stockReturns()).toEqual([{ quantity: 2, reference: { orderId: refund.orderId, reason: 'external_refund', providerEventId }, actorUserId: null }]);
 
     const h = harness();
     expect(unwrap(await shipRefundedOrderAnyway(staff('tenant-a'), refund.orderId, h.deps)).fulfilmentStatus).toBe('to_pack');
@@ -285,6 +288,24 @@ describe('external refund fulfilment against a real database', () => {
     expect(await fulfilmentOf(refund.orderId)).toBeNull();
     expect(await stockOnHand()).toBe(5);
     expect(await deliver()).toEqual(ok({ processed: false }));
+  });
+
+  it('holds stock for staff review and preserves staff recovery across later events', async () => {
+    expect(await deliver(refund.providerEventId, start, 'live', false)).toEqual(ok({ processed: true }));
+    expect(await fulfilmentOf(refund.orderId)).toBeNull();
+    expect(await stockOnHand()).toBe(3);
+    expect(await deliver(refund.providerEventId, start, 'live', false)).toEqual(ok({ processed: false }));
+    expect(await database.db.select({ to: emailOutbox.to, payload: emailOutbox.payload }).from(emailOutbox)).toEqual([{ to: 'owner@example.test', payload: expect.objectContaining({
+      kind: 'm2m-transactional', text: expect.stringContaining('No stock was returned'),
+    }) }]);
+
+    const h = harness();
+    expect(unwrap(await shipRefundedOrderAnyway(staff('tenant-a'), refund.orderId, h.deps)).fulfilmentStatus).toBe('to_pack');
+    expect(await deliver('evt-later-succeeded', minutes(1))).toEqual(ok({ processed: true }));
+    expect(await fulfilmentOf(refund.orderId)).toBe('to_pack');
+    expect(await stockOnHand()).toBe(3);
+    expect(await stockReturns()).toEqual([]);
+    expect(await database.db.select().from(emailOutbox)).toHaveLength(1);
   });
 
   it('discards an expired carrier claim that did not reach the carrier', async () => {
@@ -328,6 +349,21 @@ describe('external refund fulfilment against a real database', () => {
     expect(await stockReturns()).toMatchObject([{ quantity: 1 }]);
   });
 
+  it('keeps the order and stock unchanged if the issued line cannot be mapped to committed stock', async () => {
+    await database.db.update(orders).set({ lines: [{
+      productId: 'book', name: 'Book', productType: 'physical', quantity: 3, grossCents: 2100,
+      netCents: 2100, vatRate: 'exempt', vatCents: 0, vatExemptionBasis: null, issuedCount: 1,
+    }] }).where(and(eq(orders.tenantId, 'tenant-a'), eq(orders.id, refund.orderId)));
+
+    expect(await deliver()).toEqual(ok({ processed: true }));
+    expect(await fulfilmentOf(refund.orderId)).toBe('to_pack');
+    expect(await stockOnHand()).toBe(3);
+    expect(await stockReturns()).toEqual([]);
+    expect(await database.db.select({ payload: emailOutbox.payload }).from(emailOutbox)).toEqual([{ payload: expect.objectContaining({
+      kind: 'm2m-transactional', text: expect.stringContaining('remains on the packing list'),
+    }) }]);
+  });
+
   it('does not treat a succeeded partial staff refund as a packing choice', async () => {
     const h = harness();
     unwrap(await h.refund(refund.orderId, { requestKey: 'refund-request', amountCents: 1000, expectedRemainderCents: 4099 }));
@@ -365,6 +401,18 @@ describe('external refund fulfilment against a real database', () => {
     expect(await deliver(refund.providerEventId, minutes(2))).toEqual(ok({ processed: true }));
     expect(await fulfilmentOf(refund.orderId)).toBeNull();
     expect(await stockOnHand()).toBe(5);
+  });
+
+  it('preserves a legacy staff refund whose packing choice eligibility is unknown', async () => {
+    const h = harness({ steps: [{ outcome: 'refund', status: 'failed' }] });
+    unwrap(await h.refund(refund.orderId, { requestKey: 'refund-request', amountCents: 1000, expectedRemainderCents: 4099 }));
+    await h.dispatch(minutes(1));
+    await database.db.update(orderStaffRefunds).set({ packingChoiceOffered: null })
+      .where(and(eq(orderStaffRefunds.tenantId, 'tenant-a'), eq(orderStaffRefunds.orderId, refund.orderId)));
+
+    expect(await apply()).toBe('staff_refund_exists');
+    expect(await fulfilmentOf(refund.orderId)).toBe('to_pack');
+    expect(await stockOnHand()).toBe(3);
   });
 
   it.each(['pending', 'failed'] as const)('keeps the packing choice on a %s full staff refund', async (status) => {

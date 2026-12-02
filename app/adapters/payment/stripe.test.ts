@@ -1102,6 +1102,26 @@ describe('verifyWebhookEvent', () => {
     expect(coverage == null ? null : hasConfirmedFullRefund(coverage)).toBe(confirmed);
   });
 
+  const succeededRefund = { id: 're_1', amount: 2000, status: 'succeeded' };
+  const remainingRefund = { id: 're_2', amount: 2900, status: 'succeeded' };
+  it.each([
+    ['all succeeded', { has_more: false, data: [succeededRefund, remainingRefund] }, true],
+    ['pending', { has_more: false, data: [succeededRefund, { ...remainingRefund, status: 'pending' }] }, false],
+    ['failed', { has_more: false, data: [succeededRefund, { ...remainingRefund, status: 'failed' }] }, false],
+    ['duplicate refund', { has_more: false, data: [succeededRefund, { ...remainingRefund, id: succeededRefund.id }] }, false],
+    ['more pages', { has_more: true, data: [succeededRefund, remainingRefund] }, false],
+    ['insufficient succeeded amount', { has_more: false, data: [succeededRefund] }, false],
+    ['no refund list', undefined, false],
+  ] as const)('checks the individual refund outcomes on a full charge: %s', async (_label, refunds, confirmed) => {
+    const event = await verify(JSON.stringify({
+      id: 'evt_refund_status', type: 'charge.refunded',
+      data: { object: { id: 'ch_1', payment_intent: 'pi_1', refunded: true, amount: 4900, amount_refunded: 4900, refunds } },
+    }));
+    expect(event).toMatchObject({ ok: true, value: { adjustment: { refund: { full: true } } } });
+    const coverage = event.ok ? event.value.adjustment?.refund : null;
+    expect(coverage?.allRefundsSucceeded === true).toBe(confirmed);
+  });
+
   it('carries the event creation time on subscription events', async () => {
     const payload = JSON.stringify({
       id: 'evt_sub_created',

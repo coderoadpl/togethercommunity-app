@@ -5,6 +5,7 @@ import {
   emailBrandingFrom,
   emailContactUrl,
   err,
+  externalRefundStockReviewEmail,
   graceExpiresAt,
   hasConfirmedFullRefund,
   internal,
@@ -17,6 +18,7 @@ import {
   orderProviderIdentifiers,
   orderShippingFrom,
   productLines,
+  prerenderedTransactionalPayload,
   resolveEmailLanguage,
   stockQuantitiesFromLines,
   validation,
@@ -948,17 +950,48 @@ const noteStaffRefundsDue = async (tenant: Tenant, order: Order, event: PaymentW
   return due.length > 0;
 };
 
-const applyExternalRefundFulfilment = async (tenant: Tenant, order: Order, event: PaymentWebhookEvent, deps: CheckoutCompletionDeps): Promise<Result<void, AppError>> => {
+const queueExternalRefundStockReview = async (
+  tenant: Tenant, order: Order, reason: 'refund_success_unconfirmed' | 'issued_stock_unmapped', deps: CheckoutCompletionDeps,
+): Promise<Result<boolean, AppError>> => {
+  if (order.mode === 'test' || deps.tenantAccess === undefined) return ok(false);
+  const recipients = await tenantStaffRecipients(tenant.id, { tenants: deps.tenants, tenantAccess: deps.tenantAccess });
+  if (recipients.length === 0) return ok(false);
+  const orderUrl = `${await resolveTenantOrigin(tenant, deps)}/panel/sales/${encodeURIComponent(order.id)}`;
+  const now = deps.clock.nowIso();
+  for (const [index, recipient] of recipients.entries()) {
+    const queued = await deps.emailOutbox.enqueue({
+      id: `external-refund-stock-review:${tenant.id}:${order.id}:${reason}:${String(index)}`,
+      tenantId: tenant.id,
+      to: recipient.email,
+      owner: { memberId: null, contactId: null },
+      payload: prerenderedTransactionalPayload(externalRefundStockReviewEmail(recipient.language, {
+        tenantName: tenant.name, orderId: order.id, orderUrl, packingPaused: reason === 'refund_success_unconfirmed',
+      })),
+      sourceApp: 'staff-refunds',
+      tenantTransportRequired: false,
+      now,
+      onConflict: 'keep-existing',
+    });
+    if (!queued.ok) return queued;
+  }
+  return ok(true);
+};
+
+const applyExternalRefundFulfilment = async (tenant: Tenant, order: Order, event: PaymentWebhookEvent, deps: CheckoutCompletionDeps): Promise<Result<boolean, AppError>> => {
   const refund = event.adjustment?.refund;
-  if (event.type !== 'charge.refunded' || refund == null || !hasConfirmedFullRefund(refund) || deps.orderStaffRefunds === undefined) return ok(undefined);
+  if (event.type !== 'charge.refunded' || refund == null || !hasConfirmedFullRefund(refund) || deps.orderStaffRefunds === undefined) return ok(false);
   const outcome = await deps.orderStaffRefunds.applyExternalRefundFulfilment(tenant.id, {
-    orderId: order.id, providerEventId: event.id, now: deps.clock.nowIso(),
+    orderId: order.id, providerEventId: event.id, now: deps.clock.nowIso(), refundSucceeded: refund.allRefundsSucceeded === true,
   });
   if (outcome === 'shipment_in_progress') return err(appError('conflict', 'Carrier shipment creation is in progress; retry this refund event'));
+  if (outcome === 'refund_success_unconfirmed' || outcome === 'issued_stock_unmapped') {
+    deps.logger.warn(`[order-refund] external refund needs a stock decision tenant=${tenant.id} order=${order.id} event=${event.id} reason=${outcome}`);
+    return queueExternalRefundStockReview(tenant, order, outcome, deps);
+  }
   if (outcome !== 'applied' && outcome !== 'already_applied') {
     deps.logger.warn(`[order-refund] external refund fulfilment skipped tenant=${tenant.id} order=${order.id} event=${event.id} reason=${outcome}`);
   }
-  return ok(undefined);
+  return ok(false);
 };
 
 const applyPaymentAdjustment = async (
@@ -1051,7 +1084,7 @@ const applyPaymentAdjustment = async (
   const refundEvidence: EventApplication['refundEvidence'] = refundedOrder !== null
     ? { order: refundedOrder }
     : { order, advanceInState: 'refunded' };
-  return ok({ processed: true, refundEvidence, ...(refundQueued ? { refundQueued } : {}) });
+  return ok({ processed: true, refundEvidence, ...(refundQueued ? { refundQueued } : {}), ...(fulfilment.value ? { emailsQueued: true } : {}) });
 };
 
 const asyncPaymentFailed = (

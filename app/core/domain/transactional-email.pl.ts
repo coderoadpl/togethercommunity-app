@@ -240,6 +240,13 @@ export const transactionalEmailMessagesPl: TransactionalEmailMessages = {
       };
     },
   },
+  externalRefundStockReviewEmail: {
+    subject: 'Sprawdź stan magazynowy po zwrocie w panelu Stripe',
+    packingPaused: 'Zamówienie zdjęto z listy pakowania. Towar nie wrócił na stan, ponieważ nie ma potwierdzenia, że zwrot się powiódł.',
+    issuedStockUnmapped: 'Zamówienie nadal jest na liście pakowania, a towar nie wrócił na stan: nie udało się powiązać wydanych sztuk z historią magazynową. Nie pakuj zamówienia przed sprawdzeniem.',
+    review: 'Sprawdź zwrot w panelu Stripe i ustal, które sztuki już wydano, zanim zmienisz stan magazynowy lub wyślesz zamówienie.',
+    openOrder: 'Otwórz zamówienie w Studio',
+  },
   staffRefundAlertEmail: {
     subjects: {
       retrying: 'Zwrot zlecony przez zespół jeszcze niezrealizowany, ponawiamy',

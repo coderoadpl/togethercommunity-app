@@ -240,6 +240,13 @@ export const transactionalEmailMessagesEn: TransactionalEmailMessages = {
       };
     },
   },
+  externalRefundStockReviewEmail: {
+    subject: 'Review stock after a Stripe Dashboard refund',
+    packingPaused: 'The order was taken off the packing list. No stock was returned because the refund has not been confirmed as successful.',
+    issuedStockUnmapped: 'The order remains on the packing list and no stock was returned because the units already handed over could not be matched to the stock history. Do not pack the order before reviewing it.',
+    review: 'Check the refund in the Stripe Dashboard and verify which units were handed over before adjusting stock or shipping.',
+    openOrder: 'Open the order in Studio',
+  },
   staffRefundAlertEmail: {
     subjects: {
       retrying: 'Staff refund not issued yet, retrying',

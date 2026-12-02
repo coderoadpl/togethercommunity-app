@@ -35,8 +35,8 @@ describe('course structure reads', () => {
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(572);
-    expect(inventory.useCases).toHaveLength(436);
+    expect(inventory.routes).toHaveLength(576);
+    expect(inventory.useCases).toHaveLength(439);
     for (const name of ['startPurchaseSmokeCheckout', 'getPurchaseSmokeResult']) {
       expect(inventory.useCases.find((entry) => entry.subject === `purchase-smoke.ts#${name}`))
         .toMatchObject({ capability: 'purchase-smoke:run', before: ['purchase-smoke-key'], after: ['purchase-smoke-key'], derivable: true });

@@ -1275,6 +1275,13 @@
       "when": 1796058284495,
       "tag": "0181_send_ownership",
       "breakpoints": true
+    },
+    {
+      "idx": 182,
+      "version": "7",
+      "when": 1796058344495,
+      "tag": "0182_organization_stripe_endpoints",
+      "breakpoints": true
     }
   ]
 }

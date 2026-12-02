@@ -25,7 +25,7 @@ import { ToastProvider } from '../../../components/ui/Toast.js';
 import { en } from '../../../i18n/en.js';
 import { pl } from '../../../i18n/pl.js';
 import { LanguageProvider } from '../../../i18n/index.js';
-import { formatPrice } from '../../../lib/format.js';
+import { formatFileSize, formatPrice } from '../../../lib/format.js';
 import {
   ACCESS_GROUP_ID,
   accessChangeProposal,
@@ -132,6 +132,19 @@ const usePending = (proposals: ChangeProposalOwnerView[], group: ChangeProposalG
 };
 
 const proposalListItem = (detail: ChangeProposalOwnerDetail): ChangeProposalOwnerView => changeProposalOwnerViewSchema.strip().parse(detail);
+
+const groupDetails = (
+  group: Pick<ChangeProposalGroupOwnerView, 'id' | 'title'> & Pick<ChangeProposalOwnerDetail, 'proposedBy'>,
+  items: readonly ChangeProposalOwnerView[],
+): ChangeProposalOwnerDetail[] =>
+  items.map((item, index) => ({
+    ...item,
+    groupId: group.id,
+    groupTitle: group.title,
+    groupPosition: index + 1,
+    proposedBy: group.proposedBy,
+    events: [{ sequence: 1, kind: 'proposed', actorUserId: null, apiKeyId: group.proposedBy.keyId, note: null, at: item.createdAt }],
+  }));
 
 const settledView = (proposal: ChangeProposalOwnerView, fields: Partial<ChangeProposalOwnerView>): ChangeProposalOwnerView => ({
   ...proposal,
@@ -1868,9 +1881,12 @@ describe('ProposalsPanel course proposals', () => {
     expect(dialog).not.toHaveTextContent(words.approveGroupBody({ count: 2 }));
   });
 
-  it.each(['live name', 'live reach', 'initial grant'] as const)(
-    'keeps the sender, file and image consequences conditional when the group would not apply due to its %s',
-    async (cause) => {
+  it.each((['live name', 'live reach', 'initial grant'] as const).flatMap((cause) => ([
+    [cause, 'en', en.changeProposals],
+    [cause, 'pl', pl.changeProposals],
+  ] as const)))(
+    'keeps each consequence conditional when the group would not apply due to its %s (%s)',
+    async (cause, language, words) => {
       const pack = liveRenameGroupProposals.find((item) => item.operation === 'product.create');
       if (pack === undefined) throw new Error('Missing product step');
       const caution = cause === 'initial grant'
@@ -1886,44 +1902,100 @@ describe('ProposalsPanel course proposals', () => {
         effect: { coverUrl: { before: null, after: proposedCoursePackCover } },
       };
       const base = liveRenameChangeProposalGroup;
-      const items = [caution, senderPhoneProposal, fileAddProposal, coverItem].map((item, index) => ({
-        ...item,
-        groupId: base.id,
-        groupTitle: base.title,
-        groupPosition: index + 1,
-        proposedBy: base.proposedBy,
-        events: [{ sequence: 1, kind: 'proposed' as const, actorUserId: null, apiKeyId: base.proposedBy.keyId, note: null, at: item.createdAt }],
-      }));
+      const items = groupDetails(base, [caution, courseCreateProposal, senderPhoneProposal, fileAddProposal, fileLastRemoveProposal, coverItem]);
       usePending(items.map(proposalListItem), { ...base, items });
       let body: unknown;
       server.use(http.post('/api/change-proposals/groups/:id/approve', async ({ request }) => {
         body = await request.json();
         return HttpResponse.json({ ok: true, data: { group: { ...base, status: 'stale', items: items.map((item) => ({ ...item, status: 'stale' })) } } });
       }));
-      renderPanel();
+      languagePreference.save(language);
+      renderPanel('owner', {}, true);
 
       const group = await screen.findByTestId(`proposal-group-card-${base.id}`);
       await userEvent.click(await within(group).findByTestId('proposal-group-approve'));
       const dialog = await screen.findByTestId('proposal-approve-dialog');
-      const conditional = within(dialog).getByRole('group', { name: t.approveGroupConditional });
-      expect(within(conditional).getByTestId(`proposal-approve-sender-${senderPhoneProposal.id}`)).toHaveTextContent(t.senderField.phone);
-      expect(within(conditional).getByTestId('proposal-approve-sender-note')).toHaveTextContent(t.approveSenderCutover);
-      expect(within(conditional).getByTestId(`proposal-approve-file-${fileAddProposal.id}`)).toHaveTextContent('bonus-chapter.epub');
-      expect(within(conditional).getByTestId('proposal-approve-files')).toHaveTextContent(t.approveGroupFilesMissing({ count: 1 }));
-      expect(within(conditional).getByTestId('proposal-approve-images')).toHaveTextContent(t.approveGroupImagesPublic({ count: 1, conditional: true }));
-      expect(dialog).not.toHaveTextContent(t.approveGroupBody({ count: items.length }));
+      const conditional = within(within(dialog).getByRole('group', { name: words.approveGroupConditional }));
+      const course = conditional.getByTestId(`proposal-approve-course-${courseCreateProposal.id}`);
+      const courseName = { name: 'Watercolour basics' };
+      expect(course).toHaveTextContent(words.approveCourseCreate({ ...courseName, conditional: true }));
+      expect(course).not.toHaveTextContent(words.approveCourseCreate(courseName));
+      expect(course).toHaveTextContent(words.courseCreateGroupPrivate);
+      expect(course).not.toHaveTextContent(words.courseCreatePrivate);
+      expect(course.querySelector('bdi')).toHaveTextContent(courseName.name);
+      const sender = conditional.getByTestId(`proposal-approve-sender-${senderPhoneProposal.id}`);
+      const fields = { fields: words.senderField.phone };
+      expect(sender).toHaveTextContent(words.approveSenderChange({ ...fields, conditional: true }));
+      expect(sender).not.toHaveTextContent(words.approveSenderChange(fields));
+      const cutover = conditional.getByTestId('proposal-approve-sender-note');
+      expect(cutover).toHaveTextContent(words.approveGroupSenderCutover({ removal: false }));
+      expect(cutover).not.toHaveTextContent(words.approveSenderCutover);
+      const addition = conditional.getByTestId(`proposal-approve-file-${fileAddProposal.id}`);
+      const file = 'bonus-chapter.epub';
+      const target = 'Field Guide (digital)';
+      const fingerprint = conditional.getByTestId('file-fingerprint').textContent ?? '';
+      const facts = words.fileFactsWithFingerprint({ type: 'EPUB', size: formatFileSize(2_431_119, language), fingerprint });
+      expect(addition).toHaveTextContent(words.approveFileAdd({ file, facts, target, conditional: true }));
+      expect(addition).not.toHaveTextContent(words.approveFileAdd({ file, facts, target }));
+      expect([...addition.querySelectorAll('bdi')].map((node) => node.textContent)).toEqual([target, file]);
+      const removal = conditional.getByTestId(`proposal-approve-file-${fileLastRemoveProposal.id}`);
+      const removedFile = { file: 'sketch-pack.zip', version: 1, target: 'Sketch Pack (digital)' };
+      expect(removal).toHaveTextContent(words.approveFileRemove({ ...removedFile, conditional: true }));
+      expect(removal).not.toHaveTextContent(words.approveFileRemove(removedFile));
+      expect(removal).toHaveTextContent(words.groupFileNoVersionLeft);
+      expect(removal).not.toHaveTextContent(words.fileNoVersionLeft);
+      const files = conditional.getByTestId('proposal-approve-files');
+      expect(files).toHaveTextContent(words.groupFileRemoveOnlyFile);
+      expect(files).not.toHaveTextContent(words.fileRemoveOnlyFile);
+      expect(files).toHaveTextContent(words.approveGroupFilesMissing({ count: 1 }));
+      const image = conditional.getByTestId('proposal-approve-images');
+      expect(image).toHaveTextContent(words.approveGroupImagesPublic({ count: 1, conditional: true }));
+      expect(image).not.toHaveTextContent(words.approveGroupImagesPublic({ count: 1 }));
+      expect(dialog).not.toHaveTextContent(words.approveGroupBody({ count: items.length }));
       if (cause === 'initial grant') {
-        expect(within(conditional).getByTestId(`proposal-approve-access-${caution.id}`)).toHaveTextContent(t.approveGroupProductCreateAccessRefused({ target: 'Sketching pack' }));
+        const access = conditional.getByTestId(`proposal-approve-access-${caution.id}`);
+        expect(access).toHaveTextContent(words.approveGroupProductCreateAccessRefused({ target: 'Sketching pack' }));
+        expect(access).not.toHaveTextContent(words.approveGroupAccessReplacement);
       } else {
-        const reason = cause === 'live name' ? t.courseRenameNameChanged({ name: 'Different live name' }) : t.courseRenameReachChanged;
-        expect(within(conditional).getByTestId(`proposal-approve-course-${caution.id}`)).toHaveTextContent(reason);
-        expect(dialog).toHaveTextContent(t.approveGroupCourseChanged);
-        expect(dialog).not.toHaveTextContent(t.courseRenamePublic);
+        const reason = cause === 'live name' ? words.courseRenameNameChanged({ name: 'Different live name' }) : words.courseRenameReachChanged;
+        expect(conditional.getByTestId(`proposal-approve-course-${caution.id}`)).toHaveTextContent(reason);
+        expect(dialog).toHaveTextContent(words.approveGroupCourseChanged);
+        expect(dialog).not.toHaveTextContent(words.courseRenamePublic);
       }
       await userEvent.click(within(dialog).getByTestId('proposal-approve-confirm'));
       await waitFor(() => expect(body).toEqual({ itemIds: items.map((item) => item.id) }));
     },
   );
+
+  it.each([
+    ['removal', accessClearProposal],
+    ['replacement', accessChangeProposal],
+  ] as const)('explains live product grant %s when only course reach has drifted', async (kind, access) => {
+    const base = liveRenameChangeProposalGroup;
+    const reachDrift = { ...coursePublicRenameProposal, targetCourse: { publiclyVisible: false, archived: false } };
+    const items = groupDetails(base, [reachDrift, access]);
+    usePending(items.map(proposalListItem), { ...base, items });
+    renderPanel();
+
+    const group = await screen.findByTestId(`proposal-group-card-${base.id}`);
+    await userEvent.click(await within(group).findByTestId('proposal-group-approve'));
+    const dialog = await screen.findByTestId('proposal-approve-dialog');
+    expect(dialog).toHaveTextContent(t.courseRenameReachChanged);
+    const review = within(dialog).getByTestId(`proposal-approve-access-${access.id}`);
+    const target = 'Field Guide (digital)';
+    if (kind === 'removal') {
+      expect(review).toHaveTextContent(t.approveProposedAccessNothing({ target }));
+      expect(review).not.toHaveTextContent(t.approveProductSetAccessNothing({ target }));
+      expect(review).toHaveTextContent('immediately lose the access granted by this product');
+    } else {
+      expect(review).toHaveTextContent(`Proposed access for “${target}”:`);
+      expect(review).toHaveTextContent('Mixing colours');
+      expect(review).not.toHaveTextContent('will get access');
+      expect(review).toHaveTextContent('immediately get access through this product to what the list names and lose access through it to what was removed');
+    }
+    expect(review).toHaveTextContent('If the whole group is applied successfully, current buyers and everyone else with access to this product');
+    expect(review).toHaveTextContent('Access from other sources, such as another product, a free preview lesson or a staff role, stays unchanged.');
+  });
 
   it.each(['applied', 'rejected', 'unavailable'] as const)(
     'reads the complete decided group only on expansion, independently of history page order (%s)',
@@ -2008,6 +2080,76 @@ describe('ProposalsPanel course proposals', () => {
       expect(await within(createRow).findByTestId('proposal-new-record')).toHaveTextContent(status === 'applied' ? t.createdCourseCaption : t.proposedRecordCaption);
     },
   );
+
+  it.each([
+    ['applied', 'open'],
+    ['unavailable', 'open'],
+    ['failed', 'open'],
+    ['expired', 'open'],
+    ['failed', 'wrong item status'],
+  ] as const)('checks a fresh %s history read against the %s group snapshot', async (outcome, cached) => {
+    const base = renamedCourseChangeProposalGroup;
+    const status = outcome === 'unavailable' ? 'applied' : outcome;
+    const items = base.items.map<ChangeProposalOwnerDetail>((item, index) => {
+      if (status === 'expired') return { ...item, status, expiresAt: '2026-11-29T10:00:00.000Z' };
+      return {
+        ...item,
+        ...settledView(item, {
+          status: status === 'failed' && index !== 0 ? 'stale' : status,
+          appliedResourceId: status === 'applied' ? item.operation === 'product.create' ? 'product-ink-pack' : 'course-ink-wash' : null,
+        }),
+      };
+    });
+    const pack = items.find((item) => item.operation === 'product.create');
+    if (pack === undefined) throw new Error('Missing product step');
+    const settled = { ...base, status, items };
+    const snapshot: ChangeProposalGroupOwnerView = cached === 'open' ? base : {
+      ...settled,
+      items: items.map((item) => item.id === pack.id ? { ...item, status: 'failed' } : item),
+    };
+    let finishRead: () => void = () => undefined;
+    const loading = new Promise<void>((resolve) => { finishRead = resolve; });
+    let requests = 0;
+    server.use(
+      http.get('/api/change-proposals', ({ request }) => HttpResponse.json({
+        ok: true,
+        data: { proposals: new URL(request.url).searchParams.get('status') === 'decided' ? [proposalListItem(pack)] : [], nextCursor: null, hasMore: false },
+      })),
+      http.get('/api/change-proposals/:id', () => HttpResponse.json({ ok: true, data: { proposal: pack } })),
+      http.get('/api/change-proposals/groups/:id', async () => {
+        requests += 1;
+        await loading;
+        return outcome === 'unavailable'
+          ? HttpResponse.json({ ok: false, error: { code: 'not_found', message: 'Unavailable' } }, { status: 404 })
+          : HttpResponse.json({ ok: true, data: { group: settled } });
+      }),
+    );
+    const { queryClient } = renderPanel();
+    const { queryKey } = actions.changeProposalGroup(base.id);
+    queryClient.setQueryDefaults(queryKey, { gcTime: Infinity, staleTime: 30_000 });
+    queryClient.setQueryData(queryKey, { group: snapshot });
+    await userEvent.click(await screen.findByRole('tab', { name: t.tabHistory }));
+    const row = await screen.findByTestId(`proposal-history-${pack.id}`);
+    expect(requests).toBe(0);
+    await userEvent.click(within(row).getByTestId('proposal-history-toggle'));
+    const access = await within(row).findByTestId('proposal-field-accessItems');
+    const name = 'Ink and wash, final';
+    expect(access).toHaveTextContent(t.unresolvedGroupReference);
+    expect(access).not.toHaveTextContent(name);
+    await waitFor(() => expect(requests).toBe(1));
+    finishRead();
+    if (outcome === 'unavailable') {
+      await waitFor(() => expect(queryClient.getQueryState(queryKey)?.status).toBe('error'));
+      expect(access).toHaveTextContent(t.unresolvedGroupReference);
+      expect(access).not.toHaveTextContent(name);
+    } else {
+      const applied = status === 'applied';
+      await waitFor(() => expect(access).toHaveTextContent(t.accessCreatedCourse({ name, position: 1, applied })));
+      expect(access).not.toHaveTextContent(t.accessCreatedCourse({ name, position: 1, applied: !applied }));
+      expect(within(access).getByText(name, { selector: 'bdi' })).toBeInTheDocument();
+    }
+    expect(requests).toBe(1);
+  });
 
   it('keeps the review rows of a decided course proposal without the notes of a pending one', () => {
     const { unmount } = renderWithProviders(<ProposalFieldRows proposal={courseCreateProposal} pendingProposalId={null} />);

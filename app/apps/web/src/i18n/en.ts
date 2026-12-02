@@ -15,6 +15,9 @@ const refundStaffRefundAgainOrByHand = (amount: string): string =>
 
 const checkAccessAfterFailedStaffRefund = 'If Stripe reported the refund before it failed, a full refund may have ended the access the order gave, and that is not undone automatically. Check the member\'s access and restore it only if it was revoked and should be restored: a partial refund never ends access, and another purchase may have kept it.';
 
+const senderInFlight = 'A request that has already read the sender keeps it. An unconfirmed attempt adopted later and a shipment already created at the carrier are not rewritten.';
+const senderCarrierRefusal = 'If the carrier refuses the new sender, that label creation fails, and the sender has to be corrected for label creation to succeed.';
+
 export const en: Messages = {
   metaCapi: {
     privacyPolicy: 'Privacy policy',
@@ -790,9 +793,16 @@ export const en: Messages = {
     fileVersionNote: ({ note }) => format('Version note: {note}', { note }),
     fileCopiedFrom: ({ version, product }) => format('Copy of version {version} of a file from “{product}”', { version, product }),
     fileCopiedFromGone: ({ version }) => format('Copy of version {version} of a file from a product that no longer exists', { version }),
-    fileBecomesCurrent: ({ version }) => format('Version {version} becomes the current version.', { version }),
-    fileStaysCurrent: ({ version }) => format('Version {version} stays the current version.', { version }),
+    fileBecomesCurrent: ({ version, conditional }) => format(
+      conditional ? 'If the whole group is applied successfully, version {version} becomes current.' : 'Version {version} becomes the current version.',
+      { version },
+    ),
+    fileStaysCurrent: ({ version, conditional }) => format(
+      conditional ? 'If the whole group is applied successfully, version {version} remains current.' : 'Version {version} stays the current version.',
+      { version },
+    ),
     fileNoVersionLeft: 'No version of this file is left.',
+    groupFileNoVersionLeft: 'If the whole group is applied successfully, no version of this file remains.',
     fileDownload: 'Download file',
     fileDownloadPreparing: 'Preparing the download…',
     fileDownloadFailed: 'The download could not be started. Try again in a moment.',
@@ -837,7 +847,10 @@ export const en: Messages = {
     rejectGroup: 'Reject group',
     approveTitle: 'Approve this change?',
     approveNothingElse: 'Nothing else changes.',
-    approveFallback: ({ operation }) => format('This change will be applied: {operation}.', { operation }),
+    approveFallback: ({ operation, conditional }) => format(
+      conditional ? 'Proposed change: {operation}.' : 'This change will be applied: {operation}.',
+      { operation },
+    ),
     approveStockAdded: ({ target, count }) =>
       format(plural(count, '{target}: {count} piece will be added to stock.', '{target}: {count} pieces will be added to stock.'), { target, count }),
     approveStockRemoved: ({ target, count }) =>
@@ -881,39 +894,58 @@ export const en: Messages = {
       '{lead} the proposed image public at the address shown, unless it is public there already. If it no longer exists, none of the changes is applied.',
       '{lead} the {count} proposed images public at the addresses shown, unless they are public there already. If one of them no longer exists, none of the changes is applied.',
     ), { count, lead: conditional ? 'If the whole group is applied successfully, it makes' : 'Approving makes' }),
-    approveFileAdd: ({ file, facts, target }) => format(
-      '“{file}” ({facts}) will be added to “{target}”. Everyone who has access to this product, current buyers included, can download it at once.',
+    approveFileAdd: ({ file, facts, target, conditional }) => format(
+      conditional
+        ? 'If the whole group is applied successfully, “{target}” gains “{file}” ({facts}), and everyone with access to the product, including current buyers, can download the file right away.'
+        : '“{file}” ({facts}) will be added to “{target}”. Everyone who has access to this product, current buyers included, can download it at once.',
       { file, facts, target },
     ),
-    approveFileAddToNewProduct: ({ file, facts, target }) => format(
-      '“{file}” ({facts}) will be added to “{target}”. Everyone who later gets access to this product can download the file.',
+    approveFileAddToNewProduct: ({ file, facts, target, conditional }) => format(
+      conditional
+        ? 'If the whole group is applied successfully, “{target}” gains “{file}” ({facts}), which anyone who later gets access to the product can download.'
+        : '“{file}” ({facts}) will be added to “{target}”. Everyone who later gets access to this product can download the file.',
       { file, facts, target },
     ),
-    approveGroupFileNotKept: ({ file, facts, target }) => format(
-      '“{file}” ({facts}) will be attached to “{target}” by this step, but a later change in this group removes it or deletes the product, so no buyer gets this file.',
+    approveGroupFileNotKept: ({ file, facts, target, conditional }) => format(
+      conditional
+        ? 'If the whole group is applied successfully, this step attaches “{file}” ({facts}) to “{target}”, but a later step removes the file or deletes the product before any buyer gets the file.'
+        : '“{file}” ({facts}) will be attached to “{target}” by this step, but a later change in this group removes it or deletes the product, so no buyer gets this file.',
       { file, facts, target },
     ),
-    approveGroupFileKeptAsPrevious: ({ file, facts, target }) => format(
-      '“{file}” ({facts}) will be attached to “{target}” by this step, but a later change in this group replaces it, so buyers can download it only as a previous version.',
+    approveGroupFileKeptAsPrevious: ({ file, facts, target, conditional }) => format(
+      conditional
+        ? 'If the whole group is applied successfully, this step attaches “{file}” ({facts}) to “{target}”, and a later step replaces it, leaving it available to buyers only as a previous version.'
+        : '“{file}” ({facts}) will be attached to “{target}” by this step, but a later change in this group replaces it, so buyers can download it only as a previous version.',
       { file, facts, target },
     ),
-    approveGroupFileRemoveUnreleased: ({ file, version, target }) => format(
-      '“{file}” version {version}, which an earlier change in this group attaches to “{target}”, is removed again by this step, so no buyer gets it.',
+    approveGroupFileRemoveUnreleased: ({ file, version, target, conditional }) => format(
+      conditional
+        ? 'If the whole group is applied successfully, this step removes “{file}” version {version}, attached to “{target}” in an earlier step, before any buyer gets it.'
+        : '“{file}” version {version}, which an earlier change in this group attaches to “{target}”, is removed again by this step, so no buyer gets it.',
       { file, version, target },
     ),
     approveFileCopiedFrom: ({ version, product }) => format('It is a copy of version {version} of a file from “{product}”.', { version, product }),
     approveFileCopiedFromGone: ({ version }) => format('It is a copy of version {version} of a file from a product that no longer exists.', { version }),
-    approveFileNewVersion: ({ file, facts, version, target }) => format(
-      'A new version of “{file}” ({facts}) becomes version {version} in “{target}”; buyers get the new version.',
+    approveFileNewVersion: ({ file, facts, version, target, conditional }) => format(
+      conditional
+        ? 'If the whole group is applied successfully, buyers get “{file}” ({facts}) as the new version {version} in “{target}”.'
+        : 'A new version of “{file}” ({facts}) becomes version {version} in “{target}”; buyers get the new version.',
       { file, facts, version, target },
     ),
-    approveFileReplace: ({ file, facts, version, previous, target }) => format(
-      '“{file}” ({facts}) becomes version {version} of “{previous}” in “{target}”; buyers get the new version.',
+    approveFileReplace: ({ file, facts, version, previous, target, conditional }) => format(
+      conditional
+        ? 'If the whole group is applied successfully, buyers get “{file}” ({facts}) as the new version {version} of “{previous}” in “{target}”.'
+        : '“{file}” ({facts}) becomes version {version} of “{previous}” in “{target}”; buyers get the new version.',
       { file, facts, version, previous, target },
     ),
-    approveFileRemove: ({ file, version, target }) =>
-      format('Buyers of “{target}” will no longer be able to download “{file}” version {version}.', { file, version, target }),
+    approveFileRemove: ({ file, version, target, conditional }) => format(
+      conditional
+        ? 'If the whole group is applied successfully, buyers of “{target}” lose the ability to download “{file}” version {version}.'
+        : 'Buyers of “{target}” will no longer be able to download “{file}” version {version}.',
+      { file, version, target },
+    ),
     fileRemoveOnlyFile: 'This is the product’s only file. If the product is published when you approve, it stays published with nothing to download.',
+    groupFileRemoveOnlyFile: 'If the whole group is applied successfully, the product loses its last download. Removing that file does not unpublish the product.',
     approveFileMissing: 'If the proposed file no longer exists, approving does nothing.',
     approveGroupFilesMissing: ({ count }) => format(plural(
       count,
@@ -946,6 +978,9 @@ export const en: Messages = {
       'As the shop is now, the list after approval does not pass the shop’s check: something on it no longer exists or a course on it is archived. Approving would change nothing unless that changes before you approve.',
     approveProposedAccess: ({ target, access }) => format('Proposed access for “{target}”: {access}.', { target, access }),
     approveProposedAccessNothing: ({ target }) => format('Proposed access for “{target}”: no courses, modules or lessons.', { target }),
+    approveGroupAccessReplacement: 'If the whole group is applied successfully, current buyers and everyone else with access to this product immediately get access through this product to what the list names and lose access through it to what was removed. Access from other sources, such as another product, a free preview lesson or a staff role, stays unchanged.',
+    approveGroupAccessRemoval: 'If the whole group is applied successfully, current buyers and everyone else with access to this product immediately lose the access granted by this product. Access from other sources, such as another product, a free preview lesson or a staff role, stays unchanged.',
+    approveGroupAccessUnchanged: 'The proposed list matches the original, so even if the group is applied, nobody gains or loses access through this product.',
     approveProductCreateAccessRefused: ({ target }) => format('The access requested when creating “{target}” does not pass the shop’s check. As things stand, approving would not create the product or grant access.', { target }),
     approveGroupProductCreateAccessRefused: ({ target }) => format('The access requested when creating “{target}” does not pass the shop’s check. As things stand, approving would apply none of the group’s changes.', { target }),
     approveProductSetAccess: ({ target, access }) => format(
@@ -995,30 +1030,42 @@ export const en: Messages = {
     senderUnreadablePending: 'The InPost sender stored when this was proposed could not be read, so its values are not shown. Approving replaces it with the values after approval.',
     senderUnreadableDecided: 'The InPost sender stored when this was proposed could not be read, so its values are not shown.',
     senderSharedNote: 'The sandbox and the production InPost connection use the same sender. The InPost credentials are not part of this change.',
-    approveSenderChange: ({ fields }) => format('The InPost sender will change: {fields}.', { fields }),
-    approveSenderSet: ({ company, ...rest }) => format(
-      `The InPost sender will be set to {name}${company === null ? '' : ', {company}'}, e-mail {email}, phone {phone}, {street} {building}, {postCode} {city}.`,
+    approveSenderChange: ({ fields, conditional }) => format(
+      conditional ? 'If the whole group is applied successfully, these InPost sender fields change: {fields}.' : 'The InPost sender will change: {fields}.',
+      { fields },
+    ),
+    approveSenderSet: ({ company, conditional, ...rest }) => format(
+      `${conditional ? 'If the whole group is applied successfully, it sets these InPost sender details:' : 'The InPost sender will be set to'} {name}${company === null ? '' : ', {company}'}, e-mail {email}, phone {phone}, {street} {building}, {postCode} {city}.`,
       { ...rest, company: company ?? '' },
     ),
-    approveSenderReplaceUnreadable: ({ company, ...rest }) => format(
-      `The stored InPost sender, which could not be read, will be replaced with {name}${company === null ? '' : ', {company}'}, e-mail {email}, phone {phone}, {street} {building}, {postCode} {city}.`,
+    approveSenderReplaceUnreadable: ({ company, conditional, ...rest }) => format(
+      `${conditional ? 'If the whole group is applied successfully, this sender replaces the unreadable InPost sender:' : 'The stored InPost sender, which could not be read, will be replaced with'} {name}${company === null ? '' : ', {company}'}, e-mail {email}, phone {phone}, {street} {building}, {postCode} {city}.`,
       { ...rest, company: company ?? '' },
     ),
     approveSenderNoVisibleChange: 'This proposal changes none of the InPost sender values.',
     approveSenderRemove: 'The InPost sender will be removed, so InPost uses your organization’s data.',
-    approveSenderCutover: 'The change applies to every label creation that reads the sender after approval. A request that has already read the sender keeps it. An unconfirmed attempt adopted later and a shipment already created at the carrier are not rewritten. If the carrier refuses the new sender, that label creation fails, and the sender has to be corrected for label creation to succeed.',
-    approveSenderRemoveCutover: 'The change applies to every label creation that reads the sender after approval. A request that has already read the sender keeps it. An unconfirmed attempt adopted later and a shipment already created at the carrier are not rewritten.',
+    approveGroupSenderRemove: 'If the whole group is applied successfully, it removes the stored InPost sender, so InPost uses your organization’s data.',
+    approveSenderCutover: `The change applies to every label creation that reads the sender after approval. ${senderInFlight} ${senderCarrierRefusal}`,
+    approveSenderRemoveCutover: `The change applies to every label creation that reads the sender after approval. ${senderInFlight}`,
+    approveGroupSenderCutover: ({ removal }) => `If the whole group is applied successfully, every label creation that reads the sender after approval uses the updated sender settings. ${senderInFlight}${removal ? '' : ` ${senderCarrierRefusal}`}`,
     courseCreatePrivate: 'It has no modules or lessons and is not on the public course list. Staff see it in the panel at once, and a signed-in member of this workspace who has its id can read its name.',
     courseRenameSeen: 'Everyone who can open this course sees the new name.',
     courseRenamePublic: 'This course is public, so its public page shows the new name.',
     courseRenameMaybePublic: 'If this course is public and not archived when you approve, its public page shows the new name.',
+    courseCreateGroupPrivate: 'The new course would have no modules or lessons and would not be on the public course list. Staff would see it in the panel at once, and a signed-in member of this workspace who has its id could read its name.',
+    courseRenameGroupSeen: 'If the whole group is applied successfully, anyone who can open the course sees its new name.',
+    courseRenameGroupPublic: 'The course is public. Its public page shows the new name only if the whole group is applied successfully.',
+    courseRenameGroupMaybePublic: 'If the whole group is applied successfully and the course is public and not archived at approval, the new name appears on its public page.',
     courseRenameRecordedBefore: 'Recorded before',
     courseRenameProposed: 'Proposed name',
     courseRenameAfter: 'Name after the change',
     courseRenameNameChanged: ({ name }) => format('The course is now named “{name}”. With that name, approving would not apply this rename.', { name }),
     approveCourseRenameRecorded: ({ before, after }) => format('Recorded name: “{before}”. Proposed name: “{after}”.', { before, after }),
     courseRenameReachChanged: 'This course was made public or private, or archived or restored, after this change was proposed. In its current state, approving would not apply this rename.',
-    approveCourseCreate: ({ name }) => format('A new course will be created: “{name}”.', { name }),
+    approveCourseCreate: ({ name, conditional }) => format(
+      conditional ? 'If the whole group is applied successfully, it creates the course “{name}”.' : 'A new course will be created: “{name}”.',
+      { name },
+    ),
     approveCourseRename: ({ before, after }) => format('The course “{before}” will be renamed “{after}”.', { before, after }),
     approveConfirm: 'Approve',
     rejectTitle: 'Reject this change?',

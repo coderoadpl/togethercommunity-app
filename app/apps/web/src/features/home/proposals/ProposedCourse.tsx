@@ -22,12 +22,12 @@ export const courseSummaryOf = (proposal: CourseFacts, liveNameChangedTo?: strin
 
 export const CourseName = ({ name }: { name: string }) => <FieldDiffText breakAnywhere><bdi>{name}</bdi></FieldDiffText>;
 
-const publicPageSentence = (t: Messages['changeProposals'], rename: CourseRename): string | null => {
+const publicPageSentence = (t: Messages['changeProposals'], rename: CourseRename, conditional = false): string | null => {
   switch (rename.publicPage) {
     case 'shown':
-      return t.courseRenamePublic;
+      return conditional ? t.courseRenameGroupPublic : t.courseRenamePublic;
     case 'unknown':
-      return t.courseRenameMaybePublic;
+      return conditional ? t.courseRenameGroupMaybePublic : t.courseRenameMaybePublic;
     case 'none':
     case 'changed':
       return null;
@@ -96,19 +96,29 @@ export const CourseRenameRows = ({
   );
 };
 
-export const CourseApprovalText = ({ summary, audience = true, grouped = false }: { summary: ChangeProposalCourseSummary; audience?: boolean; grouped?: boolean }) => {
+export const CourseApprovalText = ({
+  summary,
+  audience = true,
+  grouped = false,
+  conditional = false,
+}: {
+  summary: ChangeProposalCourseSummary;
+  audience?: boolean;
+  grouped?: boolean;
+  conditional?: boolean;
+}) => {
   const t = useTranslations().changeProposals;
   if (summary.operation === 'course.create') {
     return (
       <>
-        <Isolated sentence={(name) => t.approveCourseCreate({ name })} value={summary.name} />
-        {summary.privateAndEmpty ? ` ${t.courseCreatePrivate}` : null}
+        <Isolated sentence={(name) => t.approveCourseCreate({ name, conditional })} value={summary.name} />
+        {summary.privateAndEmpty ? ` ${conditional ? t.courseCreateGroupPrivate : t.courseCreatePrivate}` : null}
       </>
     );
   }
   const refused = renameRefused(summary);
   const sentence = refused || grouped ? t.approveCourseRenameRecorded : t.approveCourseRename;
-  const publicPage = audience && !refused ? publicPageSentence(t, summary) : null;
+  const publicPage = audience && !refused ? publicPageSentence(t, summary, conditional) : null;
   return (
     <>
       <Sentence
@@ -116,7 +126,7 @@ export const CourseApprovalText = ({ summary, audience = true, grouped = false }
         parts={[<bdi key="before">{summary.nameBefore}</bdi>, <bdi key="after">{summary.nameAfter}</bdi>]}
       />
       {refused ? <>{' '}<RenameWarning rename={summary} /></> : null}
-      {audience && !refused ? ` ${t.courseRenameSeen}` : null}
+      {audience && !refused ? ` ${conditional ? t.courseRenameGroupSeen : t.courseRenameSeen}` : null}
       {publicPage === null ? null : ` ${publicPage}`}
     </>
   );
@@ -131,9 +141,10 @@ export const renamedLaterInGroup = (items: readonly GroupCourseItem[], index: nu
   );
 };
 
-export const GroupCourseSentences = ({ items, drift = changeProposalGroupCourseNameDrift(items) }: {
+export const GroupCourseSentences = ({ items, drift = changeProposalGroupCourseNameDrift(items), conditional = false }: {
   items: readonly GroupCourseItem[];
   drift?: ReadonlyMap<string, string>;
+  conditional?: boolean;
 }) => {
   return (
     <>
@@ -141,7 +152,7 @@ export const GroupCourseSentences = ({ items, drift = changeProposalGroupCourseN
         const summary = courseSummaryOf(item, drift.get(item.target.id ?? '') ?? null);
         return summary === null ? [] : [
           <WrapAnywhereText key={item.id} variant="body2" data-testid={`proposal-approve-course-${item.id}`}>
-            <CourseApprovalText summary={summary} audience={!renamedLaterInGroup(items, index)} grouped />
+            <CourseApprovalText summary={summary} audience={!renamedLaterInGroup(items, index)} grouped conditional={conditional} />
           </WrapAnywhereText>,
         ];
       })}

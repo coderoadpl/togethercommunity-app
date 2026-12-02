@@ -641,12 +641,12 @@ export const GroupProposalCard = ({
   const consequencesId = useId();
   const consequences = (
     <>
-      <GroupCourseSentences items={shownItems} drift={courseNameDrift} />
-      <GroupAccessSentences items={shownItems} references={references} proposedOnly={conditional} />
-      <GroupFileSentences items={shownItems} references={references} />
-      <GroupSenderSentences items={shownItems} />
+      <GroupCourseSentences items={shownItems} drift={courseNameDrift} conditional={conditional} />
+      <GroupAccessSentences items={shownItems} references={references} conditional={conditional} />
+      <GroupFileSentences items={shownItems} references={references} conditional={conditional} />
+      <GroupSenderSentences items={shownItems} conditional={conditional} />
       <ApprovalImagesNote proposals={shownItems} group conditional={conditional} />
-      <ApprovalFilesNote proposals={shownItems} group />
+      <ApprovalFilesNote proposals={shownItems} group conditional={conditional} />
     </>
   );
 

@@ -184,7 +184,7 @@ export const AccessApprovalText = ({
   newProduct,
   group,
   refused,
-  proposedOnly = false,
+  conditional = false,
 }: {
   target: string;
   change: ChangeProposalAccessChange;
@@ -193,18 +193,18 @@ export const AccessApprovalText = ({
   newProduct: boolean;
   group: boolean;
   refused: boolean;
-  proposedOnly?: boolean;
+  conditional?: boolean;
 }) => {
   const t = useTranslations().changeProposals;
   const items = change.after;
   const unchanged = !newProduct && sameAccessItems(change.before, change.after);
-  const nothing = proposedOnly ? t.approveProposedAccessNothing : newProduct
+  const nothing = conditional ? t.approveProposedAccessNothing : newProduct
     ? t.approveProductSetAccessNothingNewProduct
     : unchanged ? t.approveProductSetAccessUnchangedNothing : t.approveProductSetAccessNothing;
-  const grants = proposedOnly ? t.approveProposedAccess : newProduct
+  const grants = conditional ? t.approveProposedAccess : newProduct
     ? t.approveProductSetAccessNewProduct
     : unchanged ? t.approveProductSetAccessUnchanged : t.approveProductSetAccess;
-  const applied = items.length === 0 ? <Isolated sentence={(slot) => nothing({ target: slot })} value={target} /> : (
+  const list = items.length === 0 ? <Isolated sentence={(slot) => nothing({ target: slot })} value={target} /> : (
     <Sentence
       text={(name, access) => grants({ target: name, access })}
       parts={[
@@ -220,7 +220,13 @@ export const AccessApprovalText = ({
       ]}
     />
   );
-  if (!refused || proposedOnly) return applied;
+  if (conditional) {
+    if (newProduct || refused) return list;
+    const effect = unchanged ? t.approveGroupAccessUnchanged
+      : items.length === 0 ? t.approveGroupAccessRemoval : t.approveGroupAccessReplacement;
+    return <>{list}{' '}{effect}</>;
+  }
+  if (!refused) return list;
   const warning = group ? t.approveGroupProductSetAccessRefused : t.approveProductSetAccessRefused;
-  return <><Isolated sentence={(slot) => warning({ target: slot })} value={target} />{' '}{applied}</>;
+  return <><Isolated sentence={(slot) => warning({ target: slot })} value={target} />{' '}{list}</>;
 };

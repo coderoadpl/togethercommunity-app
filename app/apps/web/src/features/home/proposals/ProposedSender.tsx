@@ -72,17 +72,17 @@ export const SenderReviewRows = ({
   );
 };
 
-export const SenderApprovalText = ({ review }: { review: ShipxSenderReview }) => {
+export const SenderApprovalText = ({ review, conditional = false }: { review: ShipxSenderReview; conditional?: boolean }) => {
   const t = useTranslations().changeProposals;
   const sender = review.proposed;
-  if (sender === null) return <>{t.approveSenderRemove}</>;
+  if (sender === null) return <>{conditional ? t.approveGroupSenderRemove : t.approveSenderRemove}</>;
   if (review.storedBefore !== 'readable') {
     const build = review.storedUnreadable ? t.approveSenderReplaceUnreadable : t.approveSenderSet;
     const hasCompany = sender.company !== null;
     return (
       <Sentence
         text={(name, company, email, phone, street, building, postCode, city) =>
-          build({ name, company: hasCompany ? company : null, email, phone, street, building, postCode, city })}
+          build({ name, company: hasCompany ? company : null, email, phone, street, building, postCode, city, conditional })}
         parts={[
           <bdi key="name">{sender.name}</bdi>,
           <bdi key="company">{sender.company}</bdi>,
@@ -98,33 +98,37 @@ export const SenderApprovalText = ({ review }: { review: ShipxSenderReview }) =>
   }
   const fields = review.rows.filter((row) => row.change !== 'unchanged').map((row) => t.senderField[row.field]);
   if (fields.length === 0) return <>{t.approveSenderNoVisibleChange}</>;
-  return <>{t.approveSenderChange({ fields: fields.join(', ') })}</>;
+  return <>{t.approveSenderChange({ fields: fields.join(', '), conditional })}</>;
 };
 
-export const ApprovalSenderNote = ({ proposals }: { proposals: readonly SenderFacts[] }) => {
+export const ApprovalSenderNote = ({ proposals, conditional = false }: { proposals: readonly SenderFacts[]; conditional?: boolean }) => {
   const t = useTranslations().changeProposals;
   const reviews = proposals.flatMap((proposal) => {
     const review = senderReviewOf(proposal);
     return review === null ? [] : [review];
   });
   if (reviews.length === 0) return null;
+  const removal = reviews.every((review) => review.proposed === null);
   return (
     <Typography variant="body2" data-testid="proposal-approve-sender-note">
-      {reviews.every((review) => review.proposed === null) ? t.approveSenderRemoveCutover : t.approveSenderCutover}
+      {conditional ? t.approveGroupSenderCutover({ removal }) : removal ? t.approveSenderRemoveCutover : t.approveSenderCutover}
     </Typography>
   );
 };
 
-export const GroupSenderSentences = ({ items }: { items: readonly (SenderFacts & Pick<ChangeProposalOwnerView, 'id'>)[] }) => (
+export const GroupSenderSentences = ({ items, conditional = false }: {
+  items: readonly (SenderFacts & Pick<ChangeProposalOwnerView, 'id'>)[];
+  conditional?: boolean;
+}) => (
   <>
     {items.flatMap((item) => {
       const review = senderReviewOf(item);
       return review === null ? [] : [
         <WrapAnywhereText key={item.id} variant="body2" data-testid={`proposal-approve-sender-${item.id}`}>
-          <SenderApprovalText review={review} />
+          <SenderApprovalText review={review} conditional={conditional} />
         </WrapAnywhereText>,
       ];
     })}
-    <ApprovalSenderNote proposals={items} />
+    <ApprovalSenderNote proposals={items} conditional={conditional} />
   </>
 );

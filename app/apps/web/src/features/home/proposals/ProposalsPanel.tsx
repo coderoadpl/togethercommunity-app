@@ -7,6 +7,7 @@ import {
   CHANGE_PROPOSAL_WITHDRAWAL_NOTES,
   changeProposalApplicable,
   type ChangeProposalEventView,
+  type ChangeProposalGroupOwnerView,
   type ChangeProposalOwnerView,
 } from '#core/domain/index.js';
 
@@ -248,14 +249,24 @@ const historyStaleCause = (
   return assetStale && detail === undefined ? 'unconfirmed' : null;
 };
 
+const matchesHistoryRow = (group: ChangeProposalGroupOwnerView, proposal: ChangeProposalOwnerView): boolean =>
+  group.id === proposal.groupId && group.status !== 'open' && proposal.status !== 'pending'
+  && (group.status === 'applied') === (proposal.status === 'applied')
+  && group.items.some((item) => item.id === proposal.id && item.status === proposal.status);
+
 const HistoryRow = ({ proposal, siblings }: { proposal: ChangeProposalOwnerView; siblings: readonly ChangeProposalOwnerView[] }) => {
   const t = useTranslations().changeProposals;
   const { language } = useLanguage();
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
-  const group = useQuery({ ...actions.changeProposalGroup(proposal.groupId ?? ''), enabled: expanded && proposal.groupId !== null });
-  const references = expanded && group.data !== undefined
-    ? groupReferences(group.data.group.items, { applied: group.data.group.status === 'applied' })
+  const { data } = useQuery({
+    ...actions.changeProposalGroup(proposal.groupId ?? ''),
+    enabled: expanded && proposal.groupId !== null,
+    staleTime: 0,
+  });
+  const group = data?.group;
+  const references = expanded && group !== undefined && matchesHistoryRow(group, proposal)
+    ? groupReferences(group.items, { applied: group.status === 'applied' })
     : undefined;
   const assetStale = mayBeStaleForMissingAsset(proposal);
   const besideNotApplicable = staleBesideNotApplicable(proposal, siblings);

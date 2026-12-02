@@ -21,6 +21,9 @@ const refundStaffRefundAgainOrByHand = (amount: string): string =>
 
 const checkAccessAfterFailedStaffRefund = 'Jeśli Stripe zgłosił zwrot, zanim ten się nie powiódł, pełny zwrot mógł zakończyć dostęp, który dawało zamówienie, i nie jest to cofane automatycznie. Sprawdź dostęp uczestnika i przywróć go tylko wtedy, gdy został cofnięty i ma zostać przywrócony: zwrot częściowy nigdy nie kończy dostępu, a dostęp mógł utrzymać inny zakup.';
 
+const senderInFlight = 'Żądanie, które już odczytało nadawcę, zachowuje go. Niepotwierdzona próba przyjęta później i przesyłka już utworzona u przewoźnika nie zostaną zmienione.';
+const senderCarrierRefusal = 'Jeśli przewoźnik odrzuci nowego nadawcę, etykieta nie zostanie utworzona. Aby tworzenie etykiet się powiodło, trzeba poprawić nadawcę.';
+
 export const pl: Messages = {
   metaCapi: {
     privacyPolicy: 'Polityka prywatności',
@@ -797,9 +800,16 @@ export const pl: Messages = {
     fileVersionNote: ({ note }) => format('Opis wersji: {note}', { note }),
     fileCopiedFrom: ({ version, product }) => format('Kopia wersji {version} pliku z produktu „{product}”', { version, product }),
     fileCopiedFromGone: ({ version }) => format('Kopia wersji {version} pliku z produktu, którego już nie ma', { version }),
-    fileBecomesCurrent: ({ version }) => format('Aktualną wersją zostanie wersja {version}.', { version }),
-    fileStaysCurrent: ({ version }) => format('Aktualną wersją pozostaje wersja {version}.', { version }),
+    fileBecomesCurrent: ({ version, conditional }) => format(
+      conditional ? 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, aktualną wersją zostanie wersja {version}.' : 'Aktualną wersją zostanie wersja {version}.',
+      { version },
+    ),
+    fileStaysCurrent: ({ version, conditional }) => format(
+      conditional ? 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, wersja {version} nadal będzie aktualna.' : 'Aktualną wersją pozostaje wersja {version}.',
+      { version },
+    ),
     fileNoVersionLeft: 'Nie pozostanie żadna wersja tego pliku.',
+    groupFileNoVersionLeft: 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, nie pozostanie żadna wersja tego pliku.',
     fileDownload: 'Pobierz plik',
     fileDownloadPreparing: 'Przygotowywanie pobierania…',
     fileDownloadFailed: 'Nie udało się rozpocząć pobierania. Spróbuj ponownie za chwilę.',
@@ -852,7 +862,10 @@ export const pl: Messages = {
     rejectGroup: 'Odrzuć grupę',
     approveTitle: 'Zatwierdzić tę zmianę?',
     approveNothingElse: 'Nic więcej się nie zmieni.',
-    approveFallback: ({ operation }) => format('Ta zmiana zostanie wprowadzona: {operation}.', { operation }),
+    approveFallback: ({ operation, conditional }) => format(
+      conditional ? 'Proponowana zmiana: {operation}.' : 'Ta zmiana zostanie wprowadzona: {operation}.',
+      { operation },
+    ),
     approveStockAdded: ({ target, count }) => format(plural(
       count,
       '{target}: do stanu magazynu zostanie dodana {count} sztuka.',
@@ -921,39 +934,58 @@ export const pl: Messages = {
       '{lead} {count} proponowane obrazki staną się publiczne pod pokazanymi adresami, o ile już tam nie są. Jeśli któregoś z nich już nie ma, żadna ze zmian nie zostanie wprowadzona.',
       '{lead} {count} proponowanych obrazków stanie się publicznych pod pokazanymi adresami, o ile już tam nie są. Jeśli któregoś z nich już nie ma, żadna ze zmian nie zostanie wprowadzona.',
     ), { count, lead: conditional ? 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone,' : 'Po zatwierdzeniu' }),
-    approveFileAdd: ({ file, facts, target }) => format(
-      'Plik „{file}” ({facts}) zostanie dodany do produktu „{target}”. Każdy, kto ma dostęp do tego produktu, także obecni kupujący, będzie mógł go od razu pobrać.',
+    approveFileAdd: ({ file, facts, target, conditional }) => format(
+      conditional
+        ? 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, do produktu „{target}” trafi plik „{file}” ({facts}), a obecni kupujący i inne osoby z dostępem do produktu będą mogli od razu go pobrać.'
+        : 'Plik „{file}” ({facts}) zostanie dodany do produktu „{target}”. Każdy, kto ma dostęp do tego produktu, także obecni kupujący, będzie mógł go od razu pobrać.',
       { file, facts, target },
     ),
-    approveFileAddToNewProduct: ({ file, facts, target }) => format(
-      'Plik „{file}” ({facts}) zostanie dodany do produktu „{target}”. Każdy, kto później otrzyma dostęp do tego produktu, będzie mógł pobrać plik.',
+    approveFileAddToNewProduct: ({ file, facts, target, conditional }) => format(
+      conditional
+        ? 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, do produktu „{target}” trafi plik „{file}” ({facts}). Tylko wtedy osoby, które później otrzymają dostęp do produktu, będą mogły pobrać ten plik.'
+        : 'Plik „{file}” ({facts}) zostanie dodany do produktu „{target}”. Każdy, kto później otrzyma dostęp do tego produktu, będzie mógł pobrać plik.',
       { file, facts, target },
     ),
-    approveGroupFileNotKept: ({ file, facts, target }) => format(
-      'Plik „{file}” ({facts}) zostanie dołączony do produktu „{target}” w tym kroku, ale późniejsza zmiana w tej grupie go usunie albo usunie produkt, więc żaden kupujący nie dostanie tego pliku.',
+    approveGroupFileNotKept: ({ file, facts, target, conditional }) => format(
+      conditional
+        ? 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, w tym kroku do produktu „{target}” trafi plik „{file}” ({facts}), ale późniejszy krok usunie plik albo produkt, zanim którykolwiek kupujący dostanie ten plik.'
+        : 'Plik „{file}” ({facts}) zostanie dołączony do produktu „{target}” w tym kroku, ale późniejsza zmiana w tej grupie go usunie albo usunie produkt, więc żaden kupujący nie dostanie tego pliku.',
       { file, facts, target },
     ),
-    approveGroupFileKeptAsPrevious: ({ file, facts, target }) => format(
-      'Plik „{file}” ({facts}) zostanie dołączony do produktu „{target}” w tym kroku, ale późniejsza zmiana w tej grupie go zastąpi, więc kupujący będą mogli go pobrać tylko jako poprzednią wersję.',
+    approveGroupFileKeptAsPrevious: ({ file, facts, target, conditional }) => format(
+      conditional
+        ? 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, w tym kroku do produktu „{target}” trafi plik „{file}” ({facts}), ale późniejszy krok go zastąpi i kupujący będą mogli go pobrać tylko jako poprzednią wersję.'
+        : 'Plik „{file}” ({facts}) zostanie dołączony do produktu „{target}” w tym kroku, ale późniejsza zmiana w tej grupie go zastąpi, więc kupujący będą mogli go pobrać tylko jako poprzednią wersję.',
       { file, facts, target },
     ),
-    approveGroupFileRemoveUnreleased: ({ file, version, target }) => format(
-      'Plik „{file}” w wersji {version}, który wcześniejsza zmiana w tej grupie dołącza do produktu „{target}”, zostanie w tym kroku usunięty, więc żaden kupujący go nie dostanie.',
+    approveGroupFileRemoveUnreleased: ({ file, version, target, conditional }) => format(
+      conditional
+        ? 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, ten krok usunie z produktu „{target}” plik „{file}” w wersji {version}, dodany we wcześniejszym kroku, zanim dostanie go którykolwiek kupujący.'
+        : 'Plik „{file}” w wersji {version}, który wcześniejsza zmiana w tej grupie dołącza do produktu „{target}”, zostanie w tym kroku usunięty, więc żaden kupujący go nie dostanie.',
       { file, version, target },
     ),
     approveFileCopiedFrom: ({ version, product }) => format('To kopia wersji {version} pliku z produktu „{product}”.', { version, product }),
     approveFileCopiedFromGone: ({ version }) => format('To kopia wersji {version} pliku z produktu, którego już nie ma.', { version }),
-    approveFileNewVersion: ({ file, facts, version, target }) => format(
-      'Nowa wersja pliku „{file}” ({facts}) stanie się wersją {version} w produkcie „{target}”; kupujący dostaną nową wersję.',
+    approveFileNewVersion: ({ file, facts, version, target, conditional }) => format(
+      conditional
+        ? 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, kupujący produkt „{target}” otrzymają plik „{file}” ({facts}) w nowej wersji {version}.'
+        : 'Nowa wersja pliku „{file}” ({facts}) stanie się wersją {version} w produkcie „{target}”; kupujący dostaną nową wersję.',
       { file, facts, version, target },
     ),
-    approveFileReplace: ({ file, facts, version, previous, target }) => format(
-      'Plik „{file}” ({facts}) stanie się wersją {version} pliku „{previous}” w produkcie „{target}”; kupujący dostaną nową wersję.',
+    approveFileReplace: ({ file, facts, version, previous, target, conditional }) => format(
+      conditional
+        ? 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, kupujący produkt „{target}” otrzymają plik „{file}” ({facts}) jako nową wersję {version} pliku „{previous}”.'
+        : 'Plik „{file}” ({facts}) stanie się wersją {version} pliku „{previous}” w produkcie „{target}”; kupujący dostaną nową wersję.',
       { file, facts, version, previous, target },
     ),
-    approveFileRemove: ({ file, version, target }) =>
-      format('Kupujący produkt „{target}” nie będą już mogli pobrać pliku „{file}” w wersji {version}.', { file, version, target }),
+    approveFileRemove: ({ file, version, target, conditional }) => format(
+      conditional
+        ? 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, kupujący produkt „{target}” stracą możliwość pobrania pliku „{file}” w wersji {version}.'
+        : 'Kupujący produkt „{target}” nie będą już mogli pobrać pliku „{file}” w wersji {version}.',
+      { file, version, target },
+    ),
     fileRemoveOnlyFile: 'To jedyny plik produktu. Jeśli produkt będzie opublikowany w chwili zatwierdzenia, pozostanie opublikowany bez pliku do pobrania.',
+    groupFileRemoveOnlyFile: 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, produkt straci ostatni plik do pobrania. Usunięcie tego pliku nie wycofuje produktu z publikacji.',
     approveFileMissing: 'Jeśli proponowanego pliku już nie ma, zatwierdzenie niczego nie wprowadzi.',
     approveGroupFilesMissing: ({ count }) => format(plural(
       count,
@@ -989,6 +1021,9 @@ export const pl: Messages = {
       'Przy obecnym stanie sklepu lista po zatwierdzeniu nie przechodzi kontroli sklepu: czegoś z niej już nie ma albo któryś z jej kursów jest zarchiwizowany. Zatwierdzenie niczego by nie zmieniło, chyba że zmieni się to przed zatwierdzeniem.',
     approveProposedAccess: ({ target, access }) => format('Proponowany dostęp przez produkt „{target}”: {access}.', { target, access }),
     approveProposedAccessNothing: ({ target }) => format('Proponowany dostęp przez produkt „{target}”: bez kursów, modułów ani lekcji.', { target }),
+    approveGroupAccessReplacement: 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, ten produkt od razu da obecnym kupującym i innym osobom, które mają do niego dostęp, dostęp do tego, co jest na liście, i przestanie go dawać do tego, co usunięto z listy. Dostęp z innych źródeł, takich jak inny produkt, bezpłatna lekcja próbna lub rola w zespole, pozostanie bez zmian.',
+    approveGroupAccessRemoval: 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, obecni kupujący i inne osoby, które mają dostęp do tego produktu, od razu stracą dostęp przyznany przez ten produkt. Dostęp z innych źródeł, takich jak inny produkt, bezpłatna lekcja próbna lub rola w zespole, pozostanie bez zmian.',
+    approveGroupAccessUnchanged: 'Proponowana lista jest taka sama jak wyjściowa, więc nawet jeśli grupa zostanie wprowadzona, nikt nie zyska ani nie straci dostępu przez ten produkt.',
     approveProductCreateAccessRefused: ({ target }) => format('Dostęp wskazany przy tworzeniu produktu „{target}” nie przechodzi kontroli sklepu. W obecnym stanie zatwierdzenie nie utworzyłoby produktu ani nie przyznałoby dostępu.', { target }),
     approveGroupProductCreateAccessRefused: ({ target }) => format('Dostęp wskazany przy tworzeniu produktu „{target}” nie przechodzi kontroli sklepu. W obecnym stanie zatwierdzenie nie wprowadziłoby żadnej ze zmian w grupie.', { target }),
     approveProductSetAccess: ({ target, access }) => format(
@@ -1041,30 +1076,42 @@ export const pl: Messages = {
     senderUnreadablePending: 'Zapisanego nadawcy przesyłek InPost nie dało się odczytać w chwili złożenia propozycji, więc jego dane nie są tu pokazane. Zatwierdzenie zastąpi go wartościami po zatwierdzeniu.',
     senderUnreadableDecided: 'Zapisanego nadawcy przesyłek InPost nie dało się odczytać w chwili złożenia propozycji, więc jego dane nie są tu pokazane.',
     senderSharedNote: 'Połączenie sandboksowe i produkcyjne z InPost korzystają z tego samego nadawcy. Dane dostępowe InPost nie są częścią tej zmiany.',
-    approveSenderChange: ({ fields }) => format('Zmieni się nadawca przesyłek InPost: {fields}.', { fields }),
-    approveSenderSet: ({ company, ...rest }) => format(
-      `Nadawcą przesyłek InPost zostanie {name}${company === null ? '' : ', {company}'}, e-mail {email}, telefon {phone}, {street} {building}, {postCode} {city}.`,
+    approveSenderChange: ({ fields, conditional }) => format(
+      conditional ? 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, zmienią się te dane nadawcy przesyłek InPost: {fields}.' : 'Zmieni się nadawca przesyłek InPost: {fields}.',
+      { fields },
+    ),
+    approveSenderSet: ({ company, conditional, ...rest }) => format(
+      `${conditional ? 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, poniższe dane zostaną zapisane jako nadawca przesyłek InPost:' : 'Nadawcą przesyłek InPost zostanie'} {name}${company === null ? '' : ', {company}'}, e-mail {email}, telefon {phone}, {street} {building}, {postCode} {city}.`,
       { ...rest, company: company ?? '' },
     ),
-    approveSenderReplaceUnreadable: ({ company, ...rest }) => format(
-      `Zapisany nadawca przesyłek InPost, którego nie dało się odczytać, zostanie zastąpiony danymi: {name}${company === null ? '' : ', {company}'}, e-mail {email}, telefon {phone}, {street} {building}, {postCode} {city}.`,
+    approveSenderReplaceUnreadable: ({ company, conditional, ...rest }) => format(
+      `${conditional ? 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, poniższe dane zastąpią zapisanego nadawcę przesyłek InPost, którego nie dało się odczytać:' : 'Zapisany nadawca przesyłek InPost, którego nie dało się odczytać, zostanie zastąpiony danymi:'} {name}${company === null ? '' : ', {company}'}, e-mail {email}, telefon {phone}, {street} {building}, {postCode} {city}.`,
       { ...rest, company: company ?? '' },
     ),
     approveSenderNoVisibleChange: 'Ta propozycja nie zmienia żadnej wartości nadawcy przesyłek InPost.',
     approveSenderRemove: 'Nadawca przesyłek InPost zostanie usunięty, więc InPost użyje danych Twojej organizacji.',
-    approveSenderCutover: 'Zmiana obejmuje każde tworzenie etykiety, które odczyta nadawcę po zatwierdzeniu. Żądanie, które już odczytało nadawcę, zachowuje go. Niepotwierdzona próba przyjęta później i przesyłka już utworzona u przewoźnika nie zostaną zmienione. Jeśli przewoźnik odrzuci nowego nadawcę, etykieta nie zostanie utworzona. Aby tworzenie etykiet się powiodło, trzeba poprawić nadawcę.',
-    approveSenderRemoveCutover: 'Zmiana obejmuje każde tworzenie etykiety, które odczyta nadawcę po zatwierdzeniu. Żądanie, które już odczytało nadawcę, zachowuje go. Niepotwierdzona próba przyjęta później i przesyłka już utworzona u przewoźnika nie zostaną zmienione.',
+    approveGroupSenderRemove: 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, zapisany nadawca przesyłek InPost zostanie usunięty i InPost użyje danych Twojej organizacji.',
+    approveSenderCutover: `Zmiana obejmuje każde tworzenie etykiety, które odczyta nadawcę po zatwierdzeniu. ${senderInFlight} ${senderCarrierRefusal}`,
+    approveSenderRemoveCutover: `Zmiana obejmuje każde tworzenie etykiety, które odczyta nadawcę po zatwierdzeniu. ${senderInFlight}`,
+    approveGroupSenderCutover: ({ removal }) => `Jeśli wszystkie zmiany w grupie zostaną wprowadzone, każde tworzenie etykiety, które odczyta nadawcę po zatwierdzeniu, użyje nowych ustawień nadawcy. ${senderInFlight}${removal ? '' : ` ${senderCarrierRefusal}`}`,
     courseCreatePrivate: 'Nie ma modułów ani lekcji i nie ma go na publicznej liście kursów. Zespół od razu zobaczy go w panelu, a osoba zalogowana w tej przestrzeni, która zna jego identyfikator, może odczytać jego nazwę.',
     courseRenameSeen: 'Każdy, kto może otworzyć ten kurs, zobaczy nową nazwę.',
     courseRenamePublic: 'Ten kurs jest publiczny, więc jego strona publiczna pokaże nową nazwę.',
     courseRenameMaybePublic: 'Jeśli w chwili zatwierdzenia ten kurs będzie publiczny i nie będzie w archiwum, jego strona publiczna pokaże nową nazwę.',
+    courseCreateGroupPrivate: 'Nowy kurs nie miałby modułów ani lekcji i nie trafiłby na publiczną listę kursów. Zespół od razu zobaczyłby go w panelu, a osoba zalogowana w tej przestrzeni, która zna jego identyfikator, mogłaby odczytać jego nazwę.',
+    courseRenameGroupSeen: 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, każdy, kto może otworzyć kurs, zobaczy nową nazwę.',
+    courseRenameGroupPublic: 'Kurs jest publiczny. Jeśli wszystkie zmiany w grupie zostaną wprowadzone, jego strona publiczna pokaże nową nazwę.',
+    courseRenameGroupMaybePublic: 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, a kurs w chwili zatwierdzenia będzie publiczny i nie będzie w archiwum, jego strona publiczna pokaże nową nazwę.',
     courseRenameRecordedBefore: 'Zapisana poprzednia nazwa',
     courseRenameProposed: 'Proponowana nazwa',
     courseRenameAfter: 'Nazwa po zmianie',
     courseRenameNameChanged: ({ name }) => format('Kurs nazywa się teraz „{name}”. Przy tej nazwie zatwierdzenie nie zmieniłoby nazwy kursu.', { name }),
     approveCourseRenameRecorded: ({ before, after }) => format('Zapisana poprzednia nazwa: „{before}”. Proponowana nazwa: „{after}”.', { before, after }),
     courseRenameReachChanged: 'Ten kurs ma teraz inną widoczność albo inny stan archiwum niż w chwili zgłoszenia tej zmiany. W obecnym stanie zatwierdzenie nie zmieniłoby nazwy kursu.',
-    approveCourseCreate: ({ name }) => format('Powstanie nowy kurs: „{name}”.', { name }),
+    approveCourseCreate: ({ name, conditional }) => format(
+      conditional ? 'Jeśli wszystkie zmiany w grupie zostaną wprowadzone, powstanie kurs „{name}”.' : 'Powstanie nowy kurs: „{name}”.',
+      { name },
+    ),
     approveCourseRename: ({ before, after }) => format('Kurs „{before}” otrzyma nową nazwę: „{after}”.', { before, after }),
     approveConfirm: 'Zatwierdź',
     rejectTitle: 'Odrzucić tę zmianę?',

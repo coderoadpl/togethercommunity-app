@@ -1302,9 +1302,31 @@ export interface StripeWebhookOwnershipReader {
   }): Promise<boolean>;
 }
 
+export interface StripeWebhookSourceState {
+  organizationId: string | null;
+  source: 'workspace' | 'organization';
+  latestSwitch: { organizationId: string; at: string; to: 'workspace' | 'organization'; sameAccountProof: boolean } | null;
+  workspaceSigningSecretUpdatedAt: string | null;
+}
+
+export interface StripeWebhookSourceTransaction {
+  state: StripeWebhookSourceState | null;
+  readRestrictedKey(): Promise<StoredSecretEnvelope | null>;
+  paymentTransaction: PaymentTransactionPort;
+  paymentRefunds: PaymentRefundRepository;
+  processedPaymentEvents: ProcessedPaymentEventRepository;
+  paymentEventRejections: PaymentEventRejectionRepository;
+  tenantSecrets: TenantSecretRepository;
+  emailOutbox: EmailOutboxRepository;
+}
+
+export interface StripeWebhookSourcePort {
+  read(tenantId: string, mode: StripeMode): Promise<StripeWebhookSourceState | null>;
+  run<T>(tenantId: string, mode: StripeMode, operation: (transaction: StripeWebhookSourceTransaction) => Promise<T>): Promise<T>;
+}
+
 export interface OrganizationStripeWebhookReader {
-  isInheriting(tenantId: string, organizationId: string, mode: StripeMode): Promise<boolean>;
-  findOwners(organizationId: string, mode: StripeMode, ids: Parameters<StripeWebhookOwnershipReader['hasForeignOwner']>[1]): Promise<string[]>;
+  findOwners(organizationId: string, mode: StripeMode, ids: Parameters<StripeWebhookOwnershipReader['hasForeignOwner']>[1], eligible: (tenantId: string) => Promise<boolean>): Promise<string[]>;
 }
 
 export interface StripeTermsCollection {
@@ -1423,7 +1445,7 @@ export interface PaymentProvider {
     tenantId: string;
     providerSubscriptionId: string;
     idempotencyKey: string;
-  }): Promise<Result<{ canceled: true; alreadySettled: boolean }, AppError>>;
+  }, credential?: { restrictedKey: string }): Promise<Result<{ canceled: true; alreadySettled: boolean }, AppError>>;
   createRefund?(input: {
     mode: 'live' | 'test';
     tenantId: string;

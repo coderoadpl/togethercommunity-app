@@ -1,25 +1,21 @@
 import { and, eq, exists, or, sql } from 'drizzle-orm';
 
-import type { StripeMode } from '#core/domain/index.js';
 import type { OrganizationStripeWebhookReader } from '#core/server/ports.js';
 
 import type { Db } from './client.js';
-import { members, memberSubscriptions, orders, providerCustomerOwners, tenantConfigSources, tenants } from './schema.js';
-
-const scope = (organizationId: string, mode: StripeMode) => and(
-  eq(tenants.organizationId, organizationId),
-  eq(tenantConfigSources.configGroup, mode === 'test' ? 'payments_test' : 'payments_live'),
-  eq(tenantConfigSources.source, 'organization'),
-);
+import { members, memberSubscriptions, orders, providerCustomerOwners, tenants } from './schema.js';
 
 export const createOrganizationStripeWebhookReader = (db: Db): OrganizationStripeWebhookReader => ({
-  isInheriting: async (tenantId, organizationId, mode) => {
-    const rows = await db.select({ id: tenants.id }).from(tenants)
-      .innerJoin(tenantConfigSources, eq(tenantConfigSources.tenantId, tenants.id))
-      .where(and(scope(organizationId, mode), eq(tenants.id, tenantId))).limit(1);
-    return rows.length === 1;
-  },
-  findOwners: async (organizationId, mode, ids) => {
+  findOwners: async (organizationId, mode, ids, eligible) => {
+    const inScope = eq(tenants.organizationId, organizationId);
+    const eligibleIds = async (rows: { id: string }[]) => {
+      const accepted: string[] = [];
+      for (const { id } of rows) {
+        if (await eligible(id)) accepted.push(id);
+        if (accepted.length === 2) break;
+      }
+      return accepted;
+    };
     const identifiers = Object.entries(ids).filter(([, value]) => value !== undefined);
     if (identifiers.length === 0) return [];
     const order = exists(db.select({ id: orders.id }).from(orders).where(and(
@@ -34,9 +30,9 @@ export const createOrganizationStripeWebhookReader = (db: Db): OrganizationStrip
     );
     if (subscription !== undefined) {
       const rows = await db.select({ id: tenants.id }).from(tenants)
-        .innerJoin(tenantConfigSources, eq(tenantConfigSources.tenantId, tenants.id))
-        .where(and(scope(organizationId, mode), subscription)).limit(2);
-      if (rows.length > 0) return rows.map((row) => row.id);
+        .where(and(inScope, subscription));
+      const owners = await eligibleIds(rows);
+      if (owners.length > 0) return owners;
     }
     const customer = ids.customer === undefined ? undefined : exists(
       db.select({ id: providerCustomerOwners.customerId }).from(providerCustomerOwners).where(and(
@@ -50,8 +46,7 @@ export const createOrganizationStripeWebhookReader = (db: Db): OrganizationStrip
       )),
     );
     const rows = await db.select({ id: tenants.id }).from(tenants)
-      .innerJoin(tenantConfigSources, eq(tenantConfigSources.tenantId, tenants.id))
-      .where(and(scope(organizationId, mode), or(order, subscription, customer, member))).limit(2);
-    return rows.map((row) => row.id);
+      .where(and(inScope, or(order, subscription, customer, member)));
+    return eligibleIds(rows);
   },
 });

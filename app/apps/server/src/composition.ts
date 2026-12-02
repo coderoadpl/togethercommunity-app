@@ -122,6 +122,7 @@ import { createOrderStaffRefundRepository } from '#adapters/db/order-staff-refun
 import { createEmailOutboxRepository, createEnrollmentTransactionPort, createPlatformAuthSendLog, createPlatformTransactionalPool } from '#adapters/db/email-outbox.js';
 import { createEmailEventRepository } from '#adapters/db/email-events.js';
 import { createPaymentTransactionPort } from '#adapters/db/payment-transaction.js';
+import { createStripeWebhookSourcePort } from '#adapters/db/stripe-webhook-source.js';
 import { createStripeWebhookOwnershipReader } from '#adapters/db/stripe-webhook-ownership.js';
 import { createMemberErasureRequestRepository } from '#adapters/db/member-erasure-requests.js';
 import { createActivityReportRepository } from '#adapters/db/activity-reports.js';
@@ -324,6 +325,7 @@ import type {
   ConsentDefinitionRepository,
   EnrollmentTransactionPort,
   PaymentTransactionPort,
+  StripeWebhookSourcePort,
   DevMagicLinkReader,
   DevSinkPurge,
   StorageProvider,
@@ -623,6 +625,7 @@ export interface AppDeps {
   organizationSecrets: OrganizationSecretRepository;
   organizationStripe: OrganizationStripeRepository;
   organizationStripeWebhook: OrganizationStripeWebhookReader;
+  stripeWebhookSource: StripeWebhookSourcePort;
   workspacePaymentSources: WorkspacePaymentSourceRepository;
   tenantConfigSources: TenantConfigSourceRepository;
   team: TenantTeamRepository;
@@ -1871,6 +1874,7 @@ export const createDeps = (
     enrollmentTransaction: createEnrollmentTransactionPort(db),
     subscriptionAdoptionTransaction: createSubscriptionAdoptionTransaction(db),
     paymentTransaction: createPaymentTransactionPort(db),
+    stripeWebhookSource: createStripeWebhookSourcePort(db),
     consentTokens: { nextToken: () => randomUUID().replaceAll('-', '') },
     dispatchEmails,
     drainNotificationFanout: async () => drainNotificationFanoutJobs(deps),

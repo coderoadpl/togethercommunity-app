@@ -7,6 +7,7 @@ import {
   err,
   graceExpiresAt,
   internal,
+  integrationNotConfigured,
   nextPeriodEnd,
   normalizeEmail,
   ok,
@@ -56,6 +57,7 @@ import type { StockRepository } from '../stock-ports.js';
 import type { CheckoutSnapshotRepository } from '../checkout-snapshot-ports.js';
 import { readCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import { serializeErrorChain } from '../log-safety.js';
+import { withStripeWebhookSource, type StripeWebhookAdmission } from './stripe-webhook-source.js';
 import { recordFulfilledCheckoutConsents, type FulfilledCheckoutConsentDeps } from './fulfilled-checkout-consents.js';
 import { resolveTenantOrigin } from '../tenant-url.js';
 import { ensureMember } from './ensure-member.js';
@@ -116,6 +118,7 @@ interface EventApplication {
   pendingConsent?: string;
   refundQueued?: boolean;
   cancellationIntent?: PaymentAdjustmentCancellation;
+  cancellationCredential?: { restrictedKey: string };
 }
 
 const ignorePaymentMode = (
@@ -1331,51 +1334,79 @@ const validateStoredStripeWebhookTenant = async (
   return (event.tenantIds?.length ?? 0) > 0 || event.checkoutSession !== null ? 'conflict' : 'foreign';
 };
 
+interface WebhookApplicationOutcome {
+  processed: boolean;
+  sourceRefused?: true;
+}
+
+const sourceRefused = () => ok({ processed: false, sourceRefused: true as const });
+
 export const fulfillStripeWebhook = async (
   tenant: Tenant,
-  event: PaymentWebhookEvent,
+  received: PaymentWebhookEvent,
   deps: StripeWebhookDeps,
   provider: 'stripe' | 'simulated' = 'stripe',
-): Promise<Result<{ processed: boolean }, AppError>> => {
-  if (provider === 'stripe' && event.foreignTenant === true) return ignoreForeignTenant(tenant, event, deps);
-  const ownership = provider === 'stripe'
-    ? await validateStoredStripeWebhookTenant(tenant.id, event, deps)
-    : validateStripeWebhookTenant(tenant.id, event);
-  if (ownership === 'conflict') return ignoreOwnershipConflict(tenant, event, deps);
-  if (ownership === 'foreign') {
-    return provider === 'stripe'
-      ? ignoreForeignTenant(tenant, event, deps)
-      : err(validation('Stripe event metadata does not match the webhook tenant'));
-  }
-  if (!HANDLED_EVENT_TYPES.has(event.type)) return ok({ processed: false });
-  if (event.type.startsWith('customer.subscription.')) {
-    const subscription = event.objectId === null ? null :
-      await deps.subscriptions.findByProviderSubscriptionId(tenant.id, event.objectId);
-    if (subscription === null) return ok({ processed: false });
-  }
-  if (!await paymentModeMatches(tenant, event, deps)) return ok({ processed: false });
-  const receivedEventId = event.id;
-  if (event.mode === 'test') event = { ...event, id: `test:${event.id}` };
-  if (!event.objectId) return err(validation('Payment event is missing its object id'));
-  await deps.authPort.initialize();
-
-  const processedEvent: ProcessedPaymentEvent = {
-    id: event.id,
-    tenantId: tenant.id,
-    type: event.type,
-    objectId: event.objectId,
-    processedAt: deps.clock.nowIso(),
+  admission?: StripeWebhookAdmission,
+): Promise<Result<WebhookApplicationOutcome, AppError>> => {
+  const receivedEventId = received.id;
+  const event = received.mode === 'test' ? { ...received, id: `test:${received.id}` } : received;
+  const prepare = async (repository: ProcessedPaymentEventRepository) => {
+    if (provider === 'stripe' && received.foreignTenant === true) return ignoreForeignTenant(tenant, received, deps);
+    const ownership = provider === 'stripe'
+      ? await validateStoredStripeWebhookTenant(tenant.id, received, deps)
+      : validateStripeWebhookTenant(tenant.id, received);
+    if (ownership === 'conflict') return ignoreOwnershipConflict(tenant, received, deps);
+    if (ownership === 'foreign') {
+      return provider === 'stripe'
+        ? ignoreForeignTenant(tenant, received, deps)
+        : err(validation('Stripe event metadata does not match the webhook tenant'));
+    }
+    if (!HANDLED_EVENT_TYPES.has(received.type)) return ok({ processed: false });
+    if (received.type.startsWith('customer.subscription.')) {
+      const subscription = received.objectId === null ? null :
+        await deps.subscriptions.findByProviderSubscriptionId(tenant.id, received.objectId);
+      if (subscription === null) return ok({ processed: false });
+    }
+    if (!await paymentModeMatches(tenant, received, deps)) return ok({ processed: false });
+    if (!event.objectId) return err(validation('Payment event is missing its object id'));
+    await deps.authPort.initialize();
+    const workerId = deps.ids.nextId();
+    const claimedAt = deps.clock.nowIso();
+    const processedEvent: ProcessedPaymentEvent = {
+      id: event.id, tenantId: tenant.id, type: event.type, objectId: event.objectId, processedAt: claimedAt,
+    };
+    return ok({ workerId, claim: await repository.claim(tenant.id, processedEvent, {
+      workerId,
+      now: claimedAt,
+      leaseExpiresAt: new Date(Date.parse(claimedAt) + WEBHOOK_CLAIM_LEASE_MS).toISOString(),
+    }) });
   };
-  const workerId = deps.ids.nextId();
-  const claimedAt = deps.clock.nowIso();
-  const claimed = await deps.processedPaymentEvents.claim(tenant.id, processedEvent, {
-    workerId,
-    now: claimedAt,
-    leaseExpiresAt: new Date(Date.parse(claimedAt) + WEBHOOK_CLAIM_LEASE_MS).toISOString(),
-  });
+  const prepared = admission === undefined ? await prepare(deps.processedPaymentEvents) : await (async () => {
+    const guarded = await withStripeWebhookSource(tenant.id, admission, deps.clock, (tx) => prepare(tx.processedPaymentEvents));
+    return guarded.allowed ? guarded.value : sourceRefused();
+  })();
+  if (!prepared.ok) return prepared;
+  if (!('claim' in prepared.value)) return ok(prepared.value);
+  const { claim: claimed, workerId } = prepared.value;
+
+  const guardedApplication = async (
+    operation: (transaction: PaymentTransactionDeps) => Promise<Result<EventApplication, AppError>>,
+  ): Promise<Result<EventApplication & { sourceRefused?: true }, AppError>> => {
+    if (admission === undefined) return deps.paymentTransaction.run(operation, tenant.id);
+    const guarded = await withStripeWebhookSource(tenant.id, admission, deps.clock, async (tx) => {
+      const applied = await tx.paymentTransaction.run(operation, tenant.id);
+      if (!applied.ok || applied.value.cancellationIntent === undefined) return applied;
+      const encrypted = await tx.readRestrictedKey();
+      if (encrypted === null) return err(integrationNotConfigured('Stripe credentials are not configured'));
+      const decrypted = admission.secretCrypto.decrypt(encrypted);
+      if (!decrypted.ok) return err(integrationNotConfigured('Stripe credentials are not configured'));
+      return ok({ ...applied.value, cancellationCredential: { restrictedKey: decrypted.value } });
+    });
+    return guarded.allowed ? guarded.value : sourceRefused();
+  };
   if (claimed === 'processed') {
     if (!CHECKOUT_SESSION_EVENT_TYPES.has(event.type)) return ok({ processed: false });
-    const retried = await deps.paymentTransaction.run<EventApplication>(async (transaction) => {
+    const retried = await guardedApplication(async (transaction) => {
       const job = await transaction.checkoutConsentJobs.lockPending(tenant.id, event.objectId ?? '');
       if (job === null) return ok({ processed: false });
       const consent = await processCheckoutConsent(tenant, {
@@ -1393,11 +1424,12 @@ export const fulfillStripeWebhook = async (
         await transaction.checkoutConsentJobs.complete(tenant.id, job.checkoutSessionId, deps.clock.nowIso());
       }
       return ok({ processed: false, emailsQueued: consent.value.emailsQueued });
-    }, tenant.id);
+    });
     if (!retried.ok) {
       logPaymentFailure(tenant, event, deps, retried.error);
       return retried;
     }
+    if (retried.value.sourceRefused === true) return sourceRefused();
     if (retried.value.emailsQueued) deps.dispatchEmail();
     return ok({ processed: retried.value.processed });
   }
@@ -1406,7 +1438,7 @@ export const fulfillStripeWebhook = async (
   }
 
   const runApplication = (settledCancellation?: PaymentAdjustmentCancellation) =>
-    deps.paymentTransaction.run<EventApplication>(async (transactionDeps) => {
+    guardedApplication(async (transactionDeps) => {
       const branchDeps = { ...deps, ...transactionDeps };
       if (event.mode === 'test' && event.checkoutSession !== null && event.objectId !== null
         && await transactionDeps.purchaseSmoke?.hasCheckout(tenant.id, event.objectId)
@@ -1458,14 +1490,17 @@ export const fulfillStripeWebhook = async (
         }
       }
       return result;
-    }, tenant.id);
+    });
 
-  let applied: Result<EventApplication, AppError>;
+  let applied: Awaited<ReturnType<typeof guardedApplication>>;
   try {
     applied = await runApplication();
     if (applied.ok && applied.value.cancellationIntent !== undefined) {
       const intent = applied.value.cancellationIntent;
-      const canceled = await deps.payment.cancelSubscription(intent.input);
+      const credential = applied.value.cancellationCredential;
+      const canceled = credential === undefined
+        ? await deps.payment.cancelSubscription(intent.input)
+        : await deps.payment.cancelSubscription(intent.input, credential);
       applied = canceled.ok ? await runApplication(intent) : canceled;
     }
   } catch (cause) {
@@ -1479,6 +1514,10 @@ export const fulfillStripeWebhook = async (
     logPaymentFailure(tenant, event, deps, applied.error);
     await deps.processedPaymentEvents.release(tenant.id, event.id, workerId);
     return applied;
+  }
+  if (applied.value.sourceRefused === true) {
+    await deps.processedPaymentEvents.release(tenant.id, event.id, workerId);
+    return sourceRefused();
   }
   if (applied.value.emailsQueued) deps.dispatchEmail();
   if (applied.value.refundQueued === true) deps.dispatchOrderRefunds?.();

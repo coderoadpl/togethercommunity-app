@@ -33,9 +33,12 @@ import { InMemoryConsentDefinitionRepository, InMemoryMarketingConsentRepository
 import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
 import { createOrderRefundJobFake } from '../testing/order-refund-job-fake.js';
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
-import { workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
+import { createStripeWebhookSourceFake, workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
 
-import type { CheckoutConsentJob, AutoInvoiceJob, PaymentProvider, PaymentWebhookEvent } from '../ports.js';
+import type { CheckoutConsentJob, AutoInvoiceJob, PaymentProvider, PaymentWebhookEvent, StripeWebhookSourceState } from '../ports.js';
+import { createLegacyCheckoutHarness, legacyTenant } from '../testing/legacy-checkout-harness.js';
+import { applyStripeWebhookDelivery } from './stripe-webhook-delivery.js';
+import { checkStripeWebhookSource, type StripeWebhookAdmission } from './stripe-webhook-source.js';
 import { m2mEnroll } from './m2m-enroll.js';
 import { queueEnrollmentWelcome } from './fulfill-enrollment.js';
 import { fulfillStripeWebhook, validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
@@ -4267,4 +4270,44 @@ it('sends no personalisation block when no line is personalised', async () => {
   const h = bundlePayment();
   expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
   expect(h.enrollmentEmails[0]?.payload).not.toHaveProperty('purchase.personalizations');
+});
+
+it('releases the claim without applying or recording a delivery refused by the transactional source check', async () => {
+  const h = createLegacyCheckoutHarness();
+  const claims = h.webhookDeps.processedPaymentEvents;
+  const claim = claims.claim.bind(claims);
+  const release = vi.spyOn(claims, 'release');
+  const upsert = vi.fn(h.checkoutDeps.tenantSecrets.upsert);
+  const paymentEventRejections = {
+    record: vi.fn(async () => { throw new Error('Unexpected rejection'); }),
+    resolve: vi.fn(async () => undefined),
+    listUnresolved: async () => [],
+  };
+  const deps = { ...h.webhookDeps, tenantSecrets: { ...h.checkoutDeps.tenantSecrets, upsert }, paymentEventRejections };
+  let state: StripeWebhookSourceState = {
+    source: 'workspace', organizationId: 'org-fixture', latestSwitch: null, workspaceSigningSecretUpdatedAt: now,
+  };
+  const admission: StripeWebhookAdmission = {
+    endpoint: { kind: 'workspace' }, mode: 'live',
+    secretCrypto: h.checkoutDeps.secretCrypto,
+    stripeWebhookSource: createStripeWebhookSourceFake(() => deps, async () => state),
+  };
+  const claimSpy = vi.spyOn(claims, 'claim').mockImplementation(async (...input) => {
+    const claimed = await claim(...input);
+    state = { ...state, source: 'organization', latestSwitch: {
+      organizationId: 'org-fixture', to: 'organization', sameAccountProof: false, at: deps.clock.nowIso(),
+    } };
+    return claimed;
+  });
+  const event = { ...completedEvent({ tenantId: legacyTenant.id, productId: 'course-1' }), mode: 'live' as const, livemode: true };
+  expect(await checkStripeWebhookSource(legacyTenant.id, admission, deps.clock)).toBe(true);
+  expect(await applyStripeWebhookDelivery(legacyTenant, event, admission, deps)).toEqual(ok({ received: true, processed: false }));
+  expect(claimSpy).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledExactlyOnceWith(legacyTenant.id, event.id, expect.any(String));
+  expect(h.orders).toEqual([]);
+  expect(h.refundJobs).toEqual([]);
+  expect(paymentEventRejections.record).not.toHaveBeenCalled();
+  expect(paymentEventRejections.resolve).not.toHaveBeenCalled();
+  expect(upsert).not.toHaveBeenCalled();
+  expect(h.errors).toEqual([`[stripe-webhook] inherited-source tenant=${legacyTenant.id} mode=live`]);
 });

@@ -51,6 +51,7 @@ import {
   tenantSecrets,
   tenants,
 } from './schema.js';
+import { createStripeWebhookSourcePort } from './stripe-webhook-source.js';
 import { createStripeWebhookOwnershipReader } from './stripe-webhook-ownership.js';
 import { createSubscriptionAdoptionTransaction } from './subscription-adoption.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -804,6 +805,67 @@ describe('workspace payment source repository', () => {
       const after = await h.state();
       expect(after.sources).toEqual(['payments_live:organization']);
       expect([after.organizationAudits.length, after.tenantAudits.length]).toEqual([1, 1]);
+    });
+
+    const awaitLockWait = async (statement: string, type: string): Promise<void> => {
+      const observer = new pg.Client({ connectionString: database.url });
+      await observer.connect();
+      try {
+        for (let attempt = 0; attempt < 1_000; attempt += 1) {
+          const waiting = await observer.query<{ waiting: boolean }>(
+            "select exists (select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = $1 and query like $2) as waiting",
+            [type, `%${statement}%`],
+          );
+          if (waiting.rows[0]?.waiting === true) return;
+        }
+        throw new Error('Expected a database lock wait');
+      } finally {
+        await observer.end();
+      }
+    };
+
+    it('makes a webhook guard wait for the switch and read the committed source', async () => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      const source = createStripeWebhookSourcePort(database.db);
+      expect(await source.read(h.tenantId, 'live')).toMatchObject({ source: 'workspace' });
+      const blocker = await holding(database.url, async (client) => {
+        await client.query('select id from tenants where id = $1 for share', [h.tenantId]);
+      });
+      const switchResult = h.switchTo('organization');
+      let guarded: Promise<unknown> | undefined;
+      try {
+        await awaitLockWait('for no key update', 'transactionid');
+        guarded = source.run(h.tenantId, 'live', async ({ state }) => state);
+        await awaitLockWait('pg_advisory_xact_lock_shared', 'advisory');
+      } finally {
+        await blocker.commit();
+      }
+      expect(await switchResult).toEqual(changed);
+      expect(await guarded).toMatchObject({ source: 'organization', latestSwitch: { to: 'organization', sameAccountProof: false } });
+    });
+
+    it('makes the switch wait for the open webhook guard without locking the workspace row', async () => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      const entered = deferred();
+      const commit = deferred();
+      const source = createStripeWebhookSourcePort(database.db);
+      const guarded = source.run(h.tenantId, 'live', async ({ state }) => {
+        entered.resolve();
+        await commit.promise;
+        return state;
+      });
+      await Promise.race([entered.promise, guarded]);
+      const switchResult = h.switchTo('organization');
+      try {
+        await awaitLockWait('pg_advisory_xact_lock(', 'advisory');
+        await database.db.update(tenants).set({ name: 'Updated workspace' }).where(eq(tenants.id, h.tenantId));
+      } finally {
+        commit.resolve();
+      }
+      expect(await guarded).toMatchObject({ source: 'workspace' });
+      expect(await switchResult).toEqual(changed);
     });
 
     it('answers configuration_changed when the slot lock is not obtained in time', async () => {

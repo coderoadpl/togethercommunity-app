@@ -917,8 +917,8 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         return err(asDiagnostic('Stripe could not expire the session', cause));
       }
     },
-    cancelSubscription: async (input) => {
-      const client = await clientFor(input.tenantId, input.mode);
+    cancelSubscription: async (input, credential) => {
+      const client = await clientFor(input.tenantId, input.mode, credential ?? config.resolver);
       if (!client.ok) return client;
       try {
         await client.value.subscriptions.cancel(

@@ -74,7 +74,9 @@ import {
   checkoutPaymentSource,
   cleanUpFailedCheckout,
   fulfillStripeWebhook,
-  recordStripeWebhookOutcome,
+  applyStripeWebhookDelivery,
+  checkStripeWebhookSource,
+  rejectStripeWebhookSource,
   validateStripeInvoiceTenant,
   getPaymentConfig,
   getCheckoutSessionStatus,
@@ -1024,27 +1026,13 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       validateInvoiceTenant: (invoice) => validateStripeInvoiceTenant(tenantId, { ...invoice, mode }, deps),
     });
     if (!event.ok) return respond(event);
-    if ((await deps.paymentSource.read(tenantId, mode)).source === 'organization') {
-      deps.logger.error(`[stripe-webhook] inherited-source tenant=${tenantId} mode=${mode}`);
-      return respond(ok({ received: true as const, processed: false }));
+    const admission = { endpoint: { kind: 'workspace' as const }, mode, ...deps };
+    if (!await checkStripeWebhookSource(tenantId, admission, deps.clock)) {
+      return respond(rejectStripeWebhookSource(tenantId, admission, deps.logger));
     }
-    if (mode === 'test' && event.value.livemode === false) {
-      const now = deps.clock.nowIso();
-      await deps.tenantSecrets.upsert(tenantId, {
-        id: deps.ids.nextId(), tenantId, key: 'stripe.testLastEventAt',
-        ...deps.secretCrypto.encrypt(now), maskedPreview: '', updatedAt: now,
-      });
-    }
-    const verified: PaymentWebhookEvent = { ...event.value, mode };
-    const fulfilled = await fulfillStripeWebhook(tenant, verified, {
-      ...deps,
-      exposeMagicLinks: deps.devEndpoints.exposeMagicLinks,
-    }).catch(async (cause: unknown) => {
-      await recordStripeWebhookOutcome(tenant, verified, err(internal()), deps);
-      throw cause;
-    });
-    await recordStripeWebhookOutcome(tenant, verified, fulfilled, deps);
-    return respond(fulfilled.ok ? ok({ received: true as const, processed: fulfilled.value.processed }) : fulfilled);
+    return respond(await applyStripeWebhookDelivery(tenant, { ...event.value, mode }, admission, {
+      ...deps, exposeMagicLinks: deps.devEndpoints.exposeMagicLinks,
+    }));
   });
 
 };

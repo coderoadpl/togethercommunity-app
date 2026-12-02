@@ -16,6 +16,7 @@ import { createDeps, createPaymentSecretResolvers, stripePaymentProviderConfig, 
 import { envSchema } from './env.js';
 
 const at = '2026-11-25T12:00:00.000Z';
+const afterGrace = '2026-11-25T13:00:00.000Z';
 const baseUrl = 'http://localhost:48730';
 const organizationKey = 'rk_live_organization_switch_private';
 const organizationSecret = 'whsec_organization_switch_private';
@@ -151,6 +152,12 @@ describe('switching the payment source end to end', () => {
     expect(await deliver('organization', 'fresh', event)).toEqual(processed(true));
     expect(await ordersOf('fresh')).toEqual([expect.objectContaining({ status: 'paid', amountCents: 4900 })]);
     expect(await deps.tenantSecrets.listByTenant('fresh')).toEqual([]);
+    await deps.tenantSecrets.upsert('fresh', {
+      id: 'fresh-signing', tenantId: 'fresh', key: 'stripe.webhookSecret', ...deps.secretCrypto.encrypt(sharedSecret), maskedPreview: '', updatedAt: at,
+    });
+    const next = await checkout('fresh', 'second-fresh-buyer@example.test');
+    expect(await deliver('workspace', 'fresh', next)).toEqual(processed(false));
+    expect(await deliver('organization', 'fresh', next)).toEqual(processed(true));
   });
 
   it('lets a workspace without credentials switch immediately after a checkout is refused for missing credentials', async () => {
@@ -214,6 +221,9 @@ describe('switching the payment source end to end', () => {
   });
 
   it('fulfills one order per event when a same-account workspace receives it on both routes, also concurrently', async () => {
+    const first = await checkout('shared', 'first-buyer@example.test');
+    expect(calls.at(-1)).toEqual({ authorization: `Bearer ${sharedKey}`, method: 'POST', path: '/v1/checkout/sessions' });
+    expect(await deliver('organization', 'shared', first)).toEqual(processed(false));
     calls.length = 0;
     expect(await switchSource('shared', 'organization')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
     expect(calls).toEqual([
@@ -221,20 +231,25 @@ describe('switching the payment source end to end', () => {
       { authorization: `Bearer ${sharedKey}`, method: 'GET', path: `/v1/webhook_endpoints/${sharedEndpoint}` },
     ]);
     const before = (await ordersOf('shared')).length;
-    const first = await checkout('shared', 'first-buyer@example.test');
-    expect(calls.at(-1)).toEqual({ authorization: `Bearer ${organizationKey}`, method: 'POST', path: '/v1/checkout/sessions' });
-    expect(await deliver('organization', 'shared', first)).toEqual(processed(true));
+    expect(await deliver('workspace', 'shared', first)).toEqual(processed(true));
     expect(await ordersOf('shared')).toHaveLength(before + 1);
-    expect(await deliver('workspace', 'shared', first)).toEqual(processed(false));
+    expect(await deliver('organization', 'shared', first)).toEqual(processed(false));
     expect(await ordersOf('shared')).toHaveLength(before + 1);
 
     const second = await checkout('shared', 'second-buyer@example.test');
     const answers = await Promise.all([deliver('workspace', 'shared', second), deliver('organization', 'shared', second)]);
-    expect(answers).toEqual([processed(false), processed(true)]);
+    expect(answers.filter((answer) => JSON.stringify(answer) === JSON.stringify(processed(true)))).toEqual([processed(true)]);
+    expect(answers.every((answer) => answer.status === 200 || answer.status === 409)).toBe(true);
     expect(await deliver('organization', 'shared', second)).toEqual(processed(false));
     expect(await ordersOf('shared')).toHaveLength(before + 2);
 
+    const afterWindow = await checkout('shared', 'after-window@example.test');
+    expect(await deliver('workspace', 'shared', afterWindow, { ...deps, clock: { nowIso: () => afterGrace } })).toEqual(processed(false));
     const soldOut = await checkout('shared', 'sold-out-buyer@example.test');
+    await deps.tenantSecrets.upsert('shared', {
+      id: 'shared-secret-rotated', tenantId: 'shared', key: 'stripe.webhookSecret', ...deps.secretCrypto.encrypt('whsec_rotated_fixture'),
+      maskedPreview: '', updatedAt: '2026-11-25T12:05:00.000Z',
+    });
     expect(await deps.stock.enableTracking('shared', {
       productId: productOf('shared'), onHand: 0, lowStockThreshold: null, actorUserId: 'org-owner', now: at,
     })).toMatchObject({ ok: true });
@@ -245,7 +260,7 @@ describe('switching the payment source end to end', () => {
     expect(await refundJobsOf('shared')).toEqual([]);
     expect(appDeps.dispatchOrderRefunds).not.toHaveBeenCalled();
 
-    expect(await switchSource('shared', 'workspace')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
+    expect(await switchSource('shared', 'workspace', '2026-11-25T12:06:00.000Z')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
     expect(await deliver('workspace', 'shared', soldOut, appDeps)).toEqual(processed(true));
     expect(await ordersOf('shared')).toHaveLength(before + 3);
     expect(await refundJobsOf('shared')).toEqual([expect.objectContaining({ reason: 'out_of_stock' })]);
@@ -273,13 +288,17 @@ describe('switching the payment source end to end', () => {
     expect(await ordersOf(tenantId)).toHaveLength(before + 1);
 
     const whileInheriting = await checkout(tenantId, 'inheriting-buyer@example.test');
+    const afterWindow = { ...deps, clock: { nowIso: () => afterGrace } };
+    expect(await deliver('workspace', tenantId, whileInheriting, afterWindow)).toEqual(processed(false));
     restoringEndpointState = healthyEndpoint;
-    expect(await switchSource(tenantId, 'workspace')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
+    expect(await switchSource(tenantId, 'workspace', afterGrace)).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
     expect(await sourcesOf(tenantId)).toEqual([]);
-    expect(await deliver('organization', tenantId, whileInheriting)).toEqual(processed(false));
-    expect(await ordersOf(tenantId)).toHaveLength(before + 1);
-    expect(await deliver('workspace', tenantId, whileInheriting)).toEqual(processed(true));
+    expect(await deliver('organization', tenantId, whileInheriting, afterWindow)).toEqual(processed(true));
+    expect(await deliver('workspace', tenantId, whileInheriting, afterWindow)).toEqual(processed(false));
     expect(await ordersOf(tenantId)).toHaveLength(before + 2);
+    const afterRestore = await checkout(tenantId, 'after-restore@example.test');
+    expect(await deliver('organization', tenantId, afterRestore, { ...deps, clock: { nowIso: () => '2026-11-25T14:00:00.000Z' } })).toEqual(processed(false));
+    expect(await deliver('workspace', tenantId, afterRestore)).toEqual(processed(true));
   });
 });
 

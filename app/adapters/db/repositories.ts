@@ -4365,7 +4365,7 @@ export const createProcessedPaymentEventRepository = (db: Db): ProcessedPaymentE
   return {
     claim: async (tenantId, event, lease) => {
       try {
-        const rows = await db
+        const rows = await db.transaction((tx) => tx
           .insert(processedPaymentEvents)
           .values({
             ...event,
@@ -4387,7 +4387,7 @@ export const createProcessedPaymentEventRepository = (db: Db): ProcessedPaymentE
               and ${processedPaymentEvents.status} = 'processing'
               and ${processedPaymentEvents.leaseExpiresAt} <= ${lease.now}`,
           })
-          .returning({ id: processedPaymentEvents.id });
+          .returning({ id: processedPaymentEvents.id }));
         if (rows.length > 0) return 'claimed';
         return await settledOutcome(and(
           eq(processedPaymentEvents.tenantId, tenantId),

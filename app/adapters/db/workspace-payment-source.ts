@@ -9,7 +9,7 @@ import type {
   WorkspacePaymentSourceRepository,
 } from '#core/server/ports.js';
 
-import { lockWaitMs } from './bounded-advisory-lock.js';
+import { boundedAdvisoryLock, lockWaitMs } from './bounded-advisory-lock.js';
 import type { Db } from './client.js';
 import { lockOrganizationStripeSlot } from './organization-stripe.js';
 import { holdsDirectOwnerGrant, holdsOrganizationOwnership } from './organizations.js';
@@ -36,7 +36,7 @@ import {
   tenants,
 } from './schema.js';
 
-const WORKSPACE_KEYS = {
+export const WORKSPACE_STRIPE_KEYS = {
   live: { key: 'stripe.restrictedKey', webhookSecret: 'stripe.webhookSecret', endpointId: 'stripe.webhookEndpointId' },
   test: { key: 'stripe.testRestrictedKey', webhookSecret: 'stripe.testWebhookSecret', endpointId: 'stripe.testWebhookEndpointId' },
 } as const;
@@ -51,7 +51,7 @@ const sourceRow = (tenantId: string, mode: StripeMode) => and(
 );
 
 const readMode = async (db: Db, tenantId: string, organizationId: string | null, mode: StripeMode): Promise<WorkspacePaymentModeSnapshot> => {
-  const keys = WORKSPACE_KEYS[mode];
+  const keys = WORKSPACE_STRIPE_KEYS[mode];
   const own = await db.select({ key: tenantSecrets.key, ciphertext: tenantSecrets.ciphertext, iv: tenantSecrets.iv, authTag: tenantSecrets.authTag })
     .from(tenantSecrets).where(and(eq(tenantSecrets.tenantId, tenantId), inArray(tenantSecrets.key, [keys.key, keys.webhookSecret, keys.endpointId])));
   const [source] = await db.select({ source: tenantConfigSources.source }).from(tenantConfigSources).where(sourceRow(tenantId, mode));
@@ -169,6 +169,12 @@ const snapshotOf = async (
   };
 };
 
+export const lockWorkspacePaymentMode = (
+  tx: Db, tenantId: string, mode: StripeMode, waitMs: number, lock: 'exclusive' | 'shared',
+): Promise<boolean> => boundedAdvisoryLock(tx, `workspace-payment-mode:${mode}:${tenantId}`, {
+  lockWaitMs: waitMs, lockWaitAfterMs: null,
+}, lock);
+
 export const createWorkspacePaymentSourceRepository = (db: Db, options: { lockWaitMs?: number } = {}): WorkspacePaymentSourceRepository => {
   const waitMs = lockWaitMs(options.lockWaitMs);
   return {
@@ -178,6 +184,7 @@ export const createWorkspacePaymentSourceRepository = (db: Db, options: { lockWa
       return workspace?.organizationId === organizationId ? snapshotOf(tx, tenantId, workspace) : null;
     }, SNAPSHOT),
     change: (tenantId, input) => db.transaction(async (tx) => {
+      if (!await lockWorkspacePaymentMode(tx, tenantId, input.mode, waitMs, 'exclusive')) return { status: 'configuration_changed' } as const;
       const [read] = await tx.select({ organizationId: tenants.organizationId }).from(tenants).where(eq(tenants.id, tenantId));
       const linked = read?.organizationId ?? null;
       if (input.actor.side === 'organization' && (linked === null || linked !== input.organizationId)) return { status: 'not_in_organization' } as const;

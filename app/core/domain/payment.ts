@@ -229,13 +229,27 @@ export const stripeChargeObjectSchema = z.object({
   refunded: z.boolean().optional(),
   amount: z.number().int().optional(),
   amount_refunded: z.number().int().optional(),
+  refunds: z.unknown().optional(),
 });
+
+export const stripeChargeRefundListSchema = z.object({
+  has_more: z.literal(false),
+  data: z.array(z.object({ id: z.string().min(1), amount: z.number().int().positive(), status: z.literal('succeeded') })).min(1),
+});
+
+export interface PaymentRefundCoverage {
+  full: boolean;
+  amountRefundedCents: number | null;
+  amountCents: number | null;
+  providerMarkedFull?: true;
+  allRefundsSucceeded?: true;
+}
 
 export const refundCoverage = (input: {
   refunded?: boolean | null;
   amount?: number | null;
   amountRefunded?: number | null;
-}): { full: boolean; amountRefundedCents: number | null; amountCents: number | null } => {
+}): PaymentRefundCoverage => {
   const amountCents = input.amount ?? null;
   const amountRefundedCents = input.amountRefunded ?? null;
   const full =
@@ -243,8 +257,11 @@ export const refundCoverage = (input: {
     amountCents === null ||
     amountRefundedCents === null ||
     amountRefundedCents >= amountCents;
-  return { full, amountRefundedCents, amountCents };
+  return { full, amountRefundedCents, amountCents, ...(input.refunded === true ? { providerMarkedFull: true } : {}) };
 };
+
+export const hasConfirmedFullRefund = ({ full, providerMarkedFull, amountCents, amountRefundedCents }: PaymentRefundCoverage): boolean =>
+  full && (providerMarkedFull === true || (amountCents !== null && amountCents > 0 && amountRefundedCents !== null && amountRefundedCents >= amountCents));
 
 export const stripeDisputeObjectSchema = z.object({
   id: z.string(),

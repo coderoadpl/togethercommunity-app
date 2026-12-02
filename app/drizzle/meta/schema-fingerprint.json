@@ -1,6 +1,6 @@
 {
-  "hash": "ceb2ce9cfa7505418ec6d142193fbc7e019f7ae3d4285ab3ae8829ef9ac9ece9",
-  "shortId": "ceb2ce9cfa75",
+  "hash": "154a8e277647ce53cb396bfcdd5d6ac5d47c9adac38ed6e9d0ef814b7dfbe281",
+  "shortId": "154a8e277647",
   "schema": {
     "constraints": [
       {
@@ -5665,6 +5665,14 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "external_refund_fulfilment_event_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "fulfilment_status",
             "notNull": false,
             "type": "text"
@@ -7325,6 +7333,14 @@
             "name": "order_id",
             "notNull": true,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "packing_choice_offered",
+            "notNull": false,
+            "type": "boolean"
           },
           {
             "default": null,

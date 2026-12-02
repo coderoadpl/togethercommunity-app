@@ -10,6 +10,7 @@ export interface StockEventReference {
   orderId?: string;
   reservationId?: string;
   reason?: string;
+  providerEventId?: string;
 }
 
 export const productStock = pgTable('product_stock', {

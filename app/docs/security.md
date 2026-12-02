@@ -1242,9 +1242,9 @@ scopes on every shop key.
   before the proposals of who can see a course, refuses their inputs of
   `course.update` by its strict schema and does not know `course.archive` and
   `course.restore`, so it applies none of them
-  ([Rolling back](change-proposals.md#rolling-back)). `bdb6f525`, the
-  release before the lesson and module proposals, does not know
-  `lesson.create` and `module.create`; its approval, as read from its code,
+  ([Rolling back](change-proposals.md#rolling-back)). Build `bdb6f525`, which
+  predates the lesson and module proposals, does not know `lesson.create`
+  and `module.create`; its approval, as read from its code,
   applies no item of a group that holds one. Such rows keep their stored
   status there, and a pending single proposal or an open group holding one
   can still be rejected by the owner or withdrawn by its key.

@@ -837,7 +837,7 @@ describe('lesson and module target kind migration', () => {
   });
 
   it('bounds its lock wait and statement time and changes only the target kind check', () => {
-    const migration = readFileSync('drizzle/0183_change_proposal_structure_targets.sql', 'utf8');
+    const migration = readFileSync('drizzle/0184_change_proposal_structure_targets.sql', 'utf8');
     expect(migration).toMatch(/^SET LOCAL lock_timeout = '5s';/u);
     expect(migration).toContain("SET LOCAL statement_timeout = '15s';");
     expect(migration.match(/CHECK \([^;]*\) NOT VALID;/gu)).toHaveLength(1);

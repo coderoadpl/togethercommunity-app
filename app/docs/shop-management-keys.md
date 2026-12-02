@@ -2516,9 +2516,9 @@ of them; what it does with each is under
 know](change-proposals.md#rolling-back). Every release from `6befddc8` on, the
 release before this one included, reads them this way.
 
-A retreat from this release to `bdb6f525`, the release before it, needs no
-data step. Migration `0183_change_proposal_structure_targets`, which lets the
-target kind check allow `lesson` and `module`, is not rolled back. In
+For the lesson and module proposals, a retreat to build `bdb6f525` needs
+no data step. Migration `0184_change_proposal_structure_targets`, which
+lets the target kind check allow `lesson` and `module`, is not rolled back. In
 `bdb6f525` `shop:courses:write` carries the same capabilities as in this
 release, and that build has no lesson or module write route. It does not know
 `lesson.create` and `module.create`: it reads such rows with their stored

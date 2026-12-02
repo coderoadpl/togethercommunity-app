@@ -514,7 +514,7 @@ select count(*) from change_proposals where status = 'pending'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
-Migration `0183_change_proposal_structure_targets` lets the check on
+Migration `0184_change_proposal_structure_targets` lets the check on
 `change_proposals.target_kind` also allow `lesson` and `module` for the
 [lesson and module proposals](#lessons-and-modules). It sets
 `lock_timeout` to 5 seconds and `statement_timeout` to 15 seconds for its
@@ -529,8 +529,8 @@ included. The new check allows every kind the old one allowed, so no stored
 row can fail it; a test pins every other check of both tables and every
 stored row as they were.
 
-Rolling back to `bdb6f525`, the release before the lesson and module
-proposals: the migration is not rolled back and the widened check stays.
+The lesson and module rollback test models build `bdb6f525`, which predates
+those proposals. The migration is not rolled back and the widened check stays.
 That build does not know `lesson.create` or `module.create`, nor the target
 kinds `lesson` and `module`. There such rows keep their stored status, a
 pending single proposal can still be rejected by the owner or withdrawn by
@@ -541,11 +541,10 @@ holds literal copies from that build of its target kind list, its operation
 registry with its applicability checks and unknown-operation note, its stored
 proposal reader, its statuses, its decision on a single pending proposal, and
 its decision on an open group and the search for its first item that does
-not apply; the files they come from are unchanged in `70ce131f`, which holds
-`bdb6f525` merged with later changes of `staging`. It does not run that
-build. Over a single `lesson.create` and a
-group of a `course.create`, a `lesson.create` and a `module.create` that this
-release stored, its assertions show:
+not apply. The copied proposal logic is unchanged in `9f018ab2d`, the
+merged course reach base. The test does not run the rollback build. Over a
+single `lesson.create` and a group of a `course.create`, a `lesson.create`
+and a `module.create` that this release stored, its assertions show:
 
 - the copied reader reads every row with its stored status, pending in
   these rows; the copied registry knows neither operation, the copied target

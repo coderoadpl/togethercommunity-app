@@ -1291,10 +1291,10 @@
       "breakpoints": true
     },
     {
-      "idx": 183,
+      "idx": 184,
       "version": "7",
       "when": 1796060284495,
-      "tag": "0183_change_proposal_structure_targets",
+      "tag": "0184_change_proposal_structure_targets",
       "breakpoints": true
     }
   ]

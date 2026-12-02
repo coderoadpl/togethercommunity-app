@@ -1,6 +1,6 @@
 {
-  "hash": "1003df791a01f32b0aaaec2696fbbd05a86379bd65ee85421dbadd9ef3dae262",
-  "shortId": "1003df791a01",
+  "hash": "e951ae6d0fa0a42268dab2fb8d3f33772271717592a377620c6ae3b55c6f13b2",
+  "shortId": "e951ae6d0fa0",
   "schema": {
     "constraints": [
       {
@@ -794,7 +794,7 @@
         "table": "meta_capi_events"
       },
       {
-        "definition": "CHECK ((target_kind = ANY (ARRAY['product'::text, 'price'::text, 'sales-link'::text, 'settings'::text, 'course'::text])))",
+        "definition": "CHECK ((target_kind = ANY (ARRAY['product'::text, 'price'::text, 'sales-link'::text, 'settings'::text, 'course'::text, 'lesson'::text, 'module'::text])))",
         "name": "change_proposals_target_kind_check",
         "table": "change_proposals"
       },

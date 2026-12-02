@@ -117,23 +117,25 @@ describe('service containers in ci.yml', () => {
 
 describe('service-container composite action', () => {
   const cachePath = '${{ runner.temp }}/service-container/${{ inputs.name }}';
-  const serviceSteps = action.runs.steps.slice(0, 3);
+  const serviceSteps = action.runs.steps.slice(0, 4);
+  const [store, restore, start, save] = serviceSteps;
 
-  it('restores, starts the service, then saves a fresh image only on a cache miss', () => {
-    const [restore, start, save] = serviceSteps;
+  it('detects the storage driver before restore, starts the service, then saves only on a cache miss', () => {
     const cache = {
       path: cachePath,
-      key: expect.stringMatching(/^service-image-v[1-9][0-9]*-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-\$\{\{ inputs\.image \}\}$/),
+      key: expect.stringMatching(/^service-image-v[1-9]\d*-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-\$\{\{ steps\.store\.outputs\.driver \}\}-\$\{\{ inputs\.image \}\}$/),
     };
     const restorePin = /^actions\/cache\/restore@([0-9a-f]{40})$/.exec(restore?.uses ?? '')?.[1];
 
-    expect(serviceSteps).toHaveLength(3);
+    expect(serviceSteps).toHaveLength(4);
+    expect(store).toMatchObject({ id: 'store', shell: 'bash' });
     expect(restorePin).toBe('55cc8345863c7cc4c66a329aec7e433d2d1c52a9');
-    expect(restore).toEqual({ id: 'restore', uses: `actions/cache/restore@${restorePin ?? ''}`, with: cache });
+    expect(restore).toEqual({ id: 'restore', uses: `actions/cache/restore@${restorePin ?? ''}`, 'continue-on-error': true, with: cache });
     expect(start?.run).toBeDefined();
     expect(save).toEqual({
-      if: '${{ steps.restore.outputs.cache-hit != \'true\' && steps.start.outputs.saved == \'true\' }}',
+      if: `\${{ steps.${restore?.id ?? ''}.outputs.cache-hit != 'true' && steps.${start?.id ?? ''}.outputs.saved == 'true' }}`,
       uses: `actions/cache/save@${restorePin ?? ''}`,
+      'continue-on-error': true,
       with: cache,
     });
     expect(save?.with?.['key']).toBe(restore?.with?.['key']);
@@ -141,13 +143,13 @@ describe('service-container composite action', () => {
 
   it('adds a best-effort job-image plan, restore, load and save after the service steps', () => {
     const path = '${{ runner.temp }}/service-container-job-images';
-    const key = 'job-images-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.job-images.outputs.key }}';
+    const key = 'job-images-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ github.job }}-${{ steps.job-images.outputs.key }}';
     const count = "steps.job-images.outputs.count != '0' && steps.job-images.outputs.count != ''";
     const condition = `\${{ ${count} }}`;
     const pin = '55cc8345863c7cc4c66a329aec7e433d2d1c52a9';
-    const [plan, restore, load, save] = action.runs.steps.slice(3);
+    const [plan, jobRestore, load, jobSave] = action.runs.steps.slice(serviceSteps.length);
 
-    expect(action.runs.steps).toHaveLength(7);
+    expect(action.runs.steps).toHaveLength(8);
     expect(plan).toEqual({
       id: 'job-images',
       shell: 'bash',
@@ -155,7 +157,7 @@ describe('service-container composite action', () => {
         + "  printf '%s\\n' '::warning title=Job image cache::Planning failed; the job will pull its images itself.' || true\n"
         + `  printf 'count=0\\n' >> "$GITHUB_OUTPUT" || true\nfi\n`,
     });
-    expect(restore).toEqual({
+    expect(jobRestore).toEqual({
       id: 'job-images-restore',
       if: condition,
       uses: `actions/cache/restore@${pin}`,
@@ -173,14 +175,14 @@ describe('service-container composite action', () => {
       run: 'timeout --signal=KILL 120 node "$GITHUB_WORKSPACE/app/scripts/service-container.ts" job-images-load || '
         + "printf '%s\\n' '::warning title=Job image cache::Loading failed; the job will pull its images itself.' || true\n",
     });
-    expect(save).toEqual({
+    expect(jobSave).toEqual({
       if: `\${{ ${count} && steps.job-images-restore.outputs.cache-hit != 'true' && steps.job-images-load.outputs.saved == 'true' }}`,
       uses: `actions/cache/save@${pin}`,
       'continue-on-error': true,
       with: { path, key },
     });
-    expect(save?.with?.['key']).toBe(restore?.with?.['key']);
-    expect(action.runs.steps.filter((step) => step['continue-on-error'] !== undefined)).toEqual([restore, save]);
+    expect(jobSave?.with?.['key']).toBe(jobRestore?.with?.['key']);
+    expect(action.runs.steps.filter((step) => step['continue-on-error'] !== undefined)).toEqual([restore, save, jobRestore, jobSave]);
   });
 
   it.each([
@@ -208,23 +210,60 @@ describe('service-container composite action', () => {
     }
   });
 
-  it('does not set a segment timeout on the cache restore', () => {
-    const [restore] = serviceSteps;
+  it.each([
+    ['succeeds', 'printf "overlay2\\n"', 'overlay2'],
+    ['fails', 'printf "partial\\n"; exit 1', ''],
+    ['times out', 'printf "partial\\n"; exec sleep 10', ''],
+    ['prints more than one line', 'printf "overlay2\\nextra line\\n"', ''],
+    ['prints a value with a space', 'printf "over lay\\n"', ''],
+  ])('writes the storage driver output and exits successfully when docker info %s', (_case, body, driver) => {
+    if (store?.run === undefined) throw new Error('Missing storage driver step');
+    const directory = mkdtempSync(join(tmpdir(), 'service-container-driver-'));
+    try {
+      const output = join(directory, 'output');
+      const args = join(directory, 'args');
+      writeFileSync(output, 'existing=value\n');
+      writeFileSync(join(directory, 'docker'), `#!/bin/sh\nprintf '%s\\n' "$@" > "$DOCKER_ARGS"\n${body}\n`, { mode: 0o755 });
 
+      const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', store.run], {
+        encoding: 'utf8',
+        timeout: 2_000,
+        env: {
+          PATH: `${directory}:${process.env['PATH'] ?? ''}`,
+          DOCKER_ARGS: args,
+          GITHUB_OUTPUT: output,
+          SERVICE_CONTAINER_DRIVER_TIMEOUT: '0.2',
+        },
+      });
+
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(0);
+      expect(readFileSync(args, 'utf8')).toBe('info\n--format\n{{.Driver}}\n');
+      expect(readFileSync(output, 'utf8')).toBe(`existing=value\ndriver=${driver}\n`);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('continues on cache restore and save errors, but not on service start errors', () => {
+    expect(restore?.['continue-on-error']).toBe(true);
+    expect(save?.['continue-on-error']).toBe(true);
+    expect(start?.['continue-on-error']).toBeUndefined();
+  });
+
+  it('does not set a segment timeout on the cache restore', () => {
     expect(restore?.env?.['SEGMENT_DOWNLOAD_TIMEOUT_MINS']).toBeUndefined();
   });
 
   it('passes the restore hit to the script through the environment', () => {
-    const [restore, start] = serviceSteps;
-
     expect(start?.env?.['SERVICE_CONTAINER_CACHE_HIT']).toBe(`\${{ steps.${restore?.id ?? ''}.outputs.cache-hit }}`);
   });
 
   it('passes every input to the script through the environment, never through shell text', () => {
-    const [restore, step] = serviceSteps;
-
-    expect(serviceSteps.filter((entry) => entry.run !== undefined)).toHaveLength(1);
-    expect(step).toEqual({
+    expect(serviceSteps.filter((entry) => entry.run !== undefined)).toEqual([store, start]);
+    expect(store?.run).not.toContain('${{');
+    expect(start?.uses).toBeUndefined();
+    expect(start).toEqual({
       id: 'start',
       shell: 'bash',
       run: 'node "$GITHUB_WORKSPACE/app/scripts/service-container.ts"',
@@ -241,9 +280,11 @@ describe('service-container composite action', () => {
         SERVICE_CONTAINER_HEALTH_RETRIES: '${{ inputs.health-retries }}',
       },
     });
-    expect(step?.run).not.toContain('${{');
-    expect(Object.values(step?.env ?? {}).filter((value) => value.startsWith('${{ inputs.')).sort())
-      .toEqual(Object.keys(action.inputs).map((input) => `\${{ inputs.${input} }}`).sort());
+    expect(start?.run).not.toContain('${{');
+    expect(Object.values(start?.env ?? {}).sort()).toEqual([
+      ...Object.keys(action.inputs).map((input) => `\${{ inputs.${input} }}`), cachePath,
+      `\${{ steps.${restore?.id ?? ''}.outputs.cache-hit }}`,
+    ].sort());
   });
 
   it('requires the image, name, port and health command', () => {

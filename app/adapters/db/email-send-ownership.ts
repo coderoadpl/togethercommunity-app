@@ -181,6 +181,11 @@ export const ownedSendRedaction = (db: Db, send: SendTable): SQL<boolean> =>
     ${erasedMember(db, send, send.ownerMemberId)} or ${erasedContact(db, send, send.ownerContactId, false)}
   )))`;
 
+export const erasedRecordedOutboxOwner = (db: Db): SQL<boolean> =>
+  sql<boolean>`(${isNotNull(emailOutbox.ownerRecordedAt)} and (${erasedMember(db, emailOutbox, emailOutbox.ownerMemberId)} or (
+    ${isNull(emailOutbox.ownerMemberId)} and ${erasedContact(db, emailOutbox, emailOutbox.ownerContactId, false)}
+  )))`;
+
 export const sendRedaction = (db: Db, send: SendTable, { recipientHmac }: { recipientHmac?: string } = {}): SQL<boolean> => {
   const addressErasure = recipientHmac === undefined ? undefined : and(
     send === campaignSends ? campaignSendMayUseIndirectErasure(db) : isOwnerlessSend(send),

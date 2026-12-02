@@ -604,6 +604,7 @@ try {
   server = await bootServer({
     port,
     healthUrl: `http://localhost:${String(port)}${API_PATHS.health}`,
+    timeoutMs: 60_000,
     env: {
       DATABASE_URL: verifyDatabaseUrl,
       APP_BASE_URL: `http://localhost:${String(port)}`,

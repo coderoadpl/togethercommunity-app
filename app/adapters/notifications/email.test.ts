@@ -46,7 +46,7 @@ const captureEmail = () => {
     },
     claimBatch: async () => ok([]),
     markSent: async () => ok(undefined),
-    markFailed: async () => ok(undefined),
+    markFailed: async () => ok({ redacted: false }),
   };
   return { sent, port };
 };

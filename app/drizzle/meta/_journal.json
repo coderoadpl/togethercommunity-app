@@ -1279,22 +1279,29 @@
     {
       "idx": 182,
       "version": "7",
-      "when": 1796059284495,
-      "tag": "0182_shop_courses_write_scope",
+      "when": 1796058344495,
+      "tag": "0182_organization_stripe_endpoints",
       "breakpoints": true
     },
     {
       "idx": 183,
       "version": "7",
-      "when": 1796060284495,
-      "tag": "0183_change_proposal_structure_targets",
+      "when": 1796059284495,
+      "tag": "0183_shop_courses_write_scope",
       "breakpoints": true
     },
     {
       "idx": 184,
       "version": "7",
+      "when": 1796060284495,
+      "tag": "0184_change_proposal_structure_targets",
+      "breakpoints": true
+    },
+    {
+      "idx": 185,
+      "version": "7",
       "when": 1796061284495,
-      "tag": "0184_shop_coupons_scopes",
+      "tag": "0185_shop_coupons_scopes",
       "breakpoints": true
     }
   ]

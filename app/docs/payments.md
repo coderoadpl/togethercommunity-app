@@ -1369,14 +1369,19 @@ recorded** (`GET /api/orders/rejected-payments`, capability `order:reconcile`);
 the CLI reads the same list with `together orders rejected-payments [--limit
 <n>]`, and `--json` prints one envelope.
 
-Each recorded refusal also logs one error line with a stable marker that
-operators can search for or attach a log-drain alert to:
+Each refusal that is to be recorded first logs one error line with a stable
+marker that operators can search for or attach a log-drain alert to:
 `[payment-webhook-rejected] tenant=<id> event=<id> type=<type> reason=<code>`.
-A failed record or resolve write logs
-`[payment-webhook-rejected] record failed ...` or `... resolve failed ...`. After
-the row is written, an outbox that refuses the staff e-mail logs
-`... staff e-mail not queued ...` and any other failure while preparing it logs
-`... notify failed ...`; the next delivery of the event queues it again.
+After the row is written, an outbox that refuses the staff e-mail logs
+`... staff e-mail not queued ...`; the next delivery of the event queues it
+again. The row, its resolution, the staff e-mail and the test receipt are
+written in one transaction. When one of these writes throws, none of them is
+kept and both webhook endpoints log
+`[stripe-webhook] could not record outcome tenant=<id> event=<id>` without the
+error. A refusal still makes Stripe retry, and the retry records the row again.
+After an acceptance Stripe does not retry, so a failed resolution is not
+written again; the list above leaves out rows whose checkout session has a
+live order.
 
 Rollback: the e-mail is rendered when it is queued and stored as an
 `m2m-transactional` outbox message with source app `payment-event-rejections`
@@ -1395,7 +1400,7 @@ A tenant owner can configure an independent Stripe sandbox in Studio → Integra
 
 An installation whose live card already holds an `rk_test_` key predates the two slots. The live card now refuses it, the checkout page reports the tenant as not configured, and Studio marks the live card as holding a sandbox key. The live webhook endpoint also now discards every delivery from that sandbox account (a signed `livemode:false` event on the live slot), so renewals stop renewing and cancellations stop revoking until the key is moved. Paste that key into the **Test mode** card, then remove it from the live card and save an `rk_live_` key there. Orders already recorded through the sandbox key stay `mode=live`; the payment-mode filter will not separate them.
 
-Configuration registers a separate webhook endpoint at `/api/webhooks/stripe/<tenantId>?mode=test`. The restricted key, webhook signing secret and webhook endpoint ID are written atomically for each Stripe slot. The card shows whether its signing secret is configured and when a signature-verified test event was last accepted by an endpoint allowed to apply it. Removing test mode unregisters that endpoint and removes the sandbox credentials and status. Live credentials and existing purchases remain intact.
+Configuration registers a separate webhook endpoint at `/api/webhooks/stripe/<tenantId>?mode=test`. The restricted key, webhook signing secret and webhook endpoint ID are written atomically for each Stripe slot. The card shows whether its signing secret is configured and the time of the last recorded receipt of a signature-verified test event accepted by an endpoint allowed to apply it. A receipt that fails to write is only logged, and the card keeps the earlier time. Removing test mode unregisters that endpoint and removes the sandbox credentials and status. Live credentials and existing purchases remain intact.
 
 Sign in as an owner or admin on the tenant's own domain, open a public product checkout, and enable **Stripe test mode**. The switch starts off, appears only once the sandbox key is saved, and is hidden from members and anonymous visitors. The server binds an encrypted, one-hour flag to the staff account and tenant and checks staff membership again when checkout starts. The flag is cleared after checkout creation. Impersonation cannot enable test checkout, and a `mode` field in the checkout body cannot select test mode.
 

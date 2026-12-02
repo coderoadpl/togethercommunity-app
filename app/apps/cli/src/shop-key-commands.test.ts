@@ -1766,6 +1766,16 @@ describe('shop course proposal CLI', () => {
     expect(calls).toEqual([]);
   });
 
+  it('tells the key that a description names a live course, never a reference to an earlier item of its group', async () => {
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await runPlain('shop', 'courses', 'describe', '--help');
+    const help = output.mock.calls.map((call) => String(call[0])).join('').replace(/\s+/gu, ' ');
+    output.mockRestore();
+    expect(help).toContain('--group <id> propose-mode key: add the proposal to this change proposal group; the course id is the id of a live course, never a reference to what an earlier item of the group creates');
+    expect(help).not.toContain('$proposal:');
+    expect(calls).toEqual([]);
+  });
+
   it('describes an archive and a restore with the member list rule and a public page only when the course has one', async () => {
     const helpOf = async (action: string): Promise<string> => {
       const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);

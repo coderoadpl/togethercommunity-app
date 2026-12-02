@@ -323,7 +323,7 @@ export const ProposedCourseDescription = ({ review, labelComponent = null, pendi
         changed
         data-testid="proposal-course-description-text"
         columns={[
-          { label: t.columnNow, value: <DescriptionText lines={review.before} /> },
+          { label: t.columnAtSubmission, value: <DescriptionText lines={review.before} /> },
           { label: t.columnAfter, value: <DescriptionText lines={review.after} /> },
         ]}
       />

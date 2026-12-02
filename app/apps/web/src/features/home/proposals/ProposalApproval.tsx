@@ -233,16 +233,6 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
     const review = senderReviewOf(proposal);
     return review === null ? fallback : { text: <SenderApprovalText review={review} />, names: SHIPX_SENDER_EFFECT_FIELDS };
   }
-  if (changeProposalChangesCourseReach(proposal)) {
-    const sentences = courseReachSentencesOf(proposal);
-    return sentences === null
-      ? fallback
-      : {
-        text: <CourseReachApprovalLead course={targetName(proposalTarget(proposal))} />,
-        list: <CourseReachSentenceList sentences={sentences} testIdPrefix={COURSE_REACH_APPROVAL_LIST} />,
-        names: COURSE_REACH_REVIEWED_FIELDS,
-      };
-  }
   if (changeProposalSetsCourseDescription({ operation: proposal.operation, input: proposal.input })) {
     const description = courseDescriptionReviewOf(proposal);
     return description === null
@@ -252,6 +242,16 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
         list: <ProposedCourseDescription review={description} pending testIdPrefix={COURSE_REACH_APPROVAL_LIST} />,
         names: 'every-row',
         closing: false,
+      };
+  }
+  if (changeProposalChangesCourseReach(proposal)) {
+    const sentences = courseReachSentencesOf(proposal);
+    return sentences === null
+      ? fallback
+      : {
+        text: <CourseReachApprovalLead course={targetName(proposalTarget(proposal))} />,
+        list: <CourseReachSentenceList sentences={sentences} testIdPrefix={COURSE_REACH_APPROVAL_LIST} />,
+        names: COURSE_REACH_REVIEWED_FIELDS,
       };
   }
   if (operation === 'course.create' || operation === 'course.update') {
@@ -587,7 +587,7 @@ export const ApprovalSummary = ({ proposal }: { proposal: ApprovalFacts }) => {
   const sentence = useApprovalSentence(proposal, rows);
   const closing = sentence.closing === false ? null : closingSentence(t, rows, sentence.names);
   const namesTarget = isCourseRename(proposal) || proposal.operation === 'coupon.archive' || proposal.operation === 'lesson.update-content'
-    || changeProposalSetsLessonFlag(proposal)
+    || changeProposalSetsLessonFlag(proposal) || changeProposalSetsCourseDescription(proposal)
     || (proposal.operation === 'coupon.create' && couponSentencesOf(proposal) === null);
   return (
     <>

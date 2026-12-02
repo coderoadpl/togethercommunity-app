@@ -614,11 +614,14 @@ export const changeProposalCouponLines = (
 
 const RENAME_UNREADABLE_LINE = 'this item could not be read as a lesson or module rename; its stored changes follow as they are';
 
-export const changeProposalRenameTargetText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'targetLabel'>): string | null => {
+const showsStoredTextVisibly = (item: Pick<ChangeProposalOwnerView, 'operation' | 'input'>): boolean =>
+  namesStoredStructure(item.operation) || changeProposalSetsCourseDescription(item);
+
+export const changeProposalRenameTargetText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'input' | 'target' | 'targetLabel'>): string | null => {
   const { id } = proposal.target;
-  if (!namesStoredStructure(proposal.operation) || id === null) return null;
+  if (!showsStoredTextVisibly(proposal) || id === null) return null;
   const label = proposal.targetLabel === null ? 'no longer exists' : quoted(visibleUntrustedText(proposal.targetLabel));
-  return `${terminalSafeText(visibleUntrustedText(proposal.target.kind))} ${label}, id ${changeProposalIdText(proposal.operation, id)}`;
+  return `${terminalSafeText(visibleUntrustedText(proposal.target.kind))} ${label}, id ${terminalSafeText(visibleUntrustedText(id))}`;
 };
 
 type JsonValue = Extract<ChangeProposalEffect[string], { before: unknown }>['before'];
@@ -631,8 +634,8 @@ const visibleStoredValue = (value: JsonValue): JsonValue => {
     : Object.fromEntries(Object.entries(value).map(([field, entry]) => [visibleUntrustedText(field), visibleStoredValue(entry)]));
 };
 
-export const changeProposalLiteralEffectLines = (effect: ChangeProposalEffect, operation: string): string[] => {
-  const visible = namesStoredStructure(operation);
+export const changeProposalLiteralEffectLines = (effect: ChangeProposalEffect, item: Pick<ChangeProposalOwnerView, 'operation' | 'input'>): string[] => {
+  const visible = showsStoredTextVisibly(item);
   const shown = (value: JsonValue): string => terminalSafeText(JSON.stringify(visible ? visibleStoredValue(value) : value));
   return Object.entries(effect).map(([field, change]) => {
     const name = terminalSafeText(visible ? visibleUntrustedText(field) : field);
@@ -795,8 +798,8 @@ export const courseDescriptionSentenceText = (sentence: CourseDescriptionSentenc
       return "The course is not public and not archived, so it has no public page: staff and members whose access includes one of its modules or lessons will see this change on their course list and the course's page.";
     case 'description-readers-archived':
       return sentence.publiclyVisible
-        ? "The course is archived, so until it is restored only staff will see this change, in the panel. Once it is restored, members whose access includes one of its modules or lessons will see it on their course list and the course's page and, while the course is public, anyone on the internet will see it on its public page and the public course list."
-        : "The course is archived, so until it is restored only staff will see this change, in the panel. Once it is restored, staff and members whose access includes one of its modules or lessons will see it on their course list and the course's page; the course is not public, so it has no public page.";
+        ? "The course is archived, so until it is restored only staff can read this change. Once it is restored, members whose access includes one of its modules or lessons will see it on their course list and the course's page and, while the course is public, anyone on the internet will see it on its public page and the public course list."
+        : "The course is archived, so until it is restored only staff can read this change. Once it is restored, staff and members whose access includes one of its modules or lessons will see it on their course list and the course's page. The course is not public, so restoring it does not publish the description; if the course is public when it is restored, anyone on the internet can read the description on its public page and the public course list.";
     case 'description-stale-check':
       return "If, when you approve, the course's description, or whether the course is public or archived, differs, nothing is applied.";
     case 'no-grants-change':
@@ -821,7 +824,7 @@ export const changeProposalCourseDescriptionLines = (
     lines: [
       proposal.status === 'pending' ? 'once you approve:' : 'what the review stated:',
       ...review.sentences.map((sentence) => `  ${courseDescriptionSentenceText(sentence)}`),
-      ...descriptionTextLines('  description now:', review.before),
+      ...descriptionTextLines('  description at submission:', review.before),
       ...descriptionTextLines(proposal.status === 'pending' ? '  description after approval:' : '  description proposed:', review.after),
       ...pointer,
     ],

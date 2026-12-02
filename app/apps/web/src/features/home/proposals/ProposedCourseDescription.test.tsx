@@ -17,7 +17,7 @@ import { languagePreference } from '../../../theme-mode.js';
 import { courseReachMessageText } from './course-reach-message.js';
 import { ApprovalSummary } from './ProposalApproval.js';
 import { GroupItems } from './ProposalCards.js';
-import { GroupCourseSentences, ProposalFieldRows } from './ProposalChanges.js';
+import { GroupCourseSentences, ProposalFieldRows, TargetLine } from './ProposalChanges.js';
 import { groupReferences } from './proposal-display.js';
 
 type Words = Messages['changeProposals'];
@@ -79,6 +79,15 @@ describe('the course description review on the card', () => {
     expect(review.textContent).not.toMatch(/[\r\u2066\u2028\u202e]/u);
   });
 
+  it.each(LANGUAGES)('labels the stored text as the text at submission and the target line names the course and its id (%s)', (language, t) => {
+    languagePreference.save(language);
+    renderWithProviders(<LanguageProvider><TargetLine proposal={courseDescriptionProposal} inline /><ProposalFieldRows proposal={courseDescriptionProposal} pendingProposalId={courseDescriptionProposal.id} labelComponent="h3" /></LanguageProvider>);
+    const text = normalized(screen.getByTestId('proposal-course-description-text').textContent);
+    expect(text).toContain(normalized(t.columnAtSubmission));
+    expect(text).not.toContain(normalized(t.columnNow));
+    expect(normalized(screen.getByTestId('proposal-target-id').textContent)).toBe(normalized(t.targetId({ id: 'course-studio-sketching' })));
+  });
+
   it.each(LANGUAGES)('lists the stored fields literally when the change cannot be read (%s)', (language, t) => {
     languagePreference.save(language);
     const opened = { ...courseDescriptionProposal.effect, publiclyVisible: { before: false, after: true } };
@@ -97,6 +106,25 @@ describe('the course description confirmation', () => {
     expect(sentencesIn(summary, 'proposal-approve-course-reach')).toEqual(expected(t, SET_PUBLIC));
     expect(columnTexts(summary)).toEqual(['Draw people from life.', 'Draw people from life.\nBring a pencil & a <b>sketchbook</b>.']);
     expect(normalized(summary.textContent)).not.toContain(normalized(t.approveNothingElse));
+  });
+
+  it('names the course id on the confirmation target line', () => {
+    renderWithProviders(<LanguageProvider><ApprovalSummary proposal={courseDescriptionProposal} /></LanguageProvider>);
+    expect(normalized(screen.getByTestId('proposal-target-id').textContent)).toBe(normalized(en.changeProposals.targetId({ id: 'course-studio-sketching' })));
+  });
+
+  it('shows a stored row that sets the description beside a reach field as unreadable, with its stored fields and no reach sentence', () => {
+    const mixed: ChangeProposalOwnerView = {
+      ...courseDescriptionProposal,
+      input: { id: 'course-studio-sketching', description: 'Weekly studio sessions.', salesUrl: 'https://example.test/sale' },
+      effect: { ...courseDescriptionProposal.effect, salesUrl: { before: null, after: 'https://example.test/sale' } },
+    };
+    renderWithProviders(<LanguageProvider><ApprovalSummary proposal={mixed} /></LanguageProvider>);
+    const summary = screen.getByTestId('proposal-approve-summary');
+    expect(normalized(within(summary).getByTestId('proposal-structure-unreadable').textContent)).toBe(normalized(en.changeProposals.courseDescriptionUnreadable));
+    expect(summary.textContent).toContain('https://example.test/sale');
+    expect(within(summary).queryByTestId(/^proposal-approve-course-reach-/u)).toBeNull();
+    expect(normalized(summary.textContent)).not.toContain(normalized(en.changeProposals.approveCourseReach({ course: 'Sketching from life' })));
   });
 
   it('lists the stored fields and confirms no sentence when the change cannot be read', () => {

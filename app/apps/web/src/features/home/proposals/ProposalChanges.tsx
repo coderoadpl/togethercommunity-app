@@ -95,10 +95,13 @@ const couponNamedByCode = (proposal: TargetLineFacts): boolean =>
 const namesLessonById = (proposal: Pick<ChangeProposalOwnerView, 'operation'>): boolean =>
   proposal.operation === 'lesson.update-content' || changeProposalSetsLessonFlag(proposal);
 
+const namesTargetById = (proposal: TargetLineFacts): boolean =>
+  isCourseRename(proposal) || namesLessonById(proposal) || couponNamedByCode(proposal) || changeProposalSetsCourseDescription(proposal);
+
 const TargetId = ({ proposal }: { proposal: TargetLineFacts }) => {
   const t = useTranslations().changeProposals;
   const { id } = proposal.target;
-  if ((!isCourseRename(proposal) && !namesLessonById(proposal) && !couponNamedByCode(proposal)) || id === null) return null;
+  if (!namesTargetById(proposal) || id === null) return null;
   return (
     <FinePrint component="span" data-testid="proposal-target-id">
       <Isolated sentence={(slot) => t.targetId({ id: slot })} value={visibleUntrustedText(id)} />

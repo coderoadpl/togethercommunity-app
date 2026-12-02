@@ -4407,16 +4407,16 @@ const changeProposalReview = (
 const changeProposalChangeLines = (proposal: ReviewedProposal & Pick<ChangeProposalOwnerView, 'groupId'>): string[] => {
   const alone = proposal.groupId === null ? null : { shownAloneFromGroup: proposal.groupId };
   const review = changeProposalReview(proposal, alone, alone);
-  if (review === null) return ['effect:', ...changeProposalLiteralEffectLines(proposal.effect, proposal.operation)];
-  const rest = changeProposalLiteralEffectLines(review.rest, proposal.operation);
+  if (review === null) return ['effect:', ...changeProposalLiteralEffectLines(proposal.effect, proposal)];
+  const rest = changeProposalLiteralEffectLines(review.rest, proposal);
   return [...review.lines, ...(rest.length === 0 ? [] : ['effect:', ...rest])];
 };
 
 const changeProposalItemChangeLines = (item: ReviewedProposal, followUp: CourseGroupFollowUp, structure: CourseStructureContext): string[] => {
   const review = changeProposalReview(item, followUp, structure);
   return review === null
-    ? changeProposalLiteralEffectLines(item.effect, item.operation)
-    : [...review.lines.map((line) => `  ${line}`), ...changeProposalLiteralEffectLines(review.rest, item.operation)];
+    ? changeProposalLiteralEffectLines(item.effect, item)
+    : [...review.lines.map((line) => `  ${line}`), ...changeProposalLiteralEffectLines(review.rest, item)];
 };
 
 const changeProposalGroupLabel = (proposal: Pick<ChangeProposalOwnerView, 'groupId' | 'groupTitle' | 'groupPosition'>): string =>
@@ -4475,7 +4475,7 @@ const changeProposalAccessLabelLines = (
   return ['names:', ...courses, ...lines('module', labels.modules), ...lines('lesson', labels.lessons)];
 };
 
-const changeProposalTargetText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'targetLabel' | 'effect'>): string =>
+const changeProposalTargetText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'input' | 'target' | 'targetLabel' | 'effect'>): string =>
   changeProposalRenameTargetText(proposal)
   ?? changeProposalCouponTargetText(proposal)
   ?? `${terminalSafeText(proposal.target.kind)}${proposal.target.id === null ? ' (new)' : ` ${terminalSafeText(proposal.target.id)}`}`;

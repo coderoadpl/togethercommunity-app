@@ -4297,6 +4297,59 @@ describe('owner review of a lesson duration and free preview lesson change', () 
   });
 });
 
+describe('owner review of a course description change', () => {
+  const describing = groupItem(7, {
+    groupId: null, groupTitle: null, groupPosition: null,
+    operation: 'course.update', target: { kind: 'course', id: 'course-acme' }, targetLabel: 'Akademia\u202e',
+    input: { id: 'course-acme', description: 'Studio pottery' },
+    effect: {
+      description: { before: 'Akademia\u202e', after: 'Studio pottery' },
+      publiclyVisible: { before: true, after: true },
+      archived: { before: false, after: false },
+    },
+  });
+  const unreadable = { ...describing, effect: { description: { before: 'Akademia\u202e', after: 'Studio\u2066 [U+202E]' } } };
+  const printed = async (...args: string[]): Promise<string[]> => {
+    logSpy.mockClear();
+    await run(...args);
+    return String(logSpy.mock.calls[0]?.[0]).split('\n');
+  };
+
+  it('marks the list row of a description change it cannot read and passes the stored row through --json', async () => {
+    h.listChangeProposals.mockReset().mockResolvedValue(ok({ proposals: [unreadable, describing], nextCursor: null }));
+    expect(await printed('proposals', 'list')).toEqual([
+      '1998-08-01T00:00:00.000Z\tpending\tcourse.update (cannot be read by this version)\tcourse:course-acme\tCatalogue agent\t-\t(proposal-7)',
+      '1998-08-01T00:00:00.000Z\tpending\tcourse.update\tcourse:course-acme\tCatalogue agent\t-\t(proposal-7)',
+    ]);
+    logSpy.mockClear();
+    await run('--json', 'proposals', 'list');
+    expect(soleJson()).toEqual({ ok: true, data: { proposals: [unreadable, describing], nextCursor: null } });
+  });
+
+  it('names the course and its id and prints the stored texts of an unreadable item with hidden characters as visible labels, alone and in a group', async () => {
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: unreadable }));
+    const shown = await printed('proposals', 'show', 'proposal-7');
+    expect(shown[1]).toBe('target: course "Akademia[U+202E]", id course-acme');
+    expect(shown).toContain('this item could not be read as a course description change; its stored changes follow as they are');
+    expect(shown).toContain('  description: "Akademia[U+202E]" -> "Studio[U+2066] [U+005B]U+202E]"');
+    expect(shown.join('\n')).not.toMatch(/[\u202e\u2066]/u);
+    const item = groupItem(7, { ...unreadable, groupId: 'group-1', groupTitle: 'Spring launch', groupPosition: 7 });
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [item]) }));
+    const group = await printed('proposals', 'group', 'show', 'group-1');
+    expect(group).toContain('item 7: course.update [pending] course "Akademia[U+202E]", id course-acme (proposal-7)');
+    expect(group.filter((line) => line.trim().startsWith('description:'))).toEqual(['  description: "Akademia[U+202E]" -> "Studio[U+2066] [U+005B]U+202E]"']);
+    expect(group.join('\n')).not.toMatch(/[\u202e\u2066]/u);
+  });
+
+  it('labels the stored text as the text at submission in the review of a readable item', async () => {
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: describing }));
+    const shown = await printed('proposals', 'show', 'proposal-7');
+    expect(shown[1]).toBe('target: course "Akademia[U+202E]", id course-acme');
+    expect(shown).toContain('  description at submission:');
+    expect(shown.join('\n')).not.toContain('description now:');
+  });
+});
+
 const backfillArgs = ['operator', 'erasure', 'backfill-erased-addresses'];
 const backfillSummary = { mode: 'dry-run' as const, tenants: 0, unverifiedTenantIds: [], addressKeys: 0,
   suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, receiptsDeferred: 0, written: 0 };

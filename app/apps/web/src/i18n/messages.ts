@@ -766,6 +766,7 @@ export interface Messages {
     groupChanged: string;
     groupChangedWhileReviewing: string;
     columnNow: string;
+    columnAtSubmission: string;
     columnAfter: string;
     columnRemoved: string;
     newRecordCaption: string;

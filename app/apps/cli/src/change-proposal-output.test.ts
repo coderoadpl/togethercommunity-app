@@ -14,6 +14,7 @@ import {
   changeProposalIdText,
   changeProposalLessonContentLines,
   changeProposalLessonFlagsLines,
+  changeProposalLiteralEffectLines,
   changeProposalRenameTargetText,
   changeProposalSenderLines,
   courseReachSentenceText,
@@ -747,7 +748,7 @@ describe('changeProposalCourseDescriptionLines', () => {
         "  The course's description is replaced by the text below, shown as plain text.",
         "  The course is public and not archived, so anyone on the internet will see this change on its public page and the public course list; members whose access includes one of its modules or lessons will see it on their course list and the course's page, and staff will see it too.",
         ...tail,
-        '  description now:',
+        '  description at submission:',
         '     | Old text',
         '  description after approval:',
         '     | Wheel basics',
@@ -764,7 +765,7 @@ describe('changeProposalCourseDescriptionLines', () => {
       "  The course's description is removed.",
       expect.stringMatching(/^ {2}The course is public and not archived/u),
       ...tail,
-      '  description now:',
+      '  description at submission:',
       '     | Old text',
       '  description after approval:',
       '     (empty)',
@@ -776,9 +777,12 @@ describe('changeProposalCourseDescriptionLines', () => {
     expect(changeProposalCourseDescriptionLines(kept(false, false))?.lines[2])
       .toBe("  The course is not public and not archived, so it has no public page: staff and members whose access includes one of its modules or lessons will see this change on their course list and the course's page.");
     expect(changeProposalCourseDescriptionLines(kept(true, true))?.lines[2])
-      .toMatch(/^ {2}The course is archived, so until it is restored only staff will see this change, in the panel\. .* while the course is public, anyone on the internet will see it on its public page and the public course list\.$/u);
+      .toMatch(/^ {2}The course is archived, so until it is restored only staff can read this change\. .* while the course is public, anyone on the internet will see it on its public page and the public course list\.$/u);
     expect(changeProposalCourseDescriptionLines(kept(false, true))?.lines[2])
-      .toMatch(/; the course is not public, so it has no public page\.$/u);
+      .toMatch(/^ {2}The course is archived, so until it is restored only staff can read this change\. .*\. The course is not public, so restoring it does not publish the description; if the course is public when it is restored, anyone on the internet can read the description on its public page and the public course list\.$/u);
+    for (const archived of [kept(true, true), kept(false, true)]) {
+      expect(changeProposalCourseDescriptionLines(archived)?.lines[2]).not.toContain('panel');
+    }
   });
 
   it('labels line-control and bidi characters of the current text and escapes a backslash of the proposed one', () => {
@@ -813,6 +817,19 @@ describe('changeProposalCourseDescriptionLines', () => {
       rest: unreadable.effect,
     });
     expect(changeProposalCourseDescriptionLines({ ...describing, input: { id: 'course-acme', name: 'Clay' } })).toBeNull();
+  });
+
+  it('prints the stored fields of an item it cannot read with hidden characters labelled, as the panel does', () => {
+    const unreadable = { ...describing, effect: { description: { before: 'Akademia\u202e', after: 'Studio\u2066 [U+202E]' } } };
+    expect(changeProposalLiteralEffectLines(unreadable.effect, unreadable)).toEqual(['  description: "Akademia[U+202E]" -> "Studio[U+2066] [U+005B]U+202E]"']);
+    expect(changeProposalLiteralEffectLines(unreadable.effect, { ...unreadable, input: { id: 'course-acme', name: 'Clay' } }))
+      .toEqual(['  description: "Akademia\\u202e" -> "Studio\\u2066 [U+202E]"']);
+  });
+
+  it('names the course and its id in the target line, with a hidden character of the id labelled', () => {
+    expect(changeProposalRenameTargetText({ ...describing, targetLabel: 'Clay\u202e' })).toBe('course "Clay[U+202E]", id course-acme');
+    expect(changeProposalRenameTargetText({ ...describing, target: { kind: 'course', id: 'course\u2066' }, targetLabel: null })).toBe('course no longer exists, id course[U+2066]');
+    expect(changeProposalRenameTargetText({ ...describing, input: { id: 'course-acme', name: 'Clay' }, targetLabel: 'Clay' })).toBeNull();
   });
 });
 

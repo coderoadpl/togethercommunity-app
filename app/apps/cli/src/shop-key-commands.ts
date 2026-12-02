@@ -800,6 +800,8 @@ export const registerShopKeyCommands = (
     .option('--group <id>', 'propose-mode key: add the proposal to this change proposal group; an id argument or field may then name what an earlier item creates as \'$proposal:<proposal id>\'');
   const liveLessonProposableKeyed = (command: Command): Command => keyed(command)
     .option('--group <id>', 'propose-mode key: add the proposal to this change proposal group; the lesson id is the id of a live lesson, never a reference to what an earlier item of the group creates');
+  const liveCourseProposableKeyed = (command: Command): Command => keyed(command)
+    .option('--group <id>', 'propose-mode key: add the proposal to this change proposal group; the course id is the id of a live course, never a reference to what an earlier item of the group creates');
   const withProductFields = (command: Command): Command => command
     .option('--visibility <visibility>', 'listed or unlisted')
     .option('--sales-channel <channel>', 'any or sales_links_only (sold only as part of a sales link)')
@@ -1161,7 +1163,7 @@ export const registerShopKeyCommands = (
       }, 'Invalid course update');
       return input.ok ? client.proposeCourseUpdate(id, input.value, undefined, proposal) : input;
     }, proposedLines));
-  proposableKeyed(courses.command('describe <id>').description(`Propose a new description for a course of the key's workspace, archived ones included, as plain text of at most 5,000 characters, or its removal; line breaks are kept and tabs, carriage returns and other characters the review cannot show as written are refused; the description must be sent on its own, without a new name, visibility or sales address (${courseReachNote}; ${courseWriteNote})`)
+  liveCourseProposableKeyed(courses.command('describe <id>').description(`Propose a new description for a course of the key's workspace, archived ones included, as plain text of at most 5,000 characters, or its removal; line breaks are kept and tabs, carriage returns and other characters the review cannot show as written are refused; the description must be sent on its own, without a new name, visibility or sales address (${courseReachNote}; ${courseWriteNote})`)
     .option('--description-file <path>', 'file with the new description, read as written, or - for stdin')
     .option('--clear', 'remove the description'))
     .action(run(z.tuple([shopCourseContracts.getCourse.input.shape.id, keyOnlySchema.extend({

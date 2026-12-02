@@ -2201,17 +2201,40 @@ to refund the payment in the Stripe Dashboard.
   (`on_hand - reserved`); when fewer are free than it must take back, it is
   refused with `conflict` naming the products, and staff adjust the stock
   first.
-- **Full refund in Stripe Dashboard**: when Stripe confirms a full refund,
-  the platform removes an order still waiting to be packed and returns its
-  committed stock once. It keeps existing shipments, bought labels and staff
-  refund choices; an unsuccessful partial staff refund that changed neither
-  packing nor stock, or a cancelled label, does not block the change. If the
-  carrier is still creating a shipment, Stripe is asked to retry. An expired
-  attempt that never called the carrier does not block removal. Cancelled
-  orders, partial refunds and refunds without proof of full coverage do not
-  change fulfilment. Test-mode refunds never change live stock. Stock returns
-  record the payment event instead of a staff user. **Ship anyway** takes
-  those units back out, and another event for the same refund does not undo it.
+- **Full refund made outside Together**: when the signed `charge.refunded`
+  event shows full coverage, the platform takes an eligible order off the
+  packing list. Before opening the fulfilment transaction it lists all refund
+  pages for the charge on the Stripe account that sent the event. Committed
+  stock returns only if every refund succeeded, refund IDs are unique, and the
+  total matches the refunded amount of the full charge. Stripe webhooks do not
+  need to include an expanded refund list. An API error or an incomplete list
+  leaves success unconfirmed.
+  Units already handed over never return automatically. When a pickup is
+  recorded, each returnable stock commitment must match its product line.
+  Untracked lines have no stock to return, and digital lines have no pickup
+  quantities. If a commitment cannot be matched, the order stays on the
+  packing list and no stock is returned. If refund success is unconfirmed, the
+  order is taken off the list but no stock is returned. Both outcomes send
+  staff a review email. When a label was bought or a shipment already exists,
+  the order stays on the list, no stock is returned, and the email tells staff
+  not to pack before reviewing the order. Later events do not restock an order
+  already taken off the list.
+  A refund that later fails does not restore the order's payment status or add
+  it back to the list. Studio does not show **Ship anyway** for an external
+  refund alone; after checking Stripe, staff can use `order ship-anyway` or
+  `POST /api/orders/:orderId/packing-list`. This takes back only the units the
+  platform automatically returned.
+  Existing shipments, bought labels and recorded staff packing decisions are
+  preserved. A partial staff refund with no packing choice and a cancelled
+  label do not block removal. For older requests without a recorded choice
+  flag, a failed amount smaller than the original total does not block
+  removal unless staff already changed stock or packing. If the carrier is
+  still creating a shipment, Stripe is asked to retry. An expired attempt
+  that never called the carrier does not block removal. Cancelled orders,
+  partial external refunds and events without proof of full coverage do not
+  change fulfilment. Test-mode refunds never consult or change live stock.
+  Stock returns use the `staff_refund` ledger reason so a rolled-back version
+  can still take them back, with `providerEventId` identifying external refund returns.
 - **Access and subscriptions**: the existing `charge.refunded` handler marks a
   fully refunded order `refunded` and revokes the grants of its products unless
   another purchase keeps them; a partial refund changes no grant. When the

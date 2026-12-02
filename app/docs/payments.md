@@ -1153,16 +1153,26 @@ waits as `blocked_permission`, staff get an alert e-mail and the dispatcher
 retries hourly for 72 hours, as for the sold-out refund; staff refund alerts
 have wording of their own and are stored pre-rendered like the buyer notice. Stripe
 refund metadata carries `tenantId`, `orderId`, `reason: staff` and
-`refundJobId`; never personal data or the staff note. A refund made in the
-Stripe Dashboard still reaches the platform through `charge.refunded`, counts
-against the refundable remainder and makes waiting staff refunds of that order
-due at once. The buyer's refund notice and the staff refund alerts are stored
-pre-rendered as `m2m-transactional` messages with source `staff-refunds` (see
+`refundJobId`; never personal data or the staff note. A refund made outside
+Together, including in the Stripe Dashboard, still reaches the platform through
+`charge.refunded`, counts against the refundable remainder and makes waiting
+staff refunds of that order due at once. The signed charge's refunded amount
+proves coverage, not success. Before the fulfilment transaction, the adapter
+uses the webhook's Stripe credentials and account to list refunds filtered by
+charge. Automatic stock return needs the complete API list with unique refund
+IDs, all succeeded and totaling the full refunded amount reported by the
+charge. A complete legacy snapshot may corroborate the API, but it never
+replaces it. A conflict with that snapshot, an incomplete list, a request
+error, or an unconfirmed refund leaves stock committed and triggers staff
+review for eligible orders. The dispatcher
+reconciles platform jobs, not external refunds with no job. The buyer's refund
+notice and the staff refund alerts are stored pre-rendered as
+`m2m-transactional` messages with source `staff-refunds` (see
 [the shop guide](shop.md#staff-refunds)). Refund failure messages lose Stripe
-API keys and webhook secrets before they are stored or e-mailed. The refund list is read page by page
-(`starting_after`, 100 refunds a page, at most 10 pages); the refund dispatcher
-gives the read a deadline, and a page that could not end before it is not
-started. Sold-out and staff refund jobs both need the whole list; a list cut
+API keys and webhook secrets before they are stored or e-mailed. Refund lists
+are read page by page (`starting_after`, 100 refunds a page, at most 10 pages);
+the refund dispatcher gives the read a deadline and does not start a page
+that could not finish before it. Sold-out and staff refund jobs both need the whole list; a list cut
 short is retried like any list that could not be read (see
 [the shop guide](shop.md#automatic-refund-of-a-cancelled-order)).
 

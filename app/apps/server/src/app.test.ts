@@ -154,6 +154,22 @@ import {
   InMemoryUnsubscribeTokenRepository,
 } from '#core/server/testing/marketing-fakes.js';
 import { withWorkspaceOnlyResolver, workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
+import type { AppError, PublicDmMessage, Result } from '#core/domain/index.js';
+import type * as coreServer from '#core/server/index.js';
+
+const dmSend = vi.hoisted(() => {
+  const state: { answer: Result<PublicDmMessage, AppError> | null } = { answer: null };
+  return state;
+});
+
+vi.mock('#core/server/index.js', async (importOriginal) => {
+  const original = await importOriginal<typeof coreServer>();
+  return {
+    ...original,
+    sendDmMessage: async (...args: Parameters<typeof original.sendDmMessage>) =>
+      dmSend.answer ?? original.sendDmMessage(...args),
+  };
+});
 
 const parseCsp = (response: Response): Map<string, Set<string>> => {
   const directives = new Map<string, Set<string>>();
@@ -6220,6 +6236,29 @@ describe('new route authorization', () => {
     expect(text).not.toContain('email_outbox');
     expect(text).not.toContain('enqueue');
     expect(errors).toEqual([`[support-message] tenant=${acme.id} error=internal:Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)`]);
+  });
+
+  it('answers a direct message send that fails on the server with the generic internal error and logs the cause with the workspace', async () => {
+    const errors: string[] = [];
+    dmSend.answer = err(internal('Could not store the message: Failed query: insert into "dm_messages" ("id") values ($1)\nparams: member@example.org'));
+    try {
+      const response = await scopedApp('member', {
+        overrides: { logger: { error: (message) => errors.push(message), warn: () => undefined } },
+      }).request(API_PATHS.messagesSend, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ conversationId: 'conversation-1', body: 'Hello' }),
+      });
+
+      expect(response.status).toBe(500);
+      const text = await response.text();
+      expect(JSON.parse(text)).toMatchObject({ ok: false, error: { code: 'internal', message: 'Internal error' } });
+      expect(text).not.toContain('dm_messages');
+      expect(text).not.toContain('member@example.org');
+      expect(errors).toEqual([`[dm-message] tenant=${acme.id} error=internal:Could not store the message: Failed query: insert into "dm_messages" ("id") values ($1)`]);
+    } finally {
+      dmSend.answer = null;
+    }
   });
 
   it('denies members and permits staff on order reconciliation', async () => {

@@ -1,10 +1,10 @@
 import { PURCHASE_SMOKE_ROUTES, purchaseSmokeContracts } from '#core/contract/index.js';
 import type { PurchaseSmokeStart } from '#core/domain/index.js';
-import type { EmailSendPersonContext, Language, OrderChangeFeed } from '#core/domain/index.js';
+import type { EmailSendPersonContext, Language, OrderChangeFeed, StripeMode } from '#core/domain/index.js';
 import { metaCapiStateSchema, metaCapiEventsOutputSchema, metaCapiConsentsOutputSchema, type MetaCapiDecisionInput } from '#core/contract/index.js';
 import { tenantTeamOutputSchema, tenantTeamMutationOutputSchema, tenantTeamInvitationOutputSchema } from '#core/contract/index.js';
 import { SALES_LINK_VARIANT_PARAM, type AddTenantAdminInput, type RemoveTenantAdminInput } from '#core/domain/index.js';
-import type { StripeProbePermissionsInput } from '#core/domain/index.js';
+import { organizationStripeErrorDetailsSchema, type StripeProbePermissionsInput } from '#core/domain/index.js';
 import { consumerSalesSummarySchema } from '#core/contract/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { telemetryStoreOutputSchema } from '#core/contract/index.js';
@@ -13,6 +13,10 @@ import { erasureBackfillChunkSchema, type ErasureBackfillInput } from '#core/con
 import {
   operatorCreateOrganizationOutputSchema,
   operatorOrganizationLimitsOutputSchema,
+  organizationStripeConfigureOutputSchema,
+  organizationStripeStatusSchema,
+  organizationStripeRemoveOutputSchema,
+  type OrganizationStripeConfigureInput,
   organizationAuditEventsOutputSchema,
   organizationListOutputSchema,
   organizationMemberChangeOutputSchema,
@@ -517,6 +521,11 @@ const failedAt = (source: Exclude<ApiFailureSource, 'client'>, error: AppError):
 // A failure the client makes up while reading an answer shares the `internal` code with the server's own internal error; only the source tells them apart.
 export const apiFailureSource = (error: AppError): ApiFailureSource => failureSources.get(error) ?? 'client';
 
+const redactOrganizationStripeError = ({ code, details }: AppError): AppError => {
+  const parsed = organizationStripeErrorDetailsSchema.safeParse(details);
+  return { code, message: 'Request failed', ...(parsed.success ? { details: parsed.data } : {}) };
+};
+
 const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   options: ApiClientOptions,
   method: M,
@@ -524,7 +533,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   outputSchema: S,
   body?: unknown,
   signal?: AbortSignal,
-  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; responseFilename?: string; responseBinary?: string },
+  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; responseFilename?: string; responseBinary?: string },
 ): Promise<Branded<Result<z.output<S>, AppError>, M>> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const traceparent = options.traceparent?.();
@@ -539,7 +548,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
       ...options.headers?.(),
       ...raw?.headers,
     };
-    if (Object.keys(headers).some((name) => name.toLowerCase() === SCHEDULER_OPERATOR_SECRET_HEADER)) {
+    if (raw?.redactResponseErrors === true || Object.keys(headers).some((name) => name.toLowerCase() === SCHEDULER_OPERATOR_SECRET_HEADER)) {
       redirectRefused = OPERATOR_REDIRECT_REFUSED;
     }
     response = await fetchImpl(`${options.baseUrl}${path}`, {
@@ -552,7 +561,8 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
     });
   } catch (cause) {
     if (redirectRefused !== null && isRedirectFailure(cause)) return err(internal(redirectRefused));
-    return err(failedAt('network', internal(raw?.redactErrors === true ? 'Operator request failed' : `Network error calling ${path}: ${String(cause)}`)));
+    return err(failedAt('network', internal(raw?.redactErrors === true || raw?.redactResponseErrors === true
+      ? 'Operator request failed' : `Network error calling ${path}: ${String(cause)}`)));
   }
 
   if (redirectRefused !== null && (response.redirected || response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400))) {
@@ -573,22 +583,25 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
     return parsed.success ? ok(parsed.data) : err(internal('Invalid download response'));
   }
 
+  const diagnosticPath = raw?.redactResponseErrors === true ? 'organization Stripe request' : path;
   let payload: unknown;
   try {
     payload = await response.json();
   } catch {
-    return err(internal(`Non-JSON response from ${path} (HTTP ${response.status})`));
+    return err(internal(`Non-JSON response from ${diagnosticPath} (HTTP ${response.status})`));
   }
 
   const envelope = looseEnvelopeSchema.safeParse(payload);
   if (!envelope.success) {
-    return err(internal(`Response from ${path} does not match the contract envelope`));
+    return err(internal(`Response from ${diagnosticPath} does not match the contract envelope`));
   }
-  if (!envelope.data.ok) return err(failedAt('server', envelope.data.error));
+  if (!envelope.data.ok) return err(failedAt('server', raw?.redactResponseErrors === true
+    ? redactOrganizationStripeError(envelope.data.error)
+    : envelope.data.error));
 
   const data = outputSchema.safeParse(envelope.data.data);
   if (!data.success) {
-    return err(internal(`Response data from ${path} does not match the contract`));
+    return err(internal(`Response data from ${diagnosticPath} does not match the contract`));
   }
   return ok(data.data);
 };
@@ -695,6 +708,18 @@ export const createApiClient = (options: ApiClientOptions) => ({
     request(options, API_ROUTES.organizationUpdate.method,
       API_ROUTES.organizationUpdate.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
       organizationUpdateOutputSchema, input.update, signal),
+  configureOrganizationStripe: (input: { organizationId: string } & OrganizationStripeConfigureInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationStripeConfigure.method,
+      API_ROUTES.organizationStripeConfigure.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationStripeConfigureOutputSchema, { mode: input.mode, restrictedKey: input.restrictedKey }, signal, { headers: {}, redactResponseErrors: true }),
+  getOrganizationStripeStatus: (input: { organizationId: string }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationStripeStatus.method,
+      API_ROUTES.organizationStripeStatus.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationStripeStatusSchema, undefined, signal, { headers: {}, redactResponseErrors: true }),
+  removeOrganizationStripeMode: (input: { organizationId: string; mode: StripeMode }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationStripeRemove.method,
+      API_ROUTES.organizationStripeRemove.path.replace(':organizationId', encodeURIComponent(input.organizationId)).replace(':mode', encodeURIComponent(input.mode)),
+      organizationStripeRemoveOutputSchema, undefined, signal, { headers: {}, redactResponseErrors: true }),
   listOrganizationSecrets: (input: { organizationId: string }, signal?: AbortSignal) =>
     request(options, API_ROUTES.organizationSecrets.method,
       API_ROUTES.organizationSecrets.path.replace(':organizationId', encodeURIComponent(input.organizationId)),

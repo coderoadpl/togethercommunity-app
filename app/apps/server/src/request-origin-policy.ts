@@ -221,6 +221,8 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.organizationUpdate,
     API_ROUTES.organizationSecretSet,
     API_ROUTES.organizationSecretDelete,
+    API_ROUTES.organizationStripeConfigure,
+    API_ROUTES.organizationStripeRemove,
     API_ROUTES.organizationMemberAdd,
     API_ROUTES.organizationMemberRole,
     API_ROUTES.organizationMemberRemove,
@@ -304,6 +306,7 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
   ]),
   ...classify('signature', [
     API_ROUTES.stripeWebhook,
+    API_ROUTES.organizationStripeWebhook,
     { method: 'POST', path: '/api/webhooks/ses/:webhookToken' },
   ]),
   ...classify('token', [

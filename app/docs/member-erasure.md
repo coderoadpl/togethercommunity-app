@@ -169,10 +169,26 @@ mail whose recorded contact owner is one of the contacts erased with the member.
 This includes failed sends that have exhausted their attempts. Each cancelled
 row ends as failed with code `suppressed` and a skipped event with reason
 `erasure`. Cancelled M2M and support messages replace their stored subject
-with the message-kind label. Mail that the dispatcher is handing to the
-provider can go out, including on a later retry. Erasure does not cancel mail
-without a recorded owner, auth mail or mail to the workspace support address.
-A dispatcher that finishes after erasure can overwrite the cancelled state.
+with the message-kind label. Erasure does not cancel mail without a recorded
+owner, mail of the platform auth kinds (`auth-magic-link`,
+`auth-password-reset`, `auth-email-verification`) or mail to the workspace
+support address. Other sign-in mail, such as `welcome-sign-in`, is cancelled
+like any other owned send.
+
+The dispatcher also cancels mail with a recorded owner when it claims it,
+including mail returned to the queue after an interrupted dispatch, and when
+it records a failed attempt. It cancels a row whose recorded member owner is
+erased, or, if no member owner is recorded, whose recorded contact owner is
+erased, by this or any other erasure. The same exclusions apply: mail of the
+platform auth kinds and mail to the workspace support address are never
+cancelled. A cancelled row
+ends with the same code, event and subject label instead of being sent or
+retried, and a failure reported for it later does not change that state. A
+failed attempt of a send marked by erasure keeps no provider error text in the
+row, the failed event, the dispatch run errors or the log, and only the error
+code is reported. An attempt the dispatcher claimed before erasure committed
+can be submitted to the provider, and a dispatch that completes after erasure
+records the mail as sent.
 
 During a rollback to 0.50.0, a transactional send that erasure marked before
 it completed (queued, sending or failed) may retain its original stored subject

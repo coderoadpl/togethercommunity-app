@@ -86,7 +86,8 @@ stored subject as it moves to sent. Erasure cancels queued and failed transactio
 member, or by an erased contact when no member owner is recorded, other than authentication mail and mail to the
 workspace support address (see [member erasure](../docs/member-erasure.md));
 cancelled `m2m-transactional` and `support-message` rows get the kind
-label in the same transaction. Erasure also strips delivery
+label in the same transaction. The dispatcher cancels such a row the same way when it claims it again or
+records a failed attempt. Erasure also strips delivery
 address fields and personalisation text from applicable purchase payloads, drops pending marketing mail, and
 replaces the stored subject of a sent linked buyer refund notice. The legacy campaign member match alone may change
 the stored recipient: only a send to that member's current address is tombstoned and loses its campaign member link.

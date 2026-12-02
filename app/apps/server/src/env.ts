@@ -159,7 +159,7 @@ export const envSchema = z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
-    EMAIL_DISPATCH_ATTEMPTS_CAP: z.coerce.number().int().positive().default(5),
+    EMAIL_DISPATCH_ATTEMPTS_CAP: z.coerce.number().int().positive().max(2_147_483_646).default(5),
     EMAIL_DISPATCH_BACKOFF_BASE_MS: z.coerce.number().int().positive().default(1000),
     EMAIL_DISPATCH_BACKOFF_CAP_MS: z.coerce.number().int().positive().default(900000),
     PUBLIC_RATE_LIMIT_REDIRECT_HITS_PER_REDIRECT_PER_MINUTE: optionalCount,

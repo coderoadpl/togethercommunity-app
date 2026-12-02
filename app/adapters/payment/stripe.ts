@@ -31,9 +31,11 @@ import {
   stripeDisputeObjectSchema,
   stripeInvoiceObjectSchema,
   stripeWebhookOwnershipSchema,
+  organizationStripeMetadataTenantIds,
   stripeSubscriptionObjectSchema,
   validation,
   stripeKeyModeConflicts,
+  stripeModeFromKey,
   type AppError,
   type CheckoutBranding,
   type ProviderRefund,
@@ -444,6 +446,8 @@ const webhookSlotOf = (webhookUrl: string): string | null => {
 
 const REFUND_LIST_LIMIT = 100;
 const REFUND_LIST_MAX_PAGES = 10;
+const ORGANIZATION_ENDPOINT_LIST_LIMIT = 100;
+const ORGANIZATION_ENDPOINT_LIST_MAX_PAGES = 100;
 const REFUND_LIST_INCOMPLETE = 'refund_list_incomplete';
 const REFUND_REQUEST_OPTIONS = { timeout: REFUND_REQUEST_TIMEOUT_MS, maxNetworkRetries: REFUND_REQUEST_MAX_NETWORK_RETRIES } as const;
 
@@ -472,10 +476,13 @@ const REFUND_PROBE_CHECK = { resource: 'Charges and Refunds', permission: 'write
 const refundProbePermissionMissing = (failure: { code?: string | undefined; message?: string | undefined }): boolean =>
   failure.code === 'more_permissions_required' || stripePermissionMissing({ code: failure.code, message: failure.message });
 
-const probeRefundPermission = async (client: Stripe, tenantId: string): Promise<StripePermissionCheck> => {
+const organizationEndpointMissing = (cause: unknown): boolean =>
+  cause instanceof Stripe.errors.StripeInvalidRequestError && cause.statusCode === 404 && cause.code === 'resource_missing';
+
+const probeRefundPermission = async (client: Stripe, metadata: Record<string, string>): Promise<StripePermissionCheck> => {
   const suffix = Array.from({ length: 24 }, () => PROBE_ID_ALPHABET[randomInt(PROBE_ID_ALPHABET.length)]).join('');
   try {
-    await client.refunds.update(`re_togetherprobe${suffix}`, { metadata: { togetherProbe: '1', tenantId } });
+    await client.refunds.update(`re_togetherprobe${suffix}`, { metadata: { togetherProbe: '1', ...metadata } });
   } catch (cause) {
     const parsed = stripeCancelErrorSchema.safeParse(cause);
     const failure = parsed.success ? parsed.data : {};
@@ -532,11 +539,11 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
     return err(refundFailure('transient', `The refund list of the payment is longer than ${String(REFUND_LIST_MAX_PAGES * REFUND_LIST_LIMIT)} refunds and could not be read in full`, null, false, false, { token: REFUND_LIST_INCOMPLETE }));
   };
 
-  return {
-    probeStripePermissions: async (input) => {
-      const resolved = await clientFor(input.tenantId, input.mode);
-      if (!resolved.ok) return resolved;
-      const client = resolved.value;
+  const probePermissions = async (client: Stripe, input: {
+    metadata: Record<string, string>;
+    origin: string;
+    checkoutBranding?: CheckoutBranding;
+  }): Promise<Result<StripePermissionCheck[], AppError>> => {
       const checks: StripePermissionCheck[] = [];
       const failure = (resource: StripePermissionCheck['resource'], permission: StripePermissionCheck['permission'], cause: unknown): StripePermissionCheck => {
         const parsed = stripeCancelErrorSchema.safeParse(cause);
@@ -560,7 +567,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         await probe('Coupons', 'write', async () => {
           const coupon = await client.coupons.create({
             percent_off: 1, duration: 'once', max_redemptions: 1, name: 'Together permission probe',
-            metadata: { togetherProbe: '1', tenantId: input.tenantId },
+            metadata: { togetherProbe: '1', ...input.metadata },
           });
           couponId = coupon.id;
         });
@@ -573,7 +580,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
             const suffix = Array.from({ length: 8 }, () => alphabet[randomInt(alphabet.length)]).join('');
             const promotion = await client.promotionCodes.create({
               promotion: { type: 'coupon', coupon }, code: `TOGETHER-PROBE-${suffix}`, max_redemptions: 1, active: true,
-              metadata: { togetherProbe: '1', tenantId: input.tenantId },
+              metadata: { togetherProbe: '1', ...input.metadata },
             });
             await client.promotionCodes.update(promotion.id, { active: false });
           });
@@ -597,15 +604,129 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
             line_items: [{ price_data: { currency: PROBE_CHECKOUT_PRICE.currency, unit_amount: PROBE_CHECKOUT_PRICE.unitAmount, product_data: { name: 'Together permission probe' } }, quantity: 1 }],
             success_url: `${input.origin}/`, cancel_url: `${input.origin}/`,
             expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
-            metadata: { togetherProbe: '1', tenantId: input.tenantId },
+            metadata: { togetherProbe: '1', ...input.metadata },
           });
           sessionId = session.id;
         } finally {
           if (sessionId !== undefined) await client.checkout.sessions.expire(sessionId);
         }
       });
-      checks.push(await probeRefundPermission(client, input.tenantId));
+      checks.push(await probeRefundPermission(client, input.metadata));
       return ok(checks);
+  };
+
+  const organizationEndpointOwned = (endpoint: Stripe.WebhookEndpoint, input: {
+    organizationId: string;
+    mode: 'live' | 'test';
+  }): boolean => endpoint.metadata.organizationId === input.organizationId &&
+    endpoint.metadata.tenantId === undefined && endpoint.livemode === (input.mode === 'live');
+  const organizationEndpointMatches = (endpoint: Stripe.WebhookEndpoint, input: {
+    organizationId: string;
+    mode: 'live' | 'test';
+    webhookEndpointId: string;
+  }): boolean => endpoint.id === input.webhookEndpointId && organizationEndpointOwned(endpoint, input);
+
+  return {
+    probeStripePermissions: async (input) => {
+      const resolved = await clientFor(input.tenantId, input.mode);
+      if (!resolved.ok) return resolved;
+      return probePermissions(resolved.value, { ...input, metadata: { tenantId: input.tenantId } });
+    },
+    probeOrganizationStripePermissions: async (input) => {
+      if (stripeModeFromKey(input.restrictedKey) !== input.mode) return err(validation('Stripe key mode does not match the requested mode'));
+      const client = createClient(input.restrictedKey);
+      const result = await probePermissions(client, {
+        origin: input.origin, metadata: { organizationId: input.organizationId },
+      });
+      if (!result.ok) return err(validation('Stripe permission probe failed'));
+      const checks = result.value.map(({ resource, permission, status, reason }) => ({
+        resource, permission, status, ...(reason === undefined ? {} : { reason }),
+      }));
+      try {
+        await client.invoices.list({ limit: 1 });
+      } catch (cause) {
+        const failure = stripeCancelErrorSchema.safeParse(cause);
+        if (failure.success && (failure.data.code === 'more_permissions_required' || stripePermissionMissing(failure.data))) {
+          return ok([...checks, { resource: 'Invoices', permission: 'read', status: 'missing' }]);
+        }
+        return err(validation('Stripe invoice read permission probe failed'));
+      }
+      return ok(checks);
+    },
+    configureOrganizationWebhook: async (input) => {
+      if (stripeModeFromKey(input.restrictedKey) !== input.mode) return err(validation('Stripe key mode does not match the requested mode'));
+      try {
+        const webhookEndpoints = createClient(input.restrictedKey).webhookEndpoints;
+        const endpoint = await webhookEndpoints.create({
+          api_version: STRIPE_WEBHOOK_API_VERSION,
+          url: input.webhookUrl,
+          enabled_events: [...STRIPE_WEBHOOK_EVENTS],
+          description: 'Together organization payment fulfillment',
+          metadata: { organizationId: input.organizationId },
+        });
+        if (endpoint.secret === undefined || endpoint.secret === '') {
+          if (organizationEndpointMatches(endpoint, { ...input, webhookEndpointId: endpoint.id })) await webhookEndpoints.del(endpoint.id);
+          return err(validation('Stripe did not return a webhook signing secret'));
+        }
+        return ok({ webhookEndpointId: endpoint.id, webhookSecret: endpoint.secret, apiVersion: STRIPE_WEBHOOK_API_VERSION });
+      } catch {
+        return err(validation('Stripe rejected organization webhook registration'));
+      }
+    },
+    checkOrganizationWebhookEndpoint: async (input) => {
+      if (stripeModeFromKey(input.restrictedKey) !== input.mode) return err(validation('Stripe key mode does not match the requested mode'));
+      try {
+        const endpoint = await createClient(input.restrictedKey).webhookEndpoints.retrieve(input.webhookEndpointId);
+        return ok({ accessible: organizationEndpointMatches(endpoint, input) });
+      } catch (cause) {
+        return organizationEndpointMissing(cause)
+          ? ok({ accessible: false })
+          : err(validation('Stripe rejected organization webhook proof'));
+      }
+    },
+    deleteOrganizationWebhookEndpoint: async (input) => {
+      if (stripeModeFromKey(input.restrictedKey) !== input.mode) return err(validation('Stripe key mode does not match the requested mode'));
+      const webhookEndpoints = createClient(input.restrictedKey).webhookEndpoints;
+      let endpoint: Stripe.WebhookEndpoint;
+      try {
+        endpoint = await webhookEndpoints.retrieve(input.webhookEndpointId);
+      } catch (cause) {
+        return organizationEndpointMissing(cause)
+          ? ok({ deleted: true, absent: true })
+          : err(validation('Stripe rejected organization webhook cleanup'));
+      }
+      if (!organizationEndpointMatches(endpoint, input)) return ok({ deleted: false });
+      try {
+        await webhookEndpoints.del(input.webhookEndpointId);
+        return ok({ deleted: true });
+      } catch (cause) {
+        return organizationEndpointMissing(cause) ? ok({ deleted: true }) : err(validation('Stripe rejected organization webhook cleanup'));
+      }
+    },
+    listOrganizationWebhookEndpoints: async (input) => {
+      if (stripeModeFromKey(input.restrictedKey) !== input.mode) return err(validation('Stripe key mode does not match the requested mode'));
+      try {
+        const webhookEndpoints = createClient(input.restrictedKey).webhookEndpoints;
+        const owned: Array<{ webhookEndpointId: string; createdAt: string }> = [];
+        let startingAfter: string | undefined;
+        for (let pageCount = 0; pageCount < ORGANIZATION_ENDPOINT_LIST_MAX_PAGES; pageCount += 1) {
+          const page = await webhookEndpoints.list({
+            limit: ORGANIZATION_ENDPOINT_LIST_LIMIT,
+            ...(startingAfter === undefined ? {} : { starting_after: startingAfter }),
+          });
+          for (const endpoint of page.data) {
+            if (organizationEndpointOwned(endpoint, input)) {
+              owned.push({ webhookEndpointId: endpoint.id, createdAt: new Date(endpoint.created * 1000).toISOString() });
+            }
+          }
+          if (!page.has_more) return ok(owned);
+          startingAfter = page.data.at(-1)?.id;
+          if (startingAfter === undefined) break;
+        }
+        return err(validation('Stripe organization webhook listing is incomplete'));
+      } catch {
+        return err(validation('Stripe rejected organization webhook listing'));
+      }
     },
     retrieveStripeSubscription: async (tenantId, subscriptionId) => {
       const client = await clientFor(tenantId);
@@ -663,8 +784,9 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         const slot = webhookSlotOf(input.webhookUrl);
         const stale = registered.data.filter(
           (endpoint) =>
-            endpoint.url === input.webhookUrl ||
-            (endpoint.metadata?.tenantId === input.tenantId && webhookSlotOf(endpoint.url) === slot),
+            endpoint.metadata?.organizationId === undefined &&
+            (endpoint.url === input.webhookUrl ||
+              (endpoint.metadata?.tenantId === input.tenantId && webhookSlotOf(endpoint.url) === slot)),
         );
         for (const endpoint of stale) await webhookEndpoints.del(endpoint.id);
         const endpoint = await webhookEndpoints.create({
@@ -845,14 +967,17 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
       const ownership = stripeWebhookOwnershipSchema.safeParse(event.data.object);
       if (!ownership.success) return err(validation('Stripe event ownership metadata is invalid'));
       const objectOwnership = ownership.data;
-      const tenantIds = [
+      const tenantIds = input.credentialSource?.kind === 'organization'
+        ? organizationStripeMetadataTenantIds(event.data.object)
+        : [
         objectOwnership.metadata?.tenantId,
         typeof objectOwnership.customer === 'object' ? objectOwnership.customer?.metadata?.tenantId : null,
         typeof objectOwnership.subscription === 'object' ? objectOwnership.subscription?.metadata?.tenantId : null,
         objectOwnership.subscription_details?.metadata?.tenantId,
         objectOwnership.parent?.subscription_details?.metadata?.tenantId,
       ].filter((id): id is string => typeof id === 'string' && id.length > 0);
-      const tenantCheck = validateStripeWebhookTenant(input.tenantId, { tenantIds, checkoutSession: null });
+      const tenantCheck = input.tenantId === null ? 'owned' :
+        validateStripeWebhookTenant(input.tenantId, { tenantIds, checkoutSession: null });
       const customerId = typeof objectOwnership.customer === 'string' ? objectOwnership.customer : objectOwnership.customer?.id;
       const tenantMetadata = {
         apiVersion: event.api_version ?? null,
@@ -889,9 +1014,10 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
             if (ownershipCheck.value === 'unknown') return ok({ ...mappedInvoice, invoice: null, ...tenantMetadata, livemode: event.livemode });
           }
           let payments = invoice.data.payments;
-          if ((payments?.data.length ?? 0) === 0 && event.livemode === (input.mode === 'live')) {
-            // Events verified here arrived at the workspace's own endpoint, so they come from its own account even while its payments are inherited.
-            const paymentClient = await clientFor(input.tenantId, input.mode, config.workspaceResolver);
+          if (input.tenantId !== null && (payments?.data.length ?? 0) === 0 && event.livemode === (input.mode === 'live')) {
+            const paymentClient = input.credentialSource?.kind === 'organization'
+              ? ok(createClient(input.credentialSource.restrictedKey))
+              : await clientFor(input.tenantId, input.mode, config.workspaceResolver);
             if (!paymentClient.ok) return paymentClient;
             const retrieved = stripeInvoiceObjectSchema.parse(await paymentClient.value.invoices.retrieve(
               invoice.data.id,

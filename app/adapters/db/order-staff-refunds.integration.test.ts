@@ -219,8 +219,8 @@ beforeEach(async () => {
 describe('external refund fulfilment against a real database', () => {
   const refund = { orderId: 'order-1', providerEventId: 'evt-refund', now: start };
   const apply = (input = refund) => createOrderStaffRefundRepository(database.db).applyExternalRefundFulfilment('tenant-a', input);
-  const deliver = (eventId = refund.providerEventId, at = start) => fulfillStripeWebhook(legacyTenant, {
-    id: eventId, type: 'charge.refunded', objectId: 'ch_order-1', checkoutSession: null,
+  const deliver = (eventId = refund.providerEventId, at = start, mode: 'live' | 'test' = 'live') => fulfillStripeWebhook(legacyTenant, {
+    id: eventId, mode, livemode: mode === 'live', type: 'charge.refunded', objectId: 'ch_order-1', checkoutSession: null,
     adjustment: { chargeId: 'ch_order-1', paymentIntentId: 'pi_order-1', invoiceId: null, refund: { full: true, amountCents: 4099, amountRefundedCents: 4099 } },
   }, {
     ...createLegacyCheckoutHarness().webhookDeps,
@@ -242,7 +242,7 @@ describe('external refund fulfilment against a real database', () => {
 
   it('serializes competing deliveries and records one return that ship anyway can reverse', async () => {
     const [first, second] = await Promise.all([apply(), apply({ ...refund, providerEventId: 'evt-refund-2' })]);
-    expect([first, second].toSorted()).toEqual(['applied', 'not_to_pack']);
+    expect([first, second].toSorted()).toEqual(['already_applied', 'applied']);
     const providerEventId = first === 'applied' ? refund.providerEventId : 'evt-refund-2';
     expect(await fulfilmentOf(refund.orderId)).toBeNull();
     expect(await stockOnHand()).toBe(5);
@@ -255,15 +255,15 @@ describe('external refund fulfilment against a real database', () => {
 
   it.each(['live', 'test'] as const)('preserves Ship anyway after a second refund event in %s mode', async (mode) => {
     await database.db.update(orders).set({ mode }).where(eq(orders.id, refund.orderId));
-    expect(await apply()).toBe('applied');
+    expect(await deliver(refund.providerEventId, start, mode)).toEqual(ok({ processed: true }));
+    expect(await fulfilmentOf(refund.orderId)).toBeNull();
     const h = harness();
     expect(unwrap(await shipRefundedOrderAnyway(staff('tenant-a'), refund.orderId, h.deps)).fulfilmentStatus).toBe('to_pack');
 
-    const result = await apply({ ...refund, providerEventId: 'evt-refund-2' });
+    expect(await deliver('evt-refund-2', minutes(1), mode)).toEqual(ok({ processed: true }));
     expect(await fulfilmentOf(refund.orderId)).toBe('to_pack');
     expect(await stockOnHand()).toBe(3);
     expect(await stockReturns()).toHaveLength(mode === 'live' ? 1 : 0);
-    expect(result).not.toBe('applied');
   });
 
   it('retries the same webhook after a token-only carrier claim is released', async () => {
@@ -298,7 +298,7 @@ describe('external refund fulfilment against a real database', () => {
     [{ status: 'confirmed', trackingNumber: 'tracking-1' }, 'label_bought'],
     [{ status: 'confirmed', boughtAt: start }, 'label_bought'],
     [{ status: 'offer_selected', operationToken: 'operation-1' }, 'shipment_exists'],
-    [{ status: 'unconfirmed', providerShipmentId: null, createAttemptedAt: start, operationToken: 'operation-1' }, 'shipment_exists'],
+    [{ status: 'unconfirmed', providerShipmentId: null, createAttemptedAt: minutes(-2), operationToken: 'operation-1', operationStartedAt: minutes(-2) }, 'shipment_exists'],
     [{ status: 'canceled', trackingNumber: 'tracking-1', boughtAt: start }, 'applied'],
   ] as const)('handles a carrier row %j as %s', async (shipment, outcome) => {
     await database.db.insert(orderShipments).values({

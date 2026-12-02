@@ -6,6 +6,7 @@ import {
   emailContactUrl,
   err,
   graceExpiresAt,
+  hasConfirmedFullRefund,
   internal,
   nextPeriodEnd,
   normalizeEmail,
@@ -947,14 +948,17 @@ const noteStaffRefundsDue = async (tenant: Tenant, order: Order, event: PaymentW
   return due.length > 0;
 };
 
-const applyExternalRefundFulfilment = async (tenant: Tenant, order: Order, event: PaymentWebhookEvent, deps: CheckoutCompletionDeps): Promise<void> => {
-  if (event.type !== 'charge.refunded' || event.adjustment?.refund?.full !== true || deps.orderStaffRefunds === undefined) return;
+const applyExternalRefundFulfilment = async (tenant: Tenant, order: Order, event: PaymentWebhookEvent, deps: CheckoutCompletionDeps): Promise<Result<void, AppError>> => {
+  const refund = event.adjustment?.refund;
+  if (event.type !== 'charge.refunded' || refund == null || !hasConfirmedFullRefund(refund) || deps.orderStaffRefunds === undefined) return ok(undefined);
   const outcome = await deps.orderStaffRefunds.applyExternalRefundFulfilment(tenant.id, {
     orderId: order.id, providerEventId: event.id, now: deps.clock.nowIso(),
   });
-  if (outcome !== 'applied') {
+  if (outcome === 'shipment_in_progress') return err(appError('conflict', 'Carrier shipment creation is in progress; retry this refund event'));
+  if (outcome !== 'applied' && outcome !== 'already_applied') {
     deps.logger.warn(`[order-refund] external refund fulfilment skipped tenant=${tenant.id} order=${order.id} event=${event.id} reason=${outcome}`);
   }
+  return ok(undefined);
 };
 
 const applyPaymentAdjustment = async (
@@ -1021,7 +1025,8 @@ const applyPaymentAdjustment = async (
   const refundedOrder = order.status !== 'refunded'
     ? await deps.paymentRefunds.markOrderRefunded(tenant.id, order.id) : null;
   if (order.status !== 'refunded' && refundedOrder === null) return ok({ processed: false });
-  await applyExternalRefundFulfilment(tenant, order, event, deps);
+  const fulfilment = await applyExternalRefundFulfilment(tenant, order, event, deps);
+  if (!fulfilment.ok) return fulfilment;
   let refundQueued = false;
   if (order.cancelReason == null) {
     await revokeRefundedAccess(tenant, order, deps);

@@ -64,6 +64,7 @@ import type {
   ProductPrice,
   ProcessedPaymentEvent,
   PaymentEventRejection,
+  PaymentRefundCoverage,
   Result,
   StaffRole,
   StreamVideo,
@@ -1274,11 +1275,7 @@ export interface PaymentWebhookEvent {
     chargeId: string | null;
     paymentIntentId: string | null;
     invoiceId: string | null;
-    refund?: {
-      full: boolean;
-      amountRefundedCents: number | null;
-      amountCents: number | null;
-    } | null;
+    refund?: PaymentRefundCoverage | null;
   } | null;
   subscription?: {
     id: string;
@@ -1612,7 +1609,7 @@ export interface OrderStaffRefundRepository {
   applyExternalRefundFulfilment(
     tenantId: string,
     input: { orderId: string; providerEventId: string; now: string },
-  ): Promise<'applied' | 'order_missing' | 'cancelled_order' | 'not_to_pack' | 'staff_refund_exists' | 'label_bought' | 'shipment_exists'>;
+  ): Promise<'applied' | 'already_applied' | 'order_missing' | 'cancelled_order' | 'not_to_pack' | 'staff_refund_exists' | 'label_bought' | 'shipment_exists' | 'shipment_in_progress'>;
   shipAnyway(tenantId: string, orderId: string, input: { actorUserId: string; now: string }): Promise<Result<Order, AppError>>;
 }
 

@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 
 import {
   appError,
@@ -11,6 +11,8 @@ import {
   orderStaffRefundSchema,
   PLATFORM_COMMITTED_REFUND_STATUSES,
   PLATFORM_REFUNDED_STATUSES,
+  SHIPX_OPERATION_LEASE_MS,
+  SHIPX_STATUS_CANCELED,
   shipAnywayBlocker,
   STAFF_REFUND_WAITING_STATUSES,
   staffRefundWaitingConflict,
@@ -25,6 +27,7 @@ import { normalizeOrderDates } from './order-dates.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
 import { isoOrNull } from './order-refund-jobs.js';
 import { orderStaffRefunds } from './order-staff-refund-schema.js';
+import { createShipxShipmentRepository } from './shipx.js';
 import { orderShipments } from './shipx-schema.js';
 import { returnableOrderStock, returnCommittedOrderStock, takeBackReturnedOrderStock } from './stock.js';
 
@@ -51,9 +54,9 @@ const parseOrder = (row: Order): Order => orderSchema.parse(normalizeOrderDates(
 const ofOrder = (tenantId: string, orderId: string) =>
   and(eq(orderStaffRefunds.tenantId, tenantId), eq(orderStaffRefunds.orderId, orderId));
 
-const removeFromPackingList = async (tx: Executor, tenantId: string, orderId: string): Promise<void> => {
+const removeFromPackingList = async (tx: Executor, tenantId: string, orderId: string, externalRefundFulfilmentEventId?: string): Promise<void> => {
   await tx.update(orders)
-    .set({ fulfilmentStatus: null })
+    .set({ fulfilmentStatus: null, externalRefundFulfilmentEventId })
     .where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId), eq(orders.fulfilmentStatus, 'to_pack')));
 };
 
@@ -187,21 +190,42 @@ export const createOrderStaffRefundRepository = (db: Db): OrderStaffRefundReposi
   applyExternalRefundFulfilment: async (tenantId, input) => db.transaction(async (tx) => {
     const [order] = await tx.select({
       status: orders.status, fulfilmentStatus: orders.fulfilmentStatus, cancelReason: orders.cancelReason, mode: orders.mode,
+      amountCents: orders.amountCents, externalRefundFulfilmentEventId: orders.externalRefundFulfilmentEventId,
     }).from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, input.orderId))).for('update');
     if (order === undefined) return 'order_missing';
+    if (order.externalRefundFulfilmentEventId !== null) return 'already_applied';
     if (order.cancelReason !== null) return 'cancelled_order';
     if (order.fulfilmentStatus !== 'to_pack') return 'not_to_pack';
 
+    const preservesStaffFulfilmentChoice = or(
+      ne(orderStaffRefunds.status, 'failed'),
+      ne(orderStaffRefunds.kind, 'amount'),
+      gte(orderStaffRefunds.amountCents, order.amountCents),
+      eq(orderStaffRefunds.restocked, true),
+      eq(orderStaffRefunds.removedFromPackingList, true),
+    );
     const [staffRefund] = await tx.select({ id: orderStaffRefunds.id }).from(orderStaffRefunds)
-      .where(ofOrder(tenantId, input.orderId)).limit(1);
+      .where(and(ofOrder(tenantId, input.orderId), preservesStaffFulfilmentChoice)).limit(1);
     if (staffRefund !== undefined) return 'staff_refund_exists';
 
     const shipments = await tx.select().from(orderShipments)
       .where(and(eq(orderShipments.tenantId, tenantId), eq(orderShipments.orderId, input.orderId))).for('update');
     const shipmentCheck = deliveryCorrectionAllowed(order, shipments);
-    if (!shipmentCheck.ok) return shipmentCheck.error.code === 'delivery_correction_shipment_bought' ? 'label_bought' : 'shipment_exists';
+    if (!shipmentCheck.ok) {
+      if (shipmentCheck.error.code === 'delivery_correction_shipment_bought') return 'label_bought';
+      const claimed = shipments.find((shipment) => shipment.status !== SHIPX_STATUS_CANCELED
+        && shipment.providerShipmentId === null && shipment.operationToken !== null);
+      if (claimed === undefined) return 'shipment_exists';
+      const cutoff = Date.parse(input.now) - SHIPX_OPERATION_LEASE_MS;
+      if (claimed.operationStartedAt !== null && Date.parse(claimed.operationStartedAt) >= cutoff) return 'shipment_in_progress';
+      if (claimed.createAttemptedAt !== null) return 'shipment_exists';
+      const discarded = await createShipxShipmentRepository(tx).discardUnconfirmed(
+        tenantId, input.orderId, new Date(cutoff).toISOString(), { actorUserId: null, at: input.now },
+      );
+      if (!discarded) return 'shipment_in_progress';
+    }
 
-    await removeFromPackingList(tx, tenantId, input.orderId);
+    await removeFromPackingList(tx, tenantId, input.orderId, input.providerEventId);
     if (order.mode !== 'test') {
       await returnCommittedOrderStock(tx, tenantId, { ...input, reason: STAFF_REFUND_STOCK_REASON, actorUserId: null });
     }

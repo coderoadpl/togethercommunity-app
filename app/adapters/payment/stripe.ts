@@ -57,7 +57,7 @@ import {
  * the owner sees "Stripe rejected the request: <reason>", never a raw stack.
  */
 const asDiagnostic = (prefix: string, cause: unknown): AppError =>
-  validation(`${prefix}: ${cause instanceof Error ? cause.message : String(cause)}`);
+  validation(`${prefix}: ${redactProviderCredentials(cause instanceof Error ? cause.message : String(cause))}`);
 
 const alreadySettledCancelSchema = stripeCancelErrorSchema;
 
@@ -489,10 +489,12 @@ const probeRefundPermission = async (client: Stripe, metadata: Record<string, st
   } catch (cause) {
     const parsed = stripeCancelErrorSchema.safeParse(cause);
     const failure = parsed.success ? parsed.data : {};
-    if (refundProbePermissionMissing(failure)) return { ...REFUND_PROBE_CHECK, status: 'missing', detail: failure.message ?? 'Stripe refused the refund permission' };
+    if (refundProbePermissionMissing(failure)) {
+      return { ...REFUND_PROBE_CHECK, status: 'missing', detail: redactProviderCredentials(failure.message ?? 'Stripe refused the refund permission') };
+    }
     if (failure.statusCode === 404 && failure.code === 'resource_missing') return { ...REFUND_PROBE_CHECK, status: 'ok' };
     const detail = failure.message ?? (cause instanceof Error ? cause.message : String(cause));
-    return { ...REFUND_PROBE_CHECK, status: 'error', detail };
+    return { ...REFUND_PROBE_CHECK, status: 'error', detail: redactProviderCredentials(detail) };
   }
   return { ...REFUND_PROBE_CHECK, status: 'error', detail: 'Stripe updated a refund that should not exist' };
 };
@@ -553,7 +555,7 @@ export const createStripePaymentProvider = (config: StripePaymentProviderConfig)
         const detail = parsed.success && parsed.data.message !== undefined
           ? parsed.data.message : cause instanceof Error ? cause.message : String(cause);
         const missing = stripePermissionMissing({ ...(parsed.success ? parsed.data : {}), message: detail });
-        return { resource, permission, status: missing ? 'missing' : 'error', detail };
+        return { resource, permission, status: missing ? 'missing' : 'error', detail: redactProviderCredentials(detail) };
       };
       const probe = async (resource: StripePermissionCheck['resource'], permission: StripePermissionCheck['permission'], operation: () => Promise<void>): Promise<void> => {
         try {

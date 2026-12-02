@@ -33,6 +33,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createHmac } from 'node:crypto';
 import { createStripePaymentProvider } from '#adapters/payment/stripe.js';
+import { createRecordedStripeProvider } from '#adapters/payment/stripe-testing.js';
 
 import {
   API_PATHS,
@@ -12361,6 +12362,29 @@ describe('stock-tracked sales links', () => {
 });
 
 describe('direct public sales-link checkout', () => {
+  it('keeps provider credentials out of the checkout error and server logs', async () => {
+    const h = await directSalesLinkApp();
+    const markers = ['sk_live_FixtureAlpha', 'rk_live_FixtureBeta', 'sk_test_FixtureGamma'];
+    const respond = vi.fn(async () => Response.json({ error: {
+      type: 'invalid_request_error', message: `Keys ${markers.join(' ')} were rejected`,
+    } }, { status: 400 }));
+    h.base.payment = createRecordedStripeProvider(withWorkspaceOnlyResolver({
+      resolver: { resolve: async () => ok('rk_live_unused') },
+    }), respond);
+    const logger = { error: vi.fn(), warn: vi.fn() };
+    h.base.logger = logger;
+    const response = await h.app.request('/api/public/sales-links/bundle/checkout', {
+      method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' }, body: '{}',
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ ok: false, error: {
+      code: 'validation', message: 'Stripe rejected the checkout request: Keys [credential] [credential] [credential] were rejected',
+    } });
+    expect(respond).toHaveBeenCalledOnce();
+    const logged = JSON.stringify([logger.error.mock.calls, logger.warn.mock.calls]);
+    for (const marker of markers) expect(logged).not.toContain(marker);
+  });
+
   it.each(['coupon-preview:ip', 'coupon-preview:tenant'])('omits coupon previews when %s is exhausted without blocking checkout', async (scope) => {
     const h = await directSalesLinkApp();
     const claim = vi.spyOn(h.base.rateLimitBuckets, 'claim').mockImplementation(async (input) => input.scope !== scope);

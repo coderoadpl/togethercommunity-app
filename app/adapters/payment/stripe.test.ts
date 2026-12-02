@@ -1745,6 +1745,30 @@ const termsCheckout = {
   tenantId: 'tenant-a', productId: 'product-1', productName: 'Course', priceCents: 4900, currency: 'PLN',
   successUrl: 'https://example.com/success', cancelUrl: 'https://example.com/',
 };
+it.each(['missing', 'error'] as const)('redacts provider credentials from checkout and %s probe diagnostics', async (status) => {
+  const cause = new Error('Keys sk_live_FixtureAlpha rk_live_FixtureBeta sk_test_FixtureGamma were rejected');
+  const refundFailure = status === 'missing' ? Object.assign(new Error(cause.message), { code: 'permission_denied' }) : cause;
+  const detail = 'Keys [credential] [credential] [credential] were rejected';
+  const client = new Stripe('rk_live_unused', {
+    maxNetworkRetries: 0,
+    httpClient: Stripe.createFetchHttpClient(async () => stripeJson({ object: 'list', data: [], has_more: false })),
+  });
+  vi.spyOn(client.checkout.sessions, 'create').mockRejectedValue(cause);
+  vi.spyOn(client.webhookEndpoints, 'list').mockRejectedValue(cause);
+  vi.spyOn(client.refunds, 'update').mockRejectedValue(refundFailure);
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
+    resolver: { resolve: async () => ok('rk_live_unused') }, clientFactory: () => client,
+  }));
+
+  expect(await payment.createCheckoutSession(termsCheckout)).toEqual(err(validation(`Stripe rejected the checkout request: ${detail}`)));
+  expect(await payment.probeStripePermissions?.({ tenantId: 'tenant-a', mode: 'live', origin: 'https://example.test' }))
+    .toMatchObject({ ok: true, value: expect.arrayContaining([
+      { resource: 'Webhook Endpoints', status: 'error', detail },
+      { resource: 'Checkout Sessions', status: 'error', detail },
+      { resource: 'Charges and Refunds', status, detail },
+    ]) });
+});
+
 const legal = { termsUrl: 'https://example.com/terms', privacyUrl: 'https://example.com/privacy', termsAcceptanceMessage: 'I accept the terms.' };
 
 it.each([

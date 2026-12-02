@@ -1,5 +1,5 @@
 import type { Page } from 'playwright-core';
-import { visible, type ScreenSpec } from './visual-screen-inventory.js';
+import { repaintLocator, visible, type ScreenSpec } from './visual-screen-inventory.js';
 
 const storyByScreen: ReadonlyMap<string, string> = new Map([
   ['meta-capi-consent', 'checkout-meta-capi--default'],
@@ -122,6 +122,7 @@ const screen = (
 const telemetryScreens: ScreenSpec[] = [{
   name: 'telemetry-overview', auth: 'creator', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, fullPage: true,
   ready: async (page) => { await page.getByTestId('telemetry-overview').waitFor(visible); },
+  settled: (page) => repaintLocator(page, page.getByTestId('telemetry-overview')),
 }];
 
 const salesGridScreens: ScreenSpec[] = [{

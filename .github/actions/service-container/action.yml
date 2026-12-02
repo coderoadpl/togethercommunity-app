@@ -34,11 +34,20 @@ inputs:
 runs:
   using: composite
   steps:
+    - id: store
+      shell: bash
+      run: |
+        if ! driver=$(timeout --signal=KILL "${SERVICE_CONTAINER_DRIVER_TIMEOUT:-20}" docker info --format '{{.Driver}}'); then
+          driver=''
+        fi
+        [[ $driver =~ ^[A-Za-z0-9_.-]+$ ]] || driver=''
+        printf 'driver=%s\n' "$driver" >> "$GITHUB_OUTPUT"
     - id: restore
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      continue-on-error: true
       with:
         path: ${{ runner.temp }}/service-container/${{ inputs.name }}
-        key: service-image-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image }}
+        key: service-image-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ inputs.image }}
     - id: start
       shell: bash
       env:
@@ -55,9 +64,10 @@ runs:
       run: node "$GITHUB_WORKSPACE/app/scripts/service-container.ts"
     - if: ${{ steps.restore.outputs.cache-hit != 'true' && steps.start.outputs.saved == 'true' }}
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      continue-on-error: true
       with:
         path: ${{ runner.temp }}/service-container/${{ inputs.name }}
-        key: service-image-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.image }}
+        key: service-image-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ inputs.image }}
     - id: job-images
       shell: bash
       run: |
@@ -71,7 +81,7 @@ runs:
       continue-on-error: true
       with:
         path: ${{ runner.temp }}/service-container-job-images
-        key: job-images-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.job-images.outputs.key }}
+        key: job-images-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ github.job }}-${{ steps.job-images.outputs.key }}
     - id: job-images-load
       if: ${{ steps.job-images.outputs.count != '0' && steps.job-images.outputs.count != '' }}
       shell: bash
@@ -85,4 +95,4 @@ runs:
       continue-on-error: true
       with:
         path: ${{ runner.temp }}/service-container-job-images
-        key: job-images-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.job-images.outputs.key }}
+        key: job-images-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.driver }}-${{ github.job }}-${{ steps.job-images.outputs.key }}

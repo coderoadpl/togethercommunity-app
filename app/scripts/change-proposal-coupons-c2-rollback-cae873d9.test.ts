@@ -759,4 +759,3 @@ describe('build cae873d9 beside a pending coupon archive proposal', () => {
     expect(changeProposalNotApplicableNote(view)).toBe(ARCHIVE_NOTE);
   });
 });
-

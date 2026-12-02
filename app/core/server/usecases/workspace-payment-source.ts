@@ -164,8 +164,8 @@ const changeSource = async (
     expected: state.evidence,
     sameAccountProven,
     checkoutInFlightSince: minutesBefore(at, CHECKOUT_IN_FLIGHT_WINDOW_MINUTES),
-    organizationAudit: { ...actor, id: deps.ids.nextId(), kind: 'config_source.changed', actorKeyId: null, subjectTenantId: tenantId, subjectUserId: null, at },
-    tenantAudit: { ...actor, id: deps.ids.nextId(), kind: 'config_source.changed', subjectMemberId: null, at },
+    organizationAudit: { ...actor, id: deps.ids.nextId(), kind: 'config_source.changed', actorKeyId: null, subjectTenantId: tenantId, subjectUserId: null },
+    tenantAudit: { ...actor, id: deps.ids.nextId(), kind: 'config_source.changed', subjectMemberId: null },
   });
   if (result.status === 'changed' || result.status === 'unchanged') return ok({ changed: result.status === 'changed' });
   return err(refusalError(result));

@@ -51,7 +51,7 @@ describe('organization webhook ownership and endpoint readiness', () => {
 
   const admission = (tenantId: string, organizationId: string, mode: 'live' | 'test') => checkStripeWebhookSource(tenantId, {
     endpoint: { kind: 'organization', organizationId }, mode, stripeWebhookSource: createStripeWebhookSourcePort(database.db), secretCrypto: crypto,
-  }, { nowIso: () => at });
+  });
   const findOwners = (organizationId: string, mode: 'live' | 'test', ids: Parameters<OrganizationStripeWebhookReader['findOwners']>[2]) =>
     createOrganizationStripeWebhookReader(database.db).findOwners(organizationId, mode, ids, (tenantId) => admission(tenantId, organizationId, mode));
 

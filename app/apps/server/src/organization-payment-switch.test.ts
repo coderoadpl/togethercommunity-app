@@ -16,7 +16,6 @@ import { createDeps, createPaymentSecretResolvers, stripePaymentProviderConfig, 
 import { envSchema } from './env.js';
 
 const at = '2026-11-25T12:00:00.000Z';
-const afterGrace = '2026-11-25T13:00:00.000Z';
 const baseUrl = 'http://localhost:48730';
 const organizationKey = 'rk_live_organization_switch_private';
 const organizationSecret = 'whsec_organization_switch_private';
@@ -142,6 +141,21 @@ const deferred = <T>() => {
   return { promise, resolve };
 };
 const snapshotsOf = async (tenantId: string) => database.db.query.checkoutSnapshots.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) });
+const afterGraceDepsFor = async (tenantId: string): Promise<AppDeps> => {
+  const initial = await deps.stripeWebhookSource.read(tenantId, 'live');
+  const expired = initial?.latestSwitch;
+  if (expired == null) throw new Error('Missing switch fixture');
+  return { ...deps, stripeWebhookSource: {
+    ...deps.stripeWebhookSource,
+    read: async (...input) => {
+      const state = await deps.stripeWebhookSource.read(...input);
+      return state?.latestSwitch?.id !== expired.id ? state : {
+        ...state, observedAt: new Date(Date.parse(expired.at) + 60 * 60_000).toISOString(),
+      };
+    },
+  } };
+};
+
 
 describe('switching the payment source end to end', () => {
   it('lets a fresh workspace take payments through the organization', async () => {
@@ -243,15 +257,16 @@ describe('switching the payment source end to end', () => {
     expect(await deliver('organization', 'shared', second)).toEqual(processed(false));
     expect(await ordersOf('shared')).toHaveLength(before + 2);
 
+    const afterGraceDeps = await afterGraceDepsFor('shared');
     const afterWindow = await checkout('shared', 'after-window@example.test');
-    expect(await deliver('workspace', 'shared', afterWindow, { ...deps, clock: { nowIso: () => afterGrace } })).toEqual(processed(false));
+    expect(await deliver('workspace', 'shared', afterWindow, afterGraceDeps)).toEqual(processed(false));
     const callCount = calls.length;
     const invoice = JSON.stringify({ id: 'evt_refused_invoice_fixture', type: 'invoice.paid', livemode: true,
       data: { object: { id: 'in_fixture', subscription: 'sub_fixture', metadata: { tenantId: 'shared' }, amount_paid: 4900, currency: 'pln' } },
     });
     const enrich = vi.fn(deps.payment.enrichWebhookInvoice);
     expect(await deliver('workspace', 'shared', invoice, {
-      ...deps, clock: { nowIso: () => afterGrace }, payment: { ...deps.payment, enrichWebhookInvoice: enrich },
+      ...afterGraceDeps, payment: { ...deps.payment, enrichWebhookInvoice: enrich },
     })).toEqual(processed(false));
     expect(enrich).not.toHaveBeenCalled();
     expect(calls).toHaveLength(callCount);
@@ -298,16 +313,16 @@ describe('switching the payment source end to end', () => {
     expect(await ordersOf(tenantId)).toHaveLength(before + 1);
 
     const whileInheriting = await checkout(tenantId, 'inheriting-buyer@example.test');
-    const afterWindow = { ...deps, clock: { nowIso: () => afterGrace } };
+    const afterWindow = await afterGraceDepsFor(tenantId);
     expect(await deliver('workspace', tenantId, whileInheriting, afterWindow)).toEqual(processed(false));
     restoringEndpointState = healthyEndpoint;
-    expect(await switchSource(tenantId, 'workspace', afterGrace)).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
+    expect(await switchSource(tenantId, 'workspace')).toEqual({ status: 200, body: { ok: true, data: { changed: true } } });
     expect(await sourcesOf(tenantId)).toEqual([]);
     expect(await deliver('organization', tenantId, whileInheriting, afterWindow)).toEqual(processed(true));
     expect(await deliver('workspace', tenantId, whileInheriting, afterWindow)).toEqual(processed(false));
     expect(await ordersOf(tenantId)).toHaveLength(before + 2);
     const afterRestore = await checkout(tenantId, 'after-restore@example.test');
-    expect(await deliver('organization', tenantId, afterRestore, { ...deps, clock: { nowIso: () => '2026-11-25T14:00:00.000Z' } })).toEqual(processed(false));
+    expect(await deliver('organization', tenantId, afterRestore, await afterGraceDepsFor(tenantId))).toEqual(processed(false));
     expect(await deliver('workspace', tenantId, afterRestore)).toEqual(processed(true));
   });
 });

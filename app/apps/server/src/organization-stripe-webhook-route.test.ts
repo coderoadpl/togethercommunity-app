@@ -52,7 +52,7 @@ const setup = () => {
   state.endpoint.previousAuthTag = old.authTag;
   state.endpoint.previousExpiresAt = '2026-11-26T12:00:00.000Z';
   const readSource = vi.fn<StripeWebhookSourcePort['read']>(async (tenantId) => tenantId !== legacyTenant.id ? null : ({
-    organizationId: 'org-1', source: 'organization', latestSwitch: null, workspaceSigningSecretUpdatedAt: null, workspaceSigningSecretChangedAfterSwitch: false,
+    organizationId: 'org-1', source: 'organization', latestSwitch: null, credentialDigest: '', observedAt: '2026-01-01T00:00:00.000Z',
   }));
   const findOwners = vi.fn<OrganizationStripeWebhookReader['findOwners']>(async () => []);
   const rejections: PaymentEventRejection[] = [];

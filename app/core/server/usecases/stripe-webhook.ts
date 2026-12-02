@@ -1382,7 +1382,7 @@ export const fulfillStripeWebhook = async (
     }) });
   };
   const prepared = admission === undefined ? await prepare(deps.processedPaymentEvents) : await (async () => {
-    const guarded = await withStripeWebhookSource(tenant.id, admission, deps.clock, (tx) => prepare(tx.processedPaymentEvents));
+    const guarded = await withStripeWebhookSource(tenant.id, admission, (tx) => prepare(tx.processedPaymentEvents));
     return guarded.allowed ? guarded.value : sourceRefused();
   })();
   if (!prepared.ok) return prepared;
@@ -1393,7 +1393,7 @@ export const fulfillStripeWebhook = async (
     operation: (transaction: PaymentTransactionDeps) => Promise<Result<EventApplication, AppError>>,
   ): Promise<Result<EventApplication & { sourceRefused?: true }, AppError>> => {
     if (admission === undefined) return deps.paymentTransaction.run(operation, tenant.id);
-    const guarded = await withStripeWebhookSource(tenant.id, admission, deps.clock, async (tx) => {
+    const guarded = await withStripeWebhookSource(tenant.id, admission, async (tx) => {
       const applied = await tx.paymentTransaction.run(operation, tenant.id);
       if (!applied.ok || applied.value.cancellationIntent === undefined) return applied;
       const encrypted = await tx.readRestrictedKey(tenant.id);

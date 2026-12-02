@@ -1306,9 +1306,12 @@ export interface StripeWebhookOwnershipReader {
 export interface StripeWebhookSourceState {
   organizationId: string | null;
   source: 'workspace' | 'organization';
-  latestSwitch: { organizationId: string; at: string; to: 'workspace' | 'organization'; sameAccountProof: boolean } | null;
-  workspaceSigningSecretUpdatedAt: string | null;
-  workspaceSigningSecretChangedAfterSwitch: boolean;
+  latestSwitch: {
+    id: string; organizationId: string; at: string;
+    change: { to: PaymentSourceChoice; sameAccountProof: boolean; credentialDigest?: string | undefined } | null;
+  } | null;
+  credentialDigest: string;
+  observedAt: string;
 }
 
 export interface StripeWebhookSourceTransaction {
@@ -3189,8 +3192,8 @@ export interface WorkspacePaymentSourceChange {
   expected: WorkspacePaymentEvidence;
   sameAccountProven: boolean;
   checkoutInFlightSince: string;
-  organizationAudit: Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;
-  tenantAudit: Omit<TenantAuditEventInput, 'tenantId' | 'reason'>;
+  organizationAudit: Omit<OrganizationAuditEvent, 'organizationId' | 'data' | 'at'>;
+  tenantAudit: Omit<TenantAuditEventInput, 'tenantId' | 'reason' | 'at'>;
 }
 
 export interface WorkspacePaymentSourceRepository {

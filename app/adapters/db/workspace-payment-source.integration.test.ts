@@ -17,12 +17,14 @@ import {
 import type { Ctx, OrganizationCtx } from '#core/server/context.js';
 import type { PaymentProvider, WorkspacePaymentSourceChange } from '#core/server/ports.js';
 import { m2mAdoptStripeSubscription, m2mListStripeSubscriptions, type StripeSubscriptionAdoptionDeps } from '#core/server/usecases/stripe-subscription-adoption.js';
+import { checkStripeWebhookSource } from '#core/server/usecases/stripe-webhook-source.js';
 import { restoreWorkspacePaymentSource, switchOrganizationWorkspacePaymentSource } from '#core/server/usecases/workspace-payment-source.js';
 
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
 import type { Db } from './client.js';
 import { createOrganizationStripeRepository } from './organization-stripe.js';
 import { createOrganizationWorkspaceRepository } from './organizations.js';
+import * as paymentEvidence from './payment-source-evidence.js';
 import { createPaymentSourceReader } from './payment-source.js';
 import { createMemberSubscriptionRepository, createTenantSecretRepository, createTenantSecretScan } from './repositories.js';
 import * as dbSchema from './schema.js';
@@ -263,6 +265,81 @@ describe('workspace payment source repository', () => {
     });
   });
 
+  describe('webhook source grace', () => {
+    const directions = ['organization', 'workspace'] as const;
+    const credentials = ['organization key', 'organization endpoint', 'workspace key', 'workspace signing secret', 'workspace endpoint id'] as const;
+    const switchForGrace = async (target: typeof directions[number]) => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      await h.configureWorkspace('live');
+      if (target === 'workspace') await h.inherit('live');
+      expect(await h.switchTo(target)).toEqual(changed);
+      const endpoint = target === 'organization' ? { kind: 'workspace' as const } : { kind: 'organization' as const, organizationId: h.org };
+      const stripeWebhookSource = createStripeWebhookSourcePort(h.target.db);
+      const eligible = () => checkStripeWebhookSource(h.tenantId, { endpoint, mode: 'live', stripeWebhookSource, secretCrypto: crypto });
+      return { ...h, eligible, stripeWebhookSource };
+    };
+
+    it.each(directions.flatMap((target) => credentials.map((part) => ({ target, part }))))(
+      'ends grace when the $part changes after switching to $target', async ({ target, part }) => {
+        const h = await switchForGrace(target);
+        expect(await h.eligible()).toBe(true);
+        if (part === 'organization key') {
+          await h.target.db.update(organizationSecrets).set(crypto.encrypt('rk_live_replacement')).where(eq(organizationSecrets.organizationId, h.org));
+        } else if (part === 'organization endpoint') {
+          await h.target.db.update(organizationStripeEndpoints).set({ endpointId: 'we_replacement' }).where(eq(organizationStripeEndpoints.organizationId, h.org));
+        } else {
+          const keys = workspaceKeys('live');
+          const key = part === 'workspace key' ? keys.key : part === 'workspace signing secret' ? keys.webhookSecret : keys.endpointId;
+          await h.target.db.update(tenantSecrets).set(crypto.encrypt('replacement'))
+            .where(and(eq(tenantSecrets.tenantId, h.tenantId), eq(tenantSecrets.key, key)));
+        }
+        expect(await h.eligible()).toBe(false);
+      },
+    );
+
+    it.each(directions)('requires a digest when switching to %s', async (target) => {
+      const h = await switchForGrace(target);
+      expect(await h.eligible()).toBe(true);
+      await h.target.db.update(organizationAuditEvents).set({
+        data: { group: 'payments_live', to: target, sameAccountProof: true },
+      }).where(eq(organizationAuditEvents.subjectTenantId, h.tenantId));
+      expect(await h.eligible()).toBe(false);
+    });
+
+    it('selects the switch of the currently linked organization', async () => {
+      const h = await switchForGrace('organization');
+      const other = await harness();
+      const [audit] = (await h.state()).organizationAudits;
+      if (audit === undefined) throw new Error('Missing switch audit fixture');
+      await h.target.db.insert(organizationAuditEvents).values({ ...audit, organizationId: other.org, id: 'later-audit',
+        at: new Date(Date.parse(audit.at) + 60_000).toISOString(), data: { group: 'payments_live', to: 'workspace', sameAccountProof: true },
+      });
+      expect(await h.stripeWebhookSource.read(h.tenantId, 'live')).toMatchObject({ latestSwitch: { id: audit.id, organizationId: h.org } });
+      expect(await h.eligible()).toBe(true);
+    });
+
+    it('strictly orders two switches at the same database millisecond', async () => {
+      const h = await harness();
+      await h.configureOrganization('live');
+      await h.configureWorkspace('live');
+      const databaseTime = vi.spyOn(paymentEvidence, 'paymentDatabaseTime').mockResolvedValue(at);
+      try {
+        expect(await h.switchTo('organization')).toEqual(changed);
+        expect(await h.switchTo('workspace')).toEqual(changed);
+      } finally {
+        databaseTime.mockRestore();
+      }
+      const { organizationAudits, tenantAudits } = await h.state();
+      const expected = [at, '2026-11-25T12:00:00.001Z'];
+      expect(organizationAudits.map((row) => row.at).sort()).toEqual(expected);
+      expect(tenantAudits.map((row) => row.at).sort()).toEqual(expected);
+      expect(await createStripeWebhookSourcePort(h.target.db).read(h.tenantId, 'live')).toMatchObject({
+        latestSwitch: { at: expected[1], change: { to: 'workspace' } },
+      });
+    });
+  });
+
   describe('switching to the organization', () => {
     it('switches a fresh workspace with both audit rows, repeats without writing and back through the proof', async () => {
       const h = await harness();
@@ -273,14 +350,15 @@ describe('workspace payment source repository', () => {
       expect(after.sources).toEqual(['payments_live:organization']);
       expect(after.organizationAudits.map((row) => organizationAuditEventSchema.parse(row))).toEqual([expect.objectContaining({
         kind: 'config_source.changed', actorUserId: h.owner, subjectTenantId: h.tenantId, actorKeyId: null,
-        data: { group: 'payments_live', from: 'workspace', to: 'organization', sameAccountProof: false },
+        data: { group: 'payments_live', from: 'workspace', to: 'organization', sameAccountProof: false, credentialDigest: expect.stringMatching(/^[0-9a-f]{64}$/) },
       })]);
       expect(after.tenantAudits.map((row) => tenantAuditEventSchema.parse({ ...row, subjectLabel: null }))).toEqual([expect.objectContaining({
         kind: 'config_source.changed', actorUserId: h.owner, reason: 'payments_live:workspace->organization',
       })]);
       const [row] = await h.target.db.select().from(tenantConfigSources).where(eq(tenantConfigSources.tenantId, h.tenantId));
       expect(tenantConfigSourceSchema.parse({ tenantId: row?.tenantId, group: row?.configGroup, source: row?.source, updatedAt: row?.updatedAt, updatedByUserId: row?.updatedByUserId }))
-        .toEqual({ tenantId: h.tenantId, group: 'payments_live', source: 'organization', updatedAt: at, updatedByUserId: h.owner });
+        .toEqual({ tenantId: h.tenantId, group: 'payments_live', source: 'organization', updatedAt: after.organizationAudits[0]?.at, updatedByUserId: h.owner });
+      expect(after.tenantAudits[0]?.at).toBe(after.organizationAudits[0]?.at);
       expect(await h.switchTo('organization')).toEqual(unchanged);
       expect(await h.state()).toEqual(after);
       expect(await h.switchTo('workspace')).toEqual(conflict('workspace_payments_unconfigured'));
@@ -678,7 +756,7 @@ describe('workspace payment source repository', () => {
       expect(result).toEqual(conflict('configuration_changed'));
       const after = await h.state();
       expect(after.sources).toEqual([]);
-      expect(after.organizationAudits.map((row) => row.data)).toEqual([{ group: 'payments_live', from: 'organization', to: 'workspace', sameAccountProof: true }]);
+      expect(after.organizationAudits.map((row) => row.data)).toEqual([{ group: 'payments_live', from: 'organization', to: 'workspace', sameAccountProof: true, credentialDigest: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
     });
 
     it('refuses a request whose snapshot showed the workspace in force after a switch to the organization committed', async () => {
@@ -842,7 +920,7 @@ describe('workspace payment source repository', () => {
         await blocker.commit();
       }
       expect(await switchResult).toEqual(changed);
-      expect(await guarded).toMatchObject({ source: 'organization', latestSwitch: { to: 'organization', sameAccountProof: false } });
+      expect(await guarded).toMatchObject({ source: 'organization', latestSwitch: { change: { to: 'organization', sameAccountProof: false } } });
     });
 
     it('makes the switch wait for the open webhook guard without locking the workspace row', async () => {
@@ -858,14 +936,18 @@ describe('workspace payment source repository', () => {
       });
       await Promise.race([entered.promise, guarded]);
       const switchResult = h.switchTo('organization');
+      let releasedAt: string;
       try {
         await awaitLockWait('pg_advisory_xact_lock(', 'advisory');
         await database.db.update(tenants).set({ name: 'Updated workspace' }).where(eq(tenants.id, h.tenantId));
+        releasedAt = await paymentEvidence.paymentDatabaseTime(database.db);
       } finally {
         commit.resolve();
       }
       expect(await guarded).toMatchObject({ source: 'workspace' });
       expect(await switchResult).toEqual(changed);
+      const [audit] = (await h.state()).organizationAudits;
+      expect(Date.parse(audit?.at ?? '')).toBeGreaterThanOrEqual(Date.parse(releasedAt));
     });
 
     it('answers configuration_changed when the slot lock is not obtained in time', async () => {

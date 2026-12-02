@@ -36,7 +36,7 @@ export const applyStripeWebhookDelivery = async (
 ): Promise<DeliveryOutcome> => {
   const recordOutcome = async (outcome: Result<{ processed: boolean }, AppError>): Promise<void> => {
     try {
-      const recorded = await withStripeWebhookSource(tenant.id, admission, deps.clock, async (tx) => {
+      const recorded = await withStripeWebhookSource(tenant.id, admission, async (tx) => {
         if (admission.mode === 'test' && event.livemode === false) {
           const now = deps.clock.nowIso();
           await tx.tenantSecrets.upsert(tenant.id, {
@@ -79,7 +79,7 @@ export const routeWorkspaceStripeWebhook = async (
   const event = await deps.payment.verifyWebhookEvent({ ...input, tenantId: tenant.id, webhookSecret: webhookSecret.value });
   if (!event.ok) return event;
   const admission: StripeWebhookAdmission = { endpoint: { kind: 'workspace' }, mode, ...deps };
-  if (!await checkStripeWebhookSource(tenant.id, admission, deps.clock)) return rejectStripeWebhookSource(tenant.id, admission, deps.logger);
+  if (!await checkStripeWebhookSource(tenant.id, admission)) return rejectStripeWebhookSource(tenant.id, admission, deps.logger);
   const enriched = await enrichStripeWebhookDelivery(tenant.id, { ...event.value, mode }, deps);
   if (!enriched.ok) return enriched;
   return applyStripeWebhookDelivery(tenant, enriched.value, admission, deps);

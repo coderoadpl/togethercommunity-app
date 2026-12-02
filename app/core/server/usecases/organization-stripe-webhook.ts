@@ -97,7 +97,7 @@ export const routeOrganizationStripeWebhook = async (
   const ignored = ok({ received: true as const, processed: false });
   if (inspected.event.livemode !== (mode === 'live')) return ignored;
   const admission: StripeWebhookAdmission = { endpoint: { kind: 'organization', organizationId }, mode, ...deps };
-  const eligible = (tenantId: string) => checkStripeWebhookSource(tenantId, admission, deps.clock);
+  const eligible = (tenantId: string) => checkStripeWebhookSource(tenantId, admission);
   const tenantId = await resolveTenant(organizationId, mode, inspected.event, eligible, deps);
   if (tenantId === null) return ignored;
   const tenant = await deps.tenants.findById(tenantId);

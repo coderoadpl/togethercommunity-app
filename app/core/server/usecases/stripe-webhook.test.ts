@@ -4285,7 +4285,7 @@ it('releases the claim without applying or recording a delivery refused by the t
   };
   const deps = { ...h.webhookDeps, tenantSecrets: { ...h.checkoutDeps.tenantSecrets, upsert }, paymentEventRejections };
   let state: StripeWebhookSourceState = {
-    source: 'workspace', organizationId: 'org-fixture', latestSwitch: null, workspaceSigningSecretUpdatedAt: now, workspaceSigningSecretChangedAfterSwitch: false,
+    source: 'workspace', organizationId: 'org-fixture', latestSwitch: null, credentialDigest: '', observedAt: '2026-01-01T00:00:00.000Z',
   };
   const secretCrypto = h.checkoutDeps.secretCrypto;
   if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
@@ -4296,12 +4296,13 @@ it('releases the claim without applying or recording a delivery refused by the t
   const claimSpy = vi.spyOn(claims, 'claim').mockImplementation(async (...input) => {
     const claimed = await claim(...input);
     state = { ...state, source: 'organization', latestSwitch: {
-      organizationId: 'org-fixture', to: 'organization', sameAccountProof: false, at: deps.clock.nowIso(),
+      id: 'switch', organizationId: 'org-fixture', at: deps.clock.nowIso(),
+      change: { to: 'organization', sameAccountProof: false },
     } };
     return claimed;
   });
   const event = { ...completedEvent({ tenantId: legacyTenant.id, productId: 'course-1' }), mode: 'live' as const, livemode: true };
-  expect(await checkStripeWebhookSource(legacyTenant.id, admission, deps.clock)).toBe(true);
+  expect(await checkStripeWebhookSource(legacyTenant.id, admission)).toBe(true);
   expect(await applyStripeWebhookDelivery(legacyTenant, event, admission, deps)).toEqual(ok({ received: true, processed: false }));
   expect(claimSpy).toHaveBeenCalledOnce();
   expect(release).toHaveBeenCalledExactlyOnceWith(legacyTenant.id, event.id, expect.any(String));

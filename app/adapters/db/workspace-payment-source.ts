@@ -13,6 +13,7 @@ import { boundedAdvisoryLock, lockWaitMs } from './bounded-advisory-lock.js';
 import type { Db } from './client.js';
 import { lockOrganizationStripeSlot } from './organization-stripe.js';
 import { holdsDirectOwnerGrant, holdsOrganizationOwnership } from './organizations.js';
+import { paymentCredentialDigest, paymentDatabaseTime, paymentSwitchRows } from './payment-source-evidence.js';
 import {
   checkoutConsentCaptures,
   checkoutSnapshots,
@@ -36,7 +37,7 @@ import {
   tenants,
 } from './schema.js';
 
-export const WORKSPACE_STRIPE_KEYS = {
+const WORKSPACE_STRIPE_KEYS = {
   live: { key: 'stripe.restrictedKey', webhookSecret: 'stripe.webhookSecret', endpointId: 'stripe.webhookEndpointId' },
   test: { key: 'stripe.testRestrictedKey', webhookSecret: 'stripe.testWebhookSecret', endpointId: 'stripe.testWebhookEndpointId' },
 } as const;
@@ -50,7 +51,7 @@ const sourceRow = (tenantId: string, mode: StripeMode) => and(
   eq(tenantConfigSources.tenantId, tenantId), eq(tenantConfigSources.configGroup, paymentGroupOfStripeMode(mode)),
 );
 
-const readMode = async (db: Db, tenantId: string, organizationId: string | null, mode: StripeMode): Promise<WorkspacePaymentModeSnapshot> => {
+export const readWorkspacePaymentMode = async (db: Db, tenantId: string, organizationId: string | null, mode: StripeMode): Promise<WorkspacePaymentModeSnapshot> => {
   const keys = WORKSPACE_STRIPE_KEYS[mode];
   const own = await db.select({ key: tenantSecrets.key, ciphertext: tenantSecrets.ciphertext, iv: tenantSecrets.iv, authTag: tenantSecrets.authTag })
     .from(tenantSecrets).where(and(eq(tenantSecrets.tenantId, tenantId), inArray(tenantSecrets.key, [keys.key, keys.webhookSecret, keys.endpointId])));
@@ -165,7 +166,7 @@ const snapshotOf = async (
   return {
     workspaceSlug: workspace?.slug ?? null,
     organization: organization ?? null,
-    modes: { live: await readMode(db, tenantId, organizationId, 'live'), test: await readMode(db, tenantId, organizationId, 'test') },
+    modes: { live: await readWorkspacePaymentMode(db, tenantId, organizationId, 'live'), test: await readWorkspacePaymentMode(db, tenantId, organizationId, 'test') },
   };
 };
 
@@ -204,11 +205,15 @@ export const createWorkspacePaymentSourceRepository = (db: Db, options: { lockWa
       if (input.actor.side === 'workspace' && !await holdsDirectOwnerGrant(tx, tenantId, input.actor.userId)) {
         return { status: 'workspace_owner_required' } as const;
       }
-      const current = await readMode(tx, tenantId, linked, input.mode);
+      const current = await readWorkspacePaymentMode(tx, tenantId, linked, input.mode);
       if (current.source === input.source) return { status: 'unchanged' } as const;
       if (linked === null || current.source !== input.expectedSource || !sameEvidence(current.evidence, input.expected)) {
         return { status: 'configuration_changed' } as const;
       }
+      const observedAt = await paymentDatabaseTime(tx);
+      const [previous] = await paymentSwitchRows(tx, tenantId, input.mode);
+      const at = previous !== undefined && previous.at >= observedAt
+        ? new Date(Date.parse(previous.at) + 1).toISOString() : observedAt;
       if (input.source === 'organization') {
         if (!input.sameAccountProven) {
           if (holdsOwnCredential(current.evidence)) return { status: 'configuration_changed' } as const;
@@ -217,7 +222,7 @@ export const createWorkspacePaymentSourceRepository = (db: Db, options: { lockWa
         }
         await tx.insert(tenantConfigSources).values({
           tenantId, configGroup: paymentGroupOfStripeMode(input.mode), source: 'organization',
-          updatedAt: input.organizationAudit.at, updatedByUserId: input.actor.userId,
+          updatedAt: at, updatedByUserId: input.actor.userId,
         });
       } else {
         if (!input.sameAccountProven) return { status: 'configuration_changed' } as const;
@@ -225,10 +230,13 @@ export const createWorkspacePaymentSourceRepository = (db: Db, options: { lockWa
       }
       const group = paymentGroupOfStripeMode(input.mode);
       await tx.insert(organizationAuditEvents).values({
-        ...input.organizationAudit, organizationId: linked,
-        data: { group, from: current.source, to: input.source, sameAccountProof: input.sameAccountProven },
+        ...input.organizationAudit, organizationId: linked, at,
+        data: {
+          group, from: current.source, to: input.source, sameAccountProof: input.sameAccountProven,
+          credentialDigest: paymentCredentialDigest(current.evidence),
+        },
       });
-      await tx.insert(tenantAuditEvents).values({ ...input.tenantAudit, tenantId, reason: `${group}:${current.source}->${input.source}` });
+      await tx.insert(tenantAuditEvents).values({ ...input.tenantAudit, tenantId, at, reason: `${group}:${current.source}->${input.source}` });
       return { status: 'changed' } as const;
     }, { isolationLevel: 'read committed' }),
   };

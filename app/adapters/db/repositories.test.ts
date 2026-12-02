@@ -9,7 +9,6 @@ import {
   memberTombstone,
   ok,
   validation,
-  tenantSettingsSchema,
 } from '#core/domain/index.js';
 import type {
   CourseLesson,
@@ -2003,7 +2002,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
       leaseExpiresAt: '1998-07-14T10:11:00.000Z',
     };
     expect(await repo.claim(ACME, event, reclaimed)).toBe('claimed');
-    await repo.finalize(ACME, event.id, lease.workerId, reclaimed.now);
+    await expect(repo.finalize(ACME, event.id, lease.workerId, reclaimed.now)).rejects.toThrow('Payment event claim is no longer held');
     await repo.release(ACME, event.id, lease.workerId);
     expect(await repo.claim(ACME, event, reclaimed)).toBe('in_progress');
     await repo.finalize(ACME, event.id, reclaimed.workerId, reclaimed.now);
@@ -2081,16 +2080,13 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
       });
       const tenant = await createTenantRepository(db).findById(ACME);
       if (tenant === null) throw new Error('Missing test tenant');
-      const settings = tenantSettingsSchema.parse({
-        name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null,
-        termsUrl: 'https://acme.example/terms', privacyUrl: 'https://acme.example/privacy',
-      });
       const transaction = createPaymentTransactionPort(db);
       const captures = createCheckoutConsentCaptureRepository(db);
       await captures.create(ACME, {
         id: eventId, createdAt: NOW,
         capture: {
-          termsAccepted: true, selectedDefinitionIds: [definitionId], attachedDefinitionIds: [definitionId],
+          termsAccepted: true, termsUrl: 'https://acme.example/terms', privacyUrl: 'https://acme.example/privacy',
+          selectedDefinitionIds: [definitionId], attachedDefinitionIds: [definitionId],
           collectedAt: NOW, confirmationBaseUrl: 'https://acme.example/marketing/confirm',
         },
       });
@@ -2114,7 +2110,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
             },
           }, paidOrder, {
             consentTokens: { nextToken: () => `token-${eventId}-${++sequence}` },
-            tenants: { ...createTenantRepository(db), findSettings: async () => settings },
+            tenants: createTenantRepository(db),
             ids: { nextId: () => `${eventId}-${++sequence}` }, clock: { nowIso: () => NOW },
             marketing: { definitions },
             checkoutConsentCaptures: captures,

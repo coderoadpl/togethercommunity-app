@@ -2909,6 +2909,61 @@ const testCheckout = async (recurring = false) => {
   return { h, event, liveOrder };
 };
 
+it.each(['lock', 'receipt'] as const)('retries a failed test-mode %s after applying the event only once', async (failure) => {
+  const { h, event } = await testCheckout();
+  const { secretCrypto, tenantSecrets } = createLegacyCheckoutHarness().checkoutDeps;
+  if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
+  const upsert = vi.fn(tenantSecrets.upsert);
+  if (failure === 'receipt') upsert.mockRejectedValueOnce(new Error('Receipt write details'));
+  const deps = { ...h.deps, tenantSecrets: { ...tenantSecrets, upsert }, paymentEventRejections: {
+    record: async () => { throw new Error('Unexpected rejection'); }, resolve: async () => undefined, listUnresolved: async () => [],
+  } };
+  const source = createStripeWebhookSourceFake(() => deps);
+  let guards = 0;
+  const admission: StripeWebhookAdmission = {
+    endpoint: { kind: 'workspace' }, mode: 'test', secretCrypto,
+    stripeWebhookSource: {
+      ...source,
+      run: (tenantId, mode, action) => {
+        if (++guards === 3 && failure === 'lock') throw new Error('Lock failure details');
+        return source.run(tenantId, mode, action);
+      },
+    },
+  };
+  expect(await applyStripeWebhookDelivery(tenantA, event, admission, deps)).toEqual(err(internal()));
+  expect(h.errors).toEqual([`[stripe-webhook] could not record outcome tenant=${tenantA.id} event=${event.id}`]);
+  expect(h.orders.filter((order) => order.mode === 'test')).toEqual([expect.objectContaining({ status: 'paid' })]);
+  expect(h.events.has(`test:${event.id}`)).toBe(true);
+  expect(await applyStripeWebhookDelivery(tenantA, event, admission, deps)).toEqual(ok({ received: true, processed: false }));
+  expect(h.orders).toHaveLength(2);
+  expect(h.autoInvoiceJobs).toHaveLength(2);
+  expect(upsert).toHaveBeenLastCalledWith(tenantA.id, expect.objectContaining({ key: 'stripe.testLastEventAt' }));
+});
+
+it.each(['lock', 'record'] as const)('returns a retryable error when the guarded refusal %s fails', async (failure) => {
+  const h = createLegacyCheckoutHarness();
+  const { secretCrypto, tenantSecrets } = h.checkoutDeps;
+  if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
+  const record = vi.fn(async () => { throw new Error('Refusal write details'); });
+  const deps = { ...h.webhookDeps, tenantSecrets, paymentEventRejections: { record, resolve: async () => undefined, listUnresolved: async () => [] } };
+  const source = createStripeWebhookSourceFake(() => deps);
+  let guards = 0;
+  const admission: StripeWebhookAdmission = {
+    endpoint: { kind: 'workspace' }, mode: 'live', secretCrypto,
+    stripeWebhookSource: {
+      ...source,
+      run: (tenantId, mode, action) => {
+        if (++guards === 3 && failure === 'lock') throw new Error('Lock failure details');
+        return source.run(tenantId, mode, action);
+      },
+    },
+  };
+  const event = { ...completedEvent({ tenantId: legacyTenant.id, productId: '' }), mode: 'live' as const, livemode: true };
+  expect(await applyStripeWebhookDelivery(legacyTenant, event, admission, deps)).toEqual(err(internal()));
+  expect(record).toHaveBeenCalledTimes(failure === 'record' ? 1 : 0);
+  expect(h.errors.at(-1)).toBe(`[stripe-webhook] could not record outcome tenant=${legacyTenant.id} event=${event.id}`);
+});
+
 describe('checkout stock commit in the payment webhook', () => {
   it('decrements a tracked product once for a paid live checkout and ignores the retried event', async () => {
     const h = harness({ productType: 'physical' });

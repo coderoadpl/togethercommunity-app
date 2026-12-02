@@ -413,12 +413,21 @@ export const startCheckoutSession = async (
     });
   });
   if (!created.ok) return created;
+  const expireFailedSession = async () => {
+    const { sessionId } = created.value;
+    try {
+      const expired = await deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId, mode });
+      if (!expired.ok) deps.logger?.error(`[checkout] Could not expire session=${sessionId} error=${expired.error.code}`);
+    } catch {
+      deps.logger?.error(`[checkout] Could not expire session=${sessionId}`);
+    }
+  };
   if (checkoutSnapshotId !== undefined && deps.checkoutSnapshots !== undefined) {
     try {
       await deps.checkoutSnapshots.attachProviderSession(tenant.id, checkoutSnapshotId, created.value.sessionId);
     } catch (cause) {
       await cleanUpFailedCheckout([
-        () => deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId: created.value.sessionId, mode }),
+        expireFailedSession,
         () => releaseCheckoutStock(tenant.id, hold.value, 'checkout_failed', deps),
       ], deps.logger);
       throw cause;
@@ -437,7 +446,7 @@ export const startCheckoutSession = async (
         ...(invoiceRequested === null ? {} : { invoiceRequested }),
       });
     } catch (cause) {
-      await deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId: created.value.sessionId, mode: 'test' });
+      await expireFailedSession();
       throw cause;
     }
   }

@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { closeDb, createDb } from '#adapters/db/client.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import {
-  checkoutSnapshots, coupons, organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, products, productPrices, salesLinks, tenants, tenantSecrets,
+  checkoutSnapshots, coupons, organizationMembers, organizations, organizationSecrets, organizationStripeEndpoints, processedPaymentEvents, products, productPrices, salesLinks, tenants, tenantSecrets,
 } from '#adapters/db/schema.js';
 import { STRIPE_WEBHOOK_EVENTS } from '#adapters/payment/stripe.js';
 import { createRecordedStripeProvider, signStripeFixture } from '#adapters/payment/stripe-testing.js';
@@ -32,7 +32,7 @@ const sessions = new Map<string, Record<string, string>>();
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let deps: AppDeps;
 
-const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3', restoring: '4', 'refused-checkout': '5', 'free-checkout': '6', 'direct-checkout': '7', 'refused-terms': '8', 'refused-stock': '9', 'single-connection-workspace': 'a', 'single-connection-organization': 'b' };
+const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3', restoring: '4', 'refused-checkout': '5', 'free-checkout': '6', 'direct-checkout': '7', 'refused-terms': '8', 'refused-stock': '9', 'single-connection-workspace': 'a', 'single-connection-organization': 'b', 'lease-lost': 'c' };
 const productOf = (tenantId: string) => `00000000-0000-4000-8000-00000000000${PRODUCT_NUMBER[tenantId] ?? '9'}`;
 
 const environmentFor = (databaseUrl: string) => envSchema.parse({
@@ -155,6 +155,12 @@ const configuredCheckoutSecrets = (): AppDeps['tenantSecrets'] => ({
     maskedPreview: '', updatedAt: at,
   }),
 });
+const configureWorkspaceWebhook = async (tenantId: string): Promise<void> => {
+  await database.db.insert(tenantSecrets).values([
+    { id: `${tenantId}-key`, tenantId, key: 'stripe.restrictedKey', ...deps.secretCrypto.encrypt(sharedKey), maskedPreview: '', updatedAt: at },
+    { id: `${tenantId}-signing`, tenantId, key: 'stripe.webhookSecret', ...deps.secretCrypto.encrypt(sharedSecret), maskedPreview: '', updatedAt: at },
+  ]);
+};
 const afterGraceDepsFor = async (tenantId: string): Promise<AppDeps> => {
   const initial = await deps.stripeWebhookSource.read(tenantId, 'live');
   const expired = initial?.latestSwitch;
@@ -193,10 +199,7 @@ describe('switching the payment source end to end', () => {
     if (route === 'organization') {
       expect(await switchSource(tenantId, 'organization')).toMatchObject({ status: 200 });
     } else {
-      await database.db.insert(tenantSecrets).values([
-        { id: `${tenantId}-key`, tenantId, key: 'stripe.restrictedKey', ...deps.secretCrypto.encrypt(sharedKey), maskedPreview: '', updatedAt: at },
-        { id: `${tenantId}-signing`, tenantId, key: 'stripe.webhookSecret', ...deps.secretCrypto.encrypt(sharedSecret), maskedPreview: '', updatedAt: at },
-      ]);
+      await configureWorkspaceWebhook(tenantId);
     }
     const event = await checkout(tenantId, 'single-connection-buyer@example.test');
     await database.db.update(checkoutSnapshots).set({ providerSessionId: null }).where(eq(checkoutSnapshots.tenantId, tenantId));
@@ -213,6 +216,32 @@ describe('switching the payment source end to end', () => {
     } finally {
       await closeDb(single);
     }
+  });
+
+  it('rolls back a checkout application and asks for another delivery if the claim is no longer held', async () => {
+    const tenantId = 'lease-lost';
+    await configureWorkspaceWebhook(tenantId);
+    const event = await checkout(tenantId, 'lease-buyer@example.test');
+    await database.db.update(checkoutSnapshots).set({ providerSessionId: null }).where(eq(checkoutSnapshots.tenantId, tenantId));
+    let guards = 0;
+    const stripeWebhookSource: AppDeps['stripeWebhookSource'] = {
+      ...deps.stripeWebhookSource,
+      run: async (id, mode, operation) => {
+        const result = await deps.stripeWebhookSource.run(id, mode, operation);
+        if (++guards === 1) {
+          await database.db.update(processedPaymentEvents).set({ workerId: 'other-worker' }).where(eq(processedPaymentEvents.tenantId, tenantId));
+        }
+        return result;
+      },
+    };
+    expect(await deliver('workspace', tenantId, event, { ...deps, stripeWebhookSource })).toMatchObject({ status: 500, body: { ok: false, error: { code: 'internal' } } });
+    expect(await ordersOf(tenantId)).toEqual([]);
+    expect(await snapshotsOf(tenantId)).toEqual([expect.objectContaining({ providerSessionId: null })]);
+    expect(await database.db.query.processedPaymentEvents.findMany({ where: (row, { eq }) => eq(row.tenantId, tenantId) }))
+      .toEqual([expect.objectContaining({ status: 'processing', workerId: 'other-worker' })]);
+    await database.db.update(processedPaymentEvents).set({ leaseExpiresAt: at }).where(eq(processedPaymentEvents.tenantId, tenantId));
+    expect(await deliver('workspace', tenantId, event)).toEqual(processed(true));
+    expect(await ordersOf(tenantId)).toHaveLength(1);
   });
 
   it('lets a workspace without credentials switch immediately after a checkout is refused for missing credentials', async () => {

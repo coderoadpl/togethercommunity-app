@@ -7,6 +7,7 @@ import { authLinkBaseUrl, createDirectSalesLinkCheckout, getPublicSalesLink, res
 import type { AppVars } from './app-vars.js';
 import type { AppDeps } from './composition.js';
 import { directSalesLinkCopy, formatDirectSalesLinkMoney, renderDirectSalesLinkPage } from './direct-sales-link-page.js';
+import { buyerFacingPayment } from './buyer-payment.js';
 import { claimCouponPreview } from './public-rate-limit.js';
 import { readJson } from './read-json.js';
 import { respond } from './respond.js';
@@ -131,7 +132,7 @@ export const registerDirectSalesLinkRoutes = (app: Hono<AppVars>, deps: AppDeps)
       couponDisclosureMessage: (breakdown, language) => directSalesLinkCopy(language).couponLowestPrice(
         formatDirectSalesLinkMoney(language, breakdown.lowestPriceLast30DaysCents, breakdown.currency),
       ),
-    }, deps);
+    }, { ...deps, payment: buyerFacingPayment(deps.payment, deps.logger) });
     const termsRefused = !created.ok && isStripeTermsUrlMissing(created.error);
     if (termsRefused) deps.logger.warn(`[direct-checkout] Stripe refused to collect the terms without a Dashboard terms URL; sending the buyer to the workspace checkout page tenant=${resolved.value.tenant.id}`);
     const result = termsRefused ? ok({ url: togetherCheckoutUrl(baseUrl, slug, parsed.data) }) : created;

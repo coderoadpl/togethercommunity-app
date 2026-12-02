@@ -1,7 +1,7 @@
 import { configureStripe, probeStripePermissions } from '#core/server/index.js';
 import { createTenantSecretRepositoryFake } from '#core/server/testing/tenant-secret-fake.js';
 import { tenantDomainRepositoryStub } from '#core/server/testing/tenant-domain-fakes.js';
-import { err, isStripeTermsUrlMissing, stripeTermsUrlMissing, validation, ok, tenantSettingsSchema } from '#core/domain/index.js';
+import { err, hasConfirmedFullRefund, isStripeTermsUrlMissing, stripeTermsUrlMissing, validation, ok, tenantSettingsSchema } from '#core/domain/index.js';
 import { describe, expect, it, vi } from 'vitest';
 import Stripe from 'stripe';
 
@@ -1082,20 +1082,24 @@ describe('verifyWebhookEvent', () => {
   });
 
   it.each([
-    [{ refunded: true, amount: 4900, amount_refunded: 4900 }, true],
-    [{ refunded: false, amount: 4900, amount_refunded: 1000 }, false],
-    [{ refunded: false, amount: 4900, amount_refunded: 4900 }, true],
-    [{}, true],
-  ])('maps refund coverage %j', async (refundFields, full) => {
+    [{ refunded: true, amount: 4900, amount_refunded: 4900 }, true, true],
+    [{ refunded: true }, true, true],
+    [{ refunded: false, amount: 4900, amount_refunded: 1000 }, false, false],
+    [{ refunded: false, amount: 4900, amount_refunded: 4900 }, true, true],
+    [{ refunded: false, amount: 4900 }, true, false],
+    [{ refunded: false, amount_refunded: 4900 }, true, false],
+    [{ refunded: false, amount: 0, amount_refunded: 0 }, true, false],
+    [{}, true, false],
+  ] as const)('maps refund coverage %j', async (refundFields, full, confirmed) => {
     const payload = JSON.stringify({
       id: 'evt_refund_coverage',
       type: 'charge.refunded',
       data: { object: { id: 'ch_1', payment_intent: 'pi_1', invoice: 'in_1', ...refundFields } },
     });
-    await expect(verify(payload)).resolves.toMatchObject({
-      ok: true,
-      value: { adjustment: { refund: { full } } },
-    });
+    const event = await verify(payload);
+    expect(event).toMatchObject({ ok: true, value: { adjustment: { refund: { full } } } });
+    const coverage = event.ok ? event.value.adjustment?.refund : null;
+    expect(coverage == null ? null : hasConfirmedFullRefund(coverage)).toBe(confirmed);
   });
 
   it('carries the event creation time on subscription events', async () => {

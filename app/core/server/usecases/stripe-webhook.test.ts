@@ -38,7 +38,7 @@ import { createStripeWebhookSourceFake, workspaceOnlyConfigSources, workspaceOnl
 import type { CheckoutConsentJob, AutoInvoiceJob, PaymentProvider, PaymentWebhookEvent, StripeWebhookSourceState } from '../ports.js';
 import { createLegacyCheckoutHarness, legacyTenant } from '../testing/legacy-checkout-harness.js';
 import { applyStripeWebhookDelivery } from './stripe-webhook-delivery.js';
-import { checkStripeWebhookSource, type StripeWebhookAdmission } from './stripe-webhook-source.js';
+import { checkStripeWebhookSource, withStripeWebhookSource, type StripeWebhookAdmission } from './stripe-webhook-source.js';
 import { m2mEnroll } from './m2m-enroll.js';
 import { queueEnrollmentWelcome } from './fulfill-enrollment.js';
 import { fulfillStripeWebhook, validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
@@ -2591,6 +2591,52 @@ describe('fulfillStripeWebhook', () => {
         }),
       },
     ]);
+  });
+
+  it.each([false, true])('rechecks grace after the provider call only when the switch changes (%s)', async (switchChanges) => {
+    const h = await subscribedHarness();
+    await fulfillStripeWebhook(tenantA, invoiceEvent({
+      id: 'evt-renew-before-grace', type: 'invoice.paid', invoiceId: 'in-renew-before-grace', subscriptionId: 'sub-1',
+    }), h.deps);
+    const credentialDigest = 'a'.repeat(64);
+    const switchRow = {
+      id: 'switch-original', organizationId: 'org-fixture', at: now,
+      change: { to: 'organization' as const, sameAccountProof: true, credentialDigest },
+    };
+    let state: StripeWebhookSourceState = {
+      source: 'organization', organizationId: switchRow.organizationId, latestSwitch: switchRow,
+      credentialDigest, observedAt: '1998-07-14T10:59:00.000Z',
+    };
+    const cancelSubscription = vi.fn(async () => {
+      const observedAt = '1998-07-14T11:01:00.000Z';
+      state = { ...state, observedAt, latestSwitch: switchChanges ? {
+        ...switchRow, id: 'switch-later', at: observedAt, change: { ...switchRow.change, sameAccountProof: false },
+      } : switchRow };
+      return ok(undefined);
+    });
+    h.deps.payment.cancelSubscription = cancelSubscription;
+    const { secretCrypto, tenantSecrets } = createLegacyCheckoutHarness().checkoutDeps;
+    if (secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
+    const envelope = secretCrypto.encrypt('rk_live_fixture');
+    const source = createStripeWebhookSourceFake(() => ({
+      ...h.deps,
+      tenantSecrets,
+      paymentEventRejections: { record: async () => { throw new Error('Unexpected rejection'); }, resolve: async () => undefined, listUnresolved: async () => [] },
+    }), async () => state);
+    const guard = withStripeWebhookSource(tenantA.id, {
+      endpoint: { kind: 'workspace' }, mode: 'live', secretCrypto,
+      stripeWebhookSource: {
+        ...source,
+        run: (tenantId, mode, operation) => source.run(tenantId, mode, (tx) => operation({ ...tx, readRestrictedKey: async () => envelope })),
+      },
+    });
+    const adjustment = adjustmentEvent({ id: 'evt-refund-at-grace', paymentIntentId: 'pi-in-renew-before-grace' });
+    expect(await fulfillStripeWebhook(tenantA, adjustment, h.deps, 'stripe', guard)).toEqual(
+      switchChanges ? ok({ processed: false, sourceRefused: true }) : ok({ processed: true }),
+    );
+    expect(cancelSubscription).toHaveBeenCalledOnce();
+    expect(h.subscriptions.get(h.subscription.id)?.status).toBe(switchChanges ? 'active' : 'canceled');
+    expect(h.orders.map((order) => order.status)).toEqual(['paid', switchChanges ? 'paid' : 'refunded']);
   });
 
   it('keeps local recurring access intact when Stripe cancellation fails', async () => {

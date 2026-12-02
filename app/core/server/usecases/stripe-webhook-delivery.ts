@@ -34,9 +34,10 @@ export const applyStripeWebhookDelivery = async (
   admission: StripeWebhookAdmission,
   deps: StripeWebhookDeps & PaymentEventRejectionDeps,
 ): Promise<DeliveryOutcome> => {
+  const deliveryGuard = withStripeWebhookSource(tenant.id, admission);
   const recordOutcome = async (outcome: Result<{ processed: boolean }, AppError>): Promise<void> => {
     try {
-      const recorded = await withStripeWebhookSource(tenant.id, admission, async (tx) => {
+      const recorded = await deliveryGuard.run(async (tx) => {
         if (admission.mode === 'test' && event.livemode === false) {
           const now = deps.clock.nowIso();
           await tx.tenantSecrets.upsert(tenant.id, {
@@ -55,7 +56,7 @@ export const applyStripeWebhookDelivery = async (
       deps.logger.error(`[stripe-webhook] could not record outcome tenant=${tenant.id} event=${event.id}`);
     }
   };
-  const outcome = await fulfillStripeWebhook(tenant, event, deps, 'stripe', admission).catch(async (cause: unknown) => {
+  const outcome = await fulfillStripeWebhook(tenant, event, deps, 'stripe', deliveryGuard).catch(async (cause: unknown) => {
     await recordOutcome(err(internal()));
     throw cause;
   });

@@ -57,7 +57,7 @@ import type { StockRepository } from '../stock-ports.js';
 import type { CheckoutSnapshotRepository } from '../checkout-snapshot-ports.js';
 import { readCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import { serializeErrorChain } from '../log-safety.js';
-import { withStripeWebhookSource, type StripeWebhookAdmission } from './stripe-webhook-source.js';
+import type { withStripeWebhookSource } from './stripe-webhook-source.js';
 import { recordFulfilledCheckoutConsents, type FulfilledCheckoutConsentDeps } from './fulfilled-checkout-consents.js';
 import { resolveTenantOrigin } from '../tenant-url.js';
 import { ensureMember } from './ensure-member.js';
@@ -1346,7 +1346,7 @@ export const fulfillStripeWebhook = async (
   received: PaymentWebhookEvent,
   deps: StripeWebhookDeps,
   provider: 'stripe' | 'simulated' = 'stripe',
-  admission?: StripeWebhookAdmission,
+  admission?: ReturnType<typeof withStripeWebhookSource>,
 ): Promise<Result<WebhookApplicationOutcome, AppError>> => {
   const receivedEventId = received.id;
   const event = received.mode === 'test' ? { ...received, id: `test:${received.id}` } : received;
@@ -1382,7 +1382,7 @@ export const fulfillStripeWebhook = async (
     }) });
   };
   const prepared = admission === undefined ? await prepare(deps.processedPaymentEvents) : await (async () => {
-    const guarded = await withStripeWebhookSource(tenant.id, admission, (tx) => prepare(tx.processedPaymentEvents));
+    const guarded = await admission.run((tx) => prepare(tx.processedPaymentEvents));
     return guarded.allowed ? guarded.value : sourceRefused();
   })();
   if (!prepared.ok) return prepared;
@@ -1393,7 +1393,7 @@ export const fulfillStripeWebhook = async (
     operation: (transaction: PaymentTransactionDeps) => Promise<Result<EventApplication, AppError>>,
   ): Promise<Result<EventApplication & { sourceRefused?: true }, AppError>> => {
     if (admission === undefined) return deps.paymentTransaction.run(operation, tenant.id);
-    const guarded = await withStripeWebhookSource(tenant.id, admission, async (tx) => {
+    const guarded = await admission.run(async (tx) => {
       const applied = await tx.paymentTransaction.run(operation, tenant.id);
       if (!applied.ok || applied.value.cancellationIntent === undefined) return applied;
       const encrypted = await tx.readRestrictedKey(tenant.id);

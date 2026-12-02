@@ -37,31 +37,59 @@ export const recordAppError = (error: AppError): void => {
   span.setStatus({ code: SpanStatusCode.ERROR, message: safeLogMessage(error.message) });
 };
 
-const exceptionCode = (error: Error): string | undefined =>
-  'code' in error && error.code ? String(error.code) : undefined;
+const FALLBACK_EXCEPTION_TYPE = 'Error';
 
-const traceSafeException = (error: Error): Exception => {
-  if (typeof error.message !== 'string') return error;
-  const message = safeLogMessage(error.message);
-  if (message === error.message) return error;
-  const code = exceptionCode(error);
-  const stack =
-    typeof error.stack === 'string' && error.stack.includes(error.message)
-      ? error.stack.split(error.message).join(message)
-      : undefined;
+const withoutQueryParams = (text: string): string | undefined =>
+  safeLogMessage(text) === text ? text : undefined;
+
+const isExceptionCode = (value: unknown): value is string | number =>
+  (typeof value === 'string' || typeof value === 'number') && Boolean(value);
+
+/** Same priority as the tracing SDK: a non-empty code wins over the name. */
+const exceptionType = (error: Error): unknown => {
+  const code: unknown = 'code' in error ? error.code : undefined;
+  return isExceptionCode(code) ? String(code) : error.name;
+};
+
+const traceSafeType = (error: Error): string => {
+  const type = exceptionType(error);
+  if (typeof type !== 'string' || type === '') return FALLBACK_EXCEPTION_TYPE;
+  return withoutQueryParams(type) ?? FALLBACK_EXCEPTION_TYPE;
+};
+
+const traceSafeStack = (stack: unknown, message: string | undefined, safeMessage: string | undefined): string | undefined => {
+  if (typeof stack !== 'string') return undefined;
+  if (message === undefined || safeMessage === undefined || safeMessage === message) return withoutQueryParams(stack);
+  return stack.includes(message) ? withoutQueryParams(stack.split(message).join(safeMessage)) : undefined;
+};
+
+const readTraceSafeException = (thrown: unknown): Exception => {
+  const error = thrown instanceof Error ? thrown : new Error(String(thrown));
+  const rawMessage: unknown = error.message;
+  const message = typeof rawMessage === 'string' ? rawMessage : undefined;
+  const safeMessage = message === undefined ? undefined : safeLogMessage(message);
+  const stack = traceSafeStack(error.stack, message, safeMessage);
   return {
-    name: error.name,
-    message,
-    ...(stack === undefined ? {} : { stack }),
-    ...(code === undefined ? {} : { code }),
+    name: traceSafeType(error),
+    ...(safeMessage ? { message: safeMessage } : {}),
+    ...(stack ? { stack } : {}),
   };
+};
+
+/** A failure while reading the thrown value must not replace the answer the error handler is building. */
+const traceSafeException = (thrown: unknown): Exception => {
+  try {
+    return readTraceSafeException(thrown);
+  } catch {
+    return { name: FALLBACK_EXCEPTION_TYPE };
+  }
 };
 
 /** Attach an unhandled exception to the active request span. */
 export const recordException = (error: unknown): void => {
   const span = trace.getActiveSpan();
   if (!span) return;
-  span.recordException(traceSafeException(error instanceof Error ? error : new Error(String(error))));
+  span.recordException(traceSafeException(error));
   span.setStatus({ code: SpanStatusCode.ERROR });
 };
 

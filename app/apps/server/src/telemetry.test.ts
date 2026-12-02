@@ -71,6 +71,30 @@ const buildProbeApp = () => {
   app.get('/api/boom-numeric-message', () => {
     throw Object.assign(new Error('placeholder'), { message: 42 });
   });
+  app.get('/api/boom-stack-params/:shape', (c) => {
+    const shape = c.req.param('shape');
+    const error = new Error(shape === 'cause' ? 'Saving the member failed' : QUERY_FAILURE);
+    error.stack =
+      shape === 'cause'
+        ? `Error: Saving the member failed\n    at first\nCaused by: ${QUERY_FAILURE}\n    at second`
+        : `Error: ${QUERY_FAILURE_WITHOUT_PARAMS}\n    params: buyer@example.test\n    at first\n${QUERY_FAILURE}`;
+    throw error;
+  });
+  app.get('/api/boom-type/:source/:message', (c) => {
+    const error = new Error(c.req.param('message') === 'query' ? QUERY_FAILURE : 'kaboom');
+    const type = 'query_failed\nparams: buyer@example.test';
+    throw c.req.param('source') === 'code' ? Object.assign(error, { code: type }) : Object.assign(error, { name: type });
+  });
+  app.get('/api/boom-unreadable/:field', (c) => {
+    const field = c.req.param('field');
+    const error = Object.assign(new Error('kaboom'), { code: 'query_failed', stack: 'Error: kaboom\n    at first' });
+    Object.defineProperty(error, field, {
+      get: () => {
+        throw new Error('unreadable');
+      },
+    });
+    throw error;
+  });
   app.get('/api/query-answer', () => {
     recordAppError(validation(QUERY_FAILURE));
     return new Response(JSON.stringify(err(validation('Invalid input'))), { status: 400 });
@@ -184,7 +208,7 @@ describe('telemetryMiddleware', () => {
     expect(JSON.stringify({ attributes: span.attributes, events: span.events, status: span.status })).not.toContain('example.test');
   });
 
-  it('records a thrown error whose message is not a string as it is', async () => {
+  it('records a thrown error whose message is not a string without a message', async () => {
     const response = await buildProbeApp().request('/api/boom-numeric-message');
     expect(response.status).toBe(500);
 
@@ -192,7 +216,59 @@ describe('telemetryMiddleware', () => {
     const exceptions = span.events.filter((event) => event.name === 'exception');
     expect(exceptions).toHaveLength(1);
     expect(exceptions[0]?.attributes?.['exception.type']).toBe('Error');
-    expect(exceptions[0]?.attributes?.['exception.message']).toBe(42);
+    expect(exceptions[0]?.attributes?.['exception.message']).toBeUndefined();
+  });
+
+  it.each([
+    { shape: 'cause', message: 'Saving the member failed' },
+    { shape: 'reformatted', message: QUERY_FAILURE_WITHOUT_PARAMS },
+  ])('leaves out a $shape stack that still holds query parameters', async ({ shape, message }) => {
+    const response = await buildProbeApp().request(`/api/boom-stack-params/${shape}`);
+    expect(response.status).toBe(500);
+
+    const span = await soleSpan();
+    const exception = span.events.find((event) => event.name === 'exception');
+    expect(exception?.attributes?.['exception.message']).toBe(message);
+    expect(exception?.attributes?.['exception.stacktrace']).toBeUndefined();
+    expect(JSON.stringify({ attributes: span.attributes, events: span.events, status: span.status })).not.toContain('example.test');
+  });
+
+  it.each([
+    { source: 'code', message: 'plain' },
+    { source: 'code', message: 'query' },
+    { source: 'name', message: 'plain' },
+    { source: 'name', message: 'query' },
+  ])('records the fallback type for a $source holding query parameters with a $message message', async ({ source, message }) => {
+    const response = await buildProbeApp().request(`/api/boom-type/${source}/${message}`);
+    expect(response.status).toBe(500);
+
+    const span = await soleSpan();
+    const exception = span.events.find((event) => event.name === 'exception');
+    expect(exception?.attributes?.['exception.type']).toBe('Error');
+    expect(JSON.stringify({ attributes: span.attributes, events: span.events, status: span.status })).not.toContain('example.test');
+  });
+
+  it.each(['message', 'stack', 'code'])('keeps the error answer when the thrown error %s cannot be read', async (field) => {
+    const response = await buildProbeApp().request(`/api/boom-unreadable/${field}`);
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual(err(internal()));
+
+    const span = await soleSpan();
+    expect(span.status.code).toBe(SpanStatusCode.ERROR);
+    const exceptions = span.events.filter((event) => event.name === 'exception');
+    expect(exceptions).toHaveLength(1);
+    expect(exceptions[0]?.attributes).toEqual({ 'exception.type': 'Error' });
+  });
+
+  it('does not read the name of a thrown error that has a code', async () => {
+    const response = await buildProbeApp().request('/api/boom-unreadable/name');
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual(err(internal()));
+
+    const span = await soleSpan();
+    const exception = span.events.find((event) => event.name === 'exception');
+    expect(exception?.attributes?.['exception.type']).toBe('query_failed');
+    expect(exception?.attributes?.['exception.message']).toBe('kaboom');
   });
 
   it('records a returned error status without its query parameters', async () => {

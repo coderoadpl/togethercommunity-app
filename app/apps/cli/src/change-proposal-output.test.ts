@@ -127,7 +127,7 @@ describe('changeProposalCourseReviewLines', () => {
       rest: {},
     });
     expect(changeProposalCourseReviewLines({ operation: 'course.create', status: 'applied', input: { name: 'Field course' }, effect: created }))
-      .toEqual({ lines: ['new course: "Field course"'], rest: {} });
+      .toEqual({ lines: ['created course: "Field course"'], rest: {} });
   });
 
   it('leaves a field that is not private and empty to the generic lines and never says the course is private', () => {
@@ -150,7 +150,7 @@ describe('changeProposalCourseReviewLines', () => {
     expect(changeProposalCourseReviewLines({ ...rename, status: 'pending' })?.lines).toEqual([
       'course name (now -> after approval): "A" -> "B"', '  the course is public, so its public page shows the new name',
     ]);
-    expect(changeProposalCourseReviewLines({ ...rename, status: 'applied' })?.lines).toEqual(['course name (now -> after approval): "A" -> "B"']);
+    expect(changeProposalCourseReviewLines({ ...rename, status: 'applied' })?.lines).toEqual(['course name (recorded before -> after the change): "A" -> "B"']);
     expect(changeProposalCourseReviewLines({ ...rename, operation: 'product.update', status: 'pending' })).toBeNull();
   });
 
@@ -179,9 +179,9 @@ describe('changeProposalCourseReviewLines', () => {
     };
     expect(changeProposalCourseReviewLines({ ...rename, status: 'pending' })?.lines).toEqual([
       'course name (recorded before -> proposed): "A" -> "B"',
-      String.raw`  the course is now named "C\u202e", so approving this rename changes nothing`,
+      String.raw`  the course is now named "C\u202e"; with that name, approving would not apply this rename`,
     ]);
-    expect(changeProposalCourseReviewLines({ ...rename, status: 'applied' })?.lines).toEqual(['course name (now -> after approval): "A" -> "B"']);
+    expect(changeProposalCourseReviewLines({ ...rename, status: 'applied' })?.lines).toEqual(['course name (recorded before -> after the change): "A" -> "B"']);
   });
 
   it('claims no public page once the live course left the recorded reach, says approving changes nothing, also for an earlier rename of a group', () => {
@@ -192,10 +192,10 @@ describe('changeProposalCourseReviewLines', () => {
     };
     const lines = [
       'course name (recorded before -> proposed): "A" -> "B"',
-      '  the course was made public or private, or archived or restored, after this was proposed, so approving it changes nothing',
+      '  the course was made public or private, or archived or restored, after this was proposed; in its current state, approving would not apply this rename',
     ];
     expect(changeProposalCourseReviewLines(changed)).toEqual({ lines, rest: {} });
     expect(changeProposalCourseReviewLines(changed, false)?.lines).toEqual(lines);
-    expect(changeProposalCourseReviewLines({ ...changed, status: 'stale' })?.lines).toEqual(['course name (now -> after approval): "A" -> "B"']);
+    expect(changeProposalCourseReviewLines({ ...changed, status: 'stale' })?.lines).toEqual(['course name (recorded before -> proposed): "A" -> "B"']);
   });
 });

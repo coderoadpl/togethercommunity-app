@@ -1,7 +1,7 @@
 import { Fragment } from 'react';
 import { Alert, Stack } from '@mui/material';
 
-import { sameAccessItems, type AccessItem, type ChangeProposalAccessChange, type ChangeProposalAccessLabels } from '#core/domain/index.js';
+import { isChangeProposalReference, sameAccessItems, type AccessItem, type ChangeProposalAccessChange, type ChangeProposalAccessLabels } from '#core/domain/index.js';
 
 import { useTranslations } from '../../../i18n/index.js';
 import { WrapAnywhereText } from '../../../theme.js';
@@ -43,30 +43,31 @@ export const accessFacts = (change: ChangeProposalAccessChange, labels: Labels, 
   refused: namesGoneOrArchived(change.after, labels, references),
 });
 
-const CreatedCourseName = ({ course }: { course: GroupItemReference }) => {
+const CreatedCourseName = ({ course, applied }: { course: GroupItemReference; applied: boolean }) => {
   const t = useTranslations().changeProposals;
   return course.finalLabel === null
-    ? <>{t.accessCreatedCourseUnnamed({ position: course.position })}</>
-    : <Isolated sentence={(name) => t.accessCreatedCourse({ name, position: course.position })} value={course.finalLabel} />;
+    ? <>{t.accessCreatedCourseUnnamed({ position: course.position, applied })}</>
+    : <Isolated sentence={(name) => t.accessCreatedCourse({ name, position: course.position, applied })} value={course.finalLabel} />;
 };
 
 const CourseName = ({ id, labels, references }: { id: string; labels: Labels; references: References }) => {
   const t = useTranslations().changeProposals;
   const created = createdCourse(references, id);
-  if (created !== null) return <span data-testid="access-created-course"><CreatedCourseName course={created} /></span>;
+  if (created !== null) return <span data-testid="access-created-course"><CreatedCourseName course={created} applied={references?.applied === true} /></span>;
   const renamed = references === undefined ? null : renamedLiveCourse(id, references);
   if (renamed === null || isGone(labels, 'courses', id) || labels?.archivedCourses?.includes(id) === true) {
     return <AccessName kind="courses" id={id} labels={labels} />;
   }
   return (
     <span data-testid="access-renamed-course">
-      <Isolated sentence={(name) => t.accessRenamedCourse({ name, position: renamed.position })} value={renamed.name} />
+      <Isolated sentence={(name) => t.accessRenamedCourse({ name, position: renamed.position, applied: references?.applied === true })} value={renamed.name} />
     </span>
   );
 };
 
 const AccessName = ({ kind, id, labels }: { kind: NamedKind; id: string; labels: Labels }) => {
   const t = useTranslations().changeProposals;
+  if (isChangeProposalReference(id)) return <>{t.unresolvedGroupReference}</>;
   if (isGone(labels, kind, id)) {
     return <span data-testid="access-gone"><Isolated sentence={(slot) => t.accessGone({ id: slot })} value={id} /></span>;
   }

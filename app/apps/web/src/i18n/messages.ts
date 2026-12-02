@@ -731,6 +731,7 @@ export interface Messages {
     targetKind: Record<ChangeProposalTargetKind, string>;
     targetPending: string;
     targetGone: string;
+    unresolvedGroupReference: string;
     targetWithPrice: (params: { product: string; price: string }) => string;
     proposedBy: (params: { key: string }) => string;
     proposedAt: (params: { date: string }) => string;
@@ -751,6 +752,7 @@ export interface Messages {
     columnAfter: string;
     columnRemoved: string;
     newRecordCaption: string;
+    createdCourseCaption: string;
     proposedRecordCaption: string;
     imageNotShown: string;
     imageUnavailableInThisVersion: string;
@@ -825,10 +827,11 @@ export interface Messages {
     approveFieldCount: (params: { count: number }) => string;
     approveOtherFields: (params: { count: number }) => string;
     approveGroupTitle: (params: { count: number }) => string;
-    approveGroupCourseNameChanged: string;
+    approveGroupCourseChanged: string;
+    approveGroupConditional: string;
     approveGroupBody: (params: { count: number }) => string;
-    approveImagesPublic: (params: { count: number }) => string;
-    approveGroupImagesPublic: (params: { count: number }) => string;
+    approveImagesPublic: (params: { count: number; conditional?: boolean }) => string;
+    approveGroupImagesPublic: (params: { count: number; conditional?: boolean }) => string;
     approveFileAdd: (params: { file: string; facts: string; target: string }) => string;
     approveFileAddToNewProduct: (params: { file: string; facts: string; target: string }) => string;
     approveGroupFileNotKept: (params: { file: string; facts: string; target: string }) => string;
@@ -852,9 +855,9 @@ export interface Messages {
     accessArchived: (params: { name: string }) => string;
     accessNameWithId: (params: { name: string; id: string }) => string;
     accessArchivedWithId: (params: { name: string; id: string }) => string;
-    accessCreatedCourse: (params: { name: string; position: number }) => string;
-    accessCreatedCourseUnnamed: (params: { position: number }) => string;
-    accessRenamedCourse: (params: { name: string; position: number }) => string;
+    accessCreatedCourse: (params: { name: string; position: number; applied?: boolean }) => string;
+    accessCreatedCourseUnnamed: (params: { position: number; applied?: boolean }) => string;
+    accessRenamedCourse: (params: { name: string; position: number; applied?: boolean }) => string;
     accessListRefused: string;
     approveProposedAccess: (params: { target: string; access: string }) => string;
     approveProposedAccessNothing: (params: { target: string }) => string;
@@ -890,6 +893,7 @@ export interface Messages {
     courseRenameMaybePublic: string;
     courseRenameRecordedBefore: string;
     courseRenameProposed: string;
+    courseRenameAfter: string;
     courseRenameNameChanged: (params: { name: string }) => string;
     approveCourseRenameRecorded: (params: { before: string; after: string }) => string;
     courseRenameReachChanged: string;

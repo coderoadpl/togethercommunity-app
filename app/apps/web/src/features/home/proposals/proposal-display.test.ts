@@ -201,7 +201,7 @@ describe('proposal display', () => {
   });
 
   it('keeps the proposed name of a course the group creates as its label and its last name in the group as its final label', () => {
-    const references = groupReferences(renamedCourseGroupProposals);
+    const references = groupReferences(renamedCourseGroupProposals.toReversed());
     expect(referencedItem('$proposal:proposal-renamed-course', references))
       .toEqual({ thing: 'course', position: 1, label: 'Ink and wash', finalLabel: 'Ink and wash, final' });
     expect(referencedItem('$proposal:proposal-renamed-course-pack', references))

@@ -3196,7 +3196,7 @@ describe('owner change proposal commands', () => {
     await run('proposals', 'show', 'proposal-1');
     const shown = String(logSpy.mock.calls[0]?.[0]).split('\n');
     expect(shown).toContain('course name (recorded before -> proposed): "A" -> "B"');
-    expect(shown).toContain('  the course is now named "C", so approving this rename changes nothing');
+    expect(shown).toContain('  the course is now named "C"; with that name, approving would not apply this rename');
     expect(shown.join('\n')).not.toContain('public page');
   });
   it('names a course an earlier item of the group creates as such under names:, not as gone', async () => {
@@ -3208,7 +3208,7 @@ describe('owner change proposal commands', () => {
     ]) }));
     await run('proposals', 'group', 'show', 'group-1');
     const group = String(logSpy.mock.calls[0]?.[0]).split('\n');
-    expect(group).toContain('    course $proposal:proposal-1: "Field course" (created by an earlier item of this group)');
+    expect(group).toContain('    course $proposal:proposal-1: "Field course" (proposed in an earlier item of this group)');
     expect(group.join('\n')).not.toContain('no longer exists');
   });
   it('names a granted course by its final name in the group, for a new product and for set-access, escaped in text and as stored in JSON', async () => {
@@ -3231,8 +3231,8 @@ describe('owner change proposal commands', () => {
     ]) }));
     await run('proposals', 'group', 'show', 'group-1');
     const group = String(logSpy.mock.calls[0]?.[0]).split('\n');
-    const createdLine = String.raw`    course $proposal:proposal-1: "Field \"course\"\u202e" (created by an earlier item of this group)`;
-    const liveLine = String.raw`    course course-live: "Live \u001b[2J final" (renamed in this group)`;
+    const createdLine = String.raw`    course $proposal:proposal-1: "Field \"course\"\u202e" (proposed in an earlier item of this group)`;
+    const liveLine = String.raw`    course course-live: "Live \u001b[2J final" (name proposed in this group)`;
     expect(group.filter((line) => line === createdLine)).toHaveLength(2);
     expect(group.filter((line) => line === liveLine)).toHaveLength(2);
     expect(['\u001b', '\u202e'].filter((character) => group.join('\n').includes(character))).toEqual([]);
@@ -3257,7 +3257,7 @@ describe('owner change proposal commands', () => {
     const shown = String(logSpy.mock.calls[0]?.[0]).split('\n');
     expect(shown.slice(shown.indexOf('  names:'), shown.indexOf('  names:') + 4)).toEqual([
       '  names:',
-      '    course $proposal:proposal-1: "Field course, final" (created by an earlier item of this group)',
+      '    course $proposal:proposal-1: "Field course, final" (proposed in an earlier item of this group)',
       '    course course-gone: no longer exists',
       '    course course-archived: Archived course (archived)',
     ]);
@@ -3279,7 +3279,7 @@ describe('owner change proposal commands', () => {
     await run('proposals', 'show', 'proposal-1');
     const shown = String(logSpy.mock.calls[0]?.[0]).split('\n');
     const start = shown.indexOf('course name (recorded before -> proposed): "Intro" -> "Basics"');
-    expect(shown[start + 1]).toBe('  the course was made public or private, or archived or restored, after this was proposed, so approving it changes nothing');
+    expect(shown[start + 1]).toBe('  the course was made public or private, or archived or restored, after this was proposed; in its current state, approving would not apply this rename');
     expect(shown.join('\n')).not.toContain('public page');
   });
   it('keeps the stored names of a single course proposal unescaped in JSON', async () => {
@@ -3327,10 +3327,41 @@ describe('owner change proposal commands', () => {
     await run('proposals', 'group', 'show', 'group-1');
     const group = String(logSpy.mock.calls[0]?.[0]).split('\n');
     expect(group.filter((line) => line.includes('public page'))).toEqual(['    the course is public, so its public page shows the new name']);
-    expect(group.indexOf('    the course is public, so its public page shows the new name')).toBe(group.indexOf(String.raw`  course name (now -> after approval): "Middle" -> "Final \u202e"`) + 1);
+    expect(group.indexOf('    the course is public, so its public page shows the new name')).toBe(group.indexOf(String.raw`  course name (recorded before -> proposed): "Middle" -> "Final \u202e"`) + 1);
     logSpy.mockClear();
     await run('--json', 'proposals', 'group', 'show', 'group-1');
     expect(soleJson()).toMatchObject({ ok: true, data: { group: { items: [{ effect: { name: { after: 'Middle' } } }, { effect: { name: { after: 'Final \u202e' } } }] } } });
+  });
+  it.each(['open', 'applied', 'rejected', 'stale'])('marks a chained rename and its granted course by the %s group outcome in text', async (status) => {
+    const id = '$proposal:proposal-1';
+    const grant = [{ level: 'course', courseId: id }];
+    const itemStatus = status === 'open' ? 'pending' : status;
+    const courseRename = (position: number, before: string, after: string) => groupItem(position, {
+      operation: 'course.update', target: { kind: 'course', id }, status: itemStatus,
+      input: { id, name: after }, effect: { name: { before, after } },
+      ...(status === 'applied' ? { targetLabel: 'Field course, final', appliedResourceId: 'course-1' } : { targetLabel: null }),
+    });
+    const items = [
+      groupItem(1, { operation: 'course.create', target: { kind: 'course', id: null }, status: itemStatus,
+        input: { name: 'Field course' }, effect: { name: { before: null, after: 'Field course' } } }),
+      courseRename(2, 'Field course', 'Field course, draft'),
+      courseRename(3, 'Field course, draft', 'Field course, final'),
+      groupItem(4, { operation: 'product.set-access', status: itemStatus, input: { id: 'product-1', accessItems: grant },
+        effect: { accessItems: { before: [], after: grant } }, accessLabels: { courses: [{ id, title: null }], modules: [], lessons: [] } }),
+    ];
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup(status, items.toReversed()) }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    const heading = status === 'applied' ? 'recorded before -> after the change' : 'recorded before -> proposed';
+    expect(printed.filter((line) => line.startsWith('  course name'))).toEqual([
+      `  course name (${heading}): "Field course" -> "Field course, draft"`,
+      `  course name (${heading}): "Field course, draft" -> "Field course, final"`,
+    ]);
+    expect(printed).toContain(status === 'applied'
+      ? `    course ${id}: "Field course, final" (created by an earlier item of this group)`
+      : `    course ${id}: "Field course, final" (proposed in an earlier item of this group)`);
+    expect(printed.join('\n')).not.toContain('after approval');
+    if (status !== 'applied') expect(printed.join('\n')).not.toContain('created by an earlier item');
   });
   it('uses the first stored before for a group with drift, and does not promise the last rename or its public page', async () => {
     const reach = { publiclyVisible: { before: true, after: true }, archived: { before: false, after: false } };
@@ -3352,7 +3383,7 @@ describe('owner change proposal commands', () => {
     await run('proposals', 'show', 'proposal-2');
     const singleItem = String(logSpy.mock.calls[0]?.[0]);
     expect(singleItem).toContain('decide it with the whole group');
-    expect(singleItem).not.toContain('changes nothing');
+    expect(singleItem).not.toContain('approving would not apply');
     expect(singleItem).not.toContain('public page');
   });
   it('prints the course steps of a group indented, a visible new course without the private line, and a rename of the new course without a public page line', async () => {
@@ -3367,7 +3398,7 @@ describe('owner change proposal commands', () => {
     expect(group).toContain('  new course: "Field course"');
     expect(group).toContain('  publiclyVisible: null -> true');
     expect(group).not.toContain('    private, not archived and without modules: nobody sees it until it is made public or a product grants it');
-    expect(group).toContain('  course name (now -> after approval): "Field course" -> "Renamed"');
+    expect(group).toContain('  course name (recorded before -> proposed): "Field course" -> "Renamed"');
     expect(group.join('\n')).not.toContain('public page');
   });
   it('names the courses, modules and lessons of a proposed access change and says which no longer exist', async () => {

@@ -67,11 +67,12 @@ export interface RenamedCourse {
 }
 
 export interface GroupReferences {
+  applied: boolean;
   items: ReadonlyMap<string, GroupItemReference>;
   renamedCourses: ReadonlyMap<string, RenamedCourse>;
 }
 
-const NO_REFERENCES: GroupReferences = { items: new Map(), renamedCourses: new Map() };
+const NO_REFERENCES: GroupReferences = { applied: false, items: new Map(), renamedCourses: new Map() };
 
 const LONG_TEXT_LENGTH = 280;
 
@@ -296,22 +297,30 @@ const liveCourseRenames = (items: readonly GroupItemFacts[]): [string, RenamedCo
   return id === null || name === null || isChangeProposalReference(id) ? [] : [[id, { name, position: item.groupPosition ?? index + 1 }]];
 }).toSorted(([, left], [, right]) => left.position - right.position);
 
-export const groupReferences = (items: readonly GroupItemFacts[], courseNameDrift?: ReadonlyMap<string, string>): GroupReferences => ({
-  items: new Map(items.map((item, index) => {
-    const label = itemLabel(item);
-    const renamed = item.operation === 'course.create' ? lastCourseName(items, item.id) : null;
-    return [item.id, {
-      thing: changeProposalCreatedKind(item.operation) ?? 'item',
-      position: item.groupPosition ?? index + 1,
-      label,
-      finalLabel: renamed ?? label,
-    }];
-  })),
-  renamedCourses: new Map(liveCourseRenames(items).filter(([id]) => !courseNameDrift?.has(id))),
-});
+export const groupReferences = (
+  items: readonly GroupItemFacts[],
+  { courseNameDrift, applied = false }: { courseNameDrift?: ReadonlyMap<string, string>; applied?: boolean } = {},
+): GroupReferences => {
+  const ordered = items.toSorted((left, right) => (left.groupPosition ?? 0) - (right.groupPosition ?? 0));
+  return {
+    applied,
+    items: new Map(ordered.map((item, index) => {
+      const label = itemLabel(item);
+      const renamed = item.operation === 'course.create' ? lastCourseName(ordered, item.id) : null;
+      return [item.id, {
+        thing: changeProposalCreatedKind(item.operation) ?? 'item',
+        position: item.groupPosition ?? index + 1,
+        label,
+        finalLabel: renamed ?? label,
+      }];
+    })),
+    renamedCourses: new Map(liveCourseRenames(ordered).filter(([id]) => !courseNameDrift?.has(id))),
+  };
+};
 
 export type TargetDisplay =
   | { kind: 'reference'; reference: GroupItemReference }
+  | { kind: 'unresolved-reference' }
   | { kind: 'label'; label: string }
   | { kind: 'pending'; label: string | null }
   | { kind: 'gone' };
@@ -323,11 +332,11 @@ export const proposalTarget = (proposal: TargetFacts, references: GroupReference
   const reference = id !== null && isChangeProposalReference(id);
   if (reference) {
     const item = references.items.get(id.slice(REFERENCE_PREFIX_LENGTH));
-    if (item !== undefined) return { kind: 'reference', reference: item };
+    return item === undefined ? { kind: 'unresolved-reference' } : { kind: 'reference', reference: item };
   }
   if (proposal.targetLabel !== null) return { kind: 'label', label: proposal.targetLabel };
   const created = id === null && proposal.appliedResourceId !== null;
-  if ((id !== null && !reference) || created) return { kind: 'gone' };
+  if (id !== null || created) return { kind: 'gone' };
   return { kind: 'pending', label: itemLabel({ ...proposal, targetLabel: null }) };
 };
 

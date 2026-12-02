@@ -64,6 +64,7 @@ const targetName = (target: TargetDisplay): string | null => {
     case 'reference':
       return target.reference.label;
     case 'gone':
+    case 'unresolved-reference':
       return null;
   }
 };
@@ -457,7 +458,7 @@ const deletedLater = (items: readonly ApprovalFacts[], last: ApprovalFacts): boo
     (later) => later.operation === 'product.delete-draft' && later.target.id === last.target.id,
   );
 
-const creationGrantRefused = (item: ApprovalFacts, references: GroupReferences): boolean => {
+const creationGrantRefused = (item: ApprovalFacts, references?: GroupReferences): boolean => {
   const change = createdAccessOf(item);
   return change !== null && accessFacts(change, item.accessLabels, references).refused;
 };
@@ -521,13 +522,17 @@ export const GroupAccessSentences = ({ items, references, proposedOnly = false }
   );
 };
 
-export const ApprovalImagesNote = ({ proposals, group }: { proposals: readonly Pick<ChangeProposalOwnerView, 'id' | 'effect' | 'input'>[]; group: boolean }) => {
+export const ApprovalImagesNote = ({ proposals, group, conditional = false }: {
+  proposals: readonly Pick<ChangeProposalOwnerView, 'id' | 'effect' | 'input'>[];
+  group: boolean;
+  conditional?: boolean;
+}) => {
   const t = useTranslations().changeProposals;
   const count = proposedImagePaths(proposals).length;
   if (count === 0) return null;
   return (
     <Typography variant="body2" data-testid="proposal-approve-images">
-      {group ? t.approveGroupImagesPublic({ count }) : t.approveImagesPublic({ count })}
+      {group ? t.approveGroupImagesPublic({ count, conditional }) : t.approveImagesPublic({ count, conditional })}
     </Typography>
   );
 };
@@ -543,7 +548,7 @@ export const ApprovalSummary = ({ proposal }: { proposal: ApprovalFacts }) => {
         {sentence.closing === false ? null : ` ${closingSentence(t, rows, sentence.names)}`}
       </WrapAnywhereText>
       <ApprovalSenderNote proposals={[proposal]} />
-      <ApprovalImagesNote proposals={[proposal]} group={false} />
+      <ApprovalImagesNote proposals={[proposal]} group={false} conditional={creationGrantRefused(proposal)} />
       <ApprovalFilesNote proposals={[proposal]} group={false} />
     </>
   );

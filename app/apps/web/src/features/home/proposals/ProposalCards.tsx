@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { Alert, Button, Stack, TextField, Typography } from '@mui/material';
 import { useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query';
 import { z } from 'zod';
@@ -14,6 +14,7 @@ import {
   changeProposalStagedFileId,
   isChangeProposalFileMissingNote,
   isChangeProposalImageMissingNote,
+  isChangeProposalReference,
   knownChangeProposalTargetKind,
   type ChangeProposalEventView,
   type ChangeProposalGroupOwnerView,
@@ -29,7 +30,7 @@ import { formatDateTime } from '../../../lib/format.js';
 import { FinePrint, WrapAnywhereText } from '../../../theme.js';
 import { ApprovalFilesNote, ApprovalImagesNote, ApprovalSummary, GroupAccessSentences, GroupFileSentences, groupHasRefusedCreationGrant } from './ProposalApproval.js';
 import { ProposalFieldRows, ReferenceText, type StockNow } from './ProposalChanges.js';
-import { GroupCourseSentences, renamedLaterInGroup } from './ProposedCourse.js';
+import { courseSummaryOf, GroupCourseSentences, renamedLaterInGroup } from './ProposedCourse.js';
 import { GroupSenderSentences } from './ProposedSender.js';
 import {
   groupReferences,
@@ -133,7 +134,7 @@ const isSettledStatus = (status: string): status is SettledStatus =>
 const titleNamesTarget = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target'>): boolean =>
   (proposal.operation === 'settings.update' || proposal.operation === 'shipx.set-sender') && proposal.target.kind === 'settings';
 
-type TargetLineFacts = TargetFacts & Pick<ChangeProposalOwnerView, 'operation' | 'targetPrice'>;
+type TargetLineFacts = TargetFacts & Pick<ChangeProposalOwnerView, 'operation' | 'targetPrice' | 'groupId' | 'effect' | 'targetCourse'>;
 
 const TargetText = ({ proposal, references }: { proposal: TargetLineFacts; references: GroupReferences | undefined }) => {
   const t = useTranslations().changeProposals;
@@ -143,10 +144,14 @@ const TargetText = ({ proposal, references }: { proposal: TargetLineFacts; refer
   const kind = t.targetKind[knownKind];
   if (knownKind === 'settings') return <>{kind}</>;
   const target = proposalTarget(proposal, references);
+  const rename = proposal.groupId !== null && proposal.operation === 'course.update' ? courseSummaryOf(proposal) : null;
   switch (target.kind) {
     case 'reference':
-      return <>{`${kind}: `}<ReferenceText reference={target.reference} /></>;
+      return <>{`${kind}: `}<ReferenceText reference={rename === null ? target.reference : { ...target.reference, label: null }} /></>;
+    case 'unresolved-reference':
+      return <>{`${kind}: ${t.unresolvedGroupReference}`}</>;
     case 'label': {
+      if (rename?.operation === 'course.update') return <>{`${kind}: `}<bdi>{rename.nameBefore}</bdi></>;
       const price = proposal.targetPrice;
       if (price === null) return <>{`${kind}: `}<bdi>{target.label}</bdi></>;
       const terms = targetPriceTerms(t, price, language);
@@ -249,7 +254,7 @@ export const ProposalBody = ({
   audience = true,
   liveNameChangedTo,
 }: {
-  proposal: Pick<ChangeProposalOwnerView, 'id' | 'groupId' | 'operation' | 'input' | 'effect' | 'target' | 'proposedFiles' | 'accessLabels' | 'targetCourse' | 'targetLabel'>;
+  proposal: Pick<ChangeProposalOwnerView, 'id' | 'groupId' | 'operation' | 'input' | 'effect' | 'target' | 'proposedFiles' | 'accessLabels' | 'targetCourse' | 'targetLabel' | 'status'>;
   references?: GroupReferences;
   live: boolean;
   labelComponent: 'h3' | 'h4';
@@ -623,10 +628,27 @@ export const GroupProposalCard = ({
   const open = groupView?.status === 'open';
   const approvable = open && items.length > 0 && items.every(changeProposalApplicable);
   const courseNameDrift = open ? changeProposalGroupCourseNameDrift(items) : new Map<string, string>();
-  const references = groupReferences(items, courseNameDrift);
+  const references = groupReferences(items, { courseNameDrift, applied: groupView?.status === 'applied' });
   const shownItems = items.filter((item) => shownIds.includes(item.id));
-  const driftedRenames = shownItems.filter((item) => item.operation === 'course.update' && courseNameDrift.has(item.target.id ?? ''));
-  const refusedCreation = groupHasRefusedCreationGrant(shownItems, references);
+  const reachDrift = open && shownItems.some((item) => {
+    const id = item.target.id;
+    if (item.operation !== 'course.update' || id === null || isChangeProposalReference(id)) return false;
+    const summary = courseSummaryOf(item, null);
+    return summary?.operation === 'course.update' && summary.publicPage === 'changed';
+  });
+  const nameDrift = open && shownItems.some((item) => item.operation === 'course.update' && courseNameDrift.has(item.target.id ?? ''));
+  const conditional = nameDrift || reachDrift || groupHasRefusedCreationGrant(shownItems, references);
+  const consequencesId = useId();
+  const consequences = (
+    <>
+      <GroupCourseSentences items={shownItems} drift={courseNameDrift} />
+      <GroupAccessSentences items={shownItems} references={references} proposedOnly={conditional} />
+      <GroupFileSentences items={shownItems} references={references} />
+      <GroupSenderSentences items={shownItems} />
+      <ApprovalImagesNote proposals={shownItems} group conditional={conditional} />
+      <ApprovalFilesNote proposals={shownItems} group />
+    </>
+  );
 
   return (
     <SectionCard
@@ -683,25 +705,16 @@ export const GroupProposalCard = ({
         approveTitle={t.changeProposals.approveGroupTitle({ count: shownIds.length })}
         approveBody={(
           <>
-            {refusedCreation || driftedRenames.length > 0 ? (
-              <>
-                {driftedRenames.length === 0 ? null : (
-                  <>
-                    <Typography variant="body2">{t.changeProposals.approveGroupCourseNameChanged}</Typography>
-                    <GroupCourseSentences items={driftedRenames} drift={courseNameDrift} />
-                  </>
-                )}
-                <GroupAccessSentences items={shownItems} references={references} proposedOnly />
-              </>
+            {nameDrift || reachDrift ? <Typography variant="body2">{t.changeProposals.approveGroupCourseChanged}</Typography> : null}
+            {conditional ? (
+              <Stack useFlexGap spacing="0.75rem" role="group" aria-labelledby={consequencesId}>
+                <Typography id={consequencesId} variant="body2">{t.changeProposals.approveGroupConditional}</Typography>
+                {consequences}
+              </Stack>
             ) : (
               <>
                 <Typography variant="body2">{t.changeProposals.approveGroupBody({ count: shownIds.length })}</Typography>
-                <GroupCourseSentences items={shownItems} drift={courseNameDrift} />
-                <GroupAccessSentences items={shownItems} references={references} />
-                <GroupFileSentences items={shownItems} references={references} />
-                <GroupSenderSentences items={shownItems} />
-                <ApprovalImagesNote proposals={shownItems} group />
-                <ApprovalFilesNote proposals={shownItems} group />
+                {consequences}
               </>
             )}
           </>

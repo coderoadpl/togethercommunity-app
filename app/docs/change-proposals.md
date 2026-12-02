@@ -1005,13 +1005,15 @@ once, and a signed-in member of this workspace who has its id can read its
 name.". Otherwise every field of the effect other than the name is a row of the
 record, and that sentence is not shown. A field outside those is always a row.
 
-A `course.update` proposal is titled "New course name". Its target line names
-the course by its live name or, in a group, a course an earlier item creates
-as "the course from step 1" with that step's proposed name. Its card shows one
-row, "Course name", with the name now and after approval. If the owner view
-already knows the live name differs from the recorded before, the row shows
-"Recorded before" and "Proposed name" instead. It names the current course
-and warns that approving the rename changes nothing. A missing live name is
+A `course.update` proposal is titled "New course name". Its target line uses
+the live name for a standalone rename, the recorded name before a grouped
+rename, or a reference to the step that proposes creating the course. A
+standalone pending rename shows the name now and
+after approval; a grouped rename shows "Recorded before" and "Proposed name"
+for that step, not the current live or final group name. If the owner view
+already knows the live name differs from the recorded before, the standalone
+row also uses those labels, shows the current name separately, and warns that
+approving would not apply the rename as things stand. A missing live name is
 not evidence of drift, and a reference to a course the group creates is never
 compared to a live name.
 
@@ -1044,21 +1046,29 @@ renames of the same existing course in a group, the review compares its live
 name with the first rename's recorded before, not with an intermediate name a
 later step starts from. Each step retains its own stored names. Only the last
 rename shows audience and public page notices, and none of the steps promises
-a rename of that course when the initial name has drifted. In that case the
-group confirmation says no change would apply and any displayed access list
-is proposed only. A decided proposal continues to show its stored effect
-without warnings based on current state.
+a rename of that course when the initial name has drifted. Known name or
+reach drift makes the confirmation treat any displayed access lists as
+proposed. The sender, file and image consequences remain visible but apply
+only if the whole group succeeds. A decided rename continues to show its
+stored effect without warnings based on current state. Its second column is
+"Name after the change" only if it applied. Opening a grouped item in history
+reads its complete group, so labels can use steps on another page. If that
+read has not completed or is unavailable, an unresolved reference is shown
+as such, not as a missing live resource.
 
-`proposals show` and `proposals group show` in the owner CLI print a new course
-as `new course: "<name>"` and, while the proposal is pending and under the same
+`proposals show` and `proposals group show` in the owner CLI print `new course:
+"<name>"` while pending (`created course` when applied and `proposed course`
+otherwise) and, while the proposal is pending and under the same
 rule as the record, the line `private, not archived, without modules or
 lessons and not on the public course list; staff see it at once, and a
 signed-in member of the workspace who has its id can read its name`. They
-print a rename as `course name (now -> after approval): "<before>" -> "<after>"`
-and gives the public page notice under the same rule as the card while the
-proposal is pending. With known name or reach drift, text mode prints
-`course name (recorded before -> proposed)` and the corresponding warning
-instead. In `proposals group show`, the recorded before of the earliest
+print `course name (now -> after approval): "<before>" -> "<after>"` for a pending
+standalone rename with no known drift. A pending grouped rename or a decided
+rename that did not apply uses `recorded before -> proposed`; an applied
+rename uses `recorded before -> after the change`. While pending, the CLI
+prints the public-page notice or the
+current-state drift warning under the same rules as the card. In
+`proposals group show`, the recorded before of the earliest
 rename is used for the live name comparison, and only the last rename of a
 course can show a public page notice. `proposals show` on a grouped item
 points to the group for review; it does not infer name drift or preview a
@@ -3111,19 +3121,19 @@ course, module or lesson, or an archived course, the pending card marks it
 and labels the record as proposed. The confirmation says that approving
 would not create the product or apply any item of the group as things stand. Even when a later item replaces
 the list or deletes the product, the group must still pass the initial
-creation's checks. The group confirmation keeps that warning and the
-initial unavailable grant, labels any final access lists still relevant as
-proposed, and does not promise that later steps apply. A course that
-an earlier `course.create` item of the same group creates is named, in the
-rows and in the confirmation, by the last name the group gives it (the name
-of its last `course.update` in the group, otherwise its proposed name)
-followed by "(new, from step 1)", and is never taken for a course that no
-longer exists. A live course that a `course.update` item of the same group
-renames is named in the rows and the confirmation of a `product.create` or
-`product.set-access` item of that group by the name of the group's last
-rename of it, followed by "(new name from step 2)" with the step of that
-rename, unless the owner view says the course no longer exists or is archived,
-or the pending rename has known name drift.
+creation's checks. The group confirmation keeps that warning and the initial
+unavailable grant, labels any final access lists still relevant as proposed,
+and makes the remaining consequences conditional on the whole group applying.
+The confirmation of a standalone product with an unavailable initial grant
+still shows its image notice, conditional on the change applying successfully.
+A reference to a course from an earlier `course.create` step uses the last
+name the group proposes for it, in step order (or the proposed creation name
+if there is no rename). A live course that the group proposes to rename uses
+the last proposed name and that rename's step, unless the owner view says the
+course no longer exists or is archived, or the pending rename has known name
+drift. The owner panel and readable CLI use prospective labels unless the
+group applied; a missing reference label is not evidence that a live course
+is missing.
 
 `proposals show` and `proposals group show` print the titles under `names:`,
 with control and direction characters as visible escapes, and "no longer

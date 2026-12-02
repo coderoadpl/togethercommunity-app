@@ -85,7 +85,7 @@ import { emit, orderStatusLabel, terminalSafeText } from './output.js';
 import { formatLessonPreviews, lessonPreviewOptionsSchema, planLessonPreviews } from './lesson-preview.js';
 import { formatSchedulerRun, formatSchedulerRuns } from './scheduler-runs-output.js';
 import { CLI_VERSION } from './version.js';
-import { changeProposalAccessCourseTitle, changeProposalAppliedLine, changeProposalCourseReviewLines, changeProposalCreatedProductCourseLines, changeProposalGroupCourseNames, changeProposalNoteText, changeProposalSenderLines, changeProposalStaleReason, effectOutsideSenderReview, type ChangeProposalReview } from './change-proposal-output.js';
+import { changeProposalAccessCourseTitle, changeProposalAppliedLine, changeProposalCourseReviewLines, changeProposalCreatedProductCourseLines, changeProposalGroupCourseNames, changeProposalNoteText, changeProposalSenderLines, changeProposalStaleReason, effectOutsideSenderReview, type ChangeProposalGroupCourseLabels, type ChangeProposalReview } from './change-proposal-output.js';
 import { imageUploadInput, productImagesFileOption } from './image-files.js';
 
 const wantsJson = process.argv.includes('--json');
@@ -4371,7 +4371,7 @@ const changeProposalEffectLines = (effect: ChangeProposalEffect): string[] =>
     ? `  ${field}: ${change.delta > 0 ? '+' : ''}${String(change.delta)}`
     : `  ${field}: ${JSON.stringify(change.before)} -> ${JSON.stringify(change.after)}`);
 
-type ReviewedProposal = Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse' | 'targetLabel'>>;
+type ReviewedProposal = Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse' | 'targetLabel' | 'groupId'>>;
 
 const changeProposalReview = (proposal: ReviewedProposal, audience: boolean, liveNameChangedTo?: string | null): ChangeProposalReview | null => {
   const sender = changeProposalSenderLines(proposal);
@@ -4426,17 +4426,16 @@ const missingTitle = (id: string, grouped: boolean): string =>
 
 const changeProposalAccessLabelLines = (
   proposal: Pick<ChangeProposalOwnerView, 'accessLabels' | 'groupId' | 'operation' | 'effect'>,
-  createdCourses: ReadonlySet<string> = new Set(),
-  finalCourseNames: ReadonlyMap<string, string> = new Map(),
+  groupCourses?: ChangeProposalGroupCourseLabels,
 ): string[] => {
   const labels = proposal.accessLabels;
-  if (labels === undefined) return changeProposalCreatedProductCourseLines(proposal, createdCourses, finalCourseNames);
+  if (labels === undefined) return changeProposalCreatedProductCourseLines(proposal, groupCourses);
   const grouped = proposal.groupId !== null;
   const lines = (kind: string, entries: ReadonlyArray<{ id: string; title: string | null }>) =>
     entries.map((entry) => `  ${kind} ${terminalSafeText(entry.id)}: ${entry.title === null ? missingTitle(entry.id, grouped) : terminalSafeText(entry.title)}`);
   const courses = labels.courses.map((entry) => {
     const archived = labels.archivedCourses?.includes(entry.id) === true;
-    return `  course ${terminalSafeText(entry.id)}: ${changeProposalAccessCourseTitle(entry, grouped, createdCourses, finalCourseNames, archived)}`;
+    return `  course ${terminalSafeText(entry.id)}: ${changeProposalAccessCourseTitle(entry, grouped, groupCourses, archived)}`;
   });
   return ['names:', ...courses, ...lines('module', labels.modules), ...lines('lesson', labels.lessons)];
 };
@@ -4571,12 +4570,14 @@ const renamedLaterInGroup = (items: ChangeProposalGroupOwnerView['items'], index
 };
 
 const changeProposalGroupItemLines = (group: ChangeProposalGroupOwnerView): string[] => {
-  const nameDrift = group.status === 'open' ? changeProposalGroupCourseNameDrift(group.items) : new Map<string, string>();
-  const finalCourseNames = changeProposalGroupCourseNames(group.items, nameDrift);
-  return group.items.flatMap((item, index) => [
+  const items = group.items.toSorted((left, right) => (left.groupPosition ?? 0) - (right.groupPosition ?? 0));
+  const nameDrift = group.status === 'open' ? changeProposalGroupCourseNameDrift(items) : new Map<string, string>();
+  const finalNames = changeProposalGroupCourseNames(items, nameDrift);
+  return items.flatMap((item, index) => [
     `item ${String(item.groupPosition ?? 0)}: ${operationText(item)} [${item.status}] ${terminalSafeText(item.target.kind)}${item.target.id === null ? ' (new)' : ` ${terminalSafeText(item.target.id)}`} (${item.id})`,
-    ...changeProposalItemChangeLines(item, !renamedLaterInGroup(group.items, index), nameDrift.get(item.target.id ?? '') ?? null),
-    ...changeProposalAccessLabelLines(item, coursesCreatedBefore(group.items, index), finalCourseNames).map((line) => `  ${line}`),
+    ...changeProposalItemChangeLines(item, !renamedLaterInGroup(items, index), nameDrift.get(item.target.id ?? '') ?? null),
+    ...changeProposalAccessLabelLines(item, { createdBefore: coursesCreatedBefore(items, index), finalNames, applied: group.status === 'applied' })
+      .map((line) => `  ${line}`),
     ...(item.proposedFiles === undefined ? [] : ['  files:', ...changeProposalFileLines(item).map((line) => `  ${line}`)]),
     ...(item.status === 'applied' ? [`  ${changeProposalAppliedLine(item.operation, item.appliedResourceId)}`] : []),
     ...(item.status === 'failed' ? [`  failed: ${item.failureCode ?? 'error'}: ${item.failureMessage ?? ''}`] : []),

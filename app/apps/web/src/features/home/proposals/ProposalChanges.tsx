@@ -244,11 +244,15 @@ interface NewRecordEntry {
   value: ReactNode;
 }
 
-const NewRecord = ({ entries, note, proposed = false }: { entries: readonly NewRecordEntry[]; note?: string | null; proposed?: boolean }) => {
+const NewRecord = ({ entries, note, state = 'pending' }: {
+  entries: readonly NewRecordEntry[];
+  note?: string | null;
+  state?: 'pending' | 'proposed' | 'created';
+}) => {
   const t = useTranslations().changeProposals;
   return (
     <Paper variant="outlined" sx={{ p: '1rem' }} data-testid="proposal-new-record">
-      <FinePrint component="p">{proposed ? t.proposedRecordCaption : t.newRecordCaption}</FinePrint>
+      <FinePrint component="p">{state === 'proposed' ? t.proposedRecordCaption : state === 'created' ? t.createdCourseCaption : t.newRecordCaption}</FinePrint>
       <Box
         component="dl"
         sx={{
@@ -286,7 +290,7 @@ export const ProposalFieldRows = ({
   audience = true,
   liveNameChangedTo,
 }: {
-  proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'operation' | 'proposedFiles' | 'accessLabels' | 'targetCourse' | 'targetLabel'>>;
+  proposal: Pick<ChangeProposalOwnerView, 'effect' | 'input'> & Partial<Pick<ChangeProposalOwnerView, 'operation' | 'proposedFiles' | 'accessLabels' | 'targetCourse' | 'targetLabel' | 'groupId' | 'status'>>;
   targetKind?: ChangeProposalTargetKind;
   references?: GroupReferences;
   stockNow?: StockNow | undefined;
@@ -301,6 +305,9 @@ export const ProposalFieldRows = ({
   const access = proposal.operation === undefined ? null : changeProposalAccessChange({ operation: proposal.operation, effect: proposal.effect });
   const sender = senderReviewOf(proposal);
   const course = courseSummaryOf(proposal, liveNameChangedTo);
+  const renameState = pendingProposalId === null
+    ? proposal.status === 'applied' ? 'applied' : 'not-applied'
+    : proposal.groupId == null ? 'pending-single' : 'pending-group';
   const creates = proposalCreatesRecord(proposal) || course?.operation === 'course.create';
   const grants = !creates || proposal.operation === undefined ? null : changeProposalCreatedProductAccess({ operation: proposal.operation, effect: proposal.effect });
   const rows = proposalRows(proposal, references, pendingProposalId)
@@ -327,7 +334,7 @@ export const ProposalFieldRows = ({
       const refused = pendingProposalId !== null && grants !== null && accessFacts({ before: [], after: grants }, proposal.accessLabels, references).refused;
       return (
         <>
-          <NewRecord entries={entries} proposed={refused} />
+          <NewRecord entries={entries} state={refused ? 'proposed' : 'pending'} />
           {refused ? <AccessRefusedNotice /> : null}
         </>
       );
@@ -335,6 +342,7 @@ export const ProposalFieldRows = ({
     return (
       <NewRecord
         entries={[{ field: 'name', label: t.fields.courseName, value: <CourseName name={course.name} /> }, ...entries]}
+        state={pendingProposalId !== null ? 'pending' : proposal.status === 'applied' ? 'created' : 'proposed'}
         note={course.privateAndEmpty && pendingProposalId !== null ? t.courseCreatePrivate : null}
       />
     );
@@ -342,7 +350,7 @@ export const ProposalFieldRows = ({
   return (
     <Stack useFlexGap spacing="0.5rem" data-testid="proposal-field-rows">
       {sender === null ? null : <SenderReviewRows review={sender} labelComponent={labelComponent} pending={pendingProposalId !== null} />}
-      {course?.operation === 'course.update' ? <CourseRenameRows rename={course} labelComponent={labelComponent} pending={pendingProposalId !== null} audience={audience} /> : null}
+      {course?.operation === 'course.update' ? <CourseRenameRows rename={course} labelComponent={labelComponent} state={renameState} audience={audience} /> : null}
       {access === null ? null : (
         <AccessChangeRow
           change={access}

@@ -884,10 +884,10 @@ describe('the approval confirmation of a course proposal', () => {
     const text = dialogText(<GroupCourseSentences items={[newCourse, rename, samples['product.publish']]} />);
     expect(text).toBe([
       `${t.approveCourseCreate({ name: 'Field course' })} ${t.courseCreatePrivate}`,
-      `${t.approveCourseRename({ before: 'Intro course', after: 'Basics course' })} ${t.courseRenameSeen} ${t.courseRenamePublic}`,
+      `${t.approveCourseRenameRecorded({ before: 'Intro course', after: 'Basics course' })} ${t.courseRenameSeen} ${t.courseRenamePublic}`,
     ].join(''));
     const created = { ...samples['course.update'], id: 'item-rename-created', target: { kind: 'course' as const, id: courseReference }, input: { id: courseReference, name: 'Basics course' } };
-    expect(dialogText(<GroupCourseSentences items={[created]} />)).toBe(`${t.approveCourseRename({ before: 'Intro course', after: 'Basics course' })} ${t.courseRenameSeen}`);
+    expect(dialogText(<GroupCourseSentences items={[created]} />)).toBe(`${t.approveCourseRenameRecorded({ before: 'Intro course', after: 'Basics course' })} ${t.courseRenameSeen}`);
   });
 
   it('makes no claim about what a new product grants when a later step of the group deletes that product', () => {

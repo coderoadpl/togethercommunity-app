@@ -68,16 +68,17 @@ const RenameNotes = ({ rename, audience }: { rename: CourseRename; audience: boo
 export const CourseRenameRows = ({
   rename,
   labelComponent,
-  pending,
+  state,
   audience = true,
 }: {
   rename: CourseRename;
   labelComponent: 'h3' | 'h4';
-  pending: boolean;
+  state: 'pending-single' | 'pending-group' | 'applied' | 'not-applied';
   audience?: boolean;
 }) => {
   const t = useTranslations().changeProposals;
-  const refused = pending && renameRefused(rename);
+  const pending = state === 'pending-single' || state === 'pending-group';
+  const liveColumns = state === 'pending-single' && !renameRefused(rename);
   return (
     <Stack useFlexGap spacing="0.5rem" data-testid="proposal-course-review">
       <FieldDiffRow
@@ -86,8 +87,8 @@ export const CourseRenameRows = ({
         changed
         data-testid="proposal-course-name"
         columns={[
-          { label: refused ? t.courseRenameRecordedBefore : t.columnNow, value: <CourseName name={rename.nameBefore} /> },
-          { label: refused ? t.courseRenameProposed : t.columnAfter, value: <CourseName name={rename.nameAfter} /> },
+          { label: liveColumns ? t.columnNow : t.courseRenameRecordedBefore, value: <CourseName name={rename.nameBefore} /> },
+          { label: liveColumns ? t.columnAfter : state === 'applied' ? t.courseRenameAfter : t.courseRenameProposed, value: <CourseName name={rename.nameAfter} /> },
         ]}
       />
       {pending ? <RenameNotes rename={rename} audience={audience} /> : null}
@@ -95,7 +96,7 @@ export const CourseRenameRows = ({
   );
 };
 
-export const CourseApprovalText = ({ summary, audience = true }: { summary: ChangeProposalCourseSummary; audience?: boolean }) => {
+export const CourseApprovalText = ({ summary, audience = true, grouped = false }: { summary: ChangeProposalCourseSummary; audience?: boolean; grouped?: boolean }) => {
   const t = useTranslations().changeProposals;
   if (summary.operation === 'course.create') {
     return (
@@ -106,7 +107,7 @@ export const CourseApprovalText = ({ summary, audience = true }: { summary: Chan
     );
   }
   const refused = renameRefused(summary);
-  const sentence = refused ? t.approveCourseRenameRecorded : t.approveCourseRename;
+  const sentence = refused || grouped ? t.approveCourseRenameRecorded : t.approveCourseRename;
   const publicPage = audience && !refused ? publicPageSentence(t, summary) : null;
   return (
     <>
@@ -140,7 +141,7 @@ export const GroupCourseSentences = ({ items, drift = changeProposalGroupCourseN
         const summary = courseSummaryOf(item, drift.get(item.target.id ?? '') ?? null);
         return summary === null ? [] : [
           <WrapAnywhereText key={item.id} variant="body2" data-testid={`proposal-approve-course-${item.id}`}>
-            <CourseApprovalText summary={summary} audience={!renamedLaterInGroup(items, index)} />
+            <CourseApprovalText summary={summary} audience={!renamedLaterInGroup(items, index)} grouped />
           </WrapAnywhereText>,
         ];
       })}

@@ -1218,34 +1218,38 @@ grant commits. Every other workspace adopts as before.
 
 ### Webhook delivery during a switch
 
-The app judges a delivery once, at its first check under the shared lock for
-its workspace and payment mode. The current source's endpoint is eligible. The
-organization endpoint always requires a current link to that organization.
-The other endpoint is eligible during grace only if the latest switch for the
-workspace, mode and organization led to the current source, less than one
-hour of database time has passed since the switch, the stored credential
-fingerprint still matches, and the workspace has not been linked or unlinked
-since the switch. The fingerprint shows that the stored payment configuration
-is unchanged since the switch; it does not identify which credential signed a
-request.
+1. Before enriching an event with Stripe, the app checks its source under a
+   shared lock for the workspace and payment mode. No lock is held during the
+   provider call.
+2. The first fulfillment transaction checks the source again under that lock
+   before applying the event or retrying pending checkout consent. Either
+   check acknowledges a source refusal with `processed: false`, without
+   applying the event, canceling in Stripe, or recording a delivery outcome.
+3. If Stripe completes a cancellation, the app records it under the shared
+   lock using the fulfillment transaction's source decision. The claim must
+   still be live when locked for finalization; if it was lost or expired, the
+   app rolls back and returns a retryable error. A replacement worker uses the
+   same provider idempotency key.
 
-The workspace endpoint also needs same-account proof for grace. A fresh switch
-to the organization therefore gives the workspace endpoint no grace. After a
-switch back, the organization endpoint can use grace under the same time,
-credential and link checks. Grace needs no further provider confirmation: an
-eligible delivery can only affect the workspace's own records. The only
-provider write the delivery performs is cancellation of a subscription for
-that workspace's own order. Workspace staff can already use the current
-payment configuration to cancel such a subscription by removing a member.
-Only a workspace owner can set the workspace signing secret.
+Both checks use the same eligibility rule. The current source's endpoint is
+eligible. The organization endpoint always requires a current link to that
+organization. The other endpoint is eligible during grace only if the latest
+switch for the workspace, mode and organization led to the current source, less
+than one hour of database time has passed since the switch, and the stored
+credential fingerprint still matches. The fingerprint includes the workspace
+link revision, so a link change ends grace; it does not identify which
+credential signed a request. The workspace endpoint also needs same-account
+proof for grace. A fresh switch to the organization therefore gives the
+workspace endpoint no grace.
 
-If the provider cancels a subscription, the app records the outcome on that
-first judgment, under the same shared lock and inside the payment transaction.
-Finalization requires a live claim; if it was lost or expired, the app rolls
-back and returns a retryable error. A replacement worker uses the same provider
-idempotency key. Both endpoints claim the same event for a workspace (with a
-`test:` prefix in test mode). A source refusal is acknowledged before any
-provider operation, with `processed: false` and without recording a rejection.
+Both endpoints claim the same event for a workspace (with a `test:` prefix in
+test mode). The shared lock also applies to workspaces that have never
+switched, and the fulfillment check adds one read of the switch audit per
+delivery that reaches it. An eligible delivery can only affect the workspace's
+own records. The only provider write is cancellation of a subscription for
+that workspace's own order. Workspace staff can use the current payment
+configuration to cancel such a subscription by removing a member. Only a
+workspace owner can set the workspace signing secret.
 
 Switching does not replay a failed delivery. Check outstanding deliveries in
 Stripe before switching. To recover a delivery after grace, resend it from the

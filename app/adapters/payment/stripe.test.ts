@@ -1769,9 +1769,9 @@ it.each(['missing', 'error'] as const)('redacts provider credentials from checko
   expect(await payment.createCheckoutSession(termsCheckout)).toEqual(err(validation(`Stripe rejected the checkout request: ${detail}`)));
   expect(await payment.probeStripePermissions?.({ tenantId: 'tenant-a', mode: 'live', origin: 'https://example.test' }))
     .toMatchObject({ ok: true, value: expect.arrayContaining([
-      { resource: 'Webhook Endpoints', status: 'error', detail },
-      { resource: 'Checkout Sessions', status: 'error', detail },
-      { resource: 'Charges and Refunds', status, detail },
+      { resource: 'Webhook Endpoints', permission: 'write', status: 'error', detail },
+      { resource: 'Checkout Sessions', permission: 'write', status: 'error', detail },
+      { resource: 'Charges and Refunds', permission: 'write', status, detail },
     ]) });
 });
 

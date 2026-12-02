@@ -29,9 +29,9 @@ export const respond = <T>(
   });
 };
 
-export const plainInternalError = (error: AppError, logCause: (message: string) => void): AppError => {
+export const plainInternalError = (error: AppError, logger: { error(message: string): void }, context: string): AppError => {
   if (error.code !== 'internal') return error;
-  logCause(safeLogMessage(error.message));
+  logger.error(`${context} error=internal:${safeLogMessage(error.message)}`);
   return internal();
 };
 

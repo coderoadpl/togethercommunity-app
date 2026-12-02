@@ -165,7 +165,7 @@ export const registerPublicMarketingSignupRoutes = (app: Hono<AppVars>, deps: Ap
     }, deps.marketingSignup);
     await new Promise((resolve) => setTimeout(resolve, Math.max(0, 500 - (performance.now() - started))));
     if (!result.ok) {
-      const error = plainInternalError(result.error, (cause) => deps.logger.error(`[signup] tenant=${form.tenantId} form=${form.slug} error=internal:${cause}`));
+      const error = plainInternalError(result.error, deps.logger, `[signup] tenant=${form.tenantId} form=${form.slug}`);
       return formPost ? rejectedFormPage(c, workspace.value, slug, error, fields.data) : respond(err(error));
     }
     if (json) return c.json({ status: result.value.status }, 200, { 'cache-control': 'no-store' });

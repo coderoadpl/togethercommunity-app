@@ -3612,7 +3612,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     }
     const ctx = ctxOf(c);
     const sent = await sendSupportMessage(ctx, parsed.data, deps);
-    return respond(sent.ok ? sent : err(plainInternalError(sent.error, (cause) => deps.logger.error(`[support-message] tenant=${ctx.identity.tenantId ?? 'none'} error=internal:${cause}`))));
+    return respond(sent.ok ? sent : err(plainInternalError(sent.error, deps.logger, `[support-message] tenant=${ctx.identity.tenantId ?? 'none'}`)));
   });
 
   if (deps.platformReset !== undefined) {

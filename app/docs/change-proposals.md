@@ -712,20 +712,17 @@ unknown operation never reaches), its owner facts (`changeProposalOwnerFacts`
 with every helper of its module, run over this release's test ports for keys,
 groups, target labels, people and download files, each recording its calls),
 and the projection into the owner view. The copies call today's helpers whose
-code this release does not change. The files the copies come from are
-unchanged in `c5146ec1`, which holds `cae873d9` merged with later changes of
-`staging` and of the earlier steps of the stack, except two whose copied parts
-are unchanged: in `core/server/usecases/change-proposal-operations.ts`, of
-which the test copies only the stale conflict of a run, `c5146ec1` adds the
-variant group, variant label and cover of a sales link to the sales link
-snapshot, and in `core/server/ports.ts`, whose identifier, clock, event,
-transition and decision types the test copies, it adds ports of the
-[purchase-smoke key purpose](shop-management-keys.md#purchase-smoke-purpose),
-of send ownership, of the e-mail outbox owner and of the erased-address
-backfill, which the copies leave out. The test does not run that build. Over one active coupon, a
-propose-mode key holding `shop:catalog:read` and both coupon scopes, and a
-`coupon.create` and a `coupon.archive` proposal stored by this release's
-submission, its assertions show:
+code this release does not change. The copied parts are unchanged in the
+merged coupon creation base `1af8a3f00`. Two of their source files have other
+changes: `core/server/usecases/change-proposal-operations.ts` adds the variant
+group, variant label and cover to the sales link snapshot, and
+`core/server/ports.ts` changes other interfaces, including the payment
+provider and organization Stripe ports. The copies take only the stale-run
+error from the former and the identifier, clock, event, transition and
+decision types from the latter. The test does not run the rollback build.
+Over one active coupon, a propose-mode key holding `shop:catalog:read` and
+both coupon scopes, and a `coupon.create` and a `coupon.archive` proposal
+stored by this release's submission, its assertions show:
 
 - the copied reader reads both proposals as pending, the archive with its
   coupon target and no group; the copied registry knows `coupon.create` but

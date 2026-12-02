@@ -34,7 +34,9 @@ const shippingRates = [
 
 const serve = (input: {
   deliveryMethod?: 'pickup' | 'shipping';
+  freeFromCents?: number;
   inpostOnly?: boolean;
+  onlyRate?: string;
   token?: string | null;
   withheld?: boolean;
   canTest?: boolean;
@@ -47,7 +49,9 @@ const serve = (input: {
     anonymousMe(),
     http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: offer(input.deliveryMethod ?? 'shipping') })),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
-      stripeConfigured: true, simulatedPaymentsEnabled: false, shippingRates: input.inpostOnly ? shippingRates.filter((rate) => rate.carrier === 'inpost') : shippingRates, inpostGeowidgetToken: input.token ?? null, inpostGeowidgetWithheld: input.withheld ?? false,
+      stripeConfigured: true, simulatedPaymentsEnabled: false, inpostGeowidgetToken: input.token ?? null, inpostGeowidgetWithheld: input.withheld ?? false,
+      shippingRates: shippingRates.filter((rate) => (!input.inpostOnly || rate.carrier === 'inpost') && (input.onlyRate === undefined || rate.id === input.onlyRate))
+        .map((rate) => rate.id === 'courier' ? { ...rate, freeFromCents: input.freeFromCents } : rate),
       canTest: input.canTest ?? false, testConfigured: input.canTest === true || input.testEnabled === true, testEnabled: input.testEnabled ?? false,
     } })),
     http.post('/api/public/checkout/session', async ({ request }) => {
@@ -300,6 +304,50 @@ describe('checkout delivery step', () => {
     expect(screen.queryByTestId('checkout-locker-map-staff-hint')).not.toBeInTheDocument();
   });
 
+  it('preselects the only delivery option without loading the parcel locker map or showing an error', async () => {
+    serve({ token: 'public-map-token', onlyRate: 'locker' });
+    renderCheckout();
+    const radio = await screen.findByRole('radio', { name: lockerOption });
+    expect(radio).toBeChecked();
+    expect(screen.queryByText(en.shipping.chooseDelivery)).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByLabelText(en.shipping.lockerPhoneLabel)).toHaveAttribute('aria-invalid', 'false');
+    expect(screen.getByTestId('checkout-pay-reason')).toHaveTextContent(en.checkout.payBlockedLocker);
+    expect(screen.queryByTestId('checkout-inpost-geowidget')).not.toBeInTheDocument();
+    expect(document.getElementById('inpost-geowidget-script')).toBeNull();
+    expect(document.getElementById('inpost-geowidget-style')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: en.shipping.lockerKnowCode }));
+    await userEvent.type(screen.getByLabelText(en.shipping.lockerCodeLabel), 'waw01m');
+    await userEvent.type(screen.getByLabelText(en.shipping.lockerPhoneLabel), '500000000');
+    expect(document.getElementById('inpost-geowidget-script')).toBeNull();
+    expect(document.getElementById('inpost-geowidget-style')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: en.shipping.lockerChoose }));
+    expect(await screen.findByTestId('checkout-inpost-geowidget')).toBeInTheDocument();
+    expect(document.getElementById('inpost-geowidget-script')).toHaveAttribute('src', 'https://geowidget.inpost.pl/inpost-geowidget.js');
+  });
+
+  it('prices and sends the only delivery option without a click', async () => {
+    const bodies: unknown[] = [];
+    serve({ onlyRate: 'courier', onSession: (body) => bodies.push(body) });
+    renderCheckout();
+    expect(await screen.findByRole('radio', { name: exact(`Courier — ${pln(1999)}`) })).toBeChecked();
+    expect(screen.getByTestId('checkout-breakdown-delivery')).toHaveTextContent(exact(`${en.checkout.breakdownDelivery}${pln(1999)}`));
+    await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.org');
+    await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toMatchObject({ shipping: { rateId: 'courier' } });
+  });
+
+  it('leaves every option unselected when the checkout offers two or more', async () => {
+    serve({ token: 'public-map-token', inpostOnly: true });
+    renderCheckout();
+    const radios = await screen.findAllByRole('radio');
+    expect(radios).toHaveLength(2);
+    for (const radio of radios) expect(radio).not.toBeChecked();
+    expect(screen.queryByTestId('checkout-locker-picker')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('checkout-breakdown-delivery')).not.toBeInTheDocument();
+  });
+
   it.each([
     { viewer: 'a staff session in live mode', canTest: true, testEnabled: false },
     { viewer: 'a staff session in test mode', canTest: true, testEnabled: true },
@@ -372,6 +420,44 @@ describe('checkout delivery step', () => {
     expect(lockerCard).not.toContainElement(picker);
     expect(lockerCard.nextElementSibling).toBe(picker);
     expect(within(picker).getByLabelText(en.shipping.lockerCodeLabel)).toBeInTheDocument();
+  });
+
+  it.each([
+    { freeFromCents: 9900, fee: 1999 }, { freeFromCents: 4900, fee: 0 },
+  ])('shows the effective delivery price of $fee cents in the card and payment total', async ({ freeFromCents, fee }) => {
+    serve({ freeFromCents });
+    renderCheckout();
+    const courier = await screen.findByTestId('checkout-delivery-option-courier');
+    expect(within(courier).getByTestId('checkout-delivery-price-courier')).toHaveTextContent(exact(fee === 0 ? en.common.free : pln(fee)));
+    const hint = en.shipping.freeDeliveryFrom({ price: pln(freeFromCents) });
+    const radio = within(courier).getByRole('radio');
+    if (fee === 0) expect(within(courier).queryByText(exact(hint))).not.toBeInTheDocument();
+    else expect(radio).toHaveAccessibleName(exact(`Courier — ${pln(fee)}, ${hint}`));
+    await userEvent.click(radio);
+    expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(4900 + fee) })));
+  });
+
+  it.each([
+    { code: 'PARTIAL', finalCents: 3920, deliveryCents: 0 },
+    { code: 'FULL', finalCents: 0, deliveryCents: 1999 },
+  ])('prices delivery at $deliveryCents cents after a $code coupon on a qualifying product', async ({ code, finalCents, deliveryCents }) => {
+    serve({ freeFromCents: 4000 });
+    server.use(http.post('/api/public/checkout/coupon', () => HttpResponse.json({ ok: true, data: {
+      breakdown: { couponId: 'coupon', code, originalCents: 4900, discountCents: 4900 - finalCents, finalCents, lowestPriceLast30DaysCents: 4900, currency: 'PLN' },
+      recurringDuration: 'first_invoice',
+    } })));
+    renderCheckout();
+    const radio = await screen.findByRole('radio', { name: exact(`Courier — ${en.common.free}`) });
+    await userEvent.click(radio);
+    await userEvent.click(screen.getByTestId('checkout-coupon-reveal'));
+    await userEvent.type(screen.getByTestId('checkout-coupon-input'), code);
+    await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
+
+    const payLabel = en.checkout.goToPayment({ price: pln(finalCents + deliveryCents) });
+    await waitFor(() => expect(screen.getByTestId('checkout-pay-cta')).toHaveTextContent(exact(payLabel)));
+    const deliveryLabel = deliveryCents === 0 ? en.common.free : pln(deliveryCents);
+    expect(screen.getByRole('radio', { name: exact(`Courier — ${deliveryLabel}`) })).toBeChecked();
+    expect(screen.queryByText(exact(en.shipping.freeDeliveryFrom({ price: pln(4000) })))).not.toBeInTheDocument();
   });
 
   it('never loads the parcel locker map without a workspace token', async () => {

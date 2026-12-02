@@ -1,15 +1,15 @@
 import type { Command } from 'commander';
 import { z } from 'zod';
 
-import type { ApiClient } from '#core/client/index.js';
-import { createOrganizationInputSchema, operatorTenantSlugSchema, organizationLimitsSchema, provisionTenantInputSchema, type OperatorTenantReadiness, type SecretFingerprints } from '#core/contract/index.js';
-import { err, internal, validation, type AppError, type Result } from '#core/domain/index.js';
+import { isRedirectRefusal, type ApiClient } from '#core/client/index.js';
+import { createOrganizationInputSchema, erasureBackfillInputSchema, erasureBackfillSummarySchema, operatorTenantSlugSchema, organizationLimitsSchema, provisionTenantInputSchema, type ErasureBackfillInput, type ErasureBackfillSummary, type OperatorTenantReadiness, type SecretFingerprints } from '#core/contract/index.js';
+import { err, internal, ok, validation, type AppError, type Result } from '#core/domain/index.js';
 import { secureApiBaseUrl } from '#core/domain/network.js';
 
-import { emit } from './output.js';
+import { emit, terminalSafeText } from './output.js';
 
 type OperatorCliContext = {
-  api: Pick<ApiClient, 'provisionOperatorTenant' | 'getOperatorTenantReadiness' | 'getSecretFingerprints' | 'operatorCreateOrganization' | 'operatorSetOrganizationLimits'>;
+  api: Pick<ApiClient, 'provisionOperatorTenant' | 'getOperatorTenantReadiness' | 'getSecretFingerprints' | 'operatorCreateOrganization' | 'operatorSetOrganizationLimits' | 'operatorErasureBackfillChunk'>;
   apiUrl: string;
   json: boolean;
 };
@@ -39,9 +39,54 @@ const checklist = (readiness: OperatorTenantReadiness): string => [
 const fingerprintLines = ({ secrets }: SecretFingerprints): string =>
   secrets.map((entry) => `${entry.name}=${entry.fingerprint ?? 'not-set'}`).join('\n');
 
+const backfillOptionsSchema = z.object({
+  tenantId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/).optional(),
+  apply: z.boolean().default(false),
+});
+const MAX_BACKFILL_CHUNKS = 10_000;
+
+const backfillAddresses = async (
+  api: OperatorCliContext['api'], input: ErasureBackfillInput, secret: string,
+): Promise<Result<ErasureBackfillSummary, AppError>> => {
+  const summary: ErasureBackfillSummary = {
+    mode: input.apply ? 'apply' : 'dry-run', tenants: 0, unverifiedTenantIds: [], addressKeys: 0,
+    suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, receiptsDeferred: 0, written: 0,
+  };
+  const read = async (chunk: ErasureBackfillInput) => {
+    try {
+      return await api.operatorErasureBackfillChunk(chunk, secret);
+    } catch {
+      return err(internal('Operator request failed'));
+    }
+  };
+  let current = input;
+  for (let index = 0; index < MAX_BACKFILL_CHUNKS; index += 1) {
+    let result = await read(current);
+    if (!result.ok && !isRedirectRefusal(result.error) && (result.error.code === 'internal' || result.error.code === 'unavailable')) {
+      result = await read(current);
+    }
+    if (!result.ok) return result;
+    const data = result.value;
+    for (const key of ['tenants', 'addressKeys', 'suppressionsToScrub', 'receiptsToScrub', 'eventsToScrub', 'receiptsDeferred', 'written'] as const) summary[key] += data[key];
+    summary.unverifiedTenantIds.push(...data.unverifiedTenantIds);
+    if (data.cursor === null) {
+      const parsed = erasureBackfillSummarySchema.safeParse(summary);
+      return parsed.success ? ok(parsed.data) : err(internal('Invalid backfill summary'));
+    }
+    if (data.cursor === current.cursor) break;
+    current = { ...input, cursor: data.cursor };
+  }
+  return err(internal('Backfill did not finish'));
+};
+
+const emitBackfill = (result: Result<ErasureBackfillSummary, AppError>, json: boolean): void =>
+  emit(result.ok ? result : err({ code: result.error.code, message: json ? result.error.message : terminalSafeText(result.error.message) }),
+    json, (value) => JSON.stringify(value), 'line');
+
 export const registerOperatorCommands = (
   program: Command,
   context: () => Result<OperatorCliContext, AppError>,
+  backfillContext: () => Result<OperatorCliContext, AppError>,
 ): void => {
   const operator = program.command('operator').description('Instance operator commands');
   const tenant = operator.command('tenant').description('Operator workspace provisioning and readiness');
@@ -109,6 +154,28 @@ export const registerOperatorCommands = (
     emit(err(validation('OPERATOR_SECRET is required')), json, () => '');
     return null;
   };
+  operator.command('erasure').description('Instance erasure maintenance')
+    .command('backfill-erased-addresses').description('Preview or apply historical erasure redaction')
+    .option('--tenant-id <id>', 'Limit the run to a single workspace ID')
+    .option('--apply', 'Write the redactions')
+    .allowExcessArguments(false)
+    .action(async (raw: unknown) => {
+      const ctx = backfillContext();
+      if (!ctx.ok) { emitBackfill(ctx, program.opts()['json'] === true); return; }
+      const { api, json } = ctx.value;
+      const secret = process.env['OPERATOR_SECRET'];
+      if (!secret) {
+        emitBackfill(err(validation('OPERATOR_SECRET is required')), json);
+        return;
+      }
+      const options = backfillOptionsSchema.safeParse(raw);
+      const input = options.success ? erasureBackfillInputSchema.safeParse(options.data) : options;
+      if (!input.success) {
+        emitBackfill(err(validation('Invalid erasure backfill options')), json);
+        return;
+      }
+      emitBackfill(await backfillAddresses(api, input.data, secret), json);
+    });
   const org = operator.command('org').description('Operator organization creation and limits');
   org.command('create').description('Create an organization owned by an existing verified account')
     .requiredOption('--slug <slug>', 'Organization slug')

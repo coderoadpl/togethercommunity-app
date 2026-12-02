@@ -1,4 +1,4 @@
-import { eraseMemberSendSubjects } from './email-send-erasure.js';
+import { cancelOwnedQueuedSends, eraseMemberSendSubjects, markOwnerSendsRedacted, markSendsByAddressOrConsent } from './email-send-erasure.js';
 import { lockEmailEventErasure, scrubMemberEmailEvents } from './email-event-erasure.js';
 import { metaCapiConsentEvidence, metaCapiOutbox } from './meta-capi-schema.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
@@ -320,13 +320,13 @@ const parseLesson = (
 ): CourseLesson =>
   courseLessonSchema.parse({ ...lesson, durationMinutes: lesson.durationMinutes ?? undefined });
 
-const parseModule = (module: Omit<CourseModule, 'name'>): CourseModule =>
+export const parseModule = (module: Omit<CourseModule, 'name'>): CourseModule =>
   courseModuleSchema.parse({
     ...module,
-    name: computeCourseModuleName(module.prefix, module.title),
+    name: computeCourseModuleName(module.prefix, module.title.trim()),
   });
 
-const parseCourse = (course: Course): Course => courseSchema.parse({
+export const parseCourse = (course: Course): Course => courseSchema.parse({
   ...course,
   archivedAt: course.archivedAt ? new Date(course.archivedAt).toISOString() : null,
 });
@@ -2999,11 +2999,15 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         sql`lower(btrim(${emailOutbox.to})) = ${normalizeEmail(member.email)}`,
         sql`jsonb_typeof(${emailOutbox.payload}#>'{shipment,delivery,address}') = 'object'`,
       ));
+      const markedCampaignSends = await markSendsByAddressOrConsent(tx, tenantId, { memberId: input.memberId, email: member.email, at: input.deletedAt });
       await scrubMemberEmailEvents(tx, tenantId, {
-        memberId: input.memberId, email: member.email, emailHmac: emailHmac.compute(tenantId, member.email),
+        memberId: input.memberId, email: member.email, emailHmac: emailHmac.compute(tenantId, member.email), markedCampaignSends,
       }, emailHmac);
       await eraseMarketingDeliveryPayloads(tx, tenantId, { memberId: input.memberId, email: member.email, deletedAt: input.deletedAt });
-      await eraseMarketingMemberContact(tx, tenantId, { ...input, email: normalizeEmail(member.email) }, emailHmac);
+      const contactIds = await eraseMarketingMemberContact(tx, tenantId, { ...input, email: normalizeEmail(member.email) }, emailHmac);
+      const sendOwner = { memberId: input.memberId, contactIds, at: input.deletedAt };
+      await markOwnerSendsRedacted(tx, tenantId, sendOwner);
+      await cancelOwnedQueuedSends(tx, tenantId, sendOwner);
 
       await tx.insert(erasedMemberImports).values({
         memberId: member.id,

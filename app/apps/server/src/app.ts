@@ -147,6 +147,7 @@ export const buildApp = (deps: AppDeps) => {
   app.use(API_PATHS.memberProductDownload, memberDownloadNavigation);
   app.use('/api/*', requestOriginGuard(deps));
   app.use(API_PATHS.operatorTenantProvision, operatorTenantSecretGuard(deps.operatorSecret));
+  app.use(API_PATHS.operatorErasureBackfill, operatorTenantSecretGuard(deps.operatorSecret));
   app.use(API_PATHS.operatorTenantReadiness, operatorTenantSecretGuard(deps.operatorSecret));
   app.use(API_PATHS.secretFingerprints, secretFingerprintsGuard(deps));
   app.use(API_PATHS.operatorOrganizationCreate, operatorTenantSecretGuard(deps.operatorSecret));

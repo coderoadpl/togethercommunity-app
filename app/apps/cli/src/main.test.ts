@@ -7,7 +7,7 @@ import { REDACTED_OPERATOR_SECRET, REDACTED_SECRET_FINGERPRINT_READ_SECRET } fro
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 import { EXIT_CODE_BY_ERROR_CODE, SECRET_FINGERPRINT_READ_SECRET_HEADER } from '#core/contract/index.js';
-import { appError, changeProposalGroupItemsDigest, err, ok, PASSWORD_MIN_LENGTH, salesLinkUpdateSchema, type AppError, type Result, type ShipxOrderView } from '#core/domain/index.js';
+import { appError, changeProposalGroupItemsDigest, err, ok, PASSWORD_MIN_LENGTH, salesLinkUpdateSchema, SHOP_COURSES_READ_DISCLOSURE, type AppError, type Result, type ShipxOrderView } from '#core/domain/index.js';
 
 import pkg from '../../../package.json' with { type: 'json' };
 
@@ -49,6 +49,8 @@ interface Hoisted {
   shipxSettings: ReturnType<typeof vi.fn>;
   shipxConfigure: ReturnType<typeof vi.fn>;
   provisionOperatorTenant: ReturnType<typeof vi.fn>;
+  backfillRequestHeaders: ReturnType<typeof vi.fn<(headers: Record<string, string>) => void>>;
+  operatorErasureBackfillChunk: ReturnType<typeof vi.fn<ClientModule.ApiClient['operatorErasureBackfillChunk']>>;
   getOperatorTenantReadiness: ReturnType<typeof vi.fn>;
   getSecretFingerprints: ReturnType<typeof vi.fn>;
   activitySummary: ReturnType<typeof vi.fn>;
@@ -164,6 +166,8 @@ const h = vi.hoisted(
     shipxSettings: vi.fn(),
     shipxConfigure: vi.fn(),
     provisionOperatorTenant: vi.fn(),
+    backfillRequestHeaders: vi.fn<(headers: Record<string, string>) => void>(),
+    operatorErasureBackfillChunk: vi.fn<ClientModule.ApiClient['operatorErasureBackfillChunk']>(),
     getOperatorTenantReadiness: vi.fn(),
     getSecretFingerprints: vi.fn(),
     activitySummary: vi.fn(),
@@ -294,7 +298,7 @@ vi.mock('./config.js', () => ({
 
 vi.mock('#core/client/index.js', async (importOriginal) => ({
   ...await importOriginal<typeof ClientModule>(),
-  createApiClient: () => ({
+  createApiClient: (options: ClientModule.ApiClientOptions) => ({
     listOrders: h.listOrders,
     orderChanges: h.orderChanges,
     exportOrders: h.exportOrders,
@@ -327,6 +331,10 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     shipxSettings: h.shipxSettings,
     shipxConfigure: h.shipxConfigure,
     provisionOperatorTenant: h.provisionOperatorTenant,
+    operatorErasureBackfillChunk: (...args: Parameters<ClientModule.ApiClient['operatorErasureBackfillChunk']>) => {
+      h.backfillRequestHeaders(options.headers?.() ?? {});
+      return h.operatorErasureBackfillChunk(...args);
+    },
     getOperatorTenantReadiness: h.getOperatorTenantReadiness,
     getSecretFingerprints: h.getSecretFingerprints,
     activitySummary: h.activitySummary,
@@ -427,7 +435,7 @@ const redirectFixture = {
 };
 
 const shipxOrderView: ShipxOrderView = {
-  available: true, reason: null, environment: 'sandbox', service: 'inpost_locker_standard', parcelTemplate: 'medium', shipment: null,
+  available: true, reason: null, environment: 'sandbox', service: 'inpost_locker_standard', sendingMethod: 'parcel_locker', parcelTemplate: 'medium', shipment: null,
 };
 
 const originalArgv = process.argv;
@@ -487,9 +495,11 @@ beforeEach(() => {
   h.shipxDiscard.mockReset().mockResolvedValue(ok({ discarded: true }));
   h.shipxLabel.mockReset().mockResolvedValue(ok({ filename: 'inpost-520000011395200025754311.pdf', contentType: 'application/pdf', bytes: new TextEncoder().encode('%PDF-1.4') }));
   const unconnected = { organizationId: null, token: null, configured: false };
-  h.shipxSettings.mockReset().mockResolvedValue(ok({ sender: null, sandbox: unconnected, production: unconnected }));
+  h.shipxSettings.mockReset().mockResolvedValue(ok({ sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: unconnected, production: unconnected }));
   h.shipxConfigure.mockReset().mockResolvedValue(ok({
     sender: null,
+    lockerSendingMethod: 'parcel_locker',
+    courierSendingMethod: 'pop',
     sandbox: unconnected,
     production: { organizationId: { maskedPreview: '••••1234', updatedAt: '2026-11-08T10:00:00.000Z' }, token: { maskedPreview: '••••5678', updatedAt: '2026-11-08T10:00:00.000Z' }, configured: true },
   }));
@@ -714,12 +724,16 @@ describe('sales-link checkout CLI', () => {
   });
 });
 
-it('updates a sales link with a cancel return address from JSON', async () => {
+it.each([
+  {},
+  { variantGroup: 'volumes', variantLabel: 'Volume 1', coverUrl: 'https://images.example.test/volume-1.png' },
+  { variantGroup: null, variantLabel: null, coverUrl: null },
+])('updates a sales link with a cancel return address and optional variant metadata from JSON: %j', async (presentation) => {
   const input = {
     id: 'link-1', expectedRevision: 1, slug: 'offer-one', title: 'Offer',
     heading: 'One offer', description: '', productIds: ['product-1'], active: false,
     listed: false, validFrom: null, validTo: null,
-    cancelReturnUrl: 'https://sales.example.test/offer#details',
+    cancelReturnUrl: 'https://sales.example.test/offer#details', ...presentation,
   };
   await run('--json', 'sales-link', 'update', 'link-1', '--input', JSON.stringify(input));
   expect(h.updateSalesLink).toHaveBeenCalledExactlyOnceWith(input);
@@ -732,6 +746,7 @@ it.each([['activate', true], ['deactivate', false]] as const)('%s resends every 
     id: 'link-1', slug: 'offer-one', title: 'Offer', heading: 'One offer', description: '<p>Two products</p>',
     productIds: ['product-1', 'product-2'], listed: true, validFrom: '2026-11-01T10:00:00.000Z', validTo: '2026-12-01T10:00:00.000Z',
     cancelReturnUrl: 'https://togethercommunity.app/offer',
+    variantGroup: 'volumes', variantLabel: 'Volume 1', coverUrl: '/api/public/assets/product-cover/volume-1.png',
   };
   h.getSalesLink.mockResolvedValue(ok({ salesLink: {
     ...editable, active: !active, tenantId: 't1', revision: 4, createdAt: '2026-10-01T10:00:00.000Z', updatedAt: '2026-10-02T10:00:00.000Z',
@@ -1592,7 +1607,7 @@ describe('activity report CLI parsing', () => {
     expect(h.createApiKey).toHaveBeenCalledWith({ name: 'Reporting', scopes: ['report:read'] });
   });
   it('creates a shop management key under the shop-management group with scopes and expiry', async () => {
-    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Shop' }, secret: 'shop-secret' }));
+    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Shop', scopes: ['shop:catalog:read', 'shop:orders:read'] }, secret: 'shop-secret' }));
     await run(
       'api-keys', 'shop-management', 'create', 'Shop', '--scope', 'shop:catalog:read', 'shop:orders:read',
       '--expires-at', '1998-08-08T00:00:00.000Z', '--json',
@@ -1622,6 +1637,36 @@ describe('activity report CLI parsing', () => {
     h.revokeShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'shop-key', name: 'Shop' } }));
     await run('--json', 'api-key', 'shop-management', 'revoke', 'shop-key');
     expect(h.revokeShopManagementKey).toHaveBeenCalledWith({ id: 'shop-key' });
+  });
+  it('prints a stored scope with control and direction characters as visible escapes, and keeps it in JSON', async () => {
+    const scope = 'shop:x\u001b]0;\u009b\u202e\u2028\\';
+    h.listShopManagementKeys.mockReset().mockResolvedValue(ok({ apiKeys: [{
+      id: 'later-key', tenantId: 'acme', name: 'Later', scopes: [scope], mode: 'direct', issuedByUserId: 'owner-1',
+      createdAt: '1998-08-01T00:00:00.000Z', expiresAt: '1998-08-08T00:00:00.000Z', revokedAt: null,
+    }] }));
+    await run('api-key', 'shop-management', 'list');
+    expect(logSpy).toHaveBeenCalledWith(
+      `Later\tactive\texpires 1998-08-08T00:00:00.000Z\t${String.raw`shop:x\u001b]0;\u009b\u202e\u2028\\`} (unknown to this version, grants nothing)\t(later-key)\tdirect`,
+    );
+    logSpy.mockClear();
+    await run('--json', 'api-key', 'shop-management', 'list');
+    expect(soleJson()).toMatchObject({ ok: true, data: { apiKeys: [{ scopes: [scope] }] } });
+  });
+  it('lists a scope this version does not know as stored, saying it grants nothing', async () => {
+    h.listShopManagementKeys.mockReset().mockResolvedValue(ok({ apiKeys: [{
+      id: 'later-key', tenantId: 'acme', name: 'Later', scopes: ['shop:catalog:read', 'shop:courses:write'], mode: 'propose', issuedByUserId: 'owner-1',
+      createdAt: '1998-08-01T00:00:00.000Z', expiresAt: '1998-08-08T00:00:00.000Z', revokedAt: null,
+    }] }));
+    await run('api-key', 'shop-management', 'list');
+    expect(logSpy).toHaveBeenCalledWith(
+      'Later\tactive\texpires 1998-08-08T00:00:00.000Z\tshop:catalog:read,shop:courses:write (unknown to this version, grants nothing)\t(later-key)\tpropose',
+    );
+  });
+  it('refuses to create a key with a scope this version does not know before calling the API', async () => {
+    h.createShopManagementKey.mockReset();
+    await run('--json', 'api-key', 'shop-management', 'create', 'Later', '--scope', 'shop:courses:write', '--expires-at', '1998-08-08T00:00:00.000Z');
+    expect(h.createShopManagementKey).not.toHaveBeenCalled();
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
   });
   it('refuses api-key shop-management purge without --yes before calling the API', async () => {
     h.purgeShopManagementKeys.mockReset();
@@ -1655,7 +1700,7 @@ describe('activity report CLI parsing', () => {
     expect(soleJson()).toEqual({ ok: true, data: { events: [], nextCursor: null } });
   });
   it('creates a propose-mode shop management key with --mode propose and refuses an unknown mode', async () => {
-    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Agent', mode: 'propose' }, secret: 'shop-secret' }));
+    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Agent', mode: 'propose', scopes: ['shop:catalog:read', 'shop:catalog:write'] }, secret: 'shop-secret' }));
     await run('api-key', 'shop-management', 'create', 'Agent', '--scope', 'shop:catalog:read', 'shop:catalog:write', '--expires-at', '1998-08-08T00:00:00.000Z', '--mode', 'propose');
     expect(h.createShopManagementKey).toHaveBeenCalledWith({
       name: 'Agent', scopes: ['shop:catalog:read', 'shop:catalog:write'], expiresAt: '1998-08-08T00:00:00.000Z', mode: 'propose',
@@ -1667,11 +1712,64 @@ describe('activity report CLI parsing', () => {
     expect(h.createShopManagementKey).not.toHaveBeenCalled();
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
   });
+  it('creates a purchase-smoke key with --purpose and no scopes', async () => {
+    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Purchase smoke', mode: 'direct', scopes: [] }, secret: 'shop-secret' }));
+    await run('--json', 'api-key', 'shop-management', 'create', 'Purchase', 'smoke', '--purpose', 'purchase-smoke', '--expires-at', '1998-08-08T00:00:00.000Z');
+    expect(h.createShopManagementKey).toHaveBeenCalledWith({
+      name: 'Purchase smoke', scopes: [], purpose: 'purchase-smoke', expiresAt: '1998-08-08T00:00:00.000Z',
+    });
+  });
+  it.each([
+    ['with a scope', ['--purpose', 'purchase-smoke', '--scope', 'shop:catalog:read', '--expires-at', '1998-08-08T00:00:00.000Z']],
+    ['with a mode', ['--purpose', 'purchase-smoke', '--mode', 'direct', '--expires-at', '1998-08-08T00:00:00.000Z']],
+    ['with an unknown purpose', ['--purpose', 'checkout', '--expires-at', '1998-08-08T00:00:00.000Z']],
+    ['without an expiry', ['--purpose', 'purchase-smoke']],
+  ])('refuses a purchase-smoke key %s before calling the API', async (_label, options) => {
+    h.createShopManagementKey.mockReset();
+    await run('--json', 'api-key', 'shop-management', 'create', 'Shop', ...options);
+    expect(h.createShopManagementKey).not.toHaveBeenCalled();
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
   it('keeps the direct-mode create confirmation line unchanged', async () => {
-    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Backend', mode: 'direct' }, secret: 'shop-secret' }));
+    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Backend', mode: 'direct', scopes: ['shop:catalog:write'] }, secret: 'shop-secret' }));
     await run('api-key', 'shop-management', 'create', 'Backend', '--scope', 'shop:catalog:write', '--expires-at', '1998-08-08T00:00:00.000Z');
     expect(h.createShopManagementKey).toHaveBeenCalledWith({ name: 'Backend', scopes: ['shop:catalog:write'], expiresAt: '1998-08-08T00:00:00.000Z' });
     expect(logSpy).toHaveBeenCalledWith('created shop management key Backend (key)\nsecret (shown once): shop-secret');
+  });
+  it.each(['direct', 'propose'] as const)('creates a %s-mode key with shop:courses:read and states what the scope shows', async (mode) => {
+    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Courses', mode, scopes: ['shop:courses:read'] }, secret: 'shop-secret' }));
+    await run('api-key', 'shop-management', 'create', 'Courses', '--scope', 'shop:courses:read', '--expires-at', '1998-08-08T00:00:00.000Z', '--mode', mode);
+    expect(h.createShopManagementKey).toHaveBeenCalledWith({ name: 'Courses', scopes: ['shop:courses:read'], expiresAt: '1998-08-08T00:00:00.000Z', mode });
+    expect(logSpy).toHaveBeenCalledWith([
+      `created ${mode === 'propose' ? 'propose-mode ' : ''}shop management key Courses (key)`,
+      'secret (shown once): shop-secret',
+      `note: ${SHOP_COURSES_READ_DISCLOSURE}`,
+    ].join('\n'));
+  });
+  it.each(['direct', 'propose'] as const)('creates a %s-mode key with shop:courses:read in --json mode with one unchanged envelope on stdout and the note on stderr', async (mode) => {
+    const created = { apiKey: { id: 'key', name: 'Courses', mode, scopes: ['shop:catalog:read', 'shop:courses:read'] }, secret: 'shop-secret' };
+    h.createShopManagementKey.mockReset().mockResolvedValue(ok(created));
+    await run('--json', 'api-key', 'shop-management', 'create', 'Courses', '--scope', 'shop:catalog:read', 'shop:courses:read', '--expires-at', '1998-08-08T00:00:00.000Z', '--mode', mode);
+    expect(soleJson()).toEqual({ ok: true, data: created });
+    expect(errorSpy.mock.calls).toEqual([[`note: ${SHOP_COURSES_READ_DISCLOSURE}`]]);
+  });
+  it('prints no note in --json mode for a key without shop:courses:read or when the creation fails', async () => {
+    h.createShopManagementKey.mockReset().mockResolvedValue(ok({ apiKey: { id: 'key', name: 'Backend', mode: 'direct', scopes: ['shop:catalog:read'] }, secret: 'shop-secret' }));
+    await run('--json', 'api-key', 'shop-management', 'create', 'Backend', '--scope', 'shop:catalog:read', '--expires-at', '1998-08-08T00:00:00.000Z');
+    expect(soleJson()).toMatchObject({ ok: true });
+    h.createShopManagementKey.mockReset().mockResolvedValue(err(appError('forbidden', 'Only a verified owner may create a shop management key')));
+    logSpy.mockClear();
+    await run('--json', 'api-key', 'shop-management', 'create', 'Courses', '--scope', 'shop:courses:read', '--expires-at', '1998-08-08T00:00:00.000Z');
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+  it('states what shop:courses:read shows in the key creation help', async () => {
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await run('api-key', 'shop-management', 'create', '--help');
+    const help = output.mock.calls.map((call) => String(call[0])).join('').replace(/\s+/gu, ' ');
+    output.mockRestore();
+    expect(help).toContain('shop:integrations:write, shop:courses:read.');
+    expect(help).toContain(SHOP_COURSES_READ_DISCLOSURE);
   });
   it('keeps the legacy api-key create free of shop options', async () => {
     h.createApiKey.mockReset();
@@ -1855,7 +1953,7 @@ describe('operator secret fingerprint command', () => {
     const printed = (): string => JSON.stringify([logSpy.mock.calls, errorSpy.mock.calls]);
     const unsupportedOption = ['operator', 'secrets', 'fingerprints', '--auth-with=hidden-read-secret'];
     const unexpectedArgument = ['operator', 'secrets', 'hidden-read-secret'];
-    const unsupportedOptionMessage = `unknown option '--auth-with=${REDACTED_SECRET_FINGERPRINT_READ_SECRET}'`;
+    const unsupportedOptionMessage = 'Unknown option';
     const unexpectedArgumentMessage = `unknown command '${REDACTED_SECRET_FINGERPRINT_READ_SECRET}'`;
     const excessArgument = ['operator', 'secrets', 'fingerprints', 'hidden-read-secret'];
     const excessArgumentMessage = "too many arguments for 'fingerprints'. Expected 0 arguments but got 1.";
@@ -1896,9 +1994,9 @@ describe('operator secret fingerprint command', () => {
       expect(printed()).not.toContain('hidden-operator-secret');
     });
 
-    it('keeps an ordinary argument error message unchanged', async () => {
+    it('does not echo ordinary unknown options', async () => {
       await run('--json', 'operator', 'secrets', 'fingerprints', '--auth-with=something-else');
-      expect(soleJson()).toEqual({ ok: false, error: { code: 'validation', message: "unknown option '--auth-with=something-else'" } });
+      expect(soleJson()).toEqual({ ok: false, error: { code: 'validation', message: unsupportedOptionMessage } });
       expect(process.exitCode).toBe(2);
     });
   });
@@ -2606,7 +2704,7 @@ describe('shipping CLI', () => {
   });
 
   it('sets shipping rates from inline JSON and the parcel locker map token', async () => {
-    const rates = [{ id: 'locker', label: 'Parcel locker', amountCents: 1499, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true }];
+    const rates = [{ id: 'locker', label: 'Parcel locker', amountCents: 1499, freeFromCents: 9900, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true }];
     h.updateTenantSettings.mockResolvedValue(ok({ settings: { shippingRates: [{ ...rates[0], vatRatePercent: 23 }], inpostGeowidgetToken: 'public-token' } }));
     await run('tenant', 'settings-set', '--shipping-rates', JSON.stringify(rates), '--inpost-geowidget-token', 'public-token');
     expect(h.updateTenantSettings).toHaveBeenCalledExactlyOnceWith({ shippingRates: [{ ...rates[0], vatRatePercent: 23 }], inpostGeowidgetToken: 'public-token' });
@@ -2917,12 +3015,14 @@ describe('InPost ShipX CLI', () => {
     expect(process.exitCode).toBe(exitCode);
   });
 
-  it('passes a chosen parcel template and rejects an unknown one before calling the server', async () => {
-    await run('order', 'shipx', 'create', 'order-number', '--parcel-template', 'large');
-    expect(h.shipxCreate).toHaveBeenCalledExactlyOnceWith({ orderId: 'order-number', parcelTemplate: 'large', markShipped: false });
+  it('passes the chosen parcel template and sending method and rejects unknown values', async () => {
+    await run('order', 'shipx', 'create', 'order-number', '--parcel-template', 'large', '--sending-method', 'pop');
+    expect(h.shipxCreate).toHaveBeenCalledExactlyOnceWith({ orderId: 'order-number', parcelTemplate: 'large', sendingMethod: 'pop', markShipped: false });
     await run('order', 'shipx', 'create', 'order-number', '--mark-shipped');
     expect(h.shipxCreate).toHaveBeenLastCalledWith({ orderId: 'order-number', markShipped: true });
     h.shipxCreate.mockClear();
+    await run('--json', 'order', 'shipx', 'create', 'order-number', '--sending-method', 'branch');
+    expect(process.exitCode).toBe(2);
     await run('--json', 'order', 'shipx', 'create', 'order-number', '--parcel-template', 'huge');
     expect(h.shipxCreate).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(2);
@@ -2984,7 +3084,21 @@ describe('InPost ShipX CLI', () => {
     expect(h.shipxConfigure).toHaveBeenCalledTimes(2);
   });
 
+  it('sets the ShipX methods without a slot, restores point drop-off and shows both values', async () => {
+    await run('--json', 'tenant', 'shipx-set', '--locker-sending-method', 'pop', '--courier-sending-method', 'dispatch_order');
+    expect(h.shipxConfigure).toHaveBeenCalledExactlyOnceWith({ lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order' });
+    await run('--json', 'tenant', 'shipx-set', '--courier-sending-method', 'pop');
+    expect(h.shipxConfigure).toHaveBeenLastCalledWith({ courierSendingMethod: 'pop' });
+    await run('tenant', 'shipx');
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('locker sending method: parcel_locker\ncourier sending method: pop'));
+  });
+
   it.each([
+    [['--sending-method', 'pop']],
+    [['--locker-sending-method', 'unsupported']],
+    [['--locker-sending-method', 'account-default']],
+    [['--courier-sending-method', 'parcel_locker']],
+    [['--courier-sending-method', 'account-default']],
     [['--organization-id', '1234']],
     [['--clear-credentials']],
     [['--slot', 'production']],
@@ -3053,6 +3167,77 @@ describe('owner change proposal commands', () => {
     expect(h.listChangeProposals).not.toHaveBeenCalled();
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
   });
+  it('marks a proposal of an operation or target kind this version cannot apply in the list and the detail', async () => {
+    const later = { ...ownerProposal, id: 'proposal-later', operation: 'course.update', target: { kind: 'course', id: 'course-1' } };
+    const misfiled = { ...ownerProposal, id: 'proposal-misfiled', target: { kind: 'course', id: 'course-2' } };
+    h.listChangeProposals.mockReset().mockResolvedValue(ok({ proposals: [later, misfiled, ownerProposal], nextCursor: null }));
+    await run('proposals', 'list');
+    expect(logSpy).toHaveBeenCalledWith([
+      '1998-08-01T00:00:00.000Z\tpending\tcourse.update (unknown to this version, cannot be applied)\tcourse:course-1\tCatalogue agent\t-\t(proposal-later)',
+      '1998-08-01T00:00:00.000Z\tpending\tproduct.update (cannot be applied by this version)\tcourse:course-2\tCatalogue agent\t-\t(proposal-misfiled)',
+      '1998-08-01T00:00:00.000Z\tpending\tproduct.update\tproduct:product-1\tCatalogue agent\t-\t(proposal-1)',
+    ].join('\n'));
+    logSpy.mockClear();
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...later, events: [] } }));
+    await run('proposals', 'show', 'proposal-later');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(printed[0]).toBe('proposal proposal-later: course.update [pending] (unknown to this version, cannot be applied)');
+    expect(printed).toContain('target: course course-1');
+  });
+  const SPOOFING = 'x\u001b[2J\u009b\u202e\u2028\\y';
+  const SPOOFING_SHOWN = 'x\\u001b[2J\\u009b\\u202e\\u2028\\\\y';
+  it('prints a stored operation, target kind and event note with control and direction characters as visible escapes, and keeps them in JSON', async () => {
+    expect(SPOOFING_SHOWN).toBe(String.raw`x\u001b[2J\u009b\u202e\u2028\\y`);
+    const spoofed = { ...ownerProposal, id: 'proposal-spoofed', operation: 'course.update', target: { kind: `course${SPOOFING}`, id: 'course-1' } };
+    h.listChangeProposals.mockReset().mockResolvedValue(ok({ proposals: [spoofed], nextCursor: null }));
+    await run('proposals', 'list');
+    expect(logSpy).toHaveBeenCalledWith(
+      `1998-08-01T00:00:00.000Z\tpending\tcourse.update (unknown to this version, cannot be applied)\tcourse${SPOOFING_SHOWN}:course-1\tCatalogue agent\t-\t(proposal-spoofed)`,
+    );
+    logSpy.mockClear();
+    const note = `This release applies the operation "product.update" only to a product target, not to a "course${SPOOFING}" target, so the proposal cannot be applied; nothing was changed`;
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...spoofed, status: 'stale', events: [
+      { sequence: 1, kind: 'stale', actorUserId: 'owner-1', apiKeyId: null, note, at: '1998-08-02T00:00:00.000Z' },
+    ] } }));
+    await run('proposals', 'show', 'proposal-spoofed');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(printed).toContain(`target: course${SPOOFING_SHOWN} course-1`);
+    expect(printed.at(-1)).toBe(`  1998-08-02T00:00:00.000Z\tstale\towner-1\t${note.replace(SPOOFING, SPOOFING_SHOWN)}`);
+    expect(['\u001b', '\u009b', '\u202e', '\u2028'].filter((character) => printed.join('\n').includes(character))).toEqual([]);
+    logSpy.mockClear();
+    await run('--json', 'proposals', 'show', 'proposal-spoofed');
+    expect(soleJson()).toMatchObject({ ok: true, data: { proposal: { target: { kind: `course${SPOOFING}` }, events: [{ note }] } } });
+  });
+  it('prints a stored target id and a decision note with control and direction characters as visible escapes outside the history, and keeps them in JSON', async () => {
+    const opaque = { ...ownerProposal, id: 'proposal-opaque', operation: 'course.update', target: { kind: 'course', id: `lesson${SPOOFING}` }, status: 'rejected', decisionNote: `Later${SPOOFING}` };
+    h.listChangeProposals.mockReset().mockResolvedValue(ok({ proposals: [opaque], nextCursor: null }));
+    await run('proposals', 'list');
+    expect(logSpy).toHaveBeenCalledWith(
+      `1998-08-01T00:00:00.000Z\trejected\tcourse.update (unknown to this version, cannot be applied)\tcourse:lesson${SPOOFING_SHOWN}\tCatalogue agent\t-\t(proposal-opaque)`,
+    );
+    logSpy.mockClear();
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...opaque, events: [] } }));
+    await run('proposals', 'show', 'proposal-opaque');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(printed).toContain(`target: course lesson${SPOOFING_SHOWN}`);
+    expect(printed).toContain(`decision note: Later${SPOOFING_SHOWN}`);
+    expect(['\u001b', '\u009b', '\u202e', '\u2028'].filter((character) => printed.join('\n').includes(character))).toEqual([]);
+    logSpy.mockClear();
+    await run('--json', 'proposals', 'show', 'proposal-opaque');
+    expect(soleJson()).toMatchObject({ ok: true, data: { proposal: { target: { id: `lesson${SPOOFING}` }, decisionNote: `Later${SPOOFING}` } } });
+  });
+  it('says why an approval of a proposal this version cannot apply ended stale, without blaming the live state', async () => {
+    const misfiled = { ...ownerProposal, id: 'proposal-misfiled', target: { kind: 'price', id: 'price-1' }, status: 'stale' };
+    h.approveChangeProposal.mockReset().mockResolvedValue(ok({ proposal: misfiled }));
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...misfiled, events: [] } }));
+    await run('proposals', 'approve', 'proposal-misfiled');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(printed[0]).toBe('stale: This release applies the operation "product.update" only to a product target, not to a "price" target, so the proposal cannot be applied; nothing was changed. This version cannot apply this proposal, so the change needs a new proposal.');
+    expect(printed.join('\n')).not.toContain('live state');
+    expect(printed[0]).not.toMatch(/reject|decide/iu);
+    expect(printed[1]).toBe('proposal proposal-misfiled: product.update [stale] (cannot be applied by this version)');
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
+  });
   it('shows one proposal with its before/after effect and history', async () => {
     h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, events: [
       { sequence: 1, kind: 'proposed', actorUserId: null, apiKeyId: 'shop-key', note: null, at: '1998-08-01T00:00:00.000Z' },
@@ -3090,6 +3275,41 @@ describe('owner change proposal commands', () => {
     const applied = String(logSpy.mock.calls[0]?.[0]).split('\n');
     expect(applied).toContain('  staged-1');
     expect(applied.join('\n')).not.toContain('no longer available');
+  });
+  it('prints the review of a sender proposal: all eight fields now and after approval, and only the other effect fields generically', async () => {
+    const sender = { name: 'Studio Parcels', company: null, email: 'parcels@studio.example.org', phone: '600100300', street: 'Main', buildingNumber: '12/4', city: 'Warsaw', postCode: '00-950' };
+    h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, operation: 'shipx.set-sender', target: { kind: 'settings', id: null }, events: [],
+      input: { sender },
+      effect: { senderDigest: { before: 'digest-before', after: 'digest-after' }, senderPhone: { before: '600100200', after: '600100300' } },
+    } }));
+    await run('proposals', 'show', 'proposal-1');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    const start = printed.indexOf('InPost sender (now -> after approval):');
+    expect(start).toBeGreaterThan(0);
+    expect(printed.slice(start + 1, start + 9)).toEqual([
+      '  name: "Studio Parcels" -> "Studio Parcels" (unchanged)',
+      '  company: (no company) -> (no company) (unchanged)',
+      '  e-mail: "parcels@studio.example.org" -> "parcels@studio.example.org" (unchanged)',
+      '  phone: "600100200" -> "600100300" (changed)',
+      '  street: "Main" -> "Main" (unchanged)',
+      '  building number: "12/4" -> "12/4" (unchanged)',
+      '  city: "Warsaw" -> "Warsaw" (unchanged)',
+      '  post code: "00-950" -> "00-950" (unchanged)',
+    ]);
+    expect(printed).not.toContain('effect:');
+    expect(printed.join('\n')).not.toContain('digest-before');
+
+    logSpy.mockClear();
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [
+      groupItem(1, { operation: 'shipx.set-sender', target: { kind: 'settings', id: null }, input: { sender },
+        effect: { senderPhone: { before: '600100200', after: '600100300' }, giftWrap: { before: false, after: true } } }),
+    ]) }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const group = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(group).toContain('  InPost sender (now -> after approval):');
+    expect(group).toContain('    phone: "600100200" -> "600100300" (changed)');
+    expect(group).toContain('  giftWrap: false -> true');
+    expect(group.join('\n')).not.toContain('senderPhone');
   });
   it('names the courses, modules and lessons of a proposed access change and says which no longer exist', async () => {
     h.getChangeProposal.mockReset().mockResolvedValue(ok({ proposal: { ...ownerProposal, operation: 'product.set-access', events: [],
@@ -3318,6 +3538,115 @@ describe('owner change proposal group commands', () => {
     expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
   });
 
+  const withLater = ownerGroup('open', [
+    pending.items[0] ?? groupItem(1),
+    groupItem(2, { operation: 'product.update', target: { kind: 'course\u001b\u202e', id: 'course-1' } }),
+  ]);
+  const laterDigest = changeProposalGroupItemsDigest(['proposal-1', 'proposal-2']);
+
+  it('shows a group holding an item this version cannot apply without an approve command, and with the command that rejects it', async () => {
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: withLater }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(printed).toContain(String.raw`item 2: product.update (cannot be applied by this version) [pending] course\u001b\u202e course-1 (proposal-2)`);
+    expect(printed.slice(-2)).toEqual([
+      `items digest: ${laterDigest}`,
+      'this version cannot approve this group: item 2 (proposal-2) cannot be applied by it; reject the group with: together --tenant one proposals group reject group-1',
+    ]);
+    expect(printed.join('\n')).not.toContain('approve exactly these items');
+
+    logSpy.mockClear();
+    await run('--json', 'proposals', 'group', 'show', 'group-1');
+    const shown = soleJson();
+    expect(shown).toMatchObject({
+      ok: true,
+      data: { itemsDigest: laterDigest, notApplicableItem: 'proposal-2', rejectCommand: 'together --tenant one proposals group reject group-1' },
+    });
+    expect(JSON.stringify(shown)).not.toContain('approveCommand');
+  });
+
+  it.each([[[]], [['--json']]])('refuses to approve a group holding an item this version cannot apply before sending anything (%j)', async (flags) => {
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: withLater }));
+    h.approveChangeProposalGroup.mockReset();
+    await run(...flags, 'proposals', 'group', 'approve', 'group-1', '--items-digest', laterDigest);
+    expect(h.approveChangeProposalGroup).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
+    if (flags.length === 0) {
+      const printed = String(logSpy.mock.calls[0]?.[0]);
+      expect(printed.split('\n')[0]).toBe('the group holds:');
+      expect(printed).toContain('reject the group with: together --tenant one proposals group reject group-1');
+      expect(printed).not.toContain('approve exactly these items');
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('error(conflict): This group holds an item this version cannot apply'));
+    } else {
+      const answer = soleJson();
+      expect(answer).toMatchObject({
+        ok: false,
+        error: { code: 'conflict', details: { changeProposalGroupItem: 'proposal-2', rejectCommand: 'together --tenant one proposals group reject group-1' } },
+      });
+      expect(JSON.stringify(answer)).not.toContain('approveCommand');
+    }
+  });
+
+  it('prints the target id of an item this version cannot apply as visible escapes in the group', async () => {
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('open', [
+      pending.items[0] ?? groupItem(1),
+      groupItem(2, { operation: 'course.update', target: { kind: 'course', id: 'lesson\u001b\u202e-1' } }),
+    ]) }));
+    await run('proposals', 'group', 'show', 'group-1');
+    expect(String(logSpy.mock.calls[0]?.[0]).split('\n')).toContain(String.raw`item 2: course.update (unknown to this version, cannot be applied) [pending] course lesson\u001b\u202e-1 (proposal-2)`);
+  });
+
+  it.each(['rejected', 'withdrawn', 'expired', 'stale'])('reports a %s group holding an item this version cannot apply with its status and without any command', async (status) => {
+    const closed = ownerGroup(status, withLater.items);
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: closed }));
+    await run('proposals', 'group', 'show', 'group-1');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(printed.at(-1)).toBe(`this version cannot approve this group: item 2 (proposal-2) cannot be applied by it; the group is ${status} and needs no decision`);
+    expect(printed.join('\n')).not.toContain('together ');
+
+    logSpy.mockClear();
+    await run('--json', 'proposals', 'group', 'show', 'group-1');
+    const shown = soleJson();
+    expect(shown).toMatchObject({ ok: true, data: { group: { status }, itemsDigest: laterDigest, notApplicableItem: 'proposal-2' } });
+    expect(JSON.stringify(shown)).not.toMatch(/rejectCommand|approveCommand/u);
+
+    h.approveChangeProposalGroup.mockReset();
+    logSpy.mockClear();
+    errorSpy.mockClear();
+    await run('proposals', 'group', 'approve', 'group-1', '--items-digest', laterDigest);
+    const refused = String(logSpy.mock.calls[0]?.[0]);
+    expect(refused).toContain(`the group is ${status} and needs no decision`);
+    expect(refused).not.toContain('together ');
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(`nothing was sent. The group is ${status} and needs no decision`));
+
+    logSpy.mockClear();
+    await run('--json', 'proposals', 'group', 'approve', 'group-1', '--items-digest', laterDigest);
+    const answer = soleJson();
+    expect(answer).toMatchObject({ ok: false, error: { code: 'conflict', details: { changeProposalGroupItem: 'proposal-2', changeProposalGroupStatus: status } } });
+    expect(JSON.stringify(answer)).not.toMatch(/rejectCommand|approveCommand|Reject the group/u);
+    expect(h.approveChangeProposalGroup).not.toHaveBeenCalled();
+  });
+
+  it('promises the approve command in the help of group show only for a group this version can apply', async () => {
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await run('proposals', 'group', 'show', '--help');
+    const help = output.mock.calls.map((call) => String(call[0])).join('').replace(/\s+/gu, ' ');
+    output.mockRestore();
+    expect(help).toContain('the command that approves exactly them when this version can apply every item, otherwise the command that rejects the group while it is open');
+  });
+
+  it('names the item this version cannot apply as the reason a group approval ended stale', async () => {
+    h.getChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: pending }));
+    h.approveChangeProposalGroup.mockReset().mockResolvedValue(ok({ group: ownerGroup('stale', [
+      groupItem(1, { status: 'stale' }),
+      groupItem(2, { status: 'stale', operation: 'course.update', target: { kind: 'course', id: 'course-1' } }),
+    ]) }));
+    await run('proposals', 'group', 'approve', 'group-1', '--items-digest', shownDigest);
+    const outcome = String(logSpy.mock.calls[1]?.[0]).split('\n');
+    expect(outcome[0]).toBe('stale: item 2: This release does not know the operation "course.update", so the proposal cannot be applied; nothing was changed; nothing in the group was applied');
+    expect(outcome).toContain('item 2: course.update (unknown to this version, cannot be applied) [stale] course course-1 (proposal-2)');
+  });
+
   it('refuses an approval without a well-formed items digest before reading the group', async () => {
     h.getChangeProposalGroup.mockReset();
     h.approveChangeProposalGroup.mockReset();
@@ -3391,5 +3720,130 @@ describe('owner change proposal group commands', () => {
     h.rejectChangeProposalGroup.mockClear();
     await run('--json', 'proposals', 'group', 'reject', 'group-1');
     expect(h.rejectChangeProposalGroup).toHaveBeenCalledWith({ id: 'group-1' });
+  });
+});
+
+const backfillArgs = ['operator', 'erasure', 'backfill-erased-addresses'];
+const backfillSummary = { mode: 'dry-run' as const, tenants: 0, unverifiedTenantIds: [], addressKeys: 0,
+  suppressionsToScrub: 0, receiptsToScrub: 0, eventsToScrub: 0, receiptsDeferred: 0, written: 0 };
+const backfillSecret = 'hidden-operator-secret';
+
+describe('operator erased-address backfill', () => {
+  beforeEach(() => {
+    h.backfillRequestHeaders.mockClear();
+    h.operatorErasureBackfillChunk.mockReset().mockResolvedValue(ok({ ...backfillSummary, cursor: null }));
+    vi.stubEnv('OPERATOR_SECRET', backfillSecret);
+  });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it('defaults to dry run across all workspaces and prints exactly one summary line', async () => {
+    h.operatorErasureBackfillChunk
+      .mockResolvedValueOnce(ok({ ...backfillSummary, tenants: 2, unverifiedTenantIds: ['workspace-a'], cursor: 'page-1' }))
+      .mockResolvedValueOnce(ok({ ...backfillSummary, tenants: 1, unverifiedTenantIds: ['workspace-b'], cursor: 'page-2' }))
+      .mockResolvedValueOnce(ok({ ...backfillSummary, addressKeys: 5, suppressionsToScrub: 2, receiptsToScrub: 3, eventsToScrub: 4, receiptsDeferred: 2, cursor: null }));
+    await run('--api-url', 'https://example.test', ...backfillArgs);
+    expect(h.operatorErasureBackfillChunk.mock.calls).toEqual([
+      [{ apply: false }, backfillSecret], [{ apply: false, cursor: 'page-1' }, backfillSecret], [{ apply: false, cursor: 'page-2' }, backfillSecret],
+    ]);
+    expect(logSpy.mock.calls).toEqual([['{"mode":"dry-run","tenants":3,"unverifiedTenantIds":["workspace-a","workspace-b"],"addressKeys":5,"suppressionsToScrub":2,"receiptsToScrub":3,"eventsToScrub":4,"receiptsDeferred":2,"written":0}']]);
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('sends exactly the explicit workspace ID even with a global slug', async () => {
+    const tenantId = 'A9_work-space'.padEnd(64, 'Z');
+    await run('--json', '--tenant', 'global-slug', ...backfillArgs, '--tenant-id', tenantId, '--apply');
+    expect(h.operatorErasureBackfillChunk).toHaveBeenCalledExactlyOnceWith({ apply: true, tenantId }, backfillSecret);
+    expect(h.backfillRequestHeaders).toHaveBeenCalledExactlyOnceWith({});
+    expect(process.exitCode).toBe(0);
+  });
+
+  it.each([
+    { label: 'stored profile', args: backfillArgs, env: undefined },
+    { label: 'environment', args: backfillArgs, env: 'env-slug' },
+    { label: 'root --tenant', args: ['--tenant', 'global-slug', ...backfillArgs], env: undefined },
+    { label: 'legacy --tenant at the end', args: [...backfillArgs, '--tenant', 'legacy-slug'], env: undefined },
+  ])('does not use workspace settings from $label', async ({ args, env }) => {
+    vi.stubEnv('TOGETHER_CLI_TENANT', env);
+    await run('--json', ...args);
+    expect(h.operatorErasureBackfillChunk).toHaveBeenCalledExactlyOnceWith({ apply: false }, backfillSecret);
+    expect(h.backfillRequestHeaders).toHaveBeenCalledExactlyOnceWith({});
+    expect(process.exitCode).toBe(0);
+  });
+
+  it.each(['', '_workspace', 'workspace/one', 'workspace one', 'workspace\n', 'x'.repeat(65)])('rejects invalid workspace ID %j', async (tenantId) => {
+    await run('--json', ...backfillArgs, '--tenant-id', tenantId);
+    expect(h.operatorErasureBackfillChunk).not.toHaveBeenCalled();
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(process.exitCode).toBe(2);
+  });
+
+  it.each(['internal', 'unavailable'] as const)('retries the same cursor once on %s and emits one apply envelope', async (code) => {
+    const totals = { ...backfillSummary, mode: 'apply' as const, tenants: 1, addressKeys: 2, receiptsToScrub: 1,
+      eventsToScrub: 2, suppressionsToScrub: 3, written: 6 };
+    h.operatorErasureBackfillChunk
+      .mockResolvedValueOnce(ok({ ...backfillSummary, mode: 'apply', tenants: 1, cursor: 'same-cursor' }))
+      .mockResolvedValueOnce(err(appError(code, 'Transient failure')))
+      .mockResolvedValueOnce(ok({ ...totals, tenants: 0, cursor: null }));
+    await run('--json', ...backfillArgs, '--tenant-id', 'workspace-id', '--apply');
+    const input = { apply: true, tenantId: 'workspace-id' };
+    expect(h.operatorErasureBackfillChunk.mock.calls).toEqual([
+      [input, backfillSecret], [{ ...input, cursor: 'same-cursor' }, backfillSecret], [{ ...input, cursor: 'same-cursor' }, backfillSecret],
+    ]);
+    expect(soleJson()).toEqual({ ok: true, data: totals });
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(0);
+  });
+
+  it.each([
+    ['validation', 2, 1], ['unauthorized', 3, 1], ['conflict', 6, 1], ['tenant_not_found', 7, 1],
+    ['erasure_key_mismatch', 41, 1], ['internal', 10, 2], ['unavailable', 20, 2],
+  ] as const)('writes an error only to stderr for %s and returns the prescribed exit code', async (code, exitCode, attempts) => {
+    h.operatorErasureBackfillChunk.mockResolvedValue(err(appError(code, 'Request failed')));
+    await run(...backfillArgs);
+    expect(process.exitCode).toBe(exitCode);
+    expect(h.operatorErasureBackfillChunk).toHaveBeenCalledTimes(attempts);
+    expect(logSpy).not.toHaveBeenCalled();
+    expect(errorSpy.mock.calls).toEqual([[`error(${code}): Request failed`]]);
+  });
+
+  it('stops if two consecutive responses return the same cursor', async () => {
+    h.operatorErasureBackfillChunk
+      .mockResolvedValueOnce(ok({ ...backfillSummary, cursor: 'stalled-cursor' }))
+      .mockResolvedValueOnce(ok({ ...backfillSummary, cursor: 'stalled-cursor' }));
+    await run('--json', ...backfillArgs);
+    expect(h.operatorErasureBackfillChunk).toHaveBeenCalledTimes(2);
+    expect(soleJson()).toEqual({ ok: false, error: { code: 'internal', message: 'Backfill did not finish' } });
+    expect(process.exitCode).toBe(10);
+  });
+
+  it('bounds the number of chunks even if the cursor keeps changing', async () => {
+    let sent = 0;
+    h.operatorErasureBackfillChunk.mockImplementation(async () => {
+      sent += 1;
+      return ok({ ...backfillSummary, cursor: sent <= 10_000 ? `cursor-${String(sent)}` : null });
+    });
+    await run('--json', ...backfillArgs);
+    expect(h.operatorErasureBackfillChunk).toHaveBeenCalledTimes(10_000);
+    expect(soleJson()).toEqual({ ok: false, error: { code: 'internal', message: 'Backfill did not finish' } });
+    expect(process.exitCode).toBe(10);
+  });
+
+  it('emits only code and message in the JSON error envelope', async () => {
+    h.operatorErasureBackfillChunk.mockResolvedValue(err(appError('conflict', 'Invalid timestamp', { tenantId: 'workspace-id' })));
+    await run('--json', ...backfillArgs);
+    expect(soleJson()).toEqual({ ok: false, error: { code: 'conflict', message: 'Invalid timestamp' } });
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(6);
+  });
+
+  it.each([[], ['--secret', 'do-not-print'], ['--tenant-id'], ['--unexpected'], ['unexpected-argument']])('rejects missing credentials or invalid flags before transport (%j)', async (...args) => {
+    if (args.length === 0) vi.stubEnv('OPERATOR_SECRET', '');
+    await run(...backfillArgs, ...args);
+    expect(process.exitCode).toBe(2);
+    expect(h.operatorErasureBackfillChunk).not.toHaveBeenCalled();
+    expect(logSpy).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(String(errorSpy.mock.calls[0]?.[0])).not.toContain('do-not-print');
   });
 });

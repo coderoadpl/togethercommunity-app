@@ -132,14 +132,18 @@ export const createFakePaymentProvider = (resolver: TenantSecretResolver, option
         stripePromotionCodeId:
           input.stripePromotionCodeId ?? `fake_promotion_${input.couponId}`,
       }),
-    createCheckoutSession: async (input) => {
-      const key = await resolver.resolve(input.tenantId, input.mode === 'test' ? 'stripe.testRestrictedKey' : 'stripe.restrictedKey');
+    createCheckoutSession: async (input, credential) => {
+      const key = credential === undefined
+        ? await resolver.resolve(input.tenantId, input.mode === 'test' ? 'stripe.testRestrictedKey' : 'stripe.restrictedKey')
+        : ok(credential.restrictedKey);
       if (!key.ok) return key;
-      const sessionId = `cs_fake_${randomUUID()}`;
+      const sessionId = `${credential === undefined ? 'cs_fake' : 'cs_test_fake'}_${randomUUID()}`;
       return ok({ url: `https://fake.checkout.local/${sessionId}`, sessionId });
     },
-    expireCheckoutSession: async (input) => {
-      const key = await resolver.resolve(input.tenantId, input.mode === 'test' ? 'stripe.testRestrictedKey' : 'stripe.restrictedKey');
+    expireCheckoutSession: async (input, credential) => {
+      const key = credential === undefined
+        ? await resolver.resolve(input.tenantId, input.mode === 'test' ? 'stripe.testRestrictedKey' : 'stripe.restrictedKey')
+        : ok(credential.restrictedKey);
       if (!key.ok) return key;
       return ok({ expired: true });
     },
@@ -157,7 +161,7 @@ export const createFakePaymentProvider = (resolver: TenantSecretResolver, option
       if (!event.success) return err(validation('Webhook payload does not match the Stripe event shape'));
       const object = event.data.data.object;
       const type = event.data.type;
-      if (CHECKOUT_SESSION_EVENT_TYPES.has(type) && object.payment_intent != null && object.amount_total != null) {
+      if (input.tenantId !== null && CHECKOUT_SESSION_EVENT_TYPES.has(type) && object.payment_intent != null && object.amount_total != null) {
         noteCharge(input.tenantId, object.payment_intent, object.amount_total);
       }
       const epochToIso = (seconds: number | null | undefined): string | null =>

@@ -26,6 +26,25 @@ read or checkout begins. Delete is available only before the first paid order;
 after payment, deactivate instead. Refunded orders still preserve that history.
 Edits use a revision check so one editor cannot silently overwrite another.
 
+## Catalogue variants
+
+In the sales-link editor, set a **Variant group** and **Variant name** together
+or leave both blank. For example, links for Volume 1, Volume 2 and Gift set can
+share `variantGroup: "volumes"` and have distinct `variantLabel` values. The group
+is a lowercase, hyphen-separated slug. The label is the buyer-facing name. Each
+link can also have its own `coverUrl`, with the same URL rules as a product cover
+(e.g. `/api/public/assets/product-cover/<file>` or an absolute HTTPS URL).
+
+`GET /api/public/offer` returns these fields on each `salesLinks[]` entry.
+`GET /api/public/sales-links/<slug>` returns them in the `salesLink` object, not
+in the product lines. Unset values are `null` in both responses. A custom
+storefront can group listed links by the non-null `variantGroup` and render one
+entry per group. Make a chip for each `variantLabel` and link it to that link's
+hosted `/offer/<slug>`; use that link's cover and total when selected. Render
+links without a group as standalone entries. The API still lists each eligible
+link separately. Grouping does not affect visibility, the bundle's contents,
+variant choices within a bundle line or checkout.
+
 ## Products sold only through sales links
 
 A product's sales channel is `any` (the default) or `sales_links_only`. Visibility
@@ -110,6 +129,9 @@ public listing cards also retain saved-product totals. See [Product variants](sh
 (`cache-control: no-store`, no ETag), so its counts are current on every read.
 Besides the lines, the total and the workspace context it carries:
 
+- `salesLink.variantGroup`, `salesLink.variantLabel`, and `salesLink.coverUrl`:
+  the [catalogue variant and link cover](#catalogue-variants), or `null` when unset.
+
 - `soldOut`: `true` when any selected product is tracked and has no piece left.
 - `available`: how many whole sets a buyer can take now, the smallest available
   count over the tracked selected products; `null` when no selected product is
@@ -118,6 +140,10 @@ Besides the lines, the total and the workspace context it carries:
   or `0` when the product is sold out.
 - `lines[].coverUrl`: the product cover, or `null`; the checkout page shows it
   as a small picture beside the product's safety information.
+- `lines[].images`: the product's ordered gallery, or `[]` when empty. On the
+  Together offer page (`/offer/<slug>?checkout=together`), **Details and VAT**
+  shows a thumbnail that opens the [photo viewer](shop.md#product-photos) for
+  each line with gallery images. The direct Stripe handoff shows no viewer.
 - `lines[].variants[].available`: the available count of each eligible variant,
   `null` for an untracked one, next to its `soldOut` flag.
 
@@ -309,8 +335,9 @@ the automatic handoff.
 
 On that Together page Stripe collects the terms acceptance and, unless Together
 already knows it, the buyer email, with the same per-session agreement as the
-direct handoff. The page keeps only what Stripe does not show: the delivery and
-parcel-locker choice, the invoice data, the coupon, the purchase consent
+direct handoff. The page keeps the delivery and parcel-locker choice, the
+Polish mobile number for every InPost option (Stripe still asks for a phone
+during the rollback window), the invoice data, the coupon, the purchase consent
 checkboxes and the product safety information. It asks for the email only for a
 coupon with a per-member limit, and for the email and the terms only for an order
 with nothing to pay, which never reaches Stripe. The webhook fulfils a paid
@@ -412,7 +439,10 @@ and returns its URL using the same public endpoint as the server-rendered page.
 `--mode live` remains supported; `--mode test` returns a validation error without
 starting checkout. Staff test purchases use the Together checkout page switch.
 Create and update accept `--input` JSON; update includes `id` and
-`expectedRevision`. The JSON can include `cancelReturnUrl` as an HTTPS address
+`expectedRevision`. On update, omitting `variantGroup`, `variantLabel`, or
+`coverUrl` keeps that field; `null` clears it. Set both variant fields to `null`
+to remove an existing group and label. This also applies to updates submitted
+as change proposals. The JSON can include `cancelReturnUrl` as an HTTPS address
 or `null` to clear it. Activate and deactivate preserve the configured address.
 `checkout session` and the local `simulate-purchase` command
 accept `--sales-link <id>` with `--product <first-product-id>`. If the selected

@@ -1,3 +1,6 @@
+import { createPurchaseSmokeRepository } from '#adapters/db/purchase-smoke.js';
+import { createPurchaseSmokeTransaction } from '#adapters/db/purchase-smoke-transaction.js';
+import type { PurchaseSmokeRepository, PurchaseSmokeTransaction } from '#core/server/purchase-smoke-ports.js';
 import { ensureTransactionalSesConfiguration } from '#core/server/usecases/transactional-ses-configuration.js';
 import { createMetaCapiRepository } from '#adapters/db/meta-capi.js';
 import { createMetaCapiGateway } from '#adapters/marketing/meta-capi.js';
@@ -13,13 +16,20 @@ import {
   createOrganizationWorkspaceRepository,
   createTenantConfigSourceRepository,
 } from '#adapters/db/organizations.js';
+import { createPaymentSourceReader } from '#adapters/db/payment-source.js';
+import { createOrganizationStripeRepository } from '#adapters/db/organization-stripe.js';
+import { createOrganizationStripeWebhookReader } from '#adapters/db/organization-stripe-webhook.js';
 import type {
   OrganizationAuditRepository,
   OrganizationMemberRepository,
   OrganizationRepository,
   OrganizationSecretRepository,
+  OrganizationStripeRepository,
+  OrganizationStripeWebhookReader,
   OrganizationWorkspaceRepository,
+  PaymentSourceReader,
   TenantConfigSourceRepository,
+  WorkspaceTenantSecretResolver,
 } from '#core/server/index.js';
 import type { TenantTeamRepository } from '#core/server/index.js';
 import { createProductDraftRepository } from '#adapters/db/product-drafts.js';
@@ -30,11 +40,12 @@ import { createOrderVerificationRepository } from '#adapters/db/order-verificati
 import { createOrderDeliveryRepository } from '#adapters/db/order-delivery.js';
 import { createOrderFulfilmentRepository, createOrderPersonalizationRepository } from '#adapters/db/order-fulfilment.js';
 import { createOrderChangeRepository } from '#adapters/db/order-changes.js';
+import { createShipxSenderStore } from '#adapters/db/shipx-sender.js';
 import { createShipxSettingsRepository, createShipxShipmentRepository } from '#adapters/db/shipx.js';
 import { createFakePickupPointDirectory, createFakeShipxClient } from '#adapters/shipx/fake.js';
 import { createShipxHttpClient } from '#adapters/shipx/http.js';
 import { createInpostPointsDirectory } from '#adapters/shipx/points.js';
-import type { OrderChangeFeedDeps, OrderDeliveryRepository, OrderFulfilmentRepository, OrderPersonalizationRepository, OrderVerificationRepository, PickupPointDirectory, ShipxClients, ShipxSettingsRepository, ShipxShipmentRepository } from '#core/server/index.js';
+import type { OrderChangeFeedDeps, OrderDeliveryRepository, OrderFulfilmentRepository, OrderPersonalizationRepository, OrderVerificationRepository, PickupPointDirectory, ShipxClients, ShipxSenderStore, ShipxSettingsRepository, ShipxShipmentRepository } from '#core/server/index.js';
 import { createCheckoutSnapshotRepository } from '#adapters/db/checkout-snapshots.js';
 import { createStockRepository } from '#adapters/db/stock.js';
 import { releaseExpiredStockReservations, sweepKeyDownloadFiles, sweepQuarantinedImages, withPickupPointLookupBudget, type StagingSweepOutcome, type StockRepository } from '#core/server/index.js';
@@ -43,6 +54,7 @@ import type { SalesLinkDeps, SalesLinkRepository, CheckoutSnapshotRepository } f
 import { createSurveyRepository } from '#adapters/db/surveys.js';
 import type { SurveyDeps } from '#core/server/index.js';
 import { createLessonEditionRepository, createLessonEditionTransaction } from '#adapters/db/lesson-editions.js';
+import { createCourseWriteTransaction } from '#adapters/db/course-writes.js';
 import { createTelemetrySettingsRepository, createTelemetryOutbox, createTelemetryTenantDirectory } from '#adapters/db/telemetry-outbox.js';
 import { createMongoTelemetryFactory } from '#adapters/telemetry/mongodb/store.js';
 import { drainTelemetry } from '#core/server/telemetry/drain.js';
@@ -66,6 +78,7 @@ import {
 import { createChangeProposalGroupRepository } from '#adapters/db/change-proposal-groups.js';
 import { createQuarantinedImageRepository } from '#adapters/db/change-proposal-images.js';
 import { createKeyDownloadAttachRepository, createKeyDownloadFileRepository } from '#adapters/db/key-download-files.js';
+import { createShopCourseCatalogReader } from '#adapters/db/shop-course-catalog.js';
 import { createChangeProposalTransaction } from '#adapters/db/change-proposal-transaction.js';
 import type {
   ChangeProposalEventRepository,
@@ -78,6 +91,7 @@ import type {
   KeyDownloadAttachRepository,
   KeyDownloadFileRepository,
   QuarantinedImageRepository,
+  ShopCourseCatalogReader,
 } from '#core/server/index.js';
 import { createMarketingSignupFormRepository, createMarketingSignupTransaction } from '#adapters/db/marketing-signup-forms.js';
 import type { MarketingSignupDeps, MarketingSignupTransaction } from '#core/server/index.js';
@@ -225,9 +239,12 @@ import { databaseHostFingerprint, databaseIdentityFingerprint } from '#adapters/
 import { createContentHash } from '#adapters/crypto/content-hash.js';
 import { createKsefCredentialResolver } from '#adapters/crypto/ksef-credential-resolver.js';
 import { createEmailHmac } from '#adapters/crypto/email-hmac.js';
+import { createBackfillCursorCodec } from '#adapters/crypto/backfill-cursor-codec.js';
+import { createErasedAddressBackfillRepository } from '#adapters/db/backfill-erased-addresses.js';
+import type { ErasureBackfillDeps } from '#core/server/index.js';
 import { createEffectiveTenantSecretResolver } from '#adapters/crypto/effective-tenant-secret-resolver.js';
 import { createTenantSecretResolver } from '#adapters/crypto/tenant-secret-resolver.js';
-import { createStripePaymentProvider } from '#adapters/payment/stripe.js';
+import { createStripePaymentProvider, type StripePaymentProviderConfig } from '#adapters/payment/stripe.js';
 import { createFakePaymentProvider } from '#adapters/payment/fake.js';
 import { createFakeInvoicing } from '#adapters/invoicing/fake.js';
 import { createIfirmaInvoicing } from '#adapters/invoicing/ifirma.js';
@@ -263,6 +280,7 @@ import { createCronMarketingScheduler, createDevMarketingScheduler } from '#adap
 import type {
   LessonEditionRepository,
   LessonEditionTransaction,
+  CourseWriteTransaction,
   ActivityReportRepository,
   AccountIdentityReader,
   AccountSecurityReader,
@@ -422,6 +440,7 @@ import {
   parsePlatformOwnerEmails,
   resettableEnvironment,
   resolveSmokeTenantPasswords,
+  stripeModeFromKey,
   targetsProductionData,
   type AppError,
   type KsefEnvironment,
@@ -495,6 +514,7 @@ interface ShipxIntegrationDeps {
   shipx: ShipxClients;
   shipxShipments: ShipxShipmentRepository;
   shipxSettings: ShipxSettingsRepository;
+  shipxSender: ShipxSenderStore;
   wait(milliseconds: number): Promise<void>;
 }
 
@@ -503,6 +523,8 @@ interface SweepTick {
 }
 
 export interface AppDeps {
+  purchaseSmoke: PurchaseSmokeRepository;
+  purchaseSmokeTransaction: PurchaseSmokeTransaction;
   metaCapi?: MetaCapiDispatchDeps;
   consumerSales?: ConsumerSalesRepository;
   renderQrPng?: (url: string) => Promise<Uint8Array>;
@@ -538,6 +560,7 @@ export interface AppDeps {
   entityVersions: EntityVersionRepository;
   lessonEditions: LessonEditionRepository;
   lessonEditionTransaction: LessonEditionTransaction;
+  courseWrites: CourseWriteTransaction;
   userDisplays: UserDisplayReader;
   avatarSources: AvatarSourceReader;
   accountAvatars: AccountAvatarRepository;
@@ -598,6 +621,8 @@ export interface AppDeps {
   organizationAudit: OrganizationAuditRepository;
   organizationWorkspaces: OrganizationWorkspaceRepository;
   organizationSecrets: OrganizationSecretRepository;
+  organizationStripe: OrganizationStripeRepository;
+  organizationStripeWebhook: OrganizationStripeWebhookReader;
   tenantConfigSources: TenantConfigSourceRepository;
   team: TenantTeamRepository;
   impersonationTokens: ImpersonationTokenCodec;
@@ -616,6 +641,7 @@ export interface AppDeps {
   quarantinedImages: QuarantinedImageRepository;
   keyDownloadFiles: KeyDownloadFileRepository;
   keyDownloadAttach: KeyDownloadAttachRepository;
+  shopCourseCatalog: ShopCourseCatalogReader;
   importContent: ImportContentRepository;
   importUsersReader: ImportUsersReader;
   importUsers: ImportUsersRepository;
@@ -632,6 +658,7 @@ export interface AppDeps {
   tenantSecrets: TenantSecretRepository;
   secretCrypto: SecretCrypto;
   secretResolver: TenantSecretResolver;
+  paymentSource: PaymentSourceReader;
   payment: PaymentProvider;
   checkoutConsentCaptures: CheckoutConsentCaptureRepository;
   invoices: InvoiceRepository;
@@ -669,6 +696,7 @@ export interface AppDeps {
   secretFingerprints: readonly SecretFingerprint[];
   smokeTenantReseed?: SmokeTenantReseedDeps;
   sanitizeStagingSecrets: SanitizeStagingSecretsDeps;
+  erasureBackfill: ErasureBackfillDeps;
   checkTenantDomains(): Promise<Result<TenantDomainCheckResult, AppError>>;
   devEmails: DevEmailReader;
   devMagicLinks: DevMagicLinkReader;
@@ -807,17 +835,37 @@ export const selectSmokeTenantReseed = (
     | 'PRODUCTION_DATABASE_FINGERPRINT'
   >,
   create: (passwords: SmokeTenantPasswords) => Omit<SmokeTenantReseedDeps, 'environment'>,
+  logger: { warn(message: string): void },
 ): SmokeTenantReseedDeps | undefined => {
   const resolved = resolveSmokeTenantPasswords({
     production: targetsProductionData(reseedMarkers(env)),
     demoPassword: DEMO_SEED_PASSWORD,
-    configured: { member: env.SMOKE_MEMBER_PASSWORD, creator: env.SMOKE_CREATOR_PASSWORD },
+    configured: {
+      member: env.SMOKE_MEMBER_PASSWORD,
+      creator: env.SMOKE_CREATOR_PASSWORD,
+    },
   });
-  if (!resolved.ok) return undefined;
+  if (!resolved.ok) {
+    logger.warn(`Smoke tenant reseed is unavailable because ${resolved.reason}`);
+    return undefined;
+  }
   return {
     ...create(resolved.passwords),
     environment: env.APP_ENV ?? env.NODE_ENV ?? 'development',
   };
+};
+
+export const selectSmokeTenantTestPaymentsKey = (
+  env: Pick<Env, 'SMOKE_PURCHASE_STRIPE_TEST_KEY'>,
+  logger: { warn(message: string): void },
+): string | undefined => {
+  const key = env.SMOKE_PURCHASE_STRIPE_TEST_KEY?.trim();
+  if (key === undefined || key === '') return undefined;
+  if (stripeModeFromKey(key) !== 'test') {
+    logger.warn('SMOKE_PURCHASE_STRIPE_TEST_KEY is ignored because it is not a Stripe test restricted key');
+    return undefined;
+  }
+  return key;
 };
 
 export const selectOperatorSecret = (
@@ -1014,6 +1062,19 @@ const throttledSweep = (
   };
 };
 
+export const createPaymentSecretResolvers = (
+  tenantSecrets: TenantSecretRepository,
+  db: Db,
+  secretCrypto: SecretCrypto,
+): { effective: TenantSecretResolver; workspace: WorkspaceTenantSecretResolver } => {
+  const workspace = createTenantSecretResolver(tenantSecrets, secretCrypto);
+  return { workspace, effective: createEffectiveTenantSecretResolver(workspace, createEffectiveTenantConfigReader(db), secretCrypto) };
+};
+
+export const stripePaymentProviderConfig = (
+  resolvers: ReturnType<typeof createPaymentSecretResolvers>,
+): StripePaymentProviderConfig => ({ resolver: resolvers.effective, workspaceResolver: resolvers.workspace });
+
 /**
  * Composition root — the ONLY place where env decides which adapters run.
  * Platform names (vercel, neon) may appear here and in adapters, never in core.
@@ -1061,9 +1122,8 @@ export const createDeps = (
     egress: createTelemetryEgressProbe({ declaredIp: env.PLATFORM_EGRESS_IP, endpoint: env.PLATFORM_EGRESS_ECHO_URL }),
     hidesStatistics: env.TELEMETRY_FREE_PLAN_HIDES_STATS,
   };
-  const secretResolver = createEffectiveTenantSecretResolver(
-    createTenantSecretResolver(tenantSecrets, secretCrypto), createEffectiveTenantConfigReader(db), secretCrypto,
-  );
+  const paymentSecretResolvers = createPaymentSecretResolvers(tenantSecrets, db, secretCrypto);
+  const secretResolver = paymentSecretResolvers.effective;
   const invoiceRepository = createInvoiceRepository(db);
   const orderRepository = createOrderRepository(db);
   const stock = createStockRepository(db);
@@ -1109,7 +1169,7 @@ export const createDeps = (
   const dispatchKsef = () => dispatchKsefJob(ksefSubmissionDeps);
   const payment =
     env.PAYMENT_PROVIDER === 'stripe'
-      ? createStripePaymentProvider({ resolver: secretResolver })
+      ? createStripePaymentProvider(stripePaymentProviderConfig(paymentSecretResolvers))
       : createFakePaymentProvider(secretResolver);
   const devEmail = createDevEmailPort(db, clock);
   const email =
@@ -1127,7 +1187,7 @@ export const createDeps = (
         : devEmail;
   const emailOutbox = createEmailOutboxRepository(db, env.EMAIL_DISPATCH_ATTEMPTS_CAP);
   const emailEvents = createEmailEventRepository(db);
-  const emailSends = createEmailSendRepository(db);
+  const emailSends = createEmailSendRepository(db, emailHmac);
   const schedulerRuns = createSchedulerRunRepository(db);
   const impersonations = createImpersonationSessionRepository(db);
   const auditEvents = createTenantAuditEventRepository(db);
@@ -1187,12 +1247,31 @@ export const createDeps = (
     dataReset: { run: () => runReseed(db, reseedMarkers(env)) },
     audit: createPlatformAuditRepository(db),
   }));
-  const smokeTenantReseed = selectSmokeTenantReseed(env, (passwords) => ({
-    reseed: { run: () => runSmokeTenantReseed(db, { passwords, nowIso: clock.nowIso }) },
-    platformAudit: createPlatformAuditRepository(db),
-    ids,
-    clock,
-  }));
+  const smokeTenantReseed = selectSmokeTenantReseed(env, (passwords) => {
+    const testPaymentsKey = selectSmokeTenantTestPaymentsKey(env, logger);
+    return {
+      reseed: { run: () => runSmokeTenantReseed(db, { passwords, purchaseFixtures: testPaymentsKey !== undefined, nowIso: clock.nowIso }) },
+      platformAudit: createPlatformAuditRepository(db),
+      ids,
+      clock,
+      ...(testPaymentsKey === undefined ? {} : {
+        testPayments: {
+          restrictedKey: testPaymentsKey,
+          configure: {
+            appBaseUrl: env.APP_BASE_URL,
+            baseDomain,
+            singleTenantMode,
+            payment,
+            tenantSecrets,
+            secretCrypto,
+            ids,
+            clock,
+            logger,
+          },
+        },
+      }),
+    };
+  }, logger);
   const sanitizeStagingSecrets: SanitizeStagingSecretsDeps = {
     ...reseedMarkers(env),
     secrets: createTenantSecretScan(db),
@@ -1638,6 +1717,7 @@ export const createDeps = (
     entityVersions: createEntityVersionRepository(db),
     lessonEditions: createLessonEditionRepository(db),
     lessonEditionTransaction: createLessonEditionTransaction(db),
+    courseWrites: createCourseWriteTransaction(db),
     userDisplays: createUserDisplayReader(db),
     avatarSources: createAvatarSourceReader(db),
     accountAvatars,
@@ -1691,6 +1771,7 @@ export const createDeps = (
       shipx: { real: env.PAYMENT_PROVIDER === 'stripe' ? createShipxHttpClient() : null, fake: createFakeShipxClient() },
       shipxShipments: createShipxShipmentRepository(db),
       shipxSettings: createShipxSettingsRepository(db),
+      shipxSender: createShipxSenderStore(db),
       wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
     },
     pickupPoints: withPickupPointLookupBudget(
@@ -1712,6 +1793,8 @@ export const createDeps = (
     organizationAudit: createOrganizationAuditRepository(db),
     organizationWorkspaces: createOrganizationWorkspaceRepository(db),
     organizationSecrets: createOrganizationSecretRepository(db),
+    organizationStripe: createOrganizationStripeRepository(db),
+    organizationStripeWebhook: createOrganizationStripeWebhookReader(db),
     tenantConfigSources: createTenantConfigSourceRepository(db),
     team,
     impersonationTokens: createImpersonationTokenCodec(env.BETTER_AUTH_SECRET),
@@ -1719,6 +1802,8 @@ export const createDeps = (
     importAuditEvents: createImportAuditEventRepository(db),
     shopManagementKeyEvents: createShopManagementKeyEventRepository(db),
     shopManagementKeys: createShopManagementKeyRepository(db),
+    purchaseSmoke: createPurchaseSmokeRepository(db),
+    purchaseSmokeTransaction: createPurchaseSmokeTransaction(db, { payment, secretCrypto, ids, clock }),
     shopManagementKeyRateLimits: createShopManagementKeyRateLimitRepository(db),
     changeProposals: createChangeProposalRepository(db, options.changeProposalBounds),
     changeProposalEvents: createChangeProposalEventRepository(db),
@@ -1730,6 +1815,7 @@ export const createDeps = (
     quarantinedImages,
     keyDownloadFiles,
     keyDownloadAttach: createKeyDownloadAttachRepository(db),
+    shopCourseCatalog: createShopCourseCatalogReader(db),
     importContent: createImportContentRepository(db),
     importUsersReader,
     importUsers,
@@ -1750,6 +1836,7 @@ export const createDeps = (
     secretCrypto,
     telemetryStore,
     secretResolver,
+    paymentSource: createPaymentSourceReader(db, secretCrypto),
     payment,
     checkoutConsentCaptures: createCheckoutConsentCaptureRepository(db),
     invoices: invoiceRepository,
@@ -1800,6 +1887,12 @@ export const createDeps = (
     secretFingerprints: secretFingerprintsOf(env, process.env),
     ...(smokeTenantReseed === undefined ? {} : { smokeTenantReseed }),
     sanitizeStagingSecrets,
+    erasureBackfill: {
+      repository: createErasedAddressBackfillRepository(db),
+      cursorCodec: createBackfillCursorCodec(env.SECRETS_MASTER_KEY), hmac: emailHmac,
+      clock, ids, platformAudit: createPlatformAuditRepository(db),
+      environment: env.APP_ENV ?? env.NODE_ENV ?? 'development',
+    },
     checkTenantDomains: () => runTenantDomainChecks(tenantDomainDeps),
     devEmails: createDevEmailReader(db),
     devMagicLinks: createDevMagicLinkReader(db),

@@ -73,7 +73,7 @@ const shipment: ShipxShipment = {
   labelFetchedAt: null, createdAt: '2026-11-15T10:00:00.000Z', updatedAt: '2026-11-15T10:00:00.000Z',
 };
 
-const shipxOrder: ShipxOrderView = { available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', parcelTemplate: 'medium', shipment };
+const shipxOrder: ShipxOrderView = { available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: null, parcelTemplate: 'medium', shipment };
 
 const shopSettings = {
   name: 'Example Press', logoUrl: null, logoDarkUrl: null, faviconUrl: null, accentColor: null, accentLight: null,
@@ -96,6 +96,8 @@ const orderData = (pathname: string, method: string): unknown => {
 
 const maskedCredential = { maskedPreview: '••••2345', updatedAt: '2026-11-15T10:00:00.000Z' };
 const shipxView = {
+  lockerSendingMethod: 'parcel_locker',
+  courierSendingMethod: 'pop',
   sandbox: { configured: true, organizationId: maskedCredential, token: maskedCredential },
   production: { configured: false, organizationId: null, token: null },
   sender: { name: 'Warehouse', company: null, email: 'warehouse@example.test', phone: '600700800', street: 'Garden Street', buildingNumber: '5', city: 'Warsaw', postCode: '00-950' },
@@ -112,7 +114,21 @@ const integrationData = (pathname: string, method: string, body: unknown): unkno
   if (pathname.endsWith('/stripe/configure')) return { mode: 'test', webhookUrl: 'https://acme.example.test/api/webhooks/stripe/acme?mode=test' };
   if (pathname.endsWith('/stripe/probe')) return { mode: 'test', checks: [{ resource: 'Webhook Endpoints', permission: 'write', status: 'ok' }], allOk: true, checkedAt: '2026-11-15T10:00:00.000Z' };
   if (pathname.endsWith('/storage/configure')) return { diagnostic: { code: 'storage.available', message: 'Storage is available.' }, secret: { key: 's3.configuration', maskedPreview: '••••', updatedAt: '2026-11-15T10:00:00.000Z' } };
+  if (pathname.endsWith('/shipx/sender') && method === 'GET') return { sender: shipxView.sender, connections: { sandbox: { configured: true }, production: { configured: false } } };
+  if (pathname.endsWith('/shipx/sender')) return { sender: typeof parsed === 'object' && parsed !== null ? Reflect.get(parsed, 'sender') : null };
   return shipxView;
+};
+
+const catalogCourse = { id: 'course-1', name: 'Course \u001b[31mred', publiclyVisible: false, archived: true, createdAt: '2026-11-15T10:00:00.000Z', moduleIds: ['module-1'] };
+const catalogModule = { id: 'module-1', title: 'Basics\u2028', prefix: 'Part 1', name: 'Part 1 - Basics\u2028', courseIds: ['course-1'], chapters: [{ id: 'chapter-1', name: 'Start\u202e', lessonIds: ['lesson-1'] }], createdAt: '2026-11-15T10:00:00.000Z' };
+const catalogLesson = { id: 'lesson-1', name: 'Lesson \u202eevil', isPreview: true, durationMinutes: 12, createdAt: '2026-11-15T10:00:00.000Z', blocks: ['video', 'html'], attachmentCount: 2 };
+
+const courseCatalogData = (pathname: string): unknown => {
+  if (pathname === '/api/m2m/shop/courses') return { courses: [catalogCourse], nextCursor: 'next-page' };
+  if (pathname.startsWith('/api/m2m/shop/courses/')) return { course: catalogCourse };
+  if (pathname === '/api/m2m/shop/modules') return { modules: [catalogModule], nextCursor: 'next-modules' };
+  if (pathname === '/api/m2m/shop/lessons') return { lessons: [catalogLesson], nextCursor: 'next-lessons' };
+  return { lesson: catalogLesson };
 };
 
 interface Call { method: string; path: string; search: string; headers: Headers; body: unknown }
@@ -149,6 +165,7 @@ const fetchImpl: typeof fetch = async (input, init) => {
   if (url.pathname.startsWith('/api/m2m/shop/integrations/')) {
     return Response.json({ ok: true, data: integrationData(url.pathname, method, init?.body) });
   }
+  if (/^\/api\/m2m\/shop\/(?:courses|modules|lessons)(?:\/|$)/u.test(url.pathname)) return Response.json({ ok: true, data: courseCatalogData(url.pathname) });
   if (url.pathname === '/api/m2m/shop/settings') {
     return new Response(JSON.stringify({ ok: true, data: { settings: shopSettings } }), { headers: { 'content-type': 'application/json' } });
   }
@@ -341,7 +358,7 @@ describe('shop orders CLI', () => {
     [['shop', 'orders', 'issue', 'order-1', 'product-1', '--count', '2'], 'POST', '/api/m2m/shop/orders/order-1/lines/product-1/issue', '', { orderId: 'order-1', productId: 'product-1', count: 2 }],
     [['shop', 'orders', 'shipx', 'show', 'order-1'], 'GET', '/api/m2m/shop/orders/order-1/shipx', '', null],
     [['shop', 'orders', 'shipx', 'create', 'order-1'], 'POST', '/api/m2m/shop/orders/order-1/shipx', '', { markShipped: false }],
-    [['shop', 'orders', 'shipx', 'create', 'order-1', '--mark-shipped'], 'POST', '/api/m2m/shop/orders/order-1/shipx', '', { markShipped: true }],
+    [['shop', 'orders', 'shipx', 'create', 'order-1', '--mark-shipped', '--sending-method', 'pop'], 'POST', '/api/m2m/shop/orders/order-1/shipx', '', { markShipped: true, sendingMethod: 'pop' }],
     [['shop', 'orders', 'shipx', 'refresh', 'order-1'], 'POST', '/api/m2m/shop/orders/order-1/shipx/refresh', '', {}],
     [['shop', 'orders', 'shipx', 'discard', 'order-1'], 'POST', '/api/m2m/shop/orders/order-1/shipx/discard', '', {}],
   ])('sends %j to the shop order route with the env key only', async (args, method, path, search, body) => {
@@ -351,6 +368,13 @@ describe('shop orders CLI', () => {
     expect(calls[0]).toMatchObject({ method, path, search, body });
     expect(calls[0]?.headers.get('x-api-key')).toBe('shop-secret-from-env');
     expect(calls[0]?.headers.has('authorization')).toBe(false);
+  });
+
+  it.each(['branch', 'account-default', ''])('rejects %j as a sending method before making a request', async (method) => {
+    await run('shop', 'orders', 'shipx', 'create', 'order-1', '--sending-method', method);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+    expect(calls).toEqual([]);
   });
 
   it('prints label_ready in the plain order list', async () => {
@@ -617,17 +641,24 @@ describe('shop cover and sales-links CLI', () => {
     expect(calls[0]?.headers.has('authorization')).toBe(false);
   });
 
-  it.each(['create', 'update'] as const)('sends sales-links %s JSON without inventing a revision', async (command) => {
+  it.each([
+    ['create', { variantGroup: 'volumes', variantLabel: 'Volume 1', coverUrl: 'https://images.example.test/volume-1.png' }],
+    ['update', {}],
+    ['update', { variantGroup: null, variantLabel: null, coverUrl: null }],
+  ] as const)('sends sales-links %s JSON without inventing a revision: %j', async (command, presentation) => {
     const directory = await mkdtemp(join(tmpdir(), 'shop-sales-links-cli-'));
     try {
       const file = join(directory, 'link.json');
-      const fields = { ...salesLinkFields, ...(command === 'update' ? { expectedRevision: 7 } : {}) };
+      const fields = { ...salesLinkFields, ...presentation, ...(command === 'update' ? { expectedRevision: 7 } : {}) };
       await writeFile(file, JSON.stringify(fields));
       await run('shop', 'sales-links', command, ...(command === 'update' ? ['link-1'] : []), '--json-file', file);
       expect(soleJson()).toMatchObject({ ok: true, data: { salesLink: { id: 'link-1' } } });
       expect(calls).toHaveLength(1);
       expect(calls[0]).toMatchObject({ method: 'POST', path: `/api/m2m/shop/sales-links${command === 'update' ? '/link-1' : ''}` });
       expect(calls[0]?.body).toMatchObject({ ...fields, ...(command === 'update' ? { id: 'link-1' } : {}) });
+      if (command === 'update' && !('coverUrl' in presentation)) {
+        for (const key of ['variantGroup', 'variantLabel', 'coverUrl']) expect(calls[0]?.body).not.toHaveProperty(key);
+      }
     } finally {
       await rm(directory, { recursive: true });
     }
@@ -697,6 +728,10 @@ describe('shop integrations CLI', () => {
     [['shop', 'integrations', 'storage', 'configure', '--provider', 'minio', '--endpoint', 'ftp://storage.example.test', '--region', 'eu', '--bucket', 'assets', '--access-key-id', 'id', '--secret-access-key-env', 'RAW_VALUE']],
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'production', '--organization-id', 'not-a-number']],
     [['shop', 'integrations', 'shipx', 'configure', '--organization-id', '12345']],
+    [['shop', 'integrations', 'shipx', 'configure', '--sending-method', 'pop']],
+    [['shop', 'integrations', 'shipx', 'configure', '--locker-sending-method', 'account-default']],
+    [['shop', 'integrations', 'shipx', 'configure', '--courier-sending-method', 'account-default']],
+    [['shop', 'integrations', 'shipx', 'configure', '--courier-sending-method', 'parcel_locker']],
     [['shop', 'integrations', 'shipx', 'configure', '--clear-credentials']],
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'sandbox']],
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'staging', '--clear-credentials']],
@@ -704,6 +739,8 @@ describe('shop integrations CLI', () => {
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'production', '--organization-id', '12345', '--clear-credentials']],
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'sandbox', '--token-env', 'RAW_VALUE', '--token-stdin']],
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'sandbox', '--sender-json-file', '-', '--token-stdin']],
+    [['shop', 'integrations', 'shipx', 'sender', 'set']],
+    [['shop', 'integrations', 'shipx', 'sender', 'set', '--clear', '--json-file', '-']],
   ])('rejects %j before any request', async (args) => {
     vi.stubEnv('RAW_VALUE', 'raw-value');
     vi.stubEnv('EMPTY_VALUE', '');
@@ -720,12 +757,23 @@ describe('shop integrations CLI', () => {
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'production', '--clear-credentials'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { production: { clearCredentials: true } }],
     [['shop', 'integrations', 'shipx', 'configure', '--slot', 'sandbox', '--clear-credentials'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { sandbox: { clearCredentials: true } }],
     [['shop', 'integrations', 'shipx', 'configure', '--clear-sender'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { sender: null }],
+    [['shop', 'integrations', 'shipx', 'sender', 'show'], 'GET', '/api/m2m/shop/integrations/shipx/sender', null],
+    [['shop', 'integrations', 'shipx', 'sender', 'set', '--clear'], 'POST', '/api/m2m/shop/integrations/shipx/sender', { sender: null }],
+    [['shop', 'integrations', 'shipx', 'configure', '--locker-sending-method', 'dispatch_order'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { lockerSendingMethod: 'dispatch_order' }],
+    [['shop', 'integrations', 'shipx', 'configure', '--courier-sending-method', 'pop'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { courierSendingMethod: 'pop' }],
+    [['shop', 'integrations', 'shipx', 'configure', '--locker-sending-method', 'dispatch_order', '--courier-sending-method', 'pop'], 'POST', '/api/m2m/shop/integrations/shipx/configure', { lockerSendingMethod: 'dispatch_order', courierSendingMethod: 'pop' }],
   ])('sends %j to the integration route', async (args, method, path, body) => {
     await run(...args);
     expect(soleJson()).toMatchObject({ ok: true });
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ method, path, body });
+    expect(calls[0]).toMatchObject({ method, path });
+    expect(calls[0]?.body).toEqual(body);
     expect(calls[0]?.headers.has('authorization')).toBe(false);
+  });
+
+  it('prints both ShipX sending methods in text output', async () => {
+    await runPlain('shop', 'integrations', 'shipx', 'show');
+    expect(printedOutput()).toContain('locker sending method: parcel_locker\ncourier sending method: pop');
   });
 
   it('configures Stripe with the restricted key from the environment or stdin, never from argv', async () => {
@@ -751,6 +799,79 @@ describe('shop integrations CLI', () => {
       provider: 'minio', endpoint: 'https://storage.example.test', region: 'eu-central-1', bucket: 'assets', accessKeyId: 'access-id', secretAccessKey: 'storage-secret-value',
     } });
     expect(printedOutput()).not.toContain('storage-secret-value');
+  });
+
+  it('saves the whole sender alone from a file and refuses a credential field in it before any request', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'shop-shipx-sender-cli-'));
+    try {
+      const file = join(directory, 'sender.json');
+      await writeFile(file, JSON.stringify({ ...shipxView.sender, phone: '+48 600 700 800' }));
+      await run('shop', 'integrations', 'shipx', 'sender', 'set', '--json-file', file);
+      expect(soleJson()).toEqual({ ok: true, data: { outcome: 'applied', sender: shipxView.sender } });
+      expect(calls).toMatchObject([{ method: 'POST', path: '/api/m2m/shop/integrations/shipx/sender', body: { sender: shipxView.sender } }]);
+
+      logSpy.mockClear();
+      await writeFile(file, JSON.stringify({ ...shipxView.sender, token: 'shipx-token-in-sender' }));
+      await run('shop', 'integrations', 'shipx', 'sender', 'set', '--json-file', file);
+      expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+      expect(calls).toHaveLength(1);
+    } finally {
+      await rm(directory, { recursive: true });
+    }
+  });
+
+  it('shows the sender and the configured connections without any credential', async () => {
+    process.argv = ['node', 'together', 'shop', 'integrations', 'shipx', 'sender', 'show'];
+    vi.resetModules();
+    await import('./main.js');
+    expect(logSpy).toHaveBeenCalledWith(['sandbox: configured', 'production: not configured', 'sender: Warehouse, Garden Street 5, 00-950 Warsaw'].join('\n'));
+  });
+
+  it('prints stored sender values with control, bidirectional and line separator characters as visible escapes, and keeps them in --json', async () => {
+    const stored = { ...shipxView.sender, name: 'Ware\u001b[2J\u0085house', street: 'Garden\u2028Street', city: 'War\u202esaw' };
+    h.fetchImpl = async () => Response.json({ ok: true, data: { sender: stored, connections: { sandbox: { configured: true }, production: { configured: false } } } });
+    await runPlain('shop', 'integrations', 'shipx', 'sender', 'show');
+    const printed = printedOutput();
+    expect(printed).toContain('sender: Ware\\u{1b}[2J\\u{85}house, Garden\\u{2028}Street 5, 00-950 War\\u{202e}saw');
+    expect(printed).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2028\u2029]/u);
+    logSpy.mockClear();
+    await run('shop', 'integrations', 'shipx', 'sender', 'show');
+    expect(soleJson()).toEqual({ ok: true, data: { sender: stored, connections: { sandbox: { configured: true }, production: { configured: false } } } });
+  });
+
+  it('prints stored sender values with control, bidirectional and line separator characters as visible escapes in the full ShipX settings too', async () => {
+    const stored = { ...shipxView.sender, name: 'Ware\u001b[2J\u0085house', street: 'Garden\u2028Street', city: 'War\u202esaw' };
+    h.fetchImpl = async () => Response.json({ ok: true, data: { ...shipxView, sender: stored } });
+    await runPlain('shop', 'integrations', 'shipx', 'show');
+    const printed = printedOutput();
+    expect(printed).toContain('sender: Ware\\u{1b}[2J\\u{85}house, Garden\\u{2028}Street 5, 00-950 War\\u{202e}saw');
+    expect(printed).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2028\u2029]/u);
+  });
+
+  it('shows a neutral line when the narrow read has no sender to show', async () => {
+    h.fetchImpl = async () => Response.json({ ok: true, data: { sender: null, connections: { sandbox: { configured: false }, production: { configured: false } } } });
+    await runPlain('shop', 'integrations', 'shipx', 'sender', 'show');
+    expect(logSpy).toHaveBeenCalledWith(['sandbox: not configured', 'production: not configured', 'sender: (no sender to show)'].join('\n'));
+  });
+
+  it('answers a fixed message for a sender file that is not valid JSON, quoting none of it, before any request', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'shop-shipx-sender-json-'));
+    try {
+      const file = join(directory, 'sender.json');
+      const canary = 'canary-sender-3b8f1d';
+      await writeFile(file, `{"name": "${canary}", ${canary}`);
+      await run('shop', 'integrations', 'shipx', 'sender', 'set', '--json-file', file);
+      expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'The sender file is not valid JSON' } });
+      expect(printedOutput()).not.toContain(canary);
+      logSpy.mockClear();
+      errorSpy.mockClear();
+      await runPlain('shop', 'integrations', 'shipx', 'sender', 'set', '--json-file', file);
+      expect(printedOutput()).toContain('The sender file is not valid JSON');
+      expect(printedOutput()).not.toContain(canary);
+      expect(calls).toEqual([]);
+    } finally {
+      await rm(directory, { recursive: true });
+    }
   });
 
   it('configures the ShipX sender from a file and the token from the environment', async () => {
@@ -819,6 +940,7 @@ describe('shop key CLI with a propose-mode key', () => {
 
   it.each([
     ['settings', ['shop', 'settings', 'set'], { name: 'Proposed shop' }, 'POST /api/m2m/shop/settings'],
+    ['sender', ['shop', 'integrations', 'shipx', 'sender', 'set'], { name: 'Warehouse', email: 'warehouse@example.test', phone: '600700800', street: 'Garden Street', buildingNumber: '5', city: 'Warsaw', postCode: '00-950' }, 'POST /api/m2m/shop/integrations/shipx/sender'],
     ['sales-link create', ['shop', 'sales-links', 'create'], salesLinkFields, 'POST /api/m2m/shop/sales-links'],
     ['sales-link update', ['shop', 'sales-links', 'update', 'link-1'], { ...salesLinkFields, expectedRevision: 1 }, 'POST /api/m2m/shop/sales-links/link-1'],
   ])('prints the receipt and exits 0 when the %s write answers 202', async (_label, args, fields, request) => {
@@ -937,6 +1059,36 @@ describe('shop key CLI with a propose-mode key', () => {
     expect(calls.map((call) => `${call.method} ${call.path}${call.search}`)).toEqual(['GET /api/m2m/shop/proposals?groupId=group-1']);
     expect(logSpy).toHaveBeenCalledWith('2026-11-15T10:00:00.000Z\tpending\tstock.adjust\tproduct:product-1\tgroup:group-1\t(proposal-1)');
   });
+
+  describe('of a target kind this version does not know, holding control and direction characters', () => {
+    const opaque = { ...receipt, operation: 'course.update', target: { kind: 'course\u001b[2J\u202e', id: 'lesson\u001b\u202e-1' } };
+
+    it.each([
+      ['list', ['shop', 'proposals', 'list'], { proposals: [opaque], nextCursor: null },
+        '2026-11-15T10:00:00.000Z\tpending\tcourse.update\tcourse\\u001b[2J\\u202e:lesson\\u001b\\u202e-1\t-\t(proposal-1)'],
+      ['detail', ['shop', 'proposals', 'show', 'proposal-1'], { proposal: opaque }, [
+        'proposal proposal-1: course.update [pending]',
+        'target: course\\u001b[2J\\u202e lesson\\u001b\\u202e-1',
+        'created: 2026-11-15T10:00:00.000Z',
+        'expires: 2026-12-15T10:00:00.000Z',
+      ].join('\n')],
+      ['group receipt', ['shop', 'proposals', 'group', 'show', 'group-1'], { group: groupReceipt([{ ...opaque, groupId: 'group-1' }]) }, [
+        'group group-1: Spring launch [open]',
+        'created: 2026-11-15T10:00:00.000Z',
+        'expires: 2026-12-15T10:00:00.000Z',
+        'items: 1',
+        '  1. course.update [pending] course\\u001b[2J\\u202e:lesson\\u001b\\u202e-1 (proposal-1)',
+      ].join('\n')],
+    ])('prints the %s with the stored kind and id as visible escapes, and keeps them in JSON', async (_label, args, data, printed) => {
+      h.fetchImpl = async () => Response.json({ ok: true, data });
+      await runPlain(...args);
+      expect(logSpy).toHaveBeenCalledWith(printed);
+
+      logSpy.mockClear();
+      await run(...args);
+      expect(soleJson()).toEqual({ ok: true, data });
+    });
+  });
 });
 
 const groupReceipt = (items: unknown[]) => ({
@@ -1011,6 +1163,20 @@ describe('shop key CLI with a proposal group', () => {
       expect(calls).toHaveLength(1);
       expect(calls[0]?.headers.get('x-proposal-group')).toBe('group-1');
       expect(calls[0]?.body).toMatchObject(fields);
+    } finally {
+      await rm(directory, { recursive: true });
+    }
+  });
+
+  it('sends the group header with the whole sender for the sender write with --group', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'shop-group-sender-cli-'));
+    try {
+      const file = join(directory, 'sender.json');
+      const sender = { name: 'Warehouse', company: null, email: 'warehouse@example.test', phone: '600700800', street: 'Garden Street', buildingNumber: '5', city: 'Warsaw', postCode: '00-950' };
+      await writeFile(file, JSON.stringify(sender));
+      await run('shop', 'integrations', 'shipx', 'sender', 'set', '--json-file', file, '--group', 'group-1');
+      expect(calls).toMatchObject([{ method: 'POST', path: '/api/m2m/shop/integrations/shipx/sender', body: { sender } }]);
+      expect(calls[0]?.headers.get('x-proposal-group')).toBe('group-1');
     } finally {
       await rm(directory, { recursive: true });
     }
@@ -1483,5 +1649,64 @@ describe('shop files CLI with a propose-mode key', () => {
       expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
       expect(calls).toEqual([]);
     });
+  });
+});
+
+describe('shop course structure CLI', () => {
+  it('lists courses with the env key, the paging options and escaped stored names', async () => {
+    await runPlain('shop', 'courses', 'list', '--limit', '10', '--cursor', 'abc');
+    expect(calls.map((call) => `${call.method} ${call.path}${call.search}`)).toEqual(['GET /api/m2m/shop/courses?cursor=abc&limit=10']);
+    expect(calls[0]?.headers.get('x-api-key')).toBe('shop-secret-from-env');
+    expect(calls[0]?.headers.get('authorization')).toBeNull();
+    expect(logSpy.mock.calls.map((call) => String(call[0]))).toEqual([
+      '- Course \\u001b[31mred  [private, archived]  modules 1  (course-1)\nnext: --cursor next-page',
+    ]);
+  });
+
+  it.each([
+    [['shop', 'courses', 'list'], { courses: [catalogCourse], nextCursor: 'next-page' }, '/api/m2m/shop/courses'],
+    [['shop', 'courses', 'show', 'course-1'], { course: catalogCourse }, '/api/m2m/shop/courses/course-1'],
+    [['shop', 'modules', 'list'], { modules: [catalogModule], nextCursor: 'next-modules' }, '/api/m2m/shop/modules'],
+    [['shop', 'lessons', 'list'], { lessons: [catalogLesson], nextCursor: 'next-lessons' }, '/api/m2m/shop/lessons'],
+    [['shop', 'lessons', 'show', 'lesson-1'], { lesson: catalogLesson }, '/api/m2m/shop/lessons/lesson-1'],
+  ])('prints one JSON envelope with the stored values unchanged for %j', async (args, data, path) => {
+    await run(...args);
+    expect(soleJson()).toEqual({ ok: true, data });
+    expect(calls.map((call) => call.path)).toEqual([path]);
+  });
+
+  it('forwards the paging options of the module and lesson lists', async () => {
+    await run('shop', 'modules', 'list', '--cursor', 'module-cursor', '--limit', '5');
+    await run('shop', 'lessons', 'list', '--cursor', 'lesson-cursor', '--limit', '100');
+    expect(calls.map((call) => `${call.path}${call.search}`)).toEqual([
+      '/api/m2m/shop/modules?cursor=module-cursor&limit=5',
+      '/api/m2m/shop/lessons?cursor=lesson-cursor&limit=100',
+    ]);
+  });
+
+  it.each([['courses'], ['lessons']])('refuses a %s show id the route contract refuses before any request', async (list) => {
+    await run('shop', list, 'show', 'i'.repeat(201));
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(calls).toEqual([]);
+  });
+
+  it('shows a course, lists modules and lessons and shows a lesson in human output', async () => {
+    await runPlain('shop', 'courses', 'show', 'course-1');
+    await runPlain('shop', 'modules', 'list');
+    await runPlain('shop', 'lessons', 'list');
+    await runPlain('shop', 'lessons', 'show', 'lesson-1');
+    expect(calls.map((call) => call.path)).toEqual(['/api/m2m/shop/courses/course-1', '/api/m2m/shop/modules', '/api/m2m/shop/lessons', '/api/m2m/shop/lessons/lesson-1']);
+    expect(logSpy.mock.calls.map((call) => String(call[0]))).toEqual([
+      ['course course-1: Course \\u001b[31mred', 'visibility: private', 'archived: yes', 'created: 2026-11-15T10:00:00.000Z', 'modules in order: module-1'].join('\n'),
+      ['- Part 1 - Basics\\u2028  courses course-1  (module-1)', '    chapter Start\\u202e (chapter-1): lessons lesson-1', 'next: --cursor next-modules'].join('\n'),
+      ['- Lesson \\u202eevil  [preview]  blocks video,html  ready attachments 2  12 min  (lesson-1)', 'next: --cursor next-lessons'].join('\n'),
+      ['lesson lesson-1: Lesson \\u202eevil', 'preview: yes', 'duration: 12 min', 'created: 2026-11-15T10:00:00.000Z', 'blocks in order: video,html', 'ready attachments: 2'].join('\n'),
+    ]);
+  });
+
+  it('refuses a limit outside 1 to 100 before any request', async () => {
+    await run('shop', 'lessons', 'list', '--limit', '101');
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(calls).toEqual([]);
   });
 });

@@ -23,9 +23,10 @@ const ciSchema = z.object({
   }).passthrough()),
 });
 const ci = ciSchema.parse(parse(readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')));
+const serviceAction = './.github/actions/service-container';
 const ciServiceImages = Object.values(ci.jobs)
   .flatMap((job) => job.steps)
-  .filter((step) => step.uses === './.github/actions/service-container')
+  .filter((step) => step.uses === serviceAction)
   .map((step) => String(step.with?.['image']));
 
 describe('test container images', () => {
@@ -49,6 +50,22 @@ describe('test container images', () => {
     expect(baseImages.every((line) => /@sha256:[0-9a-f]{64}(?: AS \w+)?$/.test(line))).toBe(true);
   });
 
+  it('retries every MinIO test-image download a bounded number of times and gives up on a stalled one', () => {
+    const downloads = (dockerfile.match(/curl --[^\n]+/g) ?? []).map((line) => line.split(/\s+/));
+    expect(downloads).toHaveLength(4);
+    for (const tokens of downloads) {
+      const valueOf = (flag: string): string | undefined => tokens[tokens.indexOf(flag) + 1];
+      expect(tokens).toEqual(expect.arrayContaining(['--fail', '--retry-all-errors']));
+      expect({
+        retry: valueOf('--retry'),
+        retryDelay: valueOf('--retry-delay'),
+        connectTimeout: valueOf('--connect-timeout'),
+        speedLimit: valueOf('--speed-limit'),
+        speedTime: valueOf('--speed-time'),
+      }).toEqual({ retry: '5', retryDelay: '2', connectTimeout: '20', speedLimit: '1024', speedTime: '30' });
+    }
+  });
+
   it('pins every CI service container image by digest', () => {
     expect([...new Set(ciServiceImages)].sort()).toEqual([
       'public.ecr.aws/docker/library/mongo:8.0.32@sha256:d0d926f94df099bff534b7ee5b5986458131a22489dfff8664509af0c1e2ca9c',
@@ -58,11 +75,27 @@ describe('test container images', () => {
     expect(ciServiceImages.every((image) => /@sha256:[0-9a-f]{64}$/.test(image))).toBe(true);
   });
 
-  it('lists valid cache image ids for exactly the CI service images', () => {
+  const readJobImages = () => z.record(z.array(z.string().regex(/^[^@\s]+@sha256:[0-9a-f]{64}$/)))
+    .parse(JSON.parse(readFileSync(new URL('../ci/job-images.json', import.meta.url), 'utf8')));
+
+  it('lists valid cache image ids for exactly the CI service and job images', () => {
     const digest = z.string().regex(/^sha256:[0-9a-f]{64}$/);
     const imageIds = z.record(z.object({ amd64: z.array(digest).nonempty(), arm64: z.array(digest).optional() }).strict());
     const pins = imageIds.parse(JSON.parse(readFileSync(new URL('../ci/service-images.json', import.meta.url), 'utf8')));
 
-    expect(Object.keys(pins).sort()).toEqual([...new Set(ciServiceImages)].sort());
+    expect(Object.keys(pins).sort()).toEqual([...new Set([...ciServiceImages, ...Object.values(readJobImages()).flat()])].sort());
+  });
+
+  it('lists job images only for CI jobs that use the service container action', () => {
+    for (const job of Object.keys(readJobImages())) {
+      expect(ci.jobs[job]?.steps.some((step) => step.uses === serviceAction), job).toBe(true);
+    }
+  });
+
+  it('lists exactly the Compose Caddy image for the check job', () => {
+    const schema = z.object({ services: z.object({ caddy: z.object({ image: z.string() }) }) });
+    const compose = schema.parse(parse(readFileSync(new URL('../docker-compose.yml', import.meta.url), 'utf8')));
+
+    expect(readJobImages()['check']).toEqual([compose.services.caddy.image]);
   });
 });

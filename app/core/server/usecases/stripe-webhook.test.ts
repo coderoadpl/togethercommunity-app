@@ -1,4 +1,4 @@
-import type { CheckoutConsentCapture, OrderLine } from '#core/domain/index.js';
+import type { CheckoutConsentCapture, CheckoutSnapshot, OrderLine } from '#core/domain/index.js';
 import { m2mAdoptStripeSubscription } from './stripe-subscription-adoption.js';
 import { memberSchema } from '#core/domain/index.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -11,6 +11,7 @@ import {
   internal,
   newOrderStaffRefund,
   ok,
+  refundCoverage,
   renderEmailOutboxPayload,
   stockCheckoutExpiry,
   tenantSettingsSchema,
@@ -20,6 +21,7 @@ import {
   type MemberSubscription,
   type Order,
   type OrderStaffRefund,
+  type PaymentRefundCoverage,
   type ProcessedPaymentEvent,
   type Product,
   type ProductGrant,
@@ -149,7 +151,7 @@ const adjustmentEvent = (input: {
   id?: string;
   type?: 'charge.refunded' | 'charge.dispute.created';
   paymentIntentId?: string;
-  refund?: { full: boolean; amountRefundedCents: number | null; amountCents: number | null };
+  refund?: PaymentRefundCoverage;
 } = {}): PaymentWebhookEvent => ({
   id: input.id ?? 'evt-refund',
   type: input.type ?? 'charge.refunded',
@@ -210,6 +212,9 @@ const harness = (
   const refundJobs = createOrderRefundJobFake();
   const staffRefundNotes: string[] = [];
   const waitingStaffRefunds: OrderStaffRefund[] = [];
+  const carrierRefundOutcomes = new Map<string, 'label_bought' | 'shipment_in_progress'>();
+  const externalRefundApplied = new Set<string>();
+  const refundStockReturns: { tenantId: string; orderId: string; providerEventId: string }[] = [];
   let refundKicks = 0;
   const consents: TermsConsent[] = [];
   const consentJobs: CheckoutConsentJob[] = [];
@@ -465,6 +470,8 @@ const harness = (
         const eventSnapshot = new Map(events);
         const claimSnapshot = new Map(eventClaims);
         const orderSnapshot = [...orders];
+        const refundStockReturnsSnapshot = [...refundStockReturns];
+        const externalRefundAppliedSnapshot = new Set(externalRefundApplied);
         const subscriptionSnapshot = new Map(subscriptions);
         const sentSnapshot = [...sent];
         const enrollmentEmailSnapshot = [...enrollmentEmails];
@@ -503,7 +510,24 @@ const harness = (
           orderStaffRefunds: {
             noteChargeRefunded: async (tenantId, orderId, at) => {
               staffRefundNotes.push(`${tenantId}:${orderId}:${at}`);
-              return waitingStaffRefunds.filter((refund) => refund.tenantId === tenantId && refund.orderId === orderId);
+              return waitingStaffRefunds.filter((refund) => refund.tenantId === tenantId && refund.orderId === orderId && refund.status === 'pending');
+            },
+            applyExternalRefundFulfilment: async (tenantId, { orderId, providerEventId, refundSucceeded }) => {
+              const index = orders.findIndex((order) => order.tenantId === tenantId && order.id === orderId);
+              const current = orders[index];
+              if (current === undefined) return 'order_missing';
+              if (externalRefundApplied.has(orderId)) return 'already_applied';
+              if (current.cancelReason != null) return 'cancelled_order';
+              if (current.fulfilmentStatus !== 'to_pack') return 'not_to_pack';
+              if (waitingStaffRefunds.some((refund) => refund.tenantId === tenantId && refund.orderId === orderId)) return 'staff_refund_exists';
+              const carrierOutcome = carrierRefundOutcomes.get(orderId);
+              if (carrierOutcome !== undefined) return carrierOutcome;
+              orders[index] = { ...current, fulfilmentStatus: null };
+              externalRefundApplied.add(orderId);
+              if (current.mode === 'test') return 'applied';
+              if (!refundSucceeded) return 'refund_success_unconfirmed';
+              refundStockReturns.push({ tenantId, orderId, providerEventId });
+              return 'applied';
             },
           },
           consents: {
@@ -536,6 +560,9 @@ const harness = (
         eventClaims.clear();
         claimSnapshot.forEach((value, key) => eventClaims.set(key, value));
         orders.splice(0, orders.length, ...orderSnapshot);
+        refundStockReturns.splice(0, refundStockReturns.length, ...refundStockReturnsSnapshot);
+        externalRefundApplied.clear();
+        externalRefundAppliedSnapshot.forEach((value) => externalRefundApplied.add(value));
         subscriptions.clear();
         subscriptionSnapshot.forEach((value, key) => subscriptions.set(key, value));
         sent.splice(0, sent.length, ...sentSnapshot);
@@ -563,7 +590,7 @@ const harness = (
           },
           claimBatch: async () => ok([]),
           markSent: async () => ok(undefined),
-          markFailed: async () => ok(undefined),
+          markFailed: async () => ok({ redacted: false }),
         },
       }),
     },
@@ -574,7 +601,7 @@ const harness = (
       },
       claimBatch: async () => ok([]),
       markSent: async () => ok(undefined),
-      markFailed: async () => ok(undefined),
+      markFailed: async () => ok({ redacted: false }),
     },
     dispatchEmail: () => undefined,
     dispatchOrderRefunds: () => { refundKicks += 1; },
@@ -617,6 +644,8 @@ const harness = (
     refundTransitions: () => refundTransitions,
     staffRefundNotes,
     waitingStaffRefunds,
+    carrierRefundOutcomes,
+    refundStockReturns,
     refundKicks: () => refundKicks,
     setNow: (iso: string) => {
       clockNow = iso;
@@ -2750,7 +2779,9 @@ describe('staff refunds on charge.refunded', () => {
     expect(h.staffRefundNotes).toStrictEqual([`${tenantA.id}:${order.id}:${now}`]);
     expect(h.refundKicks()).toBe(1);
     expect(h.warnings).toContain(`[order-refund] staff refund due again after charge.refunded tenant=${tenantA.id} order=${order.id} refund=refund-1`);
-    expect(h.warnings.filter((warning) => warning.includes('evt-'))).toStrictEqual([]);
+    expect(h.warnings.filter((warning) => warning.includes('evt-'))).toStrictEqual(refund.full
+      ? [`[order-refund] external refund fulfilment skipped tenant=${tenantA.id} order=${order.id} event=evt-${status} reason=not_to_pack`]
+      : []);
   });
 
   it('notes no staff refund for a dispute and does not kick the dispatcher without a waiting refund', async () => {
@@ -3108,6 +3139,28 @@ describe('Stripe payment mode isolation', () => {
   });
 });
 
+it('offers smoke evidence for the partial transition and its cumulative advance, but not after full refund', async () => {
+  const { h, event } = await testCheckout();
+  expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+  const recordAppliedEvent = vi.fn(async () => undefined);
+  const transaction = h.deps.paymentTransaction;
+  h.deps.paymentTransaction = { run: (operation) => transaction.run((repositories) => operation({
+    ...repositories, purchaseSmoke: { hasCheckout: async () => true, recordAppliedEvent },
+  })) };
+  const adjust = (id: string, amountRefundedCents: number) => fulfillStripeWebhook(tenantA, {
+    ...adjustmentEvent({ id, paymentIntentId: 'pi-test', refund: { full: amountRefundedCents === 4900, amountRefundedCents, amountCents: 4900 } }),
+    mode: 'test', livemode: false,
+  }, h.deps);
+  for (const [id, amount] of [['evt-first', 100], ['evt-advance', 300], ['evt-full', 4900], ['evt-late', 500]] as const) {
+    expect(await adjust(id, amount)).toEqual(ok({ processed: true }));
+  }
+  expect(recordAppliedEvent.mock.calls).toEqual([
+    [tenantA.id, 'cs-test', expect.objectContaining({ eventId: 'evt-first', refundedAmountCents: 100 }), undefined],
+    [tenantA.id, 'cs-test', expect.objectContaining({ eventId: 'evt-advance', refundedAmountCents: 300 }), { orderId: 'test-order', status: 'partially_refunded' }],
+    [tenantA.id, 'cs-test', expect.objectContaining({ eventId: 'evt-full', refundedAmountCents: 4900 }), undefined],
+  ]);
+});
+
 it('rechecks the selected adjustment order at the mutation boundary', async () => {
   const { h, event, liveOrder } = await testCheckout();
   await fulfillStripeWebhook(tenantA, event, h.deps);
@@ -3205,6 +3258,50 @@ const bundlePayment = () => {
   }
   return { ...h, event, lines };
 };
+
+it.each(['missing', 'for a different product'] as const)('rejects a checkout price that is %s', async (kind) => {
+  const price = monthlyPrice(tenantA.id);
+  const h = harness({ prices: kind === 'missing' ? [] : [{ ...price, productId: 'product-2' }] });
+  const event = completedEvent({ priceId: price.id });
+  expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(err(validation('Stripe checkout metadata references an unknown price')));
+  expect(h.orders).toHaveLength(0);
+});
+
+it('rejects a checkout without either buyer email source', async () => {
+  const h = harness();
+  const event = completedEvent();
+  if (event.checkoutSession === null) throw new Error('Missing checkout fixture');
+  event.checkoutSession.email = null;
+  expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(err(validation('Stripe checkout session is missing the member email')));
+  expect(h.orders).toHaveLength(0);
+});
+
+it('rolls back an applied checkout when its purchased member cannot be loaded', async () => {
+  const h = harness();
+  const createOrder = vi.spyOn(h.deps.orders, 'create');
+  vi.spyOn(h.deps.members, 'findById').mockResolvedValue(null);
+  expect(await fulfillStripeWebhook(tenantA, completedEvent(), h.deps)).toEqual(err(internal('Purchased order member is missing')));
+  expect(createOrder).toHaveBeenCalledTimes(1);
+  expect(h.orders).toHaveLength(0);
+  expect(h.grants.size).toBe(0);
+  expect(h.enrollmentEmails).toHaveLength(0);
+});
+
+it('rejects a checkout whose snapshot starts with a different product', async () => {
+  const h = bundlePayment();
+  if (h.event.checkoutSession === null) throw new Error('Missing checkout fixture');
+  h.event.checkoutSession.metadata.productId = 'product-2';
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Checkout snapshot product does not match')));
+  expect(h.orders).toHaveLength(0);
+});
+
+it('rejects a checkout whose snapshot belongs to a different sales link', async () => {
+  const h = bundlePayment();
+  if (h.event.checkoutSession === null) throw new Error('Missing checkout fixture');
+  h.event.checkoutSession.metadata.salesLinkId = 'different-link';
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Sales link checkout snapshot does not match')));
+  expect(h.orders).toHaveLength(0);
+});
 
 it.each([
   [{ kind: 'all' as const }, 'coupon-1'],
@@ -3492,6 +3589,24 @@ it('rejects direct checkout without accepted consent and rolls back fulfillment'
   expect(h.orders).toHaveLength(0);
   expect(h.grants.size).toBe(0);
   expect(h.consents).toHaveLength(0);
+});
+
+it('rejects a direct checkout when the snapshot recorded a different provider session', async () => {
+  const h = await directBundlePayment();
+  h.event.objectId = 'different-session';
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Direct checkout does not match its recorded session')));
+  expect(h.orders).toHaveLength(0);
+  expect(h.captures.size).toBe(0);
+});
+
+it.each(['termsUrl', 'privacyUrl'] as const)('rejects direct consent evidence without %s before creating the order', async (field) => {
+  const h = await directBundlePayment();
+  if (h.event.checkoutSession === null) throw new Error('Missing checkout fixture');
+  h.event.checkoutSession.metadata[field] = null;
+  const createOrder = vi.spyOn(h.deps.orders, 'create');
+  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Direct checkout consent evidence is missing')));
+  expect(createOrder).not.toHaveBeenCalled();
+  expect(h.captures.size).toBe(0);
 });
 
 const stripeTermsPayment = async () => {
@@ -3798,7 +3913,7 @@ const collectedShipping = {
 const shippedPayment = (productLinesFor: (lines: OrderLine[]) => OrderLine[] = (lines) => lines) => {
   const bundle = bundlePayment();
   const lines = [...productLinesFor(bundle.lines), shippingLine];
-  const snapshot = { id: 'snapshot-1', tenantId: tenantA.id, salesLinkId: 'link-1', lines, shipping: lockerShipping, currency: 'PLN', createdAt: now };
+  const snapshot: CheckoutSnapshot = { id: 'snapshot-1', tenantId: tenantA.id, salesLinkId: 'link-1', lines, shipping: lockerShipping, currency: 'PLN', createdAt: now };
   bundle.deps.checkoutSnapshots = {
     findByProviderSession: async () => null,
     create: async () => undefined,
@@ -3811,6 +3926,116 @@ const shippedPayment = (productLinesFor: (lines: OrderLine[]) => OrderLine[] = (
   bundle.event.checkoutSession.shipping = collectedShipping;
   return { ...bundle, lines, snapshot, session: bundle.event.checkoutSession };
 };
+
+describe('external refund fulfilment', () => {
+  const fullRefund = adjustmentEvent({ refund: { full: true, amountRefundedCents: 13899, amountCents: 13899, allRefundsSucceeded: true } });
+
+  const physicalOrder = async () => {
+    const h = shippedPayment();
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+    const order = h.orders[0];
+    if (order === undefined) throw new Error('Order missing');
+    expect(order.fulfilmentStatus).toBe('to_pack');
+    return { h, order };
+  };
+
+  it('holds a fully covered order off the packing list without returning unconfirmed stock', async () => {
+    const { h, order } = await physicalOrder();
+    h.deps.tenantAccess = { listStaffForTenant: async () => [{ userId: 'owner', email: 'owner@example.test', staffRole: 'owner', language: 'en' }] };
+    const unconfirmed = adjustmentEvent({ refund: { full: true, amountRefundedCents: 13899, amountCents: 13899 } });
+    expect(await fulfillStripeWebhook(tenantA, unconfirmed, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders[0]).toMatchObject({ status: 'refunded', fulfilmentStatus: null });
+    expect(h.refundStockReturns).toEqual([]);
+    expect(h.warnings).toContain(`[order-refund] external refund needs a stock decision tenant=${tenantA.id} order=${order.id} event=${unconfirmed.id} reason=refund_success_unconfirmed`);
+    expect(await fulfillStripeWebhook(tenantA, unconfirmed, h.deps)).toEqual(ok({ processed: false }));
+    expect(await fulfillStripeWebhook(tenantA, { ...fullRefund, id: 'evt-later-succeeded' }, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.queued.filter(({ to }) => to === 'owner@example.test')).toEqual([{ to: 'owner@example.test', payload: expect.objectContaining({
+      kind: 'm2m-transactional', text: expect.stringContaining('No stock was returned'),
+    }) }]);
+    expect(h.refundStockReturns).toEqual([]);
+  });
+
+  it('takes an unpacked order off the list and returns stock only once', async () => {
+    const { h, order } = await physicalOrder();
+    expect(await fulfillStripeWebhook(tenantA, fullRefund, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders[0]).toMatchObject({ status: 'refunded', fulfilmentStatus: null });
+    expect(await fulfillStripeWebhook(tenantA, fullRefund, h.deps)).toEqual(ok({ processed: false }));
+    const secondEvent = { ...fullRefund, id: 'evt-refund-2' };
+    expect(await fulfillStripeWebhook(tenantA, secondEvent, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.refundStockReturns).toEqual([{ tenantId: tenantA.id, orderId: order.id, providerEventId: fullRefund.id }]);
+  });
+
+  it('does not write the refund while the carrier is still creating a shipment', async () => {
+    const { h, order } = await physicalOrder();
+    h.carrierRefundOutcomes.set(order.id, 'shipment_in_progress');
+    const markRefunded = vi.spyOn(h.deps.paymentRefunds, 'markOrderRefunded');
+    expect(await fulfillStripeWebhook(tenantA, fullRefund, h.deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(markRefunded).not.toHaveBeenCalled();
+  });
+
+  it('warns without queuing a packing warning when support and staff recipients are absent', async () => {
+    const { h, order } = await physicalOrder();
+    h.deps.tenantAccess = { listStaffForTenant: async () => [] };
+    h.carrierRefundOutcomes.set(order.id, 'label_bought');
+    const emailsBeforeRefund = h.queued.length;
+    expect(await fulfillStripeWebhook(tenantA, fullRefund, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.warnings).toContain(`[order-refund] external refund review has no recipient tenant=${tenantA.id} order=${order.id} event=${fullRefund.id}`);
+    expect(h.queued).toHaveLength(emailsBeforeRefund);
+  });
+
+  it.each(['not_to_pack', 'staff_refund_exists', 'cancelled_order'] as const)('leaves fulfilment and stock unchanged and warns on %s', async (reason) => {
+    const { h, order } = await physicalOrder();
+    if (reason === 'not_to_pack') h.orders[0] = { ...order, fulfilmentStatus: 'shipped' };
+    if (reason === 'cancelled_order') h.orders[0] = { ...order, cancelReason: 'out_of_stock', fulfilmentStatus: null };
+    if (reason === 'staff_refund_exists') {
+      h.waitingStaffRefunds.push({
+        ...newOrderStaffRefund({
+          id: 'refund-record', tenantId: tenantA.id, orderId: order.id, paymentIntentId: 'pi-1', currency: 'PLN', kind: 'remainder',
+          amountCents: 13899, requestKey: 'refund-request', requestedByUserId: 'staff', requestedByEmail: 'staff@example.com',
+          note: null, restocked: false, removedFromPackingList: false, now,
+        }),
+        status: 'succeeded',
+      });
+    }
+    const fulfilmentStatus = h.orders[0]?.fulfilmentStatus;
+    expect(await fulfillStripeWebhook(tenantA, fullRefund, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders[0]).toMatchObject({ status: 'refunded', fulfilmentStatus });
+    expect(h.refundStockReturns).toEqual([]);
+    expect(h.warnings).toContain(`[order-refund] external refund fulfilment skipped tenant=${tenantA.id} order=${order.id} event=${fullRefund.id} reason=${reason}`);
+  });
+
+  it.each(['partial refund', 'dispute', 'refund without coverage'] as const)('does not change physical fulfilment for a %s', async (scenario) => {
+    const { h } = await physicalOrder();
+    const event = scenario === 'partial refund'
+      ? adjustmentEvent({ refund: { full: false, amountRefundedCents: 100, amountCents: 13899 } })
+      : adjustmentEvent(scenario === 'dispute' ? { type: 'charge.dispute.created' } : {});
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders[0]?.fulfilmentStatus).toBe('to_pack');
+    expect(h.refundStockReturns).toEqual([]);
+    expect(h.warnings).toEqual([]);
+  });
+
+  it('does not use missing refund amounts as evidence for restocking', async () => {
+    const { h } = await physicalOrder();
+    const incompleteRefund = adjustmentEvent({ refund: refundCoverage({ refunded: false, amount: 13899 }) });
+    expect(await fulfillStripeWebhook(tenantA, incompleteRefund, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders[0]?.fulfilmentStatus).toBe('to_pack');
+    expect(h.refundStockReturns).toEqual([]);
+
+    const verifiedRefund = adjustmentEvent({ id: 'evt-refund-confirmed', refund: { ...refundCoverage({ refunded: true, amount: 13899 }), allRefundsSucceeded: true } });
+    expect(await fulfillStripeWebhook(tenantA, verifiedRefund, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders[0]).toMatchObject({ status: 'refunded', fulfilmentStatus: null });
+    expect(h.refundStockReturns).toHaveLength(1);
+  });
+
+  it('takes a test order off the list without returning live stock', async () => {
+    const { h, order } = await physicalOrder();
+    h.orders[0] = { ...order, mode: 'test' };
+    expect(await fulfillStripeWebhook(tenantA, { ...fullRefund, mode: 'test', livemode: false }, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders[0]).toMatchObject({ status: 'refunded', fulfilmentStatus: null });
+    expect(h.refundStockReturns).toEqual([]);
+  });
+});
 
 describe('shipped checkout fulfilment', () => {
   it('stores the delivery address, marks the order to pack and grants only purchased products', async () => {
@@ -3865,19 +4090,40 @@ describe('shipped checkout fulfilment', () => {
   });
 
   it.each([
-    ['a shipping cost that differs from the shipping line', (session: ReturnType<typeof shippedPayment>['session']) => { session.shippingCostCents = 999; }],
     ['no shipping cost and no total to check it against', (session: ReturnType<typeof shippedPayment>['session']) => { session.shippingCostCents = null; session.amountTotalCents = null; }],
     ['no shipping cost and a total that leaves out the shipping line', (session: ReturnType<typeof shippedPayment>['session']) => { session.shippingCostCents = null; session.amountTotalCents = 12400; }],
     ['no shipping cost and a total above the lines', (session: ReturnType<typeof shippedPayment>['session']) => { session.shippingCostCents = null; session.amountTotalCents = 13900; }],
     ['a missing address', (session: ReturnType<typeof shippedPayment>['session']) => { session.shipping = null; }],
     ['an address outside the allowed countries', (session: ReturnType<typeof shippedPayment>['session']) => { session.shipping = { ...collectedShipping, address: { ...collectedShipping.address, country: 'DE' } }; }],
-    ['a total that leaves out the shipping line', (session: ReturnType<typeof shippedPayment>['session']) => { session.amountTotalCents = 12400; }],
   ])('rejects a shipped payment with %s before fulfilment', async (_case, mutate) => {
     const h = shippedPayment();
     mutate(h.session);
     expect((await fulfillStripeWebhook(tenantA, h.event, h.deps)).ok).toBe(false);
     expect(h.orders).toHaveLength(0);
     expect(h.grants.size).toBe(0);
+  });
+
+  it('rejects a shipping cost that differs from its shipping line', async () => {
+    const h = shippedPayment();
+    h.session.shippingCostCents = 999;
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Checkout shipping cost does not match its shipping line')));
+    expect(h.orders).toHaveLength(0);
+    expect(h.grants.size).toBe(0);
+  });
+
+  it('rejects a total that differs from the checkout lines', async () => {
+    const h = shippedPayment();
+    h.session.amountTotalCents = 12400;
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Checkout total does not match its lines')));
+    expect(h.orders).toHaveLength(0);
+    expect(h.grants.size).toBe(0);
+  });
+
+  it('rejects a shipping line with no shipping selection in its snapshot', async () => {
+    const h = shippedPayment();
+    h.snapshot.shipping = null;
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(err(validation('Checkout snapshot is missing its shipping selection')));
+    expect(h.orders).toHaveLength(0);
   });
 
   it('rejects a shipped payment that reports neither a shipping cost nor a session total', async () => {

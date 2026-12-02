@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import { ListItemIcon, ListItemText, MenuItem, Popover, Stack, Typography } from '@mui/material';
 import {
   DataGrid,
@@ -105,7 +105,12 @@ export const StudioDataGrid = <R extends GridValidRowModel>({
     return [entry.width === undefined ? column : { ...column, width: entry.width, flex: 0 }];
   });
   const visibility = Object.fromEntries(layout.columns.map((column) => [column.field, column.visible]));
-  const sortModel: GridSortModel = layout.sort === null ? [] : [{ field: layout.sort.field, sort: layout.sort.direction }];
+  const sortField = layout.sort?.field;
+  const sortDirection = layout.sort?.direction;
+  const sortModel = useMemo<GridSortModel>(
+    () => (sortField === undefined || sortDirection === undefined ? [] : [{ field: sortField, sort: sortDirection }]),
+    [sortField, sortDirection],
+  );
   const filterColumn = filterField === null ? undefined : byField.get(filterField);
   const { components: { MuiDataGrid: { defaultProps: { localeText } } } } = language === 'pl' ? plPL : enUS;
   const closeFilter = () => {

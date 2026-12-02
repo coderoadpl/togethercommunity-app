@@ -1,5 +1,8 @@
+import { lockEmailEventErasure } from './email-event-erasure.js';
+import { persistErasedConsentSendRedactions } from './email-send-erasure.js';
+import { campaignSendErasedForDispatch, campaignSendMayUseIndirectErasure, contactForConsentingMember, contactForMember, finishSendRedaction, sendRedaction } from './email-send-ownership.js';
 import { appendEmailEvents } from './telemetry-events.js';
-import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, lt, lte, ne, not, or, sql, type SQL } from 'drizzle-orm';
 
 import {
   automationIdempotencyKeySchema,
@@ -12,7 +15,10 @@ import {
   emailLayoutSchema,
   emailEventSchema,
   marketingConsentSchema,
+  marketingMessageDto,
+  marketingSendSubjectKind,
   normalizeEmail,
+  REDACTED_MARKETING_SEND_SUBJECT,
   snsWebhookDeliverySchema,
   snsWebhookDeliveryStaleBefore,
   suppressionSchema,
@@ -23,8 +29,9 @@ import {
   type Campaign,
   type CampaignEngagementStats,
   type CampaignResults,
-  type CampaignSend,
+  type MarketingMessageDto,
 } from '#core/domain/index.js';
+import { scrubErasedEmailEvent } from '#core/domain/email-event-erasure.js';
 import type {
   AutomationIdempotencyRepository,
   CampaignRepository,
@@ -32,6 +39,7 @@ import type {
   ConsentConfirmationTokenRepository,
   ConsentDefinitionRepository,
   EmailLayoutRepository,
+  EmailHmac,
   MarketingAudienceRepository,
   MarketingConsentRepository,
   MarketingJobRepository,
@@ -45,6 +53,7 @@ import type {
 } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { isSuppressionSubjectErased, scrubAddressSuppressions, scrubErasedSuppression } from './marketing-suppression-privacy.js';
 import { appendEmailSentMemberEvents } from './member-events.js';
 import {
   campaigns,
@@ -53,8 +62,6 @@ import {
   consentDefinitions,
   consentDefinitionVersions,
   emailLayouts,
-  erasedMemberImports,
-  marketingContacts,
   emailEvents,
   marketingConsents,
   marketingOutbox,
@@ -67,7 +74,6 @@ import {
   tenantDocuments,
   tenantDocumentVersions,
   tenantSesSettings,
-  tenants,
   unsubscribeTokens,
 } from './schema.js';
 import { uniqueViolation } from './pg-errors.js';
@@ -149,16 +155,25 @@ export const createMarketingConsentRepository = (db: Db): MarketingConsentReposi
     const [row] = await db.select().from(marketingConsents).where(and(eq(marketingConsents.tenantId, tenantId), eq(marketingConsents.id, consentId))).limit(1);
     return row === undefined ? null : parseConsent(row);
   },
-  purgeStalePending: async (tenantId, olderThan, definitionIds) => {
+  purgeStalePending: async (tenantId, olderThan, definitionIds, now) => {
     if (definitionIds.length === 0) return 0;
-    const deleted = await db.delete(marketingConsents).where(and(
-      eq(marketingConsents.tenantId, tenantId),
-      inArray(marketingConsents.definitionId, definitionIds),
-      eq(marketingConsents.status, 'granted'),
-      lt(marketingConsents.occurredAt, olderThan),
-      sql`not exists (select 1 from ${marketingConsents} newer where newer.tenant_id = ${marketingConsents.tenantId} and newer.previous_id = ${marketingConsents.id})`,
-    )).returning({ id: marketingConsents.id });
-    return deleted.length;
+    return db.transaction(async (tx) => {
+      await lockEmailEventErasure(tx, tenantId);
+      const batch = await tx.select({ id: marketingConsents.id }).from(marketingConsents).where(and(
+        eq(marketingConsents.tenantId, tenantId),
+        inArray(marketingConsents.definitionId, definitionIds),
+        eq(marketingConsents.status, 'granted'),
+        lt(marketingConsents.occurredAt, olderThan),
+        sql`not exists (select 1 from ${marketingConsents} newer where newer.tenant_id = ${marketingConsents.tenantId} and newer.previous_id = ${marketingConsents.id})`,
+      )).for('update');
+      const ids = batch.map(({ id }) => id);
+      if (ids.length === 0) return 0;
+      await persistErasedConsentSendRedactions(tx, tenantId, ids, now);
+      const deleted = await tx.delete(marketingConsents).where(and(
+        eq(marketingConsents.tenantId, tenantId), sql`${marketingConsents.id} = any(${sql.param(ids)}::text[])`,
+      )).returning({ id: marketingConsents.id });
+      return deleted.length;
+    });
   },
 });
 
@@ -448,7 +463,35 @@ export const createMarketingThrottleRepository = (db: Db): MarketingThrottleRepo
   },
 });
 
-const sendValues = (tenantId: string, send: CampaignSend): CampaignSend => campaignSendSchema.parse({ ...send, tenantId });
+const marketingMessageRows = (db: Db, redaction = sendRedaction(db, campaignSends)) => db.select({
+  send: campaignSends,
+  redacted: redaction,
+  addressErasureEligible: campaignSendMayUseIndirectErasure(db),
+}).from(campaignSends);
+
+const projectMarketingMessages = async (db: Db, tenantId: string, hmac: EmailHmac, rows: Awaited<ReturnType<typeof marketingMessageRows>>): Promise<MarketingMessageDto[]> => {
+  const addressErased = await finishSendRedaction(db, hmac, tenantId, rows, (send) => send.email);
+  return rows.map(({ send, redacted }) => marketingMessageDto(parseSend(send), redacted || addressErased(send)));
+};
+
+const sendDeliverySchema = campaignSendSchema.pick({ status: true, skipReason: true, sesMessageId: true,
+  sentAt: true, deliveryStatus: true, deliveryOccurredAt: true, renderedBodyPurgedAt: true });
+
+const findCampaignSend = async (db: Db, tenantId: string, match: SQL) => {
+  const [row] = await db.select().from(campaignSends).where(and(eq(campaignSends.tenantId, tenantId), match)).limit(1).for('update');
+  return row === undefined ? null : parseSend(row);
+};
+
+const correlateCampaignSend = async (db: Db, tenantId: string, match: SQL, hmac: EmailHmac) => {
+  const [row] = await db.select({ send: campaignSends, redacted: sendRedaction(db, campaignSends), addressErasureEligible: campaignSendMayUseIndirectErasure(db) })
+    .from(campaignSends).where(and(eq(campaignSends.tenantId, tenantId), match)).limit(1).for('update');
+  if (row === undefined) return null;
+  const { send, addressErasureEligible } = row;
+  const redacted = row.redacted || (addressErasureEligible && await createSuppressionRepository(db).isErased(tenantId, {
+    email: send.email, emailHmac: hmac.compute(tenantId, send.email),
+  }));
+  return { ...parseSend(send), redacted };
+};
 
 export const createCampaignSendRepository = (db: Db): CampaignSendRepository => ({
   results: async (tenantId, campaignIds) => {
@@ -492,12 +535,27 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
       row.campaignId === null ? [] : [[row.campaignId, { queued: row.queued, unresolved: row.unresolved }]]
     ));
   },
-  claimRecipient: async (tenantId, send, events = []) => {
+  claimRecipient: async (tenantId, send, events = [], hmac) => {
     try {
       await db.transaction(async (tx) => {
-        await tx.insert(campaignSends).values(sendValues(tenantId, send));
+        await lockEmailEventErasure(tx, tenantId);
+        const values = campaignSendSchema.parse({ ...send, tenantId });
+        const candidate = values.ownerMemberId === undefined ? values.memberId : values.ownerMemberId;
+        const addressOnly = values.source === 'api' && values.memberId === null && values.contactId == null;
+        const ownerContactId = addressOnly
+          ? candidate === null ? null : await contactForConsentingMember(tx, tenantId, values.email, candidate)
+          : values.ownerContactId ?? values.contactId ?? (candidate === null ? null : await contactForMember(tx, tenantId, candidate));
+        const ownerMemberId = addressOnly && ownerContactId === null ? null : candidate;
+        await tx.insert(campaignSends).values({ ...values, ownerMemberId, ownerContactId, ownerRecordedAt: values.createdAt });
+        const [marked] = await tx.update(campaignSends).set({ redactedAt: values.createdAt, subject: REDACTED_MARKETING_SEND_SUBJECT }).where(and(
+          eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, values.id),
+          sendRedaction(tx, campaignSends, hmac === undefined ? undefined : { recipientHmac: hmac.compute(tenantId, values.email) }),
+        )).returning({ id: campaignSends.id });
         if (events.length > 0) {
-          await appendEmailEvents(tx, events.map((event) => emailEventSchema.parse({ ...event, tenantId })));
+          await appendEmailEvents(tx, events.map((event) => {
+            const value = emailEventSchema.parse({ ...event, tenantId });
+            return marked === undefined ? value : scrubErasedEmailEvent(value);
+          }));
         }
       });
       return true;
@@ -506,23 +564,48 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
       throw cause;
     }
   },
-  findById: async (tenantId, sendId) => {
-    const [row] = await db.select().from(campaignSends).where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, sendId))).limit(1).for('update');
-    return row === undefined ? null : parseSend(row);
+  findById: async (tenantId, sendId, hmac) => hmac === undefined
+    ? findCampaignSend(db, tenantId, eq(campaignSends.id, sendId))
+    : correlateCampaignSend(db, tenantId, eq(campaignSends.id, sendId), hmac),
+  isErasedForDispatch: async (tenantId, sendId) => {
+    const [row] = await db.select({ erased: campaignSendErasedForDispatch(db) }).from(campaignSends)
+      .where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, sendId))).limit(1);
+    return row?.erased !== false;
   },
-  update: async (tenantId, send, events = []) => {
-    return db.transaction(async (tx) => {
-      const [row] = await tx.update(campaignSends).set(sendValues(tenantId, send)).where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, send.id))).returning();
+  findForApi: async (tenantId, sendId, hmac) => {
+    const rows = await marketingMessageRows(db).where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, sendId))).limit(1);
+    return (await projectMarketingMessages(db, tenantId, hmac, rows))[0] ?? null;
+  },
+  recordPreparation: async (tenantId, sendId, preparation, events = []) => {
+    await db.transaction(async (tx) => {
+      await lockEmailEventErasure(tx, tenantId);
+      const [row] = await tx.update(campaignSends).set({ unsubscribeTokenId: preparation.unsubscribeTokenId, subject: preparation.subject })
+        .where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, sendId),
+          not(sendRedaction(tx, campaignSends)))).returning({ id: campaignSends.id });
       if (row !== undefined && events.length > 0) {
         await appendEmailEvents(tx, events.map((event) => emailEventSchema.parse({ ...event, tenantId })));
       }
-      if (row?.status === 'sent' && row.sentAt !== null) {
+    });
+  },
+  update: async (tenantId, send, events = []) => {
+    return db.transaction(async (tx) => {
+      await lockEmailEventErasure(tx, tenantId);
+      const [row] = await tx.update(campaignSends).set(sendDeliverySchema.parse(send))
+        .where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.id, send.id)))
+        .returning({ ...getTableColumns(campaignSends), redacted: sendRedaction(tx, campaignSends) });
+      if (row !== undefined && events.length > 0) {
+        await appendEmailEvents(tx, events.map((event) => {
+          const value = emailEventSchema.parse({ ...event, tenantId });
+          return row.redacted ? scrubErasedEmailEvent(value) : value;
+        }));
+      }
+      if (row?.status === 'sent' && row.sentAt !== null && row.ownerMemberId !== null) {
         await appendEmailSentMemberEvents(tx, {
           tenantId,
-          recipient: row.email,
+          ownerMemberId: row.ownerMemberId,
           sendId: row.id,
           mailKind: 'marketing',
-          subject: row.subject,
+          subject: row.redacted ? marketingSendSubjectKind(row.source) : row.subject,
           source: row.source,
           transport: 'tenant-ses',
           occurredAt: new Date(row.sentAt).toISOString(),
@@ -531,10 +614,9 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
       return row === undefined ? null : parseSend(row);
     });
   },
-  correlateBySesMessageId: async (tenantId, messageId) => {
-    const [row] = await db.select().from(campaignSends).where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.sesMessageId, messageId))).limit(1).for('update');
-    return row === undefined ? null : parseSend(row);
-  },
+  correlateBySesMessageId: async (tenantId, messageId, hmac) => hmac === undefined
+    ? findCampaignSend(db, tenantId, eq(campaignSends.sesMessageId, messageId))
+    : correlateCampaignSend(db, tenantId, eq(campaignSends.sesMessageId, messageId), hmac),
   listByCampaign: async (tenantId, campaignId) => (await db.select().from(campaignSends).where(and(eq(campaignSends.tenantId, tenantId), eq(campaignSends.campaignId, campaignId))).orderBy(asc(campaignSends.id))).map(parseSend),
   listAll: async (tenantId) => (await db.select().from(campaignSends).where(eq(campaignSends.tenantId, tenantId)).orderBy(asc(campaignSends.id))).map(parseSend),
   engagementStats: async (tenantId, campaignIds) => {
@@ -563,14 +645,19 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
       }]]
     ));
   },
-  listPage: async (tenantId, query) => {
+  listPage: async (tenantId, query, hmac) => {
     const filters = [eq(campaignSends.tenantId, tenantId)];
     if (query.campaignId !== undefined) filters.push(eq(campaignSends.campaignId, query.campaignId));
-    if (query.email !== undefined) filters.push(eq(campaignSends.email, normalizeEmail(query.email)));
+    const email = query.email === undefined ? undefined : normalizeEmail(query.email);
+    const redaction = sendRedaction(db, campaignSends, email === undefined ? undefined : { recipientHmac: hmac.compute(tenantId, email) });
+    if (email !== undefined) filters.push(eq(campaignSends.email, email), not(redaction));
     if (query.status !== undefined) filters.push(eq(campaignSends.status, query.status));
     if (query.cursor !== undefined) filters.push(gt(campaignSends.id, query.cursor));
-    const rows = await db.select().from(campaignSends).where(and(...filters)).orderBy(asc(campaignSends.id)).limit(query.limit + 1);
-    return { sends: rows.slice(0, query.limit).map(parseSend), nextCursor: rows.length > query.limit ? rows[query.limit - 1]?.id ?? null : null };
+    const rows = await marketingMessageRows(db, redaction).where(and(...filters)).orderBy(asc(campaignSends.id)).limit(query.limit + 1);
+    const page = rows.slice(0, query.limit);
+    const sends = email === undefined ? await projectMarketingMessages(db, tenantId, hmac, page)
+      : page.map(({ send }) => marketingMessageDto(parseSend(send)));
+    return { sends, nextCursor: rows.length > query.limit ? sends.at(-1)?.id ?? null : null };
   },
   hasPendingByCampaign: async (tenantId, campaignId) => (await db.select({ id: campaignSends.id }).from(campaignSends).where(and(
     eq(campaignSends.tenantId, tenantId), eq(campaignSends.campaignId, campaignId), inArray(campaignSends.status, ['pending', 'sending']),
@@ -584,18 +671,19 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
 });
 
 export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
-  isErased: async (tenantId, input) => {
-    const [row] = await db.select({ erased: sql<boolean>`${or(
-      exists(db.select({ id: erasedMemberImports.memberId }).from(erasedMemberImports).where(and(eq(erasedMemberImports.tenantId, tenantId), eq(erasedMemberImports.emailHmac, input.emailHmac)))),
-      exists(db.select({ id: members.id }).from(members).where(and(eq(members.tenantId, tenantId), isNotNull(members.deletedAt), or(sql`lower(btrim(${members.email})) = ${normalizeEmail(input.email)}`, input.memberId == null ? undefined : eq(members.id, input.memberId))))),
-      exists(db.select({ id: marketingContacts.id }).from(marketingContacts).where(and(eq(marketingContacts.tenantId, tenantId), eq(marketingContacts.source, 'erasure'), or(eq(marketingContacts.emailHmac, input.emailHmac), input.contactId == null ? undefined : eq(marketingContacts.id, input.contactId))))),
-      exists(db.select({ id: suppressions.id }).from(suppressions).where(and(eq(suppressions.tenantId, tenantId), eq(suppressions.reason, 'erasure'), eq(suppressions.emailHmac, input.emailHmac)))),
-    )}` }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
-    return row?.erased === true;
-  },
-  record: async (tenantId, suppression, event) => {
-    const parsed = suppressionSchema.parse({ ...suppression, tenantId });
+  isErased: (tenantId, input) => isSuppressionSubjectErased(db, tenantId, input, input.email),
+  record: async (tenantId, suppression, event, subject) => {
+    const input = suppressionSchema.parse({ ...suppression, tenantId });
     return db.transaction(async (tx) => {
+      await lockEmailEventErasure(tx, tenantId);
+      const keyOnly = await isSuppressionSubjectErased(tx, tenantId, { ...subject, emailHmac: input.emailHmac });
+      const parsed = keyOnly ? scrubErasedSuppression(input) : input;
+      if (keyOnly) await scrubAddressSuppressions(tx, tenantId, [parsed.emailHmac]);
+      const activeAddress = and(eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, parsed.emailHmac), isNull(suppressions.liftedAt));
+      const [liftedErasure] = parsed.liftedAt === null && (parsed.reason === 'complaint' || parsed.reason === 'hard_bounce')
+        ? await tx.update(suppressions).set({ liftedAt: parsed.createdAt, liftedBy: 'system:erasure' })
+          .where(and(activeAddress, eq(suppressions.reason, 'erasure'))).returning({ id: suppressions.id })
+        : [];
       const [inserted] = await tx.insert(suppressions).values(parsed).onConflictDoNothing().returning({ id: suppressions.id });
       const [upgraded] = inserted === undefined && ['hard_bounce', 'complaint', 'erasure'].includes(parsed.reason)
         ? await tx.update(suppressions).set({
@@ -605,15 +693,19 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
             meta: parsed.meta,
             createdAt: parsed.createdAt,
           }).where(and(
-            eq(suppressions.tenantId, tenantId),
-            eq(suppressions.emailHmac, parsed.emailHmac),
-            isNull(suppressions.liftedAt),
+            activeAddress,
             inArray(suppressions.reason, parsed.reason === 'complaint' ? ['manual', 'unsubscribe_global', 'hard_bounce'] : ['manual', 'unsubscribe_global']),
           )).returning({ id: suppressions.id })
         : [];
-      if (inserted === undefined && upgraded === undefined) return false;
+      if (inserted === undefined && upgraded === undefined) {
+        if (liftedErasure !== undefined) {
+          const [active] = await tx.select({ id: suppressions.id }).from(suppressions).where(activeAddress).limit(1);
+          if (active === undefined) throw new Error('Erasure suppression has no active replacement');
+        }
+        return false;
+      }
       if (event !== undefined) {
-        await appendEmailEvents(tx, [emailEventSchema.parse({ ...event, tenantId })]);
+        await appendEmailEvents(tx, [emailEventSchema.parse({ ...(keyOnly ? scrubErasedEmailEvent(event) : event), tenantId })]);
       }
       return true;
     });
@@ -625,7 +717,10 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
   isSuppressed: async (tenantId, emailHmac) => (await db.select({ id: suppressions.id }).from(suppressions).where(and(eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, emailHmac), isNull(suppressions.liftedAt))).limit(1)).length > 0,
   lift: async (tenantId, suppression) => {
     const parsed = suppressionSchema.parse({ ...suppression, tenantId });
-    const [row] = await db.update(suppressions).set({ liftedAt: parsed.liftedAt, liftedBy: parsed.liftedBy }).where(and(eq(suppressions.tenantId, tenantId), eq(suppressions.id, parsed.id), isNull(suppressions.liftedAt))).returning();
+    const [row] = await db.update(suppressions).set({ liftedAt: parsed.liftedAt, liftedBy: parsed.liftedBy }).where(and(
+      eq(suppressions.tenantId, tenantId), eq(suppressions.id, parsed.id), isNull(suppressions.liftedAt),
+      eq(suppressions.reason, parsed.reason), ne(suppressions.reason, 'complaint'),
+    )).returning();
     return row === undefined ? null : parseSuppression(row);
   },
   findById: async (tenantId, id) => {

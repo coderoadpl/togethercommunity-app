@@ -82,7 +82,7 @@ const identity = (userId: string): Identity => ({
 
 const key: ShopManagementKey = {
   id: KEY_ID, tenantId: TENANT, name: 'Catalogue agent', keyHash: 'hash-approve',
-  scopes: ['shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write'],
+  scopes: ['shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write'],
   mode: 'propose', issuedByUserId: ISSUER, createdAt: '2026-02-25T00:00:00.000Z', expiresAt: '2026-03-20T00:00:00.000Z', revokedAt: null,
 };
 
@@ -229,7 +229,7 @@ beforeEach(async () => {
   });
   const saved = await createSalesLinkRepository(database.db).save(TENANT, {
     id: 'link-spring', tenantId: TENANT, slug: 'spring', title: 'Spring', heading: 'Spring sale', description: '', productIds: ['live'],
-    active: false, listed: false, validFrom: null, validTo: null, cancelReturnUrl: null, revision: 1, createdAt: NOW, updatedAt: NOW,
+    active: false, listed: false, validFrom: null, validTo: null, variantGroup: null, variantLabel: null, coverUrl: null, cancelReturnUrl: null, revision: 1, createdAt: NOW, updatedAt: NOW,
   }, null);
   if (!saved.ok) throw new Error(saved.error.message);
 });
@@ -366,7 +366,7 @@ describe('approving a change proposal over the database', () => {
     const failed = await submit('product.delete-draft', { productId: 'draft' });
     const linked = await createSalesLinkRepository(database.db).save(TENANT, {
       id: 'link-draft', tenantId: TENANT, slug: 'draft-offer', title: 'Draft offer', heading: 'Draft offer', description: '', productIds: ['draft'],
-      active: false, listed: false, validFrom: null, validTo: null, cancelReturnUrl: null, revision: 1, createdAt: NOW, updatedAt: NOW,
+      active: false, listed: false, validFrom: null, validTo: null, variantGroup: null, variantLabel: null, coverUrl: null, cancelReturnUrl: null, revision: 1, createdAt: NOW, updatedAt: NOW,
     }, null);
     expect(linked.ok).toBe(true);
     expect(await approve(failed)).toMatchObject({ ok: true, value: { status: 'failed', failureCode: 'validation' } });
@@ -1033,4 +1033,139 @@ describe('the owner view and summary over the database', () => {
     expect(await getChangeProposalSummary(ownerSession, deps())).toEqual({ ok: true, value: { pending: 2, pendingGroups: 1, hasProposals: true } });
     expect(await getChangeProposalSummary(keyCtx, deps())).toMatchObject({ ok: false, error: { code: 'forbidden' } });
   });
+});
+
+describe('a sender proposal over the database', () => {
+  const current = {
+    name: 'Acme Studio', company: null, email: 'parcels@acme.example.test', phone: '600000000',
+    street: 'Main', buildingNumber: '1', city: 'Warsaw', postCode: '00-001',
+  };
+  const proposed = { ...current, phone: '600000001', city: 'Gdansk' };
+  const senderOf = async (): Promise<unknown> =>
+    (await database.db.select({ sender: tenants.shipxSender }).from(tenants).where(eq(tenants.id, TENANT)))[0]?.sender ?? null;
+  const storeRaw = async (value: unknown) => {
+    const client = await connectedClient();
+    try {
+      await client.query('update tenants set shipx_sender = $1::jsonb where id = $2', [JSON.stringify(value), TENANT]);
+    } finally {
+      await client.end();
+    }
+  };
+  const proposeSender = () => submit('shipx.set-sender', { sender: proposed });
+
+  beforeEach(async () => { await storeRaw(current); });
+
+  it('leaves the stored sender alone on submission and applies exactly the stored sender on approval', async () => {
+    const id = await proposeSender();
+    expect(await senderOf()).toEqual(current);
+    expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'applied', appliedResourceId: null } });
+    expect(await senderOf()).toEqual(proposed);
+    expect(await eventsOf(id)).toEqual(['1:proposed', '2:applied']);
+  });
+
+  it('ends stale when the stored sender moved, also from one unreadable value to another', async () => {
+    const moved = await proposeSender();
+    await storeRaw({ ...current, street: 'Owner Street' });
+    expect(await approve(moved)).toMatchObject({ ok: true, value: { status: 'stale' } });
+    expect(await senderOf()).toEqual({ ...current, street: 'Owner Street' });
+
+    await storeRaw({ legacy: 'first' });
+    const unreadable = await proposeSender();
+    await storeRaw({ legacy: 'second' });
+    expect(await approve(unreadable)).toMatchObject({ ok: true, value: { status: 'stale' } });
+    expect(await senderOf()).toEqual({ legacy: 'second' });
+  });
+
+  const storeText = async (text: string | null, tenantId = TENANT) => {
+    const client = await connectedClient();
+    try {
+      await client.query('update tenants set shipx_sender = $1::jsonb where id = $2', [text, tenantId]);
+    } finally {
+      await client.end();
+    }
+  };
+  const storedText = async (tenantId = TENANT): Promise<string | null> => {
+    const client = await connectedClient();
+    try {
+      return (await client.query<{ text: string | null }>('select shipx_sender::text as text from tenants where id = $1', [tenantId])).rows[0]?.text ?? null;
+    } finally {
+      await client.end();
+    }
+  };
+
+  it('ends stale and writes nothing when the stored value moved to another one that decodes to the same value', async () => {
+    await storeText('{"name": 9007199254740993}');
+    const id = await proposeSender();
+    await storeText('{"name": 9007199254740992}');
+    expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'stale' } });
+    expect(await storedText()).toBe('{"name": 9007199254740992}');
+  });
+
+  it('tells a missing sender from a stored JSON null, and ends stale when one replaced the other', async () => {
+    await storeText(null);
+    const fromMissing = await proposeSender();
+    await storeText('null');
+    expect(await approve(fromMissing)).toMatchObject({ ok: true, value: { status: 'stale' } });
+    expect(await storedText()).toBe('null');
+
+    const fromJsonNull = await proposeSender();
+    await storeText(null);
+    expect(await approve(fromJsonNull)).toMatchObject({ ok: true, value: { status: 'stale' } });
+    expect(await storedText()).toBeNull();
+  });
+
+  it('refuses a proposal of the same eight values as a readable stored sender that differs only in form', async () => {
+    const withoutCompanyKey = { name: current.name, email: current.email, phone: current.phone, street: current.street, buildingNumber: current.buildingNumber, city: current.city, postCode: current.postCode };
+    await storeRaw(withoutCompanyKey);
+    const submitted = await submitChangeProposal(keyCtx, { operation: 'shipx.set-sender', input: { sender: { ...current, company: null } } }, deps());
+    expect(submitted).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid InPost sender: it would change nothing the owner can see' } });
+    expect(await database.db.select().from(changeProposals)).toEqual([]);
+    expect(await senderOf()).toEqual(withoutCompanyKey);
+  });
+
+  it('stays current when only a sending method changed after the submission, and keeps that sending method on approval', async () => {
+    const sendingMethods = async () => (await database.db
+      .select({ locker: tenants.shipxLockerSendingMethod, courier: tenants.shipxCourierSendingMethod })
+      .from(tenants).where(eq(tenants.id, TENANT)))[0];
+    const before = await sendingMethods();
+    const id = await proposeSender();
+    try {
+      await database.db.update(tenants).set({ shipxLockerSendingMethod: 'dispatch_order', shipxCourierSendingMethod: 'dispatch_order' }).where(eq(tenants.id, TENANT));
+      expect(await approve(id)).toMatchObject({ ok: true, value: { status: 'applied' } });
+      expect(await senderOf()).toEqual(proposed);
+      expect(await sendingMethods()).toEqual({ locker: 'dispatch_order', courier: 'dispatch_order' });
+    } finally {
+      if (before !== undefined) {
+        await database.db.update(tenants).set({ shipxLockerSendingMethod: before.locker, shipxCourierSendingMethod: before.courier }).where(eq(tenants.id, TENANT));
+      }
+    }
+  });
+
+  it('leaves a neighbouring workspace sender untouched on approval', async () => {
+    await database.db.insert(tenants).values({ id: 'studio', slug: 'studio', name: 'Studio', createdAt: NOW }).onConflictDoNothing();
+    const neighbour = JSON.stringify({ ...current, city: 'Krakow' });
+    await storeText(neighbour, 'studio');
+    const before = await storedText('studio');
+    expect(await approve(await proposeSender())).toMatchObject({ ok: true, value: { status: 'applied' } });
+    expect(await senderOf()).toEqual(proposed);
+    expect(await storedText('studio')).toBe(before);
+  });
+
+  it('waits for a live save holding the workspace row, then ends stale without writing', async () => {
+    const id = await proposeSender();
+    const blocker = await connectedClient();
+    const observer = await connectedClient();
+    try {
+      await blocker.query('begin');
+      await blocker.query('update tenants set shipx_sender = $1::jsonb where id = $2', [JSON.stringify({ ...current, city: 'Poznan' }), TENANT]);
+      const approval = approve(id);
+      await untilLockWaiters(observer, 1);
+      await blocker.query('commit');
+      expect(await approval).toMatchObject({ ok: true, value: { status: 'stale' } });
+    } finally {
+      await blocker.end();
+      await observer.end();
+    }
+    expect(await senderOf()).toEqual({ ...current, city: 'Poznan' });
+  }, 30_000);
 });

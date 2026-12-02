@@ -341,6 +341,33 @@ describe('external refund fulfilment against a real database', () => {
     expect(await stockOnHand()).toBe(3);
     expect(await stockReturns()).toEqual([]);
   });
+
+  it('changes no order, carrier claim or stock of another workspace', async () => {
+    await insertOrder('order-b', { tenantId: 'tenant-b', memberId: 'member-b', shipping, fulfilmentStatus: 'to_pack' });
+    await database.db.insert(productStock).values({ tenantId: 'tenant-b', productId: 'book', onHand: 3, reserved: 1, updatedAt: start });
+    await database.db.insert(stockEvents).values({
+      tenantId: 'tenant-b', productId: 'book', type: 'committed', quantity: -2, reference: { orderId: 'order-b', checkoutSnapshotId: 'snapshot-b' }, occurredAt: start,
+    });
+    await database.db.insert(orderShipments).values(['tenant-a', 'tenant-b'].map((tenantId) => ({
+      id: `shipment-${tenantId}`, tenantId, orderId: tenantId === 'tenant-a' ? refund.orderId : 'order-b', provider: 'inpost_shipx' as const,
+      environment: 'sandbox' as const, organizationId: 'org-1', status: 'unconfirmed' as const, providerShipmentId: null, createAttemptedAt: null,
+      operationToken: `operation-${tenantId}`, operationStartedAt: minutes(-10), createdAt: start, updatedAt: start,
+    })));
+    const repository = createOrderStaffRefundRepository(database.db);
+
+    expect(await repository.applyExternalRefundFulfilment('tenant-b', refund)).toBe('order_missing');
+    expect(await repository.applyExternalRefundFulfilment('tenant-a', { ...refund, orderId: 'order-b' })).toBe('order_missing');
+
+    for (const [tenantId, orderId] of [['tenant-a', refund.orderId], ['tenant-b', 'order-b']] as const) {
+      expect(await database.db.select({ fulfilmentStatus: orders.fulfilmentStatus, eventId: orders.externalRefundFulfilmentEventId })
+        .from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId)))).toEqual([{ fulfilmentStatus: 'to_pack', eventId: null }]);
+      expect(await database.db.select({ onHand: productStock.onHand }).from(productStock)
+        .where(and(eq(productStock.tenantId, tenantId), eq(productStock.productId, 'book')))).toEqual([{ onHand: 3 }]);
+      expect(await database.db.select({ id: stockEvents.id }).from(stockEvents)
+        .where(and(eq(stockEvents.tenantId, tenantId), eq(stockEvents.type, 'returned')))).toEqual([]);
+      expect(await createShipxShipmentRepository(database.db).findByOrder(tenantId, orderId)).toMatchObject({ operationToken: `operation-${tenantId}` });
+    }
+  });
 });
 
 describe('staff refunds against a real database', () => {

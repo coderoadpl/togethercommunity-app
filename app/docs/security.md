@@ -667,11 +667,12 @@ scopes on every shop key.
 - **Course write scope.** `shop:courses:write` grants nothing live in any
   mode. Key creation refuses it on a direct-mode key, the default mode
   included, a database check (`shop_management_keys_direct_courses_write_check`)
-  refuses such a row, and the ten course write routes
+  refuses such a row, and the twelve course write routes
   (`POST /api/m2m/shop/courses`, `POST /api/m2m/shop/courses/:id` and its
   `update`, `archive` and `restore` routes, `POST /api/m2m/shop/lessons`,
   `POST /api/m2m/shop/modules`, their `/:id` routes and
-  `POST /api/m2m/shop/lessons/:id/content`) refuse a direct-mode key with
+  `POST /api/m2m/shop/lessons/:id/content`, `…/duration` and `…/preview`)
+  refuse a direct-mode key with
   `403` before any handler runs; the server refuses to
   start when a route that needs the scope lacks that refusal. On a
   propose-mode key it grants only `proposal:submit:courses`, needs
@@ -796,7 +797,7 @@ scopes on every shop key.
   [Coupon archive](change-proposals.md#coupon-archive)).
 - **Course structure scope.** `shop:courses:read` grants `course:catalog:read`
   in both modes. The five course structure routes under `/api/m2m/shop` need
-  it, and so do the ten course proposal routes, where it is the read
+  it, and so do the twelve course proposal routes, where it is the read
   capability of the courses family checked beside `proposal:submit:courses`.
   The use-cases of the five read routes refuse every caller that is not a
   shop management key, an owner, admin or member session and a view as a
@@ -1020,7 +1021,7 @@ scopes on every shop key.
   `apps/server/src/shop-machine-auth.ts` and the server refuses to start
   without one: the eleven catalogue write routes, the three sales-link write
   routes, the settings update, the three product file write routes, the
-  InPost sender route, the ten course write routes and the coupon create
+  InPost sender route, the twelve course write routes and the coupon create
   and archive routes store a
   [change proposal](change-proposals.md) instead of running their handler,
   the four product cover and branding image routes and the four download file

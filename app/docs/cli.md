@@ -638,6 +638,21 @@ show` and group outputs print a content change as `once you approve:` or
 (`1. New: text (HTML)` with its source lines after `|` and the addresses its
 links lead to, or `2. Kept: block 3 of the current content (link):
 "<address>"`), and last the blocks of the current content it removes.
+`shop lessons set-duration <id> --minutes <minutes>` proposes the duration of
+a live lesson in whole minutes, from 1 to 1,440, and `--none` instead of
+`--minutes` its removal; `shop lessons set-preview <id> --preview on|off`
+proposes whether the lesson is a free preview lesson. Both take `--group <id>`
+and print the receipt. Before sending anything they refuse an id that breaks
+the id rule of the course reads or that is `.` or `..`, a duration that is not
+a whole number from 1 to 1,440 ("Invalid lesson duration"), both `--minutes`
+and `--none` or neither ("Pass either --minutes <minutes> or --none"), and a
+`--preview` value other than `on` or `off`. The server refuses a
+`'$proposal:<id>'` id, an id that names no lesson of the workspace, a change
+that would change nothing, and turning the flag on when no publicly visible
+course contains the lesson ("Preview requires a publicly visible course")
+([Lesson duration and preview flag](change-proposals.md#lesson-duration-and-preview-flag)).
+The receipt carries the key's own input, the status, a generic failure code
+and the note the owner writes when rejecting it.
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,

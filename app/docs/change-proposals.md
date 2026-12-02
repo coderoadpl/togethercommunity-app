@@ -52,6 +52,9 @@ A proposal stores two things:
   prefix or both ([Lesson and module renames](#lesson-and-module-renames)),
   `lesson.update-content` a lesson id with the whole new content, its new
   blocks and its kept positions ([Lesson content](#lesson-content)),
+  `lesson.set-duration` a lesson id with a duration in minutes or `null`,
+  `lesson.set-preview` a lesson id with the preview flag
+  ([Lesson duration and preview flag](#lesson-duration-and-preview-flag)),
   `coupon.create` the coupon fields under bounds of its own
   ([Coupons](#coupons)), and `coupon.archive` only a coupon id
   ([Coupon archive](#coupon-archive)). The stored input is what an
@@ -81,7 +84,7 @@ the key, inside a transaction that always rolls back. What a key may propose is
 bounded by the operations registry and the
 [route classes](#route-classes), not by the context of the dry run, which
 carries the owner's identity and no capability list of the key. The registry
-holds the thirty operations below.
+holds the thirty-two operations below.
 
 The dry run never leaves a row, an event, an outbox message or a content
 version behind, and object storage deletes that a live operation would make
@@ -122,6 +125,8 @@ course read's fixed `404 Course not found`; no proposal is stored.
 | `lesson.update` | `POST /api/m2m/shop/lessons/:id` | lesson ([Lesson and module renames](#lesson-and-module-renames)) |
 | `module.update` | `POST /api/m2m/shop/modules/:id` | module ([Lesson and module renames](#lesson-and-module-renames)) |
 | `lesson.update-content` | `POST /api/m2m/shop/lessons/:id/content` | lesson: its whole content, a kept block named by its position ([Lesson content](#lesson-content)) |
+| `lesson.set-duration` | `POST /api/m2m/shop/lessons/:id/duration` | lesson: its duration ([Lesson duration and preview flag](#lesson-duration-and-preview-flag)) |
+| `lesson.set-preview` | `POST /api/m2m/shop/lessons/:id/preview` | lesson: whether it is a free preview lesson ([Lesson duration and preview flag](#lesson-duration-and-preview-flag)) |
 | `coupon.create` | `POST /api/m2m/shop/coupons` | a new coupon, never in a group ([Coupons](#coupons)) |
 | `coupon.archive` | `POST /api/m2m/shop/coupons/:id/archive` | coupon, never in a group ([Coupon archive](#coupon-archive)) |
 
@@ -818,7 +823,7 @@ Every shop route that writes declares one class for a propose-mode key in
 `apps/server/src/shop-machine-auth.ts`; the server refuses to start when a
 shop write route declares none, and a test pins the class of every registered
 shop route. A read route may declare the class `refuse` as well. A direct-mode
-key is unaffected on every route except the ten course write routes and the
+key is unaffected on every route except the twelve course write routes and the
 coupon create and archive routes, which refuse it with `403` before any
 handler runs, and the two
 [purchase-smoke routes](shop-management-keys.md#purchase-smoke-purpose),
@@ -828,7 +833,7 @@ direct-mode key cannot hold, lacks that refusal.
 
 | Class | Routes | A propose-mode key gets |
 |---|---|---|
-| `proposal` | the thirty-one write routes above | `202` with a receipt; the live handler never runs |
+| `proposal` | the thirty-three write routes above | `202` with a receipt; the live handler never runs |
 | `direct` | branding and product cover image upload and completion; download file upload, completion, copy and discard (`POST /api/m2m/shop/downloads/upload`, `…/complete`, `…/copy`, `DELETE /api/m2m/shop/downloads/staged/:id`) | the handler runs; an image stays private until approval ([Images](#images)), and a staged file stays private and reaches buyers only through an approved proposal ([Download files](#download-files)) |
 | `refuse`, reason `not-in-release` | product gallery image upload and completion | `403 forbidden` |
 | `refuse`, reason `secret` | every other integration write route: the secret routes, Stripe configuration and probe, storage configuration and the ShipX configuration | `403 forbidden` |
@@ -886,7 +891,8 @@ or `download.replace`, whose id is the staged file's id, the product of a
 `course.create`, `course.update`, `course.archive` or `course.restore`, the
 new lesson of a `lesson.create`, the new module of a `module.create`, and the
 renamed lesson or module of a `lesson.update` or `module.update`, and the
-lesson of a `lesson.update-content`, also when its approval changed nothing; `null`
+lesson of a `lesson.update-content`, also when its approval changed nothing, or
+of a `lesson.set-duration` or `lesson.set-preview`; `null`
 for a settings change and a sender
 change), so the key can name it in a
 follow-up proposal. The key already reads that family, so
@@ -1772,7 +1778,7 @@ key that created a group may add to it, read it or withdraw it: for another
 key or another workspace the group answers `404` exactly like an unknown id.
 A malformed header (anything but letters, digits, `.`, `_` and `-`) is `400`.
 A direct-mode key's writes that its scopes allow ignore the header and apply
-live; the ten course write routes and the coupon create and archive routes
+live; the twelve course write routes and the coupon create and archive routes
 refuse a direct-mode key whatever the header. A group is
 *open* while every item is `pending` and unexpired, and an item can join only
 an open group (`409` otherwise). A coupon proposal never joins a group
@@ -2034,8 +2040,12 @@ change who can see, and the `course.archive` and `course.restore` items name.
 A course the group creates is not locked in advance, since no other writer can
 see it; it is locked when its item runs. The approval then locks the modules that the
 `module.update` items rename, in id order, and the lessons that the
-`lesson.update` items rename or the `lesson.update-content` items give new
-content, in id order. The other target rows are then
+`lesson.update` items rename, the `lesson.update-content` items give new
+content and the `lesson.set-duration` and `lesson.set-preview` items change,
+in id order. The courses and modules that place the lesson of a
+`lesson.set-preview` item, read without a lock before the course locks, join
+the courses and the renamed modules, so they are locked with them in id order
+and before any lesson. The other target rows are then
 locked in item order, one item after the other. Two groups
 that touch the same rows in opposite orders can wait on each other; the
 bounded lock wait and the database's deadlock detection end such a wait, and
@@ -4741,6 +4751,120 @@ page ends after the proposal that passes its 4 MiB budget, so a page of large
 content changes can hold fewer than `limit` proposals and continues with
 `nextCursor`.
 
+## Lesson duration and preview flag
+
+A key with `shop:courses:write` in propose mode can propose the duration of a
+lesson that exists in its workspace, or its removal, and whether the lesson is
+a free preview lesson. Keys issued earlier with that scope gain both. Each
+proposal may stand alone or join a group. The 100 KiB request body limit, the
+key's authentication, its rate limit and its scope check come first, as for
+[lesson content](#lesson-content), and a direct-mode key gets `403` at the
+scope check.
+
+| Operation | Shop route | Body | Stored input |
+|---|---|---|---|
+| `lesson.set-duration` | `POST /api/m2m/shop/lessons/:id/duration` | `{ "durationMinutes": <minutes> }` or `{ "durationMinutes": null }` | `{ id, durationMinutes }` |
+| `lesson.set-preview` | `POST /api/m2m/shop/lessons/:id/preview` | `{ "isPreview": true }` or `{ "isPreview": false }` | `{ id, isPreview }` |
+
+**Inputs.** Both bodies are strict and their one field is required. A
+duration is a whole number of minutes from 1 to 1,440, or `null`, which
+removes the lesson's duration; `0`, a fraction, a number above 1,440 or a
+missing field answers `400` "Invalid lesson duration". The 1,440-minute bound
+applies to proposals only: the live lesson editor sets no upper bound, so a
+lesson can already hold a longer duration, which a proposal can replace or
+remove. A preview flag that is not `true` or `false`, or a missing field,
+answers `400` "Invalid lesson preview flag". The id names a live lesson; a
+[reference](#references) there answers `400` with `"id" cannot hold a
+proposal reference: a lesson duration change names a live lesson by its id;
+propose the duration of a lesson an item of this group creates once that
+group is approved`, or the same sentence for the preview flag. Another id
+answers `400` with the operation's message, and an id that names no lesson of
+the workspace, one of another workspace included, answers `404` "Lesson not
+found".
+
+A proposal that would change nothing, a duration equal to the stored one
+(`null` for a lesson without a duration) or the flag the lesson already has,
+answers `400` "Invalid lesson duration: it would change nothing the owner can
+see" or "Invalid lesson preview flag: it would change nothing the owner can
+see"; the key reads both fields of every lesson with `shop:courses:read`, so
+the refusal tells it nothing new. A proposal that turns the flag on answers
+`400` "Preview requires a publicly visible course" when no publicly visible
+course contains the lesson, the rule of the live lesson editor; an archived
+course that is publicly visible counts, as it does there. None of these
+refusals, nor a group rule below, stores a proposal or a group item; each
+comes after the request is written to the key's request history.
+
+**Effect.** A duration proposal stores `durationMinutes`, with the stored
+duration as `before` and the proposed one as `after`, `null` standing for no
+duration. A preview proposal stores `isPreview`; one that turns the flag on
+also stores a kept entry `placingCourses` whose `before` and `after` are
+equal: every course that contains the lesson in a chapter of one of its
+modules, archived courses included, each as its id, whether it is publicly
+visible and whether it is archived, in id order. One that turns the flag off
+stores only the flag.
+
+At approval a duration item ends `stale` when the lesson no longer exists or
+its duration differs from the effect's `before`. A preview item ends `stale`
+when the lesson no longer exists, its flag differs from the effect's
+`before`, or, for an item that turns the flag on, when a course that contains
+the lesson was added or removed, made public or private, archived or
+restored, so that `placingCourses` differs; the rule that a publicly visible
+course must contain the lesson is checked again on the facts read at
+approval. A stale item does not write the lesson, adds no entity version and
+does not move the workspace's content version.
+
+**Locks.** A duration proposal locks its lesson row. A preview proposal first
+reads, without a lock, the courses and modules that contain the lesson, then
+locks those courses and then those modules `FOR SHARE`, each in id order, and
+then the lesson row `FOR UPDATE`; the flag and `placingCourses` are read after
+these locks. The live module editor and the course editor lock the module or
+the course row for update, so a module edit, a course visibility change, an
+archive or a restore waits for a preview approval that holds the rows and
+then runs after it. A module that starts to place the lesson while the lock
+statement waits is not compared: it counts as placing the lesson after the
+approval. In a group, these courses and modules join the courses and
+modules the group locks in advance ([Approval as one unit](#approval-as-one-unit)).
+
+**Writes.** Approval writes only the lesson's duration or only its preview
+flag and records one entity version of the lesson as it was read before the
+write, the record the live lesson editor makes. A preview change always moves
+the workspace's content version; a duration change moves it when the lesson
+is a preview lesson. No other column of the lesson changes: its name,
+content, places in chapters, saved editions and every member's grants stay as
+they are.
+
+**Group rules.** Each of these answers `409` with `changeProposalGroupItem`
+naming the earlier item; no proposal or group item is stored, and the request
+stays in the key's request history:
+
+| Refused | Message |
+|---|---|
+| a second duration item for the same lesson | An earlier item of this group already changes the duration of this lesson; send one duration change of this lesson; nothing was stored |
+| a second preview item for the same lesson | An earlier item of this group already changes whether this lesson is a free preview lesson; send one preview change of this lesson; nothing was stored |
+| a preview item after a content item of the same lesson | An earlier item of this group changes the content of this lesson; send the preview change and the content change of this lesson in separate groups; nothing was stored |
+| a content item after a preview item of the same lesson | An earlier item of this group changes whether this lesson is a free preview lesson; send the content change and the preview change of this lesson in separate groups; nothing was stored |
+| a preview item after a `module.create` that places the lesson in a chapter | An earlier item of this group places this lesson in a module; send the preview change of this lesson in a separate group; nothing was stored |
+| a `module.create` that places the lesson after its preview item | An earlier item of this group changes whether a lesson this module places is a free preview lesson; send the module and that preview change in separate groups; nothing was stored |
+| a preview item after a [reach item](#course-reach) | An earlier item of this group sets the visibility or sales address of a course, archives it or restores it; send the lesson preview change and that course change in separate groups; nothing was stored |
+| a reach item after a preview item | An earlier item of this group changes whether a lesson is a free preview lesson; send the course change and the lesson preview change in separate groups; nothing was stored |
+
+No registered operation removes a lesson from a chapter, so no item of a
+group unplaces a lesson. A duration item may share a group with any other
+item, a rename, a content change or a preview change of the same lesson
+included, and a preview item may share one with a rename of the same lesson;
+the items apply in their order.
+
+**What the key learns.** The receipt carries the key's own input, the
+status, a generic failure code and the note the owner writes when rejecting
+it, as every [receipt](#receipts); it never carries the effect. From the
+outcomes a key learns that a lesson id exists in its workspace and whether a
+publicly visible course contains the lesson, which the course reads of
+`shop:courses:read` already show.
+
+**Recorded limits.** A live lesson save reads the lesson without a lock and
+writes the whole row, so a save that read before an approval can put the
+earlier duration or flag back (see [Residual lost update](#residual-lost-update)).
+
 ## Coupons
 
 A propose-mode key with `shop:coupons:write`, which it holds only together
@@ -5114,3 +5238,8 @@ content back. An import that updates a lesson it imported earlier writes the
 whole lesson from its record, content included, unless a published product
 reaches the lesson; run after an approval, it replaces the approved
 content.
+
+An approved duration or preview flag is reached the same way: the live lesson
+save writes the duration and the flag its request supplies or, when it
+supplies none, the ones it read, so a save that read the lesson before an
+approval and writes after it puts the earlier duration or flag back.

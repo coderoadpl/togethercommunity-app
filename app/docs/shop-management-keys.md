@@ -84,7 +84,7 @@ access.
 | `shop:integrations:read` | Read the masked secret list and the masked ShipX settings |
 | `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials, sender and two workspace ShipX sending methods, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF); on a propose-mode key only read and propose the InPost sender ([Integration data](change-proposals.md#integration-data)) |
 | `shop:courses:read` | Read the names and structure of every course, module and lesson of the workspace, including unpublished, unattached and archived ones and those of paid courses, which block types each lesson holds and how many ready attachments it has; names and titles are shown exactly as written, and the scope has no field for lesson content, course descriptions or addresses and none about members or buyers ([Course structure routes](#course-structure-routes)). Valid in direct and propose mode |
-| `shop:courses:write` | Propose a new course by its name, created private, not archived, without modules or lessons and off the public course list, and propose a new name for a course of the workspace, archived ones included; propose making a course public or private, a new sales address for it or its removal, and archiving or restoring it; propose a new lesson by its name, without content, and, in a group, a new module that places lessons the group creates in a course the group creates; propose a new name for a lesson and a new title or prefix for a module, or the removal of its prefix; propose the whole content of a lesson, from new text, link and embedded video blocks and blocks of the current content kept by their position, without reading that content; keys issued with the scope before these proposals existed can propose them too. What the outcomes of these proposals tell the key: [Course write routes](#course-write-routes). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:courses:read` |
+| `shop:courses:write` | Propose a new course by its name, created private, not archived, without modules or lessons and off the public course list, and propose a new name for a course of the workspace, archived ones included; propose making a course public or private, a new sales address for it or its removal, and archiving or restoring it; propose a new lesson by its name, without content, and, in a group, a new module that places lessons the group creates in a course the group creates; propose a new name for a lesson and a new title or prefix for a module, or the removal of its prefix; propose the whole content of a lesson, from new text, link and embedded video blocks and blocks of the current content kept by their position, without reading that content; propose a lesson's duration, up to 1,440 minutes, or its removal, and whether a lesson is a free preview lesson; keys issued with the scope before these proposals existed can propose them too. What the outcomes of these proposals tell the key: [Course write routes](#course-write-routes). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:courses:read` |
 | `shop:coupons:read` | Read every coupon of the workspace, archived ones included: its id, code, discount, products, subscription rule, validity window, limits, status and creation time; no partner label, payment provider id, redemption record or count and nothing about members or buyers ([Coupon routes](#coupon-routes)). Anyone who learns an active code can enter it at checkout. Valid in direct and propose mode |
 | `shop:coupons:write` | Propose a new coupon of the workspace, for every product or for products named by id, or the archive of an active coupon by its id, never in a group; its refusals tell the key whether a code is used by a coupon of the workspace, archived ones included, whether a product id exists, and whether a coupon id exists and is active, all of which its read scopes answer, and it shares the [count limits](change-proposals.md#limits) of every proposal, among them the workspace queue limit, which tells it only that the queue is full ([Coupon routes](#coupon-routes)). Nothing changes until the owner approves. Valid only in propose mode, and only together with `shop:coupons:read` and `shop:catalog:read` |
 
@@ -211,7 +211,7 @@ A key is created in one of two modes, fixed for its lifetime:
   as described in the rest of this guide.
 - `propose`: the key's writes never change live state. A write to one of the
   eleven catalogue routes, the three sales-link write routes, the settings
-  update, the three product file write routes or the ten course write routes
+  update, the three product file write routes or the twelve course write routes
   is dry-run, stored as a
   [change proposal](change-proposals.md) with its field-level effect, and
   answered `202` with a receipt; the owner then approves or rejects it in
@@ -791,7 +791,8 @@ A propose-mode key with `shop:courses:write` and `shop:courses:read` proposes
 a new course, a new name for a course, and changes of who can see a course:
 making it public or private, its sales address, archiving and restoring it;
 a new lesson; a new name for a lesson and a new title or prefix for a module;
-and, in a group, a new module of a course the group creates. Keys issued with the scope before these proposals existed can propose them as
+a lesson's whole content, its duration and whether it is a free preview
+lesson; and, in a group, a new module of a course the group creates. Keys issued with the scope before these proposals existed can propose them as
 well. Every route only ever stores a
 [change proposal](change-proposals.md#courses) and answers `202` with its
 receipt; nothing changes until the workspace owner approves it. A direct-mode
@@ -810,6 +811,8 @@ key never holds the scope and is refused on every one of these routes with
 | `POST /api/m2m/shop/lessons/:id` | `shop:courses:write` | `{ "name": "…" }` | `lesson.update` of the lesson in the path |
 | `POST /api/m2m/shop/modules/:id` | `shop:courses:write` | at least one of `title` and `prefix` (a prefix or `null`) | `module.update` of the module in the path |
 | `POST /api/m2m/shop/lessons/:id/content` | `shop:courses:write` | `{ "contents": [...] }`: new `html`, `link` and `embed` blocks and `{ "kept": <position> }` entries, at most 50 | `lesson.update-content` of the lesson in the path |
+| `POST /api/m2m/shop/lessons/:id/duration` | `shop:courses:write` | `{ "durationMinutes": <1 to 1440> }`, or `null` to remove the duration ([Lesson duration and preview flag](change-proposals.md#lesson-duration-and-preview-flag)) | `lesson.set-duration` of the lesson in the path |
+| `POST /api/m2m/shop/lessons/:id/preview` | `shop:courses:write` | `{ "isPreview": true }` or `{ "isPreview": false }`; turning it on needs a publicly visible course that contains the lesson | `lesson.set-preview` of the lesson in the path |
 
 The name as sent must be well-formed Unicode on one line, without control,
 bidirectional formatting or line separator characters; it is then trimmed and
@@ -1108,6 +1111,25 @@ id rule, or that is `.` or `..`, before any request; the client answers
 pnpm --silent run cli --tenant acme shop lessons set-content <lesson-id> --file content.json
 ```
 
+A key proposes a lesson's duration in minutes, from 1 to 1,440, or `null` to
+remove it, and whether the lesson is a free preview lesson
+([Lesson duration and preview flag](change-proposals.md#lesson-duration-and-preview-flag)).
+Both bodies are strict and their field is required; a value equal to the
+stored one answers `400` "… it would change nothing the owner can see", and
+turning the flag on answers `400` "Preview requires a publicly visible course"
+when no publicly visible course contains the lesson. The 1,440-minute bound
+applies to proposals only. The typed client calls are
+`proposeLessonDuration(id, { durationMinutes }, signal?, options?)` and
+`proposeLessonPreview(id, { isPreview }, signal?, options?)`, and the CLI
+commands `shop lessons set-duration <id> --minutes <minutes>` (or `--none`)
+and `shop lessons set-preview <id> --preview on|off`, each with
+`--group <id>`:
+
+```bash
+curl -s -H "$KEY" -H "$JSON" -d '{"durationMinutes":45}' "$SHOP/lessons/<lesson-id>/duration"
+curl -s -H "$KEY" -H "$JSON" -d '{"isPreview":true}' "$SHOP/lessons/<lesson-id>/preview"
+```
+
 The owner's `api-key shop-management create` help names what a key with
 `shop:courses:write` can propose, that it needs `shop:courses:read`, who can
 see a new course, that the key can propose making a course public or private,
@@ -1117,7 +1139,10 @@ the group in a course proposed earlier in the group, new names for lessons
 and new titles or prefixes for modules, what the receipt of such a rename
 carries and what its outcomes tell the key, the whole content of a lesson,
 that the key cannot read lesson content and that its refusals tell whether
-the current content is larger than 512 KiB, that keys issued with
+the current content is larger than 512 KiB, a lesson's duration up to 1,440
+minutes or its removal and whether a lesson is a free preview lesson, and
+that a preview proposal is refused when no publicly visible course contains
+the lesson, that keys issued with
 the scope earlier can propose all of these too, and that nothing changes until
 the owner approves; its text output repeats it after the
 secret of a key created with the scope; with `--json` the note goes to

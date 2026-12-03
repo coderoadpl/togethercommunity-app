@@ -1497,8 +1497,10 @@ validation and checkout behaviour.
 
 The cover remains the main image. If a product has no cover, its first gallery
 photo takes that place. Products without gallery photos keep their existing
-checkout layout and have no photo viewer.
+layout and have no photo viewer.
 
+- In the public workspace catalogue (`/#offer`), select the photo on a
+  product card to open its viewer. The checkout link stays separate.
 - On single-product checkout (`/checkout/<productRef>`), **Details and VAT**
   shows the main image and, when there is more than one photo, a strip of
   thumbnails for the others. Select the main image or a thumbnail to open the

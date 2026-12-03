@@ -13,6 +13,7 @@ import {
   SHOP_ORDER_ROUTES,
   shopIntegrationContracts,
 } from '#core/contract/index.js';
+import { furgonetkaContracts } from '#core/contract/furgonetka.js';
 import { err, integrationUnavailable, ok, type StorageConfiguration, type TenantSecretKey } from '#core/domain/index.js';
 
 import { buildApp } from './app.js';
@@ -191,7 +192,7 @@ describe('Furgonetka order routes in each provider mode', () => {
 });
 
 describe('Furgonetka configuration and browser OAuth', () => {
-  it('separates integrations read and write, refuses cross-tenant, mixed and proposed writes, and honors the deployment switch', async () => {
+  it('separates integrations read and write, refuses mixed and proposed writes, and honors the deployment switch', async () => {
     const configure = SHOP_INTEGRATION_ROUTES.furgonetkaConfigure.path;
     const body = { slot: 'sandbox', app: { clientId: 'example-key', clientSecret: 'example-secret' } };
     const readOnly = await createShopKey([READ]);
@@ -199,7 +200,6 @@ describe('Furgonetka configuration and browser OAuth', () => {
     const writer = await createShopKey([READ, WRITE]);
     expect((await keyed(readOnly.secret, 'POST', configure, body)).status).toBe(403);
     expect((await keyed(proposed.secret, 'POST', configure, body)).ok).toBe(false);
-    expect((await keyed(writer.secret, 'POST', configure, body, studioHost)).ok).toBe(false);
     const mixed = await app.request(`${baseUrl}${configure}`, {
       method: 'POST', headers: { host: acmeHost, 'x-api-key': writer.secret, cookie: ownerCookie, 'content-type': 'application/json' }, body: JSON.stringify(body),
     });
@@ -211,6 +211,39 @@ describe('Furgonetka configuration and browser OAuth', () => {
     expect(await saved.text()).not.toContain('example-secret');
     const listed = await keyed(readOnly.secret, 'GET', SHOP_INTEGRATION_ROUTES.furgonetkaSettings.path);
     expect(listed.status).toBe(200);
+  });
+
+  it('keeps the same configuration slot isolated across two workspaces', async () => {
+    const { furgonetkaConfigure: configure, furgonetkaSettings: settings } = SHOP_INTEGRATION_ROUTES;
+    const acme = {
+      tenantId: 'acme', host: acmeHost, key: await createShopKey([READ, WRITE], acmeHost),
+      app: { clientId: 'fixture-client-1010', clientSecret: 'fixture-secret-1011' },
+    };
+    const studio = {
+      tenantId: 'studio', host: studioHost, key: await createShopKey([READ, WRITE], studioHost),
+      app: { clientId: 'fixture-client-2020', clientSecret: 'fixture-secret-2021' },
+    };
+    const slot = 'sandbox';
+    for (const { key, host, app: credentials } of [acme, studio]) {
+      const saved = await keyed(key.secret, configure.method, configure.path, { slot, app: credentials }, host);
+      expect(saved.status).toBe(200);
+    }
+    for (const [workspace, other] of [[acme, studio], [studio, acme]] as const) {
+      const foreignRead = await keyed(workspace.key.secret, settings.method, settings.path, undefined, other.host);
+      const foreignWrite = await keyed(workspace.key.secret, configure.method, configure.path, { slot, app: workspace.app }, other.host);
+      expect(foreignRead.status).toBe(401);
+      expect(foreignWrite.status).toBe(401);
+    }
+    for (const { tenantId, host, app: credentials } of [acme, studio]) {
+      const { secret } = await createShopKey([READ], host);
+      const response = await keyed(secret, settings.method, settings.path, undefined, host);
+      expect(response.status).toBe(200);
+      const { slots } = envelope(furgonetkaContracts.settings.output).parse(await response.json()).data;
+      expect(slots[slot]).toMatchObject({
+        status: 'disconnected', clientId: `••••${credentials.clientId.slice(-4)}`, clientSecret: `••••${credentials.clientSecret.slice(-4)}`,
+      });
+      expect(await storedSecret(tenantId, 'furgonetka.sandbox.clientSecret')).toBe(credentials.clientSecret);
+    }
   });
 
   it.each(['sandbox', 'production'])('connects the fake %s only from the owner browser and never echoes callback parameters', async (slot) => {

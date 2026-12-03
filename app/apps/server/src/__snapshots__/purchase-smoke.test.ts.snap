@@ -135,6 +135,8 @@ exports[`enumerates the mounted application surface and authorizes exactly the t
   "POST | /api/internal/sanitize-staging-secrets | Scheduler operator secret | secret |  |  | deny",
   "GET | /api/internal/scheduler-runs | Scheduler operator secret | session |  |  | deny",
   "GET | /api/internal/scheduler-runs/:id | Scheduler operator secret | session |  |  | deny",
+  "ALL | /api/internal/secret-fingerprints | middleware:secret-fingerprints | session |  |  | deny",
+  "GET | /api/internal/secret-fingerprints | Secret fingerprint read secret | session |  |  | deny",
   "ALL | /api/internal/tenants/:slug/readiness | middleware:operator-secret | session |  |  | deny",
   "GET | /api/internal/tenants/:slug/readiness | Operator secret | session |  |  | deny",
   "ALL | /api/internal/tenants/provision | middleware:operator-secret | session |  |  | deny",

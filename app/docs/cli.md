@@ -746,3 +746,20 @@ with no NUL character. No message is sent to the buyer.
 timeline before deliberately resubmitting. `buyer_owner_erased` (exit 40)
 means the note cannot be added. `conflict` (exit 6) means the timeline is busy:
 retry with the same revision. The CLI never retries a write automatically.
+
+## Secret fingerprints
+
+The instance operator compares the secrets a deployment runs with against a
+trusted copy without reading any value back. The command reads its own
+credential from `SECRET_FINGERPRINT_READ_SECRET`, never `OPERATOR_SECRET`, and
+requires the selected API URL to match `SECRET_FINGERPRINT_BASE_URL` from the
+same trusted item. It does not use a saved session or tenant header, and
+refuses an API URL that is not https, apart from http on a local host:
+
+```bash
+pnpm --silent run cli --json --api-url https://platform.example operator secrets fingerprints
+```
+
+It prints one line per secret name with its fingerprint or `not-set`. See
+[Secret fingerprints](security.md#secret-fingerprints) for the fingerprint
+definition, the read credential and `secrets:verify`, which does the comparison.

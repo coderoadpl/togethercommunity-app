@@ -84,7 +84,7 @@ const TimelinePages = ({ scope, tenantId, scopeId, canWrite, revision, visible, 
               setOwnerChanged(false);
               void timeline.refetch();
             }} onRevisionChanged={(submitted, next) => {
-              if (confirmNoteSubmission(revision) === submitted) replaceRevision(revision, next);
+              if (confirmNoteSubmission(revision)?.revision === submitted.revision) replaceRevision(revision, next);
             }} /> : null}
           {timeline.data.pages[0]?.hasHiddenContactHistory ? <Alert severity="info">{t.hidden}</Alert> : null}
           {timeline.data.pages.every((page) => page.entries.length === 0) ? <Typography color="text.secondary">{t.empty}</Typography>
@@ -145,7 +145,8 @@ export const BuyerTimeline = ({ scope, tenantId, scopeId, canWrite = false, cont
     void reloadHeader?.();
   };
   const onOwnerErased = (submitted: BuyerTimelineConfirmation) => {
-    if (confirmNoteSubmission(submitted.revision) !== submitted) return;
+    const confirmation = currentConfirmation(submitted.revision);
+    if (confirmation === undefined || confirmation.noteRefusal !== undefined) return;
     const filter = actions.buyerTimelineRevisionFilter(scope, tenantId, scopeId, null);
     void cache.cancelQueries(filter);
     cache.setQueryData<BuyerTimelineConfirmation>(filter.queryKey, { revision: submitted.revision, noteRefusal: 'awaiting-read' });

@@ -152,20 +152,28 @@ it.each([200, 500])('clears a refused note and old contact history before the fr
   expect(posted).toEqual([{ body: 'Submitted draft', ownerRevision: firstRevision }]);
 });
 
-it('ignores an erased note response after a newer confirmation of the same revision', async () => {
+it('clears the draft and history on an erased note response after a same-owner refresh', async () => {
   let refreshed = false;
+  let erased = false;
   let releaseNote = () => {};
+  let releaseRead = () => {};
   const holdNote = new Promise<void>((resolve) => { releaseNote = resolve; });
-  let readCount = 0;
-  server.use(http.get('*/api/orders/order/timeline', () => {
-    readCount += 1;
+  const holdRead = new Promise<void>((resolve) => { releaseRead = resolve; });
+  const posted: unknown[] = [];
+  server.use(http.get('*/api/orders/order/timeline', async () => {
+    if (erased) {
+      await holdRead;
+      return HttpResponse.json({ ok: true, data: { entries: [], nextCursor: null, ownerRevision: secondRevision } });
+    }
     return HttpResponse.json({ ok: true, data: {
-      entries: [entry('current', refreshed ? 'Freshly confirmed note' : 'Originally confirmed note')],
+      entries: [entry('current', refreshed ? 'Refreshed note' : 'Original note')],
       nextCursor: null, ownerRevision: firstRevision,
     } });
   }));
-  server.use(http.post('*/api/orders/order/timeline/notes', async () => {
+  server.use(http.post('*/api/orders/order/timeline/notes', async ({ request }) => {
+    posted.push(await request.json());
     await holdNote;
+    erased = true;
     return erasedNoteRefusal();
   }));
   const { queryClient } = renderWithProviders(<LanguageProvider><BuyerTimeline scope="order" tenantId="tenant" scopeId="order" canWrite /></LanguageProvider>);
@@ -176,18 +184,22 @@ it('ignores an erased note response after a newer confirmation of the same revis
   await user.type(draft, 'Submitted draft');
   try {
     await user.click(screen.getByRole('button', { name: en.buyerTimeline.addNote }));
-    await waitFor(() => expect(queryClient.isMutating()).toBe(1));
+    await waitFor(() => expect(posted).toHaveLength(1));
     refreshed = true;
     act(() => { void queryClient.invalidateQueries({ queryKey, exact: true }); });
-    expect(await screen.findByText('Freshly confirmed note')).toBeInTheDocument();
+    expect(await screen.findByText('Refreshed note')).toBeInTheDocument();
     await waitFor(() => expect(queryClient.getQueryData(queryKey)).not.toBe(submittedConfirmation));
+    releaseNote();
+    expect(await screen.findByRole('status')).toHaveTextContent(en.buyerTimeline.loading);
+    expect(screen.queryByText('Refreshed note')).not.toBeInTheDocument();
+    expect(draft).not.toBeInTheDocument();
   } finally {
     releaseNote();
+    releaseRead();
   }
-  await waitFor(() => expect(draft).toBeEnabled());
-  expect(screen.getByText('Freshly confirmed note')).toBeInTheDocument();
-  expect(screen.getByLabelText(en.buyerTimeline.noteBody)).toBe(draft);
-  expect(readCount).toBe(2);
+  expect(await screen.findByText(en.buyerTimeline.empty)).toBeInTheDocument();
+  expect(screen.queryByLabelText(en.buyerTimeline.noteBody)).not.toBeInTheDocument();
+  expect(posted).toEqual([{ body: 'Submitted draft', ownerRevision: firstRevision }]);
 });
 
 it('preserves loaded pages and the draft on a same-owner refresh, but replaces both when the owner changes', async () => {

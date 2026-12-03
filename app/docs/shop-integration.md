@@ -748,6 +748,15 @@ Useful error mappings are `validation`, `shipping_required` and
 `integration_not_configured` (412), `rate_limited` (429) and
 `integration_unavailable` (503). Use the actual underscore-separated `error.code`
 from the contract, such as `sold_out` or `shipping_required`, in program logic.
+A checkout session that the payment provider refused to start answers
+`integration_unavailable` with `details.paymentRefusal:
+'checkout_payment_unavailable'` and a fixed message; the provider reason stays in
+the server log. An unexpected server failure on the way answers the generic
+`internal` error (500) instead. Offer the buyer a retry or another way to buy
+rather than the message text in both cases. A workspace whose payment account
+cannot collect the terms answers `integration_not_configured` with
+`details.paymentRefusal: 'stripe_terms_url_missing'` instead; see
+[Stripe accounts without a Dashboard terms URL](payments.md#stripe-accounts-without-a-dashboard-terms-url).
 
 Back off on `429`; respect `Retry-After` when readable and otherwise use bounded
 backoff. Cross-origin CORS does not expose every response header to JavaScript.

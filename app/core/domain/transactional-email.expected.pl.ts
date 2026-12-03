@@ -150,6 +150,8 @@ export const expectedPurchasePersonalizationPl = {
   plainText: '\n\nPersonalizacja: Card\nHi',
 };
 
+export const expectedExternalRefundStockReviewSubjectPl = 'Sprawdź stan magazynowy po zwrocie wykonanym poza Together';
+
 export const expectedStaffRefundAlertPl = {
   retryingSubject: 'Zwrot zlecony przez zespół jeszcze niezrealizowany, ponawiamy',
   retrying: 'Zwrot nie dotarł jeszcze do Stripe, więc na razie nic nie zostało zwrócone. Będzie ponawiany automatycznie przez 7 dni; jeśli nadal się nie uda, dostaniesz kolejną wiadomość.',

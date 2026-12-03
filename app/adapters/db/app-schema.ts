@@ -580,6 +580,7 @@ export const orders = pgTable(
     metaCapiConsentWithdrawnAt: timestamp('meta_capi_consent_withdrawn_at', { withTimezone: true, mode: 'string' }),
     shipping: jsonb('shipping').$type<OrderShipping>(),
     fulfilmentStatus: text('fulfilment_status', { enum: ['to_pack', 'shipped'] }),
+    externalRefundFulfilmentEventId: text('external_refund_fulfilment_event_id'),
     shipment: jsonb('shipment').$type<OrderShipment>(),
     cancelReason: text('cancel_reason', { enum: ['out_of_stock'] }),
     verificationToken: text('verification_token').notNull().default(sql`replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')`),

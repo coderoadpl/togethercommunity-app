@@ -68,6 +68,7 @@ import type {
   ProductPrice,
   ProcessedPaymentEvent,
   PaymentEventRejection,
+  PaymentRefundCoverage,
   Result,
   StaffRole,
   StreamVideo,
@@ -1367,11 +1368,7 @@ export interface PaymentWebhookEvent {
     chargeId: string | null;
     paymentIntentId: string | null;
     invoiceId: string | null;
-    refund?: {
-      full: boolean;
-      amountRefundedCents: number | null;
-      amountCents: number | null;
-    } | null;
+    refund?: PaymentRefundCoverage | null;
   } | null;
   subscription?: {
     id: string;
@@ -1713,7 +1710,7 @@ export interface StaffRefundCreationState {
 
 export type StaffRefundDecision =
   | { kind: 'existing'; refund: OrderStaffRefund }
-  | { kind: 'create'; refund: OrderStaffRefund };
+  | { kind: 'create'; refund: OrderStaffRefund; packingChoiceOffered: boolean };
 
 interface StaffRefundCreated {
   refund: OrderStaffRefund;
@@ -1741,6 +1738,10 @@ export interface OrderStaffRefundRepository {
   refundedCentsByOrder(tenantId: string, orderIds: readonly string[]): Promise<Map<string, number>>;
   activeRefundByOrder(tenantId: string, orderIds: readonly string[]): Promise<Map<string, Pick<OrderStaffRefund, 'status' | 'amountCents'>>>;
   noteChargeRefunded(tenantId: string, orderId: string, now: string): Promise<OrderStaffRefund[]>;
+  applyExternalRefundFulfilment(
+    tenantId: string,
+    input: { orderId: string; providerEventId: string; now: string; refundSucceeded: boolean },
+  ): Promise<'applied' | 'refund_success_unconfirmed' | 'issued_stock_unmapped' | 'already_applied' | 'order_missing' | 'cancelled_order' | 'not_to_pack' | 'staff_refund_exists' | 'label_bought' | 'shipment_exists' | 'shipment_in_progress'>;
   shipAnyway(tenantId: string, orderId: string, input: { actorUserId: string; now: string }): Promise<Result<Order, AppError>>;
 }
 
@@ -2366,7 +2367,12 @@ export interface PaymentTransactionPort {
       emailOutbox: EmailOutboxRepository;
       autoInvoiceJobs: AutoInvoiceJobRepository;
       orderRefundJobs: OrderRefundJobRepository;
-      orderStaffRefunds?: Pick<OrderStaffRefundRepository, 'noteChargeRefunded'>;
+      orderStaffRefunds?: Pick<OrderStaffRefundRepository, 'noteChargeRefunded' | 'applyExternalRefundFulfilment'>;
+      externalRefundReviewReaders?: {
+        tenants: Pick<TenantRepository, 'findSettings'>;
+        tenantAccess: Pick<TenantAccessReader, 'listStaffForTenant'>;
+        tenantDomains: Pick<TenantDomainRepository, 'listByTenant'>;
+      };
       checkoutConsentJobs: CheckoutConsentJobRepository;
       consentTransaction: PaymentTransactionPort;
       consents: TermsConsentRepository;

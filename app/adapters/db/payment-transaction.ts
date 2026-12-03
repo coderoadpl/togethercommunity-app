@@ -18,6 +18,9 @@ import {
   createPaymentRefundRepository,
   createProcessedPaymentEventRepository,
   createProductGrantRepository,
+  createTenantAccessReader,
+  createTenantDomainRepository,
+  createTenantRepository,
   createTermsConsentRepository,
 } from './repositories.js';
 import { createMarketingConsentRepository, createConsentConfirmationTokenRepository } from './marketing-repositories.js';
@@ -69,6 +72,11 @@ export const createPaymentTransactionPort = (db: Db): PaymentTransactionPort => 
           autoInvoiceJobs: createAutoInvoiceJobRepository(tx),
           orderRefundJobs: createOrderRefundJobRepository(tx),
           orderStaffRefunds: createOrderStaffRefundRepository(tx),
+          externalRefundReviewReaders: {
+            tenants: createTenantRepository(tx),
+            tenantAccess: createTenantAccessReader(tx),
+            tenantDomains: createTenantDomainRepository(tx),
+          },
           checkoutConsentJobs: createCheckoutConsentJobRepository(tx),
           consentTransaction: createPaymentTransactionPort(tx),
           consents: createTermsConsentRepository(tx),

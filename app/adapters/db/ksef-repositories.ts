@@ -37,28 +37,29 @@ export const createKsefNumberRepository = (db: Db): KsefNumberRepository => ({
       )[0];
       if (existing !== undefined) return ok(existing);
       const sequenceId = `${tenantId}:${invoiceType}:${String(input.year)}`;
+      await tx
+        .insert(ksefNumberSequences)
+        .values({
+          id: sequenceId,
+          tenantId,
+          invoiceType,
+          year: input.year,
+          nextValue: 1,
+          updatedAt: input.allocatedAt,
+        })
+        .onConflictDoNothing();
       const row = (
         await tx
-          .insert(ksefNumberSequences)
-          .values({
-            id: sequenceId,
-            tenantId,
-            invoiceType,
-            year: input.year,
-            nextValue: 2,
+          .update(ksefNumberSequences)
+          .set({
+            nextValue: sql`${ksefNumberSequences.nextValue} + 1`,
             updatedAt: input.allocatedAt,
           })
-          .onConflictDoUpdate({
-            target: [
-              ksefNumberSequences.tenantId,
-              ksefNumberSequences.invoiceType,
-              ksefNumberSequences.year,
-            ],
-            set: {
-              nextValue: sql`${ksefNumberSequences.nextValue} + 1`,
-              updatedAt: input.allocatedAt,
-            },
-          })
+          .where(and(
+            eq(ksefNumberSequences.tenantId, tenantId),
+            eq(ksefNumberSequences.invoiceType, invoiceType),
+            eq(ksefNumberSequences.year, input.year),
+          ))
           .returning({ allocated: sql<number>`${ksefNumberSequences.nextValue} - 1` })
       )[0];
       if (row === undefined) throw new Error('KSeF number sequence allocation failed');

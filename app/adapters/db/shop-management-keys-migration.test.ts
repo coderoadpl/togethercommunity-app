@@ -396,7 +396,7 @@ describe('course write scope migration', () => {
   });
 
   it('bounds its lock wait and statement time, validates each check it adds, and changes only those checks', () => {
-    const migration = readFileSync('drizzle/0183_shop_courses_write_scope.sql', 'utf8');
+    const migration = readFileSync('drizzle/0185_shop_courses_write_scope.sql', 'utf8');
     expect(migration).toMatch(/^SET LOCAL lock_timeout = '5s';/u);
     expect(migration).toContain("SET LOCAL statement_timeout = '15s';");
     expect(migration.match(/CHECK \([^;]*\) NOT VALID;/gu)).toHaveLength(4);

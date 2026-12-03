@@ -2465,7 +2465,7 @@ For the course proposal changes, a retreat to build `a4a2e295`
 needs no data step. That build holds the readers of
 [Unknown scopes](#unknown-scopes), the sender proposal, the atomic course
 writes and the course structure reads. Migration
-`0183_shop_courses_write_scope` replaces the check
+`0185_shop_courses_write_scope` replaces the check
 `shop_management_keys_scopes_check` with one whose list also holds
 `shop:courses:write`, adds `shop_management_keys_direct_courses_write_check`
 (a direct-mode row may not hold that scope), replaces

@@ -1,6 +1,6 @@
 {
-  "hash": "0bc2436324e67939cd2cd9ebb6dd4b42c5483b88598621e4311ef4de93bf5e12",
-  "shortId": "0bc2436324e6",
+  "hash": "793f3f1999370ee2cea7c4de57d9eb78ec11844bcb6225c53ca621c988f398ed",
+  "shortId": "793f3f199937",
   "schema": {
     "constraints": [
       {
@@ -659,19 +659,19 @@
         "table": "tenants"
       },
       {
-        "definition": "CHECK ((provider = 'inpost_shipx'::text))",
+        "definition": "CHECK ((provider = 'stripe'::text))",
+        "name": "provider_customer_owners_provider_check",
+        "table": "provider_customer_owners"
+      },
+      {
+        "definition": "CHECK ((provider = ANY (ARRAY['inpost_shipx'::text, 'furgonetka'::text])))",
         "name": "order_shipment_events_provider_check",
         "table": "order_shipment_events"
       },
       {
-        "definition": "CHECK ((provider = 'inpost_shipx'::text))",
+        "definition": "CHECK ((provider = ANY (ARRAY['inpost_shipx'::text, 'furgonetka'::text])))",
         "name": "order_shipments_provider_check",
         "table": "order_shipments"
-      },
-      {
-        "definition": "CHECK ((provider = 'stripe'::text))",
-        "name": "provider_customer_owners_provider_check",
-        "table": "provider_customer_owners"
       },
       {
         "definition": "CHECK ((quantity > 0))",
@@ -759,6 +759,11 @@
         "table": "tenants"
       },
       {
+        "definition": "CHECK ((slot = ANY (ARRAY['sandbox'::text, 'production'::text])))",
+        "name": "furgonetka_slots_slot_check",
+        "table": "furgonetka_slots"
+      },
+      {
         "definition": "CHECK ((source = 'organization'::text))",
         "name": "tenant_config_sources_source_check",
         "table": "tenant_config_sources"
@@ -839,7 +844,7 @@
         "table": "order_fulfilment_events"
       },
       {
-        "definition": "CHECK ((type = ANY (ARRAY['attempt_claimed'::text, 'attempt_marked'::text, 'shipment_adopted'::text, 'shipment_created'::text, 'offer_bought'::text, 'payment_failed'::text, 'attempt_released'::text, 'attempt_discarded'::text, 'lease_taken_over'::text, 'label_fetched'::text, 'status_refreshed'::text, 'operation_finished'::text])))",
+        "definition": "CHECK ((type = ANY (ARRAY['attempt_claimed'::text, 'attempt_marked'::text, 'shipment_adopted'::text, 'shipment_created'::text, 'offer_bought'::text, 'payment_failed'::text, 'attempt_released'::text, 'attempt_discarded'::text, 'lease_taken_over'::text, 'label_fetched'::text, 'status_refreshed'::text, 'operation_finished'::text, 'charge_intended'::text, 'regulations_intended'::text, 'regulations_accepted'::text])))",
         "name": "order_shipment_events_type_check",
         "table": "order_shipment_events"
       },
@@ -1372,6 +1377,11 @@
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "fiscal_artifacts_tenant_id_tenants_id_fk",
         "table": "fiscal_artifacts"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "furgonetka_slots_tenant_id_fkey",
+        "table": "furgonetka_slots"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -2107,6 +2117,11 @@
         "definition": "FOREIGN KEY (tenant_id, proposal_id) REFERENCES change_proposals(tenant_id, id)",
         "name": "change_proposal_events_tenant_proposal_fk",
         "table": "change_proposal_events"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, slot) REFERENCES furgonetka_slots(tenant_id, slot) ON DELETE CASCADE",
+        "name": "furgonetka_oauth_states_slot_fk",
+        "table": "furgonetka_oauth_states"
       },
       {
         "definition": "FOREIGN KEY (tenant_id, snapshot_id) REFERENCES marketing_campaign_audience_snapshots(tenant_id, id) ON DELETE CASCADE",
@@ -2904,6 +2919,16 @@
         "table": "change_proposal_download_upload_events"
       },
       {
+        "definition": "PRIMARY KEY (tenant_id, slot)",
+        "name": "furgonetka_oauth_states_tenant_id_slot_pk",
+        "table": "furgonetka_oauth_states"
+      },
+      {
+        "definition": "PRIMARY KEY (tenant_id, slot)",
+        "name": "furgonetka_slots_tenant_id_slot_pk",
+        "table": "furgonetka_slots"
+      },
+      {
         "definition": "PRIMARY KEY (tenant_id, snapshot_id, contact_id)",
         "name": "marketing_campaign_audience_contacts_tenant_id_snapshot_id_cont",
         "table": "marketing_campaign_audience_contacts"
@@ -3658,6 +3683,11 @@
         "table": "order_shipment_events"
       },
       {
+        "definition": "CREATE INDEX order_shipments_furgonetka_due_idx ON order_shipments USING btree (tracking_refresh_due_at) WHERE ((provider = 'furgonetka'::text) AND (tracking_refresh_due_at IS NOT NULL))",
+        "name": "order_shipments_furgonetka_due_idx",
+        "table": "order_shipments"
+      },
+      {
         "definition": "CREATE INDEX order_staff_refunds_due_idx ON order_staff_refunds USING btree (status, next_attempt_at)",
         "name": "order_staff_refunds_due_idx",
         "table": "order_staff_refunds"
@@ -4058,6 +4088,16 @@
         "table": "fiscal_artifacts"
       },
       {
+        "definition": "CREATE UNIQUE INDEX furgonetka_oauth_states_tenant_hash_uidx ON furgonetka_oauth_states USING btree (tenant_id, hash)",
+        "name": "furgonetka_oauth_states_tenant_hash_uidx",
+        "table": "furgonetka_oauth_states"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX furgonetka_slots_webhook_hash_uidx ON furgonetka_slots USING btree (webhook_hash) WHERE (webhook_hash IS NOT NULL)",
+        "name": "furgonetka_slots_webhook_hash_uidx",
+        "table": "furgonetka_slots"
+      },
+      {
         "definition": "CREATE UNIQUE INDEX invoices_tenant_order_current_uidx ON invoices USING btree (tenant_id, order_id) WHERE (status <> 'failed'::text)",
         "name": "invoices_tenant_order_current_uidx",
         "table": "invoices"
@@ -4216,6 +4256,11 @@
         "definition": "CREATE UNIQUE INDEX order_refund_jobs_tenant_order_uidx ON order_refund_jobs USING btree (tenant_id, order_id)",
         "name": "order_refund_jobs_tenant_order_uidx",
         "table": "order_refund_jobs"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX order_shipments_furgonetka_package_uidx ON order_shipments USING btree (tenant_id, environment, organization_id, provider_shipment_id) WHERE ((provider = 'furgonetka'::text) AND (provider_shipment_id IS NOT NULL))",
+        "name": "order_shipments_furgonetka_package_uidx",
+        "table": "order_shipments"
       },
       {
         "definition": "CREATE UNIQUE INDEX order_shipments_tenant_order_uidx ON order_shipments USING btree (tenant_id, order_id)",
@@ -9976,6 +10021,131 @@
             "default": "0",
             "generated": "",
             "identity": "",
+            "name": "refresh_version",
+            "notNull": true,
+            "type": "integer"
+          },
+          {
+            "default": "false",
+            "generated": "",
+            "identity": "",
+            "name": "reconnect_required",
+            "notNull": true,
+            "type": "boolean"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "attempt",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "company_id",
+            "notNull": false,
+            "type": "bigint"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "defaults",
+            "notNull": false,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "expires_at",
+            "notNull": false,
+            "type": "bigint"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "generation",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "grant",
+            "notNull": false,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "map",
+            "notNull": false,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "refresh_claim_until",
+            "notNull": false,
+            "type": "bigint"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "slot",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "webhook_generation",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "webhook_hash",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "webhook_nonce",
+            "notNull": false,
+            "type": "text"
+          }
+        ],
+        "name": "furgonetka_slots"
+      },
+      {
+        "columns": [
+          {
+            "default": "0",
+            "generated": "",
+            "identity": "",
             "name": "reserved",
             "notNull": true,
             "type": "integer"
@@ -12029,6 +12199,83 @@
           }
         ],
         "name": "tenant_audit_events"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "actor_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "expires_at",
+            "notNull": true,
+            "type": "bigint"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "generation",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "hash",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "redirect_uri",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "replace_company",
+            "notNull": true,
+            "type": "boolean"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "session_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "slot",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "furgonetka_oauth_states"
       },
       {
         "columns": [
@@ -15156,6 +15403,30 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "furgonetka_charge",
+            "notNull": false,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "furgonetka_consent",
+            "notNull": false,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "furgonetka_stage",
+            "notNull": false,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "id",
             "notNull": true,
             "type": "text"
@@ -15239,6 +15510,22 @@
             "name": "tracking_number",
             "notNull": false,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tracking_observed_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tracking_refresh_due_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
           },
           {
             "default": null,

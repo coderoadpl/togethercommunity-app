@@ -50,6 +50,7 @@ import type {
   TenantRepository,
 } from '../ports.js';
 import type { CheckoutSnapshotRepository } from '../checkout-snapshot-ports.js';
+import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import { resolveCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import type { StockRepository } from '../stock-ports.js';
@@ -78,6 +79,7 @@ export interface CheckoutDeps {
   clock?: Clock;
   stock?: StockRepository;
   logger?: CheckoutStockDeps['logger'];
+  furgonetkaCheckout?: FurgonetkaCheckoutDirectory;
   pickupPoints?: PickupPointDirectory;
 }
 
@@ -208,8 +210,8 @@ const selectCheckoutProducts = async (
 export const validateCheckoutSelection = async (
   tenantId: string,
   input: Pick<CheckoutSessionInput, 'productId' | 'priceId' | 'salesLinkId' | 'salesLinkSlug' | 'variantSelections' | 'shipping' | 'returnUrl' | 'cancelUrl' | 'personalizations'>,
-  deps: Pick<CheckoutDeps, 'products' | 'prices' | 'salesLinks' | 'clock' | 'tenants' | 'pickupPoints'>,
-  options: { shipping: 'resolve' | 'ignore' } = { shipping: 'resolve' },
+  deps: Pick<CheckoutDeps, 'products' | 'prices' | 'salesLinks' | 'clock' | 'tenants' | 'pickupPoints' | 'furgonetkaCheckout'>,
+  options: { shipping: 'resolve' | 'ignore'; mode?: 'live' | 'test' } = { shipping: 'resolve' },
 ): Promise<Result<CheckoutSelection, AppError>> => {
   const returns = await resolveCheckoutReturnAddresses(tenantId, input, deps);
   if (!returns.ok) return returns;
@@ -218,7 +220,7 @@ export const validateCheckoutSelection = async (
   const personalized = withCheckoutPersonalizations(selection.value, input.personalizations, deps.clock);
   if (!personalized.ok) return personalized;
   const withReturns = { ...personalized.value, ...returns.value };
-  return options.shipping === 'ignore' ? ok(withReturns) : withCheckoutShipping(tenantId, withReturns, input.shipping, deps);
+  return options.shipping === 'ignore' ? ok(withReturns) : withCheckoutShipping(tenantId, withReturns, input.shipping, deps, options.mode);
 };
 
 export const priceShippedCheckout = async (
@@ -267,6 +269,9 @@ export const startCheckoutSession = async (
   const paymentSource = await deps.paymentSource.read(tenant.id, mode);
   const inheritedRefusal = inheritedPaymentsRefusal(paymentSource, mode);
   if (inheritedRefusal !== null) return err(inheritedRefusal);
+  if (initialSelection.shipping?.carrier === 'furgonetka' && initialSelection.furgonetkaMode !== mode) {
+    return err(validation('Resolve the Furgonetka delivery option for the checkout mode'));
+  }
   const fields = attributionSchema.parse(input.attribution);
   if (fields !== undefined && deps.clock === undefined) return err(validation('Checkout clock is not configured'));
   const attribution = fields === undefined || deps.clock === undefined ? undefined : { ...fields, capturedAt: deps.clock.nowIso() };

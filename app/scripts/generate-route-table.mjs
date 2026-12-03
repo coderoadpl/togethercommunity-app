@@ -46,6 +46,8 @@ const purposeFor = (route) => {
 export const collectRuntimeRoutes = () => buildApp(dependency).routes
   .filter((route) => route.method !== 'ALL');
 
+const mutatingAuthenticatedGets = [API_ROUTES.furgonetkaOAuthCallback];
+
 const rows = () => [...new Set(collectRuntimeRoutes()
   .map((route) => {
     const publicEntry = publicRouteManifestEntry(route);
@@ -57,8 +59,10 @@ const rows = () => [...new Set(collectRuntimeRoutes()
         : selfAuthenticatingEntry !== undefined
           ? 'self-authenticating'
           : 'authenticated';
-    const mutating = publicEntry?.mutating
-      ?? !['GET', 'HEAD', 'OPTIONS'].includes(route.method);
+    const mutating = publicEntry?.mutating ?? (
+      !['GET', 'HEAD', 'OPTIONS'].includes(route.method)
+      || mutatingAuthenticatedGets.some(({ method, path }) => route.method === method && route.path === path)
+    );
     return `| \`${route.method} ${route.path}\` | ${access} | ${mutating ? 'mutating' : 'read'} | ${purposeFor(route)} |`;
   }))];
 

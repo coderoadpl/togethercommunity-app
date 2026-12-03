@@ -349,3 +349,21 @@ describe('correct order personalisation', () => {
       .toMatchObject({ ok: false, error: { code: 'not_found' } });
   });
 });
+
+it('queues a Furgonetka shipment email only for a live, non-simulated order that passes the dispatch lock', async () => {
+  const input = { ...shipInput, carrier: 'furgonetka', trackingNumber: 'BROKER1234' };
+  const live = harness();
+  live.ship.mockResolvedValueOnce(err(appError('fulfilment_conflict', 'Order is already shipped')));
+  expect((await shipOrder(ctx(['order:write']), input, live.deps)).ok).toBe(false);
+  expect((await shipOrder(ctx(['order:write']), input, live.deps)).ok).toBe(true);
+  expect(live.dispatchEmail).toHaveBeenCalledTimes(1);
+  const payload = live.ship.mock.calls[1]?.[1].email?.payload;
+  expect(payload).toMatchObject({ shipment: { carrier: 'furgonetka', trackingNumber: 'BROKER1234', trackingUrl: null } });
+  expect(emailOutboxPayloadSchema.safeParse(payload).success).toBe(true);
+  for (const order of [orderWith({ mode: 'test' }), orderWith({ provider: 'simulated' })]) {
+    const test = harness(order);
+    expect((await shipOrder(ctx(['order:write']), input, test.deps)).ok).toBe(true);
+    expect(test.ship.mock.calls[0]?.[1].email).toBeNull();
+    expect(test.dispatchEmail).not.toHaveBeenCalled();
+  }
+});

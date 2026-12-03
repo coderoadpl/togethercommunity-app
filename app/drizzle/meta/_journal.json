@@ -1301,7 +1301,35 @@
       "idx": 185,
       "version": "7",
       "when": 1796202600002,
-      "tag": "0185_buyer_conversations",
+      "tag": "0185_furgonetka_oauth",
+      "breakpoints": true
+    },
+    {
+      "idx": 186,
+      "version": "7",
+      "when": 1796202600003,
+      "tag": "0186_furgonetka_shipment_intents",
+      "breakpoints": true
+    },
+    {
+      "idx": 187,
+      "version": "7",
+      "when": 1796202600004,
+      "tag": "0187_furgonetka_tracking_webhook",
+      "breakpoints": true
+    },
+    {
+      "idx": 188,
+      "version": "7",
+      "when": 1796202600005,
+      "tag": "0188_furgonetka_regulation_intents",
+      "breakpoints": true
+    },
+    {
+      "idx": 189,
+      "version": "7",
+      "when": 1796202600006,
+      "tag": "0189_buyer_conversations",
       "breakpoints": true
     }
   ]

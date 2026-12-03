@@ -81,7 +81,7 @@ longer current, goes to the Unmatched list; it is never appended there and never
 
 ## 5. Data model and migration
 
-The tables migration, `drizzle/0185_buyer_conversations.sql`, ships only after the outbox index deploy has
+The tables migration, `drizzle/0189_buyer_conversations.sql`, ships only after the outbox index deploy has
 committed. It creates three tables with checks and indexes, composite ownership and entry FKs,
 and a single-column FK to `tenants(id)`. No existing columns, constraints or rows change.
 

@@ -194,6 +194,10 @@ script. The owner accepts this platform-wide exposure on the strength of
 InPost being the only foreign code on those documents, the load conditions
 and the full-navigation exit.
 
+Furgonetka checkout uses typed pickup-point codes. The provider switch does
+not enable the buyer map or change the checkout document policy above. See
+[the separate map proposal and bundle evidence](docs/shop.md#furgonetka-points-map).
+
 Direct sales-link checkout (owner decision 2026-10-11): `/offer/` is forwarded
 so public sales links can render the server checkout handoff and crawler metadata.
 The explicit `checkout=together` fallback and `status=success|cancelled` return

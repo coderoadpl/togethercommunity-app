@@ -385,8 +385,11 @@ sign-in, member and Studio documents never list that origin. Once the map
 script has been injected, leaving the form document by any in-app navigation
 becomes a full document navigation, as on the analytics success document, so the
 map code never runs in sign-in or signed-in views. See [Shop](shop.md#content-security-policy-for-the-parcel-locker-map).
-No other directive changes: `connect-src` and `img-src 'self' data: https:`
-keep their base values. Routes and rewrites are unchanged.
+For the InPost map no other directive changes: `connect-src` and
+`img-src 'self' data: https:` keep their base values. Routes and rewrites are
+unchanged. Enabling the Furgonetka provider does not add any CSP source or
+serve a buyer map key. Checkout still verifies typed Furgonetka pickup-point
+codes through the server. See [the separate map proposal](shop.md#furgonetka-points-map).
 Static headers cannot resolve tenant settings, test mode or cookie consent.
 Their script allowance does not load either library: the client still requires a
 configured ID, a live success return and the consent rule before loading.

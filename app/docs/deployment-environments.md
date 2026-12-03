@@ -162,7 +162,7 @@ its stack trace.
 ### Buyer timeline index build
 
 Deploy `0177_buyer_order_mail_index.sql` on its own before deploying
-`0185_buyer_conversations.sql`. Confirm the index deploy has committed on the
+`0189_buyer_conversations.sql`. Confirm the index deploy has committed on the
 target database before starting the conversation-table deploy. Do not release
 the two migrations together on a database serving the application: the
 migrator runs all pending migrations in one transaction.

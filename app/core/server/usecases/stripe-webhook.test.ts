@@ -1,4 +1,4 @@
-import type { CheckoutConsentCapture, CheckoutSnapshot, OrderLine } from '#core/domain/index.js';
+import type { CheckoutConsentCapture, CheckoutShippingSnapshot, OrderLine, CheckoutSnapshot } from '#core/domain/index.js';
 import { m2mAdoptStripeSubscription } from './stripe-subscription-adoption.js';
 import { memberSchema } from '#core/domain/index.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -3910,10 +3910,10 @@ const collectedShipping = {
   address: { line1: 'Garden Street 5', line2: null, postalCode: '00-950', city: 'Warsaw', country: 'PL', state: null },
 };
 
-const shippedPayment = (productLinesFor: (lines: OrderLine[]) => OrderLine[] = (lines) => lines) => {
+const shippedPayment = (productLinesFor: (lines: OrderLine[]) => OrderLine[] = (lines) => lines, shipping: CheckoutShippingSnapshot = lockerShipping) => {
   const bundle = bundlePayment();
-  const lines = [...productLinesFor(bundle.lines), shippingLine];
-  const snapshot: CheckoutSnapshot = { id: 'snapshot-1', tenantId: tenantA.id, salesLinkId: 'link-1', lines, shipping: lockerShipping, currency: 'PLN', createdAt: now };
+  const lines = [...productLinesFor(bundle.lines), { ...shippingLine, productId: `shipping:${shipping.rateId}`, name: shipping.label }];
+  const snapshot: CheckoutSnapshot = { id: 'snapshot-1', tenantId: tenantA.id, salesLinkId: 'link-1', lines, shipping, currency: 'PLN', createdAt: now };
   bundle.deps.checkoutSnapshots = {
     findByProviderSession: async () => null,
     create: async () => undefined,
@@ -4061,6 +4061,31 @@ describe('shipped checkout fulfilment', () => {
       totalCents: 13899,
       delivery: { method: 'Parcel locker', pickupPoint: { code: 'WAW01M', name: 'Locker WAW01M', address: 'Main Street 1, Warsaw' }, address: null },
     } });
+  });
+
+  it('carries Furgonetka’s immutable binding through a discounted paid sales-link checkout without exposing it to the buyer', async () => {
+    const shipping: CheckoutShippingSnapshot = { ...lockerShipping, rateId: 'dpd', label: 'DPD pickup', carrier: 'furgonetka', phone: '+48500000000',
+      furgonetka: { carrierCode: 'dpd', carrierLabel: 'DPD', serviceId: 32, companyId: 33, pointType: 'parcel_machine' },
+      pickupPoint: { provider: 'furgonetka', carrierCode: 'dpd', code: '001 DpD-1', name: 'Example point', address: 'Example Street 2' },
+    };
+    const bundle = shippedPayment((lines) => lines.slice(0, 2), shipping);
+    const h = couponHarness({ session: { originalCents: 10300, discountCents: 5151, finalCents: 5149 } });
+    h.deps.products = bundle.deps.products;
+    if (bundle.deps.checkoutSnapshots === undefined) throw new Error('Missing snapshot fixture');
+    h.deps.checkoutSnapshots = bundle.deps.checkoutSnapshots;
+    const event = completedEvent({ objectId: 'cs-coupon', couponCheckoutSessionId: 'coupon-session-1', amountTotalCents: 6648, discountTotalCents: 5151 });
+    if (event.checkoutSession === null) throw new Error('Missing checkout fixture');
+    event.checkoutSession.metadata.checkoutSnapshotId = 'snapshot-1';
+    event.checkoutSession.metadata.salesLinkId = 'link-1';
+    event.checkoutSession.shippingCostCents = 1499;
+    event.checkoutSession.shipping = collectedShipping;
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders[0]).toMatchObject({ couponId: h.coupon.id, amountCents: 6648, fulfilmentStatus: 'to_pack', shipping: {
+      phone: shipping.phone, carrier: 'furgonetka', furgonetka: shipping.furgonetka, pickupPoint: shipping.pickupPoint,
+    } });
+    expect(h.enrollmentEmails[0]?.payload).toHaveProperty('purchase.delivery', {
+      method: 'DPD pickup', address: null, pickupPoint: { code: '001 DpD-1', name: 'Example point', address: 'Example Street 2' },
+    });
   });
 
   it('commits stock for the product lines only, never for the shipping line', async () => {

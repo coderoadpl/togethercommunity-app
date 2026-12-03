@@ -43,6 +43,9 @@ export const server = setupServer(
   http.get('*/api/public/spaces/:spaceId/events', () =>
     HttpResponse.json({ ok: true, data: { events: [], nextCursor: null } }),
   ),
+  http.get('*/api/integrations/furgonetka', () =>
+    HttpResponse.json({ ok: false, error: { code: 'integration_not_configured', message: 'Furgonetka is not enabled.' } }, { status: 412 }),
+  ),
   http.get('*/api/integrations/shipx', () =>
     HttpResponse.json({ ok: true, data: {
       sender: null,

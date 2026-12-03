@@ -23,6 +23,7 @@ import {
 } from '#core/domain/index.js';
 
 import { storageWithDeletesAfterCommit } from '../change-proposal-effects.js';
+import type { FurgonetkaServiceCheck } from '../furgonetka-ports.js';
 import type { Ctx } from '../context.js';
 import type { KeyDownloadFileRepository } from '../key-download-ports.js';
 import type {
@@ -46,8 +47,9 @@ import { adjustProductStock, enableProductStock, setProductStockThreshold } from
 
 type ChangeProposalSnapshot = ChangeProposalInput;
 
-// The only deps outside the transaction: ids and clock are pure, the logger writes only to the log, and storage deletes wait for a commit (which a dry run never makes) while every other storage call fails.
+// Proposal transactions must not call the carrier; approval passes only bindings checked before the lock.
 export interface ChangeProposalRunDeps {
+  verifiedFurgonetkaBindings?: FurgonetkaServiceCheck;
   ids: IdGenerator;
   clock: Clock;
   storage: StorageProvider;
@@ -397,7 +399,8 @@ const salesLinkDeps = (scope: ChangeProposalTransactionScope, deps: ChangePropos
   clock: deps.clock,
 });
 
-const settingsDeps = (scope: ChangeProposalTransactionScope) => ({
+const settingsDeps = (scope: ChangeProposalTransactionScope, verifiedFurgonetkaBindings: FurgonetkaServiceCheck | undefined) => ({
+  verifiedFurgonetkaBindings,
   tenants: scope.repositories.tenants,
   spaces: scope.repositories.spaces,
   products: scope.repositories.products,
@@ -524,7 +527,8 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     invalidInputMessage: 'Invalid shop settings',
     target: () => ({ kind: 'settings', id: null }),
     snapshot: (repositories, tenantId) => settingsSnapshot(repositories, tenantId),
-    run: async (ctx, input, scope) => withoutResourceId(await updateShopSettings(ctx, input, settingsDeps(scope))),
+    run: async (ctx, input, scope, deps, proposer) => withoutResourceId(await updateShopSettings(ctx, input,
+      settingsDeps(scope, proposer.stage === 'submission' ? { service: async () => ok(undefined) } : deps.verifiedFurgonetkaBindings))),
   }),
   'product.set-access': entry('product.set-access', {
     schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['product.set-access'],

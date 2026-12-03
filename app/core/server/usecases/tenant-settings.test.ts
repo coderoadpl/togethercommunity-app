@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import type { Identity, Space, TenantSettings } from '#core/domain/index.js';
+import { err, shippingRateSchema, validation, type Identity, type Space, type TenantSettings } from '#core/domain/index.js';
 
 import type { SpaceRepository } from '../ports.js';
 import { inMemoryChangeSettings } from '../testing/tenant-settings-fake.js';
@@ -181,6 +181,50 @@ describe('updateTenantSettings', () => {
     identity: identity('admin'),
     capabilities: ['tenant:settings:write' as const],
   };
+
+  const broker = shippingRateSchema.parse({
+    id: 'broker', label: 'Broker pickup', amountCents: 900, active: true, carrier: 'furgonetka', pickupPoint: 'furgonetka_point',
+    furgonetka: { carrierCode: 'dpd', carrierLabel: 'DPD', pointType: 'parcel_machine', services: { production: { serviceId: 201, companyId: 200 } } },
+  });
+  const inpost = shippingRateSchema.parse({ id: 'locker', label: 'Locker', amountCents: 1000, active: true, carrier: 'inpost', pickupPoint: 'inpost_locker' });
+  const carrierUnavailable = validation('Carrier directory unavailable');
+
+  it('saves the InPost price and widget token without revalidating an unchanged broker binding', async () => {
+    const service = vi.fn(async () => err(carrierUnavailable));
+    const tenantSettings = { ...settings, shippingRates: [inpost, broker] };
+    const edited = { shippingRates: [{ ...inpost, amountCents: 1100 }, broker], inpostGeowidgetToken: 'fixture-widget-token' };
+    expect(await updateTenantSettings(adminCtx, edited, {
+      ...deps, tenants: tenantsReading(tenantSettings), furgonetkaCheckout: { service },
+    })).toMatchObject({ ok: true, value: edited });
+    expect(service).not.toHaveBeenCalled();
+  });
+
+  const differentService = shippingRateSchema.parse({
+    ...broker, furgonetka: { ...broker.furgonetka, services: { production: { serviceId: 999, companyId: 200 } } },
+  });
+  it.each([
+    { label: 'new', currentRates: [] },
+    { label: 'reactivated', currentRates: [{ ...broker, active: false }] },
+    { label: 'changed', currentRates: [differentService] },
+  ])('checks $label broker bindings against the directory', async ({ currentRates }) => {
+    const service = vi.fn(async () => err(carrierUnavailable));
+    expect(await updateTenantSettings(adminCtx, { shippingRates: [broker] }, {
+      ...deps, tenants: tenantsReading({ ...settings, shippingRates: currentRates }), furgonetkaCheckout: { service },
+    })).toEqual(err(carrierUnavailable));
+    expect(service).toHaveBeenCalledExactlyOnceWith('tenant-1', 'production', [{ serviceId: 201, companyId: 200, carrierCode: 'dpd', carrierLabel: 'DPD' }]);
+  });
+
+  it('does not restore a concurrently removed broker binding without verifying it', async () => {
+    const service = vi.fn(async () => err(carrierUnavailable));
+    const tenants = {
+      ...tenantsReading({ ...settings, shippingRates: [broker] }),
+      changeSettings: inMemoryChangeSettings(() => ({ ...settings, shippingRates: [] })),
+    };
+    expect(await updateTenantSettings(adminCtx, { shippingRates: [inpost, broker] }, {
+      ...deps, tenants, furgonetkaCheckout: { service },
+    })).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(service).not.toHaveBeenCalled();
+  });
 
   it('stores, preserves and clears the optional light accent', async () => {
     const saved = await updateTenantSettings(adminCtx, { accentLight: '#786000' }, deps);

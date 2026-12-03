@@ -249,6 +249,7 @@ export default tseslint.config(
         { type: 'adapter-qr', pattern: 'adapters/qr/**', mode: 'full' },
         { type: 'adapter-scheduler', pattern: 'adapters/scheduler/**', mode: 'full' },
         { type: 'adapter-marketing', pattern: 'adapters/marketing/**', mode: 'full' },
+        { type: 'adapter-furgonetka', pattern: 'adapters/furgonetka/**', mode: 'full' },
         { type: 'adapter-shipx', pattern: 'adapters/shipx/**', mode: 'full' },
         { type: 'adapter-payment', pattern: 'adapters/payment/**', mode: 'full' },
         { type: 'adapter-video', pattern: 'adapters/video/**', mode: 'full' },
@@ -358,6 +359,7 @@ export default tseslint.config(
                 'adapter-scheduler',
                 'adapter-marketing',
                 'adapter-shipx',
+                'adapter-furgonetka',
                 'adapter-payment',
                 'adapter-video',
                 'adapter-storage',
@@ -379,6 +381,7 @@ export default tseslint.config(
                 'adapter-scheduler',
                 'adapter-marketing',
                 'adapter-shipx',
+                'adapter-furgonetka',
                 'adapter-payment',
                 'adapter-video',
                 'adapter-storage',
@@ -415,6 +418,7 @@ export default tseslint.config(
                 'adapter-scheduler',
                 'adapter-marketing',
                 'adapter-shipx',
+                'adapter-furgonetka',
                 'adapter-payment',
                 'adapter-video',
                 'adapter-storage',
@@ -609,6 +613,7 @@ export default tseslint.config(
             { from: ['adapter-scheduler'], allow: [] },
             { from: ['adapter-marketing'], allow: ['zod'] },
             { from: ['adapter-shipx'], allow: ['zod'] },
+            { from: ['adapter-furgonetka'], allow: ['node:crypto', 'zod'] },
             {
               from: ['adapter-payment'],
               allow: ['node:crypto', 'stripe'],
@@ -915,7 +920,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['adapters/{marketing,shipx}/**/*.test.{ts,tsx}'],
+    files: ['adapters/{marketing,shipx,furgonetka}/**/*.test.{ts,tsx}'],
     rules: {
       'boundaries/external': [
         'error',
@@ -925,6 +930,7 @@ export default tseslint.config(
           rules: [
             { from: ['adapter-marketing'], allow: ['vitest'] },
             { from: ['adapter-shipx'], allow: ['node:fs', 'node:path', 'vitest', 'zod'] },
+            { from: ['adapter-furgonetka'], allow: ['vitest'] },
           ],
         },
       ],

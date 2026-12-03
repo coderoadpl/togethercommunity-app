@@ -1,5 +1,5 @@
 import type {
-  AppError, MarketingContact, MarketingContactListQuery, MarketingContactPage, MarketingContactUpsert, MarketingContactUpsertResult,
+  AppError, MarketingContact, MarketingContactDetail, MarketingContactListQuery, MarketingContactPage, MarketingContactUpsert, MarketingContactUpsertResult,
   MarketingList, MarketingListQuery, MarketingListPage, MarketingListSave, MarketingListMembershipChange, MarketingListMembershipResult,
   MarketingListRule, MarketingListCounts, MarketingContactImport, MarketingImportRowReceipt, MarketingDirectoryEvent, Result,
 } from '#core/domain/index.js';
@@ -9,6 +9,7 @@ import type { ContentHash, Clock, IdGenerator, EmailHmac, ConsentDefinitionRepos
 export interface MarketingContactRepository {
   lockAddress(tenantId: string, email: string): Promise<void>;
   findById(tenantId: string, contactId: string): Promise<MarketingContact | null>;
+  findDetail(tenantId: string, contactId: string): Promise<MarketingContactDetail | null>;
   findByEmail(tenantId: string, email: string): Promise<MarketingContact | null>;
   findByEmailForUpdate(tenantId: string, email: string): Promise<MarketingContact | null>;
   listPage(tenantId: string, query: MarketingContactListQuery, asOf?: string): Promise<MarketingContactPage>;

@@ -86,6 +86,9 @@ import {
   orderFulfilmentContracts,
   staffRefundContracts,
   orderChangeContracts,
+  type buyerNoteInputSchema,
+  buyerNoteOutputSchema,
+  buyerTimelineOutputSchema,
   shipxContracts,
   looseEnvelopeSchema,
   apiKeyCreateOutputSchema,
@@ -433,10 +436,13 @@ import {
 import {
   appError,
   err,
+  forbidden,
   internal,
   isChangeProposalReference,
+  notFound,
   ok,
   shopCourseCatalogIdSchema,
+  unauthorized,
   validation,
   type AppError,
   type DevGrantInput,
@@ -590,7 +596,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   outputSchema: S,
   body?: unknown,
   signal?: AbortSignal,
-  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; responseFilename?: string; responseBinary?: string | readonly string[]; emptyBinary?: boolean },
+  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; responseFilename?: string; responseBinary?: string | readonly string[]; emptyBinary?: boolean; protectedRead?: boolean },
 ): Promise<Branded<Result<z.output<S>, AppError>, M>> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const traceparent = options.traceparent?.();
@@ -624,6 +630,12 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
 
   if (redirectRefused !== null && (response.redirected || response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400))) {
     return err(internal(redirectRefused));
+  }
+
+  if (raw?.protectedRead === true) {
+    if (response.status === 401) return err(failedAt('server', unauthorized()));
+    if (response.status === 403) return err(failedAt('server', forbidden()));
+    if (response.status === 404) return err(failedAt('server', notFound()));
   }
 
   if (response.ok && raw?.responseFilename !== undefined) {
@@ -781,6 +793,22 @@ export const createApiClient = (options: ApiClientOptions) => ({
   correctOrderDelivery: (input: z.input<typeof orderFulfilmentContracts.correctOrderDelivery.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.correctOrderDelivery.path.replace(':orderId', encodeURIComponent(input.orderId)), orderFulfilmentContracts.correctOrderDelivery.output, input, signal),
   correctOrderPersonalization: (input: z.input<typeof orderFulfilmentContracts.correctOrderPersonalization.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.correctOrderPersonalization.path.replace(':orderId', encodeURIComponent(input.orderId)), orderFulfilmentContracts.correctOrderPersonalization.output, input, signal),
   ordersPackingList: (input: z.input<typeof orderFulfilmentContracts.ordersPackingList.input>, signal?: AbortSignal) => request(options, 'GET', `${API_ROUTES.ordersPackingList.path}?${new URLSearchParams({ format: input.format, ...(input.fulfilmentStatus === undefined ? {} : { fulfilmentStatus: input.fulfilmentStatus }), ...(input.mode === undefined ? {} : { mode: input.mode }) }).toString()}`, orderFulfilmentContracts.ordersPackingList.output, undefined, signal),
+  getOrderTimeline: (orderId: string, query: { cursor?: string; limit?: number } = {}, signal?: AbortSignal) => {
+    const route = API_ROUTES.orderTimeline;
+    const path = route.path.replace(':orderId', encodeURIComponent(orderId));
+    const search = directoryQuery(query, []);
+    return request(options, route.method, search === '' ? path : `${path}?${search}`, buyerTimelineOutputSchema, undefined, signal, { headers: {}, protectedRead: true });
+  },
+  getContactTimeline: (contactId: string, query: { cursor?: string; limit?: number } = {}, signal?: AbortSignal) => {
+    const route = API_ROUTES.contactTimeline;
+    const path = route.path.replace(':contactId', encodeURIComponent(contactId));
+    const search = directoryQuery(query, []);
+    return request(options, route.method, search === '' ? path : `${path}?${search}`, buyerTimelineOutputSchema, undefined, signal, { headers: {}, protectedRead: true });
+  },
+  addOrderBuyerNote: (orderId: string, input: z.input<typeof buyerNoteInputSchema>, signal?: AbortSignal) =>
+    request(options, API_ROUTES.orderNoteAdd.method, API_ROUTES.orderNoteAdd.path.replace(':orderId', encodeURIComponent(orderId)), buyerNoteOutputSchema, input, signal),
+  addContactBuyerNote: (contactId: string, input: z.input<typeof buyerNoteInputSchema>, signal?: AbortSignal) =>
+    request(options, API_ROUTES.contactNoteAdd.method, API_ROUTES.contactNoteAdd.path.replace(':contactId', encodeURIComponent(contactId)), buyerNoteOutputSchema, input, signal),
   orderChanges: async (input: z.input<typeof orderChangeContracts.orderChanges.input> = {}, signal?: AbortSignal): Promise<ReadResult<OrderChangeFeed>> => {
     const query = directoryQuery(input, []);
     const result = await request(options, API_ROUTES.orderChanges.method, query === '' ? API_ROUTES.orderChanges.path : `${API_ROUTES.orderChanges.path}?${query}`, orderChangeContracts.orderChanges.output, undefined, signal);

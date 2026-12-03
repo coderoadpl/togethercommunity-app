@@ -48,10 +48,16 @@ at all.
   deletion. The existing tenant/product foreign key cascades deletion to the
   draft's price history in the same transaction, as detailed in
   [Product drafts](products.md); stored-object cleanup follows commit.
-- Privacy and identity: `MemberErasurePort.pseudonymize` erases all member
-  identifiers as one unit; `MemberErasureRequestRepository.create` and
+- Privacy and identity: `MemberErasurePort.pseudonymize` commits member
+  pseudonymization, buyer conversation scrubbing and attachment-row deletion
+  as one unit. Private attachment object deletion is attempted after commit.
+  `MemberErasureRequestRepository.create` and
   `MemberErasureRequestRepository.resolve` keep request projections and events
   together.
+- Buyer notes: `BuyerConversationRepository.addNote` validates the owner
+  revision, locks or opens the conversation, inserts the note and updates
+  `lastEntryAt` in one transaction. A shared tenant advisory lock serializes
+  it with exclusive member erasure.
 - Enrollment and tenant creation: `PurchaseRepository.createMemberGrant`,
   `EnrollmentTransactionPort.run`, and
   `TenantRepository.createTenantWithOwnerGrant` prevent partial grants,

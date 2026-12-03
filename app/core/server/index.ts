@@ -211,3 +211,6 @@ export * from './usecases/product-download-files.js';
 
 export * from './purchase-smoke-ports.js';
 export * from './usecases/purchase-smoke.js';
+
+export type { BuyerConversationRepository, BuyerConversationTarget, BuyerTimelineRepository } from './buyer-timeline-ports.js';
+export { addContactBuyerNote, addOrderBuyerNote, getContactTimeline, getOrderTimeline } from './usecases/buyer-timeline.js';

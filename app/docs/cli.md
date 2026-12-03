@@ -296,7 +296,7 @@ pnpm --silent run cli --tenant acme --json order refund order-id --remainder 40.
 
 Run `pnpm run cli-parity` to list every method in the `core/client` API client
 method table and whether CLI code calls it, followed by missing methods grouped
-by API area. The report exits 0 when gaps exist. See the current count and
+by API area. The report prints the current counts and exits 0 when gaps exist. See the
 inventory scope in [Architecture](architecture.md#cli-first-verification).
 
 ## Activity reports
@@ -1105,6 +1105,29 @@ run `org stripe status` before repeating the command.
 Configuration never selects a payment source for a workspace. See
 [organization payment configuration](payments.md#organization-stripe-configuration)
 for storage, rotation and the current delivery boundary.
+
+## Buyer timeline
+
+Staff can use `order timeline <orderId>` (`order:read`) or
+`contact timeline <contactId>` (`order:read` and `marketing:contact:read`) to
+list entries newest first. Both accept `--limit <n>` (1–100, default 50). Pass
+a previous page’s `next cursor` (JSON: `nextCursor`) as `--before <cursor>`.
+If the cursor is stale, rerun without `--before` to start again.
+`marketing contacts get --input '{"contactId":"<contactId>"}'` also returns
+`ownerRevision` for the contact detail. Review the timeline itself before
+using a revision to add a note.
+
+Use `order note add <orderId> --revision <ownerRevision> --body <text>` or
+`contact note add <contactId> --revision <ownerRevision> --body <text>` to
+create an internal staff note. The workflow needs the corresponding read access and
+`order:write`. Use the owner revision printed by the timeline you reviewed
+(JSON: `ownerRevision`). The body must have 1–10,000 characters after trimming,
+with no NUL character. No message is sent to the buyer.
+
+`owner_revision_stale` (exit 39) means you must reload and review the
+timeline before deliberately resubmitting. `buyer_owner_erased` (exit 40)
+means the note cannot be added. `conflict` (exit 6) means the timeline is busy:
+retry with the same revision. The CLI never retries a write automatically.
 
 ## Secret fingerprints
 

@@ -1,10 +1,13 @@
+import { capabilitiesForPrincipal } from '#core/domain/index.js';
+
+import { BuyerTimeline } from '../sales/BuyerTimeline.js';
 import { ContactSendsSection } from './ContactSendsSection.js';
 import { useState } from 'react';
 import { Alert, Button, Stack, Typography } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 
-import type { MarketingContactPublic } from '#core/domain/index.js';
+import type { MarketingContactDetail, MarketingContactPublic } from '#core/domain/index.js';
 import { actions } from '../../../api.js';
 import { PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
 import { useLanguage, useTranslations } from '../../../i18n/index.js';
@@ -54,9 +57,15 @@ const ContactMemberships = ({ contact }: { contact: MarketingContactPublic }) =>
 export const ContactDetailPanel = () => {
   const t = useTranslations();
   const { language } = useLanguage();
-  const { tenant } = usePanelContext();
+  const { tenant, emailVerified, impersonating } = usePanelContext();
   const { contactId } = useParams({ strict: false });
-  const detail = useQuery(actions.directory.contact(tenant.id, { contactId: contactId ?? '' }));
+  const cache = useQueryClient();
+  const contactQuery = actions.directory.contact(tenant.id, { contactId: contactId ?? '' });
+  const detail = useQuery(contactQuery);
+  const isHeaderCurrent = (revision: string) => {
+    const state = cache.getQueryState<MarketingContactDetail>(contactQuery.queryKey);
+    return state?.status === 'success' && state.data?.ownerRevision === revision;
+  };
   return <PanelPage title={detail.data?.contact.displayName ?? t.directory.contactsTitle} backTo={<PanelBackLink to="/panel/marketing/contacts">{t.directory.contactsTitle}</PanelBackLink>}>
     <DirectoryError error={detail.error} />{detail.isPending ? <StatusView state={{ kind: 'loading', label: t.directory.loading }} /> : null}
     {detail.data ? <>
@@ -67,6 +76,11 @@ export const ContactDetailPanel = () => {
         contactId={detail.data.contact.id}
         memberId={detail.data.contact.memberId}
       />
+      {tenant.staffRole !== null && capabilitiesForPrincipal(tenant.staffRole).includes('order:read') && capabilitiesForPrincipal(tenant.staffRole).includes('marketing:contact:read') ?
+        <BuyerTimeline key={JSON.stringify([tenant.id, detail.data.contact.id])}
+          scope="contact" tenantId={tenant.id} scopeId={detail.data.contact.id}
+          contactHeader={{ revision: detail.isError ? null : detail.data.ownerRevision, fetching: detail.isFetching, refetch: detail.refetch, isCurrent: isHeaderCurrent }}
+          canWrite={emailVerified && impersonating !== true && capabilitiesForPrincipal(tenant.staffRole).includes('order:write')} /> : null}
       <SectionCard title={t.directory.history}>{detail.data.events.length === 0 ? <Typography>{t.directory.noHistory}</Typography> : detail.data.events.map((event) => <Typography key={event.id}>{directoryEventLabel(event.type, t)} · {formatDateTime(event.occurredAt, language)}{event.importId ? <> · <Link to="/panel/marketing/contacts/import" search={{ importId: event.importId }}>{t.directory.batchId}: {event.importId}</Link></> : null}</Typography>)}</SectionCard></> : null}
   </PanelPage>;
 };

@@ -243,6 +243,9 @@ same placeholder and neutral subject but has no `subjectRedacted` or failure
 column. The contact card does not link to masked detail, and the contact-scoped
 detail response is `not_found`.
 
+The separate [Buyer timeline](buyer-timeline.md) follows the recorded order buyer
+or contact owner and ownership epoch.
+
 ## Public signup forms
 
 Studio → Marketing → Signup forms manages tenant-owned forms. A form has an

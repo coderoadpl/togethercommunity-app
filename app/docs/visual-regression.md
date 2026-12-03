@@ -15,7 +15,8 @@ and `LANG=C` alone do not override them. Empty coupon validity fields must show
 `dd/mm/yyyy, --:--`; an `mm/dd/yyyy` placeholder with an AM/PM field indicates
 native locale drift, not a changing default date.
 
-The catalogue currently covers 240 captures in Shadcn, the maintained base theme
+The catalogue currently covers 242 captures in Shadcn, including the contact
+detail screen at desktop and mobile widths. Shadcn is the maintained base theme
 described in the [Storybook reference](storybook.md#supported-scope). Other themes and synthetic
 states remain available for review without separate committed PNG baselines.
 
@@ -364,7 +365,7 @@ recorded again when the rasterization pin was introduced (see Rasterization
 pin), so the files now under `tasks/visual-goldens/` no longer hold these bytes.
 
 In both source runs the `visual` job ran on the `macos-26` runner with browser
-152.0.7977.82 and measured all 240 captures of the catalogue. Their
+152.0.7977.82 and measured all 240 captures then in the catalogue. Their
 `measurements.json` holds no measurement with a `failure`, a missing fixture
 call, a fixture expectation issue, unreadable fixture diagnostics, a rendered
 error boundary or a page error. The listed captures are the only ones whose

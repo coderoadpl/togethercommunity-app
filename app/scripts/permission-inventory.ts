@@ -210,6 +210,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path.startsWith('/api/m2m/import/')) return 'import:content-write';
   const directoryPath = path.replace('/api/m2m/marketing/', '/api/marketing/');
   if (path === '/api/internal/marketing/imports/tick' || (directoryPath.startsWith('/api/marketing/') && (directoryPath.endsWith('/contacts/sync') || directoryPath.endsWith('/process')))) return 'scheduler:dispatch';
+  if (path === '/api/marketing/contacts/:contactId/timeline/notes') return 'order:write';
   if (directoryPath.startsWith('/api/marketing/contacts')) return method === 'GET' ? 'marketing:contact:read' : 'marketing:contact:write';
   if (directoryPath.startsWith('/api/marketing/lists')) return method === 'GET' || directoryPath.endsWith('/preview') ? 'marketing:list:read' : 'marketing:list:write';
   if (directoryPath.startsWith('/api/marketing/contact-imports') || directoryPath === '/api/marketing/suppressions/import') return 'marketing:import:write';
@@ -316,6 +317,8 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/orders/:orderId/delivery-details') return 'order:write';
   if (path === '/api/orders/packing-list') return 'order:export';
   if (['/api/orders/:orderId/refund-preview', '/api/orders/:orderId/refunds', '/api/orders/:orderId/packing-list'].includes(path)) return 'order:refund';
+  if (path === '/api/orders/:orderId/timeline/notes') return 'order:write';
+  if (path === '/api/orders/:orderId/timeline') return 'order:read';
   if (path === '/api/orders/changes') return 'order:read';
   if (path === '/api/orders/:orderId/furgonetka/regulations/accept') return 'tenant:secret:write';
   if (path.startsWith('/api/orders/:orderId/furgonetka')) return method === 'GET' ? 'order:read' : 'order:write';
@@ -651,7 +654,8 @@ const routeRows = (): PermissionRow[] =>
       }
       const capability = capabilityForRoute(route.method, route.path);
       const before = beforeForRoute(route.method, route.path);
-      const reachable = reachableForRoute(route.method, route.path);
+      const contactTimeline = route.path === '/api/marketing/contacts/:contactId/timeline';
+      const reachable = contactTimeline ? staff.filter((actor) => effectiveAfter([actor], 'order:read').length > 0) : reachableForRoute(route.method, route.path);
       return {
         subject: `${route.method} ${route.path}`,
         capability,
@@ -662,7 +666,7 @@ const routeRows = (): PermissionRow[] =>
             ? before
             : effectiveAfter(reachable, capability),
         derivable: capability !== null && route.path !== '/api/m2m/import/validate',
-        evidence: route.path === '/api/m2m/import/validate'
+        evidence: contactTimeline ? 'staff session + marketing:contact:read and order:read' : route.path === '/api/m2m/import/validate'
           ? 'Tenant API key + either import scope'
           : publicRouteManifestEntry(route) !== undefined
           ? 'public route manifest'
@@ -816,6 +820,10 @@ const capabilityFromBody = (
     if (capability === undefined) throw new Error(`${subject} has no authorization capability`);
     return { capability, keyModes };
   }
+  const buyerTimelineConjunction = subject === 'buyer-timeline.ts#getContactTimeline';
+  if (buyerTimelineConjunction && !sameCapabilities(capabilities, ['marketing:contact:read', 'order:read'])) {
+    throw new Error(`${subject} must authorize marketing:contact:read + order:read`);
+  }
   const directoryConjunction = (subject === 'marketing-lists.ts#previewMarketingList' && capabilities.join(',') === 'marketing:list:read,marketing:contact:read') || (subject === 'marketing-contact-audience.ts#previewMarketingContactAudience' && capabilities.join(',') === 'marketing:campaign:read,marketing:contact:read');
   const proposalFamilyChoice = ['change-proposals.ts#submitChangeProposal', 'change-proposal-groups.ts#submitGroupedChangeProposal'].includes(subject)
     && capabilities.length === 0 && callsFunction(body, PROPOSAL_FAMILY_GUARD);
@@ -828,7 +836,7 @@ const capabilityFromBody = (
     }
     return { capability: 'proposal:asset:upload' };
   }
-  if (capabilities.length !== 1 && !directoryConjunction) {
+  if (capabilities.length !== 1 && !buyerTimelineConjunction && !directoryConjunction) {
     throw new Error(
       `${subject} must declare exactly one authorization capability; found ${capabilities.join(', ') || 'none'}`,
     );
@@ -1092,13 +1100,15 @@ const useCaseRows = (): PermissionRow[] =>
             : before === importUsersApiKey
               ? importUsersApiKey
               : tenantActors;
+    const contactTimeline = file === 'buyer-timeline.ts' && name === 'getContactTimeline';
+    const actors = contactTimeline ? effectiveAfter(staff, 'order:read') : file === 'buyer-timeline.ts' ? staff : reachable;
     return {
       subject: `${file}#${name}`,
       capability,
       before,
-      after: effectiveAfter(reachable, capability),
+      after: effectiveAfter(actors, capability),
       derivable: true,
-      evidence: `${relative(appRoot, join(useCasesRoot, file))} authorization call`,
+      evidence: contactTimeline ? 'staff session + marketing:contact:read and order:read' : `${relative(appRoot, join(useCasesRoot, file))} authorization call`,
     };
   });
 

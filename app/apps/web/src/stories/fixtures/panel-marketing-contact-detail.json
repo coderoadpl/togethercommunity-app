@@ -122,7 +122,7 @@
         "reports": []
       }
     },
-    "listEmailSends:[{\"contactId\":\"contact-a3bf86238a1c\",\"recipient\":\"anna@example.org\"}]": {
+    "listEmailSends:[{\"contactId\":\"contact-a3bf86238a1c\"}]": {
       "ok": true,
       "value": {
         "nextCursor": null,

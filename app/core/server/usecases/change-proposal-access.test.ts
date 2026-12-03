@@ -370,7 +370,36 @@ describe('the owner view of a proposed access change', () => {
     expect((await labels())?.archivedCourses).toEqual(['course-advanced']);
   });
 
-  it('carries no access labels for any other operation', async () => {
+  it('reads the new product’s stored grants with the tenant-scoped owner lookup only', async () => {
+    const h = harness();
+    const accessItems = [
+      { level: 'modules', courseId: 'course-intro', moduleIds: ['module-basics'] },
+      { level: 'lessons', courseId: 'course-advanced', lessonIds: ['lesson-deep'] },
+    ];
+    const { id } = unwrap(await submitChangeProposal(keyCtx(), {
+      operation: 'product.create',
+      input: { title: 'Starter pack', slug: 'starter-pack', type: 'digital_download', priceCents: 0, currency: 'EUR', accessItems },
+    }, h.deps));
+    h.state.courses = h.state.courses.map((entry) => entry.id === 'course-intro' ? { ...entry, tenantId: NEIGHBOUR }
+      : entry.id === 'course-advanced' ? { ...entry, archivedAt: NOW } : entry);
+    const accessTitles = vi.spyOn(h.deps.changeProposalTargetLabels, 'accessTitles');
+
+    const view = unwrap(await getChangeProposal(ownerSession, { id }, h.deps));
+    expect(accessTitles).toHaveBeenCalledExactlyOnceWith(TENANT, {
+      courseIds: ['course-intro', 'course-advanced'], moduleIds: ['module-basics'], lessonIds: ['lesson-deep'],
+    });
+    expect(changeProposalOwnerDetailSchema.parse(view).accessLabels).toEqual({
+      courses: [{ id: 'course-intro', title: null }, { id: 'course-advanced', title: 'Advanced course' }],
+      modules: [{ id: 'module-basics', title: 'Basics' }], lessons: [{ id: 'lesson-deep', title: 'Going deeper' }],
+      archivedCourses: ['course-advanced'],
+    });
+    const receipt = unwrap(await getOwnChangeProposal(keyCtx(), { id }, h.deps));
+    expect(receipt).not.toHaveProperty('accessLabels');
+    expect(JSON.stringify(receipt)).not.toMatch(/Advanced course|Basics|Going deeper/u);
+    expect(accessTitles).toHaveBeenCalledTimes(1);
+  });
+
+  it('carries no access labels for a product update', async () => {
     const h = harness();
     const { id } = unwrap(await submitChangeProposal(keyCtx(), { operation: 'product.update', input: { id: 'product-guide', title: 'Pocket guide' } }, h.deps));
     expect(unwrap(await getChangeProposal(ownerSession, { id }, h.deps))).not.toHaveProperty('accessLabels');
@@ -398,6 +427,26 @@ describe('what a product grants in a group', () => {
 
     expect(await approveChangeProposalGroup(ownerSession, { id: groupId, itemIds: [created, access] }, h.deps)).toMatchObject({ ok: true, value: { status: 'applied' } });
     expect(h.state.products.find((candidate) => candidate.slug === 'starter-pack')?.accessItems).toEqual(ADVANCED);
+  });
+
+  it('keeps facts about a missing initial grant after a later valid list replaces it, and applies neither step', async () => {
+    const h = harness();
+    const groupId = unwrap(await createChangeProposalGroup(keyCtx(), { title: 'Launch' }, h.deps)).id;
+    const initial = [{ level: 'course', courseId: 'course-extra' }];
+    const created = unwrap(await submitGroupedChangeProposal(keyCtx(), {
+      groupId, operation: 'product.create',
+      input: { title: 'Starter pack', slug: 'starter-pack', type: 'digital_download', priceCents: 0, currency: 'EUR', accessItems: initial },
+    }, h.deps)).items.at(-1)?.id ?? '';
+    const later = unwrap(await submitGroupedChangeProposal(keyCtx(), {
+      groupId, operation: 'product.set-access', input: { id: changeProposalReference(created), accessItems: ADVANCED },
+    }, h.deps)).items.at(-1)?.id ?? '';
+    h.state.courses = h.state.courses.filter((entry) => entry.id !== 'course-extra');
+
+    const items = unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)).items;
+    expect(items[0]).toMatchObject({ id: created, accessLabels: { courses: [{ id: 'course-extra', title: null }] } });
+    expect(items[1]).toMatchObject({ id: later, accessLabels: { courses: expect.arrayContaining([{ id: 'course-advanced', title: 'Advanced course' }]) } });
+    expect(unwrap(await approveChangeProposalGroup(ownerSession, { id: groupId, itemIds: [created, later] }, h.deps)).status).toBe('failed');
+    expect(h.state.products.find((entry) => entry.slug === 'starter-pack')).toBeUndefined();
   });
 
   it('locks the courses of every item once, in id order, before any item locks a product', async () => {

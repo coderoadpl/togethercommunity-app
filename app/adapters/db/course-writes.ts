@@ -32,7 +32,7 @@ const lockModule = async (tx: Db, tenantId: string, moduleId: string): Promise<C
   return row === undefined ? null : parseModule(row);
 };
 
-const updateCourseFields = async (
+export const updateCourseFields = async (
   tx: Db,
   tenantId: string,
   courseId: string,

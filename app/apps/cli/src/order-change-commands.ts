@@ -5,7 +5,7 @@ import { apiFailureSource, type ApiClient } from '#core/client/index.js';
 import { HTTP_STATUS_BY_ERROR_CODE } from '#core/contract/index.js';
 import { err, feedCursorResetCursor, stripeModeSchema, validation, type AppError, type OrderChangeFeed, type Result } from '#core/domain/index.js';
 
-import { emit, orderStatusLabel } from './output.js';
+import { emit, orderStatusLabel, terminalSafeJson, terminalSafeText } from './output.js';
 
 type OrderChangeCliContext = { api: Pick<ApiClient, 'orderChanges'>; json: boolean };
 
@@ -28,6 +28,7 @@ const optionsSchema = z.object({
 
 const changeLine = ({ cursor, order }: OrderChangeFeed['changes'][number]): string =>
   [cursor, order.id, orderStatusLabel(order), order.fulfilmentStatus ?? '', order.clientReference == null ? '' : `ref ${order.clientReference}`]
+    .map(terminalSafeText)
     .join('\t')
     .trimEnd();
 
@@ -60,7 +61,7 @@ const report = <T>(ctx: OrderChangeCliContext, result: Result<T, AppError>, huma
   emit(result, ctx.json, human);
   const resetCursor = result.ok ? null : feedCursorResetCursor(result.error);
   if (resetCursor !== null && !ctx.json) {
-    console.error(`Resync from the order list, then continue with: orders changes --after '${resetCursor}'`);
+    console.error(`Resync from the order list, then continue with: orders changes --after '${terminalSafeText(resetCursor)}'`);
   }
 };
 
@@ -78,13 +79,13 @@ const follow = async (
       if (!isTransient(page.error)) { report(ctx, page, () => ''); return; }
       failures += 1;
       const delay = retryDelay(options.interval, failures);
-      console.error(`orders changes: ${page.error.message}; retrying in ${String(delay / 1000)} s`);
+      console.error(`orders changes: ${terminalSafeText(page.error.message)}; retrying in ${String(delay / 1000)} s`);
       await pause(delay, signal);
       continue;
     }
     failures = 0;
     if (page.value.changes.length > 0) {
-      console.log(ctx.json ? JSON.stringify({ ok: true, data: page.value }) : page.value.changes.map(changeLine).join('\n'));
+      console.log(ctx.json ? terminalSafeJson({ ok: true, data: page.value }, { compact: true }) : page.value.changes.map(changeLine).join('\n'));
     }
     const advanced = page.value.nextCursor !== null && page.value.nextCursor !== cursor;
     cursor = page.value.nextCursor ?? cursor;

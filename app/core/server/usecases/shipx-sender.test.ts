@@ -57,7 +57,9 @@ const OWNER = 'user-owner';
 const NOW = '2026-03-01T10:00:00.000Z';
 const KEY_ID = 'key-sender';
 const SENDER_SCOPES: ShopManagementScope[] = ['shop:integrations:write'];
-const MIXED_SCOPES: ShopManagementScope[] = ['shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write'];
+const MIXED_SCOPES: ShopManagementScope[] = [
+  'shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write', 'shop:courses:read', 'shop:courses:write',
+];
 
 const identity = (overrides: Partial<Identity> = {}): Identity => ({
   userId: OWNER, email: 'owner@example.test', name: 'Owner', emailVerified: true, tenantAccess: 'staff',
@@ -123,6 +125,10 @@ const harness = (keys: ShopManagementKey[] = [shopKey()]) => {
   state.products.push(product(), product({ id: 'product-neighbour', tenantId: NEIGHBOUR, slug: 'neighbour' }));
   state.settings.push({ tenantId: TENANT, settings: structuredClone(shopSettings) }, { tenantId: NEIGHBOUR, settings: structuredClone(shopSettings) });
   state.shipxSenders.push({ tenantId: TENANT, stored: structuredClone(current) }, { tenantId: NEIGHBOUR, stored: { ...current, city: 'Krakow' } });
+  state.courses.push({
+    id: 'course-intro', tenantId: TENANT, name: 'Intro course', description: '', imageUrl: null, moduleOrder: [], publiclyVisible: false,
+    archivedAt: null, legacyId: null, createdAt: NOW,
+  });
   const store = createChangeProposalStoreFake(keys);
   const transaction = createChangeProposalTransactionFake(state, store, refusingSecrets);
   const accounts = [{ userId: OWNER, email: 'owner@example.test', ownerOf: [TENANT] }];
@@ -150,7 +156,7 @@ const harness = (keys: ShopManagementKey[] = [shopKey()]) => {
   };
   const propose = (sender: unknown, ctx = keyCtx()) => submitChangeProposal(ctx, { operation: 'shipx.set-sender', input: { sender } }, deps);
   const group = async (ctx = keyCtx()) => unwrap(await createChangeProposalGroup(ctx, { title: 'Shipping setup' }, deps)).id;
-  const join = (groupId: string, operation: 'shipx.set-sender' | 'settings.update' | 'product.update', input: unknown, ctx = keyCtx(MIXED_SCOPES)) =>
+  const join = (groupId: string, operation: 'shipx.set-sender' | 'settings.update' | 'product.update' | 'course.create' | 'course.update', input: unknown, ctx = keyCtx(MIXED_SCOPES)) =>
     submitGroupedChangeProposal(ctx, { groupId, operation, input }, deps);
   const items = (groupId: string): ChangeProposal[] => store.proposals.filter((proposal) => proposal.groupId === groupId)
     .sort((left, right) => (left.groupPosition ?? 0) - (right.groupPosition ?? 0));
@@ -268,8 +274,18 @@ describe('the family check with independently attenuated capabilities at both su
     ['product.update', 'product:read'],
     ['settings.update', 'proposal:submit:settings'],
     ['settings.update', 'tenant:settings:read'],
+    ['course.create', 'proposal:submit:courses'],
+    ['course.create', 'course:catalog:read'],
+    ['course.update', 'proposal:submit:courses'],
+    ['course.update', 'course:catalog:read'],
   ] as const)('refuses %s without %s and with the other capability of its family', async (operation, missing) => {
-    const input = { 'shipx.set-sender': { sender: proposed }, 'product.update': { id: 'product-mug', title: 'Shipping mug' }, 'settings.update': { name: 'Other' } }[operation];
+    const input = {
+      'shipx.set-sender': { sender: proposed },
+      'product.update': { id: 'product-mug', title: 'Shipping mug' },
+      'settings.update': { name: 'Other' },
+      'course.create': { name: 'Field course' },
+      'course.update': { id: 'course-intro', name: 'Field course' },
+    }[operation];
     expect(full).toContain(missing);
     const h = harness();
     const ctx = without(missing);

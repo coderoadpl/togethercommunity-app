@@ -1869,6 +1869,11 @@ export const approveChangeProposalInvalidates = () => [
   { queryKey: salesLinkScopes.all() },
   { queryKey: tenantSettingsScopes.all() },
   shipxSettingsInvalidates(),
+  couponsInvalidates(),
+  { queryKey: coursesScopes.lists() },
+  modulesInvalidates(),
+  lessonsInvalidates(),
+  { queryKey: contentHistoryScopes.all() },
 ];
 
 export const setTenantSecretMutation = (api: ApiClient) =>

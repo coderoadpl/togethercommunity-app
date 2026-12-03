@@ -442,6 +442,7 @@ const deps = (input: {
       listCourses: async () => [], findCourse: async () => null, modulesOfCourses: async () => [], listModules: async () => [],
       listLessons: async () => [], findLesson: async () => null, existingCourseIds: async () => [], existingLessonIds: async () => [],
     },
+    shopCouponCatalog: { listCoupons: async () => [], findCoupon: async () => null },
     changeProposalOwnerNotifier: createUnreadNotificationsFake().changeProposalOwnerNotifier,
     importContent: {
       commit: async () => 'saved',
@@ -5246,6 +5247,52 @@ describe('lesson attachment download route', () => {
 
     expect(response.status).toBe(404);
     expect(await response.json()).toMatchObject({ ok: false, error: { code: 'not_found' } });
+  });
+});
+
+describe('attachments of a free preview lesson in a public course', () => {
+  const course: Course = {
+    id: 'course-open', tenantId: acme.id, name: 'Open course', description: '', imageUrl: null, salesUrl: null, moduleOrder: ['module-open'],
+    publiclyVisible: true, archivedAt: null, legacyId: null, createdAt: '1998-07-12T00:00:00.000Z',
+  };
+  const lesson: CourseLesson = {
+    id: 'lesson-open', tenantId: acme.id, name: 'Open lesson', isPreview: true, contents: [], legacyId: null, createdAt: '1998-07-12T00:00:00.000Z',
+  };
+  const placing: CourseModule = {
+    id: 'module-open', tenantId: acme.id, courseIds: [course.id], title: 'Open module', prefix: null, name: 'Open module', legacyId: null,
+    createdAt: '1998-07-12T00:00:00.000Z', chapters: [{ id: 'chapter-open', name: 'Chapter', contents: [{ id: 'entry-open', name: lesson.name, lessonId: lesson.id }] }],
+  };
+  const attachment: LessonAttachment = {
+    id: 'attachment-open', tenantId: acme.id, lessonId: lesson.id, fileName: 'worksheet.pdf', contentType: 'application/pdf', sizeBytes: 2048,
+    storageKey: 'lesson-attachments/worksheet.pdf', status: 'ready', createdAt: '1998-07-12T00:00:00.000Z',
+  };
+  const presignGet = vi.fn(() => ok('https://download.example.test/signed'));
+  const visitorApp = () => {
+    const base = deps();
+    return scopedApp('none', {
+      overrides: {
+        authPort: { ...base.authPort, getAuthenticatedUser: async () => null },
+        courses: { ...base.courses, list: async () => [course], findById: async (tenantId, id) => (tenantId === acme.id && id === course.id ? course : null) },
+        modules: { ...base.modules, list: async () => [placing] },
+        lessons: { ...base.lessons, findById: async (tenantId, id) => (tenantId === acme.id && id === lesson.id ? lesson : null) },
+        attachments: {
+          ...base.attachments,
+          findById: async (tenantId, id) => (tenantId === acme.id && id === attachment.id ? attachment : null),
+          listReadyByLesson: async () => [attachment],
+        },
+        storage: { ...base.storage, presignGet },
+      },
+    });
+  };
+  const headers = { host: 'acme.localhost:48730' };
+
+  it('refuses the attachment list and a download to an anonymous visitor, signing no object address', async () => {
+    const app = visitorApp();
+    const list = await app.request(API_PATHS.studentLessonAttachments.replace(':lessonId', lesson.id), { headers });
+    const download = await app.request(API_PATHS.studentLessonAttachmentDownload.replace(':lessonId', lesson.id).replace(':attachmentId', attachment.id), { headers });
+
+    expect({ list: list.status, download: download.status }).toEqual({ list: 401, download: 401 });
+    expect(presignGet).not.toHaveBeenCalled();
   });
 });
 

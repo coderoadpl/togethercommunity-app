@@ -307,7 +307,7 @@ describe('references and the group dry run over HTTP', () => {
     const created = await joined(group.id, SHOP_CATALOG_ROUTES.createProduct.path, { title: 'Grouped mug', type: 'physical', priceCents: 2500 });
     const reference = changeProposalReference(created.proposal.id);
     const publishAlone = await keyed(proposer.secret, 'POST', SHOP_CATALOG_ROUTES.publishProduct.path, { id: reference });
-    expect(publishAlone.status).toBe(404);
+    expect(publishAlone.status).toBe(400);
     const earlyPublish = await join(group.id, SHOP_CATALOG_ROUTES.publishProduct.path, { id: reference });
     expect(earlyPublish.status).toBe(400);
     await joined(group.id, SHOP_CATALOG_ROUTES.createProductPrice.path, { productId: reference, kind: 'one_time', amountCents: 2500 });

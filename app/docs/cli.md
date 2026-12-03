@@ -24,6 +24,40 @@ pnpm --silent run cli --tenant studio lesson list
 or `{ "ok": false, "error": ... }`. Errors use the shared taxonomy and exit-code
 mapping, including validation = 2, unauthorized = 3, forbidden = 4, not found = 5,
 conflict = 6, and internal = 10. Human output goes to stdout; errors go to stderr.
+One serializer writes the envelope, and also each page of `orders changes
+--follow --json`, there as one compact JSON document per line. The control
+characters U+0000–U+001F keep the escapes `JSON.stringify` gives them, a
+short form where JSON has one: a line feed is `\n`, a tab `\t` and the
+escape character `\u001b`. The terminal-safety ranges are those control
+characters, U+007F with the C1 controls U+0080–U+009F, U+061C, the direction
+marks U+200E and U+200F, U+2028–U+202E, U+2066–U+2069 and the tag
+characters U+E0000–U+E007F. The serializer writes as lowercase four-digit
+escapes every other character of these ranges, and every character the owner
+review labels at its
+position in the document (the list in
+[Lesson and module renames](change-proposals.md#lesson-and-module-renames)),
+such as U+00AD, U+200B or U+FEFF, a zero width joiner that does not join
+two pictographs, and the `[` that opens text written like a label. U+202E is
+written `\u202e`, the `[` of `[U+200B]` is written `\u005b`, and a character
+above U+FFFF is written as its two surrogate escapes, U+E0001 as
+`\udb40\udc01`. None of them reaches the terminal raw, and a JSON parser
+reads back the same values. Other text is written as it is: Polish letters,
+an emoji with a variation selector and a family emoji whose zero width
+joiners join pictographs.
+
+In text output, the stored values that the proposal, group and key commands
+print as stored (listed with the `proposals` commands below) show the same
+terminal-safety ranges and a backslash as escapes: `\u001b`, `\u202e`, `\\`,
+and `\u{e0041}` for a character above U+FFFF. Proposal text that the review
+shows, such as a proposed name or lesson content, labels the characters of
+the list linked above instead, as `[U+202E]` or `[U+E0041]`. The ShipX sender lines escape the
+same characters, a backslash as `\\` and every other one with its code point
+in braces, as `\u{1b}`. The change
+lines of `orders changes` and its retry and resync lines on stderr, and the
+warning, unmapped column and import status lines that `marketing contacts
+import` and `marketing suppressions import` write to stderr, use the
+same escapes as those stored values. Other text output, such as an
+error line, is written as received.
 
 ## Lesson previews
 
@@ -284,18 +318,53 @@ scopes is required unless `--purpose purchase-smoke` is set; that purpose takes
 neither `--scope` nor `--mode`. `--expires-at` is always required and must be at
 most 30 days ahead. `--mode propose` creates a key whose
 writes become [change proposals](change-proposals.md) instead of live changes;
-each catalogue or settings write scope of such a key needs its read scope
-(`shop:catalog:write` with `shop:catalog:read`, `shop:settings:write` with
-`shop:settings:read`), `shop:integrations:write` needs none and cannot be
-combined with `shop:integrations:read`, and `shop:fulfilment:write` is refused;
-`direct` is the default. With `shop:courses:read` among the scopes the command prints,
+each catalogue, settings or course write scope of such a key needs its read
+scope (`shop:catalog:write` with `shop:catalog:read`, `shop:settings:write` with
+`shop:settings:read`, `shop:courses:write` with `shop:courses:read`,
+`shop:coupons:write` with `shop:coupons:read` and `shop:catalog:read`),
+`shop:integrations:write` needs none and cannot be combined with
+`shop:integrations:read`, and `shop:fulfilment:write` is refused;
+`direct` is the default, and a direct-mode key cannot hold
+`shop:courses:write` or `shop:coupons:write`. With `shop:courses:read` among the scopes the command prints,
 after the secret, a note on what that scope shows: the names and structure of
 every course, module and lesson of the workspace, including unpublished,
 unattached and archived ones and those of paid courses, the block types of each
 lesson and its ready attachment count; names and titles are shown exactly as
 written, and the scope has no field for lesson content, course descriptions or
 addresses and none about members or buyers; the `--scope` help says the same.
-With `--json` that note goes to standard error and standard output keeps its
+With `shop:courses:write` among the scopes it prints, after that note, a second
+note on what such a key can propose: a key that also holds
+`shop:courses:read` proposes a new course by its name and a new name for an
+existing course of the workspace, archived ones included; a new course is
+created private, not archived, without modules or lessons and off the public
+course list, staff see it in the panel at once, and a signed-in member of the
+workspace who has its id can read its name; the key can also propose making a
+course public or private, a new sales address for a course or its removal, and
+archiving or restoring a course, new lessons by name and without content, and,
+in a group, new modules that place lessons proposed earlier in the group in a
+course proposed earlier in the group, new names for lessons and new titles or
+prefixes for modules, and the whole content of a lesson, which the key cannot
+read. The content submission receipt does not state whether the recorded
+change can be applied. Keys issued with the scope earlier can propose all of these too;
+nothing changes until the owner approves; the
+`--scope` help says the same. With `shop:coupons:read` among the scopes it
+prints a note that the key reads every coupon of the workspace, archived ones
+included, with its id, code, discount, products, subscription rule, validity
+window, limits, status and creation time, that anyone who learns an active code
+can enter it at checkout, and that the scope returns no partner labels,
+payment-provider identifiers, redemption records or counts and nothing about
+members or buyers; with `shop:coupons:write` a note that the key proposes new
+coupons, that a proposal is refused when a coupon of the workspace already uses
+its code, so the answer tells the key whether such a code exists, when a
+product it names does not exist or when the key already has 50 pending coupon
+proposals, that it also counts against the limits every proposal shares, the
+workspace limit of 1,000 pending proposals telling it only that the workspace
+queue is full, that a coupon proposal cannot be part of a group, that the key
+can also propose archiving an active coupon of the workspace by its id, which
+is refused when no coupon of the workspace has that id or the coupon is no
+longer active and counts toward the same 50 pending coupon proposals, and that
+nothing changes until the owner approves; the `--scope` help says the same.
+With `--json` these notes go to standard error and standard output keeps its
 one JSON envelope.
 `api-keys shop-management list` (the mode is its last column) and
 `api-keys shop-management revoke <id>` list and revoke them; `api-keys list`,
@@ -356,7 +425,8 @@ sender line after the sending methods, or `sender: (not set; InPost uses the
 organization data)`. In each of these lines a control character, a
 bidirectional formatting character, either Unicode line separator and a
 backslash in a sender value are printed as visible escapes (`\u{1b}`, `\\`);
-`--json` prints the values unchanged. `shop integrations shipx sender set
+`--json` keeps the values, with those characters written as JSON escapes.
+`shop integrations shipx sender set
 --json-file <path>` (or `-` for stdin) replaces the whole sender and `--clear`
 removes it. A direct-mode key saves the sender alone, live; a propose-mode key
 prints the proposal receipt and accepts `--group <id>`
@@ -365,7 +435,69 @@ and `proposals group show` print a sender proposal as its review: all eight
 sender fields, each with the value now and after approval and its state
 (unchanged, set, changed, removed, or replaced when the stored sender could not
 be read), in place of the sender fields of its raw effect
-([InPost sender review](change-proposals.md#inpost-sender-review)).
+([InPost sender review](change-proposals.md#inpost-sender-review)). They print
+a new course as `new course: "<name>"` and a new course name as
+`course name (now -> after approval): "<before>" -> "<after>"`, and, while the
+proposal is pending, a line that the course is private, not archived, without
+modules or lessons and off the public course list and who can see it, or a line
+about the public page of a course that is public and not archived, or, when the
+course's public flag or archive state differs from the one the rename recorded,
+a line that approving changes nothing, or, in `proposals group show`, when a
+later item of the group opens or closes the course's public page, a line that
+a later item of the group changes who can see the course, or, in `proposals
+show` of an item of a group, a line that who can see the course can depend on
+later items of its group, with the `proposals group show` command that prints
+them, as
+[Course review](change-proposals.md#course-review) describes, in place of the
+fields of its raw effect that the review accounts for. A new course name, the
+earlier and the new name of a course rename, and the module and lesson titles
+a sentence names show the characters that
+[Lesson and module renames](change-proposals.md#lesson-and-module-renames)
+lists as `[U+XXXX]` labels, then backslashes as escapes and a double quote as
+`\"`. They print a proposal that changes who
+can see a course as `course (now -> after approval):` with each changed entry,
+then, under `once you approve:` (`what the review stated:` once decided), one
+line per sentence of its review, in the English wording of the owner panel, and
+no kept entry as a change; in `proposals group show` each such item prints its
+own sentences ([Course reach](change-proposals.md#course-reach)).
+They print a new lesson or module as `lesson (now -> after approval):` or
+`module (now -> after approval):` with its name, title and prefix, then, under
+`once you approve:` (`what the review stated:` once decided), what is
+created, in the English wording of the owner panel: the lesson's name, that
+it has no content and is not a preview lesson and that this step places it in
+no module, and, where the whole group is printed, when a later item places
+it, that a later step places it in a module; for a module, its name, the
+course it is added to, each chapter with its lessons in order, and where it
+comes among the modules of the course (`It is the first module of the
+course.` or which module it comes after); both end with
+`No member's grants change; staff can open the new lessons.` Step numbers
+need the group's items, so only the outputs that print the whole group
+(`proposals group show`, `proposals group approve` and `proposals group
+reject`) print them (`the course created in step <n>`, each lesson as
+`"<name>" (step <n>)`, `It comes after the module that step <n> adds.`);
+there a module is printed this way only when its course and its lessons are
+created by earlier items of the group, each lesson under the name the module
+stores, and its stored module order before it is, in order, the modules that
+earlier items add to that course; otherwise it is printed as an item that
+cannot be read. `proposals show` of a single item prints `the course this
+group creates`, each lesson by its name alone and that it comes after the
+module, or the modules, that earlier steps of this group add, without their
+numbers, and,
+for a pending item of a group, a line that points to `proposals group show`.
+An item whose stored change cannot be read as a new lesson or module prints
+`this item could not be read as a new lesson or module; its stored changes
+follow as they are`, the same pointer for a pending item of a group shown on
+its own, and then each stored field on its own line, its name and its JSON
+values escaped; a single item puts `effect:` above the fields when there is
+at least one, and the whole-group outputs list them under the item without
+that heading. Group titles are printed with the
+terminal-safe escapes of stored names (control and bidirectional characters
+and the backslash); a quoted name additionally escapes a double quote. Where
+the whole group is printed, a pending new course whose modules a later item
+adds prints that it is private, not archived and not on the public course list
+and that a later item adds modules to it, in place of the line that it has no
+modules or lessons
+([Lessons and modules](change-proposals.md#lessons-and-modules)).
 With a key holding `shop:courses:read`, in either mode,
 `shop courses list [--cursor <cursor>] [--limit <n>]`, `shop courses show <id>`,
 `shop modules list [--cursor <cursor>] [--limit <n>]`,
@@ -379,14 +511,243 @@ count. In text output a list prints `next: --cursor <cursor>` when another page
 follows, and stored names and ids are printed with control, direction and line
 separator characters shown as escapes; with `--json` each prints one envelope
 whose field values, `nextCursor` included, are those of the answer, unchanged.
+With a key holding `shop:coupons:read`, in either mode,
+`shop coupons list [--status active|archived] [--cursor <cursor>] [--limit <n>]`
+and `shop coupons show <id>` read the coupons of the workspace in creation
+order. In text output `list` prints one line per coupon with its code, status
+in brackets, discount (a percent, or an amount in minor units of its
+currency), purchase kinds with the subscription rule, and id; `show` prints
+one line per field: code with id, status, discount, products, applies to,
+starts, ends, total limit, per-buyer limit and creation time. With `--json`
+each prints one envelope whose field values are those of the answer,
+unchanged. A cursor continues only the list with the same `--status`, and the
+ids `.` and `..` are refused before any request. With a propose-mode key
+holding `shop:coupons:write`, `shop coupons create --code <code> --kind
+percent|amount --value <integer> [--currency <code>] (--all-products |
+--products <ids...>) --applies-to one_time|recurring|both
+[--recurring-duration first_invoice|forever] [--starts-at <iso>] [--ends-at
+<iso>] [--max-redemptions <n>] [--max-per-member <n>]` checks the input with
+the server's coupon rule and proposes the coupon; exactly one of
+`--all-products` and `--products` is required, `--products` does not accept
+a value starting with `-`, `--value` is the percent, or
+the amount in minor units, `--applies-to` has no default, a coupon proposal
+takes no `--group`, and the command prints the receipt.
+`shop coupons archive <id>` proposes archiving an active coupon of the
+workspace ([Coupon archive](change-proposals.md#coupon-archive)); it refuses
+the ids `.` and `..`, an id with a NUL character or more than 200 characters,
+a `$proposal:` reference and a `--group` before any request, and prints the
+receipt. For such a proposal the owner's `proposals list` names the target as
+`coupon:<id>`, and `proposals show` names it as `coupon "<code>", id <id>`
+and prints the sentences of its review under `once you approve:` (`what the
+review stated:` once decided).
+With a propose-mode key holding `shop:courses:write`,
+`shop courses create --name <name>` proposes a new course and
+`shop courses rename <id> --name <name>` proposes a new name for a course of the
+workspace; both check the name with the server's name rule and the id with
+the id rule of the course reads before sending anything, print the proposal
+receipt, accept `--group <id>`, and in a
+group the course of `rename` may be a `'$proposal:<id>'` of an earlier
+`shop courses create` item ([Course write routes](shop-management-keys.md#course-write-routes)).
+`shop courses update <id> [--name <name>] [--public | --private] [--sales-url <url> | --clear-sales-url]`
+proposes making a course public or private, a new sales address or its
+removal, with or without a new name, and `shop courses archive <id>` and
+`shop courses restore <id>` propose archiving and restoring it; before sending
+anything they refuse both flags of a pair, an update that names nothing, a name
+or a sales address that breaks the rule of the update body, and an id that
+breaks the id rule of the course reads. The server checks that the course
+exists and the reference rules: only `update` takes a `'$proposal:<id>'` of an
+earlier `shop courses create` item of its group. It also refuses an update
+that makes a course that is not archived public, or a restore of a public
+course, while the course holds a stored sales address that fails the rule for a
+proposed one, unless the update itself passes `--sales-url` with a valid
+address or `--clear-sales-url`. They print the receipt and
+accept `--group <id>` ([Course reach](change-proposals.md#course-reach)).
+`shop lessons create --name <name>` proposes a new lesson, created without
+content, not a preview and placed in no module. `shop modules create --course
+'$proposal:<id>' --title <title> [--prefix <prefix>] --chapters-file <path>`
+proposes, only with `--group <id>`, a new module in the course an earlier
+`shop courses create` item of the group creates; the chapters file is a JSON
+array of `{ "name": "…", "lessons": ["$proposal:<id>", …] }` in order, each
+lesson an earlier `shop lessons create` item of the group, or `-` for standard
+input. At most 1 MiB is accepted, a named path is checked to be a regular
+file before it is opened, and the content must be strict UTF-8 and valid
+JSON: a path that is not a regular file when it is checked, a file that
+cannot be read, a larger payload, invalid UTF-8 and invalid
+JSON are each refused before any request with a fixed message that names the
+path (or standard input) and quotes none of its content, and an array that
+does not match the module input is refused with validation details, which can
+name a key of the file. Without `--group` it is refused before any
+request; the server makes the module, chapter and entry ids and adds the
+module after the modules earlier items of the group add. Both print the
+receipt; in text output a grouped lesson's receipt adds the `$proposal:` form
+a later module of the group uses for it, which the `--json` receipt does not
+carry, and a standalone lesson's and a module's receipt add none, as no item
+can refer to a proposed module
+([Lessons and modules](change-proposals.md#lessons-and-modules)).
+`shop lessons rename <id> --name <name>` proposes a new name for a lesson,
+and `shop modules rename <id> [--title <title>] [--prefix <prefix> | --no-prefix]`
+a new title, a new prefix or, with `--no-prefix`, the removal of the prefix of
+a module; both take the id of a live lesson or module, print the receipt and
+accept `--group <id>`. Before sending anything they refuse a name, title or
+prefix that breaks the rule of the rename body, an id that breaks the id rule
+of the course reads or that is `.` or `..`, a module rename that names
+nothing, and `--prefix` together with `--no-prefix` ("Pass either --prefix
+<prefix> or --no-prefix, not both"). The server refuses a `'$proposal:<id>'`
+id, an id that names no lesson or module of the workspace, a rename that
+would change nothing, and a rename whose stored effect is over the size cap;
+that effect records the earlier and the new values and, for a module, also the
+title or prefix the rename keeps. The receipt carries the key's own input,
+the status, a generic failure code and the note the owner writes when
+rejecting it; from these outcomes the key learns that an id exists in its
+workspace, whether a proposed value equals the stored one and that the stored
+effect of the rename is over the size cap. A key that also proposes product
+changes can learn from the refusal of a group that a product access list
+names the lesson or module, one recorded in an earlier product item of that
+group or one the refused product item would set, replace or delete, while its
+`shop:catalog:read` scope already returns each product's current access list
+([Lesson and module renames](change-proposals.md#lesson-and-module-renames)).
+The owner's `proposals show` and group outputs state a rename in English,
+with the characters that section lists shown as `[U+XXXX]` labels in the
+earlier and the proposed value.
+`shop lessons set-content <id> --file <path>` proposes the whole content of a
+live lesson; it takes `--group <id>` and prints the receipt. Its help says
+that the lesson id of a grouped content change is the id of a live lesson,
+never a reference to what an earlier item of the group creates. The file holds
+the JSON array of the new entries in order: new `html`, `link` and `embed`
+blocks and `{"kept": <position>}` entries that keep a block of the current
+content, counted from 0, unchanged; a block the file leaves out is removed,
+and a new video or PDF block is added in the panel. `--file -` reads standard
+input. The command reads at most 1 MiB and refuses, before any request, a
+path that is not a regular file, a payload larger than 1 MiB, one that is
+not valid UTF-8 or not valid JSON, each with a message that names the path or
+`stdin`, and entries that break the entry rules ("Invalid lesson content");
+the server accepts a request body of at most 100 KiB and applies the
+content rules of
+[Lesson content](change-proposals.md#lesson-content). When the server
+refuses an HTML element or attribute (`html_element_not_allowed` or
+`html_attribute_not_allowed`), the error line ends with the refused name, as
+`(<span>)` or `(attribute target on <a>)`, cut at 64 code points and written
+through its terminal-safe text; no other error adds it. The receipt carries
+the key's own input with its kept positions, never the blocks they name; a
+proposal equal to the current content is accepted and its approval leaves
+the lesson as it is. Refusals tell the key that the id exists in its workspace
+and that a kept position is past the block count the lesson list already shows.
+The receipt does not state whether the recorded change can be applied. The owner's `proposals
+show` and group outputs print a content change as `once you approve:` or
+`what the review stated:`, its sentences, then each block numbered from 1
+(`1. New: text (HTML)` with its text view, its source lines after `|` and the
+addresses its links lead to, or `2. Kept: block 3 of the current content
+(link): "<address>"`), and last the blocks of the current content it removes.
+The server computes the text view of each new HTML block and sends it in
+`lessonHtmlTexts`; the CLI does not compute it and prints what it receives,
+after comparing its numbered addresses, in order, with the values the literal
+pattern `<a href="...">` captures in the source, with `&quot;`, `&amp;` and
+`&nbsp;` decoded. The views of one answer share a budget, counted in order:
+512 KiB per proposal; per group, 1 MiB or the room the group's items leave
+under 4 MiB when that is less, so a group whose items alone take 4 MiB gets
+none, a group answer the views would take above 4 MiB shows every view as not
+available, and an item can show a different number of views, more or fewer,
+in its group than in its own detail. A block past the budget prints as not
+available. The text view starts with `Text of this block without its
+markup. What is saved is the source below.` and prints the text of the block
+without its tags, each line after `:` and through the same labels and
+terminal-safe escapes as the source lines: a line per paragraph, heading,
+list item, preformatted line and line break, `- ` or `1. ` before a list item
+with two spaces per nested level, `> ` before a quoted line, `[horizontal
+line]` for an `hr`, and `[n]` after the text of a link, where `n` numbers its
+address in `addresses its links lead to:`, which then lists each address
+after its `[n]`. The source lines that follow are what is saved. A block whose
+answer carries no available view, or a view whose addresses differ from
+those decoded values, prints `The text view is not available for this
+block. Read the source below.` instead, and those decoded values without
+numbers; for a source stored by an older release that list can miss a link
+written another way and can hold text that is not a link, so the source
+lines are what counts;
+`--json` prints the answer as received, `lessonHtmlTexts` included. The rules are in
+[Text view of a new HTML block](change-proposals.md#text-view-of-a-new-html-block).
+`shop lessons set-duration <id> --minutes <minutes>` proposes the duration of
+a live lesson in whole minutes, from 1 to 1,440, and `--none` instead of
+`--minutes` its removal; `shop lessons set-preview <id> --preview on|off`
+proposes whether the lesson is a free preview lesson. Both take `--group <id>`
+and print the receipt. Before sending anything they refuse an id that breaks
+the id rule of the course reads or that is `.` or `..`, a duration that is not
+a whole number from 1 to 1,440 ("Invalid lesson duration"), both `--minutes`
+and `--none` or neither ("Pass either --minutes <minutes> or --none"), and a
+`--preview` value other than `on` or `off`. The server refuses a
+`'$proposal:<id>'` id, an id that names no lesson of the workspace, a change
+that would change nothing, and turning the flag on when no publicly visible
+course contains the lesson ("Preview requires a publicly visible course")
+([Lesson duration and preview flag](change-proposals.md#lesson-duration-and-preview-flag)).
+The receipt carries the key's own input, the status, a generic failure code
+and the note the owner writes when rejecting it. The owner's `proposals show`
+and group outputs print either change as `once you approve:` or `what the
+review stated:` and its sentences: the duration before and after in minutes,
+or the free preview lesson turned on or off, who reads the result (course
+outlines for members and staff and the outline of a public course that is
+not archived, which a browser that already loaded it can keep showing with
+the earlier duration unless the lesson is a free preview lesson; for a
+preview turned on, its content, video and editions marked for readers open
+to anyone on the internet while a public course that is not archived contains
+the lesson, without the list of its attachments or links to download them,
+though a download link already handed out works for anyone holding it until
+it expires; for a preview turned off, that a signed link handed out before
+can keep working until it expires and that a media address that is public on
+its own, such as an external video or document, is not revoked and stays
+usable by anyone who kept it), the
+public courses that are not archived and contain the lesson (or, when there
+is none, the archived public ones) by their titles, and when approving
+applies nothing; a change whose review this version cannot read prints `this
+item could not be read as a lesson duration or free preview lesson change;
+its stored changes follow as they are` and its stored fields.
+`shop courses describe <id> --description-file <path>` proposes a new
+description for a live course of the workspace, archived ones included, and
+`--clear` instead of `--description-file` its removal; it takes `--group <id>`,
+whose help says that the course id names a live course, never a reference to
+what an earlier item of the group creates, and prints the receipt. The file is read as written, without trimming, `-`
+reads standard input, and the description is sent alone, never beside a new
+name, visibility or sales address. The command reads at most 1 MiB and
+refuses, before any request, a path that is not a regular file, a larger
+payload and one that is not valid UTF-8, each with a message that names the
+path or `stdin` and quotes none of the content, both `--description-file` and
+`--clear` or neither ("Pass exactly one of --description-file and --clear"),
+an id that breaks the id rule of the course reads, and a text longer than
+5,000 characters or holding a tab, a carriage return or another character the
+review would show as a label ("Invalid course description"). The server
+refuses a `'$proposal:<id>'` id, an id that names no course of the workspace,
+a description equal to the stored one, and, in a group, a second description
+item for the same course and a description item beside a visibility, sales
+address, archive or restore item of the same course
+([Course description](change-proposals.md#course-description)). The receipt
+carries the key's own input, the status, a generic failure code and the note
+the owner writes when rejecting it; the key cannot read course descriptions,
+and the refusal of a description equal to the stored one tells it that the
+stored description is the one it proposed. The owner's `proposals show` and
+group outputs name the course and its id, `course "<name>", id <id>`, and print the change as `once you approve:` or `what the review
+stated:`, its sentences (the new text or the removal, who reads it from the
+visibility and archive state recorded at submission, that nothing is applied
+when the description, the visibility or the archive state differs at
+approval, and that no member's grants change), then `description at submission:` and
+`description after approval:` (`description proposed:` once decided), each
+line after `|` through its terminal-safe text, or `(empty)`; a change whose
+review this version cannot read prints `this item could not be read as a
+course description change; its stored changes follow as they are` and its
+stored fields, the stored texts with hidden characters as visible labels, and
+`proposals list` marks it `(cannot be read by this version)`.
 `proposals list [--status <status>] [--group <id>] [--cursor <id>] [--limit <n>]`,
 `proposals show <id>`, `proposals approve <id>` and
 `proposals reject <id> [--note <text>]` let the owner,
 in their own session, read every change proposal of the workspace with its
-before/after effect, approve it or reject it. `proposals show` and
+review or its before/after effect, approve it or reject it; `--json` prints the
+full stored effect. `proposals show` and
 `proposals group show` print, under `names:`, the title of every course, module
-and lesson of a `product.set-access` proposal, or `no longer exists` for an id
-that no longer names one. `proposals show` also lists the
+and lesson of a `product.set-access` proposal and `no longer exists` for an id
+that names nothing; `proposals group show` prints the last name the group gives
+a course that a `course.create` item earlier in the shown group creates,
+followed by `(created by an earlier item of this group)`, and the last name the
+group gives a live course it renames, followed by `(renamed in this group)`,
+also under `names:` for a `product.create` item that grants such a course; any
+other `$proposal:` course id of a grouped proposal reads `a reference to an
+item of its group`. `proposals show` also lists the
 staged file a download file proposal attaches, where a copy comes from and,
 while the proposal is pending, whether it still holds the file and the command
 that downloads it: `proposals file <id> <file id> --out <path> [--force]` asks the
@@ -419,12 +780,15 @@ with its error code and message) apply nothing and exit `6`, the conflict exit
 code, as does approving a proposal that is no longer pending.
 Proposals that depend on each other go into a
 [group](change-proposals.md#groups) the owner decides as one unit. The key runs
-`shop proposals group create --title <title>`, then any proposing command with
-`--group <id>`, and reads or withdraws the group with
+`shop proposals group create --title <title>`, then any proposing command
+except `shop coupons create` and `shop coupons archive` with `--group <id>`, and reads or withdraws the group with
 `shop proposals group show|withdraw <id>`. An id argument or JSON field of a
 later item names what an earlier item of the same group creates as
-`$proposal:<proposal id>` (the receipt prints that form only for an item that
-creates something: a product, a price or a sales link), quoted so the shell
+`$proposal:<proposal id>` (the text receipt of a grouped item, and the item
+lines of `shop proposals group show`, print that form only for an item that
+creates something a later item can name: a product, a price, a sales link, a
+course or a lesson, never a module; the `--json` receipt does not carry it),
+quoted so the shell
 leaves the `$` alone, for
 example `shop prices add --product '$proposal:<id>' --kind one_time --price 49 --group <group id>`.
 The owner runs `proposals group show <id>` (the items in order with their
@@ -451,16 +815,34 @@ group ends `stale` or `failed`, as for a single approval, with
 `proposals group reject <id> [--note <text>]`; `proposals list --group <id>`
 lists one group and `proposals list` shows the group and position of each
 grouped item. A grouped item cannot be approved, rejected or withdrawn alone.
-`proposals list`, `proposals show` and `proposals group show` mark a proposal
-this version cannot apply after its operation: `(unknown to this version,
-cannot be applied)` when the operation is one it does not know, and
-`(cannot be applied by this version)` when the operation is stored with a
-target kind other than the one it changes. In their text output, and in the
+`proposals list`, `proposals show` and `proposals group show` choose the
+marker after a proposal's operation in this order. An operation this version
+does not know gets `(unknown to this version, cannot be applied)`. A known
+operation stored with a target kind other than the one it changes, such as a
+`lesson.update-content` stored for a module, gets `(cannot be applied by this
+version)`. Approving either changes nothing and ends the proposal `stale`
+with the reason (`stale: This release does not know the operation …` or
+`stale: This release applies the operation … only to a lesson target …`),
+and `proposals group approve` sends nothing for a group that holds one.
+Only then, and only in `proposals list`, a `lesson.update-content`,
+`lesson.set-duration` or `lesson.set-preview` proposal whose review this
+version cannot read gets `(cannot be read by this version)`: when its target
+id differs from its input id, approving it ends `stale` and leaves the lesson
+as it is; when its stored effect has another shape, approving it applies the
+change only if this version computes exactly the stored effect from the
+current lesson, and otherwise ends `stale`. No other operation, a course
+rename included, gets that third marker. In their text output, and in the
 scopes of `api-keys shop-management list`, a stored operation, target kind,
-target id, event note, decision note or key scope shows any control, direction
-or line separator character and any backslash as an escape (`\u001b`, `\\`);
+target id, event note, decision note or key scope shows any character of the
+terminal-safety ranges above and any backslash as an escape (`\u001b`, `\\`,
+`\u{e0041}`);
 so do the stored operation, target kind and target id in the key's proposal
-lists, receipts and group receipts. `--json` prints the stored values.
+lists, receipts and group receipts. The target id of a lesson or module
+rename in the owner's `proposals list` and target line and on every `applied:`
+line, and the target kind on the owner's target line, first show the
+characters that
+[Lesson and module renames](change-proposals.md#lesson-and-module-renames)
+lists as `[U+XXXX]` labels. `--json` prints the stored values.
 
 Supply the secret through an environment variable, using the same
 `--api-key-env <name>` mechanism as marketing commands. Reports default to

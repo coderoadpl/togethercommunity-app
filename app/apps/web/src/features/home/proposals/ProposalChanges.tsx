@@ -5,6 +5,7 @@ import {
   changeProposalAccessChange,
   changeProposalChangesCourseStructure,
   changeProposalGroupCourseNameDrift,
+  changeProposalGroupStepAccess,
   changeProposalSetsCourseDescription,
   changeProposalSetsLessonFlag,
   changeProposalCreatedProductAccess,
@@ -475,13 +476,17 @@ export const ProposalFieldRows = ({
   labelComponent?: HeadingLevel;
   pendingProposalId?: string | null;
   followUp?: CourseGroupFollowUp;
-  group?: CourseStructureGroup | undefined;
+  group?: (Omit<CourseStructureGroup, 'items'> & {
+    items: readonly (CourseStructureGroup['items'][number] & Partial<Pick<ChangeProposalOwnerView, 'target'>>)[];
+  }) | undefined;
   liveNameChangedTo?: string | null | undefined;
 }) => {
   const t = useTranslations().changeProposals;
   const { language } = useLanguage();
   const files = proposalFileChanges(proposal);
   const access = proposal.operation === undefined ? null : changeProposalAccessChange({ operation: proposal.operation, effect: proposal.effect });
+  const earlier = group?.items.slice(0, group.index).flatMap(({ operation, target }) => target === undefined ? [] : [{ operation, target }]) ?? [];
+  const { labels: accessLabels, archivedCourses } = changeProposalGroupStepAccess(proposal.accessLabels, pendingProposalId === null ? [] : earlier);
   const sender = senderReviewOf(proposal);
   const course = courseSummaryOf(proposal, liveNameChangedTo);
   const renameState = pendingProposalId === null
@@ -570,11 +575,11 @@ export const ProposalFieldRows = ({
       ...(grants === null ? [] : [{
         field: 'accessItems',
         label: fieldLabel(t, 'accessItems', targetKind),
-        value: <AccessList items={grants} labels={proposal.accessLabels} references={references} />,
+        value: <AccessList items={grants} labels={accessLabels} references={references} />,
       }]),
     ];
     if (course?.operation !== 'course.create') {
-      const refused = pendingProposalId !== null && grants !== null && accessFacts({ before: [], after: grants }, proposal.accessLabels).refused;
+      const refused = pendingProposalId !== null && grants !== null && accessFacts({ before: [], after: grants }, accessLabels, archivedCourses).refused;
       return <><NewRecord entries={entries} state={refused ? 'proposed' : 'pending'} />{refused ? <AccessRefusedNotice /> : null}</>;
     }
     return (
@@ -592,7 +597,8 @@ export const ProposalFieldRows = ({
       {access === null ? null : (
         <AccessChangeRow
           change={access}
-          labels={proposal.accessLabels}
+          labels={accessLabels}
+          archivedCourses={archivedCourses}
           references={references}
           label={fieldLabel(t, 'accessItems', targetKind)}
           labelComponent={labelComponent}

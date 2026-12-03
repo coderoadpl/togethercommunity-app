@@ -912,10 +912,9 @@ plain text of at most 5,000 characters, stored as sent; line feeds are kept,
 and a tab, a carriage return and every other character the owner's review
 would show as a visible label are refused with `400`. A description beside
 `name`, `publiclyVisible` or `salesUrl` answers `400` "Send the description as
-its own item", a `$proposal:` reference answers `400`, and a description equal
-to the stored one answers `400` as a change of nothing. The key cannot read
-course descriptions; that refusal tells it whether the stored description is
-the one it proposed. A group holds at most one description item per course
+its own item", and a `$proposal:` reference answers `400`. The key cannot
+read course descriptions, and the submission receipt does not state whether
+the description would change. A group holds at most one description item per course
 and none beside a visibility, sales address, archive or restore item of the
 same course (`409` otherwise). The approval ends `stale` when the
 description, the public flag or the archive state of the course differs from
@@ -1110,11 +1109,9 @@ the same lesson may share it. The receipt carries the key's own input with its k
 never the blocks they name, the status, a generic failure code and the note
 the owner writes when rejecting it. From the outcomes the key learns that the
 lesson id exists, that a kept position is past the block count the lesson
-list already shows, and whether the current content is larger than 512 KiB
-(`400` with `details.changeProposalRefusal: 'lesson_content_too_large'`); no
-key route returns lesson content. No receipt field and no refusal of its own
-says whether the proposed content equals the current content; the timing of
-an answer is not made uniform. A proposal equal to the current content is
+list already shows. No key route returns lesson content, and the submission
+receipt does not state whether the recorded change can be applied. The timing
+of an answer is not made uniform. A proposal equal to the current content is
 accepted and its approval leaves the lesson, its entity versions and the
 workspace's content version as they are. Approval writes only the content
 and records one entity version as the live editor does, unless the latest
@@ -1165,8 +1162,8 @@ content, and, in a group, new modules that place lessons proposed earlier in
 the group in a course proposed earlier in the group, new names for lessons
 and new titles or prefixes for modules, what the receipt of such a rename
 carries and what its outcomes tell the key, the whole content of a lesson,
-that the key cannot read lesson content and that its refusals tell whether
-the current content is larger than 512 KiB, a lesson's duration up to 1,440
+that the key cannot read lesson content and that the receipt does not state
+whether the recorded content change can be applied, a lesson's duration up to 1,440
 minutes or its removal and whether a lesson is a free preview lesson, and
 that a preview proposal is refused when no publicly visible course contains
 the lesson, that keys issued with

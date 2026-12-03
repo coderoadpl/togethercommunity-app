@@ -220,6 +220,8 @@ export const courseReachMessage = (t: Translations, sentence: CourseSentence): C
       return plain(t.courseDescriptionSet);
     case 'description-cleared':
       return plain(t.courseDescriptionCleared);
+    case 'description-unchanged':
+      return plain(t.courseDescriptionUnchanged);
     case 'description-readers-public':
       return plain(t.courseDescriptionReadersPublic);
     case 'description-readers-private':

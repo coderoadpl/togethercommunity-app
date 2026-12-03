@@ -9,7 +9,7 @@ import { pl } from '../../../i18n/pl.js';
 import { formatPrice } from '../../../lib/format.js';
 import { groupReferences } from './proposal-display.js';
 import { ApprovalFilesNote, ApprovalImagesNote, ApprovalSummary, GroupAccessSentences, GroupFileSentences, type ApprovalFacts } from './ProposalApproval.js';
-import { GroupCourseSentences } from './ProposalChanges.js';
+import { GroupCourseSentences, ProposalFieldRows } from './ProposalChanges.js';
 import { AccessChangeRow } from './ProposedAccess.js';
 
 const t = en.changeProposals;
@@ -1094,6 +1094,37 @@ describe('the approval confirmation of a course proposal', () => {
       target: 'Field pack', access: t.accessWholeCourse({ course: t.accessCreatedCourse({ name: 'Field course', position: 1 }) }),
     }));
     expect(text).not.toContain('Field pack');
+  });
+
+  it.each([
+    ['course.archive', true, true],
+    ['course.archive', false, false],
+    ['course.restore', true, false],
+    ['course.restore', false, true],
+  ] as const)('shows the same grants in the group card and dialog around %s (course first: %s)', (operation, courseFirst, archived) => {
+    const course = { ...samples[operation], id: 'item-course-state' };
+    const grants = [{ level: 'course' as const, courseId: 'course-intro' }];
+    const labels = { ...LABELS, archivedCourses: operation === 'course.restore' ? ['course-intro'] : [] };
+    const created = {
+      ...grantingProduct,
+      effect: { ...grantingProduct.effect, accessItems: { before: null, after: grants } },
+      accessLabels: labels,
+    };
+    const updated = accessChange(grants, labels);
+    for (const [grant, refusal] of [
+      [created, t.approveGroupProductCreateAccessRefused({ target: 'Field pack' })],
+      [updated, t.approveGroupProductSetAccessRefused({ target: 'Mug' })],
+    ] as const) {
+      const items = (courseFirst ? [course, grant] : [grant, course]).map((item, index) => ({ ...item, groupPosition: index + 1 }));
+      const references = groupReferences(items);
+      const approval = dialogText(<GroupAccessSentences items={items} references={references} />);
+      expect(approval.includes(refusal)).toBe(archived);
+      expect(approval.includes('(archived)')).toBe(archived);
+      const card = render(<ProposalFieldRows proposal={grant} references={references} pendingProposalId={grant.id} group={{ items, index: courseFirst ? 1 : 0 }} />);
+      expect(card.queryByTestId('proposal-access-refused') !== null).toBe(archived);
+      expect(card.container.textContent?.includes('(archived)')).toBe(archived);
+      card.unmount();
+    }
   });
 
   it.each(['course.archive', 'course.restore'] as const)('checks a new product grant after %s', (operation) => {

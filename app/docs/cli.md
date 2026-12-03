@@ -344,8 +344,8 @@ archiving or restoring a course, new lessons by name and without content, and,
 in a group, new modules that place lessons proposed earlier in the group in a
 course proposed earlier in the group, new names for lessons and new titles or
 prefixes for modules, and the whole content of a lesson, which the key cannot
-read, with refusals that tell whether the current content is larger than
-512 KiB, and keys issued with the scope earlier can propose all of these too;
+read. The content submission receipt does not state whether the recorded
+change can be applied. Keys issued with the scope earlier can propose all of these too;
 nothing changes until the owner approves; the
 `--scope` help says the same. With `shop:coupons:read` among the scopes it
 prints a note that the key reads every coupon of the workspace, archived ones
@@ -630,9 +630,9 @@ refuses an HTML element or attribute (`html_element_not_allowed` or
 through its terminal-safe text; no other error adds it. The receipt carries
 the key's own input with its kept positions, never the blocks they name; a
 proposal equal to the current content is accepted and its approval leaves
-the lesson as it is; the refusals tell the key that the id exists in its workspace, that
-a kept position is past the block count the lesson list already shows, and
-whether the current content is larger than 512 KiB. The owner's `proposals
+the lesson as it is. Refusals tell the key that the id exists in its workspace
+and that a kept position is past the block count the lesson list already shows.
+The receipt does not state whether the recorded change can be applied. The owner's `proposals
 show` and group outputs print a content change as `once you approve:` or
 `what the review stated:`, its sentences, then each block numbered from 1
 (`1. New: text (HTML)` with its text view, its source lines after `|` and the

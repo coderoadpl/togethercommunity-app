@@ -511,7 +511,7 @@ describe('permission inventory', () => {
     expect(content?.modes?.direct).toEqual(routes.get('POST /api/m2m/shop/lessons/:id')?.modes?.direct);
     expect(content?.modes?.propose).toMatchObject({
       capabilities: ['proposal:submit:courses', 'course:catalog:read'],
-      effect: 'stores a lesson.update-content proposal, which only an owner approval applies; a content rule refusal names only the block number and the rule it breaks, and an HTML element or attribute refusal also carries the refused name cut at 64 code points, a size, entry count or group refusal names no block number and no rule, a lesson whose current content exceeds 512 KiB is refused with lesson_content_too_large and tells the key nothing more of that content, and a missing lesson and a lesson of another workspace get the same 404',
+      effect: 'stores a lesson.update-content proposal, which only an owner approval applies; a content rule refusal names only the block number and the rule it breaks, and an HTML element or attribute refusal also carries the refused name cut at 64 code points, a size, entry count or group refusal names no block number and no rule, the submission receipt does not state whether the recorded content change can be applied, and a missing lesson and a lesson of another workspace get the same 404',
     });
     for (const [route, operation] of [['POST /api/m2m/shop/lessons/:id/duration', 'lesson.set-duration'], ['POST /api/m2m/shop/lessons/:id/preview', 'lesson.set-preview']] as const) {
       expect(routes.get(route)?.modes?.direct, route).toEqual(routes.get('POST /api/m2m/shop/lessons/:id')?.modes?.direct);

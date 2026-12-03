@@ -65,7 +65,7 @@ A proposal stores two things:
   lowercase action, hyphens allowed, at most 64 characters), so the name of a
   later operation needs no migration; an operation on a new target kind still
   needs one, for the check on `change_proposals.target_kind`.
-- **The effect**: what the command would change. It is computed by a dry run:
+- **The effect**: what the command would change. It is usually computed by a dry run:
   the live use-case runs inside one database transaction, on the target row
   locked against concurrent writes (a product, price, sales link or the
   settings `FOR NO KEY UPDATE`, so a live stock write that inserts its event
@@ -1993,11 +1993,12 @@ also one that joined meanwhile, the answer is the `409` with
 `changeProposalGroupItem`; and when another item joined, the answer is `409`
 with `changeProposalGroupStatus`. Each of these answers comes before any
 course lock and before any item runs.
-Then the earlier items
-of the group are applied in order, exactly as an approval would apply them
-(strict re-validation, references resolved to the ids created in this same
-transaction, the stale pre-check, the effect comparison), then the new item
-runs and only its effect is kept. A price for a proposed product, or
+Then the earlier items of the group are applied in order, as an approval
+would apply them (strict re-validation, reference resolution, stale pre-check
+and effect comparison). Course description and lesson content items do not
+provide references or change facts that later items need for their preview;
+submission does not replay those items. Approval still checks all items as
+one unit. Only the new item's effect is kept. A price for a proposed product, or
 publishing a product whose price is proposed earlier in the group, is
 therefore validated and previewed against the state the group will have
 produced. A refusal of the new item is returned to the key unchanged and
@@ -4208,10 +4209,8 @@ approved`. The description text is checked as every text of an input is
 `$proposal:` answers `400`, and in an item of a group one that starts with
 `$proposal` answers `400`. An id outside the catalogue id rules answers `400`, and an id that
 names no course of the workspace, one of another workspace included, answers
-`404` "Course not found". A description equal to the stored one, the empty
-text for a course without a description included, answers `400` "Invalid
-course description: it would change nothing the owner can see". None of these
-refusals, nor a group rule below, stores a proposal or a group item; each
+`404` "Course not found". None of these refusals, nor a group rule below,
+stores a proposal or a group item; each
 comes after the request is written to the key's request history.
 
 **Effect.** The effect stores `description`, with the stored description as
@@ -4236,7 +4235,9 @@ with the session of the approving owner: it records one version of the course
 as it was read before the write, the record the course editor makes, writes
 the description column and no other column of the course row, and moves the
 workspace's public content version when the course is public, also while it is
-archived, the rule of the course editor's save. No member's grants change.
+archived, the rule of the course editor's save. If the description is unchanged,
+approval leaves the course, its versions and the public content version as they
+are. No member's grants change.
 
 **Group rules.** Each of these answers `409` with `changeProposalGroupItem`
 naming the earlier item; no proposal or group item is stored, and the request
@@ -4256,10 +4257,8 @@ items apply in their order.
 status, a generic failure code and the note the owner writes when rejecting
 it, as every [receipt](#receipts); it never carries the effect, the stored
 description, the visibility or the archive state. A key cannot read course
-descriptions with `shop:courses:read`. The refusal of a change of nothing
-tells it whether the stored description equals the one it proposed; its
-other outcomes tell it that a course id exists in its workspace, which the
-course reads already show.
+descriptions with `shop:courses:read`. The submission receipt does not state
+whether the description would change. A missing course is still refused.
 
 **Review.** The owner CLI prints the target line, `course "<name>", id <id>`
 with both shown through visible labels, then `once you approve:`
@@ -4840,16 +4839,9 @@ creates once that group is approved`. The id is text of 1 to 200
 characters without a NUL character or an unpaired surrogate; another id
 answers `400` "Invalid lesson content". An id that names no lesson of the
 workspace, one of another workspace included, answers `404` "Lesson not
-found". When the current content is larger than 512 KiB, measured as the
-UTF-8 bytes of its JSON, the proposal answers `400` "The current lesson
-content is too large to change through a proposal" with
-`details.changeProposalRefusal: 'lesson_content_too_large'`. A kept position
-past the current content answers `400` `Block 3: there is no block at position
-3`. When the stored effect, the current and the new content together with
-the kept facts, would be larger than 1,280 KiB as UTF-8 JSON, the proposal
-answers `409` "The proposed change is larger than 1310720 bytes" with
-`details.changeProposalCap: 'effect_size'`, as every proposal does. None of
-these refusals, nor a group rule below, stores a proposal or a group item;
+found". A kept position past the block count shown by the lesson list answers
+`400` `Block 3: there is no block at position 3`. None of these refusals, nor
+a group rule below, stores a proposal or a group item;
 each comes after the request is written to the key's request history, as
 every request a key makes to a write route is once it passes the body limit,
 the key's authentication, its rate limit and its scope check. A request body
@@ -4871,8 +4863,11 @@ stored content or its preview flag differs from the effect, when the set of
 ids of the public, not archived courses that contain it differs from
 `publicCourseIds`,
 when its current content has grown past 512 KiB, or when a kept position is
-gone. A stale item does not write the lesson, adds no entity version and does
-not move the workspace's content version.
+gone. A submission whose effect cannot be recorded within the existing content
+and effect limits is stored without an applicable effect. The owner's review
+marks it unavailable, and approval ends it `stale` without running the write.
+A stale item does not write the lesson, add an entity version or move the
+workspace's content version.
 
 **Locks.** A single proposal locks its lesson row; a group locks it with the
 lessons of the [renames](#lesson-and-module-renames), after the courses and the
@@ -4938,11 +4933,9 @@ positions, never the blocks they name, the status, a generic failure code and
 the note the owner writes when rejecting it, as every [receipt](#receipts).
 From the outcomes a key learns that a lesson id exists in its workspace, that
 a kept position is past the block count, which the lesson list of
-`shop:courses:read` already shows, and whether the current content is larger
-than 512 KiB. No receipt field and no refusal of its own says whether the
-proposed content equals the current content; how long a submission takes is
-not made uniform, so the timing of an answer is not hidden from the key. No
-key route returns lesson content.
+`shop:courses:read` already shows. The submission receipt does not state whether
+the content would change or whether the recorded change can be applied. How
+long a submission takes is not made uniform. No key route returns lesson content.
 
 **Review.** The owner CLI prints the target line `target: lesson "<label>",
 id <id>`, then `once you approve:` while the item is pending or `what the

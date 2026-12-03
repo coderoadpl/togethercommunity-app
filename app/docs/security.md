@@ -759,11 +759,10 @@ scopes on every shop key.
   accepts, and text the review would label is refused. The key
   cannot read lesson content: the receipt of a content proposal carries its
   own input with its kept positions, never the blocks they name, and its
-  refusals tell it that the lesson id exists, that a kept position is past the
-  block count its lesson list shows, and whether the current content is
-  larger than 512 KiB. No receipt field and no refusal of its own says whether
-  the proposed content equals the current content; how long a submission
-  takes is not made uniform. Its approval writes only the content. Before it
+  refusals tell it that the lesson id exists and that a kept position is past
+  the block count its lesson list shows. The receipt does not state whether
+  the change can be applied; how long a submission takes is not made uniform.
+  Its approval writes only the content. Before it
   writes, it compares the lesson's stored content and preview flag, read under
   a lock of the lesson row, and the set of ids of the public, not archived
   courses that contain the lesson, read after that lock, with the content,
@@ -801,11 +800,9 @@ scopes on every shop key.
   characters, or its removal, on the course update route and on its own;
   keys issued with the scope earlier can propose this too. The text keeps
   its line feeds, and a tab, a carriage return and every character the review
-  would show as a label are refused. The key cannot read course
-  descriptions, and a description proposal equal to the stored description is
-  refused, so the refusal tells the key whether the stored description is the
-  one it proposed; the receipt carries the key's own input and never the
-  stored description. The owner's review shows the current and the proposed
+  would show as a label are refused. The key cannot read course descriptions.
+  The submission receipt carries the key's own input and does not state whether
+  the description would change. The owner's review shows the current and the proposed
   text as plain text, never as markup, and its approval writes only the
   description, after it compares the description, the public flag and the
   archive state of the course, read under a lock of the course row, with the

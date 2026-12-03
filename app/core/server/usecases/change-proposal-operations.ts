@@ -7,6 +7,7 @@ import {
   CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS,
   changeProposalCourseReachTooLarge,
   changeProposalCourseStructureTooLarge,
+  changeProposalEffectWithinLimit,
   changeProposalInputSchema,
   changeProposalSubmitCapability,
   buildCouponCreation,
@@ -29,6 +30,7 @@ import {
   err,
   notFound,
   ok,
+  resolvedLessonContents,
   shipxSenderSnapshot,
   shopSettingsSchema,
   storedLessonContentsSchema,
@@ -152,6 +154,7 @@ export interface PreparedChangeProposalOperation {
   invalidInputMessage: string;
   submissionRefusal(now: string): AppError | null;
   snapshotRefusal(before: ChangeProposalSnapshot): AppError | null;
+  previewPrivateChange: ((before: ChangeProposalSnapshot) => Result<ChangeProposalEffect, AppError>) | null;
   run(ctx: Ctx, scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps, proposer: ChangeProposalProposer): Promise<Result<string | null, AppError>>;
 }
 
@@ -185,6 +188,7 @@ interface ChangeProposalOperationDefinition<I> {
   missingTarget?(): AppError;
   submissionRefusal?(input: I, now: string): AppError | null;
   snapshotRefusal?(input: I, before: ChangeProposalSnapshot): AppError | null;
+  previewPrivateChange?(input: I, before: ChangeProposalSnapshot): Result<ChangeProposalEffect, AppError>;
   run(ctx: Ctx, input: I, scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps, proposer: ChangeProposalProposer): Promise<Result<string | null, AppError>>;
 }
 
@@ -547,6 +551,9 @@ const salesLinkIdOf = (result: Result<{ salesLink: SalesLink }, AppError>): Resu
 const withoutResourceId = <T>(result: Result<T, AppError>): Result<string | null, AppError> =>
   result.ok ? ok(null) : result;
 
+const boundedPrivateEffect = (effect: ChangeProposalEffect): ChangeProposalEffect =>
+  changeProposalEffectWithinLimit(effect) ? effect : {};
+
 const define = <I>(definition: ChangeProposalOperationDefinition<I>) => (rawInput: unknown): Result<PreparedChangeProposalOperation, AppError> => {
   const first = definition.schema.safeParse(rawInput);
   if (!first.success) return err(validation(definition.invalidInputMessage, first.error.flatten()));
@@ -555,7 +562,7 @@ const define = <I>(definition: ChangeProposalOperationDefinition<I>) => (rawInpu
   const replayed = definition.schema.safeParse(stored.data);
   if (!replayed.success) return err(validation(definition.invalidInputMessage, replayed.error.flatten()));
   const input = replayed.data;
-  const { placementHeld } = definition;
+  const { placementHeld, previewPrivateChange } = definition;
   return ok({
     input: stored.data,
     target: definition.target(input),
@@ -575,6 +582,7 @@ const define = <I>(definition: ChangeProposalOperationDefinition<I>) => (rawInpu
     invalidInputMessage: definition.invalidInputMessage,
     submissionRefusal: (now) => definition.submissionRefusal?.(input, now) ?? null,
     snapshotRefusal: (before) => definition.snapshotRefusal?.(input, before) ?? null,
+    previewPrivateChange: previewPrivateChange === undefined ? null : (before) => previewPrivateChange(input, before),
     run: (ctx, scope, deps, proposer) => definition.run(ctx, input, scope, deps, proposer),
   });
 };
@@ -633,14 +641,22 @@ const courseDescriptionSnapshot = async (
     : { exists: true, description: course.description, publiclyVisible: course.publiclyVisible, archived: Boolean(course.archivedAt) };
 };
 
+const courseDescriptionEffect = (before: ChangeProposalSnapshot, after: ChangeProposalSnapshot): ChangeProposalEffect => ({
+  description: { before: before['description'] ?? null, after: after['description'] ?? null },
+  publiclyVisible: { before: before['publiclyVisible'] ?? null, after: after['publiclyVisible'] ?? null },
+  archived: { before: before['archived'] ?? null, after: after['archived'] ?? null },
+});
+
 const prepareCourseDescription = define<CourseDescriptionProposalInput>({
   schema: courseDescriptionProposalInputSchema,
   invalidInputMessage: 'Invalid course description',
   target: courseUpdateTarget,
   lockedCourseIds: (input) => [input.id],
   snapshot: (repositories, tenantId, input) => courseDescriptionSnapshot(repositories, tenantId, input.id),
-  refusesEmptyEffect: true,
-  effect: courseReachEffect(['description'], ['publiclyVisible', 'archived']),
+  effect: courseDescriptionEffect,
+  previewPrivateChange: (input, before) => before['exists'] !== true
+    ? err(courseNotFound())
+    : ok(boundedPrivateEffect(courseDescriptionEffect(before, { ...before, description: input.description }))),
   missingTarget: courseNotFound,
   run: async (ctx, input, scope, deps) => courseMissingForKey(resourceIdOf(await setCourseDescriptionInScope(ctx, input, courseDeps(scope, deps)))),
 });
@@ -755,6 +771,19 @@ const lessonContentSnapshotRefusal = (input: LessonContentProposalInput, before:
   if (lessonContentTooLarge(stored.data)) return lessonContentTooLargeError();
   const kept = keptPositionRefusal(input.contents, stored.data.length);
   return lessonContentInputRefusal(input) ?? (kept === null ? null : validation(kept.message));
+};
+
+const previewPrivateLessonContent = (input: LessonContentProposalInput, before: ChangeProposalSnapshot): Result<ChangeProposalEffect, AppError> => {
+  const invalid = lessonContentInputRefusal(input);
+  if (invalid !== null) return err(invalid);
+  if (before['exists'] !== true) return err(lessonNotFound());
+  const stored = storedLessonContentsSchema.safeParse(before['contents']);
+  if (!stored.success) return ok({});
+  const kept = keptPositionRefusal(input.contents, stored.data.length);
+  if (kept !== null) return err(validation(kept.message));
+  if (lessonContentTooLarge(stored.data)) return ok({});
+  const contents = resolvedLessonContents(input.contents, stored.data);
+  return contents === null ? ok({}) : ok(boundedPrivateEffect(lessonContentEffect(before, toSnapshot({ contents }))));
 };
 
 const lessonDurationSnapshot = async (repositories: ChangeProposalRepositories, tenantId: string, lessonId: string): Promise<ChangeProposalSnapshot> => {
@@ -1156,6 +1185,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     missingTarget: lessonNotFound,
     submissionRefusal: lessonContentInputRefusal,
     snapshotRefusal: lessonContentSnapshotRefusal,
+    previewPrivateChange: previewPrivateLessonContent,
     run: async (ctx, input, scope, deps) => missingAs(lessonNotFound)(resourceIdOf(await replaceLessonContentsInScope(ctx, input, {
       lessons: scope.repositories.lessons,
       structure: scope.repositories.structure,

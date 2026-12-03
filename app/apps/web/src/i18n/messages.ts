@@ -1027,6 +1027,7 @@ export interface Messages {
     lessonFlagsUnreadableEmpty: string;
     courseDescriptionSet: string;
     courseDescriptionCleared: string;
+    courseDescriptionUnchanged: string;
     courseDescriptionReadersPublic: string;
     courseDescriptionReadersPrivate: string;
     courseDescriptionReadersArchivedPublic: string;

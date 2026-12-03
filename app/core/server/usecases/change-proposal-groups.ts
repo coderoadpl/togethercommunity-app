@@ -8,7 +8,9 @@ import {
   changeProposalImageMissingNote,
   CHANGE_PROPOSAL_GROUP_LIMITS,
   changeProposalCapExceeded,
+  changeProposalCourseDescriptionTarget,
   changeProposalCourseGroupConflict,
+  changeProposalLessonContentTarget,
   changeProposalCouponGroupRefusal,
   changeProposalCourseGroupConflictError,
   changeProposalExpiresAt,
@@ -321,6 +323,7 @@ export const submitGroupedChangeProposal = async (
     const missingEarlier = earlier.find((item) => item === missing);
     if (missingEarlier !== undefined) return err(earlierItemNoLongerApplies(missingEarlier));
     for (const [index, item] of earlier.entries()) {
+      if (changeProposalCourseDescriptionTarget(item) !== null || changeProposalLessonContentTarget(item) !== null) continue;
       const outcome = await applyLockedProposal(item, ownerEquivalent, scope, deps, { keyId, earlier: earlier.slice(0, index), references, held }, 'submission');
       if (outcome.status === 'aborted') return err(outcome.error);
       if (outcome.status !== 'applied') return err(earlierItemNoLongerApplies(item));

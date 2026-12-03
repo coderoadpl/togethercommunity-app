@@ -834,6 +834,8 @@ export const courseDescriptionSentenceText = (sentence: CourseDescriptionSentenc
       return "The course's description is replaced by the text below, shown as plain text.";
     case 'description-cleared':
       return "The course's description is removed.";
+    case 'description-unchanged':
+      return 'The proposed description matches the current one. Approving leaves it unchanged.';
     case 'description-readers-public':
       return 'The course is public and not archived, so anyone on the internet will see this change on its public page and the public course list; members whose access includes one of its modules or lessons will see it on their course list and the course\'s page, and staff will see it too.';
     case 'description-readers-private':

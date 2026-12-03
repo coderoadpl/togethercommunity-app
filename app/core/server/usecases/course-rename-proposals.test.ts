@@ -544,19 +544,42 @@ describe('proposing a lesson content change', () => {
   });
 
   const EURO = '\u20ac';
-  it.each([
-    ['under 512 KiB in bytes', 174_000, true],
-    ['over 512 KiB in bytes while under it in characters', 180_000, false],
-  ])('measures the stored content %s and keeps the largest accepted effect under the effect limit', async (_label, characters, accepted) => {
-    const h = harness();
-    withContent(h, 'lesson-b', [{ type: 'html', html: `<p>${EURO.repeat(characters)}</p>` }]);
-    const result = await content(h, 'lesson-b', [{ kept: 0 }, { type: 'html', html: `<p>${EURO.repeat(19_990)}</p>` }]);
-    if (!accepted) {
-      expect(result).toEqual({ ok: false, error: { code: 'validation', message: 'The current lesson content is too large to change through a proposal', details: { changeProposalRefusal: 'lesson_content_too_large' } } });
-      return;
-    }
-    expect(result.ok).toBe(true);
-    expect(new TextEncoder().encode(JSON.stringify(h.store.proposals[0]?.effect)).length).toBeLessThan(1_280 * 1024);
+  it('returns identical receipts across stored byte sizes without storing or applying an oversized effect', async () => {
+    const bounded = harness();
+    const oversized = harness();
+    const id = 'lesson-b';
+    withContent(bounded, id, [{ type: 'html', html: `<p>${EURO.repeat(174_000)}</p>` }]);
+    withContent(oversized, id, [{ type: 'html', html: `<p>${EURO.repeat(180_000)}</p>` }]);
+    const entries = [{ kept: 0 }, { type: 'html', html: `<p>${EURO.repeat(19_990)}</p>` }];
+    const receipt = unwrap(await content(oversized, id, entries));
+    expect(receipt).toEqual(unwrap(await content(bounded, id, entries)));
+    const effect = bounded.store.proposals[0]?.effect;
+    expect(effect).toHaveProperty('contents');
+    expect(new TextEncoder().encode(JSON.stringify(effect)).length).toBeLessThan(1_280 * 1024);
+    expect(oversized.store.proposals[0]?.effect).toEqual({});
+    const before = structuredClone(oversized.state);
+    expect(await oversized.approve(receipt.id)).toMatchObject({ status: 'stale', appliedResourceId: null, decisionNote: null });
+    expect(oversized.state).toEqual(before);
+  });
+
+  it('gives both lesson states the same group receipt and applies nothing when a stored effect is unavailable', async () => {
+    const bounded = harness();
+    const oversized = harness();
+    const id = 'lesson-b';
+    withContent(bounded, id, BLOCKS.slice(0, 1));
+    withContent(oversized, id, [{ type: 'html', html: `<p>${EURO.repeat(180_000)}</p>` }]);
+    const addItems = async (h: ReturnType<typeof harness>) => {
+      const groupId = await h.group();
+      const first = unwrap(await h.join(groupId, 'lesson.update-content', { id, contents: [{ kept: 0 }] }));
+      const second = unwrap(await h.join(groupId, 'lesson.update', { id, name: 'Wet clay' }));
+      return { groupId, first, second };
+    };
+    const receipt = await addItems(oversized);
+    expect(receipt.second.items).toHaveLength(2);
+    expect(receipt).toEqual(await addItems(bounded));
+    const before = structuredClone(oversized.state);
+    expect((await oversized.approveGroup(receipt.groupId)).status).toBe('stale');
+    expect(oversized.state).toEqual(before);
   });
 
   it.each([

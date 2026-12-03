@@ -8,6 +8,7 @@ import { visibleUntrustedText } from './visible-text.js';
 export type CourseDescriptionSentence =
   | { kind: 'description-set' }
   | { kind: 'description-cleared' }
+  | { kind: 'description-unchanged' }
   | { kind: 'description-readers-public' }
   | { kind: 'description-readers-private' }
   | { kind: 'description-readers-archived'; publiclyVisible: boolean }
@@ -46,14 +47,12 @@ export const courseDescriptionReview = (item: CourseDescriptionReviewFacts): Cou
   const effect = descriptionEffectSchema.safeParse(item.effect);
   if (!input.success || !effect.success || item.target.kind !== 'course' || item.target.id !== input.data.id) return null;
   const { description, publiclyVisible, archived } = effect.data;
-  if (description.after !== input.data.description || description.before === description.after) return null;
+  if (description.after !== input.data.description) return null;
+  const sentences: CourseDescriptionSentence[] = description.before === description.after
+    ? [{ kind: 'description-unchanged' }]
+    : [{ kind: description.after === '' ? 'description-cleared' : 'description-set' }, readersSentence(publiclyVisible.before, archived.before)];
   return {
-    sentences: [
-      { kind: description.after === '' ? 'description-cleared' : 'description-set' },
-      readersSentence(publiclyVisible.before, archived.before),
-      { kind: 'description-stale-check' },
-      { kind: 'no-grants-change' },
-    ],
+    sentences: [...sentences, { kind: 'description-stale-check' }, { kind: 'no-grants-change' }],
     before: shownLines(description.before),
     after: shownLines(description.after),
   };

@@ -134,6 +134,7 @@ export const AccessRefusedNotice = () => {
 export const AccessChangeRow = ({
   change,
   labels,
+  archivedCourses,
   references,
   label,
   labelComponent,
@@ -141,6 +142,7 @@ export const AccessChangeRow = ({
 }: {
   change: ChangeProposalAccessChange;
   labels: Labels;
+  archivedCourses?: readonly string[];
   references?: References;
   label: string;
   labelComponent: 'h3' | 'h4';
@@ -159,7 +161,7 @@ export const AccessChangeRow = ({
           { label: t.columnAfter, value: <AccessList items={change.after} labels={labels} references={references} /> },
         ]}
       />
-      {pending && accessFacts(change, labels).refused ? <AccessRefusedNotice /> : null}
+      {pending && accessFacts(change, labels, archivedCourses).refused ? <AccessRefusedNotice /> : null}
     </Stack>
   );
 };

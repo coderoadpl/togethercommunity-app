@@ -198,6 +198,7 @@ type DescriptionFixtures = { [Kind in CourseDescriptionSentence['kind']]: Readon
 const DESCRIPTION_FIXTURES: DescriptionFixtures = {
   'description-set': [{ kind: 'description-set' }],
   'description-cleared': [{ kind: 'description-cleared' }],
+  'description-unchanged': [{ kind: 'description-unchanged' }],
   'description-readers-public': [{ kind: 'description-readers-public' }],
   'description-readers-private': [{ kind: 'description-readers-private' }],
   'description-readers-archived': [{ kind: 'description-readers-archived', publiclyVisible: true }, { kind: 'description-readers-archived', publiclyVisible: false }],

@@ -192,10 +192,34 @@ describe('proposing a course description', () => {
     expect(validationMessage(await h.propose({ id: 'course-public', description: 'a'.repeat(5_001) }))).toContain('at most 5,000 characters');
   });
 
-  it('refuses a description equal to the stored one', async () => {
-    const h = harness();
-    expect(validationMessage(await h.propose({ id: 'course-private', description: 'Hand building for beginners' }))).toBeTruthy();
-    expect(h.store.proposals).toEqual([]);
+  it('returns the same receipt for a matching description and a replacement, and makes no write for a match', async () => {
+    const matching = harness();
+    const changing = harness();
+    const input = { id: 'course-private', description: 'Hand building for beginners' };
+    changing.replaceCourse(input.id, { description: 'Wheel throwing' });
+    const receipt = unwrap(await matching.propose(input));
+    expect(receipt).toEqual(unwrap(await changing.propose(input)));
+    expect(matching.store.proposals[0]?.effect.description).toEqual({ before: input.description, after: input.description });
+    const before = structuredClone(matching.state);
+    expect(await matching.approve(receipt.id)).toMatchObject({ status: 'applied', appliedResourceId: input.id });
+    expect(matching.state).toEqual(before);
+  });
+
+  it('keeps later group submissions independent of a stored course description', async () => {
+    const stable = harness();
+    const edited = harness();
+    const stableId = await stable.group();
+    const editedId = await edited.group();
+    const input = { id: 'course-private', description: 'New text' };
+    expect(await stable.join(stableId, 'course.update', input)).toEqual(await edited.join(editedId, 'course.update', input));
+    edited.replaceCourse(input.id, { description: 'Staff edit' });
+    const rename = { id: input.id, name: 'Evening class' };
+    const receipt = unwrap(await stable.join(stableId, 'course.update', rename));
+    expect(receipt.items).toHaveLength(2);
+    expect(receipt).toEqual(unwrap(await edited.join(editedId, 'course.update', rename)));
+    const before = structuredClone(edited.state);
+    expect((await edited.approveGroup(editedId)).status).toBe('stale');
+    expect(edited.state).toEqual(before);
   });
 
   it.each([

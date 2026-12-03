@@ -617,7 +617,6 @@ describe('course write routes for a shop management key', () => {
   it.each([
     ['a description beside a name', SHOP_COURSE_ROUTES.updateCourse, { description: 'New', name: 'Paid, renamed' }],
     ['a description beside a visibility change', SHOP_COURSE_ROUTES.updateCourse, { description: 'New', publiclyVisible: false }],
-    ['a description equal to the stored one', SHOP_COURSE_ROUTES.updateCourse, { description: 'For buyers' }],
     ['a description with a tab', SHOP_COURSE_ROUTES.updateCourse, { description: 'For\tbuyers' }],
     ['a description over 5,000 characters', SHOP_COURSE_ROUTES.updateCourse, { description: 'a'.repeat(5_001) }],
     ['a description on the rename route', SHOP_COURSE_ROUTES.renameCourse, { description: 'New' }],
@@ -1170,7 +1169,7 @@ describe('course write routes for a shop management key', () => {
     expect(await proposalCount()).toBe(count);
   });
 
-  it('refuse a kept position past the current content and a lesson whose current content exceeds 512 KiB, naming only the block or the rule, and store nothing', async () => {
+  it('validates kept positions and records a bounded proposal for a lesson with long content', async () => {
     await database.db.insert(courseLessons).values({
       id: 'lesson-wide-content', tenantId: 'acme', name: 'Wide', isPreview: false, createdAt: T1,
       contents: [{ type: 'html', html: `<p>${'w'.repeat(512 * 1024)}</p>` }],
@@ -1181,11 +1180,10 @@ describe('course write routes for a shop management key', () => {
       expect(outside.status).toBe(400);
       expect(await outside.json()).toEqual({ ok: false, error: { code: 'validation', message: 'Block 2: there is no block at position 0' } });
       const wide = await posted('course-writer', pathOf(SHOP_COURSE_ROUTES.setLessonContent, 'lesson-wide-content'), { contents: [{ kept: 0 }] });
-      expect(wide.status).toBe(400);
-      expect(await wide.json()).toEqual({ ok: false, error: {
-        code: 'validation', message: 'The current lesson content is too large to change through a proposal', details: { changeProposalRefusal: 'lesson_content_too_large' },
-      } });
-      expect(await proposalCount()).toBe(count);
+      expect(wide.status).toBe(202);
+      const { data: { proposal } } = proposedSchema.parse(await wide.json());
+      expect(proposal).toMatchObject({ status: 'pending', input: { contents: [{ kept: 0 }] } });
+      expect(await proposalCount()).toBe(count + 1);
     } finally {
       await database.db.execute(`delete from course_lessons where tenant_id = 'acme' and id = 'lesson-wide-content'`);
     }

@@ -45,9 +45,14 @@ describe('the course description review', () => {
     expect(review?.after).toEqual(['<script>alert(1)</script>', '', 'Kiln & wheel']);
   });
 
-  it('reads nothing when the stored change does not match the proposal, changes nothing or changes who sees the course', () => {
+  it('explains an unchanged description without announcing a visibility change', () => {
+    expect(courseDescriptionReview(describing('Same', 'Same', true, false))?.sentences).toEqual([
+      { kind: 'description-unchanged' }, ...TAIL,
+    ]);
+  });
+
+  it('reads nothing when the stored change does not match the proposal or changes who sees the course', () => {
     expect(courseDescriptionReview(describing('Old', 'New', true, false, 'Other'))).toBeNull();
-    expect(courseDescriptionReview(describing('Same', 'Same', true, false))).toBeNull();
     expect(courseDescriptionReview({ ...describing('Old', 'New', true, false), target: { kind: 'course', id: 'course-studio' } })).toBeNull();
     expect(courseDescriptionReview({ ...describing('Old', 'New', true, false), input: { id: 'course-acme', description: 'New', name: 'Clay' } })).toBeNull();
     const opened = describing('Old', 'New', true, false);

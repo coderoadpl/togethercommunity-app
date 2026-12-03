@@ -388,6 +388,7 @@ export const setCourseDescriptionInScope = async (
   if (!tenant.ok) return tenant;
   const existing = await deps.courses.findById(tenant.value, input.id);
   if (!existing) return err(notFound(`No course "${input.id}" in this tenant`));
+  if (existing.description === input.description) return ok(existing);
   const snapshot = snapshotOf(ctx, 'course', existing.id, existing, deps);
   if (!snapshot.ok) return snapshot;
   const saved = await deps.courses.setDescription(tenant.value, existing.id, input.description, snapshot.value);

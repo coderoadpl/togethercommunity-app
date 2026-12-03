@@ -187,6 +187,7 @@ export const previewChangeProposal = async (
   if (!placementHeld(operation, snapshot, locked.held)) return err(changeProposalsBusy());
   const before = storedForm(operation, group, snapshot);
   if (operation.exceedsBounds(before)) return err({ ...operation.tooLarge.error });
+  if (operation.previewPrivateChange !== null) return operation.previewPrivateChange(before);
   const refused = operation.snapshotRefusal(before);
   if (refused !== null) return err(refused);
   const ran = await operation.run(ctx, scope, deps, proposer);
@@ -243,6 +244,9 @@ export const applyLockedProposal = async (
   if (notApplicable !== null || known === null) return { status: 'stale', note: notApplicable, at: afterProposalLock };
   const operation = runnableOperation(proposal, known, group);
   if (operation === null || !changeProposalStoredRenameFits(proposal) || !changeProposalStoredDescriptionFits(proposal)) {
+    return { status: 'stale', note: null, at: afterProposalLock };
+  }
+  if (operation.previewPrivateChange !== null && Object.keys(proposal.effect).length === 0) {
     return { status: 'stale', note: null, at: afterProposalLock };
   }
   const itemContext = group === null ? null : { proposalId: proposal.id, operation: known, references: group.references, held: group.held };

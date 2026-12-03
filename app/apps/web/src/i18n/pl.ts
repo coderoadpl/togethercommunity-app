@@ -1333,6 +1333,7 @@ export const pl: Messages = {
     lessonFlagsUnreadableEmpty: 'Tej zmiany nie da się odczytać jako zmiany czasu trwania lekcji ani zmiany lekcji próbnej, a nie zapisano dla niej żadnego pola.',
     courseDescriptionSet: 'Opis kursu zostanie zastąpiony poniższym tekstem, wyświetlanym jako zwykły tekst.',
     courseDescriptionCleared: 'Opis kursu zostanie usunięty.',
+    courseDescriptionUnchanged: 'Proponowany opis jest taki sam jak obecny. Zatwierdzenie go nie zmieni.',
     courseDescriptionReadersPublic: 'Kurs jest publiczny i nie jest w archiwum, więc tę zmianę zobaczy każdy w internecie na jego publicznej stronie i na publicznej liście kursów; uczestnicy, których dostęp obejmuje któryś z jego modułów albo którąś z jego lekcji, zobaczą ją na swojej liście kursów i na stronie kursu, a zobaczy ją też zespół.',
     courseDescriptionReadersPrivate: 'Kurs nie jest publiczny i nie jest w archiwum, więc nie ma strony publicznej: tę zmianę zobaczą zespół i uczestnicy, których dostęp obejmuje któryś z jego modułów albo którąś z jego lekcji, na swojej liście kursów i na stronie kursu.',
     courseDescriptionReadersArchivedPublic: 'Kurs jest w archiwum, więc do jego przywrócenia tę zmianę może przeczytać tylko zespół. Po przywróceniu zobaczą ją uczestnicy, których dostęp obejmuje któryś z jego modułów albo którąś z jego lekcji, na swojej liście kursów i na stronie kursu, a dopóki kurs jest publiczny, także każdy w internecie na jego publicznej stronie i na publicznej liście kursów.',

@@ -1292,6 +1292,7 @@ export const en: Messages = {
     lessonFlagsUnreadableEmpty: 'This change could not be read as a lesson duration or free preview lesson change, and no field was stored for it.',
     courseDescriptionSet: 'The course\'s description is replaced by the text below, shown as plain text.',
     courseDescriptionCleared: 'The course\'s description is removed.',
+    courseDescriptionUnchanged: 'The proposed description matches the current one. Approving leaves it unchanged.',
     courseDescriptionReadersPublic: 'The course is public and not archived, so anyone on the internet will see this change on its public page and the public course list; members whose access includes one of its modules or lessons will see it on their course list and the course\'s page, and staff will see it too.',
     courseDescriptionReadersPrivate: 'The course is not public and not archived, so it has no public page: staff and members whose access includes one of its modules or lessons will see this change on their course list and the course\'s page.',
     courseDescriptionReadersArchivedPublic: 'The course is archived, so until it is restored only staff can read this change. Once it is restored, members whose access includes one of its modules or lessons will see it on their course list and the course\'s page and, while the course is public, anyone on the internet will see it on its public page and the public course list.',

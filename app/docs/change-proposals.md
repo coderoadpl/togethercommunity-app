@@ -403,7 +403,7 @@ select count(*) from change_proposals where status = 'pending' and operation = '
 The course shell proposal rollback test models build `a4a2e295`, which holds the
 readers described under Values this release does not know, above, the sender
 proposal, the atomic course writes and the course structure reads. Migration
-`0183_shop_courses_write_scope` widens the scope check of
+`0185_shop_courses_write_scope` widens the scope check of
 `shop_management_keys` with `shop:courses:write`, adds a check that refuses
 that scope on a direct-mode row, requires `shop:courses:read` beside it on a
 propose-mode row, and widens `change_proposals_target_kind_check` with
@@ -475,7 +475,7 @@ course shells, and the one the rollback test of the
 [reach proposals](#course-reach) checks: the reach proposals add no migration. The names `course.archive` and
 `course.restore` have the shape the check on `change_proposals.operation`
 allows, their target kind `course` is allowed since
-`0183_shop_courses_write_scope`, and their inputs and effects are JSON objects
+`0185_shop_courses_write_scope`, and their inputs and effects are JSON objects
 like every other. `scripts/change-proposal-courses-c2b-rollback-4c7512f0.test.ts`
 holds literal copies of that build's strict inputs of `course.create` and
 `course.update` with the helpers they use, its stored operation shape, its
@@ -529,7 +529,7 @@ select count(*) from change_proposals where status = 'pending'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
-Migration `0184_change_proposal_structure_targets` lets the check on
+Migration `0186_change_proposal_structure_targets` lets the check on
 `change_proposals.target_kind` also allow `lesson` and `module` for the
 [lesson and module proposals](#lessons-and-modules). It sets
 `lock_timeout` to 5 seconds and `statement_timeout` to 15 seconds for its
@@ -626,7 +626,7 @@ select count(*) from change_proposals where status = 'pending'
   and expires_at > to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 ```
 
-Migration `0185_shop_coupons_scopes` lets `shop_management_keys_scopes_check`
+Migration `0187_shop_coupons_scopes` lets `shop_management_keys_scopes_check`
 also allow `shop:coupons:read` and `shop:coupons:write`, adds
 `shop_management_keys_direct_coupons_write_check` (a direct-mode row may not
 hold `shop:coupons:write`), lets

@@ -154,6 +154,22 @@ import {
   InMemoryUnsubscribeTokenRepository,
 } from '#core/server/testing/marketing-fakes.js';
 import { withWorkspaceOnlyResolver, workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
+import type { AppError, PublicDmMessage, Result } from '#core/domain/index.js';
+import type * as coreServer from '#core/server/index.js';
+
+const dmSend = vi.hoisted(() => {
+  const state: { answer: Result<PublicDmMessage, AppError> | null } = { answer: null };
+  return state;
+});
+
+vi.mock('#core/server/index.js', async (importOriginal) => {
+  const original = await importOriginal<typeof coreServer>();
+  return {
+    ...original,
+    sendDmMessage: async (...args: Parameters<typeof original.sendDmMessage>) =>
+      dmSend.answer ?? original.sendDmMessage(...args),
+  };
+});
 
 const parseCsp = (response: Response): Map<string, Set<string>> => {
   const directives = new Map<string, Set<string>>();
@@ -3804,6 +3820,87 @@ describe('public rate limiting', () => {
   });
 });
 
+describe('public sign-up server failure', () => {
+  const failingSignup = async (cause = 'Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)\nparams: reader@example.org') => {
+    const errors: string[] = [];
+    const configured = deps({ logger: { error: (message) => errors.push(message), warn: () => undefined } });
+    const consentVersion = { id: 'newsletter-v1', tenantId: acme.id, definitionId: 'newsletter', version: 1, label: 'the monthly newsletter', documentVersionRef: { mode: 'url', url: 'https://studio.example.org/privacy' }, createdAt: '2026-07-01T00:00:00.000Z', createdBy: null } as const;
+    const definitions = new InMemoryConsentDefinitionRepository();
+    await definitions.create(acme.id, {
+      id: 'newsletter', tenantId: acme.id, key: 'newsletter', kind: 'optional_marketing', channel: 'email', doubleOptIn: false,
+      documentRef: { mode: 'url', url: 'https://studio.example.org/privacy' }, status: 'active', createdAt: '2026-07-01T00:00:00.000Z', updatedAt: '2026-07-01T00:00:00.000Z',
+    }, consentVersion);
+    configured.marketing = { ...marketingDeps(), definitions };
+    const forms = new InMemoryMarketingSignupFormRepository();
+    forms.forms.push({
+      id: 'form-1', tenantId: acme.id, slug: 'newsletter', name: 'Newsletter', consentDefinitionId: 'newsletter', consentVersion,
+      listId: null, tags: [], collectName: false, successText: { en: 'Thank you', pl: 'Thank you' },
+      redirectUrl: null, allowedOrigins: [], token: 'form_token_1234567890123456', status: 'active', revision: 1,
+      createdAt: '2026-07-01T00:00:00.000Z', updatedAt: '2026-07-01T00:00:00.000Z',
+    });
+    configured.marketingSignup = {
+      dispatchEmail: () => undefined,
+      forms,
+      transaction: { run: async () => err(internal(cause)) },
+      clock: { nowIso: () => '2026-07-01T00:00:00.000Z' },
+      ids: { nextId: () => 'id-1' },
+      tokens: { nextToken: () => 'token-1' },
+      hmac: { compute: () => 'hash' },
+    };
+    return { app: buildApp(configured), errors };
+  };
+  const loggedCause = `[signup] tenant=${acme.id} form=newsletter error=internal:Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)`;
+  const submission = { email: 'reader@example.org', token: 'form_token_1234567890123456' };
+
+  it('answers a JSON sign-up that fails on the server with the generic internal error and logs the cause with the workspace', async () => {
+    const { app, errors } = await failingSignup();
+
+    const response = await app.request('/api/public/marketing/forms/newsletter/submit?lang=en', {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', 'content-type': 'application/json' },
+      body: JSON.stringify(submission),
+    });
+
+    expect(response.status).toBe(500);
+    const text = await response.text();
+    expect(JSON.parse(text)).toMatchObject({ ok: false, error: { code: 'internal', message: 'Internal error' } });
+    expect(text).not.toContain('email_outbox');
+    expect(text).not.toContain('enqueue');
+    expect(errors).toEqual([loggedCause]);
+  });
+
+  it('answers a form-page sign-up that fails on the server with the generic alert and logs the cause with the workspace', async () => {
+    const { app, errors } = await failingSignup();
+
+    const response = await app.request('/api/public/marketing/forms/newsletter/submit?lang=en', {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(submission).toString(),
+    });
+
+    expect(response.status).toBe(500);
+    expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
+    const html = await response.text();
+    expect(html).toContain(`<p class="signup-alert" id="signup-error" role="alert" tabindex="-1">${publicMarketingMessagesEn.signupFailed}</p>`);
+    expect(html).not.toContain('email_outbox');
+    expect(html).not.toContain('enqueue');
+    expect(errors).toEqual([loggedCause]);
+  });
+
+  it('logs a sign-up failure cause on one line without addresses or link parameters', async () => {
+    const { app, errors } = await failingSignup('Could not enqueue email for reader@example.org\r\nfrom https://studio.example.org/join?ref=reader@example.org&token=abc#form\nparams: reader@example.org');
+
+    const response = await app.request('/api/public/marketing/forms/newsletter/submit?lang=en', {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', 'content-type': 'application/json' },
+      body: JSON.stringify(submission),
+    });
+
+    expect(response.status).toBe(500);
+    expect(errors).toEqual([`[signup] tenant=${acme.id} form=newsletter error=internal:Could not enqueue email for [email] from https://studio.example.org/join`]);
+  });
+});
+
 describe('email dispatch route', () => {
   it('requires the shared secret and returns the dispatch envelope', async () => {
     const app = buildApp(deps());
@@ -6131,6 +6228,51 @@ describe('new route authorization', () => {
     });
 
     expect(response.status).toBe(200);
+  });
+
+  it('answers a support message that cannot be queued with the generic internal error and logs the cause with the workspace', async () => {
+    const errors: string[] = [];
+    const base = deps();
+    const response = await scopedApp('member', {
+      overrides: {
+        emailOutbox: { ...base.emailOutbox, enqueue: async () => err(internal('Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)\nparams: member@example.org')) },
+        logger: { error: (message) => errors.push(message), warn: () => undefined },
+      },
+    }).request(API_PATHS.supportMessage, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ subject: 'Help', body: 'Body' }),
+    });
+
+    expect(response.status).toBe(500);
+    const text = await response.text();
+    expect(JSON.parse(text)).toMatchObject({ ok: false, error: { code: 'internal', message: 'Internal error' } });
+    expect(text).not.toContain('email_outbox');
+    expect(text).not.toContain('enqueue');
+    expect(errors).toEqual([`[support-message] tenant=${acme.id} error=internal:Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)`]);
+  });
+
+  it('answers a direct message send that fails on the server with the generic internal error and logs the cause with the workspace', async () => {
+    const errors: string[] = [];
+    dmSend.answer = err(internal('Could not store the message: Failed query: insert into "dm_messages" ("id") values ($1)\nparams: member@example.org'));
+    try {
+      const response = await scopedApp('member', {
+        overrides: { logger: { error: (message) => errors.push(message), warn: () => undefined } },
+      }).request(API_PATHS.messagesSend, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ conversationId: 'conversation-1', body: 'Hello' }),
+      });
+
+      expect(response.status).toBe(500);
+      const text = await response.text();
+      expect(JSON.parse(text)).toMatchObject({ ok: false, error: { code: 'internal', message: 'Internal error' } });
+      expect(text).not.toContain('dm_messages');
+      expect(text).not.toContain('member@example.org');
+      expect(errors).toEqual([`[dm-message] tenant=${acme.id} error=internal:Could not store the message: Failed query: insert into "dm_messages" ("id") values ($1)`]);
+    } finally {
+      dmSend.answer = null;
+    }
   });
 
   it('denies members and permits staff on order reconciliation', async () => {
@@ -10953,6 +11095,29 @@ describe('unlisted and free checkout', () => {
     expect(stock.levels.get('t-acme', hidden.id)).toMatchObject({ onHand: 1, reserved: 0 });
     expect(stock.events.map((event) => event.type)).toEqual(['reserved', 'released']);
   });
+
+  it('answers a free fulfilment failure with the generic internal error and logs the cause', async () => {
+    const { base, stock, start } = trackedFreeCheckout();
+    const snapshots = new Map<string, CheckoutSnapshot>();
+    base.checkoutSnapshots = {
+      create: async (_, snapshot) => { snapshots.set(snapshot.id, snapshot); },
+      attachProviderSession: async () => undefined,
+      findById: async (_, id) => snapshots.get(id) ?? null,
+      findByProviderSession: async () => null,
+    };
+    base.paymentTransaction.run = async () => { throw new Error('Order storage unavailable on db-node-7'); };
+    const logger = { error: vi.fn(), warn: vi.fn() };
+    base.logger = logger;
+    const response = await start(buildApp(base), 'first@example.com');
+    expect(response.status).toBe(500);
+    const text = await response.text();
+    expect(text).not.toContain('Order storage unavailable');
+    expect(JSON.parse(text)).toMatchObject({ ok: false, error: { code: 'internal', message: 'Internal error' } });
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('[stripe-webhook] tenant=t-acme'));
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Order storage unavailable on db-node-7'));
+    expect(stock.levels.get('t-acme', hidden.id)).toMatchObject({ onHand: 1, reserved: 0 });
+    expect(stock.events.map((event) => event.type)).toEqual(['reserved', 'released']);
+  });
 });
 
 describe('post purge route', () => {
@@ -13652,5 +13817,91 @@ describe('saved list layout routes', () => {
     expect((await staff.app.request(path, { method: 'PUT', headers, body: JSON.stringify({ layout: { ...layout, version: 2 } }) })).status).toBe(400);
     expect((await staff.app.request(path, { method: 'PUT', headers: { ...headers, 'content-type': 'text/plain' }, body: JSON.stringify({ layout }) })).status).toBe(400);
     expect(member.rows.size + staff.rows.size).toBe(0);
+  });
+});
+
+describe('buyer-facing payment provider failures', () => {
+  const providerReason = 'Stripe rejected the checkout request: provider-detail-7f3a';
+  const buyerError = {
+    code: 'integration_unavailable',
+    message: 'The payment could not be started; try again later',
+    details: { paymentRefusal: 'checkout_payment_unavailable' },
+  };
+  const cartProductId = '00000000-0000-4000-8000-000000000001';
+  const startCheckout = (h: Awaited<ReturnType<typeof directSalesLinkApp>>, body: Record<string, unknown>) =>
+    h.app.request(API_PATHS.checkoutSession, {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', origin: 'http://acme.localhost:48730', 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'buyer@example.test', termsAccepted: true, ...body }),
+    });
+  const expectBuyerAnswer = async (response: Response) => {
+    expect(response.status).toBe(503);
+    const text = await response.text();
+    expect(text).not.toContain('provider-detail-7f3a');
+    expect(JSON.parse(text)).toMatchObject({ ok: false, error: buyerError });
+  };
+
+  it.each([
+    ['single product', { productId: 'digital' }],
+    ['sales link', { productId: 'print', salesLinkSlug: 'bundle' }],
+    ['cart', { lines: [{ productId: cartProductId, quantity: 1 }] }],
+  ])('answers a failed %s checkout with the fixed buyer message and logs the provider reason', async (_case, selection) => {
+    const h = await directSalesLinkApp();
+    h.products.push({ ...product({ id: cartProductId, tenantId: acme.id, title: 'Cart download', published: true }), type: 'digital_download', priceCents: 1080, vatRate: 8 });
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.create.mockResolvedValueOnce(err(validation(providerReason)));
+    await expectBuyerAnswer(await startCheckout(h, selection));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`[checkout] Payment provider failed the checkout session tenant=${acme.id} code=validation: ${providerReason}`));
+  });
+
+  it('answers a failed coupon promotion on checkout with the fixed buyer message and logs the provider reason', async () => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.base.payment.ensureCouponPromotion = async () => err(validation('Stripe rejected the coupon request: provider-detail-7f3a'));
+    await expectBuyerAnswer(await startCheckout(h, { productId: 'print', salesLinkSlug: 'bundle', couponCode: 'BUNDLE' }));
+    expect(h.create).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`[checkout] Payment provider failed the coupon promotion tenant=${acme.id} code=validation: Stripe rejected the coupon request: provider-detail-7f3a`));
+  });
+
+  it.each([
+    ['script', 'application/json', JSON.stringify({})],
+    ['form', 'application/x-www-form-urlencoded', ''],
+  ])('answers a failed %s direct checkout with the fixed buyer message and logs the provider reason', async (_case, contentType, body) => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.create.mockResolvedValueOnce(err(validation(providerReason)));
+    await expectBuyerAnswer(await h.app.request('/api/public/sales-links/bundle/checkout', {
+      method: 'POST', headers: { host: 'acme.localhost', 'content-type': contentType }, body,
+    }));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`[checkout] Payment provider failed the checkout session tenant=${acme.id} code=validation: ${providerReason}`));
+  });
+
+  it('answers a failed coupon promotion on a direct checkout with the fixed buyer message and logs the provider reason', async () => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.base.payment.ensureCouponPromotion = async () => err(validation('Stripe rejected the coupon request: provider-detail-7f3a'));
+    await expectBuyerAnswer(await h.app.request('/api/public/sales-links/bundle/checkout', {
+      method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' }, body: JSON.stringify({ couponCode: 'BUNDLE' }),
+    }));
+    expect(h.create).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`[checkout] Payment provider failed the coupon promotion tenant=${acme.id} code=validation: Stripe rejected the coupon request: provider-detail-7f3a`));
+  });
+
+  it('keeps the credentials out of the logged provider reason', async () => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.create.mockResolvedValueOnce(err(validation('Stripe rejected the checkout request: rk_live_abcdefghijklmnop')));
+    await expectBuyerAnswer(await startCheckout(h, { productId: 'digital' }));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Stripe rejected the checkout request: [credential]'));
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('rk_live_abcdefghijklmnop'));
+  });
+
+  it('keeps the logged provider reason on one line', async () => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.create.mockResolvedValueOnce(err(validation('Stripe rejected the checkout request:\r\ncode=forged\u2028tenant=forged')));
+    await expectBuyerAnswer(await startCheckout(h, { productId: 'digital' }));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Stripe rejected the checkout request: code=forged tenant=forged'));
+    expect(warn.mock.calls.map(([line]) => line).join('|')).not.toMatch(/[\r\n\u2028]/u);
   });
 });

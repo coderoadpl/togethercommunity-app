@@ -131,7 +131,7 @@ export const repaintForStableAntialiasing = async (steps: AntialiasRepaint): Pro
   await steps.repaint();
 };
 
-const repaintLocator = (page: Page, locator: Locator): Promise<void> => repaintForStableAntialiasing({
+export const repaintLocator = (page: Page, locator: Locator): Promise<void> => repaintForStableAntialiasing({
   waitForTarget: () => locator.first().waitFor(visible),
   setHidden: async (hidden) => {
     await locator.evaluateAll((elements, hide) => {

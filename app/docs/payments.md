@@ -318,8 +318,12 @@ event.
 
 An order with nothing to pay (a zero price, or a coupon that covers a one-time
 order without delivery) never reaches Stripe: it still needs the email and the
-terms acceptance from the page. A coupon without a per-member limit no longer
-needs an email before a paid order. A workspace with only one legal URL, or none,
+terms acceptance from the page. When recording such an order fails with a
+server error, the buyer gets the generic `internal` error: a failure that the
+fulfilment returns has its reason in the server log, and a thrown one is
+recorded only by the server's standard error telemetry. Refusals keep their own
+answers. A coupon without a per-member limit no longer needs an email before a
+paid order. A workspace with only one legal URL, or none,
 keeps the earlier behaviour: the page asks for the terms when one URL is set, and
 a sales link still refuses to start without both. The cart checkout
 (`/checkout/cart/pay`) keeps the terms and the email on its page. Both the cart
@@ -344,7 +348,7 @@ refusal (an `invalid_request_error` on a session that asked for the terms, whose
 message names the terms of service and the Dashboard or the public details, or
 whose parameter is `consent_collection[terms_of_service]`) and returns
 `integration_not_configured` with `details.paymentRefusal:
-'stripe_terms_url_missing'`; every other Stripe error stays the usual diagnostic.
+'stripe_terms_url_missing'`; other failures are answered as described below.
 The stock reserved for the attempt is released like after any failed session
 start, and the server logs a warning naming the workspace. The Together page
 then switches to its own terms mode for this buyer: it shows the terms checkbox
@@ -359,6 +363,18 @@ for the same reason redirects to the Together page with `terms=page`, so that pa
 starts in its terms mode. Together does not remember the refusal between buyers:
 each new buyer first tries the Stripe terms, so setting the Dashboard URL takes
 effect at once.
+
+Buyer-facing checkout routes (the workspace checkout session and the direct
+sales-link checkout) answer every other failure that the payment adapter returns
+from a Stripe session start or coupon promotion with `integration_unavailable`,
+the fixed message "The payment could not be started; try again later" and
+`details.paymentRefusal: 'checkout_payment_unavailable'`. The provider reason of
+such a failure goes only to the server log, with the workspace id, credentials
+redacted and control characters replaced by spaces; the logged text is not
+otherwise anonymised. An exception thrown on the way (for example while the
+payment configuration is read) is not covered: it ends in the generic `internal`
+answer (500) and the server's standard error telemetry, without that log line.
+Staff and machine routes keep the provider reason in their answers.
 
 Parcel-locker delivery keeps Stripe's shipping address collection: Stripe does
 not document whether `shipping_options` works without
@@ -1137,16 +1153,26 @@ waits as `blocked_permission`, staff get an alert e-mail and the dispatcher
 retries hourly for 72 hours, as for the sold-out refund; staff refund alerts
 have wording of their own and are stored pre-rendered like the buyer notice. Stripe
 refund metadata carries `tenantId`, `orderId`, `reason: staff` and
-`refundJobId`; never personal data or the staff note. A refund made in the
-Stripe Dashboard still reaches the platform through `charge.refunded`, counts
-against the refundable remainder and makes waiting staff refunds of that order
-due at once. The buyer's refund notice and the staff refund alerts are stored
-pre-rendered as `m2m-transactional` messages with source `staff-refunds` (see
+`refundJobId`; never personal data or the staff note. A refund made outside
+Together, including in the Stripe Dashboard, still reaches the platform through
+`charge.refunded`, counts against the refundable remainder and makes waiting
+staff refunds of that order due at once. The signed charge's refunded amount
+proves coverage, not success. Before the fulfilment transaction, the adapter
+uses the webhook's Stripe credentials and account to list refunds filtered by
+charge. Automatic stock return needs the complete API list with unique refund
+IDs, all succeeded and totaling the full refunded amount reported by the
+charge. A complete legacy snapshot may corroborate the API, but it never
+replaces it. A conflict with that snapshot, an incomplete list, a request
+error, or an unconfirmed refund leaves stock committed and triggers staff
+review for eligible orders. The dispatcher
+reconciles platform jobs, not external refunds with no job. The buyer's refund
+notice and the staff refund alerts are stored pre-rendered as
+`m2m-transactional` messages with source `staff-refunds` (see
 [the shop guide](shop.md#staff-refunds)). Refund failure messages lose Stripe
-API keys and webhook secrets before they are stored or e-mailed. The refund list is read page by page
-(`starting_after`, 100 refunds a page, at most 10 pages); the refund dispatcher
-gives the read a deadline, and a page that could not end before it is not
-started. Sold-out and staff refund jobs both need the whole list; a list cut
+API keys and webhook secrets before they are stored or e-mailed. Refund lists
+are read page by page (`starting_after`, 100 refunds a page, at most 10 pages);
+the refund dispatcher gives the read a deadline and does not start a page
+that could not finish before it. Sold-out and staff refund jobs both need the whole list; a list cut
 short is retried like any list that could not be read (see
 [the shop guide](shop.md#automatic-refund-of-a-cancelled-order)).
 

@@ -30,6 +30,7 @@ import {
   API_ROUTES,
   SHOP_ASSETS_ROUTES,
   SHOP_CATALOG_ROUTES,
+  SHOP_COUPON_ROUTES,
   SHOP_COURSE_ROUTES,
   SHOP_DOWNLOAD_ROUTES,
   SHOP_INTEGRATION_ROUTES,
@@ -41,6 +42,8 @@ import {
 } from '#core/contract/index.js';
 import {
   capabilitiesForPrincipal,
+  ok,
+  shopManagementScopeRefusedInDirectMode,
   shopManagementScopeSchema,
   type ShopManagementScope,
   type TenantApiKeyScope,
@@ -64,6 +67,9 @@ const acmeHost = 'acme.localhost:48730';
 const studioHost = 'studio.localhost:48730';
 const PROBE_PATH = '/api/m2m/shop/test-probe';
 const PROBE_PROPOSE_MODE = { kind: 'refuse', reason: 'side-effect' } as const;
+const DIRECT_PROBE_PATH = '/api/m2m/shop/test-direct-refusing-probe';
+const DIRECT_MODE_SCOPES = shopManagementScopeSchema.options.filter((scope) => !shopManagementScopeRefusedInDirectMode(scope));
+const directRefusingCalls: string[] = [];
 const THROWING_PATH = '/api/m2m/shop/test-throwing-probe';
 const CREATED_AT = '2026-11-01T00:00:00.000Z';
 const EXPIRES_AT = '2026-11-20T00:00:00.000Z';
@@ -159,7 +165,7 @@ beforeAll(async () => {
   await database.db.insert(tenantAdmins).values({ id: 'grant-studio-owner', tenantId: 'studio', userId: issuers.owner, role: 'owner' });
 
   await insertKey({ id: 'shop-read', secret: 'shop-read-secret', scopes: ['shop:catalog:read'] });
-  await insertKey({ id: 'shop-all', secret: 'shop-all-secret', scopes: [...shopManagementScopeSchema.options] });
+  await insertKey({ id: 'shop-all', secret: 'shop-all-secret', scopes: DIRECT_MODE_SCOPES });
   await insertKey({ id: 'shop-orders', secret: 'shop-orders-secret', scopes: ['shop:orders:read'] });
   await insertKey({ id: 'shop-revoked', secret: 'shop-revoked-secret', scopes: ['shop:catalog:read'], revokedAt: CREATED_AT });
   await insertKey({ id: 'shop-expiring', secret: 'shop-expiring-secret', scopes: ['shop:catalog:read'], expiresAt: '2026-11-16T00:00:00.000Z' });
@@ -185,6 +191,16 @@ beforeAll(async () => {
   registerShopMachineRoute(probeApp, deps, { method: 'GET', path: PROBE_PATH, scope: 'shop:catalog:read', handler: probeHandler });
   registerShopMachineRoute(probeApp, deps, {
     method: 'POST', path: PROBE_PATH, scope: 'shop:catalog:write', proposeMode: PROBE_PROPOSE_MODE, handler: probeHandler,
+  });
+  registerShopMachineRoute(probeApp, deps, {
+    method: 'POST',
+    path: DIRECT_PROBE_PATH,
+    scope: 'shop:catalog:write',
+    proposeMode: { kind: 'proposal', operation: 'course.create', toInput: async () => ok({ name: 'Probe' }), directMode: 'refuse' },
+    handler: (c) => {
+      directRefusingCalls.push('handler');
+      return c.json({});
+    },
   });
   registerInternalRoutes(probeApp, deps);
   realApp = buildApp(deps);
@@ -217,17 +233,41 @@ describe('shop management route registration', () => {
     expect(() => assertShopMachineRouteCoverage([SHOP_CATALOG_ROUTES.listProducts])).not.toThrow();
   });
 
+  it.each([
+    ['a proposal route without the direct-mode refusal', { kind: 'proposal', operation: 'course.create', toInput: async () => ok({}) }],
+    ['a direct route', { kind: 'direct', reason: 'probe' }],
+    ['a refusing route', { kind: 'refuse', reason: 'side-effect' }],
+  ] as const)('refuses at startup a course write route registered as %s', (_label, proposeMode) => {
+    expect(() => registerShopMachineRoute(new Hono<AppVars>(), deps, {
+      method: 'POST', path: '/api/m2m/shop/courses', scope: 'shop:courses:write', proposeMode, handler: (c) => c.json({}),
+    })).toThrow('shop:courses:write, which only a propose-mode key holds');
+    expect(() => registerShopMachineRoute(new Hono<AppVars>(), deps, {
+      method: 'GET', path: '/api/m2m/shop/courses', scope: 'shop:courses:write', handler: (c) => c.json({}),
+    })).toThrow('shop:courses:write, which only a propose-mode key holds');
+  });
+
+  it('registers every course and coupon write route as a proposal that refuses a direct-mode key', () => {
+    const writePaths: readonly string[] = [
+      SHOP_COURSE_ROUTES.createCourse.path, SHOP_COURSE_ROUTES.renameCourse.path, SHOP_COURSE_ROUTES.updateCourse.path,
+      SHOP_COURSE_ROUTES.archiveCourse.path, SHOP_COURSE_ROUTES.restoreCourse.path, SHOP_COURSE_ROUTES.createLesson.path, SHOP_COURSE_ROUTES.createModule.path,
+      SHOP_COURSE_ROUTES.renameLesson.path, SHOP_COURSE_ROUTES.setLessonContent.path, SHOP_COURSE_ROUTES.renameModule.path,
+      SHOP_COUPON_ROUTES.createCoupon.path, SHOP_COUPON_ROUTES.archiveCoupon.path,
+    ];
+    const routes = realApp.routes.filter((route) => route.method === 'POST' && writePaths.includes(route.path));
+    expect(routes.map((route) => route.path)).toEqual(writePaths);
+  });
+
   it('exposes no refund route to a shop management key', () => {
-    const shopRoutes = [...Object.values(SHOP_CATALOG_ROUTES), ...Object.values(SHOP_ORDER_ROUTES), ...Object.values(SHOP_SETTINGS_ROUTES), ...Object.values(SHOP_ASSETS_ROUTES), ...Object.values(SHOP_DOWNLOAD_ROUTES), ...Object.values(SHOP_INTEGRATION_ROUTES), ...Object.values(SHOP_PROPOSAL_ROUTES), ...Object.values(SHOP_COURSE_ROUTES), ...Object.values(PURCHASE_SMOKE_ROUTES)];
+    const shopRoutes = [...Object.values(SHOP_CATALOG_ROUTES), ...Object.values(SHOP_ORDER_ROUTES), ...Object.values(SHOP_SETTINGS_ROUTES), ...Object.values(SHOP_ASSETS_ROUTES), ...Object.values(SHOP_DOWNLOAD_ROUTES), ...Object.values(SHOP_INTEGRATION_ROUTES), ...Object.values(SHOP_PROPOSAL_ROUTES), ...Object.values(SHOP_COURSE_ROUTES), ...Object.values(SHOP_COUPON_ROUTES), ...Object.values(PURCHASE_SMOKE_ROUTES)];
     expect(shopRoutes.filter((route) => route.path.includes('refund') || (route.method === 'POST' && route.path.endsWith('/packing-list')))).toEqual([]);
     expect(realApp.routes.filter((route) => route.path.startsWith(SHOP_MACHINE_PATH_PREFIX) && route.path.includes('refund'))).toEqual([]);
   });
 
-  it('registers only the catalog, order, settings, asset, download file, integration, proposal, course structure and purchase smoke routes under the shop management prefix', () => {
+  it('registers only the catalog, order, settings, asset, download file, integration, proposal, course structure, coupon and purchase smoke routes under the shop management prefix', () => {
     expect(realApp.routes
       .filter((route) => route.path.startsWith(SHOP_MACHINE_PATH_PREFIX))
       .map((route) => `${route.method} ${route.path}`))
-      .toEqual([...Object.values(SHOP_CATALOG_ROUTES), ...Object.values(SHOP_ORDER_ROUTES), ...Object.values(SHOP_SETTINGS_ROUTES), ...Object.values(SHOP_ASSETS_ROUTES), ...Object.values(SHOP_DOWNLOAD_ROUTES), ...Object.values(SHOP_INTEGRATION_ROUTES), ...Object.values(SHOP_PROPOSAL_ROUTES), ...Object.values(SHOP_COURSE_ROUTES), ...Object.values(PURCHASE_SMOKE_ROUTES)].map((route) => `${route.method} ${route.path}`));
+      .toEqual([...Object.values(SHOP_CATALOG_ROUTES), ...Object.values(SHOP_ORDER_ROUTES), ...Object.values(SHOP_SETTINGS_ROUTES), ...Object.values(SHOP_ASSETS_ROUTES), ...Object.values(SHOP_DOWNLOAD_ROUTES), ...Object.values(SHOP_INTEGRATION_ROUTES), ...Object.values(SHOP_PROPOSAL_ROUTES), ...Object.values(SHOP_COURSE_ROUTES), ...Object.values(SHOP_COUPON_ROUTES), ...Object.values(PURCHASE_SMOKE_ROUTES)].map((route) => `${route.method} ${route.path}`));
   });
 });
 
@@ -253,6 +293,33 @@ describe('shop management key authentication over HTTP', () => {
     const owner: readonly string[] = capabilitiesForPrincipal('owner');
     expect(capabilities.every((capability) => owner.includes(capability))).toBe(true);
     expect(capabilities).not.toContain('api-key:write');
+  });
+
+  it('refuses a direct-mode key on a route that refuses that mode before its handler runs', async () => {
+    const response = await probeApp.request(`${baseUrl}${DIRECT_PROBE_PATH}`, {
+      method: 'POST', headers: { host: acmeHost, 'x-api-key': 'shop-all-secret', 'content-type': 'application/json' }, body: '{}',
+    });
+    expect(response.status).toBe(403);
+    expect(await errorOf(response)).toEqual({
+      code: 'forbidden', message: 'Only a propose-mode shop management key can call this route: its writes are only ever proposed for the owner\'s approval',
+    });
+    expect(directRefusingCalls).toEqual([]);
+  });
+
+  it('refuses a direct-mode key on every course write route, which no direct-mode key can hold the scope of, adding no request history event', async () => {
+    const events = async () => (await database.db.select().from(shopManagementKeyEvents)).length;
+    const before = await events();
+    const writeRoutes = Object.values(SHOP_COURSE_ROUTES).filter((route) => route.scope === 'shop:courses:write');
+    expect(writeRoutes).toHaveLength(12);
+    for (const { method, path: template } of writeRoutes) {
+      const path = template.replace(':id', 'course-1');
+      const response = await realApp.request(`${baseUrl}${path}`, {
+        method, headers: { host: acmeHost, 'x-api-key': 'shop-all-secret', 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Taken' }),
+      });
+      expect(response.status, path).toBe(403);
+      expect(await errorOf(response)).toEqual({ code: 'forbidden', message: 'shop:courses:write is not permitted' });
+    }
+    expect(await events()).toBe(before);
   });
 
   it('rejects a key without the route scope and a key with another shop scope', async () => {
@@ -796,7 +863,7 @@ describe('shop management keys next to an organization of two workspaces', () =>
     await database.db.insert(tenants).values({ id: 'akademia', slug: 'akademia', name: 'Workspace', createdAt: CREATED_AT });
     await database.db.insert(tenantAdmins).values({ id: 'grant-akademia-owner', tenantId: 'akademia', userId: issuers.owner, role: 'owner' });
     await database.db.execute(`update tenants set organization_id = '${ORGANIZATION_ID}' where id in ('acme', 'studio')`);
-    await insertKey({ id: 'shop-studio', secret: 'shop-studio-secret', tenantId: 'studio', scopes: [...shopManagementScopeSchema.options] });
+    await insertKey({ id: 'shop-studio', secret: 'shop-studio-secret', tenantId: 'studio', scopes: DIRECT_MODE_SCOPES });
     await database.db.insert(user).values({
       id: 'user-org-derived', name: 'Organization Owner', email: 'organization-owner@example.test', emailVerified: true,
     });
@@ -804,7 +871,7 @@ describe('shop management keys next to an organization of two workspaces', () =>
       id: 'org-member-derived', organizationId: ORGANIZATION_ID, userId: 'user-org-derived', role: 'owner',
       createdAt: CREATED_AT, createdByUserId: issuers.owner,
     });
-    await insertKey({ id: 'shop-derived', secret: 'shop-derived-secret', scopes: [...shopManagementScopeSchema.options], issuedByUserId: 'user-org-derived' });
+    await insertKey({ id: 'shop-derived', secret: 'shop-derived-secret', scopes: DIRECT_MODE_SCOPES, issuedByUserId: 'user-org-derived' });
     for (const [key, value] of Object.entries(ORGANIZATION_SECRET_VALUES)) {
       await database.db.insert(organizationSecrets).values({
         id: `org-secret-${key}`, organizationId: ORGANIZATION_ID, key, ...deps.secretCrypto.encrypt(value),

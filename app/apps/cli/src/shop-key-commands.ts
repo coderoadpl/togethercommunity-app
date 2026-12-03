@@ -1,6 +1,6 @@
 import { furgonetkaCliInput, furgonetkaCliOptions, furgonetkaCliSlot, furgonetkaConfigureOptions, furgonetkaServicesText, furgonetkaSettingsText, furgonetkaSlotText } from './furgonetka-settings.js';
-import { openAsBlob } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { createReadStream, openAsBlob } from 'node:fs';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 
 import type { Command } from 'commander';
@@ -21,6 +21,7 @@ import {
   type ChangeProposalProposedOutput,
   shopAssetsContracts,
   shopCatalogContracts,
+  shopCouponContracts,
   shopCourseContracts,
   shopDownloadContracts,
   shopIntegrationContracts,
@@ -39,6 +40,7 @@ import {
   orderSortFieldSchema,
   isChangeProposalReference,
   KEY_DOWNLOAD_CONTENT_TYPE_BY_EXTENSION,
+  MODULE_CREATE_NEEDS_GROUP,
   keyDownloadAttachInputSchema,
   notFound,
   ok,
@@ -51,8 +53,10 @@ import {
   shippingCarrierSchema,
   shipxEnvironmentSchema,
   shipxLockerSendingMethodSchema,
+  shopCourseCatalogIdSchema,
   stripeModeSchema,
   validation,
+  visibleUntrustedText,
   type AccessItem,
   type AppError,
   type ChangeProposalGroupKeyReceipt,
@@ -65,6 +69,7 @@ import {
   type ProductStock,
   type Result,
   type ShipxOrderView,
+  type ShopCoupon,
   type ShopCourse,
   type ShopLesson,
   type ShopModule,
@@ -204,6 +209,48 @@ const salesLinkFileInput = async <S extends z.ZodTypeAny>(source: string, schema
   if (!fields.success) return err(validation('Invalid sales-link update'));
   if (fields.data['id'] !== undefined && fields.data['id'] !== id) return err(validation('Sales-link id must match the command argument'));
   return contractInput(schema, { ...fields.data, id }, 'Invalid sales-link update');
+};
+
+const JSON_FILE_MAX_BYTES = 1024 * 1024;
+
+const readAtMost = async (input: AsyncIterable<unknown>, limit: number): Promise<Buffer | null> => {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of input) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    size += bytes.length;
+    if (size > limit) return null;
+    chunks.push(bytes);
+  }
+  return Buffer.concat(chunks);
+};
+
+const textFileInput = async (source: string, what: string): Promise<Result<string, AppError>> => {
+  const where = source === '-' ? 'stdin' : `"${terminalSafeText(source)}"`;
+  let raw: Buffer | null;
+  try {
+    if (source !== '-' && !(await stat(source)).isFile()) return err(validation(`The ${what} path ${where} is not a regular file`));
+    raw = await readAtMost(source === '-' ? process.stdin : createReadStream(source, { end: JSON_FILE_MAX_BYTES }), JSON_FILE_MAX_BYTES);
+  } catch {
+    return err(validation(`Could not read the ${what} from ${where}`));
+  }
+  if (raw === null) return err(validation(`The ${what} from ${where} is larger than 1 MiB; at most 1 MiB is accepted`));
+  try {
+    return ok(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw));
+  } catch {
+    return err(validation(`The ${what} from ${where} is not valid UTF-8`));
+  }
+};
+
+const jsonFileInput = async (source: string, subject: 'chapters' | 'content'): Promise<Result<unknown, AppError>> => {
+  const text = await textFileInput(source, `${subject} JSON`);
+  if (!text.ok) return text;
+  try {
+    return ok(JSON.parse(text.value));
+  } catch {
+    const where = source === '-' ? 'stdin' : `"${terminalSafeText(source)}"`;
+    return err(validation(`The ${subject} JSON from ${where} is not valid JSON`));
+  }
 };
 
 const fileNoteSchema = keyOnlySchema.extend({ note: keyDownloadAttachInputSchema.shape.versionNote });
@@ -538,18 +585,23 @@ const receiptLines = (proposal: ChangeProposalKeyReceipt): string => [
   `created: ${proposal.createdAt}`,
   `expires: ${proposal.expiresAt}`,
   ...(proposal.status === 'applied' ? [changeProposalAppliedLine(proposal.operation, proposal.appliedResourceId)] : []),
-  ...(proposal.decisionNote === null ? [] : [`decision note: ${proposal.decisionNote}`]),
+  ...(proposal.decisionNote === null ? [] : [`decision note: ${terminalSafeText(visibleUntrustedText(proposal.decisionNote))}`]),
   ...(proposal.failureCode === null ? [] : [`failure: ${proposal.failureCode}`]),
 ].join('\n');
 
 const receiptLine = (proposal: ChangeProposalKeyReceipt): string =>
   `${proposal.createdAt}\t${proposal.status}\t${terminalSafeText(proposal.operation)}\t${terminalSafeText(proposal.target.kind)}:${terminalSafeText(proposal.target.id ?? '(new)')}\t${proposal.groupId === null ? '-' : `group:${proposal.groupId}`}\t(${proposal.id})`;
 
+const referable = (operation: string): boolean => {
+  const kind = changeProposalCreatedKind(operation);
+  return kind !== null && kind !== 'module';
+};
+
 const referenceHint = (operation: string, proposalId: string, lead: string): string =>
-  changeProposalCreatedKind(operation) === null ? '' : `${lead}$proposal:${proposalId}`;
+  referable(operation) ? `${lead}$proposal:${proposalId}` : '';
 
 const groupReceiptLines = (group: ChangeProposalGroupKeyReceipt): string => [
-  `group ${group.id}: ${group.title} [${group.status}]`,
+  `group ${group.id}: ${terminalSafeText(group.title)} [${group.status}]`,
   `created: ${group.createdAt}`,
   `expires: ${group.expiresAt}`,
   `items: ${String(group.items.length)}`,
@@ -560,8 +612,8 @@ const proposedLines = (value: ChangeProposalProposedOutput): string => [
   'proposed, waiting for the owner\'s decision:',
   receiptLines(value.proposal),
   ...(value.group === undefined ? [] : [
-    `group: ${value.group.title} (${value.group.id}), item ${String(value.group.items.length)}`,
-    ...(changeProposalCreatedKind(value.proposal.operation) === null ? [] : [referenceHint(value.proposal.operation, value.proposal.id, 'refer to what this item creates as ')]),
+    `group: ${terminalSafeText(value.group.title)} (${value.group.id}), item ${String(value.group.items.length)}`,
+    ...(referable(value.proposal.operation) ? [referenceHint(value.proposal.operation, value.proposal.id, 'refer to what this item creates as ')] : []),
   ]),
 ].join('\n');
 
@@ -606,6 +658,70 @@ const catalogQuery = (options: z.output<typeof catalogListSchema>) => contractIn
   ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
   ...(options.limit === undefined ? {} : { limit: options.limit }),
 }, 'Invalid list options');
+
+const couponListSchema = catalogListSchema.extend({ status: z.string().optional() });
+
+const couponQuery = (options: z.output<typeof couponListSchema>) => contractInput(shopCouponContracts.listCoupons.input, {
+  ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
+  ...(options.limit === undefined ? {} : { limit: options.limit }),
+  ...(options.status === undefined ? {} : { status: options.status }),
+}, 'Invalid list options');
+
+const couponCreateSchema = keyOnlySchema.extend({
+  code: z.string(),
+  kind: z.string(),
+  value: positiveIntSchema,
+  currency: z.string().optional(),
+  allProducts: z.boolean().optional(),
+  products: z.array(z.string()).optional(),
+  appliesTo: z.string(),
+  recurringDuration: z.string().optional(),
+  startsAt: z.string().optional(),
+  endsAt: z.string().optional(),
+  maxRedemptions: positiveIntSchema.optional(),
+  maxPerMember: positiveIntSchema.optional(),
+});
+
+const couponCreateInput = (options: z.output<typeof couponCreateSchema>) => {
+  if (options.products?.some((id) => id.startsWith('-')) === true) return err(validation('--products does not accept a value starting with "-"'));
+  if ((options.allProducts === true) === (options.products !== undefined)) return err(validation('Provide exactly one of --all-products and --products'));
+  return contractInput(shopCouponContracts.createCoupon.input, {
+    code: options.code,
+    kind: options.kind,
+    value: options.value,
+    ...(options.currency === undefined ? {} : { currency: options.currency }),
+    scope: options.products === undefined ? { kind: 'all' } : { kind: 'products', productIds: options.products },
+    appliesTo: options.appliesTo,
+    ...(options.recurringDuration === undefined ? {} : { recurringDuration: options.recurringDuration }),
+    ...(options.startsAt === undefined ? {} : { startsAt: options.startsAt }),
+    ...(options.endsAt === undefined ? {} : { endsAt: options.endsAt }),
+    ...(options.maxRedemptions === undefined ? {} : { maxRedemptions: options.maxRedemptions }),
+    ...(options.maxPerMember === undefined ? {} : { maxRedemptionsPerMember: options.maxPerMember }),
+  }, 'Invalid coupon');
+};
+
+const couponDiscount = (coupon: ShopCoupon): string => coupon.kind === 'percent'
+  ? `${String(coupon.value)}% off`
+  : `${String(coupon.value)} minor units of ${coupon.currency === null ? 'no currency' : terminalSafeText(coupon.currency)} off`;
+
+const couponReach = (coupon: ShopCoupon): string =>
+  coupon.appliesTo === 'one_time' ? 'one-time purchases' : `${coupon.appliesTo === 'both' ? 'one-time purchases and ' : ''}subscriptions (${coupon.recurringDuration})`;
+
+const couponLine = (coupon: ShopCoupon): string =>
+  `- ${terminalSafeText(coupon.code)}  [${coupon.status}]  ${couponDiscount(coupon)}  ${couponReach(coupon)}  (${terminalSafeText(coupon.id)})`;
+
+const couponLines = (coupon: ShopCoupon): string => [
+  `coupon ${terminalSafeText(coupon.id)}: ${terminalSafeText(coupon.code)}`,
+  `status: ${coupon.status}`,
+  `discount: ${couponDiscount(coupon)}`,
+  `products: ${coupon.scope.kind === 'all' ? 'all' : safeIds(coupon.scope.productIds)}`,
+  `applies to: ${couponReach(coupon)}`,
+  `starts: ${coupon.startsAt === null ? 'not set' : terminalSafeText(coupon.startsAt)}`,
+  `ends: ${coupon.endsAt === null ? 'not set' : terminalSafeText(coupon.endsAt)}`,
+  `total limit: ${coupon.maxRedemptions === null ? 'none' : String(coupon.maxRedemptions)}`,
+  `per-buyer limit: ${coupon.maxRedemptionsPerMember === null ? 'none' : String(coupon.maxRedemptionsPerMember)}`,
+  `created: ${terminalSafeText(coupon.createdAt)}`,
+].join('\n');
 
 const safeIds = (ids: readonly string[]): string => ids.length === 0 ? 'none' : ids.map(terminalSafeText).join(',');
 
@@ -684,6 +800,10 @@ export const registerShopKeyCommands = (
     command.option('--api-key-env <name>', 'Environment variable holding the shop management key', DEFAULT_SHOP_KEY_ENV);
   const proposableKeyed = (command: Command): Command => keyed(command)
     .option('--group <id>', 'propose-mode key: add the proposal to this change proposal group; an id argument or field may then name what an earlier item creates as \'$proposal:<proposal id>\'');
+  const liveLessonProposableKeyed = (command: Command): Command => keyed(command)
+    .option('--group <id>', 'propose-mode key: add the proposal to this change proposal group; the lesson id is the id of a live lesson, never a reference to what an earlier item of the group creates');
+  const liveCourseProposableKeyed = (command: Command): Command => keyed(command)
+    .option('--group <id>', 'propose-mode key: add the proposal to this change proposal group; the course id is the id of a live course, never a reference to what an earlier item of the group creates');
   const withProductFields = (command: Command): Command => command
     .option('--visibility <visibility>', 'listed or unlisted')
     .option('--sales-channel <channel>', 'any or sales_links_only (sold only as part of a sales link)')
@@ -1028,13 +1148,140 @@ export const registerShopKeyCommands = (
     }, (data) => [...(data.courses.length === 0 ? ['no courses'] : data.courses.map(courseLine)), ...nextPageLine(data.nextCursor)].join('\n')));
   keyed(courses.command('show <id>').description('Show one course with the ids of its modules in display order'))
     .action(run(z.tuple([shopCourseContracts.getCourse.input.shape.id, keyOnlySchema]), (client, [id]) => client.getCourse(id), (data) => courseLines(data.course)));
+  const courseNameSchema = shopCourseContracts.createCourse.input.innerType().shape.name;
+  const courseWriteNote = 'requires a propose-mode key with shop:courses:read and shop:courses:write; a direct-mode key is refused';
+  proposableKeyed(courses.command('create').description(`Propose a new course by its name; once the owner approves, it is created private, not archived, without modules or lessons and off the public course list (${courseWriteNote})`)
+    .requiredOption('--name <name>', 'the course name, one line'))
+    .action(run(z.tuple([keyOnlySchema.extend({ name: courseNameSchema })]), (client, [options], proposal) =>
+      client.proposeCourse({ name: options.name }, undefined, proposal), proposedLines));
+  proposableKeyed(courses.command('rename <id>').description(`Propose a new name for a course of the key's workspace, archived ones included; once the owner approves, a course that is public and not archived shows the new name on its public page (${courseWriteNote})`)
+    .requiredOption('--name <name>', 'the new course name, one line'))
+    .action(run(z.tuple([shopCourseContracts.getCourse.input.shape.id, keyOnlySchema.extend({ name: courseNameSchema })]), (client, [id, options], proposal) =>
+      client.proposeCourseRename(id, { name: options.name }, undefined, proposal), proposedLines));
+  const courseReachNote = 'the owner reviews who can then see the course and approves or rejects it; nothing changes before that';
+  proposableKeyed(courses.command('update <id>').description(`Propose making a course public or private, a new sales address or its removal, with or without a new name (${courseReachNote}; ${courseWriteNote})`)
+    .option('--name <name>', 'the new course name, one line')
+    .option('--public', 'make the course publicly visible: once approved, a course that is not archived gets a public page')
+    .option('--private', 'make the course private: once approved, its public page closes')
+    .option('--sales-url <url>', 'the https address the offer link of the public page sends visitors to')
+    .option('--clear-sales-url', 'remove the sales address'))
+    .action(run(z.tuple([shopCourseContracts.getCourse.input.shape.id, keyOnlySchema.extend({
+      name: courseNameSchema.optional(),
+      public: z.literal(true).optional(),
+      private: z.literal(true).optional(),
+      salesUrl: z.string().optional(),
+      clearSalesUrl: z.literal(true).optional(),
+    })]), (client, [id, options], proposal) => {
+      if (options.public === true && options.private === true) return err(validation('Pass at most one of --public and --private'));
+      if (options.salesUrl !== undefined && options.clearSalesUrl === true) return err(validation('Pass at most one of --sales-url and --clear-sales-url'));
+      const visibility = options.public === true ? { publiclyVisible: true } : options.private === true ? { publiclyVisible: false } : {};
+      const salesUrl = options.clearSalesUrl === true ? { salesUrl: null } : options.salesUrl === undefined ? {} : { salesUrl: options.salesUrl };
+      const input = contractInput(shopCourseContracts.updateCourse.input, {
+        ...(options.name === undefined ? {} : { name: options.name }),
+        ...visibility,
+        ...salesUrl,
+      }, 'Invalid course update');
+      return input.ok ? client.proposeCourseUpdate(id, input.value, undefined, proposal) : input;
+    }, proposedLines));
+  liveCourseProposableKeyed(courses.command('describe <id>').description(`Propose a new description for a course of the key's workspace, archived ones included, as plain text of at most 5,000 characters, or its removal; line breaks are kept and tabs, carriage returns and other characters the review cannot show as written are refused; the description must be sent on its own, without a new name, visibility or sales address (${courseReachNote}; ${courseWriteNote})`)
+    .option('--description-file <path>', 'file with the new description, read as written, or - for stdin')
+    .option('--clear', 'remove the description'))
+    .action(run(z.tuple([shopCourseContracts.getCourse.input.shape.id, keyOnlySchema.extend({
+      descriptionFile: z.string().min(1).optional(),
+      clear: z.literal(true).optional(),
+    })]), async (client, [id, options], proposal) => {
+      if ((options.descriptionFile === undefined) === (options.clear === undefined)) return err(validation('Pass exactly one of --description-file and --clear'));
+      const description = options.descriptionFile === undefined ? ok('') : await textFileInput(options.descriptionFile, 'description text');
+      if (!description.ok) return description;
+      const input = contractInput(shopCourseContracts.updateCourse.input, { description: description.value }, 'Invalid course description');
+      return input.ok ? client.proposeCourseUpdate(id, input.value, undefined, proposal) : input;
+    }, proposedLines));
+  proposableKeyed(courses.command('archive <id>').description(`Propose archiving a course: once approved, an archived course is not on the course list of any member, and if the course has a public page, it closes and the course leaves the public course list; refused while a product's access list names it (${courseReachNote}; ${courseWriteNote})`))
+    .action(run(z.tuple([shopCourseContracts.getCourse.input.shape.id, keyOnlySchema]), (client, [id], proposal) =>
+      client.proposeCourseArchive(id, undefined, proposal), proposedLines));
+  proposableKeyed(courses.command('restore <id>').description(`Propose restoring an archived course: once approved, it is on the course list of every member whose grants cover one of its modules, even one without lessons, or one of its lessons (a grant of a whole course counts only for that course), and, when it is publicly visible, its public page opens again (${courseReachNote}; ${courseWriteNote})`))
+    .action(run(z.tuple([shopCourseContracts.getCourse.input.shape.id, keyOnlySchema]), (client, [id], proposal) =>
+      client.proposeCourseRestore(id, undefined, proposal), proposedLines));
+  const structureNote = 'the owner reviews what is created and approves or rejects it; nothing changes before that';
   const modules = shop.command('modules').description(`Modules of the key's workspace, those attached to no course included (${courseReadNote})`);
+  proposableKeyed(modules.command('create').description(`Propose, as an item of a group, a new module in the course an earlier item of the group creates, with chapters that place lessons earlier items of the group create; the server makes the module, chapter and entry ids, and the module is added after the modules earlier items add (${structureNote}; ${courseWriteNote})`)
+    .requiredOption('--course <reference>', 'the course an earlier item of the group creates, as $proposal:<proposal id>')
+    .requiredOption('--title <title>', 'the module title, one line')
+    .option('--prefix <prefix>', 'shown before the title as "<prefix> - <title>", one line')
+    .requiredOption('--chapters-file <path>', 'JSON array of chapters in order, each {"name": "...", "lessons": ["$proposal:<proposal id>", ...]} with its lessons in order, or - for stdin; a payload of at most 1 MiB is accepted'))
+    .action(run(z.tuple([keyOnlySchema.extend({ course: z.string(), title: z.string(), prefix: z.string().optional(), chaptersFile: z.string().min(1) })]), async (client, [options], proposal) => {
+      const { groupId } = proposal;
+      if (groupId === undefined) return err(validation(MODULE_CREATE_NEEDS_GROUP));
+      const chapters = await jsonFileInput(options.chaptersFile, 'chapters');
+      if (!chapters.ok) return chapters;
+      const input = contractInput(shopCourseContracts.createModule.input, {
+        courseId: options.course,
+        title: options.title,
+        ...(options.prefix === undefined ? {} : { prefix: options.prefix }),
+        chapters: chapters.value,
+      }, 'Invalid module');
+      return input.ok ? client.proposeModule(input.value, undefined, { groupId }) : input;
+    }, proposedLines));
+  const renameNote = 'refused when nothing would change; the receipt carries the key\'s own input, the status, a generic failure code and the note the owner writes when rejecting it, and the outcomes tell the key that the id exists in its workspace, whether a proposed value equals the stored one and that the stored effect of the rename, which for a module also records the title or prefix the rename keeps, is over the size cap; the refusal of a group can tell a key that also proposes product changes that a product access list names the lesson or module, one recorded in an earlier product item of that group or one the refused product item would set, replace or delete, while its shop:catalog:read scope already returns each product\'s current access list';
+  const moduleRename = proposableKeyed(modules.command('rename <id>').description(`Propose a new title, a new prefix or the removal of the prefix of a module. When the displayed name changes, once the owner approves, the outlines for members and staff and the public course pages that list the module show its new name, though a browser that already loaded a public course page can keep the earlier one. A change of the stored title or prefix that leaves the displayed name the same shows nothing new (${renameNote}; ${courseWriteNote})`)
+    .option('--title <title>', 'the new module title, one line')
+    .option('--prefix <prefix>', 'the new prefix shown before the title as "<prefix> - <title>", one line')
+    .option('--no-prefix', 'remove the prefix'));
+  // Both flags write the same option value, so the later one would silently win.
+  moduleRename.on('option:prefix', () => moduleRename.setOptionValue('prefixSet', true));
+  moduleRename.on('option:no-prefix', () => moduleRename.setOptionValue('prefixRemoved', true));
+  moduleRename
+    .action(run(z.tuple([shopCourseCatalogIdSchema, keyOnlySchema.extend({ title: z.string().optional(), prefix: z.union([z.string(), z.literal(false)]).optional(), prefixSet: z.literal(true).optional(), prefixRemoved: z.literal(true).optional() })]), (client, [id, options], proposal) => {
+      if (options.prefixSet === true && options.prefixRemoved === true) return err(validation('Pass either --prefix <prefix> or --no-prefix, not both'));
+      const input = contractInput(shopCourseContracts.renameModule.input, {
+        ...(options.title === undefined ? {} : { title: options.title }),
+        ...(options.prefix === undefined ? {} : { prefix: options.prefix === false ? null : options.prefix }),
+      }, 'Invalid module rename');
+      return input.ok ? client.proposeModuleRename(id, input.value, undefined, proposal) : input;
+    }, proposedLines));
   keyed(withPaging(modules.command('list').description('List modules in creation order with their chapters and lesson ids')))
     .action(run(z.tuple([catalogListSchema]), (client, [options]) => {
       const query = catalogQuery(options);
       return query.ok ? client.listModules(query.value) : query;
     }, (data) => [...(data.modules.length === 0 ? ['no modules'] : data.modules.map(moduleLines)), ...nextPageLine(data.nextCursor)].join('\n')));
   const lessons = shop.command('lessons').description(`Lessons of the key's workspace, unplaced ones and those of paid courses included (${courseReadNote})`);
+  proposableKeyed(lessons.command('create').description(`Propose a new lesson by its name; once the owner approves, it is created without content, not a preview and placed in no module, and a later item of its group can place it in a new module (${structureNote}; ${courseWriteNote})`)
+    .requiredOption('--name <name>', 'the lesson name, one line'))
+    .action(run(z.tuple([keyOnlySchema.extend({ name: z.string() })]), (client, [options], proposal) => {
+      const input = contractInput(shopCourseContracts.createLesson.input, { name: options.name }, 'Invalid lesson');
+      return input.ok ? client.proposeLesson(input.value, undefined, proposal) : input;
+    }, proposedLines));
+  proposableKeyed(lessons.command('rename <id>').description(`Propose a new name for a lesson; once the owner approves, the outlines for members and staff and the public course pages that list the lesson show its new name, though a browser that already loaded a public course page can keep the earlier one unless the lesson is a preview lesson; chapter entry labels and saved editions keep their stored text (${renameNote}; ${courseWriteNote})`)
+    .requiredOption('--name <name>', 'the new lesson name, one line'))
+    .action(run(z.tuple([shopCourseCatalogIdSchema, keyOnlySchema.extend({ name: z.string() })]), (client, [id, options], proposal) => {
+      const input = contractInput(shopCourseContracts.renameLesson.input, { name: options.name }, 'Invalid lesson rename');
+      return input.ok ? client.proposeLessonRename(id, input.value, undefined, proposal) : input;
+    }, proposedLines));
+  const contentNote = 'the receipt carries the key\'s own input with its kept positions, never the blocks they name, the status, a generic failure code and the note the owner writes when rejecting it; a proposal equal to the current content is accepted and its approval leaves the lesson as it is; the refusals tell the key that the id exists in its workspace, that a kept position is past the block count the lesson list already shows, and whether the current content is larger than 512 KiB';
+  liveLessonProposableKeyed(lessons.command('set-content <id>').description(`Propose the whole new content of a lesson: new html, link and embed blocks, and {"kept": <position>} entries that keep a block of the current content, counted from 0, unchanged and in the new order; a block the file leaves out is removed, and a new video or PDF block is added in the panel; once the owner approves, a reader of the lesson sees the new content the next time the lesson is loaded (${contentNote}; ${courseWriteNote})`)
+    .requiredOption('--file <path>', 'JSON array of the new content blocks in order, or - for stdin; a payload of at most 1 MiB is read and the server accepts a request body of at most 100 KiB'))
+    .action(run(z.tuple([shopCourseCatalogIdSchema, keyOnlySchema.extend({ file: z.string().min(1) })]), async (client, [id, options], proposal) => {
+      const contents = await jsonFileInput(options.file, 'content');
+      if (!contents.ok) return contents;
+      const input = contractInput(shopCourseContracts.setLessonContent.input, { contents: contents.value }, 'Invalid lesson content');
+      return input.ok ? client.proposeLessonContent(id, input.value, undefined, proposal) : input;
+    }, proposedLines));
+  const flagNote = 'refused when nothing would change; the receipt carries the key\'s own input, the status, a generic failure code and the note the owner writes when rejecting it, and the outcomes tell the key that the id exists in its workspace';
+  liveLessonProposableKeyed(lessons.command('set-duration <id>').description(`Propose the duration of a lesson in minutes, from 1 to 1,440, or its removal; once the owner approves, the course outline shows the new duration to members and staff and, when a public course that is not archived places the lesson, so does that course's public outline, where a browser that already loaded the page can keep the earlier duration unless the lesson is a free preview lesson (${flagNote}; ${courseWriteNote})`)
+    .option('--minutes <minutes>', 'the new duration in whole minutes, from 1 to 1,440')
+    .option('--none', 'remove the duration'))
+    .action(run(z.tuple([shopCourseCatalogIdSchema, keyOnlySchema.extend({ minutes: z.string().optional(), none: z.literal(true).optional() })]), (client, [id, options], proposal) => {
+      if ((options.minutes === undefined) === (options.none === undefined)) return err(validation('Pass either --minutes <minutes> or --none'));
+      const minutes = options.minutes === undefined ? null : /^[0-9]{1,5}$/.test(options.minutes) ? Number(options.minutes) : options.minutes;
+      const input = contractInput(shopCourseContracts.setLessonDuration.input, { durationMinutes: minutes }, 'Invalid lesson duration');
+      return input.ok ? client.proposeLessonDuration(id, input.value, undefined, proposal) : input;
+    }, proposedLines));
+  liveLessonProposableKeyed(lessons.command('set-preview <id>').description(`Propose whether a lesson is a free preview lesson; turning it on is refused when no publicly visible course contains the lesson, and once the owner approves, a preview lesson opens to every signed-in member of the workspace and, through a public course that is not archived, to anyone on the internet, who gets neither the list of its attachments nor links to download them, though a download link already handed out works for anyone holding it until it expires (${flagNote}; ${courseWriteNote})`)
+    .requiredOption('--preview <on-or-off>', 'on or off'))
+    .action(run(z.tuple([shopCourseCatalogIdSchema, keyOnlySchema.extend({ preview: z.enum(['on', 'off']) })]), (client, [id, options], proposal) => {
+      const input = contractInput(shopCourseContracts.setLessonPreview.input, { isPreview: options.preview === 'on' }, 'Invalid lesson preview flag');
+      return input.ok ? client.proposeLessonPreview(id, input.value, undefined, proposal) : input;
+    }, proposedLines));
   keyed(withPaging(lessons.command('list').description('List lessons in creation order with their block types and ready attachment counts')))
     .action(run(z.tuple([catalogListSchema]), (client, [options]) => {
       const query = catalogQuery(options);
@@ -1042,6 +1289,35 @@ export const registerShopKeyCommands = (
     }, (data) => [...(data.lessons.length === 0 ? ['no lessons'] : data.lessons.map(lessonLine)), ...nextPageLine(data.nextCursor)].join('\n')));
   keyed(lessons.command('show <id>').description('Show one lesson with its block types and ready attachment count'))
     .action(run(z.tuple([shopCourseContracts.getLesson.input.shape.id, keyOnlySchema]), (client, [id]) => client.getLesson(id), (data) => lessonLines(data.lesson)));
+
+  const coupons = shop.command('coupons').description('Coupons of the key\'s workspace, archived ones included (needs shop:coupons:read; shows the code, discount, products, subscription rule, validity window, limits and status, with no partner label, payment-provider id or redemption)');
+  keyed(withPaging(coupons.command('list').description('List coupons in creation order'))
+    .option('--status <status>', 'only active or only archived coupons'))
+    .action(run(z.tuple([couponListSchema]), (client, [options]) => {
+      const query = couponQuery(options);
+      return query.ok ? client.listCoupons(query.value) : query;
+    }, (data) => [...(data.coupons.length === 0 ? ['no coupons'] : data.coupons.map(couponLine)), ...nextPageLine(data.nextCursor)].join('\n')));
+  keyed(coupons.command('show <id>').description('Show one coupon'))
+    .action(run(z.tuple([idSchema, keyOnlySchema]), (client, [id]) => client.getCoupon(id), (data) => couponLines(data.coupon)));
+  keyed(coupons.command('create').description('Propose a new coupon; nothing changes until the owner approves it (requires a propose-mode key with shop:catalog:read, shop:coupons:read and shop:coupons:write; a direct-mode key is refused, and a coupon proposal cannot join a group)')
+    .requiredOption('--code <code>', '3 to 40 ASCII letters, digits, hyphens or underscores, starting with a letter or digit; stored upper-cased')
+    .requiredOption('--kind <kind>', 'percent or amount')
+    .requiredOption('--value <integer>', 'the percent (1-100), or the amount in minor units of the currency, e.g. 2500 for 25.00')
+    .option('--currency <code>', 'the currency of an amount discount, e.g. PLN')
+    .option('--all-products', 'the discount applies to every product, including products added later; give this or --products')
+    .option('--products <ids...>', 'limit the discount to these products (at most 50); give this or --all-products; this command does not accept a value starting with "-"')
+    .requiredOption('--applies-to <kind>', 'one_time, recurring or both')
+    .option('--recurring-duration <duration>', 'first_invoice or forever; required unless --applies-to one_time')
+    .option('--starts-at <iso>', 'a UTC instant on a whole minute, e.g. 2030-01-31T09:30:00Z')
+    .option('--ends-at <iso>', 'a UTC instant on a whole minute, after the start')
+    .option('--max-redemptions <n>', 'the most uses in total')
+    .option('--max-per-member <n>', 'the most uses by one buyer; at most --max-redemptions'))
+    .action(run(z.tuple([couponCreateSchema]), (client, [options]) => {
+      const input = couponCreateInput(options);
+      return input.ok ? client.proposeCoupon(input.value) : input;
+    }, proposedLines));
+  keyed(coupons.command('archive <id>').description('Propose archiving a coupon of this workspace; nothing changes until the owner approves it. Once approved, a checkout that starts afterwards no longer accepts the code, no command restores the coupon and a new coupon cannot take its code (requires a propose-mode key with shop:coupons:write; a direct-mode key is refused, and a coupon proposal cannot join a group)'))
+    .action(run(z.tuple([idSchema, keyOnlySchema]), (client, [id]) => client.proposeCouponArchive(id), proposedLines));
 
   const proposals = shop.command('proposals').description('Change proposals made by a propose-mode key: only that key\'s own proposals, never the live values they change');
   keyed(proposals.command('list').description('List this key\'s proposals, newest first')
@@ -1067,7 +1343,7 @@ export const registerShopKeyCommands = (
     .action(run(z.tuple([idSchema, keyOnlySchema]), (client, [id]) => client.withdrawProposal(id), (data) => `withdrawn:\n${receiptLines(data.proposal)}`));
 
   const groups = proposals.command('group').description('Groups of proposals the owner approves or rejects as one unit, applied completely or not at all');
-  keyed(groups.command('create').description('Create an open group; add proposals to it with --group <id> on any proposing command')
+  keyed(groups.command('create').description('Create an open group; add proposals to it with --group <id> on each proposing command except shop coupons create')
     .requiredOption('--title <title>', 'what the group does, shown to the owner (at most 500 characters)'))
     .action(run(z.tuple([keyOnlySchema.extend({ title: z.string() })]), (client, [options]) => {
       const input = contractInput(changeProposalGroupCreateInputSchema, { title: options.title }, 'Invalid change proposal group');

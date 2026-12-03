@@ -53,7 +53,7 @@ export const shopLessonSchema = z.object({
 
 export type ShopLesson = z.output<typeof shopLessonSchema>;
 
-const SHOP_COURSE_CATALOG_LISTS = ['courses', 'modules', 'lessons'] as const;
+const SHOP_COURSE_CATALOG_LISTS = ['courses', 'modules', 'lessons', 'coupons'] as const;
 
 export type ShopCourseCatalogList = (typeof SHOP_COURSE_CATALOG_LISTS)[number];
 

@@ -8,6 +8,8 @@ import {
   PRINCIPALS,
   ROLE_CAPABILITIES,
   SHOP_CATALOG_ROUTES,
+  SHOP_COUPON_ROUTES,
+  SHOP_COURSE_ROUTES,
   PURCHASE_SMOKE_ROUTES,
   SHOP_DOWNLOAD_ROUTES,
   SHOP_INTEGRATION_ROUTES,
@@ -38,7 +40,7 @@ type InventoryPrincipal = Principal | typeof SHOP_MANAGEMENT_KEY_PRINCIPAL | typ
 
 export interface PermissionModeRow {
   principal: InventoryPrincipal;
-  capability: Capability;
+  capability: Capability | null;
   capabilities: readonly Capability[];
   before: readonly InventoryPrincipal[];
   after: readonly InventoryPrincipal[];
@@ -474,8 +476,12 @@ interface KeyModeRouteBranch {
   effect: string;
 }
 
+interface KeyModeRouteRefusal {
+  refusedByMode: string;
+}
+
 export interface KeyModeRoute {
-  direct: KeyModeRouteBranch;
+  direct: KeyModeRouteBranch | KeyModeRouteRefusal;
   propose: KeyModeRouteBranch;
 }
 
@@ -505,6 +511,26 @@ const fileProposalBranches = (operation: RegisteredChangeProposalOperation, live
   },
 });
 
+const courseProposalBranches = (operation: RegisteredChangeProposalOperation): KeyModeRoute => ({
+  direct: {
+    refusedByMode: 'shop:courses:write cannot be granted to a direct-mode key, and the route refuses a direct-mode key before any handler',
+  },
+  propose: {
+    capabilities: [CHANGE_PROPOSAL_FAMILY_CAPABILITIES.courses.submit, CHANGE_PROPOSAL_FAMILY_CAPABILITIES.courses.read],
+    effect: `stores a ${operation} proposal, which only an owner approval applies`,
+  },
+});
+
+const couponProposalBranches = (operation: RegisteredChangeProposalOperation): KeyModeRoute => ({
+  direct: {
+    refusedByMode: 'shop:coupons:write cannot be granted to a direct-mode key, and the route refuses a direct-mode key before any handler',
+  },
+  propose: {
+    capabilities: [CHANGE_PROPOSAL_FAMILY_CAPABILITIES.coupons.submit, CHANGE_PROPOSAL_FAMILY_CAPABILITIES.coupons.read],
+    effect: `stores a ${operation} proposal, which only an owner approval applies`,
+  },
+});
+
 export const KEY_MODE_ROUTES: Readonly<Record<string, KeyModeRoute>> = {
   'POST /api/m2m/shop/downloads/upload': stagedFileBranches('starts a private upload of the key'),
   'POST /api/m2m/shop/downloads/complete': stagedFileBranches('stages the uploaded file as a private file of the key'),
@@ -526,6 +552,38 @@ export const KEY_MODE_ROUTES: Readonly<Record<string, KeyModeRoute>> = {
     direct: { capabilities: ['integration:settings:read'], effect: 'reaches the narrow sender read, whose capability no direct-mode scope grants, and is refused; a direct-mode key reads the sender on GET /api/m2m/shop/integrations/shipx' },
     propose: { capabilities: ['integration:settings:read'], effect: 'reads the sender and whether each connection is configured, never a credential, a masked preview or a secret name' },
   },
+  [`POST ${SHOP_COURSE_ROUTES.createCourse.path}`]: courseProposalBranches('course.create'),
+  [`POST ${SHOP_COURSE_ROUTES.renameCourse.path}`]: courseProposalBranches('course.update'),
+  [`POST ${SHOP_COURSE_ROUTES.updateCourse.path}`]: courseProposalBranches('course.update'),
+  [`POST ${SHOP_COURSE_ROUTES.archiveCourse.path}`]: courseProposalBranches('course.archive'),
+  [`POST ${SHOP_COURSE_ROUTES.restoreCourse.path}`]: courseProposalBranches('course.restore'),
+  [`POST ${SHOP_COURSE_ROUTES.createLesson.path}`]: courseProposalBranches('lesson.create'),
+  [`POST ${SHOP_COURSE_ROUTES.createModule.path}`]: courseProposalBranches('module.create'),
+  [`POST ${SHOP_COURSE_ROUTES.renameLesson.path}`]: courseProposalBranches('lesson.update'),
+  [`POST ${SHOP_COURSE_ROUTES.renameModule.path}`]: courseProposalBranches('module.update'),
+  [`POST ${SHOP_COURSE_ROUTES.setLessonContent.path}`]: {
+    direct: courseProposalBranches('lesson.update-content').direct,
+    propose: {
+      capabilities: [CHANGE_PROPOSAL_FAMILY_CAPABILITIES.courses.submit, CHANGE_PROPOSAL_FAMILY_CAPABILITIES.courses.read],
+      effect: 'stores a lesson.update-content proposal, which only an owner approval applies; a content rule refusal names only the block number and the rule it breaks, and an HTML element or attribute refusal also carries the refused name cut at 64 code points, a size, entry count or group refusal names no block number and no rule, the submission receipt does not state whether the recorded content change can be applied, and a missing lesson and a lesson of another workspace get the same 404',
+    },
+  },
+  [`POST ${SHOP_COURSE_ROUTES.setLessonDuration.path}`]: {
+    direct: courseProposalBranches('lesson.set-duration').direct,
+    propose: {
+      capabilities: [CHANGE_PROPOSAL_FAMILY_CAPABILITIES.courses.submit, CHANGE_PROPOSAL_FAMILY_CAPABILITIES.courses.read],
+      effect: 'stores a lesson.set-duration proposal, which only an owner approval applies; a duration equal to the stored one is refused as a change of nothing, which the lesson read already shows, and a missing lesson and a lesson of another workspace get the same 404',
+    },
+  },
+  [`POST ${SHOP_COURSE_ROUTES.setLessonPreview.path}`]: {
+    direct: courseProposalBranches('lesson.set-preview').direct,
+    propose: {
+      capabilities: [CHANGE_PROPOSAL_FAMILY_CAPABILITIES.courses.submit, CHANGE_PROPOSAL_FAMILY_CAPABILITIES.courses.read],
+      effect: 'stores a lesson.set-preview proposal, which only an owner approval applies; turning the flag on is refused when no publicly visible course contains the lesson and a flag equal to the stored one is refused as a change of nothing, both of which the course, module and lesson reads already show, and a missing lesson and a lesson of another workspace get the same 404',
+    },
+  },
+  [`POST ${SHOP_COUPON_ROUTES.createCoupon.path}`]: couponProposalBranches('coupon.create'),
+  [`POST ${SHOP_COUPON_ROUTES.archiveCoupon.path}`]: couponProposalBranches('coupon.archive'),
   [`POST ${SHOP_INTEGRATION_ROUTES.shipxSetSender.path}`]: {
     direct: { capabilities: ['tenant:secret:write'], effect: 'saves the sender live and nothing else, with the grant of the ShipX configuration' },
     propose: {
@@ -537,14 +595,26 @@ export const KEY_MODE_ROUTES: Readonly<Record<string, KeyModeRoute>> = {
 
 const keyModeRow = (
   subject: string,
-  branches: Readonly<Record<ShopManagementKeyMode, { capabilities: readonly Capability[]; effect?: string }>>,
+  branches: Readonly<Record<ShopManagementKeyMode, { capabilities: readonly Capability[]; effect?: string } | KeyModeRouteRefusal>>,
   source: string,
 ): PermissionRow => {
   const modeRow = (mode: ShopManagementKeyMode): PermissionModeRow => {
-    const { capabilities, effect } = branches[mode];
+    const branch = branches[mode];
+    const principal = mode === 'direct' ? SHOP_MANAGEMENT_KEY_PRINCIPAL : SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL;
+    if ('refusedByMode' in branch) {
+      return {
+        principal,
+        capability: null,
+        capabilities: [],
+        before: [],
+        after: [],
+        evidence: `${source}, ${mode} mode: refused by mode; ${branch.refusedByMode}`,
+        effect: branch.refusedByMode,
+      };
+    }
+    const { capabilities, effect } = branch;
     const capability = capabilities[0];
     if (capability === undefined) throw new Error(`${subject} has no ${mode}-mode capability`);
-    const principal = mode === 'direct' ? SHOP_MANAGEMENT_KEY_PRINCIPAL : SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL;
     return {
       principal,
       capability,
@@ -924,7 +994,7 @@ const beforeForUseCase = (
   if (file === 'change-proposal-images.ts') return name === 'getChangeProposalImage' ? owner : proposeShopManagementKey;
   if (file === 'change-proposal-files.ts') return owner;
   if (file === 'product-download-files.ts') return directShopManagementKey;
-  if (file === 'shop-course-reads.ts') return shopManagementKey;
+  if (file === 'shop-course-reads.ts' || file === 'shop-coupon-reads.ts') return shopManagementKey;
   if (['marketing-contact-audience.ts', 'marketing-contact-campaigns.ts', 'marketing-outbox.ts', 'marketing-dispatch.ts', 'marketing-sns-inbox.ts', 'marketing-contacts.ts', 'marketing-lists.ts', 'marketing-contact-imports.ts', 'marketing-member-contacts.ts'].includes(file)) return principalsForCapability(capability);
   if (file === 'activity-reports.ts') return reportApiKey;
   if (file === 'purchase-smoke.ts') return purchaseSmokeKey;
@@ -1106,7 +1176,7 @@ export const collectPermissionInventory = (): PermissionInventory => ({
 const principals = (values: readonly InventoryPrincipal[]): string =>
   values.length === 0 ? 'none' : values.join(', ');
 
-type PermissionLine = Omit<PermissionRow, 'modes'>;
+type PermissionLine = Omit<PermissionRow, 'modes'> & { refusedByMode?: true };
 
 const tableModeOrder: readonly ShopManagementKeyMode[] = ['direct', 'propose'];
 
@@ -1120,6 +1190,7 @@ const modeLines = ({ subject, derivable, modes }: PermissionRow): PermissionLine
       after: modes[mode].after,
       derivable,
       evidence: modes[mode].evidence,
+      ...(modes[mode].capability === null ? { refusedByMode: true } : {}),
     }));
 
 const tableLines = (rows: readonly PermissionRow[]): PermissionLine[] =>
@@ -1127,7 +1198,7 @@ const tableLines = (rows: readonly PermissionRow[]): PermissionLine[] =>
 
 const renderRows = (rows: readonly PermissionLine[]): string[] =>
   rows.map((row) =>
-    `| \`${row.subject}\` | ${row.capability ?? 'UNCLASSIFIED'} | ${principals(row.before)} | ${principals(row.after)} | ${row.derivable ? 'yes' : 'review'} | ${row.evidence} |`,
+    `| \`${row.subject}\` | ${row.refusedByMode === true ? 'none (refused in this mode)' : row.capability ?? 'UNCLASSIFIED'} | ${principals(row.before)} | ${principals(row.after)} | ${row.derivable ? 'yes' : 'review'} | ${row.evidence} |`,
   );
 
 export const renderPermissionTable = (inventory: PermissionInventory): string => {
@@ -1175,9 +1246,9 @@ export const renderPermissionTable = (inventory: PermissionInventory): string =>
     '',
     '`purchase-smoke-key` is the only principal of the two `/api/m2m/shop/purchase-smoke` routes and of `purchase-smoke.ts#startPurchaseSmokeCheckout` and `purchase-smoke.ts#getPurchaseSmokeResult`. It is a shop management key created with the `purchase-smoke` purpose in the fixed test workspace, in direct mode and with no scopes; `shopManagementKeyCapabilities` gives such a key exactly the capabilities of this principal, `purchase-smoke:run`, without intersecting them with its issuing owner, and gives every other key, purpose or not, no capability that this principal holds. No role, session or other key principal lists `purchase-smoke:run`, so these rows are derived like the others: BEFORE is the principal, AFTER is the matrix holders of the capability, and the generator fails when they differ. The registrar refuses this key on every other route and refuses every other key on these two routes; both use-cases authorize `purchase-smoke:run` in the fixed test workspace, re-read the key under the fixture lock before a checkout starts, and read a result only for the key that started the checkout.',
     '',
-    `\`${SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL}\` is a shop management key created in propose mode. Its read scopes grant the same read capabilities, so it is listed on the \`GET /api/m2m/shop\` routes; its \`shop:catalog:write\` and \`shop:settings:write\` scopes grant only \`proposal:submit:catalog\` and \`proposal:submit:settings\`, each with \`proposal:asset:upload\`, instead of the live write capabilities; its \`shop:integrations:write\` scope grants only \`proposal:submit:integrations\` and \`integration:settings:read\`, never \`tenant:secret:read\` or \`tenant:secret:write\`, and cannot be held together with \`shop:integrations:read\`; and \`shop:fulfilment:write\` cannot be granted to it. It is therefore never listed with a live write such as \`product:write\`, \`tenant:settings:write\` or \`tenant:secret:write\`. A propose-mode key that calls a catalogue, sales-link or settings write route reaches the route but never its live handler: the request becomes a stored change proposal (\`docs/change-proposals.md\`) that only the owner can approve, so these rows list only the direct-mode key, whose live handler runs. On the four \`/api/m2m/shop/image-assets\` routes and the five \`/api/m2m/shop/downloads\` routes it reaches the handler, and \`POST /api/m2m/shop/products/access\`, the three product file routes (\`POST /api/m2m/shop/products/downloads\` and its \`replace\` and \`remove\` routes) and \`POST /api/m2m/shop/integrations/shipx/sender\` it reaches only as a proposal; each of these routes, and \`GET /api/m2m/shop/integrations/shipx/sender\`, has one row per key mode, its subject ending in \`(direct-mode key)\` or \`(propose-mode key)\`, whose evidence names every capability that mode needs and what the request does. Only a propose-mode key succeeds on the \`/api/m2m/shop/proposals\` routes, which refuse a direct-mode key, and on \`POST /api/m2m/shop/products/access\` and \`GET /api/m2m/shop/integrations/shipx/sender\`, whose direct-mode rows list no principal.`,
+    `\`${SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL}\` is a shop management key created in propose mode. Its read scopes grant the same read capabilities, so it is listed on the \`GET /api/m2m/shop\` routes; its \`shop:catalog:write\` and \`shop:settings:write\` scopes grant only \`proposal:submit:catalog\` and \`proposal:submit:settings\`, each with \`proposal:asset:upload\`, instead of the live write capabilities; its \`shop:integrations:write\` scope grants only \`proposal:submit:integrations\` and \`integration:settings:read\`, never \`tenant:secret:read\` or \`tenant:secret:write\`, and cannot be held together with \`shop:integrations:read\`; its \`shop:courses:write\` scope grants only \`proposal:submit:courses\` and needs \`shop:courses:read\`; its \`shop:coupons:write\` scope grants only \`proposal:submit:coupons\` and needs \`shop:coupons:read\` and \`shop:catalog:read\`; and \`shop:fulfilment:write\` cannot be granted to it. It is therefore never listed with a live write such as \`product:write\`, \`tenant:settings:write\` or \`tenant:secret:write\`. A propose-mode key that calls a catalogue, sales-link or settings write route reaches the route but never its live handler: the request becomes a stored change proposal (\`docs/change-proposals.md\`) that only the owner can approve, so these rows list only the direct-mode key, whose live handler runs. On the four \`/api/m2m/shop/image-assets\` routes and the five \`/api/m2m/shop/downloads\` routes it reaches the handler, and \`POST /api/m2m/shop/products/access\`, the three product file routes (\`POST /api/m2m/shop/products/downloads\` and its \`replace\` and \`remove\` routes), \`POST /api/m2m/shop/integrations/shipx/sender\` and the twelve course write routes \`POST /api/m2m/shop/courses\`, \`POST /api/m2m/shop/courses/:id\` and its \`update\`, \`archive\` and \`restore\` routes, \`POST /api/m2m/shop/lessons\`, \`POST /api/m2m/shop/modules\`, \`POST /api/m2m/shop/lessons/:id\`, \`POST /api/m2m/shop/lessons/:id/content\`, \`POST /api/m2m/shop/lessons/:id/duration\`, \`POST /api/m2m/shop/lessons/:id/preview\` and \`POST /api/m2m/shop/modules/:id\`, and \`POST /api/m2m/shop/coupons\` and \`POST /api/m2m/shop/coupons/:id/archive\` it reaches only as a proposal; each of these routes, and \`GET /api/m2m/shop/integrations/shipx/sender\`, has one row per key mode, its subject ending in \`(direct-mode key)\` or \`(propose-mode key)\`, whose evidence names every capability that mode needs and what the request does. Only a propose-mode key succeeds on the \`/api/m2m/shop/proposals\` routes, which refuse a direct-mode key, and on \`POST /api/m2m/shop/products/access\`, \`GET /api/m2m/shop/integrations/shipx/sender\`, the twelve course write routes and the two coupon write routes, whose direct-mode rows list no principal.`,
     '',
-    '`change-proposals.ts#submitChangeProposal` and `change-proposal-groups.ts#submitGroupedChangeProposal` authorize through one function, `authorizeProposalFamily` in `core/server/change-proposal-access.ts`, which takes `proposal:submit:catalog` with `product:read`, `proposal:submit:settings` with `tenant:settings:read`, or `proposal:submit:integrations` with `integration:settings:read`, by the family of the proposed operation; the table lists the first. A propose-mode key\'s catalogue and settings write scopes therefore need their read scope, which the key creation schema and a database check also enforce, and its integrations write scope carries its own narrow read, so a refused or accepted proposal reveals nothing the key could not read. Every propose-mode key also holds `proposal:own:manage`, which reaches only the proposals that key made. The `/api/change-proposals` session routes need `proposal:read` or `proposal:decide`, held only by the owner, and their use-cases apply the owner-session guard of shop management key creation: they refuse an impersonating owner, a key and an unverified e-mail, and, like key creation, accept an owner derived from the organization. Approval runs the stored command with the session of the approving owner, never with the scopes of the proposing key. The four upload use-cases of `change-proposal-images.ts` authorize `proposal:asset:upload` with the submission capability of their family, `proposal:submit:catalog` for a product cover and `proposal:submit:settings` for a branding image; the table lists the first. They write only a private quarantined copy, which an owner approval publishes. `change-proposal-images.ts#getChangeProposalImage` needs `proposal:read` and applies the same owner-session guard, and so does `change-proposal-files.ts#getChangeProposalFileLink`, which answers a short-lived signed download of a file a pending proposal attaches.',
+    '`change-proposals.ts#submitChangeProposal` and `change-proposal-groups.ts#submitGroupedChangeProposal` authorize through one function, `authorizeProposalFamily` in `core/server/change-proposal-access.ts`, which takes `proposal:submit:catalog` with `product:read`, `proposal:submit:settings` with `tenant:settings:read`, `proposal:submit:integrations` with `integration:settings:read`, `proposal:submit:courses` with `course:catalog:read`, or `proposal:submit:coupons` with `coupon:catalog:read`, by the family of the proposed operation; the table lists the first. A propose-mode key\'s catalogue, settings, course and coupon write scopes therefore need their read scope, which the key creation schema and a database check also enforce, and its integrations write scope carries its own narrow read. A submission outcome can still let a course-scoped key infer three facts it cannot read, and returns none of the values: the refusal of a change of nothing tells whether a proposed sales address equals the stored one or whether one is stored, the refusal of an archive tells that at least one product names the course, and the refusal of an opening tells that the stored sales address fails the rule for a proposed one; none returns the address, a product id, title or count. The refusals that `lesson.create` and `module.create` bring (the input of such a proposal, a module outside a group, the references of a module to earlier items of its own group, the order of a group\'s items around a module, and the number of modules and lesson placements of the course that group creates) depend only on what the key submitted and let it infer nothing about data it did not submit. A receipt of a `lesson.update` or `module.update` proposal carries the key\'s own input, the status, a generic failure code and the note the owner writes when rejecting it. The outcomes of such a proposal return no stored value and let the key learn that a lesson or module id exists in its workspace (a missing one is refused as not found), that a proposed name, title or prefix equals the stored one (a change of nothing is refused), and, through the `effect_size` refusal, that the stored effect of the rename is over the size cap; that effect records the earlier and the new values and, for a module, also the title or prefix the rename keeps. A key that also holds `shop:catalog:write` can learn from the refusal of a group that a product access list names the lesson or module. When a rename follows a product item, that list is the one recorded in the earlier item, the list it proposes or the one it replaces or deletes, and can differ from the product\'s current list when staff changed it since. When a product item follows a rename, that list is the one the item would set, or the one it would replace or delete as read when it is submitted, and nothing of the refused item is stored. The key\'s `shop:catalog:read` scope returns the current list on `GET /api/m2m/shop/products`. The key\'s read, append and withdrawal of a group answer a group that holds an item another key proposed as a group that does not exist; the key\'s list of its own proposals and the read of its own single item still return its own items with their group id. As for every proposal, a submission can also be refused by the count limits, the pending proposals of the whole workspace included, a coupon one also once its key holds 50 pending coupon proposals, and a grouped one when an earlier item of its group no longer applies in the replay. Every propose-mode key also holds `proposal:own:manage`, which reaches only the proposals that key made. The `/api/change-proposals` session routes need `proposal:read` or `proposal:decide`, held only by the owner, and their use-cases apply the owner-session guard of shop management key creation: they refuse an impersonating owner, a key and an unverified e-mail, and, like key creation, accept an owner derived from the organization. Approval runs the stored command with the session of the approving owner, never with the scopes of the proposing key. The four upload use-cases of `change-proposal-images.ts` authorize `proposal:asset:upload` with the submission capability of their family, `proposal:submit:catalog` for a product cover and `proposal:submit:settings` for a branding image; the table lists the first. They write only a private quarantined copy, which an owner approval publishes. `change-proposal-images.ts#getChangeProposalImage` needs `proposal:read` and applies the same owner-session guard, and so does `change-proposal-files.ts#getChangeProposalFileLink`, which answers a short-lived signed download of a file a pending proposal attaches.',
     '',
     'The staging use-cases of `key-download-files.ts` authorize through the same-file guard `stagingKey`, which accepts only a shop management key and refuses a session and an impersonation: a direct-mode key needs `product:write`, and a propose-mode key needs `proposal:asset:upload` with `proposal:submit:catalog`. The table lists each mode in its own row. `key-download-files.ts#copyKeyDownloadFile` also needs `product:read` in both modes. The attach and removal use-cases of `product-download-files.ts` need `product:write`; they are reached through the direct-mode shop routes and through a `download.add`, `download.replace` or `download.remove` proposal, which runs them in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner. Their rows list the shop management key, the only caller that reaches them from a route; the owner session of an approval passes the same `product:write` guard. The attach refuses a caller that is not a shop management key unless the calling code names the key that staged the file, which only those two runs of a proposal do, naming the key that made it; a removal of a proposal removes only a ready file.',
     '',
@@ -1186,6 +1257,12 @@ export const renderPermissionTable = (inventory: PermissionInventory): string =>
     'The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. Its live handler runs `course-management.ts#updateProductAccessItems`, which needs `product:access:write`, and no scope of a shop management key grants that capability, so a direct-mode key reaches the handler and is refused with `403`. A propose-mode key reaches the route only as a `product.set-access` proposal, which runs the same use-case in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key but without the course, module and lesson checks of the list, and at its approval, checks included, with the session of the approving owner.',
     '',
     '`course:catalog:read` is listed for `owner` only so that the intersection of a shop management key with its issuing owner keeps it. The five use-cases of `shop-course-reads.ts` refuse every caller that is not a shop management key, an owner session included, so their rows and the five `/api/m2m/shop/courses`, `/api/m2m/shop/modules` and `/api/m2m/shop/lessons` routes list only the key, in either mode. `course:read`, which the staff course routes need, is never granted to a key.',
+    '',
+    '`proposal:submit:courses` is listed for `owner` only so that the intersection of a propose-mode shop management key with its issuing owner keeps it; no owner-session route uses it. The direct-mode rows of `POST /api/m2m/shop/courses`, `POST /api/m2m/shop/courses/:id` and its `update`, `archive` and `restore` routes, `POST /api/m2m/shop/lessons`, `POST /api/m2m/shop/modules`, `POST /api/m2m/shop/lessons/:id` and its `content`, `duration` and `preview` routes, and `POST /api/m2m/shop/modules/:id` list no capability, their capability cell reading `none (refused in this mode)`, and no principal: `shop:courses:write` cannot be granted to a direct-mode key, which key creation and a database check refuse, and each of these routes refuses a direct-mode key before any handler runs. A propose-mode key reaches them only as a `course.create`, `course.update`, `course.archive`, `course.restore`, `lesson.create`, `module.create`, `lesson.update`, `lesson.update-content`, `lesson.set-duration`, `lesson.set-preview` or `module.update` proposal, which runs `course-management.ts#createCourse`, `course-management.ts#renameCourse` (a name alone), `course-management.ts#updateCourseReach` (a visibility or sales address, with or without a name), `course-management.ts#changeCourseArchiveInScope`, `course-management.ts#createLessonShell`, `course-management.ts#createModuleInCourse`, `course-management.ts#renameLessonInScope` (a lesson name), `course-management.ts#replaceLessonContentsInScope` (a lesson\'s whole content), `course-management.ts#setLessonDurationInScope` (a lesson duration), `course-management.ts#setLessonPreviewInScope` (a lesson preview flag) or `course-management.ts#renameModuleInScope` (a module title, prefix or both) in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner; those use-cases need `course:write`, which the owner holds.',
+    '',
+    '`coupon:catalog:read` is listed for `owner` only so that the intersection of a shop management key with its issuing owner keeps it. The two use-cases of `shop-coupon-reads.ts` refuse every caller that is not a shop management key, an owner session included, so their rows and the two `GET /api/m2m/shop/coupons` routes list only the key, in either mode. Their answer carries the id, code, discount, products, subscription rule, validity window, limits, status and creation time of a coupon, never its partner label, payment-provider identifiers or redemptions. `coupon:read`, `coupon:report` and `coupon:write`, which the staff coupon routes need, are never granted to a key.',
+    '',
+    '`proposal:submit:coupons` is listed for `owner` only so that the intersection of a propose-mode shop management key with its issuing owner keeps it; no owner-session route uses it. The direct-mode rows of `POST /api/m2m/shop/coupons` and `POST /api/m2m/shop/coupons/:id/archive` list no capability, their capability cell reading `none (refused in this mode)`, and no principal: `shop:coupons:write` cannot be granted to a direct-mode key, which key creation and a database check refuse, and both routes refuse a direct-mode key before any handler runs. A propose-mode key reaches them only as a `coupon.create` or `coupon.archive` proposal, neither of which can be part of a group. Each operation runs in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner, and needs `coupon:write`, which the owner holds: `coupon.create` inserts the coupon and `coupon.archive` changes only the status of an active coupon to archived.',
     '',
     `Closed capability count: ${CAPABILITIES.length}. Route rows: ${routeLines.length}. Exported \`Ctx\` use-case rows: ${useCaseLines.length}.`,
     '',

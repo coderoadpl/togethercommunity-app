@@ -1,19 +1,60 @@
 import {
+  appError,
+  CHANGE_PROPOSAL_COURSE_REACH_LIMITS,
+  CHANGE_PROPOSAL_COURSE_REACH_TOO_LARGE_NOTE,
+  CHANGE_PROPOSAL_COURSE_STRUCTURE_TOO_LARGE_NOTE,
   CHANGE_PROPOSAL_INPUT_SCHEMAS,
+  CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS,
+  changeProposalCourseReachTooLarge,
+  changeProposalCourseStructureTooLarge,
+  changeProposalEffectWithinLimit,
   changeProposalInputSchema,
   changeProposalSubmitCapability,
+  buildCouponCreation,
+  codeUnitOrder,
+  COUPON_PROPOSAL_CODE_TAKEN,
+  couponCreateFieldsOf,
+  couponEventSchema,
+  couponProposalWindowRefusal,
+  courseDescriptionProposalInputSchema,
+  courseUpdateProposalInputSchema,
+  courseUpdateSetsDescription,
+  keptPositionRefusal,
+  LESSON_PREVIEW_NEEDS_PUBLIC_COURSE,
+  lessonContentTooLarge,
+  lessonContentTooLargeError,
+  lessonPlacingCourseSchema,
+  lessonPreviewAllowed,
   comparableAccessList,
+  computeCourseModuleName,
   err,
+  notFound,
   ok,
+  resolvedLessonContents,
   shipxSenderSnapshot,
   shopSettingsSchema,
+  storedLessonContentsSchema,
   storedProductCompliance,
+  MODULE_CREATE_NEEDS_GROUP,
   validation,
   type AppError,
   type Capability,
   type ChangeProposalEffect,
   type ChangeProposalInput,
+  type ChangeProposalReferencePath,
   type ChangeProposalTarget,
+  type Coupon,
+  type CouponArchiveProposalInput,
+  type CouponCreateProposalInput,
+  type CourseIdProposalInput,
+  type CourseDescriptionProposalInput,
+  type CourseUpdateProposalInput,
+  type LessonContentProposalInput,
+  type LessonDurationProposalInput,
+  type LessonPreviewProposalInput,
+  type LessonUpdateProposalInput,
+  type ModuleCreateProposalInput,
+  type ModuleUpdateProposalInput,
   type Product,
   type ProductDownloadAsset,
   type ProductPrice,
@@ -22,8 +63,10 @@ import {
   type SalesLink,
 } from '#core/domain/index.js';
 
+import { authorizeTenant } from '../authorize.js';
 import { storageWithDeletesAfterCommit } from '../change-proposal-effects.js';
 import type { FurgonetkaServiceCheck } from '../furgonetka-ports.js';
+import { proposedLessonContentRefusal } from '../lesson-content-check.js';
 import type { Ctx } from '../context.js';
 import type { KeyDownloadFileRepository } from '../key-download-ports.js';
 import type {
@@ -32,9 +75,24 @@ import type {
   ChangeProposalTransactionScope,
   Clock,
   IdGenerator,
+  LessonPlacementIds,
   StorageProvider,
 } from '../ports.js';
-import { updateProductAccessItems } from './course-management.js';
+import {
+  changeCourseArchiveInScope,
+  createCourse,
+  createLessonShell,
+  createModuleInCourse,
+  renameCourse,
+  renameLessonInScope,
+  renameModuleInScope,
+  replaceLessonContentsInScope,
+  setCourseDescriptionInScope,
+  setLessonDurationInScope,
+  setLessonPreviewInScope,
+  updateCourseReach,
+  updateProductAccessItems,
+} from './course-management.js';
 import { attachStagedProductDownload, removeProductDownloadFile } from './product-download-files.js';
 import { createProductPrice, deactivateProductPrice } from './product-prices.js';
 import { deleteProductDraft } from './product-drafts.js';
@@ -60,7 +118,17 @@ export interface ChangeProposalRunDeps {
 export interface ChangeProposalProposer {
   keyId: string;
   stage: 'submission' | 'approval';
+  proposalId?: string;
 }
+
+interface ChangeProposalTooLarge {
+  error: AppError;
+  note: string;
+}
+
+const REACH_TOO_LARGE: ChangeProposalTooLarge = { error: changeProposalCourseReachTooLarge(), note: CHANGE_PROPOSAL_COURSE_REACH_TOO_LARGE_NOTE };
+
+const STRUCTURE_TOO_LARGE: ChangeProposalTooLarge = { error: changeProposalCourseStructureTooLarge(), note: CHANGE_PROPOSAL_COURSE_STRUCTURE_TOO_LARGE_NOTE };
 
 const accessCheckOf = (proposer: ChangeProposalProposer): ProductAccessCheck => proposer.stage === 'submission' ? 'at-approval' : 'now';
 
@@ -69,13 +137,24 @@ export interface PreparedChangeProposalOperation {
   target: ChangeProposalTarget;
   lockPurpose: ChangeProposalTargetLockPurpose;
   lockedCourseIds: readonly string[];
+  /** Set when the decision rests on where a lesson is placed: the placement is locked first and must be among the rows the lock step took. */
+  placementHeld: ((before: ChangeProposalSnapshot, held: LessonPlacementIds) => boolean) | null;
   snapshot(repositories: ChangeProposalRepositories, tenantId: string, resourceId: string | null): Promise<ChangeProposalSnapshot>;
+  snapshotAfter(repositories: ChangeProposalRepositories, tenantId: string, resourceId: string | null): Promise<ChangeProposalSnapshot>;
+  /** Where the snapshot holds an id an earlier item of a group may have created, so it is compared in its reference form. */
+  snapshotReferences: readonly ChangeProposalReferencePath[];
   /** Orders the snapshot's unordered collections by the id each entry finally carries, so it must run after any id replacement. */
   canonical(snapshot: ChangeProposalSnapshot): ChangeProposalSnapshot;
   effect(before: ChangeProposalSnapshot, after: ChangeProposalSnapshot): ChangeProposalEffect;
   comparable: ChangeProposalComparable;
   refusesEmptyEffect: boolean;
+  exceedsBounds(snapshot: ChangeProposalSnapshot): boolean;
+  tooLarge: ChangeProposalTooLarge;
+  missingTarget: AppError | null;
   invalidInputMessage: string;
+  submissionRefusal(now: string): AppError | null;
+  snapshotRefusal(before: ChangeProposalSnapshot): AppError | null;
+  previewPrivateChange: ((before: ChangeProposalSnapshot) => Result<ChangeProposalEffect, AppError>) | null;
   run(ctx: Ctx, scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps, proposer: ChangeProposalProposer): Promise<Result<string | null, AppError>>;
 }
 
@@ -95,11 +174,21 @@ interface ChangeProposalOperationDefinition<I> {
   target(input: I): ChangeProposalTarget;
   lockPurpose?: ChangeProposalTargetLockPurpose;
   lockedCourseIds?(input: I): string[];
+  placementHeld?(input: I, before: ChangeProposalSnapshot, held: LessonPlacementIds): boolean;
   snapshot(repositories: ChangeProposalRepositories, tenantId: string, input: I, resourceId: string | null): Promise<ChangeProposalSnapshot>;
+  snapshotAfter?(repositories: ChangeProposalRepositories, tenantId: string, input: I, resourceId: string | null): Promise<ChangeProposalSnapshot>;
+  snapshotReferences?: readonly ChangeProposalReferencePath[];
   unorderedById?: readonly string[];
+  orderedByCodeUnit?: readonly string[];
   refusesEmptyEffect?: true;
   effect?(before: ChangeProposalSnapshot, after: ChangeProposalSnapshot): ChangeProposalEffect;
+  effectOf?(input: I): (before: ChangeProposalSnapshot, after: ChangeProposalSnapshot) => ChangeProposalEffect;
   comparable?: ChangeProposalComparable;
+  tooLarge?: ChangeProposalTooLarge;
+  missingTarget?(): AppError;
+  submissionRefusal?(input: I, now: string): AppError | null;
+  snapshotRefusal?(input: I, before: ChangeProposalSnapshot): AppError | null;
+  previewPrivateChange?(input: I, before: ChangeProposalSnapshot): Result<ChangeProposalEffect, AppError>;
   run(ctx: Ctx, input: I, scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps, proposer: ChangeProposalProposer): Promise<Result<string | null, AppError>>;
 }
 
@@ -143,6 +232,9 @@ export const sameChangeProposalEffect = (
   right: ChangeProposalEffect,
   comparable: ChangeProposalComparable = asStored,
 ): boolean => canonical(comparableEffect(left, comparable)) === canonical(comparableEffect(right, comparable));
+
+export const changeProposalChangedEntries = (effect: ChangeProposalEffect): string[] =>
+  Object.entries(effect).flatMap(([field, change]) => 'delta' in change || canonical(change.before) !== canonical(change.after) ? [field] : []);
 
 export const changeProposalTouchedFieldsMoved = (
   stored: ChangeProposalEffect,
@@ -224,6 +316,17 @@ const sortedById = (snapshot: ChangeProposalSnapshot, fields: readonly string[])
   for (const field of fields) {
     const value = snapshot[field];
     if (Array.isArray(value)) sorted[field] = value.toSorted((left, right) => entryId(left).localeCompare(entryId(right)));
+  }
+  return sorted;
+};
+
+const isText = (entry: SnapshotValue): entry is string => typeof entry === 'string';
+
+const sortedByCodeUnit = (snapshot: ChangeProposalSnapshot, fields: readonly string[]): ChangeProposalSnapshot => {
+  const sorted: ChangeProposalSnapshot = { ...snapshot };
+  for (const field of fields) {
+    const value = snapshot[field];
+    if (Array.isArray(value)) sorted[field] = [...new Set(value.filter(isText))].sort(codeUnitOrder);
   }
   return sorted;
 };
@@ -331,6 +434,102 @@ const productFilesSnapshot = async (
   return toSnapshot({ exists: true, type: product.type, files: await repositories.productFiles.listReady(tenantId, productId) });
 };
 
+const courseSnapshot = async (
+  repositories: ChangeProposalRepositories,
+  tenantId: string,
+  courseId: string | null,
+): Promise<ChangeProposalSnapshot> => {
+  const course = courseId === null ? null : await repositories.courses.findById(tenantId, courseId);
+  if (course === null) return { exists: false };
+  return toSnapshot({
+    exists: true,
+    name: course.name,
+    description: course.description,
+    imageUrl: course.imageUrl,
+    salesUrl: course.salesUrl ?? null,
+    publiclyVisible: course.publiclyVisible,
+    archived: Boolean(course.archivedAt),
+    moduleOrder: course.moduleOrder,
+  });
+};
+
+const courseRenameSnapshot = async (
+  repositories: ChangeProposalRepositories,
+  tenantId: string,
+  courseId: string,
+): Promise<ChangeProposalSnapshot> => {
+  const stored = await repositories.courses.findStoredRenameState(tenantId, courseId);
+  return stored === null ? { exists: false } : { exists: true, ...stored };
+};
+
+// A rename shows on a public page only while the course is public and not archived, so the effect records both as they
+// were at submission, and an approval where either differs ends stale instead of renaming a page the review did not name.
+const courseRenameEffect = (before: ChangeProposalSnapshot, after: ChangeProposalSnapshot): ChangeProposalEffect => {
+  const effect = changeProposalFieldDiff(before, after);
+  if (Object.keys(effect).length === 0) return effect;
+  const kept = (field: string) => ({ before: before[field] ?? null, after: after[field] ?? null });
+  return { ...effect, publiclyVisible: kept('publiclyVisible'), archived: kept('archived') };
+};
+
+const TOO_LARGE = 'tooLarge';
+
+const PLACEMENT_FIELDS = ['placedModuleIds', 'previewLessonIds', 'previewsOpenElsewhere'] as const;
+
+const courseReachPage = async (repositories: ChangeProposalRepositories, tenantId: string, courseId: string): Promise<ChangeProposalSnapshot> => {
+  const stored = await repositories.courses.findStoredReachState(tenantId, courseId);
+  return stored === null ? { exists: false } : { exists: true, ...stored };
+};
+
+const courseReachSnapshot = async (repositories: ChangeProposalRepositories, tenantId: string, courseId: string): Promise<ChangeProposalSnapshot> => {
+  const page = await courseReachPage(repositories, tenantId, courseId);
+  if (page['exists'] !== true) return page;
+  const placement = await repositories.courses.lockPlacement(tenantId, courseId, CHANGE_PROPOSAL_COURSE_REACH_LIMITS);
+  if (placement.kind === 'too_large') return { ...page, [TOO_LARGE]: true };
+  return toSnapshot({
+    ...page,
+    placedModuleIds: placement.placedModuleIds,
+    previewLessonIds: placement.previewLessonIds,
+    previewsOpenElsewhere: placement.previewsOpenElsewhere,
+  });
+};
+
+const picked = (snapshot: ChangeProposalSnapshot, fields: readonly string[]): ChangeProposalSnapshot =>
+  Object.fromEntries(fields.flatMap((field) => {
+    const value = snapshot[field];
+    return value === undefined ? [] : [[field, value]];
+  }));
+
+// A kept entry is the one value read under the locks before the write, on both sides, and the read after the write is
+// compared on the proposed fields only, so a permitted live change between the two reads is never stored as an effect.
+const courseReachEffect = (business: readonly string[], kept: readonly string[]) =>
+  (before: ChangeProposalSnapshot, after: ChangeProposalSnapshot): ChangeProposalEffect => {
+    const effect = changeProposalFieldDiff(picked(before, business), picked(after, business));
+    if (Object.keys(effect).length === 0) return effect;
+    const unchanged = kept.filter((field) => !Object.hasOwn(effect, field));
+    return { ...effect, ...Object.fromEntries(unchanged.map((field) => [field, { before: before[field] ?? null, after: before[field] ?? null }])) };
+  };
+
+const VISIBILITY_KEPT = ['publiclyVisible', 'archived', 'salesUrl', ...PLACEMENT_FIELDS];
+
+const SALES_ADDRESS_KEPT = ['publiclyVisible', 'archived', 'salesUrl', 'previewLessonIds'];
+
+const ARCHIVE_KEPT = ['publiclyVisible', 'previewLessonIds', 'previewsOpenElsewhere'];
+
+const RESTORE_KEPT = ['publiclyVisible', 'salesUrl', ...PLACEMENT_FIELDS];
+
+// The key reads every course of its workspace, so a missing one answers the same refusal the course read does.
+const courseNotFound = (): AppError => notFound('Course not found');
+
+const courseMissingForKey = <T>(result: Result<T, AppError>): Result<T, AppError> =>
+  !result.ok && result.error.code === 'not_found' ? err(courseNotFound()) : result;
+
+const courseDeps = (scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps) => ({
+  courses: scope.repositories.courses,
+  products: scope.repositories.products,
+  ids: deps.ids,
+  clock: deps.clock,
+});
+
 // The removal's owed deletion was written in the uncommitted transaction, which no other connection may see or wait
 // for: its storage delete waits for the commit, and the sweep removes the owed row once a delete succeeds.
 const owedDeletionsLeftToTheSweep: Pick<KeyDownloadFileRepository, 'finishDeletion'> = {
@@ -352,6 +551,9 @@ const salesLinkIdOf = (result: Result<{ salesLink: SalesLink }, AppError>): Resu
 const withoutResourceId = <T>(result: Result<T, AppError>): Result<string | null, AppError> =>
   result.ok ? ok(null) : result;
 
+const boundedPrivateEffect = (effect: ChangeProposalEffect): ChangeProposalEffect =>
+  changeProposalEffectWithinLimit(effect) ? effect : {};
+
 const define = <I>(definition: ChangeProposalOperationDefinition<I>) => (rawInput: unknown): Result<PreparedChangeProposalOperation, AppError> => {
   const first = definition.schema.safeParse(rawInput);
   if (!first.success) return err(validation(definition.invalidInputMessage, first.error.flatten()));
@@ -360,20 +562,262 @@ const define = <I>(definition: ChangeProposalOperationDefinition<I>) => (rawInpu
   const replayed = definition.schema.safeParse(stored.data);
   if (!replayed.success) return err(validation(definition.invalidInputMessage, replayed.error.flatten()));
   const input = replayed.data;
+  const { placementHeld, previewPrivateChange } = definition;
   return ok({
     input: stored.data,
     target: definition.target(input),
     lockPurpose: definition.lockPurpose ?? 'change',
     lockedCourseIds: definition.lockedCourseIds?.(input) ?? [],
+    placementHeld: placementHeld === undefined ? null : (before, held) => placementHeld(input, before, held),
     snapshot: (repositories, tenantId, resourceId) => definition.snapshot(repositories, tenantId, input, resourceId),
-    canonical: (snapshot) => sortedById(snapshot, definition.unorderedById ?? []),
-    effect: definition.effect ?? fieldDiff(definition.comparable ?? asStored),
+    snapshotAfter: (repositories, tenantId, resourceId) => (definition.snapshotAfter ?? definition.snapshot)(repositories, tenantId, input, resourceId),
+    snapshotReferences: definition.snapshotReferences ?? [],
+    canonical: (snapshot) => sortedByCodeUnit(sortedById(snapshot, definition.unorderedById ?? []), definition.orderedByCodeUnit ?? []),
+    effect: definition.effectOf?.(input) ?? definition.effect ?? fieldDiff(definition.comparable ?? asStored),
     comparable: definition.comparable ?? asStored,
     refusesEmptyEffect: definition.refusesEmptyEffect === true,
+    exceedsBounds: (snapshot) => snapshot[TOO_LARGE] === true,
+    tooLarge: definition.tooLarge ?? REACH_TOO_LARGE,
+    missingTarget: definition.missingTarget?.() ?? null,
     invalidInputMessage: definition.invalidInputMessage,
+    submissionRefusal: (now) => definition.submissionRefusal?.(input, now) ?? null,
+    snapshotRefusal: (before) => definition.snapshotRefusal?.(input, before) ?? null,
+    previewPrivateChange: previewPrivateChange === undefined ? null : (before) => previewPrivateChange(input, before),
     run: (ctx, scope, deps, proposer) => definition.run(ctx, input, scope, deps, proposer),
   });
 };
+
+const courseUpdateTarget = (input: { id: string }): ChangeProposalTarget => ({ kind: 'course', id: input.id });
+
+const prepareCourseRename = define<CourseUpdateProposalInput>({
+  schema: courseUpdateProposalInputSchema,
+  invalidInputMessage: 'Invalid course rename',
+  target: courseUpdateTarget,
+  lockedCourseIds: (input) => [input.id],
+  snapshot: (repositories, tenantId, input) => courseRenameSnapshot(repositories, tenantId, input.id),
+  refusesEmptyEffect: true,
+  effect: courseRenameEffect,
+  missingTarget: courseNotFound,
+  run: async (ctx, input, scope, deps) =>
+    courseMissingForKey(resourceIdOf(await renameCourse(ctx, { id: input.id, name: input.name }, courseDeps(scope, deps)))),
+});
+
+const REACH_FIELDS: readonly string[] = ['publiclyVisible', 'salesUrl'];
+
+const namesCourseReach = (rawInput: unknown): boolean =>
+  rawInput !== null && typeof rawInput === 'object' && !Array.isArray(rawInput)
+  && Object.entries(rawInput).some(([field, value]) => REACH_FIELDS.includes(field) && value !== undefined);
+
+const prepareCourseReachUpdate = define<CourseUpdateProposalInput>({
+  schema: courseUpdateProposalInputSchema,
+  invalidInputMessage: 'Invalid course update',
+  target: courseUpdateTarget,
+  lockedCourseIds: (input) => [input.id],
+  snapshot: (repositories, tenantId, input) => courseReachSnapshot(repositories, tenantId, input.id),
+  snapshotAfter: (repositories, tenantId, input) => courseReachPage(repositories, tenantId, input.id),
+  orderedByCodeUnit: PLACEMENT_FIELDS,
+  refusesEmptyEffect: true,
+  missingTarget: courseNotFound,
+  effectOf: (input) => courseReachEffect(
+    (['name', 'publiclyVisible', 'salesUrl'] as const).filter((field) => input[field] !== undefined),
+    input.publiclyVisible === undefined ? SALES_ADDRESS_KEPT : VISIBILITY_KEPT,
+  ),
+  run: async (ctx, input, scope, deps) => courseMissingForKey(resourceIdOf(await updateCourseReach(ctx, {
+    id: input.id,
+    ...(input.name === undefined ? {} : { name: input.name }),
+    ...(input.publiclyVisible === undefined ? {} : { publiclyVisible: input.publiclyVisible }),
+    ...(input.salesUrl === undefined ? {} : { salesUrl: input.salesUrl }),
+  }, courseDeps(scope, deps)))),
+});
+
+const courseDescriptionSnapshot = async (
+  repositories: ChangeProposalRepositories,
+  tenantId: string,
+  courseId: string,
+): Promise<ChangeProposalSnapshot> => {
+  const course = await repositories.courses.findById(tenantId, courseId);
+  return course === null
+    ? { exists: false }
+    : { exists: true, description: course.description, publiclyVisible: course.publiclyVisible, archived: Boolean(course.archivedAt) };
+};
+
+const courseDescriptionEffect = (before: ChangeProposalSnapshot, after: ChangeProposalSnapshot): ChangeProposalEffect => ({
+  description: { before: before['description'] ?? null, after: after['description'] ?? null },
+  publiclyVisible: { before: before['publiclyVisible'] ?? null, after: after['publiclyVisible'] ?? null },
+  archived: { before: before['archived'] ?? null, after: after['archived'] ?? null },
+});
+
+const prepareCourseDescription = define<CourseDescriptionProposalInput>({
+  schema: courseDescriptionProposalInputSchema,
+  invalidInputMessage: 'Invalid course description',
+  target: courseUpdateTarget,
+  lockedCourseIds: (input) => [input.id],
+  snapshot: (repositories, tenantId, input) => courseDescriptionSnapshot(repositories, tenantId, input.id),
+  effect: courseDescriptionEffect,
+  previewPrivateChange: (input, before) => before['exists'] !== true
+    ? err(courseNotFound())
+    : ok(boundedPrivateEffect(courseDescriptionEffect(before, { ...before, description: input.description }))),
+  missingTarget: courseNotFound,
+  run: async (ctx, input, scope, deps) => courseMissingForKey(resourceIdOf(await setCourseDescriptionInScope(ctx, input, courseDeps(scope, deps)))),
+});
+
+const courseUpdateVariant = (rawInput: unknown) => {
+  if (courseUpdateSetsDescription(rawInput)) return prepareCourseDescription;
+  return namesCourseReach(rawInput) ? prepareCourseReachUpdate : prepareCourseRename;
+};
+
+const courseArchiveDefinition = (archived: boolean): ChangeProposalOperationDefinition<CourseIdProposalInput> => ({
+  schema: CHANGE_PROPOSAL_INPUT_SCHEMAS[archived ? 'course.archive' : 'course.restore'],
+  invalidInputMessage: archived ? 'Invalid course archive' : 'Invalid course restore',
+  target: (input) => ({ kind: 'course', id: input.courseId }),
+  lockedCourseIds: (input) => [input.courseId],
+  snapshot: (repositories, tenantId, input) => courseReachSnapshot(repositories, tenantId, input.courseId),
+  snapshotAfter: (repositories, tenantId, input) => courseReachPage(repositories, tenantId, input.courseId),
+  orderedByCodeUnit: PLACEMENT_FIELDS,
+  refusesEmptyEffect: true,
+  missingTarget: courseNotFound,
+  effect: courseReachEffect(['archived'], archived ? ARCHIVE_KEPT : RESTORE_KEPT),
+  run: async (ctx, input, scope, deps) =>
+    courseMissingForKey(resourceIdOf(await changeCourseArchiveInScope(ctx, { courseId: input.courseId, archived }, courseDeps(scope, deps)))),
+});
+
+const lessonSnapshot = async (repositories: ChangeProposalRepositories, tenantId: string, lessonId: string | null): Promise<ChangeProposalSnapshot> => {
+  const [lesson] = lessonId === null ? [] : await repositories.structure.lessonShells(tenantId, [lessonId]);
+  return lesson === undefined ? { exists: false } : { exists: true, name: lesson.name, isPreview: lesson.isPreview, contentBlocks: lesson.contentBlocks };
+};
+
+const placedLessonCount = (input: ModuleCreateProposalInput): number =>
+  input.chapters.reduce((total, chapter) => total + chapter.lessons.length, 0);
+
+// The course is created earlier in the same group, so the modules and placements counted here are rows of this
+// transaction; the bounds are the reach proposals' bounds, so a course built by proposals stays eligible for them.
+const moduleSnapshot = async (
+  repositories: ChangeProposalRepositories,
+  tenantId: string,
+  input: ModuleCreateProposalInput,
+  moduleId: string | null,
+): Promise<ChangeProposalSnapshot> => {
+  const courseModuleOrder = await repositories.structure.storedModuleOrder(tenantId, input.courseId);
+  if (moduleId === null) {
+    if (courseModuleOrder === null) return { exists: false, courseModuleOrder: null };
+    const placement = await repositories.courses.lockPlacement(tenantId, input.courseId, {
+      placedModules: CHANGE_PROPOSAL_COURSE_REACH_LIMITS.placedModules - 1,
+      lessonPlacements: CHANGE_PROPOSAL_COURSE_REACH_LIMITS.lessonPlacements - placedLessonCount(input),
+    });
+    return placement.kind === 'too_large' ? { exists: false, courseModuleOrder, [TOO_LARGE]: true } : { exists: false, courseModuleOrder };
+  }
+  const module = await repositories.structure.moduleShell(tenantId, moduleId);
+  if (module === null) return { exists: false, courseModuleOrder };
+  return toSnapshot({
+    exists: true,
+    title: module.title,
+    prefix: module.prefix,
+    name: computeCourseModuleName(module.prefix, module.title),
+    courseIds: module.courseIds,
+    chapters: module.chapters,
+    courseModuleOrder,
+  });
+};
+
+// Derived from the server-made proposal id and the positions, so they are the same in the dry run of the submission
+// and at the approval, where the stored effect compares them, and repeat no id of another proposal.
+const chapterIdsOf = (proposalId: string, input: ModuleCreateProposalInput) => input.chapters.map((chapter, chapterIndex) => ({
+  id: `${proposalId}.c${String(chapterIndex + 1)}`,
+  name: chapter.name,
+  entries: chapter.lessons.map((lessonId, lessonIndex) => ({ id: `${proposalId}.c${String(chapterIndex + 1)}.e${String(lessonIndex + 1)}`, lessonId })),
+}));
+
+const structureDeps = (scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps) => ({
+  structure: scope.repositories.structure,
+  ids: deps.ids,
+  clock: deps.clock,
+});
+
+const lessonNameSnapshot = async (repositories: ChangeProposalRepositories, tenantId: string, lessonId: string): Promise<ChangeProposalSnapshot> => {
+  const [lesson] = await repositories.structure.lessonShells(tenantId, [lessonId]);
+  return lesson === undefined ? { exists: false } : { exists: true, name: lesson.name };
+};
+
+const moduleNameSnapshot = async (repositories: ChangeProposalRepositories, tenantId: string, moduleId: string): Promise<ChangeProposalSnapshot> => {
+  const module = await repositories.structure.moduleShell(tenantId, moduleId);
+  return module === null ? { exists: false } : { exists: true, title: module.title, prefix: module.prefix };
+};
+
+const lessonNotFound = (): AppError => notFound('Lesson not found');
+
+const lessonContentSnapshot = async (repositories: ChangeProposalRepositories, tenantId: string, lessonId: string): Promise<ChangeProposalSnapshot> => {
+  const stored = await repositories.structure.lessonContentForProposal(tenantId, lessonId);
+  return stored === null ? { exists: false } : toSnapshot({ exists: true, ...stored });
+};
+
+const LESSON_CONTENT_KEPT = ['isPreview', 'publicCourseIds'] as const;
+
+// Every field is stored even when nothing changes: a proposal equal to the live content is accepted, and its approval
+// still compares the content and the reach facts the owner read.
+const lessonContentEffect = (before: ChangeProposalSnapshot, after: ChangeProposalSnapshot): ChangeProposalEffect => ({
+  contents: { before: before['contents'] ?? null, after: after['contents'] ?? null },
+  ...Object.fromEntries(LESSON_CONTENT_KEPT.map((field) => [field, { before: before[field] ?? null, after: before[field] ?? null }])),
+});
+
+const lessonContentInputRefusal = (input: LessonContentProposalInput): AppError | null => {
+  const refusal = proposedLessonContentRefusal(input.contents);
+  return refusal === null ? null : validation(refusal.message, refusal.details);
+};
+
+const lessonContentSnapshotRefusal = (input: LessonContentProposalInput, before: ChangeProposalSnapshot): AppError | null => {
+  if (before['exists'] !== true) return null;
+  const stored = storedLessonContentsSchema.safeParse(before['contents']);
+  if (!stored.success) return CHANGE_PROPOSAL_RUN_STALE;
+  if (lessonContentTooLarge(stored.data)) return lessonContentTooLargeError();
+  const kept = keptPositionRefusal(input.contents, stored.data.length);
+  return lessonContentInputRefusal(input) ?? (kept === null ? null : validation(kept.message));
+};
+
+const previewPrivateLessonContent = (input: LessonContentProposalInput, before: ChangeProposalSnapshot): Result<ChangeProposalEffect, AppError> => {
+  const invalid = lessonContentInputRefusal(input);
+  if (invalid !== null) return err(invalid);
+  if (before['exists'] !== true) return err(lessonNotFound());
+  const stored = storedLessonContentsSchema.safeParse(before['contents']);
+  if (!stored.success) return ok({});
+  const kept = keptPositionRefusal(input.contents, stored.data.length);
+  if (kept !== null) return err(validation(kept.message));
+  if (lessonContentTooLarge(stored.data)) return ok({});
+  const contents = resolvedLessonContents(input.contents, stored.data);
+  return contents === null ? ok({}) : ok(boundedPrivateEffect(lessonContentEffect(before, toSnapshot({ contents }))));
+};
+
+const lessonDurationSnapshot = async (repositories: ChangeProposalRepositories, tenantId: string, lessonId: string): Promise<ChangeProposalSnapshot> => {
+  const stored = await repositories.structure.lessonDurationForProposal(tenantId, lessonId);
+  return stored === null ? { exists: false } : { exists: true, durationMinutes: stored.durationMinutes };
+};
+
+const lessonPreviewSnapshot = async (repositories: ChangeProposalRepositories, tenantId: string, lessonId: string): Promise<ChangeProposalSnapshot> => {
+  const stored = await repositories.structure.lessonPreviewForProposal(tenantId, lessonId);
+  return stored === null ? { exists: false } : toSnapshot({ exists: true, ...stored });
+};
+
+const lessonPreviewSnapshotRefusal = (input: LessonPreviewProposalInput, before: ChangeProposalSnapshot): AppError | null => {
+  if (before['exists'] !== true || !input.isPreview || before['isPreview'] !== false) return null;
+  const placing = lessonPlacingCourseSchema.array().safeParse(before['placingCourses']);
+  if (!placing.success) return CHANGE_PROPOSAL_RUN_STALE;
+  return lessonPreviewAllowed(placing.data) ? null : validation(LESSON_PREVIEW_NEEDS_PUBLIC_COURSE);
+};
+
+const lessonPreviewPlacementHeld = (input: LessonPreviewProposalInput, before: ChangeProposalSnapshot, held: LessonPlacementIds): boolean => {
+  if (!input.isPreview || before['exists'] !== true) return true;
+  const placing = lessonPlacingCourseSchema.array().safeParse(before['placingCourses']);
+  const moduleIds = before['placingModuleIds'];
+  if (!placing.success || !Array.isArray(moduleIds)) return false;
+  return placing.data.every((course) => held.courseIds.includes(course.id))
+    && moduleIds.every((id) => typeof id === 'string' && held.moduleIds.includes(id));
+};
+
+const moduleNotFound = (): AppError => notFound('Module not found');
+
+const missingAs = (refusal: () => AppError) => <T>(result: Result<T, AppError>): Result<T, AppError> =>
+  !result.ok && result.error.code === 'not_found' ? err(refusal()) : result;
+
+const MODULE_NAME_FIELDS = ['title', 'prefix'] as const;
 
 const catalogDeps = (scope: ChangeProposalTransactionScope, deps: ChangeProposalRunDeps, accessCheck: ProductAccessCheck = 'now') => ({
   tenants: scope.repositories.tenants,
@@ -415,6 +859,96 @@ const fileAttachDeps = (scope: ChangeProposalTransactionScope, deps: ChangePropo
   stagedByKeyId: proposer.keyId,
 });
 
+const COUPON_ROW_FIELDS = [
+  'code',
+  'kind',
+  'value',
+  'currency',
+  'scope',
+  'appliesTo',
+  'recurringDuration',
+  'startsAt',
+  'endsAt',
+  'maxRedemptions',
+  'maxRedemptionsPerMember',
+  'status',
+] as const satisfies readonly (keyof Coupon)[];
+
+const couponScopeProductIds = (input: CouponCreateProposalInput): readonly string[] =>
+  input.scope.kind === 'products' ? input.scope.productIds : [];
+
+const couponCreateSnapshot = async (
+  repositories: ChangeProposalRepositories,
+  tenantId: string,
+  input: CouponCreateProposalInput,
+  couponId: string | null,
+): Promise<ChangeProposalSnapshot> => {
+  if (couponId !== null) {
+    const coupon = await repositories.coupons.findById(tenantId, couponId);
+    return coupon === null ? { exists: false } : toSnapshot({ exists: true, ...Object.fromEntries(COUPON_ROW_FIELDS.map((field) => [field, coupon[field] ?? null])) });
+  }
+  const productIds = couponScopeProductIds(input);
+  const scopeProducts = productIds.length === 0 ? null : await repositories.coupons.lockProducts(tenantId, productIds);
+  const codeFree = await repositories.coupons.codeFree(tenantId, input.code);
+  return toSnapshot({ exists: false, codeFree, ...(scopeProducts === null ? {} : { scopeProducts }) });
+};
+
+export const CHANGE_PROPOSAL_RUN_STALE: AppError = appError('conflict', 'The change can no longer be made as proposed');
+
+const couponScopeRefusal = (input: CouponCreateProposalInput, before: ChangeProposalSnapshot): AppError | null => {
+  const found = before['scopeProducts'];
+  const wanted = couponScopeProductIds(input).length;
+  return wanted > 0 && (!Array.isArray(found) || found.length !== wanted) ? notFound('Product not found') : null;
+};
+
+const createProposedCoupon = async (
+  ctx: Ctx,
+  input: CouponCreateProposalInput,
+  scope: ChangeProposalTransactionScope,
+  deps: ChangeProposalRunDeps,
+  proposer: ChangeProposalProposer,
+): Promise<Result<string | null, AppError>> => {
+  const tenant = authorizeTenant(ctx, 'coupon:write');
+  if (!tenant.ok) return tenant;
+  const { coupon, event } = buildCouponCreation(
+    tenant.value,
+    couponCreateFieldsOf(input),
+    { couponId: deps.ids.nextId(), eventId: deps.ids.nextId() },
+    deps.clock.nowIso(),
+  );
+  const inserted = await scope.repositories.coupons.insert(tenant.value, coupon, event);
+  if (inserted.kind === 'created') return ok(inserted.coupon.id);
+  return err(proposer.stage === 'submission' ? validation(COUPON_PROPOSAL_CODE_TAKEN) : CHANGE_PROPOSAL_RUN_STALE);
+};
+
+const COUPON_ARCHIVE_INVALID = 'Invalid coupon archive';
+
+const COUPON_ARCHIVE_UNCHANGED = `${COUPON_ARCHIVE_INVALID}: it would change nothing the owner can see`;
+
+const COUPON_ARCHIVE_KEPT = ['code', 'appliesTo', 'recurringDuration'] as const satisfies readonly (keyof Coupon)[];
+
+const couponArchiveSnapshot = async (repositories: ChangeProposalRepositories, tenantId: string, input: CouponArchiveProposalInput): Promise<ChangeProposalSnapshot> => {
+  const coupon = await repositories.coupons.findById(tenantId, input.couponId);
+  return coupon === null
+    ? { exists: false }
+    : toSnapshot({ exists: true, status: coupon.status, ...Object.fromEntries(COUPON_ARCHIVE_KEPT.map((field) => [field, coupon[field]])) });
+};
+
+const archiveProposedCoupon = async (
+  ctx: Ctx,
+  input: CouponArchiveProposalInput,
+  scope: ChangeProposalTransactionScope,
+  deps: ChangeProposalRunDeps,
+  proposer: ChangeProposalProposer,
+): Promise<Result<string | null, AppError>> => {
+  const tenant = authorizeTenant(ctx, 'coupon:write');
+  if (!tenant.ok) return tenant;
+  const event = couponEventSchema.parse({ id: deps.ids.nextId(), tenantId: tenant.value, couponId: input.couponId, type: 'archived', occurredAt: deps.clock.nowIso() });
+  const archived = await scope.repositories.coupons.archive(tenant.value, input.couponId, event);
+  if (archived !== null) return ok(archived.id);
+  return err(proposer.stage === 'submission' ? validation(COUPON_ARCHIVE_UNCHANGED) : CHANGE_PROPOSAL_RUN_STALE);
+};
+
 const entry = <I>(operation: RegisteredChangeProposalOperation, definition: ChangeProposalOperationDefinition<I>): ChangeProposalOperationEntry => ({
   capability: changeProposalSubmitCapability(operation),
   invalidInputMessage: definition.invalidInputMessage,
@@ -428,6 +962,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     target: () => ({ kind: 'product', id: null }),
     lockedCourseIds: (input) => input.accessItems.map((item) => item.courseId),
     snapshot: (repositories, tenantId, _input, resourceId) => productSnapshot(repositories, tenantId, resourceId),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.product,
     run: async (ctx, input, scope, deps, proposer) => resourceIdOf(await createProduct(ctx, input, catalogDeps(scope, deps, accessCheckOf(proposer)))),
   }),
   'product.update': entry('product.update', {
@@ -435,6 +970,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     invalidInputMessage: 'Invalid product update payload',
     target: (input) => ({ kind: 'product', id: input.id }),
     snapshot: (repositories, tenantId, input) => productSnapshot(repositories, tenantId, input.id),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.product,
     run: async (ctx, input, scope, deps) => resourceIdOf(await updateProduct(ctx, input, catalogDeps(scope, deps))),
   }),
   'product.publish': entry('product.publish', {
@@ -442,6 +978,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     invalidInputMessage: 'Invalid publish payload',
     target: (input) => ({ kind: 'product', id: input.id }),
     snapshot: (repositories, tenantId, input) => productSnapshot(repositories, tenantId, input.id),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.product,
     run: async (ctx, input, scope, deps) => resourceIdOf(await publishProduct(ctx, input, catalogDeps(scope, deps))),
   }),
   'product.unpublish': entry('product.unpublish', {
@@ -449,6 +986,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     invalidInputMessage: 'Invalid unpublish payload',
     target: (input) => ({ kind: 'product', id: input.id }),
     snapshot: (repositories, tenantId, input) => productSnapshot(repositories, tenantId, input.id),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.product,
     run: async (ctx, input, scope, deps) => resourceIdOf(await unpublishProduct(ctx, input, catalogDeps(scope, deps))),
   }),
   'product.delete-draft': entry('product.delete-draft', {
@@ -457,6 +995,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     target: (input) => ({ kind: 'product', id: input.productId }),
     lockPurpose: 'delete',
     snapshot: (repositories, tenantId, input) => productDeletionSnapshot(repositories, tenantId, input.productId),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.productDeletion,
     unorderedById: ['prices', 'downloads'],
     run: async (ctx, input, scope, deps) => idOnSuccess(input.productId, await deleteProductDraft(ctx, input, {
       productDrafts: scope.repositories.productDrafts,
@@ -470,6 +1009,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     invalidInputMessage: 'Invalid price payload',
     target: (input) => ({ kind: 'product', id: input.productId }),
     snapshot: (repositories, tenantId, input) => productSnapshot(repositories, tenantId, input.productId),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.product,
     run: async (ctx, input, scope, deps) => resourceIdOf(await createProductPrice(ctx, input, catalogDeps(scope, deps))),
   }),
   'price.deactivate': entry('price.deactivate', {
@@ -477,6 +1017,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     invalidInputMessage: 'Invalid price payload',
     target: (input) => ({ kind: 'price', id: input.id }),
     snapshot: (repositories, tenantId, input) => priceSnapshot(repositories, tenantId, input.id),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.price,
     run: async (ctx, input, scope, deps) => resourceIdOf(await deactivateProductPrice(ctx, input, catalogDeps(scope, deps))),
   }),
   'stock.enable': entry('stock.enable', {
@@ -506,6 +1047,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     invalidInputMessage: 'Invalid sales link',
     target: () => ({ kind: 'sales-link', id: null }),
     snapshot: (repositories, tenantId, _input, resourceId) => salesLinkSnapshot(repositories, tenantId, resourceId),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.salesLink,
     run: async (ctx, input, scope, deps) => salesLinkIdOf(await createSalesLink(ctx, input, salesLinkDeps(scope, deps))),
   }),
   'sales-link.update': entry('sales-link.update', {
@@ -513,6 +1055,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     invalidInputMessage: 'Invalid sales link',
     target: (input) => ({ kind: 'sales-link', id: input.id }),
     snapshot: (repositories, tenantId, input) => salesLinkSnapshot(repositories, tenantId, input.id),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.salesLink,
     run: async (ctx, input, scope, deps) => salesLinkIdOf(await updateSalesLink(ctx, input, salesLinkDeps(scope, deps))),
   }),
   'sales-link.delete': entry('sales-link.delete', {
@@ -520,6 +1063,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     invalidInputMessage: 'Invalid sales link deletion payload',
     target: (input) => ({ kind: 'sales-link', id: input.id }),
     snapshot: (repositories, tenantId, input) => salesLinkSnapshot(repositories, tenantId, input.id),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.salesLink,
     run: async (ctx, input, scope, deps) => idOnSuccess(input.id, await deleteSalesLink(ctx, input, salesLinkDeps(scope, deps))),
   }),
   'settings.update': entry('settings.update', {
@@ -536,6 +1080,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     target: (input) => ({ kind: 'product', id: input.id }),
     lockedCourseIds: (input) => input.accessItems.map((item) => item.courseId),
     snapshot: (repositories, tenantId, input) => productAccessSnapshot(repositories, tenantId, input.id),
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.productAccess,
     comparable: (field, value) => field === 'accessItems' ? comparableAccessList(value) : value,
     refusesEmptyEffect: true,
     run: async (ctx, input, scope, deps, proposer) => idOnSuccess(input.id, await updateProductAccessItems(ctx, { id: input.id, accessItems: input.accessItems }, {
@@ -593,5 +1138,147 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
       logger: deps.logger,
       readyOnly: true,
     })),
+  }),
+  'course.create': entry('course.create', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['course.create'],
+    invalidInputMessage: 'Invalid course',
+    target: () => ({ kind: 'course', id: null }),
+    snapshot: (repositories, tenantId, _input, resourceId) => courseSnapshot(repositories, tenantId, resourceId),
+    run: async (ctx, input, scope, deps) => resourceIdOf(await createCourse(ctx, { name: input.name }, courseDeps(scope, deps))),
+  }),
+  'course.update': {
+    capability: changeProposalSubmitCapability('course.update'),
+    invalidInputMessage: 'Invalid course rename',
+    prepare: (rawInput) => courseUpdateVariant(rawInput)(rawInput),
+  },
+  'course.archive': entry('course.archive', courseArchiveDefinition(true)),
+  'course.restore': entry('course.restore', courseArchiveDefinition(false)),
+  'lesson.create': entry('lesson.create', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['lesson.create'],
+    invalidInputMessage: 'Invalid lesson',
+    target: () => ({ kind: 'lesson', id: null }),
+    snapshot: (repositories, tenantId, _input, resourceId) => lessonSnapshot(repositories, tenantId, resourceId),
+    run: async (ctx, input, scope, deps) => resourceIdOf(await createLessonShell(ctx, { name: input.name }, structureDeps(scope, deps))),
+  }),
+  'lesson.update': entry('lesson.update', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['lesson.update'],
+    invalidInputMessage: 'Invalid lesson rename',
+    target: (input: LessonUpdateProposalInput) => ({ kind: 'lesson', id: input.id }),
+    snapshot: (repositories, tenantId, input) => lessonNameSnapshot(repositories, tenantId, input.id),
+    refusesEmptyEffect: true,
+    effect: courseReachEffect(['name'], []),
+    missingTarget: lessonNotFound,
+    run: async (ctx, input, scope, deps) => missingAs(lessonNotFound)(resourceIdOf(await renameLessonInScope(ctx, input, {
+      lessons: scope.repositories.lessons,
+      structure: scope.repositories.structure,
+      products: scope.repositories.products,
+      ids: deps.ids,
+      clock: deps.clock,
+    }))),
+  }),
+  'lesson.update-content': entry('lesson.update-content', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['lesson.update-content'],
+    invalidInputMessage: 'Invalid lesson content',
+    target: (input: LessonContentProposalInput) => ({ kind: 'lesson', id: input.id }),
+    snapshot: (repositories, tenantId, input) => lessonContentSnapshot(repositories, tenantId, input.id),
+    effect: lessonContentEffect,
+    missingTarget: lessonNotFound,
+    submissionRefusal: lessonContentInputRefusal,
+    snapshotRefusal: lessonContentSnapshotRefusal,
+    previewPrivateChange: previewPrivateLessonContent,
+    run: async (ctx, input, scope, deps) => missingAs(lessonNotFound)(resourceIdOf(await replaceLessonContentsInScope(ctx, input, {
+      lessons: scope.repositories.lessons,
+      structure: scope.repositories.structure,
+      products: scope.repositories.products,
+      ids: deps.ids,
+      clock: deps.clock,
+    }))),
+  }),
+  'lesson.set-duration': entry('lesson.set-duration', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['lesson.set-duration'],
+    invalidInputMessage: 'Invalid lesson duration',
+    target: (input: LessonDurationProposalInput) => ({ kind: 'lesson', id: input.id }),
+    snapshot: (repositories, tenantId, input) => lessonDurationSnapshot(repositories, tenantId, input.id),
+    refusesEmptyEffect: true,
+    effect: courseReachEffect(['durationMinutes'], []),
+    missingTarget: lessonNotFound,
+    run: async (ctx, input, scope, deps) => missingAs(lessonNotFound)(resourceIdOf(await setLessonDurationInScope(ctx, input, {
+      lessons: scope.repositories.lessons,
+      structure: scope.repositories.structure,
+      products: scope.repositories.products,
+      ids: deps.ids,
+      clock: deps.clock,
+    }))),
+  }),
+  'lesson.set-preview': entry('lesson.set-preview', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['lesson.set-preview'],
+    invalidInputMessage: 'Invalid lesson preview flag',
+    target: (input: LessonPreviewProposalInput) => ({ kind: 'lesson', id: input.id }),
+    placementHeld: lessonPreviewPlacementHeld,
+    snapshot: (repositories, tenantId, input) => lessonPreviewSnapshot(repositories, tenantId, input.id),
+    unorderedById: ['placingCourses'],
+    refusesEmptyEffect: true,
+    effectOf: (input) => courseReachEffect(['isPreview'], input.isPreview ? ['placingCourses'] : []),
+    missingTarget: lessonNotFound,
+    snapshotRefusal: lessonPreviewSnapshotRefusal,
+    run: async (ctx, input, scope, deps) => missingAs(lessonNotFound)(resourceIdOf(await setLessonPreviewInScope(ctx, input, {
+      lessons: scope.repositories.lessons,
+      structure: scope.repositories.structure,
+      products: scope.repositories.products,
+      ids: deps.ids,
+      clock: deps.clock,
+    }))),
+  }),
+  'module.update': entry('module.update', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['module.update'],
+    invalidInputMessage: 'Invalid module rename',
+    target: (input: ModuleUpdateProposalInput) => ({ kind: 'module', id: input.id }),
+    snapshot: (repositories, tenantId, input) => moduleNameSnapshot(repositories, tenantId, input.id),
+    refusesEmptyEffect: true,
+    effectOf: (input) => courseReachEffect(MODULE_NAME_FIELDS.filter((field) => input[field] !== undefined), MODULE_NAME_FIELDS),
+    missingTarget: moduleNotFound,
+    run: async (ctx, input, scope, deps) => missingAs(moduleNotFound)(resourceIdOf(await renameModuleInScope(ctx, {
+      id: input.id,
+      ...(input.title === undefined ? {} : { title: input.title }),
+      ...(input.prefix === undefined ? {} : { prefix: input.prefix }),
+    }, { modules: scope.repositories.modules, structure: scope.repositories.structure, ids: deps.ids, clock: deps.clock }))),
+  }),
+  'module.create': entry('module.create', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['module.create'],
+    invalidInputMessage: 'Invalid module',
+    target: () => ({ kind: 'module', id: null }),
+    snapshot: moduleSnapshot,
+    snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.module,
+    tooLarge: STRUCTURE_TOO_LARGE,
+    run: async (ctx, input, scope, deps, proposer) => proposer.proposalId === undefined
+      ? err(validation(MODULE_CREATE_NEEDS_GROUP))
+      : courseMissingForKey(resourceIdOf(await createModuleInCourse(ctx, {
+        courseId: input.courseId,
+        title: input.title,
+        prefix: input.prefix ?? null,
+        chapters: chapterIdsOf(proposer.proposalId, input),
+      }, structureDeps(scope, deps)))),
+  }),
+  'coupon.create': entry('coupon.create', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['coupon.create'],
+    invalidInputMessage: 'Invalid coupon',
+    target: () => ({ kind: 'coupon', id: null }),
+    snapshot: couponCreateSnapshot,
+    orderedByCodeUnit: ['scopeProducts'],
+    effectOf: (input) => courseReachEffect(['exists', ...COUPON_ROW_FIELDS], couponScopeProductIds(input).length === 0 ? ['codeFree'] : ['codeFree', 'scopeProducts']),
+    submissionRefusal: (input, now) => couponProposalWindowRefusal(input, now),
+    snapshotRefusal: couponScopeRefusal,
+    run: createProposedCoupon,
+  }),
+  'coupon.archive': entry('coupon.archive', {
+    schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['coupon.archive'],
+    invalidInputMessage: COUPON_ARCHIVE_INVALID,
+    target: (input) => ({ kind: 'coupon', id: input.couponId }),
+    snapshot: couponArchiveSnapshot,
+    refusesEmptyEffect: true,
+    missingTarget: () => notFound('Coupon not found'),
+    effect: courseReachEffect(['status'], COUPON_ARCHIVE_KEPT),
+    snapshotRefusal: (_input, before) => before['status'] === 'active' ? null : validation(COUPON_ARCHIVE_UNCHANGED),
+    run: archiveProposedCoupon,
   }),
 };

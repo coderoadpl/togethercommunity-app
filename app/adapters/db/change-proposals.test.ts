@@ -14,17 +14,22 @@ import type { ChangeProposalEventDraft } from '#core/server/index.js';
 import {
   createChangeProposalEventRepository,
   createChangeProposalRepository,
+  createChangeProposalTargetLabelReader,
   createChangeProposalTargetLocks,
 } from './change-proposals.js';
 import {
   changeProposalEvents,
   changeProposals,
+  courseLessons,
+  courseModules,
+  courses,
   productPrices,
   products,
   shopManagementKeyEvents,
   shopManagementKeys,
   tenants,
 } from './schema.js';
+import { createCourseModuleRepository } from './repositories.js';
 import { createShopManagementKeyRepository } from './shop-management-keys.js';
 import { createTestDatabase } from './test-database-name.js';
 
@@ -126,6 +131,7 @@ beforeAll(async () => {
   await database.db.insert(productPrices).values({
     id: 'price-1', tenantId: TENANT, productId: 'product-1', kind: 'one_time', amountCents: 1000, currency: 'EUR', createdAt: CREATED,
   });
+  await database.db.insert(courses).values({ id: 'course-1', tenantId: TENANT, name: 'Intro course', description: '', createdAt: CREATED });
 });
 
 afterAll(async () => { await database?.close(); });
@@ -214,11 +220,11 @@ describe('change proposal creation', () => {
 
 describe('change proposal caps', () => {
   it('reports a reached count cap read-only, before any insert', async () => {
-    expect(await repo().countCapReached(TENANT, 'key-propose', NOW)).toBeNull();
+    expect(await repo().countCapReached(TENANT, 'key-propose', NOW, 'product.update')).toBeNull();
     await bulkInsert(CHANGE_PROPOSAL_LIMITS.pendingPerKey);
-    expect(await repo().countCapReached(TENANT, 'key-propose', NOW)).toBe('key_pending');
-    expect(await repo().countCapReached(TENANT, 'key-other', NOW)).toBeNull();
-    expect(await repo().countCapReached(TENANT, 'key-propose', '2026-03-01T00:00:00.000Z')).toBeNull();
+    expect(await repo().countCapReached(TENANT, 'key-propose', NOW, 'product.update')).toBe('key_pending');
+    expect(await repo().countCapReached(TENANT, 'key-other', NOW, 'product.update')).toBeNull();
+    expect(await repo().countCapReached(TENANT, 'key-propose', '2026-03-01T00:00:00.000Z', 'product.update')).toBeNull();
   });
 
   it('caps the pending proposals of one key and ignores expired ones', async () => {
@@ -253,6 +259,47 @@ describe('change proposal caps', () => {
     ]);
     expect(results.map((result) => result.kind).sort()).toEqual(['cap_exceeded', 'created']);
     expect((await database.db.select().from(changeProposals)).length).toBe(CHANGE_PROPOSAL_LIMITS.pendingPerKey);
+  });
+
+  const COUPON: Partial<ChangeProposal> = {
+    operation: 'coupon.create',
+    input: { code: 'SPRING10', kind: 'percent', value: 10, scope: { kind: 'all' }, appliesTo: 'one_time' },
+    effect: { exists: { before: false, after: true }, code: { before: null, after: 'SPRING10' } },
+    target: { kind: 'coupon', id: null },
+  };
+
+  const STORED_ARCHIVE: Partial<ChangeProposal> = {
+    operation: 'coupon.archive',
+    input: { id: 'coupon-spring' },
+    effect: { status: { before: 'active', after: 'archived' } },
+    target: { kind: 'coupon', id: 'coupon-spring' },
+  };
+
+  it('caps the unexpired pending coupon proposals of one key, a stored archive among them, and leaves its other proposals and other keys alone', async () => {
+    await storeKey({ id: 'key-other' });
+    await bulkInsert(CHANGE_PROPOSAL_LIMITS.pendingCouponsPerKey - 2, COUPON);
+    await bulkInsert(1, STORED_ARCHIVE);
+    await bulkInsert(5, { ...COUPON, createdAt: '2025-11-01T00:00:00.000Z' });
+    await bulkInsert(5, { ...COUPON, status: 'withdrawn', decidedAt: CREATED });
+    expect(await repo().countCapReached(TENANT, 'key-propose', NOW, 'coupon.create')).toBeNull();
+
+    expect(await repo().create(TENANT, proposal(COUPON), keyEvent(), NOW)).toMatchObject({ kind: 'created' });
+
+    expect(await repo().countCapReached(TENANT, 'key-propose', NOW, 'coupon.create')).toBe('key_coupons');
+    expect(await repo().create(TENANT, proposal(COUPON), keyEvent(), NOW)).toEqual({ kind: 'cap_exceeded', cap: 'key_coupons' });
+    expect(await repo().create(TENANT, proposal(), keyEvent(), NOW)).toMatchObject({ kind: 'created' });
+    expect(await repo().create(TENANT, proposal({ ...COUPON, proposedByKeyId: 'key-other' }), keyEvent(), NOW)).toMatchObject({ kind: 'created' });
+  });
+
+  it('admits exactly one of two concurrent coupon proposals at the last free coupon slot', async () => {
+    await bulkInsert(CHANGE_PROPOSAL_LIMITS.pendingCouponsPerKey - 2, COUPON);
+    await bulkInsert(1, STORED_ARCHIVE);
+    const results = await Promise.all([
+      repo().create(TENANT, proposal(COUPON), keyEvent(), NOW),
+      repo().create(TENANT, proposal(COUPON), keyEvent(), NOW),
+    ]);
+    expect(results.map((result) => result.kind === 'cap_exceeded' ? result.cap : result.kind).sort()).toEqual(['created', 'key_coupons']);
+    expect((await database.db.select().from(changeProposals)).length).toBe(CHANGE_PROPOSAL_LIMITS.pendingCouponsPerKey);
   });
 });
 
@@ -486,6 +533,22 @@ describe('change proposal storage checks', () => {
     await expect(insertRaw({ operation: 'image.attach-cover' })).resolves.toMatchObject({ command: 'INSERT' });
   });
 
+  it('stores a proposal on a course, lesson or module target, and no other course structure kind', async () => {
+    await expect(insertRaw({ operation: 'course.update', targetKind: 'course' })).resolves.toMatchObject({ command: 'INSERT' });
+    await expect(insertRaw({ operation: 'lesson.create', targetKind: 'lesson' })).resolves.toMatchObject({ command: 'INSERT' });
+    await expect(insertRaw({ operation: 'module.create', targetKind: 'module' })).resolves.toMatchObject({ command: 'INSERT' });
+    await expect(insertRaw({ operation: 'module.create', targetKind: 'chapter' }))
+      .rejects.toMatchObject({ cause: { message: expect.stringMatching(/change_proposals_target_kind_check/u) } });
+  });
+
+  it('refuses the course write scope on a direct-mode key and without its read scope on a propose-mode key at the database', async () => {
+    await expect(database.db.insert(shopManagementKeys).values({ ...shopKey({ id: 'key-courses-direct', mode: 'direct', scopes: ['shop:courses:read', 'shop:courses:write'] }) }))
+      .rejects.toMatchObject({ cause: { message: expect.stringMatching(/shop_management_keys_direct_courses_write_check/u) } });
+    await expect(database.db.insert(shopManagementKeys).values({ ...shopKey({ id: 'key-courses-blind', scopes: ['shop:catalog:read', 'shop:courses:write'] }) }))
+      .rejects.toMatchObject({ cause: { message: expect.stringMatching(/shop_management_keys_propose_read_scopes_check/u) } });
+    await database.db.insert(shopManagementKeys).values({ ...shopKey({ id: 'key-courses', scopes: ['shop:courses:read', 'shop:courses:write'] }) });
+  });
+
   it('keeps one event per sequence number', async () => {
     await repo().create(TENANT, proposal({ id: 'p-1' }), keyEvent(), NOW);
     await expect(database.db.insert(changeProposalEvents).values({
@@ -527,6 +590,53 @@ describe('change proposal storage checks', () => {
   });
 });
 
+describe('change proposal target labels of courses, lessons and modules', () => {
+  it('answers the name and reach of a course of the workspace only, also when another workspace holds the same id', async () => {
+    await database.db.insert(courses).values([
+      { id: 'course-shared', tenantId: TENANT, name: 'Acme shared course', description: '', publiclyVisible: false, createdAt: CREATED },
+      { id: 'course-shared', tenantId: NEIGHBOUR, name: 'Studio shared course', description: '', publiclyVisible: true, archivedAt: NOW, createdAt: CREATED },
+      { id: 'course-studio-only', tenantId: NEIGHBOUR, name: 'Studio only course', description: '', publiclyVisible: true, createdAt: CREATED },
+    ]);
+
+    const labels = await createChangeProposalTargetLabelReader(database.db).labels(TENANT, [
+      { kind: 'course', id: 'course-shared' },
+      { kind: 'course', id: 'course-studio-only' },
+    ]);
+
+    expect(labels).toEqual([{ kind: 'course', id: 'course-shared', label: 'Acme shared course', price: null, course: { publiclyVisible: false, archived: false } }]);
+    expect(JSON.stringify(labels)).not.toContain('Studio');
+  });
+
+  it('answers the live name of a lesson and the shown name of a module of the workspace only, and nothing for a row that is gone', async () => {
+    await database.db.insert(courseLessons).values([
+      { id: 'lesson-shared', tenantId: TENANT, name: 'Acme lesson', createdAt: CREATED },
+      { id: 'lesson-shared', tenantId: NEIGHBOUR, name: 'Studio lesson', createdAt: CREATED },
+    ]);
+    await database.db.insert(courseModules).values([
+      { id: 'module-shared', tenantId: TENANT, title: '  Basics\t', prefix: 'Part 1', createdAt: CREATED },
+      { id: 'module-shared', tenantId: NEIGHBOUR, title: 'Studio module', createdAt: CREATED },
+      { id: 'module-studio-only', tenantId: NEIGHBOUR, title: 'Studio only module', createdAt: CREATED },
+    ]);
+
+    const reader = createChangeProposalTargetLabelReader(database.db);
+    const labels = await reader.labels(TENANT, [
+      { kind: 'lesson', id: 'lesson-shared' },
+      { kind: 'lesson', id: 'lesson-gone' },
+      { kind: 'module', id: 'module-shared' },
+      { kind: 'module', id: 'module-studio-only' },
+    ]);
+
+    expect(labels).toEqual([
+      { kind: 'lesson', id: 'lesson-shared', label: 'Acme lesson', price: null, course: null },
+      { kind: 'module', id: 'module-shared', label: 'Part 1 - Basics', price: null, course: null },
+    ]);
+    expect((await createCourseModuleRepository(database.db).findByIds(TENANT, ['module-shared'])).map((row) => row.name)).toEqual(['Part 1 - Basics']);
+    expect((await reader.accessTitles(TENANT, { courseIds: [], moduleIds: ['module-shared'], lessonIds: [] })).modules)
+      .toEqual([{ id: 'module-shared', title: 'Part 1 - Basics' }]);
+    expect(JSON.stringify(labels)).not.toContain('Studio');
+  });
+});
+
 describe('change proposal target locks', () => {
   it('reports whether the target row exists in the workspace', async () => {
     const locks = createChangeProposalTargetLocks(database.db);
@@ -537,13 +647,34 @@ describe('change proposal target locks', () => {
     expect(await locks.lock(NEIGHBOUR, { kind: 'price', id: 'price-1' })).toBe(false);
     expect(await locks.lock(TENANT, { kind: 'price', id: null })).toBe(false);
     expect(await locks.lock(TENANT, { kind: 'settings', id: null })).toBe(true);
+    expect(await locks.lock(TENANT, { kind: 'course', id: 'course-1' })).toBe(true);
+    expect(await locks.lock(NEIGHBOUR, { kind: 'course', id: 'course-1' })).toBe(false);
+    expect(await locks.lock(TENANT, { kind: 'course', id: null })).toBe(true);
+  });
+
+  it('holds the course row exclusively, as the live course writers do, until the surrounding transaction ends', async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let locked: () => void = () => undefined;
+    const lockTaken = new Promise<void>((resolve) => { locked = resolve; });
+    const holder = database.db.transaction(async (tx) => {
+      expect(await createChangeProposalTargetLocks(tx).lock(TENANT, { kind: 'course', id: 'course-1' })).toBe(true);
+      locked();
+      await held;
+    });
+    await lockTaken;
+    const probe = await database.db.transaction(async (tx) =>
+      tx.select({ id: courses.id }).from(courses).where(eq(courses.id, 'course-1')).for('key share', { noWait: true }).then(() => 'acquired', () => 'blocked'));
+    release();
+    await holder;
+    expect(probe).toBe('blocked');
   });
 
   it('refuses a target kind this release does not know, even for the id of an existing product, and locks nothing', async () => {
     const refused = await database.db.transaction(async (tx) => {
       const locks = createChangeProposalTargetLocks(tx);
       const answers = [];
-      for (const kind of ['course', 'Product', 'products']) {
+      for (const kind of ['space', 'Product', 'products']) {
         for (const purpose of ['change', 'delete', 'files'] as const) answers.push(await locks.lock(TENANT, { kind, id: 'product-1' }, purpose));
         answers.push(await locks.lock(TENANT, { kind, id: null }));
       }

@@ -1,19 +1,29 @@
 import {
   accessItemIds,
   changeProposalAccessChange,
+  changeProposalCreatedProductAccess,
+  changeProposalRenamesCourseStructure,
+  changeProposalSetsLessonFlag,
+  changeProposalUpdatesLessonContent,
   changeProposalKeyState,
   changeProposalStagedFileId,
+  couponReviewScopeProductIds,
+  courseReachFacts,
   isChangeProposalReference,
   knownChangeProposalTargetKind,
+  lessonPreviewPlacingCourseIds,
   type ChangeProposal,
   type ChangeProposalAccessLabels,
   type ChangeProposalOwnerFacts,
   type ChangeProposalProposedFile,
+  type ChangeProposalTargetCourse,
   type ChangeProposalTargetPrice,
+  type LessonHtmlTextEntry,
 } from '#core/domain/index.js';
 
 import { keyNamed } from './change-proposal-access.js';
 import type { KeyDownloadFileRepository } from './key-download-ports.js';
+import { proposalLessonHtmlTexts } from './lesson-html-text.js';
 import type {
   ChangeProposalGroupRepository,
   ChangeProposalPeopleReader,
@@ -44,7 +54,11 @@ type FactsSubject = Pick<
 const labelRequest = (proposal: FactsSubject): ChangeProposalTargetLabelRequest | null => {
   const { id } = proposal.target;
   const kind = knownChangeProposalTargetKind(proposal.target.kind);
-  if (kind === null || kind === 'settings') return null;
+  if (kind === null || kind === 'settings' || kind === 'coupon') return null;
+  if (kind === 'lesson' || kind === 'module') {
+    const named = changeProposalRenamesCourseStructure(proposal) || changeProposalUpdatesLessonContent(proposal) || changeProposalSetsLessonFlag(proposal);
+    return named && id !== null && !isChangeProposalReference(id) ? { kind, id } : null;
+  }
   const applied = proposal.status === 'applied' ? proposal.appliedResourceId : null;
   if (proposal.operation === 'price.create' && applied !== null) return { kind: 'price', id: applied };
   if (id !== null && !isChangeProposalReference(id)) return { kind, id };
@@ -85,11 +99,20 @@ const labelKey = ({ kind, id }: ChangeProposalTargetLabelRequest): string => `${
 const distinct = (values: ReadonlyArray<string | null>): string[] =>
   [...new Set(values.filter((value): value is string => value !== null))];
 
-type AccessSubject = Pick<ChangeProposal, 'operation' | 'effect'>;
+type AccessSubject = Pick<ChangeProposal, 'operation' | 'input' | 'effect'>;
 
 const accessIdsOf = (proposal: AccessSubject) => {
+  const reach = courseReachFacts(proposal);
+  if (reach !== null) {
+    return reach.placement === null
+      ? null
+      : { courseIds: [], moduleIds: reach.placement.placedModuleIds ?? [], lessonIds: reach.placement.previewLessonIds };
+  }
+  const previewCourseIds = lessonPreviewPlacingCourseIds(proposal);
+  if (previewCourseIds !== null) return { courseIds: previewCourseIds, moduleIds: [], lessonIds: [] };
   const change = changeProposalAccessChange(proposal);
-  return change === null ? null : accessItemIds([...change.before, ...change.after]);
+  const items = change === null ? changeProposalCreatedProductAccess(proposal) : [...change.before, ...change.after];
+  return items === null ? null : accessItemIds(items);
 };
 
 /** Read at view time for display only; the titles never take part in a decision. */
@@ -99,11 +122,10 @@ const readAccessLabels = async (
   deps: Pick<ChangeProposalOwnerViewDeps, 'changeProposalTargetLabels'>,
 ): Promise<(proposal: AccessSubject) => ChangeProposalAccessLabels | null> => {
   const wanted = proposals.map(accessIdsOf).filter((ids) => ids !== null);
-  const titles = wanted.length === 0 ? null : await deps.changeProposalTargetLabels.accessTitles(tenantId, {
-    courseIds: distinct(wanted.flatMap((ids) => ids.courseIds)),
-    moduleIds: distinct(wanted.flatMap((ids) => ids.moduleIds)),
-    lessonIds: distinct(wanted.flatMap((ids) => ids.lessonIds)),
-  });
+  const lookup = (kind: 'courseIds' | 'moduleIds' | 'lessonIds') =>
+    distinct(wanted.flatMap((ids) => ids[kind]).filter((id) => !isChangeProposalReference(id)));
+  const requested = { courseIds: lookup('courseIds'), moduleIds: lookup('moduleIds'), lessonIds: lookup('lessonIds') };
+  const titles = Object.values(requested).some((ids) => ids.length > 0) ? await deps.changeProposalTargetLabels.accessTitles(tenantId, requested) : null;
   const titleById = (found: ReadonlyArray<{ id: string; title: string }>) => new Map(found.map((entry) => [entry.id, entry.title]));
   const courseTitles = titleById(titles?.courses ?? []);
   const moduleTitles = titleById(titles?.modules ?? []);
@@ -112,7 +134,7 @@ const readAccessLabels = async (
   const labelled = (ids: readonly string[], found: ReadonlyMap<string, string>) => ids.map((id) => ({ id, title: found.get(id) ?? null }));
   return (proposal) => {
     const ids = accessIdsOf(proposal);
-    if (ids === null || titles === null) return null;
+    if (ids === null) return null;
     const archivedCourses = ids.courseIds.filter((id) => archived.has(id));
     return {
       courses: labelled(ids.courseIds, courseTitles),
@@ -144,6 +166,7 @@ export const changeProposalOwnerFacts = async (
   deps: ChangeProposalOwnerViewDeps,
   now: string,
   otherPeople: ReadonlyArray<string | null> = [],
+  lessonHtmlTexts: (proposal: FactsSubject) => LessonHtmlTextEntry[] | null = proposalLessonHtmlTexts,
 ): Promise<{
   factsOf: (proposal: FactsSubject) => ChangeProposalOwnerFacts;
   person: (userId: string | null) => ChangeProposalPersonFacts;
@@ -154,10 +177,11 @@ export const changeProposalOwnerFacts = async (
   for (const proposal of proposals) {
     const request = labelRequest(proposal);
     if (request !== null) requests.set(labelKey(request), request);
+    for (const id of couponReviewScopeProductIds(proposal)) requests.set(labelKey({ kind: 'product', id }), { kind: 'product', id });
   }
-  const labels = new Map<string, { label: string; price: ChangeProposalTargetPrice | null }>(
+  const labels = new Map<string, { label: string; price: ChangeProposalTargetPrice | null; course: ChangeProposalTargetCourse | null }>(
     (requests.size === 0 ? [] : await deps.changeProposalTargetLabels.labels(tenantId, [...requests.values()]))
-      .map((entry) => [labelKey(entry), { label: entry.label, price: entry.price }]),
+      .map((entry) => [labelKey(entry), { label: entry.label, price: entry.price, course: entry.course }]),
   );
   const proposedFilesOf = await readProposedFiles(tenantId, proposals, deps);
   const accessLabelsOf = await readAccessLabels(tenantId, proposals, deps);
@@ -171,6 +195,7 @@ export const changeProposalOwnerFacts = async (
     const label = request === null ? undefined : labels.get(labelKey(request));
     const issuer = person(proposal.proposedByIssuerUserId);
     const decider = person(proposal.decidedByUserId);
+    const texts = lessonHtmlTexts(proposal);
     return {
       keyState: changeProposalKeyState(keyNamed(keys, proposal.proposedByKeyId), now),
       groupTitle: groups.find((group) => group.id === proposal.groupId)?.title ?? null,
@@ -180,6 +205,11 @@ export const changeProposalOwnerFacts = async (
       targetPrice: label?.price ?? null,
       proposedFiles: proposedFilesOf(proposal),
       accessLabels: accessLabelsOf(proposal),
+      targetCourse: label?.course ?? null,
+      scopeProducts: proposal.operation === 'coupon.create'
+        ? couponReviewScopeProductIds(proposal).map((id) => ({ id, title: labels.get(labelKey({ kind: 'product', id }))?.label ?? null }))
+        : null,
+      ...(texts === null ? {} : { lessonHtmlTexts: texts }),
     };
   };
   return { factsOf, person };

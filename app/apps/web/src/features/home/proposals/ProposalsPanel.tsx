@@ -7,6 +7,7 @@ import {
   CHANGE_PROPOSAL_WITHDRAWAL_NOTES,
   changeProposalApplicable,
   type ChangeProposalEventView,
+  type ChangeProposalGroupOwnerView,
   type ChangeProposalOwnerView,
 } from '#core/domain/index.js';
 
@@ -30,12 +31,12 @@ import {
   staleBesideNotApplicable,
   staleForMissingAsset,
   staleForNotApplicable,
-  TargetLine,
   type MissingAsset,
   type SettledOutcome,
   type StaleCause,
 } from './ProposalCards.js';
-import { groupReferences } from './proposal-display.js';
+import { TargetLine } from './ProposalChanges.js';
+import { groupReferences, type GroupReferences } from './proposal-display.js';
 import { Isolated, proposalTitle } from './proposal-text.js';
 
 type ProposalTab = 'pending' | 'history';
@@ -192,15 +193,22 @@ const eventNote = (t: Translations, event: ChangeProposalEventView): string | nu
   return null;
 };
 
-const HistoryDetails = ({ proposal, siblings, besideNotApplicable }: {
+const matchesHistoryRow = (group: ChangeProposalGroupOwnerView, proposal: ChangeProposalOwnerView): boolean =>
+  group.id === proposal.groupId && group.status !== 'open' && proposal.status !== 'pending'
+  && (group.status === 'applied') === (proposal.status === 'applied')
+  && group.items.some((item) => item.id === proposal.id && item.status === proposal.status);
+
+const HistoryDetails = ({ proposal, members, references, besideNotApplicable }: {
   proposal: ChangeProposalOwnerView;
-  siblings: readonly ChangeProposalOwnerView[];
+  members: readonly ChangeProposalOwnerView[];
+  references: GroupReferences | undefined;
   besideNotApplicable: boolean;
 }) => {
   const t = useTranslations();
   const { language } = useLanguage();
   const detail = useQuery(actions.changeProposal(proposal.id));
-  const references = proposal.groupId === null ? undefined : groupReferences(siblings.filter((entry) => entry.groupId === proposal.groupId));
+  const index = members.findIndex((entry) => entry.id === proposal.id);
+  const group = index === -1 ? undefined : { items: members, index };
   if (detail.isPending) return <StatusView state={{ kind: 'loading', label: t.changeProposals.detailsLoading }} />;
   if (detail.isError) {
     return (
@@ -211,7 +219,7 @@ const HistoryDetails = ({ proposal, siblings, besideNotApplicable }: {
   }
   return (
     <Stack useFlexGap spacing="1rem">
-      <ProposalBody proposal={detail.data.proposal} {...(references === undefined ? {} : { references })} live={false} labelComponent="h3" />
+      <ProposalBody proposal={detail.data.proposal} {...(references === undefined ? {} : { references })} live={false} labelComponent="h3" group={group} />
       <Stack useFlexGap spacing="0.35rem">
         <Typography variant="h3" component="h3">{t.changeProposals.timelineHeading}</Typography>
         <Stack component="ol" useFlexGap spacing="0.25rem" sx={{ m: 0, pl: '1.1rem' }} data-testid="proposal-timeline">
@@ -254,6 +262,11 @@ const HistoryRow = ({ proposal, siblings }: { proposal: ChangeProposalOwnerView;
   const { language } = useLanguage();
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
+  const wholeGroup = useQuery({ ...actions.changeProposalGroup(proposal.groupId ?? ''), enabled: expanded && proposal.groupId !== null, staleTime: 0 });
+  const found = wholeGroup.data?.group;
+  const group = expanded && found !== undefined && matchesHistoryRow(found, proposal) ? found : null;
+  const members = group?.items.toSorted((left, right) => (left.groupPosition ?? 0) - (right.groupPosition ?? 0)) ?? [];
+  const references = group === null ? undefined : groupReferences(members, { applied: group.status === 'applied' });
   const assetStale = mayBeStaleForMissingAsset(proposal);
   const besideNotApplicable = staleBesideNotApplicable(proposal, siblings);
   const detail = useQuery({ ...actions.changeProposal(proposal.id), enabled: assetStale || (besideNotApplicable && !changeProposalApplicable(proposal)) });
@@ -289,7 +302,7 @@ const HistoryRow = ({ proposal, siblings }: { proposal: ChangeProposalOwnerView;
       )}
       meta={(
         <>
-          <TargetLine proposal={proposal} />
+          <TargetLine proposal={proposal} references={references} />
           {proposal.groupId === null ? null : (
             <WrapAnywhereText variant="body2" component="p">{t.partOfGroup({ position: proposal.groupPosition ?? 1 })}</WrapAnywhereText>
           )}
@@ -312,7 +325,7 @@ const HistoryRow = ({ proposal, siblings }: { proposal: ChangeProposalOwnerView;
     >
       {expanded ? (
         <Box id={detailsId}>
-          <HistoryDetails proposal={proposal} siblings={siblings} besideNotApplicable={besideNotApplicable} />
+          <HistoryDetails proposal={proposal} members={members} references={references} besideNotApplicable={besideNotApplicable} />
         </Box>
       ) : null}
     </PanelListRow>

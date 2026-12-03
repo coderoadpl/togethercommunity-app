@@ -14,6 +14,13 @@ const canonicalUrlOf = (value: string): string | null => {
 };
 
 describe('inspectSandboxEmbedUrl', () => {
+  it.each(['https://constructor/x', 'https://__proto__/x', 'https://tostring/x', 'https://hasownproperty/x'])(
+    'treats %s as an ordinary address that is not embeddable',
+    (address) => {
+      expect(inspectSandboxEmbedUrl(address)).toEqual({ kind: 'not-embeddable' });
+    },
+  );
+
   it('keeps a CodeSandbox embed URL with its player options', () => {
     const inspection = inspectSandboxEmbedUrl(
       'https://codesandbox.io/embed/github/acme-courses/frontend--html-css-flexbox--task-1?autoresize=1&fontsize=14&hidenavigation=1',

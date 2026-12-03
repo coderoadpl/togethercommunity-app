@@ -19,6 +19,7 @@ const CONTENT_PATHS = new Set<string>([
 
 const isWebhookPath = (path: string): boolean =>
   path.startsWith('/api/webhooks/stripe/')
+  || path.startsWith('/api/webhooks/stripe-organization/')
   || path.startsWith('/api/webhooks/ses/');
 
 export const isMarketingSignupSubmissionPath = (path: string): boolean => /^\/api\/public\/marketing\/forms\/[^/]+\/submit$/.test(path);

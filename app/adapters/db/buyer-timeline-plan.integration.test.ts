@@ -19,10 +19,11 @@ const seed = `
     select 'order-' || n, 'benchmark', case when n % 10 = 0 then 'buyer' else 'other' end, 'product',
       '2026-01-01T00:00:00Z', 'one_time', 'paid', 1000, 'PLN', 'simulated'
     from generate_series(1,1000) as seq(n);
-  insert into email_outbox (id, tenant_id, kind, "to", payload, status, next_attempt_at, created_at)
+  insert into email_outbox (id, tenant_id, kind, "to", payload, status, next_attempt_at, created_at, owner_recorded_at, owner_member_id)
     select 'mail-' || n, 'benchmark', 'order-shipped', 'former@example.test', jsonb_build_object('kind', 'order-shipped',
       'shipment', jsonb_build_object('orderNumber', 'order-' || case when n % 89 = 0 then 10 else n % 1000 / 10 * 10 + 1 end)),
-      'sent', now(), timestamp with time zone '2026-01-01T00:00:00Z' + n * interval '1 second'
+      'sent', now(), timestamp with time zone '2026-01-01T00:00:00Z' + n * interval '1 second',
+      case when n % 2 = 0 then now() end, case when n % 2 = 0 then case when n % 89 = 0 then 'buyer' else 'other' end end
     from generate_series(1,20000) as seq(n);
   insert into buyer_conversations (id, tenant_id, scope, order_id, owner_member_id, owner_epoch, reply_token, created_at, last_entry_at, redacted_at, redaction_reason)
     select 'conversation-' || n, 'benchmark', 'order', 'order-' || n, case when n % 10 = 0 then 'buyer' else 'other' end,

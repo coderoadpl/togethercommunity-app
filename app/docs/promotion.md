@@ -15,8 +15,8 @@ Production is promoted through a pull request from `staging` to `main`.
    gh variable set STAGING_FREEZE --body true
    ```
 
-2. Wait for in-flight merges to finish. Confirm `staging ci` and
-   `staging-smoke` are green on the current `staging` head.
+2. Wait for in-flight merges to finish. Confirm the newest `ci.yml` and
+   `staging-smoke.yml` push runs are green for the current `staging` head.
 
 3. Open the promotion pull request from `staging` to `main`. Use a title in the
    form `promote: ...`, and include the merged pull requests since `main`, any
@@ -27,7 +27,10 @@ Production is promoted through a pull request from `staging` to `main`.
 
 5. The owner approves the pull request on GitHub. Merge it after that approval.
 
-6. Confirm `prod-smoke` passes after the merge. Then clear the freeze:
+6. Confirm `prod-smoke` passes after the merge; when nothing ran for the merge
+   commit, follow
+   [the recovery below](#recovery-the-merge-commit-is-on-main-but-nothing-ran).
+   Then clear the freeze:
 
    ```bash
    gh variable set STAGING_FREEZE --body false
@@ -52,28 +55,95 @@ Production is promoted through a pull request from `staging` to `main`.
    refresh the check on open pull requests are `gh run rerun` or pushing a new
    commit to the pull request branch.
 
+## Recovery: the merge commit is on `main` but nothing ran
+
+GitHub can create the merge commit and still deliver no push event, for example
+when the merge request itself answers with a server error. No workflow starts
+and the hosting provider builds nothing; `main-watchdog` reports `main-delivery`
+failing on its ci run part 10 minutes after the commit, and on its deployment
+part too from 30 minutes. That is one incident: one FAILED SMS, and nothing more
+while the owner fixes one part after the other.
+
+1. Confirm on the commit page
+   (`https://github.com/<owner>/<repo>/commit/<commit>`) that the merge commit
+   has no checks and no deployment, or from the command line:
+
+   ```bash
+   gh run list --commit <commit>
+   gh api "repos/{owner}/{repo}/deployments?sha=<commit>&environment=Production"
+   ```
+
+   No run with event `push` and an empty list confirm it.
+
+2. The owner creates a production deployment of that commit in the hosting
+   provider's dashboard. Agents hold no hosting access.
+
+3. Once production serves the commit, smoke it explicitly:
+
+   ```bash
+   gh workflow run prod-smoke.yml --ref main -f expected_sha=<commit>
+   ```
+
+4. The owner sets the repository Actions variable
+   `MAIN_WATCHDOG_ACKNOWLEDGED_SHA` to the full commit. The watchdog's ci run
+   part then passes as "acknowledged by the owner", and the next run that also
+   sees production serving the commit sends `RECOVERED`. The variable covers
+   only that commit; it can stay set, because the next head of `main` is judged
+   normally.
+
+What cannot be recovered today: `ci.yml` has no manual trigger, so the commit's
+`ci` run on `main` and its release tag are not produced until the next push to
+`main`; without the acknowledgement `main-watchdog` keeps reporting the ci run
+part until then. That release number is never tagged: the next promotion
+derives the next minor version, because the untagged promotion still counts,
+and its changelog starts at the last existing tag, so it lists both promotions.
+
 ## Promotion Guard
 
 The `promotion-guard` workflow rejects production promotion pull requests unless
 the head branch is `staging`, the head SHA still matches `origin/staging`, and
-`STAGING_FREEZE=true`. It also requires successful `ci.yml` and
-`staging-smoke.yml` runs of the `staging` branch for that exact SHA. Runs
-started by a `pull_request` or `pull_request_target` event never count, so the
-promotion pull request's own CI run is neither waited on nor taken as evidence;
-runs of every other event on the `staging` branch at that SHA count, in practice
-`push` and `workflow_dispatch` runs.
+`STAGING_FREEZE=true`. For `ci.yml` and `staging-smoke.yml`, only runs started
+by a `push` to `staging` count for that exact SHA, and the newest such run of
+each workflow must complete successfully. If runs tie at the newest creation
+time, all of them must complete successfully. Runs started by hand, by a
+schedule, or by a pull request never count.
 
-When the source, tip and freeze checks pass but a required workflow has no
-successful run for the SHA yet, the guard waits and re-reads the runs every 30
-seconds instead of failing at once: up to 40 minutes while a run is still
-queued or in progress, and up to 3 minutes for a run that has not been created
-yet. A completed failing run is never waited on. After the wait it re-reads the
-staging tip and evaluates as before; the comment and the failure message say
-how long it waited and what was still unfinished. A failed read of the runs
-during the wait is logged and the next poll goes ahead while the bound has not
-passed; when the last read before the bound fails, the guard fails with a
-reason naming the API error and still updates its comment. A failed first read,
-before any wait, fails the guard as before. The job's 50-minute timeout covers
+A scheduled or manual `staging-smoke` run waits behind a smoke run in progress
+without cancelling it. If a push run is still pending while its predecessor
+stops, queuing a scheduled or manual run cancels the pending push run. The
+promotion guard rejects the cancelled run, so re-run the push run. A push to
+`staging` or a re-run of a push run cancels the smoke in progress. A push run is
+re-run only when it was cancelled (for example by a scheduled or manual run
+queued behind it) or after the identified cause of its failure has been fixed
+(for example the owner redeployed `staging`). An unexplained failure is a P1
+defect to fix, not to re-run. Re-run the newest push run for that commit with
+`gh run rerun <run-id>`. A re-run keeps its run ID and creation time, so
+re-running an older push run for the same commit never changes the verdict. If
+several push runs tie at the newest creation time, the same rule applies to each
+one that is not green, one at a time, before re-running the guard. Once the
+newest push runs are green, re-run a failed `promotion-guard` with
+`gh run rerun <guard-run-id>`, or mark a draft promotion ready instead. A smoke
+re-run does not start the guard.
+
+The guard runs when a promotion pull request is opened, reopened or receives a
+new head, and again when it leaves draft. A promotion kept as a draft while
+`staging` still moves is therefore judged once more at the moment it is marked
+ready: freeze `staging` first, then mark the pull request ready, and the guard
+re-evaluates without a manual re-run.
+
+When the source, tip and freeze checks pass, the guard re-reads the runs every
+30 seconds while waiting: up to 40 minutes if any of the newest push runs of a
+required workflow is not completed, and up to 3 minutes if no push run exists
+yet. The guard does not wait when every required workflow has a push run and
+all of the newest push runs have completed, even if one failed. After the wait
+it re-reads the staging tip and evaluates as before; the comment and the failure
+message say how long it waited and what was still unfinished. A failed read of
+the runs during the wait is logged and the next poll goes ahead while the bound
+has not passed; when the last read before the bound fails, the guard fails with
+a reason naming the API error and still updates its comment. A failed first
+read, before any wait, fails the guard as before. The guard fails without judging
+promotion evidence from an incomplete list when the API reports more push runs
+for the commit than the one page it reads. The job's 50-minute timeout covers
 the bound.
 
 The guard comment inventories the merged pull requests between `main` and the
@@ -87,10 +157,11 @@ The owner adds `promotion-guard` to the `main` ruleset as a required check.
 
 ## Required checks
 
-The `staging` and `main` rulesets require one CI check, `dispatch-ci`, plus
-three checks that report from their own workflows. What CI runs and what blocks
-a merge is decided in the repository by `app/ci/dispatch-ci.manifest.json`, so
-adding, removing or relaxing a CI job never needs a ruleset edit.
+After the [transition from per-job checks](#transition-from-per-job-checks),
+the `staging` and `main` rulesets will require one CI check, `dispatch-ci`, plus
+their separate workflow checks. What CI runs and what blocks a merge is decided
+in the repository by `app/ci/dispatch-ci.manifest.json`, so adding, removing or
+relaxing a CI job never needs a ruleset edit.
 
 ### Manifest, plan and gate
 
@@ -131,36 +202,73 @@ for example
 Failures and cancellations are listed apart, so a red job is never read as a
 cancellation. The step names and matrix legs come from a best-effort read of
 the run's jobs API with `actions: read`; when that read fails the verdict
-stands and the gate says the step names are unavailable.
+stands and the gate says the step names are unavailable. Steps listed in the
+manifest's `advisorySteps` (optional steps with `continue-on-error: true`)
+are never named as the failed step.
+
+To avoid anonymous Amazon ECR Public pull limits on shared runners, CI can
+sign in through GitHub OIDC before starting service containers. Set the
+`ECR_PUBLIC_ROLE_ARN` repository secret to the role's ARN. A role ARN is an
+identifier, not a credential; it is stored as a secret only so that the AWS
+account number is masked in the public run logs; the `registry-login` action
+registers the account number itself as a masked value as well. Only `check`, `smoke`, `e2e`,
+and `telemetry-mongodb` have `id-token: write` in `ci.yml`. Any step of those
+jobs, including code from a pull request branch of this repository, can
+request that identity and so use the role's one ability: signed-in pulls of
+public images, which AWS bills to the role's account above its free allowance.
+Removing the secret turns the sign-in step off; the role stays usable by this
+repository's workflow runs until it is deleted in AWS. The AWS role must
+trust only this repository and grant only the actions needed to request a
+registry sign-in ticket: `ecr-public:GetAuthorizationToken` and
+`sts:GetServiceBearerToken`. The sign-in calls AWS in `us-east-1` because the
+public registry issues sign-in tickets only there; the role and the identity
+provider are account-wide IAM entries, so nothing regional is created. The short-lived role credentials are passed to
+the sign-in step alone and never exported to the job environment, so the
+steps that follow see no `AWS_*` variable; they only find the registry ticket
+in the Docker client configuration. Pull requests from forks and unconfigured
+repositories pull anonymously. A failed sign-in never fails the job; CI
+continues with anonymous pulls.
 
 The jobs that need a database (`check`, `smoke`, `e2e`, `telemetry-mongodb`)
 declare no `services:`; they start Postgres or MongoDB with the composite action
 `.github/actions/service-container`, which starts the image on the same
-`localhost` port and waits for its health check. The Actions cache is keyed by
-its generation, runner platform and pinned reference. The script reuses an
-accepted ID already in Docker. Otherwise it lists archive members before loading:
-paths must be valid, one `manifest.json` must describe one untagged image, and
-an optional `index.json` must contain no image names. After loading, Docker must
-find an accepted ID: the pinned digest or an ID listed for the reference and
-runner architecture in `app/ci/service-images.json`. When changing a reference
-digest, add its platform manifest and image config digests there.
+`localhost` port and waits for its health check. Service image keys
+(`service-image-v3-…`) include runner OS and architecture, the Docker storage
+driver and the pinned reference. Job image keys (`job-images-v2-…`) include
+runner OS and architecture, the same driver, the job name and a hash of its
+ordered image list from `app/ci/job-images.json`. The driver lookup has a
+20-second deadline and leaves the driver empty on failure. To retire an entry,
+raise the affected generation in both its restore and save keys in
+`.github/actions/service-container/action.yml`. Each family has its own generation.
+A successful save writes to the run's own cache scope; a pull request looks in
+its scope before its base branch's.
 
-An unusable entry, including an exact hit with no archive, warns and falls back
-to a pinned pull. The pull path logs the reported ID when metadata is usable.
-If verification fails, the script warns and runs the pinned reference. It saves
-only on a miss, by verified ID, and checks the new archive before upload.
-To retire an entry, raise the generation for the affected pair of restore
-and save keys in `.github/actions/service-container/action.yml`. The service
-image keys (`service-image-v2-…`) and job image keys (`job-images-v1-…`)
-have independent generations.
-Service image restore, start and save, and job image planning, restore,
-loading and save all run within the calling step's six-minute limit. Job
-image planning has its own 20-second limit and loading has a two-minute
-limit. The cache downloader has its own socket timeout and retries; a restore
-that still stalls fails the step at the six-minute limit. Pulls use the error
-patterns and bounded backoff of `app/scripts/docker-pull.ts` (six attempts,
-about a minute of waiting at most). A pull request can read its base branch's
-cache, and `main` writes its own entry on a successful save.
+Both paths reuse accepted IDs already in Docker. Otherwise, they read and load
+only regular-file archives from exact cache hits, with a real index directory
+for each job image. The archive must have valid member paths, one manifest
+describing one untagged image, and no image names in its optional OCI index.
+The script compares named references and IDs from
+Docker's stdout before and after an attempted load. A failed or malformed
+listing, failed load or new or moved name makes the entry unusable. The script
+tries to remove new names and restore moved tags. Both paths save by verified
+ID on a miss and check the resulting archives before upload. Each tar read and
+Docker image inspection, listing, removal or re-tag command has a 30-second
+limit; `docker load` and `docker save` each have a 60-second limit. Job image
+planning is limited to 20 seconds; the job image load command budgets 110
+seconds inside its two-minute limit and skips loads, pulls or saves that cannot
+fit. The service path budgets 110 seconds for cache work before falling back to
+a pinned pull; saving after health is outside that budget.
+Cache restore and save failures are non-fatal, but a restore that stalls despite
+the downloader's socket timeout and retries still fails the job at the calling
+step's six-minute limit.
+
+The service path accepts the pinned digest as well as the IDs listed for the
+reference and runner architecture in `app/ci/service-images.json`. An unusable
+entry warns and falls back to a pinned pull. The script logs the reported ID and
+runs the pinned reference if verification fails. On a miss it saves the verified
+ID to an empty directory only after the container is healthy. Service pulls use
+the error patterns and bounded backoff of `app/scripts/docker-pull.ts` (six
+attempts, about a minute of waiting). Tests compare these rules in both scripts.
 The step is named `<serviceContainerStepPrefix>: <service>` (manifest
 field, `Start service container`). Docker and tar output, when logged, is wrapped
 with workflow command processing disabled. Fatal pull and run errors print the
@@ -175,13 +283,13 @@ shows any failure of that step as
 `failed: check (service container: step "Start service container: postgres")`;
 the verdict stays red.
 
-`app/ci/job-images.json` lists additional images by CI job. The service container
-action restores them separately and applies the same archive checks. It
-accepts only the platform manifest and image config IDs listed for that
-reference and runner architecture in `app/ci/service-images.json`, not the
-reference digest itself. Job image errors are non-fatal: the Caddyfile test
-runs the verified local image when present and otherwise pulls the pinned
-reference with its own retries. To change the Caddy pin, update
+The job image path accepts only the platform manifest and image config IDs
+listed for the reference and runner architecture in `app/ci/service-images.json`,
+not the reference digest itself. It tries at most two pulls per image and
+uploads on a miss only if the directory reset and every checked save succeeded.
+Job image preparation is best-effort: the Caddyfile test runs a verified local
+image when present and otherwise pulls the pinned reference with its own
+retries. To change the Caddy pin, update
 `app/docker-compose.yml`. Add the new reference and both IDs for each
 architecture to `app/ci/service-images.json`, then replace the reference in
 `app/ci/job-images.json`.

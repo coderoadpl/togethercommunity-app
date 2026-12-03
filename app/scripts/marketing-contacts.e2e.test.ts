@@ -121,7 +121,7 @@ describe('contacts CSV to campaign delivery', () => {
     const guest = sends.find((send) => send.email === 'first@example.test');
     if (guest?.contactId == null) throw new Error('Missing guest send');
     expect(directoryValue(await api.listEmailSends({ contactId: guest.contactId, recipient: guest.email })).sends).toMatchObject([
-      { id: guest.id, subject: campaign.name, subjectRedacted: true },
+      { id: guest.id, subject: guest.subject },
     ]);
     expect(directoryValue(await api.listEmailSends({ recipient: guest.email })).sends).toMatchObject([
       { id: guest.id, subject: guest.subject },

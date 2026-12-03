@@ -1,15 +1,22 @@
-import type { EmailSendPersonContext, Language, OrderChangeFeed } from '#core/domain/index.js';
+import { PURCHASE_SMOKE_ROUTES, purchaseSmokeContracts } from '#core/contract/index.js';
+import type { PurchaseSmokeStart } from '#core/domain/index.js';
+import type { EmailSendPersonContext, Language, OrderChangeFeed, StripeMode } from '#core/domain/index.js';
 import { metaCapiStateSchema, metaCapiEventsOutputSchema, metaCapiConsentsOutputSchema, type MetaCapiDecisionInput } from '#core/contract/index.js';
 import { tenantTeamOutputSchema, tenantTeamMutationOutputSchema, tenantTeamInvitationOutputSchema } from '#core/contract/index.js';
 import { SALES_LINK_VARIANT_PARAM, type AddTenantAdminInput, type RemoveTenantAdminInput } from '#core/domain/index.js';
-import type { StripeProbePermissionsInput } from '#core/domain/index.js';
+import { organizationStripeErrorDetailsSchema, type StripeProbePermissionsInput } from '#core/domain/index.js';
 import { consumerSalesSummarySchema } from '#core/contract/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { telemetryStoreOutputSchema } from '#core/contract/index.js';
 import { operatorTenantReadinessSchema, provisionTenantOutputSchema, type ProvisionTenantInput } from '#core/contract/index.js';
+import { erasureBackfillChunkSchema, type ErasureBackfillInput } from '#core/contract/index.js';
 import {
   operatorCreateOrganizationOutputSchema,
   operatorOrganizationLimitsOutputSchema,
+  organizationStripeConfigureOutputSchema,
+  organizationStripeStatusSchema,
+  organizationStripeRemoveOutputSchema,
+  type OrganizationStripeConfigureInput,
   organizationAuditEventsOutputSchema,
   organizationListOutputSchema,
   organizationMemberChangeOutputSchema,
@@ -38,6 +45,8 @@ import { SHOP_ASSETS_ROUTES, shopAssetsContracts } from '#core/contract/index.js
 import { SHOP_DOWNLOAD_ROUTES, shopDownloadContracts } from '#core/contract/index.js';
 import { SHOP_SETTINGS_ROUTES, shopSettingsContracts } from '#core/contract/index.js';
 import { SHOP_INTEGRATION_ROUTES, shopIntegrationContracts } from '#core/contract/index.js';
+import { SHOP_COURSE_ROUTES, shopCourseContracts } from '#core/contract/index.js';
+import type { ShopCourseCatalogListQuery } from '#core/domain/index.js';
 import {
   changeProposalApproveOutputSchema,
   changeProposalGroupOutputSchema,
@@ -515,6 +524,11 @@ const failedAt = (source: Exclude<ApiFailureSource, 'client'>, error: AppError):
 // A failure the client makes up while reading an answer shares the `internal` code with the server's own internal error; only the source tells them apart.
 export const apiFailureSource = (error: AppError): ApiFailureSource => failureSources.get(error) ?? 'client';
 
+const redactOrganizationStripeError = ({ code, details }: AppError): AppError => {
+  const parsed = organizationStripeErrorDetailsSchema.safeParse(details);
+  return { code, message: 'Request failed', ...(parsed.success ? { details: parsed.data } : {}) };
+};
+
 const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   options: ApiClientOptions,
   method: M,
@@ -522,14 +536,13 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   outputSchema: S,
   body?: unknown,
   signal?: AbortSignal,
-  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; responseFilename?: string; responseBinary?: string; protectedRead?: boolean },
+  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; responseFilename?: string; responseBinary?: string; protectedRead?: boolean },
 ): Promise<Branded<Result<z.output<S>, AppError>, M>> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const traceparent = options.traceparent?.();
-  const refuseRedirects = options.refuseRedirects !== undefined && options.refuseRedirects !== false;
-  const redirectRefused = typeof options.refuseRedirects === 'object'
+  let redirectRefused = typeof options.refuseRedirects === 'object'
     ? `${options.refuseRedirects.label} request to ${path} refused a redirect`
-    : REDIRECT_REFUSED;
+    : options.refuseRedirects === true ? REDIRECT_REFUSED : null;
   let response: Response;
   try {
     const headers: Record<string, string> = {
@@ -538,24 +551,24 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
       ...options.headers?.(),
       ...raw?.headers,
     };
+    if (raw?.redactResponseErrors === true || Object.keys(headers).some((name) => name.toLowerCase() === SCHEDULER_OPERATOR_SECRET_HEADER)) {
+      redirectRefused = OPERATOR_REDIRECT_REFUSED;
+    }
     response = await fetchImpl(`${options.baseUrl}${path}`, {
       method,
       headers,
       body: raw?.body ?? (body === undefined ? null : JSON.stringify(body)),
       credentials: 'include',
-      ...(!refuseRedirects && headers[SCHEDULER_OPERATOR_SECRET_HEADER] === undefined
-        ? {}
-        : { redirect: 'error' as const }),
+      ...(redirectRefused === null ? {} : { redirect: 'error' as const }),
       signal: signal ?? null,
     });
   } catch (cause) {
-    if (isRedirectFailure(cause) && (raw?.redactErrors === true || refuseRedirects)) {
-      return err(internal(raw?.redactErrors === true ? OPERATOR_REDIRECT_REFUSED : redirectRefused));
-    }
-    return err(failedAt('network', internal(raw?.redactErrors === true ? 'Operator request failed' : `Network error calling ${path}: ${String(cause)}`)));
+    if (redirectRefused !== null && isRedirectFailure(cause)) return err(internal(redirectRefused));
+    return err(failedAt('network', internal(raw?.redactErrors === true || raw?.redactResponseErrors === true
+      ? 'Operator request failed' : `Network error calling ${path}: ${String(cause)}`)));
   }
 
-  if (refuseRedirects && (response.redirected || (response.status >= 300 && response.status < 400))) {
+  if (redirectRefused !== null && (response.redirected || response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400))) {
     return err(internal(redirectRefused));
   }
 
@@ -579,22 +592,25 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
     return parsed.success ? ok(parsed.data) : err(internal('Invalid download response'));
   }
 
+  const diagnosticPath = raw?.redactResponseErrors === true ? 'organization Stripe request' : path;
   let payload: unknown;
   try {
     payload = await response.json();
   } catch {
-    return err(internal(`Non-JSON response from ${path} (HTTP ${response.status})`));
+    return err(internal(`Non-JSON response from ${diagnosticPath} (HTTP ${response.status})`));
   }
 
   const envelope = looseEnvelopeSchema.safeParse(payload);
   if (!envelope.success) {
-    return err(internal(`Response from ${path} does not match the contract envelope`));
+    return err(internal(`Response from ${diagnosticPath} does not match the contract envelope`));
   }
-  if (!envelope.data.ok) return err(failedAt('server', envelope.data.error));
+  if (!envelope.data.ok) return err(failedAt('server', raw?.redactResponseErrors === true
+    ? redactOrganizationStripeError(envelope.data.error)
+    : envelope.data.error));
 
   const data = outputSchema.safeParse(envelope.data.data);
   if (!data.success) {
-    return err(internal(`Response data from ${path} does not match the contract`));
+    return err(internal(`Response data from ${diagnosticPath} does not match the contract`));
   }
   return ok(data.data);
 };
@@ -689,6 +705,9 @@ export const createApiClient = (options: ApiClientOptions) => ({
     return err(internal(`Response from ${API_ROUTES.orderChanges.path} does not match the contract`));
   },
   issueOrderLine: (input: z.input<typeof orderVerificationContracts.issueOrderLine.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.issueOrderLine.path.replace(':orderId', encodeURIComponent(input.orderId)).replace(':productId', encodeURIComponent(input.productId)), orderVerificationContracts.issueOrderLine.output, input, signal),
+  operatorErasureBackfillChunk: (input: ErasureBackfillInput, secret: string) =>
+    request(options, API_ROUTES.operatorErasureBackfill.method, API_ROUTES.operatorErasureBackfill.path,
+      erasureBackfillChunkSchema, input, undefined, { headers: { [SCHEDULER_OPERATOR_SECRET_HEADER]: secret }, redactErrors: true }),
   provisionOperatorTenant: (input: ProvisionTenantInput, secret: string) =>
     request(options, API_ROUTES.operatorTenantProvision.method, API_ROUTES.operatorTenantProvision.path,
       provisionTenantOutputSchema, input, undefined, { headers: { [SCHEDULER_OPERATOR_SECRET_HEADER]: secret }, redactErrors: true }),
@@ -714,6 +733,18 @@ export const createApiClient = (options: ApiClientOptions) => ({
     request(options, API_ROUTES.organizationUpdate.method,
       API_ROUTES.organizationUpdate.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
       organizationUpdateOutputSchema, input.update, signal),
+  configureOrganizationStripe: (input: { organizationId: string } & OrganizationStripeConfigureInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationStripeConfigure.method,
+      API_ROUTES.organizationStripeConfigure.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationStripeConfigureOutputSchema, { mode: input.mode, restrictedKey: input.restrictedKey }, signal, { headers: {}, redactResponseErrors: true }),
+  getOrganizationStripeStatus: (input: { organizationId: string }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationStripeStatus.method,
+      API_ROUTES.organizationStripeStatus.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
+      organizationStripeStatusSchema, undefined, signal, { headers: {}, redactResponseErrors: true }),
+  removeOrganizationStripeMode: (input: { organizationId: string; mode: StripeMode }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.organizationStripeRemove.method,
+      API_ROUTES.organizationStripeRemove.path.replace(':organizationId', encodeURIComponent(input.organizationId)).replace(':mode', encodeURIComponent(input.mode)),
+      organizationStripeRemoveOutputSchema, undefined, signal, { headers: {}, redactResponseErrors: true }),
   listOrganizationSecrets: (input: { organizationId: string }, signal?: AbortSignal) =>
     request(options, API_ROUTES.organizationSecrets.method,
       API_ROUTES.organizationSecrets.path.replace(':organizationId', encodeURIComponent(input.organizationId)),
@@ -3305,12 +3336,17 @@ export const createShopManagementClient = (shopOptions: ShopManagementClientOpti
       request(options, routes.adjustProductStock.method, routes.adjustProductStock.path, proposable.adjustProductStock, input, signal, proposalHeaders(proposal)),
     setProductStockThreshold: (input: ShopCatalogInput<'setProductStockThreshold'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
       request(options, routes.setProductStockThreshold.method, routes.setProductStockThreshold.path, proposable.setProductStockThreshold, input, signal, proposalHeaders(proposal)),
+    startPurchaseSmokeCheckout: (input: PurchaseSmokeStart, signal?: AbortSignal) =>
+      request(options, PURCHASE_SMOKE_ROUTES.start.method, PURCHASE_SMOKE_ROUTES.start.path, purchaseSmokeContracts.start.output, input, signal),
+    getPurchaseSmokeResult: (reference: string, signal?: AbortSignal) =>
+      request(options, PURCHASE_SMOKE_ROUTES.result.method, PURCHASE_SMOKE_ROUTES.result.path.replace(':reference', encodeURIComponent(reference)), purchaseSmokeContracts.result.output, undefined, signal),
     ...shopOrderMethods(options),
     ...shopSettingsMethods(options),
     ...shopAssetsMethods(options),
     ...shopDownloadMethods(options),
     ...shopIntegrationMethods(options),
     ...shopProposalMethods(options),
+    ...shopCourseMethods(options),
   };
 };
 
@@ -3343,6 +3379,7 @@ const proposable = {
   addProductDownload: proposableOutputSchema(shopDownloadContracts.addProductDownload.output),
   replaceProductDownload: proposableOutputSchema(shopDownloadContracts.replaceProductDownload.output),
   removeProductDownload: proposableOutputSchema(shopDownloadContracts.removeProductDownload.output),
+  setShipxSender: proposableOutputSchema(shopIntegrationContracts.shipxSetSender.output),
 };
 
 const shopProposalMethods = (options: ApiClientOptions) => {
@@ -3478,7 +3515,25 @@ const shopDownloadMethods = (options: ApiClientOptions) => {
   };
 };
 
-type ShopIntegrationInput<K extends 'setSecret' | 'deleteSecret' | 'stripeConfigure' | 'stripeProbe' | 'storageConfigure' | 'shipxConfigure'> =
+const shopCourseMethods = (options: ApiClientOptions) => {
+  const routes = SHOP_COURSE_ROUTES;
+  const contracts = shopCourseContracts;
+  const idPath = (path: string, id: string): string => path.replace(':id', encodeURIComponent(id));
+  return {
+    listCourses: (input: ShopCourseCatalogListQuery = {}, signal?: AbortSignal) =>
+      request(options, routes.listCourses.method, withQuery(routes.listCourses.path, input), contracts.listCourses.output, undefined, signal),
+    getCourse: (id: string, signal?: AbortSignal) =>
+      request(options, routes.getCourse.method, idPath(routes.getCourse.path, id), contracts.getCourse.output, undefined, signal),
+    listModules: (input: ShopCourseCatalogListQuery = {}, signal?: AbortSignal) =>
+      request(options, routes.listModules.method, withQuery(routes.listModules.path, input), contracts.listModules.output, undefined, signal),
+    listLessons: (input: ShopCourseCatalogListQuery = {}, signal?: AbortSignal) =>
+      request(options, routes.listLessons.method, withQuery(routes.listLessons.path, input), contracts.listLessons.output, undefined, signal),
+    getLesson: (id: string, signal?: AbortSignal) =>
+      request(options, routes.getLesson.method, idPath(routes.getLesson.path, id), contracts.getLesson.output, undefined, signal),
+  };
+};
+
+type ShopIntegrationInput<K extends 'setSecret' | 'deleteSecret' | 'stripeConfigure' | 'stripeProbe' | 'storageConfigure' | 'shipxConfigure' | 'shipxSetSender'> =
   z.input<(typeof shopIntegrationContracts)[K]['input']>;
 
 const shopIntegrationMethods = (options: ApiClientOptions) => {
@@ -3501,6 +3556,10 @@ const shopIntegrationMethods = (options: ApiClientOptions) => {
       request(options, routes.shipxSettings.method, routes.shipxSettings.path, contracts.shipxSettings.output, undefined, signal),
     configureShipx: (input: ShopIntegrationInput<'shipxConfigure'>, signal?: AbortSignal) =>
       request(options, routes.shipxConfigure.method, routes.shipxConfigure.path, contracts.shipxConfigure.output, input, signal),
+    getShipxSender: (signal?: AbortSignal) =>
+      request(options, routes.shipxSender.method, routes.shipxSender.path, contracts.shipxSender.output, undefined, signal),
+    setShipxSender: (input: ShopIntegrationInput<'shipxSetSender'>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.shipxSetSender.method, routes.shipxSetSender.path, proposable.setShipxSender, input, signal, proposalHeaders(proposal)),
   };
 };
 

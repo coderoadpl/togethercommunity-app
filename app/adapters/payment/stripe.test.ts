@@ -1,7 +1,7 @@
 import { configureStripe, probeStripePermissions } from '#core/server/index.js';
 import { createTenantSecretRepositoryFake } from '#core/server/testing/tenant-secret-fake.js';
 import { tenantDomainRepositoryStub } from '#core/server/testing/tenant-domain-fakes.js';
-import { err, isStripeTermsUrlMissing, stripeTermsUrlMissing, validation, ok, tenantSettingsSchema } from '#core/domain/index.js';
+import { err, hasConfirmedFullRefund, isStripeTermsUrlMissing, stripeTermsUrlMissing, validation, ok, tenantSettingsSchema } from '#core/domain/index.js';
 import { describe, expect, it, vi } from 'vitest';
 import Stripe from 'stripe';
 
@@ -19,12 +19,13 @@ import oldApiAddressPaid from './fixtures/checkout-completed-2020-03-02-address-
 import oldApiLockerFree from './fixtures/checkout-completed-2020-03-02-locker-free.json' with { type: 'json' };
 import cloverAddressPaid from './fixtures/checkout-completed-2025-09-30-address-paid.json' with { type: 'json' };
 import cloverLockerFree from './fixtures/checkout-completed-2025-09-30-locker-free.json' with { type: 'json' };
+import { withWorkspaceOnlyResolver } from '#core/server/testing/payment-source-fake.js';
 
 const webhookSecret = 'whsec_test_secret';
 const stripe = new Stripe('sk_test_unused');
-const provider = createStripePaymentProvider({
+const provider = createStripePaymentProvider(withWorkspaceOnlyResolver({
   resolver: { resolve: async () => { throw new Error('unused'); } },
-});
+}));
 
 const webhookUrl = 'https://app.example.test/api/webhooks/stripe/tenant-1';
 
@@ -49,10 +50,10 @@ const providerOverHttp = (
     }
     return respond(request);
   });
-  const created = createStripePaymentProvider({
+  const created = createStripePaymentProvider(withWorkspaceOnlyResolver({
     resolver: { resolve: async () => { throw new Error('unused'); } },
     clientFactory: (key) => new Stripe(key, { httpClient, maxNetworkRetries: 0 }),
-  });
+  }));
   if (created.configureWebhook === undefined) throw new Error('configureWebhook missing');
   if (created.deleteWebhookEndpoint === undefined) throw new Error('deleteWebhookEndpoint missing');
   return {
@@ -79,13 +80,13 @@ const invoiceWebhook = (type: 'invoice.paid' | 'invoice.payment_failed', payment
     } },
   });
 
-const invoiceProviderOverHttp = (
+const webhookProviderOverHttp = (
   respond: (request: Request) => Response,
   validateInvoiceTenant?: Parameters<PaymentProvider['verifyWebhookEvent']>[0]['validateInvoiceTenant'],
 ) => {
   const requests: Request[] = [];
   const resolvedSecrets: Array<{ tenantId: string; key: string }> = [];
-  const payment = createStripePaymentProvider({
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
     resolver: { resolve: async (tenantId, key) => {
       resolvedSecrets.push({ tenantId, key });
       return ok(key === 'stripe.testRestrictedKey' ? 'rk_test_unused' : 'rk_live_unused');
@@ -98,9 +99,9 @@ const invoiceProviderOverHttp = (
         return respond(request);
       }),
     }),
-  });
+  }));
   return {
-    requests, resolvedSecrets,
+    payment, requests, resolvedSecrets,
     verify: (payloadRaw: string, mode: 'live' | 'test' = 'live', signedPayload = payloadRaw) =>
       payment.verifyWebhookEvent({
         tenantId: 'tenant-a', mode, payloadRaw, webhookSecret,
@@ -217,7 +218,7 @@ describe('configureWebhook', () => {
     const deleted: string[] = [];
     const keys: string[] = [];
     let sequence = 0;
-    const payment = createStripePaymentProvider({
+    const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
       resolver: { resolve: async () => { throw new Error('Unexpected secret lookup'); } },
       clientFactory: (key) => {
         keys.push(key);
@@ -250,7 +251,7 @@ describe('configureWebhook', () => {
           }),
         });
       },
-    });
+    }));
     const secrets = createTenantSecretRepositoryFake();
     const configure = async (tenantId: string, slot: 'live' | 'test') => {
       const result = await configureStripe({ identity: {
@@ -534,13 +535,13 @@ it('creates a coupon promotion through the Clover polymorphic promotion field', 
       ? { id: 'coupon_created', object: 'coupon' }
       : { id: 'promo_created', object: 'promotion_code' });
   };
-  const payment = createStripePaymentProvider({
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
     resolver: { resolve: async () => ok('rk_live_unused') },
     clientFactory: (key) => new Stripe(key, {
       maxNetworkRetries: 0,
       httpClient: Stripe.createFetchHttpClient(fetchImpl),
     }),
-  });
+  }));
   if (payment.ensureCouponPromotion === undefined) throw new Error('Coupon promotion support missing');
   expect(await payment.ensureCouponPromotion({
     tenantId: 'tenant-a', couponId: 'coupon-1', code: 'SAVE', kind: 'percent', value: 25,
@@ -567,10 +568,10 @@ it.each([
     requests.push(request);
     return stripeJson({ id: 'promo_created', object: 'promotion_code' });
   };
-  const payment = createStripePaymentProvider({
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
     resolver: { resolve: async () => ok('rk_live_unused') },
     clientFactory: (key) => new Stripe(key, { maxNetworkRetries: 0, httpClient: Stripe.createFetchHttpClient(fetchImpl) }),
-  });
+  }));
   if (payment.ensureCouponPromotion === undefined) throw new Error('Coupon promotion support missing');
   expect(await payment.ensureCouponPromotion({
     tenantId: 'tenant-a', couponId: 'coupon-1', code, kind: 'percent', value: 25,
@@ -597,10 +598,10 @@ it('lets Stripe generate the promotion code when the mapped code is already acti
       } }, 400)
       : stripeJson({ id: 'promo_generated', object: 'promotion_code' });
   };
-  const payment = createStripePaymentProvider({
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
     resolver: { resolve: async () => ok('rk_live_unused') },
     clientFactory: (key) => new Stripe(key, { maxNetworkRetries: 0, httpClient: Stripe.createFetchHttpClient(fetchImpl) }),
-  });
+  }));
   if (payment.ensureCouponPromotion === undefined) throw new Error('Coupon promotion support missing');
   expect(await payment.ensureCouponPromotion({
     tenantId: 'tenant-a', couponId: 'coupon-1', code: 'SUMMER-20', kind: 'percent', value: 25,
@@ -613,7 +614,7 @@ it('lets Stripe generate the promotion code when the mapped code is already acti
 
 it('propagates other promotion-code rejections without retrying', async () => {
   const requests: Request[] = [];
-  const payment = createStripePaymentProvider({
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
     resolver: { resolve: async () => ok('rk_live_unused') },
     clientFactory: (key) => new Stripe(key, {
       maxNetworkRetries: 0,
@@ -622,7 +623,7 @@ it('propagates other promotion-code rejections without retrying', async () => {
         return stripeJson({ error: { type: 'invalid_request_error', code: 'parameter_invalid_string', message: 'Invalid code' } }, 400);
       }),
     }),
-  });
+  }));
   if (payment.ensureCouponPromotion === undefined) throw new Error('Coupon promotion support missing');
   expect(await payment.ensureCouponPromotion({
     tenantId: 'tenant-a', couponId: 'coupon-1', code: 'SUMMER-20', kind: 'percent', value: 25,
@@ -635,6 +636,7 @@ describe('verifyWebhookEvent', () => {
   it('accepts a valid signature and rejects payload or secret tampering', async () => {
     const payload = JSON.stringify({
       id: 'evt_checkout',
+      api_version: '2025-09-30.clover',
       type: 'checkout.session.completed',
       data: {
         object: {
@@ -654,6 +656,7 @@ describe('verifyWebhookEvent', () => {
       ok: true,
       value: {
         id: 'evt_checkout',
+        apiVersion: '2025-09-30.clover',
         type: 'checkout.session.completed',
         objectId: 'cs_1',
         checkoutSession: {
@@ -815,14 +818,14 @@ describe('verifyWebhookEvent', () => {
       ['missing', undefined], ['null', null], ['empty', { data: [] }],
     ] as const)('loads %s payments from a Clover invoice using the tenant key', async (_label, payments) => {
       const payment = { type: 'payment_intent', payment_intent: 'pi_renewal' };
-      const api = invoiceProviderOverHttp(() => stripeJson({
+      const api = webhookProviderOverHttp(() => stripeJson({
         id: 'in_renewal', amount_paid: 9900, amount_due: 0, currency: 'usd',
         parent: { subscription_details: { subscription: 'sub_later' } },
         lines: { data: [{ period: { end: 1_900_000_000 } }] },
         payments: { data: [{ status: type === 'invoice.paid' ? 'paid' : 'open', payment }] },
       }));
       expect(await api.verify(invoiceWebhook(type, payments))).toEqual(ok({
-        id: 'evt_clover_renewal', type, objectId: 'in_renewal', livemode: true, checkoutSession: null,
+        id: 'evt_clover_renewal', apiVersion: '2025-09-30.clover', type, objectId: 'in_renewal', livemode: true, checkoutSession: null,
         invoice: {
           subscriptionId: 'sub_1', chargeId: null, paymentIntentId: 'pi_renewal',
           amountCents: type === 'invoice.paid' ? 4900 : 5900,
@@ -839,7 +842,7 @@ describe('verifyWebhookEvent', () => {
     });
 
     it('loads charge correlation with the test slot credentials', async () => {
-      const api = invoiceProviderOverHttp(() => stripeJson({
+      const api = webhookProviderOverHttp(() => stripeJson({
         id: 'in_renewal', payments: { data: [{
           status: type === 'invoice.paid' ? 'paid' : 'open',
           payment: { type: 'charge', charge: 'ch_renewal' },
@@ -853,8 +856,34 @@ describe('verifyWebhookEvent', () => {
       expect(api.requests[0]?.headers.get('authorization')).toBe('Bearer rk_test_unused');
     });
 
+    it('returns the workspace credential refusal without contacting Stripe', async () => {
+      const workspaceError = validation('Workspace Stripe credentials are unavailable');
+      const resolveWorkspace = vi.fn(async () => err(workspaceError));
+      const resolveEffective = vi.fn(async () => ok('rk_live_unused'));
+      const transport = vi.fn(async () => stripeJson({ id: 'in_renewal', payments: { data: [] } }));
+      const clientFactory = vi.fn((key: string) => new Stripe(key, {
+        httpClient: Stripe.createFetchHttpClient(transport), maxNetworkRetries: 0,
+      }));
+      const payment = createStripePaymentProvider({
+        resolver: { resolve: resolveEffective },
+        workspaceResolver: { scope: 'workspace', resolve: resolveWorkspace },
+        clientFactory,
+      });
+      const payloadRaw = invoiceWebhook(type);
+      const result = await payment.verifyWebhookEvent({
+        tenantId: 'tenant-a', mode: 'live', payloadRaw, webhookSecret,
+        signatureHeader: stripe.webhooks.generateTestHeaderString({ payload: payloadRaw, secret: webhookSecret }),
+      });
+
+      expect(result).toStrictEqual(err(workspaceError));
+      expect(resolveWorkspace).toHaveBeenCalledExactlyOnceWith('tenant-a', 'stripe.restrictedKey');
+      expect(resolveEffective).not.toHaveBeenCalled();
+      expect(clientFactory).not.toHaveBeenCalled();
+      expect(transport).not.toHaveBeenCalled();
+    });
+
     it('does not fetch payments already included in the verified event', async () => {
-      const api = invoiceProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); });
+      const api = webhookProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); });
       expect(await api.verify(invoiceWebhook(type, { data: [{
         status: 'paid', payment: { payment_intent: 'pi_included' },
       }] }))).toMatchObject({ ok: true, value: { invoice: { paymentIntentId: 'pi_included' } } });
@@ -863,7 +892,7 @@ describe('verifyWebhookEvent', () => {
     });
 
     it.each([403, 500])('propagates lookup HTTP %i failures for webhook retry', async (status) => {
-      const api = invoiceProviderOverHttp(() => stripeJson({
+      const api = webhookProviderOverHttp(() => stripeJson({
         error: { type: 'api_error', message: 'Invoice payment lookup unavailable' },
       }, status));
       await expect(api.verify(invoiceWebhook(type))).rejects.toThrow('Invoice payment lookup unavailable');
@@ -875,12 +904,12 @@ describe('verifyWebhookEvent', () => {
       { id: 'in_renewal', payments: null },
       { id: 'in_wrong', payments: { data: [] } },
     ])('rejects an unusable lookup response %j', async (response) => {
-      const api = invoiceProviderOverHttp(() => stripeJson(response));
+      const api = webhookProviderOverHttp(() => stripeJson(response));
       await expect(api.verify(invoiceWebhook(type))).rejects.toThrow('Stripe invoice lookup returned no matching payment list');
     });
 
     it('allows invoices with no associated payment after lookup', async () => {
-      const api = invoiceProviderOverHttp(() => stripeJson({ id: 'in_renewal', payments: { data: [] } }));
+      const api = webhookProviderOverHttp(() => stripeJson({ id: 'in_renewal', payments: { data: [] } }));
       expect(await api.verify(invoiceWebhook(type))).toMatchObject({
         ok: true, value: { invoice: { chargeId: null, paymentIntentId: null } },
       });
@@ -894,7 +923,7 @@ describe('verifyWebhookEvent', () => {
     { subscription_details: { metadata: { tenantId: 'tenant-b' } } },
     { parent: { subscription_details: { subscription: 'sub-foreign', metadata: { tenantId: 'tenant-b' } } } },
   ])('marks foreign invoice ownership before resolving credentials or retrieving payments: %j', async (ownership) => {
-    const api = invoiceProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); });
+    const api = webhookProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); });
     const payload = JSON.stringify({ id: 'evt-foreign', type: 'invoice.paid', livemode: true,
       data: { object: { id: 'in-foreign', ...ownership } } });
     const result = await api.verify(payload);
@@ -906,7 +935,7 @@ describe('verifyWebhookEvent', () => {
 
   it.each(['customer.subscription.updated', 'customer.subscription.deleted'] as const)(
     'marks explicit foreign ownership on %s without a lookup', async (type) => {
-      const api = invoiceProviderOverHttp(() => { throw new Error('Unexpected Stripe lookup'); });
+      const api = webhookProviderOverHttp(() => { throw new Error('Unexpected Stripe lookup'); });
       const payload = JSON.stringify({ id: 'evt-foreign-subscription', type, livemode: true,
         data: { object: { id: 'sub-foreign', metadata: { tenantId: 'tenant-b' }, status: 'active' } },
       });
@@ -918,7 +947,7 @@ describe('verifyWebhookEvent', () => {
 
   it('propagates rejected invoice ownership before resolving credentials or retrieving payments', async () => {
     const checked: string[] = [];
-    const api = invoiceProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); }, async (event) => {
+    const api = webhookProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); }, async (event) => {
       checked.push(event.invoice?.subscriptionId ?? 'missing');
       return err(validation('Stripe invoice does not belong to the webhook tenant'));
     });
@@ -930,9 +959,9 @@ describe('verifyWebhookEvent', () => {
 
   it.each(['invoice.paid', 'invoice.payment_failed'] as const)('marks stored foreign ownership on metadata-free %s before resolving credentials or retrieving payments', async (type) => {
     const preflight = vi.fn(async () => ok('foreign' as const));
-    const api = invoiceProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); }, preflight);
+    const api = webhookProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); }, preflight);
     expect(await api.verify(invoiceWebhook(type))).toEqual(ok({
-      id: 'evt_clover_renewal', type, livemode: true, objectId: 'in_renewal', checkoutSession: null, foreignTenant: true,
+      id: 'evt_clover_renewal', apiVersion: '2025-09-30.clover', type, livemode: true, objectId: 'in_renewal', checkoutSession: null, foreignTenant: true,
     }));
     expect(preflight).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       invoice: expect.objectContaining({ subscriptionId: 'sub_1' }),
@@ -943,7 +972,7 @@ describe('verifyWebhookEvent', () => {
 
   it('keeps the invoice correlation of an explicitly owned ownership conflict without retrieving payments', async () => {
     const preflight = vi.fn(async () => ok('conflict' as const));
-    const api = invoiceProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); }, preflight);
+    const api = webhookProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); }, preflight);
     const result = await api.verify(invoiceWebhook('invoice.paid', undefined, true, { tenantId: 'tenant-a' }));
     expect(preflight).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tenantIds: ['tenant-a'] }));
     expect(result).toMatchObject({ ok: true, value: { objectId: 'in_renewal', tenantIds: ['tenant-a'], invoice: { subscriptionId: 'sub_1' } } });
@@ -957,7 +986,7 @@ describe('verifyWebhookEvent', () => {
     ['invoice.payment_failed', undefined], ['invoice.payment_failed', 'tenant-a'],
   ] as const)('accepts an unknown %s before checkout completion without a lookup (tenant metadata: %s)', async (type, tenantId) => {
     const checked: string[] = [];
-    const api = invoiceProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); }, async (event) => {
+    const api = webhookProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); }, async (event) => {
       checked.push(event.invoice?.subscriptionId ?? 'missing');
       return ok('unknown');
     });
@@ -977,7 +1006,7 @@ describe('verifyWebhookEvent', () => {
   });
 
   it('retrieves payments for a metadata-free invoice with a known local subscription', async () => {
-    const api = invoiceProviderOverHttp(() => stripeJson({ id: 'in_renewal', payments: {
+    const api = webhookProviderOverHttp(() => stripeJson({ id: 'in_renewal', payments: {
       data: [{ status: 'paid', payment: { payment_intent: 'pi_renewal' } }],
     } }), async () => ok('owned'));
     expect(await api.verify(invoiceWebhook('invoice.paid'))).toMatchObject({
@@ -988,7 +1017,7 @@ describe('verifyWebhookEvent', () => {
 
   it.each(['customer.subscription.updated', 'customer.subscription.deleted'] as const)(
     'accepts metadata-free %s for an abandoned initial subscription without a lookup', async (type) => {
-      const api = invoiceProviderOverHttp(() => { throw new Error('Unexpected Stripe lookup'); });
+      const api = webhookProviderOverHttp(() => { throw new Error('Unexpected Stripe lookup'); });
       const payload = JSON.stringify({ id: 'evt-abandoned', type, livemode: true,
         data: { object: { id: 'sub-abandoned', status: 'incomplete_expired', cancel_at_period_end: false } },
       });
@@ -1001,7 +1030,7 @@ describe('verifyWebhookEvent', () => {
   );
 
   it('rejects an invalid invoice signature before resolving credentials or fetching payments', async () => {
-    const api = invoiceProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); });
+    const api = webhookProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); });
     const payload = invoiceWebhook('invoice.paid');
     expect(await api.verify(payload.replace('in_renewal', 'in_tampered'), 'live', payload))
       .toMatchObject({ ok: false, error: { code: 'validation' } });
@@ -1010,7 +1039,7 @@ describe('verifyWebhookEvent', () => {
   });
 
   it.each(['live', 'test'] as const)('leaves mismatched events for fulfillment to ignore on the %s slot', async (mode) => {
-    const api = invoiceProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); });
+    const api = webhookProviderOverHttp(() => { throw new Error('Unexpected invoice lookup'); });
     expect(await api.verify(invoiceWebhook('invoice.paid', undefined, mode !== 'live'), mode))
       .toMatchObject({ ok: true, value: { livemode: mode !== 'live' } });
     expect(api.resolvedSecrets).toEqual([]);
@@ -1018,7 +1047,7 @@ describe('verifyWebhookEvent', () => {
   });
 
   it('retains pre-Clover invoice IDs when the expanded payment list is empty', async () => {
-    const api = invoiceProviderOverHttp(() => stripeJson({ id: 'in_legacy', payments: { data: [] } }));
+    const api = webhookProviderOverHttp(() => stripeJson({ id: 'in_legacy', payments: { data: [] } }));
     const payload = JSON.stringify({
       id: 'evt_legacy_payment', type: 'invoice.paid', api_version: '2024-06-20', livemode: true,
       data: { object: { id: 'in_legacy', charge: { id: 'ch_legacy' }, payment_intent: { id: 'pi_legacy' } } },
@@ -1053,20 +1082,161 @@ describe('verifyWebhookEvent', () => {
   });
 
   it.each([
-    [{ refunded: true, amount: 4900, amount_refunded: 4900 }, true],
-    [{ refunded: false, amount: 4900, amount_refunded: 1000 }, false],
-    [{ refunded: false, amount: 4900, amount_refunded: 4900 }, true],
-    [{}, true],
-  ])('maps refund coverage %j', async (refundFields, full) => {
+    [{ refunded: true, amount: 4900, amount_refunded: 4900 }, true, true],
+    [{ refunded: true }, true, true],
+    [{ refunded: false, amount: 4900, amount_refunded: 1000 }, false, false],
+    [{ refunded: false, amount: 4900, amount_refunded: 4900 }, true, true],
+    [{ refunded: false, amount: 4900 }, true, false],
+    [{ refunded: false, amount_refunded: 4900 }, true, false],
+    [{ refunded: false, amount: 0, amount_refunded: 0 }, true, false],
+    [{}, true, false],
+  ] as const)('maps refund coverage %j', async (refundFields, full, confirmed) => {
     const payload = JSON.stringify({
       id: 'evt_refund_coverage',
       type: 'charge.refunded',
       data: { object: { id: 'ch_1', payment_intent: 'pi_1', invoice: 'in_1', ...refundFields } },
     });
-    await expect(verify(payload)).resolves.toMatchObject({
-      ok: true,
-      value: { adjustment: { refund: { full } } },
+    const event = await verify(payload);
+    expect(event).toMatchObject({ ok: true, value: { adjustment: { refund: { full } } } });
+    const coverage = event.ok ? event.value.adjustment?.refund : null;
+    expect(coverage == null ? null : hasConfirmedFullRefund(coverage)).toBe(confirmed);
+  });
+
+  const succeededRefund = { id: 're_1', amount: 2000, status: 'succeeded' };
+  const remainingRefund = { id: 're_2', amount: 2900, status: 'succeeded' };
+  const refundWebhook = (eventFields = {}, chargeFields = {}): string => JSON.stringify({
+    id: 'evt_refund_status', type: 'charge.refunded', api_version: STRIPE_WEBHOOK_API_VERSION, livemode: true,
+    ...eventFields,
+    data: { object: { id: 'ch_1', payment_intent: 'pi_1', refunded: true, amount: 4900, amount_refunded: 4900, ...chargeFields } },
+  });
+
+  it.each([
+    ['all succeeded', [succeededRefund, remainingRefund], true],
+    ['pending', [succeededRefund, { ...remainingRefund, status: 'pending' }], false],
+    ['failed', [succeededRefund, { ...remainingRefund, status: 'failed' }], false],
+    ['duplicate refund', [succeededRefund, { ...remainingRefund, id: succeededRefund.id }], false],
+    ['insufficient succeeded amount', [succeededRefund], false],
+    ['empty list', [], false],
+  ] as const)('checks the API list for a full charge: %s', async (_label, refunds, confirmed) => {
+    const api = webhookProviderOverHttp(() => stripeJson({ has_more: false, data: refunds }));
+    const event = await api.verify(refundWebhook());
+    expect(event).toMatchObject({ ok: true, value: { adjustment: { refund: { full: true } } } });
+    const coverage = event.ok ? event.value.adjustment?.refund : null;
+    expect(coverage?.allRefundsSucceeded === true).toBe(confirmed);
+    expect(api.requests.map(({ url }) => new URL(url).search)).toEqual(['?charge=ch_1&limit=100']);
+  });
+
+  it('reads both refund pages on the connected account from the signed event', async () => {
+    const api = webhookProviderOverHttp((request) => new URL(request.url).searchParams.has('starting_after')
+      ? stripeJson({ has_more: false, data: [remainingRefund] })
+      : stripeJson({ has_more: true, data: [succeededRefund] }));
+    expect(await api.verify(refundWebhook({ account: 'acct_connected' }))).toMatchObject({
+      ok: true, value: { adjustment: { refund: { allRefundsSucceeded: true } } },
     });
+    expect(api.requests.map(({ url, headers }) => [new URL(url).search, headers.get('stripe-account')])).toEqual([
+      ['?charge=ch_1&limit=100', 'acct_connected'],
+      ['?charge=ch_1&limit=100&starting_after=re_1', 'acct_connected'],
+    ]);
+  });
+
+  it('uses the organization webhook key and Stripe context only after routing to a tenant', async () => {
+    const api = webhookProviderOverHttp(() => stripeJson({ has_more: false, data: [succeededRefund, remainingRefund] }));
+    const payloadRaw = refundWebhook({ context: 'acct_context' });
+    const input = {
+      mode: 'live', payloadRaw, webhookSecret,
+      credentialSource: { kind: 'organization', restrictedKey: 'rk_live_organization_fixture' },
+      signatureHeader: stripe.webhooks.generateTestHeaderString({ payload: payloadRaw, secret: webhookSecret }),
+    } as const;
+    expect(await api.payment.verifyWebhookEvent({ ...input, tenantId: null })).toMatchObject({ ok: true });
+    expect(api.requests).toEqual([]);
+    expect(await api.payment.verifyWebhookEvent({ ...input, tenantId: 'tenant-a' })).toMatchObject({
+      ok: true, value: { adjustment: { refund: { allRefundsSucceeded: true } } },
+    });
+    expect(api.resolvedSecrets).toEqual([]);
+    expect(api.requests.map(({ headers }) => [headers.get('authorization'), headers.get('stripe-context')])).toEqual([
+      ['Bearer rk_live_organization_fixture', 'acct_context'],
+    ]);
+  });
+
+  it('does not confirm a refund if a complete signed legacy snapshot conflicts with the API list', async () => {
+    const api = webhookProviderOverHttp(() => stripeJson({ has_more: false, data: [succeededRefund, remainingRefund] }));
+    const event = await api.verify(refundWebhook({ api_version: '2022-08-01' }, {
+      refunds: { has_more: false, data: [succeededRefund, { ...remainingRefund, id: 're_other' }] },
+    }));
+    expect(event).toMatchObject({ ok: true, value: { adjustment: { refund: { full: true } } } });
+    if (event.ok) expect(event.value.adjustment?.refund).not.toHaveProperty('allRefundsSucceeded');
+    expect(api.requests).toHaveLength(1);
+  });
+
+  it('does not confirm a partial list when a later refund page is unavailable', async () => {
+    const api = webhookProviderOverHttp((request) => new URL(request.url).searchParams.has('starting_after')
+      ? stripeJson({ error: { type: 'api_error', message: 'Unavailable' } }, 500)
+      : stripeJson({ has_more: true, data: [{ ...succeededRefund, amount: 4900 }] }));
+    const event = await api.verify(refundWebhook());
+    expect(event).toMatchObject({ ok: true });
+    if (event.ok) expect(event.value.adjustment?.refund).not.toHaveProperty('allRefundsSucceeded');
+    expect(api.requests).toHaveLength(2);
+  });
+
+  it.each([
+    ['resource_missing', 'resource_missing'],
+    ['customer@example.test', 'http_404'],
+  ])('logs a failed refund lookup with safe diagnostics for code %s', async (code, logCode) => {
+    const sensitiveValues = ['sk_live_refundLeakFixture1', 'Bearer', 'customer@example.test', '4242424242424242'];
+    const api = webhookProviderOverHttp(() => stripeJson({
+      error: { type: 'invalid_request_error', code, message: `Authorization: ${sensitiveValues.join(' ')}` },
+    }, 404));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const event = await api.verify(refundWebhook());
+      expect(event).toMatchObject({ ok: true, value: { adjustment: { refund: { full: true } } } });
+      if (event.ok) expect(event.value.adjustment?.refund).not.toHaveProperty('allRefundsSucceeded');
+      expect(warn.mock.calls).toEqual([[
+        `[stripe-refund-lookup] tenant=tenant-a event=evt_refund_status charge=ch_1 errorClass=StripeInvalidRequestError errorCode=${logCode} message=Stripe could not list the refunds`,
+      ]]);
+      for (const value of [...sensitiveValues, 'Authorization', 'rk_live_unused']) {
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(value);
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs event and charge ids that are not provider ids as invalid', async () => {
+    const api = webhookProviderOverHttp(() => stripeJson({ error: { type: 'api_error', message: 'Unavailable' } }, 500));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const event = await api.verify(refundWebhook({ id: 'evt customer@example.test' }, { id: 'customer@example.test' }));
+      expect(event).toMatchObject({ ok: true, value: { adjustment: { refund: { full: true } } } });
+      if (event.ok) expect(event.value.adjustment?.refund).not.toHaveProperty('allRefundsSucceeded');
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toContain('event=invalid charge=invalid');
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('customer@example.test');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not trust an expanded older event when the refund API cannot be read', async () => {
+    const api = webhookProviderOverHttp(() => { throw new Error('Stripe connection failed'); });
+    const event = await api.verify(refundWebhook({ api_version: '2022-08-01' }, {
+      refunds: { has_more: false, data: [succeededRefund, remainingRefund] },
+    }));
+    expect(event).toMatchObject({ ok: true, value: { adjustment: { refund: { full: true } } } });
+    if (event.ok) expect(event.value.adjustment?.refund).not.toHaveProperty('allRefundsSucceeded');
+    expect(api.requests).toHaveLength(1);
+  });
+
+  it.each([
+    [{ livemode: false }, {}, 'test'],
+    [{}, { refunded: false, amount_refunded: 2000 }, 'live'],
+    [{}, { metadata: { tenantId: 'other-tenant' } }, 'live'],
+    [{}, { amount_refunded: 5000 }, 'live'],
+  ] as const)('skips the live refund lookup for event %j and charge %j on the %s slot', async (eventFields, chargeFields, mode) => {
+    const api = webhookProviderOverHttp(() => { throw new Error('Unexpected refund lookup'); });
+    expect(await api.verify(refundWebhook(eventFields, chargeFields), mode)).toMatchObject({ ok: true });
+    expect(api.resolvedSecrets).toEqual([]);
+    expect(api.requests).toEqual([]);
   });
 
   it('carries the event creation time on subscription events', async () => {
@@ -1092,6 +1262,8 @@ describe('verifyWebhookEvent', () => {
       ok: true,
       value: {
         id: 'evt_unknown',
+        apiVersion: null,
+        livemode: undefined,
         type: 'payment_intent.created',
         objectId: 'pi_unknown',
         checkoutSession: null,
@@ -1100,10 +1272,28 @@ describe('verifyWebhookEvent', () => {
   });
 });
 
+it('uses a supplied checkout credential for creation and cleanup without resolving it again', async () => {
+  const resolve = vi.fn(async (): Promise<never> => { throw new Error('Unexpected credential lookup'); });
+  const clientFactory = vi.fn((key: string) => new Stripe(key, { maxNetworkRetries: 0,
+    httpClient: Stripe.createFetchHttpClient(async () => stripeJson({ id: 'cs_test_fixed', url: 'https://checkout.stripe.test/session' })),
+  }));
+  const payment = createStripePaymentProvider({ resolver: { resolve }, workspaceResolver: { scope: 'workspace', resolve }, clientFactory });
+  const input = { tenantId: 'tenant-1', mode: 'test' as const, productId: 'product-1', productName: 'Course', priceCents: 1000,
+    currency: 'PLN', successUrl: 'https://example.test/success', cancelUrl: 'https://example.test/cancel' };
+  const credential = { restrictedKey: 'rk_test_fixed' };
+  expect((await payment.createCheckoutSession(input, credential)).ok).toBe(true);
+  expect((await payment.expireCheckoutSession({ tenantId: input.tenantId, mode: 'test', sessionId: 'cs_test_fixed' }, credential)).ok).toBe(true);
+  expect(clientFactory.mock.calls).toEqual([['rk_test_fixed'], ['rk_test_fixed']]);
+  expect(resolve).not.toHaveBeenCalled();
+  expect(await payment.createCheckoutSession(input, { restrictedKey: 'rk_live_wrong' })).toMatchObject({ ok: false, error: { code: 'validation' } });
+  expect(await payment.expireCheckoutSession({ tenantId: input.tenantId, mode: 'live', sessionId: 'cs_test_fixed' }, credential)).toMatchObject({ ok: false, error: { code: 'validation' } });
+  expect(clientFactory).toHaveBeenCalledTimes(2);
+});
+
 it('selects the sandbox key for test checkout and cancellation', async () => {
   const slots: string[] = [];
   const keys: string[] = [];
-  const payment = createStripePaymentProvider({
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
     resolver: { resolve: async (_tenantId, key) => {
       slots.push(key);
       return { ok: true, value: key === 'stripe.testRestrictedKey' ? 'rk_test_private' : 'rk_live_private' };
@@ -1113,7 +1303,7 @@ it('selects the sandbox key for test checkout and cancellation', async () => {
       return new Stripe(key, { maxNetworkRetries: 0, httpClient: Stripe.createFetchHttpClient(async () =>
         stripeJson({ id: 'cs_test', url: 'https://checkout.stripe.test/session' })) });
     },
-  });
+  }));
   expect(await payment.createCheckoutSession({ tenantId: 'tenant-1', mode: 'test', productId: 'product-1',
     productName: 'Course', priceCents: 1000, currency: 'PLN', successUrl: 'https://example.test/success', cancelUrl: 'https://example.test/cancel' }))
     .toMatchObject({ ok: true });
@@ -1124,10 +1314,10 @@ it('selects the sandbox key for test checkout and cancellation', async () => {
 });
 
 it.each(['live', 'test'] as const)('refuses the wrong key mode before making a %s API request', async (mode) => {
-  const payment = createStripePaymentProvider({
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
     resolver: { resolve: async () => ({ ok: true, value: mode === 'test' ? 'rk_live_wrong' : 'rk_test_wrong' }) },
     clientFactory: () => { throw new Error('Must not construct a client for the wrong mode'); },
-  });
+  }));
   expect(await payment.cancelSubscription({ tenantId: 'tenant-1', mode, providerSubscriptionId: 'sub', idempotencyKey: 'cancel' }))
     .toMatchObject({ ok: false, error: { code: 'validation' } });
 });
@@ -1150,10 +1340,10 @@ it('reads adoption state using the tenant key without mutating Stripe', async ()
       items: { data: [{ current_period_end: 904608000, price: { id: 'price_existing', unit_amount: 3500,
         currency: 'eur', recurring: { interval: 'week', interval_count: 2 } } }] } });
   });
-  const adoptionProvider = createStripePaymentProvider({
+  const adoptionProvider = createStripePaymentProvider(withWorkspaceOnlyResolver({
     resolver: { resolve: async (tenantId) => { resolved.push(tenantId); return ok('rk_live_tenant'); } },
     clientFactory: (key) => new Stripe(key, { httpClient, maxNetworkRetries: 0 }),
-  });
+  }));
   const result = await adoptionProvider.retrieveStripeSubscription?.('tenant-1', 'sub_existing');
   expect(result).toMatchObject({ ok: true, value: { id: 'sub_existing', status: 'past_due', cancelAtPeriodEnd: true,
     customerId: 'cus_existing', metadataTenantId: null,
@@ -1170,10 +1360,10 @@ it('reads the subscription metadata tenant for adoption', async () => {
     customer: { id: 'cus_owned', email: 'buyer@example.com' },
     items: { data: [{ current_period_end: 904608000, price: { id: 'price_owned', unit_amount: 3500,
       currency: 'eur', recurring: { interval: 'month', interval_count: 1 } } }] } }));
-  const adoptionProvider = createStripePaymentProvider({
+  const adoptionProvider = createStripePaymentProvider(withWorkspaceOnlyResolver({
     resolver: { resolve: async () => ok('rk_live_tenant') },
     clientFactory: (key) => new Stripe(key, { httpClient, maxNetworkRetries: 0 }),
-  });
+  }));
   expect(await adoptionProvider.retrieveStripeSubscription?.('tenant-1', 'sub_owned'))
     .toMatchObject({ ok: true, value: { customerId: 'cus_owned', metadataTenantId: 'tenant-2' } });
 });
@@ -1189,10 +1379,10 @@ it('lists subscriptions with their customer and metadata tenant and the raw page
         items: { object: 'list', data: [] } },
     ] });
   });
-  const listingProvider = createStripePaymentProvider({
+  const listingProvider = createStripePaymentProvider(withWorkspaceOnlyResolver({
     resolver: { resolve: async () => ok('rk_live_tenant') },
     clientFactory: (key) => new Stripe(key, { httpClient, maxNetworkRetries: 0 }),
-  });
+  }));
   expect(await listingProvider.listStripeSubscriptions?.('tenant-1', { startingAfter: 'sub_previous' })).toEqual(ok({ subscriptions: [
     { id: 'sub_owned', status: 'active', providerPriceId: 'price_owned', customerId: 'cus_owned', metadataTenantId: 'tenant-1' },
     { id: 'sub_legacy', status: 'past_due', providerPriceId: null, customerId: 'cus_legacy', metadataTenantId: null },
@@ -1206,10 +1396,10 @@ it('reports a permission failure as an integration diagnostic instead of throwin
     type: 'invalid_request_error', code: 'api_key_expired',
     message: 'This key does not have the required permissions.',
   } }, 403));
-  const restrictedProvider = createStripePaymentProvider({
+  const restrictedProvider = createStripePaymentProvider(withWorkspaceOnlyResolver({
     resolver: { resolve: async () => ok('rk_live_tenant') },
     clientFactory: (key) => new Stripe(key, { httpClient, maxNetworkRetries: 0 }),
-  });
+  }));
   expect(await restrictedProvider.listStripeSubscriptions?.('tenant-1', {}))
     .toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining('required permissions') } });
   expect(await restrictedProvider.retrieveStripeSubscription?.('tenant-1', 'sub_existing'))
@@ -1252,7 +1442,7 @@ it('reassembles numerically ordered bundle product metadata chunks in a signed w
 
 const permissionProbeHarness = (failures: Record<string, { status: number; message: string; code?: string }> = {}) => {
   const requests: Request[] = [];
-  const payment = createStripePaymentProvider({
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
     resolver: { resolve: async (_tenantId, key) => ok(key === 'stripe.testRestrictedKey' ? 'rk_test_probe' : 'rk_live_probe') },
     clientFactory: (key) => new Stripe(key, {
       maxNetworkRetries: 0,
@@ -1277,7 +1467,7 @@ const permissionProbeHarness = (failures: Record<string, { status: number; messa
         return stripeJson({ id: 'probe_cleanup' });
       }),
     }),
-  });
+  }));
   const run = (mode: 'live' | 'test' = 'live') => probeStripePermissions({ identity: {
     userId: 'owner-1', email: 'owner@example.test', name: 'Owner', emailVerified: true,
     tenantAccess: 'staff', tenantId: 'tenant-1', tenantSlug: 'acme', tenantName: 'Acme', staffRole: 'owner',
@@ -1649,10 +1839,10 @@ it.each([
     requests.push(new Request(input, init));
     return stripeJson({ id: 'cs_direct', object: 'checkout.session', url: 'https://checkout.stripe.com/c/pay/cs_direct' });
   };
-  const payment = createStripePaymentProvider({
+  const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
     resolver: { resolve: async () => ok(mode === 'test' ? 'rk_test_unused' : 'rk_live_unused') },
     clientFactory: (key) => new Stripe(key, { maxNetworkRetries: 0, httpClient: Stripe.createFetchHttpClient(fetchImpl) }),
-  });
+  }));
   expect(await payment.createCheckoutSession({ mode, tenantId: 'tenant-a', productId: 'product-1', productName: 'Course',
     priceCents: 4900, currency: 'PLN', successUrl: 'https://example.com/success', cancelUrl: 'https://example.com/',
     ...(checkout === 'subscription' ? { recurringInterval: 'month' as const } : {}),
@@ -1687,10 +1877,10 @@ it.each([
 
 const STRIPE_TERMS_URL_REFUSAL = 'You cannot collect consent to your terms of service unless a URL is set in the Stripe Dashboard. Update your public business details in the Dashboard https://dashboard.stripe.com/settings/public with a Terms of service URL to collect terms of service consent.';
 
-const refusingCheckoutProvider = (error: { type: string; message: string; param?: string }) => createStripePaymentProvider({
+const refusingCheckoutProvider = (error: { type: string; message: string; param?: string }) => createStripePaymentProvider(withWorkspaceOnlyResolver({
   resolver: { resolve: async () => ok('rk_live_unused') },
   clientFactory: (key) => new Stripe(key, { maxNetworkRetries: 0, httpClient: Stripe.createFetchHttpClient(async () => stripeJson({ error }, 400)) }),
-});
+}));
 
 const termsCheckout = {
   tenantId: 'tenant-a', productId: 'product-1', productName: 'Course', priceCents: 4900, currency: 'PLN',

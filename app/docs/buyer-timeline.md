@@ -4,8 +4,11 @@ Studio's order detail and marketing contact card show internal notes and
 eligible automatic order e-mails. Entries follow the recorded order buyer or
 contact owner and ownership epoch, not the recipient address. A contact can
 show a buyer's order mail sent to a former address, but not campaign, consent
-or other non-order mail. The contact's address-scoped **Sent e-mails** section
-is separate; see [Deliverability](deliverability.md#contact-campaign-snapshots).
+or other non-order mail. An order-linked legacy send without recorded ownership
+shows its message type rather than a rendered subject. An erased send is also
+masked. Recorded sends must name the order's buyer and, for a contact timeline,
+any recorded contact must match the requested contact. The separate **Sent
+e-mails** section follows the [send journal rules](deliverability.md#contact-campaign-snapshots).
 
 ## Staff API
 

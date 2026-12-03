@@ -13,6 +13,7 @@ import { InMemoryMarketingSignupFormRepository } from '#core/server/testing/mark
 import { createOrderRefundJobFake } from '#core/server/testing/order-refund-job-fake.js';
 import { unusedKeyDownloadRepositories } from '#core/server/testing/key-download-fakes.js';
 import { createStockRepositoryFake } from '#core/server/testing/stock-fake.js';
+import { courseWriteFakeWithoutLocksOrRollback } from '#core/server/testing/course-write-fake.js';
 import { createPickupPointDirectoryFake, TEST_PICKUP_POINTS } from '#core/server/testing/pickup-point-fake.js';
 import {
   changeProposalOwnerViewFakes,
@@ -62,6 +63,7 @@ import { tenantDomainFixture, tenantDomainRepositoryStub } from '#core/server/te
 import { inMemoryChangeSettings } from '#core/server/testing/tenant-settings-fake.js';
 import { collectRuntimeRoutes } from '../../../scripts/generate-route-table.mjs';
 import type { AppDeps, MarketingAppDeps } from './composition.js';
+import { makeErasureBackfillFixture } from '#core/server/testing/erasure-backfill-fakes.js';
 import { selectDevEndpoints, selectDomainProvisioner, selectPlatformReset } from './composition.js';
 import { buildApp } from './app.js';
 import { DEEP_HEALTH_CACHE_TTL_MS } from './deep-health-route.js';
@@ -151,6 +153,23 @@ import {
   InMemoryTenantSesSettingsRepository,
   InMemoryUnsubscribeTokenRepository,
 } from '#core/server/testing/marketing-fakes.js';
+import { withWorkspaceOnlyResolver, workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
+import type { AppError, PublicDmMessage, Result } from '#core/domain/index.js';
+import type * as coreServer from '#core/server/index.js';
+
+const dmSend = vi.hoisted(() => {
+  const state: { answer: Result<PublicDmMessage, AppError> | null } = { answer: null };
+  return state;
+});
+
+vi.mock('#core/server/index.js', async (importOriginal) => {
+  const original = await importOriginal<typeof coreServer>();
+  return {
+    ...original,
+    sendDmMessage: async (...args: Parameters<typeof original.sendDmMessage>) =>
+      dmSend.answer ?? original.sendDmMessage(...args),
+  };
+});
 
 const parseCsp = (response: Response): Map<string, Set<string>> => {
   const directives = new Map<string, Set<string>>();
@@ -255,6 +274,7 @@ const deps = (input: {
   let nextId = 0;
   const changeProposalStore = createChangeProposalStoreFake();
   const appDeps: AppDeps = {
+    paymentSource: workspaceOnlyPaymentSource,
     telemetry: { recordAppError: vi.fn() },
     auth: {
       handler: async () => new Response(null, { status: 404 }),
@@ -402,8 +422,21 @@ const deps = (input: {
     changeProposalGroups: changeProposalStore.groups,
     changeProposalTransaction: createChangeProposalTransactionFake(emptyCatalogState(), changeProposalStore),
     quarantinedImages: createQuarantinedImagesFake(emptyCatalogState(), changeProposalStore).repository,
+    purchaseSmoke: {
+      hasCheckout: async () => false,
+      recordAppliedEvent: async () => undefined,
+      findRun: async () => null,
+      countSince: async () => 0,
+      create: async () => undefined,
+      result: async () => null,
+    },
+    purchaseSmokeTransaction: { run: async () => { throw new Error('No route in this suite starts a purchase smoke checkout'); } },
     ...changeProposalOwnerViewFakes(emptyCatalogState()),
     ...unusedKeyDownloadRepositories(),
+    shopCourseCatalog: {
+      listCourses: async () => [], findCourse: async () => null, modulesOfCourses: async () => [], listModules: async () => [],
+      listLessons: async () => [], findLesson: async () => null, existingCourseIds: async () => [], existingLessonIds: async () => [],
+    },
     changeProposalOwnerNotifier: createUnreadNotificationsFake().changeProposalOwnerNotifier,
     importContent: {
       commit: async () => 'saved',
@@ -606,7 +639,7 @@ const deps = (input: {
       enqueue: async (message) => ok({ id: message.id }),
       claimBatch: async () => ok([]),
       markSent: async () => ok(undefined),
-      markFailed: async () => ok(undefined),
+      markFailed: async () => ok({ redacted: false }),
       correlateBySesMessageId: async () => null,
       markDelivery: async () => ok(undefined),
     },
@@ -638,7 +671,7 @@ const deps = (input: {
           enqueue: async (message) => ok({ id: message.id }),
           claimBatch: async () => ok([]),
           markSent: async () => ok(undefined),
-          markFailed: async () => ok(undefined),
+          markFailed: async () => ok({ redacted: false }),
         },
       }),
     },
@@ -698,6 +731,7 @@ const deps = (input: {
     autoInvoiceDispatchSecret: 'test-auto-invoice-dispatch-secret',
     domainCheckSecret: 'test-domain-check-secret',
     operatorSecret: 'test-operator-secret',
+    erasureBackfill: makeErasureBackfillFixture().deps,
     sanitizeStagingSecrets: input.sanitizeStagingSecrets ?? {
       production: false,
       databaseFingerprint: 'staging-fingerprint',
@@ -787,6 +821,7 @@ const deps = (input: {
     },
     lessonEditions: { list: async () => [], find: async () => null, mark: async () => 'conflict', unmark: async () => false },
     lessonEditionTransaction: { run: async () => { throw new Error('Unexpected lesson edition transaction'); } },
+    courseWrites: { run: (tenantId, targets, operation) => courseWriteFakeWithoutLocksOrRollback(appDeps).run(tenantId, targets, operation) },
     entityVersions: {
       list: async () => [],
       findById: async () => null,
@@ -2039,6 +2074,7 @@ describe('marketing HTTP surfaces', () => {
         vi.spyOn(marketing.campaigns, 'create'),
         vi.spyOn(marketing.campaignSends, 'listPage'),
         vi.spyOn(marketing.campaignSends, 'findById'),
+        vi.spyOn(marketing.campaignSends, 'findForApi'),
         vi.spyOn(marketing.campaignSends, 'claimRecipient'),
         vi.spyOn(marketing.events, 'listByRef'),
         vi.spyOn(marketing.events, 'append'),
@@ -2099,7 +2135,7 @@ describe('marketing HTTP surfaces', () => {
         expect(await response.json()).toMatchObject({ ok: true });
       }
       expect(suppressions).toHaveBeenCalledWith('t-acme', { limit: 50 });
-      expect(sends).toHaveBeenCalledWith('t-acme', { limit: 50 });
+      expect(sends).toHaveBeenCalledWith('t-acme', { limit: 50 }, marketing.hmac);
     },
   );
 
@@ -3783,6 +3819,87 @@ describe('public rate limiting', () => {
   });
 });
 
+describe('public sign-up server failure', () => {
+  const failingSignup = async (cause = 'Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)\nparams: reader@example.org') => {
+    const errors: string[] = [];
+    const configured = deps({ logger: { error: (message) => errors.push(message), warn: () => undefined } });
+    const consentVersion = { id: 'newsletter-v1', tenantId: acme.id, definitionId: 'newsletter', version: 1, label: 'the monthly newsletter', documentVersionRef: { mode: 'url', url: 'https://studio.example.org/privacy' }, createdAt: '2026-07-01T00:00:00.000Z', createdBy: null } as const;
+    const definitions = new InMemoryConsentDefinitionRepository();
+    await definitions.create(acme.id, {
+      id: 'newsletter', tenantId: acme.id, key: 'newsletter', kind: 'optional_marketing', channel: 'email', doubleOptIn: false,
+      documentRef: { mode: 'url', url: 'https://studio.example.org/privacy' }, status: 'active', createdAt: '2026-07-01T00:00:00.000Z', updatedAt: '2026-07-01T00:00:00.000Z',
+    }, consentVersion);
+    configured.marketing = { ...marketingDeps(), definitions };
+    const forms = new InMemoryMarketingSignupFormRepository();
+    forms.forms.push({
+      id: 'form-1', tenantId: acme.id, slug: 'newsletter', name: 'Newsletter', consentDefinitionId: 'newsletter', consentVersion,
+      listId: null, tags: [], collectName: false, successText: { en: 'Thank you', pl: 'Thank you' },
+      redirectUrl: null, allowedOrigins: [], token: 'form_token_1234567890123456', status: 'active', revision: 1,
+      createdAt: '2026-07-01T00:00:00.000Z', updatedAt: '2026-07-01T00:00:00.000Z',
+    });
+    configured.marketingSignup = {
+      dispatchEmail: () => undefined,
+      forms,
+      transaction: { run: async () => err(internal(cause)) },
+      clock: { nowIso: () => '2026-07-01T00:00:00.000Z' },
+      ids: { nextId: () => 'id-1' },
+      tokens: { nextToken: () => 'token-1' },
+      hmac: { compute: () => 'hash' },
+    };
+    return { app: buildApp(configured), errors };
+  };
+  const loggedCause = `[signup] tenant=${acme.id} form=newsletter error=internal:Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)`;
+  const submission = { email: 'reader@example.org', token: 'form_token_1234567890123456' };
+
+  it('answers a JSON sign-up that fails on the server with the generic internal error and logs the cause with the workspace', async () => {
+    const { app, errors } = await failingSignup();
+
+    const response = await app.request('/api/public/marketing/forms/newsletter/submit?lang=en', {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', 'content-type': 'application/json' },
+      body: JSON.stringify(submission),
+    });
+
+    expect(response.status).toBe(500);
+    const text = await response.text();
+    expect(JSON.parse(text)).toMatchObject({ ok: false, error: { code: 'internal', message: 'Internal error' } });
+    expect(text).not.toContain('email_outbox');
+    expect(text).not.toContain('enqueue');
+    expect(errors).toEqual([loggedCause]);
+  });
+
+  it('answers a form-page sign-up that fails on the server with the generic alert and logs the cause with the workspace', async () => {
+    const { app, errors } = await failingSignup();
+
+    const response = await app.request('/api/public/marketing/forms/newsletter/submit?lang=en', {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(submission).toString(),
+    });
+
+    expect(response.status).toBe(500);
+    expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
+    const html = await response.text();
+    expect(html).toContain(`<p class="signup-alert" id="signup-error" role="alert" tabindex="-1">${publicMarketingMessagesEn.signupFailed}</p>`);
+    expect(html).not.toContain('email_outbox');
+    expect(html).not.toContain('enqueue');
+    expect(errors).toEqual([loggedCause]);
+  });
+
+  it('logs a sign-up failure cause on one line without addresses or link parameters', async () => {
+    const { app, errors } = await failingSignup('Could not enqueue email for reader@example.org\r\nfrom https://studio.example.org/join?ref=reader@example.org&token=abc#form\nparams: reader@example.org');
+
+    const response = await app.request('/api/public/marketing/forms/newsletter/submit?lang=en', {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', 'content-type': 'application/json' },
+      body: JSON.stringify(submission),
+    });
+
+    expect(response.status).toBe(500);
+    expect(errors).toEqual([`[signup] tenant=${acme.id} form=newsletter error=internal:Could not enqueue email for [email] from https://studio.example.org/join`]);
+  });
+});
+
 describe('email dispatch route', () => {
   it('requires the shared secret and returns the dispatch envelope', async () => {
     const app = buildApp(deps());
@@ -4037,7 +4154,7 @@ describe('automatic invoice dispatch route', () => {
 describe('smoke tenant reseed route', () => {
   const smokeTenantReseed = (run: SmokeTenantReseedPort['run']) => ({
     reseed: { run },
-    platformAudit: { record: vi.fn(async () => undefined) },
+    platformAudit: { record: vi.fn<NonNullable<AppDeps['smokeTenantReseed']>['platformAudit']['record']>(async () => undefined) },
     environment: 'production',
     ids: { nextId: () => 'audit-1' },
     clock: { nowIso: () => '2026-09-05T12:00:00.000Z' },
@@ -4063,9 +4180,56 @@ describe('smoke tenant reseed route', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       ok: true,
-      data: { tenantId: 'tenant-acme', environment: 'production', durationMs: 0, wiped: [] },
+      data: { tenantId: 'tenant-acme', environment: 'production', durationMs: 0, wiped: [], testPayments: 'not-configured' },
     });
     expect(composed.platformAudit.record).toHaveBeenCalledOnce();
+  });
+
+  it('answers a thrown test payments failure with a bare internal error and keeps its detail out of the audit', async () => {
+    const leaks = [
+      'params: ["9f2c4e1ab0d3"]',
+      'https://checkout.stripe.com/c/pay/cs_test_a1B2c3D4e5',
+      'https://acme.localhost/api/webhooks/stripe/tenant-acme?mode=test',
+      'Stripe request req_7Hq2LmN9xY failed',
+      `key_hash=${'5eab'.repeat(16)}`,
+    ];
+    const base = deps();
+    const composed = {
+      ...smokeTenantReseed(async () => ({ tenantId: 'tenant-acme', wiped: [] })),
+      testPayments: {
+        restrictedKey: 'rk_test_seam',
+        configure: {
+          ...base,
+          payment: {
+            ...base.payment,
+            configureWebhook: async () => ok({ webhookEndpointId: 'we_seam', webhookSecret: 'whsec_seam' }),
+            deleteWebhookEndpoint: async () => ok({ deleted: true as const }),
+          },
+          tenantSecrets: {
+            ...base.tenantSecrets,
+            upsertMany: async () => { throw new Error(`insert into tenant_secrets failed\n${leaks.join('\n')}`); },
+          },
+        },
+      },
+    };
+    const app = buildApp({ ...base, smokeTenantReseed: composed });
+
+    const response = await app.request(API_PATHS.smokeTenantReseed, {
+      method: 'POST',
+      headers: { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' },
+    });
+
+    expect(response.status).toBe(500);
+    const body = await response.text();
+    expect(JSON.parse(body)).toEqual({ ok: false, error: { code: 'internal', message: expect.any(String) } });
+    const audits = JSON.stringify(composed.platformAudit.record.mock.calls);
+    for (const leak of [...leaks, 'tenant_secrets', 'rk_test_seam', 'whsec_seam']) {
+      expect(body).not.toContain(leak);
+      expect(audits).not.toContain(leak);
+    }
+    expect(composed.platformAudit.record.mock.calls.map(([event]) => event)).toEqual([
+      expect.objectContaining({ action: 'reseed-acme', status: 'succeeded', detail: 'test payments pending' }),
+    ]);
   });
 
   it('reports a deployment that composed no reseed', async () => {
@@ -6063,6 +6227,51 @@ describe('new route authorization', () => {
     });
 
     expect(response.status).toBe(200);
+  });
+
+  it('answers a support message that cannot be queued with the generic internal error and logs the cause with the workspace', async () => {
+    const errors: string[] = [];
+    const base = deps();
+    const response = await scopedApp('member', {
+      overrides: {
+        emailOutbox: { ...base.emailOutbox, enqueue: async () => err(internal('Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)\nparams: member@example.org')) },
+        logger: { error: (message) => errors.push(message), warn: () => undefined },
+      },
+    }).request(API_PATHS.supportMessage, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ subject: 'Help', body: 'Body' }),
+    });
+
+    expect(response.status).toBe(500);
+    const text = await response.text();
+    expect(JSON.parse(text)).toMatchObject({ ok: false, error: { code: 'internal', message: 'Internal error' } });
+    expect(text).not.toContain('email_outbox');
+    expect(text).not.toContain('enqueue');
+    expect(errors).toEqual([`[support-message] tenant=${acme.id} error=internal:Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)`]);
+  });
+
+  it('answers a direct message send that fails on the server with the generic internal error and logs the cause with the workspace', async () => {
+    const errors: string[] = [];
+    dmSend.answer = err(internal('Could not store the message: Failed query: insert into "dm_messages" ("id") values ($1)\nparams: member@example.org'));
+    try {
+      const response = await scopedApp('member', {
+        overrides: { logger: { error: (message) => errors.push(message), warn: () => undefined } },
+      }).request(API_PATHS.messagesSend, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ conversationId: 'conversation-1', body: 'Hello' }),
+      });
+
+      expect(response.status).toBe(500);
+      const text = await response.text();
+      expect(JSON.parse(text)).toMatchObject({ ok: false, error: { code: 'internal', message: 'Internal error' } });
+      expect(text).not.toContain('dm_messages');
+      expect(text).not.toContain('member@example.org');
+      expect(errors).toEqual([`[dm-message] tenant=${acme.id} error=internal:Could not store the message: Failed query: insert into "dm_messages" ("id") values ($1)`]);
+    } finally {
+      dmSend.answer = null;
+    }
   });
 
   it('denies members and permits staff on order reconciliation', async () => {
@@ -9231,10 +9440,10 @@ describe('checkout consent ordering', () => {
       if (secret === undefined) throw new Error('Unknown workspace');
       return ok(secret);
     };
-    base.payment = createStripePaymentProvider({
+    base.payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
       resolver: { resolve: async () => { throw new Error('Unexpected Stripe API lookup'); } },
       clientFactory: () => { throw new Error('Unexpected Stripe API client'); },
-    });
+    }));
     base.orders.create = async (_tenantId, order) => { orders.push(order); };
     base.processedPaymentEvents = {
       claim: async (tenantId, event) => {
@@ -9361,10 +9570,10 @@ describe('checkout consent ordering', () => {
         .mockImplementation(async (_tenantId, ids) => ids.subscription === 'sub-foreign');
       const resolve = vi.fn(async () => { throw new Error('Unexpected Stripe API credentials lookup'); });
       const clientFactory = vi.fn(() => { throw new Error('Unexpected Stripe API client'); });
-      const payment = createStripePaymentProvider({
+      const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
         resolver: { resolve },
         clientFactory,
-      });
+      }));
       const payload = JSON.stringify({
         id: 'evt-signed-initial', type: 'invoice.paid', livemode: true,
         data: { object: {
@@ -9477,10 +9686,10 @@ describe('checkout consent ordering', () => {
     };
     const deliver = async (signatureHeader: string | undefined, configure: (base: AppDeps) => void = () => undefined) => {
       const base = deps({ tenants: [acme] });
-      base.payment = createStripePaymentProvider({
+      base.payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
         resolver: { resolve: async () => { throw new Error('Unexpected Stripe API lookup'); } },
         clientFactory: () => { throw new Error('Unexpected Stripe API client'); },
-      });
+      }));
       base.tenantAccess = {
         ...base.tenantAccess,
         listStaffForTenant: async () => [{ userId: 'owner-1', email: 'owner@togethercommunity.app', staffRole: 'owner', language: 'en' }],
@@ -10510,7 +10719,7 @@ describe('impersonation HTTP surface', () => {
     expect(mutations.length).toBeGreaterThan(100);
     for (const route of mutations) {
       const path = route.path.replaceAll(/:[^/]+/g, 'x').replaceAll('*', 'x');
-      const requestHeaders = [API_PATHS.operatorTenantProvision, API_PATHS.operatorOrganizationCreate, API_PATHS.operatorOrganizationLimits].some((operatorPath) => operatorPath === route.path)
+      const requestHeaders = [API_PATHS.operatorTenantProvision, API_PATHS.operatorErasureBackfill, API_PATHS.operatorOrganizationCreate, API_PATHS.operatorOrganizationLimits].some((operatorPath) => operatorPath === route.path)
         ? { ...impersonated, [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' }
         : impersonated;
       const response = await app.request(path, { method: route.method, headers: requestHeaders });
@@ -10590,16 +10799,18 @@ describe('content history HTTP surface', () => {
     const saved: Course[] = [];
     const recorded: TenantAuditEventInput[] = [];
     const base = deps();
+    const courses: AppDeps['courses'] = {
+      ...base.courses,
+      findById: async (_tenantId, id) => (id === historyCourse.id ? historyCourse : null),
+      update: async (_tenantId, course) => {
+        saved.push(course);
+        return course;
+      },
+    };
     const app = scopedApp('owner', {
       overrides: {
-        courses: {
-          ...base.courses,
-          findById: async (_tenantId, id) => (id === historyCourse.id ? historyCourse : null),
-          update: async (_tenantId, course) => {
-            saved.push(course);
-            return course;
-          },
-        },
+        courses,
+        courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses, modules: base.modules, lessons: base.lessons }),
         entityVersions: {
           list: async () => [
             {
@@ -10880,6 +11091,29 @@ describe('unlisted and free checkout', () => {
     base.processedPaymentEvents.claim = async () => { throw new Error('Payment event storage unavailable'); };
     const response = await start(buildApp(base), 'first@example.com');
     expect(response.status).toBe(500);
+    expect(stock.levels.get('t-acme', hidden.id)).toMatchObject({ onHand: 1, reserved: 0 });
+    expect(stock.events.map((event) => event.type)).toEqual(['reserved', 'released']);
+  });
+
+  it('answers a free fulfilment failure with the generic internal error and logs the cause', async () => {
+    const { base, stock, start } = trackedFreeCheckout();
+    const snapshots = new Map<string, CheckoutSnapshot>();
+    base.checkoutSnapshots = {
+      create: async (_, snapshot) => { snapshots.set(snapshot.id, snapshot); },
+      attachProviderSession: async () => undefined,
+      findById: async (_, id) => snapshots.get(id) ?? null,
+      findByProviderSession: async () => null,
+    };
+    base.paymentTransaction.run = async () => { throw new Error('Order storage unavailable on db-node-7'); };
+    const logger = { error: vi.fn(), warn: vi.fn() };
+    base.logger = logger;
+    const response = await start(buildApp(base), 'first@example.com');
+    expect(response.status).toBe(500);
+    const text = await response.text();
+    expect(text).not.toContain('Order storage unavailable');
+    expect(JSON.parse(text)).toMatchObject({ ok: false, error: { code: 'internal', message: 'Internal error' } });
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('[stripe-webhook] tenant=t-acme'));
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Order storage unavailable on db-node-7'));
     expect(stock.levels.get('t-acme', hidden.id)).toMatchObject({ onHand: 1, reserved: 0 });
     expect(stock.events.map((event) => event.type)).toEqual(['reserved', 'released']);
   });
@@ -11227,7 +11461,7 @@ describe('operator provisioning public-surface regression', () => {
     const base = deps();
     const publicApp = new Hono<AppVars>();
     registerPublicRoutes(publicApp, base);
-    for (const route of [API_ROUTES.operatorTenantProvision, API_ROUTES.operatorTenantReadiness]) {
+    for (const route of [API_ROUTES.operatorTenantProvision, API_ROUTES.operatorTenantReadiness, API_ROUTES.operatorErasureBackfill]) {
       expect(publicRouteManifestEntry(route)).toBeUndefined();
       expect(publicApp.routes.some((candidate) => candidate.path === route.path)).toBe(false);
       expect(selfAuthenticatingRouteManifestEntry(route)?.mechanism).toBe('Operator secret');
@@ -11235,6 +11469,10 @@ describe('operator provisioning public-surface regression', () => {
     }
     const app = buildApp(base);
     expect((await app.request(API_PATHS.operatorTenantProvision, { method: 'POST', body: '{}' })).status).toBe(401);
+    expect(selfAuthenticatingRouteManifestEntry(API_ROUTES.operatorErasureBackfill)).toMatchObject({ capability: 'erasure:backfill' });
+    expect(await app.request(API_PATHS.operatorErasureBackfill, { method: 'POST', body: '{}',
+      headers: { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' },
+    })).toHaveProperty('status', 200);
     expect((await app.request(API_PATHS.operatorTenantReadiness.replace(':slug', 'acme'))).status).toBe(401);
   });
 });
@@ -11254,6 +11492,7 @@ it.each([undefined, 'wrong-operator-secret'])('rejects operator authentication b
     ...(secret === undefined ? {} : { [SCHEDULER_OPERATOR_SECRET_HEADER]: secret }),
   };
   expect((await app.request(API_PATHS.operatorTenantProvision, { method: 'POST', headers, body: '{}' })).status).toBe(401);
+  expect((await app.request(API_PATHS.operatorErasureBackfill, { method: 'POST', headers, body: '{}' })).status).toBe(401);
   expect((await app.request(API_PATHS.operatorTenantReadiness.replace(':slug', 'acme'), { headers })).status).toBe(401);
   expect(getAuthenticatedUser).not.toHaveBeenCalled();
   expect(findBySlug).not.toHaveBeenCalled();
@@ -11633,7 +11872,7 @@ it('exposes only public sales-link fields and accepts its slug for checkout', as
   const response = await h.app.request('/api/public/sales-links/bundle', { headers: { host: 'acme.localhost' } });
   const body = envelopeSchema(salesLinkContracts.getPublicSalesLink.output).parse(await response.json());
   if (!body.ok) throw new Error(body.error.message);
-  expect(body.data.salesLink).toEqual({ slug: 'bundle', heading: 'Complete bundle', description: '', validFrom: null, validTo: null });
+  expect(body.data.salesLink).toEqual({ slug: 'bundle', heading: 'Complete bundle', description: '', validFrom: null, validTo: null, variantGroup: null, variantLabel: null, coverUrl: null });
   expect(response.headers.has('etag')).toBe(false);
   expect(response.headers.get('cache-control')).toBe('no-store');
   const raw = await h.app.request('/api/public/sales-links/bundle', { headers: { host: 'acme.localhost' } });
@@ -11657,21 +11896,47 @@ it('revalidates listed sales links by revision and validity boundaries before re
   now = link.validFrom;
   const first = await requestPublicOffer(h.app, { ...headers, 'if-none-match': before.headers.get('etag') ?? '' });
   expect(first.status).toBe(200);
-  expect((await first.json()).data.salesLinks).toHaveLength(1);
+  expect((await first.json()).data.salesLinks).toMatchObject([{ slug: link.slug, variantGroup: null, variantLabel: null, coverUrl: null, soldOut: false, available: null }]);
   const etag = first.headers.get('etag') ?? '';
   const reads = findByIds.mock.calls.length;
   const second = await requestPublicOffer(h.app, { ...headers, 'if-none-match': etag });
   expect(second.status).toBe(304);
   expect(findByIds).toHaveBeenCalledTimes(reads);
   expect(findBySlug).not.toHaveBeenCalled();
-  link = { ...link, revision: 2, heading: 'Updated bundle' };
+  const presentation = { variantGroup: 'volumes', variantLabel: 'Volume 1', coverUrl: '/api/public/assets/product-cover/volume-1.png' };
+  link = { ...link, ...presentation, revision: 2, heading: 'Updated bundle' };
   const changed = await requestPublicOffer(h.app, { ...headers, 'if-none-match': etag });
   expect(changed.status).toBe(200);
-  expect((await changed.json()).data.salesLinks[0].heading).toBe('Updated bundle');
+  expect((await changed.json()).data.salesLinks).toMatchObject([{ slug: link.slug, heading: 'Updated bundle', ...presentation }]);
+  const offer = await h.app.request(`/api/public/sales-links/${link.slug}`, { headers });
+  expect(offer.status).toBe(200);
+  expect(await offer.json()).toMatchObject({ data: { salesLink: presentation } });
   now = link.validTo;
   const expired = await requestPublicOffer(h.app, { ...headers, 'if-none-match': changed.headers.get('etag') ?? '' });
   expect(expired.status).toBe(200);
   expect((await expired.json()).data.salesLinks).toEqual([]);
+});
+
+it('changes the offer ETag when stock of a listed link product sold only through links changes', async () => {
+  const h = simulatedBundleApp();
+  const print = h.products.find((item) => item.id === 'print');
+  if (print === undefined) throw new Error('Missing bundle product');
+  print.salesChannel = 'sales_links_only';
+  const stock = createStockRepositoryFake();
+  stock.track(acme.id, 'print', 2);
+  h.base.stock = stock.repository;
+  const link = { ...h.link, listed: true };
+  h.base.salesLinkManagement = { salesLinks: { ...h.salesLinks, list: async () => [link] }, products: h.base.products, prices: h.base.prices, tenants: h.base.tenants, clock: h.base.clock, ids: h.base.ids, stock: stock.repository };
+  const headers = { host: 'acme.localhost' };
+  const first = await requestPublicOffer(h.app, headers);
+  expect(first.status).toBe(200);
+  expect((await first.json()).data.salesLinks).toMatchObject([{ slug: link.slug, soldOut: false, available: 2 }]);
+  const now = h.base.clock.nowIso();
+  await stock.repository.reserve(acme.id, { checkoutSnapshotId: 'snapshot-1', items: [{ productId: 'print', quantity: 2 }], expiresAt: new Date(Date.parse(now) + 35 * 60_000).toISOString(), now });
+  const changed = await requestPublicOffer(h.app, { ...headers, 'if-none-match': first.headers.get('etag') ?? '' });
+  expect(changed.status).toBe(200);
+  expect(changed.headers.get('etag')).not.toBe(first.headers.get('etag'));
+  expect((await changed.json()).data.salesLinks).toMatchObject([{ slug: link.slug, soldOut: true, available: 0 }]);
 });
 
 it('uses current bundle price amounts, currencies and identifiers for coupon previews and simulated orders', async () => {
@@ -12152,8 +12417,10 @@ describe('catalog cleanup authorization', () => {
   it.each(['archive', 'restore'] as const)('allows staff and refuses members for course %s', async (action) => {
     const base = deps();
     const setArchived = vi.fn<AppDeps['courses']['setArchived']>(async (_tenantId, _id, archivedAt) => ({ kind: 'saved', course: { ...course, archivedAt } }));
+    const courses: AppDeps['courses'] = { ...base.courses, findById: async () => action === 'archive' ? course : { ...course, archivedAt: '2026-10-02T00:00:00.000Z' }, setArchived };
     const overrides: Partial<AppDeps> = {
-      courses: { ...base.courses, findById: async () => action === 'archive' ? course : { ...course, archivedAt: '2026-10-02T00:00:00.000Z' }, setArchived },
+      courses,
+      courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses, modules: base.modules, lessons: base.lessons }),
       products: { ...base.products, listByTenant: async () => [] },
     };
     const path = action === 'archive' ? API_PATHS.coursesArchive : API_PATHS.coursesRestore;
@@ -13549,6 +13816,92 @@ describe('saved list layout routes', () => {
     expect((await staff.app.request(path, { method: 'PUT', headers, body: JSON.stringify({ layout: { ...layout, version: 2 } }) })).status).toBe(400);
     expect((await staff.app.request(path, { method: 'PUT', headers: { ...headers, 'content-type': 'text/plain' }, body: JSON.stringify({ layout }) })).status).toBe(400);
     expect(member.rows.size + staff.rows.size).toBe(0);
+  });
+});
+
+describe('buyer-facing payment provider failures', () => {
+  const providerReason = 'Stripe rejected the checkout request: provider-detail-7f3a';
+  const buyerError = {
+    code: 'integration_unavailable',
+    message: 'The payment could not be started; try again later',
+    details: { paymentRefusal: 'checkout_payment_unavailable' },
+  };
+  const cartProductId = '00000000-0000-4000-8000-000000000001';
+  const startCheckout = (h: Awaited<ReturnType<typeof directSalesLinkApp>>, body: Record<string, unknown>) =>
+    h.app.request(API_PATHS.checkoutSession, {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', origin: 'http://acme.localhost:48730', 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'buyer@example.test', termsAccepted: true, ...body }),
+    });
+  const expectBuyerAnswer = async (response: Response) => {
+    expect(response.status).toBe(503);
+    const text = await response.text();
+    expect(text).not.toContain('provider-detail-7f3a');
+    expect(JSON.parse(text)).toMatchObject({ ok: false, error: buyerError });
+  };
+
+  it.each([
+    ['single product', { productId: 'digital' }],
+    ['sales link', { productId: 'print', salesLinkSlug: 'bundle' }],
+    ['cart', { lines: [{ productId: cartProductId, quantity: 1 }] }],
+  ])('answers a failed %s checkout with the fixed buyer message and logs the provider reason', async (_case, selection) => {
+    const h = await directSalesLinkApp();
+    h.products.push({ ...product({ id: cartProductId, tenantId: acme.id, title: 'Cart download', published: true }), type: 'digital_download', priceCents: 1080, vatRate: 8 });
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.create.mockResolvedValueOnce(err(validation(providerReason)));
+    await expectBuyerAnswer(await startCheckout(h, selection));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`[checkout] Payment provider failed the checkout session tenant=${acme.id} code=validation: ${providerReason}`));
+  });
+
+  it('answers a failed coupon promotion on checkout with the fixed buyer message and logs the provider reason', async () => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.base.payment.ensureCouponPromotion = async () => err(validation('Stripe rejected the coupon request: provider-detail-7f3a'));
+    await expectBuyerAnswer(await startCheckout(h, { productId: 'print', salesLinkSlug: 'bundle', couponCode: 'BUNDLE' }));
+    expect(h.create).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`[checkout] Payment provider failed the coupon promotion tenant=${acme.id} code=validation: Stripe rejected the coupon request: provider-detail-7f3a`));
+  });
+
+  it.each([
+    ['script', 'application/json', JSON.stringify({})],
+    ['form', 'application/x-www-form-urlencoded', ''],
+  ])('answers a failed %s direct checkout with the fixed buyer message and logs the provider reason', async (_case, contentType, body) => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.create.mockResolvedValueOnce(err(validation(providerReason)));
+    await expectBuyerAnswer(await h.app.request('/api/public/sales-links/bundle/checkout', {
+      method: 'POST', headers: { host: 'acme.localhost', 'content-type': contentType }, body,
+    }));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`[checkout] Payment provider failed the checkout session tenant=${acme.id} code=validation: ${providerReason}`));
+  });
+
+  it('answers a failed coupon promotion on a direct checkout with the fixed buyer message and logs the provider reason', async () => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.base.payment.ensureCouponPromotion = async () => err(validation('Stripe rejected the coupon request: provider-detail-7f3a'));
+    await expectBuyerAnswer(await h.app.request('/api/public/sales-links/bundle/checkout', {
+      method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' }, body: JSON.stringify({ couponCode: 'BUNDLE' }),
+    }));
+    expect(h.create).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`[checkout] Payment provider failed the coupon promotion tenant=${acme.id} code=validation: Stripe rejected the coupon request: provider-detail-7f3a`));
+  });
+
+  it('keeps the credentials out of the logged provider reason', async () => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.create.mockResolvedValueOnce(err(validation('Stripe rejected the checkout request: rk_live_abcdefghijklmnop')));
+    await expectBuyerAnswer(await startCheckout(h, { productId: 'digital' }));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Stripe rejected the checkout request: [credential]'));
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('rk_live_abcdefghijklmnop'));
+  });
+
+  it('keeps the logged provider reason on one line', async () => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.create.mockResolvedValueOnce(err(validation('Stripe rejected the checkout request:\r\ncode=forged\u2028tenant=forged')));
+    await expectBuyerAnswer(await startCheckout(h, { productId: 'digital' }));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Stripe rejected the checkout request: code=forged tenant=forged'));
+    expect(warn.mock.calls.map(([line]) => line).join('|')).not.toMatch(/[\r\n\u2028]/u);
   });
 });
 

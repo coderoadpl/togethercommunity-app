@@ -29,6 +29,14 @@ x-api-key: together_api_key
 At least one of `html` or `text` is required. Custom headers are not accepted. The key is rate-limited independently from other tenant API keys.
 The complete JSON request body is limited to 512 KiB, including field names and JSON encoding overhead.
 
+The API accepts no member or contact ID. At enqueue it records the unambiguous
+live member at `to`, or the address contact's linked member if there is no live
+match. It records a contact at that address that has no `contact_erased` event
+or tombstone address, and is either unlinked or linked to the same resolved
+member. Two live matches prevent recording a member. With neither ID, the
+send is recorded as address-only. Address reassignment does not change the
+recorded owner.
+
 A new message returns `202 Accepted`:
 
 ```json
@@ -45,7 +53,18 @@ Repeating the same request with the same `idempotencyKey` returns the original m
 
 ## Read message status
 
-`GET /api/m2m/transactional/messages/:id` returns the unified send projection and its delivery events. Use the same tenant API key authentication.
+`GET /api/m2m/transactional/messages/:id` returns the unified send projection and its delivery events. Use the same tenant API key authentication. The projection
+masks a send when its redaction marker is set, its recorded owner is erased, or
+the [owner-less erasure rule](deliverability.md#contact-campaign-snapshots)
+finds durable proof. It uses the message type as the subject, sets `subjectRedacted`, returns
+`redacted@anonymized.invalid` as the recipient, and sets `failureMessage` to
+null. Delivery events retain their operational metadata but omit personal
+fields such as recipient addresses, headers and tracked links. Except for the
+workspace support address, a new send to an address with a recorded member
+erasure requires a live member with that address and a live paid order or a
+sign-in after the latest erasure. An erased-member record or an erasure
+suppression for the address counts, whether or not the suppression has been
+lifted.
 
 ## Message language
 
@@ -58,7 +77,7 @@ Platform templates resolve their language in this order: the recipient's stored 
 - `403` when the API key lacks the `transactional` scope.
 - `409` when an idempotency key was used for a different request.
 - `412` when the tenant has no configured SES, SMTP, or Resend transport.
-- `422` when the recipient has an active hard-bounce, complaint, or erasure suppression. Global marketing unsubscribe does not block transactional mail.
+- `422` when the recipient has an active hard-bounce, complaint or erasure suppression, or fails the [relationship check after a recorded member erasure](member-erasure.md#transactional-m2m-after-erasure). The workspace support address is exempt from the relationship check. Global marketing unsubscribe and manual suppression do not block transactional mail.
 - `429` when the per-key minute or daily limit is exceeded. Honor the `Retry-After` response header.
 
 API-submitted messages never use Together's platform fallback pool. They enter the normal transactional outbox and appear in the send log with the API key name as the source app.

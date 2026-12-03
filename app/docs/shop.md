@@ -61,7 +61,12 @@ the link.
 The checkout page renders a **Delivery** section with the active options and
 their prices directly under the order summary, the variant chips and the price
 choice, before the personalisation, the invoice and discount code rows and the
-pay button. For a parcel locker option it shows, under the chosen option, a filled
+pay button. When the checkout offers exactly one delivery option, that option
+is selected when the section renders; with two or more options none is
+selected until the buyer chooses one, and a choice the buyer already made stays
+selected while it is still offered. Preselecting a parcel locker option opens
+nothing and loads no vendor code: the map still loads only when the buyer opens
+the picker. For a parcel locker option it shows, under the chosen option, a filled
 **Choose a parcel locker** button with a map pin that opens the
 [parcel locker picker](#parcel-locker-picker) with the InPost map (under the
 rule in
@@ -73,8 +78,8 @@ locker**, the code, name and address and a **Change** button that reopens the
 picker, and the typed-code field closes. Without a map (no Geowidget token, a staff session or test mode, or
 a map that failed to load) the option shows the code input directly, with one
 short reason when there is one. Both checkout layouts show a mobile phone
-field for any selected InPost rate. The pay button stays disabled until the
-buyer has chosen a delivery option and supplied a valid locker code and Polish
+field for any selected InPost rate. The pay button stays disabled until a
+delivery option is selected and the buyer has supplied a valid locker code and Polish
 mobile number when required. The single-product form names the missing
 requirement below the pay button; the cart form names a missing phone or a
 rejected locker.
@@ -191,18 +196,19 @@ link checkout and the hosted cart page through `DeliveryStep`:
 ### Layout of the Together checkout page
 
 `/checkout/<productRef>` and `/offer/<slug>?checkout=together` show one short
-step before Stripe and keep only what Stripe Checkout does not show:
+step before Stripe with what Together needs before payment:
 
 1. A step indicator, `1 Delivery · 2 Details and payment`, or `1 Your order`
    when nothing is shipped. It is shown only when the order continues to
    Stripe.
 2. The offer title and one summary row, `N items · total`, with the total after
-   the discount code and the delivery fee. **Details and VAT** opens the cover,
-   the description and, for a sales link, the per-line net amount, VAT rate,
-   VAT amount and gross amount.
+   the discount code and the delivery fee. **Details and VAT** opens the
+   description and any [product photos](#product-photos). For a sales link it
+   also shows the per-line net amount, VAT rate, VAT amount and gross amount.
 3. The variant chips, the price choice when a product has several prices, the
-   delivery options with the parcel locker picker under the locker option, and
-   the personalisation rows.
+   delivery options with the parcel locker picker under the locker option, the
+   Polish mobile number for every InPost option (Stripe still asks for a phone
+   during the rollback window), and the personalisation rows.
 4. Two collapsed rows: **I need an invoice** (the invoice data stays on the
    page because Stripe's tax ID form does not guarantee an address for the
    invoice) and **I have a discount code** (the coupon rules and the lowest
@@ -211,7 +217,7 @@ step before Stripe and keep only what Stripe Checkout does not show:
    the compact [product safety line](#product-safety-information-gpsr).
 6. The pay button with the total, `Go to payment · PLN 159.00`, sticky at the
    bottom of the screen, a line that names what Stripe asks for next (email,
-   delivery address, terms) and, when the button is disabled, the reason under
+   delivery address and phone for a shipped order, terms) and, when the button is disabled, the reason under
    it.
 
 The email and the terms acceptance move to Stripe when the workspace has both a
@@ -555,8 +561,8 @@ trimmed and must have 4 to 64 characters. In one transaction the order row is
 locked, the status is checked again, `orders.shipment` receives
 `{ carrier, trackingNumber, shippedAt, shippedBy }`, an immutable
 `order_fulfilment_events` row (`type = 'shipped'`, the carrier and tracking
-number as payload, the staff user and the time) is appended and the buyer
-e-mail is queued. A unique index on the order and event type keeps one shipped
+number as payload, the staff user and the time) is appended and, except for a
+test-mode order, the buyer e-mail is queued. A unique index on the order and event type keeps one shipped
 event per order. Two concurrent requests serialize on the order row: one ships
 the order, the other returns `fulfilment_conflict` and queues nothing.
 
@@ -702,16 +708,18 @@ one non-null workspace default, and `production` and `sandbox` each take `organi
 Saving or clearing one connection never reads, writes or deletes the other
 connection's secrets. The single-connection fields of the earlier body
 (`environment`, top-level `organizationId`, `token` and `clearCredentials`) are
-refused with `validation`. A shop management key with
+refused with `validation`. A direct-mode shop management key with
 `shop:integrations:write` can also update both sending methods through its
-ShipX configuration route.
+ShipX configuration route; that route refuses a propose-mode key.
 
-On rollback to the previous release, new shipments are again created without
-`sending_method` until this release is restored. The InPost account default
-applies in the meantime and may be courier pickup. The workspace settings stay
-in the database and apply again after rolling forward. The new CLI and typed
-shop-management client need a server of this release for the ShipX settings
-and order shipment views: both responses gained required fields.
+On rollback to a release that predates migration `0175_shipx_sending_method`,
+new shipments are again created without `sending_method` until a release with
+it is restored; a rollback to `6befddc8` or a later release keeps it. The
+InPost account default applies in the meantime and may be courier pickup. The
+workspace settings stay in the database and apply again after rolling forward.
+The CLI and typed shop-management client from that migration on need a server
+that has it for the ShipX settings and order shipment views: both responses
+gained required fields.
 
 The sender is optional because InPost does not require it: the ShipX
 documentation of the `sender` attribute on shipment creation says that when no
@@ -723,6 +731,21 @@ is sent as it is, and since InPost validates a sender object with its e-mail
 and a 9-digit phone
 ([ShipX documentation: sender form](https://dokumentacja-inpost.atlassian.net/wiki/spaces/PL/pages/11731043)),
 Studio, the CLI and the API refuse a sender without them.
+
+A [shop management key](shop-management-keys.md) can also reach the sender
+alone, without any credential, on `POST /api/m2m/shop/integrations/shipx/sender`:
+a direct-mode key with `shop:integrations:write` saves it live, and a
+propose-mode key with that scope proposes it as `shipx.set-sender`, which only
+the owner's approval stores. That route's input is stricter (single-line
+values, the phone stored as its nine digits). Label creation reads the
+workspace settings, the sender with both sending methods, once, after it has
+loaded the order and before it resolves the credentials, so an approved or
+saved sender is used by every label creation that reads the workspace settings
+afterwards, and a request that has already read them keeps its sender. An
+unconfirmed attempt that is adopted later and a shipment already created at the
+carrier are not rewritten. If the carrier refuses the sender, that label
+creation fails; the sender has to be corrected for label creation to succeed
+([Integration data](change-proposals.md#integration-data)).
 
 ### Parcel size
 
@@ -870,8 +893,9 @@ first and last name at the last space), the member e-mail and the delivery phone
 street line is split into street and building number; an address without a
 building number is refused with a validation message. Staff can
 [correct the delivery address](#correct-delivery-details) when no shipment
-blocks the change, or dispatch manually. ShipX e-mail and SMS notifications (`additional_services`) stay off
-because Together sends its own shipment e-mail. The ShipX `reference` is the
+blocks the change, or dispatch manually. ShipX e-mail and SMS notifications (`additional_services`) stay off;
+Together sends its own shipment e-mail for a live order, and none for a
+test-mode order. The ShipX `reference` is the
 order id (cut to 100 characters).
 
 `POST /api/orders/<orderId>/shipx` then:
@@ -905,7 +929,8 @@ order id (cut to 100 characters).
    or `--mark-shipped` on `order shipx create` (also `shop orders shipx create`)
    opts in to the one-step flow: the existing **Mark as shipped** use-case runs
    with `inpost` and the stored tracking number. Its conditional transaction
-   writes the fulfilment event and queues the buyer e-mail. In either create
+   writes the fulfilment event and, except for a test-mode order, queues the
+   buyer e-mail. In either create
    mode, if another request dispatched the same InPost label meanwhile, the
    request returns the shipped order without queuing another e-mail. If the
    other request used a different carrier or tracking number, create returns
@@ -1325,15 +1350,33 @@ validation and checkout behaviour.
 
 ## Product photos
 
-A product shows its cover (`coverUrl`) and an ordered gallery of up to 12
-further photos (`images`, each `{ "url", "alt" }` with alternative text of up
-to 250 characters). Storefronts read both from the public offer and fall back
-to the cover when the gallery is empty. Gallery photos are uploaded with the
-`product-image` asset kind and attached by a product update that lists the
-whole gallery; the field rules, upload steps and rollback notes are in
-[Products: Gallery](products.md#gallery) and
-[Shop integration: Product gallery](shop-integration.md#product-gallery).
-Studio has no gallery editor yet; saving a product in Studio keeps its gallery.
+The cover remains the main image. If a product has no cover, its first gallery
+photo takes that place. Products without gallery photos keep their existing
+checkout layout and have no photo viewer.
+
+- On single-product checkout (`/checkout/<productRef>`), **Details and VAT**
+  shows the main image and, when there is more than one photo, a strip of
+  thumbnails for the others. Select the main image or a thumbnail to open the
+  viewer at that photo.
+- On the hosted sales-link offer page (`/offer/<slug>?checkout=together`),
+  **Details and VAT** shows a thumbnail that opens the viewer on each line
+  whose product has gallery photos.
+- On hosted cart checkout (`/checkout/cart/pay`), the line's cover thumbnail
+  opens the viewer when the product has gallery photos. On both line layouts,
+  the thumbnail shows how many more photos are available when there is more
+  than one photo.
+
+In the viewer, Left Arrow and Right Arrow cycle through the photos. Escape
+closes it and returns focus to the button that opened it, or to the main image
+when that button is gone, or to the product's placeholder when every photo
+failed to load. A horizontal one-finger swipe also
+moves between photos. The alt text is shown as the caption; an image with no
+alt text has no caption and is named by the product title and photo position,
+for example “Printed handbook, photo 2”.
+
+See [Products: Gallery](products.md#gallery) for editing in Studio, limits and
+rollback notes, and [Shop integration: Product gallery](shop-integration.md#product-gallery)
+for the public offer fields and upload steps.
 
 ## Personalisation
 
@@ -1642,7 +1685,7 @@ the organization data. Both `tenant shipx-set` and
 `shop integrations shipx configure` accept
 `--locker-sending-method <parcel_locker|pop|dispatch_order>` and
 `--courier-sending-method <pop|dispatch_order>` without a slot; the key command
-requires `shop:integrations:write`. `tenant shipx` prints both methods, the
+requires `shop:integrations:write` on a direct-mode key. `tenant shipx` prints both methods, the
 sender and both connections with masked credentials.
 
 ## Stock
@@ -2163,6 +2206,40 @@ to refund the payment in the Stripe Dashboard.
   (`on_hand - reserved`); when fewer are free than it must take back, it is
   refused with `conflict` naming the products, and staff adjust the stock
   first.
+- **Full refund made outside Together**: when the signed `charge.refunded`
+  event shows full coverage, the platform takes an eligible order off the
+  packing list. Before opening the fulfilment transaction it lists all refund
+  pages for the charge on the Stripe account that sent the event. Committed
+  stock returns only if every refund succeeded, refund IDs are unique, and the
+  total matches the refunded amount of the full charge. Stripe webhooks do not
+  need to include an expanded refund list. An API error or an incomplete list
+  leaves success unconfirmed.
+  Units already handed over never return automatically. When a pickup is
+  recorded, each returnable stock commitment must match its product line.
+  Untracked lines have no stock to return, and digital lines have no pickup
+  quantities. If a commitment cannot be matched, the order stays on the
+  packing list and no stock is returned. If refund success is unconfirmed, the
+  order is taken off the list but no stock is returned. Both outcomes send
+  staff a review email. When a label was bought or a shipment already exists,
+  the order stays on the list, no stock is returned, and the email tells staff
+  not to pack before reviewing the order. Later events do not restock an order
+  already taken off the list.
+  A refund that later fails does not restore the order's payment status or add
+  it back to the list. Studio does not show **Ship anyway** for an external
+  refund alone; after checking Stripe, staff can use `order ship-anyway` or
+  `POST /api/orders/:orderId/packing-list`. This takes back only the units the
+  platform automatically returned.
+  Existing shipments, bought labels and recorded staff packing decisions are
+  preserved. A partial staff refund with no packing choice and a cancelled
+  label do not block removal. For older requests without a recorded choice
+  flag, a failed amount smaller than the original total does not block
+  removal unless staff already changed stock or packing. If the carrier is
+  still creating a shipment, Stripe is asked to retry. An expired attempt
+  that never called the carrier does not block removal. Cancelled orders,
+  partial external refunds and events without proof of full coverage do not
+  change fulfilment. Test-mode refunds never consult or change live stock.
+  Stock returns use the `staff_refund` ledger reason so a rolled-back version
+  can still take them back, with `providerEventId` identifying external refund returns.
 - **Access and subscriptions**: the existing `charge.refunded` handler marks a
   fully refunded order `refunded` and revokes the grants of its products unless
   another purchase keeps them; a partial refund changes no grant. When the

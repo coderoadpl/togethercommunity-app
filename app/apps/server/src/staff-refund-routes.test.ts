@@ -77,6 +77,7 @@ const staffRefundsFake = (order: OrderListItem) => {
     refundedCentsByOrder: async () => new Map(),
     activeRefundByOrder: async () => new Map(),
     noteChargeRefunded: async () => [],
+    applyExternalRefundFulfilment: async () => { throw new Error('Not used'); },
     shipAnyway: async () => {
       order.fulfilmentStatus = 'to_pack';
       return ok(order);

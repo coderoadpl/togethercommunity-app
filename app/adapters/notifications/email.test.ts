@@ -29,6 +29,7 @@ const notification: Notification = {
 };
 
 const context: NotificationDeliveryContext = {
+  recipientMemberId: 'member-u2',
   recipientEmail: 'u2@example.com',
   tenantName: 'Caravan',
   contextName: 'Hammock lesson',
@@ -45,7 +46,7 @@ const captureEmail = () => {
     },
     claimBatch: async () => ok([]),
     markSent: async () => ok(undefined),
-    markFailed: async () => ok(undefined),
+    markFailed: async () => ok({ redacted: false }),
   };
   return { sent, port };
 };

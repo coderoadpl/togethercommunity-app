@@ -59,6 +59,7 @@ const headingFor = (error: unknown, t: Messages): string => {
     case 'shipx_unavailable':
     case 'shipx_rejected':
     case 'workspace_quota_exceeded':
+    case 'erasure_key_mismatch':
     case 'internal':
       return t.errors.headingGeneric;
   }

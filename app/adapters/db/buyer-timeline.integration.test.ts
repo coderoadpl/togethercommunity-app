@@ -47,7 +47,7 @@ const seedTenant = async (tenantId: string) => {
   for (const memberId of ['buyer', 'other']) {
     const id = `${tenantId}-${memberId}-order`;
     await db.insert(orders).values({ id, tenantId, memberId, productId: `${tenantId}-product`, createdAt: at, kind: 'one_time', status: 'paid', amountCents: 1000, currency: 'PLN', provider: 'simulated' });
-    await db.insert(emailOutbox).values({ id: `${id}-mail`, tenantId, to: 'former@example.test', kind: 'order-shipped', payload: { kind: 'order-shipped', shipment: { orderNumber: id } }, createdAt: at, nextAttemptAt: at, status: 'sent', deliveryStatus: 'delivered' });
+    await db.insert(emailOutbox).values({ id: `${id}-mail`, tenantId, to: 'former@example.test', kind: 'order-shipped', payload: { kind: 'order-shipped', shipment: { orderNumber: id } }, createdAt: at, nextAttemptAt: at, status: 'sent', deliveryStatus: 'delivered', ownerMemberId: memberId, ownerRecordedAt: at });
   }
 };
 const seedConversation = async (id: string, owner: { orderId: string } | { contactId: string; epoch: number; memberId: string | null }) => {
@@ -148,12 +148,33 @@ describe('durable buyer timeline owners', () => {
       payload: { kind: 'm2m-transactional', subject: 'Refund issued', text: 'The refund has been sent.' }, createdAt: at, nextAttemptAt: at };
     await db.insert(orderStaffRefunds).values({ id: refundId, tenantId, orderId: buyerOrder, paymentIntentId: 'payment', amountCents: 100, currency: 'PLN',
       kind: 'amount', requestKey: refundId, idempotencyKey: refundId, requestedByUserId: 'staff', requestedByEmail: 'staff@example.test', createdAt: at, updatedAt: at });
-    await db.insert(emailOutbox).values([{ ...fields, id: mailId }, { ...fields, id: unrelatedId }]);
+    await seedContact(tenantId, 'unrelated-contact', 'unrelated@example.test', null);
+    await db.insert(emailOutbox).values([
+      { ...fields, id: mailId, ownerMemberId: 'buyer', ownerRecordedAt: at },
+      { ...fields, id: unrelatedId, ownerMemberId: 'buyer', ownerRecordedAt: at },
+    ]);
     for (const page of [await timeline().forOrder(tenantId, buyerOrder, first), await timeline().forContact(tenantId, contact, first)]) {
       expect(page?.entries).toContainEqual(expect.objectContaining({ id: mailId, subject: 'Refund issued' }));
       expect(entryIds(page)).not.toContain(unrelatedId);
     }
     expect(entryIds(await timeline().forOrder(tenantId, `${tenantId}-other-order`, first))).not.toContain(mailId);
+    for (const owner of [{ ownerRecordedAt: null }, { redactedAt: at }, { ownerContactId: 'unrelated-contact' }]) {
+      await db.update(emailOutbox).set({ ownerRecordedAt: at, redactedAt: null, ownerContactId: null, ...owner })
+        .where(and(eq(emailOutbox.tenantId, tenantId), eq(emailOutbox.id, mailId)));
+      if (owner.ownerContactId === undefined) {
+        expect((await timeline().forContact(tenantId, contact, first))?.entries).toContainEqual(
+          expect.objectContaining({ id: mailId, subject: 'm2m-transactional' }),
+        );
+      } else {
+        expect(entryIds(await timeline().forContact(tenantId, contact, first))).not.toContain(mailId);
+      }
+    }
+    for (const ownerMemberId of ['other', null]) {
+      await db.update(emailOutbox).set({ ownerMemberId, ownerContactId: null })
+        .where(and(eq(emailOutbox.tenantId, tenantId), eq(emailOutbox.id, mailId)));
+      expect(entryIds(await timeline().forOrder(tenantId, buyerOrder, first))).not.toContain(mailId);
+      expect(entryIds(await timeline().forContact(tenantId, contact, first))).not.toContain(mailId);
+    }
   });
 
   it('pages ties by source rank then descending id without skipping entries', async () => {

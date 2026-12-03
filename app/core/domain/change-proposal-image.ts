@@ -82,6 +82,17 @@ export const quarantinedImageAssetSchema = z.object({
 
 export type QuarantinedImageAsset = z.output<typeof quarantinedImageAssetSchema>;
 
+// A later release may store an image kind this one does not know, so a stored row must still read.
+const storedProposalImageKindSchema = z.string().min(1);
+
+const storedQuarantinedImageAssetSchema = quarantinedImageAssetSchema.extend({ kind: storedProposalImageKindSchema });
+
+export const knownQuarantinedImageAsset = (row: unknown): QuarantinedImageAsset | null => {
+  const stored = storedQuarantinedImageAssetSchema.parse(row);
+  const kind = proposalImageKindSchema.safeParse(stored.kind);
+  return kind.success ? { ...stored, kind: kind.data } : null;
+};
+
 export const quarantinedImageUploadSchema = z.object({
   apiKeyId: z.string().min(1),
   objectKey: z.string().startsWith('image-asset-candidates/'),
@@ -97,6 +108,18 @@ export const proposalImagePublicationSchema = z.object({
 }).strict();
 
 export type ProposalImagePublication = z.output<typeof proposalImagePublicationSchema>;
+
+const storedProposalImagePublicationSchema = proposalImagePublicationSchema.extend({
+  image: z.object({ kind: storedProposalImageKindSchema, digest: proposalImageDigestSchema, extension: proposalImageExtensionSchema }).strict(),
+});
+
+export const knownProposalImagePublication = (row: unknown): ProposalImagePublication | null => {
+  const stored = storedProposalImagePublicationSchema.parse(row);
+  const kind = proposalImageKindSchema.safeParse(stored.image.kind);
+  return kind.success ? { ...stored, image: { ...stored.image, kind: kind.data } } : null;
+};
+
+export const PROPOSAL_IMAGE_KINDS: readonly ProposalImageKind[] = proposalImageKindSchema.options;
 
 export const proposalImageExtensionFor = (file: string): ProposalImageExtension | null => {
   const parsed = proposalImageExtensionSchema.safeParse(file.split('.').at(-1));
@@ -115,7 +138,11 @@ export const proposalImageExtensionsFor = (kind: ProposalImageKind): ProposalIma
 export const proposalImagePublicPath = (reference: ProposalImageReference): string =>
   `/api/public/assets/${reference.kind}/${reference.digest}.${reference.extension}`;
 
-export const proposalImageQuarantineKey = (tenantId: string, apiKeyId: string, reference: ProposalImageReference): string =>
+export const proposalImageQuarantineKey = (
+  tenantId: string,
+  apiKeyId: string,
+  reference: Omit<ProposalImageReference, 'kind'> & { kind: string },
+): string =>
   `${PROPOSAL_IMAGE_QUARANTINE_PREFIX}/${tenantId}/${apiKeyId}/${reference.kind}/${reference.digest}.${reference.extension}`;
 
 export const proposalImagePublishedKey = (tenantId: string, reference: ProposalImageReference): string =>
@@ -231,8 +258,16 @@ const unproposableGalleryImages = (operation: string, effect: ChangeProposalEffe
   return galleryAddresses(change.after).filter((url) => !live.includes(url)).map((url) => ({ field: 'images', name: url }));
 };
 
+const SALES_LINK_COVER_OPERATIONS: ReadonlySet<string> = new Set(['sales-link.create', 'sales-link.update']);
+
+const unproposableSalesLinkCovers = (operation: string, effect: ChangeProposalEffect): Array<{ field: string; name: string }> => {
+  const change = effect['coverUrl'];
+  if (!SALES_LINK_COVER_OPERATIONS.has(operation) || change === undefined || !('after' in change)) return [];
+  return typeof change.after === 'string' && change.after.length > 0 && change.after !== change.before ? [{ field: 'coverUrl', name: change.after }] : [];
+};
+
 export const changeProposalUnproposableImageChanges = (operation: string, effect: ChangeProposalEffect): Array<{ field: string; name: string }> =>
-  [...nestedUnproposableImages(operation, effect), ...unproposableGalleryImages(operation, effect)];
+  [...nestedUnproposableImages(operation, effect), ...unproposableGalleryImages(operation, effect), ...unproposableSalesLinkCovers(operation, effect)];
 
 const NOT_PROPOSABLE_REASONS: Readonly<Record<string, string>> = {
   images: 'only an image already in the live gallery can be kept, reordered, re-described or removed',

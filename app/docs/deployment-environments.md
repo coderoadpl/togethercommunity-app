@@ -161,8 +161,8 @@ its stack trace.
 
 ### Buyer timeline index build
 
-Deploy `0176_buyer_order_mail_index.sql` on its own before deploying
-`0177_buyer_conversations.sql`. Confirm the index deploy has committed on the
+Deploy `0177_buyer_order_mail_index.sql` on its own before deploying
+`0185_buyer_conversations.sql`. Confirm the index deploy has committed on the
 target database before starting the conversation-table deploy. Do not release
 the two migrations together on a database serving the application: the
 migrator runs all pending migrations in one transaction.
@@ -177,6 +177,12 @@ alone. Allow time for lock acquisition, commit, and write traffic to catch up.
 Both migrations are additive and remain after an application rollback.
 See [Member erasure](member-erasure.md#after-a-rollback-to-a-release-without-buyer-conversation-erasure)
 for the repair needed after erasures on an older release.
+
+### Sales-link catalogue metadata
+
+Migration `0180_sales_link_variants` adds nullable metadata columns. On an
+application rollback, leave the columns and their pair constraint in place;
+older releases omit them when writing sales links, so existing values survive.
 
 ### Upgrade from the drizzle schema
 
@@ -505,10 +511,10 @@ checks pass, so the workflow as a whole is not read-only.
 The `staging-smoke` workflow runs `smoke:staging` on pushes to `staging`, on a
 daily schedule, and on manual dispatch. Push runs wait for the pushed SHA;
 scheduled runs and manual dispatch without an expected SHA probe the current
-alias. Missing deployment-protection bypass credentials skip the staging
-probe. These are automated post-deployment monitors that do not block a
-deployment; they are not substitutes for the owner-approved promotion or its
-retained manual SHA attestation.
+alias. A missing deployment-protection bypass secret fails a run that targets
+the staging host without measuring it. These are automated post-deployment
+monitors that do not block a deployment; they are not substitutes for the
+owner-approved promotion or its retained manual SHA attestation.
 
 A read-only GitHub API reading of the live repository rulesets on 2026-11-12
 showed that `main-protection` (20889929) and `staging-gates` (20889930) are

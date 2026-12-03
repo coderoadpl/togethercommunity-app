@@ -58,7 +58,7 @@ describe('alert-sms composite action', () => {
   it('defaults the region rather than demanding a secret neither workflow holds', () => {
     expect(action.inputs['aws-region']?.default).toBe('eu-central-1');
 
-    for (const workflow of ['prod-health.yml', 'prod-smoke.yml']) {
+    for (const workflow of ['prod-health.yml', 'prod-smoke.yml', 'main-watchdog.yml']) {
       for (const step of alertStepsOf(workflow)) {
         expect(step.with).not.toHaveProperty('aws-region');
       }
@@ -71,9 +71,11 @@ describe('alert-sms composite action', () => {
 
     const health = inputsOf('prod-health.yml');
     const smoke = inputsOf('prod-smoke.yml');
+    const watchdog = inputsOf('main-watchdog.yml');
 
     expect(health.length).toBeGreaterThan(0);
     expect(smoke.length).toBeGreaterThan(0);
-    expect(new Set([...health, ...smoke]).size).toBe(1);
+    expect(watchdog.length).toBeGreaterThan(0);
+    expect(new Set([...health, ...smoke, ...watchdog]).size).toBe(1);
   });
 });

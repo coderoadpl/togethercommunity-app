@@ -40,6 +40,7 @@ export const ERROR_CODES = [
   'feed_cursor_reset',
   'workspace_quota_exceeded',
   'organization_managed',
+  'erasure_key_mismatch',
   'internal',
 ] as const;
 
@@ -91,6 +92,7 @@ const DESCRIBES_THE_REQUEST: Record<ErrorCode, boolean> = {
   feed_cursor_reset: true,
   workspace_quota_exceeded: true,
   organization_managed: true,
+  erasure_key_mismatch: false,
   internal: false,
 };
 
@@ -147,6 +149,9 @@ export const impersonationReadOnly = (
 
 export const soldOut = (productTitle: string, productId: string): AppError =>
   appError('sold_out', `"${productTitle}" is sold out`, { productId });
+
+export const erasureKeyMismatch = (): AppError =>
+  appError('erasure_key_mismatch', 'The server key does not match stored address keys');
 
 export const internal = (message = 'Internal error'): AppError => appError('internal', message);
 

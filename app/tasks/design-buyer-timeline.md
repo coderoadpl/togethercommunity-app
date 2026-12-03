@@ -81,7 +81,7 @@ longer current, goes to the Unmatched list; it is never appended there and never
 
 ## 5. Data model and migration
 
-The tables migration, `drizzle/0177_buyer_conversations.sql`, ships only after the outbox index deploy has
+The tables migration, `drizzle/0185_buyer_conversations.sql`, ships only after the outbox index deploy has
 committed. It creates three tables with checks and indexes, composite ownership and entry FKs,
 and a single-column FK to `tenants(id)`. No existing columns, constraints or rows change.
 
@@ -123,7 +123,7 @@ and a single-column FK to `tenants(id)`. No existing columns, constraints or row
 Drizzle definitions go in a new `adapters/db/buyer-conversation-schema.ts` re-exported from `schema.ts`; the schema
 fingerprint and `reseed-wipe-tables.ts` are updated with the migration.
 
-The first provisional migration after staging’s last migration, `drizzle/0176_buyer_order_mail_index.sql`, adds
+The staging migration `drizzle/0177_buyer_order_mail_index.sql` adds
 `email_outbox_buyer_order_timeline_idx` on `(tenant_id, extracted_order_id, created_at, id)`, where the payload
 expression resolves to a non-null order reference. It changes no table definition or data. The plain
 `CREATE INDEX` permits reads and blocks writes to the outbox until the migration commits. On the local 1M-row

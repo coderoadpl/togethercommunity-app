@@ -87,7 +87,7 @@ const project = (row: Row) => buyerTimelineEntrySchema.parse({
 export const buyerTimelinePage = async (db: Db, tenantId: string, query: BuyerTimelineQuery, ownerRevision: string, filters: { conversations: SQL; mailOwner: TimelineMailOwner; erased: boolean }): Promise<BuyerTimelinePage> => {
   const conversations = conversationRows(tenantId, query, filters.conversations, filters.erased);
   const automatic = filters.mailOwner === null ? sql`` : sql`union all (${automaticTimelineRows(
-    tenantId, query, filters.mailOwner, filters.erased, mail, before(query, mail, emailOutbox.createdAt, emailOutbox.id),
+    db, tenantId, query, filters.mailOwner, filters.erased, mail, before(query, mail, emailOutbox.createdAt, emailOutbox.id),
   )})`;
   const records: unknown = await db.execute(sql`
     select *, to_char(at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_at

@@ -74,7 +74,6 @@ export const ContactDetailPanel = () => {
       <ContactSendsSection
         key={JSON.stringify([detail.data.contact.id, detail.data.contact.memberId, detail.data.contact.email])}
         contactId={detail.data.contact.id}
-        email={detail.data.contact.email}
         memberId={detail.data.contact.memberId}
       />
       {tenant.staffRole !== null && capabilitiesForPrincipal(tenant.staffRole).includes('order:read') && capabilitiesForPrincipal(tenant.staffRole).includes('marketing:contact:read') ?

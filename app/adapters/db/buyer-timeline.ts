@@ -37,7 +37,7 @@ export const createBuyerTimelineRepository = (db: Db): BuyerTimelineRepository =
         and ${buyerConversations.ownerMemberId} is not distinct from ${memberId}) or
         (${memberId}::text is not null and ${buyerConversations.ownerContactId} is distinct from ${contactId}
         and ${buyerConversations.ownerMemberId} = ${memberId})`,
-      mailOwner: memberId === null ? null : { memberId },
+      mailOwner: memberId === null ? null : { memberId, contactId },
     });
     return ok(older.length === 0 ? page : { ...page, hasHiddenContactHistory: true });
   }, buyerOwnerReadTransaction),

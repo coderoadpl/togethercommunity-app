@@ -27,6 +27,7 @@ export * from './grant.js';
 export * from './api-key.js';
 export * from './import-audit.js';
 export * from './shop-management-key.js';
+export * from './shop-course-catalog.js';
 export * from './shop-management-key-event.js';
 export * from './change-proposal.js';
 export * from './change-proposal-inputs.js';
@@ -61,6 +62,7 @@ export * from './shop-integrations.js';
 export * from './checkout-appearance.js';
 export * from './tenant-creation.js';
 export * from './organization.js';
+export * from './organization-stripe.js';
 export * from './support.js';
 export * from './consent.js';
 export * from './tenant-secret.js';
@@ -83,6 +85,7 @@ export * from './delivery-correction.js';
 export * from './fulfilment.js';
 export * from './order-change.js';
 export * from './shipx.js';
+export * from './shipx-sender-proposal.js';
 export * from './order-label.js';
 export * from './product-compliance.js';
 export * from './order-vat.js';
@@ -120,6 +123,7 @@ export * from './activity-report.js';
 export * from './stripe-subscription.js';
 
 export * from './operator-tenant.js';
+export * from './erasure-backfill.js';
 
 export * from './lesson-editions.js';
 export * from './survey.js';
@@ -134,4 +138,7 @@ export * from './checkout-analytics.js';
 export * from './storage-report.js';
 
 export * from './sales-link-variants.js';
+
+export * from './purchase-smoke.js';
+
 export * from './buyer-timeline.js';

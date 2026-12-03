@@ -13,6 +13,8 @@ import type {
   RegisteredChangeProposalOperation,
   ShipxRejectionError,
   ShipxLockerSendingMethod,
+  ShipxSenderField,
+  ShipxSenderFieldChange,
   SnsWebhookDeliveryOutcome,
   StaffRefundReason,
   StripeAdoptionRefusal,
@@ -21,6 +23,17 @@ import type {
 } from '#core/domain/index.js';
 
 export type MessageParams = Record<string, string | number>;
+
+interface SenderSentenceParams {
+  name: string;
+  company: string | null;
+  email: string;
+  phone: string;
+  street: string;
+  building: string;
+  postCode: string;
+  city: string;
+}
 
 export const format = (template: string, params: MessageParams): string =>
   template.replace(/\{(\w+)\}/g, (_match, key: string) =>
@@ -89,6 +102,10 @@ export interface Messages {
     internalTitle: string;
     publicHeading: string;
     slug: string;
+    variantGroup: string;
+    variantLabel: string;
+    variantHelp: string;
+    coverUrl: string;
     description: string;
     products: string;
     addProduct: string;
@@ -318,6 +335,45 @@ export interface Messages {
     invalidRasterType: string;
     remove: string;
     tooLarge: string;
+  };
+  productGallery: {
+    viewerLabel: (params: { title: string }) => string;
+    previous: string;
+    next: string;
+    close: string;
+    position: (params: { position: number; total: number }) => string;
+    imageAlt: (params: { title: string; position: number }) => string;
+    enlarge: (params: { position: number; total: number; alt: string }) => string;
+    thumbnail: (params: { position: number; total: number; alt: string }) => string;
+    morePhotos: (params: { count: number }) => string;
+    openGallery: (params: { title: string; count: number }) => string;
+  };
+  productGalleryField: {
+    label: string;
+    hint: string;
+    count: (params: { count: number; max: number }) => string;
+    empty: string;
+    itemLabel: (params: { position: number }) => string;
+    altFor: (params: { position: number }) => string;
+    altHint: string;
+    thumbnailAlt: (params: { position: number }) => string;
+    moveEarlier: (params: { position: number }) => string;
+    moveLater: (params: { position: number }) => string;
+    remove: (params: { position: number }) => string;
+    upload: string;
+    fileRejected: string;
+    urlLabel: string;
+    addUrl: string;
+    full: (params: { max: number }) => string;
+    duplicate: string;
+    invalidUrl: string;
+    invalidUrlAt: (params: { position: number }) => string;
+    altTooLong: (params: { position: number; max: number }) => string;
+    invalid: string;
+    serverInvalid: string;
+    added: (params: { count: number; max: number }) => string;
+    removed: (params: { count: number; max: number }) => string;
+    moved: (params: { position: number; total: number }) => string;
   };
   htmlEditor: {
     tabsAria: string;
@@ -669,6 +725,9 @@ export interface Messages {
     unknownOperation: string;
     unknownOperationName: (params: { operation: string }) => string;
     unknownOperationNotApprovable: string;
+    unknownOperationNotApprovableInGroup: string;
+    unknownTargetKind: (params: { kind: string }) => string;
+    unknownTargetKindName: (params: { kind: string }) => string;
     targetKind: Record<ChangeProposalTargetKind, string>;
     targetPending: string;
     targetGone: string;
@@ -693,6 +752,7 @@ export interface Messages {
     columnRemoved: string;
     newRecordCaption: string;
     imageNotShown: string;
+    imageUnavailableInThisVersion: string;
     proposedImageAlt: string;
     proposedImageLoading: string;
     proposedImageFailed: string;
@@ -800,6 +860,21 @@ export interface Messages {
     approveGroupProductSetAccessRefusedDeleted: (params: { target: string }) => string;
     approveProductSetAccessUnchanged: (params: { target: string; access: string }) => string;
     approveProductSetAccessUnchangedNothing: (params: { target: string }) => string;
+    senderField: Record<ShipxSenderField, string>;
+    senderChange: Record<ShipxSenderFieldChange | 'replaced', string>;
+    senderFieldHeading: (params: { field: string; change: string }) => string;
+    senderNoCompany: string;
+    senderUnreadableValue: string;
+    senderUnreadablePending: string;
+    senderUnreadableDecided: string;
+    senderSharedNote: string;
+    approveSenderChange: (params: { fields: string }) => string;
+    approveSenderSet: (params: SenderSentenceParams) => string;
+    approveSenderReplaceUnreadable: (params: SenderSentenceParams) => string;
+    approveSenderNoVisibleChange: string;
+    approveSenderRemove: string;
+    approveSenderCutover: string;
+    approveSenderRemoveCutover: string;
     approveConfirm: string;
     rejectTitle: string;
     rejectGroupTitle: string;
@@ -816,6 +891,8 @@ export interface Messages {
     outcomeStale: string;
     outcomeImageUnavailable: string;
     outcomeStaleUnconfirmed: string;
+    outcomeStaleNotApplicable: string;
+    outcomeStaleUndetermined: string;
     outcomeFileUnavailable: string;
     outcomeFailed: (params: { reason: string }) => string;
     refusal: Record<ChangeProposalRefusal, string>;
@@ -839,6 +916,10 @@ export interface Messages {
     eventStaleImageUnavailable: string;
     statusStaleFileUnavailable: string;
     eventStaleFileUnavailable: string;
+    statusStaleNotApplicable: string;
+    eventStaleNotApplicable: string;
+    statusStaleUndetermined: string;
+    eventStaleUndetermined: string;
     fields: {
       type: string;
       slug: string;
@@ -3787,6 +3868,7 @@ export interface Messages {
     kindMarketing: string;
     messageKind: string;
     authContentRedacted: string;
+    apiCampaignLabel: string;
     sourceKindLabels: {
       authMagicLink: string;
       authPasswordReset: string;

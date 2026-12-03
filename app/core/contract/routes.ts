@@ -39,6 +39,7 @@ import {
   checkoutPersonalizationsSchema,
   checkoutSessionInputSchema,
   salesLinkVariantSelectionSchema,
+  salesLinkPresentationFieldsSchema,
   checkoutSessionStatusInputSchema,
   couponCheckoutBreakdownSchema,
   couponRecurringDurationSchema,
@@ -430,7 +431,7 @@ export const publicOfferQuerySchema = z.object({
 });
 
 export const publicOfferOutputSchema = z.object({
-  salesLinks: z.array(z.object({ id: z.string(), slug: productSlugSchema, heading: z.string(), description: z.string(), totalCents: z.number().int().nonnegative(), currency: z.string() })).default([]),
+  salesLinks: z.array(z.object({ ...salesLinkPresentationFieldsSchema.shape, id: z.string(), slug: productSlugSchema, heading: z.string(), description: z.string(), totalCents: z.number().int().nonnegative(), currency: z.string(), soldOut: z.boolean().default(false), available: z.number().int().nonnegative().nullable().default(null) })).default([]),
   tenant: z.object({
     slug: z.string(),
     name: z.string(),
@@ -2052,6 +2053,7 @@ export const authSendLogLatestOutputSchema = z.object({
 export const API_ROUTES = {
   ...META_CAPI_ROUTES,
   operatorTenantProvision: { method: 'POST', path: '/api/internal/tenants/provision' },
+  operatorErasureBackfill: { method: 'POST', path: '/api/internal/erasure/backfill-addresses' },
   operatorTenantReadiness: { method: 'GET', path: '/api/internal/tenants/:slug/readiness' },
   ...ORGANIZATION_ROUTES,
   activitySummary: { method: 'GET', path: '/api/reports/activity-summary' },
@@ -2310,6 +2312,7 @@ export const API_ROUTES = {
   bunnyVideos: { method: 'GET', path: '/api/integrations/bunny/videos' },
   bunnyTestConnection: { method: 'POST', path: '/api/integrations/bunny/test' },
   stripeWebhook: { method: 'POST', path: '/api/webhooks/stripe/:tenantId' },
+  organizationStripeWebhook: { method: 'POST', path: '/api/webhooks/stripe-organization/:organizationId' },
   adoptStripeSubscription: { method: 'POST', path: '/api/subscriptions/adopt' },
   listStripeSubscriptions: { method: 'GET', path: '/api/subscriptions/stripe' },
   m2mAdoptStripeSubscription: { method: 'POST', path: '/api/m2m/subscriptions/adopt' },
@@ -2450,6 +2453,7 @@ export const API_PATHS = {
   resetListLayout: API_ROUTES.resetListLayout.path,
 
   operatorTenantProvision: API_ROUTES.operatorTenantProvision.path,
+  operatorErasureBackfill: API_ROUTES.operatorErasureBackfill.path,
   operatorTenantReadiness: API_ROUTES.operatorTenantReadiness.path,
   activitySummary: API_ROUTES.activitySummary.path,
   memberActivity: API_ROUTES.memberActivity.path,
@@ -2743,6 +2747,7 @@ export const API_PATHS = {
   bunnyVideos: API_ROUTES.bunnyVideos.path,
   bunnyTestConnection: API_ROUTES.bunnyTestConnection.path,
   stripeWebhook: API_ROUTES.stripeWebhook.path,
+  organizationStripeWebhook: API_ROUTES.organizationStripeWebhook.path,
   adoptStripeSubscription: API_ROUTES.adoptStripeSubscription.path,
   listStripeSubscriptions: API_ROUTES.listStripeSubscriptions.path,
   m2mAdoptStripeSubscription: API_ROUTES.m2mAdoptStripeSubscription.path,
@@ -2838,6 +2843,9 @@ export const API_PATHS = {
   organizationWorkspaceUnlink: API_ROUTES.organizationWorkspaceUnlink.path,
   organizationWorkspaceSources: API_ROUTES.organizationWorkspaceSources.path,
   tenantOrganizationUnlink: API_ROUTES.tenantOrganizationUnlink.path,
+  organizationStripeConfigure: API_ROUTES.organizationStripeConfigure.path,
+  organizationStripeStatus: API_ROUTES.organizationStripeStatus.path,
+  organizationStripeRemove: API_ROUTES.organizationStripeRemove.path,
   organizationSecrets: API_ROUTES.organizationSecrets.path,
   organizationSecretDelete: API_ROUTES.organizationSecretDelete.path,
 } as const;

@@ -88,27 +88,6 @@ const isProjectCommand = (run: string): boolean =>
 const stepLabel = (step: z.infer<typeof stepSchema>, index: number): string =>
   step.name ?? step.id ?? step.uses ?? step.run?.split('\n')[0] ?? `#${String(index + 1)}`;
 
-const visualReviewEligible = "!cancelled() && steps.visual-review-eligibility.outputs.eligible == 'true'";
-const visualReviewSteps = [
-  {
-    name: 'Determine Visual Review eligibility and deadline',
-    id: 'visual-review-eligibility',
-    if: "!cancelled() && vars.VISUAL_REVIEW_ENABLED == 'true' && github.event_name == 'pull_request' && github.base_ref == 'staging' && " +
-      'github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.repo.full_name == github.repository',
-  },
-  {
-    name: 'Generate the offline Visual Review report',
-    id: 'visual-review-generate',
-    if: visualReviewEligible,
-  },
-  {
-    name: 'Upload the offline Visual Review report',
-    id: 'visual-review-upload',
-    if: `${visualReviewEligible} && steps.visual-review-generate.outcome == 'success' && steps.visual-review-generate.outputs.report_path != ''`,
-  },
-  { name: 'Write the Visual Review summary', id: undefined, if: visualReviewEligible },
-] as const;
-
 describe('dispatch-ci workflow binding', () => {
   it('declares exactly the plan job, the manifest jobs, the gate and the after-gate jobs', () => {
     expect(Object.keys(ci.jobs).sort()).toEqual(
@@ -183,29 +162,12 @@ describe('dispatch-ci workflow binding', () => {
     expect(continueOnError.sort()).toEqual(advisory.sort());
   });
 
-  it('allows only manifest advisory steps and the complete Visual Review pilot to continue on error', () => {
-    const steps = Object.entries(ci.jobs).flatMap(([jobId, entry]) => entry.steps.map((step) => ({ jobId, step })));
-    const pilot = steps.filter(({ step }) => visualReviewSteps.some(({ name, id }) =>
-      step.name === name || (id !== undefined && step.id === id)));
-
-    if (pilot.length > 0) {
-      expect(pilot).toHaveLength(visualReviewSteps.length);
-      for (const { id, ...expected } of visualReviewSteps) {
-        const matches = pilot.filter(({ step }) => step.name === expected.name);
-        expect(matches, expected.name).toHaveLength(1);
-        expect(matches[0], expected.name).toMatchObject({
-          jobId: 'visual',
-          step: { ...expected, 'continue-on-error': true, 'timeout-minutes': 1 },
-        });
-        expect(matches[0]?.step.id, expected.name).toBe(id);
-      }
-    }
-
-    const originalSteps = steps.filter((entry) => !pilot.includes(entry)).map(({ step }) => step);
-    const continueOnErrorNames = originalSteps.filter((step) => step['continue-on-error'] === true).map((step) => step.name);
+  it('lists exactly the names of steps allowed to continue on error as advisory', () => {
+    const steps = Object.values(ci.jobs).flatMap((entry) => entry.steps);
+    const continueOnErrorNames = steps.filter((step) => step['continue-on-error'] === true).map((step) => step.name);
 
     expect(new Set(continueOnErrorNames)).toEqual(new Set(manifest.advisorySteps));
-    for (const step of originalSteps) {
+    for (const step of steps) {
       if (step.name !== undefined && manifest.advisorySteps.includes(step.name)) {
         expect(step['continue-on-error'], step.name).toBe(true);
       }

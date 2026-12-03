@@ -26,6 +26,7 @@ import type { OrderStaffRefundRepository } from '#core/server/index.js';
 
 import { orders } from './app-schema.js';
 import type { Db } from './client.js';
+import { discardUnattemptedFurgonetkaShipment } from './furgonetka-shipments.js';
 import { normalizeOrderDates } from './order-dates.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
 import { isoOrNull } from './order-refund-jobs.js';
@@ -231,16 +232,23 @@ export const createOrderStaffRefundRepository = (db: Db): OrderStaffRefundReposi
     const shipmentCheck = deliveryCorrectionAllowed({ status: 'refunded', fulfilmentStatus: order.fulfilmentStatus }, shipments);
     if (!shipmentCheck.ok) {
       if (shipmentCheck.error.code === 'delivery_correction_shipment_bought') return 'label_bought';
-      const claimed = shipments.find((shipment) => shipment.status !== SHIPX_STATUS_CANCELED
-        && shipment.providerShipmentId === null && shipment.operationToken !== null);
-      if (claimed === undefined) return 'shipment_exists';
-      const cutoff = Date.parse(input.now) - SHIPX_OPERATION_LEASE_MS;
-      if (claimed.operationStartedAt !== null && Date.parse(claimed.operationStartedAt) >= cutoff) return 'shipment_in_progress';
-      if (claimed.createAttemptedAt !== null) return 'shipment_exists';
-      const discarded = await createShipxShipmentRepository(tx).discardUnconfirmed(
-        tenantId, input.orderId, new Date(cutoff).toISOString(), { actorUserId: null, at: input.now },
-      );
-      if (!discarded) return 'shipment_in_progress';
+      if (shipments.some((shipment) => shipment.provider === 'furgonetka')) {
+        const discarded = await discardUnattemptedFurgonetkaShipment(tx, tenantId, input.orderId, { actorUserId: null, now: input.now },
+          { reason: 'external_full_refund', providerEventId: input.providerEventId });
+        if (discarded === 'lease_held') return 'shipment_in_progress';
+        if (discarded === 'not_discardable') return 'shipment_exists';
+      } else {
+        const claimed = shipments.find((shipment) => shipment.status !== SHIPX_STATUS_CANCELED
+          && shipment.providerShipmentId === null && shipment.operationToken !== null);
+        if (claimed === undefined) return 'shipment_exists';
+        const cutoff = Date.parse(input.now) - SHIPX_OPERATION_LEASE_MS;
+        if (claimed.operationStartedAt !== null && Date.parse(claimed.operationStartedAt) >= cutoff) return 'shipment_in_progress';
+        if (claimed.createAttemptedAt !== null) return 'shipment_exists';
+        const discarded = await createShipxShipmentRepository(tx).discardUnconfirmed(
+          tenantId, input.orderId, new Date(cutoff).toISOString(), { actorUserId: null, at: input.now },
+        );
+        if (!discarded) return 'shipment_in_progress';
+      }
     }
 
     const liveOrder = order.mode !== 'test';

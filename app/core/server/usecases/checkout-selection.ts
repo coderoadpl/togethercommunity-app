@@ -1,7 +1,8 @@
 import { CART_CURRENCY_MISMATCH_MESSAGE, CART_PRICE_REQUIRED_MESSAGE, cartCurrencies, checkoutShippingInputSchema, err, isSellableOneTimePrice, singleSellableOneTimePrice, notFound, ok, resolveCheckoutPersonalizations, resolveCheckoutReturnUrl, resolveCheckoutShipping, validation, type CheckoutPersonalizationRequest, type OrderLinePersonalization, resolveProductVat, type AppError, type CartLine, type CheckoutSessionInput, type CheckoutShippingSelection, type Product, type ProductPrice, type Result, type SalesLinkVariantSelection, type TenantSettings } from '#core/domain/index.js';
+import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import type { Clock, TenantRepository } from '../ports.js';
-import { verifyCheckoutPickupPoint } from './pickup-points.js';
+import { verifyCheckoutPickupPoint, verifyFurgonetkaPickupPoint } from './pickup-points.js';
 
 export interface CheckoutSelection {
   product: Product;
@@ -13,6 +14,7 @@ export interface CheckoutSelection {
   variantSelections?: SalesLinkVariantSelection[];
   cartLines?: { productId: string; quantity: number }[];
   shipping?: CheckoutShippingSelection;
+  furgonetkaMode?: 'live' | 'test';
   returnUrl?: string;
   cancelUrl?: string;
   personalizations?: ReadonlyMap<string, OrderLinePersonalization>;
@@ -42,19 +44,23 @@ export const withCheckoutShipping = async (
   tenantId: string,
   selection: CheckoutSelection,
   shipping: CheckoutSessionInput['shipping'],
-  deps: { tenants?: Pick<TenantRepository, 'findSettings'> | undefined; pickupPoints?: PickupPointDirectory | undefined },
+  deps: { tenants?: Pick<TenantRepository, 'findSettings'> | undefined; pickupPoints?: PickupPointDirectory | undefined; furgonetkaCheckout?: FurgonetkaCheckoutDirectory | undefined },
+  mode: 'live' | 'test' = 'live',
 ): Promise<Result<CheckoutSelection, AppError>> => {
   const shippingInput = shipping === undefined ? undefined : checkoutShippingInputSchema.safeParse(shipping);
   if (shippingInput !== undefined && !shippingInput.success) return err(validation('Invalid delivery selection', shippingInput.error.flatten()));
   const products = selection.products ?? [selection.product];
   const settings = products.some((product) => product.deliveryMethod === 'shipping') ? await deps.tenants?.findSettings(tenantId) : null;
+  const slot = mode === 'test' ? 'sandbox' : 'production';
   const pricing = checkoutProductPricing(selection);
   if (!pricing.ok) return pricing;
-  const resolved = resolveCheckoutShipping(products, settings?.shippingRates, shippingInput?.data, pricing.value.totalCents);
+  const resolved = resolveCheckoutShipping(products, settings?.shippingRates, shippingInput?.data, pricing.value.totalCents, slot);
   if (!resolved.ok) return resolved;
   if (resolved.value === null) return ok(selection);
-  const verified = await verifyCheckoutPickupPoint(resolved.value, deps.pickupPoints);
-  return verified.ok ? ok({ ...selection, shipping: verified.value }) : verified;
+  const point = shippingInput?.data.pickupPoint;
+  const verified = resolved.value.furgonetka === undefined ? await verifyCheckoutPickupPoint(resolved.value, deps.pickupPoints)
+    : await verifyFurgonetkaPickupPoint(tenantId, slot, resolved.value, point?.provider === 'furgonetka' ? point.pointId : undefined, deps.furgonetkaCheckout);
+  return verified.ok ? ok({ ...selection, shipping: verified.value, ...(verified.value.furgonetka === undefined ? {} : { furgonetkaMode: mode }) }) : verified;
 };
 
 export const withCheckoutPersonalizations = (

@@ -1,3 +1,5 @@
+import { furgonetkaEn } from './furgonetka.en.js';
+
 import { format, type Messages } from './messages.js';
 
 const plural = (count: number, one: string, other: string): string => (count === 1 ? one : other);
@@ -1289,7 +1291,7 @@ export const en: Messages = {
     removeRate: 'Remove delivery option',
     maxRates: 'Stripe accepts up to five delivery options.',
     noRates: 'No delivery options yet.',
-    carriers: { inpost: 'InPost', other: 'Other carrier' },
+    carriers: { inpost: 'InPost', furgonetka: 'Furgonetka', other: 'Other carrier' },
     pickupPoints: { none: 'Delivery to an address', inpost_locker: 'InPost parcel locker' },
     geowidgetToken: 'InPost parcel locker map token',
     geowidgetTokenHint: 'Public token from the InPost Geowidget portal. With a token the checkout shows a map of parcel lockers; without it buyers type the locker code. Owners and admins see the typed locker code instead of the map on their own checkout.',
@@ -1333,6 +1335,25 @@ export const en: Messages = {
     memberShipped: ({ date, carrier }) => `Shipped on ${date} · ${carrier}`,
     memberBeingPrepared: 'Being prepared for shipping',
   },
+  furgonetka: furgonetkaEn,
+  furgonetkaOrder: {
+    invalid: 'Check the parcel dimensions and the recipient company.',
+    name: 'Furgonetka shipment', quote: 'Get quote', buy: 'Buy shipment', label: 'Download label', showCode: 'Show sending code',
+    code: 'Sending code', labelPending: 'The label is not available yet. Try again in a moment.', codePending: 'The sending code is not available yet.',
+    trackingStatus: 'Carrier status', trackingStates: { waiting: 'Waiting for dispatch', ordered: 'Label purchased', 'collect-problem': 'Collection issue', collected: 'Collected', transit: 'In transit', delivery: 'Out for delivery', 'delivery-problem': 'Delivery issue', delivered: 'Delivered', 'unexpected-situation': 'Carrier exception', canceled: 'Canceled by carrier', returned: 'Returned to sender', 'ready-for-transport': 'Ready for transport', 'waiting-for-receiver': 'Awaiting pickup' },
+    refresh: 'Refresh tracking', discard: 'Discard the local attempt', markShipped: 'Mark shipped', dispatchTitle: 'Mark the order shipped?',
+    dispatchLive: 'The buyer will receive an email with the tracking number.', dispatchTest: 'No buyer email will be sent in test mode.',
+    tracking: 'Tracking number', receiverCompany: 'Recipient company', workspaceDefault: 'Workspace default',
+    quotePrice: 'Carrier price incl. tax', quoteExpired: 'Request a fresh quote if this one expires.',
+    carrierTerms: 'Review the carrier terms', ownerMustAccept: 'A workspace owner must review and accept the current terms before you can buy this shipment.',
+    accept: 'I accept the listed terms', accepted: 'Terms accepted. Request a fresh quote before buying.', buyAfterTerms: 'Accepting terms does not buy the shipment.',
+    packageId: 'Furgonetka package ID', reconcilePackage: 'Match existing package', invalidPackageId: 'Enter a valid numeric Furgonetka package ID.',
+    reconciliation_required: 'Furgonetka did not confirm this operation. Refresh or match the existing package instead of starting another attempt.',
+    charge_pending: 'Furgonetka has not confirmed the purchase yet. Refresh this attempt. You will not be charged again.',
+    charge_failed: 'Furgonetka confirmed that this attempt did not buy the shipment. Get a fresh quote and confirm it to retry.',
+    bought: 'Shipment bought', staged: 'Draft saved in Furgonetka',
+  },
+
   shipx: {
     settingsHeading: 'InPost ShipX',
     settingsIntro: 'Create InPost shipments and print labels from the order page. Paid orders use the production connection, test-mode orders the sandbox. Generate the organization id and the API token in Manager Paczek under My account → API. The sandbox needs a separate Manager Paczek sandbox account.',

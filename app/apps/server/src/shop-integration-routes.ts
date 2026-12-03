@@ -20,6 +20,7 @@ import {
 
 import type { AppVars } from './app-vars.js';
 import type { AppDeps } from './composition.js';
+import { furgonetkaMachineRoutes } from './furgonetka-routes.js';
 import { readJson } from './read-json.js';
 import { respond } from './respond.js';
 import type { ShopMachineRoute } from './shop-machine-auth.js';
@@ -147,4 +148,5 @@ export const shopIntegrationRoutes = (deps: AppDeps): readonly ShopMachineRoute[
       return respond(await saveShipxSender(ctx, await readJson(c.req.raw), { shipxSender: deps.shipxIntegration.shipxSender }));
     },
   },
+  ...furgonetkaMachineRoutes(deps.furgonetka),
 ];

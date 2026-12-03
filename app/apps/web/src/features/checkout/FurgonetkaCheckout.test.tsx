@@ -1,0 +1,100 @@
+import { act, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
+import { http, HttpResponse } from 'msw';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { HOSTED_CART_PATH, type PublicShippingRate } from '#core/domain/index.js';
+import { actions } from '../../api.js';
+import { en } from '../../i18n/en.js';
+import { renderWithProviders } from '../../test/render.js';
+import { anonymousMe, server, staffMe } from '../../test/server.js';
+import { CartCheckoutPage } from './CartCheckoutPage.js';
+import { CheckoutPage } from './CheckoutPage.js';
+
+const productId = '00000000-0000-4000-8000-0000000000a1';
+const pointLabel = 'DPD pickup';
+const doorLabel = 'DPD courier';
+const shippingRates: PublicShippingRate[] = [
+  { id: 'dpd-point', label: pointLabel, amountCents: 1377, carrier: 'furgonetka', pickupPoint: 'furgonetka_point',
+    furgonetka: { carrierCode: 'dpd', carrierLabel: 'DPD', pointType: 'parcel_machine' } },
+  { id: 'dpd-door', label: doorLabel, amountCents: 2177, carrier: 'furgonetka', pickupPoint: 'none',
+    furgonetka: { carrierCode: 'dpd', carrierLabel: 'DPD' } },
+];
+const script = () => document.querySelector('script[src="https://furgonetka.pl/js/dist/map/map.js"]');
+const mapButton = { name: en.furgonetka.openMap };
+const pointInput = () => screen.getByRole('textbox', { name: en.furgonetka.pointCode });
+
+const serve = ({ mapKey = true, stripeConfigured = true, testEnabled = false, canTest = false, staff = false }: {
+  mapKey?: boolean; stripeConfigured?: boolean; testEnabled?: boolean; canTest?: boolean; staff?: boolean;
+} = {}) => {
+  server.use(
+    staff ? staffMe() : anonymousMe(),
+    http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: {
+      tenant: { slug: 'acme', name: 'Acme School' }, contentVersion: 1,
+      products: [{ id: productId, type: 'physical', deliveryMethod: 'shipping', slug: 'poster', title: 'Poster', description: '',
+        coverUrl: null, priceCents: 3500, currency: 'PLN', prices: [{ id: 'poster-price', kind: 'one_time', interval: null, amountCents: 3500, currency: 'PLN' }] }],
+    } })),
+    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
+      stripeConfigured, simulatedPaymentsEnabled: !stripeConfigured, shippingRates,
+      canTest, testEnabled, testConfigured: testEnabled || canTest,
+      ...(mapKey ? { furgonetkaMap: { apiKey: 'example-map-key' } } : {}),
+    } })),
+  );
+};
+
+const renderCheckout = (checkout: 'single product' | 'hosted cart') => {
+  const cart = checkout === 'hosted cart';
+  const path = cart ? `${HOSTED_CART_PATH}?lines=${productId}.1` : '/checkout/poster';
+  window.history.replaceState(null, '', path);
+  const root = createRootRoute({ component: cart ? CartCheckoutPage : () => <CheckoutPage productRef="poster" /> });
+  const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [path] }) });
+  return renderWithProviders(<RouterProvider router={router} />).queryClient;
+};
+
+afterEach(() => {
+  act(() => { script()?.dispatchEvent(new Event('error')); });
+  vi.unstubAllGlobals();
+});
+
+describe.each(['single product', 'hosted cart'] as const)('Furgonetka map in %s checkout', (checkout) => {
+  it('inserts the vendor script only after a live buyer picks a point rate and opens the map', async () => {
+    vi.stubGlobal('WebGL2RenderingContext', vi.fn());
+    serve();
+    renderCheckout(checkout);
+
+    await userEvent.click(await screen.findByRole('radio', { name: /^DPD courier/u }));
+    expect(screen.queryByRole('button', mapButton)).not.toBeInTheDocument();
+    expect(script()).toBeNull();
+    await userEvent.click(screen.getByRole('radio', { name: /^DPD pickup/u }));
+    const open = await screen.findByRole('button', mapButton);
+    expect(pointInput()).toBeVisible();
+    expect(script()).toBeNull();
+
+    await userEvent.click(open);
+    expect(script()).toBeInTheDocument();
+    expect(pointInput()).toBeVisible();
+    act(() => { script()?.dispatchEvent(new Event('error')); });
+    expect(await screen.findByText(en.furgonetka.mapUnavailable)).toBeVisible();
+    await userEvent.type(pointInput(), '001 DpD-1');
+    expect(pointInput()).toHaveValue('001 DpD-1');
+  });
+
+  it.each([
+    { context: 'no map key', config: { mapKey: false } },
+    { context: 'simulated payments', config: { stripeConfigured: false } },
+    { context: 'test mode', config: { testEnabled: true } },
+    { context: 'a staff capability in payment config', config: { canTest: true } },
+    { context: 'a staff session in checkout identity', config: { staff: true } },
+  ])('accepts only typed codes with $context', async ({ config }) => {
+    serve(config);
+    const queryClient = renderCheckout(checkout);
+    await userEvent.click(await screen.findByRole('radio', { name: new RegExp(`^${pointLabel}`, 'u') }));
+    if (config.mapKey !== false) {
+      await waitFor(() => expect(queryClient.getQueryState(actions.me.queryKey)?.status).toBe(config.staff ? 'success' : 'error'));
+    }
+    expect(screen.queryByRole('button', mapButton)).not.toBeInTheDocument();
+    await userEvent.type(pointInput(), '001 DpD-1');
+    expect(pointInput()).toHaveValue('001 DpD-1');
+    expect(script()).toBeNull();
+  });
+});

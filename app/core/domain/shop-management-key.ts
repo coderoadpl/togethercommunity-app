@@ -198,6 +198,7 @@ export const SHOP_MANAGEMENT_KEY_INTEGRATION_OPERATIONS = [
   'stripe:configure',
   'stripe:probe',
   'shipx:configure',
+  'furgonetka:configure',
   'storage:configure',
 ] as const;
 

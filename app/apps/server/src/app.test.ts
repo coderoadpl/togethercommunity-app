@@ -1,3 +1,6 @@
+import { context, trace } from '@opentelemetry/api';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import { createAvatarImageProcessor } from '#adapters/storage/avatar-images.js';
 import type { EntityVersionRecord, SurveyRepository } from '#core/server/index.js';
 import { createPersonalisationSlots } from '#adapters/personalisation/slots.js';
@@ -46,6 +49,7 @@ import {
   myProductsOutputSchema,
   ordersListOutputSchema,
   salesLinkContracts,
+  SHOP_ORDER_ROUTES,
   SCHEDULER_OPERATOR_SECRET_HEADER,
   SECRET_FINGERPRINT_READ_SECRET_HEADER,
   studentLessonOutputSchema,
@@ -4954,7 +4958,11 @@ describe('server edge security baseline', () => {
       const directives = await htmlDocument(path);
       expect(directives.get('script-src'), path).toEqual(new Set(["'self'", scriptNonce(directives), 'https://geowidget.inpost.pl']));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'", 'https://geowidget.inpost.pl']));
-      expect(directives.get('connect-src'), path).toEqual(new Set(["'self'", path.startsWith('/offer/') ? 'https://*.sentry.io' : 'https:']));
+      expect(directives.get('font-src'), path).toEqual(new Set(["'self'", 'data:']));
+      expect(directives.has('worker-src'), path).toBe(false);
+      expect(directives.get('connect-src'), path).toEqual(new Set(path.startsWith('/offer/')
+        ? ["'self'", 'https://*.sentry.io']
+        : ["'self'", 'https:']));
     }
     for (const path of [
       '/checkout/product-1?status=success', '/checkout/product-1?status=success&session_id=cs_live_one',
@@ -4966,6 +4974,7 @@ describe('server edge security baseline', () => {
       ]));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'"]));
       expect(directives.get('connect-src'), path).toEqual(new Set(["'self'", 'https:']));
+      expect(directives.has('worker-src'), path).toBe(false);
     }
     for (const path of [
       '/', '/login', '/login?status=cancelled', '/register', '/my', '/my?checkout=together', '/my/products', '/my/products?status=cancelled',
@@ -4974,9 +4983,11 @@ describe('server edge security baseline', () => {
       const directives = await htmlDocument(path);
       expect(directives.get('script-src'), path).toEqual(new Set(["'self'", scriptNonce(directives)]));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'"]));
+      expect(directives.has('worker-src'), path).toBe(false);
     }
     const legal = await h.app.request('/legal/terms', { headers: { host: 'acme.localhost' } });
     expect(legal.headers.get('content-security-policy')).not.toContain('geowidget.inpost.pl');
+    expect(legal.headers.get('content-security-policy')).not.toContain('furgonetka.pl');
   });
 
   it('gives the hosted cart documents and a "cart" product reference exactly the policy of the single-product checkout documents', async () => {
@@ -5006,6 +5017,7 @@ describe('server edge security baseline', () => {
       expect(await policy(`/checkout/cart${query === '' ? '' : `?${query}`}`), query).toEqual(cart);
       expect(cart.get('script-src'), query).toEqual(scriptSources);
       expect(cart.get('style-src'), query).toEqual(new Set(["'self'", "'unsafe-inline'", ...(scriptSources === form ? ['https://geowidget.inpost.pl'] : [])]));
+      expect(cart.has('worker-src'), query).toBe(false);
       expect(cart.get('connect-src'), query).toEqual(new Set(["'self'", 'https:']));
     }
     expect(await policy('/checkout/cart/pay')).toEqual(await policy('/checkout/product-1'));
@@ -5028,9 +5040,10 @@ describe('server edge security baseline', () => {
     ]) {
       const response = await h.app.request(path, { headers: { host: 'acme.localhost' } });
       const directives = parseCsp(response);
+      const formDocument = path.startsWith('/checkout/') || path.includes('checkout=together') || path.includes('status=cancelled');
       expect(directives.get('script-src')).toEqual(new Set([
         "'self'", scriptNonce(directives),
-        ...(path.startsWith('/checkout/') || path.includes('checkout=together') || path.includes('status=cancelled') ? ['https://geowidget.inpost.pl'] : []),
+        ...(formDocument ? ['https://geowidget.inpost.pl'] : []),
       ]));
       const serverDocument = path.startsWith('/offer/') || path.startsWith('/legal/') || path.startsWith('/api/');
       expect(directives.get('connect-src')).toEqual(new Set([
@@ -6505,6 +6518,19 @@ describe('post search route', () => {
   });
 });
 
+describe('Furgonetka webhook ingress', () => {
+  it('rejects oversized notifications and does not reveal the capability in routing errors', async () => {
+    const app = scopedApp('none');
+    const capability = 'a'.repeat(64);
+    const path = API_ROUTES.furgonetkaWebhookReceiver.path.replace(':capability', capability);
+    const payload = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ data: 'x'.repeat(16384) }) };
+    expect((await app.request(path, payload)).status).toBe(413);
+    const hidden = await app.request(path);
+    expect(hidden.status).toBe(404);
+    expect(await hidden.text()).not.toContain(capability);
+  });
+});
+
 describe('public route manifest', () => {
   it('records the approved mutating surfaces', () => {
     const mutatingSurfaces = new Set(PUBLIC_ROUTE_MANIFEST
@@ -6515,6 +6541,7 @@ describe('public route manifest', () => {
       'Unsubscribe preference changes',
       'Double opt-in confirmation',
       'Amazon SNS delivery webhook',
+      'Capability-scoped Furgonetka tracking signal',
       'Stripe payment webhook',
       'Checkout session start',
       'Rate-limited JSON consent decision with an opaque checkout or order credential; no cross-origin writes',
@@ -7611,6 +7638,38 @@ describe('public payment-config route', () => {
       inpostGeowidgetToken: 'public-map-token',
       shippingRates: [{ id: 'locker', label: 'Parcel locker', amountCents: 1499, freeFromCents: 9900, carrier: 'inpost', pickupPoint: 'inpost_locker', deliveryEstimateDays: { min: 1, max: 2 } }],
     } });
+  });
+
+  it.each([
+    ['member', 'checkout.example.test', true], ['owner', 'checkout.example.test', false], ['member', 'another.example.test', false],
+  ] as const)('only offers the Furgonetka map to buyers on its registered production host: %s %s', async (role, host, allowed) => {
+    const base = deps({ domains: [tenantDomainFixture({ id: 'checkout-origin', tenantId: acme.id, domain: 'checkout.example.test', kind: 'custom', verified: true })] });
+    const map = vi.fn(async () => ({ apiKey: 'example-map-key' }));
+    const app = scopedApp(role, { overrides: {
+      appBaseUrl: 'https://app.example.test', tenantDomains: base.tenantDomains,
+      tenantSecrets: { ...base.tenantSecrets, findByKey: async (tenantId, key) => ({ tenantId, key, id: key, ciphertext: 'fixture', authTag: 'tag', iv: 'iv', maskedPreview: 'masked', updatedAt: '2026-11-05T12:00:00Z' }) },
+      tenants: { ...base.tenants, findSettings: async (tenantId) => {
+        const settings = await base.tenants.findSettings(tenantId);
+        return settings === null ? null : { ...settings, shippingRates: [
+          { id: 'dpd', label: 'DPD pickup', carrier: 'furgonetka', pickupPoint: 'furgonetka_point', active: true, amountCents: 1379, vatRatePercent: 23,
+            furgonetka: { carrierCode: 'dpd', carrierLabel: 'DPD', pointType: 'parcel_machine', services: { production: { companyId: 41, serviceId: 42 } } } },
+        ] };
+      } },
+      furgonetkaCheckout: { company: async () => 41, service: async () => ok(undefined), lookup: async () => ({ kind: 'not_found' }), map },
+    } });
+    const response = await app.request(API_PATHS.publicPaymentConfig, { headers: { host, [TENANT_HEADER]: 'acme', cookie: 'session=fixture' } });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    const packet: unknown = await response.json();
+    expect(packet).toMatchObject({ ok: true, data: { shippingRates: [expect.objectContaining({ furgonetka: { carrierCode: 'dpd', carrierLabel: 'DPD', pointType: 'parcel_machine' } })] } });
+    expect(packet).not.toHaveProperty('data.shippingRates.0.furgonetka.services');
+    if (allowed) {
+      expect(map).toHaveBeenCalledExactlyOnceWith(acme.id, 'https://checkout.example.test');
+      expect(packet).toHaveProperty('data.furgonetkaMap.apiKey', 'example-map-key');
+    } else {
+      expect(map).not.toHaveBeenCalled();
+      expect(packet).not.toHaveProperty('data.furgonetkaMap');
+    }
   });
 
   it.each([
@@ -13896,6 +13955,39 @@ describe('saved list layout routes', () => {
     expect((await staff.app.request(path, { method: 'PUT', headers: { ...headers, 'content-type': 'text/plain' }, body: JSON.stringify({ layout }) })).status).toBe(400);
     expect(member.rows.size + staff.rows.size).toBe(0);
   });
+});
+
+
+it('redacts exceptions from Studio and machine Furgonetka order routes in exported spans', async () => {
+  const exporter = new InMemorySpanExporter();
+  const provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+  const marker = 'fixture-sender-phone';
+  const fail = async () => { throw new Error(`Failed query params: ${marker}`); };
+  const base = deps({ getAuthenticatedUser: fail });
+  const app = buildApp({ ...base, shopManagementKeys: { ...base.shopManagementKeys, findByHash: fail } });
+  provider.register();
+  try {
+    const cases = [
+      { route: API_ROUTES.furgonetkaQuote, headers: { cookie: 'session=fixture', origin: 'http://acme.localhost:48730' } },
+      { route: SHOP_ORDER_ROUTES.furgonetkaQuote, headers: { 'x-api-key': 'fixture-shop-api-key' } },
+    ];
+    for (const { route, headers } of cases) {
+      exporter.reset();
+      const requestHeaders = new Headers({ host: 'acme.localhost:48730', 'content-type': 'application/json' });
+      for (const [key, value] of Object.entries(headers)) if (value !== undefined) requestHeaders.set(key, value);
+      const response = await app.request(route.path.replace(':orderId', 'test-order'), { method: 'POST', headers: requestHeaders, body: '{}' });
+      expect(response.status).toBe(500);
+      await provider.forceFlush();
+      const errors = exporter.getFinishedSpans().flatMap((span) => span.events).filter((event) => event.name === 'exception');
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.attributes).toMatchObject({ 'exception.message': 'Furgonetka request failed' });
+      expect(JSON.stringify(errors)).not.toContain(marker);
+    }
+  } finally {
+    await provider.shutdown();
+    context.disable();
+    trace.disable();
+  }
 });
 
 describe('buyer-facing payment provider failures', () => {

@@ -95,6 +95,8 @@ export const envSchema = z
     // 32-byte AES-256-GCM key, base64. Generate: openssl rand -base64 32
     SECRETS_MASTER_KEY: z.string().min(1).default('dG9nZXRoZXItZGV2LXNlY3JldHMtbWFzdGVyLWtleSE='),
     PAYMENT_PROVIDER: z.enum(['stripe', 'fake']).default('fake'),
+    FURGONETKA_HTTP: z.enum(['enabled', 'disabled']).default('disabled'),
+
     KSEF_ENVIRONMENT: z.enum(['test', 'production']).default('test'),
     KSEF_TEST_BASE_URL: z.string().url().default('https://api-test.ksef.mf.gov.pl/v2'),
     KSEF_PRODUCTION_BASE_URL: z.string().url().default('https://api.ksef.mf.gov.pl/v2'),

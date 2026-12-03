@@ -87,6 +87,8 @@ import {
   type ChangeProposalImageReleaseDeps,
   type ProposedImageCheckDeps,
 } from './change-proposal-images.js';
+import type { FurgonetkaServiceCheck } from '../furgonetka-ports.js';
+import { preflightFurgonetkaProposals } from './furgonetka-rate-activation.js';
 import { CHANGE_PROPOSAL_OPERATIONS, type ChangeProposalRunDeps } from './change-proposal-operations.js';
 
 export interface ChangeProposalSubmitDeps extends ChangeProposalRunDeps, ChangeProposalNotifyDeps, ProposedImageCheckDeps, ProposedFileCheckDeps {
@@ -119,6 +121,7 @@ export interface ChangeProposalDecisionDeps extends ChangeProposalOwnerViewDeps,
 export interface ChangeProposalApprovalDeps
   extends ChangeProposalRunDeps, ChangeProposalOwnerViewDeps, ChangeProposalImageReleaseDeps, ChangeProposalImagePublishDeps,
   ChangeProposalFileApprovalDeps, ChangeProposalFileReleaseDeps {
+  furgonetkaCheckout?: FurgonetkaServiceCheck;
   changeProposalTransaction: ChangeProposalTransaction;
   keyDownloadFiles: Pick<KeyDownloadFileRepository, 'listProposed' | 'findStaged' | 'release' | 'finishDeletion'>;
   quarantinedImages: Pick<QuarantinedImageRepository, 'release' | 'finishRelease' | 'markReleaseAttempted' | 'recordPublications'>;
@@ -415,6 +418,9 @@ export const approveChangeProposal = async (
     return err(recorded.kind === 'busy' ? changeProposalsBusy() : settledConflict(proposal, now));
   }
   const preparedProposals = changeProposalApplicable(proposal) ? [proposal] : [];
+  const bindings = await preflightFurgonetkaProposals(tenantId, preparedProposals, deps.furgonetkaCheckout);
+  if (!bindings.ok) return bindings;
+  const applyDeps = { ...deps, verifiedFurgonetkaBindings: bindings.value };
   const fileChecks = await checkApprovalFiles(tenantId, preparedProposals, deps);
   if (!fileChecks.ok) return fileChecks;
   const publication = await recordApprovalPublications(tenantId, preparedProposals, deps);
@@ -440,7 +446,7 @@ export const approveChangeProposal = async (
       ? { status: 'stale', note: changeProposalImageMissingNote(images.image), at: deps.clock.nowIso() }
       : files.kind === 'missing'
         ? { status: 'stale', note: changeProposalFileMissingNote(files.fileId), at: deps.clock.nowIso() }
-        : await applyLockedProposal(locked, ctx, scope, deps);
+        : await applyLockedProposal(locked, ctx, scope, applyDeps);
     if (outcome.status === 'aborted') return err(outcome.error);
     if (outcome.status === 'expired') {
       const recorded = await proposals.recordExpiry(tenantId, id, { id: deps.ids.nextId(), actorUserId: owner, apiKeyId: null, note: null, at: outcome.at });

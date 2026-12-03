@@ -679,6 +679,7 @@ export const createInpostShipment = async (
   if (acquired.kind === 'order_changed') {
     return err(appError('conflict', 'The order is no longer waiting to be packed, for example because a staff refund took it off the packing list; refresh the order'));
   }
+  if (acquired.kind === 'other_provider') return err(appError('fulfilment_conflict', 'This order already has an attempt with another carrier integration'));
   if (acquired.kind === 'shipment_already_attempted') return err(sendingMethodConflict(acquired.shipment));
   if (acquired.kind === 'in_progress') {
     return err(shipxStateError('fulfilment_conflict', 'Another request is creating the InPost shipment for this order; refresh the order in a moment', { state: 'lease_held' }));

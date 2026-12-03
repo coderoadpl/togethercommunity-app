@@ -1,3 +1,5 @@
+import { furgonetkaPl } from './furgonetka.pl.js';
+
 import { format, type Messages } from './messages.js';
 
 const plural = (count: number, one: string, few: string, many: string): string => {
@@ -1335,7 +1337,7 @@ export const pl: Messages = {
     removeRate: 'Usuń sposób dostawy',
     maxRates: 'Stripe przyjmuje maksymalnie pięć sposobów dostawy.',
     noRates: 'Brak sposobów dostawy.',
-    carriers: { inpost: 'InPost', other: 'Inny przewoźnik' },
+    carriers: { inpost: 'InPost', furgonetka: 'Furgonetka', other: 'Inny przewoźnik' },
     pickupPoints: { none: 'Dostawa pod adres', inpost_locker: 'Paczkomat InPost' },
     geowidgetToken: 'Token mapy paczkomatów InPost',
     geowidgetTokenHint: 'Publiczny token z portalu InPost Geowidget. Z tokenem strona zakupu pokazuje mapę paczkomatów; bez niego kupujący wpisuje kod paczkomatu. Właściciele i administratorzy zamiast mapy widzą na swojej stronie zakupu pole na kod paczkomatu.',
@@ -1379,6 +1381,25 @@ export const pl: Messages = {
     memberShipped: ({ date, carrier }) => `Wysłano ${date} · ${carrier}`,
     memberBeingPrepared: 'Przygotowujemy do wysyłki',
   },
+  furgonetka: furgonetkaPl,
+  furgonetkaOrder: {
+    invalid: 'Sprawdź wymiary paczki i nazwę firmy odbiorcy.',
+    name: 'Przesyłka Furgonetka', quote: 'Wyceń', buy: 'Kup przesyłkę', label: 'Pobierz etykietę', showCode: 'Pokaż kod nadania',
+    code: 'Kod nadania', labelPending: 'Etykieta nie jest jeszcze dostępna. Spróbuj ponownie za chwilę.', codePending: 'Kod nadania nie jest jeszcze dostępny.',
+    trackingStatus: 'Status przewoźnika', trackingStates: { waiting: 'Oczekuje na nadanie', ordered: 'Etykieta kupiona', 'collect-problem': 'Problem z odbiorem od nadawcy', collected: 'Odebrana od nadawcy', transit: 'W drodze', delivery: 'W doręczeniu', 'delivery-problem': 'Problem z doręczeniem', delivered: 'Doręczona', 'unexpected-situation': 'Zdarzenie wyjątkowe', canceled: 'Anulowana przez przewoźnika', returned: 'Zwrócona do nadawcy', 'ready-for-transport': 'Gotowa do transportu', 'waiting-for-receiver': 'Oczekuje na odbiór' },
+    refresh: 'Odśwież śledzenie', discard: 'Usuń lokalną próbę', markShipped: 'Oznacz jako wysłane', dispatchTitle: 'Oznaczyć zamówienie jako wysłane?',
+    dispatchLive: 'Kupujący otrzyma e-mail z numerem śledzenia.', dispatchTest: 'W trybie testowym nie wysyłamy e-maila do kupującego.',
+    tracking: 'Numer śledzenia', receiverCompany: 'Firma odbiorcy', workspaceDefault: 'Ustawienie domyślne',
+    quotePrice: 'Cena przewoźnika brutto', quoteExpired: 'Jeśli wycena wygaśnie, poproś o nową.',
+    carrierTerms: 'Przeczytaj regulaminy przewoźnika', ownerMustAccept: 'Właściciel przestrzeni musi przeczytać i zaakceptować aktualne regulaminy przed zakupem przesyłki.',
+    accept: 'Akceptuję wskazane regulaminy', accepted: 'Regulaminy zaakceptowane. Przed zakupem poproś o nową wycenę.', buyAfterTerms: 'Akceptacja regulaminów nie kupuje przesyłki.',
+    packageId: 'ID paczki w Furgonetce', reconcilePackage: 'Dopasuj istniejącą paczkę', invalidPackageId: 'Wpisz prawidłowe liczbowe ID paczki z Furgonetki.',
+    reconciliation_required: 'Furgonetka nie potwierdziła tej operacji. Odśwież próbę lub dopasuj istniejącą paczkę, zamiast zaczynać od nowa.',
+    charge_pending: 'Furgonetka nie potwierdziła jeszcze zakupu. Odśwież tę próbę. Nie pobierzemy opłaty ponownie.',
+    charge_failed: 'Furgonetka potwierdziła, że ta próba nie zakończyła się zakupem. Zamów nową wycenę i potwierdź ją, aby spróbować ponownie.',
+    bought: 'Przesyłka kupiona', staged: 'Szkic zapisany w Furgonetce',
+  },
+
   shipx: {
     settingsHeading: 'InPost ShipX',
     settingsIntro: 'Twórz przesyłki InPost i drukuj etykiety ze strony zamówienia. Opłacone zamówienia korzystają z połączenia produkcyjnego, a zamówienia testowe z sandboksa. ID organizacji i token API wygenerujesz w Managerze Paczek w zakładce Moje konto → API. Sandbox wymaga osobnego konta w sandboksowym Managerze Paczek.',

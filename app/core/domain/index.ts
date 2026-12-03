@@ -81,6 +81,7 @@ export * from './attribution.js';
 export * from './commerce.js';
 export * from './list-layout.js';
 export * from './shipping.js';
+export { storableText } from './storable-text.js';
 export * from './delivery-correction.js';
 export * from './fulfilment.js';
 export * from './order-change.js';

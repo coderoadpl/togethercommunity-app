@@ -1,3 +1,4 @@
+import { furgonetkaCliInput, furgonetkaCliOptions, furgonetkaCliSlot, furgonetkaConfigureOptions, furgonetkaServicesText, furgonetkaSettingsText, furgonetkaSlotText } from './furgonetka-settings.js';
 import { changeProposalApplicable, changeProposalListStatusSchema, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COURSES_READ_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
@@ -81,6 +82,7 @@ import {
 } from './config.js';
 import { registerReportCommands } from './report-commands.js';
 import { registerShopKeyCommands } from './shop-key-commands.js';
+import { furgonetkaBuyOptions, furgonetkaLabelLine, furgonetkaQuoteFlags, furgonetkaQuoteLine, furgonetkaQuoteOptions, furgonetkaRefreshFlags, furgonetkaRefreshOptions, furgonetkaShipFlag, furgonetkaShipmentLine, writeFurgonetkaLabel } from './furgonetka-orders.js';
 import { shipxCreateLine } from './shipx-output.js';
 import { shipxSendingMethodOptions, shipxSendingMethodsPatch, shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
 import { registerOrderChangeCommands } from './order-change-commands.js';
@@ -330,6 +332,7 @@ const shippingSelectionOptionsSchema = z.object({
   shippingRate: z.string().min(1).optional(),
   shippingPhone: z.string().min(1).optional(),
   pickupPoint: z.string().min(1).optional(),
+  pickupPointProvider: z.enum(['inpost', 'furgonetka']).optional(),
 });
 const simulatePurchaseOptionsSchema = shippingSelectionOptionsSchema.merge(personalizationSelectionOptionsSchema).extend({
   salesLink: z.string().min(1).optional(),
@@ -1060,7 +1063,8 @@ checkout
   .option('--email <email>')
   .option('--language <language>', 'checkout language (pl or en)')
   .option('--shipping-rate <id>', 'delivery option id for products that are shipped')
-  .option('--pickup-point <code>', 'parcel locker code for a locker delivery option')
+  .option('--pickup-point <code>', 'pickup point code for a point delivery option')
+  .option('--pickup-point-provider <provider>', 'inpost (default) or furgonetka')
   .option('--shipping-phone <phone>', 'delivery phone; required for every InPost rate')
   .option('--accept-terms', 'accept the workspace terms on behalf of the buyer')
   .option('--client-reference <reference>', 'your own reference for this checkout (1-200 printable ASCII characters), stored on the order')
@@ -1128,13 +1132,14 @@ const orderProductsLabel = (order: {
 const shippingSelection = (
   options: z.output<typeof shippingSelectionOptionsSchema>,
 ): Result<CheckoutShippingInput | null, AppError> => {
+  if (options.pickupPointProvider !== undefined && options.pickupPoint === undefined) return err(validation('Pass --pickup-point <code> with --pickup-point-provider'));
   if (options.shippingRate === undefined) {
     return options.pickupPoint === undefined && options.shippingPhone === undefined ? ok(null) : err(validation('Pass --shipping-rate <id> together with --pickup-point or --shipping-phone'));
   }
   return ok({
     rateId: options.shippingRate,
     ...(options.shippingPhone === undefined ? {} : { phone: options.shippingPhone }),
-    ...(options.pickupPoint === undefined ? {} : { pickupPoint: { provider: 'inpost' as const, code: options.pickupPoint } }),
+    ...(options.pickupPoint === undefined ? {} : { pickupPoint: { provider: options.pickupPointProvider ?? 'inpost', code: options.pickupPoint } }),
   });
 };
 
@@ -1239,6 +1244,20 @@ tenant.command('settings').description('Show tenant settings').action(
     );
   }),
 );
+
+tenant.command('furgonetka').description('Show the masked Furgonetka settings for both connections')
+  .action(withCtx(async (ctx) => emit(await ctx.api.furgonetkaSettings(), ctx.json, furgonetkaSettingsText)));
+
+tenant.command('furgonetka-services').description('List services available to the connection')
+  .requiredOption('--slot <slot>', 'sandbox or production')
+  .action(withInput(z.tuple([furgonetkaCliSlot]), async (ctx, [{ slot }]) =>
+    emit(await ctx.api.furgonetkaServices({ slot }), ctx.json, furgonetkaServicesText)));
+
+furgonetkaConfigureOptions(tenant.command('furgonetka-set').description('Set the Furgonetka app, sender defaults or a map key'))
+  .action(withInput(z.tuple([furgonetkaCliOptions]), async (ctx, [options]) => {
+    const input = await furgonetkaCliInput(options);
+    emit(input.ok ? await ctx.api.furgonetkaConfigure(input.value) : input, ctx.json, furgonetkaSlotText);
+  }));
 
 tenant.command('shipx').description('Show the InPost ShipX sender, shared sending methods and masked credentials').action(
   withCtx(async (ctx) => {
@@ -1987,7 +2006,7 @@ ordersCommand.command('issue <orderId> <productId>').description('Record collect
 ordersCommand
   .command('ship <orderId>')
   .description('Mark a paid, refunded or partially refunded order that is to pack as shipped and, except for a test-mode order, e-mail the buyer the tracking number')
-  .requiredOption('--carrier <carrier>', 'inpost or other')
+  .requiredOption('--carrier <carrier>', 'inpost, furgonetka or other')
   .requiredOption('--tracking <number>', 'parcel tracking number, 4-64 characters')
   .action(
     withInput(z.tuple([z.string().min(1), ordersShipOptionsSchema]), async (ctx, [orderId, options]) => {
@@ -2042,7 +2061,7 @@ ordersCommand.command('delivery <orderId>').description('Correct delivery detail
       },
       ...(options.phone === undefined ? {} : { phone: options.phone }),
       ...(options.recipientName === undefined ? {} : { recipientName: options.recipientName }),
-      ...(options.locker === undefined ? {} : { pickupPoint: { code: options.locker } }),
+      ...(options.locker === undefined ? {} : { pickupPoint: { ...(shipping.pickupPoint?.provider === 'furgonetka' ? { provider: 'furgonetka' as const } : {}), code: options.locker } }),
       ...(addressChanged ? { address: { line1: options.line1 ?? '', line2: options.line2 ?? shipping.address.line2, postalCode: options.postalCode ?? '', city: options.city ?? '' } } : {}),
     }), ctx.json, (data) => JSON.stringify(data, null, 2));
   }));
@@ -2092,6 +2111,30 @@ ordersShipx
       );
     }),
   );
+const furgonetkaOrders = ordersCommand.command('furgonetka').description('Furgonetka shipment quotes, purchases and labels');
+for (const [name, method] of [['show', 'furgonetkaShipment'], ['discard', 'furgonetkaDiscard']] as const) {
+  furgonetkaOrders.command(`${name} <orderId>`).action(withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [orderId]) => {
+    emit(await ctx.api[method]({ orderId }), ctx.json, furgonetkaShipmentLine);
+  }));
+}
+furgonetkaQuoteFlags(furgonetkaOrders.command('quote <orderId>').description('Quote a shipment using the workspace sender and parcel defaults'))
+  .action(withInput(z.tuple([z.string().min(1), furgonetkaQuoteOptions]), async (ctx, [orderId, options]) => {
+    emit(await ctx.api.furgonetkaQuote({ orderId, ...options }), ctx.json, furgonetkaQuoteLine);
+  }));
+furgonetkaShipFlag(furgonetkaQuoteFlags(furgonetkaOrders.command('buy <orderId>').alias('create').description('Buy a shipment at the explicitly confirmed price')))
+  .requiredOption('--confirmation <handle>', 'confirmation from the quote command')
+  .action(withInput(z.tuple([z.string().min(1), furgonetkaBuyOptions]), async (ctx, [orderId, options]) => {
+    emit(await ctx.api.furgonetkaBuy({ orderId, ...options }), ctx.json, furgonetkaShipmentLine);
+  }));
+furgonetkaRefreshFlags(furgonetkaOrders.command('refresh <orderId>').description('Reconcile the existing attempt without charging again'))
+  .action(withInput(z.tuple([z.string().min(1), furgonetkaRefreshOptions]), async (ctx, [orderId, options]) => {
+    emit(await ctx.api.furgonetkaRefresh({ orderId, ...options }), ctx.json, furgonetkaShipmentLine);
+  }));
+furgonetkaOrders.command('label <orderId>').description('Download the purchased PDF A6 or ZPL label')
+  .requiredOption('--out <file>', 'write the label to a new file')
+  .action(withInput(z.tuple([z.string().min(1), ordersShipxLabelOptionsSchema]), async (ctx, [orderId, { out }]) => {
+    emit(await writeFurgonetkaLabel(await ctx.api.furgonetkaLabel({ orderId }), out), ctx.json, furgonetkaLabelLine);
+  }));
 ordersCommand
   .command('packing-list')
   .description('Export the orders to pack as a CSV packing list')
@@ -3699,7 +3742,8 @@ program
   .requiredOption('--product <id>')
   .option('--price-id <id>', 'buy a specific price; a recurring price starts a simulated subscription')
   .option('--shipping-rate <id>', 'delivery option id for products that are shipped')
-  .option('--pickup-point <code>', 'parcel locker code for a locker delivery option')
+  .option('--pickup-point <code>', 'pickup point code for a point delivery option')
+  .option('--pickup-point-provider <provider>', 'inpost (default) or furgonetka')
   .option('--shipping-phone <phone>', 'delivery phone; required for every InPost rate')
   .option('--accept-terms', 'accept the workspace terms on behalf of the buyer')
   .option('--personalization <productId:text>', 'the personalisation text the buyer asks for on a product; repeat for each product', (value: string, previous: string[]) => [...previous, value], [])

@@ -1,3 +1,6 @@
+import type { furgonetkaEn } from './furgonetka.en.js';
+import type { FurgonetkaTrackingObservation } from '#core/domain/furgonetka-fulfilment.js';
+
 import type {
   ChangeProposalDisplayStatus,
   ChangeProposalEventKind,
@@ -1111,7 +1114,7 @@ export interface Messages {
     removeRate: string;
     maxRates: string;
     noRates: string;
-    carriers: { inpost: string; other: string };
+    carriers: { inpost: string; furgonetka: string; other: string };
     pickupPoints: { none: string; inpost_locker: string };
     geowidgetToken: string;
     geowidgetTokenHint: string;
@@ -1155,6 +1158,12 @@ export interface Messages {
     memberShipped: (params: { date: string; carrier: string }) => string;
     memberBeingPrepared: string;
   };
+  furgonetka: typeof furgonetkaEn;
+  furgonetkaOrder: Record<'invalid' | 'name' | 'quote' | 'buy' | 'label' | 'showCode' | 'code' | 'labelPending' | 'codePending'
+    | 'refresh' | 'discard' | 'markShipped' | 'dispatchTitle' | 'dispatchLive' | 'dispatchTest' | 'tracking' | 'receiverCompany'
+    | 'workspaceDefault' | 'quotePrice' | 'quoteExpired' | 'carrierTerms' | 'ownerMustAccept' | 'accept' | 'accepted'
+    | 'buyAfterTerms' | 'packageId' | 'reconcilePackage' | 'invalidPackageId' | 'reconciliation_required' | 'charge_pending' | 'charge_failed' | 'bought' | 'staged' | 'trackingStatus', string> & { trackingStates: Record<FurgonetkaTrackingObservation['trackingState'], string> };
+
   shipx: {
     settingsHeading: string;
     settingsIntro: string;

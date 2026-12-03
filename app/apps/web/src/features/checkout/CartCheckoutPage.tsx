@@ -244,6 +244,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const { language } = useLanguage();
   const [lines, setLines] = useState(initialLines);
   const paymentConfig = useQuery(actions.publicPaymentConfig);
+  const mapIdentity = useQuery({ ...actions.me, enabled: paymentConfig.data?.furgonetkaMap !== undefined });
   const testSession = useMutation({
     ...actions.stripeTestSession,
     onSuccess: () => { void paymentConfig.refetch(); },
@@ -525,6 +526,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
               staffSession: paymentConfig.data.canTest,
               testMode: testEnabled,
             })}
+            furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && !mapIdentity.isPending
+              && mapIdentity.data?.impersonation == null && mapIdentity.data?.tenant?.staffRole == null ? paymentConfig.data.furgonetkaMap : undefined}
             disabled={pending}
           />
         ) : null}

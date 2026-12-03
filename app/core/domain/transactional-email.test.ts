@@ -6,6 +6,7 @@ import { marketingConsentConfirmation } from './marketing-email.js';
 import { ORDER_REFUND_ALERTS } from './order-refund-job.js';
 import type { StaffRefundReason } from './order-staff-refund.js';
 import {
+  expectedExternalRefundStockReviewSubjectPl,
   expectedPurchaseConfirmationPl,
   expectedPurchaseDeliveryPl,
   expectedPurchasePersonalizationPl,
@@ -21,6 +22,7 @@ import {
   emailBrandingFrom,
   emailContactUrl,
   emailTransportTest,
+  externalRefundStockReviewEmail,
   lessonQuestion,
   magicLink,
   memberErasureRequestEmail,
@@ -1004,6 +1006,15 @@ describe('staff refund alert email', () => {
     expect(text).toContain(guidance);
     expect(text).not.toContain(refundAgain);
     expect(staffRefundAlertEmail(language, { ...input, alert: 'failed_after_submission', reason: 'failed_after_submission', diagnostic: '' }).text).toContain(refundAgain);
+  });
+
+  it.each([
+    ['en', 'Review stock after a refund made outside Together'],
+    ['pl', expectedExternalRefundStockReviewSubjectPl],
+  ] as const)('names the external refund without assuming the Stripe Dashboard in %s', (language, subject) => {
+    expect(externalRefundStockReviewEmail(language, {
+      tenantName: 'Shop', orderId: 'order-1', orderUrl: 'https://acme.example.com/panel/sales/order-1', reason: 'shipment_exists',
+    }).subject).toBe(`[Shop] ${subject}: order-1`);
   });
 
   it('gives every alert its own staff refund subject in both languages', () => {

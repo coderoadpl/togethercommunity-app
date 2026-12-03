@@ -38,6 +38,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
+import { safeLogMessage } from '../log-safety.js';
 import { renderPostContent } from '../post-content.js';
 import type {
   AvatarSourceReader,
@@ -94,6 +95,7 @@ export interface DirectMessagesDeps {
   ids: IdGenerator;
   clock: Clock;
   avatarSources: AvatarSourceReader;
+  logger: { error(message: string): void };
 }
 
 const secondsBefore = (iso: string, seconds: number): string =>
@@ -398,7 +400,7 @@ const notifyDmRecipient = async (
   },
   deps: DirectMessagesDeps,
   tenant: { tenantName: string; tenantSlug: string | null },
-): Promise<Result<void, AppError>> => {
+): Promise<void> => {
   deps.realtimeBus.publish({
     kind: 'dm',
     tenantId,
@@ -411,7 +413,7 @@ const notifyDmRecipient = async (
     input.recipient.userId,
     input.conversationId,
   );
-  if (alreadyPending) return ok(undefined);
+  if (alreadyPending) return;
   const notification: Notification = {
     id: deps.ids.nextId(),
     tenantId,
@@ -451,9 +453,12 @@ const notifyDmRecipient = async (
       contextUrl: conversationUrl,
       language,
     });
-    if (!delivered.ok) return delivered;
+    if (!delivered.ok) {
+      deps.logger.error(
+        `[dm-notification] tenant=${tenantId} error=${delivered.error.code}:${safeLogMessage(delivered.error.message)}`,
+      );
+    }
   }
-  return ok(undefined);
 };
 
 export const sendDmMessage = async (
@@ -514,7 +519,7 @@ export const sendDmMessage = async (
     lastReadAt: created.createdAt,
   });
   const sender = await resolveParticipant(actor.value.tenantId, actor.value.userId, deps);
-  const notified = await notifyDmRecipient(
+  await notifyDmRecipient(
     actor.value.tenantId,
     {
       conversationId: created.conversationId,
@@ -526,7 +531,6 @@ export const sendDmMessage = async (
     deps,
     { tenantName: ctx.identity.tenantName ?? 'Together', tenantSlug: ctx.identity.tenantSlug },
   );
-  if (!notified.ok) return notified;
   return ok(toPublicDmMessage(
     created,
     actor.value.userId,

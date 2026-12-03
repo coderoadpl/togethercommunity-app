@@ -1171,18 +1171,16 @@ connection and a test-mode order:
 
 ## Furgonetka
 
-**Enablement:** the deployment switch `FURGONETKA_HTTP=enabled` turns on the
-real Furgonetka adapter for the workspace connection, the service catalogue,
-checkout point verification and the buyer map, shipment pricing and purchase,
-labels, and tracking. With the switch unset or `disabled` the integration is
-absent. With `PAYMENT_PROVIDER=fake` every Furgonetka request uses local fakes
-even if the switch is set; they never contact Furgonetka. The checkout form
-documents allow the map sources described in
-[Content security policy for the parcel locker map](#content-security-policy-for-the-parcel-locker-map)
-and in the Furgonetka points map decision in `CLAUDE.md`. The first real
-shipment runs through the checklist in "First sandbox run and release acceptance" below; until it has
-passed, keep an InPost ShipX or manual delivery option available for live
-orders.
+**Enablement:** `FURGONETKA_HTTP=enabled` wires the real adapter for workspace
+settings and connection, the service catalogue, verification of typed pickup
+codes, shipment pricing and purchase, labels, and tracking. With
+`PAYMENT_PROVIDER=stripe`, leaving the switch unset or setting it to `disabled`
+leaves the Furgonetka integration absent. `PAYMENT_PROVIDER=fake` uses local
+Furgonetka fakes regardless of the switch. Neither mode enables the buyer map
+or changes the [checkout document policy](#content-security-policy-for-the-parcel-locker-map).
+For the first real shipment, follow the checklist in "First sandbox run and
+release acceptance" below. Until it passes, keep an InPost ShipX or manual
+delivery option available for live orders.
 
 ### Connect the workspace
 
@@ -1725,22 +1723,22 @@ any `connect-src` change for them needs a separate owner decision.
 
 ### Furgonetka points map
 
-Following the owner decision of 2026-11-28 (with the `blob:` sources decided on
-2026-11-29), the same three checkout form documents also allow the Furgonetka
-map: `https://furgonetka.pl` and `blob:` in `script-src`,
-`https://fonts.googleapis.com` in `style-src`, `https://fonts.gstatic.com` in
-`font-src`, and `worker-src 'self' blob:`. The map bundle at
-`https://furgonetka.pl/js/dist/map/map.js` starts its runtime from a `blob:`
-script and renders tiles in `blob:` workers, so the HTTPS origin alone does not
-run it. Server-rendered `/offer/*` form documents, whose `connect-src` is
-`'self' https://*.sentry.io`, add `https://api.furgonetka.pl` and
-`https://c.furgonetka.pl`; documents whose `connect-src` already allows
-`https:` keep it unchanged. The page injects the script under the same
-conditions as the InPost map (live-slot map key configured, a Furgonetka
-pickup-point option chosen and the picker opened, live mode, no staff session
-or impersonation), keeps the typed point code available, and applies the same
-full-navigation exit. Success, sign-in, member and Studio documents never list
-these sources.
+Buyers type the pickup-point code. Workspace settings can store a map client,
+but the checkout API does not serve its key, checkout does not load the
+widget, and neither the server nor Vercel gives it additional CSP sources.
+
+The map proposal is separate from the provider switch. The bundle evidence
+for `https://furgonetka.pl/js/dist/map/map.js` shows a runtime started from a
+`blob:` script and tiles rendered by `blob:` workers. An HTTPS script origin
+alone is not enough. The proposed checkout-only policy would also allow
+`https://fonts.googleapis.com` for styles, `https://fonts.gstatic.com` for
+fonts, and `https://api.furgonetka.pl` and `https://c.furgonetka.pl` for
+connections on server-rendered `/offer/*` forms. Allowing `blob:` would let
+scripts already running on those documents execute generated code. The
+proposed load conditions are a configured live key, a buyer opening the
+Furgonetka picker in a live checkout, no workspace staff or impersonation
+session, and a full document navigation on exit. This is not the shipped
+policy.
 
 ## CLI
 
@@ -2381,10 +2379,13 @@ to refund the payment in the Stripe Dashboard.
   quantities. If a commitment cannot be matched, the order stays on the
   packing list and no stock is returned. If refund success is unconfirmed, the
   order is taken off the list but no stock is returned. Both outcomes send
-  staff a review email. When a label was bought or a shipment already exists,
-  the order stays on the list, no stock is returned, and the email tells staff
-  not to pack before reviewing the order. Later events do not restock an order
-  already taken off the list.
+  staff a review email. A Furgonetka claim that has been released or reached
+  its lease expiration can be discarded in the same transaction, with an
+  audit event, only if there is no evidence of an attempted shipment. When
+  a label was bought, there is an active claim, or a shipment was attempted
+  or already exists, the order stays on the list, no stock is returned, and
+  the email tells staff not to pack before reviewing the order. Later events
+  do not restock an order already taken off the list.
   A refund that later fails does not restore the order's payment status or add
   it back to the list. Studio does not show **Ship anyway** for an external
   refund alone; after checking Stripe, staff can use `order ship-anyway` or

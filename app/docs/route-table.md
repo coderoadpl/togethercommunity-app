@@ -337,7 +337,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/integrations/furgonetka/configure` | authenticated | mutating | furgonetka configure |
 | `GET /api/integrations/furgonetka/services` | authenticated | read | furgonetka services |
 | `POST /api/integrations/furgonetka/oauth/start` | authenticated | mutating | furgonetka oauth start |
-| `GET /api/integrations/furgonetka/oauth/callback` | authenticated | read | furgonetka oauth callback |
+| `GET /api/integrations/furgonetka/oauth/callback` | authenticated | mutating | furgonetka oauth callback |
 | `POST /api/integrations/furgonetka/disconnect` | authenticated | mutating | furgonetka disconnect |
 | `POST /api/integrations/furgonetka/map-client` | authenticated | mutating | furgonetka map client |
 | `GET /api/integrations/furgonetka/webhook` | authenticated | read | furgonetka webhook |

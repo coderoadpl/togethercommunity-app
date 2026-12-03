@@ -43,6 +43,28 @@ const event = async (tx: Db, row: typeof rows.$inferSelect, type: EventType, aud
   });
 };
 
+export const discardUnattemptedFurgonetkaShipment = async (
+  tx: Db,
+  tenantId: string,
+  orderId: string,
+  audit: Pick<FurgonetkaClaim, 'actorUserId' | 'now'>,
+  details?: typeof orderShipmentEvents.$inferInsert.details,
+): Promise<'discarded' | 'lease_held' | 'not_discardable'> => {
+  const placeholder = and(byProvider(tenantId, orderId), beforeStage, eq(rows.status, 'creating'),
+    isNull(rows.furgonetkaConsent), isNull(rows.boughtAt), isNull(rows.labelFetchedAt),
+    isNull(rows.trackingNumber), isNull(rows.trackingObservedAt), isNull(rows.trackingRefreshDueAt),
+    or(and(isNull(rows.operationToken), isNull(rows.operationStartedAt)),
+      and(isNotNull(rows.operationToken), isNotNull(rows.operationStartedAt))));
+  const available = leaseFree(audit.now);
+  const [candidate] = await tx.select({ leaseFree: sql<boolean>`${available}` }).from(rows).where(placeholder).for('update');
+  if (candidate === undefined) return 'not_discardable';
+  if (!candidate.leaseFree) return 'lease_held';
+  const [removed] = await tx.delete(rows).where(and(placeholder, available)).returning();
+  if (removed === undefined) return 'not_discardable';
+  await event(tx, removed, 'attempt_discarded', audit, null, details);
+  return 'discarded';
+};
+
 export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRepository => {
   const step = (tenantId: string, claim: FurgonetkaClaim, expected: SQL | undefined, patch: PgUpdateSetSource<typeof rows>, type: EventType, details?: typeof orderShipmentEvents.$inferInsert.details) => db.transaction(async (tx) => {
     if (type === 'attempt_marked' || type === 'charge_intended') {
@@ -121,10 +143,7 @@ export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRe
     discard: (tenantId, orderId, audit) => db.transaction(async (tx) => {
       const [order] = await tx.select({ id: orders.id }).from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId))).for('update');
       if (order === undefined) return false;
-      const [removed] = await tx.delete(rows).where(and(byProvider(tenantId, orderId), beforeStage, leaseFree(audit.now))).returning();
-      if (removed === undefined) return false;
-      await event(tx, removed, 'attempt_discarded', audit, null);
-      return true;
+      return await discardUnattemptedFurgonetkaShipment(tx, tenantId, orderId, audit) === 'discarded';
     }),
   };
 };

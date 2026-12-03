@@ -132,11 +132,9 @@ describe('Vercel platform entry boundary', () => {
     const geowidget = 'https://geowidget.inpost.pl';
     const baseline = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https:; font-src 'self' data:; img-src 'self' data: https:; frame-src https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
     const extended = baseline.replace("script-src 'self'", "script-src 'self' https://www.googletagmanager.com/gtag/ https://connect.facebook.net");
-    const furgonetkaMap = 'https://furgonetka.pl';
-    const checkoutForm = `${baseline
-      .replace("script-src 'self'", `script-src 'self' ${geowidget} ${furgonetkaMap} blob:`)
-      .replace("style-src 'self' 'unsafe-inline'", `style-src 'self' 'unsafe-inline' ${geowidget} https://fonts.googleapis.com`)
-      .replace("font-src 'self' data:", "font-src 'self' data: https://fonts.gstatic.com")}; worker-src 'self' blob:`;
+    const checkoutForm = baseline
+      .replace("script-src 'self'", `script-src 'self' ${geowidget}`)
+      .replace("style-src 'self' 'unsafe-inline'", `style-src 'self' 'unsafe-inline' ${geowidget}`);
     const securityHeaders = (policy: string) => [
       { key: 'Content-Security-Policy', value: policy },
       { key: 'X-Content-Type-Options', value: 'nosniff' },
@@ -213,17 +211,6 @@ describe('Vercel platform entry boundary', () => {
       }
     });
 
-    it('lists the Furgonetka map origin and blob sources only in the checkout form entries', () => {
-      const withFurgonetka = vercel.headers.filter(({ headers }) => headers.some(({ key, value }) =>
-        key === 'Content-Security-Policy' && /https:\/\/furgonetka\.pl|(?:script|worker)-src[^;]*blob:/u.test(value)));
-      expect(withFurgonetka.map(({ source, has }) => ({ source, has }))).toEqual([
-        { source: '/checkout/(.*)', has: undefined },
-        { source: '/offer/(.*)', has: [{ type: 'query', key: 'checkout', value: 'together' }] },
-        { source: '/offer/(.*)', has: [{ type: 'query', key: 'status', value: 'cancelled' }] },
-      ]);
-      for (const entry of withFurgonetka) expect(entry.missing, entry.source).toEqual(notSuccess);
-    });
-
     it('keeps every directive except the map sources of the checkout form policy equal to the baseline', () => {
       const directives = (policy: string) => new Map(policy.split('; ').map((directive) => {
         const [name = '', ...sources] = directive.split(' ');
@@ -232,10 +219,9 @@ describe('Vercel platform entry boundary', () => {
       const form = directives(checkoutForm);
       const base = directives(baseline);
       expect(form.get('connect-src')).toBe("'self' https:");
-      expect(form.get('worker-src')).toBe("'self' blob:");
-      expect([...form.keys()]).toEqual([...base.keys(), 'worker-src']);
+      expect([...form.keys()]).toEqual([...base.keys()]);
       for (const [name, sources] of base) {
-        if (!['script-src', 'style-src', 'font-src'].includes(name)) expect(form.get(name), name).toBe(sources);
+        if (!['script-src', 'style-src'].includes(name)) expect(form.get(name), name).toBe(sources);
       }
     });
 
@@ -249,8 +235,6 @@ describe('Vercel platform entry boundary', () => {
       for (const path of [...successDocuments, ...signedInOrSignInDocuments, '/offer/workbook']) {
         for (const policy of matchingPolicies(path, matchQuery)) {
           expect(policy, path).not.toContain(geowidget);
-          expect(policy, path).not.toContain(furgonetkaMap);
-          expect(policy, path).not.toMatch(/blob:/u);
         }
       }
     });

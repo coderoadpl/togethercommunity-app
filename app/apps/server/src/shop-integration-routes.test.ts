@@ -171,9 +171,12 @@ describe('Furgonetka order routes in each provider mode', () => {
     expect(fakeRead.status).toBe(404);
     expect(await errorOf(fakeRead)).toMatchObject({ code: 'not_found' });
 
-    const realApp = buildApp(createDeps(envSchema.parse({
+    const realDeps = createDeps(envSchema.parse({
       ...testEnv, DATABASE_URL: database.url, PAYMENT_PROVIDER: 'stripe', FURGONETKA_HTTP: 'enabled',
-    }), { db: database.db, clock: { nowIso: () => now } }));
+    }), { db: database.db, clock: { nowIso: () => now } });
+    expect(realDeps.furgonetkaCheckout?.lookup).toBeTypeOf('function');
+    expect(realDeps.furgonetkaCheckout?.map).toBeUndefined();
+    const realApp = buildApp(realDeps);
     const routes = [SHOP_ORDER_ROUTES.furgonetkaShipment, SHOP_ORDER_ROUTES.furgonetkaQuote, SHOP_ORDER_ROUTES.furgonetkaBuy,
       SHOP_ORDER_ROUTES.furgonetkaRefresh, SHOP_ORDER_ROUTES.furgonetkaDiscard, SHOP_ORDER_ROUTES.furgonetkaLabel];
     for (const { method, path } of routes) {

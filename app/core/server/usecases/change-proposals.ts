@@ -1,17 +1,25 @@
 import {
+  CHANGE_PROPOSAL_LIST_MAX_BYTES,
   changeProposalFileMissingNote,
   changeProposalFileUnavailable,
   changeProposalImageMissingNote,
   changeProposalApplicable,
   changeProposalCapExceeded,
+  changeProposalCourseReachConflict,
+  changeProposalCouponGroupRefusal,
+  changeProposalCourseReachConflictError,
   changeProposalExpired,
+  changeProposalStoredBytes,
   changeProposalExpiresAt,
   changeProposalIdInputSchema,
+  changeProposalNeedsGroup,
   changeProposalListInputSchema,
   changeProposalsBusy,
+  checkUngroupedChangeProposalReferences,
   err,
   forbidden,
   groupedChangeProposalDecisionRefused,
+  MODULE_CREATE_NEEDS_GROUP,
   notFound,
   ok,
   rejectChangeProposalInputSchema,
@@ -19,6 +27,7 @@ import {
   toChangeProposalKeyReceipt,
   toChangeProposalOwnerDetail,
   toChangeProposalOwnerView,
+  validation,
   type AppError,
   type ChangeProposal,
   type ChangeProposalEffect,
@@ -30,6 +39,7 @@ import {
   type ChangeProposalOwnerPage,
   type ChangeProposalOwnerView,
   type ChangeProposalSummary,
+  type LessonHtmlTextEntry,
   type RejectChangeProposalInput,
   type Result,
   type SubmitChangeProposalInput,
@@ -50,11 +60,13 @@ import { notifyOwnersOfProposal, type ChangeProposalNotifyDeps } from '../change
 import { changeProposalOwnerFacts, type ChangeProposalOwnerViewDeps } from '../change-proposal-owner-facts.js';
 import type { Ctx } from '../context.js';
 import type { KeyDownloadFileRepository } from '../key-download-ports.js';
+import { proposalLessonHtmlTexts } from '../lesson-html-text.js';
 import type {
   ChangeProposalDecision,
   ChangeProposalEventDraft,
   ChangeProposalEventRepository,
   ChangeProposalListQuery,
+  ChangeProposalPage,
   ChangeProposalRepository,
   ChangeProposalTransaction,
   ChangeProposalTransition,
@@ -173,13 +185,18 @@ export const submitChangeProposal = async (
   const key = authorizeProposalFamily(ctx, parsedRequest.data.operation);
   if (!key.ok) return key;
   const { tenantId, keyId } = key.value;
+  if (changeProposalNeedsGroup(parsedRequest.data.operation)) return err(validation(MODULE_CREATE_NEEDS_GROUP));
 
   const prepared = operation.prepare(parsedRequest.data.input);
   if (!prepared.ok) return prepared;
   const { input, target } = prepared.value;
+  const ungrouped = checkUngroupedChangeProposalReferences(input);
+  if (!ungrouped.ok) return ungrouped;
+  const tooLate = prepared.value.submissionRefusal(deps.clock.nowIso());
+  if (tooLate !== null) return err(tooLate);
   const proposingKeyRow = keyNamed(await deps.shopManagementKeys.listByTenant(tenantId), keyId);
   if (proposingKeyRow === null) return err(forbidden('This shop management key can no longer propose changes'));
-  const reachedCap = await deps.changeProposals.countCapReached(tenantId, keyId, deps.clock.nowIso());
+  const reachedCap = await deps.changeProposals.countCapReached(tenantId, keyId, deps.clock.nowIso(), parsedRequest.data.operation);
   if (reachedCap !== null) return err(changeProposalCapExceeded(reachedCap));
   const ownerEquivalent: Ctx = { identity: ctx.identity };
 
@@ -192,6 +209,8 @@ export const submitChangeProposal = async (
     return effect.ok ? ok({ effect: effect.value }) : effect;
   }), files.value, checkFiles);
   if (!dryRun.ok) return dryRun;
+  const reach = changeProposalCourseReachConflict([], { operation: parsedRequest.data.operation, input, effect: dryRun.value.effect, target });
+  if (reach !== null) return err(changeProposalCourseReachConflictError(reach));
   const images = await checkProposedImages(tenantId, keyId, parsedRequest.data.operation, dryRun.value.effect, operation.invalidInputMessage, deps);
   if (!images.ok) return images;
 
@@ -225,6 +244,7 @@ export const submitChangeProposal = async (
   if (created.kind === 'image_missing') return err(changeProposalImageGone(operation.invalidInputMessage));
   if (created.kind === 'file_unavailable') return err(changeProposalFileUnavailable(operation.invalidInputMessage));
   if (created.kind === 'busy') return err(changeProposalsBusy());
+  if (created.kind === 'coupon_in_group') return err(changeProposalCouponGroupRefusal());
   await notifyOwnersOfProposal(deps, { tenantId, keyId, keyName: proposingKeyRow.name, group: null, notice: 'raise' });
   return ok(toChangeProposalKeyReceipt(created.proposal, now));
 };
@@ -298,6 +318,25 @@ export const withdrawOwnChangeProposal = async (
   return err(refusedDecision(current, decision.at));
 };
 
+const UTF8 = new TextEncoder();
+
+const listedBytes = (proposal: ChangeProposal, texts: LessonHtmlTextEntry[] | null): number =>
+  changeProposalStoredBytes(proposal) + (texts === null ? 0 : UTF8.encode(JSON.stringify(texts)).length);
+
+const withinListBudget = (page: ChangeProposalPage): { page: ChangeProposalPage; texts: Map<string, LessonHtmlTextEntry[] | null> } => {
+  const kept: ChangeProposal[] = [];
+  const texts = new Map<string, LessonHtmlTextEntry[] | null>();
+  let total = 0;
+  for (const proposal of page.proposals) {
+    const listed = proposalLessonHtmlTexts(proposal);
+    kept.push(proposal);
+    texts.set(proposal.id, listed);
+    total += listedBytes(proposal, listed);
+    if (total > CHANGE_PROPOSAL_LIST_MAX_BYTES) break;
+  }
+  return { page: kept.length === page.proposals.length ? page : { proposals: kept, nextCursor: kept.at(-1)?.id ?? null }, texts };
+};
+
 export const listChangeProposals = async (
   ctx: Ctx,
   input: ChangeProposalListInput,
@@ -308,8 +347,8 @@ export const listChangeProposals = async (
   const now = deps.clock.nowIso();
   const query = changeProposalListQuery(input, now);
   if (!query.ok) return query;
-  const page = await deps.changeProposals.list(tenant.value, query.value);
-  const { factsOf } = await changeProposalOwnerFacts(tenant.value, page.proposals, deps, now);
+  const { page, texts } = withinListBudget(await deps.changeProposals.list(tenant.value, query.value));
+  const { factsOf } = await changeProposalOwnerFacts(tenant.value, page.proposals, deps, now, [], (proposal) => texts.get(proposal.id) ?? null);
   const proposals: ChangeProposalOwnerView[] = page.proposals.map((proposal) => toChangeProposalOwnerView(proposal, factsOf(proposal), now));
   return ok({ proposals, nextCursor: page.nextCursor, hasMore: page.nextCursor !== null });
 };

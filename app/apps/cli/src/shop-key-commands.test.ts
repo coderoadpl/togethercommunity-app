@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -131,6 +132,12 @@ const courseCatalogData = (pathname: string): unknown => {
   return { lesson: catalogLesson };
 };
 
+const catalogCoupon = {
+  id: 'coupon-1', code: 'SPRING\u001b[31m', kind: 'amount', value: 2500, currency: 'PLN', scope: { kind: 'products', productIds: ['product-1'] },
+  appliesTo: 'both', recurringDuration: 'forever', startsAt: '2030-01-01T09:30:00.000Z', endsAt: null, maxRedemptions: 100, maxRedemptionsPerMember: null,
+  status: 'active', createdAt: '2026-11-15T10:00:00.000Z',
+};
+
 interface Call { method: string; path: string; search: string; headers: Headers; body: unknown }
 
 let calls: Call[];
@@ -166,6 +173,9 @@ const fetchImpl: typeof fetch = async (input, init) => {
     return Response.json({ ok: true, data: integrationData(url.pathname, method, init?.body) });
   }
   if (/^\/api\/m2m\/shop\/(?:courses|modules|lessons)(?:\/|$)/u.test(url.pathname)) return Response.json({ ok: true, data: courseCatalogData(url.pathname) });
+  if (url.pathname.startsWith('/api/m2m/shop/coupons')) {
+    return Response.json({ ok: true, data: url.pathname === '/api/m2m/shop/coupons' ? { coupons: [catalogCoupon], nextCursor: 'next-coupons' } : { coupon: catalogCoupon } });
+  }
   if (url.pathname === '/api/m2m/shop/settings') {
     return new Response(JSON.stringify({ ok: true, data: { settings: shopSettings } }), { headers: { 'content-type': 'application/json' } });
   }
@@ -1042,6 +1052,17 @@ describe('shop key CLI with a propose-mode key', () => {
     ].join('\n'));
   });
 
+  it('prints the decision note with its line break and escape character as visible labels, and keeps it in JSON', async () => {
+    const decided = { ...receipt, status: 'rejected', decisionNote: 'Too low\n\u001b[2Jsee you' };
+    h.fetchImpl = async () => Response.json({ ok: true, data: { proposal: decided } });
+    await runPlain('shop', 'proposals', 'show', 'proposal-1');
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('\ndecision note: Too low[U+000A][U+001B][2Jsee you'));
+
+    logSpy.mockClear();
+    await run('shop', 'proposals', 'show', 'proposal-1');
+    expect(soleJson()).toEqual({ ok: true, data: { proposal: decided } });
+  });
+
   it('refuses an unknown proposal status before any request', async () => {
     await run('shop', 'proposals', 'list', '--status', 'approved');
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
@@ -1143,6 +1164,8 @@ describe('shop key CLI with a proposal group', () => {
     [['shop', 'stock', 'threshold', 'product-1', '--value', '2']],
     [['shop', 'sales-links', 'delete', 'link-1']],
     [['shop', 'products', 'access', '$proposal:proposal-1', '--course', 'course-1']],
+    [['shop', 'courses', 'create', '--name', 'Field course']],
+    [['shop', 'courses', 'rename', '$proposal:proposal-1', '--name', 'Field course, second edition']],
   ])('sends the group header once for %j with --group', async (args) => {
     await run(...args, '--group', 'group-1');
     expect(soleJson()).toMatchObject({ ok: true, data: { outcome: 'proposed', proposal: { groupId: 'group-1' }, group: { id: 'group-1' } } });
@@ -1227,14 +1250,41 @@ describe('shop key CLI with a proposal group', () => {
       { ...receipt, id: 'proposal-3', groupId: 'group-1', operation: 'sales-link.create', target: { kind: 'sales-link', id: null } },
       { ...receipt, id: 'proposal-4', groupId: 'group-1', operation: 'stock.adjust' },
       { ...receipt, id: 'proposal-5', groupId: 'group-1', operation: 'product.publish' },
+      { ...receipt, id: 'proposal-6', groupId: 'group-1', operation: 'lesson.create', target: { kind: 'lesson', id: null } },
+      { ...receipt, id: 'proposal-7', groupId: 'group-1', operation: 'module.create', target: { kind: 'module', id: null } },
     ];
-    h.fetchImpl = async () => Response.json({ ok: true, data: { group: groupReceipt(items) } });
+    h.fetchImpl = async () => Response.json({ ok: true, data: { group: { ...groupReceipt(items), title: 'Spring\u001b[2J\nlaunch' } } });
     process.argv = ['node', 'together', 'shop', 'proposals', 'group', 'show', 'group-1'];
     vi.resetModules();
     await import('./main.js');
-    const lines = String(logSpy.mock.calls[0]?.[0]).split('\n').filter((line) => line.startsWith('  '));
-    expect(lines.map((line) => line.includes('refer to what it creates as $proposal:'))).toEqual([true, true, true, false, false]);
+    const printed = String(logSpy.mock.calls[0]?.[0]);
+    const lines = printed.split('\n').filter((line) => line.startsWith('  '));
+    expect(lines.map((line) => line.includes('refer to what it creates as $proposal:'))).toEqual([true, true, true, false, false, true, false]);
     expect(lines[0]).toContain('$proposal:proposal-1');
+    expect(printed.split('\n')[0]).toBe('group group-1: Spring\\u001b[2J\\u000alaunch [open]');
+    expect(printed).not.toContain('\u001b');
+  });
+
+  it('gives no hint to refer to a proposed module, and escapes the group title of the receipt', async () => {
+    const proposal = { ...receipt, groupId: 'group-1', operation: 'module.create', target: { kind: 'module', id: null } };
+    h.fetchImpl = async (input, init) => {
+      await groupFetch(input, init);
+      return Response.json({ ok: true, data: { outcome: 'proposed', proposal, group: { ...groupReceipt([proposal]), title: 'Spring\u0007\rlaunch' } } }, { status: 202 });
+    };
+    const directory = await mkdtemp(join(tmpdir(), 'shop-module-cli-'));
+    try {
+      const file = join(directory, 'chapters.json');
+      await writeFile(file, JSON.stringify([{ name: 'Start', lessons: [] }]));
+      process.argv = ['node', 'together', 'shop', 'modules', 'create', '--group', 'group-1', '--course', '$proposal:proposal-0', '--title', 'Basics', '--chapters-file', file];
+      vi.resetModules();
+      await import('./main.js');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+    const printed = String(logSpy.mock.calls[0]?.[0]);
+    expect(printed).toContain('group: Spring\\u0007\\u000dlaunch (group-1), item 1');
+    expect(printed).not.toContain('refer to what this item creates');
+    expect(printed).not.toContain('$proposal:proposal-1');
   });
 });
 
@@ -1652,6 +1702,455 @@ describe('shop files CLI with a propose-mode key', () => {
   });
 });
 
+describe('shop course proposal CLI', () => {
+  beforeEach(() => { h.fetchImpl = groupFetch; });
+
+  it('proposes a new course by its name alone and a rename of the course named in the path', async () => {
+    await run('shop', 'courses', 'create', '--name', 'Field course');
+    await run('shop', 'courses', 'rename', 'course-1', '--name', 'Field course, second edition');
+    await run('shop', 'courses', 'rename', '$proposal:proposal-1', '--name', 'Renamed', '--group', 'group-1');
+    expect(calls.map((call) => ({ method: call.method, path: call.path, body: call.body }))).toEqual([
+      { method: 'POST', path: '/api/m2m/shop/courses', body: { name: 'Field course' } },
+      { method: 'POST', path: '/api/m2m/shop/courses/course-1', body: { name: 'Field course, second edition' } },
+      { method: 'POST', path: '/api/m2m/shop/courses/%24proposal%3Aproposal-1', body: { name: 'Renamed' } },
+    ]);
+    for (const call of calls) expect(call.headers.get('x-api-key')).toBe('shop-secret-from-env');
+  });
+
+  it('proposes a visibility, a sales address or its removal with or without a name, and an archive and a restore of the course in the path', async () => {
+    await run('shop', 'courses', 'update', 'course-1', '--public');
+    await run('shop', 'courses', 'update', 'course-1', '--private', '--sales-url', 'https://acme.example.test/buy', '--name', 'Field course');
+    await run('shop', 'courses', 'update', 'course-1', '--clear-sales-url');
+    await run('shop', 'courses', 'archive', 'course-1');
+    await run('shop', 'courses', 'restore', 'course-1', '--group', 'group-1');
+    expect(calls.map((call) => ({ method: call.method, path: call.path, body: call.body }))).toEqual([
+      { method: 'POST', path: '/api/m2m/shop/courses/course-1/update', body: { publiclyVisible: true } },
+      { method: 'POST', path: '/api/m2m/shop/courses/course-1/update', body: { name: 'Field course', publiclyVisible: false, salesUrl: 'https://acme.example.test/buy' } },
+      { method: 'POST', path: '/api/m2m/shop/courses/course-1/update', body: { salesUrl: null } },
+      { method: 'POST', path: '/api/m2m/shop/courses/course-1/archive', body: {} },
+      { method: 'POST', path: '/api/m2m/shop/courses/course-1/restore', body: {} },
+    ]);
+    expect(calls.at(-1)?.headers.get('x-proposal-group')).toBe('group-1');
+  });
+
+  it('proposes a course description from stdin as written, and its removal, through the course update route', async () => {
+    vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(async function* (): AsyncGenerator<Buffer, undefined> {
+      yield Buffer.from('Wheel throwing\nfor ');
+      yield Buffer.from('beginners \u{1F3FA}');
+      return undefined;
+    });
+    await run('shop', 'courses', 'describe', 'course-1', '--description-file', '-');
+    await run('shop', 'courses', 'describe', 'course-1', '--clear', '--group', 'group-1');
+    expect(calls.map((call) => ({ method: call.method, path: call.path, body: call.body }))).toEqual([
+      { method: 'POST', path: '/api/m2m/shop/courses/course-1/update', body: { description: 'Wheel throwing\nfor beginners \u{1F3FA}' } },
+      { method: 'POST', path: '/api/m2m/shop/courses/course-1/update', body: { description: '' } },
+    ]);
+    expect(calls.at(-1)?.headers.get('x-proposal-group')).toBe('group-1');
+  });
+
+  it.each([
+    ['neither source', [], null],
+    ['both sources', ['--description-file', '-', '--clear'], null],
+    ['a carriage return', ['--description-file', '-'], 'Clay\r\nglaze'],
+    ['a description over 5,000 characters', ['--description-file', '-'], 'a'.repeat(5_001)],
+  ])('refuses a description with %s before any request', async (_label, options, text) => {
+    if (text !== null) {
+      vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(async function* (): AsyncGenerator<Buffer, undefined> {
+        yield Buffer.from(text);
+        return undefined;
+      });
+    }
+    await run('shop', 'courses', 'describe', 'course-1', ...options);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+    expect(calls).toEqual([]);
+  });
+
+  it('tells the key that a description names a live course, never a reference to an earlier item of its group', async () => {
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await runPlain('shop', 'courses', 'describe', '--help');
+    const help = output.mock.calls.map((call) => String(call[0])).join('').replace(/\s+/gu, ' ');
+    output.mockRestore();
+    expect(help).toContain('--group <id> propose-mode key: add the proposal to this change proposal group; the course id is the id of a live course, never a reference to what an earlier item of the group creates');
+    expect(help).not.toContain('$proposal:');
+    expect(calls).toEqual([]);
+  });
+
+  it('describes an archive and a restore with the member list rule and a public page only when the course has one', async () => {
+    const helpOf = async (action: string): Promise<string> => {
+      const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      await runPlain('shop', 'courses', action, '--help');
+      const help = output.mock.calls.map((call) => String(call[0])).join('').replace(/\s+/gu, ' ');
+      output.mockRestore();
+      return help;
+    };
+    const archive = await helpOf('archive');
+    expect(archive).toContain('Propose archiving a course: once approved, an archived course is not on the course list of any member, and if the course has a public page, it closes and the course leaves the public course list; refused while a product\'s access list names it');
+    expect(archive).not.toContain('and its public page closes');
+    const restore = await helpOf('restore');
+    expect(restore).toContain('it is on the course list of every member whose grants cover one of its modules, even one without lessons, or one of its lessons (a grant of a whole course counts only for that course), and, when it is publicly visible, its public page opens again');
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['both visibilities', ['shop', 'courses', 'update', 'course-1', '--public', '--private']],
+    ['an address and its removal', ['shop', 'courses', 'update', 'course-1', '--sales-url', 'https://acme.example.test/', '--clear-sales-url']],
+    ['an http address', ['shop', 'courses', 'update', 'course-1', '--sales-url', 'http://acme.example.test/']],
+    ['nothing to change', ['shop', 'courses', 'update', 'course-1']],
+    ['an id the server would refuse', ['shop', 'courses', 'archive', 'course\u00001']],
+  ])('refuses an update or archive with %s before any request', async (_label, args) => {
+    await run(...args);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(calls).toEqual([]);
+  });
+
+  it('prints the receipt of a proposed course and how a later item of its group names it', async () => {
+    const proposal = { ...receipt, operation: 'course.create', target: { kind: 'course', id: null }, input: { name: 'Field course' }, groupId: 'group-1' };
+    h.fetchImpl = async (input, init) => {
+      await groupFetch(input, init);
+      return Response.json({ ok: true, data: { outcome: 'proposed', proposal, group: groupReceipt([proposal]) } }, { status: 202 });
+    };
+    await runPlain('shop', 'courses', 'create', '--name', 'Field course', '--group', 'group-1');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(printed).toContain('proposal proposal-1: course.create [pending]');
+    expect(printed).toContain('target: course (new)');
+    expect(printed).toContain('refer to what this item creates as $proposal:proposal-1');
+  });
+
+  it.each([
+    ['create', ['shop', 'courses', 'create', '--name', 'Field\ncourse']],
+    ['create', ['shop', 'courses', 'create', '--name', '   ']],
+    ['rename', ['shop', 'courses', 'rename', 'course-1', '--name', 'Field\u0007course']],
+    ['rename', ['shop', 'courses', 'rename', 'course\u00001', '--name', 'Field course']],
+  ])('refuses a %s with a name or id the server would refuse, before any request', async (_command, args) => {
+    await run(...args);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+    expect(calls).toEqual([]);
+  });
+
+  it('prints the receipt of a grouped rename with its escaped target and group position and no hint to name it, and keeps the JSON as sent', async () => {
+    const proposal = {
+      ...receipt, operation: 'course.update', target: { kind: 'course', id: 'course-\u001b[31m' }, input: { id: 'course-\u001b[31m', name: 'Renamed' }, groupId: 'group-1',
+    };
+    const answer = { outcome: 'proposed', proposal, group: groupReceipt([{ ...proposal, id: 'proposal-0', operation: 'course.create' }, proposal]) };
+    h.fetchImpl = async (input, init) => {
+      await groupFetch(input, init);
+      return Response.json({ ok: true, data: answer }, { status: 202 });
+    };
+    await runPlain('shop', 'courses', 'rename', 'course-1', '--name', 'Renamed', '--group', 'group-1');
+    const printed = String(logSpy.mock.calls[0]?.[0]).split('\n');
+    expect(printed).toContain('proposal proposal-1: course.update [pending]');
+    expect(printed).toContain('target: course course-\\u001b[31m');
+    expect(printed).toContain('group: Spring launch (group-1), item 2');
+    expect(printed.some((line) => line.includes('refer to what this item creates'))).toBe(false);
+    expect(printed.join('\n')).not.toContain('\u001b');
+    logSpy.mockClear();
+    await run('shop', 'courses', 'rename', 'course-1', '--name', 'Renamed', '--group', 'group-1');
+    expect(soleJson()).toEqual({ ok: true, data: answer });
+  });
+});
+
+describe('shop lesson and module proposal CLI', () => {
+  beforeEach(() => { h.fetchImpl = groupFetch; });
+
+  const withChapters = async (chapters: unknown, action: (file: string) => Promise<void>) => {
+    const directory = await mkdtemp(join(tmpdir(), 'shop-module-cli-'));
+    try {
+      const file = join(directory, 'chapters.json');
+      await writeFile(file, JSON.stringify(chapters));
+      await action(file);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  };
+
+  it('proposes a lesson by its name and a module of a group with its chapters and lessons in the order of the file', async () => {
+    const chapters = [{ name: 'Start', lessons: ['$proposal:proposal-3', '$proposal:proposal-2'] }, { name: 'Later', lessons: [] }];
+    await run('shop', 'lessons', 'create', '--name', 'Clay', '--group', 'group-1');
+    await withChapters(chapters, async (file) => {
+      await run('shop', 'modules', 'create', '--group', 'group-1', '--course', '$proposal:proposal-1', '--title', 'Basics', '--prefix', 'Part 1', '--chapters-file', file);
+    });
+    expect(calls.map((call) => ({ path: call.path, body: call.body, group: call.headers.get('x-proposal-group') }))).toEqual([
+      { path: '/api/m2m/shop/lessons', body: { name: 'Clay' }, group: 'group-1' },
+      { path: '/api/m2m/shop/modules', body: { courseId: '$proposal:proposal-1', title: 'Basics', prefix: 'Part 1', chapters }, group: 'group-1' },
+    ]);
+  });
+
+  it('refuses a module without a group, a chapter id and a lesson name the server would refuse, before any request', async () => {
+    await withChapters([{ name: 'Start', lessons: [] }], async (file) => {
+      await run('shop', 'modules', 'create', '--course', '$proposal:proposal-1', '--title', 'Basics', '--chapters-file', file);
+      expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'A module.create proposal needs a group: its course and its lessons are created by earlier items of the same group' } });
+    });
+    logSpy.mockClear();
+    await withChapters([{ id: 'chapter-1', name: 'Start', lessons: [] }], async (file) => {
+      await run('shop', 'modules', 'create', '--group', 'group-1', '--course', '$proposal:proposal-1', '--title', 'Basics', '--chapters-file', file);
+      expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    });
+    logSpy.mockClear();
+    await run('shop', 'lessons', 'create', '--name', 'Clay\nbody');
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['lessons', [
+      'Propose a new lesson by its name; once the owner approves, it is created without content, not a preview and placed in no module',
+      'a later item of its group can place it in a new module',
+    ]],
+    ['modules', [
+      'Propose, as an item of a group, a new module in the course an earlier item of the group creates',
+      'chapters that place lessons earlier items of the group create',
+      'the course an earlier item of the group creates, as $proposal:<proposal id>',
+      'or - for stdin; a payload of at most 1 MiB is accepted',
+    ]],
+  ] as const)('states in the %s create help, without a request, the scope, the owner approval and what the item may name', async (noun, statements) => {
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await runPlain('shop', noun, 'create', '--help');
+    const help = output.mock.calls.map((call) => String(call[0])).join('').replace(/\s+/gu, ' ');
+    output.mockRestore();
+    for (const statement of [
+      ...statements,
+      'the owner reviews what is created and approves or rejects it; nothing changes before that',
+      'requires a propose-mode key with shop:courses:read and shop:courses:write; a direct-mode key is refused',
+    ]) expect(help).toContain(statement);
+    expect(calls).toEqual([]);
+  });
+
+  const secretLike = 'chapter-secret-token';
+  const oversized = `[{"name":"${secretLike}","lessons":[]}${' '.repeat(1024 * 1024)}]`;
+  const chaptersOfBytes = (size: number) => {
+    const head = `[{"name":"${secretLike}","lessons":[]}`;
+    return `${head}${' '.repeat(size - head.length - 1)}]`;
+  };
+
+  it.each(['file', 'stdin'] as const)('accepts a payload of exactly 1 MiB from a %s and refuses one byte more', async (source) => {
+    for (const [size, accepted] of [[1024 * 1024, true], [1024 * 1024 + 1, false]] as const) {
+      logSpy.mockClear();
+      calls = [];
+      const content = chaptersOfBytes(size);
+      expect(Buffer.byteLength(content)).toBe(size);
+      if (source === 'stdin') stdinOf(content);
+      await withChapters([], async (file) => {
+        if (source === 'file') await writeFile(file, content);
+        await run('shop', 'modules', 'create', '--group', 'group-1', '--course', '$proposal:proposal-1', '--title', 'Basics', '--chapters-file', source === 'stdin' ? '-' : file);
+      });
+      if (accepted) expect(calls.map((call) => call.body)).toEqual([{ courseId: '$proposal:proposal-1', title: 'Basics', chapters: [{ name: secretLike, lessons: [] }] }]);
+      else {
+        expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringMatching(/is larger than 1 MiB; at most 1 MiB is accepted$/u) } });
+        expect(calls).toEqual([]);
+      }
+    }
+  });
+
+  it.each([
+    ['a file over 1 MiB', 'file', oversized, 'is larger than 1 MiB; at most 1 MiB is accepted'],
+    ['malformed JSON in a file', 'file', `[{"name":"${secretLike}",`, 'is not valid JSON'],
+    ['invalid UTF-8 in a file', 'file', Buffer.concat([Buffer.from(`[{"name":"${secretLike}`), Buffer.from([0xc3, 0x28]), Buffer.from('","lessons":[]}]')]), 'is not valid UTF-8'],
+    ['stdin over 1 MiB', 'stdin', oversized, 'The chapters JSON from stdin is larger than 1 MiB; at most 1 MiB is accepted'],
+    ['malformed JSON on stdin', 'stdin', `{${secretLike}`, 'The chapters JSON from stdin is not valid JSON'],
+    ['a missing file', 'missing', '', 'Could not read the chapters JSON from'],
+    ['a directory', 'directory', '', 'is not a regular file'],
+    ['a FIFO, without opening it', 'fifo', '', 'is not a regular file'],
+  ] as const)('refuses %s with a fixed message that echoes none of its content', async (_name, source, content, message) => {
+    const directory = await mkdtemp(join(tmpdir(), 'shop-module-cli-\u001b[31m'));
+    try {
+      const file = join(directory, 'chapters.json');
+      if (source === 'file') await writeFile(file, content);
+      if (source === 'directory') await mkdir(file);
+      if (source === 'fifo') execFileSync('mkfifo', [file]);
+      if (source === 'stdin' && typeof content === 'string') stdinOf(content);
+      await run('shop', 'modules', 'create', '--group', 'group-1', '--course', '$proposal:proposal-1', '--title', 'Basics', '--chapters-file', source === 'stdin' ? '-' : file);
+      const printed = printedOutput();
+      expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining(message) } });
+      expect(printed).not.toContain(secretLike);
+      expect(printed).not.toContain('\u001b');
+      expect(printed).not.toMatch(/ENOENT|SyntaxError|position/);
+      expect(calls).toEqual([]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+  it('proposes a lesson name and a module title, prefix, both or the removal of the prefix for the id in the path', async () => {
+    await run('shop', 'lessons', 'rename', 'lesson-1', '--name', '  Glazing basics ');
+    await run('shop', 'modules', 'rename', 'module-1', '--title', 'Firing');
+    await run('shop', 'modules', 'rename', 'module-1', '--prefix', 'Part 2');
+    await run('shop', 'modules', 'rename', 'module-1', '--title', 'Firing', '--prefix', 'Part 2');
+    await run('shop', 'modules', 'rename', 'module-1', '--no-prefix', '--group', 'group-1');
+    expect(calls.map((call) => ({ method: call.method, path: call.path, body: call.body }))).toEqual([
+      { method: 'POST', path: '/api/m2m/shop/lessons/lesson-1', body: { name: 'Glazing basics' } },
+      { method: 'POST', path: '/api/m2m/shop/modules/module-1', body: { title: 'Firing' } },
+      { method: 'POST', path: '/api/m2m/shop/modules/module-1', body: { prefix: 'Part 2' } },
+      { method: 'POST', path: '/api/m2m/shop/modules/module-1', body: { title: 'Firing', prefix: 'Part 2' } },
+      { method: 'POST', path: '/api/m2m/shop/modules/module-1', body: { prefix: null } },
+    ]);
+    expect(calls.at(-1)?.headers.get('x-proposal-group')).toBe('group-1');
+    for (const call of calls) expect(call.headers.get('x-api-key')).toBe('shop-secret-from-env');
+  });
+
+  it('proposes a module title together with the removal of its prefix in one request', async () => {
+    await run('shop', 'modules', 'rename', 'module-1', '--title', 'Firing', '--no-prefix');
+    expect(calls.map((call) => ({ method: call.method, path: call.path, body: call.body }))).toEqual([
+      { method: 'POST', path: '/api/m2m/shop/modules/module-1', body: { title: 'Firing', prefix: null } },
+    ]);
+  });
+
+  it.each([
+    ['a lesson name on two lines', ['shop', 'lessons', 'rename', 'lesson-1', '--name', 'Glazing\nbasics']],
+    ['an empty lesson name', ['shop', 'lessons', 'rename', 'lesson-1', '--name', '   ']],
+    ['a lesson id the server would refuse', ['shop', 'lessons', 'rename', 'lesson\u00001', '--name', 'Glazing']],
+    ['a module rename that names nothing', ['shop', 'modules', 'rename', 'module-1']],
+    ['a module title with a control character', ['shop', 'modules', 'rename', 'module-1', '--title', 'Firing\u0007']],
+    ['a module prefix over the limit', ['shop', 'modules', 'rename', 'module-1', '--prefix', 'p'.repeat(101)]],
+    ['an empty module prefix', ['shop', 'modules', 'rename', 'module-1', '--prefix', '']],
+    ['a whitespace-only module prefix', ['shop', 'modules', 'rename', 'module-1', '--prefix', '   ']],
+  ])('refuses %s before any request', async (_label, args) => {
+    await run(...args);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['a prefix before its removal', ['--prefix', 'Part 2', '--no-prefix']],
+    ['a removal before a prefix', ['--no-prefix', '--prefix', 'Part 2']],
+    ['a title, a prefix and a removal', ['--title', 'Firing', '--prefix', 'Part 2', '--no-prefix']],
+    ['a title, a removal and a prefix', ['--title', 'Firing', '--no-prefix', '--prefix', 'Part 2']],
+  ])('refuses %s of a module before any request', async (_label, flags) => {
+    await run('shop', 'modules', 'rename', 'module-1', ...flags);
+    expect(soleJson()).toEqual({ ok: false, error: { code: 'validation', message: 'Pass either --prefix <prefix> or --no-prefix, not both' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+    expect(calls).toEqual([]);
+  });
+
+  it('proposes the whole new content of a lesson from a file, keeping blocks by position', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'shop-lesson-content-cli-'));
+    try {
+      const file = join(directory, 'content.json');
+      const contents = [{ kept: 1 }, { type: 'html', html: '<p>Glaze notes</p>' }, { type: 'link', url: 'https://example.test/kiln' }, { kept: 0 }];
+      await writeFile(file, JSON.stringify(contents));
+      await run('shop', 'lessons', 'set-content', 'lesson-1', '--file', file, '--group', 'group-1');
+      expect(calls.map((call) => ({ method: call.method, path: call.path, body: call.body }))).toEqual([
+        { method: 'POST', path: '/api/m2m/shop/lessons/lesson-1/content', body: { contents } },
+      ]);
+      expect(calls[0]?.headers.get('x-proposal-group')).toBe('group-1');
+      expect(calls[0]?.headers.get('x-api-key')).toBe('shop-secret-from-env');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['a file that is not JSON', 'not json', 'The content JSON from'],
+    ['an object instead of a list', '{"contents":[]}', 'Invalid lesson content'],
+    ['a new video block', '[{"type":"video","storageKey":"videos/key.mp4"}]', 'Block 1: a new video block cannot be proposed; add it in the panel'],
+    ['a kept entry with a second field', '[{"kept":0,"type":"html"}]', 'Block 1: a kept block holds only the field kept'],
+  ])('refuses %s before any request', async (_label, content, message) => {
+    const directory = await mkdtemp(join(tmpdir(), 'shop-lesson-content-cli-'));
+    try {
+      const file = join(directory, 'content.json');
+      await writeFile(file, content);
+      await run('shop', 'lessons', 'set-content', 'lesson-1', '--file', file);
+      expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+      expect(JSON.stringify(soleJson())).toContain(message);
+      expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+      expect(calls).toEqual([]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('proposes a lesson duration, its removal and the preview flag on and off for the id in the path', async () => {
+    await run('shop', 'lessons', 'set-duration', 'lesson-1', '--minutes', '45');
+    await run('shop', 'lessons', 'set-duration', 'lesson-1', '--minutes', '1440', '--group', 'group-1');
+    await run('shop', 'lessons', 'set-duration', 'lesson-1', '--none');
+    await run('shop', 'lessons', 'set-preview', 'lesson-1', '--preview', 'on');
+    await run('shop', 'lessons', 'set-preview', 'lesson-1', '--preview', 'off', '--group', 'group-1');
+    expect(calls.map((call) => ({ method: call.method, path: call.path, body: call.body, group: call.headers.get('x-proposal-group') }))).toEqual([
+      { method: 'POST', path: '/api/m2m/shop/lessons/lesson-1/duration', body: { durationMinutes: 45 }, group: null },
+      { method: 'POST', path: '/api/m2m/shop/lessons/lesson-1/duration', body: { durationMinutes: 1440 }, group: 'group-1' },
+      { method: 'POST', path: '/api/m2m/shop/lessons/lesson-1/duration', body: { durationMinutes: null }, group: null },
+      { method: 'POST', path: '/api/m2m/shop/lessons/lesson-1/preview', body: { isPreview: true }, group: null },
+      { method: 'POST', path: '/api/m2m/shop/lessons/lesson-1/preview', body: { isPreview: false }, group: 'group-1' },
+    ]);
+    for (const call of calls) expect(call.headers.get('x-api-key')).toBe('shop-secret-from-env');
+  });
+
+  it.each([
+    ['a zero duration', ['set-duration', 'lesson-1', '--minutes', '0'], 'Invalid lesson duration'],
+    ['a duration over 1,440 minutes', ['set-duration', 'lesson-1', '--minutes', '1441'], 'Invalid lesson duration'],
+    ['a fractional duration', ['set-duration', 'lesson-1', '--minutes', '2.5'], 'Invalid lesson duration'],
+    ['a duration with no minutes and no removal', ['set-duration', 'lesson-1'], 'Pass either --minutes <minutes> or --none'],
+    ['a duration and its removal', ['set-duration', 'lesson-1', '--minutes', '45', '--none'], 'Pass either --minutes <minutes> or --none'],
+    ['a preview flag that is not on or off', ['set-preview', 'lesson-1', '--preview', 'yes'], ''],
+    ['a lesson id the server would refuse', ['set-preview', 'lesson\u00001', '--preview', 'on'], ''],
+  ])('refuses %s before any request', async (_label, args, message) => {
+    await run('shop', 'lessons', ...args);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(JSON.stringify(soleJson())).toContain(message);
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+    expect(calls).toEqual([]);
+  });
+
+  it('tells the key what a duration or preview proposal lets it learn', async () => {
+    const helpOf = async (command: string): Promise<string> => {
+      const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      await runPlain('shop', 'lessons', command, '--help');
+      const help = output.mock.calls.map((call) => String(call[0])).join('').replace(/\s+/gu, ' ');
+      output.mockRestore();
+      return help;
+    };
+    const duration = await helpOf('set-duration');
+    const preview = await helpOf('set-preview');
+    for (const help of [duration, preview]) {
+      expect(help).toContain('refused when nothing would change; the receipt carries the key\'s own input, the status, a generic failure code and the note the owner writes when rejecting it, and the outcomes tell the key that the id exists in its workspace');
+    }
+    expect(duration).toContain('from 1 to 1,440, or its removal; once the owner approves, the course outline shows the new duration to members and staff and, when a public course that is not archived places the lesson, so does that course\'s public outline, where a browser that already loaded the page can keep the earlier duration unless the lesson is a free preview lesson');
+    expect(duration).not.toContain('lesson page');
+    expect(preview).toContain('turning it on is refused when no publicly visible course contains the lesson');
+    expect(preview).toContain('to every signed-in member of the workspace and, through a public course that is not archived, to anyone on the internet, who gets neither the list of its attachments nor links to download them, though a download link already handed out works for anyone holding it until it expires');
+    expect(calls).toEqual([]);
+  });
+
+  it('tells the key what a content proposal lets it learn', async () => {
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await runPlain('shop', 'lessons', 'set-content', '--help');
+    const help = output.mock.calls.map((call) => String(call[0])).join('').replace(/\s+/gu, ' ');
+    output.mockRestore();
+    expect(help).toContain('the receipt carries the key\'s own input with its kept positions, never the blocks they name');
+    expect(help).toContain('whether the current content is larger than 512 KiB');
+    expect(help).toContain('a proposal equal to the current content is accepted and its approval leaves the lesson as it is');
+    expect(help).not.toContain('writes nothing');
+    expect(help).toContain('a new video or PDF block is added in the panel');
+    expect(help).toContain('once the owner approves, a reader of the lesson sees the new content the next time the lesson is loaded (');
+    expect(help).not.toContain('every reader');
+    expect(help).toContain('--group <id> propose-mode key: add the proposal to this change proposal group; the lesson id is the id of a live lesson, never a reference to what an earlier item of the group creates');
+    expect(help).not.toContain('$proposal:');
+    expect(calls).toEqual([]);
+  });
+
+  it('tells the key what a rename lets it learn and what the owner approves', async () => {
+    const helpOf = async (group: string): Promise<string> => {
+      const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      await runPlain('shop', group, 'rename', '--help');
+      const help = output.mock.calls.map((call) => String(call[0])).join('').replace(/\s+/gu, ' ');
+      output.mockRestore();
+      return help;
+    };
+    for (const group of ['lessons', 'modules']) {
+      const help = await helpOf(group);
+      expect(help, group).toContain('refused when nothing would change; the receipt carries the key\'s own input, the status, a generic failure code and the note the owner writes when rejecting it, and the outcomes tell the key that the id exists in its workspace, whether a proposed value equals the stored one and that the stored effect of the rename, which for a module also records the title or prefix the rename keeps, is over the size cap; the refusal of a group can tell a key that also proposes product changes that a product access list names the lesson or module, one recorded in an earlier product item of that group or one the refused product item would set, replace or delete, while its shop:catalog:read scope already returns each product\'s current access list');
+      expect(help, group).toContain(`the outlines for members and staff and the public course pages that list the ${group.slice(0, -1)} show its new name`);
+    }
+    const moduleHelp = await helpOf('modules');
+    expect(moduleHelp).toContain('of a module. When the displayed name changes, once the owner approves, the outlines for members and staff and the public course pages that list the module show its new name, though a browser that already loaded a public course page can keep the earlier one. A change of the stored title or prefix that leaves the displayed name the same shows nothing new (');
+    expect(moduleHelp).toContain('--no-prefix');
+    expect(moduleHelp).not.toContain('chapter entry labels');
+    expect(await helpOf('lessons')).toContain('can keep the earlier one unless the lesson is a preview lesson; chapter entry labels and saved editions keep their stored text (');
+    expect(calls).toEqual([]);
+  });
+});
+
 describe('shop course structure CLI', () => {
   it('lists courses with the env key, the paging options and escaped stored names', async () => {
     await runPlain('shop', 'courses', 'list', '--limit', '10', '--cursor', 'abc');
@@ -1706,6 +2205,118 @@ describe('shop course structure CLI', () => {
 
   it('refuses a limit outside 1 to 100 before any request', async () => {
     await run('shop', 'lessons', 'list', '--limit', '101');
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('shop coupon CLI', () => {
+  const couponFlags = ['--code', 'spring-25', '--kind', 'amount', '--value', '2500', '--currency', 'PLN', '--products', 'product-2', 'product-1', '--applies-to', 'both', '--recurring-duration', 'forever', '--starts-at', '2030-01-01T09:30:00Z', '--max-redemptions', '100', '--max-per-member', '2'];
+
+  it('lists and shows coupons with the env key, the list options and escaped stored codes', async () => {
+    await runPlain('shop', 'coupons', 'list', '--status', 'active', '--limit', '5', '--cursor', 'abc');
+    await runPlain('shop', 'coupons', 'show', 'coupon 1');
+    expect(calls.map((call) => `${call.method} ${call.path}${call.search}`)).toEqual(['GET /api/m2m/shop/coupons?cursor=abc&limit=5&status=active', 'GET /api/m2m/shop/coupons/coupon%201']);
+    expect(calls.map((call) => call.headers.get('x-api-key'))).toEqual(['shop-secret-from-env', 'shop-secret-from-env']);
+    expect(logSpy.mock.calls.map((call) => String(call[0]))).toEqual([
+      '- SPRING\\u001b[31m  [active]  2500 minor units of PLN off  one-time purchases and subscriptions (forever)  (coupon-1)\nnext: --cursor next-coupons',
+      [
+        'coupon coupon-1: SPRING\\u001b[31m', 'status: active', 'discount: 2500 minor units of PLN off', 'products: product-1',
+        'applies to: one-time purchases and subscriptions (forever)', 'starts: 2030-01-01T09:30:00.000Z', 'ends: not set', 'total limit: 100',
+        'per-buyer limit: none', 'created: 2026-11-15T10:00:00.000Z',
+      ].join('\n'),
+    ]);
+  });
+
+  it.each([
+    [['shop', 'coupons', 'list'], { coupons: [catalogCoupon], nextCursor: 'next-coupons' }],
+    [['shop', 'coupons', 'show', 'coupon-1'], { coupon: catalogCoupon }],
+  ])('prints one JSON envelope with the stored values unchanged for %j', async (args, data) => {
+    await run(...args);
+    expect(soleJson()).toEqual({ ok: true, data });
+  });
+
+  it.each([['.'], ['..'], ['i'.repeat(201)]])('refuses the coupon id %j before any request', async (id) => {
+    await run('shop', 'coupons', 'show', id);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid coupon id' } });
+    expect(calls).toEqual([]);
+  });
+
+  it('proposes a coupon with the canonical input and prints the receipt', async () => {
+    h.fetchImpl = proposalFetch;
+    await run('shop', 'coupons', 'create', ...couponFlags);
+    expect(soleJson()).toEqual({ ok: true, data: { outcome: 'proposed', proposal: receipt } });
+    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual(['POST /api/m2m/shop/coupons']);
+    expect(calls[0]?.headers.get('x-proposal-group')).toBeNull();
+    expect(calls[0]?.body).toEqual({
+      code: 'SPRING-25', kind: 'amount', value: 2500, currency: 'PLN', scope: { kind: 'products', productIds: ['product-1', 'product-2'] },
+      appliesTo: 'both', recurringDuration: 'forever', startsAt: '2030-01-01T09:30:00.000Z', maxRedemptions: 100, maxRedemptionsPerMember: 2,
+    });
+  });
+
+  it('proposes a coupon for every product with --all-products', async () => {
+    h.fetchImpl = proposalFetch;
+    await run('shop', 'coupons', 'create', '--code', 'spring-25', '--kind', 'percent', '--value', '10', '--all-products', '--applies-to', 'one_time');
+    expect(soleJson()).toMatchObject({ ok: true });
+    expect(calls[0]?.body).toEqual({ code: 'SPRING-25', kind: 'percent', value: 10, scope: { kind: 'all' }, appliesTo: 'one_time' });
+  });
+
+  it.each([
+    ['neither scope flag', ['--code', 'spring-25', '--kind', 'percent', '--value', '10', '--applies-to', 'one_time']],
+    ['both scope flags', ['--code', 'spring-25', '--kind', 'percent', '--value', '10', '--applies-to', 'one_time', '--all-products', '--products', 'product-1']],
+  ])('refuses %s before any request', async (_label, flags) => {
+    await run('shop', 'coupons', 'create', ...flags);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Provide exactly one of --all-products and --products' } });
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['--products as the last token', ['--code', 'spring-25', '--kind', 'percent', '--value', '10', '--applies-to', 'one_time', '--products'], "option '--products <ids...>' argument missing"],
+    ['--products followed by --all-products', ['--code', 'spring-25', '--kind', 'percent', '--value', '10', '--applies-to', 'one_time', '--products', '--all-products'], '--products does not accept a value starting with "-"'],
+  ])('refuses %s as a usage error before any request', async (_label, flags, message) => {
+    await run('shop', 'coupons', 'create', ...flags);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    [['--code', 'spring-25', '--kind', 'percent', '--value', '150', '--all-products', '--applies-to', 'one_time']],
+    [['--code', 'spring-25', '--kind', 'amount', '--value', '2500', '--all-products', '--applies-to', 'one_time']],
+    [['--code', 'spring-25', '--kind', 'percent', '--value', '10', '--all-products', '--applies-to', 'recurring']],
+    [['--code', 'spring-25', '--kind', 'percent', '--value', '10', '--all-products', '--applies-to', 'one_time', '--starts-at', '2030-01-01T09:30:15Z']],
+  ])('refuses the coupon %j before any request', async (flags) => {
+    await run('shop', 'coupons', 'create', ...flags);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid coupon' } });
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['a proposal group', [...couponFlags, '--group', 'group-1']],
+    ['no subscription reach', ['--code', 'spring-25', '--kind', 'percent', '--value', '10']],
+  ])('refuses %s before any request', async (_label, flags) => {
+    await run('shop', 'coupons', 'create', ...flags);
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+    expect(calls).toEqual([]);
+  });
+
+  it('proposes archiving a coupon with an empty body and the id in the path, and prints the receipt', async () => {
+    h.fetchImpl = proposalFetch;
+    await run('shop', 'coupons', 'archive', 'coupon 1');
+    expect(soleJson()).toEqual({ ok: true, data: { outcome: 'proposed', proposal: receipt } });
+    expect(calls.map((call) => [`${call.method} ${call.path}`, call.body, call.headers.get('x-proposal-group')])).toEqual([['POST /api/m2m/shop/coupons/coupon%201/archive', {}, null]]);
+  });
+
+  it.each([
+    ['the id ..', ['..']],
+    ['the id .', ['.']],
+    ['an over-long id', ['i'.repeat(201)]],
+    ['an id holding a NUL character', ['coupon-\u0000']],
+    ['a proposal reference', ['$proposal:p-1']],
+    ['a proposal group', ['coupon-1', '--group', 'group-1']],
+  ])('refuses archiving with %s before any request', async (_label, args) => {
+    await run('shop', 'coupons', 'archive', ...args);
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(calls).toEqual([]);
   });

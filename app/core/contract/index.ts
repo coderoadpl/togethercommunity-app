@@ -43,6 +43,7 @@ export * from './shop-integrations.js';
 export * from './shop-assets.js';
 export * from './shop-downloads.js';
 export * from './shop-courses.js';
+export * from './shop-coupons.js';
 export * from './change-proposals.js';
 export * from './member-download-navigation.js';
 

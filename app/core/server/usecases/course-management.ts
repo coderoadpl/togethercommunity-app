@@ -2,17 +2,24 @@ import {
   archiveCourseInputSchema,
   attachModuleToCourseInputSchema,
   buildSnapshot,
+  CHANGE_PROPOSAL_COURSE_REFUSALS,
+  courseReachActivatesStoredSalesUrl,
+  courseSalesUrlPassesProposalRule,
   computeCourseModuleName,
   deleteCourseLessonInputSchema,
   detachModuleFromCourseInputSchema,
   err,
+  LESSON_PREVIEW_NEEDS_PUBLIC_COURSE,
+  lessonPreviewAllowed,
   newCourseLessonSchema,
   newCourseModuleSchema,
   newCourseSchema,
   notFound,
   ok,
+  resolvedLessonContents,
   restoreCourseInputSchema,
   sameAccessItems,
+  sameLessonContents,
   updateCourseInputSchema,
   updateCourseLessonInputSchema,
   updateCourseModuleInputSchema,
@@ -32,6 +39,7 @@ import {
   type LessonReferenceProduct,
   type LessonReferences,
   type Product,
+  type ProposedLessonContentEntry,
   type Result,
   type UpdateProductAccessItemsInput,
 } from '#core/domain/index.js';
@@ -40,11 +48,18 @@ import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
 import type {
   Clock,
+  CourseArchiveRepository,
+  CourseDescriptionRepository,
   CourseFieldChanges,
   CourseLessonRepository,
   CourseModuleFieldChanges,
   CourseModuleRepository,
   CourseRepository,
+  CourseReachChanges,
+  CourseReachRepository,
+  CourseRenameRepository,
+  CourseStoredReachState,
+  CourseStructureRepository,
   CourseWriteTransaction,
   EntityVersionRecord,
   IdGenerator,
@@ -78,8 +93,6 @@ export interface CourseWriteDeps extends CourseManagementDeps {
 
 const requireStaffTenant = (ctx: Ctx, capability: Capability): Result<string, AppError> =>
   authorizeTenant(ctx, capability);
-
-const PREVIEW_NEEDS_PUBLIC_COURSE = 'Preview requires a publicly visible course';
 
 /**
  * Builds the previous-state snapshot the write-through path persists in the
@@ -239,10 +252,16 @@ export const listLessons = async (
   return ok(await deps.lessons.list(tenant.value));
 };
 
+interface CourseShellDeps {
+  products: Pick<ProductRepository, 'bumpContentVersion'>;
+  ids: IdGenerator;
+  clock: Clock;
+}
+
 export const createCourse = async (
   ctx: Ctx,
   input: unknown,
-  deps: CourseManagementDeps,
+  deps: CourseShellDeps & { courses: Pick<CourseRepository, 'create'> },
 ): Promise<Result<Course, AppError>> => {
   const tenant = requireStaffTenant(ctx, 'course:write');
   if (!tenant.ok) return tenant;
@@ -338,6 +357,284 @@ export const updateCourse = async (
   return ok(saved);
 };
 
+const courseRenameInputSchema = updateCourseInputSchema.pick({ id: true, name: true }).required({ name: true }).strict();
+
+export const renameCourse = async (
+  ctx: Ctx,
+  input: unknown,
+  deps: CourseShellDeps & { courses: Pick<CourseRepository, 'findById'> & Pick<CourseRenameRepository, 'rename'> },
+): Promise<Result<Course, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const parsed = courseRenameInputSchema.safeParse(input);
+  if (!parsed.success) return err(validation('Invalid course rename', parsed.error.flatten()));
+
+  const existing = await deps.courses.findById(tenant.value, parsed.data.id);
+  if (!existing) return err(notFound(`No course "${parsed.data.id}" in this tenant`));
+  const snapshot = snapshotOf(ctx, 'course', existing.id, existing, deps);
+  if (!snapshot.ok) return snapshot;
+  const saved = await deps.courses.rename(tenant.value, existing.id, parsed.data.name, snapshot.value);
+  if (!saved) return err(notFound(`No course "${parsed.data.id}" in this tenant`));
+  if (saved.publiclyVisible && saved.name !== existing.name) await deps.products.bumpContentVersion(tenant.value);
+  return ok(saved);
+};
+
+export const setCourseDescriptionInScope = async (
+  ctx: Ctx,
+  input: { id: string; description: string },
+  deps: CourseShellDeps & { courses: Pick<CourseRepository, 'findById'> & CourseDescriptionRepository },
+): Promise<Result<Course, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const existing = await deps.courses.findById(tenant.value, input.id);
+  if (!existing) return err(notFound(`No course "${input.id}" in this tenant`));
+  const snapshot = snapshotOf(ctx, 'course', existing.id, existing, deps);
+  if (!snapshot.ok) return snapshot;
+  const saved = await deps.courses.setDescription(tenant.value, existing.id, input.description, snapshot.value);
+  if (!saved) return err(notFound(`No course "${input.id}" in this tenant`));
+  if (saved.publiclyVisible && saved.description !== existing.description) await deps.products.bumpContentVersion(tenant.value);
+  return ok(saved);
+};
+
+type CourseReachCourses = Pick<CourseRepository, 'findById'> & Pick<CourseReachRepository, 'findStoredReachState'>;
+
+const storedSalesUrlRefusedOnOpening = (
+  stored: CourseStoredReachState,
+  after: { publiclyVisible: boolean; archived: boolean },
+  salesUrlProposed: boolean,
+): boolean => stored.salesUrl !== null
+  && courseReachActivatesStoredSalesUrl(stored, after, salesUrlProposed)
+  && !courseSalesUrlPassesProposalRule(stored.salesUrl);
+
+const courseInScope = async (
+  tenantId: string,
+  courseId: string,
+  courses: CourseReachCourses,
+): Promise<Result<{ existing: Course; stored: CourseStoredReachState }, AppError>> => {
+  const existing = await courses.findById(tenantId, courseId);
+  const stored = existing === null ? null : await courses.findStoredReachState(tenantId, courseId);
+  return existing === null || stored === null ? err(notFound(`No course "${courseId}" in this tenant`)) : ok({ existing, stored });
+};
+
+export const updateCourseReach = async (
+  ctx: Ctx,
+  input: CourseReachChanges & { id: string },
+  deps: CourseShellDeps & { courses: CourseReachCourses & Pick<CourseReachRepository, 'patchReach'> },
+): Promise<Result<Course, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const found = await courseInScope(tenant.value, input.id, deps.courses);
+  if (!found.ok) return found;
+  const { existing, stored } = found.value;
+  const publiclyVisible = input.publiclyVisible ?? stored.publiclyVisible;
+  if (storedSalesUrlRefusedOnOpening(stored, { publiclyVisible, archived: stored.archived }, input.salesUrl !== undefined)) {
+    return err(validation(CHANGE_PROPOSAL_COURSE_REFUSALS.storedSalesUrlBecomesActive));
+  }
+  const snapshot = snapshotOf(ctx, 'course', existing.id, existing, deps);
+  if (!snapshot.ok) return snapshot;
+  const changes: CourseReachChanges = {
+    ...(input.name === undefined ? {} : { name: input.name }),
+    ...(input.publiclyVisible === undefined ? {} : { publiclyVisible: input.publiclyVisible }),
+    ...(input.salesUrl === undefined ? {} : { salesUrl: input.salesUrl }),
+  };
+  const saved = await deps.courses.patchReach(tenant.value, existing.id, changes, snapshot.value);
+  if (!saved) return err(notFound(`No course "${input.id}" in this tenant`));
+  const offerChanged = (input.name !== undefined && input.name !== stored.name)
+    || (input.salesUrl !== undefined && input.salesUrl !== stored.salesUrl);
+  if (publiclyVisible !== stored.publiclyVisible || (publiclyVisible && offerChanged)) await deps.products.bumpContentVersion(tenant.value);
+  return ok(saved);
+};
+
+export const changeCourseArchiveInScope = async (
+  ctx: Ctx,
+  input: { courseId: string; archived: boolean },
+  deps: CourseShellDeps & { courses: CourseReachCourses & Pick<CourseArchiveRepository, 'setArchived'> },
+): Promise<Result<Course, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const found = await courseInScope(tenant.value, input.courseId, deps.courses);
+  if (!found.ok) return found;
+  const { existing, stored } = found.value;
+  if (stored.archived === input.archived) return ok(existing);
+  if (storedSalesUrlRefusedOnOpening(stored, { publiclyVisible: stored.publiclyVisible, archived: input.archived }, false)) {
+    return err(validation(CHANGE_PROPOSAL_COURSE_REFUSALS.storedSalesUrlBlocksRestore));
+  }
+  const snapshot = snapshotOf(ctx, 'course', existing.id, existing, deps);
+  if (!snapshot.ok) return snapshot;
+  const saved = await deps.courses.setArchived(tenant.value, existing.id, input.archived ? deps.clock.nowIso() : null, snapshot.value);
+  if (saved.kind === 'not_found') return err(notFound(`No course "${input.courseId}" in this tenant`));
+  if (saved.kind === 'referenced') return err(validation(CHANGE_PROPOSAL_COURSE_REFUSALS.namedByProduct));
+  await deps.products.bumpContentVersion(tenant.value);
+  return ok(saved.course);
+};
+
+export const createLessonShell = async (
+  ctx: Ctx,
+  input: { name: string },
+  deps: Pick<CourseShellDeps, 'ids' | 'clock'> & { structure: Pick<CourseStructureRepository, 'createLesson'> },
+): Promise<Result<CourseLesson, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const lesson: CourseLesson = {
+    id: deps.ids.nextId(),
+    tenantId: tenant.value,
+    name: input.name,
+    isPreview: false,
+    contents: [],
+    legacyId: null,
+    createdAt: deps.clock.nowIso(),
+  };
+  await deps.structure.createLesson(tenant.value, lesson);
+  return ok(lesson);
+};
+
+export const renameLessonInScope = async (
+  ctx: Ctx,
+  input: { id: string; name: string },
+  deps: CourseShellDeps & { lessons: Pick<CourseLessonRepository, 'findByIds'>; structure: Pick<CourseStructureRepository, 'renameLesson'> },
+): Promise<Result<{ id: string }, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const [existing] = await deps.lessons.findByIds(tenant.value, [input.id]);
+  if (existing === undefined) return err(notFound(`No lesson "${input.id}" in this tenant`));
+  const snapshot = snapshotOf(ctx, 'course_lesson', existing.id, existing, deps);
+  if (!snapshot.ok) return snapshot;
+  if (!await deps.structure.renameLesson(tenant.value, existing.id, input.name, snapshot.value)) {
+    return err(notFound(`No lesson "${input.id}" in this tenant`));
+  }
+  if (existing.isPreview) await deps.products.bumpContentVersion(tenant.value);
+  return ok({ id: existing.id });
+};
+
+export const replaceLessonContentsInScope = async (
+  ctx: Ctx,
+  input: { id: string; contents: readonly ProposedLessonContentEntry[] },
+  deps: CourseShellDeps & {
+    lessons: Pick<CourseLessonRepository, 'findByIds'>;
+    structure: Pick<CourseStructureRepository, 'lessonContentForProposal' | 'replaceLessonContents'>;
+  },
+): Promise<Result<{ id: string }, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const stored = await deps.structure.lessonContentForProposal(tenant.value, input.id);
+  const [existing] = await deps.lessons.findByIds(tenant.value, [input.id]);
+  if (stored === null || existing === undefined) return err(notFound(`No lesson "${input.id}" in this tenant`));
+  const contents = resolvedLessonContents(input.contents, stored.contents);
+  if (contents === null) return err(validation('The new lesson content names a block the current content does not hold'));
+  if (sameLessonContents(contents, stored.contents)) return ok({ id: existing.id });
+  const snapshot = snapshotOf(ctx, 'course_lesson', existing.id, existing, deps);
+  if (!snapshot.ok) return snapshot;
+  if (!await deps.structure.replaceLessonContents(tenant.value, existing.id, contents, snapshot.value)) {
+    return err(notFound(`No lesson "${input.id}" in this tenant`));
+  }
+  if (existing.isPreview) await deps.products.bumpContentVersion(tenant.value);
+  return ok({ id: existing.id });
+};
+
+export const setLessonDurationInScope = async (
+  ctx: Ctx,
+  input: { id: string; durationMinutes: number | null },
+  deps: CourseShellDeps & {
+    lessons: Pick<CourseLessonRepository, 'findByIds'>;
+    structure: Pick<CourseStructureRepository, 'lessonDurationForProposal' | 'setLessonDuration'>;
+  },
+): Promise<Result<{ id: string }, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const stored = await deps.structure.lessonDurationForProposal(tenant.value, input.id);
+  const [existing] = await deps.lessons.findByIds(tenant.value, [input.id]);
+  if (stored === null || existing === undefined) return err(notFound(`No lesson "${input.id}" in this tenant`));
+  if (stored.durationMinutes === input.durationMinutes) return ok({ id: existing.id });
+  const snapshot = snapshotOf(ctx, 'course_lesson', existing.id, existing, deps);
+  if (!snapshot.ok) return snapshot;
+  if (!await deps.structure.setLessonDuration(tenant.value, existing.id, input.durationMinutes, snapshot.value)) {
+    return err(notFound(`No lesson "${input.id}" in this tenant`));
+  }
+  if (existing.isPreview) await deps.products.bumpContentVersion(tenant.value);
+  return ok({ id: existing.id });
+};
+
+export const setLessonPreviewInScope = async (
+  ctx: Ctx,
+  input: { id: string; isPreview: boolean },
+  deps: CourseShellDeps & {
+    lessons: Pick<CourseLessonRepository, 'findByIds'>;
+    structure: Pick<CourseStructureRepository, 'lessonPreviewForProposal' | 'setLessonPreview'>;
+  },
+): Promise<Result<{ id: string }, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const stored = await deps.structure.lessonPreviewForProposal(tenant.value, input.id);
+  const [existing] = await deps.lessons.findByIds(tenant.value, [input.id]);
+  if (stored === null || existing === undefined) return err(notFound(`No lesson "${input.id}" in this tenant`));
+  if (stored.isPreview === input.isPreview) return ok({ id: existing.id });
+  if (input.isPreview && !lessonPreviewAllowed(stored.placingCourses)) return err(validation(LESSON_PREVIEW_NEEDS_PUBLIC_COURSE));
+  const snapshot = snapshotOf(ctx, 'course_lesson', existing.id, existing, deps);
+  if (!snapshot.ok) return snapshot;
+  if (!await deps.structure.setLessonPreview(tenant.value, existing.id, input.isPreview, snapshot.value)) {
+    return err(notFound(`No lesson "${input.id}" in this tenant`));
+  }
+  await deps.products.bumpContentVersion(tenant.value);
+  return ok({ id: existing.id });
+};
+
+export const renameModuleInScope = async (
+  ctx: Ctx,
+  input: { id: string } & Pick<CourseModuleFieldChanges, 'title' | 'prefix'>,
+  deps: Pick<CourseShellDeps, 'ids' | 'clock'> & { modules: Pick<CourseModuleRepository, 'findByIds'>; structure: Pick<CourseStructureRepository, 'renameModule'> },
+): Promise<Result<{ id: string }, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const [existing] = await deps.modules.findByIds(tenant.value, [input.id]);
+  if (existing === undefined) return err(notFound(`No module "${input.id}" in this tenant`));
+  const snapshot = snapshotOf(ctx, 'course_module', existing.id, existing, deps);
+  if (!snapshot.ok) return snapshot;
+  const changes = {
+    ...(input.title === undefined ? {} : { title: input.title }),
+    ...(input.prefix === undefined ? {} : { prefix: input.prefix }),
+  };
+  return await deps.structure.renameModule(tenant.value, existing.id, changes, snapshot.value)
+    ? ok({ id: existing.id })
+    : err(notFound(`No module "${input.id}" in this tenant`));
+};
+
+export interface ModuleInCourseInput {
+  courseId: string;
+  title: string;
+  prefix: string | null;
+  chapters: Array<{ id: string; name: string; entries: Array<{ id: string; lessonId: string }> }>;
+}
+
+export const createModuleInCourse = async (
+  ctx: Ctx,
+  input: ModuleInCourseInput,
+  deps: Pick<CourseShellDeps, 'ids' | 'clock'> & { structure: Pick<CourseStructureRepository, 'lessonShells' | 'insertModuleInCourse'> },
+): Promise<Result<CourseModule, AppError>> => {
+  const tenant = requireStaffTenant(ctx, 'course:write');
+  if (!tenant.ok) return tenant;
+  const lessonIds = unique(input.chapters.flatMap((chapter) => chapter.entries.map((entry) => entry.lessonId)));
+  const shells = await deps.structure.lessonShells(tenant.value, lessonIds);
+  const names = new Map(shells.map((shell) => [shell.id, shell.name]));
+  if (lessonIds.some((lessonId) => !names.has(lessonId))) return err(validation('Module chapters may only reference lessons from the same tenant'));
+  const module: CourseModule = {
+    id: deps.ids.nextId(),
+    tenantId: tenant.value,
+    courseIds: [input.courseId],
+    title: input.title,
+    prefix: input.prefix,
+    name: computeCourseModuleName(input.prefix, input.title),
+    chapters: input.chapters.map((chapter) => ({
+      id: chapter.id,
+      name: chapter.name,
+      contents: chapter.entries.map((entry) => ({ id: entry.id, name: names.get(entry.lessonId) ?? '', lessonId: entry.lessonId })),
+    })),
+    legacyId: null,
+    createdAt: deps.clock.nowIso(),
+  };
+  const inserted = await deps.structure.insertModuleInCourse(tenant.value, input.courseId, module);
+  return inserted ? ok(module) : err(notFound(`No course "${input.courseId}" in this tenant`));
+};
+
 export const createModule = async (
   ctx: Ctx,
   input: unknown,
@@ -410,7 +707,7 @@ export const createLesson = async (
   if (!tenant.ok) return tenant;
   const parsed = newCourseLessonSchema.safeParse(input);
   if (!parsed.success) return err(validation('Invalid lesson', parsed.error.flatten()));
-  if (parsed.data.isPreview) return err(validation(PREVIEW_NEEDS_PUBLIC_COURSE));
+  if (parsed.data.isPreview) return err(validation(LESSON_PREVIEW_NEEDS_PUBLIC_COURSE));
 
   const lesson: CourseLesson = {
     id: deps.ids.nextId(),
@@ -444,7 +741,7 @@ export const updateLesson = async (
 
   if (parsed.data.isPreview === true && !existing.isPreview) {
     const allowed = await previewAllowed(tenant.value, existing.id, deps);
-    if (!allowed) return err(validation(PREVIEW_NEEDS_PUBLIC_COURSE));
+    if (!allowed) return err(validation(LESSON_PREVIEW_NEEDS_PUBLIC_COURSE));
   }
 
   const snapshot = snapshotOf(ctx, 'course_lesson', existing.id, existing, deps);

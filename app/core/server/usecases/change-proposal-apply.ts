@@ -3,12 +3,23 @@ import {
   changeProposalApplicable,
   changeProposalCreatedKind,
   changeProposalExpired,
+  changeProposalLessonContentTarget,
+  changeProposalLessonDurationTarget,
+  changeProposalLessonPreviewTarget,
+  changeProposalNeedsGroup,
   changeProposalNotApplicableNote,
   changeProposalReference,
+  changeProposalRenameTarget,
+  changeProposalStoredDescriptionFits,
+  changeProposalStoredRenameFits,
+  changeProposalsBusy,
   checkChangeProposalReferences,
+  checkUngroupedChangeProposalReferences,
   describesTheRequest,
   err,
-  mapChangeProposalSnapshotStrings,
+  isChangeProposalReference,
+  isCouponProposalOperation,
+  mapChangeProposalReferencePaths,
   ok,
   registeredChangeProposalOperation,
   resolveChangeProposalReferences,
@@ -17,15 +28,19 @@ import {
   type ChangeProposal,
   type ChangeProposalEffect,
   type ChangeProposalInput,
+  type ChangeProposalReferenceKind,
+  type ChangeProposalReferencePath,
   type RegisteredChangeProposalOperation,
   type Result,
 } from '#core/domain/index.js';
 
 import { sameTarget, type ApprovalOutcome } from '../change-proposal-access.js';
 import type { Ctx } from '../context.js';
-import type { ChangeProposalTransactionScope } from '../ports.js';
+import type { ChangeProposalTransactionScope, LessonPlacementIds } from '../ports.js';
 import {
   CHANGE_PROPOSAL_OPERATIONS,
+  CHANGE_PROPOSAL_RUN_STALE,
+  changeProposalChangedEntries,
   changeProposalTouchedFieldsMoved,
   sameChangeProposalEffect,
   type ChangeProposalProposer,
@@ -35,15 +50,18 @@ import {
 
 export const changeProposalGroupReferences = () => {
   const createdBy = new Map<string, string>();
-  const referenceOf = new Map<string, string>();
+  const referenceOf = new Map<string, { reference: string; kind: ChangeProposalReferenceKind }>();
   return {
     idOf: (proposalId: string): string | null => createdBy.get(proposalId) ?? null,
-    record: (proposalId: string, resourceId: string): void => {
+    record: (proposalId: string, resourceId: string, kind: ChangeProposalReferenceKind): void => {
       createdBy.set(proposalId, resourceId);
-      referenceOf.set(resourceId, changeProposalReference(proposalId));
+      referenceOf.set(resourceId, { reference: changeProposalReference(proposalId), kind });
     },
-    referenceForm: (snapshot: ChangeProposalInput): ChangeProposalInput =>
-      mapChangeProposalSnapshotStrings(snapshot, (text) => referenceOf.get(text) ?? text),
+    referenceForm: (snapshot: ChangeProposalInput, paths: readonly ChangeProposalReferencePath[]): ChangeProposalInput =>
+      mapChangeProposalReferencePaths(snapshot, paths, (text, kind) => {
+        const created = referenceOf.get(text);
+        return created?.kind === kind ? created.reference : text;
+      }),
   };
 };
 
@@ -53,40 +71,105 @@ interface GroupItemContext {
   proposalId: string;
   operation: RegisteredChangeProposalOperation;
   references: ChangeProposalGroupReferences;
+  held: LessonPlacementIds;
 }
 
 const storedForm = (
   operation: PreparedChangeProposalOperation,
   group: GroupItemContext | null,
   snapshot: ChangeProposalInput,
-): ChangeProposalInput => operation.canonical(group === null ? snapshot : group.references.referenceForm(snapshot));
+): ChangeProposalInput => operation.canonical(group === null ? snapshot : group.references.referenceForm(snapshot, operation.snapshotReferences));
 
 const recordCreated = (group: GroupItemContext | null, resourceId: string | null): void => {
-  if (group === null || resourceId === null || changeProposalCreatedKind(group.operation) === null) return;
-  group.references.record(group.proposalId, resourceId);
+  const kind = group === null ? null : changeProposalCreatedKind(group.operation);
+  if (group === null || resourceId === null || kind === null) return;
+  group.references.record(group.proposalId, resourceId, kind);
 };
 
-const lockTarget = async (operation: PreparedChangeProposalOperation, tenantId: string, scope: ChangeProposalTransactionScope): Promise<void> => {
-  if (operation.lockedCourseIds.length > 0) await scope.repositories.targets.lockCourses(tenantId, operation.lockedCourseIds);
-  await scope.repositories.targets.lock(tenantId, operation.target, operation.lockPurpose);
+const NOTHING_HELD: LessonPlacementIds = { courseIds: [], moduleIds: [] };
+
+// A course the group's ordered pass did not find can exist again when its item runs, so in a group this course lock
+// can come after a lesson; only a lock timeout or deadlock there answers busy, a wait that ends in time applies.
+const lockTarget = async (
+  operation: PreparedChangeProposalOperation,
+  tenantId: string,
+  scope: ChangeProposalTransactionScope,
+  groupHeld: LessonPlacementIds | null,
+): Promise<{ found: boolean; held: LessonPlacementIds }> => {
+  const { targets } = scope.repositories;
+  if (operation.lockedCourseIds.length > 0) await targets.lockCourses(tenantId, operation.lockedCourseIds);
+  const lessonId = operation.target.id;
+  const held = operation.placementHeld === null || lessonId === null
+    ? NOTHING_HELD
+    : groupHeld ?? await targets.lockLessonPlacement(tenantId, await scope.repositories.structure.lessonPlacement(tenantId, lessonId));
+  return { found: await targets.lock(tenantId, operation.target, operation.lockPurpose), held };
 };
+
+const placementHeld = (operation: PreparedChangeProposalOperation, before: ChangeProposalInput, held: LessonPlacementIds): boolean =>
+  operation.placementHeld === null || operation.placementHeld(before, held);
 
 const coursesLockedBy = (item: Pick<ChangeProposal, 'operation' | 'input' | 'target'>): readonly string[] => {
   const known = registeredChangeProposalOperation(item.operation);
   if (known === null || !changeProposalApplicable(item)) return [];
   const prepared = CHANGE_PROPOSAL_OPERATIONS[known].prepare(item.input);
-  return prepared.ok ? prepared.value.lockedCourseIds : [];
+  return prepared.ok ? prepared.value.lockedCourseIds.filter((id) => !isChangeProposalReference(id)) : [];
 };
+
+type LockedGroupItem = Pick<ChangeProposal, 'operation' | 'input' | 'target'>;
+
+const lockedLessonOrModule = (item: LockedGroupItem): { kind: 'lesson' | 'module'; id: string } | null => {
+  if (!changeProposalApplicable(item)) return null;
+  const lesson = changeProposalLessonContentTarget(item) ?? changeProposalLessonDurationTarget(item) ?? changeProposalLessonPreviewTarget(item);
+  return lesson === null ? changeProposalRenameTarget(item) : { kind: 'lesson', id: lesson };
+};
+
+const previewLessonOf = (item: LockedGroupItem): string | null => {
+  const lessonId = changeProposalApplicable(item) ? changeProposalLessonPreviewTarget(item) : null;
+  return lessonId === null || isChangeProposalReference(lessonId) ? null : lessonId;
+};
+
+const lockedRenameTarget = (item: LockedGroupItem, kind: 'lesson' | 'module'): string | null => {
+  const target = lockedLessonOrModule(item);
+  return target === null || target.kind !== kind || isChangeProposalReference(target.id) ? null : target.id;
+};
+
+const renameTargetsOf = (items: readonly LockedGroupItem[], kind: 'lesson' | 'module'): string[] =>
+  [...new Set(items.flatMap((item) => lockedRenameTarget(item, kind) ?? []))].sort();
 
 // The live write of a product's access items locks its courses before the product row; taking the courses of every
 // item before any item locks a product keeps that order, so a group never waits on it in a cycle.
-export const lockGroupCourses = async (
+// A course the group itself creates exists only inside the transaction, so no other writer can hold it. Renamed
+// modules and then the lessons renamed or given new content, duration or preview flag follow, each in id order, so two
+// groups that change the same rows take them in one order. The courses and modules that place a lesson whose preview
+// flag changes join those sets as they stood when this step read them. `held` names only the rows these ordered passes
+// returned, so no placement decision rests on a row they did not lock; an item turning the preview flag on whose
+// placement names a row outside `held` is refused as busy instead of locking that row out of order.
+export const lockGroupRows = async <T extends LockedGroupItem>(
   tenantId: string,
-  items: ReadonlyArray<Pick<ChangeProposal, 'operation' | 'input' | 'target'>>,
+  items: readonly T[],
   scope: ChangeProposalTransactionScope,
-): Promise<void> => {
-  const courseIds = [...new Set(items.flatMap(coursesLockedBy))].sort();
-  if (courseIds.length > 0) await scope.repositories.targets.lockCourses(tenantId, courseIds);
+): Promise<{ missing: T | null; held: LessonPlacementIds }> => {
+  const { targets } = scope.repositories;
+  const previewLessons = [...new Set(items.flatMap((item) => previewLessonOf(item) ?? []))].sort();
+  const placements: LessonPlacementIds[] = [];
+  for (const lessonId of previewLessons) placements.push(await scope.repositories.structure.lessonPlacement(tenantId, lessonId));
+  const placingCourses = [...new Set(placements.flatMap((placement) => placement.courseIds))].sort();
+  const courseIds = [...new Set([...items.flatMap(coursesLockedBy), ...placingCourses])].sort();
+  const lockedCourses = new Set(courseIds.length === 0 ? [] : await targets.lockCourses(tenantId, courseIds));
+  const heldCourses = placingCourses.filter((id) => lockedCourses.has(id));
+  const renamedModules = new Set(renameTargetsOf(items, 'module'));
+  const placingModules = new Set(placements.flatMap((placement) => placement.moduleIds));
+  const heldModules: string[] = [];
+  const held = (): LessonPlacementIds => ({ courseIds: heldCourses, moduleIds: heldModules });
+  for (const id of [...new Set([...renamedModules, ...placingModules])].sort()) {
+    const found = await targets.lock(tenantId, { kind: 'module', id });
+    if (found && placingModules.has(id)) heldModules.push(id);
+    if (!found && renamedModules.has(id)) return { missing: items.find((item) => lockedRenameTarget(item, 'module') === id) ?? null, held: held() };
+  }
+  for (const id of renameTargetsOf(items, 'lesson')) {
+    if (!(await targets.lock(tenantId, { kind: 'lesson', id }))) return { missing: items.find((item) => lockedRenameTarget(item, 'lesson') === id) ?? null, held: held() };
+  }
+  return { missing: null, held: held() };
 };
 
 export const previewChangeProposal = async (
@@ -98,32 +181,46 @@ export const previewChangeProposal = async (
   group: GroupItemContext | null,
   proposer: ChangeProposalProposer,
 ): Promise<Result<ChangeProposalEffect, AppError>> => {
-  await lockTarget(operation, tenantId, scope);
-  const before = storedForm(operation, group, await operation.snapshot(scope.repositories, tenantId, operation.target.id));
+  const locked = await lockTarget(operation, tenantId, scope, group?.held ?? null);
+  if (!locked.found && operation.missingTarget !== null) return err(operation.missingTarget);
+  const snapshot = await operation.snapshot(scope.repositories, tenantId, operation.target.id);
+  if (!placementHeld(operation, snapshot, locked.held)) return err(changeProposalsBusy());
+  const before = storedForm(operation, group, snapshot);
+  if (operation.exceedsBounds(before)) return err({ ...operation.tooLarge.error });
+  const refused = operation.snapshotRefusal(before);
+  if (refused !== null) return err(refused);
   const ran = await operation.run(ctx, scope, deps, proposer);
   if (!ran.ok) return ran;
   recordCreated(group, ran.value);
-  const after = storedForm(operation, group, await operation.snapshot(scope.repositories, tenantId, ran.value ?? operation.target.id));
+  const after = storedForm(operation, group, await operation.snapshotAfter(scope.repositories, tenantId, ran.value ?? operation.target.id));
   const effect = operation.effect(before, after);
-  if (operation.refusesEmptyEffect && Object.keys(effect).length === 0) {
+  if (operation.refusesEmptyEffect && changeProposalChangedEntries(effect).length === 0) {
     return err(validation(`${operation.invalidInputMessage}: it would change nothing the owner can see`));
   }
   return ok(effect);
 };
 
 interface GroupContext {
+  keyId: string;
   earlier: readonly ChangeProposal[];
   references: ChangeProposalGroupReferences;
+  held: LessonPlacementIds;
 }
+
+const referencesFit = (input: ChangeProposalInput, known: RegisteredChangeProposalOperation, group: GroupContext | null): boolean =>
+  group === null
+    ? !changeProposalNeedsGroup(known) && checkUngroupedChangeProposalReferences(input).ok
+    : checkChangeProposalReferences(known, input, group.earlier).ok;
 
 const runnableOperation = (
   proposal: ChangeProposal,
   known: RegisteredChangeProposalOperation,
   group: GroupContext | null,
 ): PreparedChangeProposalOperation | null => {
-  if (group !== null && !checkChangeProposalReferences(known, proposal.input, group.earlier).ok) return null;
+  if (group !== null && isCouponProposalOperation(known)) return null;
+  if ((group !== null && proposal.proposedByKeyId !== group.keyId) || !referencesFit(proposal.input, known, group)) return null;
   const stored = CHANGE_PROPOSAL_OPERATIONS[known].prepare(proposal.input);
-  if (!stored.ok || !sameTarget(stored.value.target, proposal.target)) return null;
+  if (!stored.ok || !sameTarget(stored.value.target, proposal.target) || !referencesFit(stored.value.input, known, group)) return null;
   if (group === null) return stored.value;
   const resolved = resolveChangeProposalReferences(known, stored.value.input, group.references.idOf);
   if (resolved === null) return null;
@@ -145,23 +242,31 @@ export const applyLockedProposal = async (
   const known = registeredChangeProposalOperation(proposal.operation);
   if (notApplicable !== null || known === null) return { status: 'stale', note: notApplicable, at: afterProposalLock };
   const operation = runnableOperation(proposal, known, group);
-  if (operation === null) return { status: 'stale', note: null, at: afterProposalLock };
-  const itemContext = group === null ? null : { proposalId: proposal.id, operation: known, references: group.references };
+  if (operation === null || !changeProposalStoredRenameFits(proposal) || !changeProposalStoredDescriptionFits(proposal)) {
+    return { status: 'stale', note: null, at: afterProposalLock };
+  }
+  const itemContext = group === null ? null : { proposalId: proposal.id, operation: known, references: group.references, held: group.held };
   const { tenantId } = proposal;
-  await lockTarget(operation, tenantId, scope);
+  const locked = await lockTarget(operation, tenantId, scope, group?.held ?? null);
+  const snapshot = locked.found || operation.missingTarget === null ? await operation.snapshot(scope.repositories, tenantId, operation.target.id) : null;
   const at = deps.clock.nowIso();
   if (changeProposalExpired(proposal, at)) return { status: 'expired', at };
-  const before = storedForm(operation, itemContext, await operation.snapshot(scope.repositories, tenantId, operation.target.id));
-  if (changeProposalTouchedFieldsMoved(proposal.effect, before, operation.comparable)) return { status: 'stale', note: null, at };
+  if (snapshot === null) return { status: 'stale', note: null, at };
+  if (!placementHeld(operation, snapshot, locked.held)) return { status: 'aborted', error: changeProposalsBusy() };
+  const before = storedForm(operation, itemContext, snapshot);
+  if (operation.exceedsBounds(before)) return { status: 'stale', note: operation.tooLarge.note, at };
+  if (changeProposalTouchedFieldsMoved(proposal.effect, before, operation.comparable) || operation.snapshotRefusal(before) !== null) {
+    return { status: 'stale', note: null, at };
+  }
   const effectChanged = appError('conflict', 'The live state changed since this change was proposed');
   const applied = await scope.savepoint(async (nested) => {
-    const ran = await operation.run(ctx, nested, deps, { keyId: proposal.proposedByKeyId, stage });
+    const ran = await operation.run(ctx, nested, deps, { keyId: proposal.proposedByKeyId, stage, proposalId: proposal.id });
     if (!ran.ok) return ran;
     recordCreated(itemContext, ran.value);
-    const after = storedForm(operation, itemContext, await operation.snapshot(nested.repositories, tenantId, ran.value ?? operation.target.id));
+    const after = storedForm(operation, itemContext, await operation.snapshotAfter(nested.repositories, tenantId, ran.value ?? operation.target.id));
     return sameChangeProposalEffect(operation.effect(before, after), proposal.effect, operation.comparable) ? ran : err(effectChanged);
   });
   if (applied.ok) return { status: 'applied', appliedResourceId: applied.value, at };
-  if (applied.error === effectChanged) return { status: 'stale', note: null, at };
+  if (applied.error === effectChanged || applied.error === CHANGE_PROPOSAL_RUN_STALE) return { status: 'stale', note: null, at };
   return describesTheRequest(applied.error) ? { status: 'failed', error: applied.error, at } : { status: 'aborted', error: applied.error };
 };

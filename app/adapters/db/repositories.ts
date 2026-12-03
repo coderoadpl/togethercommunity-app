@@ -111,6 +111,7 @@ import type {
   CourseModuleRepository,
   CourseRepository,
   CourseArchiveRepository,
+  CourseRenameRepository,
   CheckoutConsentCaptureRepository,
   DevEmailReader,
   DevMagicLinkReader,
@@ -523,7 +524,7 @@ export const createProductRepository = (
   },
 });
 
-export const createCourseRepository = (db: Db): CourseRepository & CourseArchiveRepository => ({
+export const createCourseRepository = (db: Db): CourseRepository & CourseArchiveRepository & CourseRenameRepository => ({
   list: async (tenantId) =>
     (await db.select().from(courses).where(eq(courses.tenantId, tenantId)).orderBy(asc(courses.createdAt))).map(
       parseCourse,
@@ -572,6 +573,17 @@ export const createCourseRepository = (db: Db): CourseRepository & CourseArchive
       await insertEntityVersion(tx, tenantId, version);
       return apply(tx);
     });
+  },
+  rename: async (tenantId, courseId, name, version) => db.transaction(async (tx) => {
+    await insertEntityVersion(tx, tenantId, version);
+    const [saved] = await tx.update(courses).set({ name })
+      .where(and(eq(courses.tenantId, tenantId), eq(courses.id, courseId))).returning();
+    return saved ? parseCourse(saved) : null;
+  }),
+  findStoredRenameState: async (tenantId, courseId) => {
+    const [row] = await db.select({ name: courses.name, publiclyVisible: courses.publiclyVisible, archivedAt: courses.archivedAt }).from(courses)
+      .where(and(eq(courses.tenantId, tenantId), eq(courses.id, courseId))).limit(1);
+    return row ? { name: row.name, publiclyVisible: row.publiclyVisible, archived: row.archivedAt !== null } : null;
   },
   setArchived: async (tenantId, courseId, archivedAt, version) => db.transaction(async (tx) => {
     const [existing] = await tx.select().from(courses)

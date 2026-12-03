@@ -1,5 +1,5 @@
 import { furgonetkaCliInput, furgonetkaCliOptions, furgonetkaCliSlot, furgonetkaConfigureOptions, furgonetkaServicesText, furgonetkaSettingsText, furgonetkaSlotText } from './furgonetka-settings.js';
-import { changeProposalApplicable, changeProposalListStatusSchema, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COURSES_READ_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
+import { changeProposalAccessChange, changeProposalAccessUnavailable, changeProposalApplicable, changeProposalCourseSummary, changeProposalCreatedProductAccess, changeProposalGroupCourseNameDrift, changeProposalGroupStepAccess, changeProposalSetsCourseDescription, changeProposalSetsLessonFlag, courseDescriptionReview, lessonContentReview, lessonFlagsSentences, visibleUntrustedText, changeProposalListStatusSchema, isCouponProposalOperation, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
 import { registerSurveyCommands } from './survey-commands.js';
@@ -94,7 +94,32 @@ import { emit, orderStatusLabel, terminalSafeText } from './output.js';
 import { formatLessonPreviews, lessonPreviewOptionsSchema, planLessonPreviews } from './lesson-preview.js';
 import { formatSchedulerRun, formatSchedulerRuns } from './scheduler-runs-output.js';
 import { CLI_VERSION } from './version.js';
-import { changeProposalAppliedLine, changeProposalNoteText, changeProposalSenderLines, changeProposalStaleReason, effectOutsideSenderReview } from './change-proposal-output.js';
+import {
+  changeProposalAccessCourseTitle,
+  changeProposalAppliedLine,
+  changeProposalCourseReachLines,
+  changeProposalCourseReviewLines,
+  changeProposalCouponLines,
+  changeProposalCouponTargetText,
+  changeProposalCourseDescriptionLines,
+  changeProposalCourseRenameLines,
+  changeProposalCourseStructureLines,
+  changeProposalCreatedProductCourseLines,
+  changeProposalGroupCourseNames,
+  type ChangeProposalGroupCourseLabels,
+  changeProposalIdText,
+  changeProposalLessonContentLines,
+  changeProposalLessonFlagsLines,
+  changeProposalLiteralEffectLines,
+  changeProposalNoteText,
+  changeProposalRenameTargetText,
+  changeProposalSenderLines,
+  changeProposalStaleReason,
+  effectOutsideSenderReview,
+  type ChangeProposalReview,
+  type CourseReviewContext,
+  type CourseStructureContext,
+} from './change-proposal-output.js';
 import { imageUploadInput, productImagesFileOption } from './image-files.js';
 
 const wantsJson = process.argv.includes('--json');
@@ -4280,6 +4305,13 @@ const shopManagementKey = apiKey
   .command('shop-management')
   .description('Shop management keys (verified owner session only)');
 
+const scopeNotes = (scopes: readonly string[]): string[] => [
+  ...(scopes.includes('shop:courses:read') ? [`note: ${SHOP_COURSES_READ_DISCLOSURE}`] : []),
+  ...(scopes.includes('shop:courses:write') ? [`note: ${SHOP_COURSES_WRITE_DISCLOSURE}`] : []),
+  ...(scopes.includes('shop:coupons:read') ? [`note: ${SHOP_COUPONS_READ_DISCLOSURE}`] : []),
+  ...(scopes.includes('shop:coupons:write') ? [`note: ${SHOP_COUPONS_WRITE_DISCLOSURE}`] : []),
+];
+
 const shopManagementKeyCreateOptionsSchema = z.union([
   z.object({
     scope: z.array(shopManagementScopeSchema).min(1),
@@ -4295,7 +4327,7 @@ const shopManagementKeyCreateOptionsSchema = z.union([
 shopManagementKey
   .command('create <name...>')
   .description('Create a shop management key; the secret is shown once')
-  .option('--scope <scope...>', `Shop scopes (required unless --purpose purchase-smoke is set): shop:catalog:read, shop:catalog:write, shop:orders:read, shop:fulfilment:write, shop:settings:read, shop:settings:write, shop:integrations:read, shop:integrations:write, shop:courses:read. ${SHOP_COURSES_READ_DISCLOSURE}`)
+  .option('--scope <scope...>', `Shop scopes (required unless --purpose purchase-smoke is set): shop:catalog:read, shop:catalog:write, shop:orders:read, shop:fulfilment:write, shop:settings:read, shop:settings:write, shop:integrations:read, shop:integrations:write, shop:courses:read, shop:courses:write, shop:coupons:read, shop:coupons:write. ${SHOP_COURSES_READ_DISCLOSURE} ${SHOP_COURSES_WRITE_DISCLOSURE} ${SHOP_COUPONS_READ_DISCLOSURE} ${SHOP_COUPONS_WRITE_DISCLOSURE}`)
   .option('--expires-at <iso>', 'ISO datetime when the key expires (required), at most 30 days ahead (7 days is the suggested lifetime)')
   .option('--mode <mode>', 'direct (default): writes change live state; propose: writes become change proposals the owner decides on')
   .option('--purpose <purpose>', 'purchase-smoke: a key for the purchase smoke of the synthetic workspace only; takes no --scope or --mode')
@@ -4316,10 +4348,10 @@ shopManagementKey
           [
             `created ${data.apiKey.mode === 'propose' ? 'propose-mode ' : ''}shop management key ${data.apiKey.name} (${data.apiKey.id})`,
             `secret (shown once): ${data.secret}`,
-            ...(data.apiKey.scopes.includes('shop:courses:read') ? [`note: ${SHOP_COURSES_READ_DISCLOSURE}`] : []),
+            ...scopeNotes(data.apiKey.scopes),
           ].join('\n'),
       );
-      if (ctx.json && created.ok && created.value.apiKey.scopes.includes('shop:courses:read')) console.error(`note: ${SHOP_COURSES_READ_DISCLOSURE}`);
+      if (ctx.json && created.ok) for (const note of scopeNotes(created.value.apiKey.scopes)) console.error(note);
     }),
   );
 
@@ -4412,27 +4444,37 @@ const changeProposalListOptionsSchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).optional(),
 });
 
-const changeProposalEffectLines = (effect: ChangeProposalEffect): string[] =>
-  Object.entries(effect).map(([field, change]) => 'delta' in change
-    ? `  ${field}: ${change.delta > 0 ? '+' : ''}${String(change.delta)}`
-    : `  ${field}: ${JSON.stringify(change.before)} -> ${JSON.stringify(change.after)}`);
+type ReviewedProposal = Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'target' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse' | 'targetLabel' | 'groupId' | 'accessLabels' | 'scopeProducts'>>;
 
-const changeProposalChangeLines = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'>): string[] => {
+const changeProposalReview = (
+  proposal: ReviewedProposal,
+  context: CourseReviewContext = null,
+  structure: CourseStructureContext = null,
+  liveNameChangedTo?: string | null,
+  conditional = false,
+): ChangeProposalReview | null => {
   const sender = changeProposalSenderLines(proposal);
-  if (sender === null) return ['effect:', ...changeProposalEffectLines(proposal.effect)];
-  const rest = changeProposalEffectLines(effectOutsideSenderReview(proposal.effect));
-  return [...sender, ...(rest.length === 0 ? [] : ['effect:', ...rest])];
+  if (sender !== null) return { lines: sender, rest: effectOutsideSenderReview(proposal.effect) };
+  return changeProposalCouponLines(proposal) ?? changeProposalLessonContentLines(proposal, structure) ?? changeProposalLessonFlagsLines(proposal, structure) ?? changeProposalCourseDescriptionLines(proposal, structure) ?? changeProposalCourseRenameLines(proposal, structure) ?? changeProposalCourseStructureLines(proposal, structure) ?? changeProposalCourseReachLines(proposal) ?? changeProposalCourseReviewLines(proposal, context, liveNameChangedTo, conditional);
 };
 
-const changeProposalItemChangeLines = (item: Pick<ChangeProposalOwnerView, 'operation' | 'status' | 'input' | 'effect'>): string[] => {
-  const sender = changeProposalSenderLines(item);
-  return sender === null
-    ? changeProposalEffectLines(item.effect)
-    : [...sender.map((line) => `  ${line}`), ...changeProposalEffectLines(effectOutsideSenderReview(item.effect))];
+const changeProposalChangeLines = (proposal: ReviewedProposal & Pick<ChangeProposalOwnerView, 'groupId'>): string[] => {
+  const alone = proposal.groupId === null ? null : { shownAloneFromGroup: proposal.groupId };
+  const review = changeProposalReview(proposal, alone, alone);
+  if (review === null) return ['effect:', ...changeProposalLiteralEffectLines(proposal.effect, proposal)];
+  const rest = changeProposalLiteralEffectLines(review.rest, proposal);
+  return [...review.lines, ...(rest.length === 0 ? [] : ['effect:', ...rest])];
+};
+
+const changeProposalItemChangeLines = (item: ReviewedProposal, followUp: CourseGroupFollowUp, structure: CourseStructureContext, liveNameChangedTo: string | null, conditional: boolean): string[] => {
+  const review = changeProposalReview(item, followUp, structure, liveNameChangedTo, conditional);
+  return review === null
+    ? changeProposalLiteralEffectLines(item.effect, item)
+    : [...review.lines.map((line) => `  ${line}`), ...changeProposalLiteralEffectLines(review.rest, item)];
 };
 
 const changeProposalGroupLabel = (proposal: Pick<ChangeProposalOwnerView, 'groupId' | 'groupTitle' | 'groupPosition'>): string =>
-  proposal.groupId === null ? '-' : `group ${proposal.groupTitle ?? proposal.groupId} #${String(proposal.groupPosition ?? 0)} (${proposal.groupId})`;
+  proposal.groupId === null ? '-' : `group ${terminalSafeText(proposal.groupTitle ?? proposal.groupId)} #${String(proposal.groupPosition ?? 0)} (${proposal.groupId})`;
 
 const notApplicableLabel = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target'>): string => {
   if (changeProposalApplicable(proposal)) return '';
@@ -4444,8 +4486,18 @@ const notApplicableLabel = (proposal: Pick<ChangeProposalOwnerView, 'operation' 
 const operationText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target'>): string =>
   `${terminalSafeText(proposal.operation)}${notApplicableLabel(proposal)}`;
 
+const unreadableByThisVersion = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'input' | 'effect'>): boolean => {
+  if (!changeProposalApplicable(proposal)) return false;
+  if (proposal.operation === 'lesson.update-content') return lessonContentReview(proposal) === null;
+  if (changeProposalSetsCourseDescription(proposal)) return courseDescriptionReview(proposal) === null;
+  return changeProposalSetsLessonFlag(proposal) && lessonFlagsSentences(proposal) === null;
+};
+
+const listedOperationText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'input' | 'effect'>): string =>
+  unreadableByThisVersion(proposal) ? `${operationText(proposal)} (cannot be read by this version)` : operationText(proposal);
+
 const changeProposalSummary = (proposal: ChangeProposalOwnerView): string =>
-  `${proposal.createdAt}\t${proposal.status}\t${operationText(proposal)}\t${terminalSafeText(proposal.target.kind)}:${terminalSafeText(proposal.target.id ?? '(new)')}\t${proposal.proposedBy.keyName}\t${changeProposalGroupLabel(proposal)}\t(${proposal.id})`;
+  `${proposal.createdAt}\t${proposal.status}\t${listedOperationText(proposal)}\t${terminalSafeText(proposal.target.kind)}:${proposal.target.id === null ? '(new)' : changeProposalIdText(proposal.operation, proposal.target.id)}\t${terminalSafeText(proposal.proposedBy.keyName)}\t${changeProposalGroupLabel(proposal)}\t(${proposal.id})`;
 
 const changeProposalFileState = (pending: boolean, available: boolean): string => {
   if (!pending) return '';
@@ -4459,22 +4511,54 @@ const changeProposalFileLines = (proposal: Pick<ChangeProposalOwnerView, 'id' | 
   ...(file.available && proposal.status === 'pending' ? [`    download it with: together proposals file ${proposal.id} ${file.id} --out <path>`] : []),
 ]);
 
-const changeProposalAccessLabelLines = (proposal: Pick<ChangeProposalOwnerView, 'accessLabels'>): string[] => {
-  const labels = proposal.accessLabels;
-  if (labels === undefined) return [];
+const missingTitle = (id: string, grouped: boolean): string =>
+  grouped && isChangeProposalReference(id) ? 'a reference to an item of its group' : 'no longer exists';
+
+const changeProposalAccessLabelLines = (
+  proposal: Pick<ChangeProposalOwnerView, 'accessLabels' | 'groupId' | 'operation' | 'effect'>,
+  groupCourses?: ChangeProposalGroupCourseLabels,
+  labels = proposal.accessLabels,
+): string[] => {
+  if (labels === undefined) return changeProposalCreatedProductCourseLines(proposal, groupCourses);
+  const grouped = proposal.groupId !== null;
   const lines = (kind: string, entries: ReadonlyArray<{ id: string; title: string | null }>) =>
-    entries.map((entry) => `  ${kind} ${entry.id}: ${entry.title ?? 'no longer exists'}`);
-  return ['names:', ...lines('course', labels.courses), ...lines('module', labels.modules), ...lines('lesson', labels.lessons)];
+    entries.map((entry) => `  ${kind} ${terminalSafeText(entry.id)}: ${entry.title === null ? missingTitle(entry.id, grouped) : terminalSafeText(visibleUntrustedText(entry.title))}`);
+  const courses = labels.courses.map((entry) =>
+    `  course ${terminalSafeText(entry.id)}: ${changeProposalAccessCourseTitle(entry, grouped, groupCourses, labels.archivedCourses?.includes(entry.id))}`);
+  return ['names:', ...courses, ...lines('module', labels.modules), ...lines('lesson', labels.lessons)];
 };
+
+const refusedCreationGrant = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'effect' | 'status' | 'accessLabels'>, archivedCourses?: readonly string[]): boolean => {
+  if (proposal.status !== 'pending') return false;
+  const grants = changeProposalCreatedProductAccess(proposal);
+  return grants !== null && changeProposalAccessUnavailable(grants, proposal.accessLabels, archivedCourses);
+};
+
+const changeProposalAccessWarnings = (proposal: ChangeProposalOwnerView, conditional = false, archivedCourses?: readonly string[]): string[] => {
+  if (proposal.status !== 'pending') return [];
+  if (refusedCreationGrant(proposal, archivedCourses)) return ['warning: the initial access grant does not pass the shop’s check; as things stand, approving would apply no changes'];
+  const change = changeProposalAccessChange(proposal);
+  if (change === null) return [];
+  const proposed = conditional ? ['the access list is proposed only; it applies only if the whole group succeeds'] : [];
+  return changeProposalAccessUnavailable(change.after, proposal.accessLabels, archivedCourses)
+    ? ['warning: the requested access grant does not pass the shop’s check; as things stand, approving would apply no changes', ...proposed]
+    : proposed;
+};
+
+const changeProposalTargetText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'input' | 'target' | 'targetLabel' | 'effect'>): string =>
+  changeProposalRenameTargetText(proposal)
+  ?? changeProposalCouponTargetText(proposal)
+  ?? `${terminalSafeText(proposal.target.kind)}${proposal.target.id === null ? ' (new)' : ` ${terminalSafeText(proposal.target.id)}`}`;
 
 const changeProposalDetail = (proposal: ChangeProposalOwnerView): string[] => [
   `proposal ${proposal.id}: ${terminalSafeText(proposal.operation)} [${proposal.status}]${notApplicableLabel(proposal)}`,
   ...(proposal.groupId === null ? [] : [`in ${changeProposalGroupLabel(proposal)}; decide it with the whole group`]),
-  `target: ${terminalSafeText(proposal.target.kind)}${proposal.target.id === null ? ' (new)' : ` ${terminalSafeText(proposal.target.id)}`}`,
-  `proposed by key: ${proposal.proposedBy.keyName} (${proposal.proposedBy.keyId}, ${proposal.proposedBy.keyState}), issued by ${proposal.proposedBy.issuerUserId}`,
+  `target: ${changeProposalTargetText(proposal)}`,
+  `proposed by key: ${terminalSafeText(proposal.proposedBy.keyName)} (${proposal.proposedBy.keyId}, ${proposal.proposedBy.keyState}), issued by ${proposal.proposedBy.issuerUserId}`,
   `created: ${proposal.createdAt}`,
   `expires: ${proposal.expiresAt}`,
   ...changeProposalChangeLines(proposal),
+  ...changeProposalAccessWarnings(proposal),
   ...changeProposalAccessLabelLines(proposal),
   ...(proposal.proposedFiles === undefined ? [] : ['files:', ...changeProposalFileLines(proposal)]),
   ...(proposal.decidedAt === null ? [] : [`decided: ${proposal.decidedAt} by ${proposal.decidedByUserId ?? 'the key'}`]),
@@ -4508,7 +4592,7 @@ changeProposals
 
 changeProposals
   .command('show <id>')
-  .description('Show a change proposal with its full before/after effect and its history')
+  .description('Show a change proposal with its review and its history; --json prints the full stored effect')
   .action(
     withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [id]) => {
       emit(await ctx.api.getChangeProposal({ id }), ctx.json, (data) => [
@@ -4580,23 +4664,41 @@ changeProposals
   );
 
 const changeProposalGroupHeader = (group: ChangeProposalGroupOwnerView): string[] => [
-  `group ${group.id}: ${group.title} [${group.status}]`,
-  `proposed by key: ${group.proposedBy.keyName ?? '(unknown)'} (${group.proposedBy.keyId}, ${group.proposedBy.keyState}), issued by ${group.proposedBy.issuerUserId ?? '(unknown)'}`,
+  `group ${group.id}: ${terminalSafeText(group.title)} [${group.status}]`,
+  `proposed by key: ${group.proposedBy.keyName === null ? '(unknown)' : terminalSafeText(group.proposedBy.keyName)} (${group.proposedBy.keyId}, ${group.proposedBy.keyState}), issued by ${group.proposedBy.issuerUserId ?? '(unknown)'}`,
   `created: ${group.createdAt}`,
   `expires: ${group.expiresAt}`,
   `items: ${String(group.items.length)}`,
 ];
 
-const changeProposalGroupItemLines = (group: ChangeProposalGroupOwnerView): string[] =>
-  group.items.flatMap((item) => [
-    `item ${String(item.groupPosition ?? 0)}: ${operationText(item)} [${item.status}] ${terminalSafeText(item.target.kind)}${item.target.id === null ? ' (new)' : ` ${terminalSafeText(item.target.id)}`} (${item.id})`,
-    ...changeProposalItemChangeLines(item),
-    ...changeProposalAccessLabelLines(item).map((line) => `  ${line}`),
-    ...(item.proposedFiles === undefined ? [] : ['  files:', ...changeProposalFileLines(item).map((line) => `  ${line}`)]),
-    ...(item.status === 'applied' ? [`  ${changeProposalAppliedLine(item.operation, item.appliedResourceId)}`] : []),
-    ...(item.status === 'failed' ? [`  failed: ${item.failureCode ?? 'error'}: ${item.failureMessage ?? ''}`] : []),
-    ...item.events.filter((event) => event.note !== null).map((event) => `  ${event.kind}: ${terminalSafeText(changeProposalNoteText(event.note ?? ''))}`),
-  ]);
+const coursesCreatedBefore = (items: ChangeProposalGroupOwnerView['items'], index: number): ReadonlySet<string> =>
+  new Set(items.slice(0, index).filter((item) => item.operation === 'course.create').map((item) => changeProposalReference(item.id)));
+
+const changeProposalGroupItemLines = (group: ChangeProposalGroupOwnerView): string[] => {
+  const items = group.items.toSorted((left, right) => (left.groupPosition ?? 0) - (right.groupPosition ?? 0));
+  const drift = group.status === 'open' ? changeProposalGroupCourseNameDrift(items) : new Map<string, string>();
+  const courseChanged = group.status === 'open' && (drift.size > 0 || items.some((item) => {
+    const summary = changeProposalCourseSummary(item, null);
+    return item.target.id !== null && !isChangeProposalReference(item.target.id) && summary?.operation === 'course.update' && summary.publicPage === 'changed';
+  }));
+  const access = items.map((item, index) => changeProposalGroupStepAccess(item.accessLabels, group.status === 'open' ? items.slice(0, index) : []));
+  const conditional = group.status === 'open' && (courseChanged || items.some((item, index) => refusedCreationGrant(item, access[index]?.archivedCourses)));
+  const finalNames = changeProposalGroupCourseNames(items, drift);
+  return [
+    ...(courseChanged ? ['warning: the current course details differ from what the group recorded; as things stand, approving would apply none of its changes'] : []),
+    ...(conditional ? ['these consequences apply only if the whole group is applied successfully'] : []),
+    ...items.flatMap((item, index) => [
+      `item ${String(item.groupPosition ?? 0)}: ${operationText(item)} [${item.status}] ${changeProposalTargetText(item)} (${item.id})`,
+      ...changeProposalItemChangeLines(item, courseGroupFollowUp(items, index), { items, index }, drift.get(item.target.id ?? '') ?? null, conditional),
+      ...changeProposalAccessWarnings(item, conditional, access[index]?.archivedCourses).map((line) => `  ${line}`),
+      ...changeProposalAccessLabelLines(item, { createdBefore: coursesCreatedBefore(items, index), finalNames, applied: group.status === 'applied' }, access[index]?.labels).map((line) => `  ${line}`),
+      ...(item.proposedFiles === undefined ? [] : ['  files:', ...changeProposalFileLines(item).map((line) => `  ${line}`)]),
+      ...(item.status === 'applied' ? [`  ${changeProposalAppliedLine(item.operation, item.appliedResourceId)}`] : []),
+      ...(item.status === 'failed' ? [`  failed: ${item.failureCode ?? 'error'}: ${item.failureMessage ?? ''}`] : []),
+      ...item.events.filter((event) => event.note !== null).map((event) => `  ${event.kind}: ${terminalSafeText(changeProposalNoteText(event.note ?? ''))}`),
+    ]),
+  ];
+};
 
 const changeProposalGroupOutcomeLine = (group: ChangeProposalGroupOwnerView): string => {
   switch (group.status) {
@@ -4607,6 +4709,11 @@ const changeProposalGroupOutcomeLine = (group: ChangeProposalGroupOwnerView): st
       if (notApplicable !== undefined) {
         return `stale: item ${String(notApplicable.groupPosition ?? 0)}: ${terminalSafeText(changeProposalNotApplicableNote(notApplicable) ?? '')}; nothing in the group was applied`;
       }
+      const coupon = group.items.flatMap((item) => {
+        const note = isCouponProposalOperation(item.operation) ? [...item.events].reverse().find((event) => event.kind === 'stale')?.note ?? null : null;
+        return note === null ? [] : [`item ${String(item.groupPosition ?? 0)}: ${terminalSafeText(changeProposalNoteText(note))}`];
+      })[0];
+      if (coupon !== undefined) return `stale: ${coupon}; nothing in the group was applied`;
       const gone = group.items.flatMap((item) => {
         const reason = changeProposalStaleReason(item.events);
         return reason === null ? [] : [`item ${String(item.groupPosition ?? 0)}: ${reason}`];
@@ -4658,7 +4765,7 @@ const reviewedChangeProposalGroupLines = (reviewed: ReviewedChangeProposalGroup)
 
 changeProposalGroups
   .command('show <id>')
-  .description('Show a group with its items in order, each with its full before/after effect, and the digest of those items; the command that approves exactly them when this version can apply every item, otherwise the command that rejects the group while it is open')
+  .description('Show a group with its items in order, each with its review (--json prints the full stored effects), and the digest of those items; the command that approves exactly them when this version can apply every item, otherwise the command that rejects the group while it is open')
   .action(
     withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [id]) => {
       const shown = await ctx.api.getChangeProposalGroup({ id });

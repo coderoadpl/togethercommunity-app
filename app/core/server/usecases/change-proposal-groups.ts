@@ -1,7 +1,6 @@
 import {
   appError,
   approveChangeProposalGroupInputSchema,
-  changeProposalApplicable,
   changeProposalExpired,
   changeProposalFileMissingNote,
   changeProposalNotApplicableNote,
@@ -9,6 +8,9 @@ import {
   changeProposalImageMissingNote,
   CHANGE_PROPOSAL_GROUP_LIMITS,
   changeProposalCapExceeded,
+  changeProposalCourseGroupConflict,
+  changeProposalCouponGroupRefusal,
+  changeProposalCourseGroupConflictError,
   changeProposalExpiresAt,
   changeProposalGroupCapExceeded,
   changeProposalGroupConflict,
@@ -24,6 +26,7 @@ import {
   createChangeProposalGroupInputSchema,
   err,
   forbidden,
+  isCouponProposalOperation,
   notFound,
   ok,
   rejectChangeProposalInputSchema,
@@ -37,6 +40,7 @@ import {
   type ApproveChangeProposalGroupInput,
   type ChangeProposal,
   type ChangeProposalEffect,
+  type ChangeProposalEvent,
   type ChangeProposalGroup,
   type ChangeProposalGroupKeyReceipt,
   type ChangeProposalGroupOwnerView,
@@ -62,6 +66,7 @@ import { notifyOwnersOfProposal, type ChangeProposalNotifyDeps } from '../change
 import { changeProposalOwnerFacts, type ChangeProposalOwnerViewDeps } from '../change-proposal-owner-facts.js';
 import type { Ctx } from '../context.js';
 import type { KeyDownloadFileRepository } from '../key-download-ports.js';
+import { groupLessonHtmlTexts, groupOwnerViewWithinListBudget } from '../lesson-html-text.js';
 import type {
   ChangeProposalEventDraft,
   ChangeProposalEventRepository,
@@ -77,7 +82,7 @@ import type {
   QuarantinedImageRepository,
   ShopManagementKeyRepository,
 } from '../ports.js';
-import { applyLockedProposal, changeProposalGroupReferences, lockGroupCourses, previewChangeProposal } from './change-proposal-apply.js';
+import { applyLockedProposal, changeProposalGroupReferences, lockGroupRows, previewChangeProposal } from './change-proposal-apply.js';
 import {
   checkApprovalFiles,
   checkProposedFiles,
@@ -165,21 +170,22 @@ const ownerView = async (
   const key = keyNamed(await deps.shopManagementKeys.listByTenant(group.tenantId), group.proposedByKeyId);
   const first = items[0];
   const issuerUserId = key?.issuedByUserId ?? first?.proposedByIssuerUserId ?? null;
-  const { factsOf, person } = await changeProposalOwnerFacts(group.tenantId, items, deps, now, [issuerUserId]);
+  const { factsOf, person } = await changeProposalOwnerFacts(group.tenantId, items, deps, now, [issuerUserId], () => null);
   const issuer = person(issuerUserId);
-  const details = [];
-  for (const item of items) {
-    const events = await deps.changeProposalEvents.listByProposal(group.tenantId, item.id);
-    details.push(toChangeProposalOwnerDetail(item, factsOf(item), events, now));
-  }
-  return toChangeProposalGroupOwnerView(group, items, {
+  const events: ChangeProposalEvent[][] = [];
+  for (const item of items) events.push(await deps.changeProposalEvents.listByProposal(group.tenantId, item.id));
+  const proposer = {
     keyName: key?.name ?? first?.proposedByKeyName ?? null,
     issuerUserId,
     issuerEmail: issuer.email,
     issuerIsVerifiedOwner: issuer.verifiedOwner,
     issuerIsFormerTeamMember: issuer.formerTeamMember,
     keyState: changeProposalKeyState(key, now),
-  }, details, now);
+  };
+  return groupOwnerViewWithinListBudget((textsOf) => toChangeProposalGroupOwnerView(group, items, proposer, items.map((item, index) => {
+    const texts = textsOf(item);
+    return toChangeProposalOwnerDetail(item, { ...factsOf(item), ...(texts === null ? {} : { lessonHtmlTexts: texts }) }, events[index] ?? [], now);
+  }), now), groupLessonHtmlTexts(items));
 };
 
 const everyItem = (
@@ -240,8 +246,15 @@ const earlierItemCannotBeApplied = (item: ChangeProposal): AppError => appError(
   { changeProposalGroupItem: item.id },
 );
 
+const COUPON_IN_GROUP_NOTE = 'A coupon cannot be applied as part of a group; it must be proposed on its own';
+
+const groupItemNotApplicableNote = (item: ChangeProposal): string | null =>
+  changeProposalNotApplicableNote(item) ?? (isCouponProposalOperation(item.operation) ? COUPON_IN_GROUP_NOTE : null);
+
+const groupItemApplicable = (item: ChangeProposal): boolean => groupItemNotApplicableNote(item) === null;
+
 const firstInapplicable = (items: readonly ChangeProposal[]): ChangeProposal | undefined =>
-  items.find((item) => !changeProposalApplicable(item));
+  items.find((item) => !groupItemApplicable(item));
 
 const GROUP_CHANGED_MESSAGE = 'Another proposal joined this group meanwhile; nothing was stored, submit again';
 
@@ -263,6 +276,7 @@ export const submitGroupedChangeProposal = async (
   if (!key.ok) return key;
   const { tenantId, keyId } = key.value;
   const { groupId } = parsedRequest.data;
+  if (isCouponProposalOperation(operationName)) return err(changeProposalCouponGroupRefusal());
 
   const prepared = operation.prepare(parsedRequest.data.input);
   if (!prepared.ok) return prepared;
@@ -282,7 +296,9 @@ export const submitGroupedChangeProposal = async (
   if (!referencesChecked.ok) return referencesChecked;
   const storedReferencesChecked = checkChangeProposalReferences(operationName, prepared.value.input, earlier);
   if (!storedReferencesChecked.ok) return storedReferencesChecked;
-  const reachedCap = await deps.changeProposals.countCapReached(tenantId, keyId, startedAt);
+  const courseBefore = changeProposalCourseGroupConflict(earlier, { operation: operationName, input: prepared.value.input, target: prepared.value.target });
+  if (courseBefore !== null) return err(changeProposalCourseGroupConflictError(courseBefore));
+  const reachedCap = await deps.changeProposals.countCapReached(tenantId, keyId, startedAt, operationName);
   if (reachedCap !== null) return err(changeProposalCapExceeded(reachedCap));
   const checkFiles = () => checkProposedFiles(tenantId, keyId, operationName, prepared.value.input, operation.invalidInputMessage, deps);
   const files = await checkFiles();
@@ -299,9 +315,13 @@ export const submitGroupedChangeProposal = async (
     if (inapplicableInside !== undefined) return err(earlierItemCannotBeApplied(inapplicableInside));
     if (!sameItemIds(inside.items, earlier)) return err(changeProposalGroupConflict(inside.group, inside.items, readAt, GROUP_CHANGED_MESSAGE));
     const references = changeProposalGroupReferences();
-    await lockGroupCourses(tenantId, [...earlier, { operation: operationName, input: prepared.value.input, target: prepared.value.target }], scope);
+    const candidate = { operation: operationName, input: prepared.value.input, target: prepared.value.target };
+    const { missing, held } = await lockGroupRows(tenantId, [...earlier, candidate], scope);
+    if (missing === candidate && prepared.value.missingTarget !== null) return err(prepared.value.missingTarget);
+    const missingEarlier = earlier.find((item) => item === missing);
+    if (missingEarlier !== undefined) return err(earlierItemNoLongerApplies(missingEarlier));
     for (const [index, item] of earlier.entries()) {
-      const outcome = await applyLockedProposal(item, ownerEquivalent, scope, deps, { earlier: earlier.slice(0, index), references }, 'submission');
+      const outcome = await applyLockedProposal(item, ownerEquivalent, scope, deps, { keyId, earlier: earlier.slice(0, index), references, held }, 'submission');
       if (outcome.status === 'aborted') return err(outcome.error);
       if (outcome.status !== 'applied') return err(earlierItemNoLongerApplies(item));
     }
@@ -309,9 +329,11 @@ export const submitGroupedChangeProposal = async (
     if (resolved === null) return err(validation('A proposal reference names an item that created nothing'));
     const runnable = operation.prepare(resolved);
     if (!runnable.ok) return runnable;
-    return previewChangeProposal(runnable.value, tenantId, ownerEquivalent, scope, deps, { proposalId, operation: operationName, references }, { keyId, stage: 'submission' });
+    return previewChangeProposal(runnable.value, tenantId, ownerEquivalent, scope, deps, { proposalId, operation: operationName, references, held }, { keyId, stage: 'submission', proposalId });
   }, { groupId }), files.value, checkFiles);
   if (!dryRun.ok) return dryRun;
+  const courseAfter = changeProposalCourseGroupConflict(earlier, { operation: operationName, input: prepared.value.input, effect: dryRun.value, target: prepared.value.target });
+  if (courseAfter !== null) return err(changeProposalCourseGroupConflictError(courseAfter));
   const images = await checkProposedImages(tenantId, keyId, operationName, dryRun.value, operation.invalidInputMessage, deps);
   if (!images.ok) return images;
 
@@ -370,6 +392,36 @@ export const submitGroupedChangeProposal = async (
       return err(groupChanged());
     case 'repeated_item':
       return err(changeProposalGroupItemRepeated(operationName, added.existingId));
+    case 'coupon_in_group':
+      return err(changeProposalCouponGroupRefusal());
+    case 'course_reach_repeated':
+    case 'course_reach_shares_preview':
+    case 'course_rename_after_reach':
+    case 'course_reach_unreadable':
+    case 'course_structure_after_reach':
+    case 'course_reach_after_structure':
+    case 'course_structure_after_product':
+    case 'product_access_after_structure':
+    case 'structure_rename_repeated':
+    case 'structure_rename_after_reach':
+    case 'course_reach_after_structure_rename':
+    case 'structure_rename_after_product':
+    case 'product_access_after_structure_rename':
+    case 'course_description_repeated':
+    case 'course_description_with_reach':
+    case 'course_reach_with_description':
+    case 'lesson_content_repeated':
+    case 'lesson_content_with_reach':
+    case 'course_reach_with_lesson_content':
+    case 'lesson_duration_repeated':
+    case 'lesson_preview_repeated':
+    case 'lesson_preview_with_content':
+    case 'lesson_content_with_preview':
+    case 'lesson_preview_with_placement':
+    case 'lesson_placement_with_preview':
+    case 'lesson_preview_with_reach':
+    case 'course_reach_with_lesson_preview':
+      return err(changeProposalCourseGroupConflictError(added));
   }
 };
 
@@ -534,7 +586,7 @@ export const approveChangeProposalGroup = async (
   }
   if (shownItemsDiffer(found.items, itemIds)) return err(itemsChangedSinceShown(found.items));
 
-  const preparedItems = found.items.every(changeProposalApplicable) ? found.items : [];
+  const preparedItems = firstInapplicable(found.items) === undefined ? found.items : [];
   const bindings = await preflightFurgonetkaProposals(tenantId, preparedItems, deps.furgonetkaCheckout);
   if (!bindings.ok) return bindings;
   const applyDeps = { ...deps, verifiedFurgonetkaBindings: bindings.value };
@@ -559,33 +611,35 @@ export const approveChangeProposalGroup = async (
     if (expiredUnderLock !== null) return expiredUnderLock;
     const halt: { current: GroupHalt | null } = { current: null };
     const notApplicable = firstInapplicable(locked.items);
-    if (notApplicable === undefined) {
-      await lockGroupCourses(tenantId, locked.items, scope);
-      const expiredAfterCourseLocks = await expiry(deps.clock.nowIso());
+    const rows = notApplicable === undefined ? await lockGroupRows(tenantId, locked.items, scope) : null;
+    const held = rows?.held ?? { courseIds: [], moduleIds: [] };
+    if (notApplicable !== undefined) {
+      halt.current = { item: notApplicable, outcome: { status: 'stale', note: groupItemNotApplicableNote(notApplicable), at: afterLock } };
+    } else if (rows !== null) {
+      const afterRowLocks = deps.clock.nowIso();
+      const expiredAfterCourseLocks = await expiry(afterRowLocks);
       if (expiredAfterCourseLocks !== null) return expiredAfterCourseLocks;
-    } else {
-      halt.current = { item: notApplicable, outcome: { status: 'stale', note: changeProposalNotApplicableNote(notApplicable), at: afterLock } };
+      if (rows.missing !== null) halt.current = { item: rows.missing, outcome: { status: 'stale', note: null, at: afterRowLocks } };
     }
     const references = changeProposalGroupReferences();
     const halted = appError('conflict', 'An item of the group did not apply');
-    const images = notApplicable !== undefined
+    const images = halt.current !== null
       ? { kind: 'ready' as const, images: [], configuration: null }
       : await prepareApprovalImages(tenantId, locked.items, publication.value, scope, deps);
     if (images.kind === 'failed') return err(images.error);
     if (images.kind === 'missing') {
       halt.current = { item: images.proposal, outcome: { status: 'stale', note: changeProposalImageMissingNote(images.image), at: deps.clock.nowIso() } };
     }
-    const files = notApplicable !== undefined || images.kind === 'missing'
+    const files = halt.current !== null
       ? { kind: 'ready' as const }
       : await prepareApprovalFiles(tenantId, locked.items, fileChecks.value, scope);
     if (files.kind === 'missing') {
       halt.current = { item: files.proposal, outcome: { status: 'stale', note: changeProposalFileMissingNote(files.fileId), at: deps.clock.nowIso() } };
     }
-    const halts = notApplicable !== undefined || images.kind === 'missing' || files.kind === 'missing';
-    const applied = halts ? err(halted) : await scope.savepoint(async (nested) => {
+    const applied = halt.current !== null ? err(halted) : await scope.savepoint(async (nested) => {
       const outcomes: Array<{ item: ChangeProposal; appliedResourceId: string | null; at: string }> = [];
       for (const [index, item] of locked.items.entries()) {
-        const outcome = await applyLockedProposal(item, ctx, nested, applyDeps, { earlier: locked.items.slice(0, index), references });
+        const outcome = await applyLockedProposal(item, ctx, nested, applyDeps, { keyId: locked.group.proposedByKeyId, earlier: locked.items.slice(0, index), references, held });
         if (outcome.status !== 'applied') {
           halt.current = { item, outcome };
           return err(halted);

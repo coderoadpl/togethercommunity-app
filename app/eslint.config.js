@@ -1071,7 +1071,7 @@ export default tseslint.config(
           rules: [
             {
               from: ['app-cli'],
-              allow: ['node:fs', 'node:os', 'node:path', 'vitest'],
+              allow: ['node:child_process', 'node:fs', 'node:os', 'node:path', 'vitest'],
             },
           ],
         },

@@ -241,6 +241,22 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /api/m2m/shop/modules` | self-authenticating | read | api m2m shop modules |
 | `GET /api/m2m/shop/lessons` | self-authenticating | read | api m2m shop lessons |
 | `GET /api/m2m/shop/lessons/:id` | self-authenticating | read | api m2m shop lessons id |
+| `POST /api/m2m/shop/courses` | self-authenticating | mutating | api m2m shop courses |
+| `POST /api/m2m/shop/courses/:id` | self-authenticating | mutating | api m2m shop courses id |
+| `POST /api/m2m/shop/courses/:id/update` | self-authenticating | mutating | api m2m shop courses id update |
+| `POST /api/m2m/shop/courses/:id/archive` | self-authenticating | mutating | api m2m shop courses id archive |
+| `POST /api/m2m/shop/courses/:id/restore` | self-authenticating | mutating | api m2m shop courses id restore |
+| `POST /api/m2m/shop/lessons` | self-authenticating | mutating | api m2m shop lessons |
+| `POST /api/m2m/shop/modules` | self-authenticating | mutating | api m2m shop modules |
+| `POST /api/m2m/shop/lessons/:id` | self-authenticating | mutating | api m2m shop lessons id |
+| `POST /api/m2m/shop/lessons/:id/content` | self-authenticating | mutating | api m2m shop lessons id content |
+| `POST /api/m2m/shop/lessons/:id/duration` | self-authenticating | mutating | api m2m shop lessons id duration |
+| `POST /api/m2m/shop/lessons/:id/preview` | self-authenticating | mutating | api m2m shop lessons id preview |
+| `POST /api/m2m/shop/modules/:id` | self-authenticating | mutating | api m2m shop modules id |
+| `GET /api/m2m/shop/coupons` | self-authenticating | read | api m2m shop coupons |
+| `GET /api/m2m/shop/coupons/:id` | self-authenticating | read | api m2m shop coupons id |
+| `POST /api/m2m/shop/coupons` | self-authenticating | mutating | api m2m shop coupons |
+| `POST /api/m2m/shop/coupons/:id/archive` | self-authenticating | mutating | api m2m shop coupons id archive |
 | `POST /api/m2m/shop/purchase-smoke/checkouts` | self-authenticating | mutating | api m2m shop purchase-smoke checkouts |
 | `GET /api/m2m/shop/purchase-smoke/checkouts/:reference/result` | self-authenticating | read | api m2m shop purchase-smoke checkouts reference result |
 | `GET /api/marketing/consent-definitions` | authenticated | read | marketing consent definitions |

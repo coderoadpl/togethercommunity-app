@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { appError, err, ok } from '#core/domain/index.js';
+import { appError, err, ok, type BuyerTimelinePage } from '#core/domain/index.js';
 
 import { runBuyerNote, runBuyerTimeline } from './buyer-timeline-commands.js';
 
@@ -14,6 +14,24 @@ it('continues a contact timeline from --before with one JSON reply', async () =>
   await runBuyerTimeline({ json: true, api: { getContactTimeline, getOrderTimeline: vi.fn() } }, 'contact', 'parent', { before: 'next' });
   expect(getContactTimeline).toHaveBeenCalledExactlyOnceWith('parent', { cursor: 'next' });
   expect(log).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ ok: true, data: page }, null, 2));
+});
+
+it('keeps multiline note text in one terminal row without changing JSON', async () => {
+  const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  const createdAt = '2026-11-25T10:00:00.000Z';
+  const timeline: BuyerTimelinePage = { ...page, nextCursor: 'next', entries: [{
+    id: 'note', createdAt, channel: 'note', direction: 'internal', author: 'staff', authorEmail: 'staff@example.test',
+    subject: null, bodyText: 'First paragraph\nSecond paragraph', status: null, deliveryStatus: null,
+  }] };
+  const api = { getOrderTimeline: vi.fn(async () => ok(timeline)), getContactTimeline: vi.fn() };
+  await runBuyerTimeline({ json: false, api }, 'order', 'parent', {});
+  expect(log).toHaveBeenCalledExactlyOnceWith([
+    [createdAt, 'note', 'internal', 'staff@example.test', 'First paragraph\\u000aSecond paragraph'].join('\t'),
+    `owner revision: ${page.ownerRevision}`, 'next cursor: next',
+  ].join('\n'));
+  log.mockClear();
+  await runBuyerTimeline({ json: true, api }, 'order', 'parent', {});
+  expect(log).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ ok: true, data: timeline }, null, 2));
 });
 
 it('uses the stale-owner exit code and gives the way back to the first page', async () => {

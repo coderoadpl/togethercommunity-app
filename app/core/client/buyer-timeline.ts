@@ -5,7 +5,7 @@ import { appError, buyerTimelineOwnerRevisionSchema, type BuyerNoteInput, type B
 import { ApiError, unwrap, type ApiClient } from './http.js';
 
 export type BuyerTimelineScope = 'order' | 'contact';
-export type BuyerTimelineConfirmation = { revision: string };
+export type BuyerTimelineConfirmation = { revision: string; noteRefusal?: 'awaiting-read' | 'confirmed' };
 
 const readTimeline = (api: ApiClient, scope: BuyerTimelineScope, scopeId: string, cursor: string | undefined, signal: AbortSignal) => {
   const query = cursor === undefined ? {} : { cursor };
@@ -58,7 +58,8 @@ export const initialBuyerTimelineQuery = (api: ApiClient, scope: BuyerTimelineSc
   staleTime: 0,
   refetchOnMount: 'always' as const,
   structuralSharing: false,
-  queryFn: async ({ client, signal }: QueryFunctionContext<ReturnType<typeof timelineKey>>): Promise<BuyerTimelineConfirmation> => {
+  queryFn: async ({ client, queryKey, signal }: QueryFunctionContext<ReturnType<typeof timelineKey>>): Promise<BuyerTimelineConfirmation> => {
+    const previous = client.getQueryData<BuyerTimelineConfirmation>(queryKey);
     const first = unwrap(await readTimeline(api, scope, scopeId, undefined, signal));
     signal.throwIfAborted();
     const filter = buyerTimelineRevisionFilter(scope, tenantId, scopeId, first.ownerRevision);
@@ -80,7 +81,9 @@ export const initialBuyerTimelineQuery = (api: ApiClient, scope: BuyerTimelineSc
       signal.throwIfAborted();
       client.setQueryData(filter.queryKey, { pages, pageParams });
     }
-    return { revision: first.ownerRevision };
+    const noteRefused = previous?.noteRefusal === 'awaiting-read'
+      || (previous?.noteRefusal === 'confirmed' && previous.revision === first.ownerRevision);
+    return noteRefused ? { revision: first.ownerRevision, noteRefusal: 'confirmed' } : { revision: first.ownerRevision };
   },
   retry: false,
 });

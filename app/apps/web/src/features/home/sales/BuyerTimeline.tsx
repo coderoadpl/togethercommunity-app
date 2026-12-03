@@ -48,10 +48,11 @@ type TimelinePagesProps = TimelineProps & {
   refreshing: boolean;
   onAccessRefused: () => void;
   replaceRevision: (previous: string, next: string) => void;
-  isCurrentRevision: (revision: string) => boolean;
+  confirmNoteSubmission: (revision: string) => BuyerTimelineConfirmation | undefined;
+  onOwnerErased: (confirmation: BuyerTimelineConfirmation) => void;
 };
 
-const TimelinePages = ({ scope, tenantId, scopeId, canWrite, revision, visible, refreshing, onAccessRefused, replaceRevision, isCurrentRevision }: TimelinePagesProps) => {
+const TimelinePages = ({ scope, tenantId, scopeId, canWrite, revision, visible, refreshing, onAccessRefused, replaceRevision, confirmNoteSubmission, onOwnerErased }: TimelinePagesProps) => {
   const t = useTranslations().buyerTimeline;
   const cache = useQueryClient();
   const [previousRevision, setPreviousRevision] = useState(revision);
@@ -77,12 +78,14 @@ const TimelinePages = ({ scope, tenantId, scopeId, canWrite, revision, visible, 
     {nextRevision !== null || timeline.isPending ? <Typography role="status">{t.loading}</Typography>
       : timeline.data === undefined ? <Alert severity="error" action={<Button onClick={() => void timeline.refetch()}>{t.retry}</Button>}>{t.error}</Alert>
         : <>
-          {canWrite === true ? <BuyerNoteComposer key={revision} scope={scope} scopeId={scopeId} revision={revision}
-            canSubmit={() => isCurrentRevision(revision)} onSaved={() => {
-              if (!isCurrentRevision(revision)) return;
+          {canWrite === true ? <BuyerNoteComposer key={revision} scope={scope} scopeId={scopeId}
+            confirmSubmission={() => confirmNoteSubmission(revision)} onOwnerErased={onOwnerErased} onSaved={() => {
+              if (confirmNoteSubmission(revision) === undefined) return;
               setOwnerChanged(false);
               void timeline.refetch();
-            }} onRevisionChanged={(next) => replaceRevision(revision, next)} /> : null}
+            }} onRevisionChanged={(submitted, next) => {
+              if (confirmNoteSubmission(revision) === submitted) replaceRevision(revision, next);
+            }} /> : null}
           {timeline.data.pages[0]?.hasHiddenContactHistory ? <Alert severity="info">{t.hidden}</Alert> : null}
           {timeline.data.pages.every((page) => page.entries.length === 0) ? <Typography color="text.secondary">{t.empty}</Typography>
             : <Box component="ol" sx={{ listStyle: 'none', m: 0, p: 0 }}>
@@ -106,8 +109,9 @@ export const BuyerTimeline = ({ scope, tenantId, scopeId, canWrite = false, cont
   const headerRevision = contactHeader?.revision;
   const reloadHeader = contactHeader?.refetch;
   const denied = timelineAccessRefused(initial.error) || (refused !== undefined && refused === initial.data);
+  const awaitingErasureRead = initial.data?.noteRefusal === 'awaiting-read';
   const confirming = headerRevision !== undefined && revision !== undefined && headerRevision !== revision;
-  const nextRevision = denied ? null : timelineReplacementRevision(initial.error);
+  const nextRevision = denied || awaitingErasureRead ? null : timelineReplacementRevision(initial.error);
   const refetchOutdatedOwner = useCallback(() => {
     if (headerRevision === null || headerRevision === lastAgreement.current) {
       void reloadHeader?.();
@@ -119,10 +123,10 @@ export const BuyerTimeline = ({ scope, tenantId, scopeId, canWrite = false, cont
     }
   }, [headerRevision, revision, reloadHeader, reloadTimeline]);
   useEffect(() => {
-    if (denied || revision === undefined || headerRevision === undefined) return;
+    if (denied || awaitingErasureRead || revision === undefined || headerRevision === undefined) return;
     if (headerRevision === revision) lastAgreement.current = revision;
     else refetchOutdatedOwner();
-  }, [denied, headerRevision, refetchOutdatedOwner, revision]);
+  }, [awaitingErasureRead, denied, headerRevision, refetchOutdatedOwner, revision]);
   useEffect(() => {
     if (denied) cache.removeQueries(buyerTimelinePagesFilter(scope, tenantId, scopeId));
   }, [cache, denied, scope, tenantId, scopeId]);
@@ -131,8 +135,26 @@ export const BuyerTimeline = ({ scope, tenantId, scopeId, canWrite = false, cont
     const state = cache.getQueryState<BuyerTimelineConfirmation>(filter.queryKey);
     return state?.data?.revision === expected && !timelineAccessRefused(state.error) ? state.data : undefined;
   }, [cache, scope, tenantId, scopeId]);
+  const confirmNoteSubmission = (expected: string) => {
+    const confirmation = currentConfirmation(expected);
+    if (confirmation === undefined || confirmation.noteRefusal !== undefined) return undefined;
+    return contactHeader === undefined || contactHeader.isCurrent(expected) ? confirmation : undefined;
+  };
+  const refreshAfterErasure = () => {
+    void reloadTimeline();
+    void reloadHeader?.();
+  };
+  const onOwnerErased = (submitted: BuyerTimelineConfirmation) => {
+    if (confirmNoteSubmission(submitted.revision) !== submitted) return;
+    const filter = actions.buyerTimelineRevisionFilter(scope, tenantId, scopeId, null);
+    void cache.cancelQueries(filter);
+    cache.setQueryData<BuyerTimelineConfirmation>(filter.queryKey, { revision: submitted.revision, noteRefusal: 'awaiting-read' });
+    cache.removeQueries(buyerTimelinePagesFilter(scope, tenantId, scopeId));
+    refreshAfterErasure();
+  };
   const replaceRevision = useCallback((previous: string, next: string) => {
-    if (next === previous || currentConfirmation(previous) === undefined || denied) return;
+    const confirmation = currentConfirmation(previous);
+    if (next === previous || confirmation === undefined || confirmation.noteRefusal === 'awaiting-read' || denied) return;
     const filter = actions.buyerTimelineRevisionFilter(scope, tenantId, scopeId, null);
     void cache.cancelQueries(filter);
     cache.setQueryData(filter.queryKey, { revision: next });
@@ -140,14 +162,20 @@ export const BuyerTimeline = ({ scope, tenantId, scopeId, canWrite = false, cont
   useEffect(() => {
     if (nextRevision !== null && revision !== undefined) replaceRevision(revision, nextRevision);
   }, [revision, nextRevision, replaceRevision]);
-  const loading = initial.isPending || nextRevision !== null || (confirming && (initial.isFetching || contactHeader?.fetching === true));
-  const unavailable = denied || confirming || (revision === undefined && initial.isError);
+  const loading = initial.isPending || nextRevision !== null || (awaitingErasureRead && initial.isFetching)
+    || (confirming && (initial.isFetching || contactHeader?.fetching === true));
+  const unavailable = denied || awaitingErasureRead || confirming || (revision === undefined && initial.isError);
+  const retryRead = () => {
+    if (awaitingErasureRead) refreshAfterErasure();
+    else if (confirming && !denied) refetchOutdatedOwner();
+    else void reloadTimeline();
+  };
   return <SectionCard title={t.title}>
     {loading ? <Typography role="status">{t.loading}</Typography>
-      : unavailable ? <Alert severity="error" action={<Button onClick={() => confirming && !denied ? refetchOutdatedOwner() : void reloadTimeline()}>{t.retry}</Button>}>{t.error}</Alert> : null}
-    {revision !== undefined ? <TimelinePages key={JSON.stringify([scope, tenantId, scopeId])} revision={revision} canWrite={canWrite}
+      : unavailable ? <Alert severity="error" action={<Button onClick={retryRead}>{t.retry}</Button>}>{t.error}</Alert> : null}
+    {revision !== undefined ? <TimelinePages key={JSON.stringify([scope, tenantId, scopeId])} revision={revision} canWrite={canWrite && initial.data?.noteRefusal === undefined}
       visible={!loading && !unavailable} refreshing={initial.isFetching} onAccessRefused={() => setRefused(initial.data)}
-      replaceRevision={replaceRevision} isCurrentRevision={(expected) => currentConfirmation(expected) !== undefined && (contactHeader === undefined || contactHeader.isCurrent(expected))}
+      replaceRevision={replaceRevision} confirmNoteSubmission={confirmNoteSubmission} onOwnerErased={onOwnerErased}
       scope={scope} tenantId={tenantId} scopeId={scopeId} /> : null}
   </SectionCard>;
 };

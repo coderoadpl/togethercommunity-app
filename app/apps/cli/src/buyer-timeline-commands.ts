@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { ApiClient, BuyerTimelineScope } from '#core/client/index.js';
 import { buyerTimelineOwnerRevisionSchema, err, validation, type AppError, type Result } from '#core/domain/index.js';
 
-import { emit } from './output.js';
+import { emit, terminalSafeText } from './output.js';
 
 type TimelineCliContext = { api: Pick<ApiClient, 'getOrderTimeline' | 'getContactTimeline'>; json: boolean };
 const optionsSchema = z.object({ before: z.string().min(1).optional(), limit: z.coerce.number().int().min(1).max(100).optional() });
@@ -18,10 +18,11 @@ export const runBuyerTimeline = async (ctx: TimelineCliContext, scope: BuyerTime
   const result = scope === 'order' ? await api.getOrderTimeline(id, query) : await api.getContactTimeline(id, query);
   emit(result, json, (page) => [
     ...page.entries.map((entry) => [entry.createdAt, entry.channel, entry.direction, entry.authorEmail ?? entry.author,
-      entry.deliveryStatus ?? entry.status, entry.subject ?? entry.bodyText].filter(Boolean).join('\t')),
+      entry.deliveryStatus ?? entry.status, entry.subject ?? entry.bodyText]
+      .filter((field): field is string => field !== null && field !== '').map(terminalSafeText).join('\t')),
     ...(page.hasHiddenContactHistory ? ['Earlier conversations are hidden because the address changed owner.'] : []),
-    `owner revision: ${page.ownerRevision}`,
-    `next cursor: ${page.nextCursor ?? 'none'}`,
+    `owner revision: ${terminalSafeText(page.ownerRevision)}`,
+    `next cursor: ${terminalSafeText(page.nextCursor ?? 'none')}`,
   ].join('\n'));
 };
 
@@ -48,7 +49,7 @@ export const runBuyerNote = async (ctx: NoteCliContext, scope: BuyerTimelineScop
     emit(err({ ...saved.error, message: 'Buyer timeline owner changed. Rerun timeline without --before and review it before writing a new note.' }), ctx.json, () => '');
     return;
   }
-  emit(saved, ctx.json, ({ entry }) => `Saved internal note ${entry.id}`);
+  emit(saved, ctx.json, ({ entry }) => `Saved internal note ${terminalSafeText(entry.id)}`);
 };
 
 export const registerBuyerNoteCommand = (group: Command, scope: BuyerTimelineScope, context: () => Result<NoteCliContext, AppError>) => {

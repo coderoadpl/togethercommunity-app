@@ -35,9 +35,10 @@ outbox key; staff alerts are excluded. Any new kind needs an explicit order link
   no job, no staff "same person" action.
 - SMS (`sms_out`, `sms_in`): later slices per the PRD. The entry kind CHECK already admits them so no CHECK changes
   then; no SMS code, columns or indexes ship now.
-- The send-ownership columns on `email_outbox` and `campaign_sends` (`owner_member_id`, `owner_contact_id`,
-  `owner_recorded_at`, `redacted_at`) are not on staging. Nothing in this design reads or writes them, and the
-  timeline does not wait for them.
+- This slice does not write send-ownership columns on `email_outbox`. The automatic-mail read uses
+  `owner_member_id`, `owner_contact_id`, `owner_recorded_at` and `redacted_at` for filtering and masking.
+  Rows without recorded ownership are masked; rows with recorded ownership must match the order's member
+  and, in contact scope, the recorded contact when present. Campaign sends remain out of the timeline.
 - Buyer-facing pages and the shop machine API (FR-12): these are staff session routes only, never offered with a
   shop management key, even though `shop:orders:read` maps to `order:read`.
 
@@ -69,8 +70,9 @@ Implemented for note writes; planned for manual e-mail, inbound replies and atta
 2. Order scope: the order row `FOR SHARE`. Contact scope: the contact row `FOR SHARE` (conflicts with the link
    trigger's and the upsert's `FOR UPDATE`), then read the current epoch E.
 3. The owner member row `FOR SHARE` when the owner member is not null.
-4. Refuse with `buyer_owner_erased` when the member has `deleted_at` or the contact has `source = 'erasure'`.
-   Refuse with `owner_revision_stale` when the request's revision differs from the current one (section 6).
+4. Refuse with `buyer_owner_erased` when the member has `deleted_at` or the contact has a tenant-scoped
+   `contact_erased` directory event. Refuse with `owner_revision_stale` when the request's revision differs
+   from the current one (section 6).
 5. Take the open conversation of the current epoch `FOR UPDATE`, or insert one (`on conflict do nothing`, then
    re-select). A staff write to a contact whose epoch moved opens a new conversation; the older one stays with its
    recorded owner.
@@ -154,7 +156,9 @@ automatic mail. Page size 50, maximum 100. Every read runs in one read-only repe
   scope, tenantId, scopeId, ownerRevision]`, drops every page under the old key and reloads page one. A mutation
   returns its entry and the current revision. When the contact header and timeline disagree, Studio hides entries
   and the composer and refreshes the side still showing the last agreed revision. If neither side shows that
-  revision, it refreshes both. A new write requires agreement.
+  revision, it refreshes both. A new write requires agreement. A note refused with `buyer_owner_erased` clears
+  the draft and invalidates the submitted confirmation. A fresh read can still display masked entries, but
+  the refreshed owner revision cannot be used to author notes in that view.
 
 Payload mail uses the partial expression index, capped at page size plus one per owned order. A separate branch
 starts with the order's staff refund records and looks up each notice by its exact outbox key, not by recipient

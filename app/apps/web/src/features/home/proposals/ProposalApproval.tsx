@@ -648,7 +648,7 @@ export const ApprovalSummary = ({ proposal }: { proposal: ApprovalFacts }) => {
         </Stack>
       )}
       <ApprovalSenderNote proposals={[proposal]} />
-      <ApprovalImagesNote proposals={[proposal]} group={false} conditional={creationGrantRefused(proposal)} />
+      <ApprovalImagesNote proposals={[proposal]} group={false} conditional={groupHasRefusedCreationGrant([proposal])} />
       <ApprovalFilesNote proposals={[proposal]} group={false} />
     </>
   );

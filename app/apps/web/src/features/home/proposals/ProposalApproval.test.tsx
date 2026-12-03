@@ -856,20 +856,11 @@ describe('the approval confirmation of what a product grants', () => {
       ...accessChange([{ level: 'course', courseId: 'course-intro' }], { ...LABELS, archivedCourses: startsArchived ? ['course-intro'] : [] }),
       id: 'item-grant',
     };
-    const refused = t.approveGroupProductSetAccessRefused({ target: 'Mug' });
-    const warning = (items: ApprovalFacts[]) => {
-      const text = dialogText(<GroupAccessSentences items={items} references={groupReferences(items)} />);
-      if (text.includes(refused)) {
-        expect(text).toContain('“Intro course” (archived)');
-        expect(text).not.toContain('will get access');
-        return true;
-      }
-      expect(text).toContain('will get access to: the whole course “Intro course”');
-      expect(text).not.toContain('(archived)');
-      return false;
-    };
-    expect(warning([course, grant])).toBe(!startsArchived);
-    expect(warning([grant, course])).toBe(startsArchived);
+    const plain = t.approveProductSetAccess({ target: 'Mug', access: 'the whole course “Intro course”' });
+    const refused = `${t.approveGroupProductSetAccessRefused({ target: 'Mug' })} ${t.approveProductSetAccess({ target: 'Mug', access: 'the whole course “Intro course” (archived)' })}`;
+    const textOf = (items: ApprovalFacts[]) => dialogText(<GroupAccessSentences items={items} references={groupReferences(items)} />);
+    expect(textOf([course, grant])).toBe(startsArchived ? plain : refused);
+    expect(textOf([grant, course])).toBe(startsArchived ? refused : plain);
   });
 
   it('keeps a missing lesson warning after a step restores its course', () => {
@@ -1057,6 +1048,25 @@ describe('the approval confirmation of a course proposal', () => {
     expect(summaryOf(live)).toBe(
       `${t.approveProductCreate({ target: 'Field pack' })} ${t.approveProductSetAccessNewProduct({ target: 'Field pack', access: t.accessWholeCourse({ course: t.accessName({ name: 'course-intro' }) }) })} ${t.approveNothingElse}`,
     );
+  });
+
+  it.each(['active', 'archived'] as const)('matches the image publication note to a single new product grant for an %s course', (status) => {
+    const archived = status === 'archived';
+    const coverUrl = coverPath('a');
+    const accessItems = [{ level: 'course' as const, courseId: 'course-intro' }];
+    const proposal = {
+      ...grantingProduct,
+      input: { title: 'Field pack', coverUrl, accessItems },
+      effect: { ...grantingProduct.effect, coverUrl: { before: null, after: coverUrl }, accessItems: { before: null, after: accessItems } },
+      accessLabels: { ...LABELS, archivedCourses: archived ? ['course-intro'] : [] },
+    };
+    render(<ApprovalSummary proposal={proposal} />);
+    const target = 'Field pack';
+    const access = t.accessWholeCourse({ course: archived ? t.accessArchived({ name: 'Intro course' }) : t.accessName({ name: 'Intro course' }) });
+    expect(normalized(screen.getByTestId('proposal-approve-summary').textContent ?? '')).toBe(archived
+      ? `${t.approveProductCreateAccessRefused({ target })} ${t.approveProposedAccess({ target, access })}`
+      : `${t.approveProductCreate({ target })} ${t.approveProductSetAccessNewProduct({ target, access })} ${t.approveNothingElse}`);
+    expect(screen.getByTestId('proposal-approve-images').textContent).toBe(t.approveImagesPublic({ count: 1, conditional: archived }));
   });
 
   it('repeats every course step of the group in its own sentence', () => {

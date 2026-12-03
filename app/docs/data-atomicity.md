@@ -56,6 +56,16 @@ at all.
   `EnrollmentTransactionPort.run`, and
   `TenantRepository.createTenantWithOwnerGrant` prevent partial grants,
   members, outbox messages, or ownerless tenants.
+- Refund fulfilment: `OrderStaffRefundRepository.create` locks the order and
+  saves the staff request and its packing-choice eligibility together with
+  any stock return and packing-list removal. Under the same tenant-scoped
+  order lock, `OrderStaffRefundRepository.applyExternalRefundFulfilment`
+  checks pickup quantities, staff choices and carrier state, and commits any
+  stock returns together with packing-list removal and the event marker.
+  The outer payment transaction also commits the staff review email, when
+  needed, together with the webhook's other writes.
+  `OrderStaffRefundRepository.shipAnyway` puts the order back on the packing
+  list and takes back outstanding stock returns in one transaction.
 - Payments and webhooks: `PaymentTransactionPort.run` keeps every payment
   projection write, automatic invoice job enqueue, and webhook finalization in
   one commit. `SubscriptionAdoptionTransaction.run` keeps the imported price,

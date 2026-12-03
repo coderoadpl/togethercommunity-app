@@ -1,14 +1,16 @@
 import type { Command } from 'commander';
 import { z } from 'zod';
 
-import { isRedirectRefusal, type ApiClient } from '#core/client/index.js';
-import { createOrganizationInputSchema, erasureBackfillInputSchema, erasureBackfillSummarySchema, operatorTenantSlugSchema, organizationLimitsSchema, provisionTenantInputSchema, type ErasureBackfillInput, type ErasureBackfillSummary, type OperatorTenantReadiness } from '#core/contract/index.js';
+import { createApiClient, isRedirectRefusal, type ApiClient } from '#core/client/index.js';
+import { createOrganizationInputSchema, erasureBackfillInputSchema, erasureBackfillSummarySchema, operatorTenantSlugSchema, organizationLimitsSchema, provisionTenantInputSchema, type ErasureBackfillInput, type ErasureBackfillSummary, type OperatorTenantReadiness, type SecretFingerprints } from '#core/contract/index.js';
 import { err, internal, ok, validation, type AppError, type Result } from '#core/domain/index.js';
+import { secureApiBaseUrl } from '#core/domain/network.js';
 
 import { emit, terminalSafeText } from './output.js';
 
 type OperatorCliContext = {
   api: Pick<ApiClient, 'provisionOperatorTenant' | 'getOperatorTenantReadiness' | 'operatorCreateOrganization' | 'operatorSetOrganizationLimits' | 'operatorErasureBackfillChunk'>;
+  apiUrl: string;
   json: boolean;
 };
 
@@ -33,6 +35,9 @@ const checklist = (readiness: OperatorTenantReadiness): string => [
   `legalUrlsSet=${readiness.legalUrlsSet}`,
   `publishedProducts=${readiness.publishedProducts}`,
 ].join('\n');
+
+const fingerprintLines = ({ secrets }: SecretFingerprints): string =>
+  secrets.map((entry) => `${entry.name}=${entry.fingerprint ?? 'not-set'}`).join('\n');
 
 const backfillOptionsSchema = z.object({
   tenantId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/).optional(),
@@ -85,48 +90,70 @@ export const registerOperatorCommands = (
 ): void => {
   const operator = program.command('operator').description('Instance operator commands');
   const tenant = operator.command('tenant').description('Operator workspace provisioning and readiness');
-  const run = (provision: boolean) => async (raw: unknown) => {
+  const withSecretFrom = (envName: 'OPERATOR_SECRET' | 'SECRET_FINGERPRINT_READ_SECRET') => (
+    action: (ctx: OperatorCliContext, secret: string, raw: unknown, baseUrl: string) => Promise<void>,
+  ) => async (raw: unknown) => {
     const ctx = context();
     if (!ctx.ok) { emit(ctx, program.opts()['json'] === true, () => ''); return; }
-    const secret = process.env['OPERATOR_SECRET'];
+    const baseUrl = secureApiBaseUrl(ctx.value.apiUrl);
+    if (baseUrl === null) {
+      emit(err(validation('Operator commands need an https API URL, or http on a local host')), ctx.value.json, () => '');
+      return;
+    }
+    if (envName === 'SECRET_FINGERPRINT_READ_SECRET' && secureApiBaseUrl(process.env['SECRET_FINGERPRINT_BASE_URL'] ?? '') !== baseUrl) {
+      emit(err(validation('The API URL must match SECRET_FINGERPRINT_BASE_URL')), ctx.value.json, () => '');
+      return;
+    }
+    const secret = process.env[envName];
     if (!secret) {
-      emit(err(validation('OPERATOR_SECRET is required')), ctx.value.json, () => '');
+      emit(err(validation(`${envName} is required`)), ctx.value.json, () => '');
       return;
     }
     try {
-      if (provision) {
-        const options = provisionOptionsSchema.safeParse(raw);
-        const parsed = options.success ? provisionTenantInputSchema.safeParse({
-          slug: options.data.slug, name: options.data.name, ownerEmail: options.data.ownerEmail,
-          ...(options.data.language === undefined ? {} : { defaultLanguage: options.data.language }),
-        }) : options;
-        if (!parsed.success) {
-          emit(err(validation('Invalid tenant provisioning payload')), ctx.value.json, () => '');
-          return;
-        }
-        const result = await ctx.value.api.provisionOperatorTenant(parsed.data, secret);
-        emit(result, ctx.value.json, (value) =>
-          `${value.tenant.slug}: created=${value.created}\n${checklist(value.readiness)}`);
-      } else {
-        const parsed = z.object({ slug: operatorTenantSlugSchema }).safeParse(raw);
-        if (!parsed.success) {
-          emit(err(validation('Invalid tenant slug')), ctx.value.json, () => '');
-          return;
-        }
-        emit(await ctx.value.api.getOperatorTenantReadiness(parsed.data.slug, secret), ctx.value.json, checklist);
-      }
+      await action(ctx.value, secret, raw, baseUrl);
     } catch {
       emit(err(internal('Operator request failed')), ctx.value.json, () => '');
     }
   };
+  const withOperatorSecret = withSecretFrom('OPERATOR_SECRET');
+  const provision = withOperatorSecret(async (ctx, secret, raw) => {
+    const options = provisionOptionsSchema.safeParse(raw);
+    const parsed = options.success ? provisionTenantInputSchema.safeParse({
+      slug: options.data.slug, name: options.data.name, ownerEmail: options.data.ownerEmail,
+      ...(options.data.language === undefined ? {} : { defaultLanguage: options.data.language }),
+    }) : options;
+    if (!parsed.success) {
+      emit(err(validation('Invalid tenant provisioning payload')), ctx.json, () => '');
+      return;
+    }
+    emit(await ctx.api.provisionOperatorTenant(parsed.data, secret), ctx.json, (value) =>
+      `${value.tenant.slug}: created=${value.created}\n${checklist(value.readiness)}`);
+  });
+  const readiness = withOperatorSecret(async (ctx, secret, raw) => {
+    const parsed = z.object({ slug: operatorTenantSlugSchema }).safeParse(raw);
+    if (!parsed.success) {
+      emit(err(validation('Invalid tenant slug')), ctx.json, () => '');
+      return;
+    }
+    emit(await ctx.api.getOperatorTenantReadiness(parsed.data.slug, secret), ctx.json, checklist);
+  });
+  const fingerprints = withSecretFrom('SECRET_FINGERPRINT_READ_SECRET')(async (ctx, secret, _raw, baseUrl) => {
+    const result = await createApiClient({ baseUrl }).getSecretFingerprints(secret);
+    emit(result.ok || ctx.json ? result : err({ code: result.error.code, message: terminalSafeText(result.error.message) }),
+      ctx.json, fingerprintLines);
+  });
   tenant.command('provision').description('Create a workspace for an existing verified owner')
     .requiredOption('--slug <slug>', 'Workspace slug')
     .requiredOption('--name <name>', 'Workspace name')
     .requiredOption('--owner-email <email>', 'Verified owner email')
     .option('--language <language>', 'Default workspace language (en or pl)')
-    .action(run(true));
+    .action(provision);
   tenant.command('readiness').description('Read the workspace readiness checklist')
-    .requiredOption('--slug <slug>', 'Workspace slug').action(run(false));
+    .requiredOption('--slug <slug>', 'Workspace slug').action(readiness);
+  operator.command('secrets').description('Checks of deployment secrets')
+    .command('fingerprints')
+    .description('Print the HMAC fingerprint of every server secret, never a value; reads SECRET_FINGERPRINT_READ_SECRET, not OPERATOR_SECRET')
+    .action(fingerprints);
 
   const operatorSecret = (json: boolean): string | null => {
     const secret = process.env['OPERATOR_SECRET'];

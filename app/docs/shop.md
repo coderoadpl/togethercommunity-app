@@ -472,6 +472,11 @@ is shown below that line, see [Fulfilment](#fulfilment).
 
 ## Studio
 
+The Studio order detail **Buyer timeline** shows internal notes and automatic
+order mail for the recorded buyer, regardless of the address that received
+the mail. Staff with order write access can add an internal note; it is not
+sent to the buyer. See the [Buyer timeline reference](buyer-timeline.md).
+
 The order detail page shows a **Delivery** card (option, price, locker,
 address, phone, and a **Locker not verified** warning for a pickup point stored
 with `verified: false`) and a fulfilment chip (**To pack**, **Label ready** or **Shipped**). The orders

@@ -7,6 +7,7 @@ import { runMetaCapiDispatch } from './meta-capi-dispatch.js';
 import { registerOrderVerificationRoutes } from './order-verification-routes.js';
 import { registerOrderFulfilmentRoutes } from './order-fulfilment-routes.js';
 import { registerStaffRefundRoutes } from './staff-refund-routes.js';
+import { registerBuyerTimelineRoutes } from './buyer-timeline-routes.js';
 import { registerOrderChangeRoutes } from './order-change-routes.js';
 import { dispatchFurgonetkaTracking } from '#core/server/usecases/furgonetka-webhook.js';
 import { registerFurgonetkaWebhookSettings } from './furgonetka-webhook-routes.js';
@@ -1469,6 +1470,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerStaffRefundRoutes(app, deps);
   registerChangeProposalRoutes(app, deps);
   registerOrderChangeRoutes(app, deps);
+  registerBuyerTimelineRoutes(app, deps);
   registerShipxRoutes(app, deps);
   registerFurgonetkaOrderRoutes(app, deps.furgonetkaPurchase);
   registerFurgonetkaRoutes(app, deps.furgonetka);

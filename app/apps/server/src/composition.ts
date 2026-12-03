@@ -56,7 +56,9 @@ import { createShipxSettingsRepository, createShipxShipmentRepository } from '#a
 import { createFakePickupPointDirectory, createFakeShipxClient } from '#adapters/shipx/fake.js';
 import { createShipxHttpClient } from '#adapters/shipx/http.js';
 import { createInpostPointsDirectory } from '#adapters/shipx/points.js';
-import type { OrderChangeFeedDeps, OrderDeliveryRepository, OrderFulfilmentRepository, OrderPersonalizationRepository, OrderVerificationRepository, PickupPointDirectory, ShipxClients, ShipxSenderStore, ShipxSettingsRepository, ShipxShipmentRepository } from '#core/server/index.js';
+import { createBuyerConversationRepository } from '#adapters/db/buyer-conversations.js';
+import { createBuyerTimelineRepository } from '#adapters/db/buyer-timeline.js';
+import type { BuyerConversationRepository, BuyerTimelineRepository, OrderChangeFeedDeps, OrderDeliveryRepository, OrderFulfilmentRepository, OrderPersonalizationRepository, OrderVerificationRepository, PickupPointDirectory, ShipxClients, ShipxSenderStore, ShipxSettingsRepository, ShipxShipmentRepository } from '#core/server/index.js';
 import { createCheckoutSnapshotRepository } from '#adapters/db/checkout-snapshots.js';
 import { createStockRepository } from '#adapters/db/stock.js';
 import { releaseExpiredStockReservations, sweepKeyDownloadFiles, sweepQuarantinedImages, withPickupPointLookupBudget, type StagingSweepOutcome, type StockRepository } from '#core/server/index.js';
@@ -615,6 +617,8 @@ export interface AppDeps {
   orderPersonalizations?: OrderPersonalizationRepository;
   orderDeliveries?: OrderDeliveryRepository;
   orderChangeFeed?: OrderChangeFeedDeps;
+  buyerTimeline?: BuyerTimelineRepository;
+  buyerConversations?: BuyerConversationRepository;
   shipxIntegration?: ShipxIntegrationDeps;
   furgonetka?: FurgonetkaSettingsDeps;
   furgonetkaPurchase?: FurgonetkaPurchaseDeps;
@@ -1807,6 +1811,8 @@ export const createDeps = (
     orderFulfilment: createOrderFulfilmentRepository(db),
     orderPersonalizations: createOrderPersonalizationRepository(db),
     orderDeliveries: createOrderDeliveryRepository(db),
+    buyerTimeline: createBuyerTimelineRepository(db),
+    buyerConversations: createBuyerConversationRepository(db),
     orderChangeFeed: { changes: createOrderChangeRepository(db), orders: orderRepository },
     ...(furgonetka === undefined ? {} : {
       furgonetka,

@@ -3,7 +3,11 @@ import { setupServer } from 'msw/node';
 
 import pkg from '../../../../package.json' with { type: 'json' };
 
+const emptyTimeline = () => HttpResponse.json({ ok: true, data: { entries: [], nextCursor: null, ownerRevision: 'a'.repeat(64) } });
+
 export const server = setupServer(
+  http.get('*/api/orders/:orderId/timeline', emptyTimeline),
+  http.get('*/api/marketing/contacts/:contactId/timeline', emptyTimeline),
   http.get('*/api/panel/list-layouts/:listId', () => HttpResponse.json({ ok: true, data: { layout: null } })),
   http.put('*/api/panel/list-layouts/:listId', async ({ request }) => HttpResponse.json({ ok: true, data: await request.json() })),
   http.delete('*/api/panel/list-layouts/:listId', () => HttpResponse.json({ ok: true, data: { reset: true } })),

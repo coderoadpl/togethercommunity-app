@@ -1,6 +1,6 @@
 {
-  "hash": "32870b7e9e625eb0617d5e8ad76d9fe74032cbfbb356a4cda7b0f3f735c07d6a",
-  "shortId": "32870b7e9e62",
+  "hash": "793f3f1999370ee2cea7c4de57d9eb78ec11844bcb6225c53ca621c988f398ed",
+  "shortId": "793f3f199937",
   "schema": {
     "constraints": [
       {
@@ -29,6 +29,11 @@
         "table": "change_proposal_download_uploads"
       },
       {
+        "definition": "CHECK ((((kind = ANY (ARRAY['email_out'::text, 'sms_out'::text])) AND (direction = 'outbound'::text)) OR ((kind = ANY (ARRAY['email_in'::text, 'sms_in'::text])) AND (direction = 'inbound'::text)) OR ((kind = 'note'::text) AND (direction = 'internal'::text))))",
+        "name": "buyer_conversation_entries_direction_check",
+        "table": "buyer_conversation_entries"
+      },
+      {
         "definition": "CHECK ((((previous_ciphertext IS NULL) AND (previous_iv IS NULL) AND (previous_auth_tag IS NULL) AND (previous_expires_at IS NULL)) OR ((previous_ciphertext IS NOT NULL) AND (previous_iv IS NOT NULL) AND (previous_auth_tag IS NOT NULL) AND (previous_expires_at IS NOT NULL))))",
         "name": "organization_stripe_endpoints_previous_secret_check",
         "table": "organization_stripe_endpoints"
@@ -37,6 +42,16 @@
         "definition": "CHECK ((((purpose IS NULL) AND (purpose_expires_at IS NULL)) OR ((purpose = 'purchase-smoke'::text) AND (purpose_expires_at IS NOT NULL) AND (tenant_id = 'tenant-acme'::text) AND (mode = 'direct'::text) AND (scopes = '[\"shop:catalog:read\"]'::jsonb) AND (expires_at = '1970-01-01T00:00:00.000Z'::text))))",
         "name": "shop_management_keys_purchase_smoke_check",
         "table": "shop_management_keys"
+      },
+      {
+        "definition": "CHECK ((((redacted_at IS NULL) = (redaction_reason IS NULL)) AND (redaction_reason = ANY (ARRAY['erasure'::text, 'retention'::text]))))",
+        "name": "buyer_conversations_redaction_check",
+        "table": "buyer_conversations"
+      },
+      {
+        "definition": "CHECK ((((scope = 'order'::text) AND (order_id IS NOT NULL) AND (owner_member_id IS NOT NULL) AND (owner_contact_id IS NULL) AND (owner_epoch = 0)) OR ((scope = 'contact'::text) AND (order_id IS NULL) AND (owner_contact_id IS NOT NULL))))",
+        "name": "buyer_conversations_shape_check",
+        "table": "buyer_conversations"
       },
       {
         "definition": "CHECK ((((status = 'failed'::text) AND (failure_code IS NOT NULL)) OR ((status <> 'failed'::text) AND (failure_code IS NULL) AND (failure_message IS NULL))))",
@@ -222,6 +237,11 @@
         "definition": "CHECK (((score >= 0) AND (score <= 10)))",
         "name": "survey_responses_score_check",
         "table": "survey_responses"
+      },
+      {
+        "definition": "CHECK (((size_bytes >= 0) AND (size_bytes <= 10485760)))",
+        "name": "buyer_conversation_attachments_size_check",
+        "table": "buyer_conversation_attachments"
       },
       {
         "definition": "CHECK (((size_bytes >= 1) AND (size_bytes <= 268435456)))",
@@ -419,6 +439,11 @@
         "table": "products"
       },
       {
+        "definition": "CHECK ((delivery_status = ANY (ARRAY['queued'::text, 'sending'::text, 'sent'::text, 'failed'::text, 'delivered'::text, 'bounced'::text, 'complained'::text])))",
+        "name": "buyer_conversation_entries_delivery_check",
+        "table": "buyer_conversation_entries"
+      },
+      {
         "definition": "CHECK ((digest ~ '^[0-9a-f]{64}$'::text))",
         "name": "change_proposal_image_publications_digest_check",
         "table": "change_proposal_image_publications"
@@ -497,6 +522,11 @@
         "definition": "CHECK ((kind = ANY (ARRAY['created'::text, 'revoked'::text, 'purged'::text, 'request'::text])))",
         "name": "shop_management_key_events_kind_check",
         "table": "shop_management_key_events"
+      },
+      {
+        "definition": "CHECK ((kind = ANY (ARRAY['email_out'::text, 'email_in'::text, 'sms_out'::text, 'sms_in'::text, 'note'::text])))",
+        "name": "buyer_conversation_entries_kind_check",
+        "table": "buyer_conversation_entries"
       },
       {
         "definition": "CHECK ((kind = ANY (ARRAY['product-cover'::text, 'logo'::text, 'logo-dark'::text, 'favicon'::text, 'share-image'::text])))",
@@ -604,6 +634,11 @@
         "table": "product_stock"
       },
       {
+        "definition": "CHECK ((owner_epoch >= 0))",
+        "name": "buyer_conversations_epoch_check",
+        "table": "buyer_conversations"
+      },
+      {
         "definition": "CHECK ((parcel_template = ANY (ARRAY['small'::text, 'medium'::text, 'large'::text])))",
         "name": "products_parcel_template_check",
         "table": "products"
@@ -687,6 +722,11 @@
         "definition": "CHECK ((sales_channel = ANY (ARRAY['any'::text, 'sales_links_only'::text])))",
         "name": "products_sales_channel_check",
         "table": "products"
+      },
+      {
+        "definition": "CHECK ((scope = ANY (ARRAY['order'::text, 'contact'::text])))",
+        "name": "buyer_conversations_scope_check",
+        "table": "buyer_conversations"
       },
       {
         "definition": "CHECK ((sequence >= 1))",
@@ -1147,6 +1187,11 @@
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "auto_invoice_jobs_tenant_id_tenants_id_fk",
         "table": "auto_invoice_jobs"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "buyer_conversations_tenant_id_fkey",
+        "table": "buyer_conversations"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -1839,9 +1884,19 @@
         "table": "marketing_contact_import_rows"
       },
       {
+        "definition": "FOREIGN KEY (tenant_id, conversation_id) REFERENCES buyer_conversations(tenant_id, id) ON DELETE CASCADE",
+        "name": "buyer_conversation_entries_conversation_fk",
+        "table": "buyer_conversation_entries"
+      },
+      {
         "definition": "FOREIGN KEY (tenant_id, course_id) REFERENCES courses(tenant_id, id) ON DELETE CASCADE",
         "name": "member_course_progress_tenant_course_fk",
         "table": "member_course_progress"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, entry_id) REFERENCES buyer_conversation_entries(tenant_id, id) ON DELETE CASCADE",
+        "name": "buyer_conversation_attachments_entry_fk",
+        "table": "buyer_conversation_attachments"
       },
       {
         "definition": "FOREIGN KEY (tenant_id, form_id) REFERENCES marketing_signup_forms(tenant_id, id) ON DELETE CASCADE",
@@ -1945,6 +2000,11 @@
       },
       {
         "definition": "FOREIGN KEY (tenant_id, order_id) REFERENCES orders(tenant_id, id) ON DELETE CASCADE",
+        "name": "buyer_conversations_order_fk",
+        "table": "buyer_conversations"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, order_id) REFERENCES orders(tenant_id, id) ON DELETE CASCADE",
         "name": "meta_capi_consent_tenant_order_fk",
         "table": "meta_capi_consent_evidence"
       },
@@ -1974,6 +2034,11 @@
         "table": "order_refund_jobs"
       },
       {
+        "definition": "FOREIGN KEY (tenant_id, owner_contact_id) REFERENCES marketing_contacts(tenant_id, id) ON DELETE CASCADE",
+        "name": "buyer_conversations_contact_fk",
+        "table": "buyer_conversations"
+      },
+      {
         "definition": "FOREIGN KEY (tenant_id, owner_contact_id) REFERENCES marketing_contacts(tenant_id, id)",
         "name": "campaign_sends_tenant_owner_contact_fk",
         "table": "campaign_sends"
@@ -1982,6 +2047,11 @@
         "definition": "FOREIGN KEY (tenant_id, owner_contact_id) REFERENCES marketing_contacts(tenant_id, id)",
         "name": "email_outbox_tenant_owner_contact_fk",
         "table": "email_outbox"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, owner_member_id) REFERENCES members(tenant_id, id) ON DELETE CASCADE",
+        "name": "buyer_conversations_member_fk",
+        "table": "buyer_conversations"
       },
       {
         "definition": "FOREIGN KEY (tenant_id, owner_member_id) REFERENCES members(tenant_id, id)",
@@ -2132,6 +2202,21 @@
         "definition": "PRIMARY KEY (id)",
         "name": "auto_invoice_jobs_pkey",
         "table": "auto_invoice_jobs"
+      },
+      {
+        "definition": "PRIMARY KEY (id)",
+        "name": "buyer_conversation_attachments_pkey",
+        "table": "buyer_conversation_attachments"
+      },
+      {
+        "definition": "PRIMARY KEY (id)",
+        "name": "buyer_conversation_entries_pkey",
+        "table": "buyer_conversation_entries"
+      },
+      {
+        "definition": "PRIMARY KEY (id)",
+        "name": "buyer_conversations_pkey",
+        "table": "buyer_conversations"
       },
       {
         "definition": "PRIMARY KEY (id)",
@@ -2879,9 +2964,24 @@
         "table": "rate_limit"
       },
       {
+        "definition": "UNIQUE (reply_token)",
+        "name": "buyer_conversations_reply_token_key",
+        "table": "buyer_conversations"
+      },
+      {
         "definition": "UNIQUE (slug)",
         "name": "tenants_slug_unique",
         "table": "tenants"
+      },
+      {
+        "definition": "UNIQUE (tenant_id, id)",
+        "name": "buyer_conversation_entries_tenant_id_unique",
+        "table": "buyer_conversation_entries"
+      },
+      {
+        "definition": "UNIQUE (tenant_id, id)",
+        "name": "buyer_conversations_tenant_id_unique",
+        "table": "buyer_conversations"
       },
       {
         "definition": "UNIQUE (token)",
@@ -3071,6 +3171,41 @@
         "definition": "CREATE INDEX auto_invoice_jobs_dispatch_idx ON auto_invoice_jobs USING btree (status, next_attempt_at)",
         "name": "auto_invoice_jobs_dispatch_idx",
         "table": "auto_invoice_jobs"
+      },
+      {
+        "definition": "CREATE INDEX buyer_conversation_attachments_entry_idx ON buyer_conversation_attachments USING btree (tenant_id, entry_id)",
+        "name": "buyer_conversation_attachments_entry_idx",
+        "table": "buyer_conversation_attachments"
+      },
+      {
+        "definition": "CREATE INDEX buyer_conversation_entries_header_idx ON buyer_conversation_entries USING btree (tenant_id, message_id_header) WHERE (message_id_header IS NOT NULL)",
+        "name": "buyer_conversation_entries_header_idx",
+        "table": "buyer_conversation_entries"
+      },
+      {
+        "definition": "CREATE INDEX buyer_conversation_entries_timeline_idx ON buyer_conversation_entries USING btree (tenant_id, conversation_id, created_at, id)",
+        "name": "buyer_conversation_entries_timeline_idx",
+        "table": "buyer_conversation_entries"
+      },
+      {
+        "definition": "CREATE INDEX buyer_conversations_contact_idx ON buyer_conversations USING btree (tenant_id, owner_contact_id) WHERE (owner_contact_id IS NOT NULL)",
+        "name": "buyer_conversations_contact_idx",
+        "table": "buyer_conversations"
+      },
+      {
+        "definition": "CREATE INDEX buyer_conversations_member_idx ON buyer_conversations USING btree (tenant_id, owner_member_id) WHERE (owner_member_id IS NOT NULL)",
+        "name": "buyer_conversations_member_idx",
+        "table": "buyer_conversations"
+      },
+      {
+        "definition": "CREATE INDEX buyer_conversations_order_idx ON buyer_conversations USING btree (tenant_id, order_id) WHERE (order_id IS NOT NULL)",
+        "name": "buyer_conversations_order_idx",
+        "table": "buyer_conversations"
+      },
+      {
+        "definition": "CREATE INDEX buyer_conversations_retention_idx ON buyer_conversations USING btree (last_entry_at) WHERE (redacted_at IS NULL)",
+        "name": "buyer_conversations_retention_idx",
+        "table": "buyer_conversations"
       },
       {
         "definition": "CREATE INDEX campaign_sends_consent_row_id_idx ON campaign_sends USING btree (consent_row_id)",
@@ -3811,6 +3946,21 @@
         "definition": "CREATE UNIQUE INDEX auto_invoice_jobs_webhook_event_uidx ON auto_invoice_jobs USING btree (webhook_event_id)",
         "name": "auto_invoice_jobs_webhook_event_uidx",
         "table": "auto_invoice_jobs"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX buyer_conversation_entries_provider_uidx ON buyer_conversation_entries USING btree (tenant_id, provider_message_id) WHERE (provider_message_id IS NOT NULL)",
+        "name": "buyer_conversation_entries_provider_uidx",
+        "table": "buyer_conversation_entries"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX buyer_conversations_contact_open_uidx ON buyer_conversations USING btree (tenant_id, owner_contact_id, owner_epoch) WHERE ((scope = 'contact'::text) AND (redacted_at IS NULL))",
+        "name": "buyer_conversations_contact_open_uidx",
+        "table": "buyer_conversations"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX buyer_conversations_order_open_uidx ON buyer_conversations USING btree (tenant_id, order_id) WHERE ((scope = 'order'::text) AND (redacted_at IS NULL))",
+        "name": "buyer_conversations_order_open_uidx",
+        "table": "buyer_conversations"
       },
       {
         "definition": "CREATE UNIQUE INDEX campaign_sends_contact_uidx ON campaign_sends USING btree (tenant_id, campaign_id, contact_id) WHERE ((contact_id IS NOT NULL) AND (source = 'broadcast'::text))",
@@ -12563,6 +12713,131 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "address",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "author_email",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "author_user_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "body_text",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "conversation_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "delivery_status",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "direction",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "failure_reason",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "kind",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "message_id_header",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "provider_message_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "subject",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "buyer_conversation_entries"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "allocated_at",
             "notNull": true,
             "type": "text"
@@ -16275,6 +16550,75 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "content_type",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "entry_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "file_name",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "size_bytes",
+            "notNull": true,
+            "type": "integer"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "storage_key",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "buyer_conversation_attachments"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "conversation_id",
             "notNull": true,
             "type": "text"
@@ -17847,6 +18191,107 @@
           }
         ],
         "name": "consent_confirmation_tokens"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "last_entry_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "order_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "owner_contact_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "owner_epoch",
+            "notNull": true,
+            "type": "integer"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "owner_member_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "redacted_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "redaction_reason",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "reply_token",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "scope",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "buyer_conversations"
       },
       {
         "columns": [

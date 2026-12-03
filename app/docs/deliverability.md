@@ -255,6 +255,12 @@ Contact-scoped detail returns `not_found` for any masked row. The member timelin
 never carries a recipient; it masks legacy copied subjects and excludes events
 for recorded sends that do not name the requested member as owner.
 
+The separate [Buyer timeline](buyer-timeline.md) shows internal notes and
+eligible automatic order mail by recorded order buyer or contact owner and
+epoch, not by recipient address. It can show order mail sent to a former
+address but excludes campaign, consent and other non-order mail. Neither view
+changes how e-mails are sent.
+
 A redaction marker or an erased recorded owner masks a send. For owner-less
 sends, including rows with unknown ownership and recorded address-only rows,
 evidence includes a tombstone delivery address or a tenant address HMAC in

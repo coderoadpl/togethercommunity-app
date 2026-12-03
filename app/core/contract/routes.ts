@@ -8,6 +8,7 @@ import { ORGANIZATION_ROUTES } from './organizations.js';
 import { metaCapiConfigSchema } from '#core/domain/meta-capi.js';
 import { ORDER_FULFILMENT_ROUTES } from './order-fulfilment.js';
 import { STAFF_REFUND_ROUTES } from './staff-refunds.js';
+import { BUYER_TIMELINE_ROUTES } from './buyer-timeline.js';
 import { ORDER_CHANGE_ROUTES } from './order-changes.js';
 import { FURGONETKA_ROUTES } from './furgonetka.js';
 
@@ -2071,6 +2072,7 @@ export const API_ROUTES = {
   ...ORDER_FULFILMENT_ROUTES,
   ...STAFF_REFUND_ROUTES,
   ...ORDER_CHANGE_ROUTES,
+  ...BUYER_TIMELINE_ROUTES,
   ...SHIPX_ROUTES,
   ...FURGONETKA_ROUTES,
 
@@ -2427,6 +2429,10 @@ export const API_PATHS = {
   orderRefundCreate: API_ROUTES.orderRefundCreate.path,
   orderShipAnyway: API_ROUTES.orderShipAnyway.path,
   orderChanges: API_ROUTES.orderChanges.path,
+  orderTimeline: API_ROUTES.orderTimeline.path,
+  contactTimeline: API_ROUTES.contactTimeline.path,
+  orderNoteAdd: API_ROUTES.orderNoteAdd.path,
+  contactNoteAdd: API_ROUTES.contactNoteAdd.path,
   shipxShipment: API_ROUTES.shipxShipment.path,
   shipxRefresh: API_ROUTES.shipxRefresh.path,
   shipxCreate: API_ROUTES.shipxCreate.path,

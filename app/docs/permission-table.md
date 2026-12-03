@@ -40,7 +40,7 @@ The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. 
 
 `course:catalog:read` is listed for `owner` only so that the intersection of a shop management key with its issuing owner keeps it. The five use-cases of `shop-course-reads.ts` refuse every caller that is not a shop management key, an owner session included, so their rows and the five `/api/m2m/shop/courses`, `/api/m2m/shop/modules` and `/api/m2m/shop/lessons` routes list only the key, in either mode. `course:read`, which the staff course routes need, is never granted to a key.
 
-Closed capability count: 151. Route rows: 619. Exported `Ctx` use-case rows: 461.
+Closed capability count: 151. Route rows: 623. Exported `Ctx` use-case rows: 465.
 
 ## Human-readable diff
 
@@ -376,6 +376,10 @@ no changes
 | `POST /api/change-proposals/groups/:id/reject` | proposal:decide | owner | owner | yes | identity middleware + use-case guard |
 | `POST /api/change-proposals/groups/:id/approve` | proposal:decide | owner | owner | yes | identity middleware + use-case guard |
 | `GET /api/orders/changes` | order:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `GET /api/orders/:orderId/timeline` | order:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `GET /api/marketing/contacts/:contactId/timeline` | marketing:contact:read | owner, admin | owner, admin | yes | staff session + marketing:contact:read and order:read |
+| `POST /api/orders/:orderId/timeline/notes` | order:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/marketing/contacts/:contactId/timeline/notes` | order:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `GET /api/integrations/shipx` | tenant:secret:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/integrations/shipx/configure` | tenant:secret:write | owner | owner | yes | identity middleware + use-case guard |
 | `GET /api/orders/:orderId/shipx` | order:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
@@ -685,6 +689,10 @@ no changes
 | `api-keys.ts#listImportAuditForApiKey` | api-key:write | owner | owner | yes | core/server/usecases/api-keys.ts authorization call |
 | `bunny-videos.ts#listBunnyVideos` | course:read | owner, admin | owner, admin | yes | core/server/usecases/bunny-videos.ts authorization call |
 | `bunny-videos.ts#testBunnyConnection` | integration:test | owner | owner | yes | core/server/usecases/bunny-videos.ts authorization call |
+| `buyer-timeline.ts#getOrderTimeline` | order:read | owner, admin | owner, admin | yes | core/server/usecases/buyer-timeline.ts authorization call |
+| `buyer-timeline.ts#getContactTimeline` | marketing:contact:read | owner, admin | owner, admin | yes | staff session + marketing:contact:read and order:read |
+| `buyer-timeline.ts#addOrderBuyerNote` | order:write | owner, admin | owner, admin | yes | core/server/usecases/buyer-timeline.ts authorization call |
+| `buyer-timeline.ts#addContactBuyerNote` | order:write | owner, admin | owner, admin | yes | core/server/usecases/buyer-timeline.ts authorization call |
 | `change-proposal-files.ts#getChangeProposalFileLink` | proposal:read | owner | owner | yes | core/server/usecases/change-proposal-files.ts authorization call |
 | `change-proposal-groups.ts#createChangeProposalGroup` | proposal:own:manage | shop-management-key in propose mode (read scopes and proposal submission intersect issuing owner) | shop-management-key in propose mode (read scopes and proposal submission intersect issuing owner) | yes | core/server/usecases/change-proposal-groups.ts authorization call |
 | `change-proposal-groups.ts#submitGroupedChangeProposal` | proposal:submit:catalog | shop-management-key in propose mode (read scopes and proposal submission intersect issuing owner) | shop-management-key in propose mode (read scopes and proposal submission intersect issuing owner) | yes | core/server/usecases/change-proposal-groups.ts authorization call |
@@ -1144,14 +1152,14 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 |---|---|---|
 | api-key | `apps/server/src/furgonetka-routes.ts:2` | `import { API_KEY_HEADER, SHOP_INTEGRATION_ROUTES } from '#core/contract/index.js';` |
 | api-key | `apps/server/src/furgonetka-routes.ts:19` | `if (sessionId === undefined \|\| c.req.header('cookie') === undefined \|\| c.req.header('authorization') !== undefined \|\| c.req.header(API_KEY_HEADER) !== undefined) return null;` |
-| api-key | `apps/server/src/internal-app.ts:43` | `API_KEY_HEADER,` |
-| api-key | `apps/server/src/internal-app.ts:228` | `authenticateApiKey,` |
-| api-key | `apps/server/src/internal-app.ts:1348` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
-| api-key | `apps/server/src/internal-app.ts:1350` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
-| api-key | `apps/server/src/internal-app.ts:1372` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| api-key | `apps/server/src/internal-app.ts:1386` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| staff-role | `apps/server/src/internal-app.ts:1924` | `(identity.staffRole \|\| identity.memberId)` |
-| member-scope | `apps/server/src/internal-app.ts:1924` | `(identity.staffRole \|\| identity.memberId)` |
+| api-key | `apps/server/src/internal-app.ts:44` | `API_KEY_HEADER,` |
+| api-key | `apps/server/src/internal-app.ts:229` | `authenticateApiKey,` |
+| api-key | `apps/server/src/internal-app.ts:1349` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
+| api-key | `apps/server/src/internal-app.ts:1351` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
+| api-key | `apps/server/src/internal-app.ts:1373` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| api-key | `apps/server/src/internal-app.ts:1387` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| staff-role | `apps/server/src/internal-app.ts:1926` | `(identity.staffRole \|\| identity.memberId)` |
+| member-scope | `apps/server/src/internal-app.ts:1926` | `(identity.staffRole \|\| identity.memberId)` |
 | api-key | `apps/server/src/marketing-routes.ts:8` | `API_KEY_HEADER,` |
 | api-key | `apps/server/src/marketing-routes.ts:46` | `authenticateApiKey,` |
 | api-key | `apps/server/src/marketing-routes.ts:95` | `const apiIdentity = (tenant: Tenant): Identity => ({` |
@@ -1163,6 +1171,7 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | staff-role | `apps/server/src/public-app.ts:688` | `const canTest = identity?.tenantId === tenant.value.tenant.id && identity.staffRole !== null;` |
 | api-key | `apps/server/src/shop-machine-auth.ts:4` | `import { API_KEY_HEADER, PURCHASE_SMOKE_ROUTES, changeProposalGroupIdSchema, PROPOSAL_GROUP_HEADER, TENANT_HEADER } from '#core/contract/index.js';` |
 | api-key | `apps/server/src/shop-machine-auth.ts:117` | `const key = headers.get(API_KEY_HEADER);` |
+| staff-role | `core/server/usecases/buyer-timeline.ts:13` | `const staffSessionDenial = (ctx: Ctx) => ctx.machineActor !== undefined \|\| ctx.identity.staffRole === null` |
 | staff-role | `core/server/usecases/community-access.ts:63` | `if (!ctx.identity.staffRole && !ctx.identity.memberId) {` |
 | member-scope | `core/server/usecases/community-access.ts:63` | `if (!ctx.identity.staffRole && !ctx.identity.memberId) {` |
 | staff-role | `core/server/usecases/community-access.ts:75` | `if (ctx.identity.staffRole === null && ctx.identity.memberBannedAt !== null) {` |

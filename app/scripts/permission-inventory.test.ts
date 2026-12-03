@@ -37,8 +37,8 @@ describe('course structure reads', () => {
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(604);
-    expect(inventory.useCases).toHaveLength(456);
+    expect(inventory.routes).toHaveLength(608);
+    expect(inventory.useCases).toHaveLength(460);
     for (const name of ['startPurchaseSmokeCheckout', 'getPurchaseSmokeResult']) {
       expect(inventory.useCases.find((entry) => entry.subject === `purchase-smoke.ts#${name}`))
         .toMatchObject({ capability: 'purchase-smoke:run', before: ['purchase-smoke-key'], after: ['purchase-smoke-key'], derivable: true });
@@ -57,6 +57,10 @@ describe('permission inventory', () => {
       ['beginKeyDownloadUpload', 'completeKeyDownloadUpload', 'copyKeyDownloadFile', 'listKeyDownloadFiles', 'discardKeyDownloadFile']
         .map((name) => `key-download-files.ts#${name}`),
     );
+    expect(inventory.routes.find((entry) => entry.subject === 'GET /api/orders/:orderId/timeline'))
+      .toMatchObject({ capability: 'order:read', before: ['owner', 'admin'], after: ['owner', 'admin'] });
+    expect(inventory.routes.find((entry) => entry.subject === 'GET /api/marketing/contacts/:contactId/timeline'))
+      .toMatchObject({ capability: 'marketing:contact:read', before: ['owner', 'admin'], after: ['owner', 'admin'], evidence: 'staff session + marketing:contact:read and order:read' });
     expect(inventory.routes.find((entry) => entry.subject === 'POST /api/orders/:orderId/delivery-details'))
       .toMatchObject({ capability: 'order:write', before: ['owner', 'admin'], after: ['owner', 'admin'] });
     expect(inventory.routes.find((entry) => entry.subject === 'OPTIONS /api/public/sales-links/:slug'))

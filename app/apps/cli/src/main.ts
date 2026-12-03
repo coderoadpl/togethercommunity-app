@@ -85,6 +85,7 @@ import { registerShopKeyCommands } from './shop-key-commands.js';
 import { furgonetkaBuyOptions, furgonetkaLabelLine, furgonetkaQuoteFlags, furgonetkaQuoteLine, furgonetkaQuoteOptions, furgonetkaRefreshFlags, furgonetkaRefreshOptions, furgonetkaShipFlag, furgonetkaShipmentLine, writeFurgonetkaLabel } from './furgonetka-orders.js';
 import { shipxCreateLine } from './shipx-output.js';
 import { shipxSendingMethodOptions, shipxSendingMethodsPatch, shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
+import { registerBuyerNoteCommand, registerBuyerTimelineCommand } from './buyer-timeline-commands.js';
 import { registerOrderChangeCommands } from './order-change-commands.js';
 import { registerOrderRefundCommands } from './order-refund-commands.js';
 import { registerTeamCommands } from './team-commands.js';
@@ -1989,6 +1990,11 @@ priceCommand
 
 const ordersCommand = program.command('orders').alias('order').description('Sales ledger of the active tenant (staff only)');
 registerOrderChangeCommands(ordersCommand, cliCtx);
+registerBuyerTimelineCommand(ordersCommand, 'order', cliCtx);
+registerBuyerNoteCommand(ordersCommand, 'order', cliCtx);
+const contactCommand = program.command('contact').description('Buyer contacts (staff only)');
+registerBuyerTimelineCommand(contactCommand, 'contact', cliCtx);
+registerBuyerNoteCommand(contactCommand, 'contact', cliCtx);
 registerOrderRefundCommands(ordersCommand, cliCtx);
 
 ordersCommand.command('verify <reference>').description('Verify an order by QR token or order number').action(

@@ -114,7 +114,8 @@ describe('invoice request rollback', () => {
     const [row] = await database.db.select().from(previousOrders).where(eq(previousOrders.id, id));
     const [current] = await database.db.select().from(orders).where(eq(orders.id, id));
     if (current === undefined) throw new Error('Missing current order');
-    const { invoiceRequested: stored, ...previousColumns } = current;
+    const { invoiceRequested: stored, externalRefundFulfilmentEventId, ...previousColumns } = current;
+    expect(externalRefundFulfilmentEventId).toBeNull();
     expect(stored).toBe(invoiceRequested);
     expect(row).toEqual(previousColumns);
     expect(row).toMatchObject(expected);

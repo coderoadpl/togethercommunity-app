@@ -2517,7 +2517,7 @@ know](change-proposals.md#rolling-back). Every release from `6befddc8` on, the
 release before this one included, reads them this way.
 
 For the lesson and module proposals, a retreat to build `bdb6f525` needs
-no data step. Migration `0184_change_proposal_structure_targets`, which
+no data step. Migration `0186_change_proposal_structure_targets`, which
 lets the target kind check allow `lesson` and `module`, is not rolled back. In
 `bdb6f525` `shop:courses:write` carries the same capabilities as in this
 release, and that build has no lesson or module write route. It does not know
@@ -2554,7 +2554,7 @@ For the course proposal changes, a retreat to build `a4a2e295`
 needs no data step. That build holds the readers of
 [Unknown scopes](#unknown-scopes), the sender proposal, the atomic course
 writes and the course structure reads. Migration
-`0183_shop_courses_write_scope` replaces the check
+`0185_shop_courses_write_scope` replaces the check
 `shop_management_keys_scopes_check` with one whose list also holds
 `shop:courses:write`, adds `shop_management_keys_direct_courses_write_check`
 (a direct-mode row may not hold that scope), replaces

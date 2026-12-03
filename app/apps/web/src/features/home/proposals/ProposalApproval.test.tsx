@@ -748,6 +748,9 @@ const groupWithNewProduct = groupReferences([
   { id: 'item-product', operation: 'product.create', input: { title: 'Starter pack' }, targetLabel: null, groupPosition: 1 },
 ]);
 
+const referencesInGroupOrder = (items: readonly ApprovalFacts[]) =>
+  groupReferences(items.map((item, index) => ({ ...item, groupPosition: index + 1 })));
+
 describe('the approval confirmation of what a product grants', () => {
   it('says what buyers get in words, that current buyers get what the list names at once, and that nothing else changes', () => {
     expect(summaryOf(samples['product.set-access'])).toBe(
@@ -858,7 +861,7 @@ describe('the approval confirmation of what a product grants', () => {
     };
     const plain = t.approveProductSetAccess({ target: 'Mug', access: 'the whole course “Intro course”' });
     const refused = `${t.approveGroupProductSetAccessRefused({ target: 'Mug' })} ${t.approveProductSetAccess({ target: 'Mug', access: 'the whole course “Intro course” (archived)' })}`;
-    const textOf = (items: ApprovalFacts[]) => dialogText(<GroupAccessSentences items={items} references={groupReferences(items)} />);
+    const textOf = (items: ApprovalFacts[]) => dialogText(<GroupAccessSentences items={items} references={referencesInGroupOrder(items)} />);
     expect(textOf([course, grant])).toBe(startsArchived ? plain : refused);
     expect(textOf([grant, course])).toBe(startsArchived ? refused : plain);
   });
@@ -870,7 +873,7 @@ describe('the approval confirmation of what a product grants', () => {
       id: 'item-grant',
     };
     const items = [course, grant];
-    const text = dialogText(<GroupAccessSentences items={items} references={groupReferences(items)} />);
+    const text = dialogText(<GroupAccessSentences items={items} references={referencesInGroupOrder(items)} />);
     expect(text).toContain(t.approveGroupProductSetAccessRefused({ target: 'Mug' }));
     expect(text).not.toContain('(archived)');
   });
@@ -1102,7 +1105,7 @@ describe('the approval confirmation of a course proposal', () => {
       accessLabels: { ...LABELS, archivedCourses: startsArchived ? ['course-intro'] : [] },
     };
     const items = [course, grant];
-    const text = dialogText(<GroupAccessSentences items={items} references={groupReferences(items)} />);
+    const text = dialogText(<GroupAccessSentences items={items} references={referencesInGroupOrder(items)} />);
     expect(text.includes(t.approveGroupProductCreateAccessRefused({ target: 'Field pack' }))).toBe(!startsArchived);
     expect(text.includes('(archived)')).toBe(!startsArchived);
     expect(text.includes('will get access')).toBe(startsArchived);

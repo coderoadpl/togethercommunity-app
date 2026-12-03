@@ -723,3 +723,20 @@ run `org stripe status` before repeating the command.
 Configuration never selects a payment source for a workspace. See
 [organization payment configuration](payments.md#organization-stripe-configuration)
 for storage, rotation and the current delivery boundary.
+
+## Secret fingerprints
+
+The instance operator compares the secrets a deployment runs with against a
+trusted copy without reading any value back. The command reads its own
+credential from `SECRET_FINGERPRINT_READ_SECRET`, never `OPERATOR_SECRET`, and
+requires the selected API URL to match `SECRET_FINGERPRINT_BASE_URL` from the
+same trusted item. It does not use a saved session or tenant header, and
+refuses an API URL that is not https, apart from http on a local host:
+
+```bash
+pnpm --silent run cli --json --api-url https://platform.example operator secrets fingerprints
+```
+
+It prints one line per secret name with its fingerprint or `not-set`. See
+[Secret fingerprints](security.md#secret-fingerprints) for the fingerprint
+definition, the read credential and `secrets:verify`, which does the comparison.

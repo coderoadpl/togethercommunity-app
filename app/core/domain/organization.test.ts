@@ -55,6 +55,11 @@ describe('organization secret allow-list', () => {
       'analyticsMetaCapiAccessToken',
       'bunny.apiKey',
       'bunny.securityKey',
+      'furgonetka.production.clientId',
+      'furgonetka.production.clientSecret',
+      'furgonetka.sandbox.clientId',
+      'furgonetka.sandbox.clientSecret',
+
       's3.accessKeyId',
       's3.configuration',
       's3.secretAccessKey',
@@ -128,6 +133,11 @@ describe('configuration group policy', () => {
     'shipx.sandbox.token': 'workspace',
     'shipx.production.organizationId': 'workspace',
     'shipx.production.token': 'workspace',
+    'furgonetka.production.clientId': 'workspace',
+    'furgonetka.production.clientSecret': 'workspace',
+    'furgonetka.sandbox.clientId': 'workspace',
+    'furgonetka.sandbox.clientSecret': 'workspace',
+
     'telemetry.mongodb': 'telemetry',
     'ses.accessKeyId': 'email_transport',
     'ses.secretAccessKey': 'email_transport',

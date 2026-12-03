@@ -1,4 +1,5 @@
 import {
+  furgonetkaPointCodeSchema,
   inpostGeowidgetPointSchema,
   normalizePickupPointCode,
   normalizeLockerPhone,
@@ -19,6 +20,7 @@ export interface CheckoutState {
   couponCode: string;
   shippingRateId: string | null;
   pickupPointCode: string;
+  furgonetkaPoint: { rateKey: string; code: string; pointId?: string | undefined } | null;
   lockerPhone: string;
   lockerPhoneValidationFailed: boolean;
   pickupPoint: PickedPickupPoint | null;
@@ -31,6 +33,7 @@ export const createCheckoutState = (couponCode: string): CheckoutState => ({
   couponCode,
   shippingRateId: null,
   pickupPointCode: '',
+  furgonetkaPoint: null,
   lockerPhone: '',
   lockerPhoneValidationFailed: false,
   pickupPoint: null,
@@ -60,7 +63,9 @@ export const reduceCheckoutState = (
     case 'lockerPhoneValidationFailed':
       return event.phone === state.lockerPhone ? { ...state, lockerPhoneValidationFailed: true } : state;
     case 'shippingRateSelected':
-      return { ...state, shippingRateId: event.rateId };
+      return { ...state, shippingRateId: event.rateId, furgonetkaPoint: event.rateId === state.shippingRateId ? state.furgonetkaPoint : null };
+    case 'furgonetkaPointChanged':
+      return { ...state, furgonetkaPoint: { rateKey: event.rateKey, code: event.code, pointId: event.pointId } };
     case 'pickupPointCodeChanged':
       return { ...state, pickupPointCode: event.code.toUpperCase(), lockerCheck: lockerCheckFor(state.lockerCheck, event.code) };
     case 'pickupPointSelected':
@@ -106,6 +111,8 @@ export type DeliverySelection =
   | { status: 'incomplete'; missing: 'rate' | 'pickup_point' | 'pickup_point_rejected' | 'locker_phone' }
   | { status: 'ready'; shipping: CheckoutShippingInput };
 
+export const furgonetkaRateKey = (rate: PublicShippingRate): string => JSON.stringify([rate.id, rate.furgonetka?.carrierCode, rate.furgonetka?.pointType]);
+
 export const chosenShippingRate = (state: CheckoutState, rates: PublicShippingRate[]): PublicShippingRate | null => {
   const chosen = rates.find((rate) => rate.id === state.shippingRateId);
   if (chosen !== undefined) return chosen;
@@ -121,7 +128,14 @@ export const selectDelivery = (
   const rate = chosenShippingRate(state, input.rates);
   if (rate === null) return { status: 'incomplete', missing: 'rate' };
   const shipping: CheckoutShippingInput = { rateId: rate.id };
-  if (rate.pickupPoint !== 'none') {
+  if (rate.pickupPoint === 'furgonetka_point') {
+    const point = state.furgonetkaPoint;
+    if (point?.rateKey !== furgonetkaRateKey(rate)) return { status: 'incomplete', missing: 'pickup_point' };
+    const code = furgonetkaPointCodeSchema.safeParse(point.code);
+    if (!code.success) return { status: 'incomplete', missing: 'pickup_point' };
+    shipping.pickupPoint = { provider: 'furgonetka', code: code.data, ...(point.pointId === undefined ? {} : { pointId: point.pointId }) };
+  }
+  if (rate.pickupPoint === 'inpost_locker') {
     if (!pickupPointCodeValid(state.pickupPointCode)) return { status: 'incomplete', missing: 'pickup_point' };
     if (lockerRejection(state) !== null) return { status: 'incomplete', missing: 'pickup_point_rejected' };
     const picked = pickedPickupPoint(state);
@@ -141,7 +155,7 @@ export const selectDelivery = (
 };
 
 export const deliveryPickupPointCode = (delivery: DeliverySelection): string | null =>
-  delivery.status === 'ready' ? delivery.shipping.pickupPoint?.code ?? null : null;
+  delivery.status === 'ready' && delivery.shipping.pickupPoint?.provider === 'inpost' ? delivery.shipping.pickupPoint.code : null;
 
 export const submitLockerCheckDue = (state: CheckoutState, delivery: DeliverySelection): string | null =>
   deliveryPickupPointCode(delivery) === null ? null : lockerCheckDue(state);

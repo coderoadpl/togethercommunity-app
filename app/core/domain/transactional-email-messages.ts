@@ -59,7 +59,7 @@ export interface TransactionalEmailMessages {
     carrier: string;
     trackingNumber: string;
     trackLabel: string;
-    carriers: Record<'inpost', string>;
+    carriers: Record<'inpost' | 'furgonetka', string>;
     render: (input: BrandedInput & {
       tenantName: string;
       tenantNameHtml: string;

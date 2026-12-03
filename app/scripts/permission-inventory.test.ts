@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+import { PRINCIPALS, ROLE_CAPABILITIES } from '#core/contract/index.js';
+
 import {
   collectPermissionInventory,
   collectUseCasesInSource,
@@ -35,12 +37,20 @@ describe('course structure reads', () => {
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(576);
-    expect(inventory.useCases).toHaveLength(439);
+    expect(inventory.routes).toHaveLength(604);
+    expect(inventory.useCases).toHaveLength(456);
     for (const name of ['startPurchaseSmokeCheckout', 'getPurchaseSmokeResult']) {
       expect(inventory.useCases.find((entry) => entry.subject === `purchase-smoke.ts#${name}`))
         .toMatchObject({ capability: 'purchase-smoke:run', before: ['purchase-smoke-key'], after: ['purchase-smoke-key'], derivable: true });
     }
+    expect(inventory.useCases.find((entry) => entry.subject === 'furgonetka-fulfilment.ts#quoteFurgonetkaShipment'))
+      .toMatchObject({ capability: 'order:write', before: ['owner', 'admin'], after: ['owner', 'admin'] });
+    expect(inventory.routes.find((entry) => entry.subject === 'POST /api/orders/:orderId/furgonetka/regulations/accept'))
+      .toMatchObject({ capability: 'tenant:secret:write', before: ['owner'], after: ['owner'] });
+    expect(inventory.routes.find((entry) => entry.subject === 'POST /api/m2m/shop/orders/:orderId/furgonetka'))
+      .toMatchObject({ capability: 'order:write', before: [SHOP_MANAGEMENT_KEY_PRINCIPAL], after: [SHOP_MANAGEMENT_KEY_PRINCIPAL] });
+    expect(inventory.routes.some((entry) => entry.subject.includes('/api/m2m/shop/orders/:orderId/furgonetka/regulations'))).toBe(false);
+    expect(inventory.routes.some((entry) => entry.subject.includes('/api/m2m/shop/orders/:orderId/furgonetka/sending-code'))).toBe(false);
     expect(inventory.routes.filter((entry) => entry.modes !== undefined).map((entry) => entry.subject).sort())
       .toEqual(Object.keys(KEY_MODE_ROUTES).sort());
     expect(inventory.useCases.filter((entry) => entry.modes !== undefined).map((entry) => entry.subject)).toEqual(
@@ -59,13 +69,13 @@ describe('permission inventory', () => {
     ]) {
       expect(row).toMatchObject({ capability: 'product:write', before: ['owner', 'admin'], after: ['owner', 'admin'] });
     }
-    expect(inventory.routes.filter((entry) => entry.evidence === 'Shop management key')).toHaveLength(54);
+    expect(inventory.routes.filter((entry) => entry.evidence === 'Shop management key')).toHaveLength(63);
     expect(inventory.routes.find((entry) => entry.subject === 'POST /api/m2m/shop/products/stock/adjust'))
       .toMatchObject({ capability: 'product:write', before: [SHOP_MANAGEMENT_KEY_PRINCIPAL], after: [SHOP_MANAGEMENT_KEY_PRINCIPAL] });
     expect(inventory.routes.find((entry) => entry.subject === 'POST /api/m2m/shop/integrations/stripe/configure'))
       .toMatchObject({ capability: 'tenant:secret:write', before: [SHOP_MANAGEMENT_KEY_PRINCIPAL], after: [SHOP_MANAGEMENT_KEY_PRINCIPAL] });
     const shopRoutes = inventory.routes.filter((entry) => entry.subject.includes(' /api/m2m/shop/'));
-    expect(shopRoutes).toHaveLength(71);
+    expect(shopRoutes).toHaveLength(80);
     for (const row of shopRoutes) {
       if (row.subject.includes('/purchase-smoke/')) {
         expect(row).toMatchObject({ capability: 'purchase-smoke:run', before: ['purchase-smoke-key'], after: ['purchase-smoke-key'], derivable: true });
@@ -510,6 +520,17 @@ describe('permission inventory', () => {
     ]) {
       expect(row).toMatchObject({ capability: 'community:moderate', before: ['owner', 'admin'], after: ['owner', 'admin'] });
     }
+  });
+
+  it('classifies the secret fingerprint route under its own read credential, which no other principal holds', () => {
+    expect(collectPermissionInventory().routes.find((row) => row.subject === 'GET /api/internal/secret-fingerprints')).toMatchObject({
+      capability: 'secret:fingerprint:read',
+      before: ['secret-fingerprint-reader'],
+      after: ['secret-fingerprint-reader'],
+    });
+    expect(PRINCIPALS.filter((principal) => ROLE_CAPABILITIES[principal].includes('secret:fingerprint:read')))
+      .toEqual(['secret-fingerprint-reader']);
+    expect(ROLE_CAPABILITIES['secret-fingerprint-reader']).toEqual(['secret:fingerprint:read']);
   });
 
   it('classifies subscription routes and use-cases with dedicated capabilities', () => {

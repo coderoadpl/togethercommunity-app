@@ -79,7 +79,7 @@ access.
 | `shop:fulfilment:write` | Fulfil orders, including creating carrier shipments (a paid action at the carrier) |
 | `shop:settings:read` | Read shop settings |
 | `shop:settings:write` | Change the constrained shop settings |
-| `shop:integrations:read` | Read the masked secret list and the masked ShipX settings |
+| `shop:integrations:read` | Read the masked secret list, masked ShipX and Furgonetka settings, and the Furgonetka service catalogue |
 | `shop:integrations:write` | Configure the payment account (including the live slot) and probe its key, the carrier credentials, sender and two workspace ShipX sending methods, the object storage connection, and set or delete the invoicing credentials (iFirma and KSeF); on a propose-mode key only read and propose the InPost sender ([Integration data](change-proposals.md#integration-data)) |
 | `shop:courses:read` | Read the names and structure of every course, module and lesson of the workspace, including unpublished, unattached and archived ones and those of paid courses, which block types each lesson holds and how many ready attachments it has; names and titles are shown exactly as written, and the scope has no field for lesson content, course descriptions or addresses and none about members or buyers ([Course structure routes](#course-structure-routes)). Valid in direct and propose mode |
 
@@ -95,7 +95,7 @@ creation requires.
 On a direct-mode key, `shop:integrations:write` reaches only an allow-list kept in
 `core/domain/shop-management-key.ts` and checked in the use-cases, below every
 route: Stripe configure and permission probe, ShipX configure (which the
-sender-only route also uses), storage
+sender-only route also uses), Furgonetka configure, storage
 configure (the object storage connection) and the iFirma and KSeF credentials
 (`ifirma.invoiceApiKey`, `ifirma.username`, `ksef.token`, `ksef.contextNip`,
 `ksef.test.token`, `ksef.test.contextNip`). A key never writes a webhook
@@ -1426,6 +1426,9 @@ The typed client exposes `getSettings`, `updateSettings` and
 | `POST /api/m2m/shop/integrations/shipx/configure` | `shop:integrations:write` | `POST /api/integrations/shipx/configure` |
 | `GET /api/m2m/shop/integrations/shipx/sender` | `shop:integrations:write`, propose-mode key | none |
 | `POST /api/m2m/shop/integrations/shipx/sender` | `shop:integrations:write` | none |
+| `GET /api/m2m/shop/integrations/furgonetka` | `shop:integrations:read` | `GET /api/integrations/furgonetka` |
+| `GET /api/m2m/shop/integrations/furgonetka/services?slot=...` | `shop:integrations:read` | `GET /api/integrations/furgonetka/services?slot=...` |
+| `POST /api/m2m/shop/integrations/furgonetka/configure` | `shop:integrations:write` | `POST /api/integrations/furgonetka/configure` |
 
 Every route with a session counterpart reuses its request body, validation,
 use-case and response; the session routes keep answering `401` for a shop key.
@@ -1441,7 +1444,7 @@ The generic secret routes accept only the secret names of the allow-list in
 `ifirma.invoiceApiKey`, `ifirma.username`, `ksef.token`, `ksef.contextNip`,
 `ksef.test.token` and `ksef.test.contextNip`. The value is trimmed and must not
 be empty, and a KSeF context NIP must have ten digits and a valid checksum.
-Any other key, including every `stripe.*`, `s3.*` and `shipx.*` key, the
+Any other key, including every `stripe.*`, `s3.*`, `shipx.*` and `furgonetka.*` key, the
 telemetry, video, e-mail and Meta Conversions API secrets and unknown names,
 answers `400 validation` on both set and delete and changes nothing. Stripe,
 storage and ShipX credentials go through their dedicated routes: the Stripe
@@ -1497,6 +1500,15 @@ storing their KSeF credentials.
   ([Integration data](change-proposals.md#integration-data)). A direct-mode key
   with `shop:integrations:write` keeps its existing behaviour on the
   configuration routes, credentials included.
+- **Furgonetka** `configure` takes `slot` (`sandbox` or `production`) and any
+  of `app` (`clientId` and `clientSecret` together), `defaults` (sender, parcel,
+  carrier-specific drop-off and label settings; `null` clears them), or `map`
+  (`origin` and `apiKey` for an existing key on the verified HTTPS origin).
+  A direct shop key cannot connect or disconnect the company OAuth grant,
+  create a map client, accept carrier terms, or write OAuth tokens, company
+  bindings or webhook capabilities. Read routes return masked settings and
+  slot-specific services. Furgonetka order automation is available only with
+  the fake provider. See [Furgonetka setup](shop.md#furgonetka).
 
 A body that carries a secret (an iFirma or KSeF value, the Stripe restricted
 key, the storage `secretAccessKey`, the ShipX `token`) is built by `jq` from a
@@ -1574,6 +1586,14 @@ valid JSON" without quoting it. The typed client exposes `listIntegrationSecrets
 `setIntegrationSecret`, `deleteIntegrationSecret`, `configureStripe`,
 `probeStripe`, `configureStorage`, `getShipxSettings`, `configureShipx`,
 `getShipxSender` and `setShipxSender`.
+
+Use `shop integrations furgonetka show`, `services --slot sandbox` and
+`configure --slot sandbox`. The owner session commands are `tenant furgonetka`,
+`tenant furgonetka-services --slot sandbox` and `tenant furgonetka-set --slot
+sandbox`. Pass the client secret with `--client-secret-env` or
+`--client-secret-stdin` and an existing map key with `--map-key-env` or
+`--map-key-stdin`; never pass the value as an argument. The key client exposes
+`getFurgonetkaSettings`, `listFurgonetkaServices` and `configureFurgonetka`.
 
 ## Responses and errors
 

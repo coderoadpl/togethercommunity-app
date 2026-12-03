@@ -41,6 +41,7 @@ describe('request body limits', () => {
   it('accepts provider maxima while keeping webhooks bounded', () => {
     expect(requestBodyLimit('POST', '/api/webhooks/stripe/t-acme')).toBe(WEBHOOK_BODY_LIMIT);
     expect(requestBodyLimit('POST', '/api/webhooks/ses/token')).toBe(WEBHOOK_BODY_LIMIT);
+    expect(requestBodyLimit('POST', '/api/webhooks/furgonetka/token')).toBe(16 * 1024);
   });
 
   it('allows transactional M2M messages up to their explicit request limit', () => {

@@ -16,6 +16,7 @@ describe('checkout state', () => {
       couponCode: 'partner20',
       shippingRateId: null,
       pickupPointCode: '',
+      furgonetkaPoint: null,
       lockerPhone: '',
       lockerPhoneValidationFailed: false,
       pickupPoint: null,

@@ -36,8 +36,9 @@ const correctionOf = (orderId: string, shipping: OrderShipping, draft: Draft): D
   if (draft.phone.trim() !== original.phone.trim()) { input.phone = draft.phone; expected.phone = shipping.phone; }
   if (draft.recipientName.trim() !== original.recipientName.trim()) { input.recipientName = draft.recipientName; expected.recipientName = shipping.address.name; }
   if (Object.keys(address).length > 0) { input.address = address; expected.address = expectedAddress; }
-  if (shipping.pickupPoint !== null && draft.locker.trim().toUpperCase() !== original.locker) {
-    input.pickupPoint = { code: draft.locker }; expected.pickupPoint = shipping.pickupPoint.code;
+  const pointCode = shipping.pickupPoint?.provider === 'furgonetka' ? draft.locker.trim() : draft.locker.trim().toUpperCase();
+  if (shipping.pickupPoint !== null && pointCode !== original.locker) {
+    input.pickupPoint = shipping.pickupPoint.provider === 'furgonetka' ? { provider: 'furgonetka', code: pointCode } : { code: pointCode }; expected.pickupPoint = shipping.pickupPoint.code;
   }
   return input;
 };
@@ -49,7 +50,7 @@ export const OrderDeliveryCorrectionDialog = ({ orderId, shipping, pending, erro
   const copy = t.deliveryCorrection;
   const [original] = useState(shipping);
   const [draft, setDraft] = useState(() => draftOf(shipping));
-  const phoneHint = !rateNeedsPolishMobile(original) ? undefined : original.pickupPoint === null ? t.shipping.courierPhoneHint : t.shipping.lockerPhoneHint;
+  const phoneHint = !rateNeedsPolishMobile(original) ? undefined : original.carrier === 'furgonetka' ? t.furgonetka.phoneHint : original.pickupPoint === null ? t.shipping.courierPhoneHint : t.shipping.lockerPhoneHint;
   const input = correctionOf(orderId, original, draft);
   const parsed = deliveryCorrectionInputSchema.safeParse(input);
   const errors: Partial<Record<keyof Draft, string>> = {};
@@ -59,7 +60,7 @@ export const OrderDeliveryCorrectionDialog = ({ orderId, shipping, pending, erro
       if (field === 'phone' || field === 'recipientName' || field === 'line1' || field === 'line2' || field === 'postalCode' || field === 'city' || field === 'locker') errors[field] = copy.invalid;
     }
   }
-  if (input.phone !== undefined && rateNeedsPolishMobile(original) && normalizeLockerPhone(draft.phone) === null) errors.phone = t.shipping.inpostPhoneInvalid;
+  if (input.phone !== undefined && rateNeedsPolishMobile(original) && normalizeLockerPhone(draft.phone) === null) errors.phone = original.carrier === 'furgonetka' ? t.furgonetka.phoneHint : t.shipping.inpostPhoneInvalid;
   if (input.address?.postalCode !== undefined && shipping.address.country === 'PL' && !/^\d{2}-\d{3}$/.test(draft.postalCode.trim())) errors.postalCode = copy.postalInvalid;
   const valid = parsed.success && Object.keys(errors).length === 0;
   const field = (name: keyof Draft, label: string, hint?: string) => (
@@ -76,7 +77,7 @@ export const OrderDeliveryCorrectionDialog = ({ orderId, shipping, pending, erro
         {field('recipientName', copy.recipientName)}
         {field('line1', copy.line1)}{field('line2', copy.line2)}{field('postalCode', copy.postalCode)}{field('city', copy.city)}
         <TextField fullWidth label={copy.country} value={shipping.address.country} slotProps={{ input: { readOnly: true } }} />
-        {shipping.pickupPoint === null ? null : field('locker', copy.locker)}
+        {shipping.pickupPoint === null ? null : field('locker', shipping.pickupPoint.provider === 'furgonetka' ? t.furgonetka.pointCode : copy.locker)}
         {error == null ? null : <Alert severity="error">{failureMessage(error, t)}</Alert>}
       </>} />
   );

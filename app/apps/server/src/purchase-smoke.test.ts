@@ -477,6 +477,7 @@ it('enumerates the mounted application surface and authorizes exactly the two cl
     [API_PATHS.operatorTenantProvision, 'middleware:operator-secret'],
     [API_PATHS.operatorErasureBackfill, 'middleware:operator-secret'],
     [API_PATHS.operatorTenantReadiness, 'middleware:operator-secret'],
+    [API_PATHS.secretFingerprints, 'middleware:secret-fingerprints'],
     [API_PATHS.operatorOrganizationCreate, 'middleware:operator-secret'],
     [API_PATHS.operatorOrganizationLimits, 'middleware:operator-secret'],
     ['/*', 'middleware:impersonation'],

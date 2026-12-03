@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { isProductionEnvironment, shopManagementKeysSwitchSchema } from '#core/domain/index.js';
+import { isLocalHostname } from '#core/domain/network.js';
 import { MARKETING_RETENTION_DAYS } from '#core/server/index.js';
 
 const optionalNonEmptyString = z.preprocess(
@@ -24,12 +25,6 @@ const optionalCount = z.preprocess(
   (value) => value === '' ? undefined : value,
   z.coerce.number().int().min(0).optional(),
 );
-
-export const isLocalHostname = (hostname: string): boolean =>
-  hostname === 'localhost'
-  || hostname.endsWith('.localhost')
-  || /^127(?:\.\d{1,3}){3}$/.test(hostname)
-  || hostname === '[::1]';
 
 const LOCAL_DEVELOPMENT_APP_ENVS: readonly string[] = ['', 'development'];
 
@@ -100,6 +95,8 @@ export const envSchema = z
     // 32-byte AES-256-GCM key, base64. Generate: openssl rand -base64 32
     SECRETS_MASTER_KEY: z.string().min(1).default('dG9nZXRoZXItZGV2LXNlY3JldHMtbWFzdGVyLWtleSE='),
     PAYMENT_PROVIDER: z.enum(['stripe', 'fake']).default('fake'),
+    FURGONETKA_HTTP: z.enum(['enabled', 'disabled']).default('disabled'),
+
     KSEF_ENVIRONMENT: z.enum(['test', 'production']).default('test'),
     KSEF_TEST_BASE_URL: z.string().url().default('https://api-test.ksef.mf.gov.pl/v2'),
     KSEF_PRODUCTION_BASE_URL: z.string().url().default('https://api.ksef.mf.gov.pl/v2'),
@@ -138,6 +135,7 @@ export const envSchema = z
     OPERATOR_SECRET: z.string().min(16).optional(),
     PROD_OPERATOR_SECRET: z.string().min(16).optional(),
     STAGING_OPERATOR_SECRET: z.string().min(16).optional(),
+    SECRET_FINGERPRINT_READ_SECRET: optionalNonEmptyString.pipe(z.string().min(16).optional()),
     SMOKE_MEMBER_PASSWORD: optionalNonEmptyString,
     SMOKE_CREATOR_PASSWORD: optionalNonEmptyString,
     SMOKE_PURCHASE_STRIPE_TEST_KEY: optionalNonEmptyString,

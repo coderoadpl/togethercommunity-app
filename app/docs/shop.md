@@ -1169,6 +1169,151 @@ connection and a test-mode order:
 - a transaction `failure` (for example an empty sandbox balance) is reported
   with the ShipX reason.
 
+## Furgonetka
+
+**Enablement:** `FURGONETKA_HTTP=enabled` wires the real adapter for workspace
+settings and connection, the service catalogue, verification of typed pickup
+codes, shipment pricing and purchase, labels, and tracking. With
+`PAYMENT_PROVIDER=stripe`, leaving the switch unset or setting it to `disabled`
+leaves the Furgonetka integration absent. `PAYMENT_PROVIDER=fake` uses local
+Furgonetka fakes regardless of the switch. Neither mode enables the buyer map
+or changes the [checkout document policy](#content-security-policy-for-the-parcel-locker-map).
+For the first real shipment, follow the checklist in "First sandbox run and
+release acceptance" below. Until it passes, keep an InPost ShipX or manual
+delivery option available for live orders.
+
+### Connect the workspace
+
+1. Open **Studio → Settings → Shipping → Furgonetka** on the verified
+   workspace address, as a workspace owner with a verified email. Copy the
+   **OAuth redirect URI for both apps** exactly; it ends in
+   `/api/integrations/furgonetka/oauth/callback`. Use the URI Studio displays,
+   not an alias or an address built from a preview URL.
+2. Register separate OAuth apps in the Furgonetka sandbox and production
+   accounts. Enter the copied redirect URI in each registration. Save each
+   app's client ID and secret in its own slot in Studio, and use **Connect to
+   Furgonetka** in the same signed-in browser session. The grant binds to the
+   provider's active company. Changing one app does not reconnect the other.
+   Replacing the company requires explicit selection; old shipments must not
+   be operated under a different company. Disconnect clears the grant in
+   Together immediately. Together cannot confirm revocation in Furgonetka;
+   revoke the matching OAuth session there separately.
+3. Under **Checkout map key** in the production slot, use **Create map key**
+   for the verified HTTPS checkout origin, or paste an existing key registered
+   for that exact origin. If key creation returns a recovery state, find the
+   client in Furgonetka and paste its key rather than creating more clients.
+   If the checkout domain changes, register the new origin explicitly. A
+   saved map key does not enable the currently gated buyer map.
+
+### Delivery options and parcel defaults
+
+In **Delivery options**, add a Furgonetka rate and select the carrier and an
+account service from the connected catalogue. Select its sandbox and production
+services independently. Choose door delivery or pickup at a parcel locker, a
+staffed point or either. A rate with no service in a mode is not eligible there.
+An InPost locker sold through Furgonetka is a Furgonetka rate; direct InPost
+rates still use ShipX. The existing five-rate cap applies across all carriers.
+
+Set the buyer's gross shipping fee, VAT rate and optional delivery estimate on
+each rate. The [Furgonetka public retail tariff](https://shop.furgonetka.pl/cennik/furgonetka)
+is the pricing reference, not the charge for a given shipment. The checkout
+fee you set is independent of the carrier's current quote for your company,
+service, parcel and label choice. Editing a rate does not change past orders.
+
+Save **Sender and parcel defaults** per connection: the sender's contact and
+Polish street address, actual parcel measurements in cm/kg and contents when
+required. Set drop-off separately for each carrier. For a DPD Pickup Station,
+enter the exact station code on the `dpd` line, or use `any_apm` if the chosen
+service supports it. `any_parcel_shop` means any supported staffed point; a
+blank code omits the drop-off point and does not arrange a courier pickup.
+Choose **Digital label** for sending without a printer, only with a service
+and drop-off point that support it. In **Printed label** mode the choices are
+PDF A6 (default) or ZPL. Saving these defaults does not buy a shipment.
+
+### Set up tracking notifications
+
+1. After connecting the account, setting parcel defaults and adding delivery
+   rates, open **Studio → Settings → Shipping → Furgonetka → Tracking
+   notifications** on the verified workspace address. Select the matching
+   slot, choose **Generate webhook URL**, then **Copy webhook URL**. Copy the
+   full URL shown in Studio; its path is `/api/webhooks/furgonetka/<capability>`.
+   Treat it as a secret. Do not put it in tickets, chats, or screenshots.
+2. In the matching Furgonetka account, open **Settings → Notifications**.
+   Under **Webhook**, paste the URL, select **JSON**, choose the status groups
+   that should trigger notifications, and save. The MD5 salt is optional and
+   Together does not use it to authenticate the payload. This setting is
+   account-wide. Do not overwrite an existing destination; keep manual
+   refresh or arrange a relay instead.
+3. Use **Test** in Furgonetka. Together returns HTTP 200 with
+   `{"status":"OK"}` for an accepted request, including a sample package that
+   does not belong to the workspace. This confirms receipt, not shipment
+   status. If the URL is exposed, replace it in Studio and update the
+   provider configuration; the old URL stops working immediately.
+
+The webhook only schedules a refresh. It ignores state, tracking number,
+order reference and timestamps from the notification. Without a usable package
+ID, it schedules a bounded batch of recent active packages for that workspace,
+slot and company. The scheduled job reads current status from authenticated
+Furgonetka REST and ignores stale observations. **Refresh tracking** in
+Studio reads the same endpoint on demand. Carrier status appears on the
+order, but does not mark it shipped, notify the buyer, cancel the order or
+issue a refund. **Mark shipped** remains a separate staff action, as with
+ShipX. The endpoint rejects requests over 16 KiB and rate-limits ingress.
+Before live rollout, verify that hosting and proxy access logs redact the
+capability segment as Together's application telemetry does.
+
+### First sandbox run and release acceptance
+
+- Verify the real map with enforcing CSP on both server-forwarded and
+  statically served checkout forms. The supplied widget needs `blob:` for its
+  bootstrap script and workers; do not enable point delivery with typed input
+  in place of the map. Verify that the widget only loads after a buyer on an
+  eligible live point option opens it, never for workspace staff,
+  impersonation, test mode, success or ordinary offer pages, and that leaving
+  a document after injection performs a full navigation.
+- In sandbox, verify both point and door deliveries, address and phone
+  validation, carrier-specific drop-off, and digital versus printed labels.
+  Check the current gross PLN quote before confirming any purchase. If the
+  provider requires terms, the verified owner must accept the current versions;
+  a shop key cannot accept them. A confirmation must be bound to the same
+  parcel, service, label choice and price. Reconcile a lost response rather
+  than starting another purchase. Studio and CLI purchase, recovery and
+  label downloads are available only with the fake provider for now.
+- After the real sandbox adapter is enabled, paste the sandbox webhook URL and
+  send a test notification. On a bought sandbox package, use the tracking
+  simulator (`PUT /packages/tracking/simulate`) to move it to collected and
+  then delivered. Check that the scheduled refresh shows the same state as
+  **Refresh tracking**, and that a repeated or unknown-package notification
+  does not change order data. The sandbox order must stay **To pack** until
+  explicit dispatch; no sandbox step should send buyer mail. Verify
+  at-most-once buyer email separately with simulated infrastructure. Do not
+  use a production account for sandbox checks.
+
+In a fake-provider run, open a Furgonetka order in **Studio → Sales**. Choose
+**Get quote** to see the gross carrier price, then **Buy shipment** to confirm
+it. If terms are required, a verified workspace owner reviews and accepts them
+on the order page. Get a new quote after acceptance. **Refresh tracking**
+reconciles an existing attempt without charging again. If a draft is missing
+locally but appears in Furgonetka, enter its ID under **Match existing package**.
+This checks the account, reference, service and time without buying or
+shipping. If Furgonetka verifies that a failed command did not buy the
+shipment, get and confirm a fresh quote to retry. After purchase, download
+the label or show the sending code for a digital shipment. **Mark shipped**
+is separate from purchase; only live, non-simulated orders send a buyer email.
+
+The CLI equivalents are `orders furgonetka quote`, `buy`, `refresh` and
+`label`. Pass the quote handle with `--confirmation` on `buy`. Use
+`refresh --reconcile-package-id <id>` to match a saved draft without dispatch;
+this flag cannot be combined with `--mark-shipped`. Use `--out` to save a
+printed label to a new file. Consent and sending codes stay in Studio.
+
+The CI smoke scenario covers both OAuth slots, point and door checkout,
+immutable order data, purchase, consent, labels and dispatch. The browser E2E
+serves a fake widget with CSP disabled in its isolated browser context; it
+checks gating and document navigation, not the vendor's CSP or wire contract.
+InPost label purchase and dispatch keep their own fake regression in the PoC
+E2E suite.
+
 ## Product safety information (GPSR)
 
 Products have an optional `compliance` object with the manufacturer and safety
@@ -1575,6 +1720,25 @@ form document.
 
 Follow-up: a browser check on staging lists the exact origins the map calls;
 any `connect-src` change for them needs a separate owner decision.
+
+### Furgonetka points map
+
+Buyers type the pickup-point code. Workspace settings can store a map client,
+but the checkout API does not serve its key, checkout does not load the
+widget, and neither the server nor Vercel gives it additional CSP sources.
+
+The map proposal is separate from the provider switch. The bundle evidence
+for `https://furgonetka.pl/js/dist/map/map.js` shows a runtime started from a
+`blob:` script and tiles rendered by `blob:` workers. An HTTPS script origin
+alone is not enough. The proposed checkout-only policy would also allow
+`https://fonts.googleapis.com` for styles, `https://fonts.gstatic.com` for
+fonts, and `https://api.furgonetka.pl` and `https://c.furgonetka.pl` for
+connections on server-rendered `/offer/*` forms. Allowing `blob:` would let
+scripts already running on those documents execute generated code. The
+proposed load conditions are a configured live key, a buyer opening the
+Furgonetka picker in a live checkout, no workspace staff or impersonation
+session, and a full document navigation on exit. This is not the shipped
+policy.
 
 ## CLI
 
@@ -2215,10 +2379,13 @@ to refund the payment in the Stripe Dashboard.
   quantities. If a commitment cannot be matched, the order stays on the
   packing list and no stock is returned. If refund success is unconfirmed, the
   order is taken off the list but no stock is returned. Both outcomes send
-  staff a review email. When a label was bought or a shipment already exists,
-  the order stays on the list, no stock is returned, and the email tells staff
-  not to pack before reviewing the order. Later events do not restock an order
-  already taken off the list.
+  staff a review email. A Furgonetka claim that has been released or reached
+  its lease expiration can be discarded in the same transaction, with an
+  audit event, only if there is no evidence of an attempted shipment. When
+  a label was bought, there is an active claim, or a shipment was attempted
+  or already exists, the order stays on the list, no stock is returned, and
+  the email tells staff not to pack before reviewing the order. Later events
+  do not restock an order already taken off the list.
   A refund that later fails does not restore the order's payment status or add
   it back to the list. Studio does not show **Ship anyway** for an external
   refund alone; after checking Stripe, staff can use `order ship-anyway` or

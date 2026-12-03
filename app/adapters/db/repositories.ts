@@ -3546,7 +3546,7 @@ export const createOrderRepository = (
   const selectListRows = () => db
     .select({
       order: orders,
-      labelShipment: { shipxShipmentId: orderShipments.providerShipmentId, status: orderShipments.status, trackingNumber: orderShipments.trackingNumber },
+      labelShipment: { provider: orderShipments.provider, providerShipmentId: orderShipments.providerShipmentId, boughtAt: orderShipments.boughtAt, status: orderShipments.status, trackingNumber: orderShipments.trackingNumber },
       memberEmail: members.email,
       memberName: members.displayName,
       productTitle: products.title,
@@ -3661,7 +3661,7 @@ export const createOrderRepository = (
       const rows = await db
         .select({
           order: orders,
-          labelShipment: { shipxShipmentId: orderShipments.providerShipmentId, status: orderShipments.status, trackingNumber: orderShipments.trackingNumber },
+          labelShipment: { provider: orderShipments.provider, providerShipmentId: orderShipments.providerShipmentId, boughtAt: orderShipments.boughtAt, status: orderShipments.status, trackingNumber: orderShipments.trackingNumber },
           memberEmail: members.email,
           memberName: members.displayName,
           productTitle: products.title,
@@ -3732,7 +3732,7 @@ export const createOrderRepository = (
       const rows = await db
         .select({
           order: orders,
-          labelShipment: { shipxShipmentId: orderShipments.providerShipmentId, status: orderShipments.status, trackingNumber: orderShipments.trackingNumber },
+          labelShipment: { provider: orderShipments.provider, providerShipmentId: orderShipments.providerShipmentId, boughtAt: orderShipments.boughtAt, status: orderShipments.status, trackingNumber: orderShipments.trackingNumber },
           memberEmail: members.email,
           memberName: members.displayName,
           productTitle: products.title,

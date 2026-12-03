@@ -15,6 +15,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { Clock, CouponRedemptionRepository, CouponRepository, PaymentProvider, ProductPriceHistoryRepository, ProductPriceRepository, ProductRepository, TenantRepository } from '../ports.js';
+import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import type { StockRepository } from '../stock-ports.js';
 import { validateSelectionCoupon } from './checkout-coupon.js';
@@ -26,6 +27,7 @@ interface CartSelectionDeps {
   prices: Pick<ProductPriceRepository, 'listActiveByProducts'>;
   tenants?: Pick<TenantRepository, 'findSettings'> | undefined;
   stock?: StockRepository | undefined;
+  furgonetkaCheckout?: FurgonetkaCheckoutDirectory;
   pickupPoints?: PickupPointDirectory | undefined;
 }
 
@@ -62,7 +64,7 @@ export const validateCartSelection = async (
   tenantId: string,
   input: Pick<CheckoutCartInput, 'lines' | 'shipping' | 'returnUrl' | 'cancelUrl'>,
   deps: CartSelectionDeps,
-  options: { shipping: 'resolve' | 'ignore' } = { shipping: 'resolve' },
+  options: { shipping: 'resolve' | 'ignore'; mode?: 'live' | 'test' } = { shipping: 'resolve' },
 ): Promise<Result<CheckoutSelection, AppError>> => {
   const lines = cartLinesSchema.safeParse(input.lines);
   if (!lines.success) return err(validation('Invalid cart', lines.error.flatten()));
@@ -71,7 +73,7 @@ export const validateCartSelection = async (
   const selection = await selectCartProducts(tenantId, lines.data, deps);
   if (!selection.ok) return selection;
   const withReturns = { ...selection.value, ...returns.value };
-  return options.shipping === 'ignore' ? ok(withReturns) : withCheckoutShipping(tenantId, withReturns, input.shipping, deps);
+  return options.shipping === 'ignore' ? ok(withReturns) : withCheckoutShipping(tenantId, withReturns, input.shipping, deps, options.mode);
 };
 
 export const validateCartCoupon = async (

@@ -8,7 +8,7 @@ import { organizationStripeErrorDetailsSchema, type StripeProbePermissionsInput 
 import { consumerSalesSummarySchema } from '#core/contract/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { telemetryStoreOutputSchema } from '#core/contract/index.js';
-import { operatorTenantReadinessSchema, provisionTenantOutputSchema, type ProvisionTenantInput } from '#core/contract/index.js';
+import { operatorTenantReadinessSchema, provisionTenantOutputSchema, secretFingerprintsOutputSchema, type ProvisionTenantInput } from '#core/contract/index.js';
 import { erasureBackfillChunkSchema, type ErasureBackfillInput } from '#core/contract/index.js';
 import {
   operatorCreateOrganizationOutputSchema,
@@ -44,6 +44,7 @@ import { API_KEY_HEADER, SHOP_CATALOG_ROUTES, SHOP_ORDER_ROUTES, shopCatalogCont
 import { SHOP_ASSETS_ROUTES, shopAssetsContracts } from '#core/contract/index.js';
 import { SHOP_DOWNLOAD_ROUTES, shopDownloadContracts } from '#core/contract/index.js';
 import { SHOP_SETTINGS_ROUTES, shopSettingsContracts } from '#core/contract/index.js';
+import { FURGONETKA_LABEL_MIME_TYPES, furgonetkaContracts, furgonetkaOrderContracts } from '#core/contract/furgonetka.js';
 import { SHOP_INTEGRATION_ROUTES, shopIntegrationContracts } from '#core/contract/index.js';
 import { SHOP_COURSE_ROUTES, shopCourseContracts } from '#core/contract/index.js';
 import type { ShopCourseCatalogListQuery } from '#core/domain/index.js';
@@ -184,6 +185,7 @@ import {
   globalSchedulerRunOutputSchema,
   globalSchedulerRunsOutputSchema,
   SCHEDULER_OPERATOR_SECRET_HEADER,
+  SECRET_FINGERPRINT_READ_SECRET_HEADER,
   tenantSchedulerRunOutputSchema,
   tenantSchedulerRunsOutputSchema,
   eventDeleteOutputSchema,
@@ -429,6 +431,7 @@ import {
   type WriteMethod,
 } from '#core/contract/index.js';
 import {
+  appError,
   err,
   internal,
   ok,
@@ -518,6 +521,60 @@ const failedAt = (source: Exclude<ApiFailureSource, 'client'>, error: AppError):
 // A failure the client makes up while reading an answer shares the `internal` code with the server's own internal error; only the source tells them apart.
 export const apiFailureSource = (error: AppError): ApiFailureSource => failureSources.get(error) ?? 'client';
 
+export const REDACTED_OPERATOR_SECRET = '[redacted operator secret]';
+export const REDACTED_SECRET_FINGERPRINT_READ_SECRET = '[redacted secret fingerprint read secret]';
+
+const CREDENTIAL_HEADER_REDACTIONS: ReadonlyArray<readonly [header: string, redaction: string]> = [
+  [SCHEDULER_OPERATOR_SECRET_HEADER, REDACTED_OPERATOR_SECRET],
+  [SECRET_FINGERPRINT_READ_SECRET_HEADER, REDACTED_SECRET_FINGERPRINT_READ_SECRET],
+];
+
+type CredentialRedaction = { value: string; redaction: string };
+
+const HTTP_WHITESPACE = new Set(['\t', '\n', '\r', ' ']);
+
+const withoutHttpWhitespaceEdges = (value: string): string => {
+  let start = 0;
+  let end = value.length;
+  while (start < end && HTTP_WHITESPACE.has(value.charAt(start))) start += 1;
+  while (end > start && HTTP_WHITESPACE.has(value.charAt(end - 1))) end -= 1;
+  return value.slice(start, end);
+};
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// A credential reaches the server header-normalized and may come back that way, so its edge-trimmed forms are secret too; one pass keeps a marker from being rewritten by a shorter form.
+export const redactCredentials = (text: string, credentials: readonly CredentialRedaction[]): string => {
+  const redactions = new Map<string, string>();
+  for (const { value, redaction } of credentials) {
+    for (const form of [value, withoutHttpWhitespaceEdges(value), value.trim()]) {
+      if (form !== '' && !redactions.has(form)) redactions.set(form, redaction);
+    }
+  }
+  if (redactions.size === 0) return text;
+  const pattern = new RegExp([...redactions.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp).join('|'), 'g');
+  return text.replace(pattern, (form) => redactions.get(form) ?? form);
+};
+
+const sentCredentialOf = (headers: Readonly<Record<string, string>>): CredentialRedaction | undefined => {
+  for (const [name, value] of Object.entries(headers)) {
+    const credential = CREDENTIAL_HEADER_REDACTIONS.find(([header]) => header === name.toLowerCase());
+    if (credential !== undefined) return { value, redaction: credential[1] };
+  }
+  return undefined;
+};
+
+const withoutSecret = (value: unknown, secret: CredentialRedaction): unknown => {
+  if (typeof value === 'string') return redactCredentials(value, [secret]);
+  if (Array.isArray(value)) return value.map((item) => withoutSecret(item, secret));
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [withoutSecret(key, secret), withoutSecret(item, secret)]));
+};
+
+const serverErrorWithout = (error: AppError, secret: CredentialRedaction | undefined): AppError =>
+  secret === undefined
+    ? error
+    : appError(error.code, redactCredentials(error.message, [secret]), withoutSecret(error.details, secret));
+
 const redactOrganizationStripeError = ({ code, details }: AppError): AppError => {
   const parsed = organizationStripeErrorDetailsSchema.safeParse(details);
   return { code, message: 'Request failed', ...(parsed.success ? { details: parsed.data } : {}) };
@@ -530,7 +587,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   outputSchema: S,
   body?: unknown,
   signal?: AbortSignal,
-  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; responseFilename?: string; responseBinary?: string },
+  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; responseFilename?: string; responseBinary?: string | readonly string[]; emptyBinary?: boolean },
 ): Promise<Branded<Result<z.output<S>, AppError>, M>> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const traceparent = options.traceparent?.();
@@ -545,7 +602,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
       ...options.headers?.(),
       ...raw?.headers,
     };
-    if (raw?.redactResponseErrors === true || Object.keys(headers).some((name) => name.toLowerCase() === SCHEDULER_OPERATOR_SECRET_HEADER)) {
+    if (raw?.redactResponseErrors === true || sentCredentialOf(headers) !== undefined) {
       redirectRefused = OPERATOR_REDIRECT_REFUSED;
     }
     response = await fetchImpl(`${options.baseUrl}${path}`, {
@@ -573,8 +630,12 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   }
 
   if (response.ok && raw?.responseBinary !== undefined) {
+    if (response.status === 204 && raw.emptyBinary === true) {
+      const parsed = outputSchema.safeParse(null);
+      return parsed.success ? ok(parsed.data) : err(internal('Invalid empty download response'));
+    }
     const contentType = response.headers.get('content-type') ?? '';
-    if (!contentType.startsWith(raw.responseBinary)) return err(internal('Invalid download response content type'));
+    if (!(typeof raw.responseBinary === 'string' ? contentType.startsWith(raw.responseBinary) : raw.responseBinary.includes(contentType))) return err(internal('Invalid download response content type'));
     const filename = /filename="([^"]+)"/.exec(response.headers.get('content-disposition') ?? '')?.[1] ?? 'download';
     const parsed = outputSchema.safeParse({ filename, contentType, bytes: new Uint8Array(await response.arrayBuffer()) });
     return parsed.success ? ok(parsed.data) : err(internal('Invalid download response'));
@@ -592,9 +653,11 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   if (!envelope.success) {
     return err(internal(`Response from ${diagnosticPath} does not match the contract envelope`));
   }
-  if (!envelope.data.ok) return err(failedAt('server', raw?.redactResponseErrors === true
-    ? redactOrganizationStripeError(envelope.data.error)
-    : envelope.data.error));
+  if (!envelope.data.ok) {
+    if (raw?.redactResponseErrors === true) return err(failedAt('server', redactOrganizationStripeError(envelope.data.error)));
+    const sentCredential = raw?.redactErrors === true ? sentCredentialOf(raw.headers) : undefined;
+    return err(failedAt('server', serverErrorWithout(envelope.data.error, sentCredential)));
+  }
 
   const data = outputSchema.safeParse(envelope.data.data);
   if (!data.success) {
@@ -646,7 +709,43 @@ const uploadImageAsset = <Begin extends z.ZodType<{ key: string; upload: { url: 
 /** The single typed gateway to the API. No client ever hand-writes HTTP. */
 const directoryQuery = (input: object, drop: readonly string[] = ['contactId', 'listId', 'importId']): string => new URLSearchParams(Object.entries(input).filter(([key, value]) => value !== undefined && !drop.includes(key)).map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)])).toString();
 
+const furgonetkaOrderPath = (path: string, orderId: string) => path.replace(':orderId', encodeURIComponent(orderId));
+const furgonetkaOrderMethods = (options: ApiClientOptions, routes: {
+  [K in 'furgonetkaShipment' | 'furgonetkaQuote' | 'furgonetkaBuy' | 'furgonetkaRefresh' | 'furgonetkaDiscard' | 'furgonetkaLabel']: { path: string };
+}) => ({
+  furgonetkaShipment: ({ orderId }: z.input<typeof furgonetkaOrderContracts.furgonetkaShipment.input>, signal?: AbortSignal) =>
+    request(options, 'GET', furgonetkaOrderPath(routes.furgonetkaShipment.path, orderId), furgonetkaOrderContracts.furgonetkaShipment.output, undefined, signal),
+  furgonetkaQuote: ({ orderId, ...body }: z.input<typeof furgonetkaOrderContracts.furgonetkaQuote.input>, signal?: AbortSignal) =>
+    request(options, 'POST', furgonetkaOrderPath(routes.furgonetkaQuote.path, orderId), furgonetkaOrderContracts.furgonetkaQuote.output, body, signal),
+  furgonetkaBuy: ({ orderId, ...body }: z.input<typeof furgonetkaOrderContracts.furgonetkaBuy.input>, signal?: AbortSignal) =>
+    request(options, 'POST', furgonetkaOrderPath(routes.furgonetkaBuy.path, orderId), furgonetkaOrderContracts.furgonetkaBuy.output, body, signal),
+  furgonetkaRefresh: ({ orderId, ...body }: z.input<typeof furgonetkaOrderContracts.furgonetkaRefresh.input>, signal?: AbortSignal) =>
+    request(options, 'POST', furgonetkaOrderPath(routes.furgonetkaRefresh.path, orderId), furgonetkaOrderContracts.furgonetkaRefresh.output, body, signal),
+  furgonetkaDiscard: ({ orderId }: z.input<typeof furgonetkaOrderContracts.furgonetkaDiscard.input>, signal?: AbortSignal) =>
+    request(options, 'POST', furgonetkaOrderPath(routes.furgonetkaDiscard.path, orderId), furgonetkaOrderContracts.furgonetkaDiscard.output, {}, signal),
+  furgonetkaLabel: ({ orderId }: z.input<typeof furgonetkaOrderContracts.furgonetkaLabel.input>, signal?: AbortSignal) =>
+    request(options, 'POST', furgonetkaOrderPath(routes.furgonetkaLabel.path, orderId), furgonetkaOrderContracts.furgonetkaLabel.output,
+      {}, signal, { headers: {}, responseBinary: FURGONETKA_LABEL_MIME_TYPES, emptyBinary: true }),
+});
+
 export const createApiClient = (options: ApiClientOptions) => ({
+  furgonetkaShipment: ({ orderId }: z.input<typeof furgonetkaOrderContracts.furgonetkaShipment.input>, signal?: AbortSignal) =>
+    request(options, API_ROUTES.furgonetkaShipment.method, furgonetkaOrderPath(API_ROUTES.furgonetkaShipment.path, orderId), furgonetkaOrderContracts.furgonetkaShipment.output, undefined, signal),
+  furgonetkaQuote: ({ orderId, ...body }: z.input<typeof furgonetkaOrderContracts.furgonetkaQuote.input>, signal?: AbortSignal) =>
+    request(options, API_ROUTES.furgonetkaQuote.method, furgonetkaOrderPath(API_ROUTES.furgonetkaQuote.path, orderId), furgonetkaOrderContracts.furgonetkaQuote.output, body, signal),
+  furgonetkaBuy: ({ orderId, ...body }: z.input<typeof furgonetkaOrderContracts.furgonetkaBuy.input>, signal?: AbortSignal) =>
+    request(options, API_ROUTES.furgonetkaBuy.method, furgonetkaOrderPath(API_ROUTES.furgonetkaBuy.path, orderId), furgonetkaOrderContracts.furgonetkaBuy.output, body, signal),
+  furgonetkaRefresh: ({ orderId, ...body }: z.input<typeof furgonetkaOrderContracts.furgonetkaRefresh.input>, signal?: AbortSignal) =>
+    request(options, API_ROUTES.furgonetkaRefresh.method, furgonetkaOrderPath(API_ROUTES.furgonetkaRefresh.path, orderId), furgonetkaOrderContracts.furgonetkaRefresh.output, body, signal),
+  furgonetkaDiscard: ({ orderId }: z.input<typeof furgonetkaOrderContracts.furgonetkaDiscard.input>, signal?: AbortSignal) =>
+    request(options, API_ROUTES.furgonetkaDiscard.method, furgonetkaOrderPath(API_ROUTES.furgonetkaDiscard.path, orderId), furgonetkaOrderContracts.furgonetkaDiscard.output, {}, signal),
+  furgonetkaLabel: ({ orderId }: z.input<typeof furgonetkaOrderContracts.furgonetkaLabel.input>, signal?: AbortSignal) =>
+    request(options, API_ROUTES.furgonetkaLabel.method, furgonetkaOrderPath(API_ROUTES.furgonetkaLabel.path, orderId), furgonetkaOrderContracts.furgonetkaLabel.output,
+      {}, signal, { headers: {}, responseBinary: FURGONETKA_LABEL_MIME_TYPES, emptyBinary: true }),
+  furgonetkaSendingCode: ({ orderId }: z.input<typeof furgonetkaOrderContracts.furgonetkaSendingCode.input>) =>
+    request(options, 'POST', furgonetkaOrderPath(API_ROUTES.furgonetkaSendingCode.path, orderId), furgonetkaOrderContracts.furgonetkaSendingCode.output, {}),
+  furgonetkaConsent: ({ orderId, consent }: z.input<typeof furgonetkaOrderContracts.furgonetkaConsent.input>) =>
+    request(options, 'POST', furgonetkaOrderPath(API_ROUTES.furgonetkaConsent.path, orderId), furgonetkaOrderContracts.furgonetkaConsent.output, { consent }),
   publicMetaCapiConsent: (input: MetaCapiDecisionInput, signal?: AbortSignal) =>
     request(options, API_ROUTES.publicMetaCapiConsent.method, API_ROUTES.publicMetaCapiConsent.path, metaCapiStateSchema, input, signal),
   metaCapiEvents: (signal?: AbortSignal) =>
@@ -661,6 +760,15 @@ export const createApiClient = (options: ApiClientOptions) => ({
   shipxCreate: (input: z.input<typeof shipxContracts.shipxCreate.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipxCreate.path.replace(':orderId', encodeURIComponent(input.orderId)), shipxContracts.shipxCreate.output, input, signal),
   shipxDiscard: (input: z.input<typeof shipxContracts.shipxDiscard.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipxDiscard.path.replace(':orderId', encodeURIComponent(input.orderId)), shipxContracts.shipxDiscard.output, {}, signal),
   shipxLabel: (input: z.input<typeof shipxContracts.shipxLabel.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipxLabel.path.replace(':orderId', encodeURIComponent(input.orderId)), shipxContracts.shipxLabel.output, {}, signal, { headers: {}, responseBinary: 'application/pdf' }),
+  furgonetkaSettings: (signal?: AbortSignal) => request(options, API_ROUTES.furgonetkaSettings.method, API_ROUTES.furgonetkaSettings.path, furgonetkaContracts.settings.output, undefined, signal),
+  furgonetkaConfigure: (input: FurgonetkaConfigureInput, signal?: AbortSignal) => request(options, API_ROUTES.furgonetkaConfigure.method, API_ROUTES.furgonetkaConfigure.path, furgonetkaContracts.configure.output, input, signal),
+  furgonetkaServices: (input: FurgonetkaSlotInput, signal?: AbortSignal) => request(options, API_ROUTES.furgonetkaServices.method, serviceQuery(API_ROUTES.furgonetkaServices.path, input), furgonetkaContracts.services.output, undefined, signal),
+  furgonetkaOAuthStart: (input: z.input<typeof furgonetkaContracts.start.input>) => request(options, API_ROUTES.furgonetkaOAuthStart.method, API_ROUTES.furgonetkaOAuthStart.path, furgonetkaContracts.start.output, input),
+  furgonetkaDisconnect: (input: FurgonetkaSlotInput) => request(options, API_ROUTES.furgonetkaDisconnect.method, API_ROUTES.furgonetkaDisconnect.path, furgonetkaContracts.disconnect.output, input),
+  furgonetkaWebhook: (input: FurgonetkaSlotInput, signal?: AbortSignal) => request(options, API_ROUTES.furgonetkaWebhook.method, serviceQuery(API_ROUTES.furgonetkaWebhook.path, input), furgonetkaContracts.webhook.output, undefined, signal),
+  furgonetkaWebhookRotate: (input: FurgonetkaSlotInput) => request(options, API_ROUTES.furgonetkaWebhookRotate.method, API_ROUTES.furgonetkaWebhookRotate.path, furgonetkaContracts.webhook.output, input),
+  furgonetkaMapClient: (input: FurgonetkaSlotInput) => request(options, API_ROUTES.furgonetkaMapClient.method, API_ROUTES.furgonetkaMapClient.path, furgonetkaContracts.mapClient.output, input),
+
   shipxSettings: (signal?: AbortSignal) => request(options, 'GET', API_ROUTES.shipxSettings.path, shipxContracts.shipxSettings.output, undefined, signal),
   shipxConfigure: (input: z.input<typeof shipxContracts.shipxConfigure.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipxConfigure.path, shipxContracts.shipxConfigure.output, input, signal),
   shipOrder: (input: z.input<typeof orderFulfilmentContracts.shipOrder.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.shipOrder.path.replace(':orderId', encodeURIComponent(input.orderId)), orderFulfilmentContracts.shipOrder.output, input, signal),
@@ -687,6 +795,9 @@ export const createApiClient = (options: ApiClientOptions) => ({
     request(options, API_ROUTES.operatorTenantReadiness.method,
       API_ROUTES.operatorTenantReadiness.path.replace(':slug', encodeURIComponent(slug)),
       operatorTenantReadinessSchema, undefined, undefined, { headers: { [SCHEDULER_OPERATOR_SECRET_HEADER]: secret }, redactErrors: true }),
+  getSecretFingerprints: (secret: string) =>
+    request(options, API_ROUTES.secretFingerprints.method, API_ROUTES.secretFingerprints.path,
+      secretFingerprintsOutputSchema, undefined, undefined, { headers: { [SECRET_FINGERPRINT_READ_SECRET_HEADER]: secret }, redactErrors: true }),
   operatorCreateOrganization: (input: CreateOrganizationInput, secret: string) =>
     request(options, API_ROUTES.operatorOrganizationCreate.method, API_ROUTES.operatorOrganizationCreate.path,
       operatorCreateOrganizationOutputSchema, input, undefined, { headers: { [SCHEDULER_OPERATOR_SECRET_HEADER]: secret }, redactErrors: true }),
@@ -3379,6 +3490,7 @@ const shopOrderMethods = (options: ApiClientOptions) => {
   const contracts = shopOrderContracts;
   const orderPath = (path: string, orderId: string): string => path.replace(':orderId', encodeURIComponent(orderId));
   return {
+    ...furgonetkaOrderMethods(options, routes),
     listOrders: (input: ShopOrderInput<'listOrders'> = {}, signal?: AbortSignal) =>
       request(options, routes.listOrders.method, withQuery(routes.listOrders.path, input), contracts.listOrders.output, undefined, signal),
     exportOrders: (input: ShopOrderInput<'exportOrders'>, signal?: AbortSignal) =>
@@ -3487,6 +3599,10 @@ const shopDownloadMethods = (options: ApiClientOptions) => {
   };
 };
 
+type FurgonetkaSlotInput = z.input<typeof furgonetkaContracts.services.input>;
+type FurgonetkaConfigureInput = z.input<typeof furgonetkaContracts.configure.input>;
+const serviceQuery = (path: string, input: FurgonetkaSlotInput) => `${path}?${new URLSearchParams(input)}`;
+
 const shopCourseMethods = (options: ApiClientOptions) => {
   const routes = SHOP_COURSE_ROUTES;
   const contracts = shopCourseContracts;
@@ -3524,6 +3640,10 @@ const shopIntegrationMethods = (options: ApiClientOptions) => {
       request(options, routes.stripeProbe.method, routes.stripeProbe.path, contracts.stripeProbe.output, input, signal),
     configureStorage: (input: ShopIntegrationInput<'storageConfigure'>, signal?: AbortSignal) =>
       request(options, routes.storageConfigure.method, routes.storageConfigure.path, contracts.storageConfigure.output, input, signal),
+    getFurgonetkaSettings: (signal?: AbortSignal) => request(options, 'GET', routes.furgonetkaSettings.path, furgonetkaContracts.settings.output, undefined, signal),
+    configureFurgonetka: (input: FurgonetkaConfigureInput, signal?: AbortSignal) => request(options, 'POST', routes.furgonetkaConfigure.path, furgonetkaContracts.configure.output, input, signal),
+    listFurgonetkaServices: (input: FurgonetkaSlotInput, signal?: AbortSignal) => request(options, 'GET', serviceQuery(routes.furgonetkaServices.path, input), furgonetkaContracts.services.output, undefined, signal),
+
     getShipxSettings: (signal?: AbortSignal) =>
       request(options, routes.shipxSettings.method, routes.shipxSettings.path, contracts.shipxSettings.output, undefined, signal),
     configureShipx: (input: ShopIntegrationInput<'shipxConfigure'>, signal?: AbortSignal) =>

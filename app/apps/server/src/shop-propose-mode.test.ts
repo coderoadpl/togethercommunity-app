@@ -404,6 +404,12 @@ describe('shop route classification', () => {
       'GET /api/m2m/shop/orders/:orderId': 'read',
       'POST /api/m2m/shop/orders/:orderId/ship': 'refuse side-effect',
       'POST /api/m2m/shop/orders/:orderId/lines/:productId/issue': 'refuse side-effect',
+      'GET /api/m2m/shop/orders/:orderId/furgonetka': 'read',
+      'POST /api/m2m/shop/orders/:orderId/furgonetka/quote': 'refuse side-effect',
+      'POST /api/m2m/shop/orders/:orderId/furgonetka': 'refuse side-effect',
+      'POST /api/m2m/shop/orders/:orderId/furgonetka/refresh': 'refuse side-effect',
+      'POST /api/m2m/shop/orders/:orderId/furgonetka/discard': 'refuse side-effect',
+      'POST /api/m2m/shop/orders/:orderId/furgonetka/label': 'refuse side-effect',
       'GET /api/m2m/shop/orders/:orderId/shipx': 'read',
       'POST /api/m2m/shop/orders/:orderId/shipx': 'refuse side-effect',
       'POST /api/m2m/shop/orders/:orderId/shipx/refresh': 'refuse side-effect',
@@ -441,6 +447,9 @@ describe('shop route classification', () => {
       'POST /api/m2m/shop/integrations/shipx/configure': 'refuse secret',
       'GET /api/m2m/shop/integrations/shipx/sender': 'read',
       'POST /api/m2m/shop/integrations/shipx/sender': 'proposal shipx.set-sender',
+      'GET /api/m2m/shop/integrations/furgonetka': 'read',
+      'POST /api/m2m/shop/integrations/furgonetka/configure': 'refuse secret',
+      'GET /api/m2m/shop/integrations/furgonetka/services': 'read',
       'POST /api/m2m/shop/purchase-smoke/checkouts': 'purchase-smoke',
       'GET /api/m2m/shop/purchase-smoke/checkouts/:reference/result': 'purchase-smoke',
       'GET /api/m2m/shop/proposals': 'proposal-management',
@@ -540,7 +549,7 @@ describe('a propose-mode key on every registered shop route', () => {
     expect(imageStorage.keysUnder('acme/product-downloads/').filter((key) => !key.includes(`/${proposer.apiKey.id}/`))).toEqual([OWNER_FILE.key]);
     expect(outcomes.filter((outcome) => outcome.endsWith('proposed'))).toHaveLength(19);
     expect(outcomes.filter((outcome) => outcome.endsWith('quarantined'))).toHaveLength(8);
-    expect(outcomes.filter((outcome) => outcome.endsWith('refused'))).toHaveLength(16);
+    expect(outcomes.filter((outcome) => outcome.endsWith('refused'))).toHaveLength(22);
     const stored = (await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === proposer.apiKey.id);
     expect(stored).toHaveLength(18);
     expect((await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === sender.apiKey.id).map((row) => row.operation))

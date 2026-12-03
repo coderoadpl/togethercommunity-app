@@ -220,6 +220,8 @@ const order = {
 };
 const shipxView = { available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: 'parcel_locker', parcelTemplate: 'medium', shipment: null };
 const exportFile = { filename: 'packing-list-acme.csv', mimeType: 'text/csv; charset=utf-8', content: 'order_number' };
+const furgonetkaView = { state: 'none', packageId: null, format: null, trackingNumber: null };
+const furgonetkaQuote = { grossCents: 1199, expiresAt: '2026-11-15T10:05:00.000Z', handle: `1794737100000.1199.${'a'.repeat(64)}` };
 
 describe('shop management client order calls', () => {
   it('sends every order call to its shop route with the query, the key and no session', async () => {
@@ -229,7 +231,11 @@ describe('shop management client order calls', () => {
       const method = init?.method ?? 'GET';
       seen.push({ method, url, headers: new Headers(init?.headers), body: typeof init?.body === 'string' ? JSON.parse(init.body) : null });
       if (url.pathname.endsWith('/label')) {
-        return new Response(new TextEncoder().encode('%PDF-1.4'), { headers: { 'content-type': 'application/pdf', 'content-disposition': 'attachment; filename="inpost-1.pdf"' } });
+        const filename = url.pathname.endsWith('/furgonetka/label') ? 'furgonetka-1.pdf' : 'inpost-1.pdf';
+        return new Response(new TextEncoder().encode('%PDF-1.4'), { headers: { 'content-type': 'application/pdf', 'content-disposition': `attachment; filename="${filename}"` } });
+      }
+      if (url.pathname.includes('/furgonetka')) {
+        return Response.json({ ok: true, data: url.pathname.endsWith('/quote') ? furgonetkaQuote : furgonetkaView });
       }
       const data = url.pathname === SHOP_ORDER_ROUTES.listOrders.path ? { sources: [], orders: [order], total: 1, page: 1, pageSize: 20 }
         : url.pathname.endsWith('/export') || url.pathname.endsWith('/packing-list') ? exportFile
@@ -250,6 +256,12 @@ describe('shop management client order calls', () => {
       await client.getOrder('order-1'),
       await client.shipOrder({ orderId: 'order-1', carrier: 'other', trackingNumber: 'MANUAL0001' }),
       await client.issueOrderLine({ orderId: 'order-1', productId: 'product-1', count: 2 }),
+      await client.furgonetkaShipment({ orderId: 'order-1' }),
+      await client.furgonetkaQuote({ orderId: 'order-1', format: 'pdf_a6' }),
+      await client.furgonetkaBuy({ orderId: 'order-1', confirmation: furgonetkaQuote.handle, markShipped: true }),
+      await client.furgonetkaRefresh({ orderId: 'order-1', reconcilePackageId: '1' }),
+      await client.furgonetkaDiscard({ orderId: 'order-1' }),
+      await client.furgonetkaLabel({ orderId: 'order-1' }),
       await client.shipxShipment({ orderId: 'order-1' }),
       await client.shipxCreate({ orderId: 'order-1' }),
       await client.shipxRefresh({ orderId: 'order-1' }),
@@ -264,8 +276,12 @@ describe('shop management client order calls', () => {
     expect(seen[1]?.url.search).toBe('?format=csv&fulfilmentStatus=to_pack');
     expect(seen[5]?.body).toEqual({ orderId: 'order-1', carrier: 'other', trackingNumber: 'MANUAL0001' });
     expect(seen[6]?.body).toEqual({ orderId: 'order-1', productId: 'product-1', count: 2 });
-    expect(seen[8]?.body).toEqual({});
-    expect(results[11]).toMatchObject({ ok: true, value: { filename: 'inpost-1.pdf', contentType: 'application/pdf' } });
+    expect(seen.slice(7, 13).map(({ body }) => body)).toEqual([
+      null, { format: 'pdf_a6' }, { confirmation: furgonetkaQuote.handle, markShipped: true }, { reconcilePackageId: '1' }, {}, {},
+    ]);
+    expect(seen[14]?.body).toEqual({});
+    expect(results[12]).toMatchObject({ ok: true, value: { filename: 'furgonetka-1.pdf', contentType: 'application/pdf' } });
+    expect(results[17]).toMatchObject({ ok: true, value: { filename: 'inpost-1.pdf', contentType: 'application/pdf' } });
     for (const call of seen) {
       expect(call.headers.get('x-api-key')).toBe('shop-secret');
       expect(call.headers.has('authorization')).toBe(false);

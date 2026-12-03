@@ -30,6 +30,8 @@ import { OrderShipment } from './OrderShipment.js';
 import { OrderRefundJob, RefundStatusChip } from './OrderRefundJob.js';
 import { OrderCancelledChip } from './OrderCancelledChip.js';
 import { OrderDeliveryCorrection } from './OrderDeliveryCorrection.js';
+import { OrderFurgonetka } from './OrderFurgonetka.js';
+import { saveShipmentLabel } from './shipment-label-download.js';
 import { OrderShipx } from './OrderShipx.js';
 import { OrderPersonalization } from './OrderPersonalization.js';
 import { OffPackingListNote, OrderPaymentCard, OrderStaffRefundHistory, type RefundActionState } from './OrderStaffRefunds.js';
@@ -40,15 +42,6 @@ const columnSx = { display: { xs: 'contents', lg: 'flex' }, flexDirection: 'colu
 const Slot = ({ order, children }: { order: number; children: ReactNode }) => (
   <Box sx={{ order: { xs: order, lg: 0 }, minWidth: 0 }}>{children}</Box>
 );
-
-const saveLabel = (file: { filename: string; contentType: string; bytes: Uint8Array }) => {
-  const url = URL.createObjectURL(new Blob([Uint8Array.from(file.bytes)], { type: file.contentType }));
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = file.filename;
-  anchor.click();
-  URL.revokeObjectURL(url);
-};
 
 export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
   const t = useTranslations();
@@ -127,7 +120,7 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
   const downloadLabel = useMutation({
     ...actions.shipxLabel,
     onSuccess: (file) => {
-      saveLabel(file);
+      saveShipmentLabel(file);
     },
   });
   const refreshInvoice = useMutation({
@@ -470,6 +463,8 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                     }}
                   />}
                   </OrderDeliveryCorrection>
+                  {order.shipping.carrier === 'furgonetka' ? <OrderFurgonetka key={order.id} order={order}
+                    canWrite={canShip && !impersonating} canAccept={tenant.staffRole === 'owner' && emailVerified && !impersonating} /> : null}
                   <OrderShipment
                     order={order}
                     canShip={canShip}

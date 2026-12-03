@@ -36,6 +36,10 @@ export const tenantSecretKeySchema = z.enum([
   'shipx.sandbox.token',
   'shipx.production.organizationId',
   'shipx.production.token',
+  'furgonetka.sandbox.clientId',
+  'furgonetka.sandbox.clientSecret',
+  'furgonetka.production.clientId',
+  'furgonetka.production.clientSecret',
 ]);
 
 export type TenantSecretKey = z.infer<typeof tenantSecretKeySchema>;
@@ -70,7 +74,8 @@ const telemetrySecretFlowMessage =
 export const setTenantSecretInputSchema = z.object({
   key: tenantSecretKeySchema
     .refine((key) => !key.startsWith('s3.'), storageSecretFlowMessage)
-    .refine((key) => key !== 'telemetry.mongodb', telemetrySecretFlowMessage),
+    .refine((key) => key !== 'telemetry.mongodb', telemetrySecretFlowMessage)
+    .refine((key) => !key.startsWith('furgonetka.'), 'Use the Furgonetka configuration flow'),
   value: z.string().trim().min(1),
 });
 

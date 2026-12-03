@@ -40,6 +40,17 @@ import { createOrderVerificationRepository } from '#adapters/db/order-verificati
 import { createOrderDeliveryRepository } from '#adapters/db/order-delivery.js';
 import { createOrderFulfilmentRepository, createOrderPersonalizationRepository } from '#adapters/db/order-fulfilment.js';
 import { createOrderChangeRepository } from '#adapters/db/order-changes.js';
+import { createFurgonetkaTrackingRepository } from '#adapters/db/furgonetka-tracking.js';
+import type { FurgonetkaWebhookDeps } from '#core/server/usecases/furgonetka-webhook.js';
+import { createFurgonetkaShipmentRepository } from '#adapters/db/furgonetka-shipments.js';
+import { createFurgonetkaQuoteSigner } from '#adapters/crypto/furgonetka-quotes.js';
+import type { FurgonetkaPurchaseDeps } from '#core/server/usecases/furgonetka-purchase.js';
+import { createFurgonetkaSettingsStore, sanitizeFurgonetkaConnections } from '#adapters/db/furgonetka-settings.js';
+import { createFakeFurgonetkaProvider } from '#adapters/furgonetka/fake.js';
+import { createFurgonetkaHttpProvider } from '#adapters/furgonetka/http.js';
+import type { FurgonetkaCheckoutDirectory } from '#core/server/furgonetka-ports.js';
+import { createFurgonetkaCheckoutDirectory, type FurgonetkaSettingsDeps } from '#core/server/usecases/furgonetka-settings.js';
+
 import { createShipxSenderStore } from '#adapters/db/shipx-sender.js';
 import { createShipxSettingsRepository, createShipxShipmentRepository } from '#adapters/db/shipx.js';
 import { createFakePickupPointDirectory, createFakeShipxClient } from '#adapters/shipx/fake.js';
@@ -450,15 +461,17 @@ import {
   type ShopManagementKeysSwitch,
   type TenantCreationMode,
 } from '#core/domain/index.js';
-import { communityEventPath, communityPostPath, communitySpacePath, conversationPath, lessonPath, TENANT_HEADER } from '#core/contract/index.js';
+import { isLocalHostname } from '#core/domain/network.js';
+import { communityEventPath, communityPostPath, communitySpacePath, conversationPath, lessonPath, TENANT_HEADER, type SecretFingerprint } from '#core/contract/index.js';
 
 import { createCoalescedRunner, createDeferredCoalescedRunner } from './coalesced-runner.js';
 import { schedulerContext, snsWebhookContext } from './marketing-worker-context.js';
 import { recordAppError } from './telemetry.js';
-import { type Env, isLocalDevelopmentEnvironment, isLocalHostname } from './env.js';
+import { type Env, isLocalDevelopmentEnvironment } from './env.js';
 import { selectPublicRateLimitPolicies, wiresRealPickupPointDirectory, type PublicRateLimitPolicies } from './public-rate-limit.js';
 import { lookupBudgetSpentOnError } from './parcel-locker-budget.js';
 import { createRealtimeTransport } from './realtime-transport.js';
+import { secretFingerprintsOf, selectSecretFingerprintReadSecret } from './secret-fingerprints.js';
 import { APP_VERSION } from './version.js';
 
 interface DevEndpoints {
@@ -603,6 +616,12 @@ export interface AppDeps {
   orderDeliveries?: OrderDeliveryRepository;
   orderChangeFeed?: OrderChangeFeedDeps;
   shipxIntegration?: ShipxIntegrationDeps;
+  furgonetka?: FurgonetkaSettingsDeps;
+  furgonetkaPurchase?: FurgonetkaPurchaseDeps;
+  furgonetkaFakePurchase?: FurgonetkaPurchaseDeps;
+  furgonetkaWebhook?: FurgonetkaWebhookDeps;
+  furgonetkaCheckout?: FurgonetkaCheckoutDirectory;
+
   pickupPoints?: PickupPointDirectory;
   paymentRefunds: PaymentRefundRepository;
   subscriptions: MemberSubscriptionRepository;
@@ -690,6 +709,8 @@ export interface AppDeps {
   autoInvoiceDispatchSecret: string;
   domainCheckSecret: string;
   operatorSecret: string;
+  secretFingerprintReadSecret: string | undefined;
+  secretFingerprints: readonly SecretFingerprint[];
   smokeTenantReseed?: SmokeTenantReseedDeps;
   sanitizeStagingSecrets: SanitizeStagingSecretsDeps;
   erasureBackfill: ErasureBackfillDeps;
@@ -1213,6 +1234,16 @@ export const createDeps = (
   const resolveOrigin = createTenantOriginResolver({
     tenants, tenantDomains, appBaseUrl: env.APP_BASE_URL, baseDomain, singleTenantMode,
   });
+  const furgonetkaProvider = env.PAYMENT_PROVIDER === 'fake'
+    ? createFakeFurgonetkaProvider()
+    : env.FURGONETKA_HTTP === 'enabled' ? createFurgonetkaHttpProvider() : undefined;
+  const furgonetka: FurgonetkaSettingsDeps | undefined = furgonetkaProvider === undefined ? undefined : {
+    store: createFurgonetkaSettingsStore(db, ids), clock, ids, secretCrypto, origin: resolveOrigin,
+    provider: furgonetkaProvider,
+    randomState: () => randomBytes(32).toString('base64url'),
+    hashState: (state: string) => createHash('sha256').update(state).digest('hex'),
+    wait: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+  };
   const metaCapiReaders = (connection: Db) => {
     const connectionTenants = createTenantRepository(connection, tenantRepositoryOptions);
     return {
@@ -1271,6 +1302,8 @@ export const createDeps = (
   const sanitizeStagingSecrets: SanitizeStagingSecretsDeps = {
     ...reseedMarkers(env),
     secrets: createTenantSecretScan(db),
+    sanitizeFurgonetka: () => sanitizeFurgonetkaConnections(db, secretCrypto, ids),
+
     secretCrypto,
     platformAudit: createPlatformAuditRepository(db),
     environment: env.APP_ENV ?? env.NODE_ENV ?? 'development',
@@ -1689,6 +1722,18 @@ export const createDeps = (
     }),
   });
 
+  const purchase: FurgonetkaPurchaseDeps | undefined = furgonetka === undefined || furgonetkaProvider === undefined ? undefined : {
+    settings: furgonetka, provider: furgonetkaProvider, orderDetails: orderRepository, clock,
+    signer: createFurgonetkaQuoteSigner(env.SECRETS_MASTER_KEY), shipments: createFurgonetkaShipmentRepository(db),
+    ids,
+    ship: { ...routing, tenantDomains, tenants, members, ids, clock, dispatchEmail, orderDetails: orderRepository, fulfilment: createOrderFulfilmentRepository(db) },
+  };
+  const furgonetkaFulfilment = purchase === undefined ? {} : {
+    furgonetkaPurchase: purchase,
+    ...(env.PAYMENT_PROVIDER === 'fake' ? { furgonetkaFakePurchase: purchase } : {}),
+    furgonetkaWebhook: { repository: createFurgonetkaTrackingRepository(db), purchase, limiter: { buckets: publicRateLimitBuckets, clock } },
+  };
+
   const deps: AppDeps = {
     ...(options.trackBackgroundWork === undefined ? {} : { trackBackgroundWork: options.trackBackgroundWork }),
     renderQrPng,
@@ -1763,6 +1808,12 @@ export const createDeps = (
     orderPersonalizations: createOrderPersonalizationRepository(db),
     orderDeliveries: createOrderDeliveryRepository(db),
     orderChangeFeed: { changes: createOrderChangeRepository(db), orders: orderRepository },
+    ...(furgonetka === undefined ? {} : {
+      furgonetka,
+      ...furgonetkaFulfilment,
+      furgonetkaCheckout: createFurgonetkaCheckoutDirectory(furgonetka, { buckets: lookupBudgetSpentOnError(publicRateLimitBuckets, logger), clock }),
+    }),
+
     shipxIntegration: {
       shipx: { real: env.PAYMENT_PROVIDER === 'stripe' ? createShipxHttpClient() : null, fake: createFakeShipxClient() },
       shipxShipments: createShipxShipmentRepository(db),
@@ -1879,6 +1930,8 @@ export const createDeps = (
     autoInvoiceDispatchSecret: env.CRON_SECRET ?? env.EMAIL_DISPATCH_SECRET,
     domainCheckSecret: env.CRON_SECRET ?? env.EMAIL_DISPATCH_SECRET,
     operatorSecret: selectOperatorSecret(env),
+    secretFingerprintReadSecret: selectSecretFingerprintReadSecret(env, process.env, selectOperatorSecret(env)),
+    secretFingerprints: secretFingerprintsOf(env, process.env),
     ...(smokeTenantReseed === undefined ? {} : { smokeTenantReseed }),
     sanitizeStagingSecrets,
     erasureBackfill: {

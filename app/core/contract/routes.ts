@@ -1,3 +1,4 @@
+import { furgonetkaCheckoutMapSchema } from '#core/domain/furgonetka.js';
 import { tenantTeamMemberSchema, tenantTeamOrganizationSchema, addTenantAdminInputSchema, removeTenantAdminInputSchema } from '#core/domain/index.js';
 import { createShopManagementKeyInputSchema, shopManagementKeyEventSchema, shopManagementKeyPublicSchema } from '#core/domain/index.js';
 import { checkoutAnalyticsConfigSchema, checkoutPurchaseAnalyticsSchema, checkoutReturnOriginsSchema } from '#core/domain/index.js';
@@ -8,6 +9,8 @@ import { metaCapiConfigSchema } from '#core/domain/meta-capi.js';
 import { ORDER_FULFILMENT_ROUTES } from './order-fulfilment.js';
 import { STAFF_REFUND_ROUTES } from './staff-refunds.js';
 import { ORDER_CHANGE_ROUTES } from './order-changes.js';
+import { FURGONETKA_ROUTES } from './furgonetka.js';
+
 import { SHIPX_ROUTES } from './shipx.js';
 import { COUPON_CODE_MAX_LENGTH, productStockSchema, productVatRateSchema, publicProductStockSchema } from '#core/domain/index.js';
 import { adjustStockInputSchema, enableStockTrackingInputSchema, stockThresholdInputSchema } from '#core/domain/index.js';
@@ -515,6 +518,7 @@ export const publicPaymentConfigOutputSchema = z.object({
   shippingRates: z.array(publicShippingRateSchema).default([]),
   inpostGeowidgetToken: z.string().nullable().default(null),
   inpostGeowidgetWithheld: z.boolean().default(false),
+  furgonetkaMap: furgonetkaCheckoutMapSchema.optional(),
 });
 
 export const checkoutSessionRequestSchema = checkoutSessionInputSchema;
@@ -2054,6 +2058,7 @@ export const API_ROUTES = {
   operatorTenantProvision: { method: 'POST', path: '/api/internal/tenants/provision' },
   operatorErasureBackfill: { method: 'POST', path: '/api/internal/erasure/backfill-addresses' },
   operatorTenantReadiness: { method: 'GET', path: '/api/internal/tenants/:slug/readiness' },
+  secretFingerprints: { method: 'GET', path: '/api/internal/secret-fingerprints' },
   ...ORGANIZATION_ROUTES,
   activitySummary: { method: 'GET', path: '/api/reports/activity-summary' },
   memberActivity: { method: 'GET', path: '/api/reports/member-activity' },
@@ -2067,6 +2072,8 @@ export const API_ROUTES = {
   ...STAFF_REFUND_ROUTES,
   ...ORDER_CHANGE_ROUTES,
   ...SHIPX_ROUTES,
+  ...FURGONETKA_ROUTES,
+
   health: { method: 'GET', path: '/api/health' },
   healthLive: { method: 'GET', path: '/api/health/live' },
   healthReady: { method: 'GET', path: '/api/health/ready' },
@@ -2449,6 +2456,7 @@ export const API_PATHS = {
   operatorTenantProvision: API_ROUTES.operatorTenantProvision.path,
   operatorErasureBackfill: API_ROUTES.operatorErasureBackfill.path,
   operatorTenantReadiness: API_ROUTES.operatorTenantReadiness.path,
+  secretFingerprints: API_ROUTES.secretFingerprints.path,
   activitySummary: API_ROUTES.activitySummary.path,
   memberActivity: API_ROUTES.memberActivity.path,
   listMarketingSignupForms: API_ROUTES.listMarketingSignupForms.path,
@@ -2857,3 +2865,4 @@ export const TENANT_HEADER = 'x-tenant';
 /** Header carrying a tenant API-key secret for the M2M enroll endpoint. */
 export const API_KEY_HEADER = 'x-api-key';
 export const SCHEDULER_OPERATOR_SECRET_HEADER = 'x-scheduler-operator-secret';
+export const SECRET_FINGERPRINT_READ_SECRET_HEADER = 'x-secret-fingerprint-read-secret';

@@ -5,6 +5,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router';
 import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -68,18 +69,21 @@ type OfferProductInput = {
   id: string;
   title: string;
   description?: string;
+  coverUrl?: string | null;
+  images?: { url: string; alt: string }[];
   soldOut?: boolean;
   variants?: { productId: string; slug: string; label: string; soldOut: boolean }[];
   prices?: { id: string; kind: 'one_time' | 'recurring'; interval: 'month' | 'year' | null; amountCents: number; currency: string }[];
 };
 
-const offerProduct = ({ id, title, description = '', soldOut = false, variants = [], prices }: OfferProductInput) => ({
+const offerProduct = ({ id, title, description = '', coverUrl = null, images, soldOut = false, variants = [], prices }: OfferProductInput) => ({
   id,
   type: 'course',
   slug: id,
   title,
   description,
-  coverUrl: null,
+  coverUrl,
+  images,
   priceCents: prices?.[0]?.amountCents ?? 19_900,
   currency: 'PLN',
   prices: prices ?? [{ id: `price-${id}`, kind: 'one_time', interval: null, amountCents: 19_900, currency: 'PLN' }],
@@ -259,6 +263,45 @@ describe('AnonHomePage', () => {
     expect(screen.getByTestId('anon-spaces')).not.toHaveAttribute('id');
     expect(getComputedStyle(section).scrollMarginTop).toBe(SHELL_ANCHOR_SCROLL_MARGIN);
     expect(getComputedStyle(screen.getByTestId('anon-spaces')).scrollMarginTop).not.toBe(SHELL_ANCHOR_SCROLL_MARGIN);
+  });
+
+  it.each([
+    { coverUrl: '/api/public/assets/product-image/cover.jpg', firstImage: '/api/public/assets/product-image/cover.jpg', count: 3 },
+    { coverUrl: null, firstImage: '/api/public/assets/product-image/side.jpg', count: 2 },
+  ])('opens the catalogue gallery without changing checkout (cover: $coverUrl)', async ({ coverUrl, firstImage, count }) => {
+    const title = 'Printed desk stand';
+    const side = { url: '/api/public/assets/product-image/side.jpg', alt: 'The stand from the side' };
+    const detail = { url: 'https://cdn.test/detail.jpg', alt: 'A close-up of the joint' };
+    server.use(
+      okNavigation(navigation({ defaultHomeSpaceId: null, spaces: [], courses: [], lockedSpaces: [] })),
+      okOffer({ products: [
+        offerProduct({ id: 'stand', title, coverUrl, images: [side, detail] }),
+        offerProduct({ id: 'course', title: 'Starter course', coverUrl: 'https://cdn.test/course.jpg', images: [] }),
+      ] }),
+    );
+    const user = userEvent.setup();
+    await renderPage();
+
+    const card = within(await screen.findByTestId('offer-product-stand'));
+    const trigger = card.getByRole('button', { name: en.productGallery.openGallery({ title, count }) });
+    expect(within(trigger).getByRole('presentation')).toHaveAttribute('src', firstImage);
+    expect(within(trigger).getByTestId('product-gallery-count')).toHaveTextContent(en.productGallery.morePhotos({ count: count - 1 }));
+    const checkout = card.getByRole('link', { name: `${en.anon.offerBuyCta} ${title}` });
+    expect(checkout).toHaveAttribute('href', '/checkout/stand');
+    expect(within(screen.getByTestId('offer-product-course')).queryByRole('button')).not.toBeInTheDocument();
+
+    await user.click(trigger);
+    const viewer = within(screen.getByRole('dialog', { name: en.productGallery.viewerLabel({ title }) }));
+    expect(viewer.getByRole('img')).toHaveAttribute('src', firstImage);
+    if (coverUrl !== null) await user.click(viewer.getByRole('button', { name: en.productGallery.next }));
+    expect(viewer.getByRole('img', { name: side.alt })).toHaveAttribute('src', side.url);
+    await user.click(viewer.getByRole('button', { name: en.productGallery.next }));
+    expect(viewer.getByRole('img', { name: detail.alt })).toHaveAttribute('src', detail.url);
+    expect(viewer.getByText(detail.alt).tagName).toBe('FIGCAPTION');
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(checkout).toBeVisible();
   });
 
   it('lists each product once even when the payload repeats it', async () => {

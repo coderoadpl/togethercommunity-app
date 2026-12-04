@@ -1,3 +1,21 @@
+CREATE FUNCTION "clear_member_sign_in_proofs"() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  DELETE FROM public."member_sign_in_proofs" WHERE "tenant_id" = OLD."tenant_id" AND "member_id" = OLD."id";
+  NEW."sign_in_incarnation" := gen_random_uuid();
+  RETURN NEW;
+END;
+$$;
+--> statement-breakpoint
+CREATE FUNCTION "clear_account_sign_in_proofs"() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  DELETE FROM public."member_sign_in_proofs" WHERE "user_id" = OLD."id";
+  NEW."sign_in_incarnation" := gen_random_uuid();
+  RETURN NEW;
+END;
+$$;
+--> statement-breakpoint
+LOCK TABLE "tenants" IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+--> statement-breakpoint
 CREATE TABLE "application_keys" (
   "id" text PRIMARY KEY NOT NULL,
   "tenant_id" text NOT NULL REFERENCES "tenants"("id") ON DELETE CASCADE,
@@ -32,6 +50,10 @@ CREATE TABLE "application_key_rate_limit_buckets" (
   CONSTRAINT "application_key_rate_limit_buckets_api_key_id_period_pk" PRIMARY KEY ("api_key_id", "period")
 );
 --> statement-breakpoint
+LOCK TABLE "member_events" IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+--> statement-breakpoint
+LOCK TABLE "members", "user" IN ACCESS EXCLUSIVE MODE NOWAIT;
+--> statement-breakpoint
 CREATE TABLE "member_sign_in_proofs" (
   "tenant_id" text NOT NULL,
   "event_id" text NOT NULL,
@@ -50,17 +72,13 @@ CREATE INDEX "member_sign_in_proofs_member_account_idx" ON "member_sign_in_proof
 --> statement-breakpoint
 CREATE INDEX "member_sign_in_proofs_account_idx" ON "member_sign_in_proofs" ("user_id");
 --> statement-breakpoint
-ALTER TABLE "members" ADD COLUMN "sign_in_incarnation" uuid NOT NULL DEFAULT gen_random_uuid();
+ALTER TABLE "members"
+  ADD COLUMN "sign_in_incarnation" uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000'::uuid,
+  ALTER COLUMN "sign_in_incarnation" SET DEFAULT gen_random_uuid();
 --> statement-breakpoint
-ALTER TABLE "user" ADD COLUMN "sign_in_incarnation" uuid NOT NULL DEFAULT gen_random_uuid();
---> statement-breakpoint
-CREATE FUNCTION "clear_member_sign_in_proofs"() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-  DELETE FROM public."member_sign_in_proofs" WHERE "tenant_id" = OLD."tenant_id" AND "member_id" = OLD."id";
-  NEW."sign_in_incarnation" := gen_random_uuid();
-  RETURN NEW;
-END;
-$$;
+ALTER TABLE "user"
+  ADD COLUMN "sign_in_incarnation" uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000'::uuid,
+  ALTER COLUMN "sign_in_incarnation" SET DEFAULT gen_random_uuid();
 --> statement-breakpoint
 CREATE TRIGGER "clear_member_sign_in_proofs_on_membership_change"
   BEFORE UPDATE ON "members" FOR EACH ROW
@@ -69,14 +87,6 @@ CREATE TRIGGER "clear_member_sign_in_proofs_on_membership_change"
     OR OLD."user_id" IS DISTINCT FROM NEW."user_id"
     OR OLD."deleted_at" IS DISTINCT FROM NEW."deleted_at")
   EXECUTE FUNCTION "clear_member_sign_in_proofs"();
---> statement-breakpoint
-CREATE FUNCTION "clear_account_sign_in_proofs"() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-  DELETE FROM public."member_sign_in_proofs" WHERE "user_id" = OLD."id";
-  NEW."sign_in_incarnation" := gen_random_uuid();
-  RETURN NEW;
-END;
-$$;
 --> statement-breakpoint
 CREATE TRIGGER "clear_account_sign_in_proofs_on_account_id_change"
   BEFORE UPDATE ON "user" FOR EACH ROW

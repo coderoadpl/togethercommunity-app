@@ -89,6 +89,10 @@ export const localizeErrorCode = (code: ErrorCode, t: Messages): string => {
     case 'conflict':
     case 'feed_cursor_reset':
       return t.errors.messageConflict;
+    case 'buyer_owner_erased':
+      return t.buyerTimeline.ownerErased;
+    case 'owner_revision_stale':
+      return t.buyerTimeline.ownerChanged;
     case 'tenant_not_found':
       return t.errors.messageTenantNotFound;
     case 'integration_not_configured':
@@ -187,6 +191,8 @@ const panelHintOf = (code: ErrorCode, t: Messages): string | null => {
     case 'workspace_quota_exceeded':
     case 'organization_managed':
     case 'erasure_key_mismatch':
+    case 'buyer_owner_erased':
+    case 'owner_revision_stale':
     case 'internal':
       return null;
   }

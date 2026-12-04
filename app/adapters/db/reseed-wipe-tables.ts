@@ -2,6 +2,7 @@ import type { AnyPgColumn, AnyPgTable } from 'drizzle-orm/pg-core';
 
 import {
   metaCapiOutbox, metaCapiEvents, metaCapiConsentEvidence,
+  buyerConversationAttachments, buyerConversationEntries, buyerConversations,
   telemetryOutbox, telemetryConnections, telemetryAccounting,
   marketingCampaignAudienceContacts,
   marketingCampaignAudienceSnapshots,
@@ -128,6 +129,8 @@ import {
   tenantDomains,
   tenantRedirects,
   tenantConfigSources,
+  furgonetkaOAuthStates,
+  furgonetkaSlots,
   tenantSecrets,
   tenantSesSettings,
   tenantTransactionalEmailPools,
@@ -140,6 +143,7 @@ export type DemoTenantWipeTable = AnyPgTable & { tenantId: AnyPgColumn };
 // Order is load-bearing: children before parents, so the wipe holds even for FKs without ON DELETE CASCADE.
 export const DEMO_TENANT_WIPE_TABLES: readonly DemoTenantWipeTable[] = [
   metaCapiOutbox, metaCapiEvents, metaCapiConsentEvidence,
+  buyerConversationAttachments, buyerConversationEntries, buyerConversations,
   telemetryOutbox, telemetryConnections, telemetryAccounting,
   marketingOutbox,
   marketingSignupSubmissions,
@@ -245,6 +249,8 @@ export const DEMO_TENANT_WIPE_TABLES: readonly DemoTenantWipeTable[] = [
   tenantDomains,
   tenantRedirects,
   tenantConfigSources,
+  furgonetkaOAuthStates,
+  furgonetkaSlots,
   tenantSecrets,
   tenantSesSettings,
   tenantTransactionalEmailPools,

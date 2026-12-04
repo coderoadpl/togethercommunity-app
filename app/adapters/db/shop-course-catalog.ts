@@ -3,9 +3,9 @@ import { and, asc, eq, sql, type AnyColumn, type SQL } from 'drizzle-orm';
 import type { ShopCourseCatalogPage, ShopCourseCatalogReader } from '#core/server/index.js';
 
 import type { Db } from './client.js';
-import { courseLessons, courseModules, courses } from './schema.js';
+import { courseLessons, courseModules, courses, type coupons } from './schema.js';
 
-type CatalogTable = typeof courses | typeof courseModules | typeof courseLessons;
+type CatalogTable = typeof courses | typeof courseModules | typeof courseLessons | typeof coupons;
 
 const ISO_INSTANT_PATTERN = sql.raw(`'^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.][0-9]+)?(Z|[+-](0[0-9]|1[0-4])(:?[0-5][0-9])?)$'`);
 
@@ -20,12 +20,12 @@ const readableTimestamp = (table: CatalogTable): SQL => {
   return sql`case when ${timestamp} >= '0001-01-01T00:00:00Z'::timestamptz and ${timestamp} < '10000-01-01T00:00:00Z'::timestamptz then ${timestamp} end`;
 };
 
-const instantOf = (table: CatalogTable): SQL<string | null> =>
+export const instantOf = (table: CatalogTable): SQL<string | null> =>
   sql<string | null>`to_char(${readableTimestamp(table)} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
-const pageOrder = (table: CatalogTable): SQL[] => [sql`${readableTimestamp(table)} asc nulls last`, asc(table.id)];
+export const pageOrder = (table: CatalogTable): SQL[] => [sql`${readableTimestamp(table)} asc nulls last`, asc(table.id)];
 
-const afterPosition = (table: CatalogTable, page: ShopCourseCatalogPage): SQL | undefined => {
+export const afterPosition = (table: CatalogTable, page: ShopCourseCatalogPage): SQL | undefined => {
   if (page.after === null) return undefined;
   const timestamp = readableTimestamp(table);
   return sql`(${timestamp} is null or (${timestamp}, ${table.id}) > (${page.after.instant}::timestamptz, ${page.after.id}::text))`;

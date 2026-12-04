@@ -1,8 +1,11 @@
 import type { Language } from '#core/domain/index.js';
+import { addBuyerNoteMutation, buyerTimelineQuery, buyerTimelineRevisionFilter, initialBuyerTimelineQuery, type BuyerTimelineScope } from '#core/client/index.js';
 import { metaCapiActions } from '#core/client/index.js';
 import { consumerSalesSummaryQuery, consumerSalesExportQuery } from '#core/client/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { correctOrderDeliveryMutation, correctOrderPersonalizationMutation, orderVerificationQuery, issueOrderLineMutation, ordersInvalidates, orderVerificationInvalidates, packingListQuery, shipOrderMutation } from '#core/client/index.js';
+import { furgonetkaActions } from '#core/client/furgonetka.js';
+
 import { configureShipxMutation, createShipxShipmentMutation, discardShipxAttemptMutation, downloadShipxLabelMutation, refreshedShipxShipmentQuery, shipxSettingsInvalidates, shipxSettingsQuery, shipxShipmentInvalidates, shipxShipmentQuery } from '#core/client/index.js';
 import { salesLinkActions } from '#core/client/index.js';
 import { listLayoutActions, surveyActions } from '#core/client/index.js';
@@ -388,6 +391,10 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   surveys: surveyActions(apiClient),
   listLayouts: (scope: Parameters<typeof listLayoutActions>[1]) => listLayoutActions(apiClient, scope),
   directory: marketingDirectoryActions(apiClient),
+  initialBuyerTimeline: (scope: BuyerTimelineScope, tenantId: string, scopeId: string) => initialBuyerTimelineQuery(apiClient, scope, tenantId, scopeId),
+  buyerTimelineRevisionFilter,
+  addBuyerNote: (scope: BuyerTimelineScope, scopeId: string) => addBuyerNoteMutation(apiClient, scope, scopeId),
+  buyerTimeline: (scope: BuyerTimelineScope, tenantId: string, scopeId: string, revision: string) => buyerTimelineQuery(apiClient, scope, tenantId, scopeId, revision),
   health: healthQuery(apiClient),
   me: meQuery(apiClient),
   meInvalidates,
@@ -461,6 +468,8 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   shipxLabel: downloadShipxLabelMutation(apiClient),
   shipxShipmentInvalidates,
   shipxSettings: shipxSettingsQuery(apiClient),
+  furgonetka: furgonetkaActions(apiClient),
+
   shipxConfigure: configureShipxMutation(apiClient),
   shipxSettingsInvalidates,
   packingList: (input: Parameters<typeof packingListQuery>[1]) => packingListQuery(apiClient, input),

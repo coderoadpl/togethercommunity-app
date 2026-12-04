@@ -9,6 +9,7 @@ import {
   orderLineQuantity,
   orderPersonalizationSummary,
   orderShipmentAllowed,
+  orderShipmentSendsMail,
   packingListQuerySchema,
   productLines,
   resolveEmailLanguage,
@@ -52,7 +53,7 @@ const shipmentEmail = async (
   shipment: OrderShipment,
   deps: ShipOrderDeps,
 ): Promise<Result<OrderShipmentEmail | null, AppError>> => {
-  if (order.mode === 'test') return ok(null);
+  if (!orderShipmentSendsMail(order, shipment.carrier)) return ok(null);
   if (order.shipping == null) return err(validation('Order has no delivery details'));
   const [member, settings] = await Promise.all([
     deps.members.findById(tenantId, order.memberId),

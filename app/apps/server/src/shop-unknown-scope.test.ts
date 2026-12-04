@@ -79,7 +79,7 @@ const unwrap = <T>(result: { ok: true; value: T } | { ok: false; error: { messag
   return result.value;
 };
 
-const LATER_SCOPE = 'shop:courses:write';
+const LATER_SCOPE = 'shop:spaces:write';
 
 beforeAll(async () => {
   database = await createTestDatabase('together_shop_unknown_scope_test', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/postgres');

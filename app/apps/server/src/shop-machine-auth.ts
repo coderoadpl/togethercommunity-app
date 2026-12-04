@@ -8,6 +8,7 @@ import {
   notFound,
   ok,
   shopManagementKeyEventResourceId,
+  shopManagementScopeRefusedInDirectMode,
   tenantNotFound,
   unauthorized,
   unavailable,
@@ -64,7 +65,12 @@ type ShopMachineRefusal =
   | { kind: 'refuse'; reason: 'not-in-release'; feature: string };
 
 type ShopMachineProposeMode =
-  | { kind: 'proposal'; operation: RegisteredChangeProposalOperation; toInput: (c: Context<AppVars>) => Promise<Result<unknown, AppError>> }
+  | {
+    kind: 'proposal';
+    operation: RegisteredChangeProposalOperation;
+    toInput: (c: Context<AppVars>) => Promise<Result<unknown, AppError>>;
+    directMode?: 'refuse';
+  }
   | ShopMachineRefusal
   | { kind: 'direct'; reason: string };
 
@@ -89,7 +95,7 @@ type ShopMachineRouteClass = ShopMachineProposeMode['kind'] | 'proposal-manageme
 export interface ShopMachineRouteShape {
   method: string;
   path: string;
-  proposeMode?: { kind: ShopMachineRouteClass } | undefined;
+  proposeMode?: { kind: ShopMachineRouteClass; directMode?: 'refuse' } | undefined;
 }
 
 interface ShopMachineAttempt {
@@ -158,6 +164,9 @@ const proposalManagementRefusal = (): AppError =>
   forbidden('Only a propose-mode shop management key manages change proposals');
 
 const isDirectModeKey = (request: ShopMachineRequest): boolean => request.apiKey.mode === 'direct';
+
+export const directModeRefusal = (): AppError =>
+  forbidden('Only a propose-mode shop management key can call this route: its writes are only ever proposed for the owner\'s approval');
 
 export const isProposeModeKey = (request: ShopMachineRequest): boolean => request.apiKey.mode === 'propose';
 
@@ -248,7 +257,11 @@ const dispatchMutation = (
   if (proposeMode.kind === 'proposal-management') {
     return isDirectModeKey(request) ? respond(err(proposalManagementRefusal())) : route.handler(c, request);
   }
-  if (isDirectModeKey(request)) return route.handler(c, request);
+  if (isDirectModeKey(request)) {
+    return proposeMode.kind === 'proposal' && proposeMode.directMode === 'refuse'
+      ? respond(err(directModeRefusal()))
+      : route.handler(c, request);
+  }
   switch (proposeMode.kind) {
     case 'direct':
       return route.handler(c, request);
@@ -262,9 +275,15 @@ const dispatchMutation = (
 const unclassifiedMutation = (route: ShopMachineRouteShape): boolean =>
   !isSafeMethod(route.method) && route.proposeMode === undefined;
 
+const refusesDirectMode = (route: ShopMachineRoute): boolean =>
+  route.method !== 'GET' && route.proposeMode.kind === 'proposal' && route.proposeMode.directMode === 'refuse';
+
 const assertRouteClass = (route: ShopMachineRoute): void => {
   const label = `${route.method} ${route.path}`;
   if (unclassifiedMutation(route)) throw new Error(`Shop management route ${label} needs a proposeMode`);
+  if (route.scope !== null && shopManagementScopeRefusedInDirectMode(route.scope) && !refusesDirectMode(route)) {
+    throw new Error(`Shop management route ${label} needs ${route.scope}, which only a propose-mode key holds, so it must be a proposal route that refuses a direct-mode key`);
+  }
   if (route.scope === null && route.proposeMode?.kind !== 'proposal-management' && route.proposeMode?.kind !== 'purchase-smoke') {
     throw new Error(`Only a proposal-management or purchase-smoke shop route may omit its scope: ${label}`);
   }

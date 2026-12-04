@@ -265,7 +265,7 @@ Checks, in order:
 6. `member-identity` — `/api/me` reports a membership on the tenant.
 7. `student-courses` — the member's course list; on the smoke tenant the seeded `Acme Course` must appear, and its structure must expose an accessible lesson.
 8. `lesson-playback` — the accessible lesson loads with HTTP 200 and a valid student lesson envelope, and resolves a playback URL that is not `unavailable`; on the smoke tenant the seeded lesson carries a Bunny Stream video, so a `bunny` playback URL must resolve.
-9. `studio-tenant-settings` — **skipped**. Tenant API key scopes cover marketing, transactional, enrollment, import, report, `subscriptions:read`, and `subscriptions:adopt` capabilities only; none of them grants `tenant:settings:read`. Shop management keys are a separate credential class: they live in their own table (`shop_management_keys`), pass their own authenticator (`core/server/usecases/shop-machine-auth.ts`) and are accepted only on the routes under `/api/m2m/shop`. For a direct-mode key their scopes map to capabilities in `capabilitiesByShopManagementScope` (`core/domain/shop-management-key.ts`; a propose-mode key uses `proposeModeCapabilitiesByShopManagementScope` in the same file), intersected with the capabilities of the issuing owner: `shop:catalog:read` grants `product:read` and `product:price:read`; `shop:catalog:write` grants `product:write`, `product:price:write` and `product:publish`; `shop:orders:read` grants `order:read` and `order:export`; `shop:fulfilment:write` grants `order:write`; `shop:settings:read` grants `tenant:settings:read`; `shop:settings:write` grants `tenant:settings:write`; `shop:integrations:read` grants `tenant:secret:read`; `shop:integrations:write` grants `tenant:secret:write`, held only for the integration operations on the allow-list in the same file; `shop:courses:read` grants `course:catalog:read`, in both modes, which only the course structure routes under `/api/m2m/shop` need. A shop management key with `shop:settings:read` therefore holds `tenant:settings:read`, but only on `/api/m2m/shop` routes; the Studio settings read (`GET /api/tenant/settings`) is a session route that no key authenticates, so this check still cannot be driven by a key from a workflow. No `SMOKE_STUDIO_API_KEY` secret is needed today. `scripts/remote-smoke.ts` skips this check on every path, so re-enabling it needs a settings read that a key authenticates, such as a read scope in `capabilitiesByScope` (`core/domain/api-key.ts`) on a route that accepts that key, and a probe for it wired into that script; a scope or capability alone does not run the check.
+9. `studio-tenant-settings` — **skipped**. Tenant API key scopes cover marketing, transactional, enrollment, import, report, `subscriptions:read`, and `subscriptions:adopt` capabilities only; none of them grants `tenant:settings:read`. Shop management keys are a separate credential class: they live in their own table (`shop_management_keys`), pass their own authenticator (`core/server/usecases/shop-machine-auth.ts`) and are accepted only on the routes under `/api/m2m/shop`. For a direct-mode key their scopes map to capabilities in `capabilitiesByShopManagementScope` (`core/domain/shop-management-key.ts`; a propose-mode key uses `proposeModeCapabilitiesByShopManagementScope` in the same file), intersected with the capabilities of the issuing owner: `shop:catalog:read` grants `product:read` and `product:price:read`; `shop:catalog:write` grants `product:write`, `product:price:write` and `product:publish`; `shop:orders:read` grants `order:read` and `order:export`; `shop:fulfilment:write` grants `order:write`; `shop:settings:read` grants `tenant:settings:read`; `shop:settings:write` grants `tenant:settings:write`; `shop:integrations:read` grants `tenant:secret:read`; `shop:integrations:write` grants `tenant:secret:write`, held only for the integration operations on the allow-list in the same file; `shop:courses:read` grants `course:catalog:read`, in both modes, which the five course structure routes under `/api/m2m/shop` need, and which the twelve course proposal routes check beside `proposal:submit:courses`; `shop:courses:write` grants nothing in direct mode, because only a propose-mode key may hold it. `shop:coupons:read` grants `coupon:catalog:read` in both modes; `shop:coupons:write` grants only `proposal:submit:coupons` in propose mode and grants nothing in direct mode, where it cannot be held. A shop management key with `shop:settings:read` therefore holds `tenant:settings:read`, but only on `/api/m2m/shop` routes; the Studio settings read (`GET /api/tenant/settings`) is a session route that no key authenticates, so this check still cannot be driven by a key from a workflow. No `SMOKE_STUDIO_API_KEY` secret is needed today. `scripts/remote-smoke.ts` skips this check on every path, so re-enabling it needs a settings read that a key authenticates, such as a read scope in `capabilitiesByScope` (`core/domain/api-key.ts`) on a route that accepts that key, and a probe for it wired into that script; a scope or capability alone does not run the check.
 
 ### Member checks without credentials
 
@@ -657,22 +657,27 @@ refunds: the whole digital order and 5.00 PLN of the parcel-locker order. The
 runner checks both the order's reconciled refund and the provider refund of the
 same payment naming the staff refund job.
 
-Running the staging mode from CI is Decision 1 of
-[the purchase end-to-end record](decisions/2026-11-25-purchase-e2e.md), described
-in `app/CLAUDE.md` (Staging purchase run). It takes effect with the repository
-owner's approving review on PR #548; the date of that review is the decision
-date. The owner may also run the staging mode by hand from their own machine.
+Running the staging mode from CI is proposed in Decision 1 of
+[the purchase end-to-end record](decisions/2026-11-25-purchase-e2e.md). Only the
+repository owner's personal approving review on PR #548 can activate the
+proposal, and the applicable repository merge gates must also pass. The date
+of that review is the decision date. Record the date and review link in
+`app/CLAUDE.md` (Staging purchase run) before enabling a job. Decision 1 does
+not change the staging review gate or allow a new job to read the bypass value
+under the current rule. A separate, owner-approved gate change permitting the
+additional use is required before a follow-up workflow may read it. The owner
+may run the staging mode by hand from their own machine.
 
-The job signs in as the staging fixture creator/owner account and holds that
-account's full staging session for the fixture workspace. The runner uses the
-session to write the fixture's test webhook secret. The risk accepted upon
-approval is that whoever controls the job can use that session to change any
-tenant secret or setting in the staging fixture workspace, create test-mode
-orders and refunds there, and send requests past staging deployment protection.
-The session would also carry any other staging roles assigned to that account,
-but the grant authorizes use only in the fixture workspace. The grant includes
-no hosting login, no hosting session and no deployment token, and reaches
-neither production data nor live money.
+The proposed job would hold the staging fixture creator/owner account's full
+session. The runner uses that session to write the fixture's test webhook
+secret. Whoever controls the job could change any fixture workspace secret or
+setting, create test orders and refunds there, and send requests past staging
+deployment protection. The session would carry any other staging roles assigned
+to the account, but the proposed grant is for the fixture workspace only. The
+runner tries the publicly seeded demo password if the optional password secret
+is absent. Removing that secret alone does not revoke sign-in; see Decision 1
+for revocation. No hosting login, hosting session, deployment token, production
+data or live money is in scope.
 
 The provider cannot deliver to staging behind deployment protection. The
 runner generates a signing secret, stores it as `stripe.testWebhookSecret`,
@@ -693,9 +698,10 @@ endpoints for the workspace and slot in its sandbox.
 ### Configuration and production sandbox permissions
 
 The staging and production credentials are independent. Neither environment
-falls back to the other environment's secrets. The staging values are read from
-the environment of a run started by hand or, once Decision 1 takes effect, from
-the staging purchase job's repository secrets (see Staging checks and forwarding).
+falls back to the other environment's secrets. Staging purchases use values
+from the environment of a run started by hand. The proposed job would read the
+staging values from repository secrets only once the approval and gate
+requirements above are met.
 
 | Variable | staging | production |
 | --- | --- | --- |
@@ -704,8 +710,8 @@ the staging purchase job's repository secrets (see Staging checks and forwarding
 | `PRODUCTION_DATABASE_FINGERPRINT` | database staging must not use | pinned production database |
 | `STRIPE_TEST_RESTRICTED_KEY_STAGING` | staging sandbox restricted test key | not read |
 | `STRIPE_TEST_PUBLISHABLE_KEY_STAGING` | staging sandbox publishable test key | not read |
-| `PURCHASE_E2E_STAFF_PASSWORD_STAGING` | optional fixture owner password; defaults to the seeded demo password | not read |
-| `VERCEL_AUTOMATION_BYPASS_SECRET` | the staging bypass value (in CI read only by the staging smoke and the staging purchase job) | not read |
+| `PURCHASE_E2E_STAFF_PASSWORD_STAGING` | optional fixture owner password; defaults to the public seeded demo password | not read |
+| `VERCEL_AUTOMATION_BYPASS_SECRET` | staging bypass value; the staging smoke is its only current CI reader | not read |
 | `PURCHASE_E2E_PRODUCTION_SHOP_KEY` | not read | exclusive purchase-smoke machine key issued by the fixture workspace's verified owner |
 | `PURCHASE_E2E_PRODUCTION_STRIPE_KEY` | not read | runner restricted `rk_test_` key of the dedicated production fixture sandbox |
 | `PURCHASE_E2E_PRODUCTION_STRIPE_PUBLISHABLE_KEY` | not read | `pk_test_` key of that same sandbox |
@@ -762,10 +768,10 @@ and its staff refunds may wake the shared refund dispatcher. Production orders
 are removed by the next fixture reseed and staging orders stay until the next
 database branch reset. A test-mode purchase never sends Together e-mail.
 
-The planned workflows are separate from this runner. A staging run
-would follow the staging smoke, as Decision 1 allows. A production run
-would follow a successful `prod-smoke` after the fixture reseed, remaining
-observe-only until first green and paging only through
+The planned workflows are separate from this runner. A staging CI run would
+follow the staging smoke only after the prerequisites for Decision 1 are met.
+A production run would follow a successful `prod-smoke` after the fixture
+reseed, remaining observe-only until first green and paging only through
 `.github/actions/alert-gate`.
 
 ## The smoke tenant

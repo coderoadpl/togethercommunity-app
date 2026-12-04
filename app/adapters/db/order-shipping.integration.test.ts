@@ -1,7 +1,7 @@
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { DELETED_MEMBER_DISPLAY, memberTombstone, orderLineSchema, orderSchema, type Identity, type OrderShipping } from '#core/domain/index.js';
+import { checkoutShippingSnapshotSchema, DELETED_MEMBER_DISPLAY, memberTombstone, orderLineSchema, orderSchema, orderShippingFrom, SIMULATED_SHIPPING_DETAILS, type Identity, type OrderShipping } from '#core/domain/index.js';
 import { exportOrders } from '#core/server/index.js';
 import { writeSettings } from '#core/server/testing/tenant-settings-fake.js';
 
@@ -112,6 +112,27 @@ describe('order shipping persistence', () => {
     await writeSettings(tenantRepository, 'workspace', { shippingRates: rates, inpostGeowidgetToken: 'public-map-token' });
     expect(await tenantRepository.findSettings('workspace')).toMatchObject({ shippingRates: rates, inpostGeowidgetToken: 'public-map-token' });
     expect(await tenantRepository.findSettings('other')).toMatchObject({ shippingRates: [], inpostGeowidgetToken: null });
+  });
+
+  it('round-trips a single Furgonetka slot in both checkout and order JSONB beside the legacy InPost order', async () => {
+    const snapshot = checkoutShippingSnapshotSchema.parse({
+      rateId: 'dpd', carrier: 'furgonetka', label: 'DPD pickup', amountCents: 1499, vatRatePercent: 23, allowedCountries: ['PL'], phone: '+48500000000',
+      furgonetka: { serviceId: 102, companyId: 101, carrierCode: 'dpd', carrierLabel: 'DPD', pointType: 'parcel_machine' },
+      pickupPoint: { provider: 'furgonetka', carrierCode: 'dpd', code: '001 DpD-1', name: 'Example point', address: 'Example Street 2' },
+    });
+    const lines = [productLine, { ...shippingLine, productId: 'shipping:dpd', name: 'DPD pickup' }];
+    const snapshots = createCheckoutSnapshotRepository(database.db);
+    const repository = createOrderRepository(database.db);
+    await snapshots.create('workspace', { id: 'snapshot-furgonetka', tenantId: 'workspace', salesLinkId: null, lines, shipping: snapshot, currency: 'PLN', createdAt: now });
+    const saved = await snapshots.findById('workspace', 'snapshot-furgonetka');
+    expect(saved?.shipping).toEqual(snapshot);
+    if (saved?.shipping == null) throw new Error('Missing checkout shipping');
+    const stored = orderShippingFrom(saved.shipping, SIMULATED_SHIPPING_DETAILS);
+    if (!stored.ok) throw new Error('Invalid order shipping');
+    await repository.create('workspace', order('broker-shipping', { mode: 'test', lines, shipping: stored.value, fulfilmentStatus: 'to_pack' }));
+    expect(await repository.findById('workspace', 'broker-shipping')).toMatchObject({ shipping: stored.value });
+    expect(await repository.findById('workspace', 'shipped')).toMatchObject({ shipping });
+    expect(await repository.findById('other', 'broker-shipping')).toBeNull();
   });
 
   it('pseudonymises the delivery name, street and phone on member erasure and keeps the rate and amounts', async () => {

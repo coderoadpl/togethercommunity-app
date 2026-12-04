@@ -194,6 +194,10 @@ script. The owner accepts this platform-wide exposure on the strength of
 InPost being the only foreign code on those documents, the load conditions
 and the full-navigation exit.
 
+Furgonetka checkout uses typed pickup-point codes. The provider switch does
+not enable the buyer map or change the checkout document policy above. See
+[the separate map proposal and bundle evidence](docs/shop.md#furgonetka-points-map).
+
 Direct sales-link checkout (owner decision 2026-10-11): `/offer/` is forwarded
 so public sales links can render the server checkout handoff and crawler metadata.
 The explicit `checkout=together` fallback and `status=success|cancelled` return
@@ -239,32 +243,46 @@ to 40 test-mode checkouts per day in the fixture workspace and read their
 results, and whoever holds the runner's provider key can refund test payments in
 that sandbox, until the keys expire or are revoked; neither reaches live money.
 
-Staging purchase run: this decision takes effect with the repository owner's
-approving review on PR #548. The date of that review is the decision date.
-Once approved, one CI job may run the purchase end-to-end runner
-(`pnpm run e2e:purchase:remote`) in payment test mode against the staging
-fixture host `acme.staging.togethercommunity.app` after the staging smoke.
-That one additional job may read the existing staging deployment-protection
-bypass value and send it only to that host. It signs in as the staging fixture
-creator/owner account and holds that account's full staging session for the
-fixture workspace. The runner uses that session to store a signing secret of
-its own as the `tenant-acme` test-slot webhook secret through the owner's tenant
-secret API, then posts the provider's events signed with it to the staging
-webhook route. The job may read three repository secrets: the test-mode keys of
-the staging provider sandbox (`STRIPE_TEST_RESTRICTED_KEY_STAGING`,
-`STRIPE_TEST_PUBLISHABLE_KEY_STAGING`) and the optional
-`PURCHASE_E2E_STAFF_PASSWORD_STAGING` for the synthetic fixture owner account.
-This grants no production access, no live-mode key, no hosting login, no hosting
-session and no deployment token. The bypass value stays out of URLs registered
-with the provider and all other jobs except the existing staging smoke. This
-does not change how the application registers webhook endpoints.
-Revoke: remove the staging purchase workflow or delete those repository secrets.
-Risk accepted upon approval: whoever controls that job can use the full owner
-session to change any tenant secret or setting in the staging fixture workspace,
-create test-mode orders and refunds there, and send requests past staging
-deployment protection. The session would also carry any other staging roles
-assigned to that account, but this grant authorizes use only in the fixture
-workspace. It reaches neither production data nor live money.
+Staging purchase run (proposed): only the repository owner's personal approving
+review on PR #548 can activate this decision, and the applicable repository
+merge gates must also pass. The date of that review is the decision date; before
+enabling a job, record the date and link to that review here. An AI PASS, green
+checks or a merge without that review do not constitute owner approval.
+
+This proposal does not change current credential rules or enable a job. The
+staging review gate keeps existing bypass credentials in their current jobs. A
+separate, owner-approved change to that rule must permit the additional use
+before a follow-up workflow may read the staging bypass value.
+
+If these conditions are met, one additional CI job could run the purchase
+end-to-end runner (`pnpm run e2e:purchase:remote`) in payment test mode against
+`acme.staging.togethercommunity.app` after the staging smoke. It would send the
+staging deployment-protection bypass value only to that fixture host. It would
+sign in as the staging fixture creator/owner, hold that account's full staging
+session and use the owner's tenant secret API to store its own signing secret
+as the `tenant-acme` test-slot webhook secret. It would forward its own provider
+events, signed with that secret, to the staging webhook route. Its
+purchase-specific secrets would be the staging sandbox test-mode keys
+(`STRIPE_TEST_RESTRICTED_KEY_STAGING`, `STRIPE_TEST_PUBLISHABLE_KEY_STAGING`)
+and the optional `PURCHASE_E2E_STAFF_PASSWORD_STAGING` for the synthetic fixture
+owner. No production access, live-mode key, hosting login, hosting session or
+deployment token is in scope. The bypass value must stay out of provider URLs
+and any job other than the existing staging smoke and the separately authorized
+purchase job. The proposal does not change how the application registers
+webhook endpoints.
+
+Risk for the owner to approve: the full session can change any fixture workspace
+secret or setting, create test orders and refunds there, and carry any other
+staging roles the account holds. The proposal authorizes use only in the fixture
+workspace. The bypass value lets the job send requests past staging deployment
+protection. Without a configured password the runner tries the publicly
+seeded demo password. It reaches neither production data nor live money.
+
+Revoke the job's access by removing the purchase workflow or removing its
+access to the staging bypass value. Deleting the optional password secret alone
+is not revocation. To revoke fixture-owner access already obtained, rotate the
+fixture owner's password away from the public default and invalidate existing
+sessions.
 
 `pnpm run tenant-neutral-lint` (part of `pnpm run check`) fails on the denied
 patterns across every tracked file. An exception needs a line in

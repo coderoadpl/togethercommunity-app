@@ -7,7 +7,12 @@ import { runMetaCapiDispatch } from './meta-capi-dispatch.js';
 import { registerOrderVerificationRoutes } from './order-verification-routes.js';
 import { registerOrderFulfilmentRoutes } from './order-fulfilment-routes.js';
 import { registerStaffRefundRoutes } from './staff-refund-routes.js';
+import { registerBuyerTimelineRoutes } from './buyer-timeline-routes.js';
 import { registerOrderChangeRoutes } from './order-change-routes.js';
+import { dispatchFurgonetkaTracking } from '#core/server/usecases/furgonetka-webhook.js';
+import { registerFurgonetkaWebhookSettings } from './furgonetka-webhook-routes.js';
+import { registerFurgonetkaRoutes } from './furgonetka-routes.js';
+import { registerFurgonetkaOrderRoutes } from './furgonetka-order-routes.js';
 import { registerShipxRoutes } from './shipx-routes.js';
 import { registerSalesLinkRoutes } from './sales-link-routes.js';
 import { registerSurveyRoutes } from './survey-routes.js';
@@ -514,6 +519,7 @@ import { shopDownloadRoutes } from './shop-download-routes.js';
 import { shopIntegrationRoutes } from './shop-integration-routes.js';
 import { shopSettingsRoutes } from './shop-settings-routes.js';
 import { shopProposalRoutes } from './shop-proposal-routes.js';
+import { shopCouponRoutes } from './shop-coupon-routes.js';
 import { shopCourseRoutes } from './shop-course-routes.js';
 import { registerChangeProposalRoutes } from './change-proposal-routes.js';
 import { purchaseSmokeRoutes } from './purchase-smoke-routes.js';
@@ -907,6 +913,14 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     await dispatchDueOrderRefunds(deps, tickStartedAt, { maxJobs: ORDER_REFUND_CRON_TICK_MAX_JOBS, jobBudgetMs: ORDER_REFUND_JOB_WORST_CASE_MS });
     await runMetaCapiDispatch(deps.metaCapi, deps.logger, 'cron');
     await sweepStagedObjects(deps, tickStartedAt);
+    if (deps.furgonetkaWebhook !== undefined && Date.parse(deps.clock.nowIso()) - tickStartedAt < 30_000) {
+      try {
+        const failures = await dispatchFurgonetkaTracking(deps.furgonetkaWebhook);
+        if (failures > 0) deps.logger.warn('Furgonetka tracking jobs could not be completed');
+      } catch {
+        deps.logger.warn('Furgonetka tracking dispatch could not be completed');
+      }
+    }
     return respond(emails);
   });
 
@@ -1057,7 +1071,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       if (!invoiceRequest.ok) return respond(invoiceRequest);
       const invoiceRequested = invoiceRequest.value;
 
-      const selection = await validateCheckoutSelection(tenant.value.tenant.id, parsed.data, deps);
+      const selection = await validateCheckoutSelection(tenant.value.tenant.id, parsed.data, deps, { shipping: 'resolve', mode: 'test' });
       if (!selection.ok) return respond(selection);
       const selectedProducts = selection.value.products ?? [selection.value.product];
       const attachedDefinitionIds = [...new Set(selectedProducts.flatMap((product) => product.checkoutConsentDefinitionIds ?? []))];
@@ -1386,7 +1400,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerMarketingImportWorkerRoute(app, deps);
   registerM2mImportRoutes(app, deps);
   registerReportRoutes(app, deps);
-  registerShopMachineRoutes(app, deps, [...shopCatalogRoutes(deps), ...shopOrderRoutes(deps), ...shopSettingsRoutes(deps), ...shopAssetsRoutes(deps), ...shopDownloadRoutes(deps), ...shopIntegrationRoutes(deps), ...shopProposalRoutes(deps), ...shopCourseRoutes(deps), ...purchaseSmokeRoutes(deps)]);
+  registerShopMachineRoutes(app, deps, [...shopCatalogRoutes(deps), ...shopOrderRoutes(deps), ...shopSettingsRoutes(deps), ...shopAssetsRoutes(deps), ...shopDownloadRoutes(deps), ...shopIntegrationRoutes(deps), ...shopProposalRoutes(deps), ...shopCourseRoutes(deps), ...shopCouponRoutes(deps), ...purchaseSmokeRoutes(deps)]);
 
   assertSelfAuthenticatingRouteManifest(
     app.routes.slice(selfAuthenticatingRouteStart),
@@ -1457,7 +1471,11 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerStaffRefundRoutes(app, deps);
   registerChangeProposalRoutes(app, deps);
   registerOrderChangeRoutes(app, deps);
+  registerBuyerTimelineRoutes(app, deps);
   registerShipxRoutes(app, deps);
+  registerFurgonetkaOrderRoutes(app, deps.furgonetkaPurchase);
+  registerFurgonetkaRoutes(app, deps.furgonetka);
+  registerFurgonetkaWebhookSettings(app, deps.furgonetkaWebhook);
   registerOrganizationRoutes(app, deps);
   registerOrganizationStripeRoutes(app, deps);
 

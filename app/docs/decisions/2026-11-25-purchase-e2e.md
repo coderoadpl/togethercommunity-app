@@ -2,44 +2,52 @@
 
 **Status: Decision 2 confirmed by the owner on 2026-11-29 and recorded in
 `app/CLAUDE.md` (Purchase smoke key). Decision 1 and its staging CI credentials
-are described in `app/CLAUDE.md` (Staging purchase run) and take effect with the
-repository owner's approving review on PR #548. The date of that review is the
-decision date.**
+remain proposed. Only the repository owner's personal approving review on
+PR #548 can activate Decision 1, and the applicable repository merge gates
+must also pass. The date of that review is the decision date.**
 
-## Decision 1: provider webhooks on the protected staging host
+## Decision 1 (proposed): provider webhooks on the protected staging host
 
-Once approved, one CI job may run the staging purchase mode and forward the
-provider's webhooks. The deployment-protection bypass value never reaches the
-provider. The owner may also run the staging mode by hand from their own machine.
-The staging workflow that runs it is delivered separately
-(`app/docs/observability.md`, Purchase end-to-end on a deployed host).
+Record the review link and date in `app/CLAUDE.md` (Staging purchase run) before
+any job is enabled. Passing checks, an AI PASS or merging without that review
+is not approval. The existing staging review gate does not allow bypass
+credentials to be shared with another job. This proposal neither changes that
+rule nor authorizes a workflow to use the bypass value under it. A separate,
+owner-approved gate change permitting the additional use is required before a
+follow-up workflow may read it. The owner may run the staging mode by hand from
+their own machine.
 
-Grants:
+Proposed scope:
 
-- The job signs in as the staging fixture creator/owner account and holds that
+- One additional staging CI job, after the staging smoke, runs purchases in
+  payment test mode and sends the staging bypass value only to the fixture
+  host. It signs in as the staging fixture creator/owner account and holds that
   account's full staging session for the fixture workspace. It uses the session
-  to store a signing secret of its own as the `tenant-acme` test-slot webhook
-  secret through the owner's tenant secret API. It reads its own events from the
+  to store its own signing secret as the `tenant-acme` test-slot webhook secret
+  through the owner's tenant secret API. It reads its own events from the
   provider's Events API with a staging sandbox key and posts them signed to the
   staging webhook route with the existing staging bypass header
-  (`app/docs/observability.md`, Purchase end-to-end on a deployed host).
+  ([runner details](../observability.md#staging-checks-and-forwarding)).
 
-Does not grant:
+Out of scope:
 
-- A hosting login, a hosting session or a deployment token; any change to how
-  the application registers webhook endpoints; any bypass value in a URL
-  registered with the provider; or the bypass value in any job other than the
-  staging smoke and the staging purchase run.
+- Production access, a live-mode key, a hosting login, a hosting session or a
+  deployment token; changes to how the application registers webhook endpoints;
+  the bypass value in a URL registered with the provider or in any job other
+  than the staging smoke and the proposed staging purchase job.
 
-Risk accepted upon approval: whoever controls that job can use the full owner
-session to change any tenant secret or setting in the staging fixture workspace,
-create test-mode orders and refunds there, and send requests past staging
-deployment protection. The session would also carry any other staging roles
-assigned to that account, but the grant authorizes use only in the fixture
-workspace. It reaches neither production data nor live money.
+Risk for the owner to approve: whoever controls that job could use the full
+owner session to change any fixture workspace secret or setting and create test
+orders and refunds there. The session would carry any other staging roles
+assigned to that account, but the proposed grant is for the fixture workspace
+only. The job could send requests past staging deployment protection. If the
+optional password secret is absent, the runner tries the publicly seeded demo
+password. It reaches neither production data nor live money.
 
-Revoke: remove the staging purchase workflow or its repository secrets
-`STRIPE_TEST_RESTRICTED_KEY_STAGING` and `STRIPE_TEST_PUBLISHABLE_KEY_STAGING`.
+To revoke the job's access, remove the workflow or its access to the staging
+bypass value. Deleting the optional password secret alone does not revoke
+sign-in. To revoke fixture-owner access already obtained, rotate the password
+away from the public default and invalidate existing sessions.
 
 ## Decision 2: a machine credential limited to two routes
 
@@ -70,8 +78,8 @@ for the sandbox permissions and receipt requirements.
 
 ## CI credentials
 
-Each new purchase-specific repository secret below is read only by its purchase
-job and never by review, deployment or other smoke jobs.
+Each purchase-specific repository secret below is scoped to its corresponding
+purchase job, never to review, deployment or other smoke jobs.
 
 - Production run (confirmed with Decision 2 on 2026-11-29):
   `PURCHASE_E2E_PRODUCTION_SHOP_KEY`, the two-route key of Decision 2, and
@@ -79,13 +87,14 @@ job and never by review, deployment or other smoke jobs.
   fixture's own provider sandbox, both recorded in `app/CLAUDE.md`, and
   `PURCHASE_E2E_PRODUCTION_STRIPE_PUBLISHABLE_KEY`, that sandbox's publishable
   `pk_test_` key.
-- Staging run (subject to approval of Decision 1 as described above):
+- Staging run (proposed; subject to the approval and gate requirements above):
   `STRIPE_TEST_RESTRICTED_KEY_STAGING` and `STRIPE_TEST_PUBLISHABLE_KEY_STAGING`,
-  test-mode keys of the staging provider sandbox, the optional
-  `PURCHASE_E2E_STAFF_PASSWORD_STAGING` for the synthetic fixture owner account
-  on staging, and the existing staging bypass value, which only passes the
-  staging deployment protection, in that one additional job.
+  test-mode keys of the staging provider sandbox, and the optional
+  `PURCHASE_E2E_STAFF_PASSWORD_STAGING` for the synthetic fixture owner account.
+  The existing staging bypass value is separate and stays in its current job
+  unless the gate permits its use in one additional job.
 
 These credentials include no hosting login, no hosting session, no deployment
-token, no production database credential and no live-mode payment key. Revoke:
-delete the secret, or revoke the shop key in the owner's session.
+token, no production database credential and no live-mode payment key. The
+owner can revoke the production shop key in their own session. Staging
+revocation is described in Decision 1.

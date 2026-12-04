@@ -388,6 +388,30 @@ describe('migration runner', () => {
     });
   }, 120_000);
 
+  it('upgrades the staff refund schema with all four Furgonetka migrations', async () => {
+    const predecessor = journalEntries.find((entry) => entry.tag === '0184_staff_refund_packing_choice');
+    const regulations = journalEntries.find((entry) => entry.tag === '0188_furgonetka_regulation_intents');
+    if (predecessor === undefined || regulations === undefined) throw new Error('Staff refund or Furgonetka migration missing');
+    const staging = migrationFolder(predecessor.idx + 1);
+    const upgraded = migrationFolder(regulations.idx + 1);
+    await withRestrictedDatabase('together_furgonetka_upgrade', async ({ url }) => {
+      await runMigrations({ connectionString: url, migrationsFolder: staging });
+      expect(await relationExists(url, 'furgonetka_slots')).toBe(false);
+      const before = await journalRows(url, 'public');
+      expect(await runMigrations({ connectionString: url, migrationsFolder: upgraded })).toMatchObject({ applied: 4 });
+      const after = await journalRows(url, 'public');
+      expect(after.slice(0, before.length)).toEqual(before);
+      expect(after).toHaveLength(before.length + 4);
+      expect(await relationExists(url, 'furgonetka_slots')).toBe(true);
+      expect(await relationExists(url, 'furgonetka_oauth_states')).toBe(true);
+      await withClient(url, async (client) => {
+        await client.query('select packing_choice_offered from order_staff_refunds limit 0');
+        await client.query('select webhook_hash from furgonetka_slots limit 0');
+        await client.query('select furgonetka_charge, furgonetka_consent from order_shipments limit 0');
+      });
+    });
+  }, 120_000);
+
   it('moves a journal kept by the previous release into public row for row', async () => {
     await withRestrictedDatabase('together_runner_upgrade', async (database) => {
       await migrateWithPreviousRelease(database.url, 'drizzle');

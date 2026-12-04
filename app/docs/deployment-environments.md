@@ -162,7 +162,7 @@ its stack trace.
 ### Buyer timeline index build
 
 Deploy `0177_buyer_order_mail_index.sql` on its own before deploying
-`0178_buyer_conversations.sql`. Confirm the index deploy has committed on the
+`0189_buyer_conversations.sql`. Confirm the index deploy has committed on the
 target database before starting the conversation-table deploy. Do not release
 the two migrations together on a database serving the application: the
 migrator runs all pending migrations in one transaction.
@@ -174,7 +174,9 @@ write that also enqueues an outbox row in the same transaction (for example,
 checkout, shipping or refund notices) waits until the migration commits. The
 local benchmark was about 2.4 seconds per million rows for the index build
 alone. Allow time for lock acquisition, commit, and write traffic to catch up.
-The index is additive and remains after an application rollback.
+Both migrations are additive and remain after an application rollback.
+See [Member erasure](member-erasure.md#after-a-rollback-to-a-release-without-buyer-conversation-erasure)
+for the repair needed after erasures on an older release.
 
 ### Sales-link catalogue metadata
 

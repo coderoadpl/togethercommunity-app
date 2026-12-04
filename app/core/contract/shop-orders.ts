@@ -5,6 +5,7 @@ import { listOrdersQuerySchema, strictInput, type ShopManagementScope } from '#c
 import { orderFulfilmentContracts } from './order-fulfilment.js';
 import { orderVerificationContracts } from './order-verification.js';
 import { orderDetailOutputSchema, ordersExportOutputSchema, ordersExportQuerySchema, ordersListOutputSchema } from './routes.js';
+import { furgonetkaOrderContracts } from './furgonetka.js';
 import { shipxContracts } from './shipx.js';
 
 const READ = 'shop:orders:read' satisfies ShopManagementScope;
@@ -18,6 +19,12 @@ export const SHOP_ORDER_ROUTES = {
   getOrder: { method: 'GET', path: '/api/m2m/shop/orders/:orderId', scope: READ },
   shipOrder: { method: 'POST', path: '/api/m2m/shop/orders/:orderId/ship', scope: FULFIL },
   issueOrderLine: { method: 'POST', path: '/api/m2m/shop/orders/:orderId/lines/:productId/issue', scope: FULFIL },
+  furgonetkaShipment: { method: 'GET', path: '/api/m2m/shop/orders/:orderId/furgonetka', scope: READ },
+  furgonetkaQuote: { method: 'POST', path: '/api/m2m/shop/orders/:orderId/furgonetka/quote', scope: FULFIL },
+  furgonetkaBuy: { method: 'POST', path: '/api/m2m/shop/orders/:orderId/furgonetka', scope: FULFIL },
+  furgonetkaRefresh: { method: 'POST', path: '/api/m2m/shop/orders/:orderId/furgonetka/refresh', scope: FULFIL },
+  furgonetkaDiscard: { method: 'POST', path: '/api/m2m/shop/orders/:orderId/furgonetka/discard', scope: FULFIL },
+  furgonetkaLabel: { method: 'POST', path: '/api/m2m/shop/orders/:orderId/furgonetka/label', scope: FULFIL },
   shipxShipment: { method: 'GET', path: '/api/m2m/shop/orders/:orderId/shipx', scope: READ },
   shipxCreate: { method: 'POST', path: '/api/m2m/shop/orders/:orderId/shipx', scope: FULFIL },
   shipxRefresh: { method: 'POST', path: '/api/m2m/shop/orders/:orderId/shipx/refresh', scope: FULFIL },
@@ -33,6 +40,12 @@ export const shopOrderContracts = {
   getOrder: { input: z.object({ orderId: z.string().min(1) }).strict(), output: orderDetailOutputSchema },
   shipOrder: { ...orderFulfilmentContracts.shipOrder, input: strictInput(orderFulfilmentContracts.shipOrder.input) },
   issueOrderLine: orderVerificationContracts.issueOrderLine,
+  furgonetkaShipment: furgonetkaOrderContracts.furgonetkaShipment,
+  furgonetkaQuote: furgonetkaOrderContracts.furgonetkaQuote,
+  furgonetkaBuy: furgonetkaOrderContracts.furgonetkaBuy,
+  furgonetkaRefresh: furgonetkaOrderContracts.furgonetkaRefresh,
+  furgonetkaDiscard: furgonetkaOrderContracts.furgonetkaDiscard,
+  furgonetkaLabel: furgonetkaOrderContracts.furgonetkaLabel,
   shipxShipment: shipxContracts.shipxShipment,
   shipxCreate: shipxContracts.shipxCreate,
   shipxRefresh: shipxContracts.shipxRefresh,

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { correctedOrderShipping, deliveryCorrectionAllowed, deliveryCorrectionInputSchema, type DeliveryCorrectionInput } from './delivery-correction.js';
 import { validation } from './errors.js';
 import { err } from './result.js';
-import { orderShippingSchema, type OrderShipping } from './shipping.js';
+import { orderShippingFieldsSchema, orderShippingSchema, type OrderShipping } from './shipping.js';
 import { SHIPX_STATUS_CANCELED } from './shipx.js';
 
 const shipping: OrderShipping = {
@@ -89,7 +89,7 @@ describe('delivery correction', () => {
     expect(orderShippingSchema.parse(shipping)).toEqual(shipping);
     const result = correct({ orderId: 'order', phone: '500000000' });
     if (!result.ok) throw new Error('Correction failed');
-    expect(orderShippingSchema.omit({ corrections: true }).parse(result.value)).toEqual({ ...shipping, phone: '+48500000000' });
+    expect(orderShippingFieldsSchema.omit({ corrections: true }).parse(result.value)).toEqual({ ...shipping, phone: '+48500000000' });
     expect(orderShippingSchema.parse({ ...result.value, futureKey: true })).toEqual(result.value);
   });
   it.each(['TRACK001', null])('ignores canceled labels with tracking %s but still refuses a live draft', (trackingNumber) => {
@@ -109,4 +109,12 @@ describe('delivery correction', () => {
     expect(deliveryCorrectionAllowed(ready, [{ status: 'created', trackingNumber: null, boughtAt: null, operationToken: 'lease', providerShipmentId: null, createAttemptedAt: null }])).toMatchObject({ ok: false, error: { code: 'delivery_correction_shipment_exists' } });
     expect(deliveryCorrectionAllowed(ready, [{ status: 'offers_prepared', trackingNumber: null, boughtAt: null, operationToken: null, providerShipmentId: null, createAttemptedAt: null }])).toMatchObject({ ok: true });
   });
+});
+
+it('blocks uncertain Furgonetka attempts without relying on ShipX status names', () => {
+  const ready = { status: 'paid', fulfilmentStatus: 'to_pack' as const };
+  const shipment = { provider: 'furgonetka' as const, status: 'canceled', trackingNumber: null, boughtAt: null,
+    operationToken: null, providerShipmentId: null, createAttemptedAt: null };
+  expect(deliveryCorrectionAllowed(ready, [shipment])).toMatchObject({ ok: false, error: { code: 'delivery_correction_shipment_exists' } });
+  expect(deliveryCorrectionAllowed(ready, [{ ...shipment, boughtAt: '2026-11-28T10:00:00.000Z' }])).toMatchObject({ ok: false, error: { code: 'delivery_correction_shipment_bought' } });
 });

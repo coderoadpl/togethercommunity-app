@@ -190,7 +190,8 @@ export const SHIPX_SHIPMENT_EVENT_TYPES = [
   'operation_finished',
 ] as const;
 
-export type ShipxShipmentEventType = (typeof SHIPX_SHIPMENT_EVENT_TYPES)[number];
+export const shipxShipmentEventTypeSchema = z.enum(SHIPX_SHIPMENT_EVENT_TYPES);
+export type ShipxShipmentEventType = z.infer<typeof shipxShipmentEventTypeSchema>;
 
 export type ShipxOperationOutcome = 'bought' | 'pending' | 'unconfirmed' | 'released' | 'lost_lock' | 'failed';
 

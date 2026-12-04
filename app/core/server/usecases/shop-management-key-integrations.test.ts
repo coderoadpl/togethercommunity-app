@@ -144,7 +144,7 @@ describe('shop management key integration allow-list', () => {
     expect(SHOP_MANAGEMENT_KEY_SECRET_KEYS).toEqual([
       'ifirma.invoiceApiKey', 'ifirma.username', 'ksef.token', 'ksef.contextNip', 'ksef.test.token', 'ksef.test.contextNip',
     ]);
-    expect(SHOP_MANAGEMENT_KEY_INTEGRATION_OPERATIONS).toEqual(['stripe:configure', 'stripe:probe', 'shipx:configure', 'storage:configure']);
+    expect(SHOP_MANAGEMENT_KEY_INTEGRATION_OPERATIONS).toEqual(['stripe:configure', 'stripe:probe', 'shipx:configure', 'furgonetka:configure', 'storage:configure']);
     expect(shopManagementKeyMayWriteSecret('unknown.secret')).toBe(false);
   });
 
@@ -215,6 +215,18 @@ describe('shop management key integration allow-list', () => {
     const value = key === 'stripe.restrictedKey' ? 'rk_live_owner' : 'owner-value';
     expect(await setTenantSecret(sessionCtx, { key, value }, h.deps)).toMatchObject({ ok: true, value: { key } });
     expect(await deleteTenantSecret(sessionCtx, key, h.deps)).toEqual(ok({ key }));
+  });
+
+  it.each([
+    'furgonetka.sandbox.clientId', 'furgonetka.sandbox.clientSecret',
+    'furgonetka.production.clientId', 'furgonetka.production.clientSecret',
+  ] as const)('protects %s from generic session and shop-key writes', async (key) => {
+    const h = harness([stored(key)]);
+    for (const [context, code] of [[sessionCtx, 'validation'], [keyCtx, 'forbidden']] as const) {
+      expect(await setTenantSecret(context, { key, value: 'example-override' }, h.deps)).toMatchObject({ ok: false, error: { code } });
+      expect(await deleteTenantSecret(context, key, h.deps)).toMatchObject({ ok: false, error: { code } });
+    }
+    expect(h.rows).toEqual([stored(key)]);
   });
 
   it('still lets an owner session remove the Stripe test slot', async () => {

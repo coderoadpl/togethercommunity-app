@@ -169,7 +169,7 @@ const unwrap = <T>(result: { ok: true; value: T } | { ok: false; error: { messag
   return result.value;
 };
 
-const LATER_OPERATION_NOTE = 'This release does not know the operation "course.update", so the proposal cannot be applied; nothing was changed';
+const LATER_OPERATION_NOTE = 'This release does not know the operation "space.update", so the proposal cannot be applied; nothing was changed';
 
 beforeAll(async () => {
   database = await createTestDatabase('together_change_proposal_unknown_target', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
@@ -204,54 +204,54 @@ beforeEach(async () => {
 
 describe('a proposal whose target kind this release does not know', () => {
   it('stays listed, counted and readable for the owner and its key', async () => {
-    const id = await plant({ id: 'later-course', operation: 'course.update', targetKind: 'course', targetId: 'course-1' });
+    const id = await plant({ id: 'later-space', operation: 'space.update', targetKind: 'space', targetId: 'space-1' });
 
     const page = changeProposalOwnerPageSchema.parse(unwrap(await listChangeProposals(ownerSession, {}, deps())));
-    expect(page.proposals.map((proposal) => [proposal.id, proposal.target, proposal.targetLabel])).toEqual([[id, { kind: 'course', id: 'course-1' }, null]]);
-    expect(changeProposalOwnerDetailSchema.parse(unwrap(await getChangeProposal(ownerSession, { id }, deps()))).target.kind).toBe('course');
+    expect(page.proposals.map((proposal) => [proposal.id, proposal.target, proposal.targetLabel])).toEqual([[id, { kind: 'space', id: 'space-1' }, null]]);
+    expect(changeProposalOwnerDetailSchema.parse(unwrap(await getChangeProposal(ownerSession, { id }, deps()))).target.kind).toBe('space');
     expect(await getChangeProposalSummary(ownerSession, deps())).toEqual({ ok: true, value: { pending: 1, pendingGroups: 0, hasProposals: true } });
     expect(changeProposalKeyReceiptPageSchema.parse(unwrap(await listOwnChangeProposals(keyCtx, {}, deps()))).proposals.map((receipt) => receipt.target))
-      .toEqual([{ kind: 'course', id: 'course-1' }]);
-    expect(changeProposalKeyReceiptSchema.parse(unwrap(await getOwnChangeProposal(keyCtx, { id }, deps()))).target.kind).toBe('course');
+      .toEqual([{ kind: 'space', id: 'space-1' }]);
+    expect(changeProposalKeyReceiptSchema.parse(unwrap(await getOwnChangeProposal(keyCtx, { id }, deps()))).target.kind).toBe('space');
   });
 
   it('cannot be approved: the approval ends stale with the unknown-operation note and writes nothing to any target', async () => {
-    const id = await plant({ id: 'later-course', operation: 'course.update', targetKind: 'course', targetId: 'course-1' });
+    const id = await plant({ id: 'later-space', operation: 'space.update', targetKind: 'space', targetId: 'space-1' });
 
     const approved = changeProposalOwnerViewSchema.parse(unwrap(await approveChangeProposal(ownerSession, { id }, deps())));
 
-    expect(approved).toMatchObject({ status: 'stale', operation: 'course.update', target: { kind: 'course', id: 'course-1' }, appliedResourceId: null });
+    expect(approved).toMatchObject({ status: 'stale', operation: 'space.update', target: { kind: 'space', id: 'space-1' }, appliedResourceId: null });
     expect(await staleNote(id)).toBe(LATER_OPERATION_NOTE);
     expect(await productTitle()).toBe('Mug');
     expect(await productVersions()).toBe(0);
   });
 
   it('marks a known operation stored with another target kind stale with its note, and changes nothing', async () => {
-    const unknownKind = await plant({ id: 'misfiled-course', operation: 'product.update', targetKind: 'course' });
+    const unknownKind = await plant({ id: 'misfiled-space', operation: 'product.update', targetKind: 'space' });
     const otherKind = await plant({ id: 'misfiled-price', operation: 'product.update', targetKind: 'price', createdAt: '2026-02-28T11:00:00.000Z' });
 
     expect(unwrap(await approveChangeProposal(ownerSession, { id: unknownKind }, deps()))).toMatchObject({ status: 'stale' });
     expect(unwrap(await approveChangeProposal(ownerSession, { id: otherKind }, deps()))).toMatchObject({ status: 'stale' });
 
-    expect(await staleNote(unknownKind)).toBe('This release applies the operation "product.update" only to a product target, not to a "course" target, so the proposal cannot be applied; nothing was changed');
+    expect(await staleNote(unknownKind)).toBe('This release applies the operation "product.update" only to a product target, not to a "space" target, so the proposal cannot be applied; nothing was changed');
     expect(await staleNote(otherKind)).toBe('This release applies the operation "product.update" only to a product target, not to a "price" target, so the proposal cannot be applied; nothing was changed');
     expect(await productTitle()).toBe('Mug');
     expect(await productVersions()).toBe(0);
   });
 
   it('is rejected by the owner and withdrawn by its key', async () => {
-    const rejected = await plant({ id: 'later-rejected', operation: 'course.update', targetKind: 'course', targetId: 'course-1' });
-    const withdrawn = await plant({ id: 'later-withdrawn', operation: 'course.update', targetKind: 'course', targetId: 'course-2', createdAt: '2026-02-28T11:00:00.000Z' });
+    const rejected = await plant({ id: 'later-rejected', operation: 'space.update', targetKind: 'space', targetId: 'space-1' });
+    const withdrawn = await plant({ id: 'later-withdrawn', operation: 'space.update', targetKind: 'space', targetId: 'space-2', createdAt: '2026-02-28T11:00:00.000Z' });
 
     expect(changeProposalOwnerViewSchema.parse(unwrap(await rejectChangeProposal(ownerSession, { id: rejected, note: 'Later' }, deps()))))
-      .toMatchObject({ status: 'rejected', decisionNote: 'Later', target: { kind: 'course' } });
-    expect(unwrap(await withdrawOwnChangeProposal(keyCtx, { id: withdrawn }, deps()))).toMatchObject({ status: 'withdrawn', target: { kind: 'course', id: 'course-2' } });
+      .toMatchObject({ status: 'rejected', decisionNote: 'Later', target: { kind: 'space' } });
+    expect(unwrap(await withdrawOwnChangeProposal(keyCtx, { id: withdrawn }, deps()))).toMatchObject({ status: 'withdrawn', target: { kind: 'space', id: 'space-2' } });
     expect(await getChangeProposalSummary(ownerSession, deps())).toEqual({ ok: true, value: { pending: 0, pendingGroups: 0, hasProposals: true } });
   });
 
   it('keeps its place on a page of ordinary proposals, and an ordinary proposal beside it is approved normally', async () => {
     const ordinary = await submitTitle('Big mug');
-    const later = await plant({ id: 'later-course', operation: 'course.update', targetKind: 'course', targetId: 'course-1', createdAt: '2026-03-01T09:00:00.000Z' });
+    const later = await plant({ id: 'later-space', operation: 'space.update', targetKind: 'space', targetId: 'space-1', createdAt: '2026-03-01T09:00:00.000Z' });
 
     const first = unwrap(await listChangeProposals(ownerSession, { limit: 1 }, deps()));
     expect(first).toMatchObject({ hasMore: true, proposals: [{ id: ordinary }] });
@@ -266,22 +266,22 @@ describe('a proposal whose target kind this release does not know', () => {
 
   it('shares one owner page with an ordinary proposal', async () => {
     const ordinary = await submitTitle('Big mug');
-    const later = await plant({ id: 'later-course', operation: 'course.update', targetKind: 'course', targetId: 'course-1', createdAt: '2026-03-01T09:00:00.000Z' });
+    const later = await plant({ id: 'later-space', operation: 'space.update', targetKind: 'space', targetId: 'space-1', createdAt: '2026-03-01T09:00:00.000Z' });
 
     const page = changeProposalOwnerPageSchema.parse(unwrap(await listChangeProposals(ownerSession, { limit: 10 }, deps())));
 
     expect(page.hasMore).toBe(false);
     expect(page.proposals.map((proposal) => [proposal.id, proposal.operation, proposal.target])).toEqual([
       [ordinary, 'product.update', { kind: 'product', id: 'mug' }],
-      [later, 'course.update', { kind: 'course', id: 'course-1' }],
+      [later, 'space.update', { kind: 'space', id: 'space-1' }],
     ]);
   });
 
   it('reads a target kind longer than 64 code units that the database counts as fewer characters', async () => {
     const kind = '\u{1D49E}'.repeat(33);
     expect(kind.length).toBe(66);
-    const rejected = await plant({ id: 'wide-rejected', operation: 'course.update', targetKind: kind, targetId: 'course-1' });
-    const withdrawn = await plant({ id: 'wide-withdrawn', operation: 'course.update', targetKind: kind, targetId: 'course-2', createdAt: '2026-02-28T11:00:00.000Z' });
+    const rejected = await plant({ id: 'wide-rejected', operation: 'space.update', targetKind: kind, targetId: 'space-1' });
+    const withdrawn = await plant({ id: 'wide-withdrawn', operation: 'space.update', targetKind: kind, targetId: 'space-2', createdAt: '2026-02-28T11:00:00.000Z' });
 
     const page = changeProposalOwnerPageSchema.parse(unwrap(await listChangeProposals(ownerSession, {}, deps())));
     expect(page.proposals.map((proposal) => proposal.target.kind)).toEqual([kind, kind]);
@@ -347,8 +347,8 @@ describe('the writers of this release', () => {
   });
 
   const refused: Array<[string, string, string]> = [
-    ['an operation this release does not know', 'course.update', 'product'],
-    ['a target kind this release does not know', 'product.update', 'course'],
+    ['an operation this release does not know', 'space.update', 'product'],
+    ['a target kind this release does not know', 'product.update', 'space'],
     ['a known target kind other than the one the operation changes', 'product.update', 'price'],
   ];
 
@@ -371,18 +371,18 @@ describe('a group that holds an item of a target kind this release does not know
   const plantGroup = async (): Promise<{ groupId: string; known: string; later: string }> => {
     await database.db.insert(changeProposalGroups).values({ id: 'group-later', tenantId: TENANT, title: 'Later group', proposedByKeyId: KEY_ID, createdAt: '2026-02-28T10:00:00.000Z' });
     const known = await plant({ id: 'group-known', operation: 'product.update', targetKind: 'product', groupId: 'group-later', groupPosition: 1 });
-    const later = await plant({ id: 'group-course', operation: 'course.update', targetKind: 'course', targetId: 'course-1', groupId: 'group-later', groupPosition: 2 });
+    const later = await plant({ id: 'group-foreign', operation: 'space.update', targetKind: 'space', targetId: 'space-1', groupId: 'group-later', groupPosition: 2 });
     return { groupId: 'group-later', known, later };
   };
 
   it('shows the group to the owner and its key, and its approval applies none of the items', async () => {
     const { groupId, known, later } = await plantGroup();
     expect(changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, deps()))).items.map((item) => item.target.kind))
-      .toEqual(['product', 'course']);
+      .toEqual(['product', 'space']);
     expect(changeProposalGroupKeyReceiptSchema.parse(unwrap(await getOwnChangeProposalGroup(keyCtx, { id: groupId }, deps()))).items
       .map((item) => [item.id, item.operation, item.target])).toEqual([
       [known, 'product.update', { kind: 'product', id: 'mug' }],
-      [later, 'course.update', { kind: 'course', id: 'course-1' }],
+      [later, 'space.update', { kind: 'space', id: 'space-1' }],
     ]);
     expect(unwrap(await listChangeProposals(ownerSession, { groupId }, deps())).proposals.map((proposal) => proposal.id)).toEqual([known, later]);
     expect(await getChangeProposalSummary(ownerSession, deps())).toEqual({ ok: true, value: { pending: 2, pendingGroups: 1, hasProposals: true } });

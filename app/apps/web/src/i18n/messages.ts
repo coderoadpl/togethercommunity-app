@@ -1,3 +1,6 @@
+import type { furgonetkaEn } from './furgonetka.en.js';
+import type { FurgonetkaTrackingObservation } from '#core/domain/furgonetka-fulfilment.js';
+
 import type {
   ChangeProposalDisplayStatus,
   ChangeProposalEventKind,
@@ -6,7 +9,10 @@ import type {
   ChangeProposalTargetKind,
   ImportAuditAction,
   ImportAuditResourceType,
+  LessonBlockKind,
   LessonBlockType,
+  LessonContentSentence,
+  LessonHtmlTextMarker,
   MemberDownloadFailureCode,
   MemberEventType,
   OrderRefundJobView,
@@ -24,9 +30,21 @@ import type {
 
 export type MessageParams = Record<string, string | number>;
 
+interface CourseReachNamesParams {
+  names: string;
+  count: number;
+}
+
+export interface CourseReachAddressParams {
+  address: string;
+  site: string | null;
+  written: string | null;
+}
+
 interface SenderSentenceParams {
   name: string;
   company: string | null;
+  conditional?: boolean;
   email: string;
   phone: string;
   street: string;
@@ -722,6 +740,8 @@ export interface Messages {
     loadMoreFailed: string;
     navBadge: (params: { count: number }) => string;
     operation: Record<RegisteredChangeProposalOperation, string>;
+    courseReachUpdateTitle: string;
+    courseDescriptionUpdateTitle: string;
     unknownOperation: string;
     unknownOperationName: (params: { operation: string }) => string;
     unknownOperationNotApprovable: string;
@@ -731,6 +751,10 @@ export interface Messages {
     targetKind: Record<ChangeProposalTargetKind, string>;
     targetPending: string;
     targetGone: string;
+    targetId: (params: { id: string }) => string;
+    targetCreated: (params: { kind: string; name: string }) => string;
+    targetCreatedUnnamed: (params: { kind: string }) => string;
+    unresolvedGroupReference: string;
     targetWithPrice: (params: { product: string; price: string }) => string;
     proposedBy: (params: { key: string }) => string;
     proposedAt: (params: { date: string }) => string;
@@ -748,9 +772,12 @@ export interface Messages {
     groupChanged: string;
     groupChangedWhileReviewing: string;
     columnNow: string;
+    columnAtSubmission: string;
     columnAfter: string;
     columnRemoved: string;
     newRecordCaption: string;
+    createdCourseCaption: string;
+    proposedRecordCaption: string;
     imageNotShown: string;
     imageUnavailableInThisVersion: string;
     proposedImageAlt: string;
@@ -768,9 +795,10 @@ export interface Messages {
     fileVersionNote: (params: { note: string }) => string;
     fileCopiedFrom: (params: { version: number; product: string }) => string;
     fileCopiedFromGone: (params: { version: number }) => string;
-    fileBecomesCurrent: (params: { version: number }) => string;
-    fileStaysCurrent: (params: { version: number }) => string;
+    fileBecomesCurrent: (params: { version: number; conditional?: boolean }) => string;
+    fileStaysCurrent: (params: { version: number; conditional?: boolean }) => string;
     fileNoVersionLeft: string;
+    groupFileNoVersionLeft: string;
     fileDownload: string;
     fileDownloadPreparing: string;
     fileDownloadFailed: string;
@@ -805,7 +833,7 @@ export interface Messages {
     rejectGroup: string;
     approveTitle: string;
     approveNothingElse: string;
-    approveFallback: (params: { operation: string }) => string;
+    approveFallback: (params: { operation: string; conditional?: boolean }) => string;
     approveStockAdded: (params: { target: string; count: number }) => string;
     approveStockRemoved: (params: { target: string; count: number }) => string;
     approveProductCreate: (params: { target: string }) => string;
@@ -824,20 +852,23 @@ export interface Messages {
     approveFieldCount: (params: { count: number }) => string;
     approveOtherFields: (params: { count: number }) => string;
     approveGroupTitle: (params: { count: number }) => string;
+    approveGroupCourseChanged: string;
+    approveGroupConditional: string;
     approveGroupBody: (params: { count: number }) => string;
-    approveImagesPublic: (params: { count: number }) => string;
-    approveGroupImagesPublic: (params: { count: number }) => string;
-    approveFileAdd: (params: { file: string; facts: string; target: string }) => string;
-    approveFileAddToNewProduct: (params: { file: string; facts: string; target: string }) => string;
-    approveGroupFileNotKept: (params: { file: string; facts: string; target: string }) => string;
-    approveGroupFileKeptAsPrevious: (params: { file: string; facts: string; target: string }) => string;
-    approveGroupFileRemoveUnreleased: (params: { file: string; version: number; target: string }) => string;
+    approveImagesPublic: (params: { count: number; conditional?: boolean }) => string;
+    approveGroupImagesPublic: (params: { count: number; conditional?: boolean }) => string;
+    approveFileAdd: (params: { file: string; facts: string; target: string; conditional?: boolean }) => string;
+    approveFileAddToNewProduct: (params: { file: string; facts: string; target: string; conditional?: boolean }) => string;
+    approveGroupFileNotKept: (params: { file: string; facts: string; target: string; conditional?: boolean }) => string;
+    approveGroupFileKeptAsPrevious: (params: { file: string; facts: string; target: string; conditional?: boolean }) => string;
+    approveGroupFileRemoveUnreleased: (params: { file: string; version: number; target: string; conditional?: boolean }) => string;
     approveFileCopiedFrom: (params: { version: number; product: string }) => string;
     approveFileCopiedFromGone: (params: { version: number }) => string;
-    approveFileNewVersion: (params: { file: string; facts: string; version: number; target: string }) => string;
-    approveFileReplace: (params: { file: string; facts: string; version: number; previous: string; target: string }) => string;
-    approveFileRemove: (params: { file: string; version: number; target: string }) => string;
+    approveFileNewVersion: (params: { file: string; facts: string; version: number; target: string; conditional?: boolean }) => string;
+    approveFileReplace: (params: { file: string; facts: string; version: number; previous: string; target: string; conditional?: boolean }) => string;
+    approveFileRemove: (params: { file: string; version: number; target: string; conditional?: boolean }) => string;
     fileRemoveOnlyFile: string;
+    groupFileRemoveOnlyFile: string;
     approveFileMissing: string;
     approveGroupFilesMissing: (params: { count: number }) => string;
     accessWholeCourse: (params: { course: string }) => string;
@@ -850,7 +881,17 @@ export interface Messages {
     accessArchived: (params: { name: string }) => string;
     accessNameWithId: (params: { name: string; id: string }) => string;
     accessArchivedWithId: (params: { name: string; id: string }) => string;
+    accessCreatedCourse: (params: { name: string; position: number; applied?: boolean }) => string;
+    accessCreatedCourseUnnamed: (params: { position: number; applied?: boolean }) => string;
+    accessRenamedCourse: (params: { name: string; position: number; applied?: boolean }) => string;
     accessListRefused: string;
+    approveProposedAccess: (params: { target: string; access: string }) => string;
+    approveProposedAccessNothing: (params: { target: string }) => string;
+    approveGroupAccessReplacement: string;
+    approveGroupAccessRemoval: string;
+    approveGroupAccessUnchanged: string;
+    approveProductCreateAccessRefused: (params: { target: string }) => string;
+    approveGroupProductCreateAccessRefused: (params: { target: string }) => string;
     approveProductSetAccess: (params: { target: string; access: string }) => string;
     approveProductSetAccessNothing: (params: { target: string }) => string;
     approveProductSetAccessNewProduct: (params: { target: string; access: string }) => string;
@@ -868,13 +909,178 @@ export interface Messages {
     senderUnreadablePending: string;
     senderUnreadableDecided: string;
     senderSharedNote: string;
-    approveSenderChange: (params: { fields: string }) => string;
+    approveSenderChange: (params: { fields: string; conditional?: boolean }) => string;
     approveSenderSet: (params: SenderSentenceParams) => string;
     approveSenderReplaceUnreadable: (params: SenderSentenceParams) => string;
     approveSenderNoVisibleChange: string;
     approveSenderRemove: string;
     approveSenderCutover: string;
     approveSenderRemoveCutover: string;
+    approveGroupSenderRemove: string;
+    approveGroupSenderCutover: (params: { removal: boolean }) => string;
+    courseCreatePrivate: string;
+    courseRenameSeen: string;
+    courseRenamePublic: string;
+    courseRenameMaybePublic: string;
+    courseCreateGroupPrivate: string;
+    courseRenameGroupSeen: string;
+    courseRenameGroupPublic: string;
+    courseRenameGroupMaybePublic: string;
+    courseRenameRecordedBefore: string;
+    courseRenameProposed: string;
+    courseRenameAfter: string;
+    courseRenameNameChanged: (params: { name: string }) => string;
+    approveCourseRenameRecorded: (params: { before: string; after: string }) => string;
+    courseRenameReachChanged: string;
+    courseLaterStepChangesPage: string;
+    courseLaterStepAddsModules: string;
+    approveCourseCreate: (params: { name: string; conditional?: boolean }) => string;
+    approveCourseRename: (params: { before: string; after: string }) => string;
+    courseReachOnceApproved: string;
+    courseReachStated: string;
+    courseReachRenamed: (params: { before: string; after: string }) => string;
+    courseReachRenamedPublic: (params: { before: string; after: string }) => string;
+    courseReachPageOpens: (params: CourseReachNamesParams) => string;
+    courseReachPagePreviews: (params: CourseReachNamesParams) => string;
+    courseReachPageCheck: string;
+    courseReachPreviewsAlreadyOpen: (params: CourseReachNamesParams) => string;
+    courseReachPageCloses: (params: CourseReachNamesParams) => string;
+    courseReachPreviewsStayOpen: (params: CourseReachNamesParams) => string;
+    courseReachNoPageArchived: string;
+    courseReachNoPagePrivate: string;
+    courseReachOpensWhenRestored: string;
+    courseReachClosedWhenRestored: string;
+    courseReachSalesAddressSet: (params: CourseReachAddressParams) => string;
+    courseReachSalesAddressChanged: (params: { before: CourseReachAddressParams; after: CourseReachAddressParams }) => string;
+    courseReachSalesAddressKept: (params: CourseReachAddressParams) => string;
+    courseReachSalesAddressRemoved: (params: CourseReachAddressParams) => string;
+    courseReachMemberAccessUnchanged: string;
+    courseReachMembersSeeOutline: string;
+    courseReachMembersListLeaves: string;
+    courseReachMembersListReturns: string;
+    approveCourseReach: (params: { course: string }) => string;
+    approveCourseReachUnnamed: string;
+    courseStructureLessonCreated: (params: { name: string }) => string;
+    courseStructureLessonUnplaced: string;
+    courseStructureLessonPlacedLater: string;
+    courseStructureModuleCreated: (params: { name: string; step: number }) => string;
+    courseStructureModuleCreatedInGroup: (params: { name: string }) => string;
+    courseStructureChapter: (params: { position: number; name: string; lessons: string }) => string;
+    courseStructureChapterEmpty: (params: { position: number; name: string }) => string;
+    courseStructureChapterOne: (params: { position: number; name: string; lesson: string }) => string;
+    courseStructureChapterLessonInStep: (params: { name: string; step: number }) => string;
+    courseStructureNoChapters: string;
+    courseStructureFirstModule: string;
+    courseStructureAfterEarlierStep: string;
+    courseStructureAfterEarlierSteps: string;
+    courseStructureAfterSteps: (params: { steps: readonly number[] }) => string;
+    courseStructureStaffOpen: string;
+    courseStructureUnreadable: string;
+    courseStructureUnreadableEmpty: string;
+    courseStructureStoredBefore: (params: { value: string }) => string;
+    courseStructureStoredAfter: (params: { value: string }) => string;
+    courseStructureStoredDelta: (params: { value: string }) => string;
+    courseRenameLessonRenamed: (params: { before: string; after: string }) => string;
+    courseRenameLessonShown: string;
+    courseRenameLessonPublicPageKept: string;
+    courseRenameLessonCopiesKept: string;
+    courseRenameLessonCurrentEdition: string;
+    courseRenameModuleTitle: (params: { before: string; after: string }) => string;
+    courseRenameModulePrefixSet: (params: { prefix: string }) => string;
+    courseRenameModulePrefixChanged: (params: { before: string; after: string }) => string;
+    courseRenameModulePrefixRemoved: (params: { prefix: string }) => string;
+    courseRenameModuleShownAs: (params: { before: string; after: string }) => string;
+    courseRenameModuleShown: string;
+    courseRenameModulePublicPageKept: string;
+    courseRenameNoGrants: string;
+    courseRenameUnreadable: string;
+    courseRenameUnreadableEmpty: string;
+    courseContentSentence: Record<Exclude<LessonContentSentence['kind'], 'no-grants-change'>, string>;
+    courseContentKind: Record<LessonBlockKind, string>;
+    courseContentNew: (params: { position: number; kind: string }) => string;
+    courseContentKept: (params: { position: number; block: number; kind: string }) => string;
+    courseContentLeftOutHeading: string;
+    courseContentLeftOut: (params: { block: number; kind: string }) => string;
+    courseContentAddress: (params: CourseReachAddressParams) => string;
+    courseContentLinks: string;
+    courseContentTextIntro: string;
+    courseContentTextUnavailable: string;
+    courseContentTextEmpty: string;
+    courseContentTextMarker: Record<LessonHtmlTextMarker, string>;
+    courseContentDescription: (params: { description: string }) => string;
+    courseContentCollapsed: string;
+    courseContentUnreadable: string;
+    courseContentUnreadableEmpty: string;
+    lessonFlagsDurationChanged: (params: { before: number; after: number }) => string;
+    lessonFlagsDurationAdded: (params: { after: number }) => string;
+    lessonFlagsDurationRemoved: (params: { before: number }) => string;
+    lessonFlagsDurationReaders: string;
+    lessonFlagsDurationCurrentEdition: string;
+    lessonFlagsDurationStaleCheck: string;
+    lessonFlagsPreviewOn: string;
+    lessonFlagsPreviewPublicCourses: (params: CourseReachNamesParams) => string;
+    lessonFlagsPreviewArchivedCourses: (params: CourseReachNamesParams) => string;
+    lessonFlagsPreviewOnStaleCheck: string;
+    lessonFlagsPreviewOff: string;
+    lessonFlagsPreviewOffStaleCheck: string;
+    lessonFlagsUnreadable: string;
+    lessonFlagsUnreadableEmpty: string;
+    courseDescriptionSet: string;
+    courseDescriptionCleared: string;
+    courseDescriptionUnchanged: string;
+    courseDescriptionReadersPublic: string;
+    courseDescriptionReadersPrivate: string;
+    courseDescriptionReadersArchivedPublic: string;
+    courseDescriptionReadersArchivedPrivate: string;
+    courseDescriptionStaleCheck: string;
+    courseDescriptionUnreadable: string;
+    courseDescriptionUnreadableEmpty: string;
+    couponCreated: (params: { code: string }) => string;
+    couponWhere: string;
+    couponWhereNoSalesLink: string;
+    couponPercentOff: (params: { percent: number }) => string;
+    couponAmountOff: (params: { amount: string; currency: string }) => string;
+    couponProductsTotal: string;
+    couponOneTimeOnly: string;
+    couponSubscriptionsOnly: string;
+    couponBothPurchaseKinds: string;
+    couponFirstInvoice: string;
+    couponEveryInvoice: string;
+    couponSubscriptionCreated: string;
+    couponScopeAll: string;
+    couponScopeProducts: (params: { products: string; count: number }) => string;
+    couponScopeProduct: (params: { title: string; id: string }) => string;
+    couponScopeProductGone: (params: { id: string }) => string;
+    couponTotalLimit: (params: { count: number }) => string;
+    couponNoTotalLimit: string;
+    couponBuyerLimit: (params: { count: number }) => string;
+    couponBuyerLimitEmail: string;
+    couponNoBuyerLimit: string;
+    couponUsesKept: string;
+    couponRenewalsNotCounted: string;
+    couponWindow: (params: { start: string | null; end: string | null }) => string;
+    couponPageOpened: (params: { end: string }) => string;
+    couponPageOpenedLimit: string;
+    couponPageOpenedEndAndLimit: (params: { end: string }) => string;
+    couponNeverWorks: (params: { end: string }) => string;
+    couponFreeFull: string;
+    couponFreeAmount: (params: { amount: string }) => string;
+    couponFreeRounding: (params: { threshold: number; example: string }) => string;
+    couponFreeShipped: string;
+    couponUnreadable: string;
+    couponUnreadableEmpty: string;
+    couponArchive: (params: { code: string }) => string;
+    couponArchivePageOpened: string;
+    couponArchiveFreeFirstInvoice: string;
+    couponArchiveSubscriptionStarted: string;
+    couponArchiveRenewals: string;
+    couponArchiveFinal: string;
+    couponArchiveUnreadable: string;
+    couponArchiveUnreadableEmpty: string;
+    approveCourseStructure: string;
+    approveCourseRenameUnreadable: string;
+    approveGroupCourseRenameUnreadable: (params: { count: number }) => string;
+    approveGroupUnreadable: (params: { count: number }) => string;
     approveConfirm: string;
     rejectTitle: string;
     rejectGroupTitle: string;
@@ -953,6 +1159,13 @@ export interface Messages {
       amountCents: string;
       activeSalesLink: string;
       activePrice: string;
+      courseName: string;
+      publiclyVisible: string;
+      archived: string;
+      salesUrl: string;
+      moduleOrder: string;
+      prefix: string;
+      isPreview: string;
       productId: string;
       tracked: string;
       onHand: string;
@@ -1111,7 +1324,7 @@ export interface Messages {
     removeRate: string;
     maxRates: string;
     noRates: string;
-    carriers: { inpost: string; other: string };
+    carriers: { inpost: string; furgonetka: string; other: string };
     pickupPoints: { none: string; inpost_locker: string };
     geowidgetToken: string;
     geowidgetTokenHint: string;
@@ -1155,6 +1368,12 @@ export interface Messages {
     memberShipped: (params: { date: string; carrier: string }) => string;
     memberBeingPrepared: string;
   };
+  furgonetka: typeof furgonetkaEn;
+  furgonetkaOrder: Record<'invalid' | 'name' | 'quote' | 'buy' | 'label' | 'showCode' | 'code' | 'labelPending' | 'codePending'
+    | 'refresh' | 'discard' | 'markShipped' | 'dispatchTitle' | 'dispatchLive' | 'dispatchTest' | 'tracking' | 'receiverCompany'
+    | 'workspaceDefault' | 'quotePrice' | 'quoteExpired' | 'carrierTerms' | 'ownerMustAccept' | 'accept' | 'accepted'
+    | 'buyAfterTerms' | 'packageId' | 'reconcilePackage' | 'invalidPackageId' | 'reconciliation_required' | 'charge_pending' | 'charge_failed' | 'bought' | 'staged' | 'trackingStatus', string> & { trackingStates: Record<FurgonetkaTrackingObservation['trackingState'], string> };
+
   shipx: {
     settingsHeading: string;
     settingsIntro: string;
@@ -1354,6 +1573,29 @@ export interface Messages {
     brand: string;
     security: string;
     diagnostics: string;
+  };
+  buyerTimeline: {
+    addNote: string;
+    noteBody: string;
+    noteInternal: string;
+    ownerErased: string;
+    ownerChanged: string;
+    title: string;
+    loading: string;
+    empty: string;
+    loadMore: string;
+    retry: string;
+    error: string;
+    hidden: string;
+    note: string;
+    email: string;
+    sms: string;
+    internal: string;
+    inbound: string;
+    outbound: string;
+    staff: string;
+    buyer: string;
+    automatic: string;
   };
   sales: {
     source: string;

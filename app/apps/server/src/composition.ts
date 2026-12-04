@@ -40,12 +40,25 @@ import { createOrderVerificationRepository } from '#adapters/db/order-verificati
 import { createOrderDeliveryRepository } from '#adapters/db/order-delivery.js';
 import { createOrderFulfilmentRepository, createOrderPersonalizationRepository } from '#adapters/db/order-fulfilment.js';
 import { createOrderChangeRepository } from '#adapters/db/order-changes.js';
+import { createFurgonetkaTrackingRepository } from '#adapters/db/furgonetka-tracking.js';
+import type { FurgonetkaWebhookDeps } from '#core/server/usecases/furgonetka-webhook.js';
+import { createFurgonetkaShipmentRepository } from '#adapters/db/furgonetka-shipments.js';
+import { createFurgonetkaQuoteSigner } from '#adapters/crypto/furgonetka-quotes.js';
+import type { FurgonetkaPurchaseDeps } from '#core/server/usecases/furgonetka-purchase.js';
+import { createFurgonetkaSettingsStore, sanitizeFurgonetkaConnections } from '#adapters/db/furgonetka-settings.js';
+import { createFakeFurgonetkaProvider } from '#adapters/furgonetka/fake.js';
+import { createFurgonetkaHttpProvider } from '#adapters/furgonetka/http.js';
+import type { FurgonetkaCheckoutDirectory } from '#core/server/furgonetka-ports.js';
+import { createFurgonetkaCheckoutDirectory, type FurgonetkaSettingsDeps } from '#core/server/usecases/furgonetka-settings.js';
+
 import { createShipxSenderStore } from '#adapters/db/shipx-sender.js';
 import { createShipxSettingsRepository, createShipxShipmentRepository } from '#adapters/db/shipx.js';
 import { createFakePickupPointDirectory, createFakeShipxClient } from '#adapters/shipx/fake.js';
 import { createShipxHttpClient } from '#adapters/shipx/http.js';
 import { createInpostPointsDirectory } from '#adapters/shipx/points.js';
-import type { OrderChangeFeedDeps, OrderDeliveryRepository, OrderFulfilmentRepository, OrderPersonalizationRepository, OrderVerificationRepository, PickupPointDirectory, ShipxClients, ShipxSenderStore, ShipxSettingsRepository, ShipxShipmentRepository } from '#core/server/index.js';
+import { createBuyerConversationRepository } from '#adapters/db/buyer-conversations.js';
+import { createBuyerTimelineRepository } from '#adapters/db/buyer-timeline.js';
+import type { BuyerConversationRepository, BuyerTimelineRepository, OrderChangeFeedDeps, OrderDeliveryRepository, OrderFulfilmentRepository, OrderPersonalizationRepository, OrderVerificationRepository, PickupPointDirectory, ShipxClients, ShipxSenderStore, ShipxSettingsRepository, ShipxShipmentRepository } from '#core/server/index.js';
 import { createCheckoutSnapshotRepository } from '#adapters/db/checkout-snapshots.js';
 import { createStockRepository } from '#adapters/db/stock.js';
 import { releaseExpiredStockReservations, sweepKeyDownloadFiles, sweepQuarantinedImages, withPickupPointLookupBudget, type StagingSweepOutcome, type StockRepository } from '#core/server/index.js';
@@ -78,6 +91,7 @@ import {
 import { createChangeProposalGroupRepository } from '#adapters/db/change-proposal-groups.js';
 import { createQuarantinedImageRepository } from '#adapters/db/change-proposal-images.js';
 import { createKeyDownloadAttachRepository, createKeyDownloadFileRepository } from '#adapters/db/key-download-files.js';
+import { createShopCouponCatalogReader } from '#adapters/db/shop-coupon-catalog.js';
 import { createShopCourseCatalogReader } from '#adapters/db/shop-course-catalog.js';
 import { createChangeProposalTransaction } from '#adapters/db/change-proposal-transaction.js';
 import type {
@@ -91,6 +105,7 @@ import type {
   KeyDownloadAttachRepository,
   KeyDownloadFileRepository,
   QuarantinedImageRepository,
+  ShopCouponCatalogReader,
   ShopCourseCatalogReader,
 } from '#core/server/index.js';
 import { createMarketingSignupFormRepository, createMarketingSignupTransaction } from '#adapters/db/marketing-signup-forms.js';
@@ -604,7 +619,15 @@ export interface AppDeps {
   orderPersonalizations?: OrderPersonalizationRepository;
   orderDeliveries?: OrderDeliveryRepository;
   orderChangeFeed?: OrderChangeFeedDeps;
+  buyerTimeline?: BuyerTimelineRepository;
+  buyerConversations?: BuyerConversationRepository;
   shipxIntegration?: ShipxIntegrationDeps;
+  furgonetka?: FurgonetkaSettingsDeps;
+  furgonetkaPurchase?: FurgonetkaPurchaseDeps;
+  furgonetkaFakePurchase?: FurgonetkaPurchaseDeps;
+  furgonetkaWebhook?: FurgonetkaWebhookDeps;
+  furgonetkaCheckout?: FurgonetkaCheckoutDirectory;
+
   pickupPoints?: PickupPointDirectory;
   paymentRefunds: PaymentRefundRepository;
   subscriptions: MemberSubscriptionRepository;
@@ -642,6 +665,7 @@ export interface AppDeps {
   keyDownloadFiles: KeyDownloadFileRepository;
   keyDownloadAttach: KeyDownloadAttachRepository;
   shopCourseCatalog: ShopCourseCatalogReader;
+  shopCouponCatalog: ShopCouponCatalogReader;
   importContent: ImportContentRepository;
   importUsersReader: ImportUsersReader;
   importUsers: ImportUsersRepository;
@@ -1217,6 +1241,16 @@ export const createDeps = (
   const resolveOrigin = createTenantOriginResolver({
     tenants, tenantDomains, appBaseUrl: env.APP_BASE_URL, baseDomain, singleTenantMode,
   });
+  const furgonetkaProvider = env.PAYMENT_PROVIDER === 'fake'
+    ? createFakeFurgonetkaProvider()
+    : env.FURGONETKA_HTTP === 'enabled' ? createFurgonetkaHttpProvider() : undefined;
+  const furgonetka: FurgonetkaSettingsDeps | undefined = furgonetkaProvider === undefined ? undefined : {
+    store: createFurgonetkaSettingsStore(db, ids), clock, ids, secretCrypto, origin: resolveOrigin,
+    provider: furgonetkaProvider,
+    randomState: () => randomBytes(32).toString('base64url'),
+    hashState: (state: string) => createHash('sha256').update(state).digest('hex'),
+    wait: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+  };
   const metaCapiReaders = (connection: Db) => {
     const connectionTenants = createTenantRepository(connection, tenantRepositoryOptions);
     return {
@@ -1275,6 +1309,8 @@ export const createDeps = (
   const sanitizeStagingSecrets: SanitizeStagingSecretsDeps = {
     ...reseedMarkers(env),
     secrets: createTenantSecretScan(db),
+    sanitizeFurgonetka: () => sanitizeFurgonetkaConnections(db, secretCrypto, ids),
+
     secretCrypto,
     platformAudit: createPlatformAuditRepository(db),
     environment: env.APP_ENV ?? env.NODE_ENV ?? 'development',
@@ -1693,6 +1729,18 @@ export const createDeps = (
     }),
   });
 
+  const purchase: FurgonetkaPurchaseDeps | undefined = furgonetka === undefined || furgonetkaProvider === undefined ? undefined : {
+    settings: furgonetka, provider: furgonetkaProvider, orderDetails: orderRepository, clock,
+    signer: createFurgonetkaQuoteSigner(env.SECRETS_MASTER_KEY), shipments: createFurgonetkaShipmentRepository(db),
+    ids,
+    ship: { ...routing, tenantDomains, tenants, members, ids, clock, dispatchEmail, orderDetails: orderRepository, fulfilment: createOrderFulfilmentRepository(db) },
+  };
+  const furgonetkaFulfilment = purchase === undefined ? {} : {
+    furgonetkaPurchase: purchase,
+    ...(env.PAYMENT_PROVIDER === 'fake' ? { furgonetkaFakePurchase: purchase } : {}),
+    furgonetkaWebhook: { repository: createFurgonetkaTrackingRepository(db), purchase, limiter: { buckets: publicRateLimitBuckets, clock } },
+  };
+
   const deps: AppDeps = {
     ...(options.trackBackgroundWork === undefined ? {} : { trackBackgroundWork: options.trackBackgroundWork }),
     renderQrPng,
@@ -1766,7 +1814,15 @@ export const createDeps = (
     orderFulfilment: createOrderFulfilmentRepository(db),
     orderPersonalizations: createOrderPersonalizationRepository(db),
     orderDeliveries: createOrderDeliveryRepository(db),
+    buyerTimeline: createBuyerTimelineRepository(db),
+    buyerConversations: createBuyerConversationRepository(db),
     orderChangeFeed: { changes: createOrderChangeRepository(db), orders: orderRepository },
+    ...(furgonetka === undefined ? {} : {
+      furgonetka,
+      ...furgonetkaFulfilment,
+      furgonetkaCheckout: createFurgonetkaCheckoutDirectory(furgonetka, { buckets: lookupBudgetSpentOnError(publicRateLimitBuckets, logger), clock }),
+    }),
+
     shipxIntegration: {
       shipx: { real: env.PAYMENT_PROVIDER === 'stripe' ? createShipxHttpClient() : null, fake: createFakeShipxClient() },
       shipxShipments: createShipxShipmentRepository(db),
@@ -1816,6 +1872,7 @@ export const createDeps = (
     keyDownloadFiles,
     keyDownloadAttach: createKeyDownloadAttachRepository(db),
     shopCourseCatalog: createShopCourseCatalogReader(db),
+    shopCouponCatalog: createShopCouponCatalogReader(db),
     importContent: createImportContentRepository(db),
     importUsersReader,
     importUsers,

@@ -131,6 +131,16 @@ Staff list layouts in other workspaces stay until their auth user is deleted,
 which cascades through the `user_id` foreign key in
 `0173_staff_list_layouts.sql`.
 
+The same transaction redacts conversations owned by the erased member and any
+member-less conversation from every ownership epoch of an associated contact
+that is erased. Conversations owned by other members are unaffected.
+It clears staff author identifiers, addresses, subjects, bodies (including
+internal notes), failure details and message identifiers, and removes
+attachment rows. Ownership, kind, direction, timestamps and delivery metadata
+remain. After commit, the removal use case attempts to delete only validated
+`<tenantId>/buyer-attachments/` objects. Failures are logged as
+`[buyer-attachments]`; they do not undo erasure and may require manual cleanup.
+
 The transaction returns the avatar URL it cleared, and `removeMember` then
 deletes the stored `image-assets/<tenantId>/avatar/<id>.webp` object through the
 tenant's storage provider. The object lives outside the database, so a storage
@@ -447,6 +457,12 @@ erasure. The UI hides ban controls for members whose `deletedAt` is set, and
 
 ## Out of scope
 
+An older release may tombstone a member without scrubbing conversation rows.
+The current timeline masks affected order entries and returns no entries for
+an erased contact, but rerunning member removal will not scrub those rows.
+Use the [rollback repair](#after-a-rollback-to-a-release-without-buyer-conversation-erasure).
+There is no automatic buyer conversation retention job yet.
+
 Report rows retain `post_reports.reporter_user_id` and the
 `dm_reports.reporter_user_id` / `dm_reports.reported_user_id` pair after
 erasure, matching the existing retention of `posts.author_user_id`. The
@@ -483,3 +499,26 @@ that reaches its transaction after erasure is rejected and writes nothing; later
 requests from that visitor are handled as anonymous and are never linked to the
 erased member.
 See [Surveys](surveys.md#privacy-and-erasure).
+
+## After a rollback to a release without buyer conversation erasure
+
+After redeploying a release with buyer conversation erasure, the deployment
+owner runs the scrub for each affected tenant. From the `app/` directory, with
+`DATABASE_URL` set to the target database, preview the counts first:
+
+```sh
+pnpm exec tsx scripts/scrub-erased-buyer-conversations.ts --tenant <tenant-id>
+```
+
+Then repeat with `--apply` under the deployment's erasure approval process.
+Both modes take the same tenant erasure lock as member removal. A
+`contact_erased` directory event for a contact in that tenant qualifies its
+guest conversations across all ownership epochs. The editable contact source
+does not qualify a conversation. Apply processes
+batches inside that transaction. The command reports counts on success and a
+fixed error with a nonzero exit code on failure; it does not print note contents,
+identities or object keys. After a successful apply, a second preview should
+report zero affected rows. This repair does not call object storage. If the
+preview reports any attachment rows, arrange a private inventory of the affected
+object keys before applying the repair, then remove those objects separately. This release
+does not yet upload buyer attachments.

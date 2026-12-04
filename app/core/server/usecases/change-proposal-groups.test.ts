@@ -4,10 +4,13 @@ import {
   appError,
   CHANGE_PROPOSAL_GROUP_LIMITS,
   CHANGE_PROPOSAL_LIMITS,
+  CHANGE_PROPOSAL_LIST_MAX_BYTES,
   changeProposalExpiresAt,
   changeProposalGroupKeyReceiptSchema,
   changeProposalGroupOwnerViewSchema,
   changeProposalReference,
+  LESSON_CONTENT_PROPOSAL_LIMITS,
+  LESSON_HTML_TEXT_BUDGET,
   ok,
   type AppError,
   type ChangeProposal,
@@ -24,6 +27,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
+import { groupLessonHtmlTexts, lessonHtmlText } from '../lesson-html-text.js';
 import type { ChangeProposalGroupRepository, ChangeProposalTransaction, StorageProvider } from '../ports.js';
 import {
   createChangeProposalStoreFake,
@@ -551,11 +555,17 @@ describe('proposal references inside a group', () => {
       .toMatchObject({ ok: false, error: { code: 'validation' } });
   });
 
-  it('leaves single proposals as they were: a reference is just an unknown id there', async () => {
+  it('refuses a value in the reference namespace in a single proposal before any dry run, and leaves other single proposals as they were', async () => {
     const h = harness();
 
-    expect(await submitChangeProposal(keyCtx(), { operation: 'product.publish', input: { id: changeProposalReference('generated-1') } }, h.deps))
-      .toMatchObject({ ok: false, error: { code: 'not_found' } });
+    for (const [operation, input] of [
+      ['product.publish', { id: changeProposalReference('generated-1') }],
+      ['product.update', { id: 'product-mug', title: '$proposal:' }],
+    ] as const) {
+      expect(await submitChangeProposal(keyCtx(), { operation, input }, h.deps), operation).toMatchObject({ ok: false, error: { code: 'validation' } });
+    }
+    expect(h.transaction.calls).toEqual([]);
+    expect(unwrap(await submitChangeProposal(keyCtx(), { operation: 'product.update', input: { id: 'product-mug', title: '$proposal' } }, h.deps)).groupId).toBeNull();
     const single = unwrap(await submitChangeProposal(keyCtx(), { operation: 'product.update', input: { id: 'product-mug', title: 'Big mug' } }, h.deps));
     expect(single.groupId).toBeNull();
     expect(await approveChangeProposal(ownerSession, { id: single.id }, h.deps)).toMatchObject({ ok: true, value: { status: 'applied', groupId: null, groupTitle: null } });
@@ -716,7 +726,7 @@ describe('a group holding an item this release cannot apply', () => {
     const groupId = await h.group();
     const known = h.lastItemId(await h.add(groupId, 'product.update', { id: 'product-mug', title: 'Big mug' }));
     h.store.seed({
-      id: 'item-later', tenantId: TENANT, groupId, groupPosition: 2, operation, input: { id: 'course-1', title: 'Intro' },
+      id: 'item-later', tenantId: TENANT, groupId, groupPosition: 2, operation, input: { id: 'space-1', title: 'Intro' },
       effect: { title: { before: 'Old', after: 'Intro' } }, target, status: 'pending', proposedByKeyId: KEY_ID, proposedByKeyName: 'Catalogue agent',
       proposedByIssuerUserId: ISSUER, createdAt: NOW, expiresAt: changeProposalExpiresAt(NOW), decidedByUserId: null, decidedAt: null,
       decisionNote: null, appliedResourceId: null, failureCode: null, failureMessage: null,
@@ -725,10 +735,10 @@ describe('a group holding an item this release cannot apply', () => {
   };
 
   it.each<[string, string, ChangeProposal['target'], string]>([
-    ['an unknown operation on an unknown target kind', 'course.update', { kind: 'course', id: 'course-1' },
-      'This release does not know the operation "course.update", so the proposal cannot be applied; nothing was changed'],
-    ['a known operation stored with an unknown target kind', 'product.update', { kind: 'course', id: 'course-1' },
-      'This release applies the operation "product.update" only to a product target, not to a "course" target, so the proposal cannot be applied; nothing was changed'],
+    ['an unknown operation on an unknown target kind', 'space.update', { kind: 'space', id: 'space-1' },
+      'This release does not know the operation "space.update", so the proposal cannot be applied; nothing was changed'],
+    ['a known operation stored with an unknown target kind', 'product.update', { kind: 'space', id: 'space-1' },
+      'This release applies the operation "product.update" only to a product target, not to a "space" target, so the proposal cannot be applied; nothing was changed'],
   ])('shows %s, ends its approval stale before any lock and applies no item', async (_label, operation, target, note) => {
     const h = harness();
     const { groupId, known } = await groupWithItemOf(h, operation, target);
@@ -766,8 +776,8 @@ describe('a group holding an item this release cannot apply', () => {
   });
 
   const laterItem = (id: string): Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'> => ({
-    id, operation: 'course.update', input: { id: 'course-1', title: 'Intro' }, effect: { title: { before: 'Old', after: 'Intro' } },
-    target: { kind: 'course', id: 'course-1' },
+    id, operation: 'space.update', input: { id: 'space-1', title: 'Intro' }, effect: { title: { before: 'Old', after: 'Intro' } },
+    target: { kind: 'space', id: 'space-1' },
   });
 
   const misfiledItem = (id: string): Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'> => ({
@@ -1008,8 +1018,9 @@ describe('a group holding an item this release cannot apply', () => {
           targets: {
             ...scope.repositories.targets,
             lockCourses: async (lockTenantId, courseIds) => {
-              await scope.repositories.targets.lockCourses(lockTenantId, courseIds);
+              const locked = await scope.repositories.targets.lockCourses(lockTenantId, courseIds);
               h.clock.now = observed;
+              return locked;
             },
           },
         },
@@ -1030,12 +1041,12 @@ describe('a group holding an item this release cannot apply', () => {
 
   it('is rejected by the owner and withdrawn by its key like any other group', async () => {
     const h = harness();
-    const { groupId } = await groupWithItemOf(h, 'course.update', { kind: 'course', id: 'course-1' });
+    const { groupId } = await groupWithItemOf(h, 'space.update', { kind: 'space', id: 'space-1' });
     expect(unwrap(await rejectChangeProposalGroup(ownerSession, { id: groupId, note: 'Not in this version' }, h.deps)).items.map((item) => item.status))
       .toEqual(['rejected', 'rejected']);
 
     const withdrawing = harness();
-    const { groupId: withdrawnGroup } = await groupWithItemOf(withdrawing, 'course.update', { kind: 'course', id: 'course-1' });
+    const { groupId: withdrawnGroup } = await groupWithItemOf(withdrawing, 'space.update', { kind: 'space', id: 'space-1' });
     expect(unwrap(await withdrawOwnChangeProposalGroup(keyCtx(), { id: withdrawnGroup }, withdrawing.deps)).items.map((item) => item.status))
       .toEqual(['withdrawn', 'withdrawn']);
   });
@@ -1067,6 +1078,198 @@ describe('reading groups', () => {
     expect(filtered.proposals.map((item) => item.id).toSorted()).toEqual(h.items(groupId).map((item) => item.id).toSorted());
     expect(unwrap(await getChangeProposal(ownerSession, { id: linked }, h.deps))).toMatchObject({ groupId, groupTitle: 'Spring launch', groupPosition: 5 });
     expect(unwrap(await getChangeProposal(ownerSession, { id: created }, h.deps)).groupPosition).toBe(1);
+  });
+
+  const seedLessonItem = (h: Harness, groupId: string, id: string, groupPosition: number, contents: { type: string; html: string }[]): void => {
+    h.store.seed({
+      id, tenantId: TENANT, groupId, groupPosition, operation: 'lesson.update-content', input: { id: 'lesson-clay', contents },
+      effect: { contents: { before: [], after: contents }, isPreview: { before: false, after: false }, publicCourseIds: { before: [], after: [] } },
+      target: { kind: 'lesson', id: 'lesson-clay' }, status: 'pending', proposedByKeyId: KEY_ID, proposedByKeyName: 'Catalogue agent',
+      proposedByIssuerUserId: ISSUER, createdAt: NOW, expiresAt: changeProposalExpiresAt(NOW), decidedByUserId: null, decidedAt: null,
+      decisionNote: null, appliedResourceId: null, failureCode: null, failureMessage: null,
+    });
+  };
+  const WEDGING = [{ type: 'html', html: '<p>Wedge <a href="https://studio.example/wedging">the clay</a></p>' }];
+  const WEDGING_TEXTS = [{
+    entry: 1,
+    text: {
+      available: true,
+      lines: [[{ kind: 'text', text: 'Wedge the clay' }, { kind: 'address', number: 1 }]],
+      addresses: ['https://studio.example/wedging'],
+    },
+  }];
+  const bytesOf = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
+  const HOSTED_RESPONSE_LIMIT_BYTES = 4_500_000;
+
+  it('gives the owner the text view of a new HTML block on a lesson content item, and the key receipt none', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const product = h.lastItemId(await h.add(groupId, 'product.update', { id: 'product-mug', title: 'Big mug' }));
+    seedLessonItem(h, groupId, 'item-lesson', 2, WEDGING);
+
+    const view = changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+
+    expect(view.items.map((item) => [item.id, item.lessonHtmlTexts])).toEqual([[product, undefined], ['item-lesson', WEDGING_TEXTS]]);
+    expect(view.items[0]).not.toHaveProperty('lessonHtmlTexts');
+    const receipt = changeProposalGroupKeyReceiptSchema.parse(unwrap(await getOwnChangeProposalGroup(keyCtx(), { id: groupId }, h.deps)));
+    expect(JSON.stringify(receipt)).not.toContain('lessonHtmlTexts');
+  });
+
+  it('carries the text view of a new HTML block in the answer of a group decision', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const product = h.lastItemId(await h.add(groupId, 'product.update', { id: 'product-mug', title: 'Big mug' }));
+    seedLessonItem(h, groupId, 'item-lesson', 2, WEDGING);
+
+    const rejected = changeProposalGroupOwnerViewSchema.parse(unwrap(await rejectChangeProposalGroup(ownerSession, { id: groupId, note: 'Later' }, h.deps)));
+
+    expect(rejected.items.map((item) => [item.id, item.status, item.lessonHtmlTexts])).toEqual([
+      [product, 'rejected', undefined],
+      ['item-lesson', 'rejected', WEDGING_TEXTS],
+    ]);
+  });
+
+  it('answers text views up to 1 MiB over all items of a group in item order, and every later block as not available', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const html = `<pre>${'clay '.repeat(3_900)}</pre>`;
+    const blocks = Array.from({ length: 20 }, () => ({ type: 'html', html }));
+    const ids = ['item-1', 'item-2', 'item-3'];
+    ids.forEach((id, index) => { seedLessonItem(h, groupId, id, index + 1, blocks); });
+    const view = lessonHtmlText(html);
+    const shown = Math.floor(LESSON_HTML_TEXT_BUDGET.groupBytes / bytesOf(view));
+    expect(shown).toBeGreaterThan(2 * blocks.length);
+    expect(shown).toBeLessThan(3 * blocks.length);
+    const expected = ids.map((_, item) => blocks.map((_block, index) => ({
+      entry: index + 1,
+      text: item * blocks.length + index < shown ? view : { available: false },
+    })));
+    const source = h.items(groupId).reduce((total, item) => total + bytesOf(item.input) + bytesOf(item.effect), 0);
+    expect(source + LESSON_HTML_TEXT_BUDGET.groupBytes).toBeLessThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+
+    const detail = changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+    const rejected = changeProposalGroupOwnerViewSchema.parse(unwrap(await rejectChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+
+    for (const answer of [detail, rejected]) {
+      expect(answer.items.map((item) => item.lessonHtmlTexts)).toEqual(expected);
+      const views = answer.items.flatMap((item) => (item.lessonHtmlTexts ?? []).flatMap(({ text }) => (text.available ? [text] : [])));
+      expect(bytesOf(views)).toBeLessThanOrEqual(LESSON_HTML_TEXT_BUDGET.groupBytes);
+      expect(bytesOf(views)).toBeGreaterThan(LESSON_HTML_TEXT_BUDGET.groupBytes - bytesOf(view));
+      expect(bytesOf(answer)).toBeLessThan(source + LESSON_HTML_TEXT_BUDGET.groupBytes + 64 * 1024);
+    }
+    expect(rejected.items.map((item) => item.status)).toEqual(['rejected', 'rejected', 'rejected']);
+  });
+
+  it('carries the text view of a new HTML block in the answer of a group approval', async () => {
+    const h = harness();
+    h.state.lessons.push({ id: 'lesson-clay', tenantId: TENANT, name: 'Clay', isPreview: false, contents: [], legacyId: null, createdAt: '2026-01-01T00:00:00.000Z' });
+    const groupId = await h.group();
+    const product = h.lastItemId(await h.add(groupId, 'product.update', { id: 'product-mug', title: 'Big mug' }));
+    seedLessonItem(h, groupId, 'item-lesson', 2, WEDGING);
+
+    const approved = changeProposalGroupOwnerViewSchema.parse(unwrap(await h.approve(groupId)));
+
+    expect(approved.status).toBe('applied');
+    expect(approved.items.map((item) => [item.id, item.status, item.lessonHtmlTexts])).toEqual([
+      [product, 'applied', undefined],
+      ['item-lesson', 'applied', WEDGING_TEXTS],
+    ]);
+    expect(h.state.lessons.find((row) => row.id === 'lesson-clay')?.contents).toEqual(WEDGING);
+  });
+
+  it('gives the text views of a group only the room its items leave under 4 MiB, so the whole answer stays below 4.5 MB', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const html = `<pre>${'clay '.repeat(3_900)}</pre>`;
+    const blocks = Array.from({ length: 25 }, () => ({ type: 'html', html }));
+    const ids = ['item-1', 'item-2', 'item-3', 'item-4'];
+    ids.forEach((id, index) => { seedLessonItem(h, groupId, id, index + 1, blocks); });
+    const view = lessonHtmlText(html);
+    const source = h.items(groupId).reduce((total, item) => total + bytesOf(item.input) + bytesOf(item.effect), 0);
+    const room = CHANGE_PROPOSAL_LIST_MAX_BYTES - source;
+    expect(room).toBeGreaterThan(bytesOf(view));
+    expect(room).toBeLessThan(LESSON_HTML_TEXT_BUDGET.groupBytes / 2);
+    const shown = Math.floor(room / bytesOf(view));
+    expect(shown).toBeLessThan(blocks.length);
+    const expected = ids.map((_, item) => blocks.map((_block, index) => ({
+      entry: index + 1,
+      text: item * blocks.length + index < shown ? view : { available: false },
+    })));
+
+    const detail = changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+    const rejected = changeProposalGroupOwnerViewSchema.parse(unwrap(await rejectChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+
+    for (const answer of [detail, rejected]) {
+      expect(answer.items.map((item) => item.lessonHtmlTexts)).toEqual(expected);
+      const views = answer.items.flatMap((item) => (item.lessonHtmlTexts ?? []).flatMap(({ text }) => (text.available ? [text] : [])));
+      expect(bytesOf(views)).toBeLessThanOrEqual(room);
+      expect(bytesOf(answer)).toBeLessThan(HOSTED_RESPONSE_LIMIT_BYTES);
+    }
+    expect(rejected.items.map((item) => item.status)).toEqual(['rejected', 'rejected', 'rejected', 'rejected']);
+  });
+
+  it('answers every text view of a group as not available when the views would take the whole answer past 4 MiB', async () => {
+    const h = harness();
+    const title = 'Glaze café — crème 🏺 '.repeat(30).slice(0, CHANGE_PROPOSAL_LIMITS.groupTitleMaxLength).trim();
+    const note = 'Later, after the kiln — crème brûlée 🏺 '.repeat(20).slice(0, CHANGE_PROPOSAL_LIMITS.decisionNoteMaxLength).trim();
+    expect(bytesOf(title)).toBeGreaterThan(title.length);
+    expect(bytesOf(note)).toBeGreaterThan(note.length);
+    const groupId = await h.group(title);
+    const html = `<pre>${'clay '.repeat(3_900)}</pre>`;
+    const blocks = [{ type: 'html', html }, { type: 'html', html }];
+    const ids = Array.from({ length: CHANGE_PROPOSAL_GROUP_LIMITS.itemsPerGroup }, (_, index) => `item-${String(index + 1)}`);
+    ids.forEach((id, index) => { seedLessonItem(h, groupId, id, index + 1, blocks); });
+    const source = h.items(groupId).reduce((total, item) => total + bytesOf(item.input) + bytesOf(item.effect), 0);
+    expect(source).toBeLessThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+    expect(CHANGE_PROPOSAL_LIST_MAX_BYTES - source).toBeGreaterThan(bytesOf(lessonHtmlText(html)));
+    const textsOf = groupLessonHtmlTexts(h.items(groupId));
+    const notAvailable = blocks.map((_block, index) => ({ entry: index + 1, text: { available: false } }));
+
+    const detail = changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+    const rejected = changeProposalGroupOwnerViewSchema.parse(unwrap(await rejectChangeProposalGroup(ownerSession, { id: groupId, note }, h.deps)));
+
+    for (const answer of [detail, rejected]) {
+      expect(answer.items.map((item) => item.lessonHtmlTexts)).toEqual(ids.map(() => notAvailable));
+      expect(bytesOf(answer)).toBeLessThanOrEqual(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+      const withViews = { ...answer, items: answer.items.map((item) => ({ ...item, lessonHtmlTexts: textsOf(item) })) };
+      expect(withViews.items.some((item) => item.lessonHtmlTexts?.some(({ text }) => text.available) === true)).toBe(true);
+      expect(bytesOf(withViews)).toBeGreaterThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+    }
+    expect(rejected.items.map((item) => [item.status, item.groupTitle, item.decisionNote])).toEqual(ids.map(() => ['rejected', title, note]));
+  });
+
+  it('leaves the text views out of a group answer when even its not-available entries would take it past 4 MiB', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const html = `<p>${'clay '.repeat(158)}</p>`;
+    const blocks = Array.from({ length: LESSON_CONTENT_PROPOSAL_LIMITS.entries }, () => ({ type: 'html', html }));
+    const ids = Array.from({ length: CHANGE_PROPOSAL_GROUP_LIMITS.itemsPerGroup }, (_, index) => `item-${String(index + 1)}`);
+    ids.forEach((id, index) => { seedLessonItem(h, groupId, id, index + 1, blocks); });
+    const source = h.items(groupId).reduce((total, item) => total + bytesOf(item.input) + bytesOf(item.effect), 0);
+    expect(source).toBeLessThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+    expect(groupLessonHtmlTexts(h.items(groupId))({ id: 'item-1' })?.[0]?.text).toEqual(lessonHtmlText(html));
+    const notAvailable = blocks.map((_block, index) => ({ entry: index + 1, text: { available: false } }));
+
+    const detail = changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+
+    for (const item of detail.items) expect(item).not.toHaveProperty('lessonHtmlTexts');
+    expect(bytesOf(detail)).toBeLessThanOrEqual(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+    expect(bytesOf({ ...detail, items: detail.items.map((item) => ({ ...item, lessonHtmlTexts: notAvailable })) })).toBeGreaterThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+  });
+
+  it('gives no text view to a group whose items alone take more than 4 MiB', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const html = `<pre>${'clay '.repeat(3_900)}</pre>`;
+    const blocks = Array.from({ length: 25 }, () => ({ type: 'html', html }));
+    const ids = ['item-1', 'item-2', 'item-3', 'item-4', 'item-5'];
+    ids.forEach((id, index) => { seedLessonItem(h, groupId, id, index + 1, blocks); });
+    const source = h.items(groupId).reduce((total, item) => total + bytesOf(item.input) + bytesOf(item.effect), 0);
+    expect(source).toBeGreaterThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+
+    const detail = changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+
+    expect(detail.items.map((item) => item.lessonHtmlTexts)).toEqual(ids.map(() => blocks.map((_block, index) => ({ entry: index + 1, text: { available: false } }))));
   });
 });
 
@@ -1109,6 +1312,36 @@ describe('stable effects when the ids created at approval sort the other way', (
 
     expect(unwrap(await h.approve(groupId)).status).toBe('applied');
     expect(liveProduct(h, 'product-draft')).toBeUndefined();
+  });
+
+  it('keeps a literal text equal to an id the approval creates as written, and maps only the typed id positions', async () => {
+    const h = harness();
+    let sequence = 0;
+    let approving = false;
+    let named = false;
+    h.deps.ids.nextId = () => {
+      sequence += 1;
+      if (approving && !named) {
+        named = true;
+        return 'teapot-twin';
+      }
+      return `replayed-${String(sequence)}`;
+    };
+    const groupId = await h.group();
+    const created = h.lastItemId(await h.add(groupId, 'product.create', { title: 'Teapot', slug: 'teapot', type: 'physical', priceCents: 0 }));
+    await h.add(groupId, 'sales-link.create', { slug: 'twin-offer', title: 'teapot-twin', heading: 'teapot-twin', productIds: [changeProposalReference(created)] });
+    expect(h.items(groupId)[1]?.effect).toMatchObject({
+      title: { before: null, after: 'teapot-twin' },
+      heading: { before: null, after: 'teapot-twin' },
+      productIds: { before: null, after: [changeProposalReference(created)] },
+    });
+    approving = true;
+
+    const approved = unwrap(await h.approve(groupId));
+
+    expect(approved.items.map((item) => item.status)).toEqual(['applied', 'applied']);
+    expect(liveProduct(h, 'teapot-twin')).toMatchObject({ slug: 'teapot' });
+    expect(h.state.salesLinks.find((link) => link.slug === 'twin-offer')).toMatchObject({ title: 'teapot-twin', heading: 'teapot-twin', productIds: ['teapot-twin'] });
   });
 
   it('keeps the order of a sales link\'s products as given', async () => {

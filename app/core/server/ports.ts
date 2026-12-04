@@ -14,9 +14,12 @@ import type {
   ActivitySummary,
   ActivitySummaryQuery,
   AppError,
+  Chapter,
   Course,
+  CourseGroupConflict,
   CourseLesson,
   LessonAttachment,
+  LessonPlacingCourse,
   CourseModule,
   DmBlockDirections,
   DmConversation,
@@ -164,6 +167,7 @@ import type {
   ChangeProposalEvent,
   ChangeProposalGroup,
   ChangeProposalStoredTarget,
+  ChangeProposalTargetCourse,
   ChangeProposalTargetPrice,
   ChangeProposalTerminalStatus,
   ProposalImagePublication,
@@ -331,6 +335,98 @@ export interface CourseRepository {
   create(tenantId: string, course: Course): Promise<void>;
   update(tenantId: string, course: Course, version?: EntityVersionRecord): Promise<Course | null>;
   delete(tenantId: string, id: string): Promise<boolean>;
+}
+
+interface CourseStoredRenameState {
+  name: string;
+  publiclyVisible: boolean;
+  archived: boolean;
+}
+
+export interface CourseRenameRepository {
+  rename(tenantId: string, courseId: string, name: string, version: EntityVersionRecord): Promise<Course | null>;
+  /** The name exactly as stored, untrimmed, so a rename's stale check sees a change of surrounding whitespace too. */
+  findStoredRenameState(tenantId: string, courseId: string): Promise<CourseStoredRenameState | null>;
+}
+
+export interface CourseDescriptionRepository {
+  setDescription(tenantId: string, courseId: string, description: string, version: EntityVersionRecord): Promise<Course | null>;
+}
+
+export interface CourseStoredReachState {
+  name: string;
+  publiclyVisible: boolean;
+  archived: boolean;
+  salesUrl: string | null;
+}
+
+export type CoursePlacementFacts =
+  | { kind: 'too_large' }
+  | {
+    kind: 'read';
+    placedModuleIds: string[];
+    previewLessonIds: string[];
+    previewsOpenElsewhere: string[];
+  };
+
+export interface CourseReachChanges {
+  name?: string;
+  publiclyVisible?: boolean;
+  salesUrl?: string | null;
+}
+
+export interface CourseReachRepository {
+  /** The columns exactly as stored, so a comparison sees every change and an untouched value is never rewritten. */
+  findStoredReachState(tenantId: string, courseId: string): Promise<CourseStoredReachState | null>;
+  lockPlacement(tenantId: string, courseId: string, limits: { placedModules: number; lessonPlacements: number }): Promise<CoursePlacementFacts>;
+  patchReach(tenantId: string, courseId: string, changes: CourseReachChanges, version: EntityVersionRecord): Promise<Course | null>;
+}
+
+interface CourseStructureLessonShell {
+  id: string;
+  name: string;
+  isPreview: boolean;
+  contentBlocks: number;
+}
+
+interface CourseStructureModuleShell {
+  title: string;
+  prefix: string | null;
+  courseIds: string[];
+  chapters: Chapter[];
+}
+
+export interface CourseStructureRepository {
+  lessonShells(tenantId: string, lessonIds: readonly string[]): Promise<CourseStructureLessonShell[]>;
+  createLesson(tenantId: string, lesson: CourseLesson): Promise<void>;
+  moduleShell(tenantId: string, moduleId: string): Promise<CourseStructureModuleShell | null>;
+  storedModuleOrder(tenantId: string, courseId: string): Promise<string[] | null>;
+  /** The course row is written first so that a missing course leaves no module row behind and answers false. */
+  insertModuleInCourse(tenantId: string, courseId: string, module: CourseModule): Promise<boolean>;
+  /** A transaction of its own would break the caller's rollback guarantee. */
+  renameLesson(tenantId: string, lessonId: string, name: string, version: EntityVersionRecord): Promise<boolean>;
+  renameModule(tenantId: string, moduleId: string, changes: Pick<CourseModuleFieldChanges, 'title' | 'prefix'>, version: EntityVersionRecord): Promise<boolean>;
+  /** Locks the lesson row and returns its contents as stored, because parsing a lesson rewrites embed addresses. */
+  lessonContentForProposal(tenantId: string, lessonId: string): Promise<StoredLessonContent | null>;
+  replaceLessonContents(tenantId: string, lessonId: string, contents: readonly Record<string, unknown>[], version: EntityVersionRecord): Promise<boolean>;
+  lessonDurationForProposal(tenantId: string, lessonId: string): Promise<{ durationMinutes: number | null } | null>;
+  setLessonDuration(tenantId: string, lessonId: string, durationMinutes: number | null, version: EntityVersionRecord): Promise<boolean>;
+  /** Read without a lock, so a caller locks what it returns before relying on it. */
+  lessonPlacement(tenantId: string, lessonId: string): Promise<LessonPlacementIds>;
+  /** Reads the placement in one statement, so the modules it names are the ones behind the courses it names. */
+  lessonPreviewForProposal(tenantId: string, lessonId: string): Promise<{ isPreview: boolean; placingCourses: LessonPlacingCourse[]; placingModuleIds: string[] } | null>;
+  setLessonPreview(tenantId: string, lessonId: string, isPreview: boolean, version: EntityVersionRecord): Promise<boolean>;
+}
+
+export interface LessonPlacementIds {
+  courseIds: readonly string[];
+  moduleIds: readonly string[];
+}
+
+interface StoredLessonContent {
+  contents: Record<string, unknown>[];
+  isPreview: boolean;
+  publicCourseIds: string[];
 }
 
 export interface CourseArchiveRepository {
@@ -932,6 +1028,7 @@ export interface MemberPseudonymizationResult {
   erasureRequestId: string | null;
   /** Avatar serve path cleared from the row, so the caller can delete the stored object the transaction cannot reach. */
   avatarUrl: string | null;
+  buyerAttachmentKeys?: string[];
 }
 
 /**
@@ -3320,6 +3417,7 @@ export type ChangeProposalCreation =
   | { kind: 'key_inactive' }
   | { kind: 'image_missing' }
   | { kind: 'file_unavailable' }
+  | { kind: 'coupon_in_group' }
   | { kind: 'busy' };
 
 export interface ChangeProposalTransition {
@@ -3370,7 +3468,7 @@ export interface ChangeProposalRepository {
     images?: readonly ProposalImageReference[],
     files?: readonly string[],
   ): Promise<ChangeProposalCreation>;
-  countCapReached(tenantId: string, keyId: string, now: string): Promise<ChangeProposalCountCap | null>;
+  countCapReached(tenantId: string, keyId: string, now: string, operation: string): Promise<ChangeProposalCountCap | null>;
   findById(tenantId: string, id: string): Promise<ChangeProposal | null>;
   list(tenantId: string, query: ChangeProposalListQuery): Promise<ChangeProposalPage>;
   findByKey(tenantId: string, keyId: string, id: string): Promise<ChangeProposal | null>;
@@ -3419,7 +3517,9 @@ export type ChangeProposalGroupItemAddition =
   | { kind: 'group_closed'; current: ChangeProposalGroupWithItems; at: string }
   | { kind: 'group_full' }
   | { kind: 'group_changed' }
-  | { kind: 'repeated_item'; existingId: string };
+  | { kind: 'repeated_item'; existingId: string }
+  | { kind: 'coupon_in_group' }
+  | CourseGroupConflict;
 
 export interface ChangeProposalGroupItemTransition {
   id: string;
@@ -3486,20 +3586,17 @@ export interface ChangeProposalGroupRepository {
 }
 
 export interface ChangeProposalTargetLabelRequest {
-  kind: 'product' | 'price' | 'sales-link';
+  kind: 'product' | 'price' | 'sales-link' | 'course' | 'lesson' | 'module';
   id: string;
 }
 
 interface ChangeProposalTargetLabel extends ChangeProposalTargetLabelRequest {
   label: string;
   price: ChangeProposalTargetPrice | null;
+  course: ChangeProposalTargetCourse | null;
 }
 
 export interface ChangeProposalTargetLabelReader {
-  /**
-   * The live title of each existing target; a price answers its product's title and its own terms. A missing or deleted
-   * target has no entry.
-   */
   labels(tenantId: string, targets: readonly ChangeProposalTargetLabelRequest[]): Promise<ChangeProposalTargetLabel[]>;
   /** The live title of each course, module and lesson of the workspace among the ids; an id that names none has no entry. */
   accessTitles(tenantId: string, ids: AccessItemIds): Promise<ChangeProposalAccessTitles>;
@@ -3551,8 +3648,16 @@ export interface ChangeProposalTargetLocks {
    * `files` takes a product the way live file writes do (key-share compatibly, its stock row, then exclusively), so they serialise with it.
    */
   lock(tenantId: string, target: ChangeProposalStoredTarget, purpose?: ChangeProposalTargetLockPurpose): Promise<boolean>;
-  /** Locks the workspace's courses among `courseIds` the way the live write of a product's access items does, before any product row. */
-  lockCourses(tenantId: string, courseIds: readonly string[]): Promise<void>;
+  /**
+   * Locks the workspace's courses among `courseIds` the way the live write of a product's access items does, before any
+   * product row; a `course` target takes its row the same way. Returns the ids of the rows it locked, in id order.
+   */
+  lockCourses(tenantId: string, courseIds: readonly string[]): Promise<readonly string[]>;
+  /**
+   * Shares the courses and then the modules, each in id order, and returns the ids of the rows it locked, so a caller
+   * can refuse a decision that rests on a row it did not lock.
+   */
+  lockLessonPlacement(tenantId: string, placement: LessonPlacementIds): Promise<LessonPlacementIds>;
 }
 
 export interface SalesLinkRepository {
@@ -3699,15 +3804,27 @@ export interface QuarantinedImageLocks extends QuarantinedImageLiveUse {
   markDeleteUnresolved(tenantId: string, attemptId: string, image: ProposalImageReference, now: string | null): Promise<void>;
 }
 
+type CouponProposalInsertion = { kind: 'created'; coupon: Coupon } | { kind: 'code_taken' };
+
+export interface CouponProposalRepository {
+  /** `FOR SHARE`: a staff edit or removal of a named product waits for the proposal; two proposals naming it do not. */
+  lockProducts(tenantId: string, productIds: readonly string[]): Promise<string[]>;
+  codeFree(tenantId: string, code: string): Promise<boolean>;
+  insert(tenantId: string, coupon: Coupon, event: CouponEvent): Promise<CouponProposalInsertion>;
+  findById(tenantId: string, id: string): Promise<Coupon | null>;
+  archive: CouponManagementRepository['archive'];
+}
+
 export interface ChangeProposalRepositories {
   products: ProductRepository & ProductMetadataRepository & ProductBatchReader;
   prices: ProductPriceRepository;
   tenants: Pick<TenantRepository, 'findSettings' | 'changeSettings'>;
   downloadAssets: Pick<ProductDownloadAssetRepository, 'listByProduct' | 'listReadyByProduct'>;
   spaces: Pick<SpaceRepository, 'list' | 'findById'>;
-  courses: Pick<CourseRepository, 'findByIds'>;
+  courses: Pick<CourseRepository, 'findByIds' | 'findById' | 'create'> & CourseRenameRepository & CourseDescriptionRepository & CourseReachRepository & CourseArchiveRepository;
   modules: Pick<CourseModuleRepository, 'findByIds' | 'list'>;
-  lessons: CourseLessonIdLookup;
+  lessons: CourseLessonIdLookup & Pick<CourseLessonRepository, 'findByIds'>;
+  structure: CourseStructureRepository;
   stock: StockRepository;
   productDrafts: ProductDraftRepository;
   salesLinks: SalesLinkRepository;
@@ -3719,6 +3836,7 @@ export interface ChangeProposalRepositories {
   keyDownloadAttach: KeyDownloadAttachRepository;
   productFiles: ChangeProposalProductFiles;
   shipxSender: ShipxSenderStore;
+  coupons: CouponProposalRepository;
 }
 
 export interface ChangeProposalPostCommitEffects {

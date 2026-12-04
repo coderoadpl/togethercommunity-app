@@ -211,7 +211,7 @@ describe('Vercel platform entry boundary', () => {
       }
     });
 
-    it('keeps every directive except script-src and style-src of the checkout form policy equal to the baseline', () => {
+    it('keeps every directive except the map sources of the checkout form policy equal to the baseline', () => {
       const directives = (policy: string) => new Map(policy.split('; ').map((directive) => {
         const [name = '', ...sources] = directive.split(' ');
         return [name, sources.join(' ')];
@@ -221,7 +221,7 @@ describe('Vercel platform entry boundary', () => {
       expect(form.get('connect-src')).toBe("'self' https:");
       expect([...form.keys()]).toEqual([...base.keys()]);
       for (const [name, sources] of base) {
-        if (name !== 'script-src' && name !== 'style-src') expect(form.get(name), name).toBe(sources);
+        if (!['script-src', 'style-src'].includes(name)) expect(form.get(name), name).toBe(sources);
       }
     });
 
@@ -233,7 +233,9 @@ describe('Vercel platform entry boundary', () => {
 
     it.each(Object.entries(queryMatchers))('never lets the success, sign-in, member or Studio documents match the map origin (%s query matching)', (_label, matchQuery) => {
       for (const path of [...successDocuments, ...signedInOrSignInDocuments, '/offer/workbook']) {
-        for (const policy of matchingPolicies(path, matchQuery)) expect(policy, path).not.toContain(geowidget);
+        for (const policy of matchingPolicies(path, matchQuery)) {
+          expect(policy, path).not.toContain(geowidget);
+        }
       }
     });
 

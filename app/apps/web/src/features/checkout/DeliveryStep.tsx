@@ -21,6 +21,7 @@ import { useTranslations } from '../../i18n/index.js';
 import { formatOfferPrice, formatPrice } from '../../lib/format.js';
 import { CheckoutDeliveryCard, CheckoutDeliveryLabel, CheckoutDeliveryPrice, CheckoutInlineToggle, CheckoutLockerChosen, CheckoutLockerChosenCaption, CheckoutLockerName, CheckoutLockerRejection, CheckoutPriceOption, FinePrint, VisuallyHidden } from '../../theme.js';
 import { rowAction } from './checkout-keys.js';
+import { FurgonetkaMap } from './FurgonetkaMap.js';
 import { LockerPicker, pointSummary } from './LockerPicker.js';
 import { useHistoryEntry } from './use-history-entry.js';
 import type { CheckLocker } from './use-locker-check.js';
@@ -29,6 +30,7 @@ import {
   chosenShippingRate,
   closedLockerPicker,
   lockerEntry,
+  furgonetkaRateKey,
   lockerRejection,
   pickedPickupPoint,
   reduceLockerPicker,
@@ -39,7 +41,7 @@ import {
   type PickedPickupPoint,
 } from './index.web.js';
 
-export const DeliveryStep = ({ rates, productsTotalCents, productsPayableCents, state, dispatch, checkLocker, currency, language, geowidget, disabled, layout = 'list' }: {
+export const DeliveryStep = ({ rates, productsTotalCents, productsPayableCents, state, dispatch, checkLocker, currency, language, geowidget, furgonetkaMap, disabled, layout = 'list' }: {
   rates: PublicShippingRate[];
   productsTotalCents: number;
   productsPayableCents: number;
@@ -49,6 +51,7 @@ export const DeliveryStep = ({ rates, productsTotalCents, productsPayableCents, 
   currency: string;
   language: 'pl' | 'en';
   geowidget: GeowidgetAccess;
+  furgonetkaMap?: { apiKey: string } | undefined;
   disabled: boolean;
   layout?: 'list' | 'cards';
 }) => {
@@ -62,11 +65,12 @@ export const DeliveryStep = ({ rates, productsTotalCents, productsPayableCents, 
   });
   const lockerId = useId();
   const phoneId = useId();
+  const pointId = useId();
   const [phoneTouched, setPhoneTouched] = useState(false);
   const phoneInvalid = state.lockerPhoneValidationFailed || (phoneTouched && normalizeLockerPhone(state.lockerPhone) === null);
   const selected = chosenShippingRate(state, rates);
   const usesLocker = selected?.pickupPoint === 'inpost_locker';
-  const canSwitchToCourier = usesLocker && rates.some((rate) => rate.carrier !== 'inpost' && rate.pickupPoint === 'none');
+  const canSwitchToCourier = usesLocker && rates.some((rate) => !rateNeedsPolishMobile(rate) && rate.pickupPoint === 'none');
   const [codeBlurred, setCodeBlurred] = useState(false);
   const codeInvalid = codeBlurred && state.pickupPointCode.trim() !== '' && !pickupPointCodeValid(state.pickupPointCode);
   const check = typedLockerCheck(state);
@@ -190,8 +194,8 @@ export const DeliveryStep = ({ rates, productsTotalCents, productsPayableCents, 
         }}
         onBlur={() => setPhoneTouched(true)}
       />
-      <FormHelperText id={`${phoneId}-hint`} error={false} sx={{ mx: 0 }}>{usesLocker ? t.shipping.lockerPhoneHint : t.shipping.courierPhoneHint}</FormHelperText>
-      {phoneInvalid ? <FormHelperText id={`${phoneId}-error`} role="alert" sx={{ mx: 0 }}>{canSwitchToCourier ? t.shipping.lockerPhoneInvalid : t.shipping.inpostPhoneInvalid}</FormHelperText> : null}
+      <FormHelperText id={`${phoneId}-hint`} error={false} sx={{ mx: 0 }}>{selected.carrier === 'furgonetka' ? t.furgonetka.phoneHint : usesLocker ? t.shipping.lockerPhoneHint : t.shipping.courierPhoneHint}</FormHelperText>
+      {phoneInvalid ? <FormHelperText id={`${phoneId}-error`} role="alert" sx={{ mx: 0 }}>{selected.carrier === 'furgonetka' ? t.furgonetka.phoneHint : canSwitchToCourier ? t.shipping.lockerPhoneInvalid : t.shipping.inpostPhoneInvalid}</FormHelperText> : null}
     </FormControl>
   ) : null;
   const lockerChoice = picked === null ? (
@@ -246,6 +250,22 @@ export const DeliveryStep = ({ rates, productsTotalCents, productsPayableCents, 
       {phoneField}
     </Box>
   ) : null;
+  const pointRate = selected?.pickupPoint === 'furgonetka_point' ? selected.furgonetka : undefined;
+  const rateKey = selected === null ? '' : furgonetkaRateKey(selected);
+  const setPoint = (point: { code: string; pointId?: string | undefined }) => dispatch({ type: 'furgonetkaPointChanged', rateKey, ...point });
+  const furgonetkaPicker = pointRate?.pointType === undefined ? null : (
+    <Stack useFlexGap spacing="0.5rem" {...rowAction('pick')}>
+      {furgonetkaMap === undefined ? null : <FurgonetkaMap key={JSON.stringify([rateKey, furgonetkaMap.apiKey])}
+        apiKey={furgonetkaMap.apiKey} carrier={pointRate.carrierCode} pointType={pointRate.pointType} disabled={disabled} onPoint={setPoint} />}
+      <FormControl fullWidth>
+        <FormLabel htmlFor={pointId}>{t.furgonetka.pointCode}</FormLabel>
+        <OutlinedInput id={pointId} value={state.furgonetkaPoint?.rateKey === rateKey ? state.furgonetkaPoint.code : ''}
+          disabled={disabled} required inputProps={{ maxLength: 100, autoCapitalize: 'off', autoCorrect: 'off', spellCheck: false, 'data-testid': 'checkout-furgonetka-point' }}
+          onChange={(event) => setPoint({ code: event.target.value })} />
+      </FormControl>
+      {phoneField}
+    </Stack>
+  );
   const lockerDialog = geowidget.status === 'map' ? (
     <LockerPicker
       open={picker.picker.status === 'open'}
@@ -324,7 +344,7 @@ export const DeliveryStep = ({ rates, productsTotalCents, productsPayableCents, 
                     />
                   </CheckoutPriceOption>
                 )}
-                {rate.id === selected?.id ? (lockerPicker ?? phoneField) : null}
+                {rate.id === selected?.id ? (lockerPicker ?? furgonetkaPicker ?? phoneField) : null}
               </Fragment>
             ))}
           </RadioGroup>

@@ -48,10 +48,16 @@ at all.
   deletion. The existing tenant/product foreign key cascades deletion to the
   draft's price history in the same transaction, as detailed in
   [Product drafts](products.md); stored-object cleanup follows commit.
-- Privacy and identity: `MemberErasurePort.pseudonymize` erases all member
-  identifiers as one unit; `MemberErasureRequestRepository.create` and
+- Privacy and identity: `MemberErasurePort.pseudonymize` commits member
+  pseudonymization, buyer conversation scrubbing and attachment-row deletion
+  as one unit. Private attachment object deletion is attempted after commit.
+  `MemberErasureRequestRepository.create` and
   `MemberErasureRequestRepository.resolve` keep request projections and events
   together.
+- Buyer notes: `BuyerConversationRepository.addNote` validates the owner
+  revision, locks or opens the conversation, inserts the note and updates
+  `lastEntryAt` in one transaction. A shared tenant advisory lock serializes
+  it with exclusive member erasure.
 - Enrollment and tenant creation: `PurchaseRepository.createMemberGrant`,
   `EnrollmentTransactionPort.run`, and
   `TenantRepository.createTenantWithOwnerGrant` prevent partial grants,
@@ -130,7 +136,15 @@ at all.
 - Coupons: `CouponManagementRepository.create`,
   `CouponManagementRepository.archive`, and
   `CouponRedemptionRepository.createOrderAndClaim` keep coupon projections,
-  events, orders, and redemption limits consistent.
+  events, orders, and redemption limits consistent. An approved coupon
+  proposal runs inside the change proposal transaction
+  (`adapters/db/change-proposal-transaction.ts`), which also records the
+  decision: a creation writes its coupon and creation event through
+  `CouponProposalRepository.insert`, and an archive writes the status change
+  and its archived event through the archive of the same port, which is the
+  staff `CouponManagementRepository.archive` bound to that transaction, whose
+  own transaction becomes a savepoint of it. Either way the coupon write, its
+  coupon event and the proposal decision commit together.
 - Moderation: `PostReportRepository.open`, `PostReportRepository.resolve`,
   `PostReportRepository.resolveAllForPost`, and `MemberRepository.setBanned`
   keep moderation projections and events consistent.

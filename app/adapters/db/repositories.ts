@@ -9,6 +9,7 @@ import { erasedPersonalizationLines, erasedPurchasePersonalizations, linesHavePe
 import { DEFAULT_PARCEL_TEMPLATE, lessonEditionSchema, orderProviderIdentifiers, storedProductCompliance, type StoredProductCompliance } from '#core/domain/index.js';
 import { eraseMarketingDeliveryPayloads } from './marketing-delivery-erasure.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
+import { eraseBuyerConversations } from './buyer-conversation-erasure.js';
 import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
 
 import migrationJournal from '../../drizzle/meta/_journal.json' with { type: 'json' };
@@ -111,6 +112,7 @@ import type {
   CourseModuleRepository,
   CourseRepository,
   CourseArchiveRepository,
+  CourseRenameRepository,
   CheckoutConsentCaptureRepository,
   DevEmailReader,
   DevMagicLinkReader,
@@ -523,7 +525,7 @@ export const createProductRepository = (
   },
 });
 
-export const createCourseRepository = (db: Db): CourseRepository & CourseArchiveRepository => ({
+export const createCourseRepository = (db: Db): CourseRepository & CourseArchiveRepository & CourseRenameRepository => ({
   list: async (tenantId) =>
     (await db.select().from(courses).where(eq(courses.tenantId, tenantId)).orderBy(asc(courses.createdAt))).map(
       parseCourse,
@@ -572,6 +574,17 @@ export const createCourseRepository = (db: Db): CourseRepository & CourseArchive
       await insertEntityVersion(tx, tenantId, version);
       return apply(tx);
     });
+  },
+  rename: async (tenantId, courseId, name, version) => db.transaction(async (tx) => {
+    await insertEntityVersion(tx, tenantId, version);
+    const [saved] = await tx.update(courses).set({ name })
+      .where(and(eq(courses.tenantId, tenantId), eq(courses.id, courseId))).returning();
+    return saved ? parseCourse(saved) : null;
+  }),
+  findStoredRenameState: async (tenantId, courseId) => {
+    const [row] = await db.select({ name: courses.name, publiclyVisible: courses.publiclyVisible, archivedAt: courses.archivedAt }).from(courses)
+      .where(and(eq(courses.tenantId, tenantId), eq(courses.id, courseId))).limit(1);
+    return row ? { name: row.name, publiclyVisible: row.publiclyVisible, archived: row.archivedAt !== null } : null;
   },
   setArchived: async (tenantId, courseId, archivedAt, version) => db.transaction(async (tx) => {
     const [existing] = await tx.select().from(courses)
@@ -3008,6 +3021,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
       const sendOwner = { memberId: input.memberId, contactIds, at: input.deletedAt };
       await markOwnerSendsRedacted(tx, tenantId, sendOwner);
       await cancelOwnedQueuedSends(tx, tenantId, sendOwner);
+      const buyerAttachmentKeys = await eraseBuyerConversations(tx, tenantId, { memberId: input.memberId, contactIds, erasedAt: input.deletedAt });
 
       await tx.insert(erasedMemberImports).values({
         memberId: member.id,
@@ -3217,6 +3231,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
           deletedTeamInvitations: deletedInvitations.length,
           erasureRequestId: openErasureRequest?.id ?? null,
           avatarUrl: member.avatarUrl,
+          ...(buyerAttachmentKeys.length === 0 ? {} : { buyerAttachmentKeys }),
         };
       }
 
@@ -3227,6 +3242,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         deletedTeamInvitations: deletedInvitations.length,
         erasureRequestId: openErasureRequest?.id ?? null,
         avatarUrl: member.avatarUrl,
+          ...(buyerAttachmentKeys.length === 0 ? {} : { buyerAttachmentKeys }),
       };
     }),
 });
@@ -3546,7 +3562,7 @@ export const createOrderRepository = (
   const selectListRows = () => db
     .select({
       order: orders,
-      labelShipment: { shipxShipmentId: orderShipments.providerShipmentId, status: orderShipments.status, trackingNumber: orderShipments.trackingNumber },
+      labelShipment: { provider: orderShipments.provider, providerShipmentId: orderShipments.providerShipmentId, boughtAt: orderShipments.boughtAt, status: orderShipments.status, trackingNumber: orderShipments.trackingNumber },
       memberEmail: members.email,
       memberName: members.displayName,
       productTitle: products.title,
@@ -3661,7 +3677,7 @@ export const createOrderRepository = (
       const rows = await db
         .select({
           order: orders,
-          labelShipment: { shipxShipmentId: orderShipments.providerShipmentId, status: orderShipments.status, trackingNumber: orderShipments.trackingNumber },
+          labelShipment: { provider: orderShipments.provider, providerShipmentId: orderShipments.providerShipmentId, boughtAt: orderShipments.boughtAt, status: orderShipments.status, trackingNumber: orderShipments.trackingNumber },
           memberEmail: members.email,
           memberName: members.displayName,
           productTitle: products.title,
@@ -3732,7 +3748,7 @@ export const createOrderRepository = (
       const rows = await db
         .select({
           order: orders,
-          labelShipment: { shipxShipmentId: orderShipments.providerShipmentId, status: orderShipments.status, trackingNumber: orderShipments.trackingNumber },
+          labelShipment: { provider: orderShipments.provider, providerShipmentId: orderShipments.providerShipmentId, boughtAt: orderShipments.boughtAt, status: orderShipments.status, trackingNumber: orderShipments.trackingNumber },
           memberEmail: members.email,
           memberName: members.displayName,
           productTitle: products.title,

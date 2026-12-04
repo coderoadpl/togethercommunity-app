@@ -383,6 +383,18 @@ module.exports = {
       to: { path: external, pathNot: adapterShipxTestExternal },
     },
     {
+      name: 'adapter-furgonetka-external-allowlist',
+      severity: 'error',
+      from: { path: '^adapters/furgonetka', pathNot: '\\.test\\.tsx?$' },
+      to: { path: external, pathNot: adapterShipxExternal },
+    },
+    {
+      name: 'adapter-furgonetka-test-external-allowlist',
+      severity: 'error',
+      from: { path: '^adapters/furgonetka/.*\\.test\\.tsx?$' },
+      to: { path: external, pathNot: adapterShipxTestExternal },
+    },
+    {
       name: 'adapter-marketing-external-allowlist',
       severity: 'error',
       from: { path: '^adapters/marketing', pathNot: '\\.test\\.tsx?$' },

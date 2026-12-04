@@ -64,6 +64,7 @@ import {
   orderIssueEvents,
   orderRefundJobs,
   orders,
+  orderShipmentEvents,
   orderShipments,
   orderStaffRefunds,
   processedPaymentEvents,
@@ -241,6 +242,7 @@ beforeEach(async () => {
   await database.db.delete(productStock);
   await database.db.delete(orderChanges);
   await database.db.delete(orderIssueEvents);
+  await database.db.delete(orderShipmentEvents);
   await database.db.delete(orderShipments);
   await database.db.delete(processedPaymentEvents);
   await database.db.delete(orders);
@@ -383,6 +385,60 @@ describe('external refund fulfilment against a real database', () => {
     expect(await shipments.findByOrder('tenant-a', refund.orderId)).toBeNull();
     expect(await fulfilmentOf(refund.orderId)).toBeNull();
     expect(await stockOnHand()).toBe(5);
+  });
+
+  const furgonetkaPlaceholder = {
+    id: 'furgonetka-claim', tenantId: 'tenant-a', orderId: refund.orderId, provider: 'furgonetka',
+    environment: 'sandbox', organizationId: '42', status: 'creating', createdAt: minutes(-2), updatedAt: minutes(-2),
+  } as const satisfies typeof orderShipments.$inferInsert;
+
+  it.each([
+    ['released', null, null],
+    ['expired', 'operation-1', minutes(-2)],
+    ['at expiration', 'operation-1', '2026-11-22T09:58:30.000Z'],
+  ] as const)('discards a %s unattempted Furgonetka claim and retains history in both workspaces', async (_label, operationToken, operationStartedAt) => {
+    await insertOrder('order-b', { tenantId: 'tenant-b', memberId: 'member-b', shipping, fulfilmentStatus: 'to_pack' });
+    const otherClaim = { ...furgonetkaPlaceholder, id: 'other-claim', orderId: 'order-b', tenantId: 'tenant-b' };
+    await database.db.insert(orderShipments).values([{ ...furgonetkaPlaceholder, operationToken, operationStartedAt }, otherClaim]);
+    await database.db.insert(orderShipmentEvents).values([
+      { tenantId: 'tenant-a', orderId: refund.orderId, provider: 'furgonetka', type: 'attempt_claimed', createdAt: minutes(-2) },
+      { tenantId: 'tenant-b', orderId: otherClaim.orderId, provider: 'furgonetka', type: 'attempt_claimed', createdAt: minutes(-2) },
+    ]);
+
+    expect(await apply()).toBe('applied');
+    expect(await apply()).toBe('already_applied');
+    expect(await fulfilmentOf(refund.orderId)).toBeNull();
+    expect(await stockOnHand()).toBe(5);
+    expect(await database.db.select().from(orderShipments)).toMatchObject([{
+      tenantId: otherClaim.tenantId, orderId: otherClaim.orderId, id: otherClaim.id, provider: otherClaim.provider,
+    }]);
+    expect(await database.db.select().from(orderShipmentEvents).orderBy(orderShipmentEvents.sequence)).toMatchObject([
+      { tenantId: 'tenant-a', orderId: refund.orderId, provider: 'furgonetka', type: 'attempt_claimed' },
+      { tenantId: 'tenant-b', orderId: otherClaim.orderId, provider: 'furgonetka', type: 'attempt_claimed' },
+      { tenantId: 'tenant-a', orderId: refund.orderId, provider: 'furgonetka', type: 'attempt_discarded', actorUserId: null,
+        details: { reason: 'external_full_refund', providerEventId: refund.providerEventId } },
+    ]);
+  });
+
+  it.each([
+    ['active lease', { operationToken: 'operation-1', operationStartedAt: '2026-11-22T09:58:30.001Z' }, 'shipment_in_progress'],
+    ['partial lease record', { operationToken: 'operation-1' }, 'shipment_exists'],
+    ['stage dispatch marker', { createAttemptedAt: minutes(-2) }, 'shipment_exists'],
+    ['stage intent', { furgonetkaStage: { reference: 'demo_01234567890123456', serviceId: 101, fingerprint: 'a'.repeat(64), format: 'digital' } }, 'shipment_exists'],
+    ['charge intent', { furgonetkaCharge: { uuid: '9cb78eaf-50c4-42f9-a1b3-8cb70a6f27f1', grossCents: 1199 } }, 'shipment_exists'],
+    ['consent intent', { furgonetkaConsent: { actorUserId: 'owner', token: 'terms', generation: 'grant', requestedAt: start, terms: [{ service: 'dpd', version: 1 }] } }, 'shipment_exists'],
+    ['known package', { providerShipmentId: '99' }, 'shipment_exists'],
+    ['ambiguous state', { status: 'unconfirmed' }, 'shipment_exists'],
+    ['bought label', { status: 'bought', boughtAt: minutes(-2) }, 'label_bought'],
+    ['label evidence', { labelFetchedAt: minutes(-2) }, 'shipment_exists'],
+  ] as const satisfies ReadonlyArray<readonly [string, Partial<typeof orderShipments.$inferInsert>, string]>)('keeps a Furgonetka claim with %s', async (_label, shipment, outcome) => {
+    const seeded = await database.db.insert(orderShipments).values({ ...furgonetkaPlaceholder, ...shipment }).returning();
+
+    expect(await apply()).toBe(outcome);
+    expect(await fulfilmentOf(refund.orderId)).toBe('to_pack');
+    expect(await stockOnHand()).toBe(3);
+    expect(await database.db.select().from(orderShipments)).toEqual(seeded);
+    expect(await database.db.select().from(orderShipmentEvents)).toEqual([]);
   });
 
   it.each([

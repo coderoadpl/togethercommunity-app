@@ -1122,7 +1122,7 @@ export const shopManagementKeys = pgTable(
     uniqueIndex('shop_management_keys_key_hash_uidx').on(table.keyHash),
     check(
       'shop_management_keys_scopes_check',
-      sql`jsonb_typeof(${table.scopes}) = 'array' AND ${table.scopes} <> '[]'::jsonb AND ${table.scopes} <@ '["shop:catalog:read", "shop:catalog:write", "shop:orders:read", "shop:fulfilment:write", "shop:settings:read", "shop:settings:write", "shop:integrations:read", "shop:integrations:write", "shop:courses:read"]'::jsonb`,
+      sql`jsonb_typeof(${table.scopes}) = 'array' AND ${table.scopes} <> '[]'::jsonb AND ${table.scopes} <@ '["shop:catalog:read", "shop:catalog:write", "shop:orders:read", "shop:fulfilment:write", "shop:settings:read", "shop:settings:write", "shop:integrations:read", "shop:integrations:write", "shop:courses:read", "shop:courses:write", "shop:coupons:read", "shop:coupons:write"]'::jsonb`,
     ),
     check('shop_management_keys_purchase_smoke_check', sql`(${table.purpose} IS NULL AND ${table.purposeExpiresAt} IS NULL) OR (${table.purpose} = 'purchase-smoke' AND ${table.purposeExpiresAt} IS NOT NULL AND ${table.tenantId} = 'tenant-acme' AND ${table.mode} = 'direct' AND ${table.scopes} = '["shop:catalog:read"]'::jsonb AND ${table.expiresAt} = '1970-01-01T00:00:00.000Z')`),
     check('shop_management_keys_mode_check', sql`${table.mode} IN ('direct', 'propose')`),
@@ -1132,7 +1132,15 @@ export const shopManagementKeys = pgTable(
     ),
     check(
       'shop_management_keys_propose_read_scopes_check',
-      sql`${table.mode} <> 'propose' OR ((NOT ${table.scopes} ? 'shop:catalog:write' OR ${table.scopes} ? 'shop:catalog:read') AND (NOT ${table.scopes} ? 'shop:settings:write' OR ${table.scopes} ? 'shop:settings:read'))`,
+      sql`${table.mode} <> 'propose' OR ((NOT ${table.scopes} ? 'shop:catalog:write' OR ${table.scopes} ? 'shop:catalog:read') AND (NOT ${table.scopes} ? 'shop:settings:write' OR ${table.scopes} ? 'shop:settings:read') AND (NOT ${table.scopes} ? 'shop:courses:write' OR ${table.scopes} ? 'shop:courses:read') AND (NOT ${table.scopes} ? 'shop:coupons:write' OR (${table.scopes} ? 'shop:coupons:read' AND ${table.scopes} ? 'shop:catalog:read')))`,
+    ),
+    check(
+      'shop_management_keys_direct_courses_write_check',
+      sql`${table.mode} <> 'direct' OR NOT (${table.scopes} ? 'shop:courses:write')`,
+    ),
+    check(
+      'shop_management_keys_direct_coupons_write_check',
+      sql`${table.mode} <> 'direct' OR NOT (${table.scopes} ? 'shop:coupons:write')`,
     ),
   ],
 );

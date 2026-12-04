@@ -5,7 +5,10 @@ import {
   PARCEL_TEMPLATES,
   PRODUCT_TYPES,
   changeProposalApplicable,
+  changeProposalChangesCourseReach,
+  courseUpdateSetsDescription,
   registeredChangeProposalOperation,
+  type ChangeProposalInput,
   type ChangeProposalTargetKind,
   type ChangeProposalTargetPrice,
 } from '#core/domain/index.js';
@@ -68,8 +71,14 @@ export const operationTitle = (t: Translations, operation: string): string => {
   return known === null ? t.unknownOperation : t.operation[known];
 };
 
-export const proposalTitle = (t: Translations, proposal: { operation: string; target: { kind: string } }): string =>
-  changeProposalApplicable(proposal) ? operationTitle(t, proposal.operation) : t.unknownOperation;
+export const itemOperationTitle = (t: Translations, proposal: { operation: string; input: ChangeProposalInput }): string => {
+  if (proposal.operation !== 'course.update') return operationTitle(t, proposal.operation);
+  if (courseUpdateSetsDescription(proposal.input)) return t.courseDescriptionUpdateTitle;
+  return changeProposalChangesCourseReach(proposal) ? t.courseReachUpdateTitle : operationTitle(t, proposal.operation);
+};
+
+export const proposalTitle = (t: Translations, proposal: { operation: string; input: ChangeProposalInput; target: { kind: string } }): string =>
+  changeProposalApplicable(proposal) ? itemOperationTitle(t, proposal) : t.unknownOperation;
 
 const VAT_PERCENT_FIELDS = new Set(['vatRate', 'invoiceVatRatePercent']);
 
@@ -124,6 +133,7 @@ const isKnownField = (fields: Translations['fields'], field: string): field is k
 
 export const fieldLabel = (t: Translations, field: string, targetKind?: ChangeProposalTargetKind): string => {
   if (field === 'active') return targetKind === 'price' ? t.fields.activePrice : t.fields.activeSalesLink;
+  if (field === 'name' && targetKind === 'course') return t.fields.courseName;
   return isKnownField(t.fields, field) ? t.fields[field] : field;
 };
 

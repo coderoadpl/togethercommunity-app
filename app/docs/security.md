@@ -385,8 +385,11 @@ sign-in, member and Studio documents never list that origin. Once the map
 script has been injected, leaving the form document by any in-app navigation
 becomes a full document navigation, as on the analytics success document, so the
 map code never runs in sign-in or signed-in views. See [Shop](shop.md#content-security-policy-for-the-parcel-locker-map).
-No other directive changes: `connect-src` and `img-src 'self' data: https:`
-keep their base values. Routes and rewrites are unchanged.
+For the InPost map no other directive changes: `connect-src` and
+`img-src 'self' data: https:` keep their base values. Routes and rewrites are
+unchanged. Enabling the Furgonetka provider does not add any CSP source or
+serve a buyer map key. Checkout still verifies typed Furgonetka pickup-point
+codes through the server. See [the separate map proposal](shop.md#furgonetka-points-map).
 Static headers cannot resolve tenant settings, test mode or cookie consent.
 Their script allowance does not load either library: the client still requires a
 configured ID, a live success return and the consent rule before loading.
@@ -695,14 +698,159 @@ scopes on every shop key.
   is no renewal.
 - **Scopes.** `shop:catalog:read|write`, `shop:orders:read`,
   `shop:fulfilment:write`, `shop:settings:read|write`,
-  `shop:integrations:read|write` and `shop:courses:read` map to a fixed
+  `shop:integrations:read|write`, `shop:courses:read|write` and
+  `shop:coupons:read|write` map to a fixed
   capability list. The request
   acts as the issuer's real account with the capabilities of its scopes
   intersected with the owner's, so `authorize()` stays default-deny and a key
   never exceeds its issuer.
+- **Course write scope.** `shop:courses:write` grants nothing live in any
+  mode. Key creation refuses it on a direct-mode key, the default mode
+  included, a database check (`shop_management_keys_direct_courses_write_check`)
+  refuses such a row, and the twelve course write routes
+  (`POST /api/m2m/shop/courses`, `POST /api/m2m/shop/courses/:id` and its
+  `update`, `archive` and `restore` routes, `POST /api/m2m/shop/lessons`,
+  `POST /api/m2m/shop/modules`, their `/:id` routes and
+  `POST /api/m2m/shop/lessons/:id/content`, `…/duration` and `…/preview`)
+  refuse a direct-mode key with
+  `403` before any handler runs; the server refuses to
+  start when a route that needs the scope lacks that refusal. On a
+  propose-mode key it grants only `proposal:submit:courses`, needs
+  `shop:courses:read` (creation and a database check), and its proposals are
+  authorized with `course:catalog:read` through the same family function as
+  every other proposal. A key proposes a new course by its name, created
+  private, not archived and without modules or lessons, and off the public
+  course list, or a new name for a course of the workspace; staff see a new
+  course in the panel at once, and a signed-in member of the workspace who has
+  its id can read its name. It also proposes who can see a course: making it
+  public, which, unless the course is archived, opens its page, outline and
+  preview lessons to anyone on the internet, or private, a sales address the page's offer link sends visitors
+  to, and archiving or restoring it; and a new lesson by its name, without
+  content, not a preview and in no module, and, in a group, a new module that
+  places lessons the group creates in a course the group creates
+  ([Lessons and modules](change-proposals.md#lessons-and-modules)), and a new
+  name for a lesson or a new title or prefix for a module, or the removal of
+  its prefix ([Lesson and module
+  renames](change-proposals.md#lesson-and-module-renames)), and the whole
+  content of a lesson from new text, link and embedded video blocks and kept
+  blocks of the current content
+  ([Lesson content](change-proposals.md#lesson-content)); keys
+  issued with the scope earlier can propose these too. The approving owner's session applies each, and the
+  approval of a course rename writes the name and no other column. The
+  receipt of a lesson or module rename carries the key's own input, the
+  status, a generic failure code and the note the owner writes when rejecting
+  it; its outcomes tell the key that the lesson or module id exists in the
+  workspace, whether a proposed value equals the stored one and, through the
+  size refusal, that the stored effect of the rename is over the size cap;
+  that effect records the earlier and the new values and, for a module, also
+  the title or prefix the rename keeps. A new HTML block holds only the
+  formatting elements of an allow-list and `href` on links, in the form the
+  HTML parser writes back, nested at most 32 deep; a link address and every
+  `href` start with a literal lowercase `https://`, are printable ASCII
+  without a backslash, a user name or a password, hold no `%` between
+  `https://` and the first `/`, `?` or `#`, and their path, query and
+  fragment, percent-decoded as written, are UTF-8 text the review would not
+  label; an embed is a YouTube, Vimeo or Bunny Stream address whose scheme,
+  read from the parsed address, is `http` or `https` in any letter case, on a
+  host of that provider and holding a video id in the form the provider
+  uses, and is stored as the
+  `https` embed address built from that id, a Vimeo privacy hash or a Bunny
+  Stream query included; every new block must be one the lesson page
+  accepts, and text the review would label is refused. The key
+  cannot read lesson content: the receipt of a content proposal carries its
+  own input with its kept positions, never the blocks they name, and its
+  refusals tell it that the lesson id exists and that a kept position is past
+  the block count its lesson list shows. The receipt does not state whether
+  the change can be applied; how long a submission takes is not made uniform.
+  Its approval writes only the content. Before it
+  writes, it compares the lesson's stored content and preview flag, read under
+  a lock of the lesson row, and the set of ids of the public, not archived
+  courses that contain the lesson, read after that lock, with the content,
+  the flag and the set the proposal stored when it was submitted; any
+  difference ends the proposal stale. A key that also holds
+  `shop:catalog:write` can learn from the refusal of a group that a product
+  access list names the lesson or module. When a rename follows a product item,
+  that list is the one recorded in the earlier item, the list it proposes or
+  the one it replaces or deletes, and can differ from the product's current
+  list when staff changed it since. When a product item follows a rename, that
+  list is the one the item would set, or the one it would replace or delete as
+  read when it is submitted, and nothing of the refused item is stored. The
+  key's `shop:catalog:read` scope returns the current list. A rename of a
+  course that is publicly visible and not archived changes its public page:
+  the effect records both facts as they were at submission, the review states
+  the public page only then, and an approval ends `stale` when the stored
+  name or either fact at approval differs from the one recorded. A proposal
+  of who can see a course records every fact about the course its review
+  states, the modules and preview lessons that would open with the page
+  included, and its approval compares them after locking the course row and
+  its module rows, so the owner approves exactly those facts or nothing; the
+  titles the review shows are read when the owner views it. A proposed sales
+  address must be an `https` address without a user name or password, and a
+  stored address the rule refuses cannot become active through such a
+  proposal: a visibility change must propose a new one in the same item, and
+  a restore needs an approved address change first
+  ([Course reach](change-proposals.md#course-reach)). The key's receipt and
+  errors carry none of those facts, no product id, title or count, and no
+  module or lesson it did not send; three refusals still let it infer a fact:
+  a change of nothing whether a proposed address equals the stored one or
+  whether one is stored, an archive that at least one product names the
+  course, and an opening that the stored address fails the rule. A course id of another workspace answers
+  the same `404` as an id that does not exist and is never touched. A key
+  also proposes a course's description, as plain text of at most 5,000
+  characters, or its removal, on the course update route and on its own;
+  keys issued with the scope earlier can propose this too. The text keeps
+  its line feeds, and a tab, a carriage return and every character the review
+  would show as a label are refused. The key cannot read course descriptions.
+  The submission receipt carries the key's own input and does not state whether
+  the description would change. The owner's review shows the current and the proposed
+  text as plain text, never as markup, and its approval writes only the
+  description, after it compares the description, the public flag and the
+  archive state of the course, read under a lock of the course row, with the
+  ones recorded at submission; any difference ends the proposal stale
+  ([Course description](change-proposals.md#course-description)).
+- **Coupon scopes.** `shop:coupons:read` grants `coupon:catalog:read` in
+  both modes. The two coupon reads under `/api/m2m/shop/coupons` need it and
+  answer only a shop management key: a request that reaches the key check
+  with a missing, invalid or legacy key, a session or mixed credentials gets
+  `401`, and one that reaches the scope check without the scope gets `403`
+  ([order of the checks](shop-management-keys.md#authenticating-a-request)).
+  They
+  answer every coupon of the workspace, archived ones included, with its code,
+  discount, products, subscription rule, window, limits, status and creation
+  time, and never a partner label, a payment provider id, a redemption, a
+  count or anything about members or buyers. Anyone who learns an active code
+  can enter it at checkout, so such a key can hand out discounts.
+  `shop:coupons:write` grants nothing live in any mode: key creation refuses
+  it on a direct-mode key, the default mode included, a database check
+  (`shop_management_keys_direct_coupons_write_check`) refuses such a row, the
+  coupon create and archive routes answer `403` to a direct-mode key at their
+  scope and mode checks, and the server
+  refuses to start when a route that needs the scope
+  lacks that refusal. On a propose-mode key it grants only
+  `proposal:submit:coupons` and needs `shop:coupons:read` and
+  `shop:catalog:read` (creation and a database check); its proposals are
+  authorized with `coupon:catalog:read` through the same family function as
+  every other proposal. A key proposes a new coupon for every product or for
+  products named by id, or the archive of an active coupon by its id, never
+  in a group; the approving owner's session writes it, and no payment
+  provider is called until a checkout that uses the code goes through the
+  provider; an approved archive changes only the coupon's status and writes
+  one archived event. Its coupon refusals tell the key whether a
+  code is used by a coupon of the workspace, archived ones included,
+  whether a product id exists, and whether a coupon id exists in the
+  workspace and is active, which its two read scopes already answer (a coupon
+  of another workspace answers as a missing one), and
+  that it already holds 50 pending coupon proposals, which its own receipts
+  show; the refusal of a group tells it nothing about the group. The count limits it
+  shares with every proposal kind answer as for every operation: the
+  workspace limit tells it that the workspace queue is full, nothing about
+  another key's proposals ([Coupons](change-proposals.md#coupons),
+  [Coupon archive](change-proposals.md#coupon-archive)).
 - **Course structure scope.** `shop:courses:read` grants `course:catalog:read`
-  in both modes, and only the five course structure routes under
-  `/api/m2m/shop` need it. Their use-cases refuse every caller that is not a
+  in both modes. The five course structure routes under `/api/m2m/shop` need
+  it, and so do the twelve course proposal routes, where it is the read
+  capability of the courses family checked beside `proposal:submit:courses`.
+  The use-cases of the five read routes refuse every caller that is not a
   shop management key, an owner, admin or member session and a view as a
   member included, although the owner role lists the capability so that the
   key's intersection with its issuing owner keeps it. A key never holds
@@ -893,12 +1041,19 @@ scopes on every shop key.
   database check on `shop_management_keys` refuse the pair.
   `shop:fulfilment:write` cannot be granted to it. A catalogue or settings
   write scope requires its read scope (`shop:catalog:write` needs
-  `shop:catalog:read`, `shop:settings:write` needs `shop:settings:read`): the
+  `shop:catalog:read`, `shop:settings:write` needs `shop:settings:read`,
+  `shop:courses:write` needs `shop:courses:read`, `shop:coupons:write` needs
+  `shop:coupons:read` and `shop:catalog:read`): the
   creation schema, a database check on `shop_management_keys` and the
   submission use-case, which also authorizes the family's read capability
-  (`product:read`, `tenant:settings:read`, and `integration:settings:read` for
+  (`product:read`, `tenant:settings:read`, `course:catalog:read`,
+  `coupon:catalog:read`, and
+  `integration:settings:read` for
   integration data, which `shop:integrations:write` carries itself) through one
-  function for single and grouped proposals, each enforce it. Whether a dry run
+  function for single and grouped proposals, each enforce it; for a coupon
+  proposal the use-case checks `coupon:catalog:read`, and the
+  `shop:catalog:read` beside it rests on the creation schema and the database
+  check. Whether a dry run
   accepts or refuses a proposal depends on live state (a negative stock
   adjustment, the effect size), so a write-only key could otherwise probe
   values it cannot read; with the rule, a propose-mode key learns nothing from
@@ -916,9 +1071,10 @@ scopes on every shop key.
   [What a product grants](#shop-management-keys), below. Every shop write route declares a propose-mode class in
   `apps/server/src/shop-machine-auth.ts` and the server refuses to start
   without one: the eleven catalogue write routes, the three sales-link write
-  routes, the settings update, the three product file write routes and the
-  InPost sender route store a [change proposal](change-proposals.md) instead
-  of running their handler,
+  routes, the settings update, the three product file write routes, the
+  InPost sender route, the twelve course write routes and the coupon create
+  and archive routes store a
+  [change proposal](change-proposals.md) instead of running their handler,
   the four product cover and branding image routes and the four download file
   staging routes (class `direct`) run their handler: the image routes upload
   into the key's private quarantine, the upload, completion and copy routes
@@ -984,8 +1140,10 @@ scopes on every shop key.
   200 per key and 1,000 per workspace and creation at 500 per key a day,
   checked read-only before the dry run and again atomically at insert. A dry
   run never takes a second database connection (the storage credentials of a
-  draft deletion are read through the transaction) and locks its target with
-  `FOR NO KEY UPDATE` so it cannot deadlock with a live stock write. Every
+  draft deletion are read through the transaction) and locks a product target
+  with `FOR NO KEY UPDATE` so it cannot deadlock with a live stock write; a
+  course target is locked `FOR UPDATE`, as the live course writers lock it, and
+  a draft deletion and the file operations take stronger product locks. Every
   lock wait of a dry run or an approval transaction, the workspace lock, the
   proposal row, the target rows, the rows the live use-case locks and the
   sales-link workspace lock, is bounded by a transaction-local 5-second
@@ -1121,17 +1279,23 @@ scopes on every shop key.
   Submitting an item replays the group's earlier items and the new item in
   one transaction that always rolls back and keeps only the new item's
   effect, so it leaves nothing behind; an earlier item that no longer applies,
-  or that this release cannot apply, answers `409` and stores nothing. Created ids appear in stored effects only
-  in their reference form, which names the creating item, so swapping
-  references between items changes the effect. The owner's approval names
+  or that this release cannot apply, answers `409` and stores nothing. At the
+  id positions of an operation's stored snapshots whose kind matches, a
+  created id appears in the stored effect only in its reference form, which
+  names the creating item, so swapping references between items changes the
+  effect; a string anywhere else, such as a title equal to a created id, is
+  stored and compared as written. A proposal outside a group is refused with
+  `400` when any string of its validated input starts with `$proposal:`. The owner's approval names
   the ordered item ids they were shown; any other list answers `409`, so an
   item added after the owner looked is never applied, and the owner CLI
   approves only with the digest of the item ids that `proposals group show`
   printed, sending nothing when the group changed since. One transaction locks
   the group and its items, applies each item with every check of a single
   approval and commits only when every item matches; otherwise all live work
-  is rolled back and every item is recorded `stale` or `failed`. Targets are
-  locked in item order; two groups locking the same rows in opposite orders
+  is rolled back and every item is recorded `stale` or `failed`. The live
+  courses the items name, renamed ones included, are locked first in course-id
+  order, then the modules and then the lessons that rename or content items
+  name, each in id order; the other targets are then locked in item order; two groups locking the same rows in opposite orders
   end on the bounded lock wait or the database's deadlock detection and are
   answered busy with nothing applied. A grouped item cannot be decided on its
   own. A group holds at most 50 items and a key at most 20 open groups; with
@@ -1160,11 +1324,34 @@ scopes on every shop key.
   four ranges of releases: one that predates 0159 has no shop keys and reads
   none; one from 0159 on that predates `6befddc8` reads key scopes with a
   closed list and fails on the key; `6befddc8` and the later releases that
-  predate this one read a scope they do not know and do not know
-  `shop:courses:read`, so it grants nothing there; this release grants
-  `course:catalog:read` for it
+  predate `a4a2e295` read a scope they do not
+  know and do not know `shop:courses:read`, so it grants nothing there;
+  `a4a2e295` and the later releases grant `course:catalog:read` for it.
+  `a4a2e295` keeps
+  `shop:courses:write` as stored and grants nothing for it, and it ends a
+  `course.create` or `course.update` proposal `stale` before any target lock
   ([Release order](shop-management-keys.md#course-structure-routes),
-  [Rollback](shop-management-keys.md#rollback)).
+  [Rollback](shop-management-keys.md#rollback)). `4c7512f0`, the release
+  before the proposals of who can see a course, refuses their inputs of
+  `course.update` by its strict schema and does not know `course.archive` and
+  `course.restore`, so it applies none of them
+  ([Rolling back](change-proposals.md#rolling-back)). Build `bdb6f525`, which
+  predates the lesson and module proposals, does not know `lesson.create`
+  and `module.create`; its approval, as read from its code,
+  applies no item of a group that holds one. Such rows keep their stored
+  status there, and a pending single proposal or an open group holding one
+  can still be rejected by the owner or withdrawn by its key. `1bcd3dfd`, the
+  release before the coupon proposals, keeps both coupon scopes as stored and
+  grants nothing for them, refuses them at key creation, does not know
+  `coupon.create` and finds such a proposal not applicable; its single
+  decision returns the supplied rejection or withdrawal, its approval outcome
+  step returns stale and stores no coupon, and its revocation passes a
+  recording repository one withdrawal request for a key holding the coupon
+  scopes, each shown on literal copies of that code ([Rolling back](change-proposals.md#rolling-back)).
+  `cae873d9`, the release before the coupon archive proposals, knows
+  `coupon.create` but not `coupon.archive` and finds such a proposal not
+  applicable; its approval outcome step returns stale and leaves the coupon
+  active, shown on literal copies of that code.
   Migration 0164 widens the operation check to a shape check and is not
   undone by a code rollback: a release with 0163 and only the ten catalogue
   operations answers `500` on every proposal read that meets a sales-link or
@@ -1348,10 +1535,15 @@ rate limiter. Public `TENANT_CREATION` policy is unchanged.
 
 The provisioning body rejects unknown fields, including storage and Stripe
 credentials. The owner configures those integrations in the panel or with the
-existing owner CLI commands after creation. Operator CLI commands read the secret
-only from `OPERATOR_SECRET`, never a flag, and redact transport exceptions.
-Requests carrying the operator secret refuse redirects, preventing the header
-from being forwarded to another origin.
+existing owner CLI commands after creation. Operator tenant commands read the
+secret only from `OPERATOR_SECRET`, never a flag, and redact transport
+exceptions. Before reading it they, and the fingerprint command below, refuse,
+with exit 2, an API URL that is not `https` (plain `http` only on a local host),
+or that carries credentials, a query or a fragment, whether it comes from
+`--api-url`, `TOGETHER_CLI_API_URL` or the stored origin; `secrets:verify`
+applies the same rule to `--base-url`. A path prefix of the URL is kept.
+Requests carrying the operator secret or the fingerprint read secret refuse
+redirects, preventing the header from being forwarded to another origin.
 See [operator tenant provisioning](tenant-provisioning.md) for the procedure,
 readiness evidence limits and recovery behavior.
 
@@ -1370,6 +1562,166 @@ six hours. Like neighboring operator routes, this route has no separate rate
 limiter. The instance-level privilege of this maintenance operation is why it
 reuses `OPERATOR_SECRET` rather than introducing a second operator credential.
 See [the operator backfill procedure](member-erasure.md#operator-erased-address-backfill).
+
+## Secret fingerprints
+
+A secret manager is write-only, so the owner checks a deployment's secrets by
+fingerprint: the deployment never returns a value, and the owner compares
+fingerprints computed on both sides.
+
+The fingerprinted variables are the secrets the server environment schema reads:
+`BETTER_AUTH_SECRET`, `SECRETS_MASTER_KEY`, `EMAIL_DISPATCH_SECRET`,
+`MARKETING_TICK_SECRET`, `CRON_SECRET`, `OPERATOR_SECRET`, `PROD_OPERATOR_SECRET`,
+`STAGING_OPERATOR_SECRET`, `SECRET_FINGERPRINT_READ_SECRET`, `DATABASE_URL`,
+`DATABASE_URL_UNPOOLED`,
+`REALTIME_DATABASE_URL`, `DOMAIN_PROVISIONER_TOKEN`, `SMTP_PASSWORD`,
+`GOOGLE_CLIENT_SECRET`, `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD` and
+`SMOKE_PURCHASE_STRIPE_TEST_KEY`, followed by `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which the AWS SDK
+reads for platform SES mail straight from the process environment, outside the
+schema. A test classifies every schema variable as fingerprinted or not, so a
+new variable fails it until someone decides; a second list pins the
+out-of-schema names. Other secrets that libraries read outside
+`apps/server/src/env.ts`, such as OTLP exporter headers
+(`OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS`) or an
+`AWS_SESSION_TOKEN`, are not fingerprinted, so this check does not cover them.
+
+```text
+fingerprint(name, value) = first 16 lowercase hex characters of
+  HMAC-SHA256(key = UTF-8 bytes of value, message = "together-secret-fingerprint-v1:" + name)
+```
+
+The key is the value exactly as the process parsed it (for the AWS pair, as the
+process received it), without trimming or decoding, so a stray space or line
+break changes the fingerprint. The name in the message keeps one value stored
+under two names from producing equal fingerprints. A variable that is absent,
+empty or equal to its schema default reports `set: false` and a null
+fingerprint, so a deployment that never set `DATABASE_URL` shows it as not set
+instead of fingerprinting the localhost default the schema falls back to.
+
+`GET /api/internal/secret-fingerprints` returns
+`{ secrets: [{ name, set, fingerprint }] }`. The fingerprints are computed once
+at composition, so the route never sees a value, and nothing about a value, its
+prefix or its length is returned or logged. Like the operator routes it has no
+separate rate limiter.
+
+### The read credential
+
+The route accepts exactly one credential: `SECRET_FINGERPRINT_READ_SECRET`, a
+dedicated read-only secret of at least 16 characters, sent in the
+`x-secret-fingerprint-read-secret` header and compared in constant time through
+`secretEquals`. An early route guard checks it before the impersonation
+middleware, and the handler checks it again. Every rejection returns the same
+401 body as the operator routes (`Invalid operator secret`).
+
+- **The route is off until the variable is set.** A deployment without
+  `SECRET_FINGERPRINT_READ_SECRET` answers every request with that 401, whatever
+  the request carries.
+- **No other secret opens it.** The operator secret is refused in
+  `x-scheduler-operator-secret` and in the new header alike, and so are
+  `CRON_SECRET`, `EMAIL_DISPATCH_SECRET` and the operator fallbacks. A
+  deployment whose read secret equals any other fingerprinted secret, or the
+  operator secret the server selected (including the public dispatch default it
+  falls back to), keeps the route off.
+- **It grants nothing else.** The route table classifies the route under its
+  own principal, `secret-fingerprint-reader`, with its own capability,
+  `secret:fingerprint:read`; no other principal holds that capability and the
+  credential is accepted on no other route.
+
+**The credential lives only in the owner's 1Password item and on the
+deployment, never in CI.** It is not a GitHub Actions secret, and a
+config-regression test (`config-regression/prod-smoke-workflow.test.ts`) fails
+when any file under `.github/workflows` mentions `SECRET_FINGERPRINT_READ_SECRET`
+or its header. The operator secret stays in GitHub Actions for the smoke
+workflows and gives no access to fingerprints. Whoever holds the read secret,
+which is the owner and any copy of it, can read the fingerprint list of the
+deployment that sets it. The variable is itself fingerprinted, so the owner can
+check that the deployment holds the value stored in 1Password.
+
+A fingerprint does not reveal the value, but anyone holding it can test guesses
+offline, without the server seeing an attempt. A long random secret stays out of
+reach; a low-entropy value such as a short password does not. Fingerprints
+therefore belong where the read secret is kept, never in tickets or public logs.
+
+To rotate the read secret, generate a new random value of at least 16
+characters, store it in the 1Password item's `SECRET_FINGERPRINT_READ_SECRET`
+field, set the same value on the deployment and redeploy; the old value stops
+working with that deployment. To switch the route off, remove the variable and
+redeploy. Never reuse another secret's value: the route would stay off.
+
+### Reading and verifying fingerprints
+
+The CLI prints the server's list, one `NAME=fingerprint` line per variable
+(`not-set` when absent), or the usual envelope with `--json`. The command sits
+in the `operator` group but reads its credential only from
+`SECRET_FINGERPRINT_READ_SECRET`, never from `OPERATOR_SECRET` or a flag, and
+replaces the sent value in a server error before printing it. It does not send
+the saved session bearer or workspace header. The API URL must match
+`SECRET_FINGERPRINT_BASE_URL`, loaded with the read credential from the same
+trusted 1Password item:
+
+```bash
+pnpm --silent run cli --api-url https://platform.example operator secrets fingerprints
+```
+
+The owner verifies a deployment against 1Password with
+[`scripts/secrets-verify.ts`](../scripts/secrets-verify.ts). There is one env
+example per environment, and each references only its own 1Password item:
+
+- [`scripts/secrets-verify.production.env.example`](../scripts/secrets-verify.production.env.example)
+  reads the item `togethercommunity-app prod secrets`, including its
+  `SECRET_FINGERPRINT_READ_SECRET` and `SECRET_FINGERPRINT_BASE_URL` fields, and carries `PROD_OPERATOR_SECRET`,
+  with no staging operator field.
+- [`scripts/secrets-verify.staging.env.example`](../scripts/secrets-verify.staging.env.example)
+  reads the item `togethercommunity-app preview secrets`, for staging and
+  preview, including its own `SECRET_FINGERPRINT_READ_SECRET` and
+  `SECRET_FINGERPRINT_BASE_URL` fields, and carries
+  no production operator field. Its field names are assumed to mirror the
+  production item; a field named differently in the preview item needs a
+  one-line edit of the owner's local copy.
+
+In each 1Password item, set `SECRET_FINGERPRINT_BASE_URL` to the canonical
+HTTPS base URL of that deployment, including its path prefix if any. Keep the
+read credentials and their base URLs distinct. Copy the env example for the
+target environment and replace `<vault>`. Both tools compare the selected URL
+with that trusted value before sending any request; a mismatch exits with code 2.
+
+For production, start from a clean checkout of the exact approved release.
+Independently verify that `git rev-parse HEAD` matches the approved release SHA
+and that `git status --porcelain` is empty. Run `pnpm install --frozen-lockfile`
+from `app/` before injecting any credentials. Never run this procedure from a
+pull request, agent checkout, or other unapproved code. From that trusted
+checkout, use `op run` to inject the values only into the local verifier process:
+
+```bash
+op run --env-file secrets-verify.production.env -- pnpm --silent run secrets:verify -- --base-url https://platform.example
+```
+
+The staging example is for a staging or preview endpoint reachable by the
+owner without an additional edge credential (for example, on a private
+network). The verifier does not support [deployment protection on the hosted
+staging endpoint](observability.md#staging-smoke); do not use a CI bypass value
+with it. Never copy a production field into a staging item.
+
+The tool authenticates only with `SECRET_FINGERPRINT_READ_SECRET` and exits 2
+before any request when it is absent. The operator secrets in the env file are
+compared like every other entry and are never sent. A wrong read secret, or a
+deployment that has not set one, ends the run with `FAIL unauthorized` before
+anything is compared.
+
+The tool accepts only an `https` base URL (or `http` on a local host) without a
+query or fragment, keeps its path prefix, and prints one line per server
+variable: `MATCH`, `MISMATCH`, `NOT SET ON SERVER` or `NOT IN LOCAL ENV`. A
+`MISMATCH` also says whether the trimmed local value matches, which points at
+surrounding whitespace, and whether the server value is the local value followed
+by a line break. A fingerprinted name that is set locally but missing from the
+server's list gets its own `NOT LISTED BY SERVER` line; the tool and the server
+read the fingerprinted names from one list in
+`core/contract/secret-fingerprints.ts`. It exits 0 only when at least one
+variable matched and every fingerprinted name present locally is listed by the
+server and matched; otherwise it exits 1. A line for a variable the deployment
+does not set reports `NOT SET ON SERVER` and fails the run; when that is
+intended, remove the line from the env file. The items have no AWS fields, so
+the AWS pair reports `NOT IN LOCAL ENV` until the env file gets lines for it.
 
 ## Download copy privacy
 

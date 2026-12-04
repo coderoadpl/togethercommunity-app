@@ -1,6 +1,6 @@
 import type { RouterRoute } from 'hono/types';
 
-import { API_ROUTES, PURCHASE_SMOKE_ROUTES, SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_PROPOSAL_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
+import { API_ROUTES, PURCHASE_SMOKE_ROUTES, SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_COUPON_ROUTES, SHOP_COURSE_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_PROPOSAL_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
 import {
   BETTER_AUTH_API_PATH_PATTERN,
   BETTER_AUTH_EMAIL_VERIFICATION_PATH,
@@ -67,12 +67,21 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.shipOrder,
     API_ROUTES.correctOrderPersonalization,
     API_ROUTES.correctOrderDelivery,
+    API_ROUTES.orderNoteAdd,
+    API_ROUTES.contactNoteAdd,
     API_ROUTES.orderRefundCreate,
     API_ROUTES.orderShipAnyway,
     API_ROUTES.shipxRefresh,
     API_ROUTES.shipxCreate,
     API_ROUTES.shipxDiscard,
     API_ROUTES.shipxLabel,
+    API_ROUTES.furgonetkaQuote,
+    API_ROUTES.furgonetkaBuy,
+    API_ROUTES.furgonetkaRefresh,
+    API_ROUTES.furgonetkaDiscard,
+    API_ROUTES.furgonetkaLabel,
+    API_ROUTES.furgonetkaSendingCode,
+    API_ROUTES.furgonetkaConsent,
     API_ROUTES.stripeTestRemove,
     API_ROUTES.stripeTestSession,
     API_ROUTES.termsConsent,
@@ -190,6 +199,12 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.storageProbe,
     API_ROUTES.storageConfigure,
     API_ROUTES.shipxConfigure,
+    API_ROUTES.furgonetkaConfigure,
+    API_ROUTES.furgonetkaOAuthStart,
+    API_ROUTES.furgonetkaDisconnect,
+    API_ROUTES.furgonetkaMapClient,
+    API_ROUTES.furgonetkaWebhookRotate,
+
     API_ROUTES.stripeProbePermissions,
     API_ROUTES.stripeConfigure,
     API_ROUTES.ifirmaTestConnection,
@@ -250,6 +265,8 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     ...Object.values(SHOP_SETTINGS_ROUTES).filter((route) => route.method === 'POST'),
     ...Object.values(SHOP_INTEGRATION_ROUTES).filter((route) => route.method !== 'GET'),
     ...Object.values(SHOP_PROPOSAL_ROUTES).filter((route) => route.method !== 'GET'),
+    ...Object.values(SHOP_COURSE_ROUTES).filter((route) => route.method !== 'GET'),
+    ...Object.values(SHOP_COUPON_ROUTES).filter((route) => route.method !== 'GET'),
     API_ROUTES.m2mUpsertMarketingContact,
     API_ROUTES.m2mUpdateMarketingContact,
     API_ROUTES.m2mArchiveMarketingContact,
@@ -308,6 +325,7 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     { method: 'POST', path: '/api/webhooks/ses/:webhookToken' },
   ]),
   ...classify('token', [
+    API_ROUTES.furgonetkaWebhookReceiver,
     { method: 'POST', path: '/u/:token' },
     { method: 'POST', path: '/u/:token/confirm' },
     { method: 'POST', path: '/u/:token/all' },

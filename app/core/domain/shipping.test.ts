@@ -3,10 +3,11 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { allocateOrderLineGross, allocatePaidOrderLineGross, orderLineSchema } from './commerce.js';
 import { newProductSchema, productSchema } from './product.js';
 import type { ProductCompliance } from './product-compliance.js';
+import { storableText } from './storable-text.js';
 import {
   applyPickupPointLookup,
   checkoutShippingInputSchema,
-  checkoutShippingSnapshotSchema,
+  checkoutShippingSnapshotFieldsSchema, checkoutShippingSnapshotSchema,
   effectiveShippingCents,
   normalizeLockerPhone,
   deliveryMethodAllowed,
@@ -23,7 +24,6 @@ import {
   SHIPPING_ALLOWED_COUNTRIES,
   shippingRateSchema,
   shippingRatesSchema,
-  storableText,
   type CheckoutShippingSelection,
   type InpostPoint,
   type ShippingRate,
@@ -160,7 +160,7 @@ describe('checkout shipping resolution', () => {
     expect(result).toMatchObject({ ok: true, value: { phone: '+48500000000' } });
     if (!result.ok || result.value === null) throw new Error('Expected locker shipping');
     expect(checkoutShippingSnapshotSchema.parse(result.value).phone).toBe('+48500000000');
-    expect(checkoutShippingSnapshotSchema.omit({ phone: true }).parse(result.value)).not.toHaveProperty('phone');
+    expect(checkoutShippingSnapshotFieldsSchema.omit({ phone: true }).parse(result.value)).not.toHaveProperty('phone');
   });
 
   it.each([undefined, '', '+44 7700 900000', '50000000', '5000000000', '+44 7700900', 'abc500000000', '050000000', '+48 050000000', '0048 050000000'])('refuses the invalid locker phone %s', (phone) => {
@@ -192,8 +192,8 @@ describe('checkout shipping resolution', () => {
   it('bounds phone input and requires canonical snapshot storage', () => {
     expect(checkoutShippingInputSchema.parse({ rateId: 'locker', phone: ' 500000000 ' }).phone).toBe('500000000');
     expect(checkoutShippingInputSchema.safeParse({ rateId: 'locker', phone: '5'.repeat(41) }).success).toBe(false);
-    expect(checkoutShippingSnapshotSchema.shape.phone.safeParse('500000000').success).toBe(false);
-    expect(checkoutShippingSnapshotSchema.shape.phone.safeParse(undefined).success).toBe(true);
+    expect(checkoutShippingSnapshotFieldsSchema.shape.phone.safeParse('500000000').success).toBe(false);
+    expect(checkoutShippingSnapshotFieldsSchema.shape.phone.safeParse(undefined).success).toBe(true);
   });
 
   it.each(['missing', 'inactive'])('rejects a %s shipping rate', (kind) => {
@@ -236,9 +236,7 @@ describe('checkout shipping resolution', () => {
     const parsed = checkoutShippingInputSchema.parse({
       rateId: 'locker', phone: '500000000', pickupPoint: { provider: 'inpost', code: 'waw01m', name: `Kiosk${nul}`, address: `Main Street ${loneHigh}` },
     });
-    expect(parsed.pickupPoint).toMatchObject({ provider: 'inpost', code: 'WAW01M' });
-    expect(parsed.pickupPoint?.name).toBeUndefined();
-    expect(parsed.pickupPoint?.address).toBeUndefined();
+    expect(parsed.pickupPoint).toEqual({ provider: 'inpost', code: 'WAW01M' });
     expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], rates, parsed, 4900)).toMatchObject({ ok: true, value: {
       pickupPoint: { provider: 'inpost', code: 'WAW01M', name: null, address: null },
     } });

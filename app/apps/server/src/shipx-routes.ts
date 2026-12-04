@@ -42,7 +42,7 @@ export const shipxOrderDeps = (deps: ShipxRouteDeps) => {
   };
 };
 
-export const shipxLabelResponse = (file: InpostLabelFile): Response =>
+export const shipmentLabelResponse = (file: Omit<InpostLabelFile, 'contentType'> & { contentType: string }): Response =>
   new Response(Uint8Array.from(file.bytes).buffer, {
     headers: {
       'content-type': file.contentType,
@@ -102,6 +102,6 @@ export const registerShipxRoutes = (app: Hono<AppVars>, deps: ShipxRouteDeps): v
     const shipxDeps = orderDeps();
     if (shipxDeps === null) return unavailable();
     const result = await inpostShipmentLabel(ctxOf(c), { orderId: c.req.param('orderId') ?? '' }, shipxDeps);
-    return result.ok ? shipxLabelResponse(result.value) : respond(result);
+    return result.ok ? shipmentLabelResponse(result.value) : respond(result);
   });
 };

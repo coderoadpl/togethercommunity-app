@@ -7,7 +7,7 @@ import {
   BETTER_AUTH_PASSWORD_RESET_PATH,
   BETTER_AUTH_SIGN_UP_PATH,
 } from '#adapters/auth/create-auth.js';
-import { API_PATHS } from '#core/contract/index.js';
+import { API_PATHS, API_ROUTES } from '#core/contract/index.js';
 
 export type PublicRouteManifestEntry = {
   path: string;
@@ -62,6 +62,7 @@ export const PUBLIC_ROUTE_MANIFEST: readonly PublicRouteManifestEntry[] = [
   { path: BETTER_AUTH_EMAIL_VERIFICATION_PATH, methods: ['POST'], mutating: true, why: 'Login, recovery, and magic-link authentication surface' },
   { path: BETTER_AUTH_API_PATH_PATTERN, methods: ['GET'], mutating: false, why: 'Authentication callbacks and session reads' },
   { path: BETTER_AUTH_API_PATH_PATTERN, methods: ['POST'], mutating: true, why: 'Login, recovery, and magic-link authentication surface' },
+  { path: API_ROUTES.furgonetkaWebhookReceiver.path, methods: ['POST'], mutating: true, why: 'Capability-scoped Furgonetka tracking signal' },
   { path: '/api/webhooks/stripe/:tenantId', methods: ['POST'], mutating: true, why: 'Stripe payment webhook' },
   { path: '/api/webhooks/stripe-organization/:organizationId', methods: ['POST'], mutating: true, why: 'Stripe payment webhook' },
   { path: '/api/webhooks/ses/:webhookToken', methods: ['POST'], mutating: true, why: 'Amazon SNS delivery webhook' },

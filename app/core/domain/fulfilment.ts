@@ -32,10 +32,14 @@ export const shipOrderInputSchema = z.object({
 const TRACKING_URL_BY_CARRIER: Record<ShippingCarrier, ((trackingNumber: string) => string) | null> = {
   inpost: (trackingNumber) => `https://inpost.pl/sledzenie-przesylek?number=${encodeURIComponent(trackingNumber)}`,
   other: null,
+  furgonetka: null,
 };
 
 export const shipmentTrackingUrl = (shipment: Pick<OrderShipment, 'carrier' | 'trackingNumber'>): string | null =>
   TRACKING_URL_BY_CARRIER[shipment.carrier]?.(shipment.trackingNumber) ?? null;
+
+export const orderShipmentSendsMail = (order: { mode: 'live' | 'test'; provider: string; shipping?: OrderShipping | null | undefined }, carrier: ShippingCarrier): boolean =>
+  order.mode === 'live' && !(order.provider === 'simulated' && (carrier === 'furgonetka' || order.shipping?.carrier === 'furgonetka'));
 
 const SHIPPABLE_ORDER_STATUSES: ReadonlySet<string> = new Set(['paid', 'refunded', 'partially_refunded']);
 

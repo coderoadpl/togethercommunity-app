@@ -37,6 +37,9 @@ export const SHOP_INTEGRATION_ROUTES = {
   shipxConfigure: { method: 'POST', path: '/api/m2m/shop/integrations/shipx/configure', scope: WRITE },
   shipxSender: { method: 'GET', path: '/api/m2m/shop/integrations/shipx/sender', scope: WRITE },
   shipxSetSender: { method: 'POST', path: '/api/m2m/shop/integrations/shipx/sender', scope: WRITE },
+  furgonetkaSettings: { method: 'GET', path: '/api/m2m/shop/integrations/furgonetka', scope: READ },
+  furgonetkaConfigure: { method: 'POST', path: '/api/m2m/shop/integrations/furgonetka/configure', scope: WRITE },
+  furgonetkaServices: { method: 'GET', path: '/api/m2m/shop/integrations/furgonetka/services', scope: READ },
 } as const;
 
 export const shopIntegrationContracts = {

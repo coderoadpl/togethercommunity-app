@@ -1,3 +1,6 @@
+import { context, trace } from '@opentelemetry/api';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import { createAvatarImageProcessor } from '#adapters/storage/avatar-images.js';
 import type { EntityVersionRecord, SurveyRepository } from '#core/server/index.js';
 import { createPersonalisationSlots } from '#adapters/personalisation/slots.js';
@@ -46,7 +49,9 @@ import {
   myProductsOutputSchema,
   ordersListOutputSchema,
   salesLinkContracts,
+  SHOP_ORDER_ROUTES,
   SCHEDULER_OPERATOR_SECRET_HEADER,
+  SECRET_FINGERPRINT_READ_SECRET_HEADER,
   studentLessonOutputSchema,
   TENANT_HEADER,
 } from '#core/contract/index.js';
@@ -437,6 +442,7 @@ const deps = (input: {
       listCourses: async () => [], findCourse: async () => null, modulesOfCourses: async () => [], listModules: async () => [],
       listLessons: async () => [], findLesson: async () => null, existingCourseIds: async () => [], existingLessonIds: async () => [],
     },
+    shopCouponCatalog: { listCoupons: async () => [], findCoupon: async () => null },
     changeProposalOwnerNotifier: createUnreadNotificationsFake().changeProposalOwnerNotifier,
     importContent: {
       commit: async () => 'saved',
@@ -731,6 +737,11 @@ const deps = (input: {
     autoInvoiceDispatchSecret: 'test-auto-invoice-dispatch-secret',
     domainCheckSecret: 'test-domain-check-secret',
     operatorSecret: 'test-operator-secret',
+    secretFingerprintReadSecret: 'test-secret-fingerprint-read-secret',
+    secretFingerprints: [
+      { name: 'CRON_SECRET', set: true, fingerprint: '0123456789abcdef' },
+      { name: 'SMTP_PASSWORD', set: false, fingerprint: null },
+    ],
     erasureBackfill: makeErasureBackfillFixture().deps,
     sanitizeStagingSecrets: input.sanitizeStagingSecrets ?? {
       production: false,
@@ -4948,7 +4959,11 @@ describe('server edge security baseline', () => {
       const directives = await htmlDocument(path);
       expect(directives.get('script-src'), path).toEqual(new Set(["'self'", scriptNonce(directives), 'https://geowidget.inpost.pl']));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'", 'https://geowidget.inpost.pl']));
-      expect(directives.get('connect-src'), path).toEqual(new Set(["'self'", path.startsWith('/offer/') ? 'https://*.sentry.io' : 'https:']));
+      expect(directives.get('font-src'), path).toEqual(new Set(["'self'", 'data:']));
+      expect(directives.has('worker-src'), path).toBe(false);
+      expect(directives.get('connect-src'), path).toEqual(new Set(path.startsWith('/offer/')
+        ? ["'self'", 'https://*.sentry.io']
+        : ["'self'", 'https:']));
     }
     for (const path of [
       '/checkout/product-1?status=success', '/checkout/product-1?status=success&session_id=cs_live_one',
@@ -4960,6 +4975,7 @@ describe('server edge security baseline', () => {
       ]));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'"]));
       expect(directives.get('connect-src'), path).toEqual(new Set(["'self'", 'https:']));
+      expect(directives.has('worker-src'), path).toBe(false);
     }
     for (const path of [
       '/', '/login', '/login?status=cancelled', '/register', '/my', '/my?checkout=together', '/my/products', '/my/products?status=cancelled',
@@ -4968,9 +4984,11 @@ describe('server edge security baseline', () => {
       const directives = await htmlDocument(path);
       expect(directives.get('script-src'), path).toEqual(new Set(["'self'", scriptNonce(directives)]));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'"]));
+      expect(directives.has('worker-src'), path).toBe(false);
     }
     const legal = await h.app.request('/legal/terms', { headers: { host: 'acme.localhost' } });
     expect(legal.headers.get('content-security-policy')).not.toContain('geowidget.inpost.pl');
+    expect(legal.headers.get('content-security-policy')).not.toContain('furgonetka.pl');
   });
 
   it('gives the hosted cart documents and a "cart" product reference exactly the policy of the single-product checkout documents', async () => {
@@ -5000,6 +5018,7 @@ describe('server edge security baseline', () => {
       expect(await policy(`/checkout/cart${query === '' ? '' : `?${query}`}`), query).toEqual(cart);
       expect(cart.get('script-src'), query).toEqual(scriptSources);
       expect(cart.get('style-src'), query).toEqual(new Set(["'self'", "'unsafe-inline'", ...(scriptSources === form ? ['https://geowidget.inpost.pl'] : [])]));
+      expect(cart.has('worker-src'), query).toBe(false);
       expect(cart.get('connect-src'), query).toEqual(new Set(["'self'", 'https:']));
     }
     expect(await policy('/checkout/cart/pay')).toEqual(await policy('/checkout/product-1'));
@@ -5022,9 +5041,10 @@ describe('server edge security baseline', () => {
     ]) {
       const response = await h.app.request(path, { headers: { host: 'acme.localhost' } });
       const directives = parseCsp(response);
+      const formDocument = path.startsWith('/checkout/') || path.includes('checkout=together') || path.includes('status=cancelled');
       expect(directives.get('script-src')).toEqual(new Set([
         "'self'", scriptNonce(directives),
-        ...(path.startsWith('/checkout/') || path.includes('checkout=together') || path.includes('status=cancelled') ? ['https://geowidget.inpost.pl'] : []),
+        ...(formDocument ? ['https://geowidget.inpost.pl'] : []),
       ]));
       const serverDocument = path.startsWith('/offer/') || path.startsWith('/legal/') || path.startsWith('/api/');
       expect(directives.get('connect-src')).toEqual(new Set([
@@ -5227,6 +5247,52 @@ describe('lesson attachment download route', () => {
 
     expect(response.status).toBe(404);
     expect(await response.json()).toMatchObject({ ok: false, error: { code: 'not_found' } });
+  });
+});
+
+describe('attachments of a free preview lesson in a public course', () => {
+  const course: Course = {
+    id: 'course-open', tenantId: acme.id, name: 'Open course', description: '', imageUrl: null, salesUrl: null, moduleOrder: ['module-open'],
+    publiclyVisible: true, archivedAt: null, legacyId: null, createdAt: '1998-07-12T00:00:00.000Z',
+  };
+  const lesson: CourseLesson = {
+    id: 'lesson-open', tenantId: acme.id, name: 'Open lesson', isPreview: true, contents: [], legacyId: null, createdAt: '1998-07-12T00:00:00.000Z',
+  };
+  const placing: CourseModule = {
+    id: 'module-open', tenantId: acme.id, courseIds: [course.id], title: 'Open module', prefix: null, name: 'Open module', legacyId: null,
+    createdAt: '1998-07-12T00:00:00.000Z', chapters: [{ id: 'chapter-open', name: 'Chapter', contents: [{ id: 'entry-open', name: lesson.name, lessonId: lesson.id }] }],
+  };
+  const attachment: LessonAttachment = {
+    id: 'attachment-open', tenantId: acme.id, lessonId: lesson.id, fileName: 'worksheet.pdf', contentType: 'application/pdf', sizeBytes: 2048,
+    storageKey: 'lesson-attachments/worksheet.pdf', status: 'ready', createdAt: '1998-07-12T00:00:00.000Z',
+  };
+  const presignGet = vi.fn(() => ok('https://download.example.test/signed'));
+  const visitorApp = () => {
+    const base = deps();
+    return scopedApp('none', {
+      overrides: {
+        authPort: { ...base.authPort, getAuthenticatedUser: async () => null },
+        courses: { ...base.courses, list: async () => [course], findById: async (tenantId, id) => (tenantId === acme.id && id === course.id ? course : null) },
+        modules: { ...base.modules, list: async () => [placing] },
+        lessons: { ...base.lessons, findById: async (tenantId, id) => (tenantId === acme.id && id === lesson.id ? lesson : null) },
+        attachments: {
+          ...base.attachments,
+          findById: async (tenantId, id) => (tenantId === acme.id && id === attachment.id ? attachment : null),
+          listReadyByLesson: async () => [attachment],
+        },
+        storage: { ...base.storage, presignGet },
+      },
+    });
+  };
+  const headers = { host: 'acme.localhost:48730' };
+
+  it('refuses the attachment list and a download to an anonymous visitor, signing no object address', async () => {
+    const app = visitorApp();
+    const list = await app.request(API_PATHS.studentLessonAttachments.replace(':lessonId', lesson.id), { headers });
+    const download = await app.request(API_PATHS.studentLessonAttachmentDownload.replace(':lessonId', lesson.id).replace(':attachmentId', attachment.id), { headers });
+
+    expect({ list: list.status, download: download.status }).toEqual({ list: 401, download: 401 });
+    expect(presignGet).not.toHaveBeenCalled();
   });
 });
 
@@ -6499,6 +6565,19 @@ describe('post search route', () => {
   });
 });
 
+describe('Furgonetka webhook ingress', () => {
+  it('rejects oversized notifications and does not reveal the capability in routing errors', async () => {
+    const app = scopedApp('none');
+    const capability = 'a'.repeat(64);
+    const path = API_ROUTES.furgonetkaWebhookReceiver.path.replace(':capability', capability);
+    const payload = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ data: 'x'.repeat(16384) }) };
+    expect((await app.request(path, payload)).status).toBe(413);
+    const hidden = await app.request(path);
+    expect(hidden.status).toBe(404);
+    expect(await hidden.text()).not.toContain(capability);
+  });
+});
+
 describe('public route manifest', () => {
   it('records the approved mutating surfaces', () => {
     const mutatingSurfaces = new Set(PUBLIC_ROUTE_MANIFEST
@@ -6509,6 +6588,7 @@ describe('public route manifest', () => {
       'Unsubscribe preference changes',
       'Double opt-in confirmation',
       'Amazon SNS delivery webhook',
+      'Capability-scoped Furgonetka tracking signal',
       'Stripe payment webhook',
       'Checkout session start',
       'Rate-limited JSON consent decision with an opaque checkout or order credential; no cross-origin writes',
@@ -7605,6 +7685,38 @@ describe('public payment-config route', () => {
       inpostGeowidgetToken: 'public-map-token',
       shippingRates: [{ id: 'locker', label: 'Parcel locker', amountCents: 1499, freeFromCents: 9900, carrier: 'inpost', pickupPoint: 'inpost_locker', deliveryEstimateDays: { min: 1, max: 2 } }],
     } });
+  });
+
+  it.each([
+    ['member', 'checkout.example.test', true], ['owner', 'checkout.example.test', false], ['member', 'another.example.test', false],
+  ] as const)('only offers the Furgonetka map to buyers on its registered production host: %s %s', async (role, host, allowed) => {
+    const base = deps({ domains: [tenantDomainFixture({ id: 'checkout-origin', tenantId: acme.id, domain: 'checkout.example.test', kind: 'custom', verified: true })] });
+    const map = vi.fn(async () => ({ apiKey: 'example-map-key' }));
+    const app = scopedApp(role, { overrides: {
+      appBaseUrl: 'https://app.example.test', tenantDomains: base.tenantDomains,
+      tenantSecrets: { ...base.tenantSecrets, findByKey: async (tenantId, key) => ({ tenantId, key, id: key, ciphertext: 'fixture', authTag: 'tag', iv: 'iv', maskedPreview: 'masked', updatedAt: '2026-11-05T12:00:00Z' }) },
+      tenants: { ...base.tenants, findSettings: async (tenantId) => {
+        const settings = await base.tenants.findSettings(tenantId);
+        return settings === null ? null : { ...settings, shippingRates: [
+          { id: 'dpd', label: 'DPD pickup', carrier: 'furgonetka', pickupPoint: 'furgonetka_point', active: true, amountCents: 1379, vatRatePercent: 23,
+            furgonetka: { carrierCode: 'dpd', carrierLabel: 'DPD', pointType: 'parcel_machine', services: { production: { companyId: 41, serviceId: 42 } } } },
+        ] };
+      } },
+      furgonetkaCheckout: { company: async () => 41, service: async () => ok(undefined), lookup: async () => ({ kind: 'not_found' }), map },
+    } });
+    const response = await app.request(API_PATHS.publicPaymentConfig, { headers: { host, [TENANT_HEADER]: 'acme', cookie: 'session=fixture' } });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    const packet: unknown = await response.json();
+    expect(packet).toMatchObject({ ok: true, data: { shippingRates: [expect.objectContaining({ furgonetka: { carrierCode: 'dpd', carrierLabel: 'DPD', pointType: 'parcel_machine' } })] } });
+    expect(packet).not.toHaveProperty('data.shippingRates.0.furgonetka.services');
+    if (allowed) {
+      expect(map).toHaveBeenCalledExactlyOnceWith(acme.id, 'https://checkout.example.test');
+      expect(packet).toHaveProperty('data.furgonetkaMap.apiKey', 'example-map-key');
+    } else {
+      expect(map).not.toHaveBeenCalled();
+      expect(packet).not.toHaveProperty('data.furgonetkaMap');
+    }
   });
 
   it.each([
@@ -11461,10 +11573,15 @@ describe('operator provisioning public-surface regression', () => {
     const base = deps();
     const publicApp = new Hono<AppVars>();
     registerPublicRoutes(publicApp, base);
-    for (const route of [API_ROUTES.operatorTenantProvision, API_ROUTES.operatorTenantReadiness, API_ROUTES.operatorErasureBackfill]) {
+    for (const [route, mechanism] of [
+      [API_ROUTES.operatorTenantProvision, 'Operator secret'],
+      [API_ROUTES.operatorTenantReadiness, 'Operator secret'],
+      [API_ROUTES.operatorErasureBackfill, 'Operator secret'],
+      [API_ROUTES.secretFingerprints, 'Secret fingerprint read secret'],
+    ] as const) {
       expect(publicRouteManifestEntry(route)).toBeUndefined();
       expect(publicApp.routes.some((candidate) => candidate.path === route.path)).toBe(false);
-      expect(selfAuthenticatingRouteManifestEntry(route)?.mechanism).toBe('Operator secret');
+      expect(selfAuthenticatingRouteManifestEntry(route)?.mechanism).toBe(mechanism);
       expect(collectRuntimeRoutes().some((candidate) => candidate.path === route.path && candidate.method === route.method)).toBe(true);
     }
     const app = buildApp(base);
@@ -11474,6 +11591,73 @@ describe('operator provisioning public-surface regression', () => {
       headers: { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' },
     })).toHaveProperty('status', 200);
     expect((await app.request(API_PATHS.operatorTenantReadiness.replace(':slug', 'acme'))).status).toBe(401);
+    expect((await app.request(API_PATHS.secretFingerprints)).status).toBe(401);
+  });
+
+  it('answers a wrong read secret on the fingerprint route exactly like a wrong secret on the other operator routes', async () => {
+    const app = buildApp(deps());
+    const readiness = await app.request(API_PATHS.operatorTenantReadiness.replace(':slug', 'acme'), {
+      headers: { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'wrong-operator-secret' },
+    });
+    const fingerprints = await app.request(API_PATHS.secretFingerprints, {
+      headers: { [SECRET_FINGERPRINT_READ_SECRET_HEADER]: 'wrong-read-secret' },
+    });
+    expect(fingerprints.status).toBe(readiness.status);
+    expect(await fingerprints.text()).toBe(await readiness.text());
+  });
+
+  it.each([
+    ['the operator secret in the operator header', { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' }],
+    ['the operator secret in the read header', { [SECRET_FINGERPRINT_READ_SECRET_HEADER]: 'test-operator-secret' }],
+    ['the read secret in the operator header', { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-secret-fingerprint-read-secret' }],
+  ])('refuses %s at the early guard while the operator routes still accept the operator secret', async (_case, credential) => {
+    const base = deps();
+    const getAuthenticatedUser = vi.fn(base.authPort.getAuthenticatedUser);
+    const app = buildApp({ ...base, authPort: { ...base.authPort, getAuthenticatedUser } });
+    const cookie = `${impersonationCookieName(base.secureCookies)}=untrusted-view-cookie`;
+    const fingerprints = await app.request(API_PATHS.secretFingerprints, { headers: { cookie, ...credential } });
+    const wrong = await app.request(API_PATHS.secretFingerprints, { headers: { [SECRET_FINGERPRINT_READ_SECRET_HEADER]: 'wrong-read-secret' } });
+    expect(fingerprints.status).toBe(401);
+    expect(await fingerprints.text()).toBe(await wrong.text());
+    expect(getAuthenticatedUser).not.toHaveBeenCalled();
+    const readiness = await app.request(API_PATHS.operatorTenantReadiness.replace(':slug', 'acme'), {
+      headers: { cookie, [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' },
+    });
+    expect(readiness.status).not.toBe(401);
+    expect(getAuthenticatedUser).toHaveBeenCalled();
+  });
+
+  it('rejects the matching read secret at the early guard when the deployment configured none', async () => {
+    const base = deps();
+    const getAuthenticatedUser = vi.fn(base.authPort.getAuthenticatedUser);
+    const app = buildApp({ ...base, secretFingerprintReadSecret: undefined, authPort: { ...base.authPort, getAuthenticatedUser } });
+    const response = await app.request(API_PATHS.secretFingerprints, {
+      headers: {
+        cookie: `${impersonationCookieName(base.secureCookies)}=untrusted-view-cookie`,
+        [SECRET_FINGERPRINT_READ_SECRET_HEADER]: 'test-secret-fingerprint-read-secret',
+      },
+    });
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ ok: false, error: { code: 'unauthorized', message: 'Invalid operator secret' } });
+    expect(getAuthenticatedUser).not.toHaveBeenCalled();
+  });
+
+  it('serves the composed fingerprints to the read secret without a session', async () => {
+    const app = buildApp(deps());
+    const response = await app.request(API_PATHS.secretFingerprints, {
+      headers: { [SECRET_FINGERPRINT_READ_SECRET_HEADER]: 'test-secret-fingerprint-read-secret' },
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      ok: true,
+      data: {
+        secrets: [
+          { name: 'CRON_SECRET', set: true, fingerprint: '0123456789abcdef' },
+          { name: 'SMTP_PASSWORD', set: false, fingerprint: null },
+        ],
+      },
+    });
   });
 });
 
@@ -11494,6 +11678,7 @@ it.each([undefined, 'wrong-operator-secret'])('rejects operator authentication b
   expect((await app.request(API_PATHS.operatorTenantProvision, { method: 'POST', headers, body: '{}' })).status).toBe(401);
   expect((await app.request(API_PATHS.operatorErasureBackfill, { method: 'POST', headers, body: '{}' })).status).toBe(401);
   expect((await app.request(API_PATHS.operatorTenantReadiness.replace(':slug', 'acme'), { headers })).status).toBe(401);
+  expect((await app.request(API_PATHS.secretFingerprints, { headers })).status).toBe(401);
   expect(getAuthenticatedUser).not.toHaveBeenCalled();
   expect(findBySlug).not.toHaveBeenCalled();
 });
@@ -13819,6 +14004,39 @@ describe('saved list layout routes', () => {
   });
 });
 
+
+it('redacts exceptions from Studio and machine Furgonetka order routes in exported spans', async () => {
+  const exporter = new InMemorySpanExporter();
+  const provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+  const marker = 'fixture-sender-phone';
+  const fail = async () => { throw new Error(`Failed query params: ${marker}`); };
+  const base = deps({ getAuthenticatedUser: fail });
+  const app = buildApp({ ...base, shopManagementKeys: { ...base.shopManagementKeys, findByHash: fail } });
+  provider.register();
+  try {
+    const cases = [
+      { route: API_ROUTES.furgonetkaQuote, headers: { cookie: 'session=fixture', origin: 'http://acme.localhost:48730' } },
+      { route: SHOP_ORDER_ROUTES.furgonetkaQuote, headers: { 'x-api-key': 'fixture-shop-api-key' } },
+    ];
+    for (const { route, headers } of cases) {
+      exporter.reset();
+      const requestHeaders = new Headers({ host: 'acme.localhost:48730', 'content-type': 'application/json' });
+      for (const [key, value] of Object.entries(headers)) if (value !== undefined) requestHeaders.set(key, value);
+      const response = await app.request(route.path.replace(':orderId', 'test-order'), { method: 'POST', headers: requestHeaders, body: '{}' });
+      expect(response.status).toBe(500);
+      await provider.forceFlush();
+      const errors = exporter.getFinishedSpans().flatMap((span) => span.events).filter((event) => event.name === 'exception');
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.attributes).toMatchObject({ 'exception.message': 'Furgonetka request failed' });
+      expect(JSON.stringify(errors)).not.toContain(marker);
+    }
+  } finally {
+    await provider.shutdown();
+    context.disable();
+    trace.disable();
+  }
+});
+
 describe('buyer-facing payment provider failures', () => {
   const providerReason = 'Stripe rejected the checkout request: provider-detail-7f3a';
   const buyerError = {
@@ -13903,4 +14121,18 @@ describe('buyer-facing payment provider failures', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('Stripe rejected the checkout request: code=forged tenant=forged'));
     expect(warn.mock.calls.map(([line]) => line).join('|')).not.toMatch(/[\r\n\u2028]/u);
   });
+});
+
+it.each([API_PATHS.orderNoteAdd.replace(':orderId', 'order-1'), API_PATHS.contactNoteAdd.replace(':contactId', 'contact-1')])('requires same-origin for browser note writes at %s', async (path) => {
+  const addNote = vi.fn(async () => err(notFound()));
+  const app = scopedApp('owner', { overrides: { buyerConversations: { addNote } } });
+  const origin = 'http://acme.localhost:48730';
+  const post = (requestOrigin: string) => app.request(origin + path, {
+    method: 'POST', headers: { host: 'acme.localhost:48730', origin: requestOrigin, cookie: 'session=staff', 'content-type': 'application/json' },
+    body: JSON.stringify({ ownerRevision: 'a'.repeat(64), body: 'Note' }),
+  });
+  expect((await post('https://other.example.test')).status).toBe(403);
+  expect(addNote).not.toHaveBeenCalled();
+  expect((await post(origin)).status).toBe(404);
+  expect(addNote).toHaveBeenCalledTimes(1);
 });

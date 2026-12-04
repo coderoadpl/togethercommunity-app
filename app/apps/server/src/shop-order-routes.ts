@@ -20,10 +20,11 @@ import {
 
 import type { AppVars } from './app-vars.js';
 import type { AppDeps } from './composition.js';
+import { furgonetkaOrderMachineRoutes } from './furgonetka-order-routes.js';
 import { issueCountOf } from './order-verification-routes.js';
 import { readJson } from './read-json.js';
 import { respond as respondResult } from './respond.js';
-import { shipxLabelResponse, shipxOrderDeps } from './shipx-routes.js';
+import { shipmentLabelResponse, shipxOrderDeps } from './shipx-routes.js';
 import type { ShopMachineRoute } from './shop-machine-auth.js';
 
 const projectMachineOrderData = (value: unknown): unknown => {
@@ -119,6 +120,7 @@ export const shopOrderRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => [
       ));
     },
   },
+  ...furgonetkaOrderMachineRoutes(deps.furgonetkaFakePurchase),
   {
     ...SHOP_ORDER_ROUTES.shipxShipment,
     handler: async (c, { ctx }) => {
@@ -170,7 +172,7 @@ export const shopOrderRoutes = (deps: AppDeps): readonly ShopMachineRoute[] => [
       const shipxDeps = shipxOrderDeps(deps);
       if (shipxDeps === null) return unavailable('InPost ShipX is unavailable');
       const result = await inpostShipmentLabel(ctx, { orderId: orderIdParam(c) }, shipxDeps);
-      return result.ok ? shipxLabelResponse(result.value) : respond(result);
+      return result.ok ? shipmentLabelResponse(result.value) : respond(result);
     },
   },
 ];

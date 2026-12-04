@@ -57,6 +57,7 @@ export const CAPABILITIES = [
   'course:write',
   'course:history:read',
   'course:catalog:read',
+  'coupon:catalog:read',
   'lesson:play',
   'community:read',
   'community:write',
@@ -122,6 +123,7 @@ export const CAPABILITIES = [
   'import:validate',
   'scheduler:read',
   'scheduler:dispatch',
+  'secret:fingerprint:read',
   'checkout:read',
   'checkout:start',
   'offer:read',
@@ -130,6 +132,8 @@ export const CAPABILITIES = [
   'proposal:submit:catalog',
   'proposal:submit:settings',
   'proposal:submit:integrations',
+  'proposal:submit:courses',
+  'proposal:submit:coupons',
   'integration:settings:read',
   'proposal:asset:upload',
   'proposal:own:manage',
@@ -167,6 +171,7 @@ export const PRINCIPALS = [
   'import-content-api-key',
   'import-users-api-key',
   'operator-secret',
+  'secret-fingerprint-reader',
   'webhook',
   'token',
   'public',
@@ -313,6 +318,8 @@ const ownerDelegatedProposalCapabilities = [
   'proposal:submit:catalog',
   'proposal:submit:settings',
   'proposal:submit:integrations',
+  'proposal:submit:courses',
+  'proposal:submit:coupons',
   'proposal:asset:upload',
   'proposal:own:manage',
 ] as const satisfies readonly Capability[];
@@ -321,6 +328,7 @@ const ownerDelegatedProposalCapabilities = [
 const ownerDelegatedKeyCapabilities = [
   'integration:settings:read',
   'course:catalog:read',
+  'coupon:catalog:read',
 ] as const satisfies readonly Capability[];
 
 const organizationAdminCapabilities = [
@@ -391,6 +399,7 @@ export const ROLE_CAPABILITIES: CapabilityMatrix = {
     'marketing:campaign:dispatch',
     'marketing:message:send',
   ],
+  'secret-fingerprint-reader': ['secret:fingerprint:read'],
   webhook: ['webhook:process'],
   token: ['marketing:consent:read', 'marketing:consent:write'],
   public: [

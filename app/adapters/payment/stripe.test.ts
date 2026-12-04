@@ -13,7 +13,7 @@ import {
   stripeCheckoutSessionParams,
   stripeCouponParams,
 } from './stripe.js';
-import type { PaymentProvider } from '#core/server/index.js';
+import type { PaymentProvider, TenantSecretResolver } from '#core/server/index.js';
 import { HANDLED_EVENT_TYPES } from '#core/server/index.js';
 import oldApiAddressPaid from './fixtures/checkout-completed-2020-03-02-address-paid.json' with { type: 'json' };
 import oldApiLockerFree from './fixtures/checkout-completed-2020-03-02-locker-free.json' with { type: 'json' };
@@ -83,12 +83,14 @@ const invoiceWebhook = (type: 'invoice.paid' | 'invoice.payment_failed', payment
 const webhookProviderOverHttp = (
   respond: (request: Request) => Response,
   validateInvoiceTenant?: Parameters<PaymentProvider['verifyWebhookEvent']>[0]['validateInvoiceTenant'],
+  resolveRestrictedKey?: TenantSecretResolver['resolve'],
 ) => {
   const requests: Request[] = [];
   const resolvedSecrets: Array<{ tenantId: string; key: string }> = [];
   const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
     resolver: { resolve: async (tenantId, key) => {
       resolvedSecrets.push({ tenantId, key });
+      if (resolveRestrictedKey !== undefined) return resolveRestrictedKey(tenantId, key);
       return ok(key === 'stripe.testRestrictedKey' ? 'rk_test_unused' : 'rk_live_unused');
     } },
     clientFactory: (key) => new Stripe(key, {
@@ -1176,6 +1178,91 @@ describe('verifyWebhookEvent', () => {
     expect(event).toMatchObject({ ok: true });
     if (event.ok) expect(event.value.adjustment?.refund).not.toHaveProperty('allRefundsSucceeded');
     expect(api.requests).toHaveLength(2);
+  });
+
+  it.each([
+    ['resource_missing', 'resource_missing'],
+    ['customer@example.test', 'http_404'],
+  ])('logs a failed refund lookup with safe diagnostics for code %s', async (code, logCode) => {
+    const sensitiveValues = ['sk_live_refundLeakFixture1', 'Bearer', 'customer@example.test', '4242424242424242'];
+    const api = webhookProviderOverHttp(() => stripeJson({
+      error: { type: 'invalid_request_error', code, message: `Authorization: ${sensitiveValues.join(' ')}` },
+    }, 404));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const event = await api.verify(refundWebhook());
+      expect(event).toMatchObject({ ok: true, value: { adjustment: { refund: { full: true } } } });
+      if (event.ok) expect(event.value.adjustment?.refund).not.toHaveProperty('allRefundsSucceeded');
+      expect(warn.mock.calls).toEqual([[
+        `[stripe-refund-lookup] tenant=tenant-a event=evt_refund_status charge=ch_1 errorClass=StripeInvalidRequestError errorCode=${logCode} message=Stripe could not list the refunds`,
+      ]]);
+      for (const value of [...sensitiveValues, 'Authorization', 'rk_live_unused']) {
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(value);
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  const secretLikeValue = 'rk_live_lookupWarningFixture';
+  const rawLookupMessage = `Raw refund lookup diagnostic: ${secretLikeValue}`;
+
+  it.each([
+    {
+      failure: 'credential resolution fails',
+      resolveKey: async () => err(validation(rawLookupMessage)),
+      errorClass: 'AppError', errorCode: 'validation',
+      message: 'Could not resolve Stripe webhook credentials', requests: 0,
+    },
+    {
+      failure: 'the refund list is invalid',
+      resolveKey: async () => ok(secretLikeValue),
+      errorClass: 'AppError', errorCode: 'integration_unavailable',
+      message: 'Stripe returned an invalid or incomplete refund list', requests: 1,
+    },
+    {
+      failure: 'an unexpected error is thrown',
+      resolveKey: async () => { throw new Error(rawLookupMessage); },
+      errorClass: 'Error', errorCode: 'internal',
+      message: 'Unexpected error while confirming Stripe refund coverage', requests: 0,
+    },
+  ])('logs safe diagnostics when $failure', async ({ resolveKey, errorClass, errorCode, message, requests }) => {
+    const api = webhookProviderOverHttp(() => stripeJson({
+      has_more: false, data: [{ ...succeededRefund, amount: rawLookupMessage }],
+    }), undefined, resolveKey);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const event = await api.verify(refundWebhook());
+      expect(event.ok).toBe(true);
+      expect(event.ok ? event.value.adjustment?.refund : null).toStrictEqual({
+        full: true, amountCents: 4900, amountRefundedCents: 4900, providerMarkedFull: true,
+      });
+      expect(api.requests).toHaveLength(requests);
+      expect(warn.mock.calls).toEqual([[
+        `[stripe-refund-lookup] tenant=tenant-a event=evt_refund_status charge=ch_1 errorClass=${errorClass} errorCode=${errorCode} message=${message}`,
+      ]]);
+      const logged = JSON.stringify(warn.mock.calls);
+      for (const value of [secretLikeValue, 'Raw refund lookup diagnostic', webhookSecret]) {
+        expect(logged).not.toContain(value);
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs event and charge ids that are not provider ids as invalid', async () => {
+    const api = webhookProviderOverHttp(() => stripeJson({ error: { type: 'api_error', message: 'Unavailable' } }, 500));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const event = await api.verify(refundWebhook({ id: 'evt customer@example.test' }, { id: 'customer@example.test' }));
+      expect(event).toMatchObject({ ok: true, value: { adjustment: { refund: { full: true } } } });
+      if (event.ok) expect(event.value.adjustment?.refund).not.toHaveProperty('allRefundsSucceeded');
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toContain('event=invalid charge=invalid');
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('customer@example.test');
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('does not trust an expanded older event when the refund API cannot be read', async () => {

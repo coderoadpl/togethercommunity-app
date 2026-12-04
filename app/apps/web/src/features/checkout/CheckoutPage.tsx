@@ -281,7 +281,8 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
 
   const legal = offer.data?.tenant.legal ?? null;
   const consentRequired = legal !== null && (legal.termsUrl !== null || legal.privacyUrl !== null);
-  const simulationOffered = selectedAmountCents > 0 && stripeConfigured && paymentConfig.data?.simulatedPaymentsEnabled === true;
+  const brokerRateSelected = shippingRequired && shippingRates.some((rate) => rate.id === checkoutState.shippingRateId && rate.carrier === 'furgonetka');
+  const simulationOffered = selectedAmountCents > 0 && stripeConfigured && paymentConfig.data?.simulatedPaymentsEnabled === true && (!brokerRateSelected || testEnabled);
   const pageCollectsBuyer = termsOnPageFallback || !stripeConfigured || !legal?.termsUrl || !legal.privacyUrl || simulationOffered;
   const viaStripe = stripeConfigured && payableCents > 0;
   const stripeCollectsBuyer = viaStripe && !pageCollectsBuyer;
@@ -802,6 +803,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
                 staffSession: paymentConfig.data.canTest,
                 testMode: testEnabled,
               })}
+              furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && !me.isPending && me.data?.impersonation == null && me.data?.tenant?.staffRole == null ? paymentConfig.data.furgonetkaMap : undefined}
               disabled={pending}
               layout="cards"
             />

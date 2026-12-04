@@ -5,16 +5,15 @@ import { stripeModeSchema } from './integration.js';
 import { DEFAULT_PARCEL_TEMPLATE, SHIPX_ENVIRONMENTS, shipxSenderSchema } from './shipx.js';
 import type { ProductPrice } from './commerce.js';
 import { newProductSchema, productImageSchema, productImagesSchema, productSlugSchema, type Product } from './product.js';
-import { shippingRateSchema, SHIPPING_RATES_MAX } from './shipping.js';
+import { shippingRateFieldsSchema, shippingRatesSchema } from './shipping.js';
 import { MAX_STOCK_QUANTITY, type ProductStock } from './stock.js';
 import { isReservedTenantSlug, SOCIAL_LINKS_MAX_COUNT, tenantSocialLinkSchema, updateTenantSettingsInputSchema } from './tenant.js';
 
 const deliveryEstimateSchema = z.object({ min: z.number().int().positive(), max: z.number().int().positive() })
   .strict().refine((value) => value.min <= value.max, 'Minimum delivery days must not exceed maximum');
-const manifestShippingRatesSchema = z.array(shippingRateSchema.extend({
+const manifestShippingRatesSchema = z.array(shippingRateFieldsSchema.extend({
   deliveryEstimateDays: deliveryEstimateSchema.optional(),
-}).strict()).max(SHIPPING_RATES_MAX)
-  .refine((rates) => new Set(rates.map((rate) => rate.id)).size === rates.length, 'Shipping rate ids must be unique');
+}).strict()).pipe(shippingRatesSchema);
 
 const shopManifestSettingsSchema = updateTenantSettingsInputSchema.pick({
   name: true, defaultLanguage: true, logoUrl: true, logoDarkUrl: true, faviconUrl: true,

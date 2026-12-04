@@ -12,9 +12,15 @@ import { campaignSendMayUseIndirectErasure, isOwnerlessSend, sendRedaction } fro
 import { marketingContactErasureProof } from './marketing-contact-erasure-proof.js';
 import { campaignSends, emailEvents, emailOutbox, erasedMemberImports, marketingContacts, marketingSnsInbox, members, suppressions } from './schema.js';
 
+const emailEventErasureKey = (tenantId: string) => sql`hashtextextended(${tenantId}, 814)`;
+
+export const shareEmailEventErasureLock = async (db: Db, tenantId: string): Promise<void> => {
+  await db.execute(sql`select pg_advisory_xact_lock_shared(${emailEventErasureKey(tenantId)})`);
+};
+
 export const lockEmailEventErasure = async (db: Db, tenantId: string): Promise<void> => {
   // Feedback and erasure must observe one order, including feedback that started before the member was erased.
-  await db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${tenantId}, 814))`);
+  await db.execute(sql`select pg_advisory_xact_lock(${emailEventErasureKey(tenantId)})`);
 };
 
 const scrubRow = (row: typeof emailEvents.$inferSelect) => scrubErasedEmailEvent(emailEventSchema.parse({

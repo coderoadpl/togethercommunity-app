@@ -1,3 +1,4 @@
+import type { FurgonetkaServiceCheck } from '../furgonetka-ports.js';
 import {
   appError,
   err,
@@ -17,6 +18,7 @@ import {
 import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
 import type { ProductRepository, SpaceRepository, TenantRepository } from '../ports.js';
+import { newFurgonetkaRateBindings, verifyFurgonetkaRateBindings } from './furgonetka-rate-activation.js';
 
 export interface TenantSettingsProjection {
   settings: TenantSettings;
@@ -31,7 +33,9 @@ export interface TenantSettingsDeps {
 }
 
 export interface TenantSettingsWriteDeps {
-  tenants: Pick<TenantRepository, 'changeSettings'>;
+  furgonetkaCheckout?: FurgonetkaServiceCheck | undefined;
+  verifiedFurgonetkaBindings?: FurgonetkaServiceCheck | undefined;
+  tenants: Pick<TenantRepository, 'findSettings' | 'changeSettings'>;
   spaces: Pick<SpaceRepository, 'findById'>;
   products: Pick<ProductRepository, 'bumpContentVersion'>;
 }
@@ -101,7 +105,22 @@ export const updateTenantSettings = async (
   if (ctx.machineActor !== undefined && !keyGrantCoversPatch(options.shopManagementKeyGrant, parsed.data)) {
     return err(forbidden('tenant:settings:write is not permitted for a shop management key on a field its operation does not name'));
   }
+  const shippingRates = parsed.data.shippingRates;
+  let verifiedBindings = deps.verifiedFurgonetkaBindings;
+  if (verifiedBindings === undefined && shippingRates !== undefined && newFurgonetkaRateBindings(shippingRates).length > 0) {
+    const current = await deps.tenants.findSettings(tenant.value);
+    if (current === null) return err(tenantNotFound());
+    const requested = newFurgonetkaRateBindings(shippingRates, current.shippingRates);
+    const bindings = await verifyFurgonetkaRateBindings(tenant.value, requested, deps.furgonetkaCheckout);
+    if (!bindings.ok) return bindings;
+    verifiedBindings = bindings.value;
+  }
   const changed = await deps.tenants.changeSettings(tenant.value, async (current) => {
+    if (shippingRates !== undefined) {
+      const requested = newFurgonetkaRateBindings(shippingRates, current.shippingRates);
+      const bindings = await verifyFurgonetkaRateBindings(tenant.value, requested, verifiedBindings);
+      if (!bindings.ok) return bindings;
+    }
     const homeSpaceId = parsed.data.defaultHomeSpaceId;
     if (homeSpaceId !== undefined && homeSpaceId !== null) {
       const space = await deps.spaces.findById(tenant.value, homeSpaceId);

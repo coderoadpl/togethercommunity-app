@@ -5,9 +5,14 @@ import {
   CHANGE_PROPOSAL_GROUP_LIMITS,
   CHANGE_PROPOSAL_LIMITS,
   changeProposalEffectWithinLimit,
+  changeProposalGroupHeldByKey,
   changeProposalGroupOpen,
+  changeProposalCourseGroupConflict,
   changeProposalGroupRepeatedItem,
   changeProposalImageReferences,
+  computeCourseModuleName,
+  lessonBlockSchema,
+  isCouponProposalOperation,
   knownChangeProposalTargetKind,
   proposalImagePublicPath,
   err,
@@ -27,6 +32,8 @@ import {
   type ChangeProposalGroup,
   type ChangeProposalStoredTarget,
   type ChangeProposalTargetPrice,
+  type Coupon,
+  type CouponEvent,
   type Course,
   type CourseLesson,
   type CourseModule,
@@ -58,6 +65,7 @@ import type {
   ChangeProposalPage,
   ChangeProposalPeopleReader,
   ChangeProposalRepositories,
+  CoursePlacementFacts,
   ChangeProposalRepository,
   ChangeProposalTargetLabelReader,
   ChangeProposalTransaction,
@@ -89,6 +97,8 @@ export interface FakeCatalogState {
   modules: CourseModule[];
   lessons: CourseLesson[];
   shipxSenders: Array<{ tenantId: string; stored: unknown }>;
+  coupons: Coupon[];
+  couponEvents: CouponEvent[];
 }
 
 export const emptyCatalogState = (): FakeCatalogState => ({
@@ -107,6 +117,8 @@ export const emptyCatalogState = (): FakeCatalogState => ({
   modules: [],
   lessons: [],
   shipxSenders: [],
+  coupons: [],
+  couponEvents: [],
 });
 
 export const storedShipxSenderOf = (value: unknown): ShipxStoredSender =>
@@ -231,12 +243,88 @@ interface FakeCourseLock {
   targetLocksBefore: number;
 }
 
+interface FakeLessonPlacementLock {
+  courseIds: string[];
+  moduleIds: string[];
+  targetLocksBefore: number;
+}
+
+const lessonIdsOf = (module: CourseModule): string[] => module.chapters.flatMap((chapter) => chapter.contents.map((content) => content.lessonId));
+
+const fakeCoursePlacement = (
+  state: Pick<FakeCatalogState, 'courses' | 'modules' | 'lessons'>,
+  tenantId: string,
+  courseId: string,
+  limits: { placedModules: number; lessonPlacements: number },
+): CoursePlacementFacts => {
+  const placing = (id: string) => state.modules.filter((module) => module.tenantId === tenantId && module.courseIds.includes(id));
+  const placed = placing(courseId);
+  if (placed.length > limits.placedModules || placed.flatMap(lessonIdsOf).length > limits.lessonPlacements) return { kind: 'too_large' };
+  const placedLessons = new Set(placed.flatMap(lessonIdsOf));
+  const previewLessonIds = state.lessons.filter((lesson) => lesson.tenantId === tenantId && lesson.isPreview && placedLessons.has(lesson.id)).map((lesson) => lesson.id);
+  const elsewhere = new Set(state.courses
+    .filter((course) => course.tenantId === tenantId && course.id !== courseId && course.publiclyVisible && !course.archivedAt)
+    .flatMap((course) => placing(course.id).flatMap(lessonIdsOf)));
+  return {
+    kind: 'read',
+    placedModuleIds: placed.map((module) => module.id),
+    previewLessonIds,
+    previewsOpenElsewhere: previewLessonIds.filter((lessonId) => elsewhere.has(lessonId)),
+  };
+};
+
+const fakeLessonPlacement = (state: Pick<FakeCatalogState, 'courses' | 'modules'>, tenantId: string, lessonId: string) => {
+  const modules = state.modules.filter((module) => module.tenantId === tenantId && lessonIdsOf(module).includes(lessonId));
+  const named = new Set(modules.flatMap((module) => module.courseIds));
+  return {
+    courseIds: state.courses.filter((course) => course.tenantId === tenantId && named.has(course.id)).map((course) => course.id).sort(),
+    moduleIds: modules.map((module) => module.id).sort(),
+  };
+};
+
+const fakeTargetFound = (state: FakeCatalogState, tenantId: string, target: ChangeProposalStoredTarget): boolean => {
+  const kind = knownChangeProposalTargetKind(target.kind);
+  if (kind === null) return false;
+  const { id } = target;
+  switch (kind) {
+    case 'settings':
+      return true;
+    case 'price':
+      return id !== null && state.prices.some((price) => price.tenantId === tenantId && price.id === id);
+    case 'sales-link':
+      return id === null || state.salesLinks.some((link) => link.tenantId === tenantId && link.id === id && !link.deleted);
+    case 'product':
+      return id === null || state.products.some((candidate) => candidate.tenantId === tenantId && candidate.id === id);
+    case 'course':
+      return id === null || state.courses.some((course) => course.tenantId === tenantId && course.id === id);
+    case 'lesson':
+      return id === null || state.lessons.some((lesson) => lesson.tenantId === tenantId && lesson.id === id);
+    case 'module':
+      return id === null || state.modules.some((module) => module.tenantId === tenantId && module.id === id);
+    case 'coupon':
+      return id === null || state.coupons.some((coupon) => coupon.tenantId === tenantId && coupon.id === id);
+  }
+};
+
+const fakeCouponCodeFree = (state: FakeCatalogState, tenantId: string, code: string): boolean =>
+  !state.coupons.some((coupon) => coupon.tenantId === tenantId && coupon.code.toUpperCase() === code.toUpperCase());
+
+export interface FakeChangeProposalTransactionHooks {
+  afterReachWrite?(tenantId: string, state: FakeCatalogState): void;
+  afterTargetLock?(tenantId: string, target: ChangeProposalStoredTarget, found: boolean, state: FakeCatalogState): void;
+  beforePlacementLock?(tenantId: string, courseId: string, state: FakeCatalogState): void;
+}
+
 const catalogRepositoriesOver = (
   state: FakeCatalogState,
   store: FakeTransactionStore,
   locks: ChangeProposalStoredTarget[],
+  placementLocks: string[],
   courseLocks: FakeCourseLock[],
   repositoryCourseLocks: FakeCourseLock[],
+  hooks: FakeChangeProposalTransactionHooks,
+  structureCalls: FakeStructureCall[],
+  lessonPlacementLocks: FakeLessonPlacementLock[],
 ): ChangeProposalRepositories => {
   const product = (tenantId: string, id: string) => state.products.find((candidate) => candidate.tenantId === tenantId && candidate.id === id) ?? null;
   return {
@@ -329,13 +417,203 @@ const catalogRepositoriesOver = (
         state.downloadAssets.filter((asset) => asset.tenantId === tenantId && asset.productId === productId && asset.status === 'ready'),
     },
     spaces: { list: async () => [], findById: async () => null },
-    courses: { findByIds: async (tenantId, ids) => state.courses.filter((course) => course.tenantId === tenantId && ids.includes(course.id)) },
+    courses: {
+      findByIds: async (tenantId, ids) => state.courses.filter((course) => course.tenantId === tenantId && ids.includes(course.id)).map((course) => ({ ...course })),
+      findById: async (tenantId, id) => {
+        const found = state.courses.find((course) => course.tenantId === tenantId && course.id === id);
+        return found === undefined ? null : { ...found };
+      },
+      create: async (tenantId, created) => {
+        state.courses.push({ ...created, tenantId });
+      },
+      rename: async (tenantId, courseId, name, version) => {
+        const index = state.courses.findIndex((course) => course.tenantId === tenantId && course.id === courseId);
+        const found = state.courses[index];
+        if (found === undefined) return null;
+        const renamed = { ...found, name };
+        state.courses[index] = renamed;
+        state.entityVersions += 1;
+        state.entityVersionAuthors.push(version.createdBy);
+        return { ...renamed };
+      },
+      findStoredRenameState: async (tenantId, courseId) => {
+        const found = state.courses.find((course) => course.tenantId === tenantId && course.id === courseId);
+        return found === undefined ? null : { name: found.name, publiclyVisible: found.publiclyVisible, archived: Boolean(found.archivedAt) };
+      },
+      setDescription: async (tenantId, courseId, description, version) => {
+        const index = state.courses.findIndex((course) => course.tenantId === tenantId && course.id === courseId);
+        const found = state.courses[index];
+        if (found === undefined) return null;
+        const described = { ...found, description };
+        state.courses[index] = described;
+        state.entityVersions += 1;
+        state.entityVersionAuthors.push(version.createdBy);
+        return { ...described };
+      },
+      findStoredReachState: async (tenantId, courseId) => {
+        const found = state.courses.find((course) => course.tenantId === tenantId && course.id === courseId);
+        return found === undefined
+          ? null
+          : { name: found.name, publiclyVisible: found.publiclyVisible, archived: Boolean(found.archivedAt), salesUrl: found.salesUrl ?? null };
+      },
+      lockPlacement: async (tenantId, courseId, limits) => {
+        placementLocks.push(courseId);
+        hooks.beforePlacementLock?.(tenantId, courseId, state);
+        return fakeCoursePlacement(state, tenantId, courseId, limits);
+      },
+      patchReach: async (tenantId, courseId, changes, version) => {
+        const index = state.courses.findIndex((course) => course.tenantId === tenantId && course.id === courseId);
+        const found = state.courses[index];
+        if (found === undefined) return null;
+        const patched = { ...found, ...changes };
+        state.courses[index] = patched;
+        state.entityVersions += 1;
+        state.entityVersionAuthors.push(version.createdBy);
+        hooks.afterReachWrite?.(tenantId, state);
+        return { ...patched };
+      },
+      setArchived: async (tenantId, courseId, archivedAt, version) => {
+        const index = state.courses.findIndex((course) => course.tenantId === tenantId && course.id === courseId);
+        const found = state.courses[index];
+        if (found === undefined) return { kind: 'not_found' };
+        if (archivedAt !== null) {
+          const naming = state.products.filter((candidate) => candidate.tenantId === tenantId && candidate.accessItems.some((item) => item.courseId === courseId));
+          if (naming.length > 0) return { kind: 'referenced', productTitles: naming.map((candidate) => candidate.title) };
+        }
+        if (Boolean(found.archivedAt) === Boolean(archivedAt)) return { kind: 'saved', course: { ...found } };
+        const saved = { ...found, archivedAt };
+        state.courses[index] = saved;
+        state.entityVersions += 1;
+        state.entityVersionAuthors.push(version.createdBy);
+        return { kind: 'saved', course: { ...saved } };
+      },
+    },
     modules: {
       findByIds: async (tenantId, ids) => state.modules.filter((module) => module.tenantId === tenantId && ids.includes(module.id)),
       list: async (tenantId) => state.modules.filter((module) => module.tenantId === tenantId),
     },
     lessons: {
       existingIds: async (tenantId, ids) => state.lessons.filter((lesson) => lesson.tenantId === tenantId && ids.includes(lesson.id)).map((lesson) => lesson.id),
+      findByIds: async (tenantId, ids) => state.lessons.filter((lesson) => lesson.tenantId === tenantId && ids.includes(lesson.id)).map((lesson) => structuredClone(lesson)),
+    },
+    structure: {
+      lessonShells: async (tenantId, ids) => {
+        structureCalls.push('lessonShells');
+        return state.lessons.filter((lesson) => lesson.tenantId === tenantId && ids.includes(lesson.id))
+          .map((lesson) => ({ id: lesson.id, name: lesson.name, isPreview: lesson.isPreview, contentBlocks: lesson.contents.length }));
+      },
+      createLesson: async (tenantId, lesson) => {
+        structureCalls.push('createLesson');
+        state.lessons.push({ ...lesson, tenantId });
+      },
+      moduleShell: async (tenantId, moduleId) => {
+        structureCalls.push('moduleShell');
+        const found = state.modules.find((module) => module.tenantId === tenantId && module.id === moduleId);
+        return found === undefined ? null : { title: found.title, prefix: found.prefix, courseIds: [...found.courseIds], chapters: structuredClone(found.chapters) };
+      },
+      storedModuleOrder: async (tenantId, courseId) => {
+        structureCalls.push('storedModuleOrder');
+        return state.courses.find((course) => course.tenantId === tenantId && course.id === courseId)?.moduleOrder.slice() ?? null;
+      },
+      insertModuleInCourse: async (tenantId, courseId, module) => {
+        structureCalls.push('insertModuleInCourse');
+        const index = state.courses.findIndex((course) => course.tenantId === tenantId && course.id === courseId);
+        const found = state.courses[index];
+        if (found === undefined) return false;
+        state.courses[index] = { ...found, moduleOrder: [...found.moduleOrder, module.id] };
+        state.modules.push({ ...module, tenantId });
+        return true;
+      },
+      renameLesson: async (tenantId, lessonId, name, version) => {
+        structureCalls.push('renameLesson');
+        const index = state.lessons.findIndex((lesson) => lesson.tenantId === tenantId && lesson.id === lessonId);
+        const found = state.lessons[index];
+        if (found === undefined) return false;
+        state.lessons[index] = { ...found, name };
+        state.entityVersions += 1;
+        state.entityVersionAuthors.push(version.createdBy);
+        return true;
+      },
+      renameModule: async (tenantId, moduleId, changes, version) => {
+        structureCalls.push('renameModule');
+        const index = state.modules.findIndex((module) => module.tenantId === tenantId && module.id === moduleId);
+        const found = state.modules[index];
+        if (found === undefined) return false;
+        const title = changes.title ?? found.title;
+        const prefix = changes.prefix === undefined ? found.prefix : changes.prefix;
+        state.modules[index] = { ...found, title, prefix, name: computeCourseModuleName(prefix, title) };
+        state.entityVersions += 1;
+        state.entityVersionAuthors.push(version.createdBy);
+        return true;
+      },
+      lessonContentForProposal: async (tenantId, lessonId) => {
+        structureCalls.push('lessonContentForProposal');
+        const found = state.lessons.find((lesson) => lesson.tenantId === tenantId && lesson.id === lessonId);
+        if (found === undefined) return null;
+        const publicCourseIds = state.courses
+          .filter((course) => course.tenantId === tenantId && course.publiclyVisible && !course.archivedAt && state.modules.some((module) =>
+            module.tenantId === tenantId && module.courseIds.includes(course.id) && lessonIdsOf(module).includes(lessonId)))
+          .map((course) => course.id)
+          .sort();
+        return { contents: structuredClone(found.contents), isPreview: found.isPreview, publicCourseIds };
+      },
+      replaceLessonContents: async (tenantId, lessonId, contents, version) => {
+        structureCalls.push('replaceLessonContents');
+        const index = state.lessons.findIndex((lesson) => lesson.tenantId === tenantId && lesson.id === lessonId);
+        const found = state.lessons[index];
+        if (found === undefined) return false;
+        state.lessons[index] = { ...found, contents: lessonBlockSchema.array().parse(contents) };
+        state.entityVersions += 1;
+        state.entityVersionAuthors.push(version.createdBy);
+        return true;
+      },
+      lessonDurationForProposal: async (tenantId, lessonId) => {
+        structureCalls.push('lessonDurationForProposal');
+        const found = state.lessons.find((lesson) => lesson.tenantId === tenantId && lesson.id === lessonId);
+        return found === undefined ? null : { durationMinutes: found.durationMinutes ?? null };
+      },
+      setLessonDuration: async (tenantId, lessonId, durationMinutes, version) => {
+        structureCalls.push('setLessonDuration');
+        const index = state.lessons.findIndex((lesson) => lesson.tenantId === tenantId && lesson.id === lessonId);
+        const found = state.lessons[index];
+        if (found === undefined) return false;
+        const updated: CourseLesson = { ...found };
+        if (durationMinutes !== null) updated.durationMinutes = durationMinutes;
+        if (durationMinutes === null) delete updated.durationMinutes;
+        state.lessons[index] = updated;
+        state.entityVersions += 1;
+        state.entityVersionAuthors.push(version.createdBy);
+        return true;
+      },
+      lessonPlacement: async (tenantId, lessonId) => {
+        structureCalls.push('lessonPlacement');
+        return fakeLessonPlacement(state, tenantId, lessonId);
+      },
+      lessonPreviewForProposal: async (tenantId, lessonId) => {
+        structureCalls.push('lessonPreviewForProposal');
+        const found = state.lessons.find((lesson) => lesson.tenantId === tenantId && lesson.id === lessonId);
+        if (found === undefined) return null;
+        const { courseIds } = fakeLessonPlacement(state, tenantId, lessonId);
+        const placingCourses = state.courses
+          .filter((course) => course.tenantId === tenantId && courseIds.includes(course.id))
+          .map((course) => ({ id: course.id, publiclyVisible: course.publiclyVisible, archived: Boolean(course.archivedAt) }))
+          .sort((left, right) => (left.id < right.id ? -1 : 1));
+        const placingModuleIds = state.modules
+          .filter((module) => module.tenantId === tenantId && lessonIdsOf(module).includes(lessonId) && module.courseIds.some((id) => courseIds.includes(id)))
+          .map((module) => module.id)
+          .sort();
+        return { isPreview: found.isPreview, placingCourses, placingModuleIds };
+      },
+      setLessonPreview: async (tenantId, lessonId, isPreview, version) => {
+        structureCalls.push('setLessonPreview');
+        const index = state.lessons.findIndex((lesson) => lesson.tenantId === tenantId && lesson.id === lessonId);
+        const found = state.lessons[index];
+        if (found === undefined) return false;
+        state.lessons[index] = { ...found, isPreview };
+        state.entityVersions += 1;
+        state.entityVersionAuthors.push(version.createdBy);
+        return true;
+      },
     },
     stock: stockRepositoryOver(state),
     productDrafts: {
@@ -357,22 +635,20 @@ const catalogRepositoriesOver = (
     targets: {
       lock: async (tenantId, target) => {
         locks.push(target);
-        const kind = knownChangeProposalTargetKind(target.kind);
-        if (kind === null) return false;
-        const { id } = target;
-        switch (kind) {
-          case 'settings':
-            return true;
-          case 'price':
-            return id !== null && state.prices.some((price) => price.tenantId === tenantId && price.id === id);
-          case 'sales-link':
-            return id === null || state.salesLinks.some((link) => link.tenantId === tenantId && link.id === id && !link.deleted);
-          case 'product':
-            return id === null || product(tenantId, id) !== null;
-        }
+        const found = fakeTargetFound(state, tenantId, target);
+        hooks.afterTargetLock?.(tenantId, target, found, state);
+        return found;
       },
-      lockCourses: async (_tenantId, courseIds) => {
+      lockCourses: async (tenantId, courseIds) => {
         courseLocks.push({ courseIds: [...courseIds], targetLocksBefore: locks.length });
+        return state.courses.filter((course) => course.tenantId === tenantId && courseIds.includes(course.id)).map((course) => course.id).sort();
+      },
+      lockLessonPlacement: async (tenantId, placement) => {
+        lessonPlacementLocks.push({ courseIds: [...placement.courseIds], moduleIds: [...placement.moduleIds], targetLocksBefore: locks.length });
+        return {
+          courseIds: state.courses.filter((course) => course.tenantId === tenantId && placement.courseIds.includes(course.id)).map((course) => course.id).sort(),
+          moduleIds: state.modules.filter((module) => module.tenantId === tenantId && placement.moduleIds.includes(module.id)).map((module) => module.id).sort(),
+        };
       },
     },
     keyDownloadAttach: { attach: unavailable('keyDownloadAttach.attach'), remove: unavailable('keyDownloadAttach.remove') },
@@ -384,6 +660,27 @@ const catalogRepositoriesOver = (
           fileName: asset.fileName, contentType: asset.contentType, sizeBytes: asset.sizeBytes, fingerprint: null, versionNote: asset.versionNote,
         })),
       lockStaged: async () => null,
+    },
+    coupons: {
+      lockProducts: async (tenantId, productIds) => state.products
+        .filter((candidate) => candidate.tenantId === tenantId && productIds.includes(candidate.id))
+        .map((candidate) => candidate.id)
+        .sort(),
+      codeFree: async (tenantId, code) => fakeCouponCodeFree(state, tenantId, code),
+      insert: async (tenantId, coupon, event) => {
+        if (!fakeCouponCodeFree(state, tenantId, coupon.code)) return { kind: 'code_taken' };
+        state.coupons.push(structuredClone({ ...coupon, tenantId }));
+        state.couponEvents.push({ ...event, tenantId });
+        return { kind: 'created', coupon: structuredClone(coupon) };
+      },
+      findById: async (tenantId, id) => structuredClone(state.coupons.find((coupon) => coupon.tenantId === tenantId && coupon.id === id) ?? null),
+      archive: async (tenantId, id, event) => {
+        const found = state.coupons.find((coupon) => coupon.tenantId === tenantId && coupon.id === id && coupon.status === 'active');
+        if (found === undefined) return null;
+        found.status = 'archived';
+        state.couponEvents.push({ ...event, tenantId });
+        return structuredClone(found);
+      },
     },
     shipxSender: {
       read: async (tenantId) => storedShipxSenderOf(state.shipxSenders.find((entry) => entry.tenantId === tenantId)?.stored),
@@ -488,10 +785,14 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
       && proposal.status === 'pending'
       && (guard.keyId === undefined || proposal.proposedByKeyId === guard.keyId)
       && (guard.unexpiredAt === undefined || proposal.expiresAt > guard.unexpiredAt)) ?? null;
-  const countCapReached = (tenantId: string, keyId: string, now: string): ChangeProposalCountCap | null => {
+  const countCapReached = (tenantId: string, keyId: string, now: string, operation: string): ChangeProposalCountCap | null => {
     const workspace = proposals.filter((candidate) => candidate.tenantId === tenantId);
     const byKey = workspace.filter((candidate) => candidate.proposedByKeyId === keyId);
     if (byKey.filter((candidate) => pendingAt(candidate, now)).length >= CHANGE_PROPOSAL_LIMITS.pendingPerKey) return 'key_pending';
+    if (isCouponProposalOperation(operation)
+      && byKey.filter((candidate) => pendingAt(candidate, now) && isCouponProposalOperation(candidate.operation)).length >= CHANGE_PROPOSAL_LIMITS.pendingCouponsPerKey) {
+      return 'key_coupons';
+    }
     if (workspace.filter((candidate) => pendingAt(candidate, now)).length >= CHANGE_PROPOSAL_LIMITS.pendingPerWorkspace) return 'workspace_pending';
     const windowStart = new Date(Date.parse(now) - CHANGE_PROPOSAL_LIMITS.creationWindowMs).toISOString();
     if (byKey.filter((candidate) => candidate.createdAt > windowStart).length >= CHANGE_PROPOSAL_LIMITS.createdPerKeyPerWindow) return 'key_daily';
@@ -523,16 +824,17 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
   };
   const repository: ChangeProposalRepository = {
     create: async (tenantId, proposal, event, now, images = []) => {
+      if (isCouponProposalOperation(proposal.operation) && (proposal.groupId !== null || proposal.groupPosition !== null)) return { kind: 'coupon_in_group' };
       if (!changeProposalEffectWithinLimit(proposal.effect)) return { kind: 'cap_exceeded', cap: 'effect_size' };
       if (!keyActive(tenantId, proposal.proposedByKeyId, now)) return { kind: 'key_inactive' };
       if (!imagesPresent(tenantId, proposal.proposedByKeyId, images)) return { kind: 'image_missing' };
-      const cap = countCapReached(tenantId, proposal.proposedByKeyId, now);
+      const cap = countCapReached(tenantId, proposal.proposedByKeyId, now, proposal.operation);
       if (cap !== null) return { kind: 'cap_exceeded', cap };
       proposals.push({ ...proposal });
       appendEvent(tenantId, proposal.id, 'proposed', event);
       return { kind: 'created', proposal: { ...proposal } };
     },
-    countCapReached: async (tenantId, keyId, now) => countCapReached(tenantId, keyId, now),
+    countCapReached: async (tenantId, keyId, now, operation) => countCapReached(tenantId, keyId, now, operation),
     findById: async (tenantId, id) => {
       const found = proposals.find((proposal) => proposal.tenantId === tenantId && proposal.id === id);
       return found === undefined ? null : { ...found };
@@ -580,6 +882,10 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
     group === undefined ? null : { group: { ...group }, items: itemsOf(group.tenantId, group.id).map((item) => ({ ...item })) };
   const groupNamed = (tenantId: string, id: string, keyId?: string): ChangeProposalGroup | undefined =>
     groupRows.find((group) => group.tenantId === tenantId && group.id === id && (keyId === undefined || group.proposedByKeyId === keyId));
+  const keyGroup = (tenantId: string, id: string, keyId?: string): ChangeProposalGroupWithItems | null => {
+    const found = withItems(groupNamed(tenantId, id, keyId));
+    return found === null || keyId === undefined || changeProposalGroupHeldByKey(found.items, keyId) ? found : null;
+  };
   const groups: ChangeProposalGroupRepository = {
     create: async (tenantId, group, now) => {
       if (!keyActive(tenantId, group.proposedByKeyId, now)) return { kind: 'key_inactive' };
@@ -590,14 +896,15 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
       return { kind: 'created', group: { ...group } };
     },
     findById: async (tenantId, id) => withItems(groupNamed(tenantId, id)),
-    findByKey: async (tenantId, keyId, id) => withItems(groupNamed(tenantId, id, keyId)),
+    findByKey: async (tenantId, keyId, id) => keyGroup(tenantId, id, keyId),
     listByIds: async (tenantId, ids) => groupRows.filter((group) => group.tenantId === tenantId && ids.includes(group.id)).map((group) => ({ ...group })),
     addItem: async (tenantId, proposal, event, clock, images = []) => {
       if (!changeProposalEffectWithinLimit(proposal.effect)) return { kind: 'cap_exceeded', cap: 'effect_size' };
       if (!keyActive(tenantId, proposal.proposedByKeyId, clock.nowIso())) return { kind: 'key_inactive' };
       if (!imagesPresent(tenantId, proposal.proposedByKeyId, images)) return { kind: 'image_missing' };
-      const current = withItems(groupNamed(tenantId, proposal.groupId ?? '', proposal.proposedByKeyId));
+      const current = keyGroup(tenantId, proposal.groupId ?? '', proposal.proposedByKeyId);
       if (current === null) return { kind: 'not_found' };
+      if (isCouponProposalOperation(proposal.operation)) return { kind: 'coupon_in_group' };
       const now = clock.nowIso();
       if (!changeProposalGroupOpen(current.group, current.items, now)) return { kind: 'group_closed', current, at: now };
       if (current.items.length >= CHANGE_PROPOSAL_GROUP_LIMITS.itemsPerGroup) return { kind: 'group_full' };
@@ -607,7 +914,9 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
       }
       const repeated = changeProposalGroupRepeatedItem(current.items, proposal.operation);
       if (repeated !== null) return { kind: 'repeated_item', existingId: repeated };
-      const cap = countCapReached(tenantId, proposal.proposedByKeyId, now);
+      const reach = changeProposalCourseGroupConflict(current.items, proposal);
+      if (reach !== null) return reach;
+      const cap = countCapReached(tenantId, proposal.proposedByKeyId, now, proposal.operation);
       if (cap !== null) return { kind: 'cap_exceeded', cap };
       proposals.push({ ...proposal });
       appendEvent(tenantId, proposal.id, 'proposed', event);
@@ -615,7 +924,7 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
     },
     lock: async (tenantId, id) => withItems(groupNamed(tenantId, id)),
     decide: async (tenantId, id, guard, decide) => {
-      const locked = withItems(groupNamed(tenantId, id, guard.keyId));
+      const locked = keyGroup(tenantId, id, guard.keyId);
       if (locked === null) return { kind: 'not_found' };
       const decision = decide(locked);
       if (decision.kind === 'refuse') return { kind: 'decided', decision, ...locked };
@@ -639,8 +948,7 @@ export const createChangeProposalStoreFake = (keys: ShopManagementKey[] = []): F
       };
     },
     transition: async (tenantId, id, transitions, guard = {}) => {
-      const group = groupNamed(tenantId, id, guard.keyId);
-      if (group === undefined) return null;
+      if (keyGroup(tenantId, id, guard.keyId) === null) return null;
       const items = itemsOf(tenantId, id);
       const sameItems = items.length > 0 && items.length === transitions.length && items.every((item, index) => item.id === transitions[index]?.id);
       const movable = items.every((item) => item.status === 'pending' && (guard.unexpiredAt === undefined || item.expiresAt > guard.unexpiredAt));
@@ -878,12 +1186,23 @@ export const changeProposalOwnerViewFakes = (
       if (target.kind === 'price') {
         const price = state.prices.find((candidate) => candidate.tenantId === tenantId && candidate.id === target.id);
         const label = price === undefined ? undefined : titleOf(price.productId);
-        return price === undefined || label === undefined ? [] : [{ ...target, label, price: priceTermsOf(price) }];
+        return price === undefined || label === undefined ? [] : [{ ...target, label, price: priceTermsOf(price), course: null }];
+      }
+      if (target.kind === 'course') {
+        const course = state.courses.find((candidate) => candidate.tenantId === tenantId && candidate.id === target.id);
+        return course === undefined ? [] : [{
+          ...target, label: course.name, price: null, course: { publiclyVisible: course.publiclyVisible, archived: Boolean(course.archivedAt) },
+        }];
+      }
+      if (target.kind === 'lesson' || target.kind === 'module') {
+        const named = (row: { tenantId: string; id: string }) => row.tenantId === tenantId && row.id === target.id;
+        const name = target.kind === 'lesson' ? state.lessons.find(named)?.name : state.modules.find(named)?.name;
+        return name === undefined ? [] : [{ ...target, label: name, price: null, course: null }];
       }
       const label = target.kind === 'product'
         ? titleOf(target.id)
         : state.salesLinks.find((link) => link.tenantId === tenantId && link.id === target.id && !link.deleted)?.title;
-      return label === undefined ? [] : [{ ...target, label, price: null }];
+      return label === undefined ? [] : [{ ...target, label, price: null, course: null }];
     }),
     accessTitles: async (tenantId, ids) => ({
       courses: state.courses.filter((row) => row.tenantId === tenantId && ids.courseIds.includes(row.id))
@@ -946,12 +1265,17 @@ export const failingSalesLinkSaves = (transaction: ChangeProposalTransaction, er
   dryRun: (tenantId, operation, options) => transaction.dryRun(tenantId, (scope) => operation(withSalesLinkSaveError(scope, error)), options),
 });
 
+type FakeStructureCall = keyof ChangeProposalRepositories['structure'];
+
 export interface FakeChangeProposalTransaction extends ChangeProposalTransaction {
   calls: Array<'run' | 'dryRun'>;
   dryRunGroups: Array<string | null>;
   locks: ChangeProposalStoredTarget[];
+  placementLocks: string[];
   courseLocks: FakeCourseLock[];
   repositoryCourseLocks: FakeCourseLock[];
+  lessonPlacementLocks: FakeLessonPlacementLock[];
+  structureCalls: FakeStructureCall[];
   deferredDropped: number;
 }
 
@@ -961,15 +1285,19 @@ export const createChangeProposalTransactionFake = (
   state: FakeCatalogState,
   store: FakeTransactionStore,
   secretResolver: TenantSecretResolver = noSecrets,
+  hooks: FakeChangeProposalTransactionHooks = {},
 ): FakeChangeProposalTransaction => {
   const calls: Array<'run' | 'dryRun'> = [];
   const dryRunGroups: Array<string | null> = [];
   const locks: ChangeProposalStoredTarget[] = [];
+  const placementLocks: string[] = [];
   const courseLocks: FakeCourseLock[] = [];
   const repositoryCourseLocks: FakeCourseLock[] = [];
+  const structureCalls: FakeStructureCall[] = [];
+  const lessonPlacementLocks: FakeLessonPlacementLock[] = [];
   const dropped = (count: number) => { fake.deferredDropped += count; };
   const scopeOver = (target: FakeCatalogState, effects: Array<() => Promise<void>>): ChangeProposalTransactionScope => ({
-    repositories: catalogRepositoriesOver(target, store, locks, courseLocks, repositoryCourseLocks),
+    repositories: catalogRepositoriesOver(target, store, locks, placementLocks, courseLocks, repositoryCourseLocks, hooks, structureCalls, lessonPlacementLocks),
     secretResolver,
     afterCommit: { defer: (effect) => { effects.push(effect); } },
     savepoint: async (operation) => {
@@ -989,8 +1317,11 @@ export const createChangeProposalTransactionFake = (
     calls,
     dryRunGroups,
     locks,
+    placementLocks,
     courseLocks,
     repositoryCourseLocks,
+    lessonPlacementLocks,
+    structureCalls,
     deferredDropped: 0,
     run: async (_tenantId, operation) => {
       calls.push('run');

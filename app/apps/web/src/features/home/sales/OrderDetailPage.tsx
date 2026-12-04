@@ -24,12 +24,15 @@ import { formatDateTime, formatPrice } from '../../../lib/format.js';
 import { OrderDetailValue } from '../../../theme.js';
 import { usePanelContext } from '../panel-context.js';
 import { PanelBackLink } from '../PanelBackLink.js';
+import { BuyerTimeline } from './BuyerTimeline.js';
 import { OrderMemberIdentity } from './OrderMemberIdentity.js';
 import { OrderInvoiceRequestState } from './OrderInvoiceCells.js';
 import { OrderShipment } from './OrderShipment.js';
 import { OrderRefundJob, RefundStatusChip } from './OrderRefundJob.js';
 import { OrderCancelledChip } from './OrderCancelledChip.js';
 import { OrderDeliveryCorrection } from './OrderDeliveryCorrection.js';
+import { OrderFurgonetka } from './OrderFurgonetka.js';
+import { saveShipmentLabel } from './shipment-label-download.js';
 import { OrderShipx } from './OrderShipx.js';
 import { OrderPersonalization } from './OrderPersonalization.js';
 import { OffPackingListNote, OrderPaymentCard, OrderStaffRefundHistory, type RefundActionState } from './OrderStaffRefunds.js';
@@ -40,15 +43,6 @@ const columnSx = { display: { xs: 'contents', lg: 'flex' }, flexDirection: 'colu
 const Slot = ({ order, children }: { order: number; children: ReactNode }) => (
   <Box sx={{ order: { xs: order, lg: 0 }, minWidth: 0 }}>{children}</Box>
 );
-
-const saveLabel = (file: { filename: string; contentType: string; bytes: Uint8Array }) => {
-  const url = URL.createObjectURL(new Blob([Uint8Array.from(file.bytes)], { type: file.contentType }));
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = file.filename;
-  anchor.click();
-  URL.revokeObjectURL(url);
-};
 
 export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
   const t = useTranslations();
@@ -127,7 +121,7 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
   const downloadLabel = useMutation({
     ...actions.shipxLabel,
     onSuccess: (file) => {
-      saveLabel(file);
+      saveShipmentLabel(file);
     },
   });
   const refreshInvoice = useMutation({
@@ -269,6 +263,8 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
             )}
             {staffRefunds.length === 0 ? null : <Slot order={3}><OrderStaffRefundHistory refunds={staffRefunds} order={order} /></Slot>}
             {detail.data.refundJob === null ? null : <Slot order={4}><OrderRefundJob job={detail.data.refundJob} /></Slot>}
+            {tenant.staffRole !== null && capabilitiesForPrincipal(tenant.staffRole).includes('order:read') ?
+              <Slot order={8}><BuyerTimeline key={JSON.stringify([tenant.id, orderId])} scope="order" tenantId={tenant.id} scopeId={orderId} canWrite={canShip && emailVerified && !impersonating} /></Slot> : null}
             <Slot order={8}><DownloadCopies query={{ orderId }} /></Slot>
           </Box>
           <Box sx={columnSx}>
@@ -470,6 +466,8 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                     }}
                   />}
                   </OrderDeliveryCorrection>
+                  {order.shipping.carrier === 'furgonetka' ? <OrderFurgonetka key={order.id} order={order}
+                    canWrite={canShip && !impersonating} canAccept={tenant.staffRole === 'owner' && emailVerified && !impersonating} /> : null}
                   <OrderShipment
                     order={order}
                     canShip={canShip}

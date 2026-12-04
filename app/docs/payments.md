@@ -1065,6 +1065,19 @@ schema keeps the new table, so the hourly production health monitor fails and
 sends one alert on that change; expect it and do not treat it as a new
 incident.
 
+## Stripe refund lookup warnings
+
+When the `charge.refunded` handler cannot read a complete, valid refund list to
+confirm a full live-mode external refund, it logs one warning that operators can
+search for in the log drain. This covers credential resolution failures, failed
+list requests, invalid or incomplete lists, and unexpected errors:
+`[stripe-refund-lookup] tenant=<id> event=<id> charge=<id> errorClass=<class> errorCode=<code> message=<fixed message>`.
+
+The warning carries the workspace ID and Stripe event and charge IDs; only
+provider-shaped IDs are logged, and other values appear as `invalid`. It
+includes an error class and code, but never raw provider messages. The warning
+is diagnostic only: the refund decision does not depend on it.
+
 ## Test mode for staff
 
 A tenant owner can configure an independent Stripe sandbox in Studio → Integrations → Stripe → Test mode. Create a restricted key in the tenant's Stripe sandbox and enter the `rk_test_` key in this card. Grant the same checkout, subscription and webhook permissions shown for the live integration. The live card accepts only `rk_live_` keys; the test card accepts only `rk_test_` keys, including when credentials are saved through the API.

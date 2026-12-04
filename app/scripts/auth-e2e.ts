@@ -34,6 +34,7 @@ import { passwordFixture } from './password-fixture.js';
 import { createAuthE2eTransport } from './auth-e2e-transport.js';
 import { prepareAttributionPurchase, prepareWelcomePurchases, restrictBrowserToLocalRequests, runAttributionPurchase, runSignedOutDownloadReturn, runWelcomePurchases } from './purchase-welcome-e2e.js';
 import { prepareCheckoutAnalytics, runCheckoutAnalyticsNavigation } from './checkout-analytics-e2e.js';
+import { runFurgonetkaCheckoutNavigation } from './furgonetka-e2e.js';
 
 const viteBin = join(rootDir, 'node_modules/.bin/vite');
 const webDistDir = join(rootDir, 'dist/web');
@@ -604,6 +605,7 @@ try {
   await runAttributionPurchase(studioBaseUrl);
   await runSignedOutDownloadReturn(studioBaseUrl);
   await runCheckoutAnalyticsNavigation(studioBaseUrl);
+  await runFurgonetkaCheckoutNavigation(webBaseUrl);
   await runPasskeyPath(webBaseUrl);
   await runPasswordChangeSessionsPath(webBaseUrl);
   console.log(`\nauth-e2e: PASS (${((Date.now() - startedAt) / 1000).toFixed(1)}s)`);

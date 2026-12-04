@@ -4,6 +4,7 @@ import { Link } from '@tanstack/react-router';
 
 import type { PublicOfferOutput } from '#core/contract/index.js';
 
+import { hasGalleryImages, ProductGalleryThumb } from '../../components/ui/ProductGallery.js';
 import { useLanguage, useTranslations } from '../../i18n/index.js';
 import { formatOfferPriceTerms, formatPrice, type OfferPriceTerms } from '../../lib/format.js';
 import { htmlToPlainText, markdownToPlainText, plainTextExcerpt } from './plain-text.js';
@@ -45,12 +46,14 @@ export const uniqueOfferProducts = (products: readonly OfferProduct[]): OfferPro
 const OfferCard = ({
   testId,
   heading,
+  gallery,
   description,
   price,
   renderAction,
 }: {
   testId: string;
   heading: string;
+  gallery?: ReactNode;
   description?: string | undefined;
   price: string;
   renderAction: (headingId: string) => ReactNode;
@@ -62,6 +65,7 @@ const OfferCard = ({
         <Typography id={headingId} variant="h3" component="h3" color="text.primary">
           {heading}
         </Typography>
+        {gallery}
         {description ? (
           <Typography
             variant="body2"
@@ -97,6 +101,9 @@ const ProductOfferCard = ({ product }: { product: OfferProduct }) => {
     <OfferCard
       testId={`offer-product-${product.id}`}
       heading={product.title}
+      gallery={hasGalleryImages(product.images) ? (
+        <ProductGalleryThumb coverUrl={product.coverUrl} images={product.images} title={product.title} frame="standalone" />
+      ) : null}
       description={plainTextExcerpt(htmlToPlainText(product.description))}
       price={prices.map(formatTerms).join(' · ')}
       renderAction={(headingId) => soldOut ? (

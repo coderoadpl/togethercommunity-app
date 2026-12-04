@@ -659,14 +659,15 @@ same payment naming the staff refund job.
 
 Running the staging mode from CI is proposed in Decision 1 of
 [the purchase end-to-end record](decisions/2026-11-25-purchase-e2e.md). Only the
-repository owner's personal approving review on PR #548 can activate the
-proposal, and the applicable repository merge gates must also pass. The date
-of that review is the decision date. Record the date and review link in
-`app/CLAUDE.md` (Staging purchase run) before enabling a job. Decision 1 does
-not change the staging review gate or allow a new job to read the bypass value
-under the current rule. A separate, owner-approved gate change permitting the
-additional use is required before a follow-up workflow may read it. The owner
-may run the staging mode by hand from their own machine.
+repository owner's personal approving review on PR #548 for the exact proposed
+head commit can approve the decision. That same head must pass the applicable
+repository merge gates. Approval does not carry over to another head. Record
+the approved SHA, review link and date in `app/CLAUDE.md` (Staging purchase run)
+before enabling a job. Decision 1 does not change the staging review gate or
+allow a new job to read the bypass value under the current rule. A separate,
+owner-approved gate change must be in effect and permit exactly one additional
+job before a follow-up workflow may read it. The owner may run the staging mode
+by hand from their own machine.
 
 The proposed job would hold the staging fixture creator/owner account's full
 session. The runner uses that session to write the fixture's test webhook
@@ -674,12 +675,15 @@ secret. Whoever controls the job could change any fixture workspace secret or
 setting, create test orders and refunds there, and send requests past staging
 deployment protection. The session would carry any other staging roles assigned
 to the account, but the proposed grant is for the fixture workspace only. The
-runner tries the publicly seeded demo password if the optional password secret
-is absent. Removing that secret alone does not revoke sign-in. A fixture reseed
-can restore the demo password unless staging has a non-demo
-`SMOKE_CREATOR_PASSWORD`; see Decision 1 for rotation and session revocation.
-No hosting login, hosting session, deployment token, production data or live
-money is in scope.
+runner checks the fixture target and payment test mode, but those checks do
+not restrict the full session. The proposed job must not override the fixture
+account email. Production data, live payments and hosting credentials are
+outside the grant. The runner tries the publicly seeded demo password if the
+optional password secret is absent. Removing that secret alone does not
+revoke sign-in, and removing the job does not revoke copies already obtained.
+A fixture reseed can restore the demo password unless staging has a non-demo
+`SMOKE_CREATOR_PASSWORD`; see Decision 1 for stopping runs, rotating affected
+credentials and revoking existing sessions.
 
 The provider cannot deliver to staging behind deployment protection. The
 runner generates a signing secret, stores it as `stripe.testWebhookSecret`,

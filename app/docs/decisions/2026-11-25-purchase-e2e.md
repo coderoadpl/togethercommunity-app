@@ -3,19 +3,21 @@
 **Status: Decision 2 confirmed by the owner on 2026-11-29 and recorded in
 `app/CLAUDE.md` (Purchase smoke key). Decision 1 and its staging CI credentials
 remain proposed. Only the repository owner's personal approving review on
-PR #548 can activate Decision 1, and the applicable repository merge gates
-must also pass. The date of that review is the decision date.**
+PR #548 for the exact proposed head commit can approve Decision 1. That same
+head must pass the applicable repository merge gates. The review date is the
+decision date.**
 
 ## Decision 1 (proposed): provider webhooks on the protected staging host
 
-Record the review link and date in `app/CLAUDE.md` (Staging purchase run) before
-any job is enabled. Passing checks, an AI PASS or merging without that review
-is not approval. The existing staging review gate does not allow bypass
-credentials to be shared with another job. This proposal neither changes that
-rule nor authorizes a workflow to use the bypass value under it. A separate,
-owner-approved gate change permitting the additional use is required before a
-follow-up workflow may read it. The owner may run the staging mode by hand from
-their own machine.
+Record the approved SHA, review link and date in `app/CLAUDE.md` (Staging
+purchase run) before any job is enabled. Approval does not carry over to another
+head. Passing checks, an AI PASS or merging without that review is not
+approval. The existing staging review gate does not allow bypass credentials to
+be shared with another job. This proposal neither changes that rule nor
+authorizes a workflow to use the bypass value under it. A separate,
+owner-approved gate change must be in effect and permit exactly one additional
+job before a follow-up workflow may read it. The owner may run the staging mode
+by hand from their own machine.
 
 Proposed scope:
 
@@ -40,18 +42,25 @@ Risk for the owner to approve: whoever controls that job could use the full
 owner session to change any fixture workspace secret or setting and create test
 orders and refunds there. The session would carry any other staging roles
 assigned to that account, but the proposed grant is for the fixture workspace
-only. The job could send requests past staging deployment protection. If the
-optional password secret is absent, the runner tries the publicly seeded demo
-password. It reaches neither production data nor live money.
+only. The job could send requests past staging deployment protection. The
+runner checks the fixture target and payment test mode, but those checks do
+not restrict what the job can do with the full session. The proposed job must
+not override the fixture account email. Production data and live payments are
+outside the grant. If the optional password secret is absent, the runner tries
+the publicly seeded demo password.
 
-To revoke the job's access, remove the workflow or its access to the staging
-bypass value. Deleting the optional password secret alone does not revoke
-sign-in. To revoke fixture-owner access already obtained, persist a non-demo
-`SMOKE_CREATOR_PASSWORD` on the staging deployment, rotate the account to that
-password and invalidate existing sessions. Without the deployment setting, a
-fixture reseed can restore the public demo password. If a purchase job is
-later authorized again, its `PURCHASE_E2E_STAFF_PASSWORD_STAGING` must match
-the configured fixture password.
+Stop in-flight purchase runs and remove the workflow or its access to the
+staging bypass value to stop future delivery. Removal does not invalidate a
+copy already obtained. If credentials were disclosed, revoke or rotate the
+affected staging bypass value, sandbox key and fixture webhook signing secret
+at their respective sources; preserve the staging smoke's authorized access
+when replacing its bypass value. Deleting the optional password secret alone
+does not revoke sign-in. To revoke fixture-owner access already obtained,
+persist a non-demo `SMOKE_CREATOR_PASSWORD` on the staging deployment, rotate
+the account to that password and invalidate existing sessions. Without the
+deployment setting, a fixture reseed can restore the public demo password. If
+a purchase job is later authorized again, its `PURCHASE_E2E_STAFF_PASSWORD_STAGING`
+must match the configured fixture password.
 
 ## Decision 2: a machine credential limited to two routes
 
@@ -82,8 +91,8 @@ for the sandbox permissions and receipt requirements.
 
 ## CI credentials
 
-Each purchase-specific repository secret below is scoped to its corresponding
-purchase job, never to review, deployment or other smoke jobs.
+Each purchase-specific repository secret below may be passed only to its
+corresponding purchase job, never to review, deployment or other smoke jobs.
 
 - Production run (confirmed with Decision 2 on 2026-11-29):
   `PURCHASE_E2E_PRODUCTION_SHOP_KEY`, the two-route key of Decision 2, and

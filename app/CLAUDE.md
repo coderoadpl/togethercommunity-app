@@ -244,15 +244,17 @@ results, and whoever holds the runner's provider key can refund test payments in
 that sandbox, until the keys expire or are revoked; neither reaches live money.
 
 Staging purchase run (proposed): only the repository owner's personal approving
-review on PR #548 can activate this decision, and the applicable repository
-merge gates must also pass. The date of that review is the decision date; before
-enabling a job, record the date and link to that review here. An AI PASS, green
-checks or a merge without that review do not constitute owner approval.
+review on PR #548 for the exact proposed head commit can approve this decision.
+That same head must pass the applicable repository merge gates. The review date
+is the decision date; before enabling a job, record the approved SHA, review
+link and date here. Approval does not carry over to another head. An AI PASS,
+green checks or a merge without that review do not constitute owner approval.
 
 This proposal does not change current credential rules or enable a job. The
 staging review gate keeps existing bypass credentials in their current jobs. A
-separate, owner-approved change to that rule must permit the additional use
-before a follow-up workflow may read the staging bypass value.
+separate, owner-approved change to that rule must be in effect and permit
+exactly one additional job before a follow-up workflow may read the staging
+bypass value.
 
 If these conditions are met, one additional CI job could run the purchase
 end-to-end runner (`pnpm run e2e:purchase:remote`) in payment test mode against
@@ -275,11 +277,18 @@ Risk for the owner to approve: the full session can change any fixture workspace
 secret or setting, create test orders and refunds there, and carry any other
 staging roles the account holds. The proposal authorizes use only in the fixture
 workspace. The bypass value lets the job send requests past staging deployment
-protection. Without a configured password the runner tries the publicly
-seeded demo password. It reaches neither production data nor live money.
+protection. The runner checks the fixture target and payment test mode, but
+those checks do not restrict what the job can do with the full session. The
+proposed job must not override the fixture account email. Production data and
+live payments are outside the grant. Without a configured password the runner
+tries the publicly seeded demo password.
 
-Revoke the job's access by removing the purchase workflow or removing its
-access to the staging bypass value. Deleting the optional password secret alone
+Stop in-flight purchase runs and remove the workflow or its access to the
+staging bypass value to stop future delivery. Removal does not invalidate a
+copy already obtained. If credentials were disclosed, revoke or rotate the
+affected staging bypass value, sandbox key and fixture webhook signing secret
+at their respective sources; preserve the staging smoke's authorized access
+when replacing its bypass value. Deleting the optional password secret alone
 is not revocation. To revoke fixture-owner access already obtained, persist a
 non-demo `SMOKE_CREATOR_PASSWORD` on the staging deployment, rotate the fixture
 owner's account to that password and invalidate existing sessions. Without the

@@ -120,14 +120,20 @@ describe('ASVS authentication policy', () => {
 });
 
 describe('real-provider sign-in and passkey proofs', () => {
-  it('preserves magic-link sign-in and event recording when team activation fails', async () => {
+  it.each([false, true])('preserves magic-link sign-in and event recording when team activation fails (capture fails: %s)', async (captureFails) => {
     const warning = vi.fn();
-    const recordSignIn = vi.fn(async () => undefined);
+    const recordSignIn = vi.fn<NonNullable<Parameters<typeof createAuth>[1]['recordSignIn']>>(async () => undefined);
+    const sessionCounts: number[] = [];
+    const captureSignInBinding = vi.fn(async (_request: Request, userId: string) => {
+      sessionCounts.push((await database.db.select({ id: session.id }).from(session).where(eq(session.userId, userId))).length);
+      if (captureFails) throw new Error('Binding unavailable');
+      return Object.freeze({ tenantId: 'fixture', memberId: 'member', userId, accountIncarnation: 'account', membershipIncarnation: 'membership' });
+    });
     const activateTeamInvitation = vi.fn(async () => {
       throw new Error('Team activation failed', { cause: new Error('Database unavailable\nConnection refused') });
     });
     const { auth, authPort, magicLinks } = buildAuth({
-      logger: { warn: warning }, recordSignIn, activateTeamInvitation,
+      logger: { warn: warning }, captureSignInBinding, recordSignIn, activateTeamInvitation,
     });
     const email = `activation-failure-${crypto.randomUUID()}@together.dev`;
     await authPort.requestMagicLink({
@@ -146,7 +152,20 @@ describe('real-provider sign-in and passkey proofs', () => {
     }))).toMatchObject({ email, emailVerified: true });
     expect(activateTeamInvitation).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => { expect(recordSignIn).toHaveBeenCalledTimes(1); });
-    expect(warning).toHaveBeenCalledExactlyOnceWith(
+    expect(sessionCounts).toEqual([0]);
+    expect(captureSignInBinding).toHaveBeenCalledBefore(activateTeamInvitation);
+    expect(activateTeamInvitation).toHaveBeenCalledBefore(recordSignIn);
+    const event = recordSignIn.mock.calls[0]?.[0];
+    expect(event?.emailVerified).toBe(true);
+    if (captureFails) {
+      expect(event?.proof).toBeUndefined();
+      expect(warning).toHaveBeenCalledWith('[auth] tenant-sign-in-events reason=capture_sign_in_binding_failed');
+    } else {
+      expect(event?.proof?.sessionId).toBe(event?.sessionId);
+      expect(event?.proof?.binding).toBe(await captureSignInBinding.mock.results[0]?.value);
+    }
+    expect(warning).toHaveBeenCalledTimes(captureFails ? 2 : 1);
+    expect(warning).toHaveBeenCalledWith(
       '[auth] tenant-sign-in-events reason=team_invitation_activation_failed errors=[{"name":"Error","message":"Team activation failed"},{"name":"Error","message":"Database unavailable\\nConnection refused"}]',
     );
   });
@@ -623,9 +642,12 @@ describe('real-provider sign-in and passkey proofs', () => {
   });
 
   it.each(['totp', 'backup-code'])('activates only magic-link invitations after %s proof and redeems each backup code once', async (proof) => {
-    const recordSignIn = vi.fn(async () => undefined);
+    const recordSignIn = vi.fn<NonNullable<Parameters<typeof createAuth>[1]['recordSignIn']>>(async () => undefined);
+    const captureSignInBinding = vi.fn(async (request: Request, userId: string) => Object.freeze({
+      tenantId: 'fixture', memberId: 'member', userId, accountIncarnation: 'account', membershipIncarnation: new URL(request.url).pathname,
+    }));
     const activateTeamInvitation = vi.fn(async () => undefined);
-    const { auth, db } = buildAuth({ recordSignIn, activateTeamInvitation });
+    const { auth, db } = buildAuth({ captureSignInBinding, recordSignIn, activateTeamInvitation });
     const email = `two-factor-${Date.now()}@together.dev`;
     const password = passwordFixture('password-1234');
     const signedUp = await signUp(auth, email, { password });
@@ -659,10 +681,13 @@ describe('real-provider sign-in and passkey proofs', () => {
     expect(activateTeamInvitation).not.toHaveBeenCalled();
 
     recordSignIn.mockClear();
+    captureSignInBinding.mockClear();
     const challenged = await post('/sign-in/email', { email, password });
     expect(challenged.status).toBe(200);
     expect(await challenged.json()).toMatchObject({ twoFactorRedirect: true });
     expect(recordSignIn).not.toHaveBeenCalled();
+    expect(captureSignInBinding).toHaveBeenCalledTimes(1);
+    const provisionalBinding = await captureSignInBinding.mock.results[0]?.value;
     const provisionalToken = challenged.headers.get('set-auth-token') ?? '';
     expect(await auth.api.getSession({
       headers: new Headers({ authorization: `Bearer ${provisionalToken}` }),
@@ -684,6 +709,11 @@ describe('real-provider sign-in and passkey proofs', () => {
     expect(completed.status).toBe(200);
     expect(activateTeamInvitation).not.toHaveBeenCalled();
     expect(recordSignIn).toHaveBeenCalledTimes(1);
+    expect(captureSignInBinding).toHaveBeenCalledTimes(2);
+    const event = recordSignIn.mock.calls[0]?.[0];
+    expect(event?.proof?.binding).toBe(await captureSignInBinding.mock.results[1]?.value);
+    expect(event?.proof?.binding).not.toBe(provisionalBinding);
+    expect(event?.proof?.sessionId).toBe(event?.sessionId);
     expect(completed.headers.get('set-auth-token')).not.toBeNull();
     const completedCookies = completed.headers.getSetCookie();
     const completedSessionCookie = completedCookies
@@ -949,7 +979,8 @@ const buildAuth = (options: {
   singleTenantMode?: boolean;
   verifiedCustomHosts?: string[];
   trustedOrigins?: Parameters<typeof createAuth>[1]['trustedOrigins'];
-  recordSignIn?(input: { request: Request; userId: string; sessionId: string; occurredAt: string }): Promise<void>;
+  captureSignInBinding?: Parameters<typeof createAuth>[1]['captureSignInBinding'];
+  recordSignIn?: Parameters<typeof createAuth>[1]['recordSignIn'];
   activateTeamInvitation?(input: { request: Request; userId: string; email: string; occurredAt: string }): Promise<void>;
   platformTransportFails?: boolean;
   platformSendBlocker?: Promise<void>;
@@ -1012,6 +1043,7 @@ const buildAuth = (options: {
     ...(options.keepAlive === undefined ? {} : { keepAlive: options.keepAlive }),
     defaultTenantName: 'Together',
     google: null,
+    ...(options.captureSignInBinding === undefined ? {} : { captureSignInBinding: options.captureSignInBinding }),
     ...(options.recordSignIn === undefined ? {} : { recordSignIn: options.recordSignIn }),
     ...(options.activateTeamInvitation === undefined ? {} : { activateTeamInvitation: options.activateTeamInvitation }),
     ...(options.importGoogleAvatar === undefined ? {} : { importGoogleAvatar: options.importGoogleAvatar }),

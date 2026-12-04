@@ -1,6 +1,6 @@
 import { normalizeMemberTelemetry } from '#core/domain/telemetry.js';
 import { appendTelemetry } from './telemetry-outbox.js';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, ne, sql } from 'drizzle-orm';
 
 import {
   EMAIL_SEND_SOURCE_KINDS,
@@ -13,12 +13,9 @@ import type { MemberEventRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { ownedSendRedaction } from './email-send-ownership.js';
-import { campaignSends, emailOutbox, marketingContacts, memberEvents } from './schema.js';
+import { campaignSends, emailOutbox, marketingContacts, memberEvents, members, memberSignInProofs, user } from './schema.js';
 
-export const appendMemberEvent = async (
-  db: Db,
-  event: MemberEvent,
-): Promise<void> => {
+const insertMemberEvent = async (db: Db, event: MemberEvent): Promise<boolean> => {
   const parsed = memberEventSchema.parse(event);
   const inserted = await db.insert(memberEvents).values(parsed).onConflictDoNothing({
     target: [memberEvents.tenantId, memberEvents.id],
@@ -27,7 +24,7 @@ export const appendMemberEvent = async (
     const [contact] = await db.select({ id: marketingContacts.id }).from(marketingContacts).where(and(eq(marketingContacts.tenantId, parsed.tenantId), eq(marketingContacts.memberId, parsed.memberId)));
     const telemetry = normalizeMemberTelemetry(parsed, { contactId: contact?.id ?? null, ingestedAt: new Date().toISOString(), trackingPolicyVersion: '1' });
     if (telemetry !== null) await appendTelemetry(db, telemetry);
-    return;
+    return true;
   }
 
   const duplicates = await db.select({ id: memberEvents.id }).from(memberEvents).where(and(
@@ -41,7 +38,78 @@ export const appendMemberEvent = async (
     ] : []),
   ));
   if (duplicates.length === 0) throw new Error('Member event idempotency key collision');
+  return false;
 };
+
+export const appendMemberEvent = async (db: Db, event: MemberEvent): Promise<void> => {
+  await insertMemberEvent(db, event);
+};
+
+const activeSignInMember = (db: Db, tenantId: string, userId: string) => db
+  .select({ id: members.id, bannedAt: members.bannedAt, emailVerified: user.emailVerified })
+  .from(members)
+  .innerJoin(user, eq(user.id, members.userId))
+  .where(and(
+    eq(members.tenantId, tenantId),
+    eq(members.userId, userId),
+    isNull(members.deletedAt),
+    ne(members.userId, sql`'deleted:' || ${members.id}`),
+  ));
+
+const signInIdentity = {
+  tenantId: members.tenantId,
+  memberId: members.id,
+  userId: user.id,
+  accountIncarnation: sql<string>`${user}."sign_in_incarnation"`,
+  membershipIncarnation: sql<string>`${members}."sign_in_incarnation"`,
+};
+
+const eligibleSignInBinding = (db: Db, tenantId: string, userId: string) => db
+  .select(signInIdentity)
+  .from(members)
+  .innerJoin(user, eq(user.id, members.userId))
+  .where(and(
+    eq(members.tenantId, tenantId),
+    eq(user.id, userId),
+    eq(user.emailVerified, true),
+    isNull(members.bannedAt),
+    isNull(members.deletedAt),
+    ne(members.userId, sql`'deleted:' || ${members.id}`),
+  ));
+
+type SignInIdentity = Awaited<ReturnType<typeof eligibleSignInBinding>>[number];
+export type MemberSignInBinding = Readonly<SignInIdentity>;
+
+export const captureMemberSignInBinding = async (db: Db, tenantId: string, userId: string): Promise<MemberSignInBinding | null> => {
+  const [binding, other] = await eligibleSignInBinding(db, tenantId, userId).limit(2);
+  return binding === undefined || other !== undefined ? null : Object.freeze(binding);
+};
+
+export interface MemberSignIn {
+  userId: string;
+  emailVerified: boolean;
+  sessionId: string;
+  occurredAt: string;
+  proof?: Readonly<{ sessionId: string; binding: MemberSignInBinding }>;
+}
+
+export const recordMemberSignIn = async (db: Db, tenantId: string, input: MemberSignIn): Promise<void> => db.transaction(async (tx) => {
+  const [member] = await activeSignInMember(tx, tenantId, input.userId).for('share');
+  if (member === undefined) return;
+  const eventId = `sign-in:${input.sessionId}`;
+  const inserted = await insertMemberEvent(tx, {
+    id: eventId, tenantId, memberId: member.id, type: 'sign-in', payload: {}, occurredAt: input.occurredAt,
+  });
+  const proof = input.proof;
+  if (!inserted || !input.emailVerified || !member.emailVerified || member.bannedAt !== null || proof === undefined
+    || proof.sessionId !== input.sessionId || proof.binding.tenantId !== tenantId || proof.binding.userId !== input.userId
+    || proof.binding.memberId !== member.id) return;
+  const [current, other] = await eligibleSignInBinding(tx, tenantId, input.userId).limit(2);
+  if (current === undefined || other !== undefined || current.memberId !== member.id
+    || current.accountIncarnation !== proof.binding.accountIncarnation
+    || current.membershipIncarnation !== proof.binding.membershipIncarnation) return;
+  await tx.insert(memberSignInProofs).values({ tenantId, eventId, memberId: member.id, userId: input.userId });
+});
 
 // The persisted revision distinguishes transitions even when their timestamps and windows match.
 type GrantMemberEvent = Extract<MemberEvent, { type: 'grant' | 'revoke' }>;

@@ -4,6 +4,7 @@ import {
   APIError,
   createAuthMiddleware,
   getAuthoritativeSessionFromCtx,
+  isAPIError,
   sensitiveSessionMiddleware,
 } from 'better-auth/api';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
@@ -30,6 +31,7 @@ import {
 import type { AuthPort, Clock, EmailOutboxRepository, IdGenerator, PlatformAuthSendLog, TransactionalEmailSender } from '#core/server/index.js';
 import { safeErrorMessage, safeLogMessage, serializeErrorChain } from '#core/server/log-safety.js';
 import type { Db } from '#adapters/db/client.js';
+import type { MemberSignIn, MemberSignInBinding } from '#adapters/db/member-events.js';
 import { account, devMagicLinks, passkey as passkeyTable, session, twoFactor as twoFactorTable, user, verification } from '#adapters/db/schema.js';
 
 import { withoutBrowserSessionToken } from './browser-session-token.js';
@@ -56,7 +58,8 @@ export interface AuthSettings {
   defaultTenantName: string;
   /** Google OAuth credentials; the provider is wired only when both are present. */
   google: { clientId: string; clientSecret: string } | null;
-  recordSignIn?(input: { request: Request; userId: string; sessionId: string; occurredAt: string }): Promise<void>;
+  captureSignInBinding?(request: Request, userId: string): Promise<MemberSignInBinding | null>;
+  recordSignIn?(input: MemberSignIn & { request: Request }): Promise<void>;
   activateTeamInvitation?(input: { request: Request; userId: string; email: string; occurredAt: string }): Promise<void>;
   importGoogleAvatar?(input: { userId: string; sourceUrl: string }): Promise<void>;
   logger?: { warn(message: string): void };
@@ -737,7 +740,14 @@ const createAuthEmailSender = (settings: AuthSettings) => {
   };
 };
 
+const recordsTenantSignIn = (path: string | undefined): boolean => path?.startsWith('/sign-in/') === true
+  || path?.startsWith('/callback/') === true
+  || path?.startsWith('/two-factor/verify-') === true
+  || ['/sign-up/email', '/magic-link/verify', '/passkey/verify-authentication', '/one-tap/callback'].includes(path ?? '');
+
 export const createAuth = (db: Db, settings: AuthSettings) => {
+  type SessionProofAttempt = { token: string; binding: MemberSignInBinding | null };
+  const sessionProofs = new WeakMap<Request, SessionProofAttempt | null>();
   const deliveryContexts = boundedContextMap<MagicLinkDeliveryContext>(
     MAGIC_LINK_CONTEXT_MAX_ENTRIES,
   );
@@ -786,6 +796,26 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
       },
     },
     databaseHooks: {
+      session: {
+        create: {
+          before: async (created, ctx) => {
+            const request = ctx?.request;
+            const capture = settings.captureSignInBinding;
+            if (request === undefined || capture === undefined || !recordsTenantSignIn(ctx?.path)) return;
+            if (sessionProofs.has(request)) {
+              sessionProofs.set(request, null);
+              return;
+            }
+            const attempt: SessionProofAttempt = { token: created.token, binding: null };
+            sessionProofs.set(request, attempt);
+            try {
+              attempt.binding = await capture(request, created.userId);
+            } catch {
+              (settings.logger ?? console).warn('[auth] tenant-sign-in-events reason=capture_sign_in_binding_failed');
+            }
+          },
+        },
+      },
       user: {
         create: {
           before: async (createdUser) => {
@@ -979,15 +1009,21 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
         id: 'tenant-sign-in-events',
         hooks: {
           after: [{
-            matcher: (ctx) => ctx.path?.startsWith('/sign-in/') === true
-              || ctx.path?.startsWith('/callback/') === true
-              || ctx.path?.startsWith('/two-factor/verify-') === true
-              || ['/sign-up/email', '/magic-link/verify', '/passkey/verify-authentication', '/one-tap/callback'].includes(ctx.path ?? ''),
+            matcher: (ctx) => recordsTenantSignIn(ctx.path),
             handler: createAuthMiddleware(async (ctx) => {
               // Two-factor hooks must finish before a new session counts as a sign-in.
               const signedIn = ctx.context.newSession;
-              if (signedIn === null || ctx.request === undefined) return;
               const request = ctx.request;
+              if (request === undefined) return;
+              const attempt = sessionProofs.get(request);
+              sessionProofs.delete(request);
+              if (signedIn === null) return;
+              const result: unknown = ctx.context.returned;
+              const binding = !(isAPIError(result) && result.statusCode >= 400)
+                && signedIn.user.emailVerified && attempt?.token === signedIn.session.token
+                && signedIn.session.userId === signedIn.user.id && attempt.binding?.userId === signedIn.user.id
+                ? attempt.binding : null;
+              const proof = binding === null ? undefined : Object.freeze({ sessionId: signedIn.session.id, binding });
               if (signedIn.user.emailVerified) {
                 try {
                   let magicLinkSignIn = ctx.path === '/magic-link/verify';
@@ -1018,8 +1054,10 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
                 .then(() => settings.recordSignIn?.({
                   request,
                   userId: signedIn.user.id,
+                  emailVerified: signedIn.user.emailVerified,
                   sessionId: signedIn.session.id,
                   occurredAt: signedIn.session.createdAt.toISOString(),
+                  ...(proof === undefined ? {} : { proof }),
                 }))
                 .catch(() => {
                   settings.logger?.warn('[auth] tenant-sign-in-events reason=record_sign_in_failed');

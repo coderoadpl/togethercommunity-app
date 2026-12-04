@@ -86,6 +86,8 @@ describe('tenant sign-in emission', () => {
       expect(recorded).toHaveLength(before.length + 1);
     });
     expect(recorded.at(-1)).toMatchObject({ tenantId: 'studio', memberId: 'shared', type: 'sign-in' });
+    expect(await deps.entitlementSubjects.readInSnapshot((reader) => reader.hasSignedIn('studio', 'shared', userId))).toBe(true);
+    expect(await deps.entitlementSubjects.readInSnapshot((reader) => reader.hasSignedIn('acme', 'shared', userId))).toBe(false);
     const cookie = response.headers.getSetCookie().map((value) => value.split(';')[0]).join('; ');
     const signedOut = await app.request(new URL(BETTER_AUTH_SIGN_OUT_PATH, baseUrl).toString(), { method: 'POST', headers: { origin: baseUrl, cookie, 'x-tenant': 'studio' } });
     expect(signedOut.status).toBe(200);

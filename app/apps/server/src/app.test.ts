@@ -422,6 +422,27 @@ const deps = (input: {
       claim: async () => true,
       release: async () => undefined,
     },
+    applicationKeys: {
+      listByTenant: async () => [],
+      create: async () => undefined,
+      findByHash: async () => null,
+      revoke: async () => null,
+    },
+    applicationKeyRateLimits: {
+      claim: async () => true,
+      release: async () => undefined,
+    },
+    entitlementSubjects: {
+      readInSnapshot: (read) => read({
+        findAccountByEmail: async () => null,
+        findAccountById: async () => null,
+        findMemberByUser: async () => null,
+        findMemberById: async () => null,
+        hasSignedIn: async () => false,
+        listActiveGrants: async () => [],
+        listSubscriptions: async () => [],
+      }),
+    },
     changeProposals: changeProposalStore.repository,
     changeProposalEvents: changeProposalStore.events,
     changeProposalGroups: changeProposalStore.groups,

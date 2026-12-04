@@ -173,7 +173,10 @@ describe('real-provider sign-in and passkey proofs', () => {
   it.each([false, true])('keeps password credentials and sessions without activating an invitation on email verification (existing session: %s)', async (useExistingSession) => {
     const tenantId = crypto.randomUUID();
     const team = createTenantTeamRepository(database.db);
-    const recordSignIn = vi.fn(async () => undefined);
+    const recordSignIn = vi.fn<NonNullable<Parameters<typeof createAuth>[1]['recordSignIn']>>(async () => undefined);
+    const captureSignInBinding = vi.fn(async (_request: Request, userId: string) => Object.freeze({
+      tenantId, memberId: 'member', userId, accountIncarnation: 'account', membershipIncarnation: 'membership',
+    }));
     const activateTeamInvitation = vi.fn(async (input: { userId: string; email: string; occurredAt: string }) => {
       await team.activateInvitation(tenantId, input.userId, crypto.randomUUID(), {
         id: crypto.randomUUID(), tenantId, kind: 'team.admin_activated',
@@ -181,7 +184,7 @@ describe('real-provider sign-in and passkey proofs', () => {
         subjectMemberId: null, reason: input.userId, at: input.occurredAt,
       });
     });
-    const { auth, authPort, db, emails, flushEmails } = buildAuth({ recordSignIn, activateTeamInvitation });
+    const { auth, authPort, db, emails, flushEmails } = buildAuth({ captureSignInBinding, recordSignIn, activateTeamInvitation });
     const email = `activation-verification-${crypto.randomUUID()}@together.dev`;
     await db.insert(tenants).values({
       id: tenantId, slug: `verification-${tenantId}`, name: 'Studio', createdAt: new Date().toISOString(),
@@ -204,9 +207,11 @@ describe('real-provider sign-in and passkey proofs', () => {
     await flushEmails();
     const message = await emails.findByRecipient(normalizeEmail(email));
     const verificationUrl = message?.text.match(/https?:\/\/\S+/)?.[0] ?? '';
-    const verified = await auth.handler(new Request(verificationUrl, {
+    captureSignInBinding.mockClear();
+    const verificationRequest = new Request(verificationUrl, {
       headers: useExistingSession ? { authorization: `Bearer ${originalToken}` } : {},
-    }));
+    });
+    const verified = await auth.handler(verificationRequest);
 
     expect(verified.status).toBe(302);
     expect(await authPort.getAuthenticatedUser(new Headers({
@@ -217,9 +222,23 @@ describe('real-provider sign-in and passkey proofs', () => {
     );
     expect(activateTeamInvitation).not.toHaveBeenCalled();
     expect(await team.list(tenantId)).toContainEqual(expect.objectContaining({ userId, status: 'invited' }));
-    expect(recordSignIn).not.toHaveBeenCalled();
+    const expectedRecordCount = useExistingSession ? 0 : 1;
+    if (!useExistingSession) {
+      await vi.waitFor(() => { expect(recordSignIn).toHaveBeenCalledTimes(1); });
+      const authenticated = await authPort.getAuthenticatedUser(new Headers({
+        authorization: `Bearer ${verified.headers.get('set-auth-token') ?? ''}`,
+      }));
+      expect(authenticated).toMatchObject({ userId, emailVerified: true });
+      expect(captureSignInBinding).toHaveBeenCalledExactlyOnceWith(verificationRequest, userId);
+      expect(recordSignIn).toHaveBeenCalledWith(expect.objectContaining({
+        request: verificationRequest, userId, sessionId: authenticated?.sessionId,
+        proof: { sessionId: authenticated?.sessionId, binding: await captureSignInBinding.mock.results[0]?.value },
+      }));
+    }
     const replayed = await auth.handler(new Request(verificationUrl));
     expect(replayed.status).toBe(302);
+    expect(captureSignInBinding).toHaveBeenCalledTimes(expectedRecordCount);
+    expect(recordSignIn).toHaveBeenCalledTimes(expectedRecordCount);
     expect(activateTeamInvitation).not.toHaveBeenCalled();
   });
 
@@ -228,7 +247,11 @@ describe('real-provider sign-in and passkey proofs', () => {
     { twoFactorEnabled: false, useExistingSession: false },
     { twoFactorEnabled: true, useExistingSession: true },
   ])('verifies email without bypassing two-factor (enabled: $twoFactorEnabled, existing session: $useExistingSession)', async ({ twoFactorEnabled, useExistingSession }) => {
-    const { auth, authPort, db, emails, flushEmails } = buildAuth();
+    const recordSignIn = vi.fn<NonNullable<Parameters<typeof createAuth>[1]['recordSignIn']>>(async () => undefined);
+    const captureSignInBinding = vi.fn(async (_request: Request, userId: string) => Object.freeze({
+      tenantId: 'fixture', memberId: 'member', userId, accountIncarnation: 'account', membershipIncarnation: 'membership',
+    }));
+    const { auth, authPort, db, emails, flushEmails } = buildAuth({ captureSignInBinding, recordSignIn });
     const email = `two-factor-verification-${crypto.randomUUID()}@together.dev`;
     const callbackURL = 'http://studio.localhost:48730/login?verification=verified';
     let authenticated = await signUp(auth, email, { callbackURL });
@@ -271,6 +294,8 @@ describe('real-provider sign-in and passkey proofs', () => {
     await flushEmails();
     const message = await emails.findByRecipient(normalizeEmail(email));
     const verificationUrl = message?.text.match(/https?:\/\/\S+/)?.[0] ?? '';
+    recordSignIn.mockClear();
+    captureSignInBinding.mockClear();
     const verified = await auth.handler(new Request(verificationUrl, {
       headers: useExistingSession ? { cookie: originalCookie } : {},
       redirect: 'manual',
@@ -292,13 +317,23 @@ describe('real-provider sign-in and passkey proofs', () => {
       const responseCookies = verified.headers.getSetCookie()
         .map((entry) => entry.split(';')[0]).join('; ');
       expect(await authPort.getAuthenticatedUser(new Headers({ cookie: responseCookies }))).toBeNull();
+      expect(recordSignIn).not.toHaveBeenCalled();
+      expect(captureSignInBinding).toHaveBeenCalledTimes(1);
+      const provisionalBinding = await captureSignInBinding.mock.results[0]?.value;
       const completed = await post('/two-factor/verify-totp', { code: totpCode(secret) }, {
         cookie: challengeCookie,
       });
       expect(completed.status).toBe(200);
-      expect(await authPort.getAuthenticatedUser(new Headers({
+      const authenticated = await authPort.getAuthenticatedUser(new Headers({
         authorization: `Bearer ${completed.headers.get('set-auth-token') ?? ''}`,
-      }))).toMatchObject({ email, emailVerified: true });
+      }));
+      expect(authenticated).toMatchObject({ email, emailVerified: true });
+      await vi.waitFor(() => { expect(recordSignIn).toHaveBeenCalledTimes(1); });
+      expect(captureSignInBinding).toHaveBeenCalledTimes(2);
+      const event = recordSignIn.mock.calls[0]?.[0];
+      expect(event?.proof?.sessionId).toBe(authenticated?.sessionId);
+      expect(event?.proof?.binding).toBe(await captureSignInBinding.mock.results[1]?.value);
+      expect(event?.proof?.binding).not.toBe(provisionalBinding);
     } else {
       expect(verified.headers.get('location')).toBe(callbackURL);
       expect(challengeCookie).toBe('');
@@ -308,6 +343,8 @@ describe('real-provider sign-in and passkey proofs', () => {
         expect(verified.headers.getSetCookie().map((entry) => entry.split(';')[0])).toContain(originalCookie);
         expect(await authPort.getAuthenticatedUser(new Headers({ cookie: originalCookie })))
           .toMatchObject({ email, emailVerified: true });
+        expect(captureSignInBinding).not.toHaveBeenCalled();
+        expect(recordSignIn).not.toHaveBeenCalled();
       } else {
         expect(await authPort.getAuthenticatedUser(new Headers({
           authorization: `Bearer ${token ?? ''}`,
@@ -573,19 +610,31 @@ describe('real-provider sign-in and passkey proofs', () => {
     }
   });
 
-  it('does not activate invitations during password sign-in', async () => {
-    const recordSignIn = vi.fn(async () => undefined);
+  it.each(['current', 'absent', 'wrong-user', 'ambiguous'] as const)('records password sign-in independently of proof (%s binding)', async (mode) => {
+    const recordSignIn = vi.fn<NonNullable<Parameters<typeof createAuth>[1]['recordSignIn']>>(async () => undefined);
     const activateTeamInvitation = vi.fn(async () => { throw new Error('Tenant resolution unavailable'); });
     const warning = vi.fn();
-    const { auth, authPort, db } = buildAuth({ recordSignIn, activateTeamInvitation, logger: { warn: warning } });
+    let createAnotherSession: ((userId: string) => Promise<unknown>) | undefined;
+    const captureSignInBinding = vi.fn(async (_request: Request, userId: string) => {
+      await createAnotherSession?.(userId);
+      if (mode === 'absent') return null;
+      return Object.freeze({
+        tenantId: 'fixture', memberId: 'member', userId: mode === 'wrong-user' ? 'other-user' : userId,
+        accountIncarnation: 'account', membershipIncarnation: 'membership',
+      });
+    });
+    const { auth, authPort, db } = buildAuth({ captureSignInBinding, recordSignIn, activateTeamInvitation, logger: { warn: warning } });
     const email = `activation-password-${crypto.randomUUID()}@together.dev`;
     expect((await signUp(auth, email)).status).toBe(200);
     await vi.waitFor(() => { expect(recordSignIn).toHaveBeenCalledTimes(1); });
     recordSignIn.mockClear();
     expect(activateTeamInvitation).not.toHaveBeenCalled();
     await db.update(user).set({ emailVerified: true }).where(eq(user.email, email));
+    captureSignInBinding.mockClear();
+    const { internalAdapter } = await auth.$context;
+    if (mode === 'ambiguous') createAnotherSession = (userId) => internalAdapter.createSession(userId);
 
-    const signedIn = await auth.handler(new Request('http://studio.localhost:48730/api/auth/sign-in/email', {
+    const signInRequest = new Request('http://studio.localhost:48730/api/auth/sign-in/email', {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -593,14 +642,29 @@ describe('real-provider sign-in and passkey proofs', () => {
         'x-forwarded-for': `198.51.100.${signUpIpSuffix++}`,
       },
       body: JSON.stringify({ email, password: SIGN_UP_PASSWORD }),
-    }));
+    });
+    const signedIn = await auth.handler(signInRequest);
 
     expect(signedIn.status).toBe(200);
-    expect(await authPort.getAuthenticatedUser(new Headers({
+    const authenticated = await authPort.getAuthenticatedUser(new Headers({
       authorization: `Bearer ${signedIn.headers.get('set-auth-token') ?? ''}`,
-    }))).toMatchObject({ email, emailVerified: true });
+    }));
+    expect(authenticated).toMatchObject({ email, emailVerified: true });
     expect(activateTeamInvitation).not.toHaveBeenCalled();
     await vi.waitFor(() => { expect(recordSignIn).toHaveBeenCalledTimes(1); });
+    const event = recordSignIn.mock.calls[0]?.[0];
+    expect(event?.request).toBe(signInRequest);
+    expect(event?.sessionId).toBe(authenticated?.sessionId);
+    expect(captureSignInBinding).toHaveBeenCalledExactlyOnceWith(signInRequest, authenticated?.userId);
+    if (mode === 'current') {
+      expect(event?.proof?.sessionId).toBe(authenticated?.sessionId);
+      expect(event?.proof?.binding).toBe(await captureSignInBinding.mock.results[0]?.value);
+    } else {
+      expect(event?.proof).toBeUndefined();
+    }
+    if (mode === 'ambiguous') {
+      expect(await internalAdapter.listSessions(authenticated?.userId ?? '')).toHaveLength(3);
+    }
     expect(warning).not.toHaveBeenCalled();
   });
 
@@ -674,10 +738,19 @@ describe('real-provider sign-in and passkey proofs', () => {
       backupCodes: z.array(z.string()).min(1),
     }).parse(await enabled.json());
     const secret = new URL(enrollment.totpURI).searchParams.get('secret') ?? '';
+    await vi.waitFor(() => { expect(recordSignIn).toHaveBeenCalledTimes(1); });
+    recordSignIn.mockClear();
+    captureSignInBinding.mockClear();
     const verifiedEnrollment = await post('/two-factor/verify-totp', {
       code: totpCode(secret),
     }, { authorization: `Bearer ${token}` });
     expect(verifiedEnrollment.status).toBe(200);
+    const replacementToken = verifiedEnrollment.headers.get('set-auth-token');
+    expect(replacementToken).not.toBeNull();
+    expect(replacementToken).not.toBe(token);
+    await vi.waitFor(() => { expect(recordSignIn).toHaveBeenCalledTimes(1); });
+    expect(recordSignIn.mock.calls[0]?.[0].proof).toBeUndefined();
+    expect(captureSignInBinding).not.toHaveBeenCalled();
     expect(activateTeamInvitation).not.toHaveBeenCalled();
 
     recordSignIn.mockClear();
@@ -786,6 +859,29 @@ describe('real-provider sign-in and passkey proofs', () => {
       code: enrollment.backupCodes[2],
     }, { cookie: nextChallengeCookie });
     expect(passwordCompleted.status).toBe(200);
+    expect(activateTeamInvitation).toHaveBeenCalledTimes(1);
+
+    const factorSessionToken = passwordCompleted.headers.get('set-auth-token');
+    const headers = { authorization: `Bearer ${factorSessionToken ?? ''}` };
+    await vi.waitFor(() => { expect(recordSignIn).toHaveBeenCalledTimes(3); });
+    recordSignIn.mockClear();
+    captureSignInBinding.mockClear();
+    const disabled = await post('/two-factor/disable', { password }, headers);
+    expect(disabled.status).toBe(200);
+    const rotatedToken = disabled.headers.get('set-auth-token');
+    expect(rotatedToken).not.toBeNull();
+    expect(rotatedToken).not.toBe(factorSessionToken);
+    const rotatedHeaders = new Headers({ authorization: `Bearer ${rotatedToken ?? ''}` });
+    const rotated = await auth.api.getSession({ headers: rotatedHeaders });
+    expect(rotated).not.toBeNull();
+    const updated = await db.update(session).set({ expiresAt: new Date(Date.now() + 60 * 60 * 1000) })
+      .where(eq(session.id, rotated?.session.id ?? '')).returning({ id: session.id });
+    expect(updated).toEqual([{ id: rotated?.session.id }]);
+    const refreshed = await auth.api.getSession({ headers: rotatedHeaders });
+    expect(refreshed?.session.id).toBe(rotated?.session.id);
+    expect(refreshed?.session.expiresAt.getTime()).toBeGreaterThan(Date.now() + 24 * 60 * 60 * 1000);
+    expect(captureSignInBinding).not.toHaveBeenCalled();
+    expect(recordSignIn).not.toHaveBeenCalled();
     expect(activateTeamInvitation).toHaveBeenCalledTimes(1);
   });
 

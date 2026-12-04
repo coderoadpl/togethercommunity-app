@@ -745,8 +745,17 @@ const recordsTenantSignIn = (path: string | undefined): boolean => path?.startsW
   || path?.startsWith('/two-factor/verify-') === true
   || ['/sign-up/email', '/magic-link/verify', '/passkey/verify-authentication', '/one-tap/callback'].includes(path ?? '');
 
+const primaryAuthenticationPaths = new Set([
+  '/sign-in/email', '/sign-in/social', '/sign-up/email', '/callback/:id',
+  '/magic-link/verify', '/passkey/verify-authentication', '/one-tap/callback', '/verify-email',
+]);
+
+const factorAuthenticationPaths = new Set([
+  '/two-factor/verify-totp', '/two-factor/verify-otp', '/two-factor/verify-backup-code',
+]);
+
 export const createAuth = (db: Db, settings: AuthSettings) => {
-  type SessionProofAttempt = { token: string; binding: MemberSignInBinding | null };
+  type SessionProofAttempt = { path: string; token: string; binding: MemberSignInBinding | null };
   const sessionProofs = new WeakMap<Request, SessionProofAttempt | null>();
   const deliveryContexts = boundedContextMap<MagicLinkDeliveryContext>(
     MAGIC_LINK_CONTEXT_MAX_ENTRIES,
@@ -800,13 +809,16 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
         create: {
           before: async (created, ctx) => {
             const request = ctx?.request;
+            const path = ctx?.path;
             const capture = settings.captureSignInBinding;
-            if (request === undefined || capture === undefined || !recordsTenantSignIn(ctx?.path)) return;
-            if (sessionProofs.has(request)) {
-              sessionProofs.set(request, null);
-              return;
-            }
-            const attempt: SessionProofAttempt = { token: created.token, binding: null };
+            if (request === undefined || capture === undefined) return;
+            const firstCreation = !sessionProofs.has(request);
+            sessionProofs.set(request, null);
+            if (!firstCreation || path === undefined) return;
+            // Better Auth resolves the authoritative request session before either factor completion or enrollment.
+            if (!primaryAuthenticationPaths.has(path)
+              && !(factorAuthenticationPaths.has(path) && ctx?.context.session === null)) return;
+            const attempt: SessionProofAttempt = { path, token: created.token, binding: null };
             sessionProofs.set(request, attempt);
             try {
               attempt.binding = await capture(request, created.userId);
@@ -1009,7 +1021,7 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
         id: 'tenant-sign-in-events',
         hooks: {
           after: [{
-            matcher: (ctx) => recordsTenantSignIn(ctx.path),
+            matcher: (ctx) => recordsTenantSignIn(ctx.path) || ctx.path === '/verify-email',
             handler: createAuthMiddleware(async (ctx) => {
               // Two-factor hooks must finish before a new session counts as a sign-in.
               const signedIn = ctx.context.newSession;
@@ -1020,10 +1032,11 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
               if (signedIn === null) return;
               const result: unknown = ctx.context.returned;
               const binding = !(isAPIError(result) && result.statusCode >= 400)
-                && signedIn.user.emailVerified && attempt?.token === signedIn.session.token
+                && signedIn.user.emailVerified && attempt?.token === signedIn.session.token && attempt.path === ctx.path
                 && signedIn.session.userId === signedIn.user.id && attempt.binding?.userId === signedIn.user.id
                 ? attempt.binding : null;
               const proof = binding === null ? undefined : Object.freeze({ sessionId: signedIn.session.id, binding });
+              if (proof === undefined && !recordsTenantSignIn(ctx.path)) return;
               if (signedIn.user.emailVerified) {
                 try {
                   let magicLinkSignIn = ctx.path === '/magic-link/verify';

@@ -675,9 +675,11 @@ setting, create test orders and refunds there, and send requests past staging
 deployment protection. The session would carry any other staging roles assigned
 to the account, but the proposed grant is for the fixture workspace only. The
 runner tries the publicly seeded demo password if the optional password secret
-is absent. Removing that secret alone does not revoke sign-in; see Decision 1
-for revocation. No hosting login, hosting session, deployment token, production
-data or live money is in scope.
+is absent. Removing that secret alone does not revoke sign-in. A fixture reseed
+can restore the demo password unless staging has a non-demo
+`SMOKE_CREATOR_PASSWORD`; see Decision 1 for rotation and session revocation.
+No hosting login, hosting session, deployment token, production data or live
+money is in scope.
 
 The provider cannot deliver to staging behind deployment protection. The
 runner generates a signing secret, stores it as `stripe.testWebhookSecret`,

@@ -280,9 +280,12 @@ seeded demo password. It reaches neither production data nor live money.
 
 Revoke the job's access by removing the purchase workflow or removing its
 access to the staging bypass value. Deleting the optional password secret alone
-is not revocation. To revoke fixture-owner access already obtained, rotate the
-fixture owner's password away from the public default and invalidate existing
-sessions.
+is not revocation. To revoke fixture-owner access already obtained, persist a
+non-demo `SMOKE_CREATOR_PASSWORD` on the staging deployment, rotate the fixture
+owner's account to that password and invalidate existing sessions. Without the
+deployment setting, a fixture reseed can restore the public demo password. If a
+purchase job is later authorized again, its `PURCHASE_E2E_STAFF_PASSWORD_STAGING`
+must match the configured fixture password.
 
 `pnpm run tenant-neutral-lint` (part of `pnpm run check`) fails on the denied
 patterns across every tracked file. An exception needs a line in

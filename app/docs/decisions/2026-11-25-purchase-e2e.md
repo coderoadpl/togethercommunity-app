@@ -46,8 +46,12 @@ password. It reaches neither production data nor live money.
 
 To revoke the job's access, remove the workflow or its access to the staging
 bypass value. Deleting the optional password secret alone does not revoke
-sign-in. To revoke fixture-owner access already obtained, rotate the password
-away from the public default and invalidate existing sessions.
+sign-in. To revoke fixture-owner access already obtained, persist a non-demo
+`SMOKE_CREATOR_PASSWORD` on the staging deployment, rotate the account to that
+password and invalidate existing sessions. Without the deployment setting, a
+fixture reseed can restore the public demo password. If a purchase job is
+later authorized again, its `PURCHASE_E2E_STAFF_PASSWORD_STAGING` must match
+the configured fixture password.
 
 ## Decision 2: a machine credential limited to two routes
 

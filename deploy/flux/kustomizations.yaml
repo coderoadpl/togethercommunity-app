@@ -36,8 +36,7 @@ spec:
   prune: true
   wait: true
   postBuild:
-    substitute:
-      SECRETS_GENERATION: "generation-${SECRETS_GENERATION:=0}"
+    substituteStrategy: Always
     substituteFrom:
       - kind: ConfigMap
         name: together-release
@@ -79,8 +78,7 @@ spec:
   prune: true
   wait: true
   postBuild:
-    substitute:
-      APP_ROLLOUT_GENERATION: "generation-${APP_ROLLOUT_GENERATION:=0}"
+    substituteStrategy: Always
     substituteFrom:
       - kind: ConfigMap
         name: together-release
@@ -102,6 +100,10 @@ spec:
   path: ./k8s/overlays/prod/edge
   prune: true
   wait: true
+  postBuild:
+    substituteFrom:
+      - kind: ConfigMap
+        name: together-release
   patches:
     - target:
         kind: Deployment

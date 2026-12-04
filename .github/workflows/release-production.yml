@@ -86,6 +86,6 @@ jobs:
           done
           {
             printf '### Signed release %s\n\n' "$GITHUB_RUN_NUMBER"
-            printf -- '- Commit: `%s`\n- App: `%s@%s`\n- Edge: `%s@%s`\n- Flux source: `%s@%s`\n' "$GITHUB_SHA" "$APP_IMAGE" "$app" "$EDGE_IMAGE" "$edge" "$MANIFESTS" "$manifests"
+            printf -- "- Commit: \`%s\`\n- App: \`%s@%s\`\n- Edge: \`%s@%s\`\n- Flux source: \`%s@%s\`\n" "$GITHUB_SHA" "$APP_IMAGE" "$app" "$EDGE_IMAGE" "$edge" "$MANIFESTS" "$manifests"
             printf '\nNo deployment was made. Promotion is a digest update reviewed in the owner-only delivery repository.\n'
           } >> "$GITHUB_STEP_SUMMARY"

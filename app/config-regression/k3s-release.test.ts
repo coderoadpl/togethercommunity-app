@@ -1,0 +1,71 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { describe, expect, it } from 'vitest';
+import { parse, parseAllDocuments } from 'yaml';
+import { z } from 'zod';
+
+const deploy = join(import.meta.dirname, '..', '..', 'deploy');
+const appDigest = `sha256:${'a'.repeat(64)}`;
+const edgeDigest = `sha256:${'b'.repeat(64)}`;
+const commit = 'c'.repeat(40);
+const sequence = '42';
+const releaseConfig = [{ kind: 'ConfigMap', name: 'together-release' }];
+
+const fluxSchema = z.object({
+  metadata: z.object({ name: z.string() }),
+  spec: z.object({
+    path: z.string(),
+    postBuild: z.object({
+      substituteStrategy: z.string().optional(),
+      substituteFrom: z.array(z.object({ kind: z.string(), name: z.string() })),
+      substitute: z.record(z.string()).optional(),
+    }).optional(),
+  }),
+});
+
+const imageSchema = z.object({ images: z.array(z.object({ digest: z.string() })) });
+
+const read = (root: string, file: string) => readFileSync(join(root, file), 'utf8');
+
+const buildRelease = (output: string, mode: string) => execFileSync(process.execPath, [
+  join(deploy, 'build-release.mjs'), output, appDigest, edgeDigest, commit, sequence, mode,
+]);
+
+describe('K3s release artifacts', () => {
+  it.each(['default', 'wildcard'])('packages %s release inputs for Flux', (mode) => {
+    const temp = mkdtempSync(join(tmpdir(), 'together-release-'));
+    try {
+      const output = join(temp, 'release');
+      buildRelease(output, mode);
+      expect(JSON.parse(read(output, 'release.json'))).toEqual({ commit, sequence, appDigest, edgeDigest, edgeMode: mode });
+
+      const flux = parseAllDocuments(read(output, 'flux/kustomizations.yaml'))
+        .map((document) => fluxSchema.parse(document.toJSON()));
+      const postBuild = { substituteFrom: releaseConfig, substituteStrategy: 'Always' };
+      expect(flux.map(({ metadata }) => metadata.name)).toEqual([
+        'together-platform', 'together-secrets', 'together-migrate', 'together-app', 'together-edge',
+      ]);
+      for (const name of ['together-app', 'together-secrets']) {
+        expect(flux.find(({ metadata }) => metadata.name === name)?.spec.postBuild).toEqual(postBuild);
+      }
+      const edgeOverlay = mode === 'wildcard' ? 'edge-wildcard' : 'edge';
+      expect(flux.find(({ metadata }) => metadata.name === 'together-edge')?.spec).toEqual({
+        path: `./k8s/overlays/prod/${edgeOverlay}`,
+        postBuild: { substituteFrom: releaseConfig },
+      });
+      const overlayRoot = 'k8s/overlays/prod';
+      const overlays = z.object({ resources: z.array(z.string()) });
+      expect(overlays.parse(parse(read(output, `${overlayRoot}/kustomization.yaml`))).resources)
+        .toEqual(['platform', 'secrets', 'migrate', 'app', edgeOverlay]);
+      for (const [overlay, digest] of [['app', appDigest], ['migrate', appDigest], ['edge', edgeDigest], ['edge-wildcard', edgeDigest]]) {
+        expect(imageSchema.parse(parse(read(output, `${overlayRoot}/${overlay}/kustomization.yaml`))).images)
+          .toEqual([{ digest }]);
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  });
+});

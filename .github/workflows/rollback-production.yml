@@ -68,6 +68,6 @@ jobs:
           (( rollback < current ))
           {
             printf '### Verified rollback candidate: release %s\n\n' "$rollback"
-            printf -- '- Current: `%s@%s`\n- Candidate: `%s@%s`\n' "$MANIFESTS" "$CURRENT" "$MANIFESTS" "$ROLLBACK"
+            printf -- "- Current: \`%s@%s\`\n- Candidate: \`%s@%s\`\n" "$MANIFESTS" "$CURRENT" "$MANIFESTS" "$ROLLBACK"
             printf '\nNo deployment was made. Before updating the owner pin, verify the live digest still equals the current digest above and follow the database rollback runbook.\n'
           } >> "$GITHUB_STEP_SUMMARY"

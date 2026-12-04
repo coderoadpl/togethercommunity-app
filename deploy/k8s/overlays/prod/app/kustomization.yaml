@@ -23,7 +23,7 @@ patches:
         template:
           metadata:
             annotations:
-              togethercommunity.app/rollout-generation: "${APP_ROLLOUT_GENERATION}"
+              togethercommunity.app/rollout-generation: "generation-${APP_ROLLOUT_GENERATION:=0}"
           spec:
             containers:
               - name: app

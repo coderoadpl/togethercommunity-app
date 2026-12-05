@@ -256,6 +256,17 @@ const setupQuote = async () => {
 };
 
 describe('Furgonetka quote confirmation', () => {
+  it('does not request a broker quote for a stored direct DPD order', async () => {
+    const { deps, quote } = await setupQuote();
+    deps.orderDetails.findById.mockResolvedValue(orderListItemSchema.parse({ ...quoteOrder, shipping: {
+      ...quoteOrder.shipping, carrier: 'dpd', furgonetka: undefined, pickupPoint: null,
+    } }));
+    expect(await quote()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(deps.provider.sendingPoint).not.toHaveBeenCalled();
+    expect(deps.provider.validatePackage).not.toHaveBeenCalled();
+    expect(deps.provider.calculateGrossCents).not.toHaveBeenCalled();
+  });
+
   it('uses the sandbox account and authenticates a price, tenant, order, account, payload, format and expiry', async () => {
     const { deps, quote } = await setupQuote();
     const result = value(await quote());

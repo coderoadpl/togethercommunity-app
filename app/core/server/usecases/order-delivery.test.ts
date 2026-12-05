@@ -50,6 +50,16 @@ describe('correct order delivery', () => {
     expect(await correctOrderDelivery(ctx(), { orderId: 'order', expected: { phone: null }, phone: '500000000' }, h.deps)).toMatchObject({ ok: false });
     expect(h.correctDelivery).not.toHaveBeenCalled();
   });
+  it('does not correct a stored DPD pickup point or look it up as an InPost locker', async () => {
+    const order = orderListItemSchema.parse({ ...baseOrder, shipping: {
+      ...baseOrder.shipping, carrier: 'dpd', pickupPoint: { provider: 'dpd', code: 'PL00123', name: null, address: null },
+    } });
+    const h = harness(order);
+    expect(await correctOrderDelivery(ctx(), { orderId: 'order', expected: { pickupPoint: 'PL00123' }, pickupPoint: { code: 'ABC02M' } }, h.deps))
+      .toMatchObject({ ok: false, error: { code: 'validation', message: 'DPD delivery is read-only' } });
+    expect(h.correctDelivery).not.toHaveBeenCalled();
+    expect(h.lookup).not.toHaveBeenCalled();
+  });
   it('refuses bought shipments in the locked repository operation', async () => {
     const h = harness();
     h.shipments.push({ status: 'confirmed', trackingNumber: 'TRACK001', boughtAt: null, operationToken: null, providerShipmentId: 'draft', createAttemptedAt: null });

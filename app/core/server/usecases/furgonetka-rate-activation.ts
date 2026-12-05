@@ -1,8 +1,8 @@
-import { err, ok, shippingRatesSchema, validation, type AppError, type Result, type ShippingRate } from '#core/domain/index.js';
+import { err, ok, shippingRatesSchema, validation, type AppError, type Result, type ShippingRate, type StoredShippingRate } from '#core/domain/index.js';
 import type { FurgonetkaSlot } from '#core/domain/furgonetka.js';
 import type { FurgonetkaServiceCheck } from '../furgonetka-ports.js';
 
-const bindingsOf = (rates: readonly ShippingRate[]) => rates.flatMap((rate) => {
+const bindingsOf = (rates: readonly StoredShippingRate[]) => rates.flatMap((rate) => {
   const config = rate.furgonetka;
   if (!rate.active || config === undefined) return [];
   return (['sandbox', 'production'] as const).flatMap((slot) => {
@@ -15,7 +15,7 @@ const keyOf = (slot: FurgonetkaSlot, binding: Parameters<FurgonetkaServiceCheck[
 
 const rateBindingKey = (entry: ReturnType<typeof bindingsOf>[number]) => JSON.stringify([entry.rateId, keyOf(entry.slot, entry.binding)]);
 
-export const newFurgonetkaRateBindings = (rates: readonly ShippingRate[], current: readonly ShippingRate[] = []) => {
+export const newFurgonetkaRateBindings = (rates: readonly ShippingRate[], current: readonly StoredShippingRate[] = []) => {
   const existing = new Set(bindingsOf(current).map(rateBindingKey));
   return bindingsOf(rates).filter((entry) => !existing.has(rateBindingKey(entry)));
 };

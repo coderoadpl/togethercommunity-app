@@ -33,8 +33,8 @@ one Checkout Session) and the InPost parcel locker map token.
 | `amountCents` | gross fee in the checkout currency, an integer of at least 0 |
 | `freeFromCents` | optional positive integer in the checkout currency; the fee is waived when the list-price product subtotal before discount codes reaches it and products still have an amount payable |
 | `vatRatePercent` | 5, 8 or 23; defaults to 23 |
-| `carrier` | `inpost` or `other` |
-| `pickupPoint` | `none` (delivery to an address) or `inpost_locker` |
+| `carrier` | `inpost`, `other` or `furgonetka` |
+| `pickupPoint` | `none` (delivery to an address), `inpost_locker` or `furgonetka_point` |
 | `active` | inactive options stay configured but are not offered |
 | `deliveryEstimateDays` | optional `{ min, max }` business days, both positive |
 
@@ -48,6 +48,19 @@ public offer and payment configuration responses together with the active
 options (`id`, `label`, `amountCents`, `carrier`, `pickupPoint`, and
 `freeFromCents` and `deliveryEstimateDays` when configured). The VAT rate and
 inactive options are not public.
+
+Staff settings reads (`GET /api/tenant/settings`) and shop-key settings reads
+(`GET /api/m2m/shop/settings`) can still return stored rates with
+`carrier: "dpd"` or `pickupPoint: "dpd_pickup"`. Public offer and payment
+configuration reads omit such rates, even if active. Checkout neither offers
+nor accepts them, and direct DPD is not supported for new orders. DPD through
+[Furgonetka](#furgonetka) is separate: the rate uses `carrier: "furgonetka"`
+with `furgonetka.carrierCode: "dpd"`, subject to the existing Furgonetka gates.
+
+When replacing `shippingRates`, keep the supported rates you want and remove
+or convert every unsupported rate; marking one inactive does not make it valid
+input. Omit `shippingRates` on unrelated settings writes to leave the stored
+list intact. Studio does this when saving only the Geowidget token.
 
 ## Checkout
 
@@ -427,6 +440,16 @@ snapshot lines, shipping included. The paid order stores:
   Stripe phone for older snapshots without a stored phone and for other carriers;
 - `orders.fulfilment_status = 'to_pack'`. Orders without shipping keep `null`.
 
+Existing `checkout_snapshots.shipping` and `orders.shipping` may have
+`carrier: "dpd"` or a pickup point with `provider: "dpd"`. A stored
+`orders.shipment` may also have `carrier: "dpd"`. Staff and shop-key order
+reads can still show these values in `shipping.carrier`,
+`shipping.pickupPoint.provider` and `shipment.carrier`. The string
+`dpd_pickup` is the kind on a stored rate, not the provider on an order point.
+When a completed checkout has a shipping line, the webhook rejects it with a
+validation error before creating an order if its stored shipping has
+`carrier: "dpd"` or its pickup point has `provider: "dpd"`.
+
 Rollback: the unverified mark is one optional key, written only when the carrier
 could not be asked, in the same JSONB pickup point object of
 `checkout_snapshots.shipping` and `orders.shipping`. This release also adds
@@ -502,7 +525,9 @@ An owner or admin with `order:write` can correct the phone, recipient name,
 address or existing parcel locker in the **Delivery** card before dispatch.
 The delivery option, price, country and member e-mail cannot be changed here.
 The replacement locker must be verified by InPost, and a replacement InPost
-phone follows the [checkout format](#checkout).
+phone follows the [checkout format](#checkout). Delivery correction refuses
+an order whose shipping carrier or pickup-point provider is `dpd`, with
+`400 validation`; the stored point is not looked up as an InPost locker.
 
 `POST /api/orders/:orderId/delivery-details` is a staff-session route. The path
 supplies the order ID. Send at least one changed field and the corresponding
@@ -549,22 +574,25 @@ once staff mark the order as shipped. The only transition is `to_pack` →
 
 | Situation | Result |
 |---|---|
-| paid, refunded or partially refunded order that is `to_pack` | shipped; refunded orders can still be shipped because the goods may already be on the way |
+| paid, refunded or partially refunded order that is `to_pack`, with supported delivery | shipped; refunded orders can still be shipped because the goods may already be on the way |
+| otherwise eligible order with stored shipping carrier or pickup-point provider `dpd` | `validation` (HTTP 400, CLI exit 2); cannot be marked as shipped |
 | pending or failed order | `validation` |
 | order with nothing to ship (`null`) | `validation` |
 | order that is already `shipped` | `fulfilment_conflict` (HTTP 409, CLI exit 27) |
 
-Marking an order as shipped needs `order:write`, the same capability as
-recording an in-person collection. `POST /api/orders/<orderId>/ship` takes
-`{ carrier: 'inpost' | 'other', trackingNumber }`; the tracking number is
-trimmed and must have 4 to 64 characters. In one transaction the order row is
-locked, the status is checked again, `orders.shipment` receives
+An owner or admin uses `POST /api/orders/:orderId/ship` with `order:write`,
+the same capability as recording an in-person collection. The [shop-key ship
+route](shop-management-keys.md#order-and-fulfilment-routes) uses the same rules.
+The body accepts `carrier` of `inpost`, `other` or `furgonetka`, not `dpd`,
+and a `trackingNumber` trimmed to 4–64 characters. In one transaction the
+order row is locked, the status is checked again, `orders.shipment` receives
 `{ carrier, trackingNumber, shippedAt, shippedBy }`, an immutable
 `order_fulfilment_events` row (`type = 'shipped'`, the carrier and tracking
 number as payload, the staff user and the time) is appended and, except for a
-test-mode order, the buyer e-mail is queued. A unique index on the order and event type keeps one shipped
-event per order. Two concurrent requests serialize on the order row: one ships
-the order, the other returns `fulfilment_conflict` and queues nothing.
+test-mode order or a simulated Furgonetka shipment, the buyer e-mail is
+queued. A unique index on the order and event type keeps one shipped event per
+order. Two concurrent requests serialize on the order row: one ships the
+order, the other returns `fulfilment_conflict` and queues nothing.
 
 A bought InPost label leaves the stored status `to_pack`; its derived
 **Label ready** display changes no fulfilment event. Use the same ship route
@@ -572,8 +600,10 @@ with the label's stored tracking number when the parcel is dispatched.
 
 The tracking link is derived from the carrier and the number by
 `shipmentTrackingUrl` in `core/domain/fulfilment.ts`: InPost parcels link to
-`https://inpost.pl/sledzenie-przesylek?number=<trackingNumber>`; `other` shows
-the number without a link. A new carrier is one entry in that map.
+`https://inpost.pl/sledzenie-przesylek?number=<trackingNumber>`. A stored
+shipment with `carrier: "dpd"` links to
+`https://tracktrace.dpd.com.pl/parcelDetails?p1=<trackingNumber>`. The number
+is URL-encoded. `other` and `furgonetka` have no generated link in this map.
 
 ### Shipment e-mail
 
@@ -584,15 +614,16 @@ opt-in during label creation.
 The buyer receives the `order-shipped` e-mail at the member e-mail address:
 "Order shipped — <workspace> (#<reference>)", where the reference is the first
 eight characters of the order id, upper-cased. Directly under the first sentence
-comes the tracking link (InPost), then the shipped items (product lines, not the
-delivery line; a line above one unit is named "<units> × <name>"), the delivery
-option with the locker code and details or the postal address (a locker name
+comes the tracking link when available, then the shipped items (product lines,
+not the delivery line; a line above one unit is named "<units> × <name>"), the
+delivery option with the locker code and details or the postal address (a locker name
 that repeats its code is printed once, the country by name), and one block with
 the full order number, the carrier (left out for `other`) and the tracking
-number. The language follows the member's
-language, then the workspace default. Test-mode orders send no e-mail, like
-other purchase e-mails. The message is queued in the same transaction as the
-shipment and dispatched right after commit; it uses the workspace transport
+number. Existing shipment e-mail data with pickup-point `provider: "dpd"`
+uses the localized **DPD Pickup point** label (shown here in English). The
+language follows the member's language, then the workspace default. Test-mode
+orders send no e-mail, like other purchase e-mails. The message is queued in
+the same transaction as the shipment and dispatched right after commit; it uses the workspace transport
 rules of other transactional e-mail and is not auth-bearing. Member erasure
 pseudonymises its delivery name and street lines like the purchase
 confirmation.
@@ -2348,8 +2379,9 @@ to refund the payment in the Stripe Dashboard.
   product with `reference = { orderId, reason: "staff_refund" }`) and takes the
   order off the packing list by default; staff may untick either. Goods
   returned to stock cannot stay on the packing list: returning stock while
-  keeping a `to_pack` order on the list is refused with `validation` (put the
-  order back later with Ship anyway, which takes the stock back). With a
+  keeping a `to_pack` order on the list is refused with `validation` (only an
+  otherwise eligible order can be put back later with Ship anyway, which takes
+  the stock back; not direct DPD). With a
   shipment or bought label, stock return defaults to off and the label is not
   cancelled; any carrier shipment row of the order counts as a bought label,
   also a claim the carrier has not been called for yet (an attempt that failed
@@ -2364,14 +2396,16 @@ to refund the payment in the Stripe Dashboard.
   asking for either change with it is refused. Both
   choices apply when the refund is requested; a refund that later fails leaves
   them as chosen and the staff alert says so. "Ship anyway"
-  (`POST /api/orders/:orderId/packing-list`, `order ship-anyway`) puts an order
-  without fulfilment status back to `to_pack` and, in the same transaction,
-  takes back out of stock the units a staff refund returned (an `adjusted`
+  (`POST /api/orders/:orderId/packing-list`, `order ship-anyway`) puts an
+  otherwise eligible order without fulfilment status back to `to_pack` and, in
+  the same transaction, takes back out of stock the units a staff refund returned (an `adjusted`
   stock event with `reference = { orderId, reason: "staff_refund_ship_anyway" }`),
-  once. It takes back only units on hand that no other checkout has reserved
-  (`on_hand - reserved`); when fewer are free than it must take back, it is
-  refused with `conflict` naming the products, and staff adjust the stock
-  first.
+  once. A stored shipping carrier or pickup-point provider of `dpd` returns
+  `400 validation` before changing packing or stock; an ordinary refund is
+  unaffected (see the note after the routes below). It takes back only units
+  on hand that no other checkout has reserved (`on_hand - reserved`); when
+  fewer are free than it must take back, it is refused with `conflict` naming
+  the products, and staff adjust the stock first.
 - **Full refund made outside Together**: when the signed `charge.refunded`
   event shows full coverage, the platform takes an eligible order off the
   packing list. Before opening the fulfilment transaction it lists all refund
@@ -2396,7 +2430,10 @@ to refund the payment in the Stripe Dashboard.
   A refund that later fails does not restore the order's payment status or add
   it back to the list. Studio does not show **Ship anyway** for an external
   refund alone; after checking Stripe, staff can use `order ship-anyway` or
-  `POST /api/orders/:orderId/packing-list`. This takes back only the units the
+  `POST /api/orders/:orderId/packing-list` only for an otherwise eligible
+  order. The same stored shipping carrier or pickup-point provider of `dpd`
+  returns `400 validation` before changing packing or stock, with no separate
+  exception after an external-only refund. This takes back only the units the
   platform automatically returned.
   Existing shipments, bought labels and recorded staff packing decisions are
   preserved. A partial staff refund with no packing choice and a cancelled
@@ -2511,6 +2548,11 @@ Routes (session only, `order:refund`, see [the route table](route-table.md)):
 | `GET /api/orders/:orderId/refund-preview` | Paid amount, the refunds observed (`refundedCents`: the committed refunds in Stripe's list when it was read, else the platform's staff and sold-out refunds with a Stripe refund of their own in `submitted`, `succeeded` or `unconfirmed`) and the remainder staff may refund (`remainderCents`, zero for an order that cannot be refunded; `refundedAmountUnknown` when an order marked refunded has observed refunds below the paid amount), currency, mode, whether the remainder came from Stripe, the staff refunds Stripe's list shows (`providerListedRefundIds`, matched by the refund's Stripe id or the `refundJobId` metadata), the part of Stripe's committed refunds that is not final yet (`providerNotFinalCents`: every committed refund Stripe lists except `succeeded` ones, including `pending`, `requires_action` and refunds with no status, dashboard refunds included; 0 when the list could not be read), stock a full refund can return, packing list, shipment or label, invoice, whether the order gives access (`grantsAccess`), whether a full refund cancels a subscription, the default choices and any refund still waiting. An order marked refunded is previewed too, read-only |
 | `POST /api/orders/:orderId/refunds` | `{ requestKey, amountCents?, expectedAmountCents?, expectedRemainderCents?, reason?, restock?, removeFromPackingList?, expectedShipmentState? }` (`expectedAmountCents` required without `amountCents`, `expectedRemainderCents` with it) → `{ refund, created }` |
 | `POST /api/orders/:orderId/packing-list` | Ship anyway |
+
+Ordinary staff refunds remain available for orders with legacy direct DPD
+shipping. **Ship anyway** is a separate action: for an owner or admin with
+`order:refund`, it returns `400 validation` for a stored shipping carrier or
+pickup-point provider of `dpd` and does not restore the order to packing.
 
 The routes follow the origin and CSRF policy of other Studio writes and are
 rate-limited with the shared limiter per staff member and per workspace: 10 and

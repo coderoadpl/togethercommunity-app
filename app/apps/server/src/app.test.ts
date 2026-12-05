@@ -3556,6 +3556,38 @@ describe('public rate limiting', () => {
     },
   );
 
+  it.each([BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_MAGIC_LINK_PATH])(
+    'passes only the trusted client address to the auth handler at %s', async (path) => {
+      const forwarded: Array<string | null> = [];
+      const send = async (trustedProxyHeader: string | null) => {
+        const configured = deps();
+        configured.authTrustedProxyHeader = trustedProxyHeader;
+        configured.auth = {
+          ...configured.auth,
+          handler: async (request: Request) => {
+            forwarded.push(request.headers.get('x-forwarded-for'));
+            return new Response(null, { status: 200 });
+          },
+        };
+        const response = await buildApp(configured).request(path, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            host: 'localhost:48730',
+            origin: 'http://localhost:48730',
+            'x-forwarded-for': '198.51.100.1',
+            'x-edge-client-ip': '203.0.113.5',
+          },
+          body: JSON.stringify({ email: 'member@example.com', password: 'incorrect-password' }),
+        });
+        expect(response.status).toBe(200);
+      };
+      await send(null);
+      await send('x-edge-client-ip');
+      expect(forwarded).toEqual([null, '203.0.113.5']);
+    },
+  );
+
   const exhausted: AppDeps['rateLimitBuckets'] = {
     claim: async () => false,
     purgeExpired: async () => 0,

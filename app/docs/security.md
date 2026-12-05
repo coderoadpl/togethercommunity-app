@@ -1615,10 +1615,6 @@ Whoever holds an application key learns, within its products, whether a person
 of their choice is a customer with access, at the rate limit, until the key
 expires or is revoked.
 
-The owner accepted this risk: the dated application keys decision (2026-11-29)
-in `app/CLAUDE.md` states what a key may do, what it never does and the risk
-accepted with it.
-
 ## Public newsletter signup
 
 `POST /api/public/marketing/forms/:slug/submit` resolves the tenant from the

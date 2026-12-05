@@ -243,32 +243,6 @@ to 40 test-mode checkouts per day in the fixture workspace and read their
 results, and whoever holds the runner's provider key can refund test payments in
 that sandbox, until the keys expire or are revoked; neither reaches live money.
 
-Application keys (owner decision 2026-11-29, approved for the application
-billing pull requests): another application of the workspace owner may, with an
-application key bound to one workspace, (1) ask whether a person currently has
-access to that workspace's products, (2) start a checkout of that workspace's
-catalogue products for one of its own users, named by an identifier the
-application chooses (the subject), and (3) read the payment state and the order
-changes of the checkouts started for its subjects. Keyed access is limited to
-/api/m2m/entitlements and /api/m2m/billing. Keys are created, listed and
-revoked only by a verified owner with a direct workspace grant in their own
-session, never by another key; they expire within 90 days, are rate-limited and
-hold explicit scopes. The SHOP_MANAGEMENT_KEYS switch covers them, and the shop
-management key purge, which any verified owner of the workspace may run,
-including an organization-derived one, deletes them too. A key never refunds,
-never changes the catalogue, prices, settings or secrets, and never reads
-another workspace. A person named by e-mail address matches only when the
-account is verified and its member in the workspace has signed in; a subject
-matches only payments started for that subject by a key of the same workspace.
-Risk accepted by the owner: whoever holds such a key learns, within its
-products, whether a person of their choice is a customer with access, and with
-the optional entitlements:members:read scope also that a person who matches is
-a member of the workspace, with the member's id, even when that person has no
-access; can start checkouts in the workspace's name at the rate limit; and
-reads the payment state of any subject it names, until the key expires or is
-revoked; the application, not Together, vouches that a subject is the user who
-pays.
-
 Staging purchase run (proposed): only the repository owner's personal approving
 review on PR #548 for the exact proposed head commit can approve this decision.
 That same head must pass the applicable repository merge gates. The review date

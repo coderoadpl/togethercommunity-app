@@ -81,6 +81,18 @@ describe('OrderShipment', () => {
     expect(screen.queryByRole('button', { name: 'Mark as shipped' })).toBeNull();
   });
 
+  it('shows stored DPD tracking but does not offer a manual shipment for a DPD order', () => {
+    const order: OrderListItem = { ...toPack, shipping: { ...shipping, carrier: 'dpd', pickupPoint: { provider: 'dpd', code: 'PL00123', name: null, address: null } } };
+    const props = { canShip: true, pending: false, error: null, onShip: vi.fn() };
+    const { rerender } = renderWithProviders(<OrderShipment order={order} {...props} />);
+    expect(screen.queryByTestId('order-ship-form')).toBeNull();
+    const shipment = { carrier: 'dpd', trackingNumber: '000123', shippedAt: '2026-11-05T09:30:00.000Z', shippedBy: 'staff' } as const;
+    rerender(<OrderShipment order={{ ...order, fulfilmentStatus: 'shipped', shipment }} {...props} />);
+    expect(screen.getByText('DPD')).toBeVisible();
+    expect(screen.getByRole('link', { name: '000123' })).toHaveAttribute('href', 'https://tracktrace.dpd.com.pl/parcelDetails?p1=000123');
+    expect(props.onShip).not.toHaveBeenCalled();
+  });
+
   it('shows the tracking number without a link for other carriers and hides staff identifiers', () => {
     const shipped: OrderListItem = {
       ...toPack,

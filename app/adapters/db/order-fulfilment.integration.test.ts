@@ -1,6 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { DELETED_MEMBER_DISPLAY, memberTombstone, orderSchema, type OrderShipment } from '#core/domain/index.js';
+import { DELETED_MEMBER_DISPLAY, memberTombstone, orderSchema } from '#core/domain/index.js';
 import type { OrderShipmentEmail } from '#core/server/index.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { createOrderFulfilmentRepository } from './order-fulfilment.js';
@@ -35,8 +35,8 @@ const order = (id: string, status: 'paid' | 'pending' = 'paid') => orderSchema.p
   ],
 });
 
-const shipment = (shippedBy: string, trackingNumber: string, shippedAt = '2026-11-05T10:00:00.000Z'): OrderShipment => ({
-  carrier: 'inpost', trackingNumber, shippedAt, shippedBy,
+const shipment = (shippedBy: string, trackingNumber: string, shippedAt = '2026-11-05T10:00:00.000Z') => ({
+  carrier: 'inpost' as const, trackingNumber, shippedAt, shippedBy,
 });
 
 const email = (id: string, trackingNumber: string): OrderShipmentEmail => ({

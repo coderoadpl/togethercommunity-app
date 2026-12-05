@@ -269,6 +269,59 @@ reads the payment state of any subject it names, until the key expires or is
 revoked; the application, not Together, vouches that a subject is the user who
 pays.
 
+Staging purchase run (proposed): only the repository owner's personal approving
+review on PR #548 for the exact proposed head commit can approve this decision.
+That same head must pass the applicable repository merge gates. The review date
+is the decision date; before enabling a job, record the approved SHA, review
+link and date here. Approval does not carry over to another head. An AI PASS,
+green checks or a merge without that review do not constitute owner approval.
+
+This proposal does not change current credential rules or enable a job. The
+staging review gate keeps existing bypass credentials in their current jobs. A
+separate, owner-approved change to that rule must be in effect and permit
+exactly one additional job before a follow-up workflow may read the staging
+bypass value.
+
+If these conditions are met, one additional CI job could run the purchase
+end-to-end runner (`pnpm run e2e:purchase:remote`) in payment test mode against
+`acme.staging.togethercommunity.app` after the staging smoke. It would send the
+staging deployment-protection bypass value only to that fixture host. It would
+sign in as the staging fixture creator/owner, hold that account's full staging
+session and use the owner's tenant secret API to store its own signing secret
+as the `tenant-acme` test-slot webhook secret. It would forward its own provider
+events, signed with that secret, to the staging webhook route. Its
+purchase-specific secrets would be the staging sandbox test-mode keys
+(`STRIPE_TEST_RESTRICTED_KEY_STAGING`, `STRIPE_TEST_PUBLISHABLE_KEY_STAGING`)
+and the optional `PURCHASE_E2E_STAFF_PASSWORD_STAGING` for the synthetic fixture
+owner. No production access, live-mode key, hosting login, hosting session or
+deployment token is in scope. The bypass value must stay out of provider URLs
+and any job other than the existing staging smoke and the separately authorized
+purchase job. The proposal does not change how the application registers
+webhook endpoints.
+
+Risk for the owner to approve: the full session can change any fixture workspace
+secret or setting, create test orders and refunds there, and carry any other
+staging roles the account holds. The proposal authorizes use only in the fixture
+workspace. The bypass value lets the job send requests past staging deployment
+protection. The runner checks the fixture target and payment test mode, but
+those checks do not restrict what the job can do with the full session. The
+proposed job must not override the fixture account email. Production data and
+live payments are outside the grant. Without a configured password the runner
+tries the publicly seeded demo password.
+
+Stop in-flight purchase runs and remove the workflow or its access to the
+staging bypass value to stop future delivery. Removal does not invalidate a
+copy already obtained. If credentials were disclosed, revoke or rotate the
+affected staging bypass value, sandbox key and fixture webhook signing secret
+at their respective sources; preserve the staging smoke's authorized access
+when replacing its bypass value. Deleting the optional password secret alone
+is not revocation. To revoke fixture-owner access already obtained, persist a
+non-demo `SMOKE_CREATOR_PASSWORD` on the staging deployment, rotate the fixture
+owner's account to that password and invalidate existing sessions. Without the
+deployment setting, a fixture reseed can restore the public demo password. If a
+purchase job is later authorized again, its `PURCHASE_E2E_STAFF_PASSWORD_STAGING`
+must match the configured fixture password.
+
 `pnpm run tenant-neutral-lint` (part of `pnpm run check`) fails on the denied
 patterns across every tracked file. An exception needs a line in
 `.tenant-neutral-allow` with a written justification.

@@ -212,6 +212,18 @@ describe('an order cancelled out of stock', () => {
 });
 
 describe('create InPost shipment', () => {
+  it('refuses a stored DPD Pickup point before any ShipX or fulfilment call', async () => {
+    const order = orderListItemSchema.parse({ ...baseOrder, shipping: {
+      ...baseOrder.shipping, carrier: 'dpd', pickupPoint: { provider: 'dpd', code: 'PL00123', name: null, address: null },
+    } });
+    const h = harness({ order });
+    expect(await createInpostShipment(write, { orderId: order.id, markShipped: true }, h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(h.real.calls).toEqual(noCalls);
+    expect(h.fake.calls).toEqual(noCalls);
+    expect(h.ship).not.toHaveBeenCalled();
+    expect(h.row()).toBeUndefined();
+  });
+
   it('creates, polls until paid and explicitly ships through the fulfilment use-case', async () => {
     const h = harness({
       real: createScriptedShipxClient({

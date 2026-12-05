@@ -21,6 +21,7 @@ import {
   SUBSCRIPTION_GRACE_DAYS,
   computeCourseModuleName,
   effectiveStaffGrant,
+  isDpdShipping,
   orderBillingDataSchema,
   organizationRoleSchema,
   courseLessonSchema,
@@ -41,7 +42,7 @@ import {
   normalizeEmail,
   tenantSchema,
   checkoutAppearanceSchema,
-  shippingRatesSchema,
+  storedShippingRatesSchema,
   notificationSchema,
   orderSchema,
   ok,
@@ -163,6 +164,7 @@ import type {
   TenantDomainEventRepository,
   TenantDomainRepository,
   TenantRepository,
+  TenantSettingsPatch,
   TenantSecretRepository,
   TenantSecretScanPort,
   TenantTeamRepository,
@@ -3602,6 +3604,7 @@ export const createOrderRepository = (
 
   return {
     completeTestCheckout: async (tenantId, order) => db.transaction(async (tx) => {
+      if (isDpdShipping(order.shipping)) throw new Error('DPD delivery is read-only');
       const [row] = await tx.update(orders).set({
         status: 'paid', paidAt: order.paidAt, providerObjectIds: order.providerObjectIds,
         billing: order.billing ?? null,
@@ -3621,6 +3624,7 @@ export const createOrderRepository = (
       return parseOrder(row);
     }),
     create: async (tenantId, order) => db.transaction(async (tx) => {
+      if (isDpdShipping(order.shipping)) throw new Error('DPD delivery is read-only');
       if (order.salesLinkId != null) await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`sales-links:${tenantId}`}, 0))`);
       const rows = await tx
         .insert(orders)
@@ -4650,7 +4654,7 @@ const tenantColumnsWithoutOrganization = (): Omit<typeof tenants._.columns, 'org
   return columns;
 };
 
-const tenantSettingsColumns = (changes: Partial<TenantSettings>) => ({
+const tenantSettingsColumns = (changes: TenantSettingsPatch) => ({
   name: changes.name,
   defaultLanguage: changes.defaultLanguage,
   socialLinks: changes.socialLinks,
@@ -4797,7 +4801,7 @@ export const createTenantRepository = (
           analyticsConsentCookieValue: row.analyticsConsentCookieValue,
           analyticsLoadWithoutConsent: row.analyticsLoadWithoutConsent,
           checkoutAppearance: row.checkoutAppearance === null ? null : checkoutAppearanceSchema.parse(row.checkoutAppearance),
-          shippingRates: shippingRatesSchema.parse(row.shippingRates),
+          shippingRates: storedShippingRatesSchema.parse(row.shippingRates),
           inpostGeowidgetToken: row.inpostGeowidgetToken,
           checkoutReturnOrigins: row.checkoutReturnOrigins,
           accentColor: row.accentColor,

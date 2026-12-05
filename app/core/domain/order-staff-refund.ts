@@ -7,6 +7,7 @@ import type { ClaimedOrderRefundJob, OrderRefundJob } from './order-refund-job.j
 import { currencySchema } from './product.js';
 import type { ProviderRefund } from './refund.js';
 import { err, ok, type Result } from './result.js';
+import { isDpdShipping } from './shipping.js';
 
 export const STAFF_REFUND_KINDS = ['remainder', 'amount'] as const;
 const staffRefundKindSchema = z.enum(STAFF_REFUND_KINDS);
@@ -130,6 +131,7 @@ const SHIP_ANYWAY_STATUSES: readonly OrderStatus[] = ['paid', 'refunded', 'parti
 
 export const shipAnywayBlocker = (order: Pick<Order, 'status' | 'shipping' | 'fulfilmentStatus' | 'cancelReason'>): AppError | null => {
   if (order.shipping == null) return appError('conflict', 'The order has nothing to ship');
+  if (isDpdShipping(order.shipping)) return validation('DPD delivery is read-only');
   if (order.cancelReason != null) return appError('conflict', 'A sold-out order cannot be put back on the packing list');
   if (order.fulfilmentStatus != null) return appError('conflict', 'The order is already on the packing list or shipped');
   if (!SHIP_ANYWAY_STATUSES.includes(order.status)) return appError('conflict', 'Only a paid or refunded order can be put back on the packing list');

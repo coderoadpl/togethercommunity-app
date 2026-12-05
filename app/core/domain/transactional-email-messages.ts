@@ -51,6 +51,7 @@ export interface TransactionalEmailMessages {
     qrAlt: string;
     delivery: string;
     pickupPoint: string;
+    dpdPickupPoint: string;
     personalization: string;
     personalizationCondition: string;
   };
@@ -59,7 +60,7 @@ export interface TransactionalEmailMessages {
     carrier: string;
     trackingNumber: string;
     trackLabel: string;
-    carriers: Record<'inpost' | 'furgonetka', string>;
+    carriers: Record<'inpost' | 'furgonetka' | 'dpd', string>;
     render: (input: BrandedInput & {
       tenantName: string;
       tenantNameHtml: string;

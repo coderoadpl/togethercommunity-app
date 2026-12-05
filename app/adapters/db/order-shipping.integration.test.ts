@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { DELETED_MEMBER_DISPLAY, memberTombstone, newCheckoutShippingSnapshotSchema, orderLineSchema, orderSchema, orderShippingFrom, SIMULATED_SHIPPING_DETAILS, type Identity, type OrderShipping } from '#core/domain/index.js';
@@ -8,7 +8,7 @@ import { writeSettings } from '#core/server/testing/tenant-settings-fake.js';
 import { createCheckoutSnapshotRepository } from './checkout-snapshots.js';
 import { createOrderFulfilmentRepository } from './order-fulfilment.js';
 import { createMemberErasureRepository, createOrderRepository, createTenantRepository } from './repositories.js';
-import { checkoutSnapshots, emailOutbox, members, orderFulfilmentEvents, orders, products, tenants, user } from './schema.js';
+import { checkoutSnapshots, emailOutbox, memberEvents, members, orderFulfilmentEvents, orders, products, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const now = '2026-11-05T12:00:00.000Z';
@@ -20,6 +20,7 @@ const shipping = {
   address: { name: 'Jane Buyer', line1: 'Garden Street 5', line2: 'Flat 2', postalCode: '00-950', city: 'Warsaw', country: 'PL' },
   phone: '+48600100200',
 } satisfies OrderShipping;
+const dpdPickupPoint = { provider: 'dpd', code: 'PL00123', name: 'Example shop', address: 'Example Street 3' } as const;
 const order = (id: string, extra: Partial<ReturnType<typeof orderSchema.parse>> = {}) => orderSchema.parse({
   id, tenantId: 'workspace', memberId: 'member', productId: 'accessory', priceId: null, kind: 'one_time', status: 'paid',
   amountCents: 6399, currency: 'PLN', provider: 'simulated', providerObjectIds: { checkoutSession: `cs-${id}` }, couponId: null,
@@ -81,6 +82,29 @@ describe('order shipping persistence', () => {
     expect(completed).toMatchObject({ status: 'paid', shipping, fulfilmentStatus: 'to_pack' });
   });
 
+  it.each([
+    ['carrier', { ...shipping, carrier: 'dpd', pickupPoint: null }],
+    ['pickup point', { ...shipping, pickupPoint: dpdPickupPoint }],
+  ] as const satisfies readonly (readonly [string, OrderShipping])[])('rejects new orders and test completions with a legacy DPD %s without writing', async (kind, legacyShipping) => {
+    const repository = createOrderRepository(database.db);
+    const newOrder = order(`rejected-dpd-${kind}`, { shipping: legacyShipping, fulfilmentStatus: 'to_pack' });
+    const pending = order(`pending-dpd-${kind}`, { mode: 'test', status: 'pending' });
+    await repository.create('workspace', pending);
+    const before = await repository.findById('workspace', pending.id);
+
+    await expect(repository.create('workspace', newOrder)).rejects.toThrow('DPD delivery is read-only');
+    await expect(repository.completeTestCheckout('workspace', {
+      ...pending, paidAt: now, shipping: legacyShipping, fulfilmentStatus: 'to_pack',
+    })).rejects.toThrow('DPD delivery is read-only');
+
+    expect(await repository.findById('workspace', newOrder.id)).toBeNull();
+    expect(before).toMatchObject({ status: 'pending', paidAt: null, shipping: null, fulfilmentStatus: null });
+    expect(await repository.findById('workspace', pending.id)).toEqual(before);
+    expect(await database.db.select().from(memberEvents).where(and(
+      eq(memberEvents.tenantId, 'workspace'), inArray(memberEvents.id, [`purchase:${newOrder.id}`, `purchase-paid:${pending.id}`]),
+    ))).toEqual([]);
+  });
+
   it('never reports a shipping line as a missing product grant', async () => {
     const rows = await createOrderRepository(database.db).listPaidWithoutGrant('workspace', { paidBefore: now, limit: 100 });
     expect(rows.some((row) => row.productId.startsWith('shipping:'))).toBe(false);
@@ -139,14 +163,22 @@ describe('order shipping persistence', () => {
   it('reads legacy DPD JSONB while the locked shipment writer leaves it unchanged', async () => {
     const repository = createOrderRepository(database.db);
     const dpdRate = { id: 'legacy-dpd', carrier: 'dpd', pickupPoint: 'dpd_pickup', label: 'DPD Pickup', amountCents: 1499, vatRatePercent: 23, active: true };
-    await database.db.update(tenants).set({ shippingRates: sql`${JSON.stringify([dpdRate])}::jsonb` }).where(eq(tenants.id, 'other'));
+    const storedRate = { ...dpdRate, label: ` ${dpdRate.label} ` };
+    await database.db.update(tenants).set({ shippingRates: sql`${JSON.stringify([storedRate])}::jsonb` }).where(eq(tenants.id, 'other'));
     const settings = createTenantRepository(database.db);
+    const rawRates = async () => (await database.db.select({ value: sql<string>`${tenants.shippingRates}::text` })
+      .from(tenants).where(eq(tenants.id, 'other')))[0]?.value;
+    const originalRates = await rawRates();
+    expect(originalRates).toContain(storedRate.label);
     expect(await settings.findSettings('other')).toMatchObject({ shippingRates: [dpdRate] });
     expect(await writeSettings(settings, 'other', { name: 'Other workspace' })).toMatchObject({ shippingRates: [dpdRate] });
+    for (const token of ['public-map-token', null]) {
+      expect(await writeSettings(settings, 'other', { inpostGeowidgetToken: token })).toMatchObject({ shippingRates: [dpdRate], inpostGeowidgetToken: token });
+      expect(await rawRates()).toBe(originalRates);
+    }
 
-    const pickupPoint = { provider: 'dpd', code: 'PL00123', name: 'Example shop', address: 'Example Street 3' } as const;
-    const snapshotShipping = { rateId: dpdRate.id, label: dpdRate.label, carrier: 'dpd', pickupPoint, amountCents: 1499, vatRatePercent: 23, allowedCountries: ['PL'] } as const;
-    const orderShipping = { ...shipping, rateId: dpdRate.id, label: dpdRate.label, carrier: 'dpd', pickupPoint } as const;
+    const snapshotShipping = { rateId: dpdRate.id, label: dpdRate.label, carrier: 'dpd', pickupPoint: dpdPickupPoint, amountCents: 1499, vatRatePercent: 23, allowedCountries: ['PL'] } as const;
+    const orderShipping = { ...shipping, rateId: dpdRate.id, label: dpdRate.label, carrier: 'dpd', pickupPoint: dpdPickupPoint } as const;
     await database.db.insert(checkoutSnapshots).values({ id: 'snapshot-dpd', tenantId: 'workspace', lines: [productLine, shippingLine], shipping: { ...snapshotShipping, allowedCountries: ['PL'] }, currency: 'PLN', createdAt: now });
     expect(await createCheckoutSnapshotRepository(database.db).findById('workspace', 'snapshot-dpd')).toMatchObject({ shipping: snapshotShipping });
 

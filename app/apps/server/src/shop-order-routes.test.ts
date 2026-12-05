@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
+import { setStoredOrderShipping } from '#adapters/db/order-shipping-test-fixture.js';
 import { createOrderRepository } from '#adapters/db/repositories.js';
 import {
   members,
@@ -376,9 +377,8 @@ describe('shop order routes with a shop management key', () => {
   it('serves a stored DPD pickup point through the order detail contract but rejects DPD shipment input', async () => {
     const orderId = 'historic-dpd-order';
     const pickupPoint = { provider: 'dpd', code: 'PL00123', name: 'Example shop', address: 'Example Street 3' } satisfies NonNullable<OrderShipping['pickupPoint']>;
-    await createOrderRepository(database.db).create('acme', order('acme', orderId, {
-      shipping: { ...lockerShipping, label: 'DPD Pickup', carrier: 'dpd', pickupPoint },
-    }));
+    await createOrderRepository(database.db).create('acme', order('acme', orderId));
+    await setStoredOrderShipping(database.db, 'acme', orderId, { ...lockerShipping, label: 'DPD Pickup', carrier: 'dpd', pickupPoint });
     const key = await createShopKey([READ, FULFIL]);
     const detail = await keyed(key, 'GET', orderPath(SHOP_ORDER_ROUTES.getOrder.path, orderId));
     expect(detail.status).toBe(200);

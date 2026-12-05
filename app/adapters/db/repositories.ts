@@ -21,6 +21,7 @@ import {
   SUBSCRIPTION_GRACE_DAYS,
   computeCourseModuleName,
   effectiveStaffGrant,
+  isDpdShipping,
   orderBillingDataSchema,
   organizationRoleSchema,
   courseLessonSchema,
@@ -3603,6 +3604,7 @@ export const createOrderRepository = (
 
   return {
     completeTestCheckout: async (tenantId, order) => db.transaction(async (tx) => {
+      if (isDpdShipping(order.shipping)) throw new Error('DPD delivery is read-only');
       const [row] = await tx.update(orders).set({
         status: 'paid', paidAt: order.paidAt, providerObjectIds: order.providerObjectIds,
         billing: order.billing ?? null,
@@ -3622,6 +3624,7 @@ export const createOrderRepository = (
       return parseOrder(row);
     }),
     create: async (tenantId, order) => db.transaction(async (tx) => {
+      if (isDpdShipping(order.shipping)) throw new Error('DPD delivery is read-only');
       if (order.salesLinkId != null) await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`sales-links:${tenantId}`}, 0))`);
       const rows = await tx
         .insert(orders)

@@ -1611,9 +1611,15 @@ reaches exactly one route, `POST /api/m2m/entitlements/check`.
   application keys again as soon as this release is back; a key known to have
   leaked is revoked before the retreat.
 
-Whoever holds an application key learns, within its products, whether a person
-of their choice is a customer with access, at the rate limit, until the key
-expires or is revoked.
+Whoever holds an application key learns, within its products, whether a named
+person has current access, with related subscription information when
+available. The optional member-read scope also reveals a matching person's
+membership and member ID without active access, including lapsed subscription
+information when present. This exposure lasts until the key expires or is
+revoked, subject to rate limits. The owner accepted this risk for entitlement
+reads only ([public confirmation of the 2026-11-29 decision, dated 2026-12-05](https://github.com/coderoadpl/togethercommunity-app/pull/496#issuecomment-7445441787),
+recorded in [`CLAUDE.md`](../CLAUDE.md)). The decision does not authorize
+checkout, access to payment or order records, or deployment.
 
 ## Public newsletter signup
 

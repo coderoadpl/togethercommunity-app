@@ -243,6 +243,19 @@ to 40 test-mode checkouts per day in the fixture workspace and read their
 results, and whoever holds the runner's provider key can refund test payments in
 that sandbox, until the keys expire or are revoked; neither reaches live money.
 
+Application keys ([owner decision of 2026-11-29, confirmed 2026-12-05 for PR #496](https://github.com/coderoadpl/togethercommunity-app/pull/496#issuecomment-7445441787)):
+a verified owner with a direct workspace grant may issue a rate-limited key
+for that workspace in their own session. The key must expire within 90 days.
+The shop management key kill switch and purge also apply to application keys.
+Risk accepted by the owner: a holder with the required `entitlements:check`
+scope learns whether a named person currently has access to a product and
+receives related subscription information when available. The optional
+`entitlements:members:read` scope also allows lookup by member ID and reveals
+a matching person's workspace membership and member ID even without active
+access, including lapsed subscription information when present. This decision
+covers entitlement reads only. It does not authorize checkout, access to
+payment or order records, or deployment.
+
 Staging purchase run (proposed): only the repository owner's personal approving
 review on PR #548 for the exact proposed head commit can approve this decision.
 That same head must pass the applicable repository merge gates. The review date

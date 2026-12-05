@@ -1,8 +1,9 @@
 import { and, eq, gt, inArray, isNull, isNotNull, or, sql, type SQL } from 'drizzle-orm';
 
-import { appError, err, ok, marketingContactSchema, marketingContactViewSchema, marketingListSchema, marketingDirectoryEventSchema, marketingCanonicalJson, type MarketingContactListQuery, type MarketingListRule, type MarketingDirectoryEvent } from '#core/domain/index.js';
+import { appError, err, ok, marketingContactDetailSchema, marketingContactSchema, marketingContactViewSchema, marketingListSchema, marketingDirectoryEventSchema, marketingCanonicalJson, type MarketingContactListQuery, type MarketingListRule, type MarketingDirectoryEvent } from '#core/domain/index.js';
 import type { MarketingContactRepository, MarketingListRepository, MarketingDirectoryEventRepository, ContentHash, Clock, IdGenerator, EmailHmac } from '#core/server/index.js';
 
+import { buyerOwnerReadTransaction, readBuyerContactOwner } from './buyer-timeline-owner.js';
 import type { Db } from './client.js';
 import { marketingContacts as contacts, marketingLists as lists, marketingListMemberships as memberships, marketingDirectoryEvents as events, members, products, consentDefinitions } from './schema.js';
 
@@ -64,6 +65,12 @@ export const createMarketingContactRepository = (db: Db, deps: DirectoryReposito
     const [row] = await db.select().from(contacts).where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, contactId)));
     return row === undefined ? null : marketingContactSchema.parse(row);
   },
+  findDetail: (tenantId, contactId) => db.transaction(async (tx) => {
+    const owner = await readBuyerContactOwner(tx, tenantId, contactId);
+    if (owner === null) return null;
+    const events = await createMarketingDirectoryEventRepository(tx).list(tenantId, 'contact', contactId);
+    return marketingContactDetailSchema.parse({ contact: owner.contact, events, ownerRevision: owner.ownerRevision });
+  }, buyerOwnerReadTransaction),
   findByEmail: async (tenantId, email) => {
     const [row] = await db.select().from(contacts).where(and(eq(contacts.tenantId, tenantId), or(eq(contacts.email, email), eq(contacts.emailHmac, deps.hmac.compute(tenantId, email)))));
     return row === undefined ? null : marketingContactSchema.parse(row);

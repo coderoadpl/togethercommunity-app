@@ -16,7 +16,7 @@ const UNPAIRED_SURROGATE = /[\uD800-\uDFFF]/u;
 
 const singleLineText = (text: string): boolean => !hasControlOrBidiCharacters(text) && !LINE_SEPARATORS.test(text);
 
-const singleLine = (schema: z.ZodString) => z.string()
+export const singleLine = (schema: z.ZodString) => z.string()
   .refine((text) => !UNPAIRED_SURROGATE.test(text), 'must be well-formed Unicode text')
   .refine(singleLineText, SINGLE_LINE_MESSAGE)
   .pipe(schema);

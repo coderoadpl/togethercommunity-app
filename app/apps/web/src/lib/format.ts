@@ -68,6 +68,27 @@ export const formatTime = (value: string, language: string, timeZone?: string): 
 export const formatDateTime = (value: string, language: string, timeZone?: string): string =>
   new Intl.DateTimeFormat(localeFor(language), { dateStyle: 'medium', timeStyle: 'short', timeZone }).format(new Date(value));
 
+const zonedDateTime = (value: string, language: string, timeZone: string): string =>
+  new Intl.DateTimeFormat(localeFor(language), {
+    year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone,
+  }).format(new Date(value));
+
+const utcOffset = (value: string, timeZone: string): string => {
+  const name = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'longOffset' })
+    .formatToParts(new Date(value)).find((part) => part.type === 'timeZoneName')?.value ?? 'GMT';
+  return name === 'GMT' ? 'UTC+00:00' : name.replace('GMT', 'UTC');
+};
+
+export const formatDateTimeWithUtc = (value: string, language: string, timeZone?: string): string => {
+  const zone = timeZone ?? new Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const utc = `${zonedDateTime(value, language, 'UTC')} UTC`;
+  if (zone === 'UTC') return utc;
+  return `${zonedDateTime(value, language, zone)} (${zone}, ${utcOffset(value, zone)}; ${utc})`;
+};
+
+export const formatHundredths = (amountMinor: number, language: string): string =>
+  new Intl.NumberFormat(localeFor(language), { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false }).format(amountMinor / 100);
+
 export const formatDateTimeWithSeconds = (value: string, language: string): string =>
   new Intl.DateTimeFormat(localeFor(language), { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(value));
 

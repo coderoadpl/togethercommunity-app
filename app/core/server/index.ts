@@ -195,6 +195,8 @@ export * from './product-draft-ports.js';
 export * from './key-download-ports.js';
 export * from './shop-course-catalog-ports.js';
 export * from './usecases/shop-course-reads.js';
+export * from './shop-coupon-catalog-ports.js';
+export * from './usecases/shop-coupon-reads.js';
 export * from './usecases/product-drafts.js';
 export * from './usecases/storage-orphan-report.js';
 export * from './change-proposal-effects.js';
@@ -209,3 +211,6 @@ export * from './usecases/product-download-files.js';
 
 export * from './purchase-smoke-ports.js';
 export * from './usecases/purchase-smoke.js';
+
+export type { BuyerConversationRepository, BuyerConversationTarget, BuyerTimelineRepository } from './buyer-timeline-ports.js';
+export { addContactBuyerNote, addOrderBuyerNote, getContactTimeline, getOrderTimeline } from './usecases/buyer-timeline.js';

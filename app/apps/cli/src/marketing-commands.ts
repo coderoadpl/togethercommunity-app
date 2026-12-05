@@ -8,7 +8,7 @@ import { parseMarketingImportCsv, mapMarketingImportCsv, renderMarketingContactC
 import { marketingImportMappingSchema } from '#core/contract/index.js';
 import { err, ok, validation, internal, type AppError, type Result, type MarketingContactImport, type MarketingContactView } from '#core/domain/index.js';
 
-import { emit } from './output.js';
+import { emit, terminalSafeText } from './output.js';
 
 type MarketingCliContext = { api: ApiClient; json: boolean };
 const importOptionsSchema = z.object({
@@ -46,8 +46,8 @@ export const runMarketingCsvImport = async (ctx: MarketingCliContext, file: stri
   const defaults = { ...(options.defaultReason === undefined ? {} : { reason: options.defaultReason }), ...(options.defaultAt === undefined ? {} : { at: options.defaultAt }) };
   const mapped = mapMarketingImportCsv(csv.value, { kind, ...(mapping?.success ? { mapping: mapping.data } : {}), defaults });
   if (!mapped.ok) return mapped;
-  for (const warning of mapped.value.warnings) process.stderr.write(`${warning.message}\n`);
-  for (const header of mapped.value.unknownColumns) process.stderr.write(`Unmapped column: ${header}\n`);
+  for (const warning of mapped.value.warnings) process.stderr.write(`${terminalSafeText(warning.message)}\n`);
+  for (const header of mapped.value.unknownColumns) process.stderr.write(`Unmapped column: ${terminalSafeText(header)}\n`);
   const fileSha256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (byte) => byte.toString(16).padStart(2, '0')).join('');
   const created = options.resume === undefined
     ? await ctx.api.createMarketingContactImport({ datasetVersion: 'together-marketing-contacts/v1', kind, fileName: basename(file), fileSha256, rowCount: mapped.value.rows.length, consentDefinitionId: options.consentDefinition ?? null, defaults, mapping: mapped.value.mapping, delimiter: csv.value.delimiter, idempotencyKey: options.idempotencyKey ?? crypto.randomUUID() }, transport.value)
@@ -59,7 +59,7 @@ export const runMarketingCsvImport = async (ctx: MarketingCliContext, file: stri
   if (options.resume !== undefined && isPreviewPending(batch.status)) {
     if (!options.wait) return ok({ import: batch });
     while (isPreviewPending(batch.status)) {
-      process.stderr.write(`Import ${importId}: ${batch.status}\n`);
+      process.stderr.write(`Import ${terminalSafeText(importId)}: ${terminalSafeText(batch.status)}\n`);
       await new Promise((resolve) => setTimeout(resolve, 1000));
       const progress = await ctx.api.getMarketingContactImport({ importId }, transport.value);
       if (!progress.ok) return progress;
@@ -91,7 +91,7 @@ export const runMarketingCsvImport = async (ctx: MarketingCliContext, file: stri
   }
   if (!options.wait) return ok({ import: batch });
   while (!isFinalImportStatus(batch.status)) {
-    process.stderr.write(`Import ${importId}: ${batch.status}\n`);
+    process.stderr.write(`Import ${terminalSafeText(importId)}: ${terminalSafeText(batch.status)}\n`);
     await new Promise((resolve) => setTimeout(resolve, 1000));
     const progress = await ctx.api.getMarketingContactImport({ importId }, transport.value);
     if (!progress.ok) return progress;

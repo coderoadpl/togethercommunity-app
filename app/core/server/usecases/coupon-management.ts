@@ -1,9 +1,8 @@
 import {
+  buildCouponCreation,
   couponCreateInputSchema,
   couponEventSchema,
-  couponSchema,
   err,
-  normalizeCouponCode,
   notFound,
   ok,
   validation,
@@ -32,24 +31,12 @@ export const createCoupon = async (
   if (!tenant.ok) return tenant;
   const parsed = couponCreateInputSchema.safeParse(input);
   if (!parsed.success) return err(validation('Invalid coupon payload', parsed.error.flatten()));
-  const occurredAt = deps.clock.nowIso();
-  const coupon = couponSchema.parse({
-    id: deps.ids.nextId(),
-    tenantId: tenant.value,
-    ...parsed.data,
-    code: normalizeCouponCode(parsed.data.code),
-    status: 'active',
-    stripeCouponId: null,
-    stripePromotionCodeId: null,
-    createdAt: occurredAt,
-  });
-  const event = couponEventSchema.parse({
-    id: deps.ids.nextId(),
-    tenantId: tenant.value,
-    couponId: coupon.id,
-    type: 'created',
-    occurredAt,
-  });
+  const { coupon, event } = buildCouponCreation(
+    tenant.value,
+    parsed.data,
+    { couponId: deps.ids.nextId(), eventId: deps.ids.nextId() },
+    deps.clock.nowIso(),
+  );
   const created = await deps.coupons.create(tenant.value, coupon, event);
   return created === null
     ? err(validation('A coupon with this code already exists'))

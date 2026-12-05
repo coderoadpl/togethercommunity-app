@@ -1,11 +1,20 @@
 import type { ReactNode } from 'react';
-import { Typography } from '@mui/material';
+import { Stack, Typography } from '@mui/material';
 
 import { SHIPX_SENDER_EFFECT_FIELDS } from '#core/client/index.js';
 import {
   changeProposalAccessChange,
+  changeProposalChangesCourseReach,
+  changeProposalChangesCourseStructure,
+  changeProposalCreatedProductAccess,
+  changeProposalGroupStepAccess,
+  changeProposalReference,
+  changeProposalSetsCourseDescription,
+  changeProposalSetsLessonFlag,
   changeProposalStagedFileIds,
+  isCouponProposalOperation,
   registeredChangeProposalOperation,
+  type ChangeProposalAccessChange,
   type ChangeProposalOwnerView,
   type ChangeProposalProposedFile,
 } from '#core/domain/index.js';
@@ -23,20 +32,40 @@ import {
   proposalRows,
   proposalTarget,
   proposedImagePaths,
+  targetName,
   type DisplayRow,
   type FileChange,
   type GroupReferences,
   type ProposalFile,
-  type TargetDisplay,
 } from './proposal-display.js';
+import { StoredFields, TargetLine } from './ProposalChanges.js';
 import { accessFacts, AccessApprovalText } from './ProposedAccess.js';
+import {
+  COURSE_REACH_APPROVAL_LIST,
+  COURSE_REACH_REVIEWED_FIELDS,
+  CourseApprovalText,
+  courseDescriptionReviewOf,
+  CourseReachApprovalLead,
+  CourseReachSentenceList,
+  courseReachSentencesOf,
+  COURSE_RENAME_REVIEWED_FIELDS,
+  courseRenameSentencesOf,
+  COURSE_STRUCTURE_REVIEWED_FIELDS,
+  courseStructureSentencesOf,
+  courseSummaryOf,
+  isCourseRename,
+  lessonFlagsSentencesOf,
+  ProposedCourseDescription,
+} from './ProposedCourse.js';
+import { CouponSentenceList, couponSentencesOf } from './ProposedCoupon.js';
+import { lessonContentReviewOf, ProposedLessonContent } from './ProposedLessonContent.js';
 import { currentVersionText, Fingerprint } from './ProposedFiles.js';
 import { ApprovalSenderNote, SenderApprovalText, senderReviewOf } from './ProposedSender.js';
-import { fileTypeLabel, Isolated, operationTitle, priceTerms, Sentence, targetPriceTerms } from './proposal-text.js';
+import { fileTypeLabel, Isolated, itemOperationTitle, operationTitle, priceTerms, Sentence, targetPriceTerms } from './proposal-text.js';
 
 export type ApprovalFacts = Pick<
   ChangeProposalOwnerView,
-  'id' | 'operation' | 'target' | 'targetLabel' | 'targetPrice' | 'input' | 'effect' | 'appliedResourceId' | 'proposedFiles' | 'accessLabels'
+  'id' | 'operation' | 'target' | 'targetLabel' | 'targetPrice' | 'input' | 'effect' | 'appliedResourceId' | 'proposedFiles' | 'accessLabels' | 'targetCourse' | 'scopeProducts'
 >;
 
 type CopySource = ChangeProposalProposedFile['copiedFrom'];
@@ -49,20 +78,8 @@ interface ApprovalSentence {
   text: ReactNode;
   names: Coverage;
   closing?: false;
+  list?: ReactNode;
 }
-
-const targetName = (target: TargetDisplay): string | null => {
-  switch (target.kind) {
-    case 'label':
-      return target.label;
-    case 'pending':
-      return target.label;
-    case 'reference':
-      return target.reference.label;
-    case 'gone':
-      return null;
-  }
-};
 
 const numberAfter = (rows: readonly DisplayRow[], field: string): number | null => {
   const row = rows.find((candidate) => candidate.field === field);
@@ -100,12 +117,12 @@ interface GroupFileStep {
   last: boolean;
 }
 
-const groupCurrentVersionText = (t: Translations, change: Extract<FileChange, { kind: 'removed' }>, initial: readonly ProposalFile[] | null): string => {
-  if (change.current === null) return t.fileNoVersionLeft;
+const groupCurrentVersionText = (t: Translations, change: Extract<FileChange, { kind: 'removed' }>, initial: readonly ProposalFile[] | null, conditional: boolean): string => {
+  if (change.current === null) return conditional ? t.groupFileNoVersionLeft : t.fileNoVersionLeft;
   const current = change.current;
   return initial?.some((file) => file.id === current.id && file.latest) === true
-    ? t.fileStaysCurrent({ version: current.versionNumber })
-    : t.fileBecomesCurrent({ version: current.versionNumber });
+    ? t.fileStaysCurrent({ version: current.versionNumber, conditional })
+    : t.fileBecomesCurrent({ version: current.versionNumber, conditional });
 };
 
 const FileApprovalText = ({
@@ -114,12 +131,14 @@ const FileApprovalText = ({
   copiedFrom,
   newProduct,
   step,
+  conditional = false,
 }: {
   change: FileChange;
   target: string;
   copiedFrom: CopySource;
   newProduct: boolean;
   step?: GroupFileStep;
+  conditional?: boolean;
 }) => {
   const t = useTranslations().changeProposals;
   const { language } = useLanguage();
@@ -136,7 +155,7 @@ const FileApprovalText = ({
     return (
       <>
         <Sentence
-          text={(file, slot, name) => notCurrent({ file, facts: facts(change.file, slot), target: name })}
+          text={(file, slot, name) => notCurrent({ file, facts: facts(change.file, slot), target: name, conditional })}
           parts={[fileName, fingerprint, product]}
         />
         <CopySentence source={copiedFrom} />
@@ -149,7 +168,7 @@ const FileApprovalText = ({
       return (
         <>
           <Sentence
-            text={(file, slot, name) => add({ file, facts: facts(change.file, slot), target: name })}
+            text={(file, slot, name) => add({ file, facts: facts(change.file, slot), target: name, conditional })}
             parts={[fileName, fingerprint, product]}
           />
           <CopySentence source={copiedFrom} />
@@ -166,6 +185,7 @@ const FileApprovalText = ({
                 facts: facts(change.file, slot),
                 version: change.file.versionNumber,
                 target: name,
+                conditional,
               })}
               parts={[fileName, fingerprint, product]}
             />
@@ -177,6 +197,7 @@ const FileApprovalText = ({
                 version: change.file.versionNumber,
                 previous,
                 target: name,
+                conditional,
               })}
               parts={[fileName, fingerprint, <bdi>{change.previous.fileName}</bdi>, product]}
             />
@@ -186,10 +207,10 @@ const FileApprovalText = ({
       );
     case 'removed': {
       const remove = step?.heldBefore === false ? t.approveGroupFileRemoveUnreleased : t.approveFileRemove;
-      const current = step === undefined ? currentVersionText(t, change) : step.last ? groupCurrentVersionText(t, change, step.initial) : null;
+      const current = step === undefined ? currentVersionText(t, change) : step.last ? groupCurrentVersionText(t, change, step.initial, conditional) : null;
       return (
         <>
-          <Sentence text={(file, name) => remove({ file, version: change.file.versionNumber, target: name })} parts={[fileName, product]} />
+          <Sentence text={(file, name) => remove({ file, version: change.file.versionNumber, target: name, conditional })} parts={[fileName, product]} />
           {current === null ? null : ` ${current}`}
         </>
       );
@@ -210,13 +231,83 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
   const t = useTranslations().changeProposals;
   const { language } = useLanguage();
   const operation = registeredChangeProposalOperation(proposal.operation);
-  const fallback: ApprovalSentence = { text: t.approveFallback({ operation: operationTitle(t, proposal.operation) }), names: [] };
+  const fallback: ApprovalSentence = { text: t.approveFallback({ operation: itemOperationTitle(t, proposal) }), names: [] };
   if (operation === null) return fallback;
   if (operation === 'settings.update') return { text: t.approveSettingsChange({ count: rows.length }), names: 'every-row' };
   if (operation === 'shipx.set-sender') {
     const review = senderReviewOf(proposal);
     return review === null ? fallback : { text: <SenderApprovalText review={review} />, names: SHIPX_SENDER_EFFECT_FIELDS };
   }
+  if (changeProposalSetsCourseDescription({ operation: proposal.operation, input: proposal.input })) {
+    const description = courseDescriptionReviewOf(proposal);
+    return description === null
+      ? { text: null, list: <StoredFields effect={proposal.effect} kind="course-description" />, names: [], closing: false }
+      : {
+        text: <CourseReachApprovalLead course={targetName(proposalTarget(proposal))} />,
+        list: <ProposedCourseDescription review={description} pending testIdPrefix={COURSE_REACH_APPROVAL_LIST} />,
+        names: 'every-row',
+        closing: false,
+      };
+  }
+  if (changeProposalChangesCourseReach(proposal)) {
+    const sentences = courseReachSentencesOf(proposal);
+    return sentences === null
+      ? fallback
+      : {
+        text: <CourseReachApprovalLead course={targetName(proposalTarget(proposal))} />,
+        list: <CourseReachSentenceList sentences={sentences} testIdPrefix={COURSE_REACH_APPROVAL_LIST} />,
+        names: COURSE_REACH_REVIEWED_FIELDS,
+      };
+  }
+  if (operation === 'course.create' || operation === 'course.update') {
+    const course = courseSummaryOf(proposal);
+    return course === null ? fallback : { text: <CourseApprovalText summary={course} />, names: course.reviewedFields };
+  }
+  if (operation === 'lesson.create' || operation === 'module.create') {
+    const sentences = courseStructureSentencesOf(proposal);
+    return sentences === null
+      ? fallback
+      : {
+        text: t.approveCourseStructure,
+        list: <CourseReachSentenceList sentences={sentences} testIdPrefix={COURSE_REACH_APPROVAL_LIST} />,
+        names: COURSE_STRUCTURE_REVIEWED_FIELDS,
+      };
+  }
+  if (operation === 'lesson.update' || operation === 'module.update') {
+    const sentences = courseRenameSentencesOf(proposal);
+    return sentences === null
+      ? { text: t.approveCourseRenameUnreadable, names: [], closing: false }
+      : {
+        text: t.approveCourseStructure,
+        list: <CourseReachSentenceList sentences={sentences} testIdPrefix={COURSE_REACH_APPROVAL_LIST} />,
+        names: COURSE_RENAME_REVIEWED_FIELDS,
+        closing: false,
+      };
+  }
+  if (operation === 'coupon.create' || operation === 'coupon.archive') {
+    const sentences = couponSentencesOf(proposal);
+    return sentences === null
+      ? { text: null, list: <StoredFields effect={proposal.effect} kind={operation === 'coupon.create' ? 'coupon' : 'coupon-archive'} />, names: [], closing: false }
+      : { text: t.approveCourseStructure, list: <CouponSentenceList sentences={sentences} testIdPrefix="proposal-approve-coupon" />, names: 'every-row', closing: false };
+  }
+  if (operation === 'lesson.update-content') {
+    const content = lessonContentReviewOf(proposal);
+    return content === null
+      ? { text: null, list: <StoredFields effect={proposal.effect} kind="lesson-content" />, names: [], closing: false }
+      : { text: t.approveCourseStructure, list: <ProposedLessonContent review={content} pending />, names: 'every-row', closing: false };
+  }
+  if (operation === 'lesson.set-duration' || operation === 'lesson.set-preview') {
+    const sentences = lessonFlagsSentencesOf(proposal);
+    return sentences === null
+      ? { text: null, list: <StoredFields effect={proposal.effect} kind="lesson-flags" />, names: [], closing: false }
+      : {
+        text: t.approveCourseStructure,
+        list: <CourseReachSentenceList sentences={sentences} testIdPrefix={COURSE_REACH_APPROVAL_LIST} />,
+        names: 'every-row',
+        closing: false,
+      };
+  }
+  if (operation === 'course.archive' || operation === 'course.restore') return fallback;
   const name = targetName(proposalTarget(proposal));
   if (name === null) return fallback;
   const named = (build: (target: string) => string, names: Coverage): ApprovalSentence =>
@@ -233,8 +324,17 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
         [delta.field],
       );
     }
-    case 'product.create':
-      return wholeRecord((target) => t.approveProductCreate({ target }), proposalCreatesRecord(proposal));
+    case 'product.create': {
+      const created = wholeRecord((target) => t.approveProductCreate({ target }), proposalCreatesRecord(proposal));
+      const access = createdAccessOf(proposal);
+      if (access === null) return created;
+      if (accessFacts(access, proposal.accessLabels).refused) return {
+        text: <RefusedCreationGrant target={name} change={access} labels={proposal.accessLabels} />,
+        names: 'every-row',
+        closing: false,
+      };
+      return { ...created, text: <>{created.text}{' '}<CreatedAccessText target={name} change={access} labels={proposal.accessLabels} /></> };
+    }
     case 'product.delete-draft':
       return wholeRecord((target) => t.approveProductDeleteDraft({ target }), proposalRemovesRecord(proposal));
     case 'sales-link.create':
@@ -288,6 +388,38 @@ const useApprovalSentence = (proposal: ApprovalFacts, rows: readonly DisplayRow[
   }
 };
 
+const createdAccessOf = (proposal: ApprovalFacts): ChangeProposalAccessChange | null => {
+  const grants = changeProposalCreatedProductAccess(proposal);
+  return grants === null ? null : { before: [], after: grants };
+};
+
+interface CreatedAccessProps {
+  target: string;
+  change: ChangeProposalAccessChange;
+  labels: ApprovalFacts['accessLabels'];
+  references?: GroupReferences;
+  conditional?: boolean;
+}
+
+const CreatedAccessText = ({ target, change, labels, references, conditional = false }: CreatedAccessProps) => (
+  <AccessApprovalText
+    target={target}
+    change={change}
+    labels={labels}
+    references={references}
+    newProduct
+    group={references !== undefined}
+    refused={false}
+    conditional={conditional}
+  />
+);
+
+const RefusedCreationGrant = (props: CreatedAccessProps) => {
+  const t = useTranslations().changeProposals;
+  const warning = props.references === undefined ? t.approveProductCreateAccessRefused : t.approveGroupProductCreateAccessRefused;
+  return <><Isolated sentence={(target) => warning({ target })} value={props.target} />{' '}<CreatedAccessText {...props} conditional /></>;
+};
+
 const FILE_OPERATIONS: ReadonlySet<string> = new Set(['download.add', 'download.replace', 'download.remove']);
 
 type FileNoteFacts = Pick<ChangeProposalOwnerView, 'operation' | 'input' | 'effect' | 'target'>;
@@ -305,18 +437,20 @@ const leavesProductWithoutFile = (proposals: readonly FileNoteFacts[]): boolean 
 export const ApprovalFilesNote = ({
   proposals,
   group,
+  conditional = false,
 }: {
   proposals: readonly FileNoteFacts[];
   group: boolean;
+  conditional?: boolean;
 }) => {
   const t = useTranslations().changeProposals;
   const attached = changeProposalStagedFileIds(proposals).length;
-  const removal = leavesProductWithoutFile(proposals);
-  if (attached === 0 && !removal) return null;
+  const removal = leavesProductWithoutFile(proposals) ? (conditional ? t.groupFileRemoveOnlyFile : t.fileRemoveOnlyFile) : null;
+  if (attached === 0 && removal === null) return null;
   const missing = attached === 0 ? null : group ? t.approveGroupFilesMissing({ count: attached }) : t.approveFileMissing;
   return (
     <Typography variant="body2" data-testid="proposal-approve-files">
-      {[removal ? t.fileRemoveOnlyFile : null, missing].filter((sentence) => sentence !== null).join(' ')}
+      {[removal, missing].filter((sentence) => sentence !== null).join(' ')}
     </Typography>
   );
 };
@@ -338,7 +472,11 @@ const groupFileStep = (items: readonly ApprovalFacts[], item: ApprovalFacts, cha
   return { ...step, fate: kept === undefined ? 'gone' : 'previous' };
 };
 
-export const GroupFileSentences = ({ items, references }: { items: readonly ApprovalFacts[]; references: GroupReferences }) => {
+export const GroupFileSentences = ({ items, references, conditional = false }: {
+  items: readonly ApprovalFacts[];
+  references: GroupReferences;
+  conditional?: boolean;
+}) => {
   const t = useTranslations().changeProposals;
   const files = items.flatMap((item) => {
     if (!FILE_OPERATIONS.has(item.operation)) return [];
@@ -346,7 +484,7 @@ export const GroupFileSentences = ({ items, references }: { items: readonly Appr
     const shownTarget = proposalTarget(item, references);
     const target = targetName(shownTarget);
     return [{ item, text: change === null || target === null
-      ? t.approveFallback({ operation: operationTitle(t, item.operation) })
+      ? t.approveFallback({ operation: operationTitle(t, item.operation), conditional })
       : (
         <FileApprovalText
           change={change}
@@ -354,6 +492,7 @@ export const GroupFileSentences = ({ items, references }: { items: readonly Appr
           copiedFrom={copySourceOf(item, change)}
           newProduct={shownTarget.kind === 'reference'}
           step={groupFileStep(items, item, change)}
+          conditional={conditional}
         />
       ) }];
   });
@@ -395,18 +534,42 @@ const mergedAccessLabels = (steps: readonly ApprovalFacts[]): ApprovalFacts['acc
   };
 };
 
-const stepRefused = (step: ApprovalFacts): boolean => {
+const stepRefused = (step: ApprovalFacts, earlier: readonly ApprovalFacts[]): boolean => {
   const change = changeProposalAccessChange(step);
-  return change !== null && accessFacts(change, step.accessLabels).refused;
+  return change !== null && accessFacts(change, step.accessLabels, changeProposalGroupStepAccess(step.accessLabels, earlier).archivedCourses).refused;
 };
 
+const grantedLaterInGroup = (items: readonly ApprovalFacts[], created: ApprovalFacts): boolean =>
+  items.some((later) => later.operation === 'product.set-access' && later.target.id === changeProposalReference(created.id));
+
 const deletedLater = (items: readonly ApprovalFacts[], last: ApprovalFacts): boolean =>
-  last.target.id !== null && items.slice(items.indexOf(last) + 1).some(
+  last.target.id !== null && items.slice(items.findIndex((item) => item.id === last.id) + 1).some(
     (later) => later.operation === 'product.delete-draft' && later.target.id === last.target.id,
   );
 
-export const GroupAccessSentences = ({ items, references }: { items: readonly ApprovalFacts[]; references: GroupReferences }) => {
+export const groupHasRefusedCreationGrant = (items: readonly ApprovalFacts[]): boolean => items.some((item, index) => {
+  const change = createdAccessOf(item);
+  return change !== null && accessFacts(change, item.accessLabels, changeProposalGroupStepAccess(item.accessLabels, items.slice(0, index)).archivedCourses).refused;
+});
+
+export const GroupAccessSentences = ({ items, references, conditional = false }: {
+  items: readonly ApprovalFacts[];
+  references: GroupReferences;
+  conditional?: boolean;
+}) => {
   const t = useTranslations().changeProposals;
+  const conditionalGroup = conditional || groupHasRefusedCreationGrant(items);
+  const created = items.flatMap<{ item: ApprovalFacts; text: ReactNode }>((item, index) => {
+    const change = createdAccessOf(item);
+    if (change === null) return [];
+    const target = targetName(proposalTarget(item, references));
+    const { labels, archivedCourses } = changeProposalGroupStepAccess(item.accessLabels, items.slice(0, index));
+    const refused = accessFacts(change, labels, archivedCourses).refused;
+    if (!refused && (grantedLaterInGroup(items, item) || deletedLater(items, { ...item, target: { ...item.target, id: changeProposalReference(item.id) } }))) return [];
+    if (target === null && !refused) return conditionalGroup ? [] : [{ item, text: t.approveFallback({ operation: operationTitle(t, item.operation) }) }];
+    const props = { target: target ?? item.id, change, labels, references };
+    return [{ item, text: refused ? <RefusedCreationGrant {...props} /> : <CreatedAccessText {...props} conditional={conditionalGroup} /> }];
+  });
   const sentences = accessStepsByProduct(items).flatMap((steps) => {
     const [first] = steps;
     const item = steps.at(-1);
@@ -415,41 +578,48 @@ export const GroupAccessSentences = ({ items, references }: { items: readonly Ap
     const after = changeProposalAccessChange(item);
     const shownTarget = proposalTarget(item, references);
     const target = targetName(shownTarget);
-    const refused = steps.some(stepRefused);
+    const refused = steps.some((step) => stepRefused(step, items.slice(0, items.indexOf(step))));
     if (target !== null && deletedLater(items, item)) {
       return refused
         ? [{ item, text: <Isolated sentence={(slot) => t.approveGroupProductSetAccessRefusedDeleted({ target: slot })} value={target} /> }]
         : [];
     }
+    if (conditionalGroup && (before === null || after === null || target === null)) return [];
     return [{ item, text: before === null || after === null || target === null
       ? t.approveFallback({ operation: operationTitle(t, item.operation) })
       : (
         <AccessApprovalText
           target={target}
           change={{ before: before.before, after: after.after }}
-          labels={mergedAccessLabels(steps)}
+          labels={changeProposalGroupStepAccess(mergedAccessLabels(steps), items.slice(0, items.indexOf(item))).labels}
+          references={references}
           newProduct={shownTarget.kind === 'reference'}
           group
           refused={refused}
+          conditional={conditionalGroup}
         />
       ) }];
   });
   return (
     <>
-      {sentences.map(({ item, text }) => (
+      {[...created, ...sentences].map(({ item, text }) => (
         <WrapAnywhereText key={item.id} variant="body2" data-testid={`proposal-approve-access-${item.id}`}>{text}</WrapAnywhereText>
       ))}
     </>
   );
 };
 
-export const ApprovalImagesNote = ({ proposals, group }: { proposals: readonly Pick<ChangeProposalOwnerView, 'id' | 'effect' | 'input'>[]; group: boolean }) => {
+export const ApprovalImagesNote = ({ proposals, group, conditional = false }: {
+  proposals: readonly Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'effect' | 'input'>[];
+  group: boolean;
+  conditional?: boolean;
+}) => {
   const t = useTranslations().changeProposals;
-  const count = proposedImagePaths(proposals).length;
+  const count = proposedImagePaths(proposals.filter((proposal) => !changeProposalChangesCourseStructure(proposal) && !isCouponProposalOperation(proposal.operation))).length;
   if (count === 0) return null;
   return (
     <Typography variant="body2" data-testid="proposal-approve-images">
-      {group ? t.approveGroupImagesPublic({ count }) : t.approveImagesPublic({ count })}
+      {group ? t.approveGroupImagesPublic({ count, conditional }) : t.approveImagesPublic({ count, conditional })}
     </Typography>
   );
 };
@@ -458,14 +628,27 @@ export const ApprovalSummary = ({ proposal }: { proposal: ApprovalFacts }) => {
   const t = useTranslations().changeProposals;
   const rows = proposalRows(proposal);
   const sentence = useApprovalSentence(proposal, rows);
+  const closing = sentence.closing === false ? null : closingSentence(t, rows, sentence.names);
+  const namesTarget = isCourseRename(proposal) || proposal.operation === 'coupon.archive' || proposal.operation === 'lesson.update-content'
+    || changeProposalSetsLessonFlag(proposal) || changeProposalSetsCourseDescription(proposal)
+    || (proposal.operation === 'coupon.create' && couponSentencesOf(proposal) === null);
   return (
     <>
-      <WrapAnywhereText variant="body2" data-testid="proposal-approve-summary">
-        {sentence.text}
-        {sentence.closing === false ? null : ` ${closingSentence(t, rows, sentence.names)}`}
-      </WrapAnywhereText>
+      {namesTarget ? <TargetLine proposal={proposal} /> : null}
+      {sentence.list === undefined ? (
+        <WrapAnywhereText variant="body2" data-testid="proposal-approve-summary">
+          {sentence.text}
+          {closing === null ? null : ` ${closing}`}
+        </WrapAnywhereText>
+      ) : (
+        <Stack useFlexGap spacing="0.35rem" data-testid="proposal-approve-summary">
+          {sentence.text === null ? null : <WrapAnywhereText variant="body2">{sentence.text}</WrapAnywhereText>}
+          {sentence.list}
+          {closing === null ? null : <WrapAnywhereText variant="body2">{closing}</WrapAnywhereText>}
+        </Stack>
+      )}
       <ApprovalSenderNote proposals={[proposal]} />
-      <ApprovalImagesNote proposals={[proposal]} group={false} />
+      <ApprovalImagesNote proposals={[proposal]} group={false} conditional={groupHasRefusedCreationGrant([proposal])} />
       <ApprovalFilesNote proposals={[proposal]} group={false} />
     </>
   );

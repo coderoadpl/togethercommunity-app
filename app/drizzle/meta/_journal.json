@@ -1324,6 +1324,34 @@
       "when": 1796202600005,
       "tag": "0188_furgonetka_regulation_intents",
       "breakpoints": true
+    },
+    {
+      "idx": 189,
+      "version": "7",
+      "when": 1796202600006,
+      "tag": "0189_buyer_conversations",
+      "breakpoints": true
+    },
+    {
+      "idx": 190,
+      "version": "7",
+      "when": 1796202600007,
+      "tag": "0190_shop_courses_write_scope",
+      "breakpoints": true
+    },
+    {
+      "idx": 191,
+      "version": "7",
+      "when": 1796202600008,
+      "tag": "0191_change_proposal_structure_targets",
+      "breakpoints": true
+    },
+    {
+      "idx": 192,
+      "version": "7",
+      "when": 1796202600009,
+      "tag": "0192_shop_coupons_scopes",
+      "breakpoints": true
     }
   ]
 }

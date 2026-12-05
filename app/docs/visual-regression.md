@@ -15,7 +15,8 @@ and `LANG=C` alone do not override them. Empty coupon validity fields must show
 `dd/mm/yyyy, --:--`; an `mm/dd/yyyy` placeholder with an AM/PM field indicates
 native locale drift, not a changing default date.
 
-The catalogue currently covers 240 captures in Shadcn, the maintained base theme
+The catalogue currently covers 242 captures in Shadcn, including the contact
+detail screen at desktop and mobile widths. Shadcn is the maintained base theme
 described in the [Storybook reference](storybook.md#supported-scope). Other themes and synthetic
 states remain available for review without separate committed PNG baselines.
 
@@ -199,6 +200,76 @@ pnpm exec tsx scripts/storybook-capture.ts out/visual-debug login,lesson
 The optional output directory and comma-separated screen list are diagnostic
 controls. The default `pnpm run visual` always captures the full catalogue.
 
+## Visual Review (local only)
+
+Pilot wiring is not on `staging` and is not active. Do not enable the pilot or
+open live CI HTML until a trusted publication process independent of PR code
+verifies the report bytes and selects what is published. A content security
+policy in the local template cannot constrain HTML or artifact paths produced
+by PR-modified code in the same runner. For live review, continue to use PR
+Files and the Conversation gallery for committed images, the visual job's logs
+and raw `visual` artifact for gate diagnostics, and `dispatch-ci` for planned
+visual skips.
+
+### Proposed CI contract (held)
+
+The proposed entry point is **Checks → ci → Summary → Visual Review** for
+opted-in, same-repository PRs into `staging`. The gate section compares the
+capture with the checked-out golden; the PR section compares tracked goldens
+at the event merge base and head. A green gate can still have committed golden
+changes. A future trusted publisher could attach `visual-review-attempt-<n>`
+only when evidence exists. The report shows up to 50 gate-first rows within
+20 MiB and explains omissions. Missing or expired evidence is not clean. Match
+its stamped head and attempt to the PR and run: reruns reuse the event base and
+head, and a reused visual job can show its older stamp. Opting out would leave
+the gate, approvals and baseline ownership unchanged.
+
+### Reporter interface for the proposed integration
+
+- Set `VISUAL_REVIEW_CAPTURE=true` only on the ordinary full `pnpm run visual`
+  step for eligible runs. The best-effort checkpoint is
+  `app/out/visual-review-capture.json`, outside the existing raw upload. Version
+  1 records the run and attempt, discoverable inventory (or `null`), phase,
+  fixed reason, active path, uncovered names, and per-capture comparison,
+  optional counted pixels and fixture status. `complete` requires the full
+  inventory. No raw diagnostics are consumed by the reporter.
+- From the checkout, use Node 24 with the installed app dependencies:
+  `node app/scripts/visual-review.ts generate` and
+  `node app/scripts/visual-review.ts summary` (absolute script path also works).
+  Both use `VISUAL_REVIEW_ENABLED=true` and standard `GITHUB_EVENT_PATH`,
+  `GITHUB_EVENT_NAME`, `GITHUB_REPOSITORY`, `GITHUB_RUN_ID`,
+  `GITHUB_RUN_ATTEMPT`, `GITHUB_WORKSPACE`, `RUNNER_TEMP`; both take
+  `VISUAL_REVIEW_GATE_OUTCOME` from the original visual step's `outcome`.
+  The script also checks event eligibility and reads the checkout SHA from Git.
+- Generation uses a fresh directory in `RUNNER_TEMP`. It emits `state_path`
+  for `state.json` and `report_path` for `index.html` via `GITHUB_OUTPUT`. An
+  empty `report_path` means no upload. A future trusted publisher must not use a
+  path reported by PR code as upload authority. The final summary would run after
+  upload with `VISUAL_REVIEW_GENERATION_OUTCOME`, `VISUAL_REVIEW_STATE_PATH`,
+  `VISUAL_REVIEW_UPLOAD_OUTCOME` and `VISUAL_REVIEW_ARTIFACT_ID`. When the
+  job's remaining time prevents generation, pass
+  `VISUAL_REVIEW_GENERATION_SKIP_REASON=budget`. The summary writes
+  `GITHUB_STEP_SUMMARY`; only a successful current-attempt upload with a valid
+  artifact ID gets a download link. If checkout, Node or install is missing,
+  the workflow can write a fixed, no-download fallback from validated event
+  identity and the gate outcome. Reporting never changes that outcome.
+
+### Synthetic offline fixtures
+
+Use `generateVisualReview(workspace, identity, gate, options?)` from
+`scripts/visual-review.ts` with Node 24. It returns `{ state, html }`; write the
+non-null HTML to `index.html` and open that locally generated file offline. Use
+a scratch Git repository with synthetic PNGs
+only, and identity `{ repository, pr, base, head, run, attempt }` (strings;
+`base` and `head` are full commit SHAs). Leave `allowFetch` off. For a green
+fixture, commit a modified PNG on the head and checkpoint a passing capture
+with an identical checked-out golden and actual. For red, checkpoint a
+`changed` record with `countedPixels` above 10 and place the supplied diff in
+`app/out/visual/diff/`; add a `size-mismatch` record with different-size golden
+and actual PNGs to exercise that presentation. See the
+[reporter fixtures](../config-regression/visual-review.test.ts) for paths and
+checkpoint examples. The fixture API never starts Storybook or a browser.
+
 ## Add a screen
 
 1. Add the screen's seed-backed route, readiness condition and supported
@@ -364,7 +435,7 @@ recorded again when the rasterization pin was introduced (see Rasterization
 pin), so the files now under `tasks/visual-goldens/` no longer hold these bytes.
 
 In both source runs the `visual` job ran on the `macos-26` runner with browser
-152.0.7977.82 and measured all 240 captures of the catalogue. Their
+152.0.7977.82 and measured all 240 captures then in the catalogue. Their
 `measurements.json` holds no measurement with a `failure`, a missing fixture
 call, a fixture expectation issue, unreadable fixture diagnostics, a rendered
 error boundary or a page error. The listed captures are the only ones whose

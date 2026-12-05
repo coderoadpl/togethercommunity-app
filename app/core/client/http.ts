@@ -46,8 +46,8 @@ import { SHOP_DOWNLOAD_ROUTES, shopDownloadContracts } from '#core/contract/inde
 import { SHOP_SETTINGS_ROUTES, shopSettingsContracts } from '#core/contract/index.js';
 import { FURGONETKA_LABEL_MIME_TYPES, furgonetkaContracts, furgonetkaOrderContracts } from '#core/contract/furgonetka.js';
 import { SHOP_INTEGRATION_ROUTES, shopIntegrationContracts } from '#core/contract/index.js';
-import { SHOP_COURSE_ROUTES, shopCourseContracts } from '#core/contract/index.js';
-import type { ShopCourseCatalogListQuery } from '#core/domain/index.js';
+import { SHOP_COUPON_ROUTES, SHOP_COURSE_ROUTES, shopCouponContracts, shopCourseContracts } from '#core/contract/index.js';
+import type { ShopCoupon, ShopCouponListQuery, ShopCourseCatalogListQuery } from '#core/domain/index.js';
 import {
   changeProposalApproveOutputSchema,
   changeProposalGroupOutputSchema,
@@ -86,6 +86,9 @@ import {
   orderFulfilmentContracts,
   staffRefundContracts,
   orderChangeContracts,
+  type buyerNoteInputSchema,
+  buyerNoteOutputSchema,
+  buyerTimelineOutputSchema,
   shipxContracts,
   looseEnvelopeSchema,
   apiKeyCreateOutputSchema,
@@ -433,8 +436,14 @@ import {
 import {
   appError,
   err,
+  forbidden,
   internal,
+  isChangeProposalReference,
+  notFound,
   ok,
+  shopCourseCatalogIdSchema,
+  unauthorized,
+  validation,
   type AppError,
   type DevGrantInput,
   type MemberExportFormat,
@@ -587,7 +596,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   outputSchema: S,
   body?: unknown,
   signal?: AbortSignal,
-  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; responseFilename?: string; responseBinary?: string | readonly string[]; emptyBinary?: boolean },
+  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; responseFilename?: string; responseBinary?: string | readonly string[]; emptyBinary?: boolean; protectedRead?: boolean },
 ): Promise<Branded<Result<z.output<S>, AppError>, M>> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const traceparent = options.traceparent?.();
@@ -621,6 +630,12 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
 
   if (redirectRefused !== null && (response.redirected || response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400))) {
     return err(internal(redirectRefused));
+  }
+
+  if (raw?.protectedRead === true) {
+    if (response.status === 401) return err(failedAt('server', unauthorized()));
+    if (response.status === 403) return err(failedAt('server', forbidden()));
+    if (response.status === 404) return err(failedAt('server', notFound()));
   }
 
   if (response.ok && raw?.responseFilename !== undefined) {
@@ -778,6 +793,22 @@ export const createApiClient = (options: ApiClientOptions) => ({
   correctOrderDelivery: (input: z.input<typeof orderFulfilmentContracts.correctOrderDelivery.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.correctOrderDelivery.path.replace(':orderId', encodeURIComponent(input.orderId)), orderFulfilmentContracts.correctOrderDelivery.output, input, signal),
   correctOrderPersonalization: (input: z.input<typeof orderFulfilmentContracts.correctOrderPersonalization.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.correctOrderPersonalization.path.replace(':orderId', encodeURIComponent(input.orderId)), orderFulfilmentContracts.correctOrderPersonalization.output, input, signal),
   ordersPackingList: (input: z.input<typeof orderFulfilmentContracts.ordersPackingList.input>, signal?: AbortSignal) => request(options, 'GET', `${API_ROUTES.ordersPackingList.path}?${new URLSearchParams({ format: input.format, ...(input.fulfilmentStatus === undefined ? {} : { fulfilmentStatus: input.fulfilmentStatus }), ...(input.mode === undefined ? {} : { mode: input.mode }) }).toString()}`, orderFulfilmentContracts.ordersPackingList.output, undefined, signal),
+  getOrderTimeline: (orderId: string, query: { cursor?: string; limit?: number } = {}, signal?: AbortSignal) => {
+    const route = API_ROUTES.orderTimeline;
+    const path = route.path.replace(':orderId', encodeURIComponent(orderId));
+    const search = directoryQuery(query, []);
+    return request(options, route.method, search === '' ? path : `${path}?${search}`, buyerTimelineOutputSchema, undefined, signal, { headers: {}, protectedRead: true });
+  },
+  getContactTimeline: (contactId: string, query: { cursor?: string; limit?: number } = {}, signal?: AbortSignal) => {
+    const route = API_ROUTES.contactTimeline;
+    const path = route.path.replace(':contactId', encodeURIComponent(contactId));
+    const search = directoryQuery(query, []);
+    return request(options, route.method, search === '' ? path : `${path}?${search}`, buyerTimelineOutputSchema, undefined, signal, { headers: {}, protectedRead: true });
+  },
+  addOrderBuyerNote: (orderId: string, input: z.input<typeof buyerNoteInputSchema>, signal?: AbortSignal) =>
+    request(options, API_ROUTES.orderNoteAdd.method, API_ROUTES.orderNoteAdd.path.replace(':orderId', encodeURIComponent(orderId)), buyerNoteOutputSchema, input, signal),
+  addContactBuyerNote: (contactId: string, input: z.input<typeof buyerNoteInputSchema>, signal?: AbortSignal) =>
+    request(options, API_ROUTES.contactNoteAdd.method, API_ROUTES.contactNoteAdd.path.replace(':contactId', encodeURIComponent(contactId)), buyerNoteOutputSchema, input, signal),
   orderChanges: async (input: z.input<typeof orderChangeContracts.orderChanges.input> = {}, signal?: AbortSignal): Promise<ReadResult<OrderChangeFeed>> => {
     const query = directoryQuery(input, []);
     const result = await request(options, API_ROUTES.orderChanges.method, query === '' ? API_ROUTES.orderChanges.path : `${API_ROUTES.orderChanges.path}?${query}`, orderChangeContracts.orderChanges.output, undefined, signal);
@@ -3430,6 +3461,7 @@ export const createShopManagementClient = (shopOptions: ShopManagementClientOpti
     ...shopIntegrationMethods(options),
     ...shopProposalMethods(options),
     ...shopCourseMethods(options),
+    ...shopCouponMethods(options),
   };
 };
 
@@ -3607,6 +3639,29 @@ const shopCourseMethods = (options: ApiClientOptions) => {
   const routes = SHOP_COURSE_ROUTES;
   const contracts = shopCourseContracts;
   const idPath = (path: string, id: string): string => path.replace(':id', encodeURIComponent(id));
+  const pathIdSchema = shopCourseCatalogIdSchema.refine((id) => id !== '.' && id !== '..', 'An id in a request path is not . or ..');
+  const courseIdRequest = async (
+    route: { method: 'POST'; path: string },
+    id: string,
+    signal?: AbortSignal,
+    proposal?: ProposalRequestOptions,
+  ): Promise<WriteResult<ChangeProposalProposedOutput>> => {
+    const courseId = pathIdSchema.safeParse(id);
+    if (!courseId.success) return err(validation('Invalid course id', courseId.error.flatten()));
+    return request(options, route.method, idPath(route.path, courseId.data), contracts.archiveCourse.output, {}, signal, proposalHeaders(proposal));
+  };
+  const renameRequest = async (
+    route: { method: 'POST'; path: string },
+    kind: 'lesson' | 'module',
+    id: string,
+    input: unknown,
+    signal?: AbortSignal,
+    proposal?: ProposalRequestOptions,
+  ): Promise<WriteResult<ChangeProposalProposedOutput>> => {
+    const parsedId = pathIdSchema.safeParse(id);
+    if (!parsedId.success) return err(validation(`Invalid ${kind} id`, parsedId.error.flatten()));
+    return request(options, route.method, idPath(route.path, parsedId.data), contracts.renameLesson.output, input, signal, proposalHeaders(proposal));
+  };
   return {
     listCourses: (input: ShopCourseCatalogListQuery = {}, signal?: AbortSignal) =>
       request(options, routes.listCourses.method, withQuery(routes.listCourses.path, input), contracts.listCourses.output, undefined, signal),
@@ -3618,6 +3673,71 @@ const shopCourseMethods = (options: ApiClientOptions) => {
       request(options, routes.listLessons.method, withQuery(routes.listLessons.path, input), contracts.listLessons.output, undefined, signal),
     getLesson: (id: string, signal?: AbortSignal) =>
       request(options, routes.getLesson.method, idPath(routes.getLesson.path, id), contracts.getLesson.output, undefined, signal),
+    proposeCourse: (input: z.input<typeof contracts.createCourse.input>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.createCourse.method, routes.createCourse.path, contracts.createCourse.output, input, signal, proposalHeaders(proposal)),
+    proposeCourseRename: async (
+      id: string,
+      input: z.input<typeof contracts.renameCourse.input>,
+      signal?: AbortSignal,
+      proposal?: ProposalRequestOptions,
+    ): Promise<WriteResult<ChangeProposalProposedOutput>> => {
+      const courseId = pathIdSchema.safeParse(id);
+      if (!courseId.success) return err(validation('Invalid course id', courseId.error.flatten()));
+      return request(options, routes.renameCourse.method, idPath(routes.renameCourse.path, courseId.data), contracts.renameCourse.output, input, signal, proposalHeaders(proposal));
+    },
+    proposeCourseUpdate: async (
+      id: string,
+      input: z.input<typeof contracts.updateCourse.input>,
+      signal?: AbortSignal,
+      proposal?: ProposalRequestOptions,
+    ): Promise<WriteResult<ChangeProposalProposedOutput>> => {
+      const courseId = pathIdSchema.safeParse(id);
+      if (!courseId.success) return err(validation('Invalid course id', courseId.error.flatten()));
+      return request(options, routes.updateCourse.method, idPath(routes.updateCourse.path, courseId.data), contracts.updateCourse.output, input, signal, proposalHeaders(proposal));
+    },
+    proposeCourseArchive: (id: string, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      courseIdRequest(routes.archiveCourse, id, signal, proposal),
+    proposeCourseRestore: (id: string, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      courseIdRequest(routes.restoreCourse, id, signal, proposal),
+    proposeLesson: (input: z.input<typeof contracts.createLesson.input>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      request(options, routes.createLesson.method, routes.createLesson.path, contracts.createLesson.output, input, signal, proposalHeaders(proposal)),
+    proposeModule: (input: z.input<typeof contracts.createModule.input>, signal: AbortSignal | undefined, proposal: { groupId: string }) =>
+      request(options, routes.createModule.method, routes.createModule.path, contracts.createModule.output, input, signal, proposalHeaders(proposal)),
+    proposeLessonRename: (id: string, input: z.input<typeof contracts.renameLesson.input>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      renameRequest(routes.renameLesson, 'lesson', id, input, signal, proposal),
+    proposeLessonContent: (id: string, input: z.input<typeof contracts.setLessonContent.input>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      renameRequest(routes.setLessonContent, 'lesson', id, input, signal, proposal),
+    proposeLessonDuration: (id: string, input: z.input<typeof contracts.setLessonDuration.input>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      renameRequest(routes.setLessonDuration, 'lesson', id, input, signal, proposal),
+    proposeLessonPreview: (id: string, input: z.input<typeof contracts.setLessonPreview.input>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      renameRequest(routes.setLessonPreview, 'lesson', id, input, signal, proposal),
+    proposeModuleRename: (id: string, input: z.input<typeof contracts.renameModule.input>, signal?: AbortSignal, proposal?: ProposalRequestOptions) =>
+      renameRequest(routes.renameModule, 'module', id, input, signal, proposal),
+  };
+};
+
+const shopCouponMethods = (options: ApiClientOptions) => {
+  const routes = SHOP_COUPON_ROUTES;
+  const contracts = shopCouponContracts;
+  const pathIdSchema = shopCourseCatalogIdSchema.refine((id) => id !== '.' && id !== '..', 'An id in a request path is not . or ..');
+  const couponPath = (path: string, id: string) => {
+    const couponId = pathIdSchema.safeParse(id);
+    return couponId.success ? ok(path.replace(':id', encodeURIComponent(couponId.data))) : err(validation('Invalid coupon id', couponId.error.flatten()));
+  };
+  return {
+    listCoupons: (input: ShopCouponListQuery = {}, signal?: AbortSignal) =>
+      request(options, routes.listCoupons.method, withQuery(routes.listCoupons.path, input), contracts.listCoupons.output, undefined, signal),
+    getCoupon: async (id: string, signal?: AbortSignal): Promise<ReadResult<{ coupon: ShopCoupon }>> => {
+      const path = couponPath(routes.getCoupon.path, id);
+      return path.ok ? request(options, routes.getCoupon.method, path.value, contracts.getCoupon.output, undefined, signal) : path;
+    },
+    proposeCoupon: (input: z.input<typeof contracts.createCoupon.input>, signal?: AbortSignal) =>
+      request(options, routes.createCoupon.method, routes.createCoupon.path, contracts.createCoupon.output, input, signal),
+    proposeCouponArchive: async (id: string, signal?: AbortSignal): Promise<WriteResult<ChangeProposalProposedOutput>> => {
+      if (isChangeProposalReference(id)) return err(validation('Invalid coupon id: a coupon archive names a live coupon, never a proposal reference'));
+      const path = couponPath(routes.archiveCoupon.path, id);
+      return path.ok ? request(options, routes.archiveCoupon.method, path.value, contracts.archiveCoupon.output, {}, signal) : path;
+    },
   };
 };
 

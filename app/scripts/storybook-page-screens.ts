@@ -46,6 +46,7 @@ const pageScreenNames = new Set([
   'panel-coupon-detail',
   'panel-order-detail',
   'panel-marketing-contacts',
+  'panel-marketing-contact-detail',
   'panel-marketing-lists',
   'panel-marketing-contact-import',
   'panel-marketing-campaigns',

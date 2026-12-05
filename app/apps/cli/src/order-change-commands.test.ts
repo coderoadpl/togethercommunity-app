@@ -130,6 +130,31 @@ describe('orders changes command', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
+  it('follows with --json as one terminal-safe JSON document per line that parses back to the page', async () => {
+    const h = harness(true);
+    const feed = page([{ cursor: '9.1', order: order('order-1', { memberName: 'Buyer\n8812\u202e\u200b' }) }], '9.1');
+    h.orderChanges
+      .mockResolvedValueOnce(ok(feed))
+      .mockImplementationOnce(async () => {
+        h.controller.abort();
+        return ok(page([], '9.1'));
+      });
+    await h.run({ after: '8.7', follow: true, interval: '1' });
+    const lines = logSpy.mock.calls.map(([line]) => String(line));
+    expect(lines).toHaveLength(1);
+    const [printed = ''] = lines;
+    for (const character of ['\n', '\u202e', '\u200b']) expect(printed).not.toContain(character);
+    expect(printed).toContain(String.raw`Buyer\n8812\u202e\u200b`);
+    expect(JSON.parse(printed)).toEqual({ ok: true, data: feed });
+  });
+
+  it('prints a change line with its hidden characters as escapes', async () => {
+    const h = harness();
+    h.orderChanges.mockResolvedValue(ok(page([{ cursor: '9.1', order: order('order\u202e1') }], '9.1')));
+    await h.run();
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('9.1\torder\\u202e1\tpaid\nnext cursor: 9.1');
+  });
+
   it('retries a rejected poll from the same cursor and prints the change once when the next poll succeeds', async () => {
     vi.useFakeTimers();
     try {

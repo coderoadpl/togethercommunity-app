@@ -47,6 +47,13 @@ beforeAll(async () => {
 });
 afterAll(async () => { await database?.close(); });
 
+const currentAccountIncarnation = async (userId: string): Promise<string> => {
+  const [current] = await database.db.select({ value: sql<string>`${user}."sign_in_incarnation"` })
+    .from(user).where(eq(user.id, userId));
+  if (current === undefined) throw new Error('Missing fixture account');
+  return current.value;
+};
+
 let signUpIpSuffix = 1;
 
 const passwordFixture = (value: string): string =>
@@ -127,7 +134,7 @@ describe('real-provider sign-in and passkey proofs', () => {
     const captureSignInBinding = vi.fn(async (_request: Request, userId: string) => {
       sessionCounts.push((await database.db.select({ id: session.id }).from(session).where(eq(session.userId, userId))).length);
       if (captureFails) throw new Error('Binding unavailable');
-      return Object.freeze({ tenantId: 'fixture', memberId: 'member', userId, accountIncarnation: 'account', membershipIncarnation: 'membership' });
+      return Object.freeze({ tenantId: 'fixture', memberId: 'member', userId, accountIncarnation: await currentAccountIncarnation(userId), membershipIncarnation: 'membership' });
     });
     const activateTeamInvitation = vi.fn(async () => {
       throw new Error('Team activation failed', { cause: new Error('Database unavailable\nConnection refused') });
@@ -175,7 +182,7 @@ describe('real-provider sign-in and passkey proofs', () => {
     const team = createTenantTeamRepository(database.db);
     const recordSignIn = vi.fn<NonNullable<Parameters<typeof createAuth>[1]['recordSignIn']>>(async () => undefined);
     const captureSignInBinding = vi.fn(async (_request: Request, userId: string) => Object.freeze({
-      tenantId, memberId: 'member', userId, accountIncarnation: 'account', membershipIncarnation: 'membership',
+      tenantId, memberId: 'member', userId, accountIncarnation: await currentAccountIncarnation(userId), membershipIncarnation: 'membership',
     }));
     const activateTeamInvitation = vi.fn(async (input: { userId: string; email: string; occurredAt: string }) => {
       await team.activateInvitation(tenantId, input.userId, crypto.randomUUID(), {
@@ -249,7 +256,7 @@ describe('real-provider sign-in and passkey proofs', () => {
   ])('verifies email without bypassing two-factor (enabled: $twoFactorEnabled, existing session: $useExistingSession)', async ({ twoFactorEnabled, useExistingSession }) => {
     const recordSignIn = vi.fn<NonNullable<Parameters<typeof createAuth>[1]['recordSignIn']>>(async () => undefined);
     const captureSignInBinding = vi.fn(async (_request: Request, userId: string) => Object.freeze({
-      tenantId: 'fixture', memberId: 'member', userId, accountIncarnation: 'account', membershipIncarnation: 'membership',
+      tenantId: 'fixture', memberId: 'member', userId, accountIncarnation: await currentAccountIncarnation(userId), membershipIncarnation: 'membership',
     }));
     const { auth, authPort, db, emails, flushEmails } = buildAuth({ captureSignInBinding, recordSignIn });
     const email = `two-factor-verification-${crypto.randomUUID()}@together.dev`;
@@ -620,7 +627,7 @@ describe('real-provider sign-in and passkey proofs', () => {
       if (mode === 'absent') return null;
       return Object.freeze({
         tenantId: 'fixture', memberId: 'member', userId: mode === 'wrong-user' ? 'other-user' : userId,
-        accountIncarnation: 'account', membershipIncarnation: 'membership',
+        accountIncarnation: await currentAccountIncarnation(userId), membershipIncarnation: 'membership',
       });
     });
     const { auth, authPort, db } = buildAuth({ captureSignInBinding, recordSignIn, activateTeamInvitation, logger: { warn: warning } });
@@ -646,6 +653,7 @@ describe('real-provider sign-in and passkey proofs', () => {
     const signedIn = await auth.handler(signInRequest);
 
     expect(signedIn.status).toBe(200);
+    expect(await signedIn.clone().text()).not.toContain(await currentAccountIncarnation((await internalAdapter.findUserByEmail(email))?.user.id ?? ''));
     const authenticated = await authPort.getAuthenticatedUser(new Headers({
       authorization: `Bearer ${signedIn.headers.get('set-auth-token') ?? ''}`,
     }));
@@ -707,8 +715,8 @@ describe('real-provider sign-in and passkey proofs', () => {
 
   it.each(['totp', 'backup-code'])('activates only magic-link invitations after %s proof and redeems each backup code once', async (proof) => {
     const recordSignIn = vi.fn<NonNullable<Parameters<typeof createAuth>[1]['recordSignIn']>>(async () => undefined);
-    const captureSignInBinding = vi.fn(async (request: Request, userId: string) => Object.freeze({
-      tenantId: 'fixture', memberId: 'member', userId, accountIncarnation: 'account', membershipIncarnation: new URL(request.url).pathname,
+    const captureSignInBinding = vi.fn(async (_request: Request, userId: string) => Object.freeze({
+      tenantId: 'fixture', memberId: 'member', userId, accountIncarnation: await currentAccountIncarnation(userId), membershipIncarnation: 'membership',
     }));
     const activateTeamInvitation = vi.fn(async () => undefined);
     const { auth, db } = buildAuth({ captureSignInBinding, recordSignIn, activateTeamInvitation });

@@ -1,5 +1,5 @@
 import { passkey } from '@better-auth/passkey';
-import { BASE_ERROR_CODES, betterAuth } from 'better-auth';
+import { BASE_ERROR_CODES, betterAuth, type AuthContext, type DBAdapterInstance, type DBTransactionAdapter } from 'better-auth';
 import {
   APIError,
   createAuthMiddleware,
@@ -10,7 +10,10 @@ import {
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { createCookieGetter, deleteSessionCookie, getCookies } from 'better-auth/cookies';
 import { bearer, magicLink, oneTap, twoFactor } from 'better-auth/plugins';
-import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, or, relations, sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { pgTable, uuid } from 'drizzle-orm/pg-core';
+import pg from 'pg';
 import { z } from 'zod';
 
 import {
@@ -30,12 +33,172 @@ import {
 } from '#core/domain/index.js';
 import type { AuthPort, Clock, EmailOutboxRepository, IdGenerator, PlatformAuthSendLog, TransactionalEmailSender } from '#core/server/index.js';
 import { safeErrorMessage, safeLogMessage, serializeErrorChain } from '#core/server/log-safety.js';
+import { authUserColumns, rateLimit } from '#adapters/db/auth-schema.js';
 import type { Db } from '#adapters/db/client.js';
 import type { MemberSignIn, MemberSignInBinding } from '#adapters/db/member-events.js';
 import { account, devMagicLinks, passkey as passkeyTable, session, twoFactor as twoFactorTable, user, verification } from '#adapters/db/schema.js';
 
 import { withoutBrowserSessionToken } from './browser-session-token.js';
 import { twoFactorChallengeUrl } from './two-factor-challenge.js';
+
+const incarnation = Symbol('authenticated account incarnation');
+const privateUser = pgTable('user', {
+  ...authUserColumns(),
+  signInIncarnation: uuid('sign_in_incarnation').defaultRandom().notNull(),
+});
+
+const accountObservationSchema = z.object({ userId: z.string().min(1), incarnation: z.string().uuid() });
+type AccountObservation = Readonly<z.infer<typeof accountObservationSchema>>;
+
+type ObservedUser = { id: string; [incarnation]?: unknown };
+
+const accountObservation = (user: unknown): AccountObservation | null => {
+  if (typeof user !== 'object' || user === null || !('id' in user) || !(incarnation in user)) return null;
+  const parsed = accountObservationSchema.safeParse({ userId: user.id, incarnation: user[incarnation] });
+  return parsed.success ? parsed.data : null;
+};
+
+const sameAccountObservation = (left: AccountObservation | null, right: AccountObservation | null): boolean =>
+  left !== null && right !== null && left.userId === right.userId && left.incarnation === right.incarnation;
+
+const discardAccountObservation = (user: ObservedUser): void => {
+  Reflect.deleteProperty(user, incarnation);
+};
+
+const markUserRow = (row: unknown): void => {
+  if (typeof row !== 'object' || row === null || !('signInIncarnation' in row)) return;
+  const value = row.signInIncarnation;
+  delete row.signInIncarnation;
+  if (typeof value !== 'string') return;
+  // Better Auth spreads user snapshots and some endpoints return raw users. Symbols survive the spread but not serialization.
+  Object.defineProperty(row, incarnation, { value, enumerable: true, configurable: true });
+};
+
+const markAdapterResult = <T>(row: T, model: string): T => {
+  if (model === 'user') markUserRow(row);
+  else if (typeof row === 'object' && row !== null && 'user' in row) markUserRow(row.user);
+  return row;
+};
+
+const providerKind = (path: string): 'oauth' | 'passkey' | undefined => {
+  if (path === '/callback/:id' || path === '/callback/google' || path === '/one-tap/callback') return 'oauth';
+  if (path === '/passkey/verify-authentication') return 'passkey';
+};
+
+type ProviderObservation = {
+  kind: NonNullable<ReturnType<typeof providerKind>>;
+  selected?: AccountObservation | null;
+  verifiedEmail?: AccountObservation | null;
+};
+
+const selectProviderUser = (state: ProviderObservation, row: unknown): void => {
+  state.selected = state.selected === undefined ? accountObservation(row) : null;
+};
+
+const selectedOwner = (row: unknown): unknown =>
+  typeof row === 'object' && row !== null && 'user' in row ? row.user : null;
+
+const privateAuthSchema = { user: privateUser, account, passkey: passkeyTable, rateLimit, session, twoFactor: twoFactorTable, verification };
+
+const providerReadAdapter = (db: Db): DBAdapterInstance | undefined => {
+  if (!('$client' in db) || !(db.$client instanceof pg.Pool)) return undefined;
+  const schema = {
+    ...privateAuthSchema,
+    accountRelations: relations(account, ({ one }) => ({ user: one(privateUser, { fields: [account.userId], references: [privateUser.id] }) })),
+    passkeyRelations: relations(passkeyTable, ({ one }) => ({ user: one(privateUser, { fields: [passkeyTable.userId], references: [privateUser.id] }) })),
+    userRelations: relations(privateUser, ({ many }) => ({ accounts: many(account) })),
+  };
+  const reader = drizzleAdapter(drizzle(db.$client, { schema }), { provider: 'pg', schema });
+  // Better Auth's default join is a follow-up read, which cannot observe the credential and its owner together.
+  return (options) => reader({ ...options, advanced: { ...options.advanced, database: { ...options.advanced?.database, joins: true } } });
+};
+
+const markAdapterRows = (adapter: DBTransactionAdapter, joinedReader: DBTransactionAdapter | undefined): void => {
+  const { create, findOne, findMany, update, consumeOne, incrementOne } = adapter;
+  adapter.create = async (input) => markAdapterResult(await create(input), input.model);
+  adapter.findOne = async <T>(input: Parameters<typeof findOne>[0]): Promise<T | null> => {
+    const read = joinedReader !== undefined && input.model === 'user' && input.join?.account === true ? joinedReader.findOne : findOne;
+    return markAdapterResult(await read<T>(input), input.model);
+  };
+  adapter.findMany = async <T>(input: Parameters<typeof findMany>[0]): Promise<T[]> => {
+    const read = joinedReader !== undefined && (input.model === 'account' || input.model === 'passkey')
+      && input.join?.user === true ? joinedReader.findMany : findMany;
+    return (await read<T>(input)).map((row) => markAdapterResult(row, input.model));
+  };
+  adapter.update = async (input) => markAdapterResult(await update(input), input.model);
+  adapter.consumeOne = async (input) => markAdapterResult(await consumeOne(input), input.model);
+  adapter.incrementOne = async (input) => markAdapterResult(await incrementOne(input), input.model);
+};
+
+const signInObservationAdapter = (db: Db, joinedReader: DBAdapterInstance | undefined): DBAdapterInstance => {
+  const adapterFactory = drizzleAdapter(db, { provider: 'pg', schema: privateAuthSchema });
+  return (options) => {
+    const observationOptions = {
+      ...options,
+      user: {
+        ...options.user,
+        additionalFields: {
+          ...options.user?.additionalFields,
+          signInIncarnation: { type: 'string' as const, required: false, input: false, returned: false },
+        },
+      },
+    };
+    const adapter = adapterFactory(observationOptions);
+    markAdapterRows(adapter, joinedReader?.(observationOptions));
+    return adapter;
+  };
+};
+
+const observeOAuth = (context: Pick<AuthContext, 'internalAdapter'>, state: ProviderObservation): void => {
+  const adapter = context.internalAdapter;
+  context.internalAdapter = {
+    ...adapter,
+    findAccountOwnerByKey: async (...args) => {
+      const found = await adapter.findAccountOwnerByKey(...args);
+      if (found !== null) selectProviderUser(state, found.kind === 'owned' ? found.user : null);
+      return found;
+    },
+    findUserByEmail: async (...args) => {
+      const found = await adapter.findUserByEmail(...args);
+      if (found !== null && args[1]?.includeAccounts === true) selectProviderUser(state, found.user);
+      return found;
+    },
+    createUser: async <T extends Record<string, unknown>>(...args: Parameters<typeof adapter.createUser>) => {
+      const created = await adapter.createUser<T>(...args);
+      selectProviderUser(state, created);
+      return created;
+    },
+    updateUser: async <T extends Record<string, unknown>>(...args: Parameters<typeof adapter.updateUser>) => {
+      const updated = await adapter.updateUser<T>(...args);
+      if (args[1].emailVerified !== undefined) {
+        const confirmed = updated?.emailVerified === true && args[1].emailVerified === true ? accountObservation(updated) : null;
+        state.verifiedEmail = state.verifiedEmail === undefined && sameAccountObservation(state.selected ?? null, confirmed) ? confirmed : null;
+      }
+      return updated;
+    },
+  };
+};
+
+const observePasskey = (context: Pick<AuthContext, 'adapter'>, state: ProviderObservation): void => {
+  const adapter = context.adapter;
+  context.adapter = {
+    ...adapter,
+    findOne: async <T>(input: Parameters<typeof adapter.findOne>[0]): Promise<T | null> => {
+      if (input.model !== 'passkey' || input.where.length !== 1 || input.where[0]?.field !== 'credentialID') {
+        return adapter.findOne<T>(input);
+      }
+      const [row, other] = await adapter.findMany<T>({ ...input, join: { user: true }, limit: 2 });
+      if (other !== undefined) {
+        selectProviderUser(state, null);
+        return adapter.findOne<T>(input);
+      }
+      if (row === undefined || typeof row !== 'object' || row === null) return null;
+      selectProviderUser(state, selectedOwner(row));
+      Reflect.deleteProperty(row, 'user');
+      return row;
+    },
+  };
+};
 
 export interface AuthSettings {
   secret: string;
@@ -415,10 +578,12 @@ const magicLinkMailboxProof = (db: Db, settings: AuthSettings) => ({
             const verified = await db.transaction(async (tx) => {
               const [current] = await tx.select({
                 emailVerified: user.emailVerified, twoFactorEnabled: user.twoFactorEnabled,
+                ...(settings.captureSignInBinding === undefined ? {} : { incarnation: sql<string>`${user}."sign_in_incarnation"` }),
               }).from(user)
                 .where(eq(user.id, found.user.id)).for('update');
               if (current === undefined) throw new Error('Magic-link user no longer exists');
-              if (current.emailVerified) return current;
+              if (accountObservation(found.user)?.incarnation !== current.incarnation) discardAccountObservation(found.user);
+              if (current.emailVerified) return { emailVerified: true, twoFactorEnabled: current.twoFactorEnabled };
               await tx.delete(account).where(and(
                 eq(account.userId, found.user.id), eq(account.providerId, 'credential'),
               ));
@@ -480,7 +645,27 @@ const passwordSessionGuard = (db: Db) => ({
 export const isAdditionalTwoFactorPath = (path: string | undefined): boolean =>
   path !== undefined && (additionalTwoFactorPaths.has(path) || path.startsWith('/callback/'));
 
-const twoFactorForEverySignIn = () => {
+const factorObservationKey = (challenge: string): string => `entitlement-factor:${challenge}`;
+const factorChallengeIdentifier = /^2fa-[a-zA-Z0-9_-]{20}$/u;
+const factorBindingSchema = z.object({
+  tenantId: z.string().min(1), memberId: z.string().min(1), userId: z.string().min(1),
+  accountIncarnation: z.string().uuid(), membershipIncarnation: z.string().min(1),
+});
+
+const bindingForAccount = (binding: MemberSignInBinding | null | undefined, account: AccountObservation | null): MemberSignInBinding | null =>
+  binding && account && binding.userId === account.userId && binding.accountIncarnation === account.incarnation ? binding : null;
+
+const sameMembershipBinding = (primary: MemberSignInBinding, completion: MemberSignInBinding): boolean =>
+  primary.tenantId === completion.tenantId && primary.memberId === completion.memberId
+  && primary.membershipIncarnation === completion.membershipIncarnation
+  && primary.userId === completion.userId && primary.accountIncarnation === completion.accountIncarnation;
+
+type PrimaryProofUser = ObservedUser & { emailVerified: boolean };
+
+const twoFactorForEverySignIn = (
+  primaryBinding: (request: Request, path: string, user: PrimaryProofUser, token: string) => MemberSignInBinding | null,
+  warn: () => void,
+) => {
   const plugin = twoFactor({
     issuer: 'Together',
     trustDeviceMaxAge: 0,
@@ -503,6 +688,40 @@ const twoFactorForEverySignIn = () => {
             && context.context.session.session.id === context.context.newSession?.session.id) return false;
           return hook.matcher(context) || isAdditionalTwoFactorPath(context.path);
         },
+        handler: Object.assign(async (ctx: Parameters<typeof hook.handler>[0]
+          & Partial<Pick<Parameters<typeof hook.matcher>[0], 'context' | 'path'>>) => {
+          const context = ctx.context;
+          const pending = context?.newSession;
+          if (context === undefined || !pending?.user.twoFactorEnabled
+            || ctx.request === undefined || ctx.path === undefined) return hook.handler(ctx);
+          const binding = primaryBinding(ctx.request, ctx.path, pending.user, pending.session.token);
+          if (binding === null || pending.session.userId !== binding.userId) return hook.handler(ctx);
+          const adapter = context.internalAdapter;
+          context.internalAdapter = {
+            ...adapter,
+            createVerificationValue: async (data) => {
+              const created = await adapter.createVerificationValue(data);
+              if (created?.identifier === data.identifier && created.value === binding.userId
+                && factorChallengeIdentifier.test(created.identifier)) {
+                try {
+                  await adapter.createVerificationValue({
+                    identifier: factorObservationKey(created.identifier),
+                    value: JSON.stringify(binding),
+                    expiresAt: created.expiresAt,
+                  });
+                } catch {
+                  warn();
+                }
+              }
+              return created;
+            },
+          };
+          try {
+            return await hook.handler(ctx);
+          } finally {
+            context.internalAdapter = adapter;
+          }
+        }, { options: hook.handler.options }),
       })),
     },
   };
@@ -745,10 +964,12 @@ const recordsTenantSignIn = (path: string | undefined): boolean => path?.startsW
   || path?.startsWith('/two-factor/verify-') === true
   || ['/sign-up/email', '/magic-link/verify', '/passkey/verify-authentication', '/one-tap/callback'].includes(path ?? '');
 
-const primaryAuthenticationPaths = new Set([
-  '/sign-in/email', '/sign-in/social', '/sign-up/email', '/callback/:id',
-  '/magic-link/verify', '/passkey/verify-authentication', '/one-tap/callback', '/verify-email',
+const observedPrimaryAuthenticationPaths = new Set([
+  '/sign-in/email', '/sign-up/email', '/magic-link/verify', '/verify-email',
 ]);
+
+const isObservedPrimaryAuthentication = (path: string): boolean =>
+  observedPrimaryAuthenticationPaths.has(path) || providerKind(path) !== undefined;
 
 const factorAuthenticationPaths = new Set([
   '/two-factor/verify-totp', '/two-factor/verify-otp', '/two-factor/verify-backup-code',
@@ -757,6 +978,27 @@ const factorAuthenticationPaths = new Set([
 export const createAuth = (db: Db, settings: AuthSettings) => {
   type SessionProofAttempt = { path: string; token: string; binding: MemberSignInBinding | null };
   const sessionProofs = new WeakMap<Request, SessionProofAttempt | null>();
+  const pendingVerification = new WeakMap<Request, AccountObservation | null>();
+  const verifiedAccount = new WeakMap<Request, AccountObservation>();
+  const providers = new WeakMap<Request, ProviderObservation>();
+  const joinedReader = settings.captureSignInBinding === undefined ? undefined : providerReadAdapter(db);
+  const primaryBinding = (request: Request, path: string, user: PrimaryProofUser, token: string): MemberSignInBinding | null => {
+    const attempt = sessionProofs.get(request);
+    if (!isObservedPrimaryAuthentication(path) || attempt?.path !== path || attempt.token !== token) return null;
+    const observed = accountObservation(user);
+    const provider = providerKind(path);
+    if (provider !== undefined) {
+      const state = providers.get(request);
+      if (state?.kind !== provider || !sameAccountObservation(observed, state.selected ?? null)) return null;
+      if (!user.emailVerified && !sameAccountObservation(observed, state.verifiedEmail ?? null)) return null;
+    } else if (!user.emailVerified || (path === '/verify-email' && !sameAccountObservation(observed, verifiedAccount.get(request) ?? null))) {
+      return null;
+    }
+    return bindingForAccount(attempt.binding, observed);
+  };
+  const warnFactorObservation = (): void => {
+    (settings.logger ?? console).warn('[auth] tenant-sign-in-events reason=factor_observation_unavailable');
+  };
   const deliveryContexts = boundedContextMap<MagicLinkDeliveryContext>(
     MAGIC_LINK_CONTEXT_MAX_ENTRIES,
   );
@@ -771,7 +1013,7 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
   const cookieDomain = sharedCookieDomain(settings);
 
   const auth = betterAuth({
-    database: drizzleAdapter(db, { provider: 'pg' }),
+    database: settings.captureSignInBinding === undefined ? drizzleAdapter(db, { provider: 'pg' }) : signInObservationAdapter(db, joinedReader),
     secret: settings.secret,
     baseURL: settings.baseUrl,
     trustedOrigins: settings.trustedOrigins,
@@ -816,7 +1058,7 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
             sessionProofs.set(request, null);
             if (!firstCreation || path === undefined) return;
             // Better Auth resolves the authoritative request session before either factor completion or enrollment.
-            if (!primaryAuthenticationPaths.has(path)
+            if (!isObservedPrimaryAuthentication(path)
               && !(factorAuthenticationPaths.has(path) && ctx?.context.session === null)) return;
             const attempt: SessionProofAttempt = { path, token: created.token, binding: null };
             sessionProofs.set(request, attempt);
@@ -864,6 +1106,13 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
     },
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
+        const kind = providerKind(ctx.path);
+        if (kind !== undefined && joinedReader !== undefined && ctx.request !== undefined) {
+          const state: ProviderObservation = { kind };
+          providers.set(ctx.request, state);
+          if (kind === 'oauth') observeOAuth(ctx.context, state);
+          else observePasskey(ctx.context, state);
+        }
         if (ctx.path === '/sign-in/magic-link') {
           const callbackOriginCheck = magicLinkCallbackOriginCheck(ctx.body, ctx.headers);
           if (callbackOriginCheck !== 'matches') {
@@ -936,6 +1185,16 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
     emailVerification: {
       sendOnSignUp: true,
       autoSignInAfterVerification: true,
+      beforeEmailVerification: async (observed, request) => {
+        if (request !== undefined) pendingVerification.set(request, accountObservation(observed));
+      },
+      afterEmailVerification: async (updated, request) => {
+        if (request === undefined) return;
+        const before = pendingVerification.get(request) ?? null;
+        pendingVerification.delete(request);
+        const after = updated?.emailVerified === true ? accountObservation(updated) : null;
+        if (after !== null && sameAccountObservation(before, after)) verifiedAccount.set(request, after);
+      },
       sendVerificationEmail: async ({ user, url }) => {
         const normalizedEmail = normalizeEmail(user.email);
         const context = emailVerificationContexts.get(normalizedEmail) ?? {
@@ -1013,7 +1272,7 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
           }
         },
       }),
-      twoFactorForEverySignIn(),
+      twoFactorForEverySignIn(primaryBinding, warnFactorObservation),
       sensitivePasskeyManagement(),
       redirectTwoFactorNavigation(settings),
       passkeyWithSensitiveManagement(),
@@ -1028,13 +1287,29 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
               const request = ctx.request;
               if (request === undefined) return;
               const attempt = sessionProofs.get(request);
+              const accepted = signedIn !== null && ctx.path !== undefined && attempt?.path === ctx.path
+                && attempt.token === signedIn.session.token && signedIn.session.userId === signedIn.user.id
+                && !(isAPIError(ctx.context.returned) && ctx.context.returned.statusCode >= 400);
+              let binding = accepted ? primaryBinding(request, ctx.path, signedIn.user, signedIn.session.token) : null;
               sessionProofs.delete(request);
+              verifiedAccount.delete(request);
+              providers.delete(request);
               if (signedIn === null) return;
-              const result: unknown = ctx.context.returned;
-              const binding = !(isAPIError(result) && result.statusCode >= 400)
-                && signedIn.user.emailVerified && attempt?.token === signedIn.session.token && attempt.path === ctx.path
-                && signedIn.session.userId === signedIn.user.id && attempt.binding?.userId === signedIn.user.id
-                ? attempt.binding : null;
+              if (accepted && signedIn.user.emailVerified && factorAuthenticationPaths.has(ctx.path)) {
+                const completion = bindingForAccount(attempt.binding, accountObservation(signedIn.user));
+                if (completion !== null) {
+                  try {
+                    const cookie = ctx.context.createAuthCookie('two_factor');
+                    const challenge = await ctx.getSignedCookie(cookie.name, ctx.context.secret);
+                    const marker = challenge && factorChallengeIdentifier.test(challenge)
+                      ? await ctx.context.internalAdapter.consumeVerificationValue(factorObservationKey(challenge)) : null;
+                    const primary = marker === null ? null : factorBindingSchema.safeParse(JSON.parse(marker.value));
+                    if (primary?.success === true && sameMembershipBinding(primary.data, completion)) binding = completion;
+                  } catch {
+                    warnFactorObservation();
+                  }
+                }
+              }
               const proof = binding === null ? undefined : Object.freeze({ sessionId: signedIn.session.id, binding });
               if (proof === undefined && !recordsTenantSignIn(ctx.path)) return;
               if (signedIn.user.emailVerified) {
@@ -1067,7 +1342,7 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
                 .then(() => settings.recordSignIn?.({
                   request,
                   userId: signedIn.user.id,
-                  emailVerified: signedIn.user.emailVerified,
+                  emailVerified: signedIn.user.emailVerified || proof !== undefined,
                   sessionId: signedIn.session.id,
                   occurredAt: signedIn.session.createdAt.toISOString(),
                   ...(proof === undefined ? {} : { proof }),
@@ -1098,8 +1373,10 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
   const sessionCookieName = getCookies(auth.options).sessionToken.name;
   return {
     ...auth,
-    handler: async (request: Request): Promise<Response> =>
-      withoutBrowserSessionToken(request, await auth.handler(request), sessionCookieName),
+    handler: async (request: Request): Promise<Response> => {
+      const response = await auth.handler(request);
+      return withoutBrowserSessionToken(request, response, sessionCookieName);
+    },
     setMagicLinkDeliveryContext: (email: string, context: MagicLinkDeliveryContext) => {
       deliveryContexts.set(normalizeEmail(email), context);
     },

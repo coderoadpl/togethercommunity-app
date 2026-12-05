@@ -3,6 +3,7 @@ import { acceptedSessionCookieNames } from './browser-session-token.js';
 export const AUTH_MAGIC_LINK_VERIFICATION_PATH = '/api/auth/magic-link/verify';
 export const AUTH_EMAIL_VERIFICATION_PATH = '/api/auth/verify-email';
 export const AUTH_EMAIL_SIGN_IN_PATH = '/api/auth/sign-in/email';
+export const AUTH_TOTP_ENROLLMENT_PATH = '/api/auth/two-factor/enable';
 export const AUTH_TOTP_VERIFICATION_PATH = '/api/auth/two-factor/verify-totp';
 export const AUTH_PASSKEY_AUTHENTICATION_PATH = '/api/auth/passkey/verify-authentication';
 export const AUTH_PASSKEY_REGISTRATION_PATH = '/api/auth/passkey/verify-registration';
@@ -113,8 +114,8 @@ export const createAuthE2eClient = (transport: AuthE2eTransport): AuthE2eClient 
   requestMagicLink: (input) =>
     requestJson(transport, '/api/auth/sign-in/magic-link', { method: 'POST', body: input }),
   enableTwoFactor: (token, password) =>
-    requestJson(transport, '/api/auth/two-factor/enable', { method: 'POST', token, body: { password } }),
+    requestJson(transport, AUTH_TOTP_ENROLLMENT_PATH, { method: 'POST', token, body: { password } }),
   verifyTotp: (token, code) =>
-    requestJson(transport, '/api/auth/two-factor/verify-totp', { method: 'POST', token, body: { code } }),
+    requestJson(transport, AUTH_TOTP_VERIFICATION_PATH, { method: 'POST', token, body: { code } }),
   getSession: (token) => requestJson(transport, '/api/auth/get-session', { method: 'GET', token }),
 });

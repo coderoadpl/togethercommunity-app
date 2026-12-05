@@ -159,10 +159,22 @@ Answer rules:
   product; a key without one lists only the products the person has access
   to, so an empty list means no access.
 - `identity`: `"verified"` when the person was matched through a verified
-  account whose member in this workspace has a recorded sign-in and the
-  answer reveals the match (access to at least one answered product, or a key
-  with `entitlements:members:read`); otherwise `null`. Treat any other value
-  as `null`: later versions may add ways to match without changing `version`.
+  account with qualifying sign-in proof for their current membership in this
+  workspace and the answer reveals the match (access to at least one answered
+  product, or a key with `entitlements:members:read`); otherwise `null`. Treat
+  any other value as `null`: later versions may add ways to match without
+  changing `version`.
+- Qualifying sign-in proof is recorded separately from sign-in history. It
+  requires completed authentication for the current account and active
+  membership. Password sign-in, a magic-link sign-in, a verification link
+  that starts a fresh session, the Google OAuth callback, Google One Tap,
+  and passkey sign-in can qualify when the account is verified and Together
+  can confirm the same account and membership. If a second factor is required,
+  proof is recorded only after that factor is completed for the same membership.
+  Registration alone, verification in an existing session, session refresh,
+  passkey registration, and factor enrollment do not qualify. Old sign-in
+  events are not backfilled. A member can have sign-in history and still be
+  unmatched by an application key.
 - `member`: `{ "id": … }` for a matched person with `entitlements:members:read`,
   otherwise `null`. The id names the person's member row in this workspace.
   You may store it next to your own user and check by `memberId` afterwards,
@@ -181,11 +193,11 @@ Answer rules:
 - With `entitlements:members:read` a matched person is named with the member
   id even without access to any product. A `null` member does not prove that
   the person is not a member: a member whose account is unverified or who has
-  no recorded sign-in answers like an unknown person. The answer echoes the
-  selector you sent and returns no other address.
-- An unknown person, an unverified address, a member with no recorded sign-in
-  in this workspace and a known person without access give the same answer
-  unless the key holds `entitlements:members:read`.
+  no qualifying sign-in proof answers like an unknown person. The answer
+  echoes the selector you sent and returns no other address.
+- An unknown person, an unverified address, a member with no qualifying
+  sign-in proof in this workspace and a known person without access give the
+  same answer unless the key holds `entitlements:members:read`.
 - Never in the answer: names, addresses, orders, amounts.
 
 Which subscription statuses give access: none by themselves. Access is the
@@ -255,9 +267,9 @@ days, and the owner's reconciliation report lists paid orders without a grant.
 
 ### When does a new buyer start to match
 
-A person matches only when their account has a verified e-mail address and
-their member in this workspace has a recorded sign-in. For a buyer new to
-the platform, neither happens on the checkout itself:
+A person matches only when their current account has a verified e-mail
+address and their active membership in this workspace has qualifying
+sign-in proof. Checkout itself does neither:
 
 1. For a buyer who has no account yet, the payment webhook creates one,
    unverified; an existing account is kept as it is (`ensureUser` in
@@ -270,18 +282,16 @@ the platform, neither happens on the checkout itself:
    `getCheckoutSessionStatus` in
    `app/core/server/usecases/checkout-session-status.ts`). It creates no
    session and writes no `sign-in` event.
-3. When the buyer opens that link (or asks for a new one on the sign-in page),
-   the account is verified, a session is created and a `sign-in` event is
-   written for the buyer's member in this workspace (the sign-in hook in
-   `app/adapters/auth/create-auth.ts` calls `recordSignIn`, which
-   `app/apps/server/src/composition.ts` provides). That event is written on a
-   best-effort basis: a failed write is logged, and the next sign-in writes
-   its own event.
+3. When the buyer completes sign-in using that link (or a new link from the
+   sign-in page), Together verifies the account and can record qualifying
+   proof for the buyer's current membership. If a second factor is required,
+   the buyer must complete it. A failed proof write does not stop sign-in;
+   a later qualifying sign-in can record new proof.
 
-Once both hold the person matches, and `access` is `true` when a live grant
-exists. So a buyer who is new to the platform reads as no access until they
-open the purchase e-mail, while a person who already has a verified account
-and a recorded sign-in in this workspace matches as soon as the grant exists.
+Once both conditions hold, the person matches and `access` is `true` if a
+live grant exists. A buyer new to the platform must complete sign-in after
+checkout. A person already matched in this workspace gains access as soon
+as the grant takes effect.
 Recommended handling in the other application:
 - After a purchase, show "Confirm your purchase with the link in the e-mail we
   sent you", then re-check when the person comes back or presses "I have
@@ -295,8 +305,9 @@ Recommended handling in the other application:
 - Workspaces for new applications are created only by the operator; an owner
   cannot create one by themselves once public creation is closed.
 - No Studio screen issues application keys yet; the owner uses the CLI.
-- A buyer new to the platform matches only once a sign-in to the workspace is
-  recorded for their member, normally through the link in the purchase e-mail
+- A buyer new to the platform matches only once qualifying sign-in proof is
+  recorded for their membership, normally by completing sign-in through the
+  link in the purchase e-mail
   (see "When does a new buyer start to match").
 - Organizations (one owner, several workspaces) cannot yet share one key across
   their workspaces; a key is bound to one workspace.

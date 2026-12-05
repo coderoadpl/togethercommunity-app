@@ -3,6 +3,8 @@ kind: NetworkPolicy
 metadata:
   name: default-deny
   namespace: together
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
 spec:
   podSelector: {}
   policyTypes:

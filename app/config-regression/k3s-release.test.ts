@@ -31,7 +31,10 @@ const overlayPatchSchema = z.object({
   patches: z.array(z.object({ target: z.record(z.string()).optional(), patch: z.string() })),
 });
 const patchOperationsSchema = z.array(z.object({ op: z.string(), path: z.string(), value: z.unknown() }));
-const annotatedResourceSchema = z.object({ metadata: z.object({ annotations: z.record(z.string()) }) });
+const resourceMetadataSchema = z.object({
+  metadata: z.object({ name: z.string(), annotations: z.record(z.string()).optional() }),
+});
+const pruneAnnotation = 'kustomize.toolkit.fluxcd.io/prune';
 
 const read = (root: string, file: string) => readFileSync(join(root, file), 'utf8');
 
@@ -71,7 +74,9 @@ describe('K3s release artifacts', () => {
       }
 
       const { patches } = overlayPatchSchema.parse(parse(read(output, `${overlayRoot}/app/kustomization.yaml`)));
-      const cronJobs = patches.find(({ target }) => target?.kind === 'CronJob');
+      const cronJobPatches = patches.filter(({ target }) => target?.kind === 'CronJob');
+      expect(cronJobPatches).toHaveLength(1);
+      const [cronJobs] = cronJobPatches;
       expect(cronJobs?.target).toEqual({ kind: 'CronJob' });
       expect(patchOperationsSchema.parse(parse(cronJobs?.patch ?? '[]'))).toEqual([
         { op: 'replace', path: '/spec/suspend', value: '${TOGETHER_CRONJOBS_SUSPENDED:=true}' },
@@ -81,8 +86,15 @@ describe('K3s release artifacts', () => {
         'k8s/base/edge/namespace/namespace.yaml',
         'k8s/base/edge/caddy/persistent-volume-claim.yaml',
       ]) {
-        const { metadata } = annotatedResourceSchema.parse(parse(read(output, path)));
-        expect(metadata.annotations['kustomize.toolkit.fluxcd.io/prune'], path).toBe('disabled');
+        const { metadata } = resourceMetadataSchema.parse(parse(read(output, path)));
+        expect(metadata.annotations?.[pruneAnnotation], path).toBe('disabled');
+      }
+      for (const base of ['together', 'edge']) {
+        const path = `k8s/base/${base}/namespace/network-policies.yaml`;
+        const policies = parseAllDocuments(read(output, path))
+          .map((document) => resourceMetadataSchema.parse(document.toJSON()));
+        const defaultDeny = policies.find(({ metadata }) => metadata.name === 'default-deny');
+        expect(defaultDeny?.metadata.annotations?.[pruneAnnotation], path).toBe('disabled');
       }
     } finally {
       rmSync(temp, { recursive: true, force: true });

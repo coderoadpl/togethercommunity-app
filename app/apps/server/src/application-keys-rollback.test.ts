@@ -2,12 +2,15 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
+import { createEntitlementSubjectReader } from '#adapters/db/entitlement-subjects.js';
+import { captureMemberSignInBinding, recordMemberSignIn, type MemberSignIn } from '#adapters/db/member-events.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import { products, tenantAdmins, tenants } from '#adapters/db/schema.js';
+import { members, products, tenantAdmins, tenants, user } from '#adapters/db/schema.js';
 import {
   API_PATHS,
   API_ROUTES,
   apiKeysApplicationCreateOutputSchema,
+  apiKeysApplicationListOutputSchema,
   apiKeysShopManagementCreateOutputSchema,
 } from '#core/contract/index.js';
 
@@ -114,6 +117,7 @@ const email = 'application-rollback-owner@example.test';
 const password = 'application-rollback-password-15';
 const WORKSPACE = 'rollback';
 const RESEED_WORKSPACE = 'rollback-reseed';
+const PAGING_WORKSPACE = 'paging';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let app: ReturnType<typeof buildApp>;
@@ -169,7 +173,7 @@ beforeAll(async () => {
   expect(signup.status).toBe(200);
   const ownerId = z.object({ user: z.object({ id: z.string() }) }).parse(await signup.json()).user.id;
   await database.db.execute(`update "user" set email_verified = true where id = '${ownerId}'`);
-  for (const workspace of [WORKSPACE, RESEED_WORKSPACE]) {
+  for (const workspace of [WORKSPACE, RESEED_WORKSPACE, PAGING_WORKSPACE]) {
     await database.db.insert(tenants).values({ id: workspace, slug: workspace, name: 'Workspace', createdAt: now });
     await database.db.insert(tenantAdmins).values({ id: `grant-${workspace}`, tenantId: workspace, userId: ownerId, role: 'owner' });
   }
@@ -185,6 +189,34 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => { await database?.close(); });
+
+const fixtureSignIn = async (tenantId: string, userId: string, sessionId: string): Promise<MemberSignIn> => {
+  const binding = await captureMemberSignInBinding(database.db, tenantId, userId);
+  if (binding === null) throw new Error('Missing fixture sign-in binding');
+  return { userId, emailVerified: true, sessionId, occurredAt: now, proof: { sessionId, binding } };
+};
+
+describe('owner application key paging', () => {
+  it('pages timestamp ties in key id order and stays inside the workspace', async () => {
+    const issued = await Promise.all(['One', 'Two', 'Three'].map((name) => createApplicationKey(PAGING_WORKSPACE, {
+      name, scopes: ['entitlements:check'], expiresAt: '2026-12-01T00:00:00Z',
+    })));
+    await createApplicationKey(RESEED_WORKSPACE, { name: 'Another workspace', scopes: ['entitlements:check'], expiresAt });
+    const path = API_PATHS.apiKeysApplication;
+    const requestPage = (query: string) => ownerRequest(PAGING_WORKSPACE, 'GET', `${path}${query}`);
+    const first = await okData(await requestPage('?limit=2'), apiKeysApplicationListOutputSchema);
+    expect(first.nextCursor).not.toBeNull();
+    const final = await okData(await requestPage(`?limit=2&cursor=${first.nextCursor}`), apiKeysApplicationListOutputSchema);
+    const rows = [...first.apiKeys, ...final.apiKeys];
+    expect(rows.map((key) => key.id)).toEqual(issued.map(({ apiKey }) => apiKey.id).toSorted());
+    expect(rows.every((key) => key.tenantId === PAGING_WORKSPACE && key.createdAt === now && key.expiresAt === expiresAt)).toBe(true);
+    expect(final.nextCursor).toBeNull();
+    expect(await okData(await requestPage(''), apiKeysApplicationListOutputSchema)).toEqual({ apiKeys: rows, nextCursor: null });
+    for (const invalid of ['?limit=0', '?limit=101', '?limit=1.5', '?limit=1&limit=2', '?cursor=not-a-position']) {
+      expect((await requestPage(invalid)).status).toBe(400);
+    }
+  });
+});
 
 describe('rollback to the release without application keys (779b7198)', () => {
   it('leaves only key history and shop key rows that release parses after issuing, using, revoking and purging application keys', async () => {
@@ -212,12 +244,83 @@ describe('rollback to the release without application keys (779b7198)', () => {
     expect(await rowsOf('application_keys', WORKSPACE)).toEqual([]);
   });
 
-  it('lets that release delete a workspace by its own tables while application keys and their rate-limit buckets remain', async () => {
+  it('keeps old sign-in and unlink writes compatible without changing the historical events', async () => {
+    const accountId = 'rollback-erasure-account';
+    const otherAccountId = 'rollback-replacement-account';
+    const memberId = 'rollback-erasure-member';
+    const accountEmail = 'rollback-erasure@example.test';
+    const boundSignIn = (tenantId: string, sessionId: string) => fixtureSignIn(tenantId, accountId, sessionId);
+    await database.db.insert(user).values([
+      { id: accountId, name: 'Rollback member', email: accountEmail, emailVerified: true },
+      { id: otherAccountId, name: 'Replacement member', email: 'rollback-replacement@example.test', emailVerified: true },
+    ]);
+    for (const tenantId of [WORKSPACE, PAGING_WORKSPACE]) {
+      await database.db.insert(members).values({ id: memberId, tenantId, userId: accountId, email: accountEmail, createdAt: now });
+    }
+    const verifiedSignIn = await boundSignIn(WORKSPACE, 'bound-session');
+    await recordMemberSignIn(database.db, WORKSPACE, verifiedSignIn);
+    await recordMemberSignIn(database.db, PAGING_WORKSPACE, await boundSignIn(PAGING_WORKSPACE, 'bound-session'));
+    await database.db.execute(`insert into member_events (id, tenant_id, member_id, type, payload, occurred_at)
+      values ('sign-in:old-session', '${WORKSPACE}', '${memberId}', 'sign-in', '{}'::jsonb, '${now}')`);
+    const readEvents = async (tenantId: string) => z.object({ rows: z.array(z.object({ bytes: z.string(), version: z.string() })) }).parse(
+      await database.db.execute(`select row_to_json(event)::text as bytes, xmin::text as version from member_events event
+        where tenant_id = '${tenantId}' and member_id = '${memberId}' order by id`),
+    ).rows;
+    const reader = createEntitlementSubjectReader(database.db);
+    const hasProof = (tenantId: string, userId = accountId) => reader.readInSnapshot((snapshot) => snapshot.hasSignedIn(tenantId, memberId, userId));
+    const history = await readEvents(WORKSPACE);
+    const neighbourHistory = await readEvents(PAGING_WORKSPACE);
+    expect(history).toHaveLength(2);
+    expect(neighbourHistory).toHaveLength(1);
+    expect(await hasProof(WORKSPACE)).toBe(true);
+    expect(await hasProof(PAGING_WORKSPACE)).toBe(true);
+
+    await database.db.execute(`update members set user_id = '${otherAccountId}' where tenant_id = '${WORKSPACE}' and id = '${memberId}'`);
+    expect(await hasProof(WORKSPACE)).toBe(false);
+    expect(await hasProof(WORKSPACE, otherAccountId)).toBe(false);
+    expect(await rowsOf('member_sign_in_proofs', WORKSPACE)).toEqual([]);
+    await database.db.execute(`update members set user_id = '${accountId}' where tenant_id = '${WORKSPACE}' and id = '${memberId}'`);
+    await recordMemberSignIn(database.db, WORKSPACE, verifiedSignIn);
+    expect(await hasProof(WORKSPACE)).toBe(false);
+    expect(await readEvents(WORKSPACE)).toEqual(history);
+
+    await recordMemberSignIn(database.db, WORKSPACE, await boundSignIn(WORKSPACE, 'fresh-session'));
+    expect(await hasProof(WORKSPACE)).toBe(true);
+    const historyAfterFreshSignIn = await readEvents(WORKSPACE);
+    expect(historyAfterFreshSignIn).toHaveLength(3);
+    expect(historyAfterFreshSignIn).toEqual(expect.arrayContaining(history));
+
+    await database.db.execute(`update members set user_id = 'deleted:${memberId}', email = 'redacted@anonymized.invalid', deleted_at = '${now}'
+      where tenant_id = '${WORKSPACE}' and id = '${memberId}'`);
+    expect(await hasProof(WORKSPACE)).toBe(false);
+    expect(await rowsOf('member_sign_in_proofs', WORKSPACE)).toEqual([]);
+    expect(await readEvents(WORKSPACE)).toEqual(historyAfterFreshSignIn);
+    expect(await hasProof(PAGING_WORKSPACE)).toBe(true);
+
+    await database.db.execute(`delete from "user" where id = '${accountId}'`);
+    expect(await hasProof(PAGING_WORKSPACE)).toBe(false);
+    expect(await rowsOf('member_sign_in_proofs', PAGING_WORKSPACE)).toEqual([]);
+    expect(await readEvents(PAGING_WORKSPACE)).toEqual(neighbourHistory);
+    await database.db.insert(user).values({ id: accountId, name: 'Restored fixture account', email: accountEmail, emailVerified: true });
+    expect(await hasProof(PAGING_WORKSPACE)).toBe(false);
+  });
+
+  it('lets that release delete a workspace by its own tables while companion records remain', async () => {
     const created = await createApplicationKey(RESEED_WORKSPACE, { name: 'Companion app', scopes: ['entitlements:check'], expiresAt });
     expect((await checkWithKey(RESEED_WORKSPACE, created.secret)).status).toBe(200);
     expect(await countOf(`select count(*) from application_key_rate_limit_buckets where api_key_id = '${created.apiKey.id}'`)).toBeGreaterThan(0);
 
-    for (const table of ['shop_management_key_events', 'shop_management_keys', 'tenant_admins']) {
+    const userId = 'rollback-reseed-member-account';
+    const memberId = 'rollback-reseed-member';
+    const reseedEmail = 'rollback-reseed-member@example.test';
+    await database.db.insert(user).values({ id: userId, name: 'Reseed member', email: reseedEmail, emailVerified: true });
+    await database.db.insert(members).values({ id: memberId, tenantId: RESEED_WORKSPACE, userId, email: reseedEmail, createdAt: now });
+    await recordMemberSignIn(database.db, RESEED_WORKSPACE, await fixtureSignIn(RESEED_WORKSPACE, userId, 'reseed-session'));
+    expect(await rowsOf('member_sign_in_proofs', RESEED_WORKSPACE)).toHaveLength(1);
+
+    await database.db.execute(`delete from member_events where tenant_id = '${RESEED_WORKSPACE}'`);
+    expect(await rowsOf('member_sign_in_proofs', RESEED_WORKSPACE)).toEqual([]);
+    for (const table of ['members', 'shop_management_key_events', 'shop_management_keys', 'tenant_admins']) {
       await database.db.execute(`delete from ${table} where tenant_id = '${RESEED_WORKSPACE}'`);
     }
     await database.db.execute(`delete from tenants where id = '${RESEED_WORKSPACE}'`);

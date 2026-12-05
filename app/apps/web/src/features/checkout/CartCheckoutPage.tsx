@@ -25,6 +25,7 @@ import {
   CHECKOUT_RETURN_PARAM,
   cartCurrencies,
   cartLineMaxQuantity,
+  effectiveShippingCents,
   formatCartLinesParam,
   parseCartLinesParam,
   resolveHostedCheckoutReturnUrl,
@@ -40,6 +41,7 @@ import { FocusCard } from '../../components/layout/FocusCard.js';
 import { StatusView } from '../../components/layout/StatusView.js';
 import { CheckoutPriceBreakdown } from '../../components/ui/CheckoutStepParts.js';
 import { Cover } from '../../components/ui/Cover.js';
+import { hasGalleryImages, ProductGalleryThumb } from '../../components/ui/ProductGallery.js';
 import { TermsConsentField } from '../../components/ui/TermsConsentField.js';
 import { localizeError, useLanguage, useTranslations } from '../../i18n/index.js';
 import { formatPrice } from '../../lib/format.js';
@@ -187,7 +189,9 @@ const CartLineRow = ({ item, disabled, onQuantityChange, onRemove }: {
         rowGap: '0.35rem',
       }}>
         <Box sx={{ gridArea: 'cover' }}>
-          <Cover src={product.coverUrl} title={product.title} alt={product.title} />
+          {hasGalleryImages(product.images)
+            ? <ProductGalleryThumb coverUrl={product.coverUrl} images={product.images} title={product.title} testId={`cart-line-gallery-${item.productId}`} />
+            : <Cover src={product.coverUrl} title={product.title} alt={product.title} />}
         </Box>
         <Stack useFlexGap spacing="0.35rem" sx={{ gridArea: 'info', minWidth: 0 }}>
           <Typography variant="h3" component="h2">{product.title}</Typography>
@@ -240,6 +244,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const { language } = useLanguage();
   const [lines, setLines] = useState(initialLines);
   const paymentConfig = useQuery(actions.publicPaymentConfig);
+  const mapIdentity = useQuery({ ...actions.me, enabled: paymentConfig.data?.furgonetkaMap !== undefined });
   const testSession = useMutation({
     ...actions.stripeTestSession,
     onSuccess: () => { void paymentConfig.refetch(); },
@@ -275,9 +280,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const shippingRequired = readyItems.some((item) => item.product.deliveryMethod === 'shipping');
   const shippingRates = paymentConfig.data?.shippingRates ?? [];
   const delivery = selectDelivery(checkoutState, { required: shippingRequired, rates: shippingRates });
-  const deliveryCents = delivery.status === 'ready'
-    ? shippingRates.find((rate) => rate.id === delivery.shipping.rateId)?.amountCents ?? 0
-    : 0;
+  const deliveryRate = delivery.status === 'ready' ? shippingRates.find((rate) => rate.id === delivery.shipping.rateId) : undefined;
   const shipping = delivery.status === 'ready' ? { shipping: delivery.shipping } : {};
   const marketingConsents = [...new Map(readyItems.flatMap((item) => item.product.marketingConsents)
     .map((definition) => [definition.definitionId, definition] as const)).values()];
@@ -321,7 +324,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     language,
     ...(marketingConsentDefinitionIds.length === 0 ? {} : { marketingConsentDefinitionIds }),
     ...consent,
-    ...invoice.billing,
+    ...invoice.request,
     ...shipping,
     ...(appliedCoupon === undefined ? {} : { couponCode }),
   });
@@ -329,12 +332,17 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     const code = checkoutState.pickupPointCode;
     checkoutSession.mutate(checkoutRequest(), {
       onError: (error) => {
+        if (error instanceof ApiError && error.appError.code === 'locker_phone_invalid') {
+          dispatchCheckout({ type: 'lockerPhoneValidationFailed', phone: checkoutState.lockerPhone });
+        }
         const refusal = error instanceof ApiError ? lockerRefusal(code, error.appError.details) : null;
         if (refusal !== null) dispatchCheckout({ type: 'lockerCheckChanged', check: refusal });
       },
     });
   };
-  const payableCents = (appliedCoupon?.breakdown.finalCents ?? subtotalCents) + deliveryCents;
+  const productsPayableCents = appliedCoupon?.breakdown.finalCents ?? subtotalCents;
+  const deliveryCents = deliveryRate === undefined ? 0 : effectiveShippingCents(deliveryRate, subtotalCents, productsPayableCents);
+  const payableCents = productsPayableCents + deliveryCents;
   const lockerHold = useLockerHold({
     state: checkoutState,
     delivery,
@@ -413,7 +421,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     lockerHold.submit();
   };
   const payReason = blockedByLines ? t.checkout.cartPayBlockedLines
-    : delivery.status === 'incomplete' && delivery.missing === 'pickup_point_rejected' ? t.checkout.payBlockedLockerRejected
+    : delivery.status === 'incomplete' && delivery.missing === 'locker_phone' ? t.checkout.payBlockedLockerPhone
+      : delivery.status === 'incomplete' && delivery.missing === 'pickup_point_rejected' ? t.checkout.payBlockedLockerRejected
       : null;
 
   return (
@@ -505,6 +514,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
         {shippingRequired && currency !== null ? (
           <DeliveryStep
             rates={shippingRates}
+            productsTotalCents={subtotalCents}
+            productsPayableCents={productsPayableCents}
             state={checkoutState}
             dispatch={dispatchCheckout}
             checkLocker={checkLocker}
@@ -515,6 +526,8 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
               staffSession: paymentConfig.data.canTest,
               testMode: testEnabled,
             })}
+            furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && !mapIdentity.isPending
+              && mapIdentity.data?.impersonation == null && mapIdentity.data?.tenant?.staffRole == null ? paymentConfig.data.furgonetkaMap : undefined}
             disabled={pending}
           />
         ) : null}

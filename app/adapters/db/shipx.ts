@@ -1,6 +1,6 @@
 import { and, asc, eq, isNull, lt, or, sql } from 'drizzle-orm';
 
-import { SHIPX_STATUS_CREATING, shipxEnvironmentSchema, shipxSenderSchema, shipxShipmentSchema } from '#core/domain/index.js';
+import { SHIPX_STATUS_CREATING, shipxEnvironmentSchema, shipxSenderSchema, shipxShipmentEventTypeSchema, shipxShipmentSchema, DEFAULT_SHIPX_COURIER_SENDING_METHOD, DEFAULT_SHIPX_LOCKER_SENDING_METHOD, shipxLockerSendingMethodSchema, shipxCourierSendingMethodSchema } from '#core/domain/index.js';
 import type {
   ShipxOwnedUpdate,
   ShipxSettingsRepository,
@@ -50,12 +50,12 @@ const patchValues = (patch: ShipxShipmentPatch) => ({
   updatedAt: patch.updatedAt,
 });
 
-type EventInput = Pick<typeof orderShipmentEvents.$inferInsert, 'type' | 'providerShipmentId' | 'actorUserId' | 'operationToken' | 'details' | 'createdAt'>;
+type EventInput = Pick<ShipxShipmentEvent, 'type'> & Pick<typeof orderShipmentEvents.$inferInsert, 'providerShipmentId' | 'actorUserId' | 'operationToken' | 'details' | 'createdAt'>;
 
 const toEvent = (row: EventRow): ShipxShipmentEvent => ({
   orderId: row.orderId,
   shipxShipmentId: row.providerShipmentId,
-  type: row.type,
+  type: shipxShipmentEventTypeSchema.parse(row.type),
   actorUserId: row.actorUserId,
   operationToken: row.operationToken,
   details: row.details,
@@ -105,8 +105,10 @@ const boughtTransition = (before: ShipmentRow, after: ShipmentRow) =>
     : [];
 
 export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository => {
-  const byOrder = (tenantId: string, orderId: string) =>
+  const orderKey = (tenantId: string, orderId: string) =>
     and(eq(orderShipments.tenantId, tenantId), eq(orderShipments.orderId, orderId));
+  const byOrder = (tenantId: string, orderId: string) =>
+    and(orderKey(tenantId, orderId), eq(orderShipments.provider, 'inpost_shipx'));
   const owned = (tenantId: string, orderId: string, token: string) =>
     and(byOrder(tenantId, orderId), eq(orderShipments.operationToken, token));
   const operationFree = (leaseExpiredBefore: string) =>
@@ -148,8 +150,12 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
         await claimed(inserted, 'attempt_claimed', { environment: input.environment });
         return { kind: 'acquired', shipment: toShipment(inserted) };
       }
-      const [current] = await tx.select().from(orderShipments).where(byOrder(tenantId, input.orderId)).for('update');
+      const [current] = await tx.select().from(orderShipments).where(orderKey(tenantId, input.orderId)).for('update');
       if (current === undefined) throw new Error('Order shipment row vanished while acquiring it');
+      if (current.provider !== 'inpost_shipx') return { kind: 'other_provider' };
+      if (input.requireNewShipment === true && (current.providerShipmentId !== null || current.createAttemptedAt !== null)) {
+        return { kind: 'shipment_already_attempted', shipment: toShipment(current) };
+      }
       const [taken] = await tx.update(orderShipments)
         .set({ operationToken: input.token, operationStartedAt: input.now })
         .where(and(byOrder(tenantId, input.orderId), operationFree(input.leaseExpiredBefore)))
@@ -234,7 +240,7 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
     }),
     listEvents: async (tenantId, orderId) => {
       const rows = await db.select().from(orderShipmentEvents)
-        .where(and(eq(orderShipmentEvents.tenantId, tenantId), eq(orderShipmentEvents.orderId, orderId)))
+        .where(and(eq(orderShipmentEvents.tenantId, tenantId), eq(orderShipmentEvents.orderId, orderId), eq(orderShipmentEvents.provider, 'inpost_shipx')))
         .orderBy(asc(orderShipmentEvents.createdAt), asc(orderShipmentEvents.sequence));
       return rows.map(toEvent);
     },
@@ -242,14 +248,26 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
 };
 
 export const createShipxSettingsRepository = (db: Db): ShipxSettingsRepository => ({
-  findSender: async (tenantId) => {
-    const [row] = await db.select({ sender: tenants.shipxSender }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
-    if (row?.sender == null) return null;
-    const sender = shipxSenderSchema.safeParse(row.sender);
-    return sender.success ? sender.data : null;
+  findSettings: async (tenantId) => {
+    const [row] = await db.select({
+      sender: tenants.shipxSender,
+      lockerSendingMethod: tenants.shipxLockerSendingMethod,
+      courierSendingMethod: tenants.shipxCourierSendingMethod,
+    })
+      .from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+    const sender = shipxSenderSchema.safeParse(row?.sender);
+    return {
+      sender: sender.success ? sender.data : null,
+      lockerSendingMethod: row === undefined ? DEFAULT_SHIPX_LOCKER_SENDING_METHOD : shipxLockerSendingMethodSchema.parse(row.lockerSendingMethod),
+      courierSendingMethod: row === undefined ? DEFAULT_SHIPX_COURIER_SENDING_METHOD : shipxCourierSendingMethodSchema.parse(row.courierSendingMethod),
+    };
   },
-  saveSender: async (tenantId, sender) => {
-    await db.update(tenants).set({ shipxSender: sender }).where(eq(tenants.id, tenantId));
+  saveSettings: async (tenantId, patch) => {
+    await db.update(tenants).set({
+      shipxSender: patch.sender,
+      shipxLockerSendingMethod: patch.lockerSendingMethod,
+      shipxCourierSendingMethod: patch.courierSendingMethod,
+    }).where(eq(tenants.id, tenantId));
   },
   legacyEnvironment: async (tenantId) => {
     const [row] = await db.select({ environment: tenants.shipxEnvironment }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);

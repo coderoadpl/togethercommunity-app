@@ -19,7 +19,8 @@ import {
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { priceMajorSchema, SHIPPING_RATES_MAX, shippingRatesSchema, type ShippingRate } from '#core/domain/index.js';
+import type { FurgonetkaService } from '#core/domain/furgonetka.js';
+import { furgonetkaPointTypeSchema, priceMajorSchema, SHIPPING_RATES_MAX, shippingRatesSchema, type ShippingRate } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { ResponsiveTable, SectionCard, StatusView } from '../../../components/layout/index.js';
@@ -30,9 +31,11 @@ type RateDraft = {
   id: string;
   label: string;
   price: string;
+  freeFrom: string;
   vatRatePercent: '5' | '8' | '23';
   carrier: ShippingRate['carrier'];
   pickupPoint: ShippingRate['pickupPoint'];
+  furgonetka?: ShippingRate['furgonetka'];
   estimateMin: string;
   estimateMax: string;
   active: boolean;
@@ -44,34 +47,86 @@ const toDraft = (rate: ShippingRate): RateDraft => ({
   id: rate.id,
   label: rate.label,
   price: (rate.amountCents / 100).toFixed(2),
+  freeFrom: rate.freeFromCents === undefined ? '' : (rate.freeFromCents / 100).toFixed(2),
   vatRatePercent: rate.vatRatePercent === 5 ? '5' : rate.vatRatePercent === 8 ? '8' : '23',
   carrier: rate.carrier,
   pickupPoint: rate.pickupPoint,
+  furgonetka: rate.furgonetka,
   estimateMin: rate.deliveryEstimateDays === undefined ? '' : String(rate.deliveryEstimateDays.min),
   estimateMax: rate.deliveryEstimateDays === undefined ? '' : String(rate.deliveryEstimateDays.max),
   active: rate.active,
 });
 
 const emptyRate = (index: number): RateDraft => ({
-  id: `rate-${index + 1}`, label: '', price: '0.00', vatRatePercent: '23', carrier: 'inpost', pickupPoint: 'inpost_locker',
+  id: `rate-${index + 1}`, label: '', price: '0.00', freeFrom: '', vatRatePercent: '23', carrier: 'inpost', pickupPoint: 'inpost_locker',
   estimateMin: '', estimateMax: '', active: true,
 });
 
 const parseRates = (rates: RateDraft[]) => shippingRatesSchema.safeParse(rates.map((rate) => {
   const price = priceMajorSchema.safeParse(rate.price);
+  const freeFrom = priceMajorSchema.safeParse(rate.freeFrom);
   return {
     id: rate.id.trim(),
     label: rate.label,
     amountCents: price.success ? price.data : -1,
+    ...(rate.freeFrom.trim() === '' ? {} : { freeFromCents: freeFrom.success ? freeFrom.data : -1 }),
     vatRatePercent: Number(rate.vatRatePercent),
     carrier: rate.carrier,
     pickupPoint: rate.pickupPoint,
     active: rate.active,
+    ...(rate.carrier === 'furgonetka' ? { furgonetka: rate.furgonetka } : {}),
     ...(rate.estimateMin === '' && rate.estimateMax === '' ? {} : {
       deliveryEstimateDays: { min: Number(rate.estimateMin), max: Number(rate.estimateMax) },
     }),
   };
 }));
+
+const serviceSlots = ['production', 'sandbox'] as const;
+const otherSlot = (slot: typeof serviceSlots[number]) => slot === 'production' ? 'sandbox' : 'production';
+const serviceKey = (service: { serviceId: number; companyId: number }) => `${service.companyId}:${service.serviceId}`;
+
+const FurgonetkaRateFields = ({ rate, disabled, setRate }: { rate: RateDraft; disabled: boolean; setRate(patch: Partial<RateDraft>): void }) => {
+  const t = useTranslations().furgonetka;
+  const production = useQuery({ ...actions.furgonetka.services('production'), retry: false });
+  const sandbox = useQuery({ ...actions.furgonetka.services('sandbox'), retry: false });
+  const config = rate.furgonetka;
+  const services = config?.services ?? {};
+  const changeService = (slot: 'production' | 'sandbox', service: FurgonetkaService | undefined) => {
+    const otherService = services[otherSlot(slot)];
+    const carrier = service ?? config;
+    if (carrier === undefined || (service === undefined && otherService === undefined)) {
+      setRate({ furgonetka: undefined, active: false });
+      return;
+    }
+    setRate({ furgonetka: {
+      carrierCode: carrier.carrierCode, carrierLabel: carrier.carrierLabel,
+      services: { ...services, [slot]: service === undefined ? undefined : { serviceId: service.serviceId, companyId: service.companyId } },
+      ...(rate.pickupPoint === 'furgonetka_point' ? { pointType: config?.pointType ?? 'any' } : {}),
+    } });
+  };
+  return <Stack useFlexGap spacing="0.5rem" sx={{ mt: '0.5rem', minWidth: '11rem' }}>
+    {serviceSlots.map((slot) => {
+      const query = slot === 'production' ? production : sandbox;
+      const chosen = services[slot];
+      const key = chosen === undefined ? '' : serviceKey(chosen);
+      const otherService = services[otherSlot(slot)];
+      const options = (query.data ?? []).filter((service) => otherService === undefined || service.carrierCode === config?.carrierCode);
+      return <TextField key={slot} select size="small" label={t[slot]} value={key} disabled={disabled}
+        helperText={query.isError ? t.serviceUnavailable : undefined}
+        onChange={(event) => changeService(slot, options.find((candidate) => serviceKey(candidate) === event.target.value))}>
+        <MenuItem value="">{t.noService}</MenuItem>
+        {key !== '' && !options.some((candidate) => serviceKey(candidate) === key) ? <MenuItem disabled value={key}>{config?.carrierLabel}</MenuItem> : null}
+        {options.map((service) => <MenuItem key={serviceKey(service)} value={serviceKey(service)}>
+          {service.carrierLabel} — {t.contract[service.owner]} (#{service.serviceId})
+        </MenuItem>)}
+      </TextField>;
+    })}
+    {config !== undefined && rate.pickupPoint === 'furgonetka_point' ? <TextField select size="small" label={t.pointType} value={config.pointType ?? 'any'} disabled={disabled}
+      onChange={(event) => setRate({ furgonetka: { ...config, pointType: furgonetkaPointTypeSchema.parse(event.target.value) } })}>
+      {furgonetkaPointTypeSchema.options.map((type) => <MenuItem key={type} value={type}>{t.pointTypes[type]}</MenuItem>)}
+    </TextField> : null}
+  </Stack>;
+};
 
 export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
@@ -123,6 +178,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                 <TableCell>{t.shipping.rateId}</TableCell>
                 <TableCell>{t.shipping.rateLabel}</TableCell>
                 <TableCell>{t.shipping.ratePrice}</TableCell>
+                <TableCell>{t.shipping.rateFreeFrom}</TableCell>
                 <TableCell>{t.shipping.rateVat}</TableCell>
                 <TableCell>{t.shipping.rateCarrier}</TableCell>
                 <TableCell>{t.shipping.ratePickupPoint}</TableCell>
@@ -148,6 +204,10 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                       onChange={(event) => setRate(index, { price: event.target.value })} />
                   </TableCell>
                   <TableCell>
+                    <TextField size="small" value={rate.freeFrom} disabled={disabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateFreeFrom} ${index + 1}`, 'aria-describedby': 'shipping-free-from-hint', inputMode: 'decimal' } }}
+                      onChange={(event) => setRate(index, { freeFrom: event.target.value })} />
+                  </TableCell>
+                  <TableCell>
                     <TextField select size="small" value={rate.vatRatePercent} disabled={disabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateVat} ${index + 1}` } }}
                       onChange={(event) => setRate(index, { vatRatePercent: event.target.value === '5' ? '5' : event.target.value === '8' ? '8' : '23' })}>
                       {['5', '8', '23'].map((rateValue) => <MenuItem key={rateValue} value={rateValue}>{rateValue}%</MenuItem>)}
@@ -155,16 +215,26 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                   </TableCell>
                   <TableCell>
                     <TextField select size="small" value={rate.carrier} disabled={disabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateCarrier} ${index + 1}` } }}
-                      onChange={(event) => setRate(index, { carrier: event.target.value === 'other' ? 'other' : 'inpost' })}>
+                      onChange={(event) => {
+                        if (event.target.value === 'furgonetka') setRate(index, { carrier: 'furgonetka', pickupPoint: 'none', active: false });
+                        else setRate(index, { carrier: event.target.value === 'other' ? 'other' : 'inpost', pickupPoint: rate.pickupPoint === 'furgonetka_point' ? 'none' : rate.pickupPoint, furgonetka: undefined });
+                      }}>
                       <MenuItem value="inpost">{t.shipping.carriers.inpost}</MenuItem>
                       <MenuItem value="other">{t.shipping.carriers.other}</MenuItem>
+                      <MenuItem value="furgonetka">{t.furgonetka.name}</MenuItem>
                     </TextField>
+                    {rate.carrier === 'furgonetka' ? <FurgonetkaRateFields rate={rate} disabled={disabled} setRate={(patch) => setRate(index, patch)} /> : null}
                   </TableCell>
                   <TableCell>
                     <TextField select size="small" value={rate.pickupPoint} disabled={disabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.ratePickupPoint} ${index + 1}` } }}
-                      onChange={(event) => setRate(index, { pickupPoint: event.target.value === 'inpost_locker' ? 'inpost_locker' : 'none' })}>
+                      onChange={(event) => {
+                        const pickupPoint = event.target.value === 'furgonetka_point' ? 'furgonetka_point' : event.target.value === 'inpost_locker' ? 'inpost_locker' : 'none';
+                        const furgonetka = rate.furgonetka === undefined ? undefined : { ...rate.furgonetka, pointType: pickupPoint === 'furgonetka_point' ? rate.furgonetka.pointType ?? 'any' : undefined };
+                        setRate(index, { pickupPoint, furgonetka });
+                      }}>
                       <MenuItem value="none">{t.shipping.pickupPoints.none}</MenuItem>
-                      <MenuItem value="inpost_locker">{t.shipping.pickupPoints.inpost_locker}</MenuItem>
+                      {rate.carrier === 'furgonetka' ? <MenuItem value="furgonetka_point">{t.furgonetka.deliveryPoint}</MenuItem>
+                        : <MenuItem value="inpost_locker">{t.shipping.pickupPoints.inpost_locker}</MenuItem>}
                     </TextField>
                   </TableCell>
                   <TableCell>
@@ -194,6 +264,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
           </Table>
         </ResponsiveTable>
       )}
+      {value.rates.length === 0 ? null : <FormHelperText id="shipping-free-from-hint">{t.shipping.rateFreeFromHint}</FormHelperText>}
       {canEdit ? (
         <Stack direction="row" useFlexGap spacing="0.75rem" sx={{ alignItems: 'center' }}>
           <Button variant="outlined" disabled={disabled || value.rates.length >= SHIPPING_RATES_MAX}

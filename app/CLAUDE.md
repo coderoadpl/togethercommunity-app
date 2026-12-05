@@ -194,6 +194,10 @@ script. The owner accepts this platform-wide exposure on the strength of
 InPost being the only foreign code on those documents, the load conditions
 and the full-navigation exit.
 
+Furgonetka checkout uses typed pickup-point codes. The provider switch does
+not enable the buyer map or change the checkout document policy above. See
+[the separate map proposal and bundle evidence](docs/shop.md#furgonetka-points-map).
+
 Direct sales-link checkout (owner decision 2026-10-11): `/offer/` is forwarded
 so public sales links can render the server checkout handoff and crawler metadata.
 The explicit `checkout=together` fallback and `status=success|cancelled` return
@@ -203,20 +207,67 @@ Shop management keys (owner decision 2026-11-14, approved for PR #410 and #411):
 configure and operate a workspace's shop with tokens and without manual steps,
 including delivery, carrier and payment configuration. Workspace-bound,
 expiring, revocable keys with explicit scopes may therefore call the shop
-management routes under `/api/m2m/shop`; a key with `shop:integrations:write`
+management routes under `/api/m2m/shop`; a direct-mode key with `shop:integrations:write`
 may configure the payment account of its workspace, including the live slot,
-its carrier credentials and sender, its invoicing credentials and its object
-storage connection, and nothing else: a key never writes webhook signing
+its carrier credentials, sender and the two ShipX sending methods, its
+invoicing credentials and its object storage connection, and nothing else: a key never writes webhook signing
 secrets or webhook endpoint ids directly (the payment configuration creates
 them), the Meta Conversions API token, video-hosting, marketing or telemetry
 credentials, or any secret not on the allow-list in
 `core/domain/shop-management-key.ts`.
+On a propose-mode key `shop:integrations:write` grants only the InPost sender
+proposal and its narrow read.
 A key with `shop:fulfilment:write` can create carrier shipments (InPost ShipX)
 for its workspace's orders, which the carrier charges for.
 Keys are created and revoked only by a verified owner in their own session,
 never by another key. Risk accepted by the owner: whoever holds such a key can
-change that workspace's shop and, with the integration scope, its payment
-configuration, until the key expires or is revoked.
+change that workspace's shop and, with the integration scope on a direct-mode
+key, its payment configuration, until the key expires or is revoked.
+
+Purchase smoke key (owner decision 2026-11-29, approved for PR #500 and #493): a
+program may buy and refund in payment test mode on production to prove that
+payments work. A shop management key with the purpose `purchase-smoke` therefore
+exists for the synthetic `tenant-acme` workspace only. It carries no scope,
+holds only the closed `purchase-smoke:run` capability, which no session, role or
+other key holds, and is admitted on exactly two routes: starting one of four
+fixed test-mode checkouts for the seeded synthetic member, and reading the
+result of a checkout the same key started. The caller chooses no buyer, product,
+amount, mode, workspace or URL. It is issued, revoked and expires like any shop
+management key (a verified owner in their own session, 30 days at most), and the
+fixture reseed keeps it without minting, extending or restoring it. The
+workspace's payment slot uses a provider sandbox that serves only this fixture;
+the runner holds a separate restricted key of that sandbox, which the owner must
+restrict to reading checkouts, events and webhook endpoints and to creating and
+reading refunds. Risk accepted by the owner: whoever holds the key can start up
+to 40 test-mode checkouts per day in the fixture workspace and read their
+results, and whoever holds the runner's provider key can refund test payments in
+that sandbox, until the keys expire or are revoked; neither reaches live money.
+
+Application keys (owner decision 2026-11-29, approved for the application
+billing pull requests): another application of the workspace owner may, with an
+application key bound to one workspace, (1) ask whether a person currently has
+access to that workspace's products, (2) start a checkout of that workspace's
+catalogue products for one of its own users, named by an identifier the
+application chooses (the subject), and (3) read the payment state and the order
+changes of the checkouts started for its subjects. Keyed access is limited to
+/api/m2m/entitlements and /api/m2m/billing. Keys are created, listed and
+revoked only by a verified owner with a direct workspace grant in their own
+session, never by another key; they expire within 90 days, are rate-limited and
+hold explicit scopes. The SHOP_MANAGEMENT_KEYS switch covers them, and the shop
+management key purge, which any verified owner of the workspace may run,
+including an organization-derived one, deletes them too. A key never refunds,
+never changes the catalogue, prices, settings or secrets, and never reads
+another workspace. A person named by e-mail address matches only when the
+account is verified and its member in the workspace has signed in; a subject
+matches only payments started for that subject by a key of the same workspace.
+Risk accepted by the owner: whoever holds such a key learns, within its
+products, whether a person of their choice is a customer with access, and with
+the optional entitlements:members:read scope also that a person who matches is
+a member of the workspace, with the member's id, even when that person has no
+access; can start checkouts in the workspace's name at the rate limit; and
+reads the payment state of any subject it names, until the key expires or is
+revoked; the application, not Together, vouches that a subject is the user who
+pays.
 
 `pnpm run tenant-neutral-lint` (part of `pnpm run check`) fails on the denied
 patterns across every tracked file. An exception needs a line in

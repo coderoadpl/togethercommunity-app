@@ -10,7 +10,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
-import type { EntitlementSubjectReader } from '../ports.js';
+import type { EntitlementSubjectReads } from '../ports.js';
 import { checkEntitlements, type EntitlementCheckDeps } from './entitlement-check.js';
 
 const NOW = '2026-11-20T12:00:00.000Z';
@@ -106,7 +106,7 @@ const isActive = (row: ProductGrant, now: string): boolean =>
 
 const harness = (world: Partial<World> = {}) => {
   const state: World = { accounts: [], members: [], grants: [], subscriptions: [], ...world };
-  const reader: EntitlementSubjectReader = {
+  const reader: EntitlementSubjectReads = {
     findAccountByEmail: vi.fn(async (email: string) => {
       const found = state.accounts.find((account) => account.email === email);
       return found === undefined ? null : { userId: found.userId, emailVerified: found.emailVerified };
@@ -119,20 +119,20 @@ const harness = (world: Partial<World> = {}) => {
       state.members.find((row) => row.tenantId === tenantId && row.userId === userId) ?? null),
     findMemberById: vi.fn(async (tenantId: string, memberId: string) =>
       state.members.find((row) => row.tenantId === tenantId && row.id === memberId) ?? null),
-    hasSignedIn: vi.fn(async (tenantId: string, memberId: string) =>
-      (state.signedIn ?? state.members.map((row) => row.id)).includes(memberId) && state.members.some((row) => row.tenantId === tenantId && row.id === memberId)),
+    hasSignedIn: vi.fn(async (tenantId: string, memberId: string, userId: string) =>
+      (state.signedIn ?? state.members.map((row) => row.id)).includes(memberId) && state.members.some((row) => row.tenantId === tenantId && row.id === memberId && row.userId === userId)),
     listActiveGrants: vi.fn(async (tenantId: string, memberId: string, now: string) =>
       state.grants.filter((row) => row.tenantId === tenantId && row.memberId === memberId && isActive(row, now))),
     listSubscriptions: vi.fn(async (tenantId: string, memberId: string) =>
       state.subscriptions.filter((row) => row.tenantId === tenantId && row.memberId === memberId)),
   };
-  const deps: EntitlementCheckDeps = { entitlementSubjects: reader, clock: { nowIso: () => NOW } };
+  const deps: EntitlementCheckDeps = { entitlementSubjects: { readInSnapshot: (read) => read(reader) }, clock: { nowIso: () => NOW } };
   return { deps, reader };
 };
 
-const READER_METHODS = ['findAccountByEmail', 'findAccountById', 'findMemberByUser', 'findMemberById', 'hasSignedIn', 'listActiveGrants', 'listSubscriptions'] as const satisfies readonly (keyof EntitlementSubjectReader)[];
+const READER_METHODS = ['findAccountByEmail', 'findAccountById', 'findMemberByUser', 'findMemberById', 'hasSignedIn', 'listActiveGrants', 'listSubscriptions'] as const satisfies readonly (keyof EntitlementSubjectReads)[];
 
-const lookupSequence = (reader: EntitlementSubjectReader): string[] =>
+const lookupSequence = (reader: EntitlementSubjectReads): string[] =>
   READER_METHODS
     .flatMap((method) => vi.mocked(reader[method]).mock.invocationCallOrder.map((order) => ({ order, method })))
     .toSorted((left, right) => left.order - right.order)
@@ -231,6 +231,7 @@ describe('checkEntitlements', () => {
     expect((await checkOne(unknown, { email: 'nobody@example.test' })).products).toEqual([NO_ACCESS]);
     expect(lookupSequence(known.reader)).toEqual(['findAccountByEmail', 'findMemberByUser', 'hasSignedIn', 'listActiveGrants', 'listSubscriptions']);
     expect(lookupSequence(unknown.reader)).toEqual(lookupSequence(known.reader));
+    expect(known.reader.hasSignedIn).toHaveBeenCalledWith(TENANT_ID, 'm-ada', ADA.userId);
   });
 
   it('runs the same lookups in the same order for a member id that matches nobody as for one that matches', async () => {

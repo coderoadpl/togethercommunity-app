@@ -10,8 +10,9 @@ const abortedPaths = Object.values(abortedMutations).map((path) =>
   new RegExp(`^${path.replace(/:[^/]+/g, '[^/]+')}$`),
 );
 export const abortVisualMutation = (method: string): boolean => Object.hasOwn(abortedMutations, method);
-export const visualRequestPolicy = (url: URL, resourceType: string): 'abort' | 'continue' | 'placeholder' => {
+export const visualRequestPolicy = (url: URL, resourceType: string, subframe = false): 'abort' | 'continue' | 'placeholder' | 'blank-frame' => {
   if (abortedPaths.some((path) => path.test(url.pathname))) return 'abort';
   if (url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname.endsWith('.localhost')) return 'continue';
+  if (resourceType === 'document') return subframe ? 'blank-frame' : 'abort';
   return resourceType === 'image' ? 'placeholder' : 'abort';
 };

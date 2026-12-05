@@ -3,7 +3,13 @@ import { Alert, AlertTitle, Box, Button, Chip, Stack, Tab, Tabs, Typography } fr
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
 
-import { CHANGE_PROPOSAL_WITHDRAWAL_NOTES, type ChangeProposalEventView, type ChangeProposalOwnerView } from '#core/domain/index.js';
+import {
+  CHANGE_PROPOSAL_WITHDRAWAL_NOTES,
+  changeProposalApplicable,
+  type ChangeProposalEventView,
+  type ChangeProposalGroupOwnerView,
+  type ChangeProposalOwnerView,
+} from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { PanelPage, StatusView } from '../../../components/layout/index.js';
@@ -14,16 +20,24 @@ import { EntryDate, FinePrint, WrapAnywhereText } from '../../../theme.js';
 import { usePanelContext } from '../panel-context.js';
 import {
   GroupProposalCard,
+  failureOf,
   GroupTitle,
+  mayBeStaleForMissingAsset,
+  missingAssetOf,
   outcomeExplanation,
   ProposalBody,
   ProposedBy,
   SingleProposalCard,
-  TargetLine,
+  staleBesideNotApplicable,
+  staleForMissingAsset,
+  staleForNotApplicable,
+  type MissingAsset,
   type SettledOutcome,
+  type StaleCause,
 } from './ProposalCards.js';
-import { groupReferences } from './proposal-display.js';
-import { Isolated, operationTitle } from './proposal-text.js';
+import { TargetLine } from './ProposalChanges.js';
+import { groupReferences, type GroupReferences } from './proposal-display.js';
+import { Isolated, proposalTitle } from './proposal-text.js';
 
 type ProposalTab = 'pending' | 'history';
 
@@ -70,7 +84,7 @@ const SettledNotice = ({ outcome, onDismiss }: { outcome: SettledOutcome; onDism
       data-testid={`proposal-outcome-${outcome.key}`}
     >
       <AlertTitle>{outcome.title}</AlertTitle>
-      {outcomeExplanation(t, outcome.status, outcome.reason)}
+      {outcomeExplanation(t, outcome.status, outcome.failure, outcome.missing)}
     </Alert>
   );
 };
@@ -156,6 +170,21 @@ const PendingTab = () => {
   );
 };
 
+const eventLabel = (t: Translations, event: ChangeProposalEventView, proposal: ChangeProposalOwnerView, besideNotApplicable: boolean): string => {
+  const missing = missingAssetOf(event);
+  if (missing === 'image') return t.eventStaleImageUnavailable;
+  if (missing === 'file') return t.eventStaleFileUnavailable;
+  if (event.kind !== 'stale' || !besideNotApplicable) return t.event[event.kind];
+  return staleForNotApplicable({ ...proposal, events: [event] }) ? t.eventStaleNotApplicable : t.eventStaleUndetermined;
+};
+
+const statusLabel = (t: Translations, proposal: Pick<ChangeProposalOwnerView, 'status'>, cause: StaleCause | null): string => {
+  if (cause === 'image') return t.statusStaleImageUnavailable;
+  if (cause === 'file') return t.statusStaleFileUnavailable;
+  if (cause === 'not_applicable') return t.statusStaleNotApplicable;
+  return cause === 'undetermined' ? t.statusStaleUndetermined : t.status[proposal.status];
+};
+
 const eventNote = (t: Translations, event: ChangeProposalEventView): string | null => {
   if (event.note === null) return null;
   if (event.kind === 'rejected') return t.decisionNote({ note: event.note });
@@ -164,11 +193,22 @@ const eventNote = (t: Translations, event: ChangeProposalEventView): string | nu
   return null;
 };
 
-const HistoryDetails = ({ proposal, siblings }: { proposal: ChangeProposalOwnerView; siblings: readonly ChangeProposalOwnerView[] }) => {
+const matchesHistoryRow = (group: ChangeProposalGroupOwnerView, proposal: ChangeProposalOwnerView): boolean =>
+  group.id === proposal.groupId && group.status !== 'open' && proposal.status !== 'pending'
+  && (group.status === 'applied') === (proposal.status === 'applied')
+  && group.items.some((item) => item.id === proposal.id && item.status === proposal.status);
+
+const HistoryDetails = ({ proposal, members, references, besideNotApplicable }: {
+  proposal: ChangeProposalOwnerView;
+  members: readonly ChangeProposalOwnerView[];
+  references: GroupReferences | undefined;
+  besideNotApplicable: boolean;
+}) => {
   const t = useTranslations();
   const { language } = useLanguage();
   const detail = useQuery(actions.changeProposal(proposal.id));
-  const references = proposal.groupId === null ? undefined : groupReferences(siblings.filter((entry) => entry.groupId === proposal.groupId));
+  const index = members.findIndex((entry) => entry.id === proposal.id);
+  const group = index === -1 ? undefined : { items: members, index };
   if (detail.isPending) return <StatusView state={{ kind: 'loading', label: t.changeProposals.detailsLoading }} />;
   if (detail.isError) {
     return (
@@ -179,7 +219,7 @@ const HistoryDetails = ({ proposal, siblings }: { proposal: ChangeProposalOwnerV
   }
   return (
     <Stack useFlexGap spacing="1rem">
-      <ProposalBody proposal={detail.data.proposal} {...(references === undefined ? {} : { references })} live={false} labelComponent="h3" />
+      <ProposalBody proposal={detail.data.proposal} {...(references === undefined ? {} : { references })} live={false} labelComponent="h3" group={group} />
       <Stack useFlexGap spacing="0.35rem">
         <Typography variant="h3" component="h3">{t.changeProposals.timelineHeading}</Typography>
         <Stack component="ol" useFlexGap spacing="0.25rem" sx={{ m: 0, pl: '1.1rem' }} data-testid="proposal-timeline">
@@ -188,7 +228,7 @@ const HistoryDetails = ({ proposal, siblings }: { proposal: ChangeProposalOwnerV
             return (
               <Typography key={event.sequence} component="li" variant="body2">
                 <EntryDate component="time" dateTime={event.at}>{formatDateTime(event.at, language)}</EntryDate>
-                {` · ${t.changeProposals.event[event.kind]}`}
+                {` · ${eventLabel(t.changeProposals, event, detail.data.proposal, besideNotApplicable)}`}
                 {note === null ? null : <>{' · '}<bdi>{note}</bdi></>}
               </Typography>
             );
@@ -206,21 +246,47 @@ const decidedLine = (t: Translations, proposal: ChangeProposalOwnerView, languag
   return proposal.decidedByIsFormerTeamMember ? t.decidedByFormerTeamMember({ date }) : t.decidedByUnknown({ date });
 };
 
+const historyStaleCause = (
+  assetStale: boolean,
+  besideNotApplicable: boolean,
+  missing: MissingAsset | null,
+  detail: Parameters<typeof staleForNotApplicable>[0] | undefined,
+): StaleCause | null => {
+  if (missing !== null) return missing;
+  if (besideNotApplicable) return detail !== undefined && staleForNotApplicable(detail) ? 'not_applicable' : 'undetermined';
+  return assetStale && detail === undefined ? 'unconfirmed' : null;
+};
+
 const HistoryRow = ({ proposal, siblings }: { proposal: ChangeProposalOwnerView; siblings: readonly ChangeProposalOwnerView[] }) => {
   const t = useTranslations().changeProposals;
   const { language } = useLanguage();
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
-  const explanation = outcomeExplanation(t, proposal.status, proposal.failureMessage);
+  const wholeGroup = useQuery({ ...actions.changeProposalGroup(proposal.groupId ?? ''), enabled: expanded && proposal.groupId !== null, staleTime: 0 });
+  const found = wholeGroup.data?.group;
+  const group = expanded && found !== undefined && matchesHistoryRow(found, proposal) ? found : null;
+  const members = group?.items.toSorted((left, right) => (left.groupPosition ?? 0) - (right.groupPosition ?? 0)) ?? [];
+  const references = group === null ? undefined : groupReferences(members, { applied: group.status === 'applied' });
+  const assetStale = mayBeStaleForMissingAsset(proposal);
+  const besideNotApplicable = staleBesideNotApplicable(proposal, siblings);
+  const detail = useQuery({ ...actions.changeProposal(proposal.id), enabled: assetStale || (besideNotApplicable && !changeProposalApplicable(proposal)) });
+  const missing = assetStale && detail.data !== undefined ? staleForMissingAsset(detail.data.proposal.events) : null;
+  const cause = historyStaleCause(assetStale, besideNotApplicable, missing, detail.data?.proposal);
+  const explanation = outcomeExplanation(t, proposal.status, failureOf(proposal), cause);
   const decided = decidedLine(t, proposal, language);
   const keyName = proposal.proposedBy.keyName;
   return (
     <PanelListRow
       data-testid={`proposal-history-${proposal.id}`}
-      title={operationTitle(t, proposal.operation)}
+      title={proposalTitle(t, proposal)}
       badges={(
         <>
-          <Chip size="small" variant="outlined" label={t.status[proposal.status]} data-testid="proposal-history-status" />
+          <Chip
+            size="small"
+            variant="outlined"
+            label={statusLabel(t, proposal, cause)}
+            data-testid="proposal-history-status"
+          />
           <Button
             size="small"
             variant="text"
@@ -236,7 +302,7 @@ const HistoryRow = ({ proposal, siblings }: { proposal: ChangeProposalOwnerView;
       )}
       meta={(
         <>
-          <TargetLine proposal={proposal} />
+          <TargetLine proposal={proposal} references={references} />
           {proposal.groupId === null ? null : (
             <WrapAnywhereText variant="body2" component="p">{t.partOfGroup({ position: proposal.groupPosition ?? 1 })}</WrapAnywhereText>
           )}
@@ -259,7 +325,7 @@ const HistoryRow = ({ proposal, siblings }: { proposal: ChangeProposalOwnerView;
     >
       {expanded ? (
         <Box id={detailsId}>
-          <HistoryDetails proposal={proposal} siblings={siblings} />
+          <HistoryDetails proposal={proposal} members={members} references={references} besideNotApplicable={besideNotApplicable} />
         </Box>
       ) : null}
     </PanelListRow>

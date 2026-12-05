@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   CAPABILITIES,
   capabilitiesForPrincipal,
+  SMOKE_TENANT_ID,
   shopManagementCapabilities,
   shopManagementScopeSchema,
   type Member,
@@ -91,7 +92,9 @@ const harness = (options: {
   account?: AccountIdentity | null;
   staffRole?: StaffRole | null;
   member?: Member | null;
+  tenant?: Tenant;
 } = {}) => {
+  const tenant = options.tenant ?? TENANT;
   const keys = options.keys ?? [shopKey()];
   const state = {
     account: options.account === undefined
@@ -105,8 +108,8 @@ const harness = (options: {
     return member !== null && member.tenantId === tenantId && member.userId === userId ? member : null;
   });
   const findStaffGrant = vi.fn(async (userId: string, lookup: { tenantId: string } | { tenantSlug: string }): Promise<Membership | null> =>
-    state.staffRole !== null && userId === OWNER_ID && 'tenantId' in lookup && lookup.tenantId === TENANT.id
-      ? { tenant: TENANT, staffRole: state.staffRole, source: 'direct' }
+    state.staffRole !== null && userId === OWNER_ID && 'tenantId' in lookup && lookup.tenantId === tenant.id
+      ? { tenant, staffRole: state.staffRole, source: 'direct' }
       : null);
   const rateLimits = createRateLimits();
   const deps: ShopMachineAuthDeps = {
@@ -303,16 +306,49 @@ describe('authenticateShopManagementKey', () => {
   });
 });
 
+describe('purchase-smoke shop management keys', () => {
+  const tenant = { ...TENANT, id: SMOKE_TENANT_ID };
+  const row = shopKey({
+    tenantId: tenant.id, purpose: 'purchase-smoke', scopes: [],
+    keyHash: shopManagementKeyHash(stubCrypto, SECRET, 'purchase-smoke'),
+  });
+
+  it('grants exactly the fixture capability, which the owner issuer does not hold', async () => {
+    const result = await authenticate(harness({ tenant, keys: [row] }), null, tenant);
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value.ctx.identity.staffRole).toBe('owner');
+    expect(result.value.ctx.capabilities).toEqual(['purchase-smoke:run']);
+    expect(capabilitiesForPrincipal('owner')).not.toContain('purchase-smoke:run');
+    expect(shopManagementKeyCapabilities({ purpose: 'purchase-smoke', scopes: ['shop:catalog:read'], mode: 'direct' })).toEqual([]);
+    expect(shopManagementKeyCapabilities({ purpose: 'purchase-smoke', scopes: [], mode: 'propose' })).toEqual([]);
+  });
+
+  it('never grants the fixture capability to an ordinary key in any mode', () => {
+    for (const mode of ['direct', 'propose'] as const) {
+      expect(shopManagementKeyCapabilities({ scopes: [...shopManagementScopeSchema.options], mode })).not.toContain('purchase-smoke:run');
+    }
+  });
+
+  it('rejects an otherwise valid key at and after its purpose expiry', async () => {
+    const h = harness({ tenant, keys: [row] });
+    expect(await authenticate(h, null, tenant)).toMatchObject({ ok: true });
+    h.state.now = row.expiresAt;
+    expect(await authenticate(h, null, tenant)).toEqual(invalidKey);
+    h.state.now = '1998-08-11T00:00:00.000Z';
+    expect(await authenticate(h, null, tenant)).toEqual(invalidKey);
+  });
+});
+
 describe('propose-mode shop management keys', () => {
   const writeScopes = shopManagementScopeSchema.options.filter((scope) => scope.endsWith(':write'));
   const liveWriteCapabilities = shopManagementCapabilities(writeScopes, 'direct');
   const grantedTo = (ctx: Ctx) => CAPABILITIES.filter((capability) => authorize(ctx, capability) === null);
 
   it.each([
-    ['catalogue writes only', ['shop:catalog:write'], 'shop:catalog:write', ['proposal:own:manage', 'proposal:submit:catalog']],
-    ['settings writes only', ['shop:settings:write'], 'shop:settings:write', ['proposal:own:manage', 'proposal:submit:settings']],
+    ['catalogue writes only', ['shop:catalog:write'], 'shop:catalog:write', ['proposal:asset:upload', 'proposal:own:manage', 'proposal:submit:catalog']],
+    ['settings writes only', ['shop:settings:write'], 'shop:settings:write', ['proposal:asset:upload', 'proposal:own:manage', 'proposal:submit:settings']],
     ['catalogue reads and writes', ['shop:catalog:read', 'shop:catalog:write'], 'shop:catalog:write',
-      ['product:price:read', 'product:read', 'proposal:own:manage', 'proposal:submit:catalog']],
+      ['product:price:read', 'product:read', 'proposal:asset:upload', 'proposal:own:manage', 'proposal:submit:catalog']],
     ['reads only', ['shop:orders:read'], 'shop:orders:read', ['order:export', 'order:read', 'proposal:own:manage']],
   ] as const)('builds a propose-mode context for a key with %s', async (_label, scopes, scope, expected) => {
     const h = harness({ keys: [shopKey({ mode: 'propose', scopes: [...scopes] })] });
@@ -341,7 +377,7 @@ describe('propose-mode shop management keys', () => {
     const h = harness({ keys: [shopKey({ mode: 'propose', scopes: ['shop:catalog:write'] })] });
     const result = await authenticate(h, 'shop:catalog:write');
     if (!result.ok) throw new Error(result.error.message);
-    const capabilities = shopManagementKeyCapabilities({ mode: 'propose', scopes: ['shop:fulfilment:write', 'shop:integrations:write'] });
+    const capabilities = shopManagementKeyCapabilities({ mode: 'propose', scopes: ['shop:fulfilment:write'] });
     expect(capabilities).toEqual(['proposal:own:manage']);
     const ctx: Ctx = { ...result.value.ctx, capabilities };
     expect(ctx.identity.staffRole).toBe('owner');

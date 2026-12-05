@@ -1,9 +1,9 @@
 import { z } from 'zod';
 
 import {
-  marketingContactListQuerySchema, marketingContactUpsertSchema, marketingContactFieldsSchema, marketingContactPublicSchema, marketingContactPageSchema,
+  marketingContactListQuerySchema, marketingContactUpsertSchema, marketingContactFieldsSchema, marketingContactPublicSchema, marketingContactPageSchema, marketingContactDetailSchema,
   marketingListSchema, marketingListCreateSchema, marketingListUpdateSchema, marketingListQuerySchema, marketingListPageSchema, marketingListCountsSchema, marketingListMembershipChangeSchema,
-  marketingImportUploadSchema, marketingImportRemapSchema, marketingImportCreateSchema, marketingImportAppendSchema, marketingImportCommitSchema, marketingContactImportSchema, marketingImportRowReceiptSchema, marketingImportValidationSchema, marketingImportPreviewResultSchema, marketingDirectoryEventSchema,
+  marketingImportUploadSchema, marketingImportRemapSchema, marketingImportCreateSchema, marketingImportAppendSchema, marketingImportCommitSchema, marketingContactImportSchema, marketingImportRowReceiptSchema, marketingImportValidationSchema, marketingImportPreviewResultSchema,
 } from '#core/domain/index.js';
 
 export { renderMarketingContactCsv, parseMarketingImportCsv, mapMarketingImportCsv, marketingImportMappingSchema, MARKETING_IMPORT_ATTESTATION_VERSION, MARKETING_IMPORT_ATTESTATION_TEXT, MARKETING_DIRECTORY_ATTESTATION_TEXT } from '#core/domain/index.js';
@@ -21,7 +21,7 @@ export const marketingDirectoryContracts = {
   previewMarketingContactImport: { input: marketingImportRemapSchema, output: marketingImportPreviewResultSchema },
   listMarketingContacts: { input: marketingContactListQuerySchema, output: marketingContactPageSchema },
   exportMarketingContacts: { input: marketingContactListQuerySchema, output: marketingContactPageSchema },
-  getMarketingContact: { input: marketingContactIdSchema, output: z.object({ contact: marketingContactPublicSchema, events: z.array(marketingDirectoryEventSchema) }) },
+  getMarketingContact: { input: marketingContactIdSchema, output: marketingContactDetailSchema },
   upsertMarketingContact: { input: marketingContactUpsertSchema, output: z.object({ contact: marketingContactPublicSchema, outcome: z.string() }) },
   updateMarketingContact: { input: marketingContactUpdateRequestSchema, output: z.object({ contact: marketingContactPublicSchema }) },
   archiveMarketingContact: { input: marketingContactIdSchema, output: z.object({ contact: marketingContactPublicSchema }) },

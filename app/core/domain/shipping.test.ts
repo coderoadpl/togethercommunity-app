@@ -3,9 +3,13 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { allocateOrderLineGross, allocatePaidOrderLineGross, orderLineSchema } from './commerce.js';
 import { newProductSchema, productSchema } from './product.js';
 import type { ProductCompliance } from './product-compliance.js';
+import { storableText } from './storable-text.js';
 import {
   applyPickupPointLookup,
   checkoutShippingInputSchema,
+  checkoutShippingSnapshotFieldsSchema, checkoutShippingSnapshotSchema,
+  effectiveShippingCents,
+  normalizeLockerPhone,
   deliveryMethodAllowed,
   hasActiveParcelLockerRate,
   inpostPointRejection,
@@ -20,7 +24,6 @@ import {
   SHIPPING_ALLOWED_COUNTRIES,
   shippingRateSchema,
   shippingRatesSchema,
-  storableText,
   type CheckoutShippingSelection,
   type InpostPoint,
   type ShippingRate,
@@ -44,6 +47,9 @@ describe('shipping rates', () => {
     ['a label longer than 100 characters', { label: 'a'.repeat(101) }],
     ['a negative amount', { amountCents: -1 }],
     ['a fractional amount', { amountCents: 1.5 }],
+    ['a zero free-delivery threshold', { freeFromCents: 0 }],
+    ['a negative free-delivery threshold', { freeFromCents: -1 }],
+    ['a fractional free-delivery threshold', { freeFromCents: 1.5 }],
     ['an unsupported VAT rate', { vatRatePercent: 7 }],
     ['an unknown carrier', { carrier: 'post' }],
     ['an unknown pickup point kind', { pickupPoint: 'kiosk' }],
@@ -51,6 +57,18 @@ describe('shipping rates', () => {
     ['a zero-day delivery estimate', { deliveryEstimateDays: { min: 0, max: 1 } }],
   ])('rejects %s', (_case, overrides) => {
     expect(shippingRateSchema.safeParse({ ...rate(), ...overrides }).success).toBe(false);
+  });
+
+  it.each([[9899, 1499], [9900, 0], [9901, 0]])('prices delivery at a product total of %i cents', (total, expected) => {
+    expect(effectiveShippingCents(rate({ freeFromCents: 9900 }), total)).toBe(expected);
+  });
+
+  it.each([[1, 0], [0, 1499]])('prices a qualifying rate with %i cents payable for products', (payable, expected) => {
+    expect(effectiveShippingCents(rate({ freeFromCents: 9900 }), 9900, payable)).toBe(expected);
+  });
+
+  it('keeps the fixed price without a free-delivery threshold', () => {
+    expect(effectiveShippingCents(rate(), 9900)).toBe(1499);
   });
 
   it('allows at most five rates with unique ids', () => {
@@ -61,10 +79,16 @@ describe('shipping rates', () => {
   });
 
   it('exposes only active rates without their VAT configuration', () => {
-    expect(publicShippingRates([rate({ deliveryEstimateDays: { min: 1, max: 2 } }), rate({ id: 'old', active: false })])).toEqual([
-      { id: 'locker', label: 'Parcel locker', amountCents: 1499, carrier: 'inpost', pickupPoint: 'inpost_locker', deliveryEstimateDays: { min: 1, max: 2 } },
+    expect(publicShippingRates([rate({ freeFromCents: 9900, deliveryEstimateDays: { min: 1, max: 2 } }), rate({ id: 'old', active: false })])).toEqual([
+      { id: 'locker', label: 'Parcel locker', amountCents: 1499, freeFromCents: 9900, carrier: 'inpost', pickupPoint: 'inpost_locker', deliveryEstimateDays: { min: 1, max: 2 } },
     ]);
     expect(publicShippingRates(undefined)).toEqual([]);
+  });
+
+  it('omits the free-delivery threshold key for a fixed-price public rate', () => {
+    expect(publicShippingRates([rate()])).toStrictEqual([
+      { id: 'locker', label: 'Parcel locker', amountCents: 1499, carrier: 'inpost', pickupPoint: 'inpost_locker' },
+    ]);
   });
 });
 
@@ -117,14 +141,81 @@ describe('checkout shipping resolution', () => {
   });
 
   it('returns no shipping for collected products and freezes the selected rate otherwise', () => {
-    expect(resolveCheckoutShipping([{ deliveryMethod: 'pickup' }], rates, undefined)).toEqual({ ok: true, value: null });
-    expect(resolveCheckoutShipping([{ deliveryMethod: 'pickup' }, { deliveryMethod: 'shipping' }], rates, { rateId: 'courier' })).toEqual({ ok: true, value: {
+    expect(resolveCheckoutShipping([{ deliveryMethod: 'pickup' }], rates, undefined, 4900)).toEqual({ ok: true, value: null });
+    expect(resolveCheckoutShipping([{ deliveryMethod: 'pickup' }, { deliveryMethod: 'shipping' }], rates, { rateId: 'courier' }, 4900)).toEqual({ ok: true, value: {
       rateId: 'courier', label: 'Courier', amountCents: 1499, vatRatePercent: 8, carrier: 'other', pickupPoint: null, allowedCountries: [...SHIPPING_ALLOWED_COUNTRIES],
     } });
   });
 
+  it.each([[9899, 1499], [9900, 0]])('freezes the effective courier price for a product total of %i cents', (total, expected) => {
+    const configured = rates.map((option) => ({ ...option, freeFromCents: 9900 }));
+    expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], configured, { rateId: 'courier' }, total))
+      .toMatchObject({ ok: true, value: { rateId: 'courier', amountCents: expected } });
+  });
+
+  it.each(['500000000', '+48500000000', '0048500000000', '48500000000', '+48 500 000 000', '500-000-000'])('accepts and canonicalizes the locker phone %s', (phone) => {
+    expect(normalizeLockerPhone(phone)).toBe('+48500000000');
+    const input = checkoutShippingInputSchema.parse({ rateId: 'locker', phone, pickupPoint: { provider: 'inpost', code: 'ABC01M' } });
+    const result = resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], rates, input, 4900);
+    expect(result).toMatchObject({ ok: true, value: { phone: '+48500000000' } });
+    if (!result.ok || result.value === null) throw new Error('Expected locker shipping');
+    expect(checkoutShippingSnapshotSchema.parse(result.value).phone).toBe('+48500000000');
+    expect(checkoutShippingSnapshotFieldsSchema.omit({ phone: true }).parse(result.value)).not.toHaveProperty('phone');
+  });
+
+  it.each([undefined, '', '+44 7700 900000', '50000000', '5000000000', '+44 7700900', 'abc500000000', '050000000', '+48 050000000', '0048 050000000'])('refuses the invalid locker phone %s', (phone) => {
+    expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], rates, { rateId: 'locker', phone, pickupPoint: { provider: 'inpost', code: 'ABC01M' } }, 4900))
+      .toMatchObject({ ok: false, error: { code: 'locker_phone_invalid' } });
+  });
+
+  it.each([undefined, '+44 7700 900000'])('rejects locker phone %s even when delivery is free', (phone) => {
+    expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], [rate({ freeFromCents: 9900 })], {
+      rateId: 'locker', phone, pickupPoint: { provider: 'inpost', code: 'ABC01M' },
+    }, 9900)).toMatchObject({ ok: false, error: { code: 'locker_phone_invalid' } });
+  });
+
+  it('stores a canonical Polish phone on a threshold-waived locker selection', () => {
+    const result = resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], [rate({ freeFromCents: 9900 })], {
+      rateId: 'locker', phone: '500-000-000', pickupPoint: { provider: 'inpost', code: 'ABC01M' },
+    }, 9900);
+    if (!result.ok || result.value === null) throw new Error('Expected locker shipping');
+    expect(checkoutShippingSnapshotSchema.parse(result.value)).toMatchObject({ phone: '+48500000000', amountCents: 0 });
+  });
+
+  it('ignores a foreign phone for courier delivery', () => {
+    const result = resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], rates, { rateId: 'courier', phone: '+44 7700 900000' }, 4900);
+    expect(result).toMatchObject({ ok: true, value: { rateId: 'courier' } });
+    if (!result.ok) throw new Error('Expected courier shipping');
+    expect(result.value).not.toHaveProperty('phone');
+  });
+
+  it('bounds phone input and requires canonical snapshot storage', () => {
+    expect(checkoutShippingInputSchema.parse({ rateId: 'locker', phone: ' 500000000 ' }).phone).toBe('500000000');
+    expect(checkoutShippingInputSchema.safeParse({ rateId: 'locker', phone: '5'.repeat(41) }).success).toBe(false);
+    expect(checkoutShippingSnapshotFieldsSchema.shape.phone.safeParse('500000000').success).toBe(false);
+    expect(checkoutShippingSnapshotFieldsSchema.shape.phone.safeParse(undefined).success).toBe(true);
+  });
+
+  it.each(['missing', 'inactive'])('rejects a %s shipping rate', (kind) => {
+    const available = kind === 'missing' ? [] : [rate({ active: false })];
+    expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], available, {
+      rateId: 'locker', phone: '+48500000000', pickupPoint: { provider: 'inpost', code: 'ABC01M' },
+    }, 4900)).toEqual({ ok: false, error: { code: 'validation', message: 'The selected delivery option is not available' } });
+  });
+
+  it('requires a pickup point for a locker rate', () => {
+    expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], rates, { rateId: 'locker', phone: '+48500000000' }, 4900))
+      .toEqual({ ok: false, error: { code: 'validation', message: 'Choose a parcel locker for the selected delivery option' } });
+  });
+
+  it('rejects a pickup point for a courier rate', () => {
+    expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], rates, {
+      rateId: 'courier', pickupPoint: { provider: 'inpost', code: 'ABC01M' },
+    }, 4900)).toEqual({ ok: false, error: { code: 'validation', message: 'The selected delivery option does not use a pickup point' } });
+  });
+
   it('reports a missing delivery selection with its own error code', () => {
-    expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], rates, undefined)).toMatchObject({ ok: false, error: { code: 'shipping_required' } });
+    expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], rates, undefined, 4900)).toMatchObject({ ok: false, error: { code: 'shipping_required' } });
   });
 
   const nul = String.fromCharCode(0);
@@ -143,12 +234,10 @@ describe('checkout shipping resolution', () => {
 
   it('drops an unstorable map name or address the buyer sends and keeps the locker code', () => {
     const parsed = checkoutShippingInputSchema.parse({
-      rateId: 'locker', pickupPoint: { provider: 'inpost', code: 'waw01m', name: `Kiosk${nul}`, address: `Main Street ${loneHigh}` },
+      rateId: 'locker', phone: '500000000', pickupPoint: { provider: 'inpost', code: 'waw01m', name: `Kiosk${nul}`, address: `Main Street ${loneHigh}` },
     });
-    expect(parsed.pickupPoint).toMatchObject({ provider: 'inpost', code: 'WAW01M' });
-    expect(parsed.pickupPoint?.name).toBeUndefined();
-    expect(parsed.pickupPoint?.address).toBeUndefined();
-    expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], rates, parsed)).toMatchObject({ ok: true, value: {
+    expect(parsed.pickupPoint).toEqual({ provider: 'inpost', code: 'WAW01M' });
+    expect(resolveCheckoutShipping([{ deliveryMethod: 'shipping' }], rates, parsed, 4900)).toMatchObject({ ok: true, value: {
       pickupPoint: { provider: 'inpost', code: 'WAW01M', name: null, address: null },
     } });
     expect(checkoutShippingInputSchema.parse({ rateId: 'locker', pickupPoint: { provider: 'inpost', code: 'WAW01M', name: 'Café' } }).pickupPoint)
@@ -159,6 +248,14 @@ describe('checkout shipping resolution', () => {
 describe('order shipping from collected details', () => {
   const snapshot = { rateId: 'courier', label: 'Courier', amountCents: 1999, vatRatePercent: 23 as const, carrier: 'other' as const, pickupPoint: null, allowedCountries: ['PL'] };
   const collected = { name: 'Jane Buyer', phone: null, address: { line1: 'Garden Street 5', line2: '', postalCode: '00-950', city: 'Warsaw', country: 'pl', state: null } };
+
+  it('prefers the validated snapshot phone and retains the collected courier phone otherwise', () => {
+    const details = { ...collected, phone: '+44 7700 900000' };
+    const inpostSnapshot = { ...snapshot, carrier: 'inpost' as const, phone: '+48500000000' };
+    expect(orderShippingFrom(inpostSnapshot, collected)).toMatchObject({ ok: true, value: { phone: '+48500000000' } });
+    expect(orderShippingFrom(inpostSnapshot, details)).toMatchObject({ ok: true, value: { phone: '+48500000000' } });
+    expect(orderShippingFrom(snapshot, details)).toMatchObject({ ok: true, value: { phone: '+44 7700 900000' } });
+  });
 
   it('combines the frozen rate with the collected address', () => {
     expect(orderShippingFrom(snapshot, collected)).toEqual({ ok: true, value: {

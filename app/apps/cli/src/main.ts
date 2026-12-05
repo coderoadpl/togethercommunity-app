@@ -1,19 +1,29 @@
-import { changeProposalListStatusSchema, deliveryMethodSchema, applicationKeyScopeSchema, fulfilmentStatusSchema, productPersonalizationSchema, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalEffect, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings } from '#core/domain/index.js';
+import { furgonetkaCliInput, furgonetkaCliOptions, furgonetkaCliSlot, furgonetkaConfigureOptions, furgonetkaServicesText, furgonetkaSettingsText, furgonetkaSlotText } from './furgonetka-settings.js';
+import { changeProposalAccessChange, changeProposalAccessUnavailable, changeProposalApplicable, changeProposalCourseSummary, changeProposalCreatedProductAccess, changeProposalGroupCourseNameDrift, changeProposalGroupStepAccess, changeProposalSetsCourseDescription, changeProposalSetsLessonFlag, courseDescriptionReview, lessonContentReview, lessonFlagsSentences, visibleUntrustedText, changeProposalListStatusSchema, isCouponProposalOperation, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, applicationKeyScopeSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
 import { registerSurveyCommands } from './survey-commands.js';
 import { registerOperatorCommands } from './operator-commands.js';
 import { subscriptionAdoptOptionsSchema, subscriptionListOptionsSchema } from './subscription-input.js';
 import { registerMarketingCommands } from './marketing-commands.js';
+import { saveProposedFile } from './proposal-file-download.js';
 import { readFile, writeFile } from 'node:fs/promises';
 
 import { Command, CommanderError } from 'commander';
 import { z, type ZodTypeAny } from 'zod';
 
 import { createCliAuthAdapter, type CliAuthAdapter } from '#adapters/auth/client-adapter.js';
-import { changeProposalGroupItemsDigest, createApiClient, type ApiClient } from '#core/client/index.js';
+import {
+  changeProposalGroupItemsDigest,
+  createApiClient,
+  redactCredentials,
+  REDACTED_OPERATOR_SECRET,
+  REDACTED_SECRET_FINGERPRINT_READ_SECRET,
+  type ApiClient,
+} from '#core/client/index.js';
 import {
   API_KEY_HEADER,
+  apiKeysApplicationListQuerySchema,
   EXIT_CODE_BY_ERROR_CODE,
   TENANT_HEADER,
   type TenantRedirectCreateBody,
@@ -74,17 +84,46 @@ import {
 import { registerReportCommands } from './report-commands.js';
 import { formatApplicationKeys, registerEntitlementCommands } from './entitlement-commands.js';
 import { registerShopKeyCommands } from './shop-key-commands.js';
-import { shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
+import { furgonetkaBuyOptions, furgonetkaLabelLine, furgonetkaQuoteFlags, furgonetkaQuoteLine, furgonetkaQuoteOptions, furgonetkaRefreshFlags, furgonetkaRefreshOptions, furgonetkaShipFlag, furgonetkaShipmentLine, writeFurgonetkaLabel } from './furgonetka-orders.js';
+import { shipxCreateLine } from './shipx-output.js';
+import { shipxSendingMethodOptions, shipxSendingMethodsPatch, shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
+import { registerBuyerNoteCommand, registerBuyerTimelineCommand } from './buyer-timeline-commands.js';
 import { registerOrderChangeCommands } from './order-change-commands.js';
 import { registerOrderRefundCommands } from './order-refund-commands.js';
 import { registerTeamCommands } from './team-commands.js';
 import { registerOrganizationCommands } from './organization-commands.js';
 import { formatProductStock, registerStockCommands } from './stock-commands.js';
-import { emit, orderStatusLabel } from './output.js';
+import { emit, orderStatusLabel, terminalSafeText } from './output.js';
 import { formatLessonPreviews, lessonPreviewOptionsSchema, planLessonPreviews } from './lesson-preview.js';
 import { formatSchedulerRun, formatSchedulerRuns } from './scheduler-runs-output.js';
 import { CLI_VERSION } from './version.js';
-import { changeProposalAppliedLine } from './change-proposal-output.js';
+import {
+  changeProposalAccessCourseTitle,
+  changeProposalAppliedLine,
+  changeProposalCourseReachLines,
+  changeProposalCourseReviewLines,
+  changeProposalCouponLines,
+  changeProposalCouponTargetText,
+  changeProposalCourseDescriptionLines,
+  changeProposalCourseRenameLines,
+  changeProposalCourseStructureLines,
+  changeProposalCreatedProductCourseLines,
+  changeProposalGroupCourseNames,
+  type ChangeProposalGroupCourseLabels,
+  changeProposalIdText,
+  changeProposalLessonContentLines,
+  changeProposalLessonFlagsLines,
+  changeProposalLiteralEffectLines,
+  changeProposalNoteText,
+  changeProposalRenameTargetText,
+  changeProposalSenderLines,
+  changeProposalStaleReason,
+  effectOutsideSenderReview,
+  type ChangeProposalReview,
+  type CourseReviewContext,
+  type CourseStructureContext,
+} from './change-proposal-output.js';
+import { imageUploadInput, productImagesFileOption } from './image-files.js';
 
 const wantsJson = process.argv.includes('--json');
 const wantsVersion = process.argv.includes('--version') || process.argv.includes('-V');
@@ -223,6 +262,7 @@ const productCreateOptionsSchema = z.object({
   compliance: z.string().optional(),
   personalizationFile: z.string().min(1).optional(),
   personalization: z.boolean().default(true),
+  imagesFile: z.string().min(1).optional(),
   variantGroup: variantGroupSchema.optional(),
   variantLabel: variantLabelSchema.optional(),
 });
@@ -240,6 +280,7 @@ const productUpdateOptionsSchema = z.object({
   compliance: z.string().optional(),
   personalizationFile: z.string().min(1).optional(),
   personalization: z.boolean().default(true),
+  imagesFile: z.string().min(1).optional(),
   variantGroup: variantGroupSchema.optional(),
   variantLabel: variantLabelSchema.optional(),
   clearVariant: z.boolean().default(false),
@@ -252,9 +293,10 @@ const ordersShipOptionsSchema = z.object({
 const ordersIssueOptionsSchema = z.object({
   count: z.string().regex(/^[1-9]\d*$/, 'Count must be a positive integer').transform((value) => Number.parseInt(value, 10)).optional(),
 });
-const ordersShipxCreateOptionsSchema = z.object({ parcelTemplate: parcelTemplateSchema.optional() });
+const ordersShipxCreateOptionsSchema = z.object({ parcelTemplate: parcelTemplateSchema.optional(), sendingMethod: shipxLockerSendingMethodSchema.optional(), markShipped: z.boolean().default(false) });
 const ordersShipxLabelOptionsSchema = z.object({ out: z.string().min(1) });
 const tenantShipxSetOptionsSchema = z.object({
+  ...shipxSendingMethodOptions,
   slot: shipxEnvironmentSchema.optional(),
   organizationId: z.string().min(1).optional(),
   tokenEnv: z.string().min(1).optional(),
@@ -266,6 +308,7 @@ const shipxOrderLines = (view: ShipxOrderView): string => [
   `available: ${String(view.available)}${view.reason === null ? '' : ` (${view.reason})`}`,
   `environment: ${view.environment}`,
   `service: ${view.service ?? '(none)'}`,
+  `sending method: ${view.sendingMethod ?? '(none)'}`,
   `parcel template: ${view.parcelTemplate}`,
   `shipment: ${view.shipment === null ? '(none)' : `${view.shipment.shipxShipmentId ?? '(not confirmed by ShipX)'} ${view.shipment.status} ${view.shipment.environment} ${view.shipment.trackingNumber ?? ''}`.trim()}`,
 ].join('\n');
@@ -315,7 +358,9 @@ const personalizationSelection = (
 };
 const shippingSelectionOptionsSchema = z.object({
   shippingRate: z.string().min(1).optional(),
+  shippingPhone: z.string().min(1).optional(),
   pickupPoint: z.string().min(1).optional(),
+  pickupPointProvider: z.enum(['inpost', 'furgonetka']).optional(),
 });
 const simulatePurchaseOptionsSchema = shippingSelectionOptionsSchema.merge(personalizationSelectionOptionsSchema).extend({
   salesLink: z.string().min(1).optional(),
@@ -333,6 +378,11 @@ const priceAddOptionsSchema = z.object({
   currency: currencySchema.optional(),
 });
 const ordersListOptionsSchema = z.object({
+  invoice: orderInvoiceFilterSchema.optional(),
+  billing: orderBillingFilterSchema.optional(),
+  invoiceRequested: orderInvoiceRequestedFilterSchema.optional(),
+  sortBy: orderSortFieldSchema.optional(),
+  sortDirection: orderSortDirectionSchema.optional(),
   mode: stripeModeSchema.optional(),
   sourceExact: z.boolean().optional(),
   source: z.string().min(1).max(200).optional(),
@@ -354,6 +404,11 @@ const ordersListOptionsSchema = z.object({
     .optional(),
 });
 const ordersExportOptionsSchema = z.object({
+  invoice: orderInvoiceFilterSchema.optional(),
+  billing: orderBillingFilterSchema.optional(),
+  invoiceRequested: orderInvoiceRequestedFilterSchema.optional(),
+  sortBy: orderSortFieldSchema.optional(),
+  sortDirection: orderSortDirectionSchema.optional(),
   sourceExact: z.boolean().optional(),
   source: z.string().min(1).max(200).optional(),
   format: z.enum(['csv', 'json']),
@@ -376,6 +431,9 @@ const ordersReconciliationOptionsSchema = z.object({
     .regex(/^[1-9]\d*$/, 'limit must be a positive integer')
     .transform((value) => Number.parseInt(value, 10))
     .optional(),
+});
+const rejectedPaymentsOptionsSchema = z.object({
+  limit: ordersReconciliationOptionsSchema.shape.limit,
 });
 const supportMessageOptionsSchema = z.object({
   subject: z.string().trim().min(1),
@@ -800,7 +858,17 @@ registerSalesLinkCommands(program, cliCtx);
 registerReportCommands(program, cliCtx);
 registerTeamCommands(program, cliCtx);
 registerOrganizationCommands(program, cliCtx);
-registerOperatorCommands(program, cliCtx);
+registerOperatorCommands(program, cliCtx, () => {
+  const globals = parsedInput(globalOptionsSchema.omit({ tenant: true }), rawGlobalOptions(), 'Invalid global CLI options');
+  if (!globals.ok) return globals;
+  const env = parsedInput(cliEnvSchema.omit({ TOGETHER_CLI_TENANT: true }), process.env, 'Invalid CLI environment');
+  if (!env.ok) return env;
+  const { apiUrl } = resolveCliConfig({
+    config: loadConfig(), cwd: process.cwd(), env: env.value,
+    ...(globals.value.apiUrl === undefined ? {} : { apiUrl: globals.value.apiUrl }),
+  });
+  return ok({ api: createApiClient({ baseUrl: apiUrl }), apiUrl, json: globals.value.json });
+});
 (await import('./shop-manifest/commands.js')).registerShopManifestCommands(program, cliCtx);
 registerShopKeyCommands(program, cliCtx);
 registerEntitlementCommands(program, cliCtx);
@@ -1024,7 +1092,9 @@ checkout
   .option('--email <email>')
   .option('--language <language>', 'checkout language (pl or en)')
   .option('--shipping-rate <id>', 'delivery option id for products that are shipped')
-  .option('--pickup-point <code>', 'parcel locker code for a locker delivery option')
+  .option('--pickup-point <code>', 'pickup point code for a point delivery option')
+  .option('--pickup-point-provider <provider>', 'inpost (default) or furgonetka')
+  .option('--shipping-phone <phone>', 'delivery phone; required for every InPost rate')
   .option('--accept-terms', 'accept the workspace terms on behalf of the buyer')
   .option('--client-reference <reference>', 'your own reference for this checkout (1-200 printable ASCII characters), stored on the order')
   .option('--personalization <productId:text>', 'the personalisation text the buyer asks for on a product; repeat for each product, not with --line', (value: string, previous: string[]) => [...previous, value], [])
@@ -1091,12 +1161,14 @@ const orderProductsLabel = (order: {
 const shippingSelection = (
   options: z.output<typeof shippingSelectionOptionsSchema>,
 ): Result<CheckoutShippingInput | null, AppError> => {
+  if (options.pickupPointProvider !== undefined && options.pickupPoint === undefined) return err(validation('Pass --pickup-point <code> with --pickup-point-provider'));
   if (options.shippingRate === undefined) {
-    return options.pickupPoint === undefined ? ok(null) : err(validation('Pass --shipping-rate <id> together with --pickup-point <code>'));
+    return options.pickupPoint === undefined && options.shippingPhone === undefined ? ok(null) : err(validation('Pass --shipping-rate <id> together with --pickup-point or --shipping-phone'));
   }
   return ok({
     rateId: options.shippingRate,
-    ...(options.pickupPoint === undefined ? {} : { pickupPoint: { provider: 'inpost' as const, code: options.pickupPoint } }),
+    ...(options.shippingPhone === undefined ? {} : { phone: options.shippingPhone }),
+    ...(options.pickupPoint === undefined ? {} : { pickupPoint: { provider: options.pickupPointProvider ?? 'inpost', code: options.pickupPoint } }),
   });
 };
 
@@ -1202,7 +1274,21 @@ tenant.command('settings').description('Show tenant settings').action(
   }),
 );
 
-tenant.command('shipx').description('Show the InPost ShipX settings (credentials masked)').action(
+tenant.command('furgonetka').description('Show the masked Furgonetka settings for both connections')
+  .action(withCtx(async (ctx) => emit(await ctx.api.furgonetkaSettings(), ctx.json, furgonetkaSettingsText)));
+
+tenant.command('furgonetka-services').description('List services available to the connection')
+  .requiredOption('--slot <slot>', 'sandbox or production')
+  .action(withInput(z.tuple([furgonetkaCliSlot]), async (ctx, [{ slot }]) =>
+    emit(await ctx.api.furgonetkaServices({ slot }), ctx.json, furgonetkaServicesText)));
+
+furgonetkaConfigureOptions(tenant.command('furgonetka-set').description('Set the Furgonetka app, sender defaults or a map key'))
+  .action(withInput(z.tuple([furgonetkaCliOptions]), async (ctx, [options]) => {
+    const input = await furgonetkaCliInput(options);
+    emit(input.ok ? await ctx.api.furgonetkaConfigure(input.value) : input, ctx.json, furgonetkaSlotText);
+  }));
+
+tenant.command('shipx').description('Show the InPost ShipX sender, shared sending methods and masked credentials').action(
   withCtx(async (ctx) => {
     emit(await ctx.api.shipxSettings(), ctx.json, shipxSettingsLines);
   }),
@@ -1210,7 +1296,9 @@ tenant.command('shipx').description('Show the InPost ShipX settings (credentials
 
 tenant
   .command('shipx-set')
-  .description('Update the InPost ShipX sender or the credentials of one connection (owner)')
+  .description('Update the InPost ShipX sender, sending methods shared by both connections or credentials of one connection (owner)')
+  .option('--locker-sending-method <parcel_locker|pop|dispatch_order>', 'how the sender hands over locker shipments')
+  .option('--courier-sending-method <pop|dispatch_order>', 'how the sender hands over courier shipments')
   .option('--slot <slot>', 'connection the credential options change: production (paid orders) or sandbox (test-mode orders)')
   .option('--organization-id <id>', 'ShipX organization id from Manager Paczek')
   .option('--token-env <name>', 'environment variable holding the ShipX API token from Manager Paczek; stored encrypted')
@@ -1237,6 +1325,7 @@ tenant
       emit(
         await ctx.api.shipxConfigure({
           ...(sender === undefined ? {} : { sender }),
+          ...shipxSendingMethodsPatch(options),
           ...slot.value,
         }),
         ctx.json,
@@ -1601,6 +1690,7 @@ product
   .option('--currency <currency>', '3-letter uppercase currency code')
   .option('--description <description>')
   .option('--cover-url <url>', 'absolute cover image URL')
+  .option('--images-file <path>', 'JSON file with the ordered gallery, e.g. [{"url":"/api/public/assets/product-image/<file>","alt":"Front view"}], or - for stdin; [] removes every gallery image')
   .option('--access-items <json>', 'inline JSON access items, e.g. [{"level":"course","courseId":"c1"},{"level":"modules","courseId":"c1","moduleIds":["m1"]}]')
   .option('--compliance <json>', 'product safety information (GPSR) as a JSON object; with manufacturerOutsideEu true it needs responsiblePersonName, responsiblePersonAddress and responsiblePersonEmail')
   .option('--personalization-file <path>', 'JSON file with the buyer personalisation the product offers at checkout')
@@ -1646,10 +1736,16 @@ product
         emit(personalization, ctx.json, () => '');
         return;
       }
+      const images = await productImagesFileOption(options.imagesFile);
+      if (!images.ok) {
+        emit(images, ctx.json, () => '');
+        return;
+      }
       emit(
         await ctx.api.createProduct({
           ...(compliance.value === undefined ? {} : { compliance: compliance.value }),
           ...personalization.value,
+          ...images.value,
           ...(options.variantGroup === undefined ? {} : { variantGroup: options.variantGroup }),
           ...(options.variantLabel === undefined ? {} : { variantLabel: options.variantLabel }),
           ...(options.visibility === undefined ? {} : { visibility: options.visibility }),
@@ -1711,7 +1807,7 @@ product
 
 product
   .command('update <id>')
-  .description('Update product title, description, cover, visibility, sales channel, delivery method, parcel size, safety information, personalisation or variant')
+  .description('Update product title, description, cover, gallery, visibility, sales channel, delivery method, parcel size, safety information, personalisation or variant')
   .option('--visibility <visibility>', 'listed or unlisted')
   .option('--sales-channel <channel>', 'any or sales_links_only (sold only as part of a sales link)')
   .option('--delivery-method <method>', 'pickup or shipping (physical products only)')
@@ -1722,6 +1818,7 @@ product
   .option('--description <description>')
   .option('--cover-url <url>', 'absolute cover image URL')
   .option('--clear-cover', 'remove the current cover image')
+  .option('--images-file <path>', 'JSON file with the ordered gallery, e.g. [{"url":"/api/public/assets/product-image/<file>","alt":"Front view"}], or - for stdin; [] removes every gallery image')
   .option('--compliance <json>', 'product safety information (GPSR) as a JSON object, or null to remove it; with manufacturerOutsideEu true it needs responsiblePersonName, responsiblePersonAddress and responsiblePersonEmail')
   .option('--personalization-file <path>', 'JSON file with the buyer personalisation the product offers at checkout')
   .option('--no-personalization', 'remove the buyer personalisation')
@@ -1748,10 +1845,16 @@ product
         emit(personalization, ctx.json, () => '');
         return;
       }
+      const images = await productImagesFileOption(options.imagesFile);
+      if (!images.ok) {
+        emit(images, ctx.json, () => '');
+        return;
+      }
       emit(
         await ctx.api.updateProduct({
           ...(compliance.value === undefined ? {} : { compliance: compliance.value }),
           ...personalization.value,
+          ...images.value,
           ...(options.clearVariant ? { variantGroup: null, variantLabel: null } : {}),
           ...(options.variantGroup === undefined ? {} : { variantGroup: options.variantGroup }),
           ...(options.variantLabel === undefined ? {} : { variantLabel: options.variantLabel }),
@@ -1771,6 +1874,16 @@ product
         ctx.json,
         (data) => `updated: ${data.product.title}${salesChannelLabel(data.product)} (${data.product.id.slice(0, 8)})`,
       );
+    }),
+  );
+
+product
+  .command('image-upload <file>')
+  .description('Upload a product gallery image and print its URL for --images-file; the image joins a gallery only through product create or update')
+  .action(
+    withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [file]) => {
+      const input = await imageUploadInput('product-image', file);
+      emit(input.ok ? await ctx.api.uploadProductImage(input.value) : input, ctx.json, (data) => data.url);
     }),
   );
 
@@ -1905,6 +2018,11 @@ priceCommand
 
 const ordersCommand = program.command('orders').alias('order').description('Sales ledger of the active tenant (staff only)');
 registerOrderChangeCommands(ordersCommand, cliCtx);
+registerBuyerTimelineCommand(ordersCommand, 'order', cliCtx);
+registerBuyerNoteCommand(ordersCommand, 'order', cliCtx);
+const contactCommand = program.command('contact').description('Buyer contacts (staff only)');
+registerBuyerTimelineCommand(contactCommand, 'contact', cliCtx);
+registerBuyerNoteCommand(contactCommand, 'contact', cliCtx);
 registerOrderRefundCommands(ordersCommand, cliCtx);
 
 ordersCommand.command('verify <reference>').description('Verify an order by QR token or order number').action(
@@ -1921,8 +2039,8 @@ ordersCommand.command('issue <orderId> <productId>').description('Record collect
   );
 ordersCommand
   .command('ship <orderId>')
-  .description('Mark a paid order to pack as shipped and e-mail the buyer the tracking number')
-  .requiredOption('--carrier <carrier>', 'inpost or other')
+  .description('Mark a paid, refunded or partially refunded order that is to pack as shipped and, except for a test-mode order, e-mail the buyer the tracking number')
+  .requiredOption('--carrier <carrier>', 'inpost, furgonetka or other')
   .requiredOption('--tracking <number>', 'parcel tracking number, 4-64 characters')
   .action(
     withInput(z.tuple([z.string().min(1), ordersShipOptionsSchema]), async (ctx, [orderId, options]) => {
@@ -1946,6 +2064,41 @@ ordersCommand
       );
     }),
   );
+ordersCommand.command('delivery <orderId>').description('Correct delivery details of an order waiting to be packed')
+  .option('--phone <phone>', 'delivery phone')
+  .option('--recipient-name <name>', 'recipient name')
+  .option('--locker <code>', 'parcel locker code')
+  .option('--line1 <line>', 'street and building number; requires --postal-code and --city')
+  .option('--line2 <line>', 'apartment or second address line; omitted means unchanged, empty clears it; requires --line1, --postal-code and --city')
+  .option('--postal-code <code>', 'postal code')
+  .option('--city <city>', 'city')
+  .action(withInput(z.tuple([z.string().min(1), z.object({
+    phone: z.string().optional(), recipientName: z.string().optional(), locker: z.string().optional(),
+    line1: z.string().optional(), line2: z.string().optional(), postalCode: z.string().optional(), city: z.string().optional(),
+  })]), async (ctx, [orderId, options]) => {
+    const addressChanged = options.line1 !== undefined || options.line2 !== undefined || options.postalCode !== undefined || options.city !== undefined;
+    if (addressChanged && (options.line1 === undefined || options.postalCode === undefined || options.city === undefined)) {
+      emit(err(validation('Pass --line1, --postal-code and --city together; --line2 is optional and otherwise unchanged')), ctx.json, () => '');
+      return;
+    }
+    const current = await ctx.api.getOrder(orderId);
+    if (!current.ok) { emit(current, ctx.json, () => ''); return; }
+    const shipping = current.value.order.shipping;
+    if (shipping == null) { emit(err(validation('Order has no delivery details')), ctx.json, () => ''); return; }
+    emit(await ctx.api.correctOrderDelivery({
+      orderId,
+      expected: {
+        ...(options.phone === undefined ? {} : { phone: shipping.phone }),
+        ...(options.recipientName === undefined ? {} : { recipientName: shipping.address.name }),
+        ...(options.locker === undefined ? {} : { pickupPoint: shipping.pickupPoint?.code ?? null }),
+        ...(addressChanged ? { address: { line1: shipping.address.line1, line2: shipping.address.line2, postalCode: shipping.address.postalCode, city: shipping.address.city } } : {}),
+      },
+      ...(options.phone === undefined ? {} : { phone: options.phone }),
+      ...(options.recipientName === undefined ? {} : { recipientName: options.recipientName }),
+      ...(options.locker === undefined ? {} : { pickupPoint: { ...(shipping.pickupPoint?.provider === 'furgonetka' ? { provider: 'furgonetka' as const } : {}), code: options.locker } }),
+      ...(addressChanged ? { address: { line1: options.line1 ?? '', line2: options.line2 ?? shipping.address.line2, postalCode: options.postalCode ?? '', city: options.city ?? '' } } : {}),
+    }), ctx.json, (data) => JSON.stringify(data, null, 2));
+  }));
 const ordersShipx = ordersCommand.command('shipx').description('InPost ShipX shipments and labels');
 ordersShipx.command('show <orderId>').description('Show whether the order can use InPost ShipX and its stored shipment').action(
   withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [orderId]) => {
@@ -1959,14 +2112,16 @@ ordersShipx.command('refresh <orderId>').description('Read the live ShipX status
 );
 ordersShipx
   .command('create <orderId>')
-  .description('Create and pay the InPost shipment, then mark the order as shipped')
+  .description('Create and pay the InPost label; keep the order to pack by default')
+  .option('--mark-shipped', 'also mark the order as shipped and, except for a test-mode order, email the buyer', false)
   .option('--parcel-template <size>', 'InPost parcel size for this shipment: small, medium or large (default: the largest product template)')
+  .option('--sending-method <parcel_locker|pop|dispatch_order>', 'sending method for a new shipment: parcel_locker, pop or dispatch_order for lockers; pop or dispatch_order for couriers')
   .action(
     withInput(z.tuple([z.string().min(1), ordersShipxCreateOptionsSchema]), async (ctx, [orderId, options]) => {
       emit(
-        await ctx.api.shipxCreate({ orderId, ...(options.parcelTemplate === undefined ? {} : { parcelTemplate: options.parcelTemplate }) }),
+        await ctx.api.shipxCreate({ orderId, markShipped: options.markShipped, ...(options.parcelTemplate === undefined ? {} : { parcelTemplate: options.parcelTemplate }), ...(options.sendingMethod === undefined ? {} : { sendingMethod: options.sendingMethod }) }),
         ctx.json,
-        (data) => `shipped: ${data.order.id} (inpost ${data.shipment.trackingNumber ?? ''})`,
+        shipxCreateLine,
       );
     }),
   );
@@ -1990,6 +2145,30 @@ ordersShipx
       );
     }),
   );
+const furgonetkaOrders = ordersCommand.command('furgonetka').description('Furgonetka shipment quotes, purchases and labels');
+for (const [name, method] of [['show', 'furgonetkaShipment'], ['discard', 'furgonetkaDiscard']] as const) {
+  furgonetkaOrders.command(`${name} <orderId>`).action(withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [orderId]) => {
+    emit(await ctx.api[method]({ orderId }), ctx.json, furgonetkaShipmentLine);
+  }));
+}
+furgonetkaQuoteFlags(furgonetkaOrders.command('quote <orderId>').description('Quote a shipment using the workspace sender and parcel defaults'))
+  .action(withInput(z.tuple([z.string().min(1), furgonetkaQuoteOptions]), async (ctx, [orderId, options]) => {
+    emit(await ctx.api.furgonetkaQuote({ orderId, ...options }), ctx.json, furgonetkaQuoteLine);
+  }));
+furgonetkaShipFlag(furgonetkaQuoteFlags(furgonetkaOrders.command('buy <orderId>').alias('create').description('Buy a shipment at the explicitly confirmed price')))
+  .requiredOption('--confirmation <handle>', 'confirmation from the quote command')
+  .action(withInput(z.tuple([z.string().min(1), furgonetkaBuyOptions]), async (ctx, [orderId, options]) => {
+    emit(await ctx.api.furgonetkaBuy({ orderId, ...options }), ctx.json, furgonetkaShipmentLine);
+  }));
+furgonetkaRefreshFlags(furgonetkaOrders.command('refresh <orderId>').description('Reconcile the existing attempt without charging again'))
+  .action(withInput(z.tuple([z.string().min(1), furgonetkaRefreshOptions]), async (ctx, [orderId, options]) => {
+    emit(await ctx.api.furgonetkaRefresh({ orderId, ...options }), ctx.json, furgonetkaShipmentLine);
+  }));
+furgonetkaOrders.command('label <orderId>').description('Download the purchased PDF A6 or ZPL label')
+  .requiredOption('--out <file>', 'write the label to a new file')
+  .action(withInput(z.tuple([z.string().min(1), ordersShipxLabelOptionsSchema]), async (ctx, [orderId, { out }]) => {
+    emit(await writeFurgonetkaLabel(await ctx.api.furgonetkaLabel({ orderId }), out), ctx.json, furgonetkaLabelLine);
+  }));
 ordersCommand
   .command('packing-list')
   .description('Export the orders to pack as a CSV packing list')
@@ -2018,10 +2197,15 @@ ordersCommand
   .option('--product <id>')
   .option('--kind <kind>', 'one_time or recurring')
   .option('--coupon <id>')
-  .option('--fulfilment <status>', 'to_pack (paid orders that still need shipping) or shipped')
+  .option('--fulfilment <status>', 'to_pack (orders that still need shipping) or shipped')
   .option('--source <utm_source|none>', 'filter by campaign source or no attribution')
   .option('--source-exact', 'treat --source literally, including the campaign source none')
-  .option('--search <text>', 'search by member e-mail or name')
+  .option('--search <text>', 'search by member e-mail, member name or product title')
+  .option('--invoice <state>', 'with or without an invoice record')
+  .option('--billing <request>', 'requested, company, private or none (invoice data the buyer gave at checkout)')
+  .option('--invoice-requested <answer>', 'yes, no or unknown (whether the buyer asked for an invoice at checkout)')
+  .option('--sort-by <field>', 'createdAt (default) or amountCents')
+  .option('--sort-direction <direction>', 'desc (default) or asc')
   .option('--page <n>')
   .option('--page-size <n>')
   .action(
@@ -2037,6 +2221,11 @@ ordersCommand
           ...(options.source === undefined ? {} : { source: options.source }),
           ...(options.sourceExact === true ? { sourceMatch: 'exact' as const } : {}),
           ...(options.search === undefined ? {} : { search: options.search }),
+          ...(options.invoice === undefined ? {} : { invoice: options.invoice }),
+          ...(options.billing === undefined ? {} : { billing: options.billing }),
+          ...(options.invoiceRequested === undefined ? {} : { invoiceRequested: options.invoiceRequested }),
+          ...(options.sortBy === undefined ? {} : { sortBy: options.sortBy }),
+          ...(options.sortDirection === undefined ? {} : { sortDirection: options.sortDirection }),
           ...(options.page === undefined ? {} : { page: options.page }),
           ...(options.pageSize === undefined ? {} : { pageSize: options.pageSize }),
         }),
@@ -2047,7 +2236,7 @@ ordersCommand
             : [
                 ...data.orders.map(
                   (order) =>
-                    `${order.createdAt}\t${orderStatusLabel(order)}\t${order.amountCents} ${order.currency}\t${order.kind}\t${orderProductsLabel(order)}\t${order.memberEmail}\t${order.clientReference == null ? '' : `ref ${order.clientReference}\t`}(${order.id.slice(0, 8)})`,
+                    `${order.createdAt}\t${orderStatusLabel(order)}\t${orderFulfilmentDisplay(order) ?? '-'}\t${order.amountCents} ${order.currency}\t${order.kind}\t${orderProductsLabel(order)}\t${order.memberEmail}\t${order.clientReference == null ? '' : `ref ${order.clientReference}\t`}(${order.id.slice(0, 8)})`,
                 ),
                 `page ${data.page}/${Math.max(1, Math.ceil(data.total / data.pageSize))} — ${data.total} order(s)`,
               ].join('\n'),
@@ -2063,10 +2252,15 @@ ordersCommand
   .option('--product <id>')
   .option('--kind <kind>', 'one_time or recurring')
   .option('--coupon <id>')
-  .option('--fulfilment <status>', 'to_pack (paid orders that still need shipping) or shipped')
+  .option('--fulfilment <status>', 'to_pack (orders that still need shipping) or shipped')
   .option('--source <utm_source|none>', 'filter by campaign source or no attribution')
   .option('--source-exact', 'treat --source literally, including the campaign source none')
-  .option('--search <text>', 'search by member e-mail or name')
+  .option('--search <text>', 'search by member e-mail, member name or product title')
+  .option('--invoice <state>', 'with or without an invoice record')
+  .option('--billing <request>', 'requested, company, private or none (invoice data the buyer gave at checkout)')
+  .option('--invoice-requested <answer>', 'yes, no or unknown (whether the buyer asked for an invoice at checkout)')
+  .option('--sort-by <field>', 'createdAt (default) or amountCents')
+  .option('--sort-direction <direction>', 'desc (default) or asc')
   .option('--out <file>', 'write the export to a file instead of stdout')
   .action(
     withInput(z.tuple([ordersExportOptionsSchema]), async (ctx, [options]) => {
@@ -2080,6 +2274,11 @@ ordersCommand
         ...(options.source === undefined ? {} : { source: options.source }),
         ...(options.sourceExact === true ? { sourceMatch: 'exact' as const } : {}),
         ...(options.search === undefined ? {} : { search: options.search }),
+        ...(options.invoice === undefined ? {} : { invoice: options.invoice }),
+        ...(options.billing === undefined ? {} : { billing: options.billing }),
+        ...(options.invoiceRequested === undefined ? {} : { invoiceRequested: options.invoiceRequested }),
+        ...(options.sortBy === undefined ? {} : { sortBy: options.sortBy }),
+        ...(options.sortDirection === undefined ? {} : { sortDirection: options.sortDirection }),
       });
       if (result.ok && options.out !== undefined) {
         await writeFile(options.out, result.value.content);
@@ -2147,6 +2346,25 @@ ordersCommand
                   (row) =>
                     `${row.createdAt}\t${row.memberEmail}\t${row.productTitle}\t${row.amountCents} ${row.currency}\t(${row.orderId.slice(0, 8)})`,
                 )
+                .join('\n'),
+      );
+    }),
+  );
+
+ordersCommand
+  .command('rejected-payments')
+  .description('List payments Stripe reported as paid that the webhook could not record as an order')
+  .option('--limit <n>')
+  .action(
+    withInput(z.tuple([rejectedPaymentsOptionsSchema]), async (ctx, [options]) => {
+      emit(
+        await ctx.api.listPaymentEventRejections(options.limit === undefined ? {} : { limit: options.limit }),
+        ctx.json,
+        (data) =>
+          data.rejections.length === 0
+            ? 'no payments that could not be recorded'
+            : data.rejections
+                .map((row) => `${row.firstSeenAt}\t${row.lastSeenAt}\t${row.attempts} attempts\t${row.reasonCode}: ${row.reasonMessage}\t${row.eventId}\t${row.checkoutSessionId ?? '-'}`)
                 .join('\n'),
       );
     }),
@@ -3558,7 +3776,9 @@ program
   .requiredOption('--product <id>')
   .option('--price-id <id>', 'buy a specific price; a recurring price starts a simulated subscription')
   .option('--shipping-rate <id>', 'delivery option id for products that are shipped')
-  .option('--pickup-point <code>', 'parcel locker code for a locker delivery option')
+  .option('--pickup-point <code>', 'pickup point code for a point delivery option')
+  .option('--pickup-point-provider <provider>', 'inpost (default) or furgonetka')
+  .option('--shipping-phone <phone>', 'delivery phone; required for every InPost rate')
   .option('--accept-terms', 'accept the workspace terms on behalf of the buyer')
   .option('--personalization <productId:text>', 'the personalisation text the buyer asks for on a product; repeat for each product', (value: string, previous: string[]) => [...previous, value], [])
   .option('--accept-condition', 'accept the personalisation conditions on behalf of the buyer')
@@ -4121,11 +4341,20 @@ applicationKey
     }),
   );
 
-applicationKey.command('list').description('List application keys (no secrets)').action(
-  withCtx(async (ctx) => {
-    emit(await ctx.api.listApplicationKeys(), ctx.json, (data) => formatApplicationKeys(data.apiKeys, Date.now()));
-  }),
-);
+applicationKey.command('list')
+  .description('List one page of application keys (no secrets)')
+  .option('--limit <n>', 'Keys per page (1–100, default 50)')
+  .option('--cursor <cursor>', 'Continue from the previous page')
+  .action(withInput(z.tuple([apiKeysApplicationListQuerySchema]), async (ctx, [options]) => {
+    const { limit, cursor } = options;
+    emit(await ctx.api.listApplicationKeys(undefined, {
+      ...(limit === undefined ? {} : { limit }),
+      ...(cursor === undefined ? {} : { cursor }),
+    }), ctx.json, (data) => [
+      formatApplicationKeys(data.apiKeys, Date.now()),
+      ...(data.nextCursor === null ? [] : [`next: --cursor ${terminalSafeText(data.nextCursor)}`]),
+    ].join('\n'));
+  }));
 
 applicationKey
   .command('revoke <id>')
@@ -4142,33 +4371,58 @@ const shopManagementKey = apiKey
   .command('shop-management')
   .description('Shop management keys (verified owner session only)');
 
-const shopManagementKeyCreateOptionsSchema = z.object({
-  scope: z.array(shopManagementScopeSchema).min(1),
-  expiresAt: z.string().datetime(),
-  mode: shopManagementKeyModeSchema.optional(),
-});
+const scopeNotes = (scopes: readonly string[]): string[] => [
+  ...(scopes.includes('shop:courses:read') ? [`note: ${SHOP_COURSES_READ_DISCLOSURE}`] : []),
+  ...(scopes.includes('shop:courses:write') ? [`note: ${SHOP_COURSES_WRITE_DISCLOSURE}`] : []),
+  ...(scopes.includes('shop:coupons:read') ? [`note: ${SHOP_COUPONS_READ_DISCLOSURE}`] : []),
+  ...(scopes.includes('shop:coupons:write') ? [`note: ${SHOP_COUPONS_WRITE_DISCLOSURE}`] : []),
+];
+
+const shopManagementKeyCreateOptionsSchema = z.union([
+  z.object({
+    scope: z.array(shopManagementScopeSchema).min(1),
+    expiresAt: z.string().datetime(),
+    mode: shopManagementKeyModeSchema.optional(),
+  }).strict(),
+  z.object({
+    purpose: z.literal('purchase-smoke'),
+    expiresAt: z.string().datetime(),
+  }).strict(),
+]);
 
 shopManagementKey
   .command('create <name...>')
   .description('Create a shop management key; the secret is shown once')
-  .option('--scope <scope...>', 'Shop scopes (required): shop:catalog:read, shop:catalog:write, shop:orders:read, shop:fulfilment:write, shop:settings:read, shop:settings:write, shop:integrations:read, shop:integrations:write')
+  .option('--scope <scope...>', `Shop scopes (required unless --purpose purchase-smoke is set): shop:catalog:read, shop:catalog:write, shop:orders:read, shop:fulfilment:write, shop:settings:read, shop:settings:write, shop:integrations:read, shop:integrations:write, shop:courses:read, shop:courses:write, shop:coupons:read, shop:coupons:write. ${SHOP_COURSES_READ_DISCLOSURE} ${SHOP_COURSES_WRITE_DISCLOSURE} ${SHOP_COUPONS_READ_DISCLOSURE} ${SHOP_COUPONS_WRITE_DISCLOSURE}`)
   .option('--expires-at <iso>', 'ISO datetime when the key expires (required), at most 30 days ahead (7 days is the suggested lifetime)')
   .option('--mode <mode>', 'direct (default): writes change live state; propose: writes become change proposals the owner decides on')
+  .option('--purpose <purpose>', 'purchase-smoke: a key for the purchase smoke of the synthetic workspace only; takes no --scope or --mode')
   .action(
     withInput(z.tuple([z.array(z.string().min(1)).min(1), shopManagementKeyCreateOptionsSchema]), async (ctx, [nameWords, options]) => {
-      emit(
-        await ctx.api.createShopManagementKey({
+      const created = await ctx.api.createShopManagementKey('purpose' in options
+        ? { name: nameWords.join(' '), scopes: [], purpose: options.purpose, expiresAt: options.expiresAt }
+        : {
           name: nameWords.join(' '),
           scopes: options.scope,
           expiresAt: options.expiresAt,
           ...(options.mode === undefined ? {} : { mode: options.mode }),
-        }),
+        });
+      emit(
+        created,
         ctx.json,
         (data) =>
-          `created ${data.apiKey.mode === 'propose' ? 'propose-mode ' : ''}shop management key ${data.apiKey.name} (${data.apiKey.id})\nsecret (shown once): ${data.secret}`,
+          [
+            `created ${data.apiKey.mode === 'propose' ? 'propose-mode ' : ''}shop management key ${data.apiKey.name} (${data.apiKey.id})`,
+            `secret (shown once): ${data.secret}`,
+            ...scopeNotes(data.apiKey.scopes),
+          ].join('\n'),
       );
+      if (ctx.json && created.ok) for (const note of scopeNotes(created.value.apiKey.scopes)) console.error(note);
     }),
   );
+
+const shopScopeText = (scope: string): string =>
+  isKnownShopManagementScope(scope) ? scope : `${terminalSafeText(scope)} (unknown to this version, grants nothing)`;
 
 shopManagementKey.command('list').description('List shop management keys (no secrets)').action(
   withCtx(async (ctx) => {
@@ -4176,7 +4430,7 @@ shopManagementKey.command('list').description('List shop management keys (no sec
       data.apiKeys.length === 0
         ? 'no shop management keys'
         : data.apiKeys
-            .map((k) => `${k.name}\t${k.revokedAt ? 'revoked' : 'active'}\texpires ${k.expiresAt}\t${k.scopes.join(',')}\t(${k.id})\t${k.mode}`)
+            .map((k) => `${k.name}\t${k.revokedAt ? 'revoked' : 'active'}\texpires ${k.expiresAt}\t${k.scopes.map(shopScopeText).join(',')}\t(${k.id})\t${k.mode}`)
             .join('\n'),
     );
   }),
@@ -4256,28 +4510,125 @@ const changeProposalListOptionsSchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).optional(),
 });
 
-const changeProposalEffectLines = (effect: ChangeProposalEffect): string[] =>
-  Object.entries(effect).map(([field, change]) => 'delta' in change
-    ? `  ${field}: ${change.delta > 0 ? '+' : ''}${String(change.delta)}`
-    : `  ${field}: ${JSON.stringify(change.before)} -> ${JSON.stringify(change.after)}`);
+type ReviewedProposal = Pick<ChangeProposalOwnerView, 'id' | 'operation' | 'target' | 'status' | 'input' | 'effect'> & Partial<Pick<ChangeProposalOwnerView, 'targetCourse' | 'targetLabel' | 'groupId' | 'accessLabels' | 'scopeProducts'>>;
+
+const changeProposalReview = (
+  proposal: ReviewedProposal,
+  context: CourseReviewContext = null,
+  structure: CourseStructureContext = null,
+  liveNameChangedTo?: string | null,
+  conditional = false,
+): ChangeProposalReview | null => {
+  const sender = changeProposalSenderLines(proposal);
+  if (sender !== null) return { lines: sender, rest: effectOutsideSenderReview(proposal.effect) };
+  return changeProposalCouponLines(proposal) ?? changeProposalLessonContentLines(proposal, structure) ?? changeProposalLessonFlagsLines(proposal, structure) ?? changeProposalCourseDescriptionLines(proposal, structure) ?? changeProposalCourseRenameLines(proposal, structure) ?? changeProposalCourseStructureLines(proposal, structure) ?? changeProposalCourseReachLines(proposal) ?? changeProposalCourseReviewLines(proposal, context, liveNameChangedTo, conditional);
+};
+
+const changeProposalChangeLines = (proposal: ReviewedProposal & Pick<ChangeProposalOwnerView, 'groupId'>): string[] => {
+  const alone = proposal.groupId === null ? null : { shownAloneFromGroup: proposal.groupId };
+  const review = changeProposalReview(proposal, alone, alone);
+  if (review === null) return ['effect:', ...changeProposalLiteralEffectLines(proposal.effect, proposal)];
+  const rest = changeProposalLiteralEffectLines(review.rest, proposal);
+  return [...review.lines, ...(rest.length === 0 ? [] : ['effect:', ...rest])];
+};
+
+const changeProposalItemChangeLines = (item: ReviewedProposal, followUp: CourseGroupFollowUp, structure: CourseStructureContext, liveNameChangedTo: string | null, conditional: boolean): string[] => {
+  const review = changeProposalReview(item, followUp, structure, liveNameChangedTo, conditional);
+  return review === null
+    ? changeProposalLiteralEffectLines(item.effect, item)
+    : [...review.lines.map((line) => `  ${line}`), ...changeProposalLiteralEffectLines(review.rest, item)];
+};
 
 const changeProposalGroupLabel = (proposal: Pick<ChangeProposalOwnerView, 'groupId' | 'groupTitle' | 'groupPosition'>): string =>
-  proposal.groupId === null ? '-' : `group ${proposal.groupTitle ?? proposal.groupId} #${String(proposal.groupPosition ?? 0)} (${proposal.groupId})`;
+  proposal.groupId === null ? '-' : `group ${terminalSafeText(proposal.groupTitle ?? proposal.groupId)} #${String(proposal.groupPosition ?? 0)} (${proposal.groupId})`;
+
+const notApplicableLabel = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target'>): string => {
+  if (changeProposalApplicable(proposal)) return '';
+  return registeredChangeProposalOperation(proposal.operation) === null
+    ? ' (unknown to this version, cannot be applied)'
+    : ' (cannot be applied by this version)';
+};
+
+const operationText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target'>): string =>
+  `${terminalSafeText(proposal.operation)}${notApplicableLabel(proposal)}`;
+
+const unreadableByThisVersion = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'input' | 'effect'>): boolean => {
+  if (!changeProposalApplicable(proposal)) return false;
+  if (proposal.operation === 'lesson.update-content') return lessonContentReview(proposal) === null;
+  if (changeProposalSetsCourseDescription(proposal)) return courseDescriptionReview(proposal) === null;
+  return changeProposalSetsLessonFlag(proposal) && lessonFlagsSentences(proposal) === null;
+};
+
+const listedOperationText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'target' | 'input' | 'effect'>): string =>
+  unreadableByThisVersion(proposal) ? `${operationText(proposal)} (cannot be read by this version)` : operationText(proposal);
 
 const changeProposalSummary = (proposal: ChangeProposalOwnerView): string =>
-  `${proposal.createdAt}\t${proposal.status}\t${proposal.operation}\t${proposal.target.kind}:${proposal.target.id ?? '(new)'}\t${proposal.proposedBy.keyName}\t${changeProposalGroupLabel(proposal)}\t(${proposal.id})`;
+  `${proposal.createdAt}\t${proposal.status}\t${listedOperationText(proposal)}\t${terminalSafeText(proposal.target.kind)}:${proposal.target.id === null ? '(new)' : changeProposalIdText(proposal.operation, proposal.target.id)}\t${terminalSafeText(proposal.proposedBy.keyName)}\t${changeProposalGroupLabel(proposal)}\t(${proposal.id})`;
+
+const changeProposalFileState = (pending: boolean, available: boolean): string => {
+  if (!pending) return '';
+  return available ? ': held by this proposal' : ': no longer available; approving changes nothing';
+};
+
+const changeProposalFileLines = (proposal: Pick<ChangeProposalOwnerView, 'id' | 'status' | 'proposedFiles'>): string[] => (proposal.proposedFiles ?? []).flatMap((file) => [
+  `  ${file.id}${changeProposalFileState(proposal.status === 'pending', file.available)}${file.copiedFrom === null
+    ? ''
+    : `; copy of version ${String(file.copiedFrom.versionNumber)} of ${file.copiedFrom.productTitle ?? 'a deleted product'} (${file.copiedFrom.productId})`}`,
+  ...(file.available && proposal.status === 'pending' ? [`    download it with: together proposals file ${proposal.id} ${file.id} --out <path>`] : []),
+]);
+
+const missingTitle = (id: string, grouped: boolean): string =>
+  grouped && isChangeProposalReference(id) ? 'a reference to an item of its group' : 'no longer exists';
+
+const changeProposalAccessLabelLines = (
+  proposal: Pick<ChangeProposalOwnerView, 'accessLabels' | 'groupId' | 'operation' | 'effect'>,
+  groupCourses?: ChangeProposalGroupCourseLabels,
+  labels = proposal.accessLabels,
+): string[] => {
+  if (labels === undefined) return changeProposalCreatedProductCourseLines(proposal, groupCourses);
+  const grouped = proposal.groupId !== null;
+  const lines = (kind: string, entries: ReadonlyArray<{ id: string; title: string | null }>) =>
+    entries.map((entry) => `  ${kind} ${terminalSafeText(entry.id)}: ${entry.title === null ? missingTitle(entry.id, grouped) : terminalSafeText(visibleUntrustedText(entry.title))}`);
+  const courses = labels.courses.map((entry) =>
+    `  course ${terminalSafeText(entry.id)}: ${changeProposalAccessCourseTitle(entry, grouped, groupCourses, labels.archivedCourses?.includes(entry.id))}`);
+  return ['names:', ...courses, ...lines('module', labels.modules), ...lines('lesson', labels.lessons)];
+};
+
+const refusedCreationGrant = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'effect' | 'status' | 'accessLabels'>, archivedCourses?: readonly string[]): boolean => {
+  if (proposal.status !== 'pending') return false;
+  const grants = changeProposalCreatedProductAccess(proposal);
+  return grants !== null && changeProposalAccessUnavailable(grants, proposal.accessLabels, archivedCourses);
+};
+
+const changeProposalAccessWarnings = (proposal: ChangeProposalOwnerView, conditional = false, archivedCourses?: readonly string[]): string[] => {
+  if (proposal.status !== 'pending') return [];
+  if (refusedCreationGrant(proposal, archivedCourses)) return ['warning: the initial access grant does not pass the shop’s check; as things stand, approving would apply no changes'];
+  const change = changeProposalAccessChange(proposal);
+  if (change === null) return [];
+  const proposed = conditional ? ['the access list is proposed only; it applies only if the whole group succeeds'] : [];
+  return changeProposalAccessUnavailable(change.after, proposal.accessLabels, archivedCourses)
+    ? ['warning: the requested access grant does not pass the shop’s check; as things stand, approving would apply no changes', ...proposed]
+    : proposed;
+};
+
+const changeProposalTargetText = (proposal: Pick<ChangeProposalOwnerView, 'operation' | 'input' | 'target' | 'targetLabel' | 'effect'>): string =>
+  changeProposalRenameTargetText(proposal)
+  ?? changeProposalCouponTargetText(proposal)
+  ?? `${terminalSafeText(proposal.target.kind)}${proposal.target.id === null ? ' (new)' : ` ${terminalSafeText(proposal.target.id)}`}`;
 
 const changeProposalDetail = (proposal: ChangeProposalOwnerView): string[] => [
-  `proposal ${proposal.id}: ${proposal.operation} [${proposal.status}]`,
+  `proposal ${proposal.id}: ${terminalSafeText(proposal.operation)} [${proposal.status}]${notApplicableLabel(proposal)}`,
   ...(proposal.groupId === null ? [] : [`in ${changeProposalGroupLabel(proposal)}; decide it with the whole group`]),
-  `target: ${proposal.target.kind}${proposal.target.id === null ? ' (new)' : ` ${proposal.target.id}`}`,
-  `proposed by key: ${proposal.proposedBy.keyName} (${proposal.proposedBy.keyId}, ${proposal.proposedBy.keyState}), issued by ${proposal.proposedBy.issuerUserId}`,
+  `target: ${changeProposalTargetText(proposal)}`,
+  `proposed by key: ${terminalSafeText(proposal.proposedBy.keyName)} (${proposal.proposedBy.keyId}, ${proposal.proposedBy.keyState}), issued by ${proposal.proposedBy.issuerUserId}`,
   `created: ${proposal.createdAt}`,
   `expires: ${proposal.expiresAt}`,
-  'effect:',
-  ...changeProposalEffectLines(proposal.effect),
+  ...changeProposalChangeLines(proposal),
+  ...changeProposalAccessWarnings(proposal),
+  ...changeProposalAccessLabelLines(proposal),
+  ...(proposal.proposedFiles === undefined ? [] : ['files:', ...changeProposalFileLines(proposal)]),
   ...(proposal.decidedAt === null ? [] : [`decided: ${proposal.decidedAt} by ${proposal.decidedByUserId ?? 'the key'}`]),
-  ...(proposal.decisionNote === null ? [] : [`decision note: ${proposal.decisionNote}`]),
+  ...(proposal.decisionNote === null ? [] : [`decision note: ${terminalSafeText(proposal.decisionNote)}`]),
 ];
 
 changeProposals
@@ -4307,14 +4658,27 @@ changeProposals
 
 changeProposals
   .command('show <id>')
-  .description('Show a change proposal with its full before/after effect and its history')
+  .description('Show a change proposal with its review and its history; --json prints the full stored effect')
   .action(
     withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [id]) => {
       emit(await ctx.api.getChangeProposal({ id }), ctx.json, (data) => [
         ...changeProposalDetail(data.proposal),
         'history:',
-        ...data.proposal.events.map((event) => `  ${event.at}\t${event.kind}\t${event.actorUserId ?? event.apiKeyId ?? '-'}${event.note === null ? '' : `\t${event.note}`}`),
+        ...data.proposal.events.map((event) => `  ${event.at}\t${event.kind}\t${event.actorUserId ?? event.apiKeyId ?? '-'}${event.note === null ? '' : `\t${terminalSafeText(changeProposalNoteText(event.note))}`}`),
       ].join('\n'));
+    }),
+  );
+
+changeProposals
+  .command('file <id> <fileId>')
+  .description('Download a file a pending proposal attaches, to check it before deciding: a 60-second signed link from the server, streamed straight from the storage to disk and never opened')
+  .requiredOption('--out <path>', 'file to write')
+  .option('--force', 'overwrite the file at --out if it exists')
+  .action(
+    withInput(z.tuple([z.string().min(1), z.string().min(1), z.object({ out: z.string().min(1), force: z.boolean().optional() })]), async (ctx, [id, fileId, options]) => {
+      const link = await ctx.api.getChangeProposalFileLink({ id, fileId });
+      const saved = link.ok ? await saveProposedFile(link.value.download, options.out, options.force === true) : link;
+      emit(saved, ctx.json, (data) => `wrote ${data.fileName} (${String(data.sizeBytes)} bytes) to ${data.out}`);
     }),
   );
 
@@ -4332,12 +4696,16 @@ changeProposals
     }),
   );
 
-const changeProposalApprovalLine = (proposal: ChangeProposalOwnerView): string => {
+const changeProposalApprovalLine = (proposal: ChangeProposalOwnerView, gone: string | null): string => {
+  const notApplicable = changeProposalNotApplicableNote(proposal);
   switch (proposal.status) {
     case 'applied':
       return changeProposalAppliedLine(proposal.operation, proposal.appliedResourceId);
     case 'stale':
-      return 'stale: the live state changed since this change was proposed; nothing was applied. The key can propose the change again from the current state.';
+      if (notApplicable !== null) return `stale: ${terminalSafeText(notApplicable)}. This version cannot apply this proposal, so the change needs a new proposal.`;
+      return gone === null
+        ? 'stale: the live state changed since this change was proposed; nothing was applied. The key can propose the change again from the current state.'
+        : `stale: ${gone}`;
     case 'failed':
       return `failed: ${proposal.failureCode ?? 'error'}: ${proposal.failureMessage ?? ''}; nothing was applied`;
     case 'pending':
@@ -4354,34 +4722,72 @@ changeProposals
   .action(
     withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [id]) => {
       const result = await ctx.api.approveChangeProposal({ id });
-      emit(result, ctx.json, (data) => [changeProposalApprovalLine(data.proposal), ...changeProposalDetail(data.proposal)].join('\n'));
+      const shown = result.ok && result.value.proposal.status === 'stale' && !ctx.json ? await ctx.api.getChangeProposal({ id }) : null;
+      const gone = shown?.ok === true ? changeProposalStaleReason(shown.value.proposal.events) : null;
+      emit(result, ctx.json, (data) => [changeProposalApprovalLine(data.proposal, gone), ...changeProposalDetail(data.proposal)].join('\n'));
       if (result.ok && result.value.proposal.status !== 'applied') process.exitCode = EXIT_CODE_BY_ERROR_CODE.conflict;
     }),
   );
 
 const changeProposalGroupHeader = (group: ChangeProposalGroupOwnerView): string[] => [
-  `group ${group.id}: ${group.title} [${group.status}]`,
-  `proposed by key: ${group.proposedBy.keyName ?? '(unknown)'} (${group.proposedBy.keyId}, ${group.proposedBy.keyState}), issued by ${group.proposedBy.issuerUserId ?? '(unknown)'}`,
+  `group ${group.id}: ${terminalSafeText(group.title)} [${group.status}]`,
+  `proposed by key: ${group.proposedBy.keyName === null ? '(unknown)' : terminalSafeText(group.proposedBy.keyName)} (${group.proposedBy.keyId}, ${group.proposedBy.keyState}), issued by ${group.proposedBy.issuerUserId ?? '(unknown)'}`,
   `created: ${group.createdAt}`,
   `expires: ${group.expiresAt}`,
   `items: ${String(group.items.length)}`,
 ];
 
-const changeProposalGroupItemLines = (group: ChangeProposalGroupOwnerView): string[] =>
-  group.items.flatMap((item) => [
-    `item ${String(item.groupPosition ?? 0)}: ${item.operation} [${item.status}] ${item.target.kind}${item.target.id === null ? ' (new)' : ` ${item.target.id}`} (${item.id})`,
-    ...changeProposalEffectLines(item.effect),
-    ...(item.status === 'applied' ? [`  ${changeProposalAppliedLine(item.operation, item.appliedResourceId)}`] : []),
-    ...(item.status === 'failed' ? [`  failed: ${item.failureCode ?? 'error'}: ${item.failureMessage ?? ''}`] : []),
-    ...item.events.filter((event) => event.note !== null).map((event) => `  ${event.kind}: ${event.note ?? ''}`),
-  ]);
+const coursesCreatedBefore = (items: ChangeProposalGroupOwnerView['items'], index: number): ReadonlySet<string> =>
+  new Set(items.slice(0, index).filter((item) => item.operation === 'course.create').map((item) => changeProposalReference(item.id)));
+
+const changeProposalGroupItemLines = (group: ChangeProposalGroupOwnerView): string[] => {
+  const items = group.items.toSorted((left, right) => (left.groupPosition ?? 0) - (right.groupPosition ?? 0));
+  const drift = group.status === 'open' ? changeProposalGroupCourseNameDrift(items) : new Map<string, string>();
+  const courseChanged = group.status === 'open' && (drift.size > 0 || items.some((item) => {
+    const summary = changeProposalCourseSummary(item, null);
+    return item.target.id !== null && !isChangeProposalReference(item.target.id) && summary?.operation === 'course.update' && summary.publicPage === 'changed';
+  }));
+  const access = items.map((item, index) => changeProposalGroupStepAccess(item.accessLabels, group.status === 'open' ? items.slice(0, index) : []));
+  const conditional = group.status === 'open' && (courseChanged || items.some((item, index) => refusedCreationGrant(item, access[index]?.archivedCourses)));
+  const finalNames = changeProposalGroupCourseNames(items, drift);
+  return [
+    ...(courseChanged ? ['warning: the current course details differ from what the group recorded; as things stand, approving would apply none of its changes'] : []),
+    ...(conditional ? ['these consequences apply only if the whole group is applied successfully'] : []),
+    ...items.flatMap((item, index) => [
+      `item ${String(item.groupPosition ?? 0)}: ${operationText(item)} [${item.status}] ${changeProposalTargetText(item)} (${item.id})`,
+      ...changeProposalItemChangeLines(item, courseGroupFollowUp(items, index), { items, index }, drift.get(item.target.id ?? '') ?? null, conditional),
+      ...changeProposalAccessWarnings(item, conditional, access[index]?.archivedCourses).map((line) => `  ${line}`),
+      ...changeProposalAccessLabelLines(item, { createdBefore: coursesCreatedBefore(items, index), finalNames, applied: group.status === 'applied' }, access[index]?.labels).map((line) => `  ${line}`),
+      ...(item.proposedFiles === undefined ? [] : ['  files:', ...changeProposalFileLines(item).map((line) => `  ${line}`)]),
+      ...(item.status === 'applied' ? [`  ${changeProposalAppliedLine(item.operation, item.appliedResourceId)}`] : []),
+      ...(item.status === 'failed' ? [`  failed: ${item.failureCode ?? 'error'}: ${item.failureMessage ?? ''}`] : []),
+      ...item.events.filter((event) => event.note !== null).map((event) => `  ${event.kind}: ${terminalSafeText(changeProposalNoteText(event.note ?? ''))}`),
+    ]),
+  ];
+};
 
 const changeProposalGroupOutcomeLine = (group: ChangeProposalGroupOwnerView): string => {
   switch (group.status) {
     case 'applied':
       return `applied: all ${String(group.items.length)} items of the group`;
-    case 'stale':
-      return 'stale: an item no longer applies to the live state; nothing in the group was applied. The key can propose the group again from the current state.';
+    case 'stale': {
+      const notApplicable = group.items.find((item) => !changeProposalApplicable(item));
+      if (notApplicable !== undefined) {
+        return `stale: item ${String(notApplicable.groupPosition ?? 0)}: ${terminalSafeText(changeProposalNotApplicableNote(notApplicable) ?? '')}; nothing in the group was applied`;
+      }
+      const coupon = group.items.flatMap((item) => {
+        const note = isCouponProposalOperation(item.operation) ? [...item.events].reverse().find((event) => event.kind === 'stale')?.note ?? null : null;
+        return note === null ? [] : [`item ${String(item.groupPosition ?? 0)}: ${terminalSafeText(changeProposalNoteText(note))}`];
+      })[0];
+      if (coupon !== undefined) return `stale: ${coupon}; nothing in the group was applied`;
+      const gone = group.items.flatMap((item) => {
+        const reason = changeProposalStaleReason(item.events);
+        return reason === null ? [] : [`item ${String(item.groupPosition ?? 0)}: ${reason}`];
+      })[0];
+      return gone === undefined
+        ? 'stale: an item no longer applies to the live state; nothing in the group was applied. The key can propose the group again from the current state.'
+        : `stale: ${gone}; nothing in the group was applied`;
+    }
     case 'failed':
       return 'failed: an item was refused by the live rules; nothing in the group was applied';
     case 'open':
@@ -4396,31 +4802,36 @@ const changeProposalGroups = changeProposals
   .command('group')
   .description('Groups of change proposals: approved or rejected as one unit, applied completely or not at all');
 
-interface ReviewedChangeProposalGroup {
-  group: ChangeProposalGroupOwnerView;
-  itemsDigest: string;
-  approveCommand: string;
-}
+type ReviewedChangeProposalGroup =
+  | { group: ChangeProposalGroupOwnerView; itemsDigest: string; approveCommand: string }
+  | { group: ChangeProposalGroupOwnerView; itemsDigest: string; notApplicableItem: string; rejectCommand: string }
+  | { group: ChangeProposalGroupOwnerView; itemsDigest: string; notApplicableItem: string };
 
 const reviewedChangeProposalGroup = (ctx: CliCtx, group: ChangeProposalGroupOwnerView): ReviewedChangeProposalGroup => {
   const itemsDigest = changeProposalGroupItemsDigest(group.items.map((item) => item.id));
-  return {
-    group,
-    itemsDigest,
-    approveCommand: `together${ctx.tenant === null ? '' : ` --tenant ${ctx.tenant}`} proposals group approve ${group.id} --items-digest ${itemsDigest}`,
-  };
+  const command = `together${ctx.tenant === null ? '' : ` --tenant ${ctx.tenant}`} proposals group`;
+  const notApplicable = group.items.find((item) => !changeProposalApplicable(item));
+  if (notApplicable === undefined) return { group, itemsDigest, approveCommand: `${command} approve ${group.id} --items-digest ${itemsDigest}` };
+  return group.status === 'open'
+    ? { group, itemsDigest, notApplicableItem: notApplicable.id, rejectCommand: `${command} reject ${group.id}` }
+    : { group, itemsDigest, notApplicableItem: notApplicable.id };
 };
+
+const groupNotApprovableLine = (reviewed: Extract<ReviewedChangeProposalGroup, { notApplicableItem: string }>): string =>
+  `this version cannot approve this group: item ${String(reviewed.group.items.find((item) => item.id === reviewed.notApplicableItem)?.groupPosition ?? 0)} (${reviewed.notApplicableItem}) cannot be applied by it; ${'rejectCommand' in reviewed
+    ? `reject the group with: ${reviewed.rejectCommand}`
+    : `the group is ${reviewed.group.status} and needs no decision`}`;
 
 const reviewedChangeProposalGroupLines = (reviewed: ReviewedChangeProposalGroup): string[] => [
   ...changeProposalGroupHeader(reviewed.group),
   ...changeProposalGroupItemLines(reviewed.group),
   `items digest: ${reviewed.itemsDigest}`,
-  `approve exactly these items with: ${reviewed.approveCommand}`,
+  'approveCommand' in reviewed ? `approve exactly these items with: ${reviewed.approveCommand}` : groupNotApprovableLine(reviewed),
 ];
 
 changeProposalGroups
   .command('show <id>')
-  .description('Show a group with its items in order, each with its full before/after effect, the digest of those items and the command that approves exactly them')
+  .description('Show a group with its items in order, each with its review (--json prints the full stored effects), and the digest of those items; the command that approves exactly them when this version can apply every item, otherwise the command that rejects the group while it is open')
   .action(
     withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [id]) => {
       const shown = await ctx.api.getChangeProposalGroup({ id });
@@ -4443,6 +4854,19 @@ changeProposalGroups
         return;
       }
       const reviewed = reviewedChangeProposalGroup(ctx, current.value.group);
+      if (!('approveCommand' in reviewed)) {
+        if (!ctx.json) console.log(['the group holds:', ...reviewedChangeProposalGroupLines(reviewed)].join('\n'));
+        emit(err('rejectCommand' in reviewed
+          ? appError('conflict', 'This group holds an item this version cannot apply, so it cannot approve the group; nothing was sent. Reject the group instead', {
+            changeProposalGroupItem: reviewed.notApplicableItem,
+            rejectCommand: reviewed.rejectCommand,
+          })
+          : appError('conflict', `This group holds an item this version cannot apply, so it cannot approve the group; nothing was sent. The group is ${reviewed.group.status} and needs no decision`, {
+            changeProposalGroupItem: reviewed.notApplicableItem,
+            changeProposalGroupStatus: reviewed.group.status,
+          })), ctx.json, () => '');
+        return;
+      }
       if (reviewed.itemsDigest !== options.itemsDigest) {
         if (!ctx.json) console.log(['the group now holds:', ...reviewedChangeProposalGroupLines(reviewed)].join('\n'));
         emit(err(appError('conflict', 'The items of this group differ from the ones you reviewed; nothing was sent. Review the current items and approve them with their digest', {
@@ -4679,7 +5103,7 @@ campaign.command('schedule')
       (data) => `scheduled campaign ${data.campaign.id} for ${data.campaign.sendAt ?? options.sendAt}`);
   }));
 
-campaign.command('sends').option('--contact <id>', 'Filter by contact').option('--campaign <id>', 'Filter by campaign')
+campaign.command('sends').option('--contact <id>', 'Use contact history (masked rows use a placeholder recipient)').option('--campaign <id>', 'Filter by campaign')
   .action(withInput(z.tuple([z.object({ contact: z.string().optional(), campaign: z.string().optional() })]), async (ctx, [options]) => {
     emit(await ctx.api.listEmailSends({ kind: 'marketing', ...(options.contact === undefined ? {} : { contactId: options.contact }), ...(options.campaign === undefined ? {} : { campaignId: options.campaign }) }), ctx.json, (data) => data.sends.map((send) => `${send.id}\t${send.recipient}\t${send.status}\t${send.skipReason ?? ''}`).join('\n'));
   }));
@@ -4825,15 +5249,21 @@ myErasureRequest.command('cancel').action(
   }),
 );
 
+const withoutEnvironmentCredentials = (message: string): string => redactCredentials(message, [
+  { value: process.env['OPERATOR_SECRET'] ?? '', redaction: REDACTED_OPERATOR_SECRET },
+  { value: process.env['SECRET_FINGERPRINT_READ_SECRET'] ?? '', redaction: REDACTED_SECRET_FINGERPRINT_READ_SECRET },
+]);
+
 try {
   await program.parseAsync(process.argv);
 } catch (error) {
   if (error instanceof CommanderError) {
     if (error.exitCode !== 0) {
-      emit(err(validation(error.message.replace(/^error:\s*/i, ''))), wantsJson, () => '');
+      const message = error.code === 'commander.unknownOption' ? 'Unknown option' : withoutEnvironmentCredentials(error.message).replace(/^error:\s*/i, '');
+      emit(err(validation(message)), wantsJson, () => '', 'line');
     }
   } else if (error instanceof Error && error.message.startsWith('together:')) {
-    emit(err(internal(error.message)), wantsJson, () => '');
+    emit(err(internal(error.message)), wantsJson, () => '', 'line');
   } else {
     throw error;
   }

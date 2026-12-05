@@ -17,6 +17,9 @@ export type CheckoutEvent =
   | { type: 'couponVisibilityChanged'; visible: boolean }
   | { type: 'couponCodeChanged'; couponCode: string }
   | { type: 'shippingRateSelected'; rateId: string }
+  | { type: 'lockerPhoneChanged'; phone: string }
+  | { type: 'lockerPhoneValidationFailed'; phone: string }
+  | { type: 'furgonetkaPointChanged'; rateKey: string; code: string; pointId?: string | undefined }
   | { type: 'pickupPointCodeChanged'; code: string }
   | { type: 'pickupPointSelected'; point: PickedPickupPoint }
   | { type: 'lockerCheckChanged'; check: LockerCheck };

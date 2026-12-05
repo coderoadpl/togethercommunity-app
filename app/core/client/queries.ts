@@ -1,9 +1,10 @@
-import type { Language } from '#core/domain/index.js';
+import type { EmailSendPersonContext, Language, ListLayout, ListLayoutId } from '#core/domain/index.js';
 import type { AddTenantAdminInput, RemoveTenantAdminInput } from '#core/domain/index.js';
 import type { StripeProbePermissionsInput } from '#core/domain/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { DOWNLOAD_COPY_PAGE_SIZE } from '#core/domain/index.js';
 import type { AdoptStripeSubscriptionInput } from '#core/domain/index.js';
+import { skipToken } from '@tanstack/query-core';
 import type {
   DefaultError,
   FetchQueryOptions,
@@ -118,6 +119,7 @@ import type {
   ProductStockThresholdInput,
   OrdersListQueryInput,
   OrdersReconciliationQueryInput,
+  PaymentEventRejectionsQueryInput,
   OrdersExportQueryInput,
   SimulatePurchaseInput,
   TenantCreateInput,
@@ -150,6 +152,7 @@ import {
 } from './http.js';
 import type { LessonAttachmentFileUpload } from './http.js';
 import { salesLinkScopes } from './sales-links.js';
+import { shipxSettingsInvalidates } from './shipx.js';
 
 /**
  * Identity helpers that type descriptors against `@tanstack/query-core` option
@@ -294,15 +297,19 @@ const imageAssetsScopes = {
   all: () => ['image-assets'] as const,
 };
 
+const orderListsScope = ['sales', 'orders'] as const;
+
 const salesScopes = {
   all: () => ['sales'] as const,
-  orders: (input: OrdersListQueryInput) => ['sales', 'orders', input] as const,
+  orders: (input: OrdersListQueryInput) => [...orderListsScope, input] as const,
   order: (id: string) => ['sales', 'order', id] as const,
   refundPreview: (id: string) => ['sales', 'order', id, 'refund-preview'] as const,
   export: (format: OrderExportFormat, input: OrdersExportQueryInput) => ['sales', 'export', format, input] as const,
   summary: () => ['sales', 'summary'] as const,
   reconciliation: (input: OrdersReconciliationQueryInput) =>
     ['sales', 'reconciliation', input] as const,
+  rejectedPayments: (input: PaymentEventRejectionsQueryInput) =>
+    ['sales', 'rejected-payments', input] as const,
 };
 
 const couponScopes = {
@@ -471,7 +478,8 @@ const marketingScopes = {
   identities: () => ['marketing', 'ses-identities'] as const,
   reputation: () => ['marketing', 'reputation'] as const,
   sends: (input: EmailSendsQueryInput) => ['marketing', 'sends', input] as const,
-  send: (kind: 'transactional' | 'marketing', id: string) => ['marketing', 'sends', kind, id] as const,
+  send: (kind: 'transactional' | 'marketing', id: string, context?: EmailSendPersonContext) =>
+    context === undefined ? ['marketing', 'sends', kind, id] as const : ['marketing', 'sends', kind, id, context] as const,
   memberSends: (memberId: string) => ['marketing', 'member-sends', memberId] as const,
   sendsExport: (input: EmailSendsExportQueryInput) => ['marketing', 'sends-export', input] as const,
   schedulerRuns: (input: SchedulerRunsQueryInput) => ['marketing', 'scheduler-runs', input] as const,
@@ -566,8 +574,10 @@ export const updateMarketingSesSettingsMutation = (api: ApiClient) => defineMuta
 export const emailSendsQuery = (api: ApiClient, input: EmailSendsQueryInput) => defineQuery({
   queryKey: marketingScopes.sends(input), call: ({ signal }) => api.listEmailSends(input, signal),
 });
-export const emailSendQuery = (api: ApiClient, kind: 'transactional' | 'marketing', id: string) => defineQuery({
-  queryKey: marketingScopes.send(kind, id), call: ({ signal }) => api.getEmailSend(kind, id, signal),
+export const emailSendQuery = (api: ApiClient, kind: 'transactional' | 'marketing', id: string, context?: EmailSendPersonContext) => defineQuery({
+  queryKey: marketingScopes.send(kind, id, context),
+  ...(context === undefined ? {} : { gcTime: 0, staleTime: 0, refetchOnWindowFocus: false }),
+  call: ({ signal }) => api.getEmailSend(kind, id, context, signal),
 });
 export const memberEmailSendsQuery = (api: ApiClient, memberId: string) => defineQuery({
   queryKey: marketingScopes.memberSends(memberId), call: ({ signal }) => api.listMemberEmailSends(memberId, signal),
@@ -892,6 +902,12 @@ export const uploadProductCoverMutation = (api: ApiClient) =>
     call: (input: ImageAssetFileUpload) => api.uploadProductCover(input),
   });
 
+export const uploadProductImageMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...imageAssetsScopes.all(), 'product-image', 'upload'],
+    call: (input: ImageAssetFileUpload) => api.uploadProductImage(input),
+  });
+
 export const uploadBrandingAssetMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: [...imageAssetsScopes.all(), 'branding', 'upload'],
@@ -923,13 +939,22 @@ export const orderReconciliationQuery = (
     call: ({ signal }) => api.listOrderReconciliation(input, signal),
   });
 
+export const paymentEventRejectionsQuery = (
+  api: ApiClient,
+  input: PaymentEventRejectionsQueryInput = {},
+) =>
+  defineQuery({
+    queryKey: salesScopes.rejectedPayments(input),
+    call: ({ signal }) => api.listPaymentEventRejections(input, signal),
+  });
+
 export const memberBillingOrdersQuery = (api: ApiClient) =>
   defineQuery({
     queryKey: memberBillingOrdersScopes.all(),
     call: ({ signal }) => api.listMemberBillingOrders(1, 25, signal),
   });
 
-export const ordersInvalidates = () => ({ queryKey: salesScopes.all() });
+export const ordersInvalidates = (scope: 'all' | 'list' = 'all') => ({ queryKey: scope === 'list' ? orderListsScope : salesScopes.all() });
 
 export const orderQuery = (api: ApiClient, id: string) =>
   defineQuery({
@@ -1807,6 +1832,14 @@ export const approveChangeProposalMutation = (api: ApiClient) =>
     call: (input: { id: string }) => api.approveChangeProposal(input),
   });
 
+export const changeProposalFileLinkQuery = (api: ApiClient, input: { id: string; fileId: string }) =>
+  defineQuery({
+    queryKey: [...changeProposalScopes.all(), 'file-link', input.id, input.fileId],
+    staleTime: 0,
+    gcTime: 0,
+    call: ({ signal }) => api.getChangeProposalFileLink(input, signal),
+  });
+
 export const changeProposalGroupQuery = (api: ApiClient, id: string) =>
   defineQuery({
     queryKey: changeProposalScopes.group(id),
@@ -1832,8 +1865,15 @@ export const approveChangeProposalInvalidates = () => [
   { queryKey: productsScopes.all() },
   { queryKey: productPricesScopes.all() },
   { queryKey: productStockScopes.all() },
+  { queryKey: productDownloadsScopes.all() },
   { queryKey: salesLinkScopes.all() },
   { queryKey: tenantSettingsScopes.all() },
+  shipxSettingsInvalidates(),
+  couponsInvalidates(),
+  { queryKey: coursesScopes.lists() },
+  modulesInvalidates(),
+  lessonsInvalidates(),
+  { queryKey: contentHistoryScopes.all() },
 ];
 
 export const setTenantSecretMutation = (api: ApiClient) =>
@@ -2248,7 +2288,7 @@ export const marketingDirectoryActions = (api: ApiClient) => ({
   signupForms: (tenantId: string) => defineQuery({ queryKey: ['marketing', 'directory', tenantId, 'signup-forms'] as const, call: ({ signal }) => api.listMarketingSignupForms({}, signal) }),
   createSignupForm: defineMutation({ mutationKey: ['marketing', 'directory', 'createSignupForm'], call: (input: Parameters<ApiClient['createMarketingSignupForm']>[0]) => api.createMarketingSignupForm(input) }),
   updateSignupForm: defineMutation({ mutationKey: ['marketing', 'directory', 'updateSignupForm'], call: (input: Parameters<ApiClient['updateMarketingSignupForm']>[0]) => api.updateMarketingSignupForm(input) }),
-  contactSends: (tenantId: string, input: EmailSendsQueryInput) => defineQuery({ queryKey: ['marketing', 'directory', tenantId, 'contact-sends', input] as const, call: ({ signal }) => api.listEmailSends(input, signal) }),
+  contactSends: (tenantId: string, memberId: string | null, input: EmailSendsQueryInput) => defineQuery({ queryKey: ['marketing', 'directory', tenantId, 'contact-sends', memberId, input] as const, call: ({ signal }) => api.listEmailSends(input, signal) }),
   contacts: (tenantId: string, input: Parameters<ApiClient['listMarketingContacts']>[0]) => defineQuery({ queryKey: ['marketing', 'directory', tenantId, 'contacts', input] as const, call: ({ signal }) => api.listMarketingContacts(input, undefined, signal) }),
   contact: (tenantId: string, input: Parameters<ApiClient['getMarketingContact']>[0]) => defineQuery({ queryKey: ['marketing', 'directory', tenantId, 'contact', input] as const, call: ({ signal }) => api.getMarketingContact(input, undefined, signal) }),
   lists: (tenantId: string, input: Parameters<ApiClient['listMarketingLists']>[0]) => defineQuery({ queryKey: ['marketing', 'directory', tenantId, 'lists', input] as const, call: ({ signal }) => api.listMarketingLists(input, undefined, signal) }),
@@ -2321,6 +2361,27 @@ export const surveyActions = (api: ApiClient) => ({
   preview: defineMutation({ mutationKey: ['surveys', 'preview'], call: (input: Parameters<ApiClient['previewSurveyEnding']>[0]) => api.previewSurveyEnding(input) }),
   invalidates: (tenantId: string) => ({ queryKey: ['surveys', tenantId] as const }),
 });
+
+interface ListLayoutScope {
+  tenantId: string;
+  userId: string | undefined;
+  listId: ListLayoutId;
+}
+
+export const listLayoutActions = (api: ApiClient, { tenantId, userId, listId }: ListLayoutScope) => {
+  const queryKey = ['list-layouts', tenantId, userId, listId] as const;
+  const invalidates = { queryKey };
+  if (userId === undefined) return { get: { queryKey, queryFn: skipToken } as const, write: null, invalidates };
+  const input = { listId, expectedUserId: userId };
+  return {
+    get: defineQuery({ queryKey, call: ({ signal }) => api.getListLayout(input, signal) }),
+    write: {
+      save: async (layout: ListLayout) => unwrap(await api.saveListLayout({ ...input, layout })),
+      reset: async () => unwrap(await api.resetListLayout(input)),
+    },
+    invalidates,
+  };
+};
 
 export const probeStripePermissionsMutation = (api: ApiClient) =>
   defineMutation({

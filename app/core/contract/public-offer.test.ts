@@ -27,10 +27,39 @@ describe('public offer stock counts', () => {
     expect(publicOfferOutputSchema.parse(offer(withoutStock)).products[0]?.stock).toEqual({ tracked: false, soldOut: false, low: false, available: null });
   });
 
+  it('validates stock on sales link catalogue entries', () => {
+    const link = { id: 'l1', slug: 'bundle', heading: 'Bundle', description: '', totalCents: 100, currency: 'PLN', soldOut: false, available: 2 };
+    const catalogue = { ...offer(recordedProduct), salesLinks: [link] };
+    expect(publicOfferOutputSchema.parse(catalogue).salesLinks).toMatchObject([{ soldOut: false, available: 2 }]);
+    expect(publicOfferOutputSchema.parse({ ...catalogue, salesLinks: [{ ...link, soldOut: true, available: 0 }] }).salesLinks).toMatchObject([{ soldOut: true, available: 0 }]);
+    expect(publicOfferOutputSchema.parse({ ...catalogue, salesLinks: [{ ...link, available: null }] }).salesLinks).toMatchObject([{ available: null }]);
+    for (const available of [-1, 1.5]) expect(publicOfferOutputSchema.safeParse({ ...catalogue, salesLinks: [{ ...link, available }] }).success).toBe(false);
+    const earlierEntry = { id: 'l1', slug: 'bundle', heading: 'Bundle', description: '', totalCents: 100, currency: 'PLN' };
+    expect(publicOfferOutputSchema.parse({ ...catalogue, salesLinks: [earlierEntry] }).salesLinks).toMatchObject([{ soldOut: false, available: null }]);
+  });
+
   it('rejects negative and fractional counts', () => {
     expect(publicOfferOutputSchema.safeParse(offer({ ...recordedProduct, maxQuantity: -1 })).success).toBe(false);
     expect(publicOfferOutputSchema.safeParse(offer({ ...recordedProduct, maxQuantity: 1.5 })).success).toBe(false);
     expect(publicOfferOutputSchema.safeParse(offer({ ...recordedProduct, stock: { ...recordedProduct.stock, available: -1 } })).success).toBe(false);
     expect(publicOfferOutputSchema.safeParse(offer({ ...recordedProduct, variants: [{ ...recordedProduct.variants[0], available: -2 }] })).success).toBe(false);
+  });
+});
+
+describe('public offer gallery', () => {
+  it('parses an ordered gallery with workspace-relative and absolute URLs', () => {
+    const images = [
+      { url: '/api/public/assets/product-image/00000000-0000-4000-8000-000000000001.webp', alt: 'Front view' },
+      { url: 'https://cdn.example.test/side.jpg', alt: '' },
+    ];
+    expect(publicOfferOutputSchema.parse(offer({ ...recordedProduct, images })).products[0]?.images).toEqual(images);
+  });
+
+  it('defaults the gallery of an offer recorded before it existed to an empty list', () => {
+    expect(publicOfferOutputSchema.parse(offer(recordedProduct)).products[0]?.images).toEqual([]);
+  });
+
+  it('rejects a gallery URL the cover would not accept', () => {
+    expect(publicOfferOutputSchema.safeParse(offer({ ...recordedProduct, images: [{ url: 'javascript:alert(1)', alt: '' }] })).success).toBe(false);
   });
 });

@@ -1,20 +1,23 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import { shopManagementKeyEvents, tenantAdmins, tenants } from '#adapters/db/schema.js';
+import { changeProposals, shopManagementKeyEvents, tenantAdmins, tenants } from '#adapters/db/schema.js';
 import {
   API_PATHS,
   API_ROUTES,
   apiKeysShopManagementCreateOutputSchema,
+  changeProposalProposedOutputSchema,
   SHOP_INTEGRATION_ROUTES,
+  SHOP_ORDER_ROUTES,
   shopIntegrationContracts,
 } from '#core/contract/index.js';
+import { furgonetkaContracts } from '#core/contract/furgonetka.js';
 import { err, integrationUnavailable, ok, type StorageConfiguration, type TenantSecretKey } from '#core/domain/index.js';
 
 import { buildApp } from './app.js';
-import { createDeps } from './composition.js';
+import { createDeps, type AppDeps } from './composition.js';
 import { envSchema } from './env.js';
 
 const baseUrl = 'http://localhost:48730';
@@ -24,6 +27,11 @@ const email = 'shop-integrations-owner@example.test';
 const password = 'shop-integrations-password-15';
 const now = '2026-11-15T10:00:00.000Z';
 const expiresAt = '2026-11-22T00:00:00.000Z';
+const testEnv = {
+  NODE_ENV: 'test', REALTIME_TRANSPORT: 'in-process',
+  APP_BASE_URL: baseUrl, APP_BASE_DOMAIN: 'localhost',
+  BETTER_AUTH_SECRET: 'shop-integration-routes-test-secret-at-least-32-characters',
+};
 const READ = 'shop:integrations:read';
 const WRITE = 'shop:integrations:write';
 const validNip = '1234563218';
@@ -40,6 +48,7 @@ let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let app: ReturnType<typeof buildApp>;
 let deps: ReturnType<typeof createDeps>;
 let ownerToken: string;
+let ownerCookie: string;
 let ownerId: string;
 const registeredWebhooks: { tenantId: string; restrictedKey: string; webhookUrl: string }[] = [];
 const deletedWebhooks: string[] = [];
@@ -55,9 +64,9 @@ const ownerRequest = (method: string, path: string, body?: unknown, host = acmeH
   ...(body === undefined ? {} : { body: JSON.stringify(body) }),
 });
 
-const createShopKey = async (scopes: string[], host = acmeHost) => {
+const createShopKey = async (scopes: string[], host = acmeHost, mode: 'direct' | 'propose' = 'direct') => {
   const response = await ownerRequest(API_ROUTES.apiKeysShopManagementCreate.method, API_ROUTES.apiKeysShopManagementCreate.path, {
-    name: `Shop ${scopes.join(' ')}`, scopes, expiresAt,
+    name: `Shop ${scopes.join(' ')}`, scopes, expiresAt, mode,
   }, host);
   expect(response.status).toBe(200);
   return envelope(apiKeysShopManagementCreateOutputSchema).parse(await response.json()).data;
@@ -101,11 +110,7 @@ beforeAll(async () => {
     'together_shop_integration_routes_test',
     process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/postgres',
   );
-  deps = createDeps(envSchema.parse({
-    NODE_ENV: 'test', DATABASE_URL: database.url, REALTIME_TRANSPORT: 'in-process',
-    APP_BASE_URL: baseUrl, APP_BASE_DOMAIN: 'localhost',
-    BETTER_AUTH_SECRET: 'shop-integration-routes-test-secret-at-least-32-characters',
-  }), { db: database.db, clock: { nowIso: () => now } });
+  deps = createDeps(envSchema.parse({ ...testEnv, DATABASE_URL: database.url }), { db: database.db, clock: { nowIso: () => now } });
   let endpointSequence = 0;
   app = buildApp({
     ...deps,
@@ -151,10 +156,129 @@ beforeAll(async () => {
     body: JSON.stringify({ email, password }),
   });
   expect(signin.status).toBe(200);
+  ownerCookie = signin.headers.getSetCookie().map((value) => value.split(';')[0]).join('; ');
   ownerToken = z.object({ token: z.string() }).parse(await signin.json()).token;
 }, 120_000);
 
 afterAll(async () => { await database?.close(); });
+
+describe('Furgonetka order routes in each provider mode', () => {
+  it('only enables keyed fulfilment for the fake provider and preserves real-provider session access', async () => {
+    const writer = await createShopKey(['shop:orders:read', 'shop:fulfilment:write']);
+    const orderId = 'unknown-order';
+    const shipmentPath = SHOP_ORDER_ROUTES.furgonetkaShipment.path.replace(':orderId', orderId);
+    const fakeRead = await keyed(writer.secret, 'GET', shipmentPath);
+    expect(fakeRead.status).toBe(404);
+    expect(await errorOf(fakeRead)).toMatchObject({ code: 'not_found' });
+
+    const realDeps = createDeps(envSchema.parse({
+      ...testEnv, DATABASE_URL: database.url, PAYMENT_PROVIDER: 'stripe', FURGONETKA_HTTP: 'enabled',
+    }), { db: database.db, clock: { nowIso: () => now } });
+    expect(realDeps.furgonetkaCheckout?.lookup).toBeTypeOf('function');
+    expect(realDeps.furgonetkaCheckout?.map).toBeUndefined();
+    const realApp = buildApp(realDeps);
+    const routes = [SHOP_ORDER_ROUTES.furgonetkaShipment, SHOP_ORDER_ROUTES.furgonetkaQuote, SHOP_ORDER_ROUTES.furgonetkaBuy,
+      SHOP_ORDER_ROUTES.furgonetkaRefresh, SHOP_ORDER_ROUTES.furgonetkaDiscard, SHOP_ORDER_ROUTES.furgonetkaLabel];
+    for (const { method, path } of routes) {
+      const response = await realApp.request(`${baseUrl}${path.replace(':orderId', orderId)}`, {
+        method, headers: { host: acmeHost, 'x-api-key': writer.secret },
+      });
+      expect(response.status, `${method} ${path}`).toBe(412);
+      expect(await errorOf(response)).toMatchObject({ code: 'integration_not_configured' });
+    }
+    const sessionRead = await realApp.request(`${baseUrl}${API_ROUTES.furgonetkaShipment.path.replace(':orderId', orderId)}`, {
+      headers: { host: acmeHost, authorization: `Bearer ${ownerToken}` },
+    });
+    expect(sessionRead.status).toBe(404);
+    expect(await errorOf(sessionRead)).toMatchObject({ code: 'not_found' });
+  });
+});
+
+describe('Furgonetka configuration and browser OAuth', () => {
+  it('separates integrations read and write, refuses mixed and proposed writes, and honors the deployment switch', async () => {
+    const configure = SHOP_INTEGRATION_ROUTES.furgonetkaConfigure.path;
+    const body = { slot: 'sandbox', app: { clientId: 'example-key', clientSecret: 'example-secret' } };
+    const readOnly = await createShopKey([READ]);
+    const proposed = await createShopKey([READ], acmeHost, 'propose');
+    const writer = await createShopKey([READ, WRITE]);
+    expect((await keyed(readOnly.secret, 'POST', configure, body)).status).toBe(403);
+    expect((await keyed(proposed.secret, 'POST', configure, body)).ok).toBe(false);
+    const mixed = await app.request(`${baseUrl}${configure}`, {
+      method: 'POST', headers: { host: acmeHost, 'x-api-key': writer.secret, cookie: ownerCookie, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    expect(mixed.ok).toBe(false);
+    const disabled = buildApp({ ...deps, shopManagementKeysSwitch: 'disabled' });
+    expect((await disabled.request(`${baseUrl}${configure}`, { method: 'POST', headers: { host: acmeHost, 'x-api-key': writer.secret } })).status).toBe(404);
+    const saved = await keyed(writer.secret, 'POST', configure, body);
+    expect(saved.status).toBe(200);
+    expect(await saved.text()).not.toContain('example-secret');
+    const listed = await keyed(readOnly.secret, 'GET', SHOP_INTEGRATION_ROUTES.furgonetkaSettings.path);
+    expect(listed.status).toBe(200);
+  });
+
+  it('keeps the same configuration slot isolated across two workspaces', async () => {
+    const { furgonetkaConfigure: configure, furgonetkaSettings: settings } = SHOP_INTEGRATION_ROUTES;
+    const acme = {
+      tenantId: 'acme', host: acmeHost, key: await createShopKey([READ, WRITE], acmeHost),
+      app: { clientId: 'fixture-client-1010', clientSecret: 'fixture-secret-1011' },
+    };
+    const studio = {
+      tenantId: 'studio', host: studioHost, key: await createShopKey([READ, WRITE], studioHost),
+      app: { clientId: 'fixture-client-2020', clientSecret: 'fixture-secret-2021' },
+    };
+    const slot = 'sandbox';
+    for (const { key, host, app: credentials } of [acme, studio]) {
+      const saved = await keyed(key.secret, configure.method, configure.path, { slot, app: credentials }, host);
+      expect(saved.status).toBe(200);
+    }
+    for (const [workspace, other] of [[acme, studio], [studio, acme]] as const) {
+      const foreignRead = await keyed(workspace.key.secret, settings.method, settings.path, undefined, other.host);
+      const foreignWrite = await keyed(workspace.key.secret, configure.method, configure.path, { slot, app: workspace.app }, other.host);
+      expect(foreignRead.status).toBe(401);
+      expect(foreignWrite.status).toBe(401);
+    }
+    for (const { tenantId, host, app: credentials } of [acme, studio]) {
+      const { secret } = await createShopKey([READ], host);
+      const response = await keyed(secret, settings.method, settings.path, undefined, host);
+      expect(response.status).toBe(200);
+      const { slots } = envelope(furgonetkaContracts.settings.output).parse(await response.json()).data;
+      expect(slots[slot]).toMatchObject({
+        status: 'disconnected', clientId: `••••${credentials.clientId.slice(-4)}`, clientSecret: `••••${credentials.clientSecret.slice(-4)}`,
+      });
+      expect(await storedSecret(tenantId, 'furgonetka.sandbox.clientSecret')).toBe(credentials.clientSecret);
+    }
+  });
+
+  it.each(['sandbox', 'production'])('connects the fake %s only from the owner browser and never echoes callback parameters', async (slot) => {
+    const origin = `${new URL(baseUrl).protocol}//${acmeHost}`;
+    const input = { slot, app: { clientId: 'example-app', clientSecret: 'example-browser-secret' } };
+    expect((await ownerRequest('POST', API_ROUTES.furgonetkaConfigure.path, input)).status).toBe(200);
+    expect((await ownerRequest('POST', API_ROUTES.furgonetkaOAuthStart.path, { slot })).status).toBe(403);
+    const start = (requestOrigin: string) => app.request(`${origin}${API_ROUTES.furgonetkaOAuthStart.path}`, {
+      method: 'POST', headers: { host: acmeHost, origin: requestOrigin, cookie: ownerCookie, 'content-type': 'application/json' }, body: JSON.stringify({ slot }),
+    });
+    expect((await start('http://studio.localhost:48730')).status).toBe(403);
+    const response = await start(origin);
+    expect(response.status).toBe(200);
+    const { url } = envelope(z.object({ url: z.string().url() })).parse(await response.json()).data;
+    const callback = (target: string) => app.request(target, { headers: { host: acmeHost, cookie: ownerCookie } });
+    const duplicate = await callback(`${url}&code=another-code`);
+    expect(duplicate.headers.get('location')).toBe('/panel/settings?furgonetka=failed#shipping');
+    const connected = await callback(url);
+    expect(connected.status).toBe(303);
+    expect(connected.headers.get('location')).toBe('/panel/settings?furgonetka=connected#shipping');
+    expect(connected.headers.get('cache-control')).toContain('no-store');
+    expect(connected.headers.get('referrer-policy')).toBe('no-referrer');
+    expect((await callback(url)).headers.get('location')).toBe('/panel/settings?furgonetka=failed#shipping');
+    const services = await ownerRequest('GET', `${API_ROUTES.furgonetkaServices.path}?slot=${slot}`);
+    expect(services.status).toBe(200);
+    const companyId = slot === 'sandbox' ? 101 : 201;
+    expect(await services.json()).toMatchObject({ ok: true, data: [
+      { carrierCode: 'dpd', companyId, serviceId: companyId + 1, owner: 'furgonetka' },
+      { carrierCode: 'dpd', companyId, serviceId: companyId + 2, owner: 'client' },
+    ] });
+  });
+});
 
 describe('shop integration routes with a shop management key', () => {
   it('configures test-mode Stripe with a unique endpoint secret and keeps the live pair and another workspace intact', async () => {
@@ -247,7 +371,7 @@ describe('shop integration routes with a shop management key', () => {
     expect(JSON.parse(await storedSecret('acme', 's3.configuration') ?? '{}')).toEqual(storage);
   });
 
-  it('configures each ShipX slot and the sender, shows them masked and writes no other secret name', async () => {
+  it('configures the ShipX slots, sender and sending methods, shows them masked and writes no other secret name', async () => {
     const { secret } = await createShopKey([READ, WRITE]);
     const keysBefore = await storedKeys('acme');
     const sandbox = await keyed(secret, 'POST', SHOP_INTEGRATION_ROUTES.shipxConfigure.path, {
@@ -255,17 +379,18 @@ describe('shop integration routes with a shop management key', () => {
     });
     expect(sandbox.status).toBe(200);
     expect(envelope(shopIntegrationContracts.shipxConfigure.output).parse(await sandbox.json()).data).toEqual({
-      sender,
+      sender, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop',
       sandbox: { organizationId: { maskedPreview: '••••2345', updatedAt: now }, token: { maskedPreview: '••••abcd', updatedAt: now }, configured: true },
       production: { organizationId: null, token: null, configured: false },
     });
     const production = await keyed(secret, 'POST', SHOP_INTEGRATION_ROUTES.shipxConfigure.path, {
+      lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order',
       production: { organizationId: '67890', token: 'shipx-live-token-wxyz' },
     });
     expect(production.status).toBe(200);
     const view = envelope(shopIntegrationContracts.shipxConfigure.output).parse(await production.json()).data;
     expect(view).toEqual({
-      sender,
+      sender, lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order',
       sandbox: { organizationId: { maskedPreview: '••••2345', updatedAt: now }, token: { maskedPreview: '••••abcd', updatedAt: now }, configured: true },
       production: { organizationId: { maskedPreview: '••••7890', updatedAt: now }, token: { maskedPreview: '••••wxyz', updatedAt: now }, configured: true },
     });
@@ -284,6 +409,8 @@ describe('shop integration routes with a shop management key', () => {
       { sender: { ...sender, postCode: '00950' } },
       { sandbox: { token: 'replacement', clearCredentials: true } },
       { environment: 'sandbox' },
+      { courierSendingMethod: null },
+      { courierSendingMethod: 'parcel_locker' },
       { organizationId: '11111' },
       { token: 'replacement' },
       { clearCredentials: true },
@@ -567,5 +694,162 @@ describe('shop management key history of keyed integration writes', () => {
       { method: 'DELETE', route: SHOP_INTEGRATION_ROUTES.deleteSecret.path, resourceId: null },
     ]));
     expect(JSON.stringify(rows)).not.toContain(credential);
+  });
+});
+
+describe('the InPost sender routes', () => {
+  const proposed = {
+    name: 'Acme Studio', company: null, email: 'parcels@acme.example.test', phone: '600000001',
+    street: 'Main', buildingNumber: '1', city: 'Warsaw', postCode: '00-001',
+  };
+  const createProposeKey = async (scopes: string[], host = acmeHost) => {
+    const response = await ownerRequest(API_ROUTES.apiKeysShopManagementCreate.method, API_ROUTES.apiKeysShopManagementCreate.path, {
+      name: `Proposer ${scopes.join(' ')}`, scopes, expiresAt, mode: 'propose',
+    }, host);
+    expect(response.status).toBe(200);
+    return envelope(apiKeysShopManagementCreateOutputSchema).parse(await response.json()).data;
+  };
+  const storedSender = async (tenantId: string): Promise<unknown> =>
+    (await database.db.select({ id: tenants.id, sender: tenants.shipxSender }).from(tenants)).find((row) => row.id === tenantId)?.sender ?? null;
+  const proposalRows = async (apiKeyId: string) => (await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === apiKeyId);
+  const requests = async (apiKeyId: string) => (await database.db.select().from(shopManagementKeyEvents))
+    .filter((event) => event.apiKeyId === apiKeyId && event.kind === 'request');
+
+  it('gives a write-only propose-mode key the narrow sender read and the sender proposal and refuses every other integration route', async () => {
+    const { apiKey, secret } = await createProposeKey([WRITE]);
+    const secretsBefore = await deps.tenantSecrets.listByTenant('acme');
+    for (const path of readRoutes) {
+      const response = await keyed(secret, 'GET', path);
+      expect(response.status, path).toBe(403);
+      expect(await response.text(), path).not.toMatch(/maskedPreview|stripe/u);
+    }
+    for (const [method, path, body] of writeRoutes) {
+      const response = await keyed(secret, method, path, body);
+      expect(response.status, `${method} ${path}`).toBe(403);
+    }
+    const read = await keyed(secret, 'GET', SHOP_INTEGRATION_ROUTES.shipxSender.path);
+    expect(read.status).toBe(200);
+    const view = envelope(shopIntegrationContracts.shipxSender.output).parse(await read.json()).data;
+    expect(Object.keys(view).sort()).toEqual(['connections', 'sender']);
+    expect(Object.keys(view.connections).sort()).toEqual(['production', 'sandbox']);
+    expect(Object.keys(view.connections.production)).toEqual(['configured']);
+    const before = await storedSender('acme');
+    const submitted = await keyed(secret, 'POST', SHOP_INTEGRATION_ROUTES.shipxSetSender.path, { sender: { ...proposed, phone: '+48 600 000 001' } });
+    expect(submitted.status).toBe(202);
+    const receipt = envelope(changeProposalProposedOutputSchema).parse(await submitted.json()).data.proposal;
+    expect(receipt).toMatchObject({ operation: 'shipx.set-sender', status: 'pending', input: { sender: proposed }, target: { kind: 'settings', id: null } });
+    expect(await storedSender('acme')).toEqual(before);
+    expect(await deps.tenantSecrets.listByTenant('acme')).toEqual(secretsBefore);
+    expect((await proposalRows(apiKey.id)).map((row) => row.operation)).toEqual(['shipx.set-sender']);
+    expect((await requests(apiKey.id)).find((row) => row.route === SHOP_INTEGRATION_ROUTES.shipxSetSender.path)?.resourceId).toBeNull();
+  });
+
+  it('keeps the reads of a propose-mode key that holds the integrations read scope only, and refuses it the sender routes', async () => {
+    const { secret } = await createProposeKey([READ]);
+    for (const path of readRoutes) expect((await keyed(secret, 'GET', path)).status, path).toBe(200);
+    expect((await keyed(secret, 'GET', SHOP_INTEGRATION_ROUTES.shipxSender.path)).status).toBe(403);
+    expect((await keyed(secret, 'POST', SHOP_INTEGRATION_ROUTES.shipxSetSender.path, { sender: proposed })).status).toBe(403);
+  });
+
+  it('saves the sender alone for a direct-mode key and refuses it the narrow read', async () => {
+    const { secret } = await createShopKey([READ, WRITE]);
+    const secretsBefore = await deps.tenantSecrets.listByTenant('acme');
+    const saved = await keyed(secret, 'POST', SHOP_INTEGRATION_ROUTES.shipxSetSender.path, { sender: { ...proposed, city: 'Gdansk' } });
+    expect(saved.status).toBe(200);
+    expect(envelope(shopIntegrationContracts.shipxSetSender.output).parse(await saved.json()).data).toEqual({ sender: { ...proposed, city: 'Gdansk' } });
+    expect(await storedSender('acme')).toEqual({ ...proposed, city: 'Gdansk' });
+    expect(await deps.tenantSecrets.listByTenant('acme')).toEqual(secretsBefore);
+    expect((await keyed(secret, 'GET', SHOP_INTEGRATION_ROUTES.shipxSender.path)).status).toBe(403);
+    expect(await storedSender('studio')).not.toEqual({ ...proposed, city: 'Gdansk' });
+  });
+
+  it.each(['direct', 'propose'] as const)('leaves no canary of a refused %s-mode body in the key history, the proposals, the answer or the logs', async (mode) => {
+    const { apiKey, secret } = mode === 'direct' ? await createShopKey([WRITE]) : await createProposeKey([WRITE]);
+    const canary = `canary-${mode}-7f3e9b1c`;
+    const written: string[] = [];
+    const capture = (chunk: unknown) => { written.push(String(chunk)); return true; };
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(capture);
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(capture);
+    const consoleCalls = (['log', 'info', 'warn', 'error'] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => { written.push(args.map(String).join(' ')); }));
+    const answers: string[] = [];
+    try {
+      for (const body of [
+        { id: canary, sender: proposed },
+        { sender: { ...proposed, note: canary } },
+        { sender: proposed, production: { token: canary, organizationId: canary } },
+      ]) {
+        const response = await keyed(secret, 'POST', SHOP_INTEGRATION_ROUTES.shipxSetSender.path, body);
+        expect(response.status).toBe(400);
+        answers.push(await response.text());
+      }
+    } finally {
+      stdout.mockRestore();
+      stderr.mockRestore();
+      for (const spy of consoleCalls) spy.mockRestore();
+    }
+    expect(answers.join('\n')).not.toContain(canary);
+    expect(written.join('\n')).not.toContain(canary);
+    expect(JSON.stringify(await requests(apiKey.id))).not.toContain(canary);
+    expect((await requests(apiKey.id)).map((row) => row.resourceId)).toEqual([null, null, null]);
+    expect(JSON.stringify(await database.db.select().from(changeProposals))).not.toContain(canary);
+  });
+
+  it('records no resource id from a refused propose-mode body on the id-less integration writes, and a direct-mode key still configures them', async () => {
+    const { apiKey, secret } = await createProposeKey([WRITE]);
+    const canary = 'canary-idless-4c2a9e71';
+    const idless = [
+      SHOP_INTEGRATION_ROUTES.stripeConfigure,
+      SHOP_INTEGRATION_ROUTES.stripeProbe,
+      SHOP_INTEGRATION_ROUTES.storageConfigure,
+      SHOP_INTEGRATION_ROUTES.shipxConfigure,
+    ];
+    for (const route of idless) {
+      const response = await keyed(secret, route.method, route.path, { id: canary, productId: canary });
+      expect(response.status, route.path).toBe(403);
+      expect(await response.text(), route.path).not.toContain(canary);
+    }
+    const rows = await requests(apiKey.id);
+    expect(rows.map((row) => row.route).toSorted()).toEqual(idless.map((route) => route.path).toSorted());
+    expect(rows.map((row) => row.resourceId)).toEqual([null, null, null, null]);
+    expect(JSON.stringify(await database.db.select().from(shopManagementKeyEvents))).not.toContain(canary);
+
+    const direct = await createShopKey([READ, WRITE]);
+    for (const [route, body] of [
+      [SHOP_INTEGRATION_ROUTES.stripeConfigure, { mode: 'test', restrictedKey: 'rk_test_idless_direct' }],
+      [SHOP_INTEGRATION_ROUTES.stripeProbe, { mode: 'test' }],
+      [SHOP_INTEGRATION_ROUTES.storageConfigure, storage],
+      [SHOP_INTEGRATION_ROUTES.shipxConfigure, { production: { organizationId: '777' } }],
+    ] as const) {
+      expect((await keyed(direct.secret, route.method, route.path, body)).status, route.path).toBe(200);
+    }
+    expect((await requests(direct.apiKey.id)).map((row) => row.resourceId)).toEqual([null, null, null, null]);
+  });
+
+  it('answers that InPost ShipX is unavailable on both routes in both modes when the deployment has no ShipX integration', async () => {
+    const withoutShipx: AppDeps = { ...deps };
+    delete withoutShipx.shipxIntegration;
+    const bare = buildApp(withoutShipx);
+    const direct = await createShopKey([WRITE]);
+    const proposer = await createProposeKey([WRITE]);
+    for (const { secret } of [direct, proposer]) {
+      for (const [method, body] of [['GET', undefined], ['POST', { sender: proposed }]] as const) {
+        const response = await bare.request(`${baseUrl}${SHOP_INTEGRATION_ROUTES.shipxSender.path}`, {
+          method,
+          headers: { host: acmeHost, 'x-api-key': secret, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+        expect(response.status, method).toBe(500);
+        expect(await errorOf(response)).toEqual({ code: 'internal', message: 'InPost ShipX is unavailable' });
+      }
+    }
+    expect(await proposalRows(proposer.apiKey.id)).toEqual([]);
+  });
+
+  it('never reaches another workspace', async () => {
+    const studioBefore = await storedSender('studio');
+    const { secret } = await createProposeKey([WRITE]);
+    expect((await keyed(secret, 'POST', SHOP_INTEGRATION_ROUTES.shipxSetSender.path, { sender: { ...proposed, city: 'Lodz' } }, studioHost)).status).toBe(401);
+    expect(await storedSender('studio')).toEqual(studioBefore);
   });
 });

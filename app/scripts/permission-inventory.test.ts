@@ -2,22 +2,70 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+import { PRINCIPALS, ROLE_CAPABILITIES } from '#core/contract/index.js';
+
 import {
   collectPermissionInventory,
   APPLICATION_KEY_PRINCIPAL,
   collectUseCasesInSource,
+  KEY_MODE_ROUTES,
   renderPermissionTable,
   SHOP_MANAGEMENT_KEY_PRINCIPAL,
   SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL,
+  type PermissionInventory,
 } from './permission-inventory.js';
 
 const root = join(import.meta.dirname, '..');
 
+describe('course structure and coupon reads', () => {
+  it('list only a shop management key, in either mode, on the read routes and their use-cases', () => {
+    const inventory = collectPermissionInventory();
+    const keys = [SHOP_MANAGEMENT_KEY_PRINCIPAL, SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL];
+    const rows = [
+      ...inventory.routes.filter((entry) => /^GET \/api\/m2m\/shop\/(?:courses|modules|lessons|coupons)(?:\/:id)?$/u.test(entry.subject)),
+      ...inventory.useCases.filter((entry) => /^shop-(?:course|coupon)-reads\.ts#/u.test(entry.subject)),
+    ];
+    expect(rows.map((row) => [row.subject, row.capability])).toEqual([
+      ...['courses', 'courses/:id', 'modules', 'lessons', 'lessons/:id'].map((path) => [`GET /api/m2m/shop/${path}`, 'course:catalog:read']),
+      ['GET /api/m2m/shop/coupons', 'coupon:catalog:read'], ['GET /api/m2m/shop/coupons/:id', 'coupon:catalog:read'],
+      ...['listShopCoupons', 'getShopCoupon'].map((name) => [`shop-coupon-reads.ts#${name}`, 'coupon:catalog:read']),
+      ...['listShopCourses', 'getShopCourse', 'listShopModules', 'listShopLessons', 'getShopLesson'].map((name) => [`shop-course-reads.ts#${name}`, 'course:catalog:read']),
+    ]);
+    for (const row of rows) {
+      expect(row, row.subject).toMatchObject({ before: keys, after: keys, derivable: true });
+    }
+  });
+});
+
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(545);
-    expect(inventory.useCases).toHaveLength(409);
+    expect(inventory.routes).toHaveLength(628);
+    expect(inventory.useCases).toHaveLength(477);
+    for (const name of ['startPurchaseSmokeCheckout', 'getPurchaseSmokeResult']) {
+      expect(inventory.useCases.find((entry) => entry.subject === `purchase-smoke.ts#${name}`))
+        .toMatchObject({ capability: 'purchase-smoke:run', before: ['purchase-smoke-key'], after: ['purchase-smoke-key'], derivable: true });
+    }
+    expect(inventory.useCases.find((entry) => entry.subject === 'furgonetka-fulfilment.ts#quoteFurgonetkaShipment'))
+      .toMatchObject({ capability: 'order:write', before: ['owner', 'admin'], after: ['owner', 'admin'] });
+    expect(inventory.routes.find((entry) => entry.subject === 'POST /api/orders/:orderId/furgonetka/regulations/accept'))
+      .toMatchObject({ capability: 'tenant:secret:write', before: ['owner'], after: ['owner'] });
+    expect(inventory.routes.find((entry) => entry.subject === 'POST /api/m2m/shop/orders/:orderId/furgonetka'))
+      .toMatchObject({ capability: 'order:write', before: [SHOP_MANAGEMENT_KEY_PRINCIPAL], after: [SHOP_MANAGEMENT_KEY_PRINCIPAL] });
+    expect(inventory.routes.some((entry) => entry.subject.includes('/api/m2m/shop/orders/:orderId/furgonetka/regulations'))).toBe(false);
+    expect(inventory.routes.some((entry) => entry.subject.includes('/api/m2m/shop/orders/:orderId/furgonetka/sending-code'))).toBe(false);
+    expect(inventory.routes.filter((entry) => entry.modes !== undefined).map((entry) => entry.subject).sort())
+      .toEqual(Object.keys(KEY_MODE_ROUTES).sort());
+    expect(inventory.useCases.filter((entry) => entry.modes !== undefined).map((entry) => entry.subject)).toEqual(
+      ['beginKeyDownloadUpload', 'completeKeyDownloadUpload', 'copyKeyDownloadFile', 'listKeyDownloadFiles', 'discardKeyDownloadFile']
+        .map((name) => `key-download-files.ts#${name}`),
+    );
+    expect(inventory.routes.find((entry) => entry.subject === 'GET /api/orders/:orderId/timeline'))
+      .toMatchObject({ capability: 'order:read', before: ['owner', 'admin'], after: ['owner', 'admin'] });
+    expect(inventory.routes.find((entry) => entry.subject === 'GET /api/marketing/contacts/:contactId/timeline'))
+      .toMatchObject({ capability: 'marketing:contact:read', before: ['owner', 'admin'], after: ['owner', 'admin'], evidence: 'staff session + marketing:contact:read and order:read' });
+    expect(inventory.routes.find((entry) => entry.subject === 'POST /api/orders/:orderId/delivery-details'))
+      .toMatchObject({ capability: 'order:write', before: ['owner', 'admin'], after: ['owner', 'admin'] });
     expect(inventory.routes.find((entry) => entry.subject === 'OPTIONS /api/public/sales-links/:slug'))
       .toMatchObject({ capability: 'offer:read', before: ['public'], after: ['public'] });
     expect(inventory.routes.find((entry) => entry.subject === 'GET /api/public/parcel-lockers/:code'))
@@ -28,21 +76,42 @@ describe('permission inventory', () => {
     ]) {
       expect(row).toMatchObject({ capability: 'product:write', before: ['owner', 'admin'], after: ['owner', 'admin'] });
     }
-    expect(inventory.routes.filter((entry) => entry.evidence === 'Shop management key')).toHaveLength(50);
+    expect(inventory.routes.filter((entry) => entry.evidence === 'Shop management key')).toHaveLength(65);
     expect(inventory.routes.find((entry) => entry.subject === 'POST /api/m2m/shop/products/stock/adjust'))
       .toMatchObject({ capability: 'product:write', before: [SHOP_MANAGEMENT_KEY_PRINCIPAL], after: [SHOP_MANAGEMENT_KEY_PRINCIPAL] });
     expect(inventory.routes.find((entry) => entry.subject === 'POST /api/m2m/shop/integrations/stripe/configure'))
       .toMatchObject({ capability: 'tenant:secret:write', before: [SHOP_MANAGEMENT_KEY_PRINCIPAL], after: [SHOP_MANAGEMENT_KEY_PRINCIPAL] });
     const shopRoutes = inventory.routes.filter((entry) => entry.subject.includes(' /api/m2m/shop/'));
-    expect(shopRoutes).toHaveLength(50);
+    expect(shopRoutes).toHaveLength(96);
     for (const row of shopRoutes) {
-      const principals = row.subject.includes(' /api/m2m/shop/proposals')
+      if (row.subject.includes('/purchase-smoke/')) {
+        expect(row).toMatchObject({ capability: 'purchase-smoke:run', before: ['purchase-smoke-key'], after: ['purchase-smoke-key'], derivable: true });
+        continue;
+      }
+      const isAccessRoute = [
+        'POST /api/m2m/shop/products/access', 'GET /api/m2m/shop/integrations/shipx/sender', 'POST /api/m2m/shop/courses', 'POST /api/m2m/shop/courses/:id',
+        'POST /api/m2m/shop/courses/:id/update', 'POST /api/m2m/shop/courses/:id/archive', 'POST /api/m2m/shop/courses/:id/restore',
+        'POST /api/m2m/shop/lessons', 'POST /api/m2m/shop/modules', 'POST /api/m2m/shop/lessons/:id', 'POST /api/m2m/shop/lessons/:id/content', 'POST /api/m2m/shop/modules/:id',
+        'POST /api/m2m/shop/lessons/:id/duration', 'POST /api/m2m/shop/lessons/:id/preview',
+        'POST /api/m2m/shop/coupons', 'POST /api/m2m/shop/coupons/:id/archive',
+      ].includes(row.subject);
+      const principals = isAccessRoute || row.subject.includes(' /api/m2m/shop/proposals')
         ? [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL]
-        : row.subject.startsWith('GET ')
+        : row.subject.startsWith('GET ') && row.modes === undefined
           ? [SHOP_MANAGEMENT_KEY_PRINCIPAL, SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL]
           : [SHOP_MANAGEMENT_KEY_PRINCIPAL];
-      expect(row, row.subject).toMatchObject({ before: principals, after: principals });
+      expect(row, row.subject).toMatchObject({ before: principals, after: principals, derivable: true });
       expect([...row.before, ...row.after], row.subject).not.toContain('owner');
+      if (row.modes !== undefined) {
+        const directPrincipals = isAccessRoute ? [] : [SHOP_MANAGEMENT_KEY_PRINCIPAL];
+        expect(row.modes.direct, row.subject).toMatchObject({ principal: SHOP_MANAGEMENT_KEY_PRINCIPAL, before: directPrincipals, after: directPrincipals });
+        expect(row.modes.propose, row.subject).toMatchObject({
+          principal: SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL, before: [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL], after: [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL],
+        });
+        for (const mode of [row.modes.direct, row.modes.propose]) {
+          expect([...mode.before, ...mode.after], row.subject).not.toContain('owner');
+        }
+      }
     }
     for (const row of [
       inventory.routes.find((entry) => entry.subject === 'POST /api/orders/:orderId/invoice/send'),
@@ -231,11 +300,12 @@ describe('permission inventory', () => {
     }
   });
 
-  it('keeps tenant provisioning and readiness operator-only at both boundaries', () => {
+  it('keeps tenant provisioning, readiness and erasure backfill operator-only at both boundaries', () => {
     const inventory = collectPermissionInventory();
     for (const [route, useCase, capability] of [
       ['POST /api/internal/tenants/provision', 'provision-tenant.ts#provisionTenant', 'tenant:provision'],
       ['GET /api/internal/tenants/:slug/readiness', 'operator-tenant-readiness.ts#getOperatorTenantReadiness', 'tenant:readiness'],
+      ['POST /api/internal/erasure/backfill-addresses', 'erasure-backfill.ts#runErasureBackfillChunk', 'erasure:backfill'],
     ]) {
       for (const row of [
         inventory.routes.find((entry) => entry.subject === route),
@@ -269,13 +339,22 @@ describe('permission inventory', () => {
 
   it('never lists a propose-mode shop management key with a live write', () => {
     const inventory = collectPermissionInventory();
+    const liveWrites = ['product:write', 'product:price:write', 'product:publish', 'order:write', 'tenant:settings:write', 'tenant:secret:write', 'coupon:write'];
     const proposeRows = inventory.routes.filter((row) =>
-      [...row.before, ...row.after].includes(SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL));
+      row.modes === undefined && [...row.before, ...row.after].includes(SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL));
     expect(proposeRows.length).toBeGreaterThan(0);
     for (const row of proposeRows) {
       expect(row.subject, row.subject).toMatch(/^(?:GET \/api\/m2m\/shop\/|[A-Z]+ \/api\/m2m\/shop\/proposals(?:\/|$))/u);
-      expect(['product:write', 'product:price:write', 'product:publish', 'order:write', 'tenant:settings:write', 'tenant:secret:write'], row.subject)
-        .not.toContain(row.capability);
+      expect(liveWrites, row.subject).not.toContain(row.capability);
+    }
+    const modeRows = inventory.routes.filter((row) => row.modes !== undefined);
+    expect(modeRows).toHaveLength(29);
+    for (const row of modeRows) {
+      expect(row.subject, row.subject).toMatch(/^[A-Z]+ \/api\/m2m\/shop\//u);
+      expect(row.modes?.propose.capabilities.filter((capability) => liveWrites.includes(capability)), row.subject).toEqual([]);
+      if ([...row.before, ...row.after].includes(SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL)) {
+        expect(liveWrites, row.subject).not.toContain(row.capability);
+      }
     }
     for (const subject of ['POST /api/m2m/shop/products/update', 'POST /api/m2m/shop/settings', 'POST /api/m2m/shop/sales-links', 'DELETE /api/m2m/shop/sales-links/:id']) {
       expect(inventory.routes.find((row) => row.subject === subject)?.after, subject)
@@ -299,6 +378,8 @@ describe('permission inventory', () => {
       ['GET /api/change-proposals/:id', 'proposal:read'],
       ['POST /api/change-proposals/:id/reject', 'proposal:decide'],
       ['POST /api/change-proposals/:id/approve', 'proposal:decide'],
+      ['GET /api/change-proposals/:id/assets/:digest', 'proposal:read'],
+      ['GET /api/change-proposals/:id/files/:fileId', 'proposal:read'],
       ['GET /api/change-proposals/groups/:id', 'proposal:read'],
       ['POST /api/change-proposals/groups/:id/reject', 'proposal:decide'],
       ['POST /api/change-proposals/groups/:id/approve', 'proposal:decide'],
@@ -335,12 +416,185 @@ describe('permission inventory', () => {
     ]);
   });
 
+  it('gives the proposal image uploads to the propose-mode key and the image preview to the owner', () => {
+    const useCases = collectPermissionInventory().useCases.filter((row) => row.subject.startsWith('change-proposal-images.ts#'));
+    expect(useCases.map(({ subject, capability, after }) => [subject.replace('change-proposal-images.ts#', ''), capability, after])).toEqual([
+      ['beginProposedProductCoverUpload', 'proposal:asset:upload', [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL]],
+      ['beginProposedBrandingAssetUpload', 'proposal:asset:upload', [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL]],
+      ['completeProposedProductCoverUpload', 'proposal:asset:upload', [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL]],
+      ['completeProposedBrandingAssetUpload', 'proposal:asset:upload', [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL]],
+      ['getChangeProposalImage', 'proposal:read', ['owner']],
+    ]);
+  });
+
+  it('lists each key mode of a route that both modes reach with the capabilities and effect of that mode', () => {
+    const routes = new Map(collectPermissionInventory().routes.map((row) => [row.subject, row]));
+    const proposeKey = [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL];
+    const directKey = [SHOP_MANAGEMENT_KEY_PRINCIPAL];
+    for (const [route, direct, propose] of [
+      ['POST /api/m2m/shop/downloads/upload', 'product:write', 'proposal:asset:upload + proposal:submit:catalog'],
+      ['POST /api/m2m/shop/downloads/complete', 'product:write', 'proposal:asset:upload + proposal:submit:catalog'],
+      ['POST /api/m2m/shop/downloads/copy', 'product:write + product:read', 'proposal:asset:upload + proposal:submit:catalog + product:read'],
+      ['GET /api/m2m/shop/downloads/staged', 'product:write', 'proposal:asset:upload + proposal:submit:catalog'],
+      ['DELETE /api/m2m/shop/downloads/staged/:id', 'product:write', 'proposal:asset:upload + proposal:submit:catalog'],
+      ['POST /api/m2m/shop/image-assets/product-cover/upload', 'product:write', 'proposal:asset:upload + proposal:submit:catalog'],
+      ['POST /api/m2m/shop/image-assets/product-cover/complete', 'product:write', 'proposal:asset:upload + proposal:submit:catalog'],
+      ['POST /api/m2m/shop/image-assets/branding/upload', 'tenant:settings:write', 'proposal:asset:upload + proposal:submit:settings'],
+      ['POST /api/m2m/shop/image-assets/branding/complete', 'tenant:settings:write', 'proposal:asset:upload + proposal:submit:settings'],
+      ['POST /api/m2m/shop/products/access', 'product:access:write', 'proposal:submit:catalog + product:read'],
+      ['POST /api/m2m/shop/products/downloads', 'product:write', 'proposal:submit:catalog + product:read'],
+      ['POST /api/m2m/shop/products/downloads/replace', 'product:write', 'proposal:submit:catalog + product:read'],
+      ['POST /api/m2m/shop/products/downloads/remove', 'product:write', 'proposal:submit:catalog + product:read'],
+      ['GET /api/m2m/shop/integrations/shipx/sender', 'integration:settings:read', 'integration:settings:read'],
+      ['POST /api/m2m/shop/integrations/shipx/sender', 'tenant:secret:write', 'proposal:submit:integrations + integration:settings:read'],
+    ] as const) {
+      const row = routes.get(route);
+      const directRow = row?.modes?.direct;
+      const proposeRow = row?.modes?.propose;
+      const isAccessRoute = route === 'POST /api/m2m/shop/products/access' || route === 'GET /api/m2m/shop/integrations/shipx/sender';
+      const directPrincipals = isAccessRoute ? [] : directKey;
+      expect(directRow, route).toMatchObject({ capability: direct.split(' + ')[0], capabilities: direct.split(' + '), before: directPrincipals, after: directPrincipals });
+      expect(directRow?.evidence, route).toMatch(new RegExp(`^Shop management key, direct mode: ${direct.replaceAll('+', '\\+')}; `, 'u'));
+      expect(directRow?.evidence, route).toBe(`Shop management key, direct mode: ${direct}; ${directRow?.effect ?? ''}`);
+      expect(proposeRow, route).toMatchObject({ capability: propose.split(' + ')[0], capabilities: propose.split(' + '), before: proposeKey, after: proposeKey });
+      expect(proposeRow?.evidence, route).toMatch(new RegExp(`^Shop management key, propose mode: ${propose.replaceAll('+', '\\+')}; `, 'u'));
+      expect(proposeRow?.evidence, route).toBe(`Shop management key, propose mode: ${propose}; ${proposeRow?.effect ?? ''}`);
+      expect(row, route).toMatchObject(isAccessRoute
+        ? { capability: propose.split(' + ')[0], before: proposeKey, after: proposeKey, evidence: proposeRow?.evidence }
+        : { capability: direct.split(' + ')[0], before: directKey, after: directKey, evidence: directRow?.evidence });
+    }
+    expect(routes.get('POST /api/m2m/shop/products/access')?.modes?.propose.effect).toContain('stores a product.set-access proposal');
+    for (const [route, operation] of [
+      ['POST /api/m2m/shop/products/downloads', 'download.add'],
+      ['POST /api/m2m/shop/products/downloads/replace', 'download.replace'],
+      ['POST /api/m2m/shop/products/downloads/remove', 'download.remove'],
+      ['POST /api/m2m/shop/integrations/shipx/sender', 'shipx.set-sender'],
+    ] as const) {
+      expect(routes.get(route)?.modes?.propose.evidence, route).toContain(`stores a ${operation} proposal, which only an owner approval applies`);
+    }
+  });
+
+  it('says which facts a submission outcome lets a course-scoped key infer, never that a proposal reveals nothing the key could not read', () => {
+    const table = renderPermissionTable(collectPermissionInventory());
+    expect(table).not.toContain('reveals nothing the key could not read');
+    expect(table).toContain('the refusal of a change of nothing tells whether a proposed sales address equals the stored one or whether one is stored');
+    expect(table).toContain('the refusal of an archive tells that at least one product names the course');
+    expect(table).toContain('the refusal of an opening tells that the stored sales address fails the rule for a proposed one');
+    expect(table).toContain('none returns the address, a product id, title or count');
+    expect(readFileSync(join(root, 'docs/permission-table.md'), 'utf8')).toContain(table.trim().split('\n').find((line) => line.includes('none returns the address')) ?? 'missing');
+  });
+
+  it('lists the direct mode of the course and coupon write routes as refused by mode, with no capability and no principal, and the propose mode with both proposal capabilities', () => {
+    const inventory = collectPermissionInventory();
+    const routes = new Map(inventory.routes.map((row) => [row.subject, row]));
+    const table = renderPermissionTable(inventory).split('\n');
+    for (const [route, operation] of [
+      ['POST /api/m2m/shop/courses', 'course.create'],
+      ['POST /api/m2m/shop/courses/:id', 'course.update'],
+      ['POST /api/m2m/shop/courses/:id/update', 'course.update'],
+      ['POST /api/m2m/shop/courses/:id/archive', 'course.archive'],
+      ['POST /api/m2m/shop/courses/:id/restore', 'course.restore'],
+      ['POST /api/m2m/shop/lessons', 'lesson.create'],
+      ['POST /api/m2m/shop/modules', 'module.create'],
+      ['POST /api/m2m/shop/lessons/:id', 'lesson.update'],
+      ['POST /api/m2m/shop/modules/:id', 'module.update'],
+      ['POST /api/m2m/shop/coupons', 'coupon.create'],
+      ['POST /api/m2m/shop/coupons/:id/archive', 'coupon.archive'],
+    ] as const) {
+      const row = routes.get(route);
+      const [family, read] = operation.startsWith('coupon.') ? ['coupons', 'coupon:catalog:read'] : ['courses', 'course:catalog:read'];
+      expect(row?.modes?.direct, route).toEqual({
+        principal: SHOP_MANAGEMENT_KEY_PRINCIPAL,
+        capability: null,
+        capabilities: [],
+        before: [],
+        after: [],
+        evidence: `Shop management key, direct mode: refused by mode; shop:${family}:write cannot be granted to a direct-mode key, and the route refuses a direct-mode key before any handler`,
+        effect: `shop:${family}:write cannot be granted to a direct-mode key, and the route refuses a direct-mode key before any handler`,
+      });
+      expect(row?.modes?.propose, route).toMatchObject({
+        capability: `proposal:submit:${family}`,
+        capabilities: [`proposal:submit:${family}`, read],
+        before: [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL],
+        after: [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL],
+        effect: `stores a ${operation} proposal, which only an owner approval applies`,
+      });
+      expect(row, route).toMatchObject({ capability: `proposal:submit:${family}`, before: [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL] });
+      expect(table.find((line) => line.startsWith(`| \`${route} (direct-mode key)\` |`)), route)
+        .toMatch(/^\| `[^`]+` \| none \(refused in this mode\) \| none \| none \| yes \| Shop management key, direct mode: refused by mode; /u);
+      expect(table.find((line) => line.startsWith(`| \`${route} (propose-mode key)\` |`)), route).toContain(`| proposal:submit:${family} |`);
+    }
+    const content = routes.get('POST /api/m2m/shop/lessons/:id/content');
+    expect(content?.modes?.direct).toEqual(routes.get('POST /api/m2m/shop/lessons/:id')?.modes?.direct);
+    expect(content?.modes?.propose).toMatchObject({
+      capabilities: ['proposal:submit:courses', 'course:catalog:read'],
+      effect: 'stores a lesson.update-content proposal, which only an owner approval applies; a content rule refusal names only the block number and the rule it breaks, and an HTML element or attribute refusal also carries the refused name cut at 64 code points, a size, entry count or group refusal names no block number and no rule, the submission receipt does not state whether the recorded content change can be applied, and a missing lesson and a lesson of another workspace get the same 404',
+    });
+    for (const [route, operation] of [['POST /api/m2m/shop/lessons/:id/duration', 'lesson.set-duration'], ['POST /api/m2m/shop/lessons/:id/preview', 'lesson.set-preview']] as const) {
+      expect(routes.get(route)?.modes?.direct, route).toEqual(routes.get('POST /api/m2m/shop/lessons/:id')?.modes?.direct);
+      expect(routes.get(route)?.modes?.propose, route).toMatchObject({
+        capability: 'proposal:submit:courses',
+        capabilities: ['proposal:submit:courses', 'course:catalog:read'],
+        before: [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL],
+        after: [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL],
+      });
+      expect(routes.get(route)?.modes?.propose?.effect, route).toMatch(new RegExp(`^stores a ${operation.replace('.', '\\.')} proposal, which only an owner approval applies; `, 'u'));
+      expect(table.find((line) => line.startsWith(`| \`${route} (propose-mode key)\` |`)), route).toContain('| proposal:submit:courses |');
+    }
+    expect(routes.get('POST /api/m2m/shop/products/access')?.modes?.direct).toMatchObject({ capability: 'product:access:write', before: [], after: [] });
+    expect(table.find((line) => line.startsWith('| `POST /api/m2m/shop/products/access (direct-mode key)` |'))).toContain('| product:access:write | none | none |');
+    expect(table.filter((line) => line.startsWith('| `') && line.includes('| none (refused in this mode) |'))).toHaveLength(14);
+  });
+
+  it('gives the sender read to the propose-mode key, the sender-only save to the direct-mode key and the proposal run to the owner', () => {
+    const useCases = collectPermissionInventory().useCases.filter((row) => row.subject.startsWith('shipx-sender.ts#'));
+    expect(useCases.map(({ subject, capability, after }) => [subject.replace('shipx-sender.ts#', ''), capability, after])).toEqual([
+      ['getShipxSenderSettings', 'integration:settings:read', [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL]],
+      ['applyShipxSender', 'tenant:secret:write', ['owner']],
+      ['saveShipxSender', 'tenant:secret:write', [SHOP_MANAGEMENT_KEY_PRINCIPAL]],
+    ]);
+  });
+
+  it('lists each key mode of the staging use-cases with the capabilities their guard authorizes', () => {
+    const useCases = collectPermissionInventory().useCases.filter((row) => row.subject.startsWith('key-download-files.ts#'));
+    expect(useCases.flatMap(({ subject, capability, after, modes }) => [
+      [subject.replace('key-download-files.ts#', ''), capability, after],
+      ...(modes === undefined ? [] : [modes.direct, modes.propose].map((mode) => [mode.principal, mode.capability, mode.after, mode.evidence.replace(/^.* mode: /u, '')])),
+    ])).toEqual(
+      ['beginKeyDownloadUpload', 'completeKeyDownloadUpload', 'copyKeyDownloadFile', 'listKeyDownloadFiles', 'discardKeyDownloadFile'].flatMap((name) => {
+        const read = name === 'copyKeyDownloadFile' ? ' + product:read' : '';
+        return [
+          [name, 'product:write', [SHOP_MANAGEMENT_KEY_PRINCIPAL]],
+          [SHOP_MANAGEMENT_KEY_PRINCIPAL, 'product:write', [SHOP_MANAGEMENT_KEY_PRINCIPAL], `product:write${read}`],
+          [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL, 'proposal:asset:upload', [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL], `proposal:asset:upload + proposal:submit:catalog${read}`],
+        ];
+      }),
+    );
+    for (const row of useCases) {
+      expect(row.modes?.direct.capabilities.join(' + '), row.subject).toBe(row.modes?.direct.evidence.replace(/^.* mode: /u, ''));
+      expect(row.modes?.propose.capabilities.join(' + '), row.subject).toBe(row.modes?.propose.evidence.replace(/^.* mode: /u, ''));
+    }
+  });
+
+  it('gives the link to a proposed download file to the owner only', () => {
+    const useCases = collectPermissionInventory().useCases.filter((row) => row.subject.startsWith('change-proposal-files.ts#'));
+    expect(useCases.map(({ subject, capability, after }) => [subject.replace('change-proposal-files.ts#', ''), capability, after])).toEqual([
+      ['getChangeProposalFileLink', 'proposal:read', ['owner']],
+    ]);
+  });
+
   it('machine-checks every derivable before and after principal set', () => {
     const inventory = collectPermissionInventory();
-    const changes = [...inventory.routes, ...inventory.useCases]
+    const rows = [...inventory.routes, ...inventory.useCases];
+    const changes = rows
       .filter((row) => row.derivable)
       .filter((row) => row.before.join(',') !== row.after.join(','));
     expect(changes).toEqual([]);
+    const modeChanges = rows
+      .filter((row) => row.derivable)
+      .flatMap((row) => row.modes === undefined ? [] : [row.modes.direct, row.modes.propose].map((mode) => ({ subject: row.subject, mode })))
+      .filter(({ mode }) => mode.before.join(',') !== mode.after.join(','));
+    expect(modeChanges).toEqual([]);
   });
 
   it('classifies member self-service routes for staff and completion writes consistently', () => {
@@ -363,6 +617,17 @@ describe('permission inventory', () => {
     ]) {
       expect(row).toMatchObject({ capability: 'community:moderate', before: ['owner', 'admin'], after: ['owner', 'admin'] });
     }
+  });
+
+  it('classifies the secret fingerprint route under its own read credential, which no other principal holds', () => {
+    expect(collectPermissionInventory().routes.find((row) => row.subject === 'GET /api/internal/secret-fingerprints')).toMatchObject({
+      capability: 'secret:fingerprint:read',
+      before: ['secret-fingerprint-reader'],
+      after: ['secret-fingerprint-reader'],
+    });
+    expect(PRINCIPALS.filter((principal) => ROLE_CAPABILITIES[principal].includes('secret:fingerprint:read')))
+      .toEqual(['secret-fingerprint-reader']);
+    expect(ROLE_CAPABILITIES['secret-fingerprint-reader']).toEqual(['secret:fingerprint:read']);
   });
 
   it('classifies subscription routes and use-cases with dedicated capabilities', () => {
@@ -441,6 +706,43 @@ describe('permission inventory', () => {
       renderPermissionTable(collectPermissionInventory()),
     );
   });
+
+  const keyModeInventory = (proposeAfter: readonly (typeof SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL)[]): PermissionInventory => ({
+    routes: [{
+      subject: 'POST /probe',
+      capability: 'product:write',
+      before: [SHOP_MANAGEMENT_KEY_PRINCIPAL],
+      after: [SHOP_MANAGEMENT_KEY_PRINCIPAL],
+      derivable: true,
+      evidence: 'probe, direct mode: product:write',
+      modes: {
+        direct: {
+          principal: SHOP_MANAGEMENT_KEY_PRINCIPAL, capability: 'product:write', capabilities: ['product:write'],
+          before: [SHOP_MANAGEMENT_KEY_PRINCIPAL], after: [SHOP_MANAGEMENT_KEY_PRINCIPAL], evidence: 'probe, direct mode: product:write',
+        },
+        propose: {
+          principal: SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL, capability: 'proposal:submit:catalog', capabilities: ['proposal:submit:catalog'],
+          before: [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL], after: proposeAfter, evidence: 'probe, propose mode: proposal:submit:catalog',
+        },
+      },
+    }],
+    useCases: [],
+    sourceEvidence: [],
+    suspicious: [],
+  });
+
+  it('renders a row with key modes as one table line per mode', () => {
+    const table = renderPermissionTable(keyModeInventory([SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL])).split('\n');
+    expect(table.filter((line) => line.startsWith('| `POST /probe'))).toEqual([
+      `| \`POST /probe (direct-mode key)\` | product:write | ${SHOP_MANAGEMENT_KEY_PRINCIPAL} | ${SHOP_MANAGEMENT_KEY_PRINCIPAL} | yes | probe, direct mode: product:write |`,
+      `| \`POST /probe (propose-mode key)\` | proposal:submit:catalog | ${SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL} | ${SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL} | yes | probe, propose mode: proposal:submit:catalog |`,
+    ]);
+    expect(table.find((line) => line.startsWith('Closed capability count: '))).toMatch(/ Route rows: 2\. Exported `Ctx` use-case rows: 0\.$/u);
+  });
+
+  it('refuses a key mode whose principals change even when the row itself does not', () => {
+    expect(() => renderPermissionTable(keyModeInventory([]))).toThrow('Permission changes detected: POST /probe (propose-mode key)');
+  });
 });
 
 describe('use-case shape probe', () => {
@@ -488,6 +790,62 @@ describe('use-case shape probe', () => {
         capability: 'product:read',
       },
     ]);
+  });
+
+  const STAGING_KEY = `
+    const stagingKey = (ctx: Ctx) => {
+      const actor = ctx.machineActor;
+      if (actor === undefined) return err(forbidden('Keys only'));
+      return actor.mode === 'direct'
+        ? authorizeTenant(ctx, 'product:write')
+        : bothAuthorized(authorizeTenant(ctx, 'proposal:asset:upload'), authorizeTenant(ctx, 'proposal:submit:catalog'));
+    };
+  `;
+  const STAGING_USE_CASE = `
+    export const stageThing = async (ctx: Ctx) => stagingKey(ctx);
+  `;
+
+  it('reads both mode branches of the staging guard it resolves in the same file', () => {
+    expect(collectUseCasesInSource('probe.ts', `${STAGING_KEY}${STAGING_USE_CASE}`)).toEqual([{
+      name: 'stageThing', file: 'probe.ts', capability: 'product:write',
+      keyModes: { direct: ['product:write'], propose: ['proposal:asset:upload', 'proposal:submit:catalog'] },
+    }]);
+  });
+
+  it.each([
+    ['declared in another file', STAGING_USE_CASE],
+    ['missing its propose-mode guard', `${STAGING_KEY.replace("bothAuthorized(authorizeTenant(ctx, 'proposal:asset:upload'), authorizeTenant(ctx, 'proposal:submit:catalog'))", "authorizeTenant(ctx, 'proposal:asset:upload')")}${STAGING_USE_CASE}`],
+    ['missing its direct-mode guard', `${STAGING_KEY.replace("authorizeTenant(ctx, 'product:write')", 'ok(ctx.identity.tenantId)')}${STAGING_USE_CASE}`],
+    ['an unrelated helper of the same name', `const stagingKey = (ctx: Ctx) => ok(ctx.identity.tenantId);${STAGING_USE_CASE}`],
+    ['branching on something other than the key mode', `${STAGING_KEY.replace("actor.mode === 'direct'", "actor.kind === 'direct'")}${STAGING_USE_CASE}`],
+  ])('refuses a staging guard %s', (_label, source) => {
+    expect(() => collectUseCasesInSource('probe.ts', source)).toThrow(/stagingKey/u);
+  });
+
+  it.each([
+    ['ProductCover', 'proposal:submit:catalog', 'proposal:submit:settings'],
+    ['BrandingAsset', 'proposal:submit:settings', 'proposal:submit:catalog'],
+  ])('binds the %s proposal upload to its own submission capability', (family, own, other) => {
+    const source = (capability: string) => `
+      export const beginProposed${family}Upload = (ctx: Ctx) =>
+        bothAuthorized(authorizeTenant(ctx, 'proposal:asset:upload'), authorizeTenant(ctx, '${capability}'));
+    `;
+    expect(collectUseCasesInSource('change-proposal-images.ts', source(own))).toEqual([
+      { name: `beginProposed${family}Upload`, file: 'change-proposal-images.ts', capability: 'proposal:asset:upload' },
+    ]);
+    expect(() => collectUseCasesInSource('change-proposal-images.ts', source(other))).toThrow(`must authorize proposal:asset:upload + ${own}; found proposal:asset:upload, ${other}`);
+  });
+
+  it.each([
+    ['ProductCover', 'proposal:asset:upload'],
+    ['ProductCover', 'proposal:submit:catalog'],
+    ['BrandingAsset', 'proposal:asset:upload'],
+    ['BrandingAsset', 'proposal:submit:settings'],
+  ])('refuses the %s proposal upload that authorizes only %s', (family, capability) => {
+    const source = `
+      export const completeProposed${family}Upload = (ctx: Ctx) => authorizeTenant(ctx, '${capability}');
+    `;
+    expect(() => collectUseCasesInSource('change-proposal-images.ts', source)).toThrow(/must authorize proposal:asset:upload/u);
   });
 
   it('classifies organization use-cases by the capability given to authorizeOrganization', () => {

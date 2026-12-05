@@ -9,6 +9,7 @@ import { createLegacyCheckoutHarness, legacyBaseUrl, legacyProducts, legacyTenan
 import { createCheckoutSnapshotRepository } from './checkout-snapshots.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
 import { createEntitlementSubjectReader } from './entitlement-subjects.js';
+import { captureMemberSignInBinding, recordMemberSignIn } from './member-events.js';
 import { waitForSettledOrderChanges } from './order-change-feed-test-helpers.js';
 import { createOrderChangeRepository } from './order-changes.js';
 import { createOrderRefundJobRepository } from './order-refund-jobs.js';
@@ -23,9 +24,10 @@ import {
 } from './repositories.js';
 import {
   autoInvoiceJobs, checkoutConsentCaptures, checkoutConsentJobs, checkoutSnapshots, emailEvents, emailOutbox, members, metaCapiOutbox, orderRefundJobs, orders, processedPaymentEvents, productGrants,
-  memberEvents, productPrices, products, productStock, stockEvents, stockReservations, consents, tenants,
+  memberEvents, productPrices, products, productStock, stockEvents, stockReservations, consents, tenants, user,
 } from './schema.js';
 import { createStockRepository } from './stock.js';
+import { waitForTestCondition } from './test-condition.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -207,8 +209,14 @@ describe('payment for goods that sold out after the hold ended', () => {
 
     const [buyer] = await database.db.select({ id: members.id, userId: members.userId }).from(members).where(eq(members.tenantId, legacyTenant.id));
     if (buyer === undefined) throw new Error('The sold-out payment left no member');
-    await database.db.insert(memberEvents).values({ id: 'sign-in:buyer', tenantId: legacyTenant.id, memberId: buyer.id, type: 'sign-in', payload: {}, occurredAt: '2026-11-15T10:42:30.000Z' });
-    const subjects = { ...createEntitlementSubjectReader(database.db), findAccountByEmail: async () => ({ userId: buyer.userId, emailVerified: true }) };
+    await database.db.insert(user).values({ id: buyer.userId, name: 'Buyer', email: 'buyer@example.com', emailVerified: true });
+    const binding = await captureMemberSignInBinding(database.db, legacyTenant.id, buyer.userId);
+    if (binding === null) throw new Error('Missing buyer sign-in binding');
+    await recordMemberSignIn(database.db, legacyTenant.id, {
+      userId: buyer.userId, emailVerified: true, sessionId: 'buyer', occurredAt: '2026-11-15T10:42:30.000Z',
+      proof: { sessionId: 'buyer', binding },
+    });
+    const subjects = createEntitlementSubjectReader(database.db);
     const check = (productIds?: string[]) => checkEntitlements(
       { identity: keyIssuer, capabilities: ['entitlement:check'], machineActor: { kind: 'application_key', apiKeyId: 'ek-oos' } },
       { subjects: [{ email: 'buyer@example.com' }], ...(productIds === undefined ? {} : { productIds }) },
@@ -525,7 +533,7 @@ describe('refund dispatcher for orders cancelled out of stock', () => {
     expect(await storedOrder()).toStrictEqual(cancelled);
   });
 
-  it('gives each due job to exactly one of two concurrent dispatcher runs', async () => {
+  it('gives each due job to exactly one of two concurrent dispatcher runs', async ({ signal }) => {
     const h = harness();
     await track('printed-1', 2);
     const firstSnapshot = await publicCheckout(h, printedRequest);
@@ -544,10 +552,15 @@ describe('refund dispatcher for orders cancelled out of stock', () => {
     const gate = new Promise<void>((resolve) => { open = resolve; });
     const first = refundDispatcher(h, gate);
     const second = refundDispatcher(h, gate);
-    const running = Promise.all([first.run(), second.run()]);
-    for (let wait = 0; wait < 200 && first.calls.length + second.calls.length < 2; wait += 1) await new Promise((resolve) => setTimeout(resolve, 10));
-    open();
-    const results = await running;
+    const running = [first.run(), second.run()];
+    const settled = Promise.allSettled(running);
+    try {
+      await waitForTestCondition(AbortSignal.any([signal, AbortSignal.timeout(5_000)]), () => first.calls.length + second.calls.length >= 2);
+    } finally {
+      open();
+      await settled;
+    }
+    const results = await Promise.all(running);
 
     const calls = [...first.calls, ...second.calls];
     expect(calls.map((call) => call.paymentIntentId).toSorted()).toStrictEqual(['pi_oos_c1', 'pi_oos_c2']);

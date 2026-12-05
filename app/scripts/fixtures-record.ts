@@ -81,7 +81,7 @@ const plan: Scenario[] = [
   { name: 'panel-coupons', principal: 'creator@together.dev', tenant: 'studio', page: 'panel-coupons', route: '/panel/sales/coupons', courseId: '', lessonId: '', spaceId: '', extra: async (api) => { await api.listCouponStats({}); } },
   { name: 'panel-coupon-create', principal: 'creator@together.dev', tenant: 'studio', page: 'panel-coupon-create', route: '/panel/sales/coupons/new', courseId: '', lessonId: '', spaceId: '', extra: async (api) => { await api.listProducts(); } },
   { name: 'panel-coupon-detail', principal: 'creator@together.dev', tenant: 'studio', page: 'panel-coupon-detail', route: '/panel/sales/coupons/coupon-studio-partner20', courseId: '', lessonId: '', spaceId: '', extra: async (api) => { await api.getCouponStats('coupon-studio-partner20'); } },
-  { name: 'panel-order-detail', principal: 'creator@together.dev', tenant: 'studio', page: 'panel-order-detail', route: '/panel/sales/order-studio-active-js', courseId: '', lessonId: '', spaceId: '', extra: async (api) => { await api.getOrder('order-studio-active-js'); await api.listDownloadCopies({ orderId: 'order-studio-active-js' }); } },
+  { name: 'panel-order-detail', principal: 'creator@together.dev', tenant: 'studio', page: 'panel-order-detail', route: '/panel/sales/order-studio-active-js', courseId: '', lessonId: '', spaceId: '', extra: async (api) => { await api.getOrder('order-studio-active-js'); await api.getOrderTimeline('order-studio-active-js', {}); await api.listDownloadCopies({ orderId: 'order-studio-active-js' }); } },
   { name: 'panel-settings-redirects', principal: 'creator@together.dev', tenant: 'studio', page: 'panel-settings-redirects', route: '/panel/settings/redirects', courseId: '', lessonId: '', spaceId: '', extra: async (api) => { await api.getTenantRedirects({ limit: 50, offset: 0 }); await api.listCourses(); await api.listModules(); await api.listLessons(); } },
   ...(['panel-settings-domains', 'panel-settings-domains-active', 'panel-settings-domains-verified'] as const).map((name) => ({ name, principal: 'creator@together.dev', tenant: 'studio', page: name, route: '/panel/settings', courseId: '', lessonId: '', spaceId: '', extra: async (api: ApiClient) => { await api.listStaffSpaces(); await api.listCourses(); await api.getTenantRedirects({ limit: 0 }); await api.getTenantSettings(); await api.getTenantRouting(); await api.listAccountSessions(); } })),
   { name: 'panel-settings-security', principal: 'creator@together.dev', tenant: 'studio', page: 'panel-settings-security', route: '/panel/settings#security', courseId: '', lessonId: '', spaceId: '', extra: async (api) => { await api.getTenantSettings(); await api.getTenantRouting(); await api.listAccountSessions(); await api.listTenantTeam(); } },
@@ -212,7 +212,7 @@ const record = async (api: ApiClient, scenario: Scenario, baseUrl: string): Prom
     if (!recordPasskeys) throw new Error('Missing passkey recorder');
     calls[fixtureKey('listPasskeys', [])] = await recordPasskeys();
   }
-  // Both inherited DNS goldens captured the pending response cached by the live app.
+  // The inherited DNS fixtures captured the pending response cached by the live app.
   if (scenario.page.startsWith('panel-settings-domains')) {
     calls[fixtureKey('getTenantRouting', [])] = { ok: true, value: { routing: domainChecklistRouting(scenario.page.endsWith('-verified')) } };
   }

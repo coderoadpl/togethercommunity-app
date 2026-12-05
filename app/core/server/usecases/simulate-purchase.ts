@@ -17,7 +17,9 @@ import {
 } from '#core/domain/index.js';
 
 import type { AuthPort, EmailOutboxRepository, MemberRepository, ProductRepository, PurchaseRepository, SalesLinkRepository, TenantRepository } from '../ports.js';
+import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
+import { resolveCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import type { StockRepository } from '../stock-ports.js';
 import { buildCheckoutLines } from './checkout-lines.js';
 import { validateCheckoutSelection } from './checkout.js';
@@ -43,9 +45,10 @@ export interface SimulatePurchaseDeps extends SubscriptionLifecycleDeps, Omit<Co
   tenants: TenantRepository;
   salesLinks?: SalesLinkRepository;
   stock?: StockRepository;
+  furgonetkaCheckout?: FurgonetkaCheckoutDirectory;
   pickupPoints?: PickupPointDirectory;
   paymentTransaction?: {
-    run<T>(operation: (transaction: Pick<SimulatePurchaseDeps, 'members' | 'orders' | 'grants' | 'stock'> & { emailOutbox: Pick<EmailOutboxRepository, 'enqueue'> }) => Promise<Result<T, AppError>>): Promise<Result<T, AppError>>;
+    run<T>(operation: (transaction: Pick<SimulatePurchaseDeps, 'members' | 'orders' | 'grants' | 'stock'> & { emailOutbox: Pick<EmailOutboxRepository, 'enqueue'> }) => Promise<Result<T, AppError>>, tenantId?: string): Promise<Result<T, AppError>>;
   };
 }
 
@@ -57,6 +60,7 @@ export interface SimulatePurchaseInputData {
   variantSelections?: SalesLinkVariantSelection[];
   priceId?: string;
   billing?: BillingData;
+  invoiceRequested?: boolean;
   shipping?: CheckoutShippingInput;
   personalizations?: CheckoutPersonalizationRequest[];
 }
@@ -66,17 +70,23 @@ export const simulatePurchase = async (
   input: SimulatePurchaseInputData,
   deps: SimulatePurchaseDeps,
 ): Promise<Result<SimulatePurchaseResult, AppError>> => {
-  const selection = await validateCheckoutSelection(tenantId, input, deps);
+  const selection = await validateCheckoutSelection(tenantId, input, deps, { shipping: 'resolve', mode: 'test' });
   if (!selection.ok) return selection;
   return simulateValidatedPurchase(tenantId, input, selection.value, deps);
 };
 
 export const simulateValidatedPurchase = async (
   tenantId: string,
-  input: Pick<SimulatePurchaseInputData, 'email' | 'productId' | 'billing'>,
+  input: Pick<SimulatePurchaseInputData, 'email' | 'productId' | 'billing' | 'invoiceRequested'>,
   selection: CheckoutSelection,
   deps: SimulatePurchaseDeps,
 ): Promise<Result<SimulatePurchaseResult, AppError>> => {
+  if (selection.shipping?.carrier === 'furgonetka' && selection.furgonetkaMode !== 'test') {
+    return err(validation('Resolve the Furgonetka delivery option in sandbox before simulating payment'));
+  }
+  const invoiceRequest = resolveCheckoutInvoiceRequest(input);
+  if (!invoiceRequest.ok) return invoiceRequest;
+  const invoiceRequested = invoiceRequest.value;
   await deps.authPort.initialize();
   const { product, price } = selection;
   const built = await buildCheckoutLines(tenantId, selection, deps);
@@ -102,7 +112,7 @@ export const simulateValidatedPurchase = async (
         memberId: member.value.id, productId: product.id, priceId: price?.id ?? null,
         kind: 'one_time', status: 'paid', amountCents: built.value.totalCents + (built.value.shippingCents ?? 0), currency: built.value.currency,
         provider: 'simulated', providerObjectIds: { checkoutSession },
-        billing: input.billing ?? null, salesLinkId: selection.salesLinkId ?? null, lines: built.value.lines,
+        billing: input.billing ?? null, invoiceRequested, salesLinkId: selection.salesLinkId ?? null, lines: built.value.lines,
         ...(shipping === null ? {} : { shipping: shipping.value, fulfilmentStatus: 'to_pack' as const }),
       }, { ...deps, orders: transaction.orders });
       if (hold.value !== null) {
@@ -111,7 +121,7 @@ export const simulateValidatedPurchase = async (
         await commitCheckoutStock(tenant, { checkoutSnapshotId: checkoutSession, orderId: order.id, items: stockQuantitiesFromLines(built.value.lines) }, { ...deps, stock: transaction.stock, emailOutbox: transaction.emailOutbox });
       }
       return ok({ memberId: member.value.id, productId: product.id, alreadyOwned: false, subscriptionId: null, orderId: order.id });
-    });
+    }, tenantId);
   }
 
   if (price?.kind === 'recurring') {
@@ -140,6 +150,7 @@ export const simulateValidatedPurchase = async (
         providerSubscriptionId: `sim_sub_${deps.ids.nextId()}`,
         providerObjectIds: { checkoutSession: `sim_cs_${deps.ids.nextId()}` },
         billing: input.billing ?? null,
+        invoiceRequested,
       },
       deps,
     );
@@ -180,6 +191,7 @@ export const simulateValidatedPurchase = async (
         provider: 'simulated',
         providerObjectIds: { checkoutSession: `sim_cs_${deps.ids.nextId()}` },
         billing: input.billing ?? null,
+        invoiceRequested,
       },
       deps,
     );

@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 
-import { SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
+import { SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_COUPON_ROUTES, SHOP_COURSE_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
 
 import { createShopManagementClient } from './http.js';
 
@@ -65,6 +65,7 @@ describe('shop management client', () => {
       await client.publishProduct({ id: 'product-1' }),
       await client.unpublishProduct({ id: 'product-1' }),
       await client.deleteProductDraft({ productId: 'product-1' }),
+      await client.setProductAccess({ id: 'product-1', accessItems: [{ level: 'course', courseId: 'course-1' }] }),
       await client.listProductPrices('product/1'),
       await client.createProductPrice({ productId: 'product-1', kind: 'one_time', amountCents: 4900 }),
       await client.deactivateProductPrice({ id: 'price-1' }),
@@ -84,6 +85,7 @@ describe('shop management client', () => {
       expect(call.headers.has('cookie')).toBe(false);
     }
     expect(seen[5]?.body).toEqual({ productId: 'product-1' });
+    expect(seen[6]?.body).toEqual({ id: 'product-1', accessItems: [{ level: 'course', courseId: 'course-1' }] });
     expect(seen[3]?.body).toEqual({ id: 'product-1' });
   });
 
@@ -216,8 +218,10 @@ const order = {
   amountCents: 6398, currency: 'PLN', provider: 'simulated', providerObjectIds: {}, couponId: null, discountCents: 0,
   createdAt: '2026-11-15T10:00:00.000Z', memberEmail: 'buyer@example.org', memberName: 'Buyer', productTitle: 'Printed handbook', couponCode: null,
 };
-const shipxView = { available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', parcelTemplate: 'medium', shipment: null };
+const shipxView = { available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: 'parcel_locker', parcelTemplate: 'medium', shipment: null };
 const exportFile = { filename: 'packing-list-acme.csv', mimeType: 'text/csv; charset=utf-8', content: 'order_number' };
+const furgonetkaView = { state: 'none', packageId: null, format: null, trackingNumber: null };
+const furgonetkaQuote = { grossCents: 1199, expiresAt: '2026-11-15T10:05:00.000Z', handle: `1794737100000.1199.${'a'.repeat(64)}` };
 
 describe('shop management client order calls', () => {
   it('sends every order call to its shop route with the query, the key and no session', async () => {
@@ -227,7 +231,11 @@ describe('shop management client order calls', () => {
       const method = init?.method ?? 'GET';
       seen.push({ method, url, headers: new Headers(init?.headers), body: typeof init?.body === 'string' ? JSON.parse(init.body) : null });
       if (url.pathname.endsWith('/label')) {
-        return new Response(new TextEncoder().encode('%PDF-1.4'), { headers: { 'content-type': 'application/pdf', 'content-disposition': 'attachment; filename="inpost-1.pdf"' } });
+        const filename = url.pathname.endsWith('/furgonetka/label') ? 'furgonetka-1.pdf' : 'inpost-1.pdf';
+        return new Response(new TextEncoder().encode('%PDF-1.4'), { headers: { 'content-type': 'application/pdf', 'content-disposition': `attachment; filename="${filename}"` } });
+      }
+      if (url.pathname.includes('/furgonetka')) {
+        return Response.json({ ok: true, data: url.pathname.endsWith('/quote') ? furgonetkaQuote : furgonetkaView });
       }
       const data = url.pathname === SHOP_ORDER_ROUTES.listOrders.path ? { sources: [], orders: [order], total: 1, page: 1, pageSize: 20 }
         : url.pathname.endsWith('/export') || url.pathname.endsWith('/packing-list') ? exportFile
@@ -248,6 +256,12 @@ describe('shop management client order calls', () => {
       await client.getOrder('order-1'),
       await client.shipOrder({ orderId: 'order-1', carrier: 'other', trackingNumber: 'MANUAL0001' }),
       await client.issueOrderLine({ orderId: 'order-1', productId: 'product-1', count: 2 }),
+      await client.furgonetkaShipment({ orderId: 'order-1' }),
+      await client.furgonetkaQuote({ orderId: 'order-1', format: 'pdf_a6' }),
+      await client.furgonetkaBuy({ orderId: 'order-1', confirmation: furgonetkaQuote.handle, markShipped: true }),
+      await client.furgonetkaRefresh({ orderId: 'order-1', reconcilePackageId: '1' }),
+      await client.furgonetkaDiscard({ orderId: 'order-1' }),
+      await client.furgonetkaLabel({ orderId: 'order-1' }),
       await client.shipxShipment({ orderId: 'order-1' }),
       await client.shipxCreate({ orderId: 'order-1' }),
       await client.shipxRefresh({ orderId: 'order-1' }),
@@ -262,8 +276,12 @@ describe('shop management client order calls', () => {
     expect(seen[1]?.url.search).toBe('?format=csv&fulfilmentStatus=to_pack');
     expect(seen[5]?.body).toEqual({ orderId: 'order-1', carrier: 'other', trackingNumber: 'MANUAL0001' });
     expect(seen[6]?.body).toEqual({ orderId: 'order-1', productId: 'product-1', count: 2 });
-    expect(seen[8]?.body).toEqual({});
-    expect(results[11]).toMatchObject({ ok: true, value: { filename: 'inpost-1.pdf', contentType: 'application/pdf' } });
+    expect(seen.slice(7, 13).map(({ body }) => body)).toEqual([
+      null, { format: 'pdf_a6' }, { confirmation: furgonetkaQuote.handle, markShipped: true }, { reconcilePackageId: '1' }, {}, {},
+    ]);
+    expect(seen[14]?.body).toEqual({});
+    expect(results[12]).toMatchObject({ ok: true, value: { filename: 'furgonetka-1.pdf', contentType: 'application/pdf' } });
+    expect(results[17]).toMatchObject({ ok: true, value: { filename: 'inpost-1.pdf', contentType: 'application/pdf' } });
     for (const call of seen) {
       expect(call.headers.get('x-api-key')).toBe('shop-secret');
       expect(call.headers.has('authorization')).toBe(false);
@@ -271,7 +289,7 @@ describe('shop management client order calls', () => {
     }
   });
 
-  it('sends the chosen parcel template in the keyed ShipX create body', async () => {
+  it('sends the chosen parcel template and sending method in the keyed ShipX create body', async () => {
     const bodies: unknown[] = [];
     const fetchImpl = vi.fn<typeof fetch>(async (_input, init) => {
       bodies.push(typeof init?.body === 'string' ? JSON.parse(init.body) : null);
@@ -280,8 +298,8 @@ describe('shop management client order calls', () => {
     });
     const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', tenant: 'acme', fetchImpl });
 
-    expect(await client.shipxCreate({ orderId: 'order-1', parcelTemplate: 'large' })).toMatchObject({ ok: true });
-    expect(bodies).toEqual([{ parcelTemplate: 'large' }]);
+    expect(await client.shipxCreate({ orderId: 'order-1', parcelTemplate: 'large', sendingMethod: 'pop', markShipped: true })).toMatchObject({ ok: true });
+    expect(bodies).toEqual([{ parcelTemplate: 'large', sendingMethod: 'pop', markShipped: true }]);
   });
 });
 
@@ -411,10 +429,104 @@ describe('shop management client asset calls', () => {
   });
 });
 
+describe('shop management client download file calls', () => {
+  const stagedFile = {
+    id: 'staged-1', fileName: 'workbook.pdf', contentType: 'application/pdf', sizeBytes: 4, sha256: 'a'.repeat(64), copiedFrom: null,
+    createdAt: '2026-11-15T10:00:00.000Z', expiresAt: '2026-11-22T10:00:00.000Z',
+  };
+  const asset = {
+    id: 'staged-1', lineageId: 'staged-1', versionNumber: 1, versionNote: null, supersededAt: null, productId: 'product-1', fileName: 'workbook.pdf',
+    contentType: 'application/pdf', sizeBytes: 4, status: 'ready', createdAt: '2026-11-15T10:00:00.000Z', personalisationSizeExceeded: false,
+  };
+  const answer = (method: string, path: string): unknown => {
+    if (path === SHOP_DOWNLOAD_ROUTES.uploadStagedDownload.path) {
+      return { upload: { id: 'upload-1', url: 'https://storage.example.test/candidate?signature=1', headers: { 'content-type': 'application/pdf', 'content-length': '4' }, expiresAt: '2026-11-15T10:15:00.000Z' } };
+    }
+    if (path === SHOP_DOWNLOAD_ROUTES.listStagedDownloads.path && method === 'GET') return { files: [stagedFile] };
+    if (path.startsWith('/api/m2m/shop/downloads/staged/')) return { discarded: true };
+    if (path.startsWith('/api/m2m/shop/downloads/')) return { file: stagedFile };
+    if (path.endsWith('/downloads') && method === 'GET') return { assets: [asset], personalisationMaxBytes: 52428800 };
+    if (path.endsWith('/remove')) return { deleted: true };
+    return { asset };
+  };
+
+  it('stages a file with the signed headers on a PUT that carries no key, then completes it by its upload id', async () => {
+    const seen: { method: string; path: string; headers: Headers; body: unknown }[] = [];
+    const body = new Blob([new Uint8Array([0x25, 0x50, 0x44, 0x46])]);
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input));
+      seen.push({ method: init?.method ?? 'GET', path: url.pathname, headers: new Headers(init?.headers), body: typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body });
+      if (url.hostname === 'storage.example.test') return new Response(null);
+      return Response.json({ ok: true, data: answer(init?.method ?? 'GET', url.pathname) });
+    });
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', tenant: 'acme', fetchImpl });
+    const result = await client.stageProductDownload({ fileName: 'workbook.pdf', contentType: 'application/pdf', sizeBytes: 4, body });
+    expect(result).toEqual({ ok: true, value: { file: stagedFile } });
+    expect(seen.map((call) => `${call.method} ${call.path}`)).toEqual([
+      `POST ${SHOP_DOWNLOAD_ROUTES.uploadStagedDownload.path}`, 'PUT /candidate', `POST ${SHOP_DOWNLOAD_ROUTES.completeStagedDownload.path}`,
+    ]);
+    expect(seen[0]?.body).toEqual({ fileName: 'workbook.pdf', contentType: 'application/pdf', sizeBytes: 4 });
+    expect(seen[1]?.body).toBe(body);
+    expect(seen[1]?.headers.get('content-type')).toBe('application/pdf');
+    expect(seen[1]?.headers.get('content-length')).toBe('4');
+    for (const header of ['x-api-key', 'x-tenant', 'authorization']) expect(seen[1]?.headers.has(header)).toBe(false);
+    expect(seen[2]?.body).toEqual({ uploadId: 'upload-1' });
+    for (const call of [seen[0], seen[2]]) expect(call?.headers.get('x-api-key')).toBe('shop-secret');
+  });
+
+  it('does not complete an upload the storage refused', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => init?.method === 'PUT'
+      ? new Response(null, { status: 403 })
+      : Response.json({ ok: true, data: answer(init?.method ?? 'GET', new URL(String(input)).pathname) }));
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
+    expect(await client.stageProductDownload({ fileName: 'workbook.pdf', contentType: 'application/pdf', sizeBytes: 4, body: new Uint8Array(4) }))
+      .toMatchObject({ ok: false, error: { code: 'internal' } });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends the copy, list, discard, attach, replace and remove calls to their keyed routes with encoded ids', async () => {
+    const seen: { method: string; path: string; body: unknown; key: string | null }[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input));
+      seen.push({ method: init?.method ?? 'GET', path: url.pathname, body: typeof init?.body === 'string' ? JSON.parse(init.body) : null, key: new Headers(init?.headers).get('x-api-key') });
+      return Response.json({ ok: true, data: answer(init?.method ?? 'GET', url.pathname) });
+    });
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
+    expect((await client.listProductDownloads('product/1')).ok).toBe(true);
+    expect((await client.copyProductDownload({ productId: 'product-1', assetId: 'asset-1' })).ok).toBe(true);
+    expect((await client.listStagedDownloads()).ok).toBe(true);
+    expect((await client.discardStagedDownload('staged/1')).ok).toBe(true);
+    expect((await client.addProductDownload({ productId: 'product-2', stagedFileId: 'staged-1' })).ok).toBe(true);
+    expect((await client.replaceProductDownload({ productId: 'product-2', replacesAssetId: 'asset-1', stagedFileId: 'staged-1', versionNote: 'Second edition' })).ok).toBe(true);
+    expect(await client.removeProductDownload({ productId: 'product-2', assetId: 'asset-1' })).toEqual({ ok: true, value: { outcome: 'applied', deleted: true } });
+    expect(seen.map((call) => `${call.method} ${call.path}`)).toEqual([
+      'GET /api/m2m/shop/products/product%2F1/downloads',
+      `POST ${SHOP_DOWNLOAD_ROUTES.copyStagedDownload.path}`,
+      `GET ${SHOP_DOWNLOAD_ROUTES.listStagedDownloads.path}`,
+      'DELETE /api/m2m/shop/downloads/staged/staged%2F1',
+      `POST ${SHOP_DOWNLOAD_ROUTES.addProductDownload.path}`,
+      `POST ${SHOP_DOWNLOAD_ROUTES.replaceProductDownload.path}`,
+      `POST ${SHOP_DOWNLOAD_ROUTES.removeProductDownload.path}`,
+    ]);
+    expect(seen.map((call) => call.body)).toEqual([
+      null, { productId: 'product-1', assetId: 'asset-1' }, null, null, { productId: 'product-2', stagedFileId: 'staged-1' },
+      { productId: 'product-2', replacesAssetId: 'asset-1', stagedFileId: 'staged-1', versionNote: 'Second edition' }, { productId: 'product-2', assetId: 'asset-1' },
+    ]);
+    expect(seen.every((call) => call.key === 'shop-secret')).toBe(true);
+  });
+
+  it('surfaces a cap refusal with its code', async () => {
+    const refusal = { code: 'conflict', message: 'This key already holds 20 staged or uploading files', details: { changeProposalCap: 'key_staged_files' } };
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ ok: false, error: refusal }, { status: 409 }));
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
+    expect(await client.copyProductDownload({ productId: 'product-1', assetId: 'asset-1' })).toEqual({ ok: false, error: refusal });
+  });
+});
+
 describe('shop management client integration calls', () => {
   it('sends every integration call to its keyed route with only the key and workspace headers', async () => {
     const masked = { maskedPreview: '••••1234', updatedAt: '2026-11-15T10:00:00.000Z' };
-    const shipxView = { sender: null, sandbox: { organizationId: masked, token: masked, configured: true }, production: { organizationId: null, token: null, configured: false } };
+    const shipxView = { sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: { organizationId: masked, token: masked, configured: true }, production: { organizationId: null, token: null, configured: false } };
     const seen: { method: string; path: string; headers: Headers; body: unknown }[] = [];
     const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
       const url = new URL(String(input));
@@ -441,7 +553,7 @@ describe('shop management client integration calls', () => {
       await client.probeStripe({ mode: 'test' }),
       await client.configureStorage(storage),
       await client.getShipxSettings(),
-      await client.configureShipx({ sandbox: { organizationId: '1234', token: 'token-1234' } }),
+      await client.configureShipx({ lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order', sandbox: { organizationId: '1234', token: 'token-1234' } }),
     ];
     expect(results.filter((result) => !result.ok)).toEqual([]);
     expect(seen.map((call) => `${call.method} ${call.path}`)).toEqual([
@@ -456,7 +568,7 @@ describe('shop management client integration calls', () => {
     ]);
     expect(seen.map((call) => call.body)).toEqual([
       null, { key: 'ksef.token', value: 'ksef-token-1234' }, null, { mode: 'test', restrictedKey: 'rk_test_1234' }, { mode: 'test' }, storage, null,
-      { sandbox: { organizationId: '1234', token: 'token-1234' } },
+      { lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order', sandbox: { organizationId: '1234', token: 'token-1234' } },
     ]);
     for (const call of seen) {
       expect(call.headers.get('x-api-key')).toBe('shop-secret');
@@ -464,4 +576,200 @@ describe('shop management client integration calls', () => {
       expect(call.headers.has('authorization')).toBe(false);
     }
   });
+});
+
+describe('shop management client course structure calls', () => {
+  it('sends the five reads to their keyed routes with the paging query and encoded ids, and parses the strict answers', async () => {
+    const seen: { method: string; url: string; headers: Headers }[] = [];
+    const course = { id: 'course 1', name: 'Course', publiclyVisible: false, archived: true, createdAt: '2026-11-15T10:00:00.000Z', moduleIds: ['module-1'] };
+    const module = { id: 'module-1', title: 'Basics', prefix: null, name: 'Basics', courseIds: ['course 1'], chapters: [{ id: 'chapter-1', name: 'Start', lessonIds: ['lesson/1'] }], createdAt: '2026-11-15T10:00:00.000Z' };
+    const lesson = { id: 'lesson/1', name: 'Lesson', isPreview: false, durationMinutes: null, createdAt: '2026-11-15T10:00:00.000Z', blocks: ['video', 'html'], attachmentCount: 2 };
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      seen.push({ method: init?.method ?? 'GET', url, headers: new Headers(init?.headers) });
+      const path = new URL(url).pathname;
+      const data = path === '/api/m2m/shop/courses' ? { courses: [course], nextCursor: 'next-courses' }
+        : path.startsWith('/api/m2m/shop/courses/') ? { course }
+          : path === '/api/m2m/shop/modules' ? { modules: [module], nextCursor: null }
+            : path === '/api/m2m/shop/lessons' ? { lessons: [lesson], nextCursor: null }
+              : { lesson };
+      return new Response(JSON.stringify({ ok: true, data }), { headers: { 'content-type': 'application/json' } });
+    });
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', tenant: 'acme', fetchImpl });
+
+    expect(await client.listCourses({ limit: 10, cursor: 'abc' })).toEqual({ ok: true, value: { courses: [course], nextCursor: 'next-courses' } });
+    expect(await client.getCourse('course 1')).toEqual({ ok: true, value: { course } });
+    expect(await client.listModules()).toEqual({ ok: true, value: { modules: [module], nextCursor: null } });
+    expect(await client.listLessons({ limit: 1 })).toEqual({ ok: true, value: { lessons: [lesson], nextCursor: null } });
+    expect(await client.getLesson('lesson/1')).toEqual({ ok: true, value: { lesson } });
+    expect(seen.map((call) => `${call.method} ${call.url}`)).toEqual([
+      `GET https://platform.example.test${SHOP_COURSE_ROUTES.listCourses.path}?limit=10&cursor=abc`,
+      'GET https://platform.example.test/api/m2m/shop/courses/course%201',
+      `GET https://platform.example.test${SHOP_COURSE_ROUTES.listModules.path}`,
+      `GET https://platform.example.test${SHOP_COURSE_ROUTES.listLessons.path}?limit=1`,
+      'GET https://platform.example.test/api/m2m/shop/lessons/lesson%2F1',
+    ]);
+    for (const call of seen) {
+      expect(call.headers.get('x-api-key')).toBe('shop-secret');
+      expect(call.headers.get('x-tenant')).toBe('acme');
+      expect(call.headers.get('authorization')).toBeNull();
+    }
+  });
+
+  it('refuses a course answer that carries a description', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
+      ok: true,
+      data: { course: { id: 'c', name: 'Course', description: 'About', publiclyVisible: false, archived: false, createdAt: '2026-11-15T10:00:00.000Z', moduleIds: [] } },
+    }), { headers: { 'content-type': 'application/json' } }));
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
+    expect((await client.getCourse('c')).ok).toBe(false);
+  });
+
+  it('refuses an answer that carries a field the projection does not list', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
+      ok: true,
+      data: { lesson: { id: 'l', name: 'Lesson', isPreview: false, durationMinutes: null, createdAt: '2026-11-15T10:00:00.000Z', blocks: [], attachmentCount: 0, contents: [] } },
+    }), { headers: { 'content-type': 'application/json' } }));
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
+    expect((await client.getLesson('l')).ok).toBe(false);
+  });
+
+  it.each(['course-\ud800', 'course-\u0000', '', '.', '..'])('answers a course, lesson or module change with the path id %j with a validation error and sends nothing', async (id) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ ok: true, data: {} }), { headers: { 'content-type': 'application/json' } }));
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
+
+    const refused = (message: string) => ({ ok: false, error: { code: 'validation', message } });
+    expect(await client.proposeCourseRename(id, { name: 'Basics' })).toMatchObject(refused('Invalid course id'));
+    expect(await client.proposeCourseUpdate(id, { publiclyVisible: true })).toMatchObject(refused('Invalid course id'));
+    expect(await client.proposeCourseArchive(id)).toMatchObject(refused('Invalid course id'));
+    expect(await client.proposeCourseRestore(id)).toMatchObject(refused('Invalid course id'));
+    expect(await client.proposeLessonRename(id, { name: 'Glazing' })).toMatchObject(refused('Invalid lesson id'));
+    expect(await client.proposeModuleRename(id, { title: 'Firing' })).toMatchObject(refused('Invalid module id'));
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('sends a course update, archive and restore to their own routes with the id in the path', async () => {
+    const seen: Array<{ method: string; url: string; body: string | null }> = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      seen.push({ method: init?.method ?? 'GET', url: String(input), body: typeof init?.body === 'string' ? init.body : null });
+      return new Response(JSON.stringify({ ok: false, error: { code: 'not_found', message: 'Course not found' } }), { status: 404, headers: { 'content-type': 'application/json' } });
+    });
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
+
+    await client.proposeCourseUpdate('course 1', { publiclyVisible: false, salesUrl: null });
+    await client.proposeCourseArchive('course 1');
+    await client.proposeCourseRestore('course 1');
+    expect(seen).toEqual([
+      { method: 'POST', url: 'https://platform.example.test/api/m2m/shop/courses/course%201/update', body: JSON.stringify({ publiclyVisible: false, salesUrl: null }) },
+      { method: 'POST', url: 'https://platform.example.test/api/m2m/shop/courses/course%201/archive', body: '{}' },
+      { method: 'POST', url: 'https://platform.example.test/api/m2m/shop/courses/course%201/restore', body: '{}' },
+    ]);
+  });
+
+  it('sends a new lesson and a new module to their routes with the group header', async () => {
+    const seen: Array<{ url: string; body: string | null; group: string | null }> = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      seen.push({ url: String(input), body: typeof init?.body === 'string' ? init.body : null, group: new Headers(init?.headers).get('x-proposal-group') });
+      return new Response(JSON.stringify({ ok: false, error: { code: 'validation', message: 'Invalid module' } }), { status: 400, headers: { 'content-type': 'application/json' } });
+    });
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
+    const module = { courseId: '$proposal:p-course', title: 'Basics', chapters: [{ name: 'Start', lessons: ['$proposal:p-clay'] }] };
+
+    await client.proposeLesson({ name: 'Clay' }, undefined, { groupId: 'group-1' });
+    await client.proposeModule(module, undefined, { groupId: 'group-1' });
+    expect(seen).toEqual([
+      { url: 'https://platform.example.test/api/m2m/shop/lessons', body: JSON.stringify({ name: 'Clay' }), group: 'group-1' },
+      { url: 'https://platform.example.test/api/m2m/shop/modules', body: JSON.stringify(module), group: 'group-1' },
+    ]);
+    expectTypeOf(client.proposeModule).parameter(2).toEqualTypeOf<{ groupId: string }>();
+  });
+});
+
+describe('shop management client coupon calls', () => {
+  const coupon = {
+    id: 'coupon 1', code: 'SPRING', kind: 'percent', value: 10, currency: null, scope: { kind: 'all' }, appliesTo: 'one_time', recurringDuration: 'first_invoice',
+    startsAt: null, endsAt: null, maxRedemptions: null, maxRedemptionsPerMember: null, status: 'active', createdAt: '2026-11-15T10:00:00.000Z',
+  };
+  const answering = (data: unknown, seen: Array<{ method: string; url: string; body: string | null; headers: Headers }> = []) => vi.fn<typeof fetch>(async (input, init) => {
+    seen.push({ method: init?.method ?? 'GET', url: String(input), body: typeof init?.body === 'string' ? init.body : null, headers: new Headers(init?.headers) });
+    return new Response(JSON.stringify({ ok: true, data }), { status: 200, headers: { 'content-type': 'application/json' } });
+  });
+
+  it('sends the coupon reads and the proposal to their keyed routes and parses the strict answers', async () => {
+    const seen: Array<{ method: string; url: string; body: string | null; headers: Headers }> = [];
+    const proposal = {
+      id: 'proposal-1', status: 'pending', operation: 'coupon.create', target: { kind: 'coupon', id: null }, groupId: null,
+      createdAt: '2026-11-15T10:00:00.000Z', expiresAt: '2026-11-29T10:00:00.000Z', input: { code: 'SPRING' }, decisionNote: null, appliedResourceId: null, failureCode: null,
+    };
+    const client = createShopManagementClient({
+      baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', tenant: 'acme',
+      fetchImpl: vi.fn<typeof fetch>(async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        const data = init?.method === 'POST' ? { outcome: 'proposed', proposal } : path === SHOP_COUPON_ROUTES.listCoupons.path ? { coupons: [coupon], nextCursor: 'next' } : { coupon };
+        return answering(data, seen)(input, init);
+      }),
+    });
+    const body = { code: 'spring', kind: 'percent', value: 10, scope: { kind: 'all' }, appliesTo: 'one_time' } as const;
+
+    expect(await client.listCoupons({ limit: 5, status: 'archived', cursor: 'abc' })).toEqual({ ok: true, value: { coupons: [coupon], nextCursor: 'next' } });
+    expect(await client.getCoupon('coupon 1')).toEqual({ ok: true, value: { coupon } });
+    expect(await client.proposeCoupon(body)).toMatchObject({ ok: true, value: { outcome: 'proposed', proposal: { operation: 'coupon.create' } } });
+    expect(await client.proposeCouponArchive('coupon 1')).toMatchObject({ ok: true, value: { outcome: 'proposed' } });
+    expect(seen.map((call) => [call.method, call.url, call.body])).toEqual([
+      ['GET', `https://platform.example.test${SHOP_COUPON_ROUTES.listCoupons.path}?limit=5&status=archived&cursor=abc`, null],
+      ['GET', 'https://platform.example.test/api/m2m/shop/coupons/coupon%201', null],
+      ['POST', `https://platform.example.test${SHOP_COUPON_ROUTES.createCoupon.path}`, JSON.stringify(body)],
+      ['POST', 'https://platform.example.test/api/m2m/shop/coupons/coupon%201/archive', '{}'],
+    ]);
+    for (const call of seen) expect([call.headers.get('x-api-key'), call.headers.get('x-tenant'), call.headers.get('x-proposal-group')]).toEqual(['shop-secret', 'acme', null]);
+  });
+
+  it('refuses a coupon answer that carries a field the view does not list', async () => {
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl: answering({ coupon: { ...coupon, partnerLabel: 'partner' } }) });
+    expect((await client.getCoupon('coupon-1')).ok).toBe(false);
+  });
+
+  it.each(['coupon-\ud800', 'coupon-\u0000', '', '.', '..', 'c'.repeat(201)])('answers a coupon read or archive with the path id %j with a validation error and sends nothing', async (id) => {
+    const fetchImpl = answering({});
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
+    expect(await client.getCoupon(id)).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid coupon id' } });
+    expect(await client.proposeCouponArchive(id)).toMatchObject({ ok: false, error: { code: 'validation', message: 'Invalid coupon id' } });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('refuses archiving a proposal reference instead of a coupon id and sends nothing', async () => {
+    const fetchImpl = answering({});
+    const client = createShopManagementClient({ baseUrl: 'https://platform.example.test', apiKey: 'shop-secret', fetchImpl });
+    expect(await client.proposeCouponArchive('$proposal:p-1')).toEqual({
+      ok: false, error: expect.objectContaining({ code: 'validation', message: 'Invalid coupon id: a coupon archive names a live coupon, never a proposal reference' }),
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+it('uses only machine authentication for fixed purchase start and own-result reads', async () => {
+  const reference = '00000000-0000-4000-8000-000000000001';
+  const checkout = { runId: 'run-1', scenario: 'digital-course', reference, sessionId: 'cs_test_1' };
+  const seen: Array<{ path: string; headers: Headers; body: unknown }> = [];
+  const client = createShopManagementClient({
+    baseUrl: 'https://platform.example.test', apiKey: 'purchase-key', tenant: 'acme',
+    fetchImpl: async (input, init) => {
+      const path = String(input);
+      seen.push({ path, headers: new Headers(init?.headers), body: typeof init?.body === 'string' ? JSON.parse(init.body) : null });
+      const data = path.endsWith('/result') ? { ...checkout, paid: false, refundState: 'none', refundedAmountCents: 0, receipts: [] }
+        : { ...checkout, url: 'https://checkout.stripe.com/test' };
+      return new Response(JSON.stringify({ ok: true, data }));
+    },
+  });
+  expect((await client.startPurchaseSmokeCheckout({ runId: 'run-1', scenario: 'digital-course' })).ok).toBe(true);
+  expect((await client.getPurchaseSmokeResult(reference)).ok).toBe(true);
+  expect(seen.map(({ path }) => new URL(path).pathname)).toEqual([
+    '/api/m2m/shop/purchase-smoke/checkouts', `/api/m2m/shop/purchase-smoke/checkouts/${reference}/result`,
+  ]);
+  expect(seen[0]?.body).toEqual({ runId: 'run-1', scenario: 'digital-course' });
+  for (const { headers } of seen) {
+    expect(headers.get('x-api-key')).toBe('purchase-key');
+    expect(headers.has('authorization')).toBe(false);
+    expect(headers.has('cookie')).toBe(false);
+  }
 });

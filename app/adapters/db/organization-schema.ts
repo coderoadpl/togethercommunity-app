@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, index, integer, jsonb, pgTable, text, uniqueIndex } from 'drizzle-orm/pg-core';
+import { check, index, integer, jsonb, pgTable, primaryKey, text, uniqueIndex } from 'drizzle-orm/pg-core';
 
 import type { OrganizationAuditEvent, ShipxSender } from '#core/domain/index.js';
 
@@ -62,3 +62,27 @@ export const organizationSecrets = pgTable('organization_secrets', {
   maskedPreview: text('masked_preview').notNull(),
   updatedAt: text('updated_at').notNull(),
 }, (table) => [uniqueIndex('organization_secrets_org_key_uidx').on(table.organizationId, table.key)]);
+
+export const organizationStripeEndpoints = pgTable('organization_stripe_endpoints', {
+  organizationId: text('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+  mode: text('mode', { enum: ['live', 'test'] }).notNull(),
+  endpointId: text('endpoint_id').notNull(),
+  ciphertext: text('ciphertext').notNull(),
+  iv: text('iv').notNull(),
+  authTag: text('auth_tag').notNull(),
+  previousCiphertext: text('previous_ciphertext'),
+  previousIv: text('previous_iv'),
+  previousAuthTag: text('previous_auth_tag'),
+  previousExpiresAt: text('previous_expires_at'),
+  apiVersion: text('api_version').notNull(),
+  updatedAt: text('updated_at').notNull(),
+  updatedByUserId: text('updated_by_user_id').notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.organizationId, table.mode] }),
+  check('organization_stripe_endpoints_mode_check', sql`${table.mode} IN ('live', 'test')`),
+  check('organization_stripe_endpoints_previous_secret_check', sql`
+    (${table.previousCiphertext} IS NULL AND ${table.previousIv} IS NULL AND ${table.previousAuthTag} IS NULL AND ${table.previousExpiresAt} IS NULL)
+    OR
+    (${table.previousCiphertext} IS NOT NULL AND ${table.previousIv} IS NOT NULL AND ${table.previousAuthTag} IS NOT NULL AND ${table.previousExpiresAt} IS NOT NULL)
+  `),
+]);

@@ -1,9 +1,12 @@
+import { registerFurgonetkaWebhookReceiver } from './furgonetka-webhook-routes.js';
 import { SALES_LINK_VARIANT_PARAM, parseSalesLinkVariantParams, trimTrailing } from '#core/domain/index.js';
 import { createHash } from 'node:crypto';
+import { buyerFacingPayment } from './buyer-payment.js';
 import { isStripeTermsUrlMissing, publicShippingRates, SALES_LINK_TIME_ZONE, salesLinkAvailable } from '#core/domain/index.js';
 import { getCookie, deleteCookie } from 'hono/cookie';
 import { registerPublicMetaCapiRoutes } from './meta-capi-routes.js';
 import { registerPublicMarketingSignupRoutes } from './marketing-signup-routes.js';
+import { registerOrganizationStripeWebhookRoute } from './organization-stripe-webhook-route.js';
 import { type Context, type Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { z } from 'zod';
@@ -63,15 +66,17 @@ import {
   type Language,
   type Member,
   type Result,
-  type TenantSettings
+  type TenantSettings,
 } from '#core/domain/index.js';
 import {
   getPublicSurvey,
   submitSurvey,
   listLessonEditions,
   authLinkBaseUrl,
+  checkoutPaymentSource,
   cleanUpFailedCheckout,
   fulfillStripeWebhook,
+  recordStripeWebhookOutcome,
   validateStripeInvoiceTenant,
   getPaymentConfig,
   getCheckoutSessionStatus,
@@ -100,11 +105,14 @@ import {
   validateCheckoutSelection,
   validateCouponForCheckout,
   validateTermsConsent,
+  buildCheckoutConsentCapture,
+  resolveCheckoutInvoiceRequest,
   type PaymentWebhookEvent,
   type ResolvedTenant
 } from '#core/server/index.js';
 
 import type { AppDeps } from './composition.js';
+import { withCheckoutShipping } from '#core/server/usecases/checkout-selection.js';
 import { readJson, requireJsonContentType } from './read-json.js';
 import type { AppVars } from './app-vars.js';
 import { checkoutConsentEvidence, trustedAuthRequest } from './auth-network.js';
@@ -304,6 +312,7 @@ const checkoutStripeTerms = (settings: TenantSettings | null, language: Language
 };
 
 export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void => {
+  registerFurgonetkaWebhookReceiver(app, deps.furgonetkaWebhook, deps.authTrustedProxyHeader);
   registerDirectSalesLinkRoutes(app, deps);
   registerPublicMetaCapiRoutes(app, deps);
   const attestation = { version: deps.appVersion, sha: deps.commitSha };
@@ -386,13 +395,10 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       deps,
     );
     if (!result.ok) return respondPublic(result);
-    return new Response(null, {
-      status: 302,
-      headers: {
-        location: result.value,
-        'cache-control': 'public, max-age=300',
-      },
-    });
+    const headers = publicHeaders();
+    headers.set('location', result.value);
+    headers.set('cache-control', 'public, max-age=300');
+    return new Response(null, { status: 302, headers });
   });
 
   app.get(API_PATHS.publicOrderQr, async (c) => {
@@ -419,9 +425,11 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const productRef = query.data.productRef;
     const listedLinks = deps.salesLinkManagement === undefined || productRef !== undefined ? [] : (await deps.salesLinkManagement.salesLinks.list(tenant.value.tenant.id))
       .filter((link) => link.listed && salesLinkAvailable(link, deps.clock.nowIso()));
-    const linkVersion = listedLinks.length === 0 ? '' : `-${createHash('sha256').update(JSON.stringify(listedLinks.map((link) => [link.id, link.revision]).sort())).digest('hex')}`;
+    const linkVersions = listedLinks.map(({ id, revision, variantGroup, variantLabel, coverUrl }) => [id, revision, variantGroup, variantLabel, coverUrl]).sort();
+    const linkVersion = linkVersions.length === 0 ? '' : `-${createHash('sha256').update(JSON.stringify(linkVersions)).digest('hex')}`;
     const publishedProducts = await deps.products.listPublishedByTenant(tenant.value.tenant.id);
-    const stockProductIds = publishedProducts.filter(isStandalonePurchasable).map((product) => product.id);
+    const listedProductIds = new Set(listedLinks.flatMap((link) => link.productIds));
+    const stockProductIds = publishedProducts.filter((product) => isStandalonePurchasable(product) || listedProductIds.has(product.id)).map((product) => product.id);
     const stockLevels = stockProductIds.length === 0 ? [] : await deps.stock.listByProducts(tenant.value.tenant.id, stockProductIds);
     const stockVersion = stockLevels.length === 0 ? '' : `-${createHash('sha256').update(publicStockVersion(stockLevels)).digest('hex')}`;
     const etag = `W/"offer-${tenant.value.tenant.id}-${tenant.value.tenant.contentVersion}${productRef === undefined ? '' : `-${encodeURIComponent(productRef)}`}${linkVersion}${stockVersion}"`;
@@ -681,6 +689,18 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const testConfig = await getPaymentConfig(tenant.value.tenant.id, deps, 'test');
     const config = await getPaymentConfig(tenant.value.tenant.id, deps);
     const settings = await deps.tenants.findSettings(tenant.value.tenant.id);
+    const testEnabled = canTest && hasStripeTestSession(identity, getCookie(c, 'together_stripe_test'), deps);
+    const simulated = deps.devEndpoints.simulatedPayments && (!config.ok || !config.value.stripeConfigured);
+    const slot = testEnabled || simulated ? 'sandbox' : 'production';
+    const companyId = settings?.shippingRates?.some((rate) => rate.active && rate.furgonetka?.services[slot] !== undefined)
+      ? await deps.furgonetkaCheckout?.company(tenant.value.tenant.id, slot) : null;
+    const rates = publicShippingRates(settings?.shippingRates, companyId == null ? undefined : { slot, companyId });
+    const mapDirectory = deps.furgonetkaCheckout?.map;
+    const mapEligible = mapDirectory !== undefined && slot === 'production' && config.ok && config.value.stripeConfigured && !canTest
+      && c.get('impersonation') === undefined && rates.some((rate) => rate.pickupPoint === 'furgonetka_point');
+    const origin = mapEligible ? new URL(await authLinkBaseUrl(tenant.value, deps)) : null;
+    const map = origin !== null && origin.protocol === 'https:' && origin.host.toLowerCase() === c.req.header('host')?.toLowerCase()
+      ? await mapDirectory?.(tenant.value.tenant.id, origin.origin) : null;
     const geowidgetToken = settings?.inpostGeowidgetToken ?? null;
     const geowidgetWithheld = geowidgetToken !== null && (canTest || c.get('impersonation') !== undefined);
     const domain = tenant.value.domain;
@@ -695,14 +715,15 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       consentCookieValue: settings.analyticsConsentCookieValue ?? null,
       loadWithoutConsent: settings.analyticsLoadWithoutConsent ?? false,
     } : null;
-    return respondPublic(
+    return respond(
       config.ok
         ? ok({ ...config.value, analytics, canTest, testConfigured: canTest && testConfig.ok && testConfig.value.stripeConfigured,
-          testEnabled: canTest && hasStripeTestSession(identity, getCookie(c, 'together_stripe_test'), deps), simulatedPaymentsEnabled: deps.devEndpoints.simulatedPayments,
+          testEnabled, simulatedPaymentsEnabled: deps.devEndpoints.simulatedPayments,
           checkoutReturnOrigins: settings?.checkoutReturnOrigins ?? [],
-          shippingRates: publicShippingRates(settings?.shippingRates),
+          shippingRates: rates, ...(map == null ? {} : { furgonetkaMap: map }),
           inpostGeowidgetToken: geowidgetWithheld ? null : geowidgetToken, inpostGeowidgetWithheld: geowidgetWithheld })
         : config,
+      { cacheControl: 'private, no-store', headers: publicHeaders() },
     );
   });
 
@@ -712,12 +733,16 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (!isCheckoutCartRequest(body)) {
       const parsed = checkoutSessionRequestSchema.safeParse(body);
       if (!parsed.success) return err(validation('Invalid checkout payload', parsed.error.flatten()));
-      const selection = await validateCheckoutSelection(tenantId, parsed.data, deps);
+      const invoiceRequest = resolveCheckoutInvoiceRequest(parsed.data);
+      if (!invoiceRequest.ok) return invoiceRequest;
+      const selection = await validateCheckoutSelection(tenantId, parsed.data, deps, { shipping: 'ignore' });
       return selection.ok ? ok({ input: parsed.data, selection: selection.value }) : selection;
     }
     const parsed = checkoutCartSessionRequestSchema.safeParse(body);
     if (!parsed.success) return err(validation('Invalid checkout payload', parsed.error.flatten()));
-    const selection = await validateCartSelection(tenantId, parsed.data, deps);
+    const invoiceRequest = resolveCheckoutInvoiceRequest(parsed.data);
+    if (!invoiceRequest.ok) return invoiceRequest;
+    const selection = await validateCartSelection(tenantId, parsed.data, deps, { shipping: 'ignore' });
     return selection.ok ? ok({ input: parsed.data, selection: selection.value }) : selection;
   };
 
@@ -791,11 +816,16 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const body: unknown = await readJson(c.req.raw);
     const request = await checkoutRequestSelection(tenant.value.tenant.id, body);
     if (!request.ok) return respondPublic(request);
-    const { selection } = request.value;
-    const identity = selection.salesLinkId === undefined
+    const localSelection = request.value.selection;
+    const identity = localSelection.salesLinkId === undefined
       ? await checkoutIdentity(c, deps) : await stripeTestCheckoutIdentity(c, tenant.value.tenant.id, deps);
     const testMode = identity?.tenantId === tenant.value.tenant.id &&
       hasStripeTestSession(identity, getCookie(c, 'together_stripe_test'), deps);
+    const paymentSource = await checkoutPaymentSource(tenant.value.tenant.id, testMode ? 'test' : 'live', deps);
+    if (!paymentSource.ok) return respondPublic(paymentSource);
+    const resolvedShipping = await withCheckoutShipping(tenant.value.tenant.id, localSelection, request.value.input.shipping, deps, testMode ? 'test' : 'live');
+    if (!resolvedShipping.ok) return respondPublic(resolvedShipping);
+    const selection = resolvedShipping.value;
     const cart = isCheckoutCartRequest(body);
     const termsOnPage = 'termsOnPage' in request.value.input && request.value.input.termsOnPage === true;
     const stripeTerms = cart || termsOnPage ? undefined : checkoutStripeTerms(await deps.tenants.findSettings(tenant.value.tenant.id), request.value.input.language);
@@ -823,17 +853,14 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const captureConsent = !testMode || selection.salesLinkId !== undefined;
     if (captureConsent) {
       const legal = testMode ? await deps.tenants.findSettings(tenant.value.tenant.id) : null;
-      const checkoutConsent = {
-        termsAccepted: input.termsAccepted === true,
+      const checkoutConsent = buildCheckoutConsentCapture(input, {
         ...(legal?.termsUrl == null ? {} : { termsUrl: legal.termsUrl }),
         ...(legal?.privacyUrl == null ? {} : { privacyUrl: legal.privacyUrl }),
-        selectedDefinitionIds: input.marketingConsentDefinitionIds,
         attachedDefinitionIds: [...new Set((selection.products ?? [selection.product]).flatMap((product) => product.checkoutConsentDefinitionIds ?? []))],
         collectedAt: deps.clock.nowIso(),
         confirmationBaseUrl: `${baseUrl}/marketing/confirm`,
-        ...(input.billing === undefined ? {} : { billing: input.billing }),
         ...checkoutConsentEvidence(c, deps.authTrustedProxyHeader),
-      };
+      });
       await deps.checkoutConsentCaptures.create(tenant.value.tenant.id, {
         id: checkoutConsentCaptureId,
         capture: checkoutConsent,
@@ -845,7 +872,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       baseUrl,
       testMode && testEmail !== undefined ? { ...input, email: testEmail } : input,
       selection,
-      deps,
+      { ...deps, payment: buyerFacingPayment(deps.payment, deps.logger), paymentSource: paymentSource.value },
       captureConsent ? checkoutConsentCaptureId : undefined,
       testMember?.ok === true ? { mode: 'test', memberId: testMember.value.id } : undefined,
       stripeTerms,
@@ -901,7 +928,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       }
       if (!fulfilled.ok) {
         await releaseHold();
-        return respondPublic(fulfilled);
+        return respondPublic(fulfilled.error.code === 'internal' ? err(internal()) : fulfilled);
       }
     }
     if (!session.ok && stripeTerms !== undefined && isStripeTermsUrlMissing(session.error)) {
@@ -992,6 +1019,8 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
   registerPublicMarketingRoutes(app, deps);
   registerPublicMarketingSignupRoutes(app, deps);
 
+  registerOrganizationStripeWebhookRoute(app, { ...deps, exposeMagicLinks: deps.devEndpoints.exposeMagicLinks });
+
   app.post(STRIPE_WEBHOOK_PATH_PATTERN, async (c) => {
     const tenantId = c.req.param('tenantId');
     const tenant = await deps.tenants.findById(tenantId);
@@ -1022,10 +1051,15 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
         ...deps.secretCrypto.encrypt(now), maskedPreview: '', updatedAt: now,
       });
     }
-    const fulfilled = await fulfillStripeWebhook(tenant, { ...event.value, mode }, {
+    const verified: PaymentWebhookEvent = { ...event.value, mode };
+    const fulfilled = await fulfillStripeWebhook(tenant, verified, {
       ...deps,
       exposeMagicLinks: deps.devEndpoints.exposeMagicLinks,
+    }).catch(async (cause: unknown) => {
+      await recordStripeWebhookOutcome(tenant, verified, err(internal()), deps);
+      throw cause;
     });
+    await recordStripeWebhookOutcome(tenant, verified, fulfilled, deps);
     return respond(fulfilled.ok ? ok({ received: true as const, processed: fulfilled.value.processed }) : fulfilled);
   });
 

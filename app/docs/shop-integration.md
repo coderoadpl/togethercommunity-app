@@ -72,12 +72,16 @@ Equivalent configuration reads include:
 | Request | Successful `data` |
 | --- | --- |
 | `GET /api/tenant/settings` with a staff bearer session | `settings` and `personalisationMaxBytes` |
-| Anonymous `GET /api/public/payment-config` | `stripeConfigured`, test/simulation capability flags, public `shippingRates` and `checkoutReturnOrigins`, optional analytics configuration and Geowidget fields |
+| Anonymous `GET /api/public/payment-config` | `stripeConfigured`, test/simulation capability flags, public `shippingRates` and `checkoutReturnOrigins`, optional analytics configuration and Geowidget fields; a Furgonetka map key is reserved for eligible hosted checkout only and is currently gated |
 | Anonymous `GET /api/public/offer` | `tenant`, `contentVersion`, `products`, `salesLinks`, `previewLessons`, `shippingRates`, `inpostGeowidgetToken` |
 
-For a live paid checkout, `stripeConfigured` checks for the workspace's live
-restricted key **and** webhook signing secret, including a key-mode conflict
-check. A creator checklist flag or a stored key alone is not a live-payment
+For a live paid checkout using workspace credentials, `stripeConfigured` checks
+for the workspace's live restricted key **and** webhook signing secret, including
+a key-mode conflict check. A workspace that inherits live payments reports `true`
+only when the organization's key decrypts with a live prefix, its current live
+endpoint row is valid, and that endpoint's signing secret decrypts. There is no
+fallback to workspace credentials (see [Workspaces linked to an organization](payments.md#workspaces-linked-to-an-organization)).
+A creator checklist flag or a stored key alone is not a live-payment
 certification. Leave an already configured provider alone. Creating or replacing
 provider configuration is a real external operation: obtain separate operational
 approval and verify the provider-side result before opening sales. A platform
@@ -109,6 +113,7 @@ Content-Type: application/json
       "id": "courier",
       "label": "Courier",
       "amountCents": 1500,
+      "freeFromCents": 9900,
       "vatRatePercent": 23,
       "carrier": "other",
       "pickupPoint": "none",
@@ -132,13 +137,39 @@ settings are `invoiceVatMode`, `invoiceExemptionBasisKind` and
 merely to make an integration run.
 
 Shipping supports Poland and at most five uniquely identified rates. A rate uses
-`amountCents`, `vatRatePercent`, `carrier` (`other` or `inpost`), `pickupPoint`
-(`none` or `inpost_locker`) and `active`. Only active rates are public; the public
-projection omits `vatRatePercent`. `deliveryEstimateDays: { "min": 2, "max": 4 }`
+`amountCents`, `vatRatePercent`, `carrier` (`other`, `inpost` or `furgonetka`),
+`pickupPoint` (`none`, `inpost_locker` or `furgonetka_point`) and `active`. `freeFromCents` is an optional positive
+integer in the checkout currency. It waives `amountCents` once the product
+subtotal qualifies, as long as some amount remains payable for products. Omit
+it to always charge `amountCents`. Set it per rate in Studio under Settings → Shipping
+or send it with the rate settings. `deliveryEstimateDays: { "min": 2, "max": 4 }`
 is optional. `carrier: other` with `pickupPoint: none` supports manual shipping
-without ShipX credentials. An InPost locker rate requires a selected locker code;
-a typed code works without the optional map. A pickup product needs no shipping
-selection: publish practical pickup instructions in the product or storefront.
+without ShipX credentials. Every InPost rate (parcel locker or courier) also
+requires `shipping.phone` at checkout. A locker rate additionally requires a
+selected locker code; a typed code works without the optional map. A pickup
+product needs no shipping selection: publish practical pickup instructions in
+the product or storefront.
+
+A Furgonetka rate uses `carrier: "furgonetka"` and a `furgonetka` object with
+`carrierCode`, `carrierLabel` and `services`. Each configured slot (`sandbox`
+or `production`) has its own `serviceId` and `companyId` from that connection's
+catalogue. For `pickupPoint: "furgonetka_point"` add `pointType` (`any`,
+`parcel_machine` or `service_point`) to `furgonetka`; door rates use
+`pickupPoint: "none"` and omit `pointType`. Furgonetka checkout is currently
+fake-only. See the [setup and release gate](shop.md#furgonetka).
+
+The public `shippingRates` list in `GET /api/public/offer` and
+`GET /api/public/payment-config` includes only active rates. Each entry includes
+`id`, `label`, the base `amountCents`, `carrier`, `pickupPoint`, and
+`freeFromCents` and `deliveryEstimateDays` when configured; it omits
+`vatRatePercent` and Furgonetka service and company IDs. For a custom storefront, compare the threshold with the gross
+list-price subtotal of all product lines (unit price × quantity), excluding delivery
+and before coupon discounts. This applies to single-product, sales-link and cart
+checkout. A partial discount does not change delivery eligibility. If a coupon
+makes products free, the rate's base `amountCents` applies and Stripe collects
+the address. A shipped order with nothing to pay, including delivery, is refused
+because there is no Stripe session to collect the address. Send only the
+selection; Together calculates the fee on the server.
 
 The CLI `tenant settings-set --shipping-rates '<json-array>'` can update rates;
 use HTTP for the complete seller/legal/branding settings. Supplying
@@ -159,7 +190,7 @@ replaces the whole list; `[]` removes every origin. The CLI form is
 and an empty string clears the list. Studio shows it under Settings → Shipping,
 "Return to your shop".
 
-## 4. Create a draft physical product and its cover
+## 4. Create a draft physical product, its cover and its gallery
 
 Use a staff bearer session. All JSON examples below are relative to the workspace
 origin, use `Content-Type: application/json`, and return the application envelope.
@@ -209,8 +240,8 @@ with `responsiblePersonName`, `responsiblePersonAddress` and
 
 ### Optional platform-hosted cover upload
 
-There is one cover, not a gallery. The protected backend can upload it without
-the UI:
+The cover is the product's main picture. The protected backend can upload it
+without the UI:
 
 1. `POST /api/image-assets/product-cover/upload` with this body:
 
@@ -238,6 +269,47 @@ Resolve a root-relative cover against the **workspace origin**, for example
 `new URL(product.coverUrl, workspaceOrigin).href`, before rendering it on a
 separate website. Public asset GETs redirect to storage; the JSON API's CORS
 policy does not promise cross-origin JavaScript byte access to those images.
+
+### Product gallery
+
+Besides the cover, a product holds an ordered gallery in `images`: an array of
+`{ "url": "<image-url>", "alt": "<alternative text>" }`, at most 12 entries,
+each URL at most once. `url` takes the same forms as `coverUrl` (an absolute
+HTTP(S) URL or a root-relative platform asset path); `alt` is trimmed text of 0
+to 250 characters and defaults to `""`. New products start with an empty
+gallery. `POST /api/products/update` with `images` replaces the whole list in
+the given order, `[]` removes every image, and an update without `images`
+keeps the stored gallery.
+
+Platform-hosted gallery images use the same four steps as the cover with the
+`product-image` kind: `POST /api/image-assets/product-image/upload` with
+`{ "kind": "product-image", ... }`, the `PUT` of the bytes, then
+`POST /api/image-assets/product-image/complete`. The same types (PNG, JPEG,
+WebP, SVG) and the 5 MiB limit apply. Completion only publishes the image under
+`/api/public/assets/product-image/<file>`; it joins the gallery when a product
+update lists it:
+
+```json
+{
+  "id": "<product-id>",
+  "images": [
+    { "url": "/api/public/assets/product-image/<front-file>", "alt": "Paperback, front cover" },
+    { "url": "/api/public/assets/product-image/<back-file>", "alt": "Paperback, back cover" }
+  ]
+}
+```
+
+The CLI equivalent is `product image-upload ./front.png` (prints the URL) and
+`product update <product-id> --images-file images.json`, where the file holds
+the array above; see [CLI](cli.md). Shop management keys use the
+`/api/m2m/shop/image-assets/product-image/*` routes and the `shop images upload`
+command; see [Shop management keys](shop-management-keys.md#product-covers-gallery-images-and-sales-links).
+
+The public offer returns `images` for every product, `[]` when the product has
+no gallery. Resolve each `url` against the workspace origin like `coverUrl`,
+show the images in the returned order, and fall back to `coverUrl` when
+`images` is empty or missing (an offer served by the previous release has no
+`images` field).
 
 ## 5. Add an active one-time price, stock and publication
 
@@ -342,6 +414,17 @@ session route then answers `sold_out` (409). The sales-link offer carries
 `available` (whole sets left) and `lines[].maxQuantity` and buys one set per
 checkout; see [Sales links: public offer](sales-links.md#public-offer).
 
+Each `salesLinks[]` entry carries `soldOut` and `available`, the number of full
+sets that can still be bought, or `null` when none of the link’s products track
+stock. Use these fields to mark sold-out or low-stock entries; the offer ETag
+covers them too, including products sold only through sales links.
+
+To show several sales links as one catalogue entry, group `salesLinks[]` by a
+non-null `variantGroup`; links with a null group stay separate. Use each link's
+`variantLabel` for its chip and `coverUrl` for its image, and send the buyer to
+that link's hosted `/offer/<slug>`. The per-link public GET returns the same
+three fields in `salesLink`. See [Catalogue variants](sales-links.md#catalogue-variants).
+
 For the smallest custom UI, read the public offer, render its cover and active
 prices, then navigate the browser to the workspace's `/checkout/<product-id>`.
 For a fixed sales-link bundle use `/offer/<slug>?checkout=together`. For a cart
@@ -354,7 +437,8 @@ For a custom form on an external site, the following plain JavaScript runs in a
 `<script type="module">` element without any package. Call the session request
 only after the buyer accepted the displayed legal terms. This example selects
 the configured manual `courier` rate; choose an active rate from the offer in a
-real UI.
+real UI. The two request examples that follow use this manual rate, so they omit
+`shipping.phone`.
 
 ```js
 const workspaceOrigin = 'https://acme.togethercommunity.app';
@@ -373,6 +457,8 @@ const product = offer.products.find((item) => item.slug === 'paperback');
 const price = product?.prices.find((item) => item.kind === 'one_time');
 if (!product || !price || product.stock.soldOut) throw new Error('Product is unavailable');
 const coverUrl = product.coverUrl === null ? null : new URL(product.coverUrl, workspaceOrigin).href;
+const gallery = (product.images ?? []).map((image) => ({ src: new URL(image.url, workspaceOrigin).href, alt: image.alt }));
+const pictures = gallery.length > 0 ? gallery : coverUrl === null ? [] : [{ src: coverUrl, alt: product.title }];
 const session = await readData(await fetch(`${workspaceOrigin}/api/public/checkout/session`, {
   method: 'POST',
   credentials: 'omit',
@@ -413,6 +499,8 @@ const product = offer.data.products.find((item) => item.slug === 'paperback');
 const price = product?.prices.find((item) => item.kind === 'one_time');
 if (!product || !price || product.stock.soldOut) throw new Error('Product is unavailable');
 const coverUrl = product.coverUrl === null ? null : new URL(product.coverUrl, workspaceOrigin).href;
+const gallery = product.images.map((image) => ({ src: new URL(image.url, workspaceOrigin).href, alt: image.alt }));
+const pictures = gallery.length > 0 ? gallery : coverUrl === null ? [] : [{ src: coverUrl, alt: product.title }];
 const input = checkoutSessionRequestSchema.parse({
   productId: product.id,
   priceId: price.id,
@@ -433,13 +521,46 @@ if (!sessionResponse.ok) throw new Error('Checkout request failed');
 window.location.assign(session.data.url);
 ```
 
-`coverUrl` is ready for the storefront's image component. A pickup product omits
+`pictures` (the ordered gallery, or the cover when the gallery is empty) is
+ready for the storefront's image component. A pickup product omits
 `shipping`. For a locker rate, add `shipping.pickupPoint` with `provider: "inpost"`
 and the selected `code`; optional `name` and `address` are display metadata.
-The payment provider collects the shipping address/phone; do not invent an
-address field in this session request. Optional `email`, `billing`, `couponCode`
-and `marketingConsentDefinitionIds` must follow `checkoutSessionRequestSchema`.
+For any rate with `carrier: "inpost"`, collect the buyer's Polish mobile number
+in `shipping.phone`: nine digits with an optional `+48`, `0048` or `48` prefix.
+Spaces and dashes are accepted. Missing or invalid numbers return
+`locker_phone_invalid` (HTTP 400, CLI exit 33); a value longer than 40
+characters after trimming is a `validation` error (400). Together stores the number as
+`+48XXXXXXXXX` and uses it on the order. Stripe collects the shipping address
+and still asks for a phone for one release to support rollback. Manual
+rates (`carrier: "other"`) use Stripe's number and do not require
+`shipping.phone`. Do not send a delivery address in the session request. Optional
+`email`, `billing`, `invoiceRequested`, `couponCode` and
+`marketingConsentDefinitionIds` must follow `checkoutSessionRequestSchema`.
+Send `invoiceRequested: true` when the buyer asked for an invoice, `false` when
+the storefront offered and the buyer declined, and omit it when the storefront
+does not ask.
 Display the returned consent wording and never preselect marketing consent.
+
+For a Furgonetka rate, send the Polish phone number in `shipping.phone`.
+For point delivery also send `shipping.pickupPoint` with
+`provider: "furgonetka"`, the exact point `code` and, if the provider returned
+one, `pointId`. Do not uppercase the code or send a carrier, point type, name
+or address with the selection; Together derives the carrier and filter from
+`rateId` and verifies the point. Door delivery omits `pickupPoint`. Do not
+expose production Furgonetka checkout before the release gate is cleared.
+
+For example, if the buyer selects an InPost locker rate, send the
+following `shipping` object in either request form. Use the actual rate ID,
+number entered by the buyer and selected locker code. For an InPost courier
+rate, send the rate ID and phone but omit `pickupPoint`.
+
+```json
+{
+  "rateId": "locker",
+  "phone": "+48 500 000 000",
+  "pickupPoint": { "provider": "inpost", "code": "WAW01M" }
+}
+```
 
 Optional `clientReference` is the storefront's own reference for the checkout,
 such as its cart or order number: 1–200 printable ASCII characters (space to
@@ -471,7 +592,7 @@ selection is needed rather than guessing a payload.
 
 The same session route accepts a cart: several products, each with a quantity,
 paid in one payment. A body that has a `lines` field is a cart request; any other
-body is the single-product or sales-link request above, parsed exactly as before.
+body is the single-product or sales-link request above.
 With the `readData` helper and `workspaceOrigin` of the example above, a custom
 form sends:
 
@@ -502,20 +623,27 @@ window.location.assign(cartSession.url);
 Each line has `productId`, `quantity` and an optional `priceId` (an active
 one-time price of that product; without it the product needs exactly one).
 `email`, `language`, `termsAccepted`, `marketingConsentDefinitionIds`,
-`couponCode`, `billing`, `shipping`, `attribution` and `clientReference` work
+`couponCode`, `billing`, `invoiceRequested`, `shipping`, `attribution` and
+`clientReference` work
 as in the single-product request. A cart request must not contain `productId`, `priceId`,
 `salesLinkId`, `salesLinkSlug`, `variantSelections` or `personalizations`, and the cart schema is
 strict: an unknown field in the body or in a line, such as a price or an amount,
-is rejected, not ignored. The client sends product IDs and quantities only; the
+is rejected, not ignored. An older server returns `400 validation` for a cart
+checkout body containing `invoiceRequested` because its cart schema is strict.
+Older servers ignore the field on product and sales-link checkouts. An
+independently deployed storefront should send it only to a server that
+supports it. The client sends product IDs and quantities only; the
 server sets every price from the stored prices. Stripe shows one line item per
 product with its unit price and quantity, and the buyer cannot change the
 quantity there.
 
 To check a coupon for a cart, send `{ "lines": [...], "couponCode": "SPRING" }`
 (and the optional `email`) to `POST /api/public/checkout/coupon`. The discount
-applies to the subtotal of the product lines without the delivery fee. A coupon
-limited to some products is valid only when every product of the cart is in its
-scope; otherwise the answer is the usual unavailable-coupon `validation` error.
+applies to the subtotal of the product lines without the delivery fee. Free delivery
+uses the same subtotal before the discount, but if a coupon makes every product
+free, the selected rate's base `amountCents` applies. A coupon limited to some
+products is valid only when every product of the cart is in its scope; otherwise
+the answer is the usual unavailable-coupon `validation` error.
 
 The cart answers with the same error envelope as the other routes:
 
@@ -527,6 +655,7 @@ The cart answers with the same error envelope as the other routes:
 | an unknown or unpublished product, a product sold only through sales links, an unknown or inactive `priceId` | `not_found` (404) |
 | a tracked product with fewer available pieces than its line quantity | `sold_out` (409) |
 | a shipped product without `shipping` | `shipping_required` (400) |
+| an InPost rate without a valid Polish mobile number in `shipping.phone` | `locker_phone_invalid` (400; CLI exit 33) |
 
 A custom cart form bounds each quantity picker by `maxQuantity` and shows the
 remaining count from `stock.available`. Membership products cannot join a cart
@@ -578,7 +707,8 @@ single-product page for every product, including one whose slug is `cart`.
 
 The CLI posts the same cart with `checkout session --line '<product-id>:2'
 --line '<product-id>:1'`; repeat `--line` once per product and leave out
-`--product`. Both forms take `--client-reference '<reference>'`.
+`--product`. Both forms take `--client-reference '<reference>'` and require
+`--shipping-phone` when the selected delivery rate is InPost.
 
 ### Return and cancel addresses
 
@@ -628,11 +758,21 @@ Application JSON responses are `{ "ok": true, "data": ... }` or
 `{ "ok": false, "error": { "code": ..., "message": ..., "details": ... } }`;
 `details` is optional. Treat transport/JSON/schema failures separately from an
 application error. Never fulfil an order after a failed or unparsed response.
-Useful error mappings are validation/shipping-required `400`, unauthorized
-`401`, forbidden `403`, not-found `404`, sold-out/fulfilment-conflict `409`,
-integration-not-configured `412`, rate-limited `429` and
-integration-unavailable `503`. Use the actual underscore-separated `error.code`
+Useful error mappings are `validation`, `shipping_required` and
+`locker_phone_invalid` (400), `unauthorized` (401), `forbidden` (403),
+`not_found` (404), `sold_out` and `fulfilment_conflict` (409),
+`integration_not_configured` (412), `rate_limited` (429) and
+`integration_unavailable` (503). Use the actual underscore-separated `error.code`
 from the contract, such as `sold_out` or `shipping_required`, in program logic.
+A checkout session that the payment provider refused to start answers
+`integration_unavailable` with `details.paymentRefusal:
+'checkout_payment_unavailable'` and a fixed message; the provider reason stays in
+the server log. An unexpected server failure on the way answers the generic
+`internal` error (500) instead. Offer the buyer a retry or another way to buy
+rather than the message text in both cases. A workspace whose payment account
+cannot collect the terms answers `integration_not_configured` with
+`details.paymentRefusal: 'stripe_terms_url_missing'` instead; see
+[Stripe accounts without a Dashboard terms URL](payments.md#stripe-accounts-without-a-dashboard-terms-url).
 
 Back off on `429`; respect `Retry-After` when readable and otherwise use bounded
 backoff. Cross-origin CORS does not expose every response header to JavaScript.
@@ -751,11 +891,17 @@ The corresponding staff-session read is
 `GET /api/orders?mode=live&status=paid&page=1&pageSize=100`. Success has
 `data.orders`, `total`, `page`, `pageSize` and `sources`. `pageSize` is at most
 100. The list also accepts `productId`, `kind`, `couponId`, `fulfilmentStatus`,
-`search`, `source` and `sourceMatch` (`exact`). Omitted mode preserves the mixed
+`search`, `source`, `sourceMatch` (`exact`), `invoice` (`with`, `without`),
+`billing` (`requested`, `company`, `private`, `none`), `invoiceRequested`
+(`yes`, `no`, `unknown`), `sortBy` (`createdAt`, `amountCents`) and
+`sortDirection` (`asc`, `desc`); `GET /api/orders/export` accepts the same
+filters and sort. Omitted mode preserves the mixed
 live/test list; `mode=test` selects test rows; an unknown or empty mode is a
 validation error. Workspace authorization still applies independently of mode.
 
-The list is newest-first offset pagination: new orders can shift page
+By default the list is newest-first (`sortBy=createdAt`,
+`sortDirection=desc`); `sortBy` and `sortDirection` change that order. It is
+offset pagination: new orders can shift page
 boundaries, and older orders can change state. To follow every new order and
 every later change, read the change feed below instead of rescanning the list.
 Use `GET /api/orders/<order-id>` for protected detail (`data.order` and nullable
@@ -847,6 +993,12 @@ the taxonomy exit code, for example `unauthorized` (3), `forbidden` (4),
 the cursor to continue from after the resync and exits with code 30 instead of
 polling again.
 
+Before dispatch, an owner or admin with a staff session can correct delivery
+details using `POST /api/orders/:orderId/delivery-details` or
+`order delivery <orderId>`, provided no active InPost shipment blocks the change. See
+[Correct delivery details](shop.md#correct-delivery-details) for the request,
+audit and error codes. Shop management keys cannot call this route.
+
 For shipping, select live, paid orders whose `fulfilmentStatus` is `to_pack`.
 Packing-list/export tools are also available, but they are not proof of carrier
 purchase. Arrange the physical shipment manually, then record its actual
@@ -918,8 +1070,10 @@ or certify a live provider/KSeF submission.
   current behavior). Download, course and other non-physical products allow
   quantity 1 only; membership products cannot be in a cart. The single-product
   and sales-link requests buy one unit of each product.
-- **One delivery fee per order.** The fee of the chosen delivery option is
-  charged once, whatever the number of products and units.
+- **One delivery fee per order.** The chosen delivery option is charged once,
+  not per product or unit: its price, or zero once the list-price product
+  subtotal reaches that option's free-delivery threshold. If a coupon makes the
+  products free, the option's price applies again.
 - **Coupon scope.** A coupon limited to some products applies only when every
   product of the cart is in its scope.
 - **Server-side prices.** The server sets every price; a request cannot override
@@ -933,7 +1087,9 @@ or certify a live provider/KSeF submission.
   never in the listed catalogue. Sell it through its sales link (`salesLinkSlug`
   or `salesLinkId`, `/offer/<slug>`); see
   [Sales links](sales-links.md#products-sold-only-through-sales-links).
-- **One cover.** The product exposes `coverUrl`, not a product gallery.
+- **Cover and gallery.** The product exposes one `coverUrl` and an ordered
+  `images` gallery of at most 12 images with alternative text; there are no
+  per-variant galleries beyond each variant product's own fields.
 - **Delivery in Poland.** Shipping is limited to `PL`, with at most five rates.
   Pickup instructions remain seller/storefront content.
 - **Hosted confirmation.** Payment success returns to the workspace confirmation

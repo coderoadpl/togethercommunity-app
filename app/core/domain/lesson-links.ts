@@ -16,14 +16,14 @@ export type SandboxEmbedInspection =
 
 const NOT_EMBEDDABLE: SandboxEmbedInspection = { kind: 'not-embeddable' };
 
-const sandboxHosts: Record<string, SandboxEmbedProvider> = {
-  'codesandbox.io': 'codesandbox',
-  'www.codesandbox.io': 'codesandbox',
-  'stackblitz.com': 'stackblitz',
-  'www.stackblitz.com': 'stackblitz',
-  'codepen.io': 'codepen',
-  'www.codepen.io': 'codepen',
-};
+const sandboxHosts = new Map<string, SandboxEmbedProvider>([
+  ['codesandbox.io', 'codesandbox'],
+  ['www.codesandbox.io', 'codesandbox'],
+  ['stackblitz.com', 'stackblitz'],
+  ['www.stackblitz.com', 'stackblitz'],
+  ['codepen.io', 'codepen'],
+  ['www.codepen.io', 'codepen'],
+]);
 
 const parseHttpUrl = (value: string): URL | null => {
   const parsed = z.string().trim().url().safeParse(value);
@@ -94,19 +94,19 @@ const codepenUrls = (url: URL): SandboxUrls | null => {
   };
 };
 
-const urlsByProvider: Record<SandboxEmbedProvider, (url: URL) => SandboxUrls | null> = {
-  codesandbox: codesandboxUrls,
-  stackblitz: stackblitzUrls,
-  codepen: codepenUrls,
-};
+const urlsByProvider = new Map<SandboxEmbedProvider, (url: URL) => SandboxUrls | null>([
+  ['codesandbox', codesandboxUrls],
+  ['stackblitz', stackblitzUrls],
+  ['codepen', codepenUrls],
+]);
 
 /** Sandboxes run untrusted author code, so only the hosts listed here may reach an iframe. */
 export const inspectSandboxEmbedUrl = (value: string): SandboxEmbedInspection => {
   const url = parseHttpUrl(value);
   if (url === null) return NOT_EMBEDDABLE;
-  const provider = sandboxHosts[url.hostname.toLowerCase()];
+  const provider = sandboxHosts.get(url.hostname.toLowerCase());
   if (provider === undefined) return NOT_EMBEDDABLE;
-  const urls = urlsByProvider[provider](url);
+  const urls = urlsByProvider.get(provider)?.(url) ?? null;
   return urls === null ? NOT_EMBEDDABLE : { kind: 'embeddable', provider, ...urls };
 };
 

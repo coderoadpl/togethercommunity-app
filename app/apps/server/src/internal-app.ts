@@ -7,15 +7,24 @@ import { runMetaCapiDispatch } from './meta-capi-dispatch.js';
 import { registerOrderVerificationRoutes } from './order-verification-routes.js';
 import { registerOrderFulfilmentRoutes } from './order-fulfilment-routes.js';
 import { registerStaffRefundRoutes } from './staff-refund-routes.js';
+import { registerBuyerTimelineRoutes } from './buyer-timeline-routes.js';
 import { registerOrderChangeRoutes } from './order-change-routes.js';
+import { dispatchFurgonetkaTracking } from '#core/server/usecases/furgonetka-webhook.js';
+import { registerFurgonetkaWebhookSettings } from './furgonetka-webhook-routes.js';
+import { registerFurgonetkaRoutes } from './furgonetka-routes.js';
+import { registerFurgonetkaOrderRoutes } from './furgonetka-order-routes.js';
 import { registerShipxRoutes } from './shipx-routes.js';
 import { registerSalesLinkRoutes } from './sales-link-routes.js';
 import { registerSurveyRoutes } from './survey-routes.js';
+import { registerListLayoutRoutes } from './list-layout-routes.js';
 import { telemetryStoreInputSchema } from '#core/contract/index.js';
 import { campaignWithoutStatistics, sendWithoutEngagement } from '#core/domain/telemetry-report.js';
 import { telemetryDeliveryEngagementHidden, telemetryReportsHidden, getTelemetryStore, connectTelemetryStore, probeTelemetryStore, disconnectTelemetryStore } from '#core/server/usecases/telemetry-store.js';
 import { registerOperatorTenantRoutes } from './operator-tenant-routes.js';
+import { registerSecretFingerprintsRoute } from './secret-fingerprints.js';
+import { registerOperatorErasureRoutes } from './operator-erasure-routes.js';
 import { registerOperatorOrganizationRoutes, registerOrganizationRoutes } from './organization-routes.js';
+import { registerOrganizationStripeRoutes } from './organization-stripe-routes.js';
 import { setCookie, deleteCookie } from 'hono/cookie';
 import { adoptStripeSubscriptionRequestSchema } from '#core/contract/index.js';
 import { listStripeSubscriptionsInputSchema, SIMULATED_SHIPPING_DETAILS } from '#core/domain/index.js';
@@ -24,6 +33,7 @@ import { registerSessionMarketingSignupRoutes } from './marketing-signup-routes.
 import { marketingCampaignAudienceInputSchema } from '#core/contract/index.js';
 import { setMarketingCampaignAudience, returnMarketingCampaignToDraft } from '#core/server/index.js';
 import { marketingSnsRetryInputSchema, API_ROUTES } from '#core/contract/index.js';
+import { emailSendPersonContextSchema } from '#core/domain/index.js';
 import { listMarketingSnsInbox, retryMarketingSnsInbox } from '#core/server/index.js';
 import { registerM2mMarketingContactRoutes, registerSessionMarketingContactRoutes, registerMarketingImportWorkerRoute } from './marketing-contact-routes.js';
 import { type Context, type Hono, type HonoRequest } from 'hono';
@@ -117,6 +127,7 @@ import {
   notificationsListInputSchema,
   ordersExportQuerySchema,
   ordersReconciliationQuerySchema,
+  paymentEventRejectionsQuerySchema,
   postCreateInputSchema,
   postDeleteInputSchema,
   postPinInputSchema,
@@ -197,12 +208,11 @@ import {
   type LessonAttachmentMetadata,
   type LessonAttachmentView,
   type ProductDownloadAsset,
-  type ProductDownloadAssetMetadata,
   type ProductDownloadAssetView,
   type MemberCourseProgress,
   type ProgressView,
   type Result,
-  type AppError
+  type AppError,
 } from '#core/domain/index.js';
 import {
   markLessonEdition, unmarkLessonEdition,
@@ -214,6 +224,7 @@ import {
   beginCourseCoverUpload,
   beginLessonAttachmentUpload,
   beginProductCoverUpload,
+  beginProductImageUpload,
   beginProductDownloadUpload,
   authenticateApiKey,
   authLinkBaseUrl,
@@ -252,6 +263,7 @@ import {
   completeCourseCoverUpload,
   completeLessonAttachmentUpload,
   completeProductCoverUpload,
+  completeProductImageUpload,
   completeProductDownloadUpload,
   deactivateProductPrice,
   deleteLesson,
@@ -354,6 +366,7 @@ import {
   listNotifications,
   listOrders,
   listPaidOrdersWithoutGrant,
+  listPaymentEventRejections,
   listProductAccessIssues,
   listProductDownloadAssets,
   listDownloadCopies,
@@ -446,6 +459,7 @@ import {
   setTenantSecret,
   simulateValidatedPurchase,
   captureCheckoutSelection,
+  priceShippedCheckout,
   simulateSubscriptionCycle,
   simulateSubscriptionFailure,
   startSesIdentityVerification,
@@ -475,13 +489,16 @@ import {
   validateCheckoutSelection,
   validateCouponForCheckout,
   validateTermsConsent,
+  buildCheckoutConsentCapture,
+  resolveCheckoutInvoiceRequest,
   ORDER_REFUND_CRON_TICK_MAX_JOBS,
   ORDER_REFUND_JOB_WORST_CASE_MS,
   ORDER_REFUND_TICK_BUDGET_MS,
   type AuthenticatedUser,
   type Ctx,
   type PaymentWebhookEvent,
-  type SimulatePurchaseResult
+  type SimulatePurchaseResult,
+  type StagingSweepOutcome
 } from '#core/server/index.js';
 
 import { ctxOf } from './ctx-of.js';
@@ -496,12 +513,17 @@ import { registerReportRoutes } from './report-routes.js';
 import { registerM2mImportRoutes } from './import-routes.js';
 import { shopCatalogRoutes } from './shop-catalog-routes.js';
 import { shopOrderRoutes } from './shop-order-routes.js';
+import { productDownloadMetadata } from './product-download-metadata.js';
 import { shopAssetsRoutes } from './shop-assets-routes.js';
+import { shopDownloadRoutes } from './shop-download-routes.js';
 import { shopIntegrationRoutes } from './shop-integration-routes.js';
 import { shopSettingsRoutes } from './shop-settings-routes.js';
 import { shopProposalRoutes } from './shop-proposal-routes.js';
+import { shopCouponRoutes } from './shop-coupon-routes.js';
+import { shopCourseRoutes } from './shop-course-routes.js';
 import { registerChangeProposalRoutes } from './change-proposal-routes.js';
 import { registerEntitlementCheckRoute, registerApplicationKeyRoutes } from './entitlement-routes.js';
+import { purchaseSmokeRoutes } from './purchase-smoke-routes.js';
 import { registerShopMachineRoutes } from './shop-machine-auth.js';
 import {
   createNotificationEventStream,
@@ -510,7 +532,7 @@ import {
   SSE_HEADERS,
   SSE_LIFETIME_MS,
 } from './notifications-sse.js';
-import { respond } from './respond.js';
+import { plainInternalError, respond } from './respond.js';
 import { secretEquals } from './secret-equals.js';
 import {
   assertSelfAuthenticatingRouteManifest,
@@ -594,21 +616,6 @@ const lessonAttachmentView = (attachment: LessonAttachment): LessonAttachmentVie
     .replace(':attachmentId', encodeURIComponent(attachment.id)),
 });
 
-const productDownloadMetadata = (asset: ProductDownloadAsset, personalisationMaxBytes: number): ProductDownloadAssetMetadata => ({
-  lineageId: asset.lineageId,
-  versionNumber: asset.versionNumber,
-  versionNote: asset.versionNote,
-  supersededAt: asset.supersededAt,
-  id: asset.id,
-  productId: asset.productId,
-  fileName: asset.fileName,
-  contentType: asset.contentType,
-  sizeBytes: asset.sizeBytes,
-  status: asset.status,
-  createdAt: asset.createdAt,
-  personalisationSizeExceeded: asset.sizeBytes > personalisationMaxBytes,
-});
-
 const productDownloadView = (
   asset: ProductDownloadAsset & { previousVersions?: ProductDownloadAsset[] },
   personalisationMaxBytes: number,
@@ -643,7 +650,7 @@ const respondImageAssetUpload = async (
 };
 
 const respondImageAssetCompletion = async (
-  complete: typeof completeCourseCoverUpload,
+  complete: (ctx: Ctx, input: { key: string }, deps: AppDeps) => ReturnType<typeof completeCourseCoverUpload>,
   ctx: Ctx,
   body: unknown,
   deps: AppDeps,
@@ -826,6 +833,41 @@ const sweepExpiredStockReservations = async (deps: Pick<AppDeps, 'releaseExpired
   }
 };
 
+const CRON_FUNCTION_LIMIT_MS = 60_000;
+
+// A sweep starts a row only when what is left covers its lock wait and each delete, endpoint lookup included, so the
+// sweeps' lock waits and storage requests end by the tick end; the margin is for their database statements and the answer.
+const STAGING_SWEEP_MARGIN_MS = 10_000;
+
+const STAGING_SWEEP_TICK_END_MS = CRON_FUNCTION_LIMIT_MS - STAGING_SWEEP_MARGIN_MS;
+
+const runStagingSweep = async (
+  failure: string,
+  sweep: () => Promise<Result<StagingSweepOutcome, AppError>>,
+  logger: AppDeps['logger'],
+): Promise<void> => {
+  try {
+    const swept = await sweep();
+    if (!swept.ok) logger.error(`${failure}: ${swept.error.message}`);
+    else if (swept.value.failed > 0) logger.error(`${failure}: ${String(swept.value.failed)} of its steps failed`);
+  } catch (error) {
+    logger.error(`${failure}: ${safeErrorMessage(error)}`);
+  }
+};
+
+/** Runs after e-mail and refund dispatch, and the two sweeps side by side, so a sweep that uses its budget delays neither. */
+const sweepStagedObjects = async (
+  deps: Pick<AppDeps, 'sweepQuarantinedImages' | 'sweepKeyDownloadFiles' | 'logger' | 'clock'>,
+  tickStartedAt: number,
+): Promise<void> => {
+  const tick = { deadlineAt: tickStartedAt + STAGING_SWEEP_TICK_END_MS };
+  if (Date.parse(deps.clock.nowIso()) >= tick.deadlineAt) return;
+  await Promise.all([
+    runStagingSweep('[change-proposal] quarantined image sweep failed', () => deps.sweepQuarantinedImages(tick), deps.logger),
+    runStagingSweep('[key-download] staged download file sweep failed', () => deps.sweepKeyDownloadFiles(tick), deps.logger),
+  ]);
+};
+
 const dispatchDueOrderRefunds = async (
   deps: Pick<AppDeps, 'dispatchOrderRefundJobs' | 'logger'>,
   tickStartedAt: number,
@@ -842,6 +884,7 @@ const dispatchDueOrderRefunds = async (
 export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void => {
   const selfAuthenticatingRouteStart = app.routes.length;
   registerOperatorTenantRoutes(app, deps);
+  registerOperatorErasureRoutes(app, deps);
   registerOperatorOrganizationRoutes(app, deps);
   const sesWebhookBaseUrl = createSesWebhookBaseUrlResolver({
     tenants: deps.tenants,
@@ -856,6 +899,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     await sweepExpiredStockReservations(deps);
     const emails = await deps.dispatchEmails('manual');
     await dispatchDueOrderRefunds(deps, tickStartedAt);
+    await sweepStagedObjects(deps, tickStartedAt);
     return respond(emails);
   });
 
@@ -869,6 +913,15 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const emails = await deps.dispatchEmails('cron');
     await dispatchDueOrderRefunds(deps, tickStartedAt, { maxJobs: ORDER_REFUND_CRON_TICK_MAX_JOBS, jobBudgetMs: ORDER_REFUND_JOB_WORST_CASE_MS });
     await runMetaCapiDispatch(deps.metaCapi, deps.logger, 'cron');
+    await sweepStagedObjects(deps, tickStartedAt);
+    if (deps.furgonetkaWebhook !== undefined && Date.parse(deps.clock.nowIso()) - tickStartedAt < 30_000) {
+      try {
+        const failures = await dispatchFurgonetkaTracking(deps.furgonetkaWebhook);
+        if (failures > 0) deps.logger.warn('Furgonetka tracking jobs could not be completed');
+      } catch {
+        deps.logger.warn('Furgonetka tracking dispatch could not be completed');
+      }
+    }
     return respond(emails);
   });
 
@@ -910,6 +963,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     return respond(await sanitizeStagingSecrets(deps.sanitizeStagingSecrets));
   });
   registerAuthSendLogLatestRoute(app, deps);
+  registerSecretFingerprintsRoute(app, deps);
 
   app.get(API_PATHS.tenantDomainDispatch, async (c) => {
     if (!secretEquals(c.req.header('authorization'), `Bearer ${deps.domainCheckSecret}`)) {
@@ -1014,13 +1068,14 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       const body: unknown = await readJson(c.req.raw);
       const parsed = simulatePurchaseInputSchema.safeParse(body);
       if (!parsed.success) return respond(err(validation('Invalid purchase payload', parsed.error.flatten())));
+      const invoiceRequest = resolveCheckoutInvoiceRequest(parsed.data);
+      if (!invoiceRequest.ok) return respond(invoiceRequest);
+      const invoiceRequested = invoiceRequest.value;
 
-      const selection = await validateCheckoutSelection(tenant.value.tenant.id, parsed.data, deps);
+      const selection = await validateCheckoutSelection(tenant.value.tenant.id, parsed.data, deps, { shipping: 'resolve', mode: 'test' });
       if (!selection.ok) return respond(selection);
       const selectedProducts = selection.value.products ?? [selection.value.product];
       const attachedDefinitionIds = [...new Set(selectedProducts.flatMap((product) => product.checkoutConsentDefinitionIds ?? []))];
-      const totalCents = selection.value.productPrices?.reduce((total, selectedPrice) => total + selectedPrice.amountCents, 0)
-        ?? selection.value.price?.amountCents ?? selection.value.product.priceCents;
 
       const consent = await validateTermsConsent(
         tenant.value.tenant.id,
@@ -1040,6 +1095,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
             email: parsed.data.email,
             productId: parsed.data.productId,
             ...(parsed.data.billing === undefined ? {} : { billing: parsed.data.billing }),
+            ...(invoiceRequested === null ? {} : { invoiceRequested }),
           },
           selection.value,
           deps,
@@ -1052,18 +1108,22 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       ) {
         result = err(internal('Coupon checkout is not configured'));
       } else {
-        const price = selection.value.price;
-        const validated = await validateCouponForCheckout(
+        const priced = await priceShippedCheckout(tenant.value.tenant.id, parsed.data, selection.value, deps);
+        if (!priced.ok) return respond(priced);
+        const { selection: checkout } = priced.value;
+        const { price, product, productPrices, salesLinkId } = checkout;
+        const products = checkout.products ?? [product];
+        const validated = priced.value.coupon ?? await validateCouponForCheckout(
           tenant.value.tenant.id,
           {
             code: parsed.data.couponCode,
             email: parsed.data.email,
-            productId: selection.value.product.id,
-            ...(selection.value.productPrices === undefined ? {} : { productIds: selectedProducts.map((product) => product.id), products: selection.value.productPrices.map((selectedPrice) => ({ productId: selectedPrice.productId, priceId: selectedPrice.id, amountCents: selectedPrice.amountCents })) }),
+            productId: product.id,
+            ...(productPrices === undefined ? {} : { productIds: products.map((item) => item.id), products: productPrices.map((selectedPrice) => ({ productId: selectedPrice.productId, priceId: selectedPrice.id, amountCents: selectedPrice.amountCents })) }),
             priceId: price?.id ?? null,
             priceKind: price?.kind ?? 'one_time',
-            amountCents: totalCents,
-            currency: selection.value.productPrices?.[0]?.currency ?? price?.currency ?? selection.value.product.currency,
+            amountCents: productPrices?.reduce((total, selectedPrice) => total + selectedPrice.amountCents, 0) ?? price?.amountCents ?? product.priceCents,
+            currency: productPrices?.[0]?.currency ?? price?.currency ?? product.currency,
           },
           {
             coupons: deps.coupons,
@@ -1075,9 +1135,9 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         if (!validated.ok) {
           result = validated;
         } else {
-          const captured = await captureCheckoutSelection(tenant.value.tenant.id, selection.value, deps);
+          const captured = await captureCheckoutSelection(tenant.value.tenant.id, checkout, deps);
           if (!captured.ok) return respond(captured);
-          const hold = await reserveCheckoutStock(tenant.value.tenant.id, { checkoutSnapshotId: captured.value.checkoutSnapshotId, products: selectedProducts, lines: captured.value.lines }, deps);
+          const hold = await reserveCheckoutStock(tenant.value.tenant.id, { checkoutSnapshotId: captured.value.checkoutSnapshotId, products, lines: captured.value.lines }, deps);
           if (!hold.ok) return respond(hold);
           try {
             const couponSessionId = deps.ids.nextId();
@@ -1085,15 +1145,12 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
             const captureId = deps.ids.nextId();
             await deps.checkoutConsentCaptures.create(tenant.value.tenant.id, {
               id: captureId,
-              capture: {
-                termsAccepted: parsed.data.termsAccepted === true,
-                selectedDefinitionIds: parsed.data.marketingConsentDefinitionIds,
+              capture: buildCheckoutConsentCapture(parsed.data, {
                 attachedDefinitionIds,
                 collectedAt: deps.clock.nowIso(),
                 confirmationBaseUrl: `${await authLinkBaseUrl(tenant.value, deps)}/marketing/confirm`,
                 ...checkoutConsentEvidence(c, deps.authTrustedProxyHeader),
-                ...(parsed.data.billing === undefined ? {} : { billing: parsed.data.billing }),
-              },
+              }),
               createdAt: deps.clock.nowIso(),
             });
             await deps.couponCheckoutSessions.create(tenant.value.tenant.id, {
@@ -1102,7 +1159,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
               couponId: validated.value.coupon.id,
               providerSessionId: objectId,
               memberEmail: parsed.data.email,
-              productId: selection.value.product.id,
+              productId: product.id,
               priceId: price?.id ?? null,
               originalCents: validated.value.breakdown.originalCents,
               discountCents: validated.value.breakdown.discountCents,
@@ -1127,13 +1184,13 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
                 }),
                 metadata: {
                   tenantId: tenant.value.tenant.id,
-                  productId: selection.value.product.id,
+                  productId: product.id,
                   priceId: price?.id ?? null,
                   memberEmail: parsed.data.email,
                   language,
                   couponCheckoutSessionId: couponSessionId,
                   checkoutConsentCaptureId: captureId,
-                  ...(selection.value.salesLinkId === undefined ? {} : { salesLinkId: selection.value.salesLinkId, productIds: selectedProducts.map((product) => product.id).join(',') }),
+                  ...(salesLinkId === undefined ? {} : { salesLinkId, productIds: products.map((item) => item.id).join(',') }),
                   ...(captured.value.checkoutSnapshotId === undefined ? {} : { checkoutSnapshotId: captured.value.checkoutSnapshotId }),
                 },
               },
@@ -1345,7 +1402,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerM2mImportRoutes(app, deps);
   registerReportRoutes(app, deps);
   registerEntitlementCheckRoute(app, deps);
-  registerShopMachineRoutes(app, deps, [...shopCatalogRoutes(deps), ...shopOrderRoutes(deps), ...shopSettingsRoutes(deps), ...shopAssetsRoutes(deps), ...shopIntegrationRoutes(deps), ...shopProposalRoutes(deps)]);
+  registerShopMachineRoutes(app, deps, [...shopCatalogRoutes(deps), ...shopOrderRoutes(deps), ...shopSettingsRoutes(deps), ...shopAssetsRoutes(deps), ...shopDownloadRoutes(deps), ...shopIntegrationRoutes(deps), ...shopProposalRoutes(deps), ...shopCourseRoutes(deps), ...shopCouponRoutes(deps), ...purchaseSmokeRoutes(deps)]);
 
   assertSelfAuthenticatingRouteManifest(
     app.routes.slice(selfAuthenticatingRouteStart),
@@ -1408,6 +1465,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerSessionMarketingContactRoutes(app, deps);
   registerSessionMarketingSignupRoutes(app, deps);
   registerSurveyRoutes(app, deps);
+  registerListLayoutRoutes(app, deps);
   registerSalesLinkRoutes(app, deps);
   registerOrderVerificationRoutes(app, deps);
   registerMetaCapiRoutes(app, deps);
@@ -1415,8 +1473,13 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerStaffRefundRoutes(app, deps);
   registerChangeProposalRoutes(app, deps);
   registerOrderChangeRoutes(app, deps);
+  registerBuyerTimelineRoutes(app, deps);
   registerShipxRoutes(app, deps);
+  registerFurgonetkaOrderRoutes(app, deps.furgonetkaPurchase);
+  registerFurgonetkaRoutes(app, deps.furgonetka);
+  registerFurgonetkaWebhookSettings(app, deps.furgonetkaWebhook);
   registerOrganizationRoutes(app, deps);
+  registerOrganizationStripeRoutes(app, deps);
 
   app.post(API_PATHS.marketingConsentDefinitions, async (c) => {
     if (deps.marketing === undefined) return respond(err(internal('Marketing e-mail is not configured')));
@@ -1548,7 +1611,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       clock: deps.clock, unsubscribeBaseUrl: async (tenantId: string) => `${await resolveOrigin(tenantId)}/u`,
       scheduler: deps.marketing.scheduler,
       runs: deps.marketing.runs,
-      outbox: { enqueue: async () => ok({ id: '' }), claimBatch: async () => ok([]), markSent: async () => ok(undefined), markFailed: async () => ok(undefined) },
+      outbox: { enqueue: async () => ok({ id: '' }), claimBatch: async () => ok([]), markSent: async () => ok(undefined), markFailed: async () => ok({ redacted: false }) },
     });
     return respond(result.ok ? ok({ sent: true as const }) : result);
   });
@@ -1810,9 +1873,11 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     if (deps.marketing === undefined) return respond(err(internal('Marketing e-mail is not configured')));
     const kind = z.enum(['transactional', 'marketing']).safeParse(c.req.param('kind'));
     if (!kind.success) return respond(err(validation('Invalid e-mail kind', kind.error.flatten())));
+    const personContext = emailSendPersonContextSchema.safeParse(c.req.query());
+    if (!personContext.success) return respond(err(validation('Invalid e-mail send context', personContext.error.flatten())));
     const result = await getEmailSend(
       ctxOf(c),
-      { kind: kind.data, id: c.req.param('id') },
+      { kind: kind.data, id: c.req.param('id'), context: personContext.data },
       { sends: deps.marketing.emailSends, events: deps.marketing.events },
     );
     const hidden = await telemetryDeliveryEngagementHidden(ctxOf(c), deps.telemetryStore);
@@ -2211,6 +2276,16 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   app.post(API_PATHS.productCoverComplete, async (c) => {
     const body: unknown = await readJson(c.req.raw);
     return respondImageAssetCompletion(completeProductCoverUpload, ctxOf(c), body, deps);
+  });
+
+  app.post(API_PATHS.productImageUpload, async (c) => {
+    const body: unknown = await readJson(c.req.raw);
+    return respondImageAssetUpload(beginProductImageUpload, ctxOf(c), body, deps);
+  });
+
+  app.post(API_PATHS.productImageComplete, async (c) => {
+    const body: unknown = await readJson(c.req.raw);
+    return respondImageAssetCompletion(completeProductImageUpload, ctxOf(c), body, deps);
   });
 
   app.post(API_PATHS.brandingAssetUpload, async (c) => {
@@ -2667,6 +2742,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const result = await getTenantSetupReadiness(ctxOf(c), {
       tenants: deps.tenants,
       tenantSecrets: deps.tenantSecrets,
+      paymentSource: deps.paymentSource,
       spaces: deps.spaces,
       sesSettings: deps.marketing?.sesSettings ?? null,
     });
@@ -2772,6 +2848,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         secretCrypto: deps.secretCrypto,
         ids: deps.ids,
         clock: deps.clock,
+        logger: deps.logger,
       },
     ));
   });
@@ -2927,6 +3004,11 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       ...(c.req.query('couponId') === undefined ? {} : { couponId: c.req.query('couponId') }),
       ...(c.req.query('fulfilmentStatus') === undefined ? {} : { fulfilmentStatus: c.req.query('fulfilmentStatus') }),
       ...(c.req.query('search') === undefined ? {} : { search: c.req.query('search') }),
+      ...(c.req.query('invoice') === undefined ? {} : { invoice: c.req.query('invoice') }),
+      ...(c.req.query('billing') === undefined ? {} : { billing: c.req.query('billing') }),
+      ...(c.req.query('invoiceRequested') === undefined ? {} : { invoiceRequested: c.req.query('invoiceRequested') }),
+      ...(c.req.query('sortBy') === undefined ? {} : { sortBy: c.req.query('sortBy') }),
+      ...(c.req.query('sortDirection') === undefined ? {} : { sortDirection: c.req.query('sortDirection') }),
       ...(c.req.query('page') === undefined ? {} : { page: c.req.query('page') }),
       ...(c.req.query('pageSize') === undefined ? {} : { pageSize: c.req.query('pageSize') }),
     };
@@ -2950,6 +3032,15 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     );
   });
 
+  app.get(API_PATHS.paymentEventRejections, async (c) => {
+    const query = c.req.query('limit') === undefined ? {} : { limit: c.req.query('limit') };
+    const parsed = paymentEventRejectionsQuerySchema.safeParse(query);
+    if (!parsed.success) {
+      return respond(err(validation('Invalid payment event rejection query', parsed.error.flatten())));
+    }
+    return respond(await listPaymentEventRejections(ctxOf(c), parsed.data, deps));
+  });
+
   registerConsumerSalesRoutes(app, deps);
 
   app.get(API_PATHS.ordersExport, async (c) => {
@@ -2963,6 +3054,11 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       ...(c.req.query('couponId') === undefined ? {} : { couponId: c.req.query('couponId') }),
       ...(c.req.query('fulfilmentStatus') === undefined ? {} : { fulfilmentStatus: c.req.query('fulfilmentStatus') }),
       ...(c.req.query('search') === undefined ? {} : { search: c.req.query('search') }),
+      ...(c.req.query('invoice') === undefined ? {} : { invoice: c.req.query('invoice') }),
+      ...(c.req.query('billing') === undefined ? {} : { billing: c.req.query('billing') }),
+      ...(c.req.query('invoiceRequested') === undefined ? {} : { invoiceRequested: c.req.query('invoiceRequested') }),
+      ...(c.req.query('sortBy') === undefined ? {} : { sortBy: c.req.query('sortBy') }),
+      ...(c.req.query('sortDirection') === undefined ? {} : { sortDirection: c.req.query('sortDirection') }),
     };
     const parsed = ordersExportQuerySchema.safeParse(query);
     if (!parsed.success) return respond(err(validation('Invalid orders export query', parsed.error.flatten())));
@@ -3492,7 +3588,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const body: unknown = await readJson(c.req.raw);
     const parsed = lessonCompleteInputSchema.safeParse(body);
     if (!parsed.success) return respond(err(validation('Invalid lesson completion payload', parsed.error.flatten())));
-    const result = await markLessonCompleted(ctxOf(c), parsed.data.lessonId, deps);
+    const result = await markLessonCompleted(ctxOf(c), parsed.data.lessonId, deps, parsed.data.courseId);
     return respond(result.ok ? ok({ progress: toProgressView(result.value) }) : result);
   });
 
@@ -3500,7 +3596,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const body: unknown = await readJson(c.req.raw);
     const parsed = lessonUncompleteInputSchema.safeParse(body);
     if (!parsed.success) return respond(err(validation('Invalid lesson un-completion payload', parsed.error.flatten())));
-    const result = await unmarkLessonCompleted(ctxOf(c), parsed.data.lessonId, deps);
+    const result = await unmarkLessonCompleted(ctxOf(c), parsed.data.lessonId, deps, parsed.data.courseId);
     return respond(result.ok ? ok({ progress: toProgressView(result.value) }) : result);
   });
 
@@ -3540,7 +3636,9 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     if (!parsed.success) {
       return respond(err(validation('Invalid support message', parsed.error.flatten())));
     }
-    return respond(await sendSupportMessage(ctxOf(c), parsed.data, deps));
+    const ctx = ctxOf(c);
+    const sent = await sendSupportMessage(ctx, parsed.data, deps);
+    return respond(sent.ok ? sent : err(plainInternalError(sent.error, deps.logger, `[support-message] tenant=${ctx.identity.tenantId ?? 'none'}`)));
   });
 
   if (deps.platformReset !== undefined) {
@@ -3899,8 +3997,9 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const body: unknown = await readJson(c.req.raw);
     const parsed = messagesSendInputSchema.safeParse(body);
     if (!parsed.success) return respond(err(validation('Invalid message payload', parsed.error.flatten())));
-    const result = await sendDmMessage(ctxOf(c), parsed.data, deps);
-    return respond(result.ok ? ok({ message: result.value }) : result);
+    const ctx = ctxOf(c);
+    const result = await sendDmMessage(ctx, parsed.data, deps);
+    return respond(result.ok ? ok({ message: result.value }) : err(plainInternalError(result.error, deps.logger, `[dm-message] tenant=${ctx.identity.tenantId ?? 'none'}`)));
   });
 
   app.post(API_PATHS.messagesRead, async (c) => {

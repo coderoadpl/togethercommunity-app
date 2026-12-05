@@ -162,7 +162,7 @@ const issueHarness = (options: { switchState?: 'enabled' | 'disabled' } = {}) =>
   let next = 0;
   const deps: ApplicationKeyDeps = {
     applicationKeys: {
-      listByTenant: async (tenantId) => stored.filter((key) => key.tenantId === tenantId),
+      listByTenant: async (tenantId, { limit }) => stored.filter((key) => key.tenantId === tenantId).slice(0, limit),
       create: vi.fn(async (_tenantId: string, key: ApplicationKey, event: ShopManagementKeyEvent) => { stored.push(key); events.push(event); }),
       findByHash: async () => null,
       revoke: async (tenantId, id, revokedAt, event) => {
@@ -210,7 +210,7 @@ describe('application key issuance', () => {
   ] satisfies [string, Ctx][])('refuses %s', async (_label, ctx) => {
     const h = issueHarness();
     expect(await createApplicationKey(ctx, { name: 'x', scopes: ['entitlements:check'], expiresAt: IN_30_DAYS }, h.deps)).toMatchObject({ ok: false });
-    expect(await listApplicationKeys(ctx, h.deps)).toMatchObject({ ok: false });
+    expect(await listApplicationKeys(ctx, { limit: 50 }, h.deps)).toMatchObject({ ok: false });
     expect(h.stored).toEqual([]);
   });
 

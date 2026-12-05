@@ -1,7 +1,8 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createContentHash } from '#adapters/crypto/content-hash.js';
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
 import { createTenantSecretResolver } from '#adapters/crypto/tenant-secret-resolver.js';
 import {
@@ -12,6 +13,8 @@ import {
   err,
   ok,
   type AppError,
+  type ChangeProposalEffect,
+  type ChangeProposalInput,
   type ChangeProposalOperation,
   type Identity,
   type Result,
@@ -36,15 +39,18 @@ import {
 
 import type { ChangeProposalBoundOptions } from './change-proposal-bounds.js';
 import { createChangeProposalGroupRepository } from './change-proposal-groups.js';
+import { createQuarantinedImageRepository } from './change-proposal-images.js';
 import { createChangeProposalOwnerNotifier, createChangeProposalPeopleReader } from './change-proposal-people.js';
 import { createChangeProposalTransaction } from './change-proposal-transaction.js';
 import { createChangeProposalEventRepository, createChangeProposalRepository, createChangeProposalTargetLabelReader } from './change-proposals.js';
 import { closeDb, createDb, type Db } from './client.js';
+import { createKeyDownloadFileRepository } from './key-download-files.js';
 import { createTenantSecretRepository } from './repositories.js';
 import {
   changeProposalEvents,
   changeProposalGroups,
   changeProposals,
+  courses,
   emailOutbox,
   entityVersions,
   productDownloadAssets,
@@ -69,7 +75,7 @@ const ISSUER = 'user-issuer';
 const KEY_ID = 'key-propose';
 const OTHER_KEY_ID = 'key-other';
 const NEIGHBOUR_KEY_ID = 'key-neighbour';
-const SCOPES: ShopManagementKey['scopes'] = ['shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write'];
+const SCOPES: ShopManagementKey['scopes'] = ['shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write'];
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let sequence = 0;
@@ -108,7 +114,7 @@ const storage: StorageProvider = (() => {
       storageCalls.push(`delete ${input.url}`);
       return ok({ deleted: true });
     },
-    list: refuse('list'), getObject: refuse('getObject'), putObject: refuse('putObject'), probe: refuse('probe'), probeCors: refuse('probeCors'),
+    list: refuse('list'), getObject: refuse('getObject'), putObject: refuse('putObject'), probe: refuse('probe'), copyObject: refuse('copyObject'), digestObject: refuse('digestObject'), probeCors: refuse('probeCors'),
     presignPut: refuse('presignPut'), presignGet: refuse('presignGet'), head: refuse('head'), healthcheck: refuse('healthcheck'), test: refuse('test'),
   };
 })();
@@ -128,6 +134,10 @@ const deps = (db: Db = database.db, bounds: ChangeProposalBoundOptions = {}) => 
     changeProposalPeople: createChangeProposalPeopleReader(db),
     changeProposalOwnerNotifier: createChangeProposalOwnerNotifier(db, bounds),
     realtimeBus: { publish: () => undefined },
+    quarantinedImages: createQuarantinedImageRepository(db, bounds),
+    keyDownloadFiles: createKeyDownloadFileRepository(db, bounds),
+    secretResolver: createTenantSecretResolver(createTenantSecretRepository(db), secretCrypto),
+    contentHash: createContentHash(),
     storage,
     logger,
     ids: { nextId: () => `group-${String(++sequence)}` },
@@ -440,18 +450,28 @@ describe('a change proposal group over the database', () => {
     for (const id of itemIds) expect((await eventsOf(id)).map((event) => event.kind)).toEqual(['proposed', 'applied']);
   }, 30_000);
 
-  it('admits one of two concurrent joins at the same position and answers the other 409', async () => {
+  it('admits one of two joins that both read the group empty and answers the other 409', async () => {
     const groupId = await newGroup();
     const first = createDb('node-postgres', database.url, { max: 1 });
     const second = createDb('node-postgres', database.url, { max: 1 });
+    const blocker = await connectedClient();
+    const observer = await connectedClient();
     try {
-      const results = await Promise.all([
+      await blocker.query('begin');
+      await blocker.query('select id from change_proposal_groups where tenant_id = $1 and id = $2 for update', [TENANT, groupId]);
+      const joins = Promise.all([
         join(groupId, 'product.update', { id: 'mug', title: 'Big mug' }, keyCtx(), first),
         join(groupId, 'stock.adjust', { productId: 'live', delta: 1, reason: 'Count' }, keyCtx(), second),
       ]);
+      await untilLockWaiters(observer, 2);
+      await blocker.query('commit');
+
+      const results = await joins;
       expect(results.filter((result) => result.ok)).toHaveLength(1);
       expect(results.filter((result) => !result.ok)).toEqual([{ ok: false, error: expect.objectContaining({ code: 'conflict' }) }]);
     } finally {
+      await blocker.end();
+      await observer.end();
       await closeDb(first);
       await closeDb(second);
     }
@@ -528,6 +548,28 @@ describe('group storage rules', () => {
     expect(await statusesOf(groupId)).toEqual(['pending']);
   });
 
+  it('answers the group\'s key as for a missing group once the group holds an item of another key, also an unreadable one, and keeps the owner\'s read', async () => {
+    const groupId = await newGroup();
+    await add(groupId, 'product.update', { id: 'mug', title: 'Big mug' });
+    await database.db.update(changeProposals).set({ proposedByKeyId: OTHER_KEY_ID }).where(eq(changeProposals.groupId, groupId));
+    const repository = createChangeProposalGroupRepository(database.db);
+    const keyAnswers = async (id: string) => [
+      await repository.findByKey(TENANT, KEY_ID, id),
+      await repository.decide(TENANT, id, { keyId: KEY_ID }, () => { throw new Error('No decision is expected'); }),
+      await join(id, 'product.update', { id: 'live', title: 'Other' }),
+      await getOwnChangeProposalGroup(keyCtx(), { id }, deps()),
+      await withdrawOwnChangeProposalGroup(keyCtx(), { id }, deps()),
+    ];
+    const missing = (await keyAnswers('group-that-does-not-exist')).map((answer) => JSON.parse(JSON.stringify(answer).replaceAll('group-that-does-not-exist', groupId)));
+
+    expect(missing[3]).toEqual({ ok: false, error: { code: 'not_found', message: `No change proposal group "${groupId}" for this key` } });
+    expect(await keyAnswers(groupId)).toEqual(missing);
+    expect((await repository.findById(TENANT, groupId))?.items.map((item) => item.proposedByKeyId)).toEqual([OTHER_KEY_ID]);
+    await database.db.update(changeProposals).set({ effect: sql`'{"title":{"kept":"Big mug"}}'::jsonb` }).where(eq(changeProposals.groupId, groupId));
+    expect(await keyAnswers(groupId)).toEqual(missing);
+    expect(await statusesOf(groupId)).toEqual(['pending']);
+  });
+
   it('refuses an item that names another key\'s group at the repository', async () => {
     const groupId = await newGroup();
     const repository = createChangeProposalGroupRepository(database.db);
@@ -542,6 +584,202 @@ describe('group storage rules', () => {
 
     expect(added).toEqual({ kind: 'not_found' });
     expect(await itemsOf(groupId)).toEqual([]);
+  });
+
+  it('holds at most one sender item per group, also when two joins race and when the repository is called directly', async () => {
+    const sender = { name: 'Acme Studio', email: 'parcels@acme.example.test', phone: '600000000', street: 'Main', buildingNumber: '1', city: 'Warsaw', postCode: '00-001' };
+    const groupId = await newGroup();
+    const raced = await Promise.all([
+      join(groupId, 'shipx.set-sender', { sender }),
+      join(groupId, 'shipx.set-sender', { sender: { ...sender, city: 'Gdansk' } }),
+    ]);
+    expect(raced.filter((result) => result.ok)).toHaveLength(1);
+    expect(raced.find((result) => !result.ok)).toMatchObject({ ok: false, error: { code: expect.stringMatching(/^(conflict|unavailable)$/u) } });
+    const [stored] = await itemsOf(groupId);
+    if (stored === undefined) throw new Error('No sender item was stored');
+    expect(await join(groupId, 'shipx.set-sender', { sender: { ...sender, city: 'Poznan' } })).toMatchObject({
+      ok: false, error: { code: 'conflict', details: { changeProposalGroupItem: stored.id } },
+    });
+    const createdAt = NOW;
+    const repeated = await createChangeProposalGroupRepository(database.db).addItem(TENANT, {
+      id: 'second-sender', tenantId: TENANT, groupId, groupPosition: 2, operation: 'shipx.set-sender', input: { sender: { ...sender, company: null } },
+      effect: { senderCity: { before: null, after: 'Warsaw' } }, target: { kind: 'settings', id: null }, status: 'pending',
+      proposedByKeyId: KEY_ID, proposedByKeyName: 'Agent', proposedByIssuerUserId: ISSUER, createdAt, expiresAt: stored.expiresAt,
+      decidedByUserId: null, decidedAt: null, decisionNote: null, appliedResourceId: null, failureCode: null, failureMessage: null,
+    }, { id: 'second-sender-event', actorUserId: null, apiKeyId: KEY_ID, note: null, at: createdAt }, { nowIso: () => createdAt });
+    expect(repeated).toEqual({ kind: 'repeated_item', existingId: stored.id });
+    expect(await itemIdsOf(groupId)).toEqual([stored.id]);
+  });
+
+  it('refuses, under the group lock, a second reach item of a course, a reach item sharing a preview lesson with another, a later rename of a reached course and an unreadable reach effect', async () => {
+    const groupId = await newGroup();
+    const repository = createChangeProposalGroupRepository(database.db);
+    const createdAt = NOW;
+    const kept = <T>(value: T) => ({ before: value, after: value });
+    const item = (id: string, position: number, operation: string, courseId: string, input: Record<string, string | boolean>, effect: ChangeProposalEffect) => ({
+      id, tenantId: TENANT, groupId, groupPosition: position, operation, input, effect, target: { kind: 'course', id: courseId }, status: 'pending' as const,
+      proposedByKeyId: KEY_ID, proposedByKeyName: 'Agent', proposedByIssuerUserId: ISSUER, createdAt, expiresAt: changeProposalExpiresAt(createdAt),
+      decidedByUserId: null, decidedAt: null, decisionNote: null, appliedResourceId: null, failureCode: null, failureMessage: null,
+    });
+    const archive = (id: string, courseId: string, previews: string[]) => item(id, 2, 'course.archive', courseId, { courseId }, {
+      archived: { before: false, after: true }, publiclyVisible: kept(true), previewLessonIds: kept(previews), previewsOpenElsewhere: kept([]),
+    });
+    const addAt = (proposal: ReturnType<typeof item>) =>
+      repository.addItem(TENANT, proposal, { id: `${proposal.id}-event`, actorUserId: null, apiKeyId: KEY_ID, note: null, at: createdAt }, { nowIso: () => createdAt });
+    expect(await addAt(item('reach-first', 1, 'course.update', 'course-a', { id: 'course-a', publiclyVisible: false }, {
+      publiclyVisible: { before: true, after: false }, archived: kept(false), salesUrl: kept(null),
+      placedModuleIds: kept(['module-a']), previewLessonIds: kept(['lesson-shared']), previewsOpenElsewhere: kept([]),
+    }))).toMatchObject({ kind: 'created' });
+
+    expect(await addAt(archive('reach-again', 'course-a', []))).toEqual({ kind: 'course_reach_repeated', existingId: 'reach-first' });
+    expect(await addAt(archive('reach-shared', 'course-b', ['lesson-shared']))).toEqual({ kind: 'course_reach_shares_preview', existingId: 'reach-first' });
+    expect(await addAt(item('reach-rename', 2, 'course.update', 'course-a', { id: 'course-a', name: 'Renamed' }, {
+      name: { before: 'A', after: 'Renamed' }, publiclyVisible: kept(true), archived: kept(false),
+    }))).toEqual({ kind: 'course_rename_after_reach', existingId: 'reach-first' });
+    expect(await addAt({ ...archive('reach-unreadable', 'course-c', []), effect: { archived: { before: false, after: true } } })).toEqual({ kind: 'course_reach_unreadable' });
+    const addressOnly = (id: string, courseId: string, previews: string[] | null) => item(id, 2, 'course.update', courseId, { id: courseId, salesUrl: 'https://acme.example.test/buy' }, {
+      salesUrl: { before: null, after: 'https://acme.example.test/buy' }, publiclyVisible: kept(true), archived: kept(false), ...(previews === null ? {} : { previewLessonIds: kept(previews) }),
+    });
+    expect(await addAt(addressOnly('reach-address-shared', 'course-d', ['lesson-shared']))).toEqual({ kind: 'course_reach_shares_preview', existingId: 'reach-first' });
+    expect(await addAt(addressOnly('reach-address-unlisted', 'course-d', null))).toEqual({ kind: 'course_reach_unreadable' });
+    expect(await itemIdsOf(groupId)).toEqual(['reach-first']);
+
+    expect(await addAt(archive('reach-apart', 'course-c', ['lesson-other']))).toMatchObject({ kind: 'created' });
+    expect(await itemIdsOf(groupId)).toEqual(['reach-first', 'reach-apart']);
+
+    const addressFirst = await newGroup(keyCtx(), 'Address first');
+    expect(await addAt({ ...addressOnly('reach-address-first', 'course-e', ['lesson-shared']), groupId: addressFirst, groupPosition: 1 })).toMatchObject({ kind: 'created' });
+    expect(await addAt({ ...archive('reach-after-address', 'course-f', ['lesson-shared']), groupId: addressFirst }))
+      .toEqual({ kind: 'course_reach_shares_preview', existingId: 'reach-address-first' });
+    expect(await itemIdsOf(addressFirst)).toEqual(['reach-address-first']);
+  });
+
+  it('refuses, under the group lock, a module after a reach or product item of its course, and a reach or product access item after a module of its course', async () => {
+    const repository = createChangeProposalGroupRepository(database.db);
+    const createdAt = NOW;
+    const item = (groupId: string, id: string, position: number, operation: string, target: { kind: string; id: string | null }, input: ChangeProposalInput, effect: ChangeProposalEffect) => ({
+      id, tenantId: TENANT, groupId, groupPosition: position, operation, input, effect, target, status: 'pending' as const,
+      proposedByKeyId: KEY_ID, proposedByKeyName: 'Agent', proposedByIssuerUserId: ISSUER, createdAt, expiresAt: changeProposalExpiresAt(createdAt),
+      decidedByUserId: null, decidedAt: null, decisionNote: null, appliedResourceId: null, failureCode: null, failureMessage: null,
+    });
+    const addAt = (proposal: ReturnType<typeof item>) =>
+      repository.addItem(TENANT, proposal, { id: `${proposal.id}-event`, actorUserId: null, apiKeyId: KEY_ID, note: null, at: createdAt }, { nowIso: () => createdAt });
+    const created = { exists: { before: false, after: true } };
+    const course = '$proposal:structure-course';
+    const moduleAt = (groupId: string, id: string, position: number) =>
+      item(groupId, id, position, 'module.create', { kind: 'module', id: null }, { courseId: course, title: 'Basics', chapters: [] }, created);
+    const reachAt = (groupId: string, id: string, position: number) =>
+      item(groupId, id, position, 'course.update', { kind: 'course', id: course }, { id: course, publiclyVisible: true }, {
+        publiclyVisible: { before: false, after: true }, archived: { before: false, after: false }, salesUrl: { before: null, after: null },
+        placedModuleIds: { before: [], after: [] }, previewLessonIds: { before: [], after: [] }, previewsOpenElsewhere: { before: [], after: [] },
+      });
+    const productAt = (groupId: string, id: string, position: number, operation: string) =>
+      item(groupId, id, position, operation, { kind: 'product', id: operation === 'product.create' ? null : 'live' }, { id: 'live', accessItems: [{ level: 'course', courseId: course }] }, created);
+
+    const modulesFirst = await newGroup(keyCtx(), 'Modules first');
+    expect(await addAt(item(modulesFirst, 'structure-course', 1, 'course.create', { kind: 'course', id: null }, { name: 'Ceramics' }, created))).toMatchObject({ kind: 'created' });
+    expect(await addAt(moduleAt(modulesFirst, 'structure-module', 2))).toMatchObject({ kind: 'created' });
+    expect(await addAt(reachAt(modulesFirst, 'structure-reach', 3))).toEqual({ kind: 'course_reach_after_structure', existingId: 'structure-module' });
+    expect(await addAt(productAt(modulesFirst, 'structure-access', 3, 'product.set-access'))).toEqual({ kind: 'product_access_after_structure', existingId: 'structure-module' });
+    expect(await addAt(productAt(modulesFirst, 'structure-product', 3, 'product.create'))).toMatchObject({ kind: 'created' });
+    expect(await addAt(moduleAt(modulesFirst, 'structure-late-module', 4))).toEqual({ kind: 'course_structure_after_product', existingId: 'structure-product' });
+    expect(await itemIdsOf(modulesFirst)).toEqual(['structure-course', 'structure-module', 'structure-product']);
+
+    const reachFirst = await newGroup(keyCtx(), 'Reach first');
+    expect(await addAt(reachAt(reachFirst, 'structure-reach-first', 1))).toMatchObject({ kind: 'created' });
+    expect(await addAt(moduleAt(reachFirst, 'structure-module-after-reach', 2))).toEqual({ kind: 'course_structure_after_reach', existingId: 'structure-reach-first' });
+    expect(await itemIdsOf(reachFirst)).toEqual(['structure-reach-first']);
+  });
+
+  describe('renames', () => {
+    const renameItem = (groupId: string, id: string, position: number, operation: string, target: { kind: string; id: string | null }, input: ChangeProposalInput, effect: ChangeProposalEffect) => ({
+      id, tenantId: TENANT, groupId, groupPosition: position, operation, input, effect, target, status: 'pending' as const,
+      proposedByKeyId: KEY_ID, proposedByKeyName: 'Agent', proposedByIssuerUserId: ISSUER, createdAt: NOW, expiresAt: changeProposalExpiresAt(NOW),
+      decidedByUserId: null, decidedAt: null, decisionNote: null, appliedResourceId: null, failureCode: null, failureMessage: null,
+    });
+    type Build = (groupId: string, id: string, position: number) => ReturnType<typeof renameItem>;
+    const lessonGrant = [{ level: 'lessons', courseId: 'course-a', lessonIds: ['lesson-b'] }];
+    const moduleGrant = [{ level: 'modules', courseId: 'course-a', moduleIds: ['module-b'] }];
+    const renameLesson: Build = (groupId, id, position) =>
+      renameItem(groupId, id, position, 'lesson.update', { kind: 'lesson', id: 'lesson-b' }, { id: 'lesson-b', name: 'Wet clay' }, { name: { before: 'Clay', after: 'Wet clay' } });
+    const renameModule: Build = (groupId, id, position) => renameItem(groupId, id, position, 'module.update', { kind: 'module', id: 'module-b' }, { id: 'module-b', title: 'Shaping' }, {
+      title: { before: 'Basics', after: 'Shaping' }, prefix: { before: null, after: null },
+    });
+    const reach: Build = (groupId, id, position) => renameItem(groupId, id, position, 'course.update', { kind: 'course', id: 'course-a' }, { id: 'course-a', publiclyVisible: true }, {
+      publiclyVisible: { before: false, after: true }, archived: { before: false, after: false }, salesUrl: { before: null, after: null },
+      placedModuleIds: { before: [], after: [] }, previewLessonIds: { before: [], after: [] }, previewsOpenElsewhere: { before: [], after: [] },
+    });
+    const setAccess = (accessItems: ChangeProposalInput[], before: ChangeProposalInput[] = []): Build => (groupId, id, position) =>
+      renameItem(groupId, id, position, 'product.set-access', { kind: 'product', id: 'live' }, { id: 'live', accessItems }, { accessItems: { before, after: accessItems } });
+    const createProduct = (accessItems: ChangeProposalInput[]): Build => (groupId, id, position) =>
+      renameItem(groupId, id, position, 'product.create', { kind: 'product', id: null }, { title: 'Clay kit', accessItems }, { exists: { before: false, after: true } });
+    const deleteDraft: Build = (groupId, id, position) => renameItem(groupId, id, position, 'product.delete-draft', { kind: 'product', id: 'draft' }, { productId: 'draft' }, {
+      exists: { before: true, after: false }, accessItems: { before: lessonGrant, after: null },
+    });
+    const content: Build = (groupId, id, position) => renameItem(groupId, id, position, 'lesson.update-content', { kind: 'lesson', id: 'lesson-b' }, { id: 'lesson-b', contents: [{ kept: 0 }] }, {
+      contents: { before: [], after: [] }, isPreview: { before: false, after: false }, publicCourseIds: { before: [], after: [] },
+    });
+    const archiveOrRestore = (operation: 'course.archive' | 'course.restore'): Build => (groupId, id, position) =>
+      renameItem(groupId, id, position, operation, { kind: 'course', id: 'course-a' }, { courseId: 'course-a' }, {
+        archived: { before: operation === 'course.restore', after: operation === 'course.archive' },
+        publiclyVisible: { before: true, after: true }, previewLessonIds: { before: [], after: [] }, previewsOpenElsewhere: { before: [], after: [] },
+      });
+    const addAt = (proposal: ReturnType<typeof renameItem>, repository = createChangeProposalGroupRepository(database.db, { lockWaitMs: 5_000 })) =>
+      repository.addItem(TENANT, proposal, { id: `${proposal.id}-event`, actorUserId: null, apiKeyId: KEY_ID, note: null, at: NOW }, { nowIso: () => NOW });
+
+    it.each([
+      ['a second rename of one lesson', 'structure_rename_repeated', renameLesson, renameLesson],
+      ['a rename after a course reach item', 'structure_rename_after_reach', reach, renameModule],
+      ['a course reach item after a rename', 'course_reach_after_structure_rename', renameLesson, reach],
+      ['a rename after a product naming the lesson', 'structure_rename_after_product', setAccess(lessonGrant), renameLesson],
+      ['a product naming the module after its rename', 'product_access_after_structure_rename', renameModule, setAccess(moduleGrant)],
+      ['a rename after deleting a draft that grants the lesson', 'structure_rename_after_product', deleteDraft, renameLesson],
+      ['deleting a draft that grants the lesson after its rename', 'product_access_after_structure_rename', renameLesson, deleteDraft],
+      ['a rename after a product whose earlier list alone names the lesson', 'structure_rename_after_product', setAccess([], lessonGrant), renameLesson],
+      ['a product whose earlier list alone names the lesson after its rename', 'product_access_after_structure_rename', renameLesson, setAccess([], lessonGrant)],
+      ['a rename after a product whose earlier list alone names the module', 'structure_rename_after_product', setAccess([], moduleGrant), renameModule],
+      ['a product whose earlier list alone names the module after its rename', 'product_access_after_structure_rename', renameModule, setAccess([], moduleGrant)],
+      ['a rename after a new product that grants the lesson', 'structure_rename_after_product', createProduct(lessonGrant), renameLesson],
+      ['a new product that grants the lesson after its rename', 'product_access_after_structure_rename', renameLesson, createProduct(lessonGrant)],
+      ['a second content change of one lesson', 'lesson_content_repeated', content, content],
+      ['a content change after a course reach item', 'lesson_content_with_reach', reach, content],
+      ['a course reach item after a content change', 'course_reach_with_lesson_content', content, reach],
+      ['a content change after a course archive', 'lesson_content_with_reach', archiveOrRestore('course.archive'), content],
+      ['a course restore after a content change', 'course_reach_with_lesson_content', content, archiveOrRestore('course.restore')],
+    ] as const)('refuses %s under the group lock, keeping only the earlier row', async (_label, kind, first, second) => {
+      const groupId = await newGroup();
+      expect(await addAt(first(groupId, `${groupId}-first`, 1))).toMatchObject({ kind: 'created' });
+
+      expect(await addAt(second(groupId, `${groupId}-second`, 2))).toEqual({ kind, existingId: `${groupId}-first` });
+      expect(await itemIdsOf(groupId)).toEqual([`${groupId}-first`]);
+    });
+
+    it('keeps one of two competing appends after a rename, each in its own transaction', async () => {
+      const groupId = await newGroup();
+      expect(await addAt(renameModule(groupId, 'race-rename', 1))).toMatchObject({ kind: 'created' });
+      const first = createDb('node-postgres', database.url, { max: 1 });
+      const second = createDb('node-postgres', database.url, { max: 1 });
+      const blocker = await connectedClient();
+      const observer = await connectedClient();
+      try {
+        await blocker.query('begin');
+        await blocker.query('select id from change_proposal_groups where tenant_id = $1 and id = $2 for update', [TENANT, groupId]);
+        const competitor = addAt(setAccess(lessonGrant)(groupId, 'race-access', 2), createChangeProposalGroupRepository(first, { lockWaitMs: 5_000 }));
+        await untilLockWaiters(observer, 1);
+        const candidate = addAt(renameLesson(groupId, 'race-lesson', 2), createChangeProposalGroupRepository(second, { lockWaitMs: 5_000 }));
+        await untilLockWaiters(observer, 2);
+        await blocker.query('commit');
+
+        expect(await competitor).toMatchObject({ kind: 'created' });
+        expect(await candidate).toEqual({ kind: 'group_changed' });
+      } finally {
+        await blocker.end();
+        await observer.end();
+        await closeDb(first);
+        await closeDb(second);
+      }
+      expect(await itemIdsOf(groupId)).toEqual(['race-rename', 'race-access']);
+    }, 30_000);
   });
 
   it('caps the open groups of a key and stops counting expired, settled and stale empty ones', async () => {
@@ -831,4 +1069,35 @@ describe('stable effects when the ids created at approval sort the other way, ov
     expect(approved.items.map((item) => item.status)).toEqual(['applied', 'applied', 'applied', 'applied']);
     expect(await database.db.select().from(products).where(eq(products.slug, 'teapot'))).toEqual([]);
   });
+});
+
+describe('the courses of a group over the database', () => {
+  it('takes every course an item names before any item locks a product, so a held course never waits behind a group-held product', async () => {
+    await database.db.insert(courses).values({ id: 'course-intro', tenantId: TENANT, name: 'Intro course', description: '', createdAt: NOW }).onConflictDoNothing();
+    const groupId = await newGroup();
+    await add(groupId, 'product.update', { id: 'mug', title: 'Big mug' });
+    await add(groupId, 'product.set-access', { id: 'draft', accessItems: [{ level: 'course', courseId: 'course-intro' }] });
+    const holder = await connectedClient();
+    const prober = await connectedClient();
+    const observer = await connectedClient();
+    try {
+      await holder.query('begin');
+      await holder.query('select id from courses where tenant_id = $1 and id = $2 for update', [TENANT, 'course-intro']);
+      const approval = approve(groupId);
+      await untilLockWaiters(observer, 1);
+      await prober.query('begin');
+      const probed = await prober.query('select id from products where tenant_id = $1 and id = $2 for update nowait', [TENANT, 'mug'])
+        .then(() => 'free', (cause: unknown) => cause);
+      await prober.query('rollback');
+      await holder.query('commit');
+      expect(probed).toBe('free');
+      expect(unwrap(await approval).items.map((item) => item.status)).toEqual(['applied', 'applied']);
+    } finally {
+      await holder.end();
+      await prober.end();
+      await observer.end();
+    }
+    expect((await database.db.select({ accessItems: products.accessItems }).from(products).where(eq(products.id, 'draft')))[0]?.accessItems)
+      .toEqual([{ level: 'course', courseId: 'course-intro' }]);
+  }, 30_000);
 });

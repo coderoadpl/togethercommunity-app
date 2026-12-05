@@ -47,7 +47,7 @@ export const transactionalEmailMessagesEn: TransactionalEmailMessages = {
     carrier: 'Carrier',
     trackingNumber: 'Tracking number',
     trackLabel: 'Track the parcel',
-    carriers: { inpost: 'InPost' },
+    carriers: { inpost: 'InPost', furgonetka: 'Furgonetka' },
     render: ({ header, tenantName, tenantNameHtml, orderReference, orderReferenceHtml, track, items, delivery, tracking, socialLinks }) => ({
       subject: `Order shipped — ${tenantName} (${orderReference})`,
       html: `${header}<p>Hello!</p><p>Your order ${orderReferenceHtml} from ${tenantNameHtml} has been shipped.</p>${track.html}${items.html}${delivery.html}${tracking.html}${socialLinks.html}`,
@@ -240,6 +240,16 @@ export const transactionalEmailMessagesEn: TransactionalEmailMessages = {
       };
     },
   },
+  externalRefundStockReviewEmail: {
+    subject: 'Review stock after a refund made outside Together',
+    summaries: {
+      refund_success_unconfirmed: 'The order was taken off the packing list. No stock was returned because the refund has not been confirmed as successful.',
+      issued_stock_unmapped: 'The order remains on the packing list and no stock was returned because the units already handed over could not be matched to the stock history. Do not pack the order before reviewing it.',
+      shipment_exists: 'The order remains on the packing list and no stock was returned because a shipment exists or its label was already bought. Do not pack the order before reviewing it.',
+    },
+    review: 'Check the refund in the Stripe Dashboard and verify which units were handed over before adjusting stock or shipping.',
+    openOrder: 'Open the order in Studio',
+  },
   staffRefundAlertEmail: {
     subjects: {
       retrying: 'Staff refund not issued yet, retrying',
@@ -316,6 +326,19 @@ export const transactionalEmailMessagesEn: TransactionalEmailMessages = {
         subject: `[${tenantName}] ${subjects[alert]}: ${orderId}`,
         html: `<p>${html}</p><p>Last error: ${errorHtml}</p><p><a href="${orderUrlHtml}">Open the order</a></p>`,
         text: `${text}\nLast error: ${error}\n${orderUrl}`,
+      };
+    },
+  },
+  paymentEventRejectedEmail: {
+    noCheckoutSession: 'none',
+    render: ({ tenantName, reference, eventId, eventIdHtml, checkoutSession, checkoutSessionHtml, reason, reasonHtml, firstSeenText, firstSeenHtml, studioUrl, studioUrlHtml }) => {
+      const summary = 'A buyer paid at Stripe, but no order was recorded, so this payment has no order yet.';
+      const retry = 'Stripe retries the delivery automatically for up to three days. If a retry succeeds, the order appears in sales and the payment leaves the list in the Studio.';
+      const hold = 'Do not refund the payment or ask the buyer to pay again before support has checked it.';
+      return {
+        subject: `[${tenantName}] Payment received but no order recorded: ${reference}`,
+        html: `<p>${summary}</p><p>${retry}</p><p><strong>${hold}</strong></p><p>Reason: ${reasonHtml}<br>Stripe event: ${eventIdHtml}<br>Checkout session: ${checkoutSessionHtml}<br>First seen: ${firstSeenHtml}</p><p><a href="${studioUrlHtml}">Open the list in the Studio</a></p>`,
+        text: `${summary}\n${retry}\n${hold}\nReason: ${reason}\nStripe event: ${eventId}\nCheckout session: ${checkoutSession}\nFirst seen: ${firstSeenText}\n${studioUrl}`,
       };
     },
   },

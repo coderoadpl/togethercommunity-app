@@ -59,7 +59,7 @@ export interface TransactionalEmailMessages {
     carrier: string;
     trackingNumber: string;
     trackLabel: string;
-    carriers: Record<'inpost', string>;
+    carriers: Record<'inpost' | 'furgonetka', string>;
     render: (input: BrandedInput & {
       tenantName: string;
       tenantNameHtml: string;
@@ -299,6 +299,12 @@ export interface TransactionalEmailMessages {
       shopLink: string;
     }) => TransactionalEmailMessageContent;
   };
+  externalRefundStockReviewEmail: {
+    subject: string;
+    summaries: Record<'refund_success_unconfirmed' | 'issued_stock_unmapped' | 'shipment_exists', string>;
+    review: string;
+    openOrder: string;
+  };
   staffRefundAlertEmail: {
     subjects: Record<OrderRefundAlert, string>;
     retryingOutcomeUnknownSubject: string;
@@ -326,6 +332,23 @@ export interface TransactionalEmailMessages {
       errorHtml: string;
       orderUrl: string;
       orderUrlHtml: string;
+    }) => TransactionalEmailMessageContent;
+  };
+  paymentEventRejectedEmail: {
+    noCheckoutSession: string;
+    render: (input: {
+      tenantName: string;
+      reference: string;
+      eventId: string;
+      eventIdHtml: string;
+      checkoutSession: string;
+      checkoutSessionHtml: string;
+      reason: string;
+      reasonHtml: string;
+      firstSeenText: string;
+      firstSeenHtml: string;
+      studioUrl: string;
+      studioUrlHtml: string;
     }) => TransactionalEmailMessageContent;
   };
   stockLowEmail: {

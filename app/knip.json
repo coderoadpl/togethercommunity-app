@@ -25,6 +25,7 @@
     "-@public"
   ],
   "ignoreBinaries": [
+    "mkfifo",
     "openssl"
   ],
   "ignoreDependencies": [

@@ -1,18 +1,24 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  buildCouponCreation,
   capabilitiesForApiKey,
   CHANGE_PROPOSAL_LIMITS,
+  CHANGE_PROPOSAL_LIST_MAX_BYTES,
   changeProposalExpiresAt,
   changeProposalKeyReceiptPageSchema,
   changeProposalKeyReceiptSchema,
   changeProposalOperationSchema,
   changeProposalOwnerDetailSchema,
   changeProposalOwnerPageSchema,
+  couponCreateFieldsOf,
+  couponCreateProposalInputSchema,
+  LESSON_HTML_TEXT_BUDGET,
   ok,
   type AppError,
   type ChangeProposal,
   type ChangeProposalOperation,
+  type ChangeProposalOwnerView,
   type Identity,
   type Product,
   type ProductDownloadAsset,
@@ -25,14 +31,18 @@ import {
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
+import { lessonHtmlText } from '../lesson-html-text.js';
 import type { ChangeProposalRepository, ChangeProposalTransactionScope, StorageProvider } from '../ports.js';
+import { noProposedFiles } from '../testing/key-download-fakes.js';
 import {
   createChangeProposalStoreFake,
   changeProposalOwnerViewFakes,
   createChangeProposalTransactionFake,
+  createQuarantinedImagesFake,
   createUnreadNotificationsFake,
   type FakeChangeProposalPeople,
   emptyCatalogState,
+  fakeContentHash,
   type FakeCatalogState,
   type FakeChangeProposalStore,
   type FakeProposalAccount,
@@ -41,6 +51,7 @@ import {
 } from '../testing/change-proposal-fakes.js';
 import { shopManagementKeyCapabilities } from './shop-machine-auth.js';
 import {
+  approveChangeProposal,
   getChangeProposal,
   getChangeProposalSummary,
   getOwnChangeProposal,
@@ -50,7 +61,7 @@ import {
   submitChangeProposal,
   withdrawOwnChangeProposal,
   type ChangeProposalDecisionDeps,
-  type ChangeProposalKeyDeps,
+  type ChangeProposalWithdrawDeps,
   type ChangeProposalOwnerReadDeps,
   type ChangeProposalSubmitDeps,
   type ChangeProposalSummaryDeps,
@@ -81,7 +92,10 @@ const shopKey = (overrides: Partial<ShopManagementKey> = {}): ShopManagementKey 
 });
 
 const CATALOG_PROPOSER: ShopManagementScope[] = ['shop:catalog:read', 'shop:catalog:write'];
-const FULL_PROPOSER: ShopManagementScope[] = [...CATALOG_PROPOSER, 'shop:settings:read', 'shop:settings:write'];
+const FULL_PROPOSER: ShopManagementScope[] = [
+  ...CATALOG_PROPOSER, 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write', 'shop:courses:read', 'shop:courses:write',
+  'shop:coupons:read', 'shop:coupons:write',
+];
 
 const keyCtx = (
   scopes: ShopManagementScope[] = CATALOG_PROPOSER,
@@ -145,7 +159,7 @@ const downloadAsset = (overrides: Partial<ProductDownloadAsset> = {}): ProductDo
 
 const salesLink = (overrides: Partial<SalesLink> = {}): SalesLink & { deleted: boolean } => ({
   id: 'link-spring', tenantId: TENANT, slug: 'spring', title: 'Spring', heading: 'Spring sale', description: '',
-  productIds: ['product-live'], active: false, listed: false, validFrom: null, validTo: null, cancelReturnUrl: null,
+  productIds: ['product-live'], active: false, listed: false, validFrom: null, validTo: null, variantGroup: null, variantLabel: null, coverUrl: null, cancelReturnUrl: null,
   revision: 1, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', deleted: false, ...overrides,
 });
 
@@ -175,7 +189,7 @@ const storageSpy = () => {
   const storage: StorageProvider = {
     objectUrl: (_configuration, key) => new URL(`https://storage.example.test/${key}`),
     delete: record('delete'), list: record('list'), getObject: record('getObject'), putObject: record('putObject'),
-    probe: record('probe'), probeCors: record('probeCors'), presignPut: record('presignPut'), presignGet: record('presignGet'),
+    probe: record('probe'), copyObject: record('copyObject'), digestObject: record('digestObject'), probeCors: record('probeCors'), presignPut: record('presignPut'), presignGet: record('presignGet'),
     head: record('head'), healthcheck: record('healthcheck'), test: record('test'),
   };
   return { storage, calls };
@@ -191,7 +205,7 @@ interface Harness {
   transaction: FakeChangeProposalTransaction;
   storageCalls: string[];
   submitDeps: ChangeProposalSubmitDeps;
-  keyDeps: ChangeProposalKeyDeps;
+  keyDeps: ChangeProposalWithdrawDeps;
   ownerDeps: ChangeProposalOwnerReadDeps & ChangeProposalSummaryDeps & { changeProposalPeople: FakeChangeProposalPeople };
   decisionDeps: ChangeProposalDecisionDeps;
   clock: { now: string };
@@ -216,6 +230,26 @@ const harness = (keys: ShopManagementKey[] = [shopKey()], accounts: FakeProposal
   state.downloadAssets.push(downloadAsset());
   state.salesLinks.push(salesLink());
   state.settings.push({ tenantId: TENANT, settings: shopSettings() });
+  state.courses.push({
+    id: 'course-intro', tenantId: TENANT, name: 'Intro course', description: '', imageUrl: null, moduleOrder: [], publiclyVisible: false,
+    archivedAt: null, legacyId: null, createdAt: '2026-01-01T00:00:00.000Z',
+  }, {
+    id: 'course-old', tenantId: TENANT, name: 'Old course', description: '', imageUrl: null, moduleOrder: [], publiclyVisible: false,
+    archivedAt: '2026-01-02T00:00:00.000Z', legacyId: null, createdAt: '2026-01-01T00:00:00.000Z',
+  });
+  state.lessons.push(
+    { id: 'lesson-tea', tenantId: TENANT, name: 'Tea', isPreview: false, contents: [], legacyId: null, createdAt: '2026-01-01T00:00:00.000Z' },
+    { id: 'lesson-free', tenantId: TENANT, name: 'Free tea', isPreview: true, contents: [], legacyId: null, createdAt: '2026-01-01T00:00:00.000Z' },
+  );
+  state.modules.push({
+    id: 'module-tea', tenantId: TENANT, courseIds: [], title: 'Tea', prefix: null, name: 'Tea', chapters: [], legacyId: null, createdAt: '2026-01-01T00:00:00.000Z',
+  });
+  state.coupons.push(buildCouponCreation(
+    TENANT,
+    couponCreateFieldsOf(couponCreateProposalInputSchema.parse({ code: 'live5', kind: 'percent', value: 5, scope: { kind: 'all' }, appliesTo: 'one_time' })),
+    { couponId: 'coupon-live', eventId: 'coupon-event-live' },
+    '2026-01-01T00:00:00.000Z',
+  ).coupon);
   const store = createChangeProposalStoreFake(keys);
   const transaction = createChangeProposalTransactionFake(state, store, storageSecrets);
   const { storage, calls } = storageSpy();
@@ -226,6 +260,8 @@ const harness = (keys: ShopManagementKey[] = [shopKey()], accounts: FakeProposal
   const shopManagementKeys = { listByTenant: async (tenantId: string) => keys.filter((key) => key.tenantId === tenantId) };
   const ownerViews = changeProposalOwnerViewFakes(state, accounts);
   const notifications = createUnreadNotificationsFake(accounts);
+  const logger = { error: vi.fn<(message: string) => void>() };
+  const images = { quarantinedImages: createQuarantinedImagesFake(state, store).repository, secretResolver: storageSecrets, storage, logger, ...noProposedFiles() };
   return {
     notifications,
     state,
@@ -239,14 +275,13 @@ const harness = (keys: ShopManagementKey[] = [shopKey()], accounts: FakeProposal
       shopManagementKeys,
       changeProposalOwnerNotifier: notifications.changeProposalOwnerNotifier,
       realtimeBus: notifications.realtimeBus,
-      storage,
-      logger: { error: vi.fn<(message: string) => void>() },
+      ...images,
       ids,
       clock: clockPort,
     },
-    keyDeps: { changeProposals: store.repository, ids, clock: clockPort },
+    keyDeps: { changeProposals: store.repository, ...images, ids, clock: clockPort },
     ownerDeps: { changeProposals: store.repository, changeProposalEvents: store.events, changeProposalGroups: store.groups, shopManagementKeys, ...ownerViews, clock: clockPort },
-    decisionDeps: { changeProposals: store.repository, changeProposalGroups: store.groups, shopManagementKeys, ...ownerViews, ids, clock: clockPort },
+    decisionDeps: { changeProposals: store.repository, changeProposalGroups: store.groups, shopManagementKeys, ...ownerViews, ...images, ids, clock: clockPort },
   };
 };
 
@@ -278,6 +313,22 @@ const OPERATION_INPUTS: Record<ChangeProposalOperation, unknown> = {
   'sales-link.update': { id: 'link-spring', expectedRevision: 1, slug: 'spring', title: 'Spring', heading: 'Spring sale, extended', productIds: ['product-live'] },
   'sales-link.delete': { id: 'link-spring' },
   'settings.update': { name: 'Acme shop', supportEmail: 'help@acme.example.test' },
+  'product.set-access': { id: 'product-draft', accessItems: [{ level: 'course', courseId: 'course-intro' }] },
+  'shipx.set-sender': {
+    sender: { name: 'Acme Studio', email: 'parcels@acme.example.test', phone: '600000000', street: 'Main', buildingNumber: '1', city: 'Warsaw', postCode: '00-001' },
+  },
+  'course.create': { name: 'Field course' },
+  'course.update': { id: 'course-intro', name: 'Intro to tea' },
+  'course.archive': { courseId: 'course-intro' },
+  'course.restore': { courseId: 'course-old' },
+  'lesson.create': { name: 'Tea basics' },
+  'lesson.update': { id: 'lesson-tea', name: 'Green tea' },
+  'lesson.update-content': { id: 'lesson-tea', contents: [{ type: 'html', html: '<p>Green tea</p>' }] },
+  'lesson.set-duration': { id: 'lesson-tea', durationMinutes: 45 },
+  'lesson.set-preview': { id: 'lesson-free', isPreview: false },
+  'module.update': { id: 'module-tea', prefix: 'Part 1' },
+  'coupon.create': { code: 'spring10', kind: 'percent', value: 10, scope: { kind: 'products', productIds: ['product-mug'] }, appliesTo: 'one_time' },
+  'coupon.archive': { couponId: 'coupon-live' },
 };
 
 describe('submitChangeProposal dry run', () => {
@@ -678,6 +729,15 @@ describe('owner-side proposal review', () => {
     h.store.seed(storedProposal({ id: 'p-stale', createdAt: '2026-01-01T00:00:00.000Z' }));
     h.store.seed(storedProposal({ id: 'p-neighbour', tenantId: NEIGHBOUR }));
   };
+  const lessonProposal = (id: string, contents: { type: string; html: string }[], createdAt: string): ChangeProposal => storedProposal({
+    id, operation: 'lesson.update-content', input: { id: 'lesson-tea', contents },
+    effect: {
+      contents: { before: [], after: contents }, isPreview: { before: false, after: false }, publicCourseIds: { before: [], after: [] },
+    },
+    target: { kind: 'lesson', id: 'lesson-tea' }, createdAt,
+  });
+  const bytesOf = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
+  const availableViews = (texts: ChangeProposalOwnerView['lessonHtmlTexts']) => (texts ?? []).flatMap(({ text }) => (text.available ? [text] : []));
   const ownerKeys = () => [
     shopKey(),
     shopKey({ id: 'key-revoked', revokedAt: '2026-02-28T12:00:00.000Z' }),
@@ -707,6 +767,197 @@ describe('owner-side proposal review', () => {
     const decidedRest = await listChangeProposals(ownerSession, { status: 'decided', limit: 1, cursor: 'p-expired-key' }, h.ownerDeps);
     expect(decidedRest).toMatchObject({ ok: true, value: { proposals: [{ id: 'p-stale', status: 'expired' }], nextCursor: null, hasMore: false } });
     expect(await listChangeProposals(ownerSession, { limit: 0 }, h.ownerDeps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
+
+  describe('the byte budget of one list answer', () => {
+    const listedBytes = (title: string) =>
+      JSON.stringify({ id: 'product-mug', title }).length + JSON.stringify({ title: { before: 'Mug', after: title } }).length;
+    const sized = (id: string, bytes: number, minute: number) => {
+      const title = 'm'.repeat(Math.floor((bytes - listedBytes('')) / 2));
+      return storedProposal({
+        id, input: { id: 'product-mug', title }, effect: { title: { before: 'Mug', after: title } },
+        createdAt: `2026-02-28T10:${String(minute).padStart(2, '0')}:00.000Z`,
+      });
+    };
+    const idsOf = (result: Awaited<ReturnType<typeof listChangeProposals>>) => {
+      if (!result.ok) throw new Error(result.error.message);
+      return { ids: result.value.proposals.map((proposal) => proposal.id), nextCursor: result.value.nextCursor, hasMore: result.value.hasMore };
+    };
+
+    it('ends the page after the item that passes the budget and continues from the next item, listing each item once', async () => {
+      const h = harness(ownerKeys());
+      const ids = ['p-5', 'p-4', 'p-3', 'p-2', 'p-1'];
+      ids.forEach((id, index) => { h.store.seed(sized(id, Math.floor((CHANGE_PROPOSAL_LIST_MAX_BYTES * 3) / 8), 50 - index)); });
+      const first = idsOf(await listChangeProposals(ownerSession, {}, h.ownerDeps));
+      expect(first).toEqual({ ids: ['p-5', 'p-4', 'p-3'], nextCursor: 'p-3', hasMore: true });
+      const second = idsOf(await listChangeProposals(ownerSession, { cursor: 'p-3' }, h.ownerDeps));
+      expect(second).toEqual({ ids: ['p-2', 'p-1'], nextCursor: null, hasMore: false });
+      expect([...first.ids, ...second.ids]).toEqual(ids);
+    });
+
+    it('counts the budget in UTF-8 bytes, ending the page where the byte count passes it though the UTF-16 count never does', async () => {
+      const h = harness(ownerKeys());
+      const encoder = new TextEncoder();
+      const ids = ['p-5', 'p-4', 'p-3', 'p-2', 'p-1'];
+      const items = ids.map((id, index) => {
+        const title = '\u2014'.repeat(Math.floor(CHANGE_PROPOSAL_LIST_MAX_BYTES / 16));
+        return storedProposal({
+          id, input: { id: 'product-mug', title }, effect: { title: { before: 'Mug', after: title } },
+          createdAt: `2026-02-28T10:${String(50 - index).padStart(2, '0')}:00.000Z`,
+        });
+      });
+      items.forEach((item) => { h.store.seed(item); });
+      const listed = items.map((item) => [JSON.stringify(item.input), JSON.stringify(item.effect)]);
+      const utf16Total = listed.flat().reduce((total, text) => total + text.length, 0);
+      const utf8Sizes = listed.map((texts) => texts.reduce((total, text) => total + encoder.encode(text).length, 0));
+      const pageEnd = utf8Sizes.findIndex((_size, index) => utf8Sizes.slice(0, index + 1).reduce((total, size) => total + size, 0) > CHANGE_PROPOSAL_LIST_MAX_BYTES);
+      expect(utf16Total).toBeLessThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+      expect(pageEnd).toBe(2);
+
+      const first = idsOf(await listChangeProposals(ownerSession, {}, h.ownerDeps));
+      expect(first).toEqual({ ids: ids.slice(0, pageEnd + 1), nextCursor: ids[pageEnd], hasMore: true });
+      const read = [...first.ids];
+      for (let cursor = first.nextCursor; cursor !== null;) {
+        const page = idsOf(await listChangeProposals(ownerSession, { cursor }, h.ownerDeps));
+        read.push(...page.ids);
+        cursor = page.nextCursor;
+      }
+      expect(read).toEqual(ids);
+    });
+
+    it('answers a full page of small items', async () => {
+      const h = harness(ownerKeys());
+      ['p-3', 'p-2', 'p-1'].forEach((id, index) => { h.store.seed(sized(id, 200, 50 - index)); });
+      expect(idsOf(await listChangeProposals(ownerSession, { limit: 2 }, h.ownerDeps))).toEqual({ ids: ['p-3', 'p-2'], nextCursor: 'p-2', hasMore: true });
+      expect(idsOf(await listChangeProposals(ownerSession, {}, h.ownerDeps))).toEqual({ ids: ['p-3', 'p-2', 'p-1'], nextCursor: null, hasMore: false });
+    });
+
+    it('answers an item larger than the whole budget alone', async () => {
+      const h = harness(ownerKeys());
+      h.store.seed(sized('p-large', CHANGE_PROPOSAL_LIST_MAX_BYTES + 2, 50));
+      h.store.seed(sized('p-small', 200, 40));
+      expect(idsOf(await listChangeProposals(ownerSession, {}, h.ownerDeps))).toEqual({ ids: ['p-large'], nextCursor: 'p-large', hasMore: true });
+      expect(idsOf(await listChangeProposals(ownerSession, { cursor: 'p-large' }, h.ownerDeps))).toEqual({ ids: ['p-small'], nextCursor: null, hasMore: false });
+    });
+
+    it('counts the text views of new HTML blocks, ending a page the input and effect alone would not end', async () => {
+      const h = harness(ownerKeys());
+      const html = '<p>a</p>'.repeat(2_500);
+      const blocks = Array.from({ length: 23 }, () => ({ type: 'html', html }));
+      const ids = ['p-4', 'p-3', 'p-2', 'p-1'];
+      const items = ids.map((id, index) => lessonProposal(id, blocks, `2026-02-28T10:${String(50 - index).padStart(2, '0')}:00.000Z`));
+      items.forEach((item) => { h.store.seed(item); });
+      const sourceBytes = items.reduce((total, item) => total + bytesOf(item.input) + bytesOf(item.effect), 0);
+      expect(sourceBytes).toBeLessThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+      const shown = Math.floor(LESSON_HTML_TEXT_BUDGET.proposalBytes / bytesOf(lessonHtmlText(html)));
+      expect(shown).toBeLessThan(blocks.length);
+
+      const first = await listChangeProposals(ownerSession, {}, h.ownerDeps);
+      expect(idsOf(first)).toEqual({ ids: ['p-4', 'p-3', 'p-2'], nextCursor: 'p-2', hasMore: true });
+      if (!first.ok) throw new Error(first.error.message);
+      for (const proposal of first.value.proposals) {
+        expect(proposal.lessonHtmlTexts?.map(({ text }) => text.available)).toEqual(blocks.map((_, index) => index < shown));
+        expect(bytesOf(availableViews(proposal.lessonHtmlTexts))).toBeLessThanOrEqual(LESSON_HTML_TEXT_BUDGET.proposalBytes);
+      }
+      expect(bytesOf(first.value)).toBeLessThan(CHANGE_PROPOSAL_LIST_MAX_BYTES + bytesOf(items[0]?.input) + bytesOf(items[0]?.effect) + LESSON_HTML_TEXT_BUDGET.proposalBytes);
+      expect(idsOf(await listChangeProposals(ownerSession, { cursor: 'p-2' }, h.ownerDeps))).toEqual({ ids: ['p-1'], nextCursor: null, hasMore: false });
+    });
+  });
+
+  it('gives the owner the text view of every new HTML block of a lesson content proposal in each read, and a key none', async () => {
+    const h = harness(ownerKeys());
+    const notes = { type: 'html', html: '<p>Read <a href="https://acme.example/notes">the notes</a></p>' };
+    h.store.seed(lessonProposal('p-lesson', [notes, { type: 'html', html: '<p class="note">Tea</p>' }], '2026-02-28T10:00:00.000Z'));
+    h.store.seed(storedProposal({ id: 'p-product', createdAt: '2026-02-28T09:00:00.000Z' }));
+    const expected = [
+      {
+        entry: 1,
+        text: { available: true, lines: [[{ kind: 'text', text: 'Read the notes' }, { kind: 'address', number: 1 }]], addresses: ['https://acme.example/notes'] },
+      },
+      { entry: 2, text: { available: false } },
+    ];
+
+    const listed = await listChangeProposals(ownerSession, {}, h.ownerDeps);
+    if (!listed.ok) throw new Error(listed.error.message);
+    expect(changeProposalOwnerPageSchema.parse(listed.value)).toEqual(listed.value);
+    expect(listed.value.proposals.map((proposal) => [proposal.id, proposal.lessonHtmlTexts])).toEqual([['p-lesson', expected], ['p-product', undefined]]);
+    expect(listed.value.proposals[1]).not.toHaveProperty('lessonHtmlTexts');
+    expect(await getChangeProposal(ownerSession, { id: 'p-lesson' }, h.ownerDeps)).toMatchObject({ ok: true, value: { lessonHtmlTexts: expected } });
+    const product = await getChangeProposal(ownerSession, { id: 'p-product' }, h.ownerDeps);
+    expect(product.ok && product.value).not.toHaveProperty('lessonHtmlTexts');
+
+    for (const read of [
+      await listOwnChangeProposals(keyCtx(FULL_PROPOSER), {}, h.keyDeps),
+      await getOwnChangeProposal(keyCtx(FULL_PROPOSER), { id: 'p-lesson' }, h.keyDeps),
+    ]) {
+      if (!read.ok) throw new Error(read.error.message);
+      expect(JSON.stringify(read.value)).not.toContain('lessonHtmlTexts');
+      expect(JSON.stringify(read.value)).not.toContain('Read the notes');
+    }
+  });
+
+  it('answers the first new HTML blocks of a proposal with their text views up to 512 KiB, and every block after that as not available', async () => {
+    const h = harness(ownerKeys());
+    const html = `<pre>${'clay '.repeat(3_900)}</pre>`;
+    const blocks = Array.from({ length: 40 }, () => ({ type: 'html', html }));
+    const proposal = lessonProposal('p-large', blocks, '2026-02-28T10:00:00.000Z');
+    h.store.seed(proposal);
+    const view = lessonHtmlText(html);
+    const shown = Math.floor(LESSON_HTML_TEXT_BUDGET.proposalBytes / bytesOf(view));
+    expect(shown).toBeGreaterThan(0);
+    expect(shown).toBeLessThan(blocks.length);
+    const expected = blocks.map((_, index) => ({ entry: index + 1, text: index < shown ? view : { available: false } }));
+
+    const detail = await getChangeProposal(ownerSession, { id: 'p-large' }, h.ownerDeps);
+    if (!detail.ok) throw new Error(detail.error.message);
+    expect(detail.value.lessonHtmlTexts).toEqual(expected);
+    expect(changeProposalOwnerDetailSchema.parse(detail.value).lessonHtmlTexts).toEqual(expected);
+    const listed = await listChangeProposals(ownerSession, {}, h.ownerDeps);
+    if (!listed.ok) throw new Error(listed.error.message);
+    expect(listed.value.proposals.map((item) => item.lessonHtmlTexts)).toEqual([expected]);
+
+    const views = bytesOf(availableViews(detail.value.lessonHtmlTexts));
+    expect(views).toBeLessThanOrEqual(LESSON_HTML_TEXT_BUDGET.proposalBytes);
+    expect(views).toBeGreaterThan(LESSON_HTML_TEXT_BUDGET.proposalBytes - bytesOf(view));
+    const source = bytesOf(proposal.input) + bytesOf(proposal.effect);
+    for (const answer of [detail.value, listed.value]) {
+      expect(bytesOf(answer)).toBeLessThan(source + LESSON_HTML_TEXT_BUDGET.proposalBytes + 64 * 1024);
+    }
+  });
+
+  it('carries the text views in the approval and the rejection answer of a lesson content proposal', async () => {
+    const h = harness(ownerKeys());
+    const contents = [
+      { type: 'html', html: '<p>Read <a href="https://acme.example/notes">the notes</a></p>' },
+      { type: 'html', html: '<ul><li><ul><li>Kettle</li></ul></li></ul>' },
+    ];
+    h.store.seed(lessonProposal('p-approve', contents, '2026-02-28T10:00:00.000Z'));
+    h.store.seed(lessonProposal('p-reject', contents, '2026-02-28T09:00:00.000Z'));
+    const expected = [
+      {
+        entry: 1,
+        text: { available: true, lines: [[{ kind: 'text', text: 'Read the notes' }, { kind: 'address', number: 1 }]], addresses: ['https://acme.example/notes'] },
+      },
+      { entry: 2, text: { available: true, lines: [[{ kind: 'text', text: '- ' }], [{ kind: 'text', text: '  - Kettle' }]], addresses: [] } },
+    ];
+
+    const approved = await approveChangeProposal(ownerSession, { id: 'p-approve' }, {
+      ...h.decisionDeps,
+      ...noProposedFiles(),
+      quarantinedImages: createQuarantinedImagesFake(h.state, h.store).repository,
+      changeProposalTransaction: h.transaction,
+      changeProposals: h.store.repository,
+      contentHash: fakeContentHash,
+    });
+    if (!approved.ok) throw new Error(approved.error.message);
+    expect(approved.value).toMatchObject({ id: 'p-approve', status: 'applied' });
+    expect(approved.value.lessonHtmlTexts).toEqual(expected);
+    expect(h.state.lessons.find((row) => row.id === 'lesson-tea')?.contents).toEqual(contents);
+
+    const rejected = await rejectChangeProposal(ownerSession, { id: 'p-reject' }, h.decisionDeps);
+    if (!rejected.ok) throw new Error(rejected.error.message);
+    expect(rejected.value).toMatchObject({ id: 'p-reject', status: 'rejected' });
+    expect(rejected.value.lessonHtmlTexts).toEqual(expected);
   });
 
   it('shows the full owner view with the events', async () => {
@@ -960,7 +1211,10 @@ describe('the owner notification of a submitted proposal', () => {
       { recipientUserId: OWNER, kind: 'change-proposal', sourceKey: `change-proposal:${KEY_ID}`, readAt: null, tenantId: TENANT },
       { recipientUserId: 'user-second-owner', kind: 'change-proposal', sourceKey: `change-proposal:${KEY_ID}`, readAt: null, tenantId: TENANT },
     ]);
-    expect(h.notifications.rows[0]?.payload).toMatchObject({ contextKind: 'tenant', contextId: null, authorDisplay: 'Catalogue agent', snippet: '', domain: null });
+    expect(h.notifications.rows[0]?.payload).toMatchObject({
+      contextKind: 'tenant', contextId: null, authorDisplay: 'Catalogue agent', snippet: '', domain: null,
+      changeProposal: { keyName: 'Catalogue agent', groupId: null, groupTitle: null },
+    });
     const rowIds = h.notifications.rows.map((row) => row.id);
     expect(h.notifications.published.map((event) => event.kind === 'notification' ? [event.recipientUserId, event.notificationId, event.notificationKind] : event.kind)).toEqual([
       [OWNER, rowIds[0], 'change-proposal'],

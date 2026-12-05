@@ -4,11 +4,12 @@ import {
   API_KEY_HEADER,
   API_PATHS,
   apiKeysApplicationCreateInputSchema,
+  apiKeysApplicationListQuerySchema,
   apiKeysShopManagementRevokeInputSchema,
   entitlementContracts,
   TENANT_HEADER,
 } from '#core/contract/index.js';
-import { err, ok, tenantNotFound, unauthorized, unavailable, validation, type AppError, type Result, type Tenant } from '#core/domain/index.js';
+import { applicationKeyPagePositionSchema, err, ok, tenantNotFound, unauthorized, unavailable, validation, type ApplicationKeyPagePosition, type AppError, type Result, type Tenant } from '#core/domain/index.js';
 import {
   authenticateApplicationKey,
   checkEntitlements,
@@ -32,6 +33,21 @@ import { respond, retryAfterHeaders } from './respond.js';
 import { recordException } from './telemetry.js';
 
 const HISTORY_RETRY_AFTER_SECONDS = 5;
+const DEFAULT_APPLICATION_KEY_PAGE_SIZE = 50;
+
+const encodeKeyCursor = (position: ApplicationKeyPagePosition): string => Buffer.from(JSON.stringify(position)).toString('base64url');
+
+const decodeKeyCursor = (token: string): ApplicationKeyPagePosition | null => {
+  try {
+    const decoded = Buffer.from(token, 'base64url');
+    if (decoded.toString('base64url') !== token) return null;
+    const position = applicationKeyPagePositionSchema.safeParse(JSON.parse(decoded.toString('utf8')));
+    if (!position.success || !Number.isFinite(Date.parse(position.data.createdAt))) return null;
+    return position.data;
+  } catch {
+    return null;
+  }
+};
 
 type EntitlementRouteDeps = ApplicationKeyAuthDeps & EntitlementCheckDeps & ApplicationKeyDeps & ResolveTenantDeps & ShopManagementKeyRequestDeps;
 
@@ -69,18 +85,21 @@ const checkRoute = async (c: Context<AppVars>, deps: EntitlementRouteDeps): Prom
   const body = await readJson(c.req.raw);
   const limited = await claimApplicationKeyRateLimit(result.value.apiKey.id, tenant.value.id, subjectCount(body), deps);
   if (!limited.ok) return respond(limited, { headers: retryAfterHeaders(limited.error) });
-  const recorded = await recordShopManagementKeyRequest(tenant.value.id, {
-    apiKeyId: result.value.apiKey.id,
-    actorUserId: result.value.ctx.identity.userId,
-    method: 'POST',
-    route: API_PATHS.m2mEntitlementCheck,
-    resourceId: null,
-  }, deps).then(() => true, (error: unknown) => {
-    recordException(error);
-    return false;
-  });
-  if (!recorded) {
-    await limited.value();
+  try {
+    await recordShopManagementKeyRequest(tenant.value.id, {
+      apiKeyId: result.value.apiKey.id,
+      actorUserId: result.value.ctx.identity.userId,
+      method: 'POST',
+      route: API_PATHS.m2mEntitlementCheck,
+      resourceId: null,
+    }, deps);
+  } catch {
+    recordException(new Error('Application key request history write failed'));
+    try {
+      await limited.value();
+    } catch {
+      recordException(new Error('Application key quota compensation failed'));
+    }
     return respond(
       err(unavailable('The key history is unavailable; nothing was checked, retry the request')),
       { headers: { 'retry-after': String(HISTORY_RETRY_AFTER_SECONDS) } },
@@ -95,8 +114,17 @@ export const registerEntitlementCheckRoute = (app: Hono<AppVars>, deps: Entitlem
 
 export const registerApplicationKeyRoutes = (app: Hono<AppVars>, deps: EntitlementRouteDeps): void => {
   app.get(API_PATHS.apiKeysApplication, async (c) => {
-    const result = await listApplicationKeys(ctxOf(c), deps);
-    return respond(result.ok ? ok({ apiKeys: result.value }) : result);
+    const values = c.req.queries();
+    if (Object.values(values).some((value) => value.length !== 1)) return respond(err(validation('Invalid application key pagination')));
+    const page = apiKeysApplicationListQuerySchema.safeParse(c.req.query());
+    if (!page.success) return respond(err(validation('Invalid application key pagination')));
+    const after = page.data.cursor === undefined ? undefined : decodeKeyCursor(page.data.cursor);
+    if (after === null) return respond(err(validation('Invalid application key cursor')));
+    const result = await listApplicationKeys(ctxOf(c), {
+      limit: page.data.limit ?? DEFAULT_APPLICATION_KEY_PAGE_SIZE,
+      ...(after === undefined ? {} : { after }),
+    }, deps);
+    return respond(result.ok ? ok({ apiKeys: result.value.apiKeys, nextCursor: result.value.next === null ? null : encodeKeyCursor(result.value.next) }) : result);
   });
 
   app.post(API_PATHS.apiKeysApplication, async (c) => {

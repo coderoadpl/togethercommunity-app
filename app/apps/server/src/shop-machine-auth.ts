@@ -1,19 +1,20 @@
 import type { Context, Hono, MiddlewareHandler } from 'hono';
 import { z } from 'zod';
 
-import { API_KEY_HEADER, changeProposalGroupIdSchema, PROPOSAL_GROUP_HEADER, TENANT_HEADER } from '#core/contract/index.js';
+import { API_KEY_HEADER, PURCHASE_SMOKE_ROUTES, changeProposalGroupIdSchema, PROPOSAL_GROUP_HEADER, TENANT_HEADER } from '#core/contract/index.js';
 import {
   err,
   forbidden,
   notFound,
   ok,
   shopManagementKeyEventResourceId,
+  shopManagementScopeRefusedInDirectMode,
   tenantNotFound,
   unauthorized,
   unavailable,
   validation,
   type AppError,
-  type ChangeProposalOperation,
+  type RegisteredChangeProposalOperation,
   type Result,
   type ShopManagementKeysSwitch,
   type ShopManagementScope,
@@ -64,34 +65,42 @@ type ShopMachineDeps = ShopMachineAuthDeps & ResolveTenantDeps & ShopManagementK
 
 type ShopMachineRequest = ShopMachineAuthentication & { tenant: Tenant };
 
-type ShopMachineRefusalReason = 'secret' | 'side-effect' | 'not-in-release';
+type ShopMachineRefusal =
+  | { kind: 'refuse'; reason: 'secret' | 'side-effect' }
+  | { kind: 'refuse'; reason: 'not-in-release'; feature: string };
 
 type ShopMachineProposeMode =
-  | { kind: 'proposal'; operation: ChangeProposalOperation; toInput: (c: Context<AppVars>) => Promise<Result<unknown, AppError>> }
-  | { kind: 'refuse'; reason: ShopMachineRefusalReason }
+  | {
+    kind: 'proposal';
+    operation: RegisteredChangeProposalOperation;
+    toInput: (c: Context<AppVars>) => Promise<Result<unknown, AppError>>;
+    directMode?: 'refuse';
+  }
+  | ShopMachineRefusal
   | { kind: 'direct'; reason: string };
 
 type ShopMachineMutationMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 interface ShopMachineRouteFields {
   path: string;
+  recordsResourceId?: false;
   resourceIdField?: string;
   resourceIdSchema?: z.ZodType<string>;
   handler: (c: Context<AppVars>, request: ShopMachineRequest) => Response | Promise<Response>;
 }
 
 export type ShopMachineRoute = ShopMachineRouteFields & (
-  | { method: 'GET'; scope: ShopManagementScope; proposeMode?: undefined }
+  | { method: 'GET'; scope: ShopManagementScope; proposeMode?: ShopMachineRefusal | undefined }
   | { method: ShopMachineMutationMethod; scope: ShopManagementScope; proposeMode: ShopMachineProposeMode }
-  | { method: 'GET' | ShopMachineMutationMethod; scope: null; proposeMode: { kind: 'proposal-management' } }
+  | { method: 'GET' | ShopMachineMutationMethod; scope: null; proposeMode: { kind: 'proposal-management' } | { kind: 'purchase-smoke' } }
 );
 
-type ShopMachineRouteClass = ShopMachineProposeMode['kind'] | 'proposal-management';
+type ShopMachineRouteClass = ShopMachineProposeMode['kind'] | 'proposal-management' | 'purchase-smoke';
 
 export interface ShopMachineRouteShape {
   method: string;
   path: string;
-  proposeMode?: { kind: ShopMachineRouteClass } | undefined;
+  proposeMode?: { kind: ShopMachineRouteClass; directMode?: 'refuse' } | undefined;
 }
 
 interface ShopMachineAttempt {
@@ -140,6 +149,7 @@ const routeResourceId = (route: ShopMachineRoute, candidate: string | undefined)
 };
 
 const resourceIdOf = async (c: Context<AppVars>, route: ShopMachineRoute, body: Request): Promise<string | null> => {
+  if (route.recordsResourceId === false) return null;
   const fromPath = pathParamNames(route.path).map((name) => c.req.param(name)).find((value) => value !== undefined && value.length > 0);
   if (fromPath !== undefined) return routeResourceId(route, fromPath);
   const parsed = requestBodySchema.safeParse(await body.json().catch(() => null));
@@ -151,13 +161,41 @@ const resourceIdOf = async (c: Context<AppVars>, route: ShopMachineRoute, body: 
   );
 };
 
-const proposeModeRefusal = (reason: ShopMachineRefusalReason): AppError =>
-  forbidden(`A propose-mode shop management key cannot call this route (${reason})`);
+const proposeModeRefusal = (refusal: ShopMachineRefusal): AppError => forbidden(refusal.reason === 'not-in-release'
+  ? `A propose-mode shop management key cannot call this route (${refusal.reason}): ${refusal.feature} are not available to a propose-mode key yet`
+  : `A propose-mode shop management key cannot call this route (${refusal.reason})`);
 
 const proposalManagementRefusal = (): AppError =>
   forbidden('Only a propose-mode shop management key manages change proposals');
 
 const isDirectModeKey = (request: ShopMachineRequest): boolean => request.apiKey.mode === 'direct';
+
+export const directModeRefusal = (): AppError =>
+  forbidden('Only a propose-mode shop management key can call this route: its writes are only ever proposed for the owner\'s approval');
+
+export const isProposeModeKey = (request: ShopMachineRequest): boolean => request.apiKey.mode === 'propose';
+
+export const notInRelease = (feature: string): ShopMachineRefusal => ({ kind: 'refuse', reason: 'not-in-release', feature });
+
+export const PROPOSED_IMAGE_UPLOAD = {
+  kind: 'direct',
+  reason: 'a propose-mode key uploads into its private quarantine; an image is published only by the approval of the proposal that attaches it',
+} as const satisfies ShopMachineProposeMode;
+
+export const imageUploadAnswer = (
+  started: { key: string; servePath: string; uploadUrl: string; expiresAt: string; contentLength?: number },
+  contentType: string,
+  quarantined: boolean,
+) => ({
+  key: started.key,
+  servePath: quarantined ? null : started.servePath,
+  ...(quarantined ? { quarantined: true as const } : {}),
+  upload: {
+    url: started.uploadUrl,
+    headers: { 'content-type': contentType, ...(started.contentLength === undefined ? {} : { 'content-length': String(started.contentLength) }) },
+    expiresAt: started.expiresAt,
+  },
+});
 
 const proposalGroupOf = (c: Context<AppVars>): Result<string | null, AppError> => {
   const header = c.req.header(PROPOSAL_GROUP_HEADER);
@@ -168,7 +206,7 @@ const proposalGroupOf = (c: Context<AppVars>): Result<string | null, AppError> =
 
 const submitProposal = async (
   request: ShopMachineRequest,
-  operation: ChangeProposalOperation,
+  operation: RegisteredChangeProposalOperation,
   input: unknown,
   groupId: string | null,
   deps: ShopMachineDeps,
@@ -200,22 +238,40 @@ const proposeChange = async (
     : respond(submitted, { headers: retryAfterHeaders(submitted.error) });
 };
 
+const dispatchRead = (
+  c: Context<AppVars>,
+  route: Extract<ShopMachineRoute, { method: 'GET' }> | Extract<ShopMachineRoute, { scope: null }>,
+  request: ShopMachineRequest,
+): Response | Promise<Response> => {
+  const { proposeMode } = route;
+  if (proposeMode === undefined || proposeMode.kind === 'purchase-smoke') return route.handler(c, request);
+  if (proposeMode.kind === 'proposal-management') {
+    return isDirectModeKey(request) ? respond(err(proposalManagementRefusal())) : route.handler(c, request);
+  }
+  return isDirectModeKey(request) ? route.handler(c, request) : respond(err(proposeModeRefusal(proposeMode)));
+};
+
 const dispatchMutation = (
   c: Context<AppVars>,
-  route: Exclude<ShopMachineRoute, { method: 'GET'; proposeMode?: undefined }>,
+  route: Exclude<ShopMachineRoute, { method: 'GET' }>,
   request: ShopMachineRequest,
   deps: ShopMachineDeps,
 ): Response | Promise<Response> => {
   const { proposeMode } = route;
+  if (proposeMode.kind === 'purchase-smoke') return route.handler(c, request);
   if (proposeMode.kind === 'proposal-management') {
     return isDirectModeKey(request) ? respond(err(proposalManagementRefusal())) : route.handler(c, request);
   }
-  if (isDirectModeKey(request)) return route.handler(c, request);
+  if (isDirectModeKey(request)) {
+    return proposeMode.kind === 'proposal' && proposeMode.directMode === 'refuse'
+      ? respond(err(directModeRefusal()))
+      : route.handler(c, request);
+  }
   switch (proposeMode.kind) {
     case 'direct':
       return route.handler(c, request);
     case 'refuse':
-      return respond(err(proposeModeRefusal(proposeMode.reason)));
+      return respond(err(proposeModeRefusal(proposeMode)));
     case 'proposal':
       return proposeChange(c, request, proposeMode, deps);
   }
@@ -224,13 +280,23 @@ const dispatchMutation = (
 const unclassifiedMutation = (route: ShopMachineRouteShape): boolean =>
   !isSafeMethod(route.method) && route.proposeMode === undefined;
 
+const refusesDirectMode = (route: ShopMachineRoute): boolean =>
+  route.method !== 'GET' && route.proposeMode.kind === 'proposal' && route.proposeMode.directMode === 'refuse';
+
 const assertRouteClass = (route: ShopMachineRoute): void => {
   const label = `${route.method} ${route.path}`;
   if (unclassifiedMutation(route)) throw new Error(`Shop management route ${label} needs a proposeMode`);
-  if (route.scope === null && route.proposeMode?.kind !== 'proposal-management') {
-    throw new Error(`Only a proposal-management shop route may omit its scope: ${label}`);
+  if (route.scope !== null && shopManagementScopeRefusedInDirectMode(route.scope) && !refusesDirectMode(route)) {
+    throw new Error(`Shop management route ${label} needs ${route.scope}, which only a propose-mode key holds, so it must be a proposal route that refuses a direct-mode key`);
+  }
+  if (route.scope === null && route.proposeMode?.kind !== 'proposal-management' && route.proposeMode?.kind !== 'purchase-smoke') {
+    throw new Error(`Only a proposal-management or purchase-smoke shop route may omit its scope: ${label}`);
   }
 };
+
+export const purchaseSmokeRouteAllowed = (route: ShopMachineRouteShape): boolean =>
+  route.proposeMode?.kind === 'purchase-smoke'
+  && Object.values(PURCHASE_SMOKE_ROUTES).some((allowed) => allowed.method === route.method && allowed.path === route.path);
 
 export const registerShopMachineRoute = (
   app: Hono<AppVars>,
@@ -246,11 +312,16 @@ export const registerShopMachineRoute = (
     const { result, attribution } = await authenticateShopMachineRequest(c.req.raw.headers, route.scope, deps);
     c.set('apiKeyAttribution', attribution);
     if (!result.ok) return respond(result, { headers: retryAfterHeaders(result.error) });
-    c.set('identity', result.value.ctx.identity);
-    if (route.method === 'GET' && route.proposeMode === undefined) return route.handler(c, result.value);
-    if (route.method === 'GET') {
-      return isDirectModeKey(result.value) ? respond(err(proposalManagementRefusal())) : route.handler(c, result.value);
+    const smokeKey = result.value.apiKey.purpose === 'purchase-smoke';
+    const requestedTenant = c.req.header(TENANT_HEADER);
+    if (smokeKey && requestedTenant !== undefined && requestedTenant.toLowerCase() !== result.value.tenant.slug) {
+      return respond(err(forbidden('Purchase smoke workspace header does not match')));
     }
+    if ((smokeKey && !purchaseSmokeRouteAllowed(route)) || (!smokeKey && route.proposeMode?.kind === 'purchase-smoke')) {
+      return respond(err(forbidden('This route is outside the key purpose')));
+    }
+    c.set('identity', result.value.ctx.identity);
+    if (route.method === 'GET') return dispatchRead(c, route, result.value);
     const recorded = await recordShopManagementKeyRequest(result.value.tenant.id, {
       apiKeyId: result.value.apiKey.id,
       actorUserId: result.value.ctx.identity.userId,

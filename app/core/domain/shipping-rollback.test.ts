@@ -9,6 +9,7 @@ import {
   orderShippingFrom,
   orderShippingSchema,
   SIMULATED_SHIPPING_DETAILS,
+  shippingRateSchema,
   type CheckoutShippingSelection,
 } from './shipping.js';
 
@@ -59,7 +60,18 @@ const previousRelease = (() => {
       country: z.string(),
     }).nullable(),
   });
-  return { checkoutShippingSnapshotSchema, orderShippingSchema, purchaseDeliverySchema };
+  const shippingRateSchema = z.object({
+    id: z.string().regex(/^[a-z0-9-]{1,40}$/u),
+    label: z.string().trim().min(1).max(100),
+    amountCents: z.number().int().nonnegative(),
+    vatRatePercent: shippingVatRateSchema.default(23),
+    carrier: shippingCarrierSchema,
+    pickupPoint: z.enum(['none', 'inpost_locker']),
+    active: z.boolean(),
+    deliveryEstimateDays: z.object({ min: z.number().int().positive(), max: z.number().int().positive() })
+      .refine(({ min, max }) => min <= max).optional(),
+  });
+  return { checkoutShippingSnapshotSchema, orderShippingSchema, purchaseDeliverySchema, shippingRateSchema };
 })();
 
 const selection: CheckoutShippingSelection = {
@@ -76,7 +88,37 @@ const written = (() => {
   return { snapshot, order: orderShippingSchema.parse(JSON.parse(JSON.stringify(order.value))) };
 })();
 
+describe('stored shipping-rate rollback compatibility', () => {
+  it('lets the previous release read a rate and strip the free-delivery threshold', () => {
+    const fields = {
+      id: 'courier', label: 'Courier', amountCents: 1499, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none',
+      active: true, deliveryEstimateDays: { min: 1, max: 2 },
+    };
+    const stored = JSON.parse(JSON.stringify(shippingRateSchema.parse({ ...fields, freeFromCents: 9900 })));
+    expect(stored).toHaveProperty('freeFromCents', 9900);
+    expect(previousRelease.shippingRateSchema.parse(stored)).toStrictEqual(fields);
+  });
+});
+
 describe('stored pickup point rollback compatibility', () => {
+  it('preserves the Stripe phone when the previous release completes a new snapshot', () => {
+    const snapshot = previousRelease.checkoutShippingSnapshotSchema.parse({ ...selection, phone: '+48600000000' });
+    expect(snapshot).not.toHaveProperty('phone');
+    const completed = orderShippingFrom(snapshot, SIMULATED_SHIPPING_DETAILS);
+    expect(completed).toMatchObject({ ok: true, value: { phone: SIMULATED_SHIPPING_DETAILS.phone } });
+    if (!completed.ok) throw new Error('Expected shipping');
+    expect(previousRelease.orderShippingSchema.parse(completed.value).phone).toBe('+48500000000');
+  });
+  it('lets the previous release read a corrected order and strip its staff audit', () => {
+    const corrected = { ...written.order, phone: '+48500000000', corrections: [
+      { field: 'phone', from: null, to: '+48500000000', at: '2026-11-25T10:00:00.000Z', byUserId: 'staff', byEmail: 'staff@example.org' },
+    ] };
+    expect(previousRelease.orderShippingSchema.parse(corrected)).toEqual(previousRelease.orderShippingSchema.parse({ ...written.order, phone: '+48500000000' }));
+    expect(orderSchema.extend({ shipping: previousRelease.orderShippingSchema }).safeParse({
+      id: 'order', tenantId: 'workspace', memberId: 'buyer', productId: 'book', priceId: null, kind: 'one_time', status: 'paid',
+      amountCents: 1200, currency: 'PLN', provider: 'simulated', providerObjectIds: {}, couponId: null, discountCents: 0, shipping: corrected, createdAt: '2026-11-25T09:00:00.000Z',
+    }).success).toBe(true);
+  });
   it('writes the unverified mark as one optional key that this release reads back', () => {
     expect(written.snapshot.pickupPoint).toEqual({ provider: 'inpost', code: 'WAW01M', name: null, address: null, verified: false });
     expect(written.order.pickupPoint).toEqual({ provider: 'inpost', code: 'WAW01M', name: null, address: null, verified: false });

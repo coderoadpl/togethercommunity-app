@@ -68,6 +68,31 @@ const withClient = async <T>(url: string, run: (client: pg.Client) => Promise<T>
   }
 };
 
+const withPool = async <T>(
+  url: string,
+  run: (pool: pg.Pool) => Promise<T>,
+  options: pg.PoolConfig = {},
+): Promise<T> => {
+  const pool = new pg.Pool({ connectionString: url, ...options });
+  const clientDisconnects = new Set<Promise<void>>();
+  pool.on('connect', (client) => {
+    const disconnected = new Promise<void>((resolve) => {
+      client.once('end', () => {
+        clientDisconnects.delete(disconnected);
+        resolve();
+      });
+    });
+    clientDisconnects.add(disconnected);
+  });
+  try {
+    return await run(pool);
+  } finally {
+    await pool.end();
+    // Pool shutdown can finish before the client sockets close.
+    await Promise.all(clientDisconnects);
+  }
+};
+
 const databaseUrl = (database: string, asRole: boolean): string => {
   const url = new URL(adminUrl);
   url.pathname = `/${database}`;
@@ -158,14 +183,8 @@ const migrationFolder = (count: number, extras: readonly ExtraMigration[] = [], 
   return folder;
 };
 
-const migrateWithPreviousRelease = async (url: string, migrationsFolder: string): Promise<void> => {
-  const pool = new pg.Pool({ connectionString: url });
-  try {
-    await previousReleaseMigrate(drizzle(pool), { migrationsFolder });
-  } finally {
-    await pool.end();
-  }
-};
+const migrateWithPreviousRelease = (url: string, migrationsFolder: string): Promise<void> =>
+  withPool(url, (pool) => previousReleaseMigrate(drizzle(pool), { migrationsFolder }));
 
 const fence = 'migration_journal_moved_to_public';
 
@@ -228,26 +247,16 @@ const schemaExists = async (url: string, name: string): Promise<boolean> =>
     (await client.query<{ count: number }>('select count(*)::int as count from pg_namespace where nspname = $1', [name]))
       .rows[0]?.count === 1);
 
-const healthCounts = async (url: string): Promise<{ applied: number | null; current: boolean }> => {
-  const pool = new pg.Pool({ connectionString: url });
-  try {
+const healthCounts = (url: string): Promise<{ applied: number | null; current: boolean }> =>
+  withPool(url, async (pool) => {
     const health = createHealthPort(drizzle(pool, { schema: dbSchema }));
     const counts = await health.migrationCounts();
     const status = await health.schemaStatus();
     return { applied: counts.applied, current: status.schemaCurrent };
-  } finally {
-    await pool.end();
-  }
-};
+  });
 
-const runtimeCounts = async (url: string, poolOptions: pg.PoolConfig = {}): Promise<MigrationCounts> => {
-  const pool = new pg.Pool({ connectionString: url, ...poolOptions });
-  try {
-    return await createHealthPort(drizzle(pool, { schema: dbSchema })).migrationCounts();
-  } finally {
-    await pool.end();
-  }
-};
+const runtimeCounts = (url: string, poolOptions: pg.PoolConfig = {}): Promise<MigrationCounts> =>
+  withPool(url, (pool) => createHealthPort(drizzle(pool, { schema: dbSchema })).migrationCounts(), poolOptions);
 
 const waitForBackend = async (url: string, condition: string): Promise<void> => {
   await withClient(url, async (client) => {
@@ -307,16 +316,12 @@ const pauseBeforeMigrationTransaction = (): Pause => {
   };
 };
 
-const runtimeSchemaJournal = async (url: string): Promise<Record<string, unknown>> => {
-  const pool = new pg.Pool({ connectionString: url });
-  try {
+const runtimeSchemaJournal = (url: string): Promise<Record<string, unknown>> =>
+  withPool(url, async (pool) => {
     const { appliedMigrations, schemaCurrent, ...rest } = await createHealthPort(drizzle(pool, { schema: dbSchema }))
       .schemaStatus();
     return { appliedMigrations, schemaCurrent, migrationJournal: 'migrationJournal' in rest ? rest.migrationJournal : undefined };
-  } finally {
-    await pool.end();
-  }
-};
+  });
 
 const chainRows = (): Array<Pick<JournalRow, 'hash' | 'created_at'>> =>
   migrations.map((migration) => ({ hash: migration.hash, created_at: String(migration.folderMillis) }));
@@ -380,6 +385,30 @@ describe('migration runner', () => {
       expect(withoutIds(await journalRows(database.url, 'public'))).toEqual(chainRows());
       expect(await schemaExists(database.url, 'drizzle')).toBe(false);
       expect(await healthCounts(database.url)).toEqual({ applied: expected, current: true });
+    });
+  }, 120_000);
+
+  it('upgrades the staff refund schema with all four Furgonetka migrations', async () => {
+    const predecessor = journalEntries.find((entry) => entry.tag === '0184_staff_refund_packing_choice');
+    const regulations = journalEntries.find((entry) => entry.tag === '0188_furgonetka_regulation_intents');
+    if (predecessor === undefined || regulations === undefined) throw new Error('Staff refund or Furgonetka migration missing');
+    const staging = migrationFolder(predecessor.idx + 1);
+    const upgraded = migrationFolder(regulations.idx + 1);
+    await withRestrictedDatabase('together_furgonetka_upgrade', async ({ url }) => {
+      await runMigrations({ connectionString: url, migrationsFolder: staging });
+      expect(await relationExists(url, 'furgonetka_slots')).toBe(false);
+      const before = await journalRows(url, 'public');
+      expect(await runMigrations({ connectionString: url, migrationsFolder: upgraded })).toMatchObject({ applied: 4 });
+      const after = await journalRows(url, 'public');
+      expect(after.slice(0, before.length)).toEqual(before);
+      expect(after).toHaveLength(before.length + 4);
+      expect(await relationExists(url, 'furgonetka_slots')).toBe(true);
+      expect(await relationExists(url, 'furgonetka_oauth_states')).toBe(true);
+      await withClient(url, async (client) => {
+        await client.query('select packing_choice_offered from order_staff_refunds limit 0');
+        await client.query('select webhook_hash from furgonetka_slots limit 0');
+        await client.query('select furgonetka_charge, furgonetka_consent from order_shipments limit 0');
+      });
     });
   }, 120_000);
 
@@ -1036,6 +1065,20 @@ describe('migration runner journal step', () => {
 describe('readiness and health journal check', () => {
   const runtimeRole = (): string => pg.escapeIdentifier(runtimeRoleName);
 
+  it('waits for the idle runtime client to disconnect before dropping its database', async () => {
+    await withRestrictedDatabase('together_ready_disconnect', async (database) => {
+      let disconnected = false;
+      await withPool(runtimeUrl(database.name), async (pool) => {
+        pool.on('connect', (client) => {
+          client.once('end', () => { disconnected = true; });
+        });
+        await pool.query('select 1');
+        expect(pool.idleCount).toBe(1);
+      });
+      expect(disconnected).toBe(true);
+    });
+  });
+
   it('reports a missing journal on a database that was never migrated', async () => {
     await withRestrictedDatabase('together_ready_missing', async (database) => {
       expect(await runtimeCounts(runtimeUrl(database.name))).toEqual({ expected, applied: null, journal: 'missing' });
@@ -1084,20 +1127,16 @@ describe('readiness and health journal check', () => {
         await holder.query('ROLLBACK');
       });
 
-      const pool = new pg.Pool({ connectionString: runtimeUrl(database.name), max: 1, connectionTimeoutMillis: 300 });
-      try {
+      await withPool(runtimeUrl(database.name), async (pool) => {
+        const health = createHealthPort(drizzle(pool, { schema: dbSchema }));
         const busy = await pool.connect();
         try {
-          expect(await createHealthPort(drizzle(pool, { schema: dbSchema })).migrationCounts())
-            .toEqual({ expected, applied: null, journal: 'unreadable' });
+          expect(await health.migrationCounts()).toEqual({ expected, applied: null, journal: 'unreadable' });
         } finally {
           busy.release();
         }
-        expect(await createHealthPort(drizzle(pool, { schema: dbSchema })).migrationCounts())
-          .toEqual({ expected, applied: 1, current: false });
-      } finally {
-        await pool.end();
-      }
+        expect(await health.migrationCounts()).toEqual({ expected, applied: 1, current: false });
+      }, { max: 1, connectionTimeoutMillis: 300 });
     });
   }, 60_000);
 

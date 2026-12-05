@@ -2,14 +2,21 @@ import { z } from 'zod';
 
 import type { Capability } from './authorization.js';
 import { priceIntervalSchema, priceKindSchema } from './commerce.js';
+import type { CouponScopeProduct } from './coupon.js';
 import { appError, type AppError } from './errors.js';
+import { lessonHtmlTextEntriesSchema, type LessonHtmlTextEntry } from './lesson-html-text.js';
 import type { ShopManagementKey } from './shop-management-key.js';
 
-const changeProposalTargetKindSchema = z.enum(['product', 'price', 'sales-link', 'settings']);
+const changeProposalTargetKindSchema = z.enum(['product', 'price', 'sales-link', 'settings', 'course', 'lesson', 'module', 'coupon']);
 
 export type ChangeProposalTargetKind = z.output<typeof changeProposalTargetKindSchema>;
 
-export type ChangeProposalFamily = 'catalog' | 'settings';
+export const knownChangeProposalTargetKind = (kind: string): ChangeProposalTargetKind | null => {
+  const known = changeProposalTargetKindSchema.safeParse(kind);
+  return known.success ? known.data : null;
+};
+
+export type ChangeProposalFamily = 'catalog' | 'settings' | 'integrations' | 'courses' | 'coupons';
 
 interface ChangeProposalOperationDefinition {
   operation: string;
@@ -32,9 +39,43 @@ const CHANGE_PROPOSAL_OPERATION_DEFINITIONS = [
   { operation: 'sales-link.update', family: 'catalog', targetKind: 'sales-link' },
   { operation: 'sales-link.delete', family: 'catalog', targetKind: 'sales-link' },
   { operation: 'settings.update', family: 'settings', targetKind: 'settings' },
+  { operation: 'product.set-access', family: 'catalog', targetKind: 'product' },
+  { operation: 'shipx.set-sender', family: 'integrations', targetKind: 'settings' },
+  { operation: 'course.create', family: 'courses', targetKind: 'course' },
+  { operation: 'course.update', family: 'courses', targetKind: 'course' },
+  { operation: 'course.archive', family: 'courses', targetKind: 'course' },
+  { operation: 'course.restore', family: 'courses', targetKind: 'course' },
+  { operation: 'lesson.create', family: 'courses', targetKind: 'lesson' },
+  { operation: 'lesson.update', family: 'courses', targetKind: 'lesson' },
+  { operation: 'lesson.update-content', family: 'courses', targetKind: 'lesson' },
+  { operation: 'lesson.set-duration', family: 'courses', targetKind: 'lesson' },
+  { operation: 'lesson.set-preview', family: 'courses', targetKind: 'lesson' },
+  { operation: 'module.update', family: 'courses', targetKind: 'module' },
+  { operation: 'coupon.create', family: 'coupons', targetKind: 'coupon' },
+  { operation: 'coupon.archive', family: 'coupons', targetKind: 'coupon' },
 ] as const satisfies readonly ChangeProposalOperationDefinition[];
 
+const CHANGE_PROPOSAL_FILE_OPERATION_DEFINITIONS = [
+  { operation: 'download.add', family: 'catalog', targetKind: 'product' },
+  { operation: 'download.replace', family: 'catalog', targetKind: 'product' },
+  { operation: 'download.remove', family: 'catalog', targetKind: 'product' },
+] as const satisfies readonly ChangeProposalOperationDefinition[];
+
+const CHANGE_PROPOSAL_GROUPED_OPERATION_DEFINITIONS = [
+  { operation: 'module.create', family: 'courses', targetKind: 'module' },
+] as const satisfies readonly ChangeProposalOperationDefinition[];
+
+const REGISTERED_OPERATION_DEFINITIONS: readonly ChangeProposalOperationDefinition[] = [
+  ...CHANGE_PROPOSAL_OPERATION_DEFINITIONS,
+  ...CHANGE_PROPOSAL_FILE_OPERATION_DEFINITIONS,
+  ...CHANGE_PROPOSAL_GROUPED_OPERATION_DEFINITIONS,
+];
+
 type ChangeProposalOperationName = (typeof CHANGE_PROPOSAL_OPERATION_DEFINITIONS)[number]['operation'];
+
+type ChangeProposalFileOperationName = (typeof CHANGE_PROPOSAL_FILE_OPERATION_DEFINITIONS)[number]['operation'];
+
+type ChangeProposalGroupedOperationName = (typeof CHANGE_PROPOSAL_GROUPED_OPERATION_DEFINITIONS)[number]['operation'];
 
 const nonEmpty = <T extends string>(values: readonly T[]): [T, ...T[]] => {
   const [first, ...rest] = values;
@@ -48,6 +89,31 @@ export const changeProposalOperationSchema = z.enum(
 
 export type ChangeProposalOperation = z.output<typeof changeProposalOperationSchema>;
 
+const changeProposalFileOperationSchema = z.enum(
+  nonEmpty<ChangeProposalFileOperationName>(CHANGE_PROPOSAL_FILE_OPERATION_DEFINITIONS.map((definition) => definition.operation)),
+);
+
+const changeProposalGroupedOperationSchema = z.enum(
+  nonEmpty<ChangeProposalGroupedOperationName>(CHANGE_PROPOSAL_GROUPED_OPERATION_DEFINITIONS.map((definition) => definition.operation)),
+);
+
+/**
+ * Every operation the registry of this release applies, which the owner panel and the CLI display and approve.
+ * `changeProposalOperationSchema` leaves out the three file operations, each of which needs a staged file or a ready
+ * product file, and `module.create`, which only an item of a group can propose after the items that create its course
+ * and its lessons; so a table that proposes every operation of that list alone runs without either.
+ */
+export const registeredChangeProposalOperationSchema = z.enum([
+  ...changeProposalOperationSchema.options,
+  ...changeProposalFileOperationSchema.options,
+  ...changeProposalGroupedOperationSchema.options,
+]);
+
+export const changeProposalNeedsGroup = (operation: RegisteredChangeProposalOperation): boolean =>
+  changeProposalGroupedOperationSchema.safeParse(operation).success;
+
+export type RegisteredChangeProposalOperation = z.output<typeof registeredChangeProposalOperationSchema>;
+
 const CHANGE_PROPOSAL_STORED_OPERATION_MAX_LENGTH = 64;
 
 // The database holds any operation of this shape, so a row written by a later release still reads; only the registry decides what applies.
@@ -55,33 +121,56 @@ const changeProposalStoredOperationSchema = z.string()
   .max(CHANGE_PROPOSAL_STORED_OPERATION_MAX_LENGTH)
   .regex(/^[a-z]+(-[a-z]+)*[.][a-z]+(-[a-z]+)*$/);
 
-export const knownChangeProposalOperation = (operation: string): ChangeProposalOperation | null => {
-  const known = changeProposalOperationSchema.safeParse(operation);
+export const registeredChangeProposalOperation = (operation: string): RegisteredChangeProposalOperation | null => {
+  const known = registeredChangeProposalOperationSchema.safeParse(operation);
   return known.success ? known.data : null;
 };
 
-export const unknownChangeProposalOperationNote = (operation: string): string =>
+const unknownChangeProposalOperationNote = (operation: string): string =>
   `This release does not know the operation "${operation}", so the proposal cannot be applied; nothing was changed`;
 
-const operationDefinition = (operation: ChangeProposalOperation): ChangeProposalOperationDefinition => {
-  const found = CHANGE_PROPOSAL_OPERATION_DEFINITIONS.find((definition) => definition.operation === operation);
+const operationDefinition = (operation: RegisteredChangeProposalOperation): ChangeProposalOperationDefinition => {
+  const found = REGISTERED_OPERATION_DEFINITIONS.find((definition) => definition.operation === operation);
   if (found === undefined) throw new Error(`Unknown change proposal operation "${operation}"`);
   return found;
 };
 
-const submitCapabilityByFamily: Record<ChangeProposalFamily, Capability> = {
-  catalog: 'proposal:submit:catalog',
-  settings: 'proposal:submit:settings',
+export const CHANGE_PROPOSAL_FAMILY_CAPABILITIES: Readonly<Record<ChangeProposalFamily, { submit: Capability; read: Capability }>> = {
+  catalog: { submit: 'proposal:submit:catalog', read: 'product:read' },
+  settings: { submit: 'proposal:submit:settings', read: 'tenant:settings:read' },
+  integrations: { submit: 'proposal:submit:integrations', read: 'integration:settings:read' },
+  courses: { submit: 'proposal:submit:courses', read: 'course:catalog:read' },
+  coupons: { submit: 'proposal:submit:coupons', read: 'coupon:catalog:read' },
 };
 
-export const changeProposalFamily = (operation: ChangeProposalOperation): ChangeProposalFamily =>
+export const changeProposalFamily = (operation: RegisteredChangeProposalOperation): ChangeProposalFamily =>
   operationDefinition(operation).family;
 
-export const changeProposalTargetKind = (operation: ChangeProposalOperation): ChangeProposalTargetKind =>
+export const changeProposalTargetKind = (operation: RegisteredChangeProposalOperation): ChangeProposalTargetKind =>
   operationDefinition(operation).targetKind;
 
-export const changeProposalSubmitCapability = (operation: ChangeProposalOperation): Capability =>
-  submitCapabilityByFamily[changeProposalFamily(operation)];
+const NOTE_TARGET_KIND_MAX_CODE_POINTS = 64;
+
+const noteTargetKind = (kind: string): string => {
+  const codePoints = Array.from(kind);
+  return codePoints.length <= NOTE_TARGET_KIND_MAX_CODE_POINTS ? kind : `${codePoints.slice(0, NOTE_TARGET_KIND_MAX_CODE_POINTS).join('')}...`;
+};
+
+const foreignTargetKindNote = (operation: string, expected: ChangeProposalTargetKind, stored: string): string =>
+  `This release applies the operation "${operation}" only to a ${expected} target, not to a "${noteTargetKind(stored)}" target, so the proposal cannot be applied; nothing was changed`;
+
+export const changeProposalNotApplicableNote = (proposal: { operation: string; target: { kind: string } }): string | null => {
+  const known = registeredChangeProposalOperation(proposal.operation);
+  if (known === null) return unknownChangeProposalOperationNote(proposal.operation);
+  const expected = changeProposalTargetKind(known);
+  return proposal.target.kind === expected ? null : foreignTargetKindNote(proposal.operation, expected, proposal.target.kind);
+};
+
+export const changeProposalApplicable = (proposal: { operation: string; target: { kind: string } }): boolean =>
+  changeProposalNotApplicableNote(proposal) === null;
+
+export const changeProposalSubmitCapability = (operation: RegisteredChangeProposalOperation): Capability =>
+  CHANGE_PROPOSAL_FAMILY_CAPABILITIES[changeProposalFamily(operation)].submit;
 
 export const changeProposalStatusSchema = z.enum(['pending', 'applied', 'rejected', 'stale', 'withdrawn', 'failed']);
 
@@ -123,6 +212,7 @@ const CHANGE_PROPOSAL_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
 
 export const CHANGE_PROPOSAL_LIMITS = {
   pendingPerKey: 200,
+  pendingCouponsPerKey: 50,
   pendingPerWorkspace: 1_000,
   createdPerKeyPerWindow: 500,
   creationWindowMs: 24 * 60 * 60 * 1000,
@@ -141,13 +231,14 @@ export const CHANGE_PROPOSAL_WITHDRAWAL_NOTES = {
   keyPurged: 'key_purged',
 } as const;
 
-export type ChangeProposalCap = 'key_pending' | 'workspace_pending' | 'key_daily' | 'effect_size';
+export type ChangeProposalCap = 'key_pending' | 'workspace_pending' | 'key_daily' | 'key_coupons' | 'effect_size';
 
 export type ChangeProposalCountCap = Exclude<ChangeProposalCap, 'effect_size'>;
 
 const capMessages: Record<ChangeProposalCap, string> = {
   key_pending: `This key already has ${String(CHANGE_PROPOSAL_LIMITS.pendingPerKey)} pending proposals`,
   workspace_pending: `This workspace already has ${String(CHANGE_PROPOSAL_LIMITS.pendingPerWorkspace)} pending proposals`,
+  key_coupons: `This key already has ${String(CHANGE_PROPOSAL_LIMITS.pendingCouponsPerKey)} pending coupon proposals`,
   key_daily: `This key created ${String(CHANGE_PROPOSAL_LIMITS.createdPerKeyPerWindow)} proposals in the last 24 hours`,
   effect_size: `The proposed change is larger than ${String(CHANGE_PROPOSAL_LIMITS.effectMaxBytes)} bytes`,
 };
@@ -205,7 +296,15 @@ const changeProposalTargetSchema = z.object({
 
 export type ChangeProposalTarget = z.output<typeof changeProposalTargetSchema>;
 
-export const changeProposalSchema = z.object({
+// A later release may store a target kind this one does not know, and the database counts its length in characters, not in code units.
+const changeProposalStoredTargetSchema = z.object({
+  kind: z.string().min(1),
+  id: changeProposalIdentifierSchema.nullable(),
+}).strict();
+
+export type ChangeProposalStoredTarget = z.output<typeof changeProposalStoredTargetSchema>;
+
+const changeProposalRowShape = {
   id: changeProposalIdentifierSchema,
   tenantId: z.string().min(1),
   groupId: changeProposalIdentifierSchema.nullable(),
@@ -213,7 +312,7 @@ export const changeProposalSchema = z.object({
   operation: changeProposalStoredOperationSchema,
   input: changeProposalInputSchema,
   effect: changeProposalEffectSchema,
-  target: changeProposalTargetSchema,
+  target: changeProposalStoredTargetSchema,
   status: changeProposalStatusSchema,
   proposedByKeyId: changeProposalIdentifierSchema,
   proposedByKeyName: z.string().min(1).max(CHANGE_PROPOSAL_LIMITS.keyNameMaxLength),
@@ -226,17 +325,31 @@ export const changeProposalSchema = z.object({
   appliedResourceId: changeProposalIdentifierSchema.nullable(),
   failureCode: z.string().min(1).max(CHANGE_PROPOSAL_LIMITS.failureCodeMaxLength).nullable(),
   failureMessage: z.string().max(CHANGE_PROPOSAL_LIMITS.failureMessageMaxLength).nullable(),
-}).strict().superRefine((proposal, context) => {
+};
+
+const groupPositionNeedsGroup = (proposal: { groupId: string | null; groupPosition: number | null }, context: z.RefinementCtx): void => {
   if ((proposal.groupId === null) !== (proposal.groupPosition === null)) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['groupPosition'], message: 'A group position needs a group and a group needs a position' });
   }
-  const expectedKind = CHANGE_PROPOSAL_OPERATION_DEFINITIONS.find((definition) => definition.operation === proposal.operation)?.targetKind;
-  if (expectedKind !== undefined && proposal.target.kind !== expectedKind) {
-    context.addIssue({ code: z.ZodIssueCode.custom, path: ['target', 'kind'], message: `${proposal.operation} targets a ${String(expectedKind)}` });
+};
+
+export const storedChangeProposalSchema = z.object(changeProposalRowShape).strict().superRefine(groupPositionNeedsGroup);
+
+export type ChangeProposal = z.output<typeof storedChangeProposalSchema>;
+
+export const changeProposalSchema = z.object({
+  ...changeProposalRowShape,
+  operation: registeredChangeProposalOperationSchema,
+  target: changeProposalTargetSchema,
+}).strict().superRefine((proposal, context) => {
+  groupPositionNeedsGroup(proposal, context);
+  const expectedKind = changeProposalTargetKind(proposal.operation);
+  if (proposal.target.kind !== expectedKind) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['target', 'kind'], message: `${proposal.operation} targets a ${expectedKind}` });
   }
 });
 
-export type ChangeProposal = z.output<typeof changeProposalSchema>;
+export type NewChangeProposal = z.output<typeof changeProposalSchema>;
 
 export const changeProposalEventSchema = z.object({
   id: changeProposalIdentifierSchema,
@@ -312,13 +425,41 @@ export type ChangeProposalTargetPrice = z.output<typeof changeProposalTargetPric
 
 type ChangeProposalIssuer = z.output<typeof changeProposalIssuerSchema>;
 
+const changeProposalProposedFileSchema = z.object({
+  id: z.string(),
+  available: z.boolean(),
+  copiedFrom: z.object({
+    productId: z.string(),
+    productTitle: z.string().nullable(),
+    versionNumber: z.number().int(),
+  }).strict().nullable(),
+}).strict();
+
+export type ChangeProposalProposedFile = z.output<typeof changeProposalProposedFileSchema>;
+
+/** A null title marks an id that no longer names a course, module or lesson of the workspace. */
+const changeProposalAccessLabelSchema = z.object({ id: z.string(), title: z.string().nullable() }).strict();
+
+const changeProposalAccessLabelsSchema = z.object({
+  courses: z.array(changeProposalAccessLabelSchema),
+  modules: z.array(changeProposalAccessLabelSchema),
+  lessons: z.array(changeProposalAccessLabelSchema),
+  archivedCourses: z.array(z.string()).optional(),
+}).strict();
+
+export type ChangeProposalAccessLabels = z.output<typeof changeProposalAccessLabelsSchema>;
+
+const changeProposalTargetCourseSchema = z.object({ publiclyVisible: z.boolean(), archived: z.boolean() }).strict();
+
+export type ChangeProposalTargetCourse = z.output<typeof changeProposalTargetCourseSchema>;
+
 export const changeProposalOwnerViewSchema = z.object({
   id: z.string(),
   groupId: z.string().nullable(),
   groupTitle: z.string().nullable(),
   groupPosition: z.number().int().nullable(),
   operation: changeProposalStoredOperationSchema,
-  target: changeProposalTargetSchema,
+  target: changeProposalStoredTargetSchema,
   targetLabel: z.string().nullable(),
   targetPrice: changeProposalTargetPriceSchema.nullable(),
   input: changeProposalInputSchema,
@@ -339,6 +480,11 @@ export const changeProposalOwnerViewSchema = z.object({
   appliedResourceId: z.string().nullable(),
   failureCode: z.string().nullable(),
   failureMessage: z.string().nullable(),
+  proposedFiles: z.array(changeProposalProposedFileSchema).optional(),
+  accessLabels: changeProposalAccessLabelsSchema.optional(),
+  targetCourse: changeProposalTargetCourseSchema.optional(),
+  scopeProducts: z.array(changeProposalAccessLabelSchema).optional(),
+  lessonHtmlTexts: lessonHtmlTextEntriesSchema.optional(),
 }).strict();
 
 export type ChangeProposalOwnerView = z.output<typeof changeProposalOwnerViewSchema>;
@@ -353,7 +499,7 @@ export const changeProposalKeyReceiptSchema = z.object({
   id: z.string(),
   status: changeProposalDisplayStatusSchema,
   operation: changeProposalStoredOperationSchema,
-  target: changeProposalTargetSchema,
+  target: changeProposalStoredTargetSchema,
   groupId: z.string().nullable(),
   createdAt: z.string(),
   expiresAt: z.string(),
@@ -390,6 +536,13 @@ export type ChangeProposalKeyReceiptPage = z.output<typeof changeProposalKeyRece
 
 const CHANGE_PROPOSAL_PAGE_SIZE = { default: 50, max: 100 } as const;
 
+export const CHANGE_PROPOSAL_LIST_MAX_BYTES = 4 * 1024 * 1024;
+
+export const changeProposalStoredBytes = ({ input, effect }: Pick<ChangeProposal, 'input' | 'effect'>): number => {
+  const utf8 = new TextEncoder();
+  return utf8.encode(JSON.stringify(input)).length + utf8.encode(JSON.stringify(effect)).length;
+};
+
 export const changeProposalListInputSchema = z.object({
   status: changeProposalListStatusSchema.optional(),
   cursor: changeProposalIdentifierSchema.optional(),
@@ -414,7 +567,7 @@ export const rejectChangeProposalInputSchema = z.object({
 export type RejectChangeProposalInput = z.input<typeof rejectChangeProposalInputSchema>;
 
 export const submitChangeProposalInputSchema = z.object({
-  operation: changeProposalOperationSchema,
+  operation: registeredChangeProposalOperationSchema,
   input: z.unknown(),
 }).strict();
 
@@ -437,6 +590,11 @@ export interface ChangeProposalOwnerFacts {
   decidedBy: { email: string | null; formerTeamMember: boolean };
   targetLabel: string | null;
   targetPrice: ChangeProposalTargetPrice | null;
+  proposedFiles: ChangeProposalProposedFile[];
+  accessLabels: ChangeProposalAccessLabels | null;
+  targetCourse: ChangeProposalTargetCourse | null;
+  scopeProducts: CouponScopeProduct[] | null;
+  lessonHtmlTexts?: LessonHtmlTextEntry[];
 }
 
 export const toChangeProposalOwnerView = (
@@ -472,6 +630,11 @@ export const toChangeProposalOwnerView = (
   appliedResourceId: proposal.appliedResourceId,
   failureCode: proposal.failureCode,
   failureMessage: proposal.failureMessage,
+  ...(facts.proposedFiles.length === 0 ? {} : { proposedFiles: facts.proposedFiles }),
+  ...(facts.accessLabels === null ? {} : { accessLabels: facts.accessLabels }),
+  ...(facts.targetCourse === null ? {} : { targetCourse: facts.targetCourse }),
+  ...(facts.scopeProducts === null ? {} : { scopeProducts: facts.scopeProducts }),
+  ...(facts.lessonHtmlTexts === undefined ? {} : { lessonHtmlTexts: facts.lessonHtmlTexts }),
 });
 
 export const toChangeProposalOwnerDetail = (

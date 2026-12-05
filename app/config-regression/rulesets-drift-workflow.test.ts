@@ -26,6 +26,7 @@ const driftWorkflowSchema = z.object({
   jobs: z.object({
     'rulesets-drift': z.object({
       'timeout-minutes': z.number(),
+      permissions: z.record(z.string()),
       defaults: z.object({ run: z.object({ 'working-directory': z.string() }) }),
       steps: z.array(stepSchema),
     }),
@@ -65,7 +66,8 @@ describe('rulesets-drift workflow', () => {
   });
 
   it('keeps the token scope at the issue-writing minimum', () => {
-    expect(workflow.permissions).toEqual({ contents: 'read', issues: 'write' });
+    expect(workflow.permissions).toEqual({ contents: 'read' });
+    expect(job.permissions).toEqual({ contents: 'read', issues: 'write' });
   });
 
   it('reconciles the drift issue with the repository token', () => {
@@ -83,7 +85,7 @@ describe('rulesets-drift workflow', () => {
     expect(checkout?.with?.['persist-credentials']).toBe(false);
   });
 
-  it('gates the pull-request run on a workflow change without masking a git failure', () => {
+  it('gates the pull-request run on a workflow or dispatch-ci manifest change without masking a git failure', () => {
     expect(ciDriftStep?.if).toBe("github.event_name == 'pull_request'");
     expect(ciDriftStep?.shell).toBe('bash');
     expect(ciDriftStep?.env).toEqual({
@@ -91,7 +93,7 @@ describe('rulesets-drift workflow', () => {
       GITHUB_TOKEN: '${{ github.token }}',
     });
     expect(ciDriftStep?.run).toContain(
-      'changed="$(git -C .. diff --name-only "$BASE_SHA" HEAD -- .github/workflows/)"',
+      'changed="$(git -C .. diff --name-only "$BASE_SHA" HEAD -- .github/workflows/ app/ci/dispatch-ci.manifest.json app/scripts/dispatch-ci.ts app/scripts/rulesets-required-checks.ts app/scripts/rulesets-drift.ts)"',
     );
     expect(ciDriftStep?.run).not.toContain('grep -q .');
     expect(ciDriftStep?.run).toContain('pnpm run rulesets-drift -- --mode=pull-request');

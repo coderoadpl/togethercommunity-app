@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   DELETED_MEMBER_DISPLAY,
@@ -206,6 +206,8 @@ const storageFor = (
   getObject: async () => ok(new Uint8Array()),
   objectUrl: (configuration, key) => new URL(`${configuration.endpoint}/${configuration.bucket}/${key}`),
   probe: async () => ok({ code: 'storage.available', message: 'ok' }),
+  copyObject: () => Promise.reject(new Error('copyObject is not used here')),
+  digestObject: () => Promise.reject(new Error('digestObject is not used here')),
   probeCors: async (_configuration, origins) => origins.map((origin) => ({ origin, status: 'ok' as const })),
   presignPut: (input) => ok(`${input.url}?signed=put`),
   presignGet: (input) => ok(`${input.url}?signed=get`),
@@ -497,6 +499,53 @@ describe('removeMember', () => {
     );
 
     expect(deletions).toEqual([]);
+  });
+
+  it('only attempts validated tenant attachment objects after pseudonymization commits', async () => {
+    type Erasure = Awaited<ReturnType<MemberErasurePort['pseudonymize']>>;
+    let finish: (result: Erasure) => void = () => { throw new Error('Erasure not initialized'); };
+    const commit = new Promise<Erasure>((resolve) => { finish = resolve; });
+    const pseudonymize = vi.fn(() => commit);
+    const errors: string[] = [];
+    const deps = depsFor({ 't-acme': [memberRow({ id: 'm1' })] }, [], { errors });
+    deps.memberErasure.pseudonymize = pseudonymize;
+    const objectUrl = vi.spyOn(deps.storage, 'objectUrl');
+    const remove = vi.spyOn(deps.storage, 'delete')
+      .mockResolvedValueOnce(err(integrationUnavailable('Storage unavailable')))
+      .mockRejectedValueOnce(new Error('Request failed'));
+    const configuration = vi.spyOn(deps.secretResolver, 'resolve');
+    const pending = removeMember({ identity: staff('t-acme', 'acme') }, { memberId: 'm1' }, deps);
+    await vi.waitFor(() => expect(pseudonymize).toHaveBeenCalledTimes(1));
+    expect(configuration).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    const keys = ['t-acme/buyer-attachments/a', 't-acme/buyer-attachments/b', 't-acme/buyer-attachments/c'];
+    finish({ alreadyDeleted: false, authUserErased: true, deletedTeamInvitations: 0, erasureRequestId: null,
+      avatarUrl: null, buyerAttachmentKeys: ['t-globex/buyer-attachments/foreign', 't-acme/buyer-attachments/./bad', 't-acme/buyer-attachments/../bad', ...keys] });
+    expect(await pending).toMatchObject({ ok: true });
+    expect(configuration).toHaveBeenCalledExactlyOnceWith('t-acme', 's3.configuration');
+    expect(objectUrl.mock.calls.map(([, key]) => key)).toEqual(keys);
+    expect(remove.mock.calls.map(([input]) => input)).toEqual(keys.map((key) => ({
+      url: 'https://storage.example.test/private-assets/' + key, accessKeyId: 'access-key', secretAccessKey: 'secret-key', region: 'eu-central-1',
+    })));
+    expect(errors).toEqual([
+      ...Array.from({ length: 3 }, () => '[buyer-attachments] rejected object key tenant=t-acme'),
+      '[buyer-attachments] object delete failed tenant=t-acme key=t-acme/buyer-attachments/a error=integration_unavailable',
+      '[buyer-attachments] object delete failed tenant=t-acme key=t-acme/buyer-attachments/b',
+    ]);
+  });
+
+  it('does not access attachment storage if the workspace configuration is missing', async () => {
+    const errors: string[] = [];
+    const deps = depsFor({ 't-acme': [memberRow({ id: 'm1' })] }, [], { errors });
+    deps.memberErasure.pseudonymize = async () => ({ alreadyDeleted: false, authUserErased: true, deletedTeamInvitations: 0,
+      erasureRequestId: null, avatarUrl: null, buyerAttachmentKeys: ['t-acme/buyer-attachments/file'] });
+    const secretResolver = { resolve: async () => err(integrationUnavailable('Storage unavailable')) };
+    const objectUrl = vi.spyOn(deps.storage, 'objectUrl');
+    const remove = vi.spyOn(deps.storage, 'delete');
+    expect(await removeMember({ identity: staff('t-acme', 'acme') }, { memberId: 'm1' }, { ...deps, secretResolver })).toMatchObject({ ok: true });
+    expect(objectUrl).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(errors).toEqual(['[buyer-attachments] storage unavailable tenant=t-acme error=integration_unavailable']);
   });
 
   it('keeps the member row so exports and sales history survive removal', async () => {

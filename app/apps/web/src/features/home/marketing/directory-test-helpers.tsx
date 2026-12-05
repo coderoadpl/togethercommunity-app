@@ -26,9 +26,9 @@ export const installDirectoryFixture = (fixture: { calls: Record<string, unknown
   server.use(http.get('/api/marketing/consent-definitions', () => HttpResponse.json({ ok: true, data: consents ? fixtureValue(fixture, 'listMarketingConsentDefinitions') : { definitions: [] } })));
 };
 
-const TestPanel = () => <PanelContextProvider value={{ tenant: { id: 'tenant-studio', slug: 'studio', name: 'Studio', staffRole: 'owner', memberId: null }, email: 'creator@example.org', emailVerified: true }}><Outlet /></PanelContextProvider>;
-export const renderDirectory = async (component: FunctionComponent, path: string, initialEntry = path) => {
-  const root = createRootRoute({ component: TestPanel });
+const TestPanel = ({ emailVerified }: { emailVerified: boolean }) => <PanelContextProvider value={{ tenant: { id: 'tenant-studio', slug: 'studio', name: 'Studio', staffRole: 'owner', memberId: null }, email: 'creator@example.org', emailVerified }}><Outlet /></PanelContextProvider>;
+export const renderDirectory = async (component: FunctionComponent, path: string, initialEntry = path, emailVerified = true) => {
+  const root = createRootRoute({ component: () => <TestPanel emailVerified={emailVerified} /> });
   const page = createRoute({ getParentRoute: () => root, path, component, validateSearch: validateContactImportSearch });
   const router = createRouter({ routeTree: root.addChildren([page]), history: createMemoryHistory({ initialEntries: [initialEntry] }) });
   await router.load();

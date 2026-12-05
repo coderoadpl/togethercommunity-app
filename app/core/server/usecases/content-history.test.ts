@@ -26,6 +26,7 @@ import {
   type ContentHistoryDeps,
   type ContentRestoreDeps,
 } from './content-history.js';
+import { courseWriteFakeWithoutLocksOrRollback } from '../testing/course-write-fake.js';
 
 const identity = (tenantId: string | null, staffRole: StaffRole | null): Identity => ({
   userId: 'u1',
@@ -241,6 +242,7 @@ const restoreHarness = (records: (StoredEntityVersion & { tenantId: string })[])
 
   const deps: ContentRestoreDeps = {
     logger: { error: () => undefined },
+    courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses: courseStore, modules: moduleStore, lessons: lessonStore }),
     entityVersions: versionsRepo([], records),
     courses: courseStore,
     modules: moduleStore,
@@ -271,7 +273,7 @@ const restoreHarness = (records: (StoredEntityVersion & { tenantId: string })[])
       addCompletedLesson: async () => {
         throw new Error('not used');
       },
-      removeCompletedLesson: async () => null,
+      removeCompletedLesson: async () => [],
       setLastViewed: async () => {
         throw new Error('not used');
       },
@@ -293,6 +295,8 @@ const restoreHarness = (records: (StoredEntityVersion & { tenantId: string })[])
       objectUrl: (configuration, key) =>
         new URL(`${configuration.endpoint}/${configuration.bucket}/${key}`),
       probe: async () => ok({ code: 'storage.available', message: 'ok' }),
+      copyObject: () => Promise.reject(new Error('copyObject is not used here')),
+      digestObject: () => Promise.reject(new Error('digestObject is not used here')),
       probeCors: async (_configuration, origins) => origins.map((origin) => ({ origin, status: 'ok' })),
       presignPut: (request) => ok(request.url),
       presignGet: (request) => ok(request.url),
@@ -506,7 +510,7 @@ describe('restoring a content version', () => {
     ]);
   });
 
-  it('drops module ids the course no longer has attached', async () => {
+  const orderRestoreHarness = (moduleOrder: string[]): RestoreHarness => {
     const harness = restoreHarness([
       record({
         tenantId: 't-acme',
@@ -517,7 +521,7 @@ describe('restoring a content version', () => {
           name: 'Old name',
           description: '',
           imageUrl: null,
-          moduleOrder: ['m1', 'gone'],
+          moduleOrder,
           publiclyVisible: false,
           legacyId: null,
           createdAt: '2026-01-01T00:00:00.000Z',
@@ -525,14 +529,52 @@ describe('restoring a content version', () => {
         schemaVersion: 4,
       }),
     ]);
+    harness.modules.push({ ...moduleRow, id: 'm2', title: 'Second', name: 'Second' });
+    harness.courses.splice(0, 1, { ...course, moduleOrder: ['m1', 'm2'] });
+    return harness;
+  };
 
-    await restoreContentVersion(
+  it('drops module ids the course no longer has attached', async () => {
+    const harness = orderRestoreHarness(['m2', 'gone', 'm1']);
+
+    const result = await restoreContentVersion(
       { identity: identity('t-acme', 'owner') },
       { versionId: 'v9' },
       harness.deps,
     );
 
-    expect(harness.courses[0]?.moduleOrder).toEqual(['m1']);
+    expect(result).toMatchObject({ ok: true, value: { entityKind: 'course', entityId: 'c1' } });
+    expect(harness.courses[0]?.moduleOrder).toEqual(['m2', 'm1']);
+  });
+
+  it('restores an old order holding an entry the editor would refuse', async () => {
+    const harness = orderRestoreHarness(['', 'm2']);
+
+    const result = await restoreContentVersion(
+      { identity: identity('t-acme', 'owner') },
+      { versionId: 'v9' },
+      harness.deps,
+    );
+
+    expect(result).toMatchObject({ ok: true, value: { entityKind: 'course', entityId: 'c1' } });
+    expect(harness.courses[0]?.moduleOrder).toEqual(['m2', 'm1']);
+  });
+
+  it('answers a valid version of a course that no longer exists with not found and no audit event or bump', async () => {
+    const harness = restoreHarness([record({ tenantId: 't-acme', id: 'v9' })]);
+    harness.courses.splice(0);
+    let bumps = 0;
+    const deps: ContentRestoreDeps = {
+      ...harness.deps,
+      products: { ...harness.deps.products, bumpContentVersion: async () => { bumps += 1; } },
+    };
+
+    const result = await restoreContentVersion({ identity: identity('t-acme', 'owner') }, { versionId: 'v9' }, deps);
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'not_found', message: 'No course "c1" in this tenant' } });
+    expect(harness.auditTrail).toEqual([]);
+    expect(harness.writtenVersions).toEqual([]);
+    expect(bumps).toBe(0);
   });
 
   it('restores a product snapshot through the product update path', async () => {
@@ -640,6 +682,18 @@ describe('restoring a content version', () => {
     expect(result.ok).toBe(true);
     expect(harness.products[0]).toMatchObject({ title: 'Older title', personalization: current });
     expect(harness.writtenVersions.at(-1)?.payload).not.toHaveProperty('personalization');
+  });
+
+  it.each([
+    ['restores the gallery of a v12 snapshot', 12, { ...productSnapshotPayload, images: [{ url: 'https://cdn.example.test/old.jpg', alt: 'Old view' }] }, [{ url: 'https://cdn.example.test/old.jpg', alt: 'Old view' }]],
+    ['clears the gallery when restoring a snapshot from before galleries', 11, productSnapshotPayload, []],
+  ] as const)('%s', async (_label, schemaVersion, payload, expected) => {
+    const harness = restoreHarness([record({ tenantId: 't-acme', id: 'v9', entityKind: 'product', entityId: 'p1', schemaVersion, payload })]);
+    harness.products[0] = { ...productRow, images: [{ url: 'https://cdn.example.test/current.jpg', alt: '' }] };
+    const result = await restoreContentVersion({ identity: identity('t-acme', 'owner') }, { versionId: 'v9' }, harness.deps);
+    expect(result.ok).toBe(true);
+    expect(harness.products[0]).toMatchObject({ title: 'Older title', images: expected });
+    expect(harness.writtenVersions.at(-1)?.payload).toMatchObject({ images: [{ url: 'https://cdn.example.test/current.jpg', alt: '' }] });
   });
 
   it('refuses a restore without the write capability', async () => {

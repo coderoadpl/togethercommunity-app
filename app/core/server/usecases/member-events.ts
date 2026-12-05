@@ -1,10 +1,11 @@
 import {
+  EMAIL_SEND_SOURCE_KINDS,
   err,
   notFound,
   ok,
   validation,
   type AppError,
-  type MemberEvent,
+  type MemberTimelineSourceEvent,
   type MemberTimelineEvent,
   type Result,
 } from '#core/domain/index.js';
@@ -27,7 +28,7 @@ interface MemberTimelineDeps {
   lessons: CourseLessonRepository;
 }
 
-const productIdFor = (event: MemberEvent): string | null => {
+const productIdFor = (event: MemberTimelineSourceEvent): string | null => {
   switch (event.type) {
     case 'purchase':
     case 'subscription-adopted':
@@ -55,7 +56,8 @@ export const listMemberTimeline = async (
   const member = await deps.members.findById(tenantId.value, input.memberId);
   if (member === null) return err(notFound('Member was not found'));
 
-  const events = await deps.memberEvents.listForMember(tenantId.value, member.id);
+  const events: MemberTimelineSourceEvent[] = await (deps.memberEvents.listForTimeline?.(tenantId.value, member.id)
+    ?? deps.memberEvents.listForMember(tenantId.value, member.id));
   const productIds = events.flatMap((event) => {
     const productId = productIdFor(event);
     return productId === null ? [] : [productId];
@@ -120,8 +122,13 @@ export const listMemberTimeline = async (
             lessonTitle: lessonTitles.get(event.payload.lessonId) ?? null,
           },
         };
+      case 'email-sent': {
+        if (member.deletedAt === null || event.payload.subjectRedacted === true) return event;
+        const subject = event.payload.mailKind === 'marketing' ? 'marketing-campaign'
+          : EMAIL_SEND_SOURCE_KINDS.find((kind) => kind === event.payload.source) ?? 'transactional';
+        return { ...event, payload: { ...event.payload, subject, subjectRedacted: true } };
+      }
       case 'sign-in':
-      case 'email-sent':
       case 'banned':
       case 'unbanned':
         return event;

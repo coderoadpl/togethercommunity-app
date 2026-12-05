@@ -42,6 +42,7 @@ const chromaticWorkflowSchema = z.object({
 const pagesWorkflowSchema = z.object({
   jobs: z.object({
     build: z.object({
+      if: z.string(),
       strategy: z.object({
         matrix: z.object({
           include: z.array(z.object({
@@ -51,7 +52,17 @@ const pagesWorkflowSchema = z.object({
         }),
       }),
     }),
+    assemble: z.object({
+      if: z.string(),
+      needs: z.string(),
+      steps: z.array(z.object({
+        uses: z.string().optional(),
+        with: z.record(z.string()).optional(),
+      })),
+    }),
     publish: z.object({
+      if: z.string(),
+      needs: z.string(),
       steps: z.array(z.object({
         uses: z.string().optional(),
         with: z.record(z.string()).optional(),
@@ -243,12 +254,23 @@ describe('Chromatic pull request link comments', () => {
     expect(chromaticScript).toContain('pnpm exec chromatic "$@"');
   });
 
+  it('builds and publishes Pages only from the trusted branch refs', () => {
+    const pages = pagesWorkflowSchema.parse(parse(readWorkflow('storybook-pages.yml')));
+    const trustedRefs = "github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging'";
+
+    expect(pages.jobs.build.if).toBe(trustedRefs);
+    expect(pages.jobs.assemble.if).toBe(trustedRefs);
+    expect(pages.jobs.assemble.needs).toBe('build');
+    expect(pages.jobs.publish.if).toBe(trustedRefs);
+    expect(pages.jobs.publish.needs).toBe('assemble');
+  });
+
   it('links to the permanently published Storybook paths from storybook-pages', () => {
     const pages = pagesWorkflowSchema.parse(parse(readWorkflow('storybook-pages.yml')));
     const pagePaths = Object.fromEntries(
       pages.jobs.build.strategy.matrix.include.map((entry) => [entry.ref, entry.path]),
     );
-    const publishPaths = pages.jobs.publish.steps
+    const publishPaths = pages.jobs.assemble.steps
       .map((step) => step.with?.path)
       .filter((path): path is string => path !== undefined);
 
@@ -262,5 +284,18 @@ describe('Chromatic pull request link comments', () => {
 
     expect(commentScript).toContain('pages_url="https://${owner}.github.io/${repo_name}/"');
     expect(commentScript).not.toContain('BASE_REF');
+  });
+
+  it('uploads the Pages artifact in the job before the one that deploys it', () => {
+    const pages = pagesWorkflowSchema.parse(parse(readWorkflow('storybook-pages.yml')));
+    const actionNames = (steps: { uses?: string | undefined }[]) => steps.map((step) => step.uses?.replace(/@.*$/, ''));
+
+    expect(actionNames(pages.jobs.assemble.steps)).toEqual([
+      'actions/download-artifact',
+      'actions/download-artifact',
+      'actions/configure-pages',
+      'actions/upload-pages-artifact',
+    ]);
+    expect(actionNames(pages.jobs.publish.steps)).toEqual(['actions/deploy-pages']);
   });
 });

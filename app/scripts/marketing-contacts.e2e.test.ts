@@ -40,7 +40,11 @@ describe('contacts CSV to campaign delivery', () => {
     await fixture.db.insert(user).values({ id: 'existing-account', email: 'member@example.test', name: 'Member', emailVerified: true, createdAt: new Date(DELIVERY_NOW), updatedAt: new Date(DELIVERY_NOW) });
     await fixture.db.insert(tenantAdmins).values({ id: 'owner-grant', tenantId: 'delivery-a', userId: 'existing-account', role: 'owner' });
     await fixture.db.insert(members).values({ id: 'existing-member', tenantId: 'delivery-a', userId: 'existing-account', email: 'member@example.test', displayName: 'Member', createdAt: DELIVERY_NOW });
-    await fixture.directory.contacts.upsertByEmail('delivery-a', { email: 'member@example.test', displayName: 'Member' });
+    const { contact } = await fixture.directory.contacts.upsertByEmail('delivery-a', { email: 'member@example.test', displayName: 'Member' });
+    const ownerRevision = directoryValue(await api.getContactTimeline(contact.id, {})).ownerRevision;
+    const detail = directoryValue(await api.getMarketingContact({ contactId: contact.id }));
+    expect(detail).toMatchObject({ ownerRevision, contact: { memberId: 'existing-member' } });
+    expect(detail.contact).not.toHaveProperty('emailHmac');
     const importCsv = async (csv: string, kind: 'contacts' | 'suppressions', key: string) => {
       const preview = directoryValue(await api.uploadMarketingContactImport({ csv, metadata: { datasetVersion: 'together-marketing-contacts/v1', kind, fileName: `${kind}.csv`, idempotencyKey: key, ...(kind === 'contacts' ? { consentDefinitionId: 'consent' } : {}) } }));
       if ('progress' in preview) throw new Error('Expected synchronous preview');
@@ -70,9 +74,10 @@ describe('contacts CSV to campaign delivery', () => {
       await new Promise<void>((resolve) => { if (server.listening) resolve(); else server.once('listening', resolve); });
       const address = server.address();
       if (address === null || typeof address === 'string') throw new Error('Missing server address');
-      const cli = async (...args: string[]): Promise<unknown> => JSON.parse(await new Promise<string>((resolve, reject) => execFile(process.execPath, ['--import', 'tsx', 'apps/cli/src/main.ts', '--json', '--api-url', `http://127.0.0.1:${address.port}`, '--tenant', 'delivery-a', 'campaign', ...args], { timeout: 20_000 }, (error, output) => error ? reject(error) : resolve(output))));
-      expect(await cli('audience', 'set', '--campaign', campaign.id, '--audience', JSON.stringify(audience))).toMatchObject({ ok: true, data: { campaign: { audienceVersion: 2 } } });
-      expect(await cli('audience', 'preview', '--campaign', campaign.id)).toMatchObject({ ok: true, data: { count: 3, candidateCount: 4 } });
+      const cli = async (...args: string[]): Promise<unknown> => JSON.parse(await new Promise<string>((resolve, reject) => execFile(process.execPath, ['--import', 'tsx', 'apps/cli/src/main.ts', '--json', '--api-url', `http://127.0.0.1:${address.port}`, '--tenant', 'delivery-a', ...args], { timeout: 20_000 }, (error, output) => error ? reject(error) : resolve(output))));
+      expect(await cli('marketing', 'contacts', 'get', '--input', JSON.stringify({ contactId: contact.id }))).toMatchObject({ ok: true, data: { ownerRevision } });
+      expect(await cli('campaign', 'audience', 'set', '--campaign', campaign.id, '--audience', JSON.stringify(audience))).toMatchObject({ ok: true, data: { campaign: { audienceVersion: 2 } } });
+      expect(await cli('campaign', 'audience', 'preview', '--campaign', campaign.id)).toMatchObject({ ok: true, data: { count: 3, candidateCount: 4 } });
     } finally { await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); }
     const scheduled = directoryValue(await api.scheduleMarketingCampaign({ campaignId: campaign.id, sendAt: DELIVERY_NOW })).campaign;
     expect(scheduled).toMatchObject({ candidateCount: 4, toSend: 3, audienceVersion: 2 });
@@ -113,6 +118,14 @@ describe('contacts CSV to campaign delivery', () => {
     expect(await fixture.db.select().from(marketingSnsInbox)).toHaveLength(1);
     expect((await fixture.db.select().from(emailEvents)).filter((event) => event.type === 'delivered')).toHaveLength(1);
     expect(directoryValue(await api.listEmailSends({ contactId: sent.contactId })).sends).toMatchObject([{ id: sent.id, contactId: sent.contactId, deliveryStatus: 'delivered' }]);
+    const guest = sends.find((send) => send.email === 'first@example.test');
+    if (guest?.contactId == null) throw new Error('Missing guest send');
+    expect(directoryValue(await api.listEmailSends({ contactId: guest.contactId, recipient: guest.email })).sends).toMatchObject([
+      { id: guest.id, subject: guest.subject },
+    ]);
+    expect(directoryValue(await api.listEmailSends({ recipient: guest.email })).sends).toMatchObject([
+      { id: guest.id, subject: guest.subject },
+    ]);
     const replay = await importCsv(csv, 'contacts', 'contacts-replay');
     expect(replay.resultCounts.membershipsAdded).toBe(0);
     fixture.setNow('2026-09-09T10:00:51.000Z');

@@ -1,5 +1,5 @@
 import { Box, Button, Chip, Paper, Stack, Typography } from '@mui/material';
-import { Link } from '@tanstack/react-router';
+import { createLink } from '@tanstack/react-router';
 
 import {
   isRedactedAuthEmailKind,
@@ -49,9 +49,12 @@ const sourceKindLabelKey: Record<EmailSendSourceKind, keyof Messages['marketing'
 export const sourceKindLabel = (sourceKind: EmailSendSourceKind, t: Messages): string =>
   t.marketing.sourceKindLabels[sourceKindLabelKey[sourceKind]];
 
-/** Redacted auth rows store the kind slug instead of a subject, so the panel localizes it. */
-export const sendSubjectLabel = (send: EmailSendProjection, t: Messages): string =>
-  isRedactedAuthEmailKind(send.sourceKind) ? sourceKindLabel(send.sourceKind, t) : send.subject;
+export const sendSubjectLabel = (send: EmailSendProjection, t: Messages): string => {
+  if (send.subjectRedacted && send.kind === 'marketing' && send.source === 'api') return t.marketing.apiCampaignLabel;
+  return send.subjectRedacted || send.subject === send.sourceKind || isRedactedAuthEmailKind(send.sourceKind)
+    ? sourceKindLabel(send.sourceKind, t)
+    : send.subject;
+};
 
 export const sendStatusLabel = (status: EmailSendStatus, t: Messages): string => ({
   queued: t.marketing.statusQueued,
@@ -123,7 +126,9 @@ export const reasonLabel = (reason: string, t: Messages): { label: string; value
     ? { label: t.marketing.suppressionReason, value: suppressionReasonLabel(reason, t) }
     : { label: t.marketing.skipReason, value: skipReasonLabel(reason, t) };
 
-export const EmailSendSummary = ({ send }: { send: EmailSendProjection }) => {
+const SendDetailButton = createLink(Button);
+
+export const EmailSendSummary = ({ send, memberId }: { send: EmailSendProjection; memberId: string }) => {
   const t = useTranslations();
   const { language } = useLanguage();
 
@@ -145,13 +150,16 @@ export const EmailSendSummary = ({ send }: { send: EmailSendProjection }) => {
         <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
           <Typography variant="body2">{deliveryStatusLabel(send.deliveryStatus, t)}</Typography>
           <Box sx={{ flex: 1 }} />
-          <Button
-            component={Link}
-            size="small"
-            to={`/panel/marketing/sends/${encodeURIComponent(send.kind)}/${encodeURIComponent(send.id)}`}
-          >
-            {t.marketing.sendDetails}
-          </Button>
+          {send.subjectRedacted ? null : (
+            <SendDetailButton
+              size="small"
+              to="/panel/marketing/sends/$kind/$sendId"
+              params={{ kind: send.kind, sendId: send.id }}
+              search={{ memberId }}
+            >
+              {t.marketing.sendDetails}
+            </SendDetailButton>
+          )}
         </Stack>
       </Stack>
     </Paper>

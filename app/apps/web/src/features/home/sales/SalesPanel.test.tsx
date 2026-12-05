@@ -17,6 +17,7 @@ import { server } from '../../../test/server.js';
 import { sampleBundleOrder } from '../../../test/sales-link-fixtures.js';
 import { PanelContextProvider } from '../panel-context.js';
 import { SalesPanel } from './SalesPanel.js';
+import { heldInvoice } from './sales-test-fixtures.js';
 import { OrderDetailPage } from './OrderDetailPage.js';
 
 const renderOrderDetail = async () => {
@@ -152,31 +153,35 @@ describe('SalesPanel', () => {
     expect(salesRow).toHaveTextContent('Workshop');
     expect(salesRow).toHaveTextContent('meta / paid');
     expect(screen.getByTestId('sales-row')).toHaveTextContent('Ada');
-    expect(screen.getByRole('link', { name: 'Ada' }))
+    expect(screen.getByRole('link', { name: en.sales.openMemberAccount({ member: 'Ada (member@example.com)' }) }))
       .toHaveAttribute('href', '/panel/members/m1');
 
-    await user.click(screen.getByLabelText(en.sales.status));
+    await user.click(screen.getByRole('button', { name: en.dataGrid.addFilter }));
+    const filters = await screen.findByRole('dialog', { name: en.dataGrid.addFilter });
+    await user.click(within(filters).getByRole('combobox', { name: en.sales.status }));
     await user.click(await screen.findByRole('option', { name: en.sales.paid }));
     await waitFor(() => expect(listQueries.some((query) => query.includes('status=paid'))).toBe(true));
 
-    await user.click(screen.getByLabelText(en.sales.coupon));
+    await user.click(within(filters).getByRole('combobox', { name: en.sales.coupon }));
     await user.click(await screen.findByRole('option', { name: 'PARTNER20' }));
     await waitFor(() =>
       expect(listQueries.some((query) => query.includes('couponId=coupon-1'))).toBe(true),
     );
 
-    await user.click(screen.getByLabelText(en.sales.source));
+    await user.click(within(filters).getByRole('combobox', { name: en.sales.source }));
     expect(await screen.findByRole('option', { name: 'newsletter' })).toBeInTheDocument();
     await user.click(screen.getByRole('option', { name: en.sales.noSource }));
     await waitFor(() => expect(listQueries.at(-1)).toContain('source=none'));
     expect(listQueries.at(-1)).not.toContain('sourceMatch=');
-    await user.click(screen.getByLabelText(en.sales.source));
+    await user.click(within(filters).getByRole('combobox', { name: en.sales.source }));
     await user.click(await screen.findByRole('option', { name: 'meta' }));
     await waitFor(() => expect(listQueries.at(-1)).toContain('source=meta'));
 
-    await user.click(screen.getByLabelText(en.sales.source));
+    await user.click(within(filters).getByRole('combobox', { name: en.sales.source }));
     await user.click(await screen.findByRole('option', { name: 'none' }));
     await waitFor(() => expect(listQueries.at(-1)).toContain('source=none&sourceMatch=exact'));
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: en.dataGrid.addFilter })).toBeNull());
 
     await user.click(screen.getByTestId('sales-export-csv'));
     await waitFor(() => expect(exportQueries).toHaveLength(1));
@@ -233,7 +238,8 @@ describe('SalesPanel', () => {
     expect(await screen.findByTestId('sales-row')).toHaveTextContent('Workshop');
     expect(screen.getByTestId('sales-export-csv')).toBeEnabled();
 
-    await user.click(screen.getByLabelText(en.sales.mode));
+    await user.click(screen.getByRole('button', { name: en.dataGrid.addFilter }));
+    await user.click(within(await screen.findByRole('dialog', { name: en.dataGrid.addFilter })).getByRole('combobox', { name: en.sales.mode }));
     await user.click(await screen.findByRole('option', { name: en.integrations.stripeTestMode }));
 
     await waitFor(() => expect(listQueries.some((query) => query.includes('mode=test'))).toBe(true));
@@ -244,6 +250,17 @@ describe('SalesPanel', () => {
 });
 
 describe('OrderDetailPage', () => {
+  it.each([
+    { fields: { invoiceRequested: true }, value: 'Yes' },
+    { fields: {}, value: 'Unknown' },
+  ])('shows the invoice choice next to the invoice status ($value)', async ({ fields, value }) => {
+    server.use(http.get('/api/orders/o1', () => HttpResponse.json({ ok: true, data: {
+      order: { ...sampleBundleOrder, id: 'o1', ...fields }, invoice: null,
+    } })));
+    await renderOrderDetail();
+    expect(await screen.findByTestId('sales-invoice-request-labelled')).toHaveTextContent(`Invoice requested: ${value}`);
+  });
+
   it.each([
     { paidAt: '2026-10-08T10:03:00.000Z', expected: '8 Oct 2026, 12:03' },
     { paidAt: null, expected: '8 Oct 2026, 12:00' },
@@ -452,23 +469,6 @@ const heldOrder = (id: string) => ({
   memberName: 'Ada', productTitle: 'Workshop', couponCode: null, mode: 'test',
 });
 
-const heldInvoice = (orderId: string) => ({
-  id: `invoice-${orderId}`, tenantId: 't1', orderId, status: 'requested', provider: 'ksef',
-  providerInvoiceId: null, invoiceNumber: null, pdfUrl: null, error: null, issuedAt: null,
-  createdAt: '2026-07-28T09:00:00.000Z',
-  ksef: {
-    environment: 'test', credentialMode: 'test', schemaSystemCode: 'FA (3)', schemaVersion: '1-0E',
-    contextNip: '5555555555', sellerName: 'Acme', sellerAddress: 'Main Street 1',
-    p2: null, invoiceType: 'VAT', issueDate: null, xmlArtifactKey: null, xmlByteSize: null,
-    xmlSha256: null, state: 'held', authConfigVersion: 1, sessionReference: null,
-    invoiceReference: null, ksefNumber: null, lastStatusCode: null, lastStatusDescription: null,
-    lastStatusDetails: [], lastStatusExtensions: {}, lastPolledAt: null, acquisitionAt: null,
-    invoicingAt: null, permanentStorageAt: null, upoArtifactKey: null, upoSha256: null,
-    upoRetrievedAt: null, originalSessionReference: null, originalKsefNumber: null,
-    lastTransportError: null, retryAt: null, attempt: 0, correlationChecks: 0, version: 0,
-  },
-});
-
 describe('controlled KSeF submission', () => {
   it.each(['live', 'test'])('hides the issue action for a %s order without billing', async (mode) => {
     server.use(http.get('/api/orders/o1', () => HttpResponse.json({ ok: true, data: {
@@ -600,7 +600,7 @@ describe('controlled KSeF submission', () => {
       http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: [] } })),
       http.get('/api/coupons/options', () => HttpResponse.json({ ok: true, data: { coupons: [] } })),
       http.get('/api/orders/reconciliation', () => HttpResponse.json({ ok: true, data: { rows: [], checkedThrough: '2026-07-28T10:00:00.000Z' } })),
-      http.get('/api/orders', () => HttpResponse.json({ ok: true, data: { orders: [{ ...heldOrder('o1'), invoice: heldInvoice('o1') }], total: 1, page: 1, pageSize: 25 } })),
+      http.get('/api/orders', () => HttpResponse.json({ ok: true, data: { orders: [{ ...heldOrder('o1'), invoice: heldInvoice('o1'), invoiceRequested: true }], total: 1, page: 1, pageSize: 25 } })),
       http.post('/api/orders/:orderId/invoice/send', async () => {
         await released;
         return HttpResponse.json({ ok: true, data: { invoice: heldInvoice('o1') } });
@@ -613,6 +613,7 @@ describe('controlled KSeF submission', () => {
       await router.load();
       renderWithProviders(<PanelContextProvider value={{ tenant: { id: 't1', slug: 'acme', name: 'Acme', staffRole: 'owner', memberId: 'm1' }, email: 'owner@example.com', emailVerified: true }}><RouterProvider router={router} /></PanelContextProvider>);
       const card = within(await screen.findByTestId('sales-cards')).getByTestId('sales-row');
+      expect(within(card).getByTestId('sales-invoice-request-labelled')).toHaveTextContent('Invoice requested: Yes');
       const send = within(card).getByRole('button', { name: en.sales.sendToKsef });
       await userEvent.click(send);
       await waitFor(() => expect(send).toBeDisabled());

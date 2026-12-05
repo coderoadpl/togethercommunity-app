@@ -211,15 +211,16 @@ const decideStaffRefund = (
     currency: state.order.currency,
   });
   if (!amount.ok) return amount;
-  const choices = resolveStaffRefundChoices(
-    staffRefundFulfilmentOptions(state.order, { coversRemainder: amount.value.amountCents === remainderCents, hasLabel: state.hasLabel }),
-    request,
-  );
+  const fulfilmentOptions = staffRefundFulfilmentOptions(state.order, {
+    coversRemainder: amount.value.amountCents === remainderCents, hasLabel: state.hasLabel,
+  });
+  const choices = resolveStaffRefundChoices(fulfilmentOptions, request);
   if (!choices.ok) return choices;
   const paymentIntentId = state.order.providerObjectIds['paymentIntent'];
   if (paymentIntentId === undefined) return err(validation('The order has no payment to refund'));
   return ok({
     kind: 'create',
+    packingChoiceOffered: fulfilmentOptions.removeFromPackingListOffered,
     refund: newOrderStaffRefund({
       id: request.refundId,
       tenantId: request.tenantId,

@@ -1,4 +1,4 @@
-import { and, asc, eq, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, gt, or, sql, type SQL } from 'drizzle-orm';
 
 import { applicationKeySchema, storedApplicationKeySchema, type ApplicationKey } from '#core/domain/index.js';
 import type { ApplicationKeyRateLimitRepository, ApplicationKeyRepository } from '#core/server/index.js';
@@ -7,9 +7,22 @@ import type { Db } from './client.js';
 import { applicationKeyRateLimitBuckets, applicationKeys } from './schema.js';
 import { insertShopManagementKeyEvent } from './shop-management-key-events.js';
 
-const parseNewKey = (key: ApplicationKey): ApplicationKey => applicationKeySchema.parse(key);
+const parseNewKey = (key: ApplicationKey): typeof applicationKeys.$inferInsert => {
+  const parsed = applicationKeySchema.parse(key);
+  return {
+    ...parsed,
+    createdAt: new Date(parsed.createdAt),
+    expiresAt: new Date(parsed.expiresAt),
+    revokedAt: parsed.revokedAt === null ? null : new Date(parsed.revokedAt),
+  };
+};
 
-const parseStoredKey = (row: unknown): ApplicationKey => storedApplicationKeySchema.parse(row);
+const parseStoredKey = (row: typeof applicationKeys.$inferSelect): ApplicationKey => storedApplicationKeySchema.parse({
+  ...row,
+  createdAt: row.createdAt.toISOString(),
+  expiresAt: row.expiresAt.toISOString(),
+  revokedAt: row.revokedAt?.toISOString() ?? null,
+});
 
 const withoutKeyHashInErrors = async <T>(message: string, query: () => PromiseLike<T>): Promise<T> => {
   try {
@@ -21,19 +34,23 @@ const withoutKeyHashInErrors = async <T>(message: string, query: () => PromiseLi
 };
 
 export const createApplicationKeyRepository = (db: Db): ApplicationKeyRepository => ({
-  listByTenant: async (tenantId) =>
-    (
-      await db
-        .select()
-        .from(applicationKeys)
-        .where(eq(applicationKeys.tenantId, tenantId))
-        .orderBy(asc(applicationKeys.createdAt), asc(applicationKeys.id))
-    ).map(parseStoredKey),
+  listByTenant: async (tenantId, { after, limit }) => {
+    const afterDate = after === undefined ? undefined : new Date(after.createdAt);
+    return (await db.select().from(applicationKeys)
+      .where(and(
+        eq(applicationKeys.tenantId, tenantId),
+        after === undefined || afterDate === undefined ? undefined : or(
+          gt(applicationKeys.createdAt, afterDate),
+          and(eq(applicationKeys.createdAt, afterDate), gt(applicationKeys.id, after.id)),
+        ),
+      ))
+      .orderBy(asc(applicationKeys.createdAt), asc(applicationKeys.id))
+      .limit(limit)).map(parseStoredKey);
+  },
   create: async (tenantId, key, event) => {
-    const parsed = parseNewKey(key);
-    if (parsed.tenantId !== tenantId) throw new Error('Application key belongs to another tenant');
+    if (key.tenantId !== tenantId) throw new Error('Application key belongs to another tenant');
     await withoutKeyHashInErrors('API key write failed', () => db.transaction(async (tx) => {
-      await tx.insert(applicationKeys).values(parsed);
+      await tx.insert(applicationKeys).values(parseNewKey(key));
       await insertShopManagementKeyEvent(tx, tenantId, event);
     }));
   },
@@ -49,7 +66,7 @@ export const createApplicationKeyRepository = (db: Db): ApplicationKeyRepository
   revoke: async (tenantId, id, revokedAt, event) => db.transaction(async (tx) => {
     const rows = await tx
       .update(applicationKeys)
-      .set({ revokedAt })
+      .set({ revokedAt: new Date(revokedAt) })
       .where(and(
         eq(applicationKeys.tenantId, tenantId),
         eq(applicationKeys.id, id),

@@ -1,9 +1,30 @@
 import { z } from 'zod';
+import { storableText } from './storable-text.js';
 
 import { appError, validation, type AppError } from './errors.js';
+import { furgonetkaCarrierCodeSchema, furgonetkaCompanyIdSchema, type FurgonetkaSlot } from './furgonetka.js';
 import type { ProductPersonalization } from './personalization.js';
 import type { ProductCompliance } from './product-compliance.js';
 import { err, ok, type Result } from './result.js';
+
+const SHIPX_PHONE_PATTERN = /^[1-9]\d{8}$/;
+
+export const normalizeShipxPhone = (raw: string): string | null => {
+  const value = raw.trim();
+  if (!/^\+?[\d\s-]+$/.test(value)) return null;
+  const digits = value.replace(/\D/g, '');
+  if (value.startsWith('+') && !(digits.startsWith('48') && digits.length === 11)) return null;
+  if (digits.startsWith('00') && !(digits.startsWith('0048') && digits.length === 13)) return null;
+  const local = digits.length === 11 && digits.startsWith('48')
+    ? digits.slice(2)
+    : digits.length === 13 && digits.startsWith('0048') ? digits.slice(4) : digits;
+  return SHIPX_PHONE_PATTERN.test(local) ? local : null;
+};
+
+export const normalizeLockerPhone = (raw: string): string | null => {
+  const national = normalizeShipxPhone(raw);
+  return national === null ? null : `+48${national}`;
+};
 
 export const SHIPPING_ALLOWED_COUNTRIES = ['PL'] as const;
 
@@ -33,11 +54,36 @@ export const requiresWorkspaceCheckout = (product: {
 
 const shippingVatRateSchema = z.union([z.literal(5), z.literal(8), z.literal(23)]);
 
-export const shippingCarrierSchema = z.enum(['inpost', 'other']);
+export const shippingCarrierSchema = z.enum(['inpost', 'other', 'furgonetka']);
+const deliveryCarrierSchema = z.enum(['inpost', 'other', 'furgonetka']);
 
 export type ShippingCarrier = z.infer<typeof shippingCarrierSchema>;
+type DeliveryCarrier = z.infer<typeof deliveryCarrierSchema>;
 
-const pickupPointKindSchema = z.enum(['none', 'inpost_locker']);
+export const rateNeedsPolishMobile = (rate: { carrier: DeliveryCarrier }): boolean => rate.carrier === 'inpost' || rate.carrier === 'furgonetka';
+
+const pickupPointKindSchema = z.enum(['none', 'inpost_locker', 'furgonetka_point']);
+export const furgonetkaPointTypeSchema = z.enum(['any', 'parcel_machine', 'service_point']);
+export type FurgonetkaPointType = z.infer<typeof furgonetkaPointTypeSchema>;
+
+const furgonetkaPublicFields = {
+  carrierCode: furgonetkaCarrierCodeSchema,
+  carrierLabel: z.string().trim().min(1).max(128),
+  pointType: furgonetkaPointTypeSchema.optional(),
+};
+const furgonetkaServiceBindingSchema = z.object({ serviceId: z.number().int().safe().positive(), companyId: furgonetkaCompanyIdSchema }).strict();
+const furgonetkaRateSchema = z.object({
+  ...furgonetkaPublicFields,
+  services: z.object({ production: furgonetkaServiceBindingSchema.optional(), sandbox: furgonetkaServiceBindingSchema.optional() }).strict(),
+}).strict();
+const furgonetkaSnapshotSchema = furgonetkaServiceBindingSchema.extend(furgonetkaPublicFields);
+export type FurgonetkaShippingSnapshot = z.infer<typeof furgonetkaSnapshotSchema>;
+
+const validFurgonetkaRate = (rate: { carrier: DeliveryCarrier; pickupPoint: z.infer<typeof pickupPointKindSchema>; furgonetka?: { pointType?: FurgonetkaPointType | undefined } | undefined }): boolean => {
+  if (rate.carrier !== 'furgonetka') return rate.furgonetka === undefined && rate.pickupPoint !== 'furgonetka_point';
+  if (rate.furgonetka === undefined || rate.pickupPoint === 'inpost_locker') return false;
+  return (rate.pickupPoint === 'furgonetka_point') === (rate.furgonetka.pointType !== undefined);
+};
 
 const deliveryEstimateDaysSchema = z
   .object({ min: z.number().int().positive(), max: z.number().int().positive() })
@@ -46,22 +92,36 @@ const deliveryEstimateDaysSchema = z
     path: ['max'],
   });
 
+const freeFromCentsSchema = z.number().int().positive().optional();
+
 const shippingRateIdSchema = z
   .string()
   .regex(/^[a-z0-9-]{1,40}$/, 'Rate id must be 1–40 lowercase letters, digits or hyphens');
 
-export const shippingRateSchema = z.object({
+export const shippingRateFieldsSchema = z.object({
   id: shippingRateIdSchema,
   label: z.string().trim().min(1).max(100),
-  amountCents: z.number().int().nonnegative(),
+  amountCents: z.number().int().safe().nonnegative(),
+  freeFromCents: freeFromCentsSchema,
   vatRatePercent: shippingVatRateSchema.default(23),
-  carrier: shippingCarrierSchema,
+  carrier: deliveryCarrierSchema,
   pickupPoint: pickupPointKindSchema,
   active: z.boolean(),
+  furgonetka: furgonetkaRateSchema.optional(),
   deliveryEstimateDays: deliveryEstimateDaysSchema.optional(),
 });
 
+export const shippingRateSchema = shippingRateFieldsSchema.refine((rate) => validFurgonetkaRate(rate) && (
+  !rate.active || rate.furgonetka === undefined || rate.furgonetka.services.production !== undefined || rate.furgonetka.services.sandbox !== undefined
+), 'A Furgonetka delivery option requires a matching delivery kind and an active option needs a service');
+
 export type ShippingRate = z.output<typeof shippingRateSchema>;
+
+export const effectiveShippingCents = (
+  rate: Pick<ShippingRate, 'amountCents' | 'freeFromCents'>,
+  productsTotalCents: number,
+  productsPayableCents = productsTotalCents,
+): number => productsPayableCents > 0 && rate.freeFromCents !== undefined && productsTotalCents >= rate.freeFromCents ? 0 : rate.amountCents;
 
 export const shippingRatesSchema = z
   .array(shippingRateSchema)
@@ -74,20 +134,25 @@ export const publicShippingRateSchema = z.object({
   id: z.string(),
   label: z.string(),
   amountCents: z.number().int().nonnegative(),
-  carrier: shippingCarrierSchema,
+  freeFromCents: freeFromCentsSchema,
+  carrier: deliveryCarrierSchema,
   pickupPoint: pickupPointKindSchema,
+  furgonetka: z.object(furgonetkaPublicFields).optional(),
   deliveryEstimateDays: z.object({ min: z.number().int().positive(), max: z.number().int().positive() }).optional(),
 });
 
 export type PublicShippingRate = z.infer<typeof publicShippingRateSchema>;
 
-export const publicShippingRates = (rates: ShippingRate[] | null | undefined): PublicShippingRate[] =>
-  (rates ?? []).filter((rate) => rate.active).map((rate) => ({
+export const publicShippingRates = (rates: ShippingRate[] | null | undefined, connected?: { slot: FurgonetkaSlot; companyId: number }): PublicShippingRate[] =>
+  (rates ?? []).filter((rate) => rate.active && (rate.carrier !== 'furgonetka' ||
+    (connected !== undefined && rate.furgonetka?.services[connected.slot]?.companyId === connected.companyId))).map((rate) => ({
     id: rate.id,
     label: rate.label,
     amountCents: rate.amountCents,
+    ...(rate.freeFromCents === undefined ? {} : { freeFromCents: rate.freeFromCents }),
     carrier: rate.carrier,
     pickupPoint: rate.pickupPoint,
+    ...(rate.furgonetka === undefined ? {} : { furgonetka: { carrierCode: rate.furgonetka.carrierCode, carrierLabel: rate.furgonetka.carrierLabel, pointType: rate.furgonetka.pointType } }),
     ...(rate.deliveryEstimateDays === undefined ? {} : { deliveryEstimateDays: rate.deliveryEstimateDays }),
   }));
 
@@ -109,13 +174,12 @@ export const inpostGeowidgetPointSchema = z.object({
   address: z.object({ line1: z.string().nullish(), line2: z.string().nullish() }).nullish(),
 });
 
-const UNPAIRED_SURROGATE = /[\uD800-\uDFFF]/u;
-
-export const storableText = (value: string): boolean => !value.includes('\u0000') && !UNPAIRED_SURROGATE.test(value);
-
 const storableOrDropped = (value: string): string | undefined => (storableText(value) ? value : undefined);
 
-const checkoutPickupPointSchema = z.object({
+export const furgonetkaPointCodeSchema = z.string().refine((value) => storableText(value) && !/[\p{Cc}\p{Cf}]/u.test(value))
+  .pipe(z.string().trim().min(1).max(100));
+
+const inpostCheckoutPickupPointSchema = z.object({
   provider: z.literal('inpost'),
   code: pickupPointCodeSchema,
   name: z.string().trim().min(1).max(200).transform(storableOrDropped).optional(),
@@ -124,12 +188,15 @@ const checkoutPickupPointSchema = z.object({
 
 export const checkoutShippingInputSchema = z.object({
   rateId: z.string().trim().min(1).max(40),
-  pickupPoint: checkoutPickupPointSchema.optional(),
+  pickupPoint: z.discriminatedUnion('provider', [inpostCheckoutPickupPointSchema, z.object({
+    provider: z.literal('furgonetka'), code: furgonetkaPointCodeSchema, pointId: furgonetkaPointCodeSchema.optional(),
+  }).strict()]).optional(),
+  phone: z.string().trim().max(40).optional(),
 });
 
 export type CheckoutShippingInput = z.input<typeof checkoutShippingInputSchema>;
 
-const storedPickupPointSchema = z.object({
+const inpostStoredPointSchema = z.object({
   provider: z.literal('inpost'),
   code: z.string().min(1),
   name: z.string().nullable(),
@@ -137,25 +204,48 @@ const storedPickupPointSchema = z.object({
   verified: z.literal(false).optional(),
 });
 
+const furgonetkaStoredPointSchema = inpostStoredPointSchema.extend({
+  provider: z.literal('furgonetka'), carrierCode: furgonetkaCarrierCodeSchema, code: furgonetkaPointCodeSchema,
+  name: z.string().max(200).refine(storableText).nullable(), address: z.string().max(300).refine(storableText).nullable(),
+});
+const storedPickupPointSchema = z.discriminatedUnion('provider', [inpostStoredPointSchema, furgonetkaStoredPointSchema]);
+
 const shippingSelectionFields = {
   rateId: z.string().min(1),
   label: z.string().min(1),
   amountCents: z.number().int().nonnegative(),
   vatRatePercent: shippingVatRateSchema,
-  carrier: shippingCarrierSchema,
+  carrier: deliveryCarrierSchema,
   pickupPoint: storedPickupPointSchema.nullable(),
+  furgonetka: furgonetkaSnapshotSchema.optional(),
 };
 
-export const checkoutShippingSnapshotSchema = z.object({
+const validFurgonetkaSnapshot = (shipping: z.output<z.ZodObject<typeof shippingSelectionFields>>): boolean => {
+  const point = shipping.pickupPoint;
+  if (shipping.carrier !== 'furgonetka') return shipping.furgonetka === undefined && point?.provider !== 'furgonetka';
+  const service = shipping.furgonetka;
+  if (service === undefined) return false;
+  return service.pointType === undefined ? point === null : point?.provider === 'furgonetka' && point.carrierCode === service.carrierCode
+    && (point.verified !== false || (point.name === null && point.address === null));
+};
+
+export const checkoutShippingSnapshotFieldsSchema = z.object({
   ...shippingSelectionFields,
   allowedCountries: z.array(z.string().length(2)).min(1),
+  phone: z.string().refine((phone) => normalizeLockerPhone(phone) === phone, 'Phone must be a canonical Polish number').optional(),
 });
+
+export const checkoutShippingSnapshotSchema = checkoutShippingSnapshotFieldsSchema.refine((shipping) => validFurgonetkaSnapshot(shipping)
+  && (shipping.carrier !== 'furgonetka' || shipping.phone !== undefined), 'Invalid shipping service snapshot');
 
 export type CheckoutShippingSnapshot = z.infer<typeof checkoutShippingSnapshotSchema>;
 
-export type CheckoutShippingSelection = CheckoutShippingSnapshot & { deliveryEstimateDays?: { min: number; max: number } };
+export type CheckoutShippingSelection = CheckoutShippingSnapshot & {
+  baseAmountCents?: number;
+  deliveryEstimateDays?: { min: number; max: number };
+};
 
-const SHIPPING_FIELD_MAX_LENGTH = { name: 200, line1: 300, line2: 300, postalCode: 30, city: 120, phone: 40 } as const;
+export const SHIPPING_FIELD_MAX_LENGTH = { name: 200, line1: 300, line2: 300, postalCode: 30, city: 120, phone: 40 } as const;
 
 const shippingAddressSchema = z.object({
   name: z.string().max(SHIPPING_FIELD_MAX_LENGTH.name),
@@ -166,11 +256,21 @@ const shippingAddressSchema = z.object({
   country: z.string().length(2),
 });
 
-export const orderShippingSchema = z.object({
+export const orderShippingFieldsSchema = z.object({
   ...shippingSelectionFields,
   address: shippingAddressSchema,
   phone: z.string().max(SHIPPING_FIELD_MAX_LENGTH.phone).nullable(),
+  corrections: z.array(z.object({
+    field: z.enum(['phone', 'recipient_name', 'address', 'pickup_point']),
+    from: z.string().nullable(),
+    to: z.string(),
+    at: z.string().datetime(),
+    byUserId: z.string().min(1),
+    byEmail: z.string().nullable(),
+  })).max(50).optional(),
 });
+
+export const orderShippingSchema = orderShippingFieldsSchema.refine(validFurgonetkaSnapshot, 'Invalid order shipping service');
 
 export type OrderShipping = z.infer<typeof orderShippingSchema>;
 
@@ -201,6 +301,8 @@ export const resolveCheckoutShipping = (
   products: Array<{ deliveryMethod?: DeliveryMethod | undefined }>,
   rates: ShippingRate[] | null | undefined,
   input: z.output<typeof checkoutShippingInputSchema> | undefined,
+  productsTotalCents: number,
+  slot?: FurgonetkaSlot,
 ): Result<CheckoutShippingSelection | null, AppError> => {
   const required = products.some(needsShipping);
   if (!required) {
@@ -213,19 +315,41 @@ export const resolveCheckoutShipping = (
     return err(validation('The selected delivery option does not use a pickup point'));
   }
   if (rate.pickupPoint !== 'none' && input.pickupPoint === undefined) {
-    return err(validation('Choose a parcel locker for the selected delivery option'));
+    return err(validation(rate.pickupPoint === 'inpost_locker'
+      ? 'Choose a parcel locker for the selected delivery option'
+      : 'Choose a pickup point for the selected delivery option'));
   }
+  const point = input.pickupPoint;
+  if (point !== undefined && point.provider !== (rate.carrier === 'furgonetka' ? 'furgonetka' : 'inpost')) {
+    return err(validation('The pickup point does not match the selected delivery option'));
+  }
+  const config = rate.furgonetka;
+  const binding = slot === undefined ? undefined : config?.services[slot];
+  const furgonetka = config === undefined || binding === undefined ? undefined : {
+    ...binding, carrierCode: config.carrierCode, carrierLabel: config.carrierLabel,
+    ...(config.pointType === undefined ? {} : { pointType: config.pointType }),
+  };
+  if (rate.carrier === 'furgonetka' && furgonetka === undefined) return err(validation('The selected delivery option is not available in this mode'));
+  const needsPhone = rateNeedsPolishMobile(rate);
+  const phone = needsPhone ? normalizeLockerPhone(input.phone ?? '') : null;
+  if (needsPhone && phone === null) {
+    return err(appError('locker_phone_invalid', rate.carrier === 'inpost' ? 'InPost deliveries need a Polish mobile number (9 digits, optional +48)'
+      : 'Furgonetka deliveries need a Polish phone number (9 digits, optional +48)'));
+  }
+  const amountCents = effectiveShippingCents(rate, productsTotalCents);
   return ok({
+    ...(phone === null ? {} : { phone }),
     rateId: rate.id,
     label: rate.label,
-    amountCents: rate.amountCents,
+    amountCents,
+    ...(amountCents === rate.amountCents ? {} : { baseAmountCents: rate.amountCents }),
     vatRatePercent: rate.vatRatePercent,
     carrier: rate.carrier,
-    pickupPoint: input.pickupPoint === undefined ? null : {
-      provider: input.pickupPoint.provider,
-      code: input.pickupPoint.code,
-      name: input.pickupPoint.name ?? null,
-      address: input.pickupPoint.address ?? null,
+    ...(furgonetka === undefined ? {} : { furgonetka }),
+    pickupPoint: point === undefined ? null : point.provider === 'inpost' ? {
+      provider: 'inpost', code: point.code, name: point.name ?? null, address: point.address ?? null,
+    } : furgonetka === undefined ? null : {
+      provider: 'furgonetka', carrierCode: furgonetka.carrierCode, code: point.code, name: null, address: null, verified: false,
     },
     allowedCountries: [...SHIPPING_ALLOWED_COUNTRIES],
     ...(rate.deliveryEstimateDays === undefined ? {} : { deliveryEstimateDays: rate.deliveryEstimateDays }),
@@ -323,7 +447,7 @@ export const applyPickupPointLookup = (
   lookup: PickupPointLookup,
 ): Result<CheckoutShippingSelection, AppError> => {
   const requested = selection.pickupPoint;
-  if (requested === null) return ok(selection);
+  if (requested?.provider !== 'inpost') return ok(selection);
   const known = withKnownPointStatus(lookup);
   switch (known.kind) {
     case 'not_found':
@@ -378,6 +502,7 @@ export const orderShippingFrom = (
     vatRatePercent: snapshot.vatRatePercent,
     carrier: snapshot.carrier,
     pickupPoint: snapshot.pickupPoint,
+    ...(snapshot.furgonetka === undefined ? {} : { furgonetka: snapshot.furgonetka }),
     address: {
       name: truncate(collected.name ?? '', SHIPPING_FIELD_MAX_LENGTH.name),
       line1: truncate(collected.address.line1 ?? '', SHIPPING_FIELD_MAX_LENGTH.line1),
@@ -386,6 +511,6 @@ export const orderShippingFrom = (
       city: truncate(collected.address.city ?? '', SHIPPING_FIELD_MAX_LENGTH.city),
       country,
     },
-    phone: collected.phone === null ? null : truncate(collected.phone, SHIPPING_FIELD_MAX_LENGTH.phone),
+    phone: snapshot.phone ?? (collected.phone === null ? null : truncate(collected.phone, SHIPPING_FIELD_MAX_LENGTH.phone)),
   });
 };

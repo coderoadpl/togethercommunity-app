@@ -1,11 +1,12 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
+import { expectedCourseReviewPl } from '../../../i18n/course-review-copy.expected.pl.js';
 import { en } from '../../../i18n/en.js';
 import { LanguageProvider } from '../../../i18n/index.js';
 import { pl } from '../../../i18n/pl.js';
 import { languagePreference } from '../../../theme-mode.js';
-import { enumValueLabel, fieldLabel, Isolated } from './proposal-text.js';
+import { enumValueLabel, fieldLabel, fileTypeLabel, Isolated, itemOperationTitle, operationTitle, proposalTitle, Sentence } from './proposal-text.js';
 
 describe('proposal text', () => {
   it('labels every enumerated value it knows and falls back to the raw value', () => {
@@ -33,6 +34,15 @@ describe('proposal text', () => {
     expect(fieldLabel(pl.changeProposals, 'giftWrap')).toBe('giftWrap');
   });
 
+  it('names the name of a course apart from the shop name, and the course fields of a new course', () => {
+    for (const t of [en.changeProposals, pl.changeProposals]) {
+      expect(fieldLabel(t, 'name', 'course')).toBe(t.fields.courseName);
+      expect(fieldLabel(t, 'name', 'settings')).toBe(t.fields.name);
+      expect(t.fields.courseName).not.toBe(t.fields.name);
+      for (const field of ['publiclyVisible', 'archived', 'moduleOrder', 'description']) expect(fieldLabel(t, field, 'course')).not.toBe(field);
+    }
+  });
+
   it('words counts with the Polish plural forms and a one-item group as a single change', () => {
     expect(en.changeProposals.approveGroup({ count: 1 })).toBe('Approve the change');
     expect(pl.changeProposals.approveGroup({ count: 1 })).not.toMatch(/\d/u);
@@ -58,6 +68,58 @@ describe('proposal text', () => {
     const { container } = render(<p><Isolated sentence={(key) => en.changeProposals.proposedBy({ key })} value={'Agent” \u202Eone'} /></p>);
     expect(container.querySelector('bdi')).toHaveTextContent('Agent” \u202Eone');
     expect(container).toHaveTextContent('Proposed by the key “Agent” \u202Eone”');
+  });
+
+  it('puts every part in its own slot of the sentence, whatever order the language writes them in', () => {
+    const { container } = render(
+      <p><Sentence text={(file, product) => `${product} gets ${file}; ${file} again`} parts={[<bdi key="file">{'a\u202Eb.pdf'}</bdi>, <strong key="product">Mug</strong>]} /></p>,
+    );
+    expect(container).toHaveTextContent('Mug gets a\u202Eb.pdf; a\u202Eb.pdf again');
+    expect(container.querySelectorAll('bdi')).toHaveLength(2);
+    expect(container.querySelector('strong')).toHaveTextContent('Mug');
+    expect(container.textContent).not.toMatch(/[\u{E000}-\u{E001}]/u);
+  });
+
+  it('labels the file types a key may stage and falls back to the raw type', () => {
+    expect(fileTypeLabel('application/pdf')).toBe('PDF');
+    expect(fileTypeLabel('application/epub+zip')).toBe('EPUB');
+    expect(fileTypeLabel('audio/mp4')).toBe('M4A');
+    expect(fileTypeLabel('video/mp4')).toBe('MP4');
+    expect(fileTypeLabel('text/plain')).toBe('text/plain');
+  });
+
+  it('titles every operation the server can store, and only an unregistered one as unknown', () => {
+    for (const translations of [en.changeProposals, pl.changeProposals]) {
+      for (const operation of ['product.set-access', 'download.add', 'download.replace', 'download.remove'] as const) {
+        expect(operationTitle(translations, operation)).toBe(translations.operation[operation]);
+        expect(operationTitle(translations, operation)).not.toBe(translations.unknownOperation);
+      }
+      expect(operationTitle(translations, 'download.rename')).toBe(translations.unknownOperation);
+    }
+  });
+
+  it('titles a name-only course update as a new course name and only an update that changes who can see the course as a course change', () => {
+    const course = { kind: 'course' };
+    const rename = { operation: 'course.update', input: { id: 'course-1', name: 'B' }, target: course };
+    const reach = { operation: 'course.update', input: { id: 'course-1', salesUrl: null }, target: course };
+    const reachWithName = { operation: 'course.update', input: { id: 'course-1', name: 'B', publiclyVisible: true }, target: course };
+    expect(proposalTitle(en.changeProposals, rename)).toBe('New course name');
+    expect(proposalTitle(pl.changeProposals, rename)).toBe(expectedCourseReviewPl.renameTitle);
+    expect(proposalTitle(en.changeProposals, reach)).toBe('Course change');
+    expect(proposalTitle(pl.changeProposals, reach)).toBe(expectedCourseReviewPl.reachUpdateTitle);
+    expect(proposalTitle(en.changeProposals, reachWithName)).toBe('Course change');
+    expect(itemOperationTitle(pl.changeProposals, reachWithName)).toBe(expectedCourseReviewPl.reachUpdateTitle);
+    expect(proposalTitle(en.changeProposals, { operation: 'course.archive', input: { courseId: 'course-1' }, target: course })).toBe('Archive course');
+  });
+
+  it('titles a course update that sets or clears the description as a description change', () => {
+    const course = { kind: 'course' };
+    for (const description of ['About', '']) {
+      const item = { operation: 'course.update', input: { id: 'course-1', description }, target: course };
+      expect(proposalTitle(en.changeProposals, item)).toBe('Course description change');
+      expect(proposalTitle(pl.changeProposals, item)).toBe(pl.changeProposals.courseDescriptionUpdateTitle);
+    }
+    expect(pl.changeProposals.courseDescriptionUpdateTitle).not.toBe(pl.changeProposals.courseReachUpdateTitle);
   });
 
   it('sets the document language to the active language', () => {

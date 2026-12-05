@@ -2,13 +2,11 @@ name: promotion-guard
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
 
 permissions:
   contents: read
-  pull-requests: write
-  actions: read
 
 concurrency:
   group: promotion-guard-${{ github.event.pull_request.number }}
@@ -17,8 +15,12 @@ concurrency:
 jobs:
   promotion-guard:
     name: promotion-guard
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 50
     defaults:
       run:
         working-directory: app

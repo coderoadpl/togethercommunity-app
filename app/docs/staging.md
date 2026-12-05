@@ -40,13 +40,39 @@ would run every migration again from `0000`. Recreate staging as an empty
 database on the protected staging branch. See
 [migration journal](deployment-environments.md#migration-journal).
 
+If a push to `staging` gets no build from the hosting provider, the commit
+shows no build status and the `staging-smoke` run fails its `deployment-alias`
+check because the alias still serves the previous commit. Nothing in the
+repository can start a staging deployment and agents hold no hosting access, so
+the owner redeploys the `staging` branch in the hosting provider's dashboard.
+After the redeploy, re-run the newest `staging-smoke` push run for that commit
+with `gh run rerun <run-id>` so it checks again that the alias serves that
+commit. To probe by hand, use
+`gh workflow run staging-smoke.yml --ref staging -f expected_sha=<commit>`.
+A scheduled or manual run waits behind a smoke run in progress without
+cancelling it. If a push run is still pending while its predecessor stops,
+queuing a scheduled or manual run cancels the pending push run. The promotion
+guard rejects the cancelled run, so re-run the push run. See
+[Promotion Guard](promotion.md#promotion-guard). A push to `staging` or a re-run
+of a push run cancels the smoke in progress. Re-run a cancelled push run with
+`gh run rerun <run-id>`; a manual run cannot replace it as promotion evidence.
+A push run is re-run only when it was cancelled or after the identified cause of
+its failure has been fixed, as with the redeploy above. An unexplained failure
+is a P1 defect to fix, not to re-run. If several push runs tie at the newest
+creation time, the same rule applies to each one that is not green, one at a
+time, before re-running the guard. Once the newest push runs are green, re-run
+the failed `promotion-guard` with `gh run rerun <guard-run-id>`, or mark a draft
+promotion ready instead. A smoke re-run does not start the guard. A later push
+to `staging` also deploys and makes the stale commit moot.
+
 ## Promotion to Production
 
 Production promotions are pull requests from `staging` itself to `main` while
 `STAGING_FREEZE=true`. The `promotion-guard` workflow rejects retired
-`promote-*` branches, stale staging heads, unfrozen staging, and missing
-successful `ci.yml` or `staging-smoke.yml` runs for the exact staging SHA. See
-[Promotion](promotion.md) for the owner runbook.
+`promote-*` branches, stale staging heads, and unfrozen staging. The newest
+push run of each of `ci.yml` and `staging-smoke.yml` must have succeeded for the
+exact staging commit; if creation times tie, all the newest runs must succeed.
+See [Promotion](promotion.md) for the owner runbook.
 
 ## Deployed Seed Behavior
 

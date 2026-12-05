@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { createApplicationKeyRepository } from '#adapters/db/application-keys.js';
+import { captureMemberSignInBinding, recordMemberSignIn } from '#adapters/db/member-events.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import { memberEvents, members, productGrants, products, shopManagementKeyEvents, shopManagementKeys, tenantAdmins, tenants, user } from '#adapters/db/schema.js';
+import { members, productGrants, products, shopManagementKeyEvents, shopManagementKeys, tenantAdmins, tenants, user } from '#adapters/db/schema.js';
 import { API_PATHS, entitlementContracts, SHOP_CATALOG_ROUTES } from '#core/contract/index.js';
 import type { ApplicationKeyScope } from '#core/domain/index.js';
 import { applicationKeyHash } from '#core/server/index.js';
@@ -78,9 +79,14 @@ beforeAll(async () => {
     { id: 'g-ada', tenantId: 'acme', memberId: 'm-ada', productId: 'prod-pro', source: 'stripe', mode: 'live', startsAt: CREATED_AT, createdAt: CREATED_AT },
     { id: 'g-eve', tenantId: 'acme', memberId: 'm-eve', productId: 'prod-pro', source: 'stripe', mode: 'live', startsAt: CREATED_AT, createdAt: CREATED_AT },
   ]);
-  await database.db.insert(memberEvents).values(['m-ada', 'm-eve', 'm-ada-studio'].map((memberId) => ({
-    id: `sign-in:${memberId}`, tenantId: memberId === 'm-ada-studio' ? 'studio' : 'acme', memberId, type: 'sign-in', payload: {}, occurredAt: CREATED_AT,
-  })));
+  for (const [tenantId, userId, emailVerified] of [['acme', 'user-ada', true], ['acme', 'user-eve', false], ['studio', 'user-ada', true]] as const) {
+    const sessionId = `${tenantId}-${userId}`;
+    const binding = await captureMemberSignInBinding(database.db, tenantId, userId);
+    await recordMemberSignIn(database.db, tenantId, {
+      userId, emailVerified, sessionId, occurredAt: CREATED_AT,
+      ...(binding === null ? {} : { proof: { sessionId, binding } }),
+    });
+  }
   await insertKey('ek-check', 'check-secret');
   await insertKey('ek-members', 'members-secret', { scopes: ['entitlements:check', 'entitlements:members:read'] });
   await insertKey('ek-studio', 'studio-secret', { tenantId: 'studio' });
@@ -207,6 +213,27 @@ describe('POST /api/m2m/entitlements/check', () => {
     expect(requests.length).toBeGreaterThan(0);
     expect(requests.every((row) => row.method === 'POST' && row.route === API_PATHS.m2mEntitlementCheck && row.resourceId === null)).toBe(true);
     expect(JSON.stringify(rows)).not.toContain('ada@example.test');
+  });
+
+  it('preserves the history retry response and never starts entitlement reads when quota compensation also fails', async () => {
+    const record = vi.fn(async () => { throw new Error('fixture history dependency failure'); });
+    const release = vi.fn(async () => { throw new Error('fixture compensation dependency failure'); });
+    const readStarted = vi.fn();
+    const target = buildApp({
+      ...deps,
+      shopManagementKeyEvents: { ...deps.shopManagementKeyEvents, record },
+      applicationKeyRateLimits: { ...deps.applicationKeyRateLimits, release },
+      entitlementSubjects: { readInSnapshot: (read) => { readStarted(); return deps.entitlementSubjects.readInSnapshot(read); } },
+    });
+    const response = await check('check-secret', { subjects: [{ email: 'ada@example.test' }] }, { target });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('5');
+    const body = await response.text();
+    expect(body).toContain('unavailable');
+    expect(body).not.toMatch(/fixture|ada@example\.test|check-secret/u);
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalled();
+    expect(readStarted).not.toHaveBeenCalled();
   });
 
   it('answers 404 before any key lookup while the deployment switch is off', async () => {

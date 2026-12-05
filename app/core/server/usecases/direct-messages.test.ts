@@ -442,6 +442,7 @@ interface Fixture {
   notifications: FakeNotifications;
   delivered: Array<{ recipientUserId: string; email: string | null; url: string; language: Language }>;
   published: RealtimeEvent[];
+  logged: string[];
 }
 
 const fixture = (
@@ -451,6 +452,7 @@ const fixture = (
     posts?: Post[];
     directMessagesEnabled?: boolean;
     tenantDefaultLanguage?: Language;
+    failingChannels?: NotificationChannelPort[];
   } = {},
 ): Fixture => {
   const conversations = new FakeDmConversations();
@@ -460,6 +462,7 @@ const fixture = (
   const notifications = new FakeNotifications();
   const delivered: Fixture['delivered'] = [];
   const published: RealtimeEvent[] = [];
+  const logged: string[] = [];
   const members = input.members ?? [
     member({ id: 'm1', userId: 'u1' }),
     member({ id: 'm2', userId: 'u2' }),
@@ -603,7 +606,7 @@ const fixture = (
         new Map(userIds.map((userId) => [userId, `Osoba ${userId}`])),
     },
     notifications,
-    notificationChannels: [channel],
+    notificationChannels: [...(input.failingChannels ?? []), channel],
     realtimeBus: {
       publish: (event) => {
         published.push(event);
@@ -624,8 +627,9 @@ const fixture = (
           .filter((row) => row.tenantId === tenantId && userIds.includes(row.userId))
           .map((row) => ({ userId: row.userId, email: row.email, image: null })),
     },
+    logger: { error: (message) => logged.push(message) },
   };
-  return { deps, blocks, conversations, messages, states, notifications, delivered, published };
+  return { deps, blocks, conversations, messages, states, notifications, delivered, published, logged };
 };
 
 const startWith = async (
@@ -821,6 +825,26 @@ describe('sendDmMessage', () => {
         language: 'en',
       },
     ]);
+  });
+
+  it('answers a stored message as sent when a notification channel fails, keeps delivering on the other channels and logs the failure', async () => {
+    const fx = fixture({
+      failingChannels: [{
+        deliver: async () => ({
+          ok: false,
+          error: { code: 'internal', message: 'Channel unavailable: Failed query: select 1\nparams: u2@example.com' },
+        }),
+      }],
+    });
+    const conversation = await startWith(fx);
+
+    const result = await sendDmMessage(ctx(), { conversationId: conversation.id, body: 'Hello' }, fx.deps);
+
+    expect(result).toMatchObject({ ok: true, value: { body: 'Hello', isOwn: true } });
+    expect(fx.messages.rows.map((row) => row.body)).toEqual(['Hello']);
+    expect(fx.conversations.rows[0]?.lastMessageSnippet).toBe('Hello');
+    expect(fx.delivered.map((row) => row.recipientUserId)).toEqual(['u2']);
+    expect(fx.logged).toEqual(['[dm-notification] tenant=t1 error=internal:Channel unavailable: Failed query: select 1']);
   });
 
   it('delivers in the recipient language, falling back to the tenant default', async () => {

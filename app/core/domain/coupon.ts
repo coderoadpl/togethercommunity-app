@@ -133,6 +133,27 @@ export const couponEventSchema = z.object({
 });
 export type CouponEvent = z.infer<typeof couponEventSchema>;
 
+export type CouponCreateFields = z.output<typeof couponCreateInputSchema>;
+
+export const buildCouponCreation = (
+  tenantId: string,
+  fields: CouponCreateFields,
+  ids: { couponId: string; eventId: string },
+  occurredAt: string,
+): { coupon: Coupon; event: CouponEvent } => ({
+  coupon: couponSchema.parse({
+    id: ids.couponId,
+    tenantId,
+    ...fields,
+    code: normalizeCouponCode(fields.code),
+    status: 'active',
+    stripeCouponId: null,
+    stripePromotionCodeId: null,
+    createdAt: occurredAt,
+  }),
+  event: couponEventSchema.parse({ id: ids.eventId, tenantId, couponId: ids.couponId, type: 'created', occurredAt }),
+});
+
 export type CouponRedemption = {
   id: string;
   tenantId: string;
@@ -286,3 +307,8 @@ export const validateCoupon = (
   }
   return { valid: true };
 };
+
+export interface CouponScopeProduct {
+  id: string;
+  title: string | null;
+}

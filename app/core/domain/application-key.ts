@@ -10,6 +10,20 @@ export const APPLICATION_KEY_MAX_LIFETIME_MS = 90 * 24 * 60 * 60 * 1000;
 
 export const APPLICATION_KEY_MAX_PRODUCTS = 50;
 
+export const applicationKeyPageSizeSchema = z.number().int().min(1).max(100);
+
+export const applicationKeyPagePositionSchema = z.object({
+  createdAt: z.string().datetime({ precision: 3 }),
+  id: z.string().min(1).max(200).refine((id) => !id.includes('\u0000')),
+}).strict();
+
+export type ApplicationKeyPagePosition = z.infer<typeof applicationKeyPagePositionSchema>;
+
+export interface ApplicationKeyPageQuery {
+  limit: number;
+  after?: ApplicationKeyPagePosition;
+}
+
 const productIdSchema = z.string().trim().min(1).max(200);
 
 const scopesSchema = z.array(applicationKeyScopeSchema).min(1)

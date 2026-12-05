@@ -21,7 +21,7 @@ import {
 
 import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
-import type { Clock, EntitlementSubjectReader } from '../ports.js';
+import type { Clock, EntitlementSubjectReader, EntitlementSubjectReads } from '../ports.js';
 import { activeMemberGrants } from './entitlements.js';
 
 export interface EntitlementCheckDeps {
@@ -46,36 +46,34 @@ interface SubjectLookup {
 const isErased = (member: Member): boolean => member.userId === memberTombstone(member.id).userId;
 
 const usableMember = (member: Member | null): Member | null =>
-  member !== null && member.deletedAt === null && !isErased(member) ? member : null;
+  member !== null && member.deletedAt === null && member.bannedAt === null && !isErased(member) ? member : null;
 
-type SubjectAccount = Awaited<ReturnType<EntitlementSubjectReader['findAccountByEmail']>>;
+type SubjectAccount = Awaited<ReturnType<EntitlementSubjectReads['findAccountByEmail']>>;
 
 const verifiedAccount = (account: SubjectAccount): SubjectAccount => (account !== null && account.emailVerified ? account : null);
 
 const belongsToAccount = (member: Member | null, account: SubjectAccount): Member | null =>
   member !== null && account !== null && member.userId === account.userId ? member : null;
 
-const findCandidateById = async (tenantId: string, memberId: string, deps: EntitlementCheckDeps): Promise<Member | null> => {
-  const reader = deps.entitlementSubjects;
+const findCandidateById = async (tenantId: string, memberId: string, reader: EntitlementSubjectReads): Promise<Member | null> => {
   const member = usableMember(await reader.findMemberById(tenantId, memberId));
   const account = verifiedAccount(await reader.findAccountById(member?.userId ?? NO_USER_ID));
   return belongsToAccount(member, account);
 };
 
-const findCandidateByEmail = async (tenantId: string, email: string, deps: EntitlementCheckDeps): Promise<Member | null> => {
-  const reader = deps.entitlementSubjects;
+const findCandidateByEmail = async (tenantId: string, email: string, reader: EntitlementSubjectReads): Promise<Member | null> => {
   const account = verifiedAccount(await reader.findAccountByEmail(email));
   const member = usableMember(await reader.findMemberByUser(tenantId, account?.userId ?? NO_USER_ID));
   return belongsToAccount(member, account);
 };
 
-const findCandidate = (tenantId: string, subject: EntitlementSubject, deps: EntitlementCheckDeps): Promise<Member | null> =>
-  'memberId' in subject ? findCandidateById(tenantId, subject.memberId, deps) : findCandidateByEmail(tenantId, subject.email, deps);
+const findCandidate = (tenantId: string, subject: EntitlementSubject, reader: EntitlementSubjectReads): Promise<Member | null> =>
+  'memberId' in subject ? findCandidateById(tenantId, subject.memberId, reader) : findCandidateByEmail(tenantId, subject.email, reader);
 
 // An import sets the account's verified flag without the person, so a match also needs a sign-in recorded for the member in this workspace.
-const findSubjectMember = async (tenantId: string, subject: EntitlementSubject, deps: EntitlementCheckDeps): Promise<Member | null> => {
-  const candidate = await findCandidate(tenantId, subject, deps);
-  const signedIn = await deps.entitlementSubjects.hasSignedIn(tenantId, candidate?.id ?? NO_MEMBER_ID);
+const findSubjectMember = async (tenantId: string, subject: EntitlementSubject, reader: EntitlementSubjectReads): Promise<Member | null> => {
+  const candidate = await findCandidate(tenantId, subject, reader);
+  const signedIn = await reader.hasSignedIn(tenantId, candidate?.id ?? NO_MEMBER_ID, candidate?.userId ?? NO_USER_ID);
   return signedIn ? candidate : null;
 };
 
@@ -83,12 +81,12 @@ const lookupSubject = async (
   tenantId: string,
   subject: EntitlementSubject,
   now: string,
-  deps: EntitlementCheckDeps,
+  reader: EntitlementSubjectReads,
 ): Promise<SubjectLookup> => {
-  const member = await findSubjectMember(tenantId, subject, deps);
+  const member = await findSubjectMember(tenantId, subject, reader);
   const scope = { tenantId, memberId: member?.id ?? NO_MEMBER_ID };
-  const grants = await activeMemberGrants(scope, now, { grants: { listActiveForMember: deps.entitlementSubjects.listActiveGrants } });
-  const subscriptions = await deps.entitlementSubjects.listSubscriptions(tenantId, scope.memberId);
+  const grants = await activeMemberGrants(scope, now, { grants: { listActiveForMember: reader.listActiveGrants } });
+  const subscriptions = await reader.listSubscriptions(tenantId, scope.memberId);
   return member === null
     ? { member: null, grants: [], subscriptions: [] }
     : { member, grants, subscriptions: subscriptions.filter((subscription) => subscription.mode === 'live') };
@@ -174,17 +172,19 @@ export const checkEntitlements = async (
     return err(forbidden('A member id lookup needs a key with entitlements:members:read'));
   }
   const checkedAt = deps.clock.nowIso();
-  const results: EntitlementCheckResult[] = [];
-  for (const subject of parsed.data.subjects) {
-    const lookup = await lookupSubject(tenant.value, subject, checkedAt, deps);
-    const entries = answeredProductIds(products.value, lookup).map((productId) => productEntitlement(productId, lookup, readsMembers, checkedAt));
-    const revealsMatch = readsMembers || entries.some((entry) => entry.access);
-    results.push({
-      subject,
-      identity: revealsMatch ? identityOf(lookup) : null,
-      products: entries,
-      member: readsMembers && lookup.member !== null ? { id: lookup.member.id } : null,
-    });
-  }
-  return ok({ version: ENTITLEMENT_CHECK_VERSION, results });
+  return deps.entitlementSubjects.readInSnapshot(async (reader) => {
+    const results: EntitlementCheckResult[] = [];
+    for (const subject of parsed.data.subjects) {
+      const lookup = await lookupSubject(tenant.value, subject, checkedAt, reader);
+      const entries = answeredProductIds(products.value, lookup).map((productId) => productEntitlement(productId, lookup, readsMembers, checkedAt));
+      const revealsMatch = readsMembers || entries.some((entry) => entry.access);
+      results.push({
+        subject,
+        identity: revealsMatch ? identityOf(lookup) : null,
+        products: entries,
+        member: readsMembers && lookup.member !== null ? { id: lookup.member.id } : null,
+      });
+    }
+    return ok({ version: ENTITLEMENT_CHECK_VERSION, results });
+  });
 };

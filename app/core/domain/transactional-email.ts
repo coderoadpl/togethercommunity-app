@@ -75,7 +75,7 @@ export const orderShippedEmailDetailsSchema = z.object({
   orderNumber: z.string().min(1),
   items: z.array(z.string().min(1)).min(1),
   delivery: purchaseDeliverySchema,
-  carrier: z.enum(['inpost', 'other']),
+  carrier: z.enum(['inpost', 'other', 'furgonetka']),
   trackingNumber: z.string().min(1),
   trackingUrl: z.string().url().nullable(),
 });
@@ -704,6 +704,39 @@ export const stockLowEmail = (
   }));
 };
 
+export const paymentEventRejectedEmail = (
+  language: string,
+  input: {
+    tenantName: string;
+    eventId: string;
+    checkoutSessionId: string | null;
+    reasonCode: string;
+    reasonMessage: string;
+    firstSeenAt: string;
+    studioUrl: string;
+  },
+): EmailMessage => {
+  const resolvedLanguage = languageOrDefault(language);
+  const messages = transactionalMessages[resolvedLanguage];
+  const checkoutSession = input.checkoutSessionId ?? messages.paymentEventRejectedEmail.noCheckoutSession;
+  const reason = `${input.reasonCode}: ${input.reasonMessage}`;
+  const firstSeenText = localizedDate(resolvedLanguage, input.firstSeenAt);
+  return emailMessageSchema.parse(messages.paymentEventRejectedEmail.render({
+    tenantName: input.tenantName,
+    reference: input.checkoutSessionId ?? input.eventId,
+    eventId: input.eventId,
+    eventIdHtml: escapeHtml(input.eventId),
+    checkoutSession,
+    checkoutSessionHtml: escapeHtml(checkoutSession),
+    reason,
+    reasonHtml: escapeHtml(reason),
+    firstSeenText,
+    firstSeenHtml: escapeHtml(firstSeenText),
+    studioUrl: input.studioUrl,
+    studioUrlHtml: escapeHtml(input.studioUrl),
+  }));
+};
+
 export const orderOutOfStockEmail = (
   language: string,
   input: {
@@ -798,6 +831,21 @@ export const orderRefundIssuedEmail = (
     shopUrl: input.shopUrl,
     shopLink: link(input.shopUrl, messages.orderRefundIssuedEmail.shopLabel),
   }));
+};
+
+export type ExternalRefundStockReviewReason = keyof TransactionalEmailMessages['externalRefundStockReviewEmail']['summaries'];
+
+export const externalRefundStockReviewEmail = (
+  language: string,
+  input: { tenantName: string; orderId: string; orderUrl: string; reason: ExternalRefundStockReviewReason },
+): EmailMessage => {
+  const messages = transactionalMessages[languageOrDefault(language)].externalRefundStockReviewEmail;
+  const summary = messages.summaries[input.reason];
+  return emailMessageSchema.parse({
+    subject: `[${input.tenantName}] ${messages.subject}: ${input.orderId}`,
+    html: `<p>${escapeHtml(summary)}</p><p>${escapeHtml(messages.review)}</p><p>${link(input.orderUrl, messages.openOrder)}</p>`,
+    text: `${summary}\n${messages.review}\n${input.orderUrl}`,
+  });
 };
 
 export const staffRefundAlertEmail = (

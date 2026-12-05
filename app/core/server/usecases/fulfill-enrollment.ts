@@ -71,6 +71,7 @@ export const fulfillEnrollment = async (
   }
 
   await deps.authPort.initialize();
+  const emailsQueued = input.sendEmail && input.mode !== 'test';
   const completed = await deps.enrollmentTransaction.run(async (transaction) => {
     const member = await ensureMember(tenant.id, input.email, { ...deps, members: transaction.members }, input.name);
     if (!member.ok) return member;
@@ -79,15 +80,14 @@ export const fulfillEnrollment = async (
       { mode: input.mode ?? 'live', memberId: member.value.id, productId: input.productId, expiresAt: input.expiresAt, source: input.source },
       { ...deps, grants: transaction.grants },
     );
-    if (input.sendEmail && input.mode !== 'test') {
+    if (emailsQueued) {
       const queued = await queueEnrollmentWelcome(tenant, member.value, product, input.language, transaction.emailOutbox, deps);
       if (!queued.ok) return queued;
     }
     return ok({ member: member.value, grant });
-  });
+  }, emailsQueued ? tenant.id : undefined);
   if (!completed.ok) return completed;
-  const emailsQueued = input.sendEmail && input.mode !== 'test';
-  const magicLink = input.sendEmail && input.mode !== 'test' && deps.exposeMagicLinks
+  const magicLink = emailsQueued && deps.exposeMagicLinks
     ? await deps.devMagicLinks.findByEmail(completed.value.member.email)
     : null;
   return ok({ memberId: completed.value.member.id, grantId: completed.value.grant.grantId, renewed: completed.value.grant.renewed, magicLink, emailsQueued });
@@ -138,6 +138,7 @@ export const queueEnrollmentWelcome = async (
     language,
   });
   const queued = await outbox.enqueue({
+    owner: { memberId: member.id, contactId: null },
     id: deps.ids.nextId(),
     tenantId: tenant.id,
     to: member.email,

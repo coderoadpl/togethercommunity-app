@@ -35,7 +35,7 @@ import { ConsentsPanel } from '../features/home/marketing/ConsentsPanel.js';
 import { DocumentsPanel } from '../features/home/marketing/DocumentsPanel.js';
 import { LayoutsPanel } from '../features/home/marketing/LayoutsPanel.js';
 import { SchedulerActivityPanel, SchedulerActivityDetailPage } from '../features/home/marketing/SchedulerActivityPanel.js';
-import { SendsPanel, SendDetailPage, validateSendsSearch } from '../features/home/marketing/SendsPanel.js';
+import { SendsPanel, SendDetailPage, validateSendDetailSearch, validateSendsSearch } from '../features/home/marketing/SendsPanel.js';
 import { ContactsPanel, ContactDetailPanel, ContactImportWizard, validateContactImportSearch, SignupFormsPanel, ListsPanel, ListCreatePanel, ListDetailPanel } from '../routes/panel.js';
 
 const PageRoot = () => <><LanguageSwitcher /><Outlet /></>;
@@ -124,7 +124,7 @@ const PageStory = ({ parameters }: { parameters: z.infer<typeof pageParameters> 
       createRoute({ getParentRoute: () => panel, path: 'marketing/activity', component: SchedulerActivityPanel }),
       createRoute({ getParentRoute: () => panel, path: 'marketing/activity/$runId', component: SchedulerActivityDetailPage }),
       createRoute({ getParentRoute: () => panel, path: 'marketing/sends', component: SendsPanel, validateSearch: validateSendsSearch }),
-      createRoute({ getParentRoute: () => panel, path: 'marketing/sends/$kind/$sendId', component: SendDetailPage }),
+      createRoute({ getParentRoute: () => panel, path: 'marketing/sends/$kind/$sendId', validateSearch: validateSendDetailSearch, component: SendDetailPage }),
       createRoute({ getParentRoute: () => panel, path: 'marketing/consents', component: ConsentsPanel }),
       createRoute({ getParentRoute: () => panel, path: 'marketing/documents', component: DocumentsPanel }),
       createRoute({ getParentRoute: () => panel, path: 'marketing/layouts', component: LayoutsPanel }),
@@ -185,6 +185,11 @@ const Preview = ({ parameters, children }: { parameters: z.infer<typeof paramete
   </ThemeProvider>;
 };
 export const withAccountPreview: Decorator = (Story, context) => <Preview key={context.id} parameters={parametersSchema.parse(context.parameters)}><Story /></Preview>;
+const QueryPreview = ({ children }: { children: ReactNode }) => {
+  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } }));
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+};
+export const withQueryClient: Decorator = (Story, context) => <QueryPreview key={context.id}><Story /></QueryPreview>;
 export const idleOperation = { pending: false, success: false, error: null, run: () => undefined };
 export const previewFailure = new Error('Preview operation failed');
 

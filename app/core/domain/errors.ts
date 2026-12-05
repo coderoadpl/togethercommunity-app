@@ -8,6 +8,8 @@ export const ERROR_CODES = [
   'not_found',
   'validation',
   'conflict',
+  'owner_revision_stale',
+  'buyer_owner_erased',
   'tenant_not_found',
   'integration_not_configured',
   'integration_auth',
@@ -25,13 +27,20 @@ export const ERROR_CODES = [
   'invoice_exemption_basis_missing',
   'impersonation_read_only',
   'shipping_required',
+  'locker_phone_invalid',
   'sold_out',
   'fulfilment_conflict',
+  'delivery_correction_shipped',
+  'delivery_correction_shipment_bought',
+  'delivery_correction_shipment_exists',
+  'delivery_correction_member_erased',
+  'delivery_correction_conflict',
   'shipx_unavailable',
   'shipx_rejected',
   'feed_cursor_reset',
   'workspace_quota_exceeded',
   'organization_managed',
+  'erasure_key_mismatch',
   'internal',
 ] as const;
 
@@ -51,6 +60,8 @@ const DESCRIBES_THE_REQUEST: Record<ErrorCode, boolean> = {
   not_found: true,
   validation: true,
   conflict: true,
+  owner_revision_stale: true,
+  buyer_owner_erased: true,
   tenant_not_found: false,
   integration_not_configured: false,
   integration_auth: false,
@@ -68,13 +79,20 @@ const DESCRIBES_THE_REQUEST: Record<ErrorCode, boolean> = {
   invoice_exemption_basis_missing: true,
   impersonation_read_only: false,
   shipping_required: true,
+  locker_phone_invalid: true,
   sold_out: true,
   fulfilment_conflict: true,
+  delivery_correction_shipped: true,
+  delivery_correction_shipment_bought: true,
+  delivery_correction_shipment_exists: true,
+  delivery_correction_member_erased: true,
+  delivery_correction_conflict: true,
   shipx_unavailable: false,
   shipx_rejected: true,
   feed_cursor_reset: true,
   workspace_quota_exceeded: true,
   organization_managed: true,
+  erasure_key_mismatch: false,
   internal: false,
 };
 
@@ -131,6 +149,9 @@ export const impersonationReadOnly = (
 
 export const soldOut = (productTitle: string, productId: string): AppError =>
   appError('sold_out', `"${productTitle}" is sold out`, { productId });
+
+export const erasureKeyMismatch = (): AppError =>
+  appError('erasure_key_mismatch', 'The server key does not match stored address keys');
 
 export const internal = (message = 'Internal error'): AppError => appError('internal', message);
 

@@ -106,6 +106,7 @@ export const runReputationAlerts = async (
   }
   for (const recipient of staff) {
     const queued = await deps.emailOutbox.enqueue({
+      owner: { memberId: null, contactId: null },
       id: deps.ids.nextId(),
       tenantId: tenantId.value,
       to: recipient.email,

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { Db } from './client.js';
-import { courseLessons, courses, entityVersions, lessonAttachments, productDownloadAssets, products, tenants } from './schema.js';
+import { courseLessons, courses, entityVersions, lessonAttachments, productDownloadAssets, products, salesLinks, tenants } from './schema.js';
 import { createStorageReferenceRepository } from './storage-references.js';
 import { createTestDatabase } from './test-database-name.js';
 
@@ -57,7 +57,44 @@ describe('storage reference inventory', () => {
     expect(JSON.stringify(inventory)).not.toContain('tenant-b');
     expect(await repository.readInventory('tenant-a')).toEqual(inventory);
     expect(await repository.readInventory('missing')).toEqual({
-      lessonIds: [], productIds: [], attachments: [], downloads: [], currentDocuments: [], historyDocuments: [],
+      lessonIds: [], productIds: [], attachments: [], downloads: [], quarantinedImages: [], stagedDownloads: [], currentDocuments: [], historyDocuments: [],
     });
+  });
+
+  it('includes covers of non-deleted sales links only in their workspace inventory', async () => {
+    const liveCover = '/api/public/assets/product-cover/00000000-0000-4000-8000-000000000005.png';
+    const deletedCover = '/api/public/assets/product-cover/00000000-0000-4000-8000-000000000006.png';
+    const link = { tenantId: 'tenant-a', title: 'Volume set', heading: 'Volume set', description: '', productIds: ['same-product'], active: false, listed: false, revision: 1, createdAt: NOW, updatedAt: NOW };
+    await db.insert(salesLinks).values([
+      { ...link, id: 'live-link', slug: 'live-link', coverUrl: liveCover },
+      { ...link, id: 'deleted-link', slug: 'deleted-link', coverUrl: deletedCover, deletedAt: NOW },
+    ]);
+
+    const repository = createStorageReferenceRepository(db);
+    const own = await repository.readInventory('tenant-a');
+    const other = await repository.readInventory('tenant-b');
+    expect(own.currentDocuments).toContainEqual({ coverUrl: liveCover });
+    expect(own.currentDocuments).not.toContainEqual({ coverUrl: deletedCover });
+    expect(other.currentDocuments).not.toContainEqual({ coverUrl: liveCover });
+  });
+
+  it('reads the gallery of a current product and of a product version', async () => {
+    const tenantId = 'tenant-gallery';
+    const current = { url: '/api/public/assets/product-image/00000000-0000-4000-8000-000000000002.webp', alt: 'Front' };
+    const historical = { url: '/api/public/assets/product-image/00000000-0000-4000-8000-000000000003.webp', alt: '' };
+    await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: tenantId, createdAt: NOW });
+    await db.insert(products).values({
+      id: 'gallery-product', tenantId, slug: 'lamp', title: 'Lamp', description: '', priceCents: 100, currency: 'USD', createdAt: NOW, images: [current],
+    });
+    await db.insert(entityVersions).values({
+      id: `${tenantId}-product-snapshot`, tenantId, entityKind: 'product', entityId: 'gallery-product', schemaVersion: 12,
+      payload: { title: 'Lamp', images: [historical] }, createdAt: NOW,
+    });
+
+    const inventory = await createStorageReferenceRepository(db).readInventory(tenantId);
+
+    expect(inventory.productIds).toEqual(['gallery-product']);
+    expect(inventory.currentDocuments).toContainEqual(expect.objectContaining({ id: 'gallery-product', images: [current] }));
+    expect(inventory.historyDocuments).toContainEqual({ title: 'Lamp', images: [historical] });
   });
 });

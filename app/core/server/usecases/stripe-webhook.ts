@@ -1,10 +1,13 @@
 import {
   ACCESS_RETAINING_ORDER_STATUSES,
+  SMOKE_TENANT_MEMBER_EMAIL,
   appError,
   emailBrandingFrom,
   emailContactUrl,
   err,
+  externalRefundStockReviewEmail,
   graceExpiresAt,
+  hasConfirmedFullRefund,
   internal,
   nextPeriodEnd,
   normalizeEmail,
@@ -15,10 +18,12 @@ import {
   orderProviderIdentifiers,
   orderShippingFrom,
   productLines,
+  prerenderedTransactionalPayload,
   resolveEmailLanguage,
   stockQuantitiesFromLines,
   validation,
   type AppError,
+  type ExternalRefundStockReviewReason,
   type ProcessedPaymentEvent,
   type Result,
   type Tenant,
@@ -43,15 +48,15 @@ import type {
   CouponRepository,
   ProductPriceHistoryRepository,
   EmailOutboxRepository,
-  OrderRefundJobRepository,
-  OrderStaffRefundRepository,
   PaymentProvider,
   PaymentTransactionPort,
+  PurchaseSmokeRefundAdvance,
   StripeWebhookOwnershipReader,
   TenantAccessReader,
 } from '../ports.js';
 import type { StockRepository } from '../stock-ports.js';
 import type { CheckoutSnapshotRepository } from '../checkout-snapshot-ports.js';
+import { readCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import { serializeErrorChain } from '../log-safety.js';
 import { recordFulfilledCheckoutConsents, type FulfilledCheckoutConsentDeps } from './fulfilled-checkout-consents.js';
 import { resolveTenantOrigin } from '../tenant-url.js';
@@ -99,13 +104,20 @@ export const CHECKOUT_SESSION_EVENT_TYPES = new Set<string>([
   'checkout.session.async_payment_failed',
 ]);
 
+interface PaymentAdjustmentCancellation {
+  orderId: string;
+  input: Parameters<PaymentProvider['cancelSubscription']>[0];
+}
+
 interface EventApplication {
   processed: boolean;
   emailsQueued?: boolean;
   consumed?: boolean;
   paidOrder?: Order;
+  refundEvidence?: { order: Order; advanceInState?: PurchaseSmokeRefundAdvance['status'] };
   pendingConsent?: string;
   refundQueued?: boolean;
+  cancellationIntent?: PaymentAdjustmentCancellation;
 }
 
 const ignorePaymentMode = (
@@ -218,6 +230,7 @@ const enqueueSubscriptionNotice = async (
     id: deps.ids.nextId(),
     tenantId: tenant.id,
     to: member.email,
+    owner: { memberId: member.id, contactId: null },
     payload,
     now: deps.clock.nowIso(),
   });
@@ -356,17 +369,16 @@ const stripeTermsEvidence = (
     ? { termsUrl: checkout.metadata.termsUrl, privacyUrl: checkout.metadata.privacyUrl }
     : null;
 
-const billingForCheckout = async (
+const checkoutInvoiceChoice = async (
   tenantId: string,
   event: PaymentWebhookEvent,
   deps: StripeWebhookDeps,
-) => {
-  if (event.checkoutSession?.metadata.directCheckout === true) return event.checkoutSession.billing ?? null;
+): Promise<{ billing: NonNullable<Order['billing']> | null; invoiceRequested: boolean | null }> => {
+  if (event.checkoutSession?.metadata.directCheckout === true) return { billing: event.checkoutSession.billing ?? null, invoiceRequested: null };
   const captureId = event.checkoutSession?.metadata.checkoutConsentCaptureId;
-  if (captureId === undefined || captureId === null || deps.checkoutConsentCaptures === undefined) {
-    return null;
-  }
-  return (await deps.checkoutConsentCaptures.findById(tenantId, captureId))?.billing ?? null;
+  if (captureId === undefined || captureId === null || deps.checkoutConsentCaptures === undefined) return { billing: null, invoiceRequested: null };
+  const capture = await deps.checkoutConsentCaptures.findById(tenantId, captureId);
+  return { billing: capture?.billing ?? null, invoiceRequested: capture === null ? null : readCheckoutInvoiceRequest(capture) };
 };
 
 const claimDiscountedOrder = async (
@@ -376,6 +388,7 @@ const claimDiscountedOrder = async (
   memberId: string,
   context: CouponPaymentContext,
   billing: Order['billing'],
+  invoiceRequested: boolean | null,
   snapshot: CheckoutSnapshot | null,
   fulfilment: CheckoutOrderFulfilment,
   deps: StripeWebhookDeps,
@@ -411,6 +424,7 @@ const claimDiscountedOrder = async (
     couponId: context.coupon.id,
     discountCents,
     billing: billing ?? null,
+    ...(invoiceRequested === null ? {} : { invoiceRequested }),
     attribution: snapshot?.attribution ?? event.checkoutSession?.metadata.attribution ?? null,
     ...(snapshot === null ? {} : { lines: snapshot.lines, salesLinkId: snapshot.salesLinkId }),
     ...snapshotClientReference(snapshot),
@@ -453,10 +467,7 @@ const shippingFields = (shipping: OrderShipping | null): CheckoutOrderFulfilment
 const outOfStockFields = (shipping: OrderShipping | null): CheckoutOrderFulfilment =>
   ({ ...(shipping === null ? {} : { shipping }), cancelReason: 'out_of_stock' });
 
-type CheckoutCompletionDeps = StripeWebhookDeps & {
-  orderRefundJobs: OrderRefundJobRepository;
-  orderStaffRefunds?: Pick<OrderStaffRefundRepository, 'noteChargeRefunded'>;
-};
+type CheckoutCompletionDeps = StripeWebhookDeps & Pick<PaymentTransactionDeps, 'orderRefundJobs' | 'orderStaffRefunds' | 'externalRefundReviewReaders'>;
 
 const outOfStockProductIds = async (
   tenant: Tenant,
@@ -487,6 +498,7 @@ const enqueueSoldOutRefundEmail = async (
     id: `order-sold-out-refund:${tenant.id}:${order.id}`,
     tenantId: tenant.id,
     to: member?.email ?? input.buyerEmail,
+    owner: { memberId: order.memberId, contactId: null },
     payload: {
       kind: 'order-sold-out-refund',
       language: resolveEmailLanguage(member?.language, input.buyerLanguage, settings?.defaultLanguage),
@@ -524,6 +536,7 @@ const recordOutOfStockCancellation = async (
       id: deps.ids.nextId(),
       tenantId: tenant.id,
       to: recipient.email,
+      owner: { memberId: null, contactId: null },
       payload: {
         kind: 'order-out-of-stock', language: recipient.language, tenantName: tenant.name, orderId: order.id,
         buyerEmail: input.buyerEmail, amountCents: order.amountCents, currency: order.currency, productTitles, orderUrl,
@@ -607,7 +620,9 @@ const applyCheckoutCompleted = async (
       ? nextPeriodEnd(deps.clock.nowIso(), price.interval ?? 'month')
       : null;
   const couponContext = event.mode === 'test' ? null : await couponPaymentContext(tenant, event, deps);
-  const billing = await billingForCheckout(tenant.id, event, deps);
+  const choice = await checkoutInvoiceChoice(tenant.id, event, deps);
+  const { billing } = choice;
+  const invoiceRequestedField = choice.invoiceRequested === null ? {} : { invoiceRequested: choice.invoiceRequested };
   const couponCoversFullPrice =
     couponContext !== null && (event.checkoutSession.amountTotalCents ?? 0) === delivery.value.shippingCents;
 
@@ -618,7 +633,7 @@ const applyCheckoutCompleted = async (
   if (pending !== null && pending.status !== 'pending') return ok({ processed: false, consumed: true });
   const completedTestOrder = pending === null ? null : await deps.orders.completeTestCheckout(tenant.id, {
     ...pending, attribution: snapshot?.attribution ?? metadata.attribution ?? pending.attribution ?? null, paidAt: deps.clock.nowIso(), providerObjectIds: providerObjectIdsForCheckout(event),
-    ...(metadata.salesLinkId != null ? { billing } : {}),
+    ...(metadata.salesLinkId != null ? { billing, ...invoiceRequestedField } : {}),
     ...shippingFields(shipping),
   });
   if (event.mode === 'test' && completedTestOrder === null) return ignorePaymentMode(tenant, event, deps, 'no pending test checkout');
@@ -671,6 +686,7 @@ const applyCheckoutCompleted = async (
           memberId,
           couponContext,
           billing,
+          choice.invoiceRequested,
           snapshot,
           fulfilment,
           deps,
@@ -712,6 +728,7 @@ const applyCheckoutCompleted = async (
           couponContext?.session.discountCents ??
           0,
         billing,
+        ...invoiceRequestedField,
         attribution: snapshot?.attribution ?? metadata.attribution ?? null,
         ...(snapshot === null ? {} : { lines: snapshot.lines, salesLinkId: snapshot.salesLinkId }),
         ...snapshotClientReference(snapshot),
@@ -744,7 +761,7 @@ const applyCheckoutCompleted = async (
     const member = await deps.members.findById(tenant.id, memberId);
     if (member === null) return err(internal('Purchased order member is missing'));
     const persistedOrder = await deps.paymentRefunds.findOrderByProviderObjectIds(tenant.id, { checkoutSession: event.objectId });
-    const queued = await deps.enrollmentTransaction.run((transaction) => queueEnrollmentWelcome(tenant, member, product, metadata.language ?? null, transaction.emailOutbox, deps, persistedOrder ?? paidOrder));
+    const queued = await deps.enrollmentTransaction.run((transaction) => queueEnrollmentWelcome(tenant, member, product, metadata.language ?? null, transaction.emailOutbox, deps, persistedOrder ?? paidOrder), tenant.id);
     if (!queued.ok) return queued;
     emailsQueued = true;
   }
@@ -828,6 +845,7 @@ const applyInvoiceEvent = async (
         ...cycle,
         ...(existingOrder === null ? {} : { paidOrder: existingOrder }),
         billing: previousOrder?.billing ?? null,
+        invoiceRequested: previousOrder?.invoiceRequested ?? null,
         ...(event.invoice?.periodEnd == null ? {} : { periodEnd: event.invoice.periodEnd }),
       },
       deps,
@@ -870,7 +888,8 @@ const applyInvoiceEvent = async (
     }
   } else {
     if (subscription.status === 'canceled') return ok({ processed: true });
-    await failSubscriptionPayment(tenant.id, cycle, deps);
+    const previousOrder = await deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId, subscription.mode);
+    await failSubscriptionPayment(tenant.id, { ...cycle, invoiceRequested: previousOrder?.invoiceRequested ?? null }, deps);
     const notified = await enqueueSubscriptionNotice(
       tenant,
       subscription,
@@ -932,10 +951,67 @@ const noteStaffRefundsDue = async (tenant: Tenant, order: Order, event: PaymentW
   return due.length > 0;
 };
 
+const refundReviewRecipientKey = async (email: string): Promise<string> => {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(normalizeEmail(email)));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+};
+
+const queueExternalRefundStockReview = async (
+  tenant: Tenant, order: Order, eventId: string, reason: ExternalRefundStockReviewReason, deps: CheckoutCompletionDeps,
+): Promise<Result<boolean, AppError>> => {
+  if (order.mode === 'test') return ok(false);
+  const readers = deps.externalRefundReviewReaders ?? deps;
+  const recipients = readers.tenantAccess === undefined ? []
+    : await tenantStaffRecipients(tenant.id, { tenants: readers.tenants, tenantAccess: readers.tenantAccess });
+  if (recipients.length === 0) {
+    deps.logger.warn(`[order-refund] external refund review has no recipient tenant=${tenant.id} order=${order.id} event=${eventId}`);
+    return ok(false);
+  }
+  const origin = await resolveTenantOrigin(tenant, { ...deps, tenantDomains: readers.tenantDomains });
+  const orderUrl = `${origin}/panel/sales/${encodeURIComponent(order.id)}`;
+  const now = deps.clock.nowIso();
+  for (const recipient of recipients) {
+    const queued = await deps.emailOutbox.enqueue({
+      id: `external-refund-stock-review:${tenant.id}:${order.id}:${reason}:${await refundReviewRecipientKey(recipient.email)}`,
+      tenantId: tenant.id,
+      to: recipient.email,
+      owner: { memberId: null, contactId: null },
+      payload: prerenderedTransactionalPayload(externalRefundStockReviewEmail(recipient.language, {
+        tenantName: tenant.name, orderId: order.id, orderUrl, reason,
+      })),
+      sourceApp: 'staff-refunds',
+      tenantTransportRequired: false,
+      now,
+      onConflict: 'keep-existing',
+    });
+    if (!queued.ok) return queued;
+  }
+  return ok(true);
+};
+
+const applyExternalRefundFulfilment = async (tenant: Tenant, order: Order, event: PaymentWebhookEvent, deps: CheckoutCompletionDeps): Promise<Result<boolean, AppError>> => {
+  const refund = event.adjustment?.refund;
+  if (event.type !== 'charge.refunded' || refund == null || !hasConfirmedFullRefund(refund) || deps.orderStaffRefunds === undefined) return ok(false);
+  const outcome = await deps.orderStaffRefunds.applyExternalRefundFulfilment(tenant.id, {
+    orderId: order.id, providerEventId: event.id, now: deps.clock.nowIso(), refundSucceeded: refund.allRefundsSucceeded === true,
+  });
+  if (outcome === 'shipment_in_progress') return err(appError('conflict', 'Carrier shipment creation is in progress; retry this refund event'));
+  const reviewReason = outcome === 'label_bought' ? 'shipment_exists' : outcome;
+  if (reviewReason === 'refund_success_unconfirmed' || reviewReason === 'issued_stock_unmapped' || reviewReason === 'shipment_exists') {
+    deps.logger.warn(`[order-refund] external refund needs a stock decision tenant=${tenant.id} order=${order.id} event=${event.id} reason=${outcome}`);
+    return queueExternalRefundStockReview(tenant, order, event.id, reviewReason, deps);
+  }
+  if (outcome !== 'applied' && outcome !== 'already_applied') {
+    deps.logger.warn(`[order-refund] external refund fulfilment skipped tenant=${tenant.id} order=${order.id} event=${event.id} reason=${outcome}`);
+  }
+  return ok(false);
+};
+
 const applyPaymentAdjustment = async (
   tenant: Tenant,
   event: PaymentWebhookEvent,
   deps: CheckoutCompletionDeps,
+  settledCancellation?: PaymentAdjustmentCancellation,
 ): Promise<Result<EventApplication, AppError>> => {
   const adjustment = event.adjustment;
   if (!adjustment) return ok({ processed: false });
@@ -949,44 +1025,54 @@ const applyPaymentAdjustment = async (
   if (order.mode !== (event.mode ?? 'live')) return ignorePaymentMode(tenant, event, deps, 'order mode mismatch');
 
   if (adjustment.refund != null && !adjustment.refund.full) {
-    if (order.status === 'paid') {
-      await deps.paymentRefunds.markOrderPartiallyRefunded(tenant.id, order.id);
-    }
+    const refundedOrder = order.status === 'paid'
+      ? await deps.paymentRefunds.markOrderPartiallyRefunded(tenant.id, order.id) : null;
     const staffRefundsDue = await noteStaffRefundsDue(tenant, order, event, deps);
-    return ok({ processed: true, ...(staffRefundsDue ? { refundQueued: true } : {}) });
+    const refundEvidence: EventApplication['refundEvidence'] = refundedOrder !== null
+      ? { order: refundedOrder }
+      : order.status === 'paid' || order.status === 'partially_refunded'
+        ? { order, advanceInState: 'partially_refunded' }
+        : undefined;
+    return ok({ processed: true, ...(refundEvidence === undefined ? {} : { refundEvidence }), ...(staffRefundsDue ? { refundQueued: true } : {}) });
   }
 
   const providerSubscriptionId = order.providerObjectIds['subscription'];
   const invoiceId = order.providerObjectIds['invoice'];
   let subscriptionToCancel: MemberSubscription | null = null;
+  if (settledCancellation !== undefined &&
+      (settledCancellation.orderId !== order.id || settledCancellation.input.providerSubscriptionId !== providerSubscriptionId)) {
+    return err(appError('conflict', 'The refund no longer matches the canceled subscription'));
+  }
   if (order.kind === 'recurring' && providerSubscriptionId && invoiceId) {
-    const latest = await deps.paymentRefunds.findLatestSubscriptionOrder(
-      tenant.id,
-      providerSubscriptionId,
-    );
+    const latest = settledCancellation === undefined
+      ? await deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId)
+      : null;
     if (latest !== null && latest.mode !== order.mode) return ignorePaymentMode(tenant, event, deps, 'latest order mode mismatch');
-    if (latest?.id === order.id) {
-      subscriptionToCancel = await deps.subscriptions.findByProviderSubscriptionId(
-        tenant.id,
-        providerSubscriptionId,
-      );
+    if (settledCancellation !== undefined || latest?.id === order.id) {
+      subscriptionToCancel = await deps.subscriptions.findByProviderSubscriptionId(tenant.id, providerSubscriptionId);
       if (subscriptionToCancel !== null && subscriptionToCancel.mode !== order.mode) return ignorePaymentMode(tenant, event, deps, 'adjustment subscription mode mismatch');
-      if (subscriptionToCancel !== null && subscriptionToCancel.status !== 'canceled') {
-        const canceled = await deps.payment.cancelSubscription({
-          tenantId: tenant.id,
-          providerSubscriptionId,
-          mode: order.mode,
-          idempotencyKey: `payment-adjustment-${event.id}-${subscriptionToCancel.id}`,
+      if (settledCancellation === undefined && subscriptionToCancel !== null && subscriptionToCancel.status !== 'canceled') {
+        return ok({
+          processed: false,
+          cancellationIntent: {
+            orderId: order.id,
+            input: {
+              tenantId: tenant.id,
+              providerSubscriptionId,
+              mode: order.mode,
+              idempotencyKey: `payment-adjustment-${event.id}-${subscriptionToCancel.id}`,
+            },
+          },
         });
-        if (!canceled.ok) return canceled;
       }
     }
   }
 
-  if (order.status !== 'refunded') {
-    const refunded = await deps.paymentRefunds.markOrderRefunded(tenant.id, order.id);
-    if (!refunded) return ok({ processed: false });
-  }
+  const fulfilment = await applyExternalRefundFulfilment(tenant, order, event, deps);
+  if (!fulfilment.ok) return fulfilment;
+  const refundedOrder = order.status !== 'refunded'
+    ? await deps.paymentRefunds.markOrderRefunded(tenant.id, order.id) : null;
+  if (order.status !== 'refunded' && refundedOrder === null) return ok({ processed: false });
   let refundQueued = false;
   if (order.cancelReason == null) {
     await revokeRefundedAccess(tenant, order, deps);
@@ -1008,7 +1094,10 @@ const applyPaymentAdjustment = async (
       deps,
     );
   }
-  return ok({ processed: true, ...(refundQueued ? { refundQueued } : {}) });
+  const refundEvidence: EventApplication['refundEvidence'] = refundedOrder !== null
+    ? { order: refundedOrder }
+    : { order, advanceInState: 'refunded' };
+  return ok({ processed: true, refundEvidence, ...(refundQueued ? { refundQueued } : {}), ...(fulfilment.value ? { emailsQueued: true } : {}) });
 };
 
 const asyncPaymentFailed = (
@@ -1322,6 +1411,7 @@ export const fulfillStripeWebhook = async (
     if (subscription === null) return ok({ processed: false });
   }
   if (!await paymentModeMatches(tenant, event, deps)) return ok({ processed: false });
+  const receivedEventId = event.id;
   if (event.mode === 'test') event = { ...event, id: `test:${event.id}` };
   if (!event.objectId) return err(validation('Payment event is missing its object id'));
   await deps.authPort.initialize();
@@ -1360,7 +1450,7 @@ export const fulfillStripeWebhook = async (
         await transaction.checkoutConsentJobs.complete(tenant.id, job.checkoutSessionId, deps.clock.nowIso());
       }
       return ok({ processed: false, emailsQueued: consent.value.emailsQueued });
-    });
+    }, tenant.id);
     if (!retried.ok) {
       logPaymentFailure(tenant, event, deps, retried.error);
       return retried;
@@ -1372,10 +1462,14 @@ export const fulfillStripeWebhook = async (
     return err(appError('conflict', 'Payment event is being processed'));
   }
 
-  let applied: Result<EventApplication, AppError>;
-  try {
-    applied = await deps.paymentTransaction.run(async (transactionDeps) => {
+  const runApplication = (settledCancellation?: PaymentAdjustmentCancellation) =>
+    deps.paymentTransaction.run<EventApplication>(async (transactionDeps) => {
       const branchDeps = { ...deps, ...transactionDeps };
+      if (event.mode === 'test' && event.checkoutSession !== null && event.objectId !== null
+        && await transactionDeps.purchaseSmoke?.hasCheckout(tenant.id, event.objectId)
+        && (event.checkoutSession.email ?? event.checkoutSession.metadata.memberEmail) !== SMOKE_TENANT_MEMBER_EMAIL) {
+        return err(validation('Purchase smoke checkout must retain its synthetic buyer'));
+      }
       const result: Result<EventApplication, AppError> =
         event.type === 'checkout.session.async_payment_failed'
           ? asyncPaymentFailed(tenant, event, deps)
@@ -1384,10 +1478,26 @@ export const fulfillStripeWebhook = async (
             : event.type === 'invoice.paid' || event.type === 'invoice.payment_failed'
               ? await applyInvoiceEvent(tenant, event, branchDeps)
               : event.type === 'charge.refunded' || event.type === 'charge.dispute.created'
-                ? await applyPaymentAdjustment(tenant, event, branchDeps)
+                ? await applyPaymentAdjustment(tenant, event, branchDeps, settledCancellation)
                 : await applySubscriptionEvent(tenant, event, branchDeps);
       if (result.ok && (result.value.processed || result.value.consumed === true)) {
-        if (result.value.processed) await enqueueAutoInvoice(tenant.id, event, deps, transactionDeps);
+        if (result.value.processed) {
+          await enqueueAutoInvoice(tenant.id, event, deps, transactionDeps);
+          if (event.mode === 'test' && provider === 'stripe' && transactionDeps.purchaseSmoke !== undefined
+            && (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded'
+              || event.type === 'charge.refunded')) {
+            const refundEvidence = event.type === 'charge.refunded' ? result.value.refundEvidence : undefined;
+            const order = event.type === 'charge.refunded' ? refundEvidence?.order : result.value.paidOrder;
+            const sessionId = order?.providerObjectIds['checkoutSession'];
+            if (order?.mode === 'test' && sessionId !== undefined) {
+              await transactionDeps.purchaseSmoke.recordAppliedEvent(tenant.id, sessionId, {
+                eventId: receivedEventId, type: event.type, apiVersion: event.apiVersion ?? null,
+                appliedAt: deps.clock.nowIso(),
+                refundedAmountCents: event.type === 'charge.refunded' ? event.adjustment?.refund?.amountRefundedCents ?? null : null,
+              }, refundEvidence?.advanceInState === undefined ? undefined : { orderId: order.id, status: refundEvidence.advanceInState });
+            }
+          }
+        }
         await transactionDeps.processedPaymentEvents.finalize(
           tenant.id,
           event.id,
@@ -1405,7 +1515,16 @@ export const fulfillStripeWebhook = async (
         }
       }
       return result;
-    });
+    }, tenant.id);
+
+  let applied: Result<EventApplication, AppError>;
+  try {
+    applied = await runApplication();
+    if (applied.ok && applied.value.cancellationIntent !== undefined) {
+      const intent = applied.value.cancellationIntent;
+      const canceled = await deps.payment.cancelSubscription(intent.input);
+      applied = canceled.ok ? await runApplication(intent) : canceled;
+    }
   } catch (cause) {
     await deps.processedPaymentEvents.release(tenant.id, event.id, workerId);
     const error = internal(`Payment fulfillment failed: ${serializeErrorChain(cause)}`);

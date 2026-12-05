@@ -47,7 +47,7 @@ export const transactionalEmailMessagesPl: TransactionalEmailMessages = {
     carrier: 'Przewoźnik',
     trackingNumber: 'Numer przesyłki',
     trackLabel: 'Śledź przesyłkę',
-    carriers: { inpost: 'InPost' },
+    carriers: { inpost: 'InPost', furgonetka: 'Furgonetka' },
     render: ({ header, tenantName, tenantNameHtml, orderReference, orderReferenceHtml, track, items, delivery, tracking, socialLinks }) => ({
       subject: `Zamówienie wysłane — ${tenantName} (${orderReference})`,
       html: `${header}<p>Cześć!</p><p>Twoje zamówienie ${orderReferenceHtml} w ${tenantNameHtml} zostało wysłane.</p>${track.html}${items.html}${delivery.html}${tracking.html}${socialLinks.html}`,
@@ -240,6 +240,16 @@ export const transactionalEmailMessagesPl: TransactionalEmailMessages = {
       };
     },
   },
+  externalRefundStockReviewEmail: {
+    subject: 'Sprawdź stan magazynowy po zwrocie wykonanym poza Together',
+    summaries: {
+      refund_success_unconfirmed: 'Zamówienie zdjęto z listy pakowania. Towar nie wrócił na stan, ponieważ nie ma potwierdzenia, że zwrot się powiódł.',
+      issued_stock_unmapped: 'Zamówienie nadal jest na liście pakowania, a towar nie wrócił na stan: nie udało się powiązać wydanych sztuk z historią magazynową. Nie pakuj zamówienia przed sprawdzeniem.',
+      shipment_exists: 'Zamówienie nadal jest na liście pakowania, a towar nie wrócił na stan: dla tego zamówienia utworzono przesyłkę lub kupiono etykietę. Nie pakuj zamówienia przed sprawdzeniem.',
+    },
+    review: 'Sprawdź zwrot w panelu Stripe i ustal, które sztuki już wydano, zanim zmienisz stan magazynowy lub wyślesz zamówienie.',
+    openOrder: 'Otwórz zamówienie w Studio',
+  },
   staffRefundAlertEmail: {
     subjects: {
       retrying: 'Zwrot zlecony przez zespół jeszcze niezrealizowany, ponawiamy',
@@ -316,6 +326,19 @@ export const transactionalEmailMessagesPl: TransactionalEmailMessages = {
         subject: `[${tenantName}] ${subjects[alert]}: ${orderId}`,
         html: `<p>${html}</p><p>Ostatni błąd: ${errorHtml}</p><p><a href="${orderUrlHtml}">Otwórz zamówienie</a></p>`,
         text: `${text}\nOstatni błąd: ${error}\n${orderUrl}`,
+      };
+    },
+  },
+  paymentEventRejectedEmail: {
+    noCheckoutSession: 'brak',
+    render: ({ tenantName, reference, eventId, eventIdHtml, checkoutSession, checkoutSessionHtml, reason, reasonHtml, firstSeenText, firstSeenHtml, studioUrl, studioUrlHtml }) => {
+      const summary = 'Kupujący zapłacił w Stripe, ale zamówienie nie zostało zapisane, więc ta płatność nie ma jeszcze zamówienia.';
+      const retry = 'Stripe ponawia dostarczenie automatycznie przez maksymalnie trzy dni. Jeśli ponowienie się uda, zamówienie pojawi się w sprzedaży, a płatność zniknie z listy w Studio.';
+      const hold = 'Nie zwracaj płatności ani nie proś kupującego o ponowną zapłatę, zanim wsparcie tego nie sprawdzi.';
+      return {
+        subject: `[${tenantName}] Płatność przyjęta, ale zamówienie nie zostało zapisane: ${reference}`,
+        html: `<p>${summary}</p><p>${retry}</p><p><strong>${hold}</strong></p><p>Powód: ${reasonHtml}<br>Zdarzenie Stripe: ${eventIdHtml}<br>Sesja płatności: ${checkoutSessionHtml}<br>Pierwsze wystąpienie: ${firstSeenHtml}</p><p><a href="${studioUrlHtml}">Otwórz listę w Studio</a></p>`,
+        text: `${summary}\n${retry}\n${hold}\nPowód: ${reason}\nZdarzenie Stripe: ${eventId}\nSesja płatności: ${checkoutSession}\nPierwsze wystąpienie: ${firstSeenText}\n${studioUrl}`,
       };
     },
   },

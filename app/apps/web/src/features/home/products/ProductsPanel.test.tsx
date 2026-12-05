@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { onlineManager } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { http, HttpResponse } from 'msw';
 import { useEffect, useState } from 'react';
@@ -17,10 +18,12 @@ import {
   type StaffSpace,
 } from '#core/domain/index.js';
 
+import { actions } from '../../../api.js';
 import { en } from '../../../i18n/en.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { productTypeLabel } from './product-type.js';
+import { PanelProductDetailRoute } from '../panel-routes.js';
 import { ProductCreatePage } from './ProductCreatePage.js';
 import { ProductEditorPage } from './ProductEditorPage.js';
 import { ProductsPanel } from './ProductsPanel.js';
@@ -120,6 +123,7 @@ const renderProductsPanel = async (
         title: input.title ?? existing.title,
         description: input.description ?? existing.description,
         coverUrl: input.coverUrl === undefined ? existing.coverUrl : input.coverUrl,
+        ...(input.images === undefined ? {} : { images: input.images }),
       };
       updatedProduct = product;
       products = products.map((candidate) => candidate.id === product.id ? product : candidate);
@@ -241,12 +245,12 @@ const renderProductsPanel = async (
 
   let showEditedProduct: (product: Product) => void = () => undefined;
   const EditedProduct = () => {
-    const [shown, setShown] = useState<Product | null>(null);
+    const [shown, setShown] = useState<{ product: Product; dataUpdatedAt: number } | null>(null);
     useEffect(() => {
-      showEditedProduct = setShown;
+      showEditedProduct = (product) => setShown((current) => ({ product, dataUpdatedAt: (current?.dataUpdatedAt ?? 0) + 1 }));
     }, []);
-    const product = shown ?? created.at(-1) ?? products[0];
-    return product === undefined ? null : <ProductEditorPage product={product} />;
+    const product = shown?.product ?? created.at(-1) ?? products[0];
+    return product === undefined ? null : <ProductEditorPage product={product} productsDataUpdatedAt={shown?.dataUpdatedAt ?? 0} />;
   };
 
   const rootRoute = createRootRoute();
@@ -257,8 +261,13 @@ const renderProductsPanel = async (
     path: '/panel/products/$productId',
     component: EditedProduct,
   });
+  const queriedDetailRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/panel/products/queried/$productId',
+    component: PanelProductDetailRoute,
+  });
   const router = createRouter({
-    routeTree: rootRoute.addChildren([listRoute, createRoutePage, detailRoute]),
+    routeTree: rootRoute.addChildren([listRoute, createRoutePage, detailRoute, queriedDetailRoute]),
     history: createMemoryHistory({ initialEntries: [initialEntry] }),
   });
   await router.load();
@@ -1061,6 +1070,553 @@ describe('ProductsPanel', () => {
     await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
     await waitFor(() => expect(rendered.updateInputs).toHaveLength(3));
     expect(rendered.updateInputs[2]).not.toHaveProperty('personalization');
+  });
+
+  it('saves product details without sending the stored gallery', async () => {
+    const user = userEvent.setup();
+    const baseProduct = initialProducts[0];
+    if (baseProduct === undefined) throw new Error('Expected the base product fixture');
+    const withGallery: Product = {
+      ...baseProduct,
+      images: [{ url: '/api/public/assets/product-image/00000000-0000-4000-8000-000000000001.webp', alt: 'Front view' }],
+    };
+    const rendered = await renderProductsPanel([], '/panel/products/draft-1', [withGallery]);
+    await user.click(await screen.findByRole('button', { name: en.products.saveDetails }));
+    expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+    expect(rendered.updateInputs).toHaveLength(1);
+    expect(rendered.updateInputs[0]).not.toHaveProperty('images');
+  });
+
+  describe('product gallery', () => {
+    const galleryImage = (name: string, alt = '') => ({ url: `/api/public/assets/product-image/${name}.webp`, alt });
+    const productWithGallery = (images: { url: string; alt: string }[]): Product => {
+      const baseProduct = initialProducts[0];
+      if (baseProduct === undefined) throw new Error('Expected the base product fixture');
+      return { ...baseProduct, images };
+    };
+    const renderWithGallery = (images: { url: string; alt: string }[]) =>
+      renderProductsPanel([], '/panel/products/draft-1', [productWithGallery(images)]);
+    const renderWithQueriedGallery = (images: { url: string; alt: string }[]) =>
+      renderProductsPanel([], '/panel/products/queried/draft-1', [productWithGallery(images)]);
+    const galleryAlt = (position: number) => screen.getByLabelText(en.productGalleryField.altFor({ position }));
+    const holdRequest = () => {
+      let release: () => void = () => undefined;
+      const hold = new Promise<void>((resolve) => { release = resolve; });
+      return { hold, release };
+    };
+    const galleryItems = () => screen.queryAllByTestId('product-gallery-item');
+    const useUploadedImage = (servePath: string, options: { hold?: Promise<void>; storageMissing?: boolean } = {}) => {
+      server.use(
+        http.post('/api/image-assets/product-image/upload', async () => {
+          if (options.storageMissing === true) {
+            return HttpResponse.json({ ok: false, error: { code: 'integration_not_configured', message: 'Storage is not configured' } }, { status: 409 });
+          }
+          await options.hold;
+          return HttpResponse.json({
+            ok: true,
+            data: {
+              key: 'image-assets/t1/product-image/new.webp',
+              servePath,
+              upload: { url: 'https://storage.example.test/product-image', headers: { 'content-type': 'image/webp' }, expiresAt: '2026-07-12T12:15:00.000Z' },
+            },
+          });
+        }),
+        http.put('https://storage.example.test/product-image', () => new HttpResponse(null, { status: 200 })),
+        http.post('/api/image-assets/product-image/complete', () => HttpResponse.json({ ok: true, data: { url: servePath } })),
+      );
+    };
+
+    it('adds an uploaded image and saves it with the details', async () => {
+      const user = userEvent.setup();
+      const uploaded = '/api/public/assets/product-image/00000000-0000-4000-8000-000000000009.webp';
+      useUploadedImage(uploaded);
+      const rendered = await renderWithGallery([]);
+
+      expect(await screen.findByText(en.productGalleryField.empty)).toBeInTheDocument();
+      await user.upload(screen.getByTestId('product-gallery-file-input'), new File(['image'], 'front.webp', { type: 'image/webp' }));
+
+      await waitFor(() => expect(galleryItems()).toHaveLength(1));
+      expect(screen.getByTestId('product-gallery-count')).toHaveTextContent(en.productGalleryField.count({ count: 1, max: 12 }));
+      expect(screen.getByRole('status')).toHaveTextContent(en.productGalleryField.added({ count: 1, max: 12 }));
+      await user.type(screen.getByLabelText(en.productGalleryField.altFor({ position: 1 })), '  Front view  ');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs).toHaveLength(1);
+      expect(rendered.updateInputs[0]).toMatchObject({ images: [{ url: uploaded, alt: 'Front view' }] });
+    });
+
+    it('removes, reorders with buttons and edits alt text before saving the new list', async () => {
+      const user = userEvent.setup();
+      const rendered = await renderWithGallery([galleryImage('a', 'First'), galleryImage('b', 'Second'), galleryImage('c', 'Third')]);
+
+      const moveLater = await screen.findByRole('button', { name: en.productGalleryField.moveLater({ position: 1 }) });
+      expect(screen.getByRole('button', { name: en.productGalleryField.moveEarlier({ position: 1 }) })).toBeDisabled();
+      await user.click(moveLater);
+      expect(screen.getByLabelText(en.productGalleryField.altFor({ position: 2 }))).toHaveValue('First');
+      expect(screen.getByRole('button', { name: en.productGalleryField.moveLater({ position: 2 }) })).toHaveFocus();
+      expect(screen.getByRole('status')).toHaveTextContent(en.productGalleryField.moved({ position: 2, total: 3 }));
+
+      await user.keyboard('{Enter}');
+      expect(screen.getByLabelText(en.productGalleryField.altFor({ position: 3 }))).toHaveValue('First');
+      expect(screen.getByRole('button', { name: en.productGalleryField.moveEarlier({ position: 3 }) })).toHaveFocus();
+
+      await user.click(screen.getByRole('button', { name: en.productGalleryField.remove({ position: 1 }) }));
+      expect(galleryItems()).toHaveLength(2);
+      expect(screen.getByRole('button', { name: en.productGalleryField.remove({ position: 1 }) })).toHaveFocus();
+      expect(screen.getByRole('status')).toHaveTextContent(en.productGalleryField.removed({ count: 2, max: 12 }));
+
+      const alt = screen.getByLabelText(en.productGalleryField.altFor({ position: 1 }));
+      await user.clear(alt);
+      await user.type(alt, 'Third, moved up');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs[0]).toMatchObject({
+        images: [galleryImage('c', 'Third, moved up'), galleryImage('a', 'First')],
+      });
+    });
+
+    it('sends no images when the gallery ends up as stored', async () => {
+      const user = userEvent.setup();
+      const rendered = await renderWithGallery([galleryImage('a', 'First'), galleryImage('b', 'Second')]);
+
+      await user.click(await screen.findByRole('button', { name: en.productGalleryField.moveLater({ position: 1 }) }));
+      await user.click(screen.getByRole('button', { name: en.productGalleryField.moveEarlier({ position: 2 }) }));
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs[0]).not.toHaveProperty('images');
+    });
+
+    it('follows a newer stored gallery after an undone edit and keeps it on a title-only save', async () => {
+      const user = userEvent.setup();
+      const rendered = await renderWithGallery([galleryImage('a', 'First'), galleryImage('b', 'Second')]);
+
+      await user.click(await screen.findByRole('button', { name: en.productGalleryField.moveLater({ position: 1 }) }));
+      await user.click(screen.getByRole('button', { name: en.productGalleryField.moveEarlier({ position: 2 }) }));
+      rendered.changeEditedProductElsewhere(productWithGallery([galleryImage('a', 'First'), galleryImage('b', 'Second'), galleryImage('c', 'Added elsewhere')]));
+
+      await waitFor(() => expect(galleryItems()).toHaveLength(3));
+      expect(galleryAlt(3)).toHaveValue('Added elsewhere');
+      await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs[0]).toMatchObject({ title: 'Draft Course updated' });
+      expect(rendered.updateInputs[0]).not.toHaveProperty('images');
+    });
+
+    it('keeps an edit undone while the gallery save is in flight and sends it on the next save', async () => {
+      const user = userEvent.setup();
+      const rendered = await renderWithGallery([galleryImage('a', 'First'), galleryImage('b', 'Second')]);
+      const update = holdRequest();
+      server.use(http.post('/api/products/update', async () => { await update.hold; }, { once: true }));
+
+      await user.click(await screen.findByRole('button', { name: en.productGalleryField.moveLater({ position: 1 }) }));
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await user.click(screen.getByRole('button', { name: en.productGalleryField.moveEarlier({ position: 2 }) }));
+      update.release();
+
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(galleryAlt(1)).toHaveValue('First');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      await waitFor(() => expect(rendered.updateInputs).toHaveLength(2));
+      expect(rendered.updateInputs[0]).toMatchObject({ images: [galleryImage('b', 'Second'), galleryImage('a', 'First')] });
+      expect(rendered.updateInputs[1]).toMatchObject({ images: [galleryImage('a', 'First'), galleryImage('b', 'Second')] });
+    });
+
+    it('shows a newer stored gallery after saving and does not overwrite it on a title-only save', async () => {
+      const user = userEvent.setup();
+      const rendered = await renderWithGallery([galleryImage('a')]);
+      await user.type(await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 })), 'Saved alt');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs[0]).toMatchObject({ images: [galleryImage('a', 'Saved alt')] });
+
+      rendered.changeEditedProductElsewhere(productWithGallery([galleryImage('b', 'Changed outside the editor')]));
+      expect(galleryAlt(1)).toHaveValue('Changed outside the editor');
+      await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs[1]).not.toHaveProperty('images');
+    });
+
+    it('adopts a successful refetch that returns the original gallery after a save', async () => {
+      const user = userEvent.setup();
+      const originalImages = [galleryImage('a', 'Original alt')];
+      const rendered = await renderWithQueriedGallery(originalImages);
+      const alt = await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 }));
+      const queryKey = actions.products.queryKey;
+      const originalData = rendered.queryClient.getQueryData(queryKey);
+      const originalUpdatedAt = rendered.queryClient.getQueryState(queryKey)?.dataUpdatedAt ?? 0;
+      server.use(http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: [productWithGallery(originalImages)], stock: [] } })));
+
+      await user.clear(alt);
+      await user.type(alt, 'Saved alt');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs[0]).toMatchObject({ images: [galleryImage('a', 'Saved alt')] });
+      expect(rendered.queryClient.getQueryState(queryKey)?.dataUpdatedAt).toBeGreaterThan(originalUpdatedAt);
+      expect(rendered.queryClient.getQueryData(queryKey)).toBe(originalData);
+      expect(galleryAlt(1)).toHaveValue('Original alt');
+
+      await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs[1]).toMatchObject({ title: 'Draft Course updated' });
+      expect(rendered.updateInputs[1]).not.toHaveProperty('images');
+    });
+
+    it('drops an unsaved gallery draft when the editor switches to another product', async () => {
+      const user = userEvent.setup();
+      const first = productWithGallery([galleryImage('a', 'First alt')]);
+      const second: Product = { ...productWithGallery([galleryImage('b', 'Second alt')]), id: 'draft-2', slug: 'draft-2', title: 'Second Course' };
+      const rendered = await renderProductsPanel([], '/panel/products/queried/draft-1', [first, second]);
+      const alt = await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 }));
+      await user.clear(alt);
+      await user.type(alt, 'Unsaved alt');
+
+      act(() => { rendered.router.history.push('/panel/products/queried/draft-2'); });
+
+      expect(await screen.findByDisplayValue('Second alt')).toBeInTheDocument();
+      expect(screen.queryByDisplayValue('Unsaved alt')).not.toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs[0]).toMatchObject({ id: 'draft-2' });
+      expect(rendered.updateInputs[0]).not.toHaveProperty('images');
+    });
+
+    it('keeps the saved gallery while refetching is paused, then adopts a refreshed gallery', async () => {
+      const user = userEvent.setup();
+      const rendered = await renderWithQueriedGallery([galleryImage('a')]);
+      const alt = await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 }));
+      rendered.queryClient.setMutationDefaults(actions.updateProduct.mutationKey, { networkMode: 'always' });
+      await user.type(alt, '  Saved alt  ');
+      onlineManager.setOnline(false);
+      try {
+        await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+        expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+        expect(rendered.queryClient.getQueryState(actions.products.queryKey)?.fetchStatus).toBe('paused');
+        expect(rendered.updateInputs[0]).toMatchObject({ images: [galleryImage('a', 'Saved alt')] });
+        expect(galleryAlt(1)).toHaveValue('Saved alt');
+
+        await user.type(screen.getByLabelText(en.products.titleLabel), ' updated');
+        await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+        expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+        expect(rendered.updateInputs[1]).toMatchObject({ title: 'Draft Course updated' });
+        expect(rendered.updateInputs[1]).not.toHaveProperty('images');
+        expect(galleryAlt(1)).toHaveValue('Saved alt');
+
+        const refreshed = productWithGallery([galleryImage('b', 'Refreshed alt')]);
+        server.use(http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: [refreshed], stock: [] } })));
+      } finally {
+        onlineManager.setOnline(true);
+      }
+      expect(await screen.findByRole('img', { name: 'Refreshed alt' })).toHaveAttribute('src', galleryImage('b').url);
+      expect(galleryAlt(1)).toHaveValue('Refreshed alt');
+    });
+
+    it('preserves gallery edits made while a save is pending', async () => {
+      const user = userEvent.setup();
+      const original = galleryImage('a', 'First');
+      const rendered = await renderWithGallery([original]);
+      const { hold, release } = holdRequest();
+      server.use(http.post('/api/products/update', async () => {
+        await hold;
+        return HttpResponse.json({ ok: true, data: { product: productWithGallery([galleryImage('a', 'First saved')]) } });
+      }));
+
+      await user.type(await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 })), ' saved');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      expect(await screen.findByRole('button', { name: en.products.savingDetails })).toBeDisabled();
+      await user.type(galleryAlt(1), ' then edited');
+      release();
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      rendered.changeEditedProductElsewhere(productWithGallery([galleryImage('a', 'First saved')]));
+      expect(galleryAlt(1)).toHaveValue('First saved then edited');
+    });
+
+    it('does not send an alt edit that only adds whitespace', async () => {
+      const user = userEvent.setup();
+      const rendered = await renderWithGallery([galleryImage('a', 'First')]);
+      await user.type(await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 })), '  ');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs[0]).not.toHaveProperty('images');
+      expect(galleryAlt(1)).toHaveValue('First');
+    });
+
+    it('names the gallery group and opens the file picker from the Add image button', async () => {
+      const user = userEvent.setup();
+      await renderWithGallery([]);
+      const group = await screen.findByRole('group', { name: en.productGalleryField.label });
+      const button = within(group).getByRole('button', { name: en.productGalleryField.upload });
+      const fileInput = within(group).getByTestId('product-gallery-file-input');
+      const click = vi.spyOn(fileInput, 'click');
+
+      expect(group.firstElementChild?.tagName).toBe('LEGEND');
+      expect(group).toHaveAccessibleDescription(en.productGalleryField.hint);
+      await user.click(button);
+      expect(click).toHaveBeenCalledTimes(1);
+      expect(button).toHaveFocus();
+      await user.keyboard('{Enter}');
+      expect(click).toHaveBeenCalledTimes(2);
+    });
+
+    it('stops adding at the limit and says how many images the gallery holds', async () => {
+      await renderWithGallery(Array.from({ length: 12 }, (_, index) => galleryImage(`image-${String(index)}`)));
+
+      expect(await screen.findByTestId('product-gallery-count')).toHaveTextContent(en.productGalleryField.count({ count: 12, max: 12 }));
+      expect(screen.getByText(en.productGalleryField.full({ max: 12 }))).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: en.productGalleryField.upload })).toBeDisabled();
+      expect(screen.getByTestId('product-gallery-file-input')).toBeDisabled();
+      expect(screen.getByLabelText(en.productGalleryField.urlLabel)).toBeDisabled();
+    });
+
+    it('adds an image by URL and refuses a duplicate or an invalid address', async () => {
+      const user = userEvent.setup();
+      const rendered = await renderWithGallery([galleryImage('a', 'First')]);
+
+      const url = await screen.findByLabelText(en.productGalleryField.urlLabel);
+      await user.type(url, galleryImage('a').url);
+      await user.click(screen.getByRole('button', { name: en.productGalleryField.addUrl }));
+      expect(screen.getByText(en.productGalleryField.duplicate)).toBeInTheDocument();
+      expect(galleryItems()).toHaveLength(1);
+
+      await user.clear(url);
+      await user.type(url, 'ftp://cdn.test/photo.jpg{Enter}');
+      expect(screen.getByText(en.productGalleryField.invalidUrl)).toBeInTheDocument();
+      expect(galleryItems()).toHaveLength(1);
+
+      await user.clear(url);
+      await user.type(url, 'https://cdn.test/side.jpg{Enter}');
+      expect(galleryItems()).toHaveLength(2);
+      expect(url).toHaveValue('');
+      expect(rendered.updateInputs).toHaveLength(0);
+    });
+
+    it('does not repeat the removal announcement after an add and a later file selection', async () => {
+      const user = userEvent.setup();
+      const { hold, release } = holdRequest();
+      useUploadedImage(galleryImage('uploaded').url, { hold });
+      await renderWithGallery([galleryImage('a')]);
+
+      await user.click(await screen.findByRole('button', { name: en.productGalleryField.remove({ position: 1 }) }));
+      const status = within(screen.getByTestId('product-gallery')).getByRole('status');
+      expect(status).toHaveTextContent(en.productGalleryField.removed({ count: 0, max: 12 }));
+      await user.type(screen.getByLabelText(en.productGalleryField.urlLabel), 'https://cdn.test/side.jpg{Enter}');
+      expect(status).toHaveTextContent(en.productGalleryField.added({ count: 1, max: 12 }));
+
+      await user.upload(screen.getByTestId('product-gallery-file-input'), new File(['image'], 'front.webp', { type: 'image/webp' }));
+      try {
+        expect(await screen.findByText(en.imageAssets.uploading)).toBeInTheDocument();
+        expect(status).toBeEmptyDOMElement();
+      } finally {
+        release();
+      }
+      await waitFor(() => expect(status).toHaveTextContent(en.productGalleryField.added({ count: 2, max: 12 })));
+    });
+
+    it('rejects an oversized or unsupported file before uploading', async () => {
+      const user = userEvent.setup({ applyAccept: false });
+      await renderWithGallery([]);
+
+      await user.upload(
+        await screen.findByTestId('product-gallery-file-input'),
+        new File(['gif'], 'photo.gif', { type: 'image/gif' }),
+      );
+      expect(screen.getByText(en.imageAssets.invalidType)).toBeInTheDocument();
+      await user.upload(
+        screen.getByTestId('product-gallery-file-input'),
+        new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'photo.png', { type: 'image/png' }),
+      );
+      expect(screen.getByText(en.imageAssets.tooLarge)).toBeInTheDocument();
+      expect(galleryItems()).toHaveLength(0);
+    });
+
+    it('shows a localized error for an empty PNG without uploading it', async () => {
+      const user = userEvent.setup();
+      const upload = vi.fn(() => new HttpResponse(null, { status: 500 }));
+      server.use(http.post('/api/image-assets/product-image/upload', upload));
+      await renderWithGallery([]);
+
+      await user.upload(await screen.findByTestId('product-gallery-file-input'), new File([], 'empty.png', { type: 'image/png' }));
+
+      expect(within(screen.getByRole('group', { name: en.productGalleryField.label })).getByRole('alert')).toHaveTextContent(en.productGalleryField.fileRejected);
+      expect(upload).not.toHaveBeenCalled();
+    });
+
+    it('appends an uploaded image to the latest stored gallery after a refresh', async () => {
+      const user = userEvent.setup();
+      const { hold, release } = holdRequest();
+      const uploaded = galleryImage('uploaded');
+      useUploadedImage(uploaded.url, { hold });
+      const rendered = await renderWithGallery([galleryImage('a', 'Old image')]);
+      await user.upload(await screen.findByTestId('product-gallery-file-input'), new File(['image'], 'front.png', { type: 'image/png' }));
+      expect(await screen.findByText(en.imageAssets.uploading)).toBeInTheDocument();
+
+      const latest = [galleryImage('b', 'New image'), galleryImage('c', 'Another image')];
+      rendered.changeEditedProductElsewhere(productWithGallery(latest));
+      expect(galleryAlt(1)).toHaveValue('New image');
+      release();
+
+      await waitFor(() => expect(galleryItems()).toHaveLength(3));
+      expect(galleryAlt(1)).toHaveValue('New image');
+      expect(galleryAlt(2)).toHaveValue('Another image');
+      expect(screen.getByRole('status')).toHaveTextContent(en.productGalleryField.added({ count: 3, max: 12 }));
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs[0]).toMatchObject({ images: [...latest, uploaded] });
+    });
+
+    it.each(['duplicate', 'full'] as const)('rejects an uploaded image when the refreshed gallery is %s', async (reason) => {
+      const user = userEvent.setup();
+      const { hold, release } = holdRequest();
+      const uploaded = galleryImage('uploaded');
+      useUploadedImage(uploaded.url, { hold });
+      const rendered = await renderWithGallery([]);
+      await user.upload(await screen.findByTestId('product-gallery-file-input'), new File(['image'], 'front.png', { type: 'image/png' }));
+      expect(await screen.findByText(en.imageAssets.uploading)).toBeInTheDocument();
+
+      const latest = reason === 'duplicate' ? [uploaded] : Array.from({ length: 12 }, (_, index) => galleryImage(`image-${String(index)}`));
+      rendered.changeEditedProductElsewhere(productWithGallery(latest));
+      release();
+
+      expect(await screen.findByTestId('product-gallery-local-error')).toHaveTextContent(
+        reason === 'duplicate' ? en.productGalleryField.duplicate : en.productGalleryField.full({ max: 12 }),
+      );
+      expect(galleryItems()).toHaveLength(latest.length);
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs[0]).not.toHaveProperty('images');
+    });
+
+    it('links to storage setup when the workspace has no storage', async () => {
+      const user = userEvent.setup();
+      useUploadedImage('/api/public/assets/product-image/unused.webp', { storageMissing: true });
+      await renderWithGallery([]);
+
+      await user.upload(await screen.findByTestId('product-gallery-file-input'), new File(['image'], 'front.png', { type: 'image/png' }));
+
+      expect(await screen.findByText(en.imageAssets.storageMissing)).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: en.imageAssets.storageLink })).toHaveAttribute('href', '/panel/integrations#storage');
+      expect(galleryItems()).toHaveLength(0);
+    });
+
+    it('shows a localized upload error without changing the gallery', async () => {
+      const user = userEvent.setup();
+      server.use(http.post('/api/image-assets/product-image/upload', () => HttpResponse.json({
+        ok: false,
+        error: { code: 'internal', message: 'The upload could not be started' },
+      }, { status: 500 })));
+      await renderWithGallery([galleryImage('a', 'Front view')]);
+
+      await user.upload(await screen.findByTestId('product-gallery-file-input'), new File(['image'], 'front.webp', { type: 'image/webp' }));
+
+      expect(await screen.findByTestId('product-gallery-upload-error')).toHaveTextContent(en.errors.messageInternal);
+      expect(galleryItems()).toHaveLength(1);
+      expect(galleryAlt(1)).toHaveValue('Front view');
+      expect(screen.getByRole('img', { name: 'Front view' })).toHaveAttribute('src', galleryImage('a').url);
+    });
+
+    it('keeps the details save disabled while an image upload is pending', async () => {
+      const user = userEvent.setup();
+      const { hold, release } = holdRequest();
+      useUploadedImage('/api/public/assets/product-image/00000000-0000-4000-8000-000000000010.webp', { hold });
+      await renderWithGallery([]);
+
+      await user.upload(await screen.findByTestId('product-gallery-file-input'), new File(['image'], 'front.png', { type: 'image/png' }));
+
+      expect(await screen.findByText(en.imageAssets.uploading)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: en.products.saveDetails })).toBeDisabled();
+      release();
+      await waitFor(() => expect(galleryItems()).toHaveLength(1));
+      expect(screen.getByRole('button', { name: en.products.saveDetails })).toBeEnabled();
+    });
+
+    it('locks add, move and remove controls until an upload finishes', async () => {
+      const user = userEvent.setup();
+      const { hold, release } = holdRequest();
+      useUploadedImage(galleryImage('uploaded').url, { hold });
+      await renderWithGallery([galleryImage('a'), galleryImage('b'), galleryImage('c')]);
+
+      const url = await screen.findByLabelText(en.productGalleryField.urlLabel);
+      await user.type(url, 'https://cdn.test/side.jpg');
+      const fileInput = screen.getByTestId('product-gallery-file-input');
+      const controls = [
+        screen.getByRole('button', { name: en.productGalleryField.upload }),
+        fileInput,
+        url,
+        screen.getByRole('button', { name: en.productGalleryField.addUrl }),
+        screen.getByRole('button', { name: en.productGalleryField.moveEarlier({ position: 2 }) }),
+        screen.getByRole('button', { name: en.productGalleryField.moveLater({ position: 2 }) }),
+        screen.getByRole('button', { name: en.productGalleryField.remove({ position: 2 }) }),
+      ];
+      for (const control of controls) expect(control).toBeEnabled();
+
+      await user.upload(fileInput, new File(['image'], 'front.webp', { type: 'image/webp' }));
+      try {
+        expect(await screen.findByText(en.imageAssets.uploading)).toBeInTheDocument();
+        for (const control of controls) expect(control).toBeDisabled();
+      } finally {
+        release();
+      }
+      await waitFor(() => expect(galleryItems()).toHaveLength(4));
+      for (const control of controls) expect(control).toBeEnabled();
+    });
+
+    it('saves an empty images list after every stored image is removed', async () => {
+      const user = userEvent.setup();
+      const rendered = await renderWithGallery([galleryImage('a'), galleryImage('b')]);
+
+      await user.click(await screen.findByRole('button', { name: en.productGalleryField.remove({ position: 1 }) }));
+      await user.click(screen.getByRole('button', { name: en.productGalleryField.remove({ position: 1 }) }));
+      expect(screen.getByTestId('product-gallery-empty')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+
+      expect(await screen.findByText(en.products.detailsSaved)).toBeInTheDocument();
+      expect(rendered.updateInputs).toHaveLength(1);
+      expect(rendered.updateInputs[0]).toMatchObject({ images: [] });
+    });
+
+    it.each([
+      ['an alt longer than 250 characters', [galleryImage('a', 'a'.repeat(251))], en.productGalleryField.altTooLong({ position: 1, max: 250 })],
+      ['a duplicate URL', [galleryImage('a', 'First'), galleryImage('a', 'Second')], en.productGalleryField.duplicate],
+    ] as const)('rejects a seeded gallery with %s without saving', async (_case, images, message) => {
+      const user = userEvent.setup();
+      const rendered = await renderWithGallery([...images]);
+
+      await user.click(await screen.findByRole('button', { name: en.products.saveDetails }));
+
+      expect(screen.getByTestId('product-gallery-error')).toHaveTextContent(message);
+      expect(rendered.updateInputs).toHaveLength(0);
+    });
+
+    it('shows a gallery that fails validation next to the field without saving', async () => {
+      const user = userEvent.setup();
+      const rendered = await renderWithGallery([{ url: 'not a url', alt: '' }]);
+
+      await user.type(await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 })), 'Front');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+
+      expect(within(screen.getByTestId('product-gallery')).getByText(en.productGalleryField.invalidUrlAt({ position: 1 }))).toBeInTheDocument();
+      expect(rendered.updateInputs).toHaveLength(0);
+    });
+
+    it('shows a server refusal of the images next to the field', async () => {
+      const user = userEvent.setup();
+      await renderWithGallery([galleryImage('a')]);
+      server.use(http.post('/api/products/update', () => HttpResponse.json({
+        ok: false,
+        error: { code: 'validation', message: 'Invalid product update', details: { formErrors: [], fieldErrors: { images: ['Each product image URL may appear only once'] } } },
+      }, { status: 400 })));
+
+      await user.type(await screen.findByLabelText(en.productGalleryField.altFor({ position: 1 })), 'Front');
+      await user.click(screen.getByRole('button', { name: en.products.saveDetails }));
+
+      expect(await within(screen.getByTestId('product-gallery')).findByText(en.productGalleryField.serverInvalid)).toBeInTheDocument();
+    });
   });
 
   it('offers no personalisation for a membership', async () => {

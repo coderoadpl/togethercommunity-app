@@ -1,9 +1,12 @@
 import {
+  furgonetkaPointCodeSchema,
   inpostGeowidgetPointSchema,
   normalizePickupPointCode,
+  normalizeLockerPhone,
   pickupPointCodeValid,
   pickupPointDetails,
   pickupPointRejectionReason,
+  rateNeedsPolishMobile,
   type CheckoutShippingInput,
   type ParcelLockerLookup,
   type PublicShippingRate,
@@ -17,6 +20,9 @@ export interface CheckoutState {
   couponCode: string;
   shippingRateId: string | null;
   pickupPointCode: string;
+  furgonetkaPoint: { rateKey: string; code: string; pointId?: string | undefined } | null;
+  lockerPhone: string;
+  lockerPhoneValidationFailed: boolean;
   pickupPoint: PickedPickupPoint | null;
   lockerCheck: LockerCheck | null;
 }
@@ -27,6 +33,9 @@ export const createCheckoutState = (couponCode: string): CheckoutState => ({
   couponCode,
   shippingRateId: null,
   pickupPointCode: '',
+  furgonetkaPoint: null,
+  lockerPhone: '',
+  lockerPhoneValidationFailed: false,
   pickupPoint: null,
   lockerCheck: null,
 });
@@ -49,8 +58,14 @@ export const reduceCheckoutState = (
       return { ...state, couponVisible: event.visible };
     case 'couponCodeChanged':
       return { ...state, couponCode: event.couponCode };
+    case 'lockerPhoneChanged':
+      return { ...state, lockerPhone: event.phone, lockerPhoneValidationFailed: false };
+    case 'lockerPhoneValidationFailed':
+      return event.phone === state.lockerPhone ? { ...state, lockerPhoneValidationFailed: true } : state;
     case 'shippingRateSelected':
-      return { ...state, shippingRateId: event.rateId };
+      return { ...state, shippingRateId: event.rateId, furgonetkaPoint: event.rateId === state.shippingRateId ? state.furgonetkaPoint : null };
+    case 'furgonetkaPointChanged':
+      return { ...state, furgonetkaPoint: { rateKey: event.rateKey, code: event.code, pointId: event.pointId } };
     case 'pickupPointCodeChanged':
       return { ...state, pickupPointCode: event.code.toUpperCase(), lockerCheck: lockerCheckFor(state.lockerCheck, event.code) };
     case 'pickupPointSelected':
@@ -93,37 +108,54 @@ export const lockerRefusal = (code: string, details: unknown): LockerCheck | nul
 
 export type DeliverySelection =
   | { status: 'not_required' }
-  | { status: 'incomplete'; missing: 'rate' | 'pickup_point' | 'pickup_point_rejected' }
+  | { status: 'incomplete'; missing: 'rate' | 'pickup_point' | 'pickup_point_rejected' | 'locker_phone' }
   | { status: 'ready'; shipping: CheckoutShippingInput };
+
+export const furgonetkaRateKey = (rate: PublicShippingRate): string => JSON.stringify([rate.id, rate.furgonetka?.carrierCode, rate.furgonetka?.pointType]);
+
+export const chosenShippingRate = (state: CheckoutState, rates: PublicShippingRate[]): PublicShippingRate | null => {
+  const chosen = rates.find((rate) => rate.id === state.shippingRateId);
+  if (chosen !== undefined) return chosen;
+  const [only, ...others] = rates;
+  return only !== undefined && others.length === 0 ? only : null;
+};
 
 export const selectDelivery = (
   state: CheckoutState,
   input: { required: boolean; rates: PublicShippingRate[] },
 ): DeliverySelection => {
   if (!input.required) return { status: 'not_required' };
-  const rate = input.rates.find((candidate) => candidate.id === state.shippingRateId);
-  if (rate === undefined) return { status: 'incomplete', missing: 'rate' };
-  if (rate.pickupPoint === 'none') return { status: 'ready', shipping: { rateId: rate.id } };
-  if (!pickupPointCodeValid(state.pickupPointCode)) return { status: 'incomplete', missing: 'pickup_point' };
-  const code = normalizePickupPointCode(state.pickupPointCode);
-  const picked = pickedPickupPoint(state);
-  if (lockerRejection(state) !== null) return { status: 'incomplete', missing: 'pickup_point_rejected' };
-  return {
-    status: 'ready',
-    shipping: {
-      rateId: rate.id,
-      pickupPoint: {
-        provider: 'inpost',
-        code,
-        ...(picked?.name == null ? {} : { name: picked.name }),
-        ...(picked?.address == null ? {} : { address: picked.address }),
-      },
-    },
-  };
+  const rate = chosenShippingRate(state, input.rates);
+  if (rate === null) return { status: 'incomplete', missing: 'rate' };
+  const shipping: CheckoutShippingInput = { rateId: rate.id };
+  if (rate.pickupPoint === 'furgonetka_point') {
+    const point = state.furgonetkaPoint;
+    if (point?.rateKey !== furgonetkaRateKey(rate)) return { status: 'incomplete', missing: 'pickup_point' };
+    const code = furgonetkaPointCodeSchema.safeParse(point.code);
+    if (!code.success) return { status: 'incomplete', missing: 'pickup_point' };
+    shipping.pickupPoint = { provider: 'furgonetka', code: code.data, ...(point.pointId === undefined ? {} : { pointId: point.pointId }) };
+  }
+  if (rate.pickupPoint === 'inpost_locker') {
+    if (!pickupPointCodeValid(state.pickupPointCode)) return { status: 'incomplete', missing: 'pickup_point' };
+    if (lockerRejection(state) !== null) return { status: 'incomplete', missing: 'pickup_point_rejected' };
+    const picked = pickedPickupPoint(state);
+    shipping.pickupPoint = {
+      provider: 'inpost',
+      code: normalizePickupPointCode(state.pickupPointCode),
+      ...(picked?.name == null ? {} : { name: picked.name }),
+      ...(picked?.address == null ? {} : { address: picked.address }),
+    };
+  }
+  if (rateNeedsPolishMobile(rate)) {
+    const phone = normalizeLockerPhone(state.lockerPhone);
+    if (phone === null || state.lockerPhoneValidationFailed) return { status: 'incomplete', missing: 'locker_phone' };
+    shipping.phone = phone;
+  }
+  return { status: 'ready', shipping };
 };
 
 export const deliveryPickupPointCode = (delivery: DeliverySelection): string | null =>
-  delivery.status === 'ready' ? delivery.shipping.pickupPoint?.code ?? null : null;
+  delivery.status === 'ready' && delivery.shipping.pickupPoint?.provider === 'inpost' ? delivery.shipping.pickupPoint.code : null;
 
 export const submitLockerCheckDue = (state: CheckoutState, delivery: DeliverySelection): string | null =>
   deliveryPickupPointCode(delivery) === null ? null : lockerCheckDue(state);

@@ -3,6 +3,8 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
+import { createTenantSecretResolver } from '#adapters/crypto/tenant-secret-resolver.js';
 import { shopManagementKeyEventSchema, type ApplicationKey, type Identity, type ShopManagementKey, type ShopManagementKeyEvent, type Tenant } from '#core/domain/index.js';
 import {
   applicationKeyHash,
@@ -12,10 +14,15 @@ import {
   revokeApplicationKey,
   type ApplicationKeyAuthDeps,
 } from '#core/server/index.js';
+import { createObjectStorageFake } from '#core/server/testing/object-storage-fake.js';
 
 import type { Db } from './client.js';
 import { createApplicationKeyRateLimitRepository, createApplicationKeyRepository } from './application-keys.js';
+import { createQuarantinedImageRepository } from './change-proposal-images.js';
 import { createEntitlementSubjectReader } from './entitlement-subjects.js';
+import { captureMemberSignInBinding, createMemberEventRepository, recordMemberSignIn } from './member-events.js';
+import { createKeyDownloadFileRepository } from './key-download-files.js';
+import { createTenantSecretRepository } from './repositories.js';
 import { createShopManagementKeyEventRepository } from './shop-management-key-events.js';
 import { createShopManagementKeyRepository } from './shop-management-keys.js';
 import * as dbSchema from './schema.js';
@@ -59,7 +66,7 @@ afterAll(async () => {
   await database.close();
 });
 
-describe('migration 0169', () => {
+describe('migration 0193', () => {
   it('refuses a stored scope outside the closed list and a key without the check scope', async () => {
     const insert = (scopes: unknown) => {
       const id = `bad-${JSON.stringify(scopes)}`;
@@ -125,8 +132,8 @@ describe('application key repository', () => {
       { at: NOW, actorUserId: 'user-owner', nextEventId: () => `withdrawal-${String((next += 1))}` },
     );
     expect(purged).toBe(1);
-    expect(await createApplicationKeyRepository(database.db).listByTenant(purgeTenant)).toEqual([]);
-    expect(await createApplicationKeyRepository(database.db).listByTenant(TENANT)).not.toEqual([]);
+    expect(await createApplicationKeyRepository(database.db).listByTenant(purgeTenant, { limit: 50 })).toEqual([]);
+    expect(await createApplicationKeyRepository(database.db).listByTenant(TENANT, { limit: 50 })).not.toEqual([]);
   });
 });
 
@@ -148,22 +155,29 @@ describe('the purge as the stop action for every verified owner', () => {
       shopManagementKeys: createShopManagementKeyRepository(database.db),
       ids: { nextId: () => `stop-${String((next += 1))}` },
       clock: { nowIso: () => NOW },
+      quarantinedImages: createQuarantinedImageRepository(database.db),
+      keyDownloadFiles: createKeyDownloadFileRepository(database.db),
+      storage: createObjectStorageFake().storage,
+      secretResolver: createTenantSecretResolver(createTenantSecretRepository(database.db), createSecretCrypto(Buffer.alloc(32, 9).toString('base64'))),
+      logger: { error: () => undefined },
     };
     const ctx = { identity: organizationOwner };
-    expect(await listApplicationKeys(ctx, deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(await listApplicationKeys(ctx, { limit: 50 }, deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
     expect(await revokeApplicationKey(ctx, { id: 'ek-stop' }, deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
 
     expect(await purgeShopManagementKeys(ctx, deps)).toEqual({ ok: true, value: { purged: 2 } });
     expect(await createShopManagementKeyRepository(database.db).listByTenant(STOP_TENANT)).toEqual([]);
-    expect(await createApplicationKeyRepository(database.db).listByTenant(STOP_TENANT)).toEqual([]);
+    expect(await createApplicationKeyRepository(database.db).listByTenant(STOP_TENANT, { limit: 50 })).toEqual([]);
   });
 });
 
 describe('entitlement subject reader', () => {
   it('reads the account by its normalized e-mail', async () => {
     await database.db.insert(dbSchema.user).values({ id: 'user-ada', name: 'Ada', email: 'ada@example.test', emailVerified: true });
-    expect(await createEntitlementSubjectReader(database.db).findAccountByEmail(' ADA@example.test ')).toEqual({ userId: 'user-ada', emailVerified: true });
-    expect(await createEntitlementSubjectReader(database.db).findAccountByEmail('nobody@example.test')).toBeNull();
+    await createEntitlementSubjectReader(database.db).readInSnapshot(async (reader) => {
+      expect(await reader.findAccountByEmail(' ADA@example.test ')).toEqual({ userId: 'user-ada', emailVerified: true });
+      expect(await reader.findAccountByEmail('nobody@example.test')).toBeNull();
+    });
   });
 
   it('reads the verified flag of the account a member row names', async () => {
@@ -171,28 +185,113 @@ describe('entitlement subject reader', () => {
       { id: 'user-ivy', name: 'Ivy', email: 'ivy@example.test', emailVerified: true },
       { id: 'user-eve', name: 'Eve', email: 'eve@example.test', emailVerified: false },
     ]);
-    const reader = createEntitlementSubjectReader(database.db);
-    expect(await reader.findAccountById('user-ivy')).toEqual({ userId: 'user-ivy', emailVerified: true });
-    expect(await reader.findAccountById('user-eve')).toEqual({ userId: 'user-eve', emailVerified: false });
-    expect(await reader.findAccountById('user-nobody')).toBeNull();
+    await createEntitlementSubjectReader(database.db).readInSnapshot(async (reader) => {
+      expect(await reader.findAccountById('user-ivy')).toEqual({ userId: 'user-ivy', emailVerified: true });
+      expect(await reader.findAccountById('user-eve')).toEqual({ userId: 'user-eve', emailVerified: false });
+      expect(await reader.findAccountById('user-nobody')).toBeNull();
+    });
   });
 
-  it('tells whether a member signed in to this workspace', async () => {
+  it('requires a verified account-bound sign-in for the active member in the same workspace', async () => {
     await database.db.insert(dbSchema.members).values({ id: 'm-ada', tenantId: TENANT, userId: 'user-ada', email: 'ada@example.test', createdAt: NOW });
-    const reader = createEntitlementSubjectReader(database.db);
-    expect(await reader.hasSignedIn(TENANT, 'm-ada')).toBe(false);
-    await database.db.insert(dbSchema.memberEvents).values({ id: 'sign-in:s1', tenantId: TENANT, memberId: 'm-ada', type: 'sign-in', payload: {}, occurredAt: NOW });
-    expect(await reader.hasSignedIn(TENANT, 'm-ada')).toBe(true);
-    expect(await reader.hasSignedIn(NEIGHBOUR, 'm-ada')).toBe(false);
+    const snapshots = createEntitlementSubjectReader(database.db);
+    const hasProof = (tenantId = TENANT) => snapshots.readInSnapshot((reader) => reader.hasSignedIn(tenantId, 'm-ada', 'user-ada'));
+    await database.db.insert(dbSchema.memberEvents).values({ id: 'sign-in:legacy', tenantId: TENANT, memberId: 'm-ada', type: 'sign-in', payload: {}, occurredAt: NOW });
+    await recordMemberSignIn(database.db, TENANT, { userId: 'user-ada', emailVerified: false, sessionId: 'unverified', occurredAt: NOW });
+    expect(await hasProof()).toBe(false);
+
+    const verified = { userId: 'user-ada', emailVerified: true, sessionId: 'verified', occurredAt: NOW };
+    const binding = await captureMemberSignInBinding(database.db, TENANT, verified.userId);
+    if (binding === null) throw new Error('Missing fixture sign-in binding');
+    const attested = { ...verified, proof: { sessionId: verified.sessionId, binding } };
+    await recordMemberSignIn(database.db, TENANT, attested);
+    await recordMemberSignIn(database.db, TENANT, attested);
+    expect(await hasProof()).toBe(true);
+    expect(await hasProof(NEIGHBOUR)).toBe(false);
+    const events = createMemberEventRepository(database.db);
+    const publicRows = await events.listForMember(TENANT, 'm-ada');
+    expect(publicRows).toHaveLength(3);
+    expect(await events.listForTimeline?.(TENANT, 'm-ada')).toEqual(publicRows);
+    expect(JSON.stringify(publicRows)).not.toContain('user-ada');
+
+    await database.db.update(dbSchema.user).set({ emailVerified: false }).where(eq(dbSchema.user.id, 'user-ada'));
+    expect(await hasProof()).toBe(false);
+    await database.db.update(dbSchema.user).set({ emailVerified: true }).where(eq(dbSchema.user.id, 'user-ada'));
+    const ada = sql`${dbSchema.members.tenantId} = ${TENANT} and ${dbSchema.members.id} = 'm-ada'`;
+    await database.db.update(dbSchema.members).set({ bannedAt: NOW }).where(ada);
+    expect(await hasProof()).toBe(false);
+    await database.db.update(dbSchema.members).set({ bannedAt: null }).where(ada);
+    expect(await hasProof()).toBe(true);
+    await database.db.update(dbSchema.members).set({ deletedAt: NOW }).where(ada);
+    expect(await hasProof()).toBe(false);
+    await database.db.update(dbSchema.members).set({ deletedAt: null }).where(ada);
+    expect(await hasProof()).toBe(false);
+  });
+
+  it.each(['account', 'membership'])('keeps recording history without proof for a superseded %s binding', async (lifecycle) => {
+    const id = `binding-${lifecycle}`;
+    const account = { id, name: 'Binding fixture', email: `${id}@example.test`, emailVerified: true };
+    const member = { id, tenantId: TENANT, userId: id, email: account.email, createdAt: NOW };
+    await database.db.insert(dbSchema.user).values(account);
+    await database.db.insert(dbSchema.members).values(member);
+    const captured = await captureMemberSignInBinding(database.db, TENANT, id);
+    if (captured === null) throw new Error('Missing fixture sign-in binding');
+    if (lifecycle === 'account') {
+      await database.db.delete(dbSchema.user).where(eq(dbSchema.user.id, id));
+      await database.db.insert(dbSchema.user).values(account);
+    } else {
+      const target = sql`${dbSchema.members.tenantId} = ${TENANT} and ${dbSchema.members.id} = ${id}`;
+      await database.db.update(dbSchema.members).set({ deletedAt: NOW }).where(target);
+      await database.db.update(dbSchema.members).set({ deletedAt: null }).where(target);
+    }
+    const legacy = { userId: id, emailVerified: true, occurredAt: NOW };
+    await recordMemberSignIn(database.db, TENANT, { ...legacy, sessionId: `${id}-without-binding` });
+    await recordMemberSignIn(database.db, TENANT, { ...legacy, sessionId: `${id}-superseded-binding`, proof: { sessionId: `${id}-superseded-binding`, binding: captured } });
+    const hasProof = () => createEntitlementSubjectReader(database.db).readInSnapshot((reader) => reader.hasSignedIn(TENANT, id, id));
+    expect(await hasProof()).toBe(false);
+    const current = await captureMemberSignInBinding(database.db, TENANT, id);
+    if (current === null) throw new Error('Missing current fixture sign-in binding');
+    await recordMemberSignIn(database.db, TENANT, { ...legacy, sessionId: `${id}-current-binding`, proof: { sessionId: `${id}-current-binding`, binding: current } });
+    expect(await hasProof()).toBe(true);
+    const events = await createMemberEventRepository(database.db).listForMember(TENANT, id);
+    expect(events.map(({ id: eventId, payload }) => [eventId, payload])).toEqual([
+      [`sign-in:${id}-current-binding`, {}], [`sign-in:${id}-superseded-binding`, {}], [`sign-in:${id}-without-binding`, {}],
+    ]);
+  });
+
+  it('creates proof only for a newly appended sign-in and rolls it back with the history write', async () => {
+    const tenantId = NEIGHBOUR;
+    const memberId = 'm-transaction';
+    const userId = 'user-transaction';
+    await database.db.insert(dbSchema.user).values({ id: userId, name: 'Transaction', email: 'transaction@example.test', emailVerified: true });
+    await database.db.insert(dbSchema.members).values({ id: memberId, tenantId, userId, email: 'transaction@example.test', createdAt: NOW });
+    const binding = await captureMemberSignInBinding(database.db, tenantId, userId);
+    if (binding === null) throw new Error('Missing fixture sign-in binding');
+    const signIn = { userId, emailVerified: true, sessionId: 'transaction', occurredAt: NOW, proof: { sessionId: 'transaction', binding } };
+    const history = createMemberEventRepository(database.db);
+    const hasProof = () => createEntitlementSubjectReader(database.db).readInSnapshot((reader) => reader.hasSignedIn(tenantId, memberId, userId));
+
+    await expect(database.db.transaction(async (tx) => {
+      await recordMemberSignIn(tx, tenantId, signIn);
+      expect(await createMemberEventRepository(tx).listForMember(tenantId, memberId)).toHaveLength(1);
+      expect(await tx.query.memberSignInProofs.findFirst({ where: (proof, { and, eq }) => and(eq(proof.tenantId, tenantId), eq(proof.memberId, memberId)) }))
+        .toMatchObject({ eventId: 'sign-in:transaction', tenantId, memberId, userId });
+      throw new Error('Cancel sign-in transaction');
+    })).rejects.toThrow('Cancel sign-in transaction');
+    expect(await history.listForMember(tenantId, memberId)).toEqual([]);
+    expect(await hasProof()).toBe(false);
+
+    await history.append(tenantId, { id: 'sign-in:transaction', memberId, type: 'sign-in', payload: {}, occurredAt: NOW });
+    await recordMemberSignIn(database.db, tenantId, signIn);
+    expect(await hasProof()).toBe(false);
+    expect(await history.listForMember(tenantId, memberId)).toHaveLength(1);
   });
 
   it('keeps the e-mail being checked out of a database error and keeps only the SQLSTATE', async () => {
-    const emptyUrl = new URL(database.url);
-    emptyUrl.pathname = '/postgres';
-    const pool = new pg.Pool({ connectionString: emptyUrl.toString() });
+    const pool = new pg.Pool({ connectionString: database.url, options: '-c search_path=pg_catalog' });
     try {
       const reader = createEntitlementSubjectReader(drizzle(pool, { schema: dbSchema }) satisfies Db);
-      const failure: unknown = await reader.findAccountByEmail('private.person@example.test').then(() => null, (error: unknown) => error);
+      const failure: unknown = await reader.readInSnapshot((snapshot) => snapshot.findAccountByEmail('private.person@example.test')).then(() => null, (error: unknown) => error);
       expect(failure).toBeInstanceOf(Error);
       const serialized = failure instanceof Error ? `${failure.message} ${String(failure.cause)} ${failure.stack ?? ''}` : '';
       expect(serialized).not.toContain('private.person');
@@ -227,7 +326,7 @@ describe('a stored key holding a scope a later release adds', () => {
   });
 
   it('lists the key without the scope this release does not know', async () => {
-    const listed = await createApplicationKeyRepository(database.db).listByTenant(LATER_TENANT.id);
+    const listed = await createApplicationKeyRepository(database.db).listByTenant(LATER_TENANT.id, { limit: 50 });
     expect(listed.map((key) => [key.id, key.scopes])).toEqual([
       ['ek-later', ['entitlements:check', 'entitlements:members:read']],
       ['ek-later-only', []],

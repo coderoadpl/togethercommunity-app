@@ -1,11 +1,11 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 
 import { normalizeEmail } from '#core/domain/index.js';
-import type { EntitlementSubjectReader } from '#core/server/index.js';
+import type { EntitlementSubjectReader, EntitlementSubjectReads } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { createMemberRepository, createMemberSubscriptionRepository, createProductGrantRepository, createTenantAccessReader } from './repositories.js';
-import { memberEvents, user } from './schema.js';
+import { members, memberSignInProofs, user } from './schema.js';
 
 const databaseErrorCode = (error: unknown): string | undefined => {
   const cause: unknown = error instanceof Error ? error.cause : error;
@@ -25,39 +25,57 @@ const sanitized = async <T>(query: () => Promise<T>): Promise<T> => {
   }
 };
 
-export const createEntitlementSubjectReader = (db: Db): EntitlementSubjectReader => {
-  const members = createMemberRepository(db);
+const createEntitlementSubjectReads = (db: Db): EntitlementSubjectReads => {
+  const memberRepository = createMemberRepository(db);
   const tenantAccess = createTenantAccessReader(db);
   const grants = createProductGrantRepository(db);
   const subscriptions = createMemberSubscriptionRepository(db);
   return {
-    findAccountByEmail: (email) => sanitized(async () => {
+    findAccountByEmail: async (email) => {
       const [row] = await db
         .select({ userId: user.id, emailVerified: user.emailVerified })
         .from(user)
         .where(eq(user.email, normalizeEmail(email)))
         .limit(1);
       return row ?? null;
-    }),
-    findAccountById: (userId) => sanitized(async () => {
+    },
+    findAccountById: async (userId) => {
       const [row] = await db
         .select({ userId: user.id, emailVerified: user.emailVerified })
         .from(user)
         .where(eq(user.id, userId))
         .limit(1);
       return row ?? null;
-    }),
-    findMemberByUser: (tenantId, userId) => sanitized(() => tenantAccess.findMember(tenantId, userId)),
-    findMemberById: (tenantId, memberId) => sanitized(() => members.findById(tenantId, memberId)),
-    hasSignedIn: (tenantId, memberId) => sanitized(async () => {
+    },
+    findMemberByUser: (tenantId, userId) => tenantAccess.findMember(tenantId, userId),
+    findMemberById: (tenantId, memberId) => memberRepository.findById(tenantId, memberId),
+    hasSignedIn: async (tenantId, memberId, userId) => {
       const [row] = await db
-        .select({ id: memberEvents.id })
-        .from(memberEvents)
-        .where(and(eq(memberEvents.tenantId, tenantId), eq(memberEvents.memberId, memberId), eq(memberEvents.type, 'sign-in')))
+        .select({ eventId: memberSignInProofs.eventId })
+        .from(memberSignInProofs)
+        .innerJoin(members, and(eq(members.tenantId, memberSignInProofs.tenantId), eq(members.id, memberSignInProofs.memberId)))
+        .innerJoin(user, eq(user.id, members.userId))
+        .where(and(
+          eq(memberSignInProofs.tenantId, tenantId),
+          eq(memberSignInProofs.memberId, memberId),
+          eq(memberSignInProofs.userId, userId),
+          eq(members.userId, userId),
+          isNull(members.deletedAt),
+          isNull(members.bannedAt),
+          ne(members.userId, sql`'deleted:' || ${members.id}`),
+          eq(user.emailVerified, true),
+        ))
         .limit(1);
       return row !== undefined;
-    }),
-    listActiveGrants: (tenantId, memberId, now) => sanitized(() => grants.listActiveForMember(tenantId, memberId, now)),
-    listSubscriptions: (tenantId, memberId) => sanitized(() => subscriptions.listForMember(tenantId, memberId)),
+    },
+    listActiveGrants: (tenantId, memberId, now) => grants.listActiveForMember(tenantId, memberId, now),
+    listSubscriptions: (tenantId, memberId) => subscriptions.listForMember(tenantId, memberId),
   };
 };
+
+export const createEntitlementSubjectReader = (db: Db): EntitlementSubjectReader => ({
+  readInSnapshot: (read) => sanitized(() => db.transaction(
+    (tx) => read(createEntitlementSubjectReads(tx)),
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  )),
+});

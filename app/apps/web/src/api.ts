@@ -1,11 +1,14 @@
 import type { Language } from '#core/domain/index.js';
+import { addBuyerNoteMutation, buyerTimelineQuery, buyerTimelineRevisionFilter, initialBuyerTimelineQuery, type BuyerTimelineScope } from '#core/client/index.js';
 import { metaCapiActions } from '#core/client/index.js';
 import { consumerSalesSummaryQuery, consumerSalesExportQuery } from '#core/client/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
-import { correctOrderPersonalizationMutation, orderVerificationQuery, issueOrderLineMutation, ordersInvalidates, orderVerificationInvalidates, packingListQuery, shipOrderMutation } from '#core/client/index.js';
+import { correctOrderDeliveryMutation, correctOrderPersonalizationMutation, orderVerificationQuery, issueOrderLineMutation, ordersInvalidates, orderVerificationInvalidates, packingListQuery, shipOrderMutation } from '#core/client/index.js';
+import { furgonetkaActions } from '#core/client/furgonetka.js';
+
 import { configureShipxMutation, createShipxShipmentMutation, discardShipxAttemptMutation, downloadShipxLabelMutation, refreshedShipxShipmentQuery, shipxSettingsInvalidates, shipxSettingsQuery, shipxShipmentInvalidates, shipxShipmentQuery } from '#core/client/index.js';
 import { salesLinkActions } from '#core/client/index.js';
-import { surveyActions } from '#core/client/index.js';
+import { listLayoutActions, surveyActions } from '#core/client/index.js';
 import { telemetryStoreInvalidates, telemetryStoreQuery, connectTelemetryMutation, probeTelemetryMutation, disconnectTelemetryMutation } from '#core/client/index.js';
 import { context, trace } from '@opentelemetry/api';
 
@@ -19,7 +22,9 @@ import {
   approveChangeProposalGroupMutation,
   approveChangeProposalInvalidates,
   approveChangeProposalMutation,
+  changeProposalFileLinkQuery,
   changeProposalGroupQuery,
+  changeProposalImagePath,
   changeProposalPagesQuery,
   changeProposalQuery,
   changeProposalsInvalidates,
@@ -130,6 +135,7 @@ import {
   productDownloadAssetsQuery,
   downloadCopiesQuery,
   orderReconciliationQuery,
+  paymentEventRejectionsQuery,
   lessonsInvalidates,
   lessonsQuery,
   markAllNotificationsReadMutation,
@@ -223,6 +229,7 @@ import {
   uploadProductDownloadMutation,
   uploadCourseCoverMutation,
   uploadProductCoverMutation,
+  uploadProductImageMutation,
   uploadBrandingAssetMutation,
   publicOfferInvalidates,
   publicCourseStructureQuery,
@@ -332,6 +339,7 @@ import {
   verifyTotpMutation,
   verifyBackupCodeMutation,
 } from '#core/client/index.js';
+import type { EmailSendPersonContext } from '#core/domain/index.js';
 import type {
   DiscussionGetInput,
   DiscussionThreadGetInput,
@@ -381,7 +389,12 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   metaCapi: metaCapiActions(apiClient),
   salesLinks: salesLinkActions(apiClient),
   surveys: surveyActions(apiClient),
+  listLayouts: (scope: Parameters<typeof listLayoutActions>[1]) => listLayoutActions(apiClient, scope),
   directory: marketingDirectoryActions(apiClient),
+  initialBuyerTimeline: (scope: BuyerTimelineScope, tenantId: string, scopeId: string) => initialBuyerTimelineQuery(apiClient, scope, tenantId, scopeId),
+  buyerTimelineRevisionFilter,
+  addBuyerNote: (scope: BuyerTimelineScope, scopeId: string) => addBuyerNoteMutation(apiClient, scope, scopeId),
+  buyerTimeline: (scope: BuyerTimelineScope, tenantId: string, scopeId: string, revision: string) => buyerTimelineQuery(apiClient, scope, tenantId, scopeId, revision),
   health: healthQuery(apiClient),
   me: meQuery(apiClient),
   meInvalidates,
@@ -430,6 +443,7 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   uploadProductDownload: uploadProductDownloadMutation(apiClient),
   uploadCourseCover: uploadCourseCoverMutation(apiClient),
   uploadProductCover: uploadProductCoverMutation(apiClient),
+  uploadProductImage: uploadProductImageMutation(apiClient),
   uploadBrandingAsset: uploadBrandingAssetMutation(apiClient),
   deleteProductDownload: deleteProductDownloadMutation(apiClient),
   deleteProductDraft: deleteProductDraftMutation(apiClient),
@@ -441,10 +455,12 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   productsInvalidates,
   orders: (input: OrdersListQueryInput) => ordersQuery(apiClient, input),
   orderReconciliation: orderReconciliationQuery(apiClient),
+  paymentEventRejections: paymentEventRejectionsQuery(apiClient),
   orderVerification: (reference: string) => orderVerificationQuery(apiClient, reference),
   issueOrderLine: issueOrderLineMutation(apiClient),
   shipOrder: shipOrderMutation(apiClient),
   correctOrderPersonalization: correctOrderPersonalizationMutation(apiClient),
+  correctOrderDelivery: correctOrderDeliveryMutation(apiClient),
   shipxShipment: (orderId: string) => shipxShipmentQuery(apiClient, orderId),
   shipxRefreshedShipment: (orderId: string) => refreshedShipxShipmentQuery(apiClient, orderId),
   shipxCreate: createShipxShipmentMutation(apiClient),
@@ -452,6 +468,8 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   shipxLabel: downloadShipxLabelMutation(apiClient),
   shipxShipmentInvalidates,
   shipxSettings: shipxSettingsQuery(apiClient),
+  furgonetka: furgonetkaActions(apiClient),
+
   shipxConfigure: configureShipxMutation(apiClient),
   shipxSettingsInvalidates,
   packingList: (input: Parameters<typeof packingListQuery>[1]) => packingListQuery(apiClient, input),
@@ -589,6 +607,8 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   changeProposalSummary: changeProposalSummaryQuery(apiClient),
   changeProposal: (id: string) => changeProposalQuery(apiClient, id),
   changeProposalGroup: (id: string) => changeProposalGroupQuery(apiClient, id),
+  changeProposalImagePath,
+  changeProposalFileLink: (input: { id: string; fileId: string }) => changeProposalFileLinkQuery(apiClient, input),
   approveChangeProposal: approveChangeProposalMutation(apiClient),
   rejectChangeProposal: rejectChangeProposalMutation(apiClient),
   approveChangeProposalGroup: approveChangeProposalGroupMutation(apiClient),
@@ -716,7 +736,7 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   testMarketingSesSimulator: testMarketingSesSimulatorMutation(apiClient),
   marketingReputation: marketingReputationQuery(apiClient),
   emailSends: (input: EmailSendsQueryInput) => emailSendsQuery(apiClient, input),
-  emailSend: (kind: 'transactional' | 'marketing', id: string) => emailSendQuery(apiClient, kind, id),
+  emailSend: (kind: 'transactional' | 'marketing', id: string, context?: EmailSendPersonContext) => emailSendQuery(apiClient, kind, id, context),
   emailSendsExport: (input: EmailSendsExportQueryInput) => emailSendsExportQuery(apiClient, input),
   memberEmailSends: (memberId: string) => memberEmailSendsQuery(apiClient, memberId),
   schedulerRuns: (input: SchedulerRunsQueryInput) => schedulerRunsQuery(apiClient, input),

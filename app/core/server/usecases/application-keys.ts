@@ -11,6 +11,8 @@ import {
   type CreateApplicationKeyInput,
   type ApplicationKey,
   type ApplicationKeyPublic,
+  type ApplicationKeyPagePosition,
+  type ApplicationKeyPageQuery,
   type Product,
   type Result,
   type ShopManagementKeyEvent,
@@ -106,7 +108,7 @@ export const createApplicationKey = async (
     productIds,
     issuedByUserId: ctx.identity.userId,
     createdAt,
-    expiresAt: parsed.data.expiresAt,
+    expiresAt: new Date(parsed.data.expiresAt).toISOString(),
     revokedAt: null,
   };
   await deps.applicationKeys.create(tenant.value, key, lifecycleEvent(ctx, tenant.value, 'created', key.id, deps));
@@ -115,11 +117,15 @@ export const createApplicationKey = async (
 
 export const listApplicationKeys = async (
   ctx: Ctx,
+  query: ApplicationKeyPageQuery,
   deps: Pick<ApplicationKeyDeps, 'applicationKeys'>,
-): Promise<Result<ApplicationKeyPublic[], AppError>> => {
+): Promise<Result<{ apiKeys: ApplicationKeyPublic[]; next: ApplicationKeyPagePosition | null }, AppError>> => {
   const tenant = keyOwnerSession(ctx, authorizeTenant(ctx, 'api-key:write'));
   if (!tenant.ok) return tenant;
-  return ok((await deps.applicationKeys.listByTenant(tenant.value)).map(toApplicationKeyPublic));
+  const rows = await deps.applicationKeys.listByTenant(tenant.value, { ...query, limit: query.limit + 1 });
+  const apiKeys = rows.slice(0, query.limit).map(toApplicationKeyPublic);
+  const last = rows.length > query.limit ? apiKeys.at(-1) : undefined;
+  return ok({ apiKeys, next: last === undefined ? null : { createdAt: last.createdAt, id: last.id } });
 };
 
 export const revokeApplicationKey = async (

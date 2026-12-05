@@ -3,6 +3,7 @@ export const CAPABILITIES = [
   'health:read',
   'auth:use',
   'tenant:provision',
+  'erasure:backfill',
   'tenant:readiness',
   'tenant:create',
   'tenant:list-own',
@@ -55,6 +56,8 @@ export const CAPABILITIES = [
   'course:read',
   'course:write',
   'course:history:read',
+  'course:catalog:read',
+  'coupon:catalog:read',
   'lesson:play',
   'community:read',
   'community:write',
@@ -120,6 +123,7 @@ export const CAPABILITIES = [
   'import:validate',
   'scheduler:read',
   'scheduler:dispatch',
+  'secret:fingerprint:read',
   'checkout:read',
   'checkout:start',
   'offer:read',
@@ -127,6 +131,10 @@ export const CAPABILITIES = [
   'webhook:process',
   'proposal:submit:catalog',
   'proposal:submit:settings',
+  'proposal:submit:integrations',
+  'proposal:submit:courses',
+  'proposal:submit:coupons',
+  'integration:settings:read',
   'proposal:asset:upload',
   'proposal:own:manage',
   'proposal:read',
@@ -146,6 +154,7 @@ export const CAPABILITIES = [
   'organization:audit:read',
   'entitlement:check',
   'entitlement:member:read',
+  'purchase-smoke:run',
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -164,11 +173,13 @@ export const PRINCIPALS = [
   'import-content-api-key',
   'import-users-api-key',
   'operator-secret',
+  'secret-fingerprint-reader',
   'webhook',
   'token',
   'public',
   'organization-owner',
   'organization-admin',
+  'purchase-smoke-key',
 ] as const;
 
 export type Principal = (typeof PRINCIPALS)[number];
@@ -308,14 +319,23 @@ const ownerOnlyCapabilities = [
 const ownerDelegatedProposalCapabilities = [
   'proposal:submit:catalog',
   'proposal:submit:settings',
+  'proposal:submit:integrations',
+  'proposal:submit:courses',
+  'proposal:submit:coupons',
   'proposal:asset:upload',
   'proposal:own:manage',
 ] as const satisfies readonly Capability[];
 
-// Only an application key exercises these; the owner holds them so the key's owner intersection keeps them.
 const ownerDelegatedEntitlementCapabilities = [
   'entitlement:check',
   'entitlement:member:read',
+] as const satisfies readonly Capability[];
+
+// Only a shop management key exercises these (no session route uses them); the owner holds them so the key's owner intersection keeps them.
+const ownerDelegatedKeyCapabilities = [
+  'integration:settings:read',
+  'course:catalog:read',
+  'coupon:catalog:read',
 ] as const satisfies readonly Capability[];
 
 const organizationAdminCapabilities = [
@@ -340,7 +360,7 @@ const organizationOwnerOnlyCapabilities = [
 export const ORGANIZATION_PRINCIPALS = ['organization-owner', 'organization-admin'] as const satisfies readonly Principal[];
 
 export const ROLE_CAPABILITIES: CapabilityMatrix = {
-  owner: [...sharedStaffCapabilities, ...ownerOnlyCapabilities, ...ownerDelegatedProposalCapabilities, ...ownerDelegatedEntitlementCapabilities],
+  owner: [...sharedStaffCapabilities, ...ownerOnlyCapabilities, ...ownerDelegatedProposalCapabilities, ...ownerDelegatedKeyCapabilities, ...ownerDelegatedEntitlementCapabilities],
   admin: sharedStaffCapabilities,
   member: memberSelfCapabilities,
   authenticated: [
@@ -378,6 +398,7 @@ export const ROLE_CAPABILITIES: CapabilityMatrix = {
   'import-users-api-key': ['import:users-write', 'import:validate'],
   'operator-secret': [
     'tenant:provision',
+    'erasure:backfill',
     'tenant:readiness',
     'scheduler:read',
     'scheduler:dispatch',
@@ -385,6 +406,7 @@ export const ROLE_CAPABILITIES: CapabilityMatrix = {
     'marketing:campaign:dispatch',
     'marketing:message:send',
   ],
+  'secret-fingerprint-reader': ['secret:fingerprint:read'],
   webhook: ['webhook:process'],
   token: ['marketing:consent:read', 'marketing:consent:write'],
   public: [
@@ -402,6 +424,7 @@ export const ROLE_CAPABILITIES: CapabilityMatrix = {
   ],
   'organization-owner': [...organizationAdminCapabilities, ...organizationOwnerOnlyCapabilities],
   'organization-admin': organizationAdminCapabilities,
+  'purchase-smoke-key': ['purchase-smoke:run'],
 };
 
 export const capabilitiesForPrincipal = (principal: Principal): readonly Capability[] =>

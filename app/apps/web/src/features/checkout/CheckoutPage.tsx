@@ -26,7 +26,7 @@ import {
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 
-import { attributionFromSearchParams, attributionToSearchParams, CHECKOUT_RETURN_PARAM, CHECKOUT_TERMS_ON_PAGE, CHECKOUT_TERMS_PARAM, checkoutReturnLink, formatSalesLinkVariantParam, isStripeTermsUrlMissing, resolveHostedCheckoutReturnUrl, SALES_LINK_VARIANT_PARAM } from '#core/domain/index.js';
+import { attributionFromSearchParams, attributionToSearchParams, CHECKOUT_RETURN_PARAM, CHECKOUT_TERMS_ON_PAGE, CHECKOUT_TERMS_PARAM, checkoutReturnLink, effectiveShippingCents, formatSalesLinkVariantParam, isStripeTermsUrlMissing, resolveHostedCheckoutReturnUrl, SALES_LINK_VARIANT_PARAM } from '#core/domain/index.js';
 import { ApiError } from '#core/client/index.js';
 
 import { actions } from '../../api.js';
@@ -35,10 +35,10 @@ import { FocusCard } from '../../components/layout/FocusCard.js';
 import { StatusView } from '../../components/layout/StatusView.js';
 import { CheckoutDisclosureRow, CheckoutPayBar, CheckoutPriceBreakdown, CheckoutSteps, CheckoutSummaryRow } from '../../components/ui/CheckoutStepParts.js';
 import { useSuppressGlobalChrome } from '../../components/ui/app-chrome.js';
-import { Cover } from '../../components/ui/Cover.js';
 import { LanguageSwitcher } from '../../components/ui/LanguageSwitcher.js';
 import { OfferLines } from '../../components/ui/OfferLines.js';
 import { PostContent } from '../../components/ui/PostContent.js';
+import { hasGalleryImages, ProductGallery } from '../../components/ui/ProductGallery.js';
 import { RichTextContent } from '../../components/ui/RichTextContent.js';
 import { TermsConsentField } from '../../components/ui/TermsConsentField.js';
 import { localizeError, useLanguage, useTranslations } from '../../i18n/index.js';
@@ -236,15 +236,14 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     : (bundle?.lines ?? []).flatMap((line) => line.compliance == null ? [] : [{ productId: line.productId, title: line.name, coverUrl: line.coverUrl, compliance: line.compliance }]);
   const multiProduct = (bundle?.lines.length ?? 0) > 1;
   const selectedPrice = product?.prices.find((price) => price.id === selectedPriceId) ?? product?.prices[0] ?? null;
+  const selectedAmountCents = selectedPrice?.amountCents ?? product?.priceCents ?? 0;
   const personalization = usePersonalizations(salesLinkSlug === undefined ? offerProduct === undefined || selectedPrice?.kind === 'recurring' ? [] : [{ productId: offerProduct.id, name: offerProduct.title, personalization: offerProduct.personalization }] : bundle?.lines ?? []);
   const shippingRequired = salesLinkSlug === undefined
     ? singleOffer.data?.products.find((candidate) => candidate.id === productId)?.deliveryMethod === 'shipping'
     : bundle?.lines.some((line) => line.deliveryMethod === 'shipping') === true;
   const shippingRates = paymentConfig.data?.shippingRates ?? [];
   const delivery = selectDelivery(checkoutState, { required: shippingRequired, rates: shippingRates });
-  const deliveryCents = delivery.status === 'ready'
-    ? shippingRates.find((rate) => rate.id === delivery.shipping.rateId)?.amountCents ?? 0
-    : 0;
+  const deliveryRate = delivery.status === 'ready' ? shippingRates.find((rate) => rate.id === delivery.shipping.rateId) : undefined;
   const shipping = delivery.status === 'ready' ? { shipping: delivery.shipping } : {};
 
   const simulatePurchase = useMutation({
@@ -275,13 +274,15 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     },
   });
   const appliedCoupon = testEnabled ? undefined : couponValidation.data;
-  const selectedAmountCents = selectedPrice?.amountCents ?? product?.priceCents ?? 0;
   const selectedCurrency = selectedPrice?.currency ?? product?.currency ?? '';
-  const payableCents = (appliedCoupon?.breakdown.finalCents ?? selectedAmountCents) + deliveryCents;
+  const productsPayableCents = appliedCoupon?.breakdown.finalCents ?? selectedAmountCents;
+  const deliveryCents = deliveryRate === undefined ? 0 : effectiveShippingCents(deliveryRate, selectedAmountCents, productsPayableCents);
+  const payableCents = productsPayableCents + deliveryCents;
 
   const legal = offer.data?.tenant.legal ?? null;
   const consentRequired = legal !== null && (legal.termsUrl !== null || legal.privacyUrl !== null);
-  const simulationOffered = selectedAmountCents > 0 && stripeConfigured && paymentConfig.data?.simulatedPaymentsEnabled === true;
+  const brokerRateSelected = shippingRequired && shippingRates.some((rate) => rate.id === checkoutState.shippingRateId && rate.carrier === 'furgonetka');
+  const simulationOffered = selectedAmountCents > 0 && stripeConfigured && paymentConfig.data?.simulatedPaymentsEnabled === true && (!brokerRateSelected || testEnabled);
   const pageCollectsBuyer = termsOnPageFallback || !stripeConfigured || !legal?.termsUrl || !legal.privacyUrl || simulationOffered;
   const viaStripe = stripeConfigured && payableCents > 0;
   const stripeCollectsBuyer = viaStripe && !pageCollectsBuyer;
@@ -332,13 +333,16 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     ...(marketingConsentDefinitionIds.length === 0 ? {} : { marketingConsentDefinitionIds }),
     ...consent,
     ...(termsOnPageFallback && termsOnPage ? { termsOnPage: true as const } : {}),
-    ...invoice.billing,
+    ...invoice.request,
     ...shipping,
     ...personalization.request,
     ...(selectedPrice === null ? {} : { priceId: selectedPrice.id }),
     ...(appliedCoupon === undefined ? {} : { couponCode }),
   });
   const refuseLocker = (code: string) => (error: unknown) => {
+    if (error instanceof ApiError && error.appError.code === 'locker_phone_invalid') {
+      dispatchCheckout({ type: 'lockerPhoneValidationFailed', phone: checkoutState.lockerPhone });
+    }
     const refusal = error instanceof ApiError ? lockerRefusal(code, error.appError.details) : null;
     if (refusal !== null) dispatchCheckout({ type: 'lockerCheckChanged', check: refusal });
   };
@@ -623,7 +627,8 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
     personalization.blocked || couponResolving || testModeFreeOrder || paymentUnavailable;
   const payBlockedReason = soldOut || pending ? null
     : delivery.status === 'incomplete' ? delivery.missing === 'rate' ? t.checkout.payBlockedDelivery
-      : delivery.missing === 'pickup_point_rejected' ? t.checkout.payBlockedLockerRejected : t.checkout.payBlockedLocker
+      : delivery.missing === 'locker_phone' ? t.checkout.payBlockedLockerPhone
+        : delivery.missing === 'pickup_point_rejected' ? t.checkout.payBlockedLockerRejected : t.checkout.payBlockedLocker
       : personalization.reason === 'text' ? t.checkout.payBlockedPersonalizationText
         : personalization.reason === 'condition' ? t.checkout.payBlockedPersonalizationCondition
           : couponResolving ? t.checkout.payBlockedCoupon
@@ -637,7 +642,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
   const payNote = payBlockedReason !== null ? null : viaStripe
     ? t.checkout.nextStep({ email: buyerEmail === undefined && !testEnabled, address: shippingRequired, terms: stripeCollectsBuyer })
     : simulatedPrimary ? t.checkout.simulatedPaymentNote : null;
-  const singleProductDetails = product.coverUrl !== null || product.description.trim() !== '' || product.vatRate != null ||
+  const singleProductDetails = product.coverUrl !== null || hasGalleryImages(offerProduct?.images) || product.description.trim() !== '' || product.vatRate != null ||
     priceBreakdown.lines.length > 1;
   const couponOffered = selectedAmountCents > 0 || couponCode.trim() !== '';
   const removeCoupon = () => {
@@ -705,10 +710,10 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
             >
               {bundle === undefined ? !singleProductDetails ? null : (
                 <Stack useFlexGap spacing="0.75rem">
-                  <Cover
-                    src={product.coverUrl}
+                  <ProductGallery
+                    coverUrl={product.coverUrl}
+                    images={offerProduct?.images}
                     title={product.title}
-                    alt={product.title}
                     frame="standalone"
                     whenMissing="omit"
                     testId="checkout-product-cover"
@@ -786,6 +791,8 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
           {shippingRequired ? (
             <DeliveryStep
               rates={shippingRates}
+              productsTotalCents={selectedAmountCents}
+              productsPayableCents={productsPayableCents}
               state={checkoutState}
               dispatch={dispatchCheckout}
               checkLocker={checkLocker}
@@ -796,6 +803,7 @@ export const CheckoutPage = ({ productRef, salesLinkSlug }: { productRef: string
                 staffSession: paymentConfig.data.canTest,
                 testMode: testEnabled,
               })}
+              furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && !me.isPending && me.data?.impersonation == null && me.data?.tenant?.staffRole == null ? paymentConfig.data.furgonetkaMap : undefined}
               disabled={pending}
               layout="cards"
             />

@@ -70,11 +70,15 @@ const assertDocumentExit = async (
     'a member view rendered in the checkout analytics document');
 };
 
-export const runCheckoutAnalyticsNavigation = async (webBaseUrl: string): Promise<void> => {
+const launchConfiguredBrowser = () => {
   const chromeExecutablePath = process.env['PLAYWRIGHT_CHROME_EXECUTABLE_PATH'];
-  const browser = await chromium.launch(chromeExecutablePath
+  return chromium.launch(chromeExecutablePath
     ? { executablePath: chromeExecutablePath, headless: true }
     : { channel: 'chrome', headless: true });
+};
+
+export const runCheckoutAnalyticsNavigation = async (webBaseUrl: string, launchBrowser = launchConfiguredBrowser): Promise<void> => {
+  const browser = await launchBrowser();
   try {
     for (const action of ['sign-in', 'back', 'forward', 'programmatic'] as const) {
       const context = await browser.newContext();

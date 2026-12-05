@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
-import { rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { en } from '../apps/web/src/i18n/en.js';
 
 import { generate } from 'otplib';
@@ -8,21 +8,29 @@ import pg from 'pg';
 import { chromium, type Browser, type BrowserContext, type Page, type Response, type Route } from 'playwright-core';
 import { z } from 'zod';
 
-import { AUTH_POLICY } from '#adapters/auth/create-auth.js';
+import { AUTH_POLICY, BETTER_AUTH_SIGN_OUT_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
 import {
+  AUTH_EMAIL_SIGN_IN_PATH,
+  AUTH_EMAIL_VERIFICATION_PATH,
+  AUTH_GOOGLE_CALLBACK_PATH,
+  AUTH_ONE_TAP_CALLBACK_PATH,
+  AUTH_PASSKEY_AUTHENTICATION_PATH,
+  AUTH_TOTP_ENROLLMENT_PATH,
+  AUTH_TOTP_VERIFICATION_PATH,
   createAuthE2eClient,
   emptySecureSessionCookieHeader,
   sessionCookieOf,
   type AuthE2eTransport,
 } from '#adapters/auth/e2e-http.js';
 import { uniqueTestDatabaseName } from '#adapters/db/test-database-name.js';
-import { API_PATHS } from '#core/contract/index.js';
-import { SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_MEMBER_EMAIL } from '#core/domain/index.js';
+import { API_KEY_HEADER, API_PATHS, apiKeysApplicationCreateOutputSchema, entitlementContracts } from '#core/contract/index.js';
+import { DEMO_SEED_PASSWORD, SMOKE_TENANT_COURSE_PRODUCT_ID, SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_ID, SMOKE_TENANT_MEMBER_EMAIL, SMOKE_TENANT_SLUG } from '#core/domain/index.js';
 
 import {
   bootServer,
   delay,
   ephemeralPort,
+  readServerOutput,
   killServer,
   rootDir,
   run,
@@ -35,15 +43,33 @@ import { createAuthE2eTransport } from './auth-e2e-transport.js';
 import { prepareAttributionPurchase, prepareWelcomePurchases, restrictBrowserToLocalRequests, runAttributionPurchase, runSignedOutDownloadReturn, runWelcomePurchases } from './purchase-welcome-e2e.js';
 import { prepareCheckoutAnalytics, runCheckoutAnalyticsNavigation } from './checkout-analytics-e2e.js';
 import { runFurgonetkaCheckoutNavigation } from './furgonetka-e2e.js';
+import { createGoogleSigner, GOOGLE_FAKE_FAILURE_MARKER, GOOGLE_FAKE_SERVER_ENTRY, googleFakeEnv, installGoogleBrowserFake } from './google-fake.js';
 
 const viteBin = join(rootDir, 'node_modules/.bin/vite');
-const webDistDir = join(rootDir, 'dist/web');
-const chromeExecutablePath = process.env['PLAYWRIGHT_CHROME_EXECUTABLE_PATH'];
-
+const launchBrowser = () => chromium.launch({ headless: true });
+const entitlementProofOnly = process.argv.includes('--entitlement-proof');
+const loopbackProof = entitlementProofOnly && process.argv.length === 3 && process.argv[2] === '--entitlement-proof';
+const loopbackReadyLine = 'auth-e2e: verified loopback listener';
+const E2E_CLIENT_ADDRESS_HEADER = 'x-auth-e2e-client';
+let openedClients = 0;
+const nextClientHeaders = (): Record<string, string> => {
+  openedClients += 1;
+  return { [E2E_CLIENT_ADDRESS_HEADER]: `192.0.2.${openedClients}` };
+};
 const E2E_DB = uniqueTestDatabaseName('together_auth_e2e');
+const webDistPath = `dist/${E2E_DB}`;
+const webDistDir = join(rootDir, webDistPath);
 const baseDatabaseUrl = resolveE2eDatabaseUrl(process.env);
 assertSafeE2eDatabaseReset(baseDatabaseUrl, E2E_DB, process.env);
 const e2eUrlObject = new URL(baseDatabaseUrl);
+if (loopbackProof && (
+  baseDatabaseUrl !== process.env['DATABASE_URL'] || process.env['E2E_DATABASE_URL'] !== undefined
+  || process.env['E2E_ALLOW_REMOTE_DATABASE_RESET'] !== undefined || process.env['AUTH_E2E_PROOF_SCREENSHOTS'] === '1'
+  || e2eUrlObject.protocol !== 'postgres:' || e2eUrlObject.hostname !== '127.0.0.1' || e2eUrlObject.port === ''
+  || e2eUrlObject.search !== '' || e2eUrlObject.hash !== ''
+)) {
+  throw new Error('Loopback entitlement proof requires an explicit local database and no screenshot capture');
+}
 e2eUrlObject.pathname = `/${E2E_DB}`;
 const e2eDatabaseUrl = e2eUrlObject.toString();
 class E2eFailure extends Error {}
@@ -81,7 +107,6 @@ const setupDatabase = async (adminUrl: string): Promise<void> => {
   const client = new pg.Client({ connectionString: adminUrl });
   try {
     await client.connect();
-    await client.query(`DROP DATABASE IF EXISTS ${E2E_DB} WITH (FORCE)`);
     await client.query(`CREATE DATABASE ${E2E_DB}`);
   } catch (cause) {
     throw new E2eFailure(
@@ -109,8 +134,28 @@ const migrateAndSeed = async (databaseUrl: string): Promise<void> => {
   assert(seed.code === 0, `Seed failed:\n${seed.stdout}${seed.stderr}`);
 };
 
+const removeRedundantSeededSubdomain = async (databaseUrl: string): Promise<void> => {
+  const client = new pg.Client({ connectionString: databaseUrl });
+  try {
+    await client.connect();
+    const database = await client.query(`SELECT 1 FROM pg_database
+      WHERE datname = $1 AND datname = current_database() AND pg_get_userbyid(datdba) = current_user`, [E2E_DB]);
+    assert(database.rowCount === 1, 'Expected the new auth E2E database');
+    const removed = await client.query(`DELETE FROM tenant_domains
+      WHERE id = $1 AND tenant_id = $2 AND domain = $3 AND kind = 'subdomain' AND verified = true
+        AND EXISTS (SELECT 1 FROM tenants WHERE id = $2 AND slug = $4)
+        AND (SELECT count(*) FROM tenant_domains WHERE domain = $3) = 1`,
+    [`domain-${SMOKE_TENANT_SLUG}`, SMOKE_TENANT_ID, `${SMOKE_TENANT_SLUG}.localhost`, SMOKE_TENANT_SLUG]);
+    assert(removed.rowCount === 1, 'Expected exactly one redundant seeded auth E2E subdomain');
+  } finally {
+    await client.end();
+  }
+};
+
 const buildWeb = async (): Promise<void> => {
-  const build = await run(viteBin, ['build', '--config', 'apps/web/vite.config.ts'], {});
+  const build = await run(viteBin, [
+    'build', '--config', 'apps/web/vite.config.ts', '--outDir', webDistDir,
+  ], {});
   assert(build.code === 0, `Web build failed:\n${build.stdout}${build.stderr}`);
 };
 
@@ -144,12 +189,8 @@ const runPasswordResetPath = async (
 
   let browser: Browser | null = null;
   try {
-    browser = await chromium.launch(
-      chromeExecutablePath
-        ? { executablePath: chromeExecutablePath, headless: true }
-        : { channel: 'chrome', headless: true },
-    );
-    const context = await browser.newContext();
+    browser = await launchBrowser();
+    const context = await browser.newContext({ extraHTTPHeaders: nextClientHeaders() });
     await restrictBrowserToLocalRequests(context);
     const page = await context.newPage();
     await page.goto(`${webBaseUrl}/forgot-password?${new URLSearchParams({ returnTo }).toString()}`, { waitUntil: 'networkidle' });
@@ -255,7 +296,7 @@ const runTotpPath = async (transport: AuthE2eTransport): Promise<void> => {
 
   const totpParams = new URL(enrollment.totpURI).searchParams;
   const secret = totpParams.get('secret');
-  assert(secret !== null && secret.length > 0, `totpURI did not contain a secret: ${enrollment.totpURI}`);
+  assert(secret !== null && secret.length > 0, 'totpURI did not contain a secret');
   assert(
     enrollment.backupCodes.length === AUTH_POLICY.twoFactorBackupCodeCount,
     `two-factor enable returned ${enrollment.backupCodes.length} backup codes instead of ${AUTH_POLICY.twoFactorBackupCodeCount}`,
@@ -306,12 +347,8 @@ const runEmptySecureSessionCookiePath = async (transport: AuthE2eTransport): Pro
 const runIdentifierFirstPath = async (webBaseUrl: string): Promise<void> => {
   let browser: Browser | null = null;
   try {
-    browser = await chromium.launch(
-      chromeExecutablePath
-        ? { executablePath: chromeExecutablePath, headless: true }
-        : { channel: 'chrome', headless: true },
-    );
-    const context = await browser.newContext();
+    browser = await launchBrowser();
+    const context = await browser.newContext({ extraHTTPHeaders: nextClientHeaders() });
     await restrictBrowserToLocalRequests(context);
     const page = await context.newPage();
     const step = async (email: string): Promise<'uniform' | 'differs'> => {
@@ -380,13 +417,9 @@ const runMagicLinkReturnToPath = async (webBaseUrl: string): Promise<void> => {
   const protectedLessonUrl = `${protectedLessonPath}#installation-notes`;
   let browser: Browser | null = null;
   try {
-    browser = await chromium.launch(
-      chromeExecutablePath
-        ? { executablePath: chromeExecutablePath, headless: true }
-        : { channel: 'chrome', headless: true },
-    );
+    browser = await launchBrowser();
     for (const language of ['en', 'pl'] as const) {
-      const context = await browser.newContext();
+      const context = await browser.newContext({ extraHTTPHeaders: nextClientHeaders() });
       await restrictBrowserToLocalRequests(context);
       await context.addInitScript((value) => window.localStorage.setItem('together-language', value), language);
       const page = await context.newPage();
@@ -414,33 +447,33 @@ const runMagicLinkReturnToPath = async (webBaseUrl: string): Promise<void> => {
   }
 };
 
+const installVirtualAuthenticator = async (page: Page): Promise<void> => {
+  await page.addInitScript(
+    "Object.defineProperty(PublicKeyCredential, 'isConditionalMediationAvailable', { configurable: true, value: () => Promise.resolve(false) })",
+  );
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: {
+      protocol: 'ctap2',
+      transport: 'internal',
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+};
+
 const runPasskeyPath = async (webBaseUrl: string): Promise<void> => {
   let browser: Browser | null = null;
   try {
-    browser = await chromium.launch(
-      chromeExecutablePath
-        ? { executablePath: chromeExecutablePath, headless: true }
-        : { channel: 'chrome', headless: true },
-    );
-    const context = await browser.newContext();
+    browser = await launchBrowser();
+    const context = await browser.newContext({ extraHTTPHeaders: nextClientHeaders() });
     await restrictBrowserToLocalRequests(context);
     const page = await context.newPage();
     page.on('pageerror', (error) => console.log(`  [browser:pageerror] ${error.message}`));
-    await page.addInitScript(
-      "Object.defineProperty(PublicKeyCredential, 'isConditionalMediationAvailable', { configurable: true, value: () => Promise.resolve(false) })",
-    );
-    const cdp = await context.newCDPSession(page);
-    await cdp.send('WebAuthn.enable');
-    await cdp.send('WebAuthn.addVirtualAuthenticator', {
-      options: {
-        protocol: 'ctap2',
-        transport: 'internal',
-        hasResidentKey: true,
-        hasUserVerification: true,
-        isUserVerified: true,
-        automaticPresenceSimulation: true,
-      },
-    });
+    await installVirtualAuthenticator(page);
 
     await page.goto(`${webBaseUrl}/login`, { waitUntil: 'networkidle' });
     const signInResponse = authResponse(page, '/sign-in/email');
@@ -499,11 +532,7 @@ const runPasswordChangeSessionsPath = async (webBaseUrl: string): Promise<void> 
   const protectedLessonPath = '/my/courses/course-acme/lessons/lesson-acme-intro';
   let browser: Browser | null = null;
   try {
-    const launched = await chromium.launch(
-      chromeExecutablePath
-        ? { executablePath: chromeExecutablePath, headless: true }
-        : { channel: 'chrome', headless: true },
-    );
+    const launched = await launchBrowser();
     browser = launched;
     const openSecurityTab = async (page: Page): Promise<void> => {
       await page.goto(`${webBaseUrl}/account`, { waitUntil: 'networkidle' });
@@ -567,47 +596,344 @@ const runPasswordChangeSessionsPath = async (webBaseUrl: string): Promise<void> 
   }
 };
 
+const googleClientId = 'auth-e2e-client.apps.googleusercontent.com';
+const googleClientSecret = passwordFixture('google-client');
+const googleAuthorizationCode = 'auth-e2e-authorization';
+const oauthIdentity = { subject: 'entitlement-oauth', email: 'entitlement-oauth@together.dev', name: 'OAuth Test Member' };
+const oneTapIdentity = { subject: 'entitlement-one-tap', email: 'entitlement-one-tap@together.dev', name: 'One Tap Test Member' };
+
+const runEntitlementProofPath = async (webBaseUrl: string, databaseUrl: string, oneTapCredential: string): Promise<void> => {
+  const productId = SMOKE_TENANT_COURSE_PRODUCT_ID;
+  const password = passwordFixture('entitlement-fixture');
+  const headers = { origin: webBaseUrl };
+  const post = async (context: BrowserContext, path: string, data: object): Promise<unknown> => {
+    const send = () => context.request.post(`${webBaseUrl}${path}`, { headers, data, maxRedirects: 0 });
+    let response = await send();
+    if (path === BETTER_AUTH_SIGN_UP_PATH && response.status() === 429) {
+      const retryAfter = Number(response.headers()['retry-after'] ?? response.headers()['x-retry-after']);
+      if (Number.isInteger(retryAfter) && retryAfter >= 0 && retryAfter <= 10) {
+        await delay((retryAfter + 1) * 1000);
+        response = await send();
+      }
+    }
+    assert(response.ok(), `${path} answered HTTP ${response.status()}`);
+    if (response.status() === 204) return null;
+    return response.json();
+  };
+  const attachMemberGrant = async (userId: string, email: string): Promise<string> => {
+    const db = new pg.Client({ connectionString: databaseUrl });
+    const memberId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    await db.connect();
+    try {
+      await db.query(`INSERT INTO members (tenant_id, id, user_id, email, created_at)
+        VALUES ($1, $2, $3, $4, $5)`, [SMOKE_TENANT_ID, memberId, userId, email, now]);
+      await db.query(`INSERT INTO product_grants (tenant_id, id, member_id, product_id, source, starts_at, created_at)
+        VALUES ($1, $2, $3, $4, 'manual', $5, $5)`, [SMOKE_TENANT_ID, crypto.randomUUID(), memberId, productId, now]);
+      return memberId;
+    } finally {
+      await db.end();
+    }
+  };
+  const linkGoogleFixture = async (userId: string, subject: string): Promise<void> => {
+    const db = new pg.Client({ connectionString: databaseUrl });
+    await db.connect();
+    try {
+      await db.query(`INSERT INTO account (id, account_id, provider_id, user_id, created_at, updated_at)
+        VALUES ($1, $2, 'google', $3, now(), now())`, [crypto.randomUUID(), subject, userId]);
+    } finally {
+      await db.end();
+    }
+  };
+  const browser = await launchBrowser();
+  const open = async (): Promise<BrowserContext> => {
+    const context = await browser.newContext({ serviceWorkers: 'block', extraHTTPHeaders: nextClientHeaders() });
+    await restrictBrowserToLocalRequests(context);
+    return context;
+  };
+  try {
+    const owner = await open();
+    await post(owner, AUTH_EMAIL_SIGN_IN_PATH, { email: SMOKE_TENANT_CREATOR_EMAIL, password: DEMO_SEED_PASSWORD });
+    const key = z.object({ ok: z.literal(true), data: apiKeysApplicationCreateOutputSchema }).parse(
+      await post(owner, API_PATHS.apiKeysApplication, {
+        name: 'Entitlement browser fixture', scopes: ['entitlements:check', 'entitlements:members:read'],
+        expiresAt: new Date(Date.now() + 3600000).toISOString(), productIds: [productId],
+      }),
+    ).data.secret;
+    await owner.close();
+    const scoped = await open();
+    const check = async (email: string, expectedMemberId: string | null, label: string): Promise<void> => {
+      const deadline = Date.now() + 5000;
+      do {
+        const response = await scoped.request.post(`${webBaseUrl}${API_PATHS.m2mEntitlementCheck}`, {
+          headers: { [API_KEY_HEADER]: key }, data: { subjects: [{ email }], productIds: [productId] }, maxRedirects: 0,
+        });
+        assert(response.ok(), `Scoped entitlement check answered HTTP ${response.status()}`);
+        const [row] = z.object({ ok: z.literal(true), data: entitlementContracts.checkEntitlements.output })
+          .parse(await response.json()).data.results;
+        const [product] = row?.products ?? [];
+        const qualifies = expectedMemberId !== null;
+        if (row?.identity === (qualifies ? 'verified' : null) && (row.member?.id ?? null) === expectedMemberId
+          && product?.productId === productId && product.access === qualifies) {
+          console.log(`auth-e2e entitlement: ${label} OK`);
+          return;
+        }
+        if (!qualifies) break;
+        await delay(250);
+      } while (Date.now() < deadline);
+      throw new E2eFailure(`Scoped entitlement outcome did not match: ${label}`);
+    };
+    const signup = async (context: BrowserContext, email: string) => {
+      const signedUp = z.object({ user: z.object({ id: z.string() }) }).parse(await post(context, BETTER_AUTH_SIGN_UP_PATH, {
+        name: 'Entitlement Test Member', email, password, termsAccepted: true,
+        callbackURL: `${webBaseUrl}/login?verification=verified`,
+      }));
+      const memberId = await attachMemberGrant(signedUp.user.id, email);
+      const deadline = Date.now() + 10000;
+      do {
+        const response = await context.request.get(`${webBaseUrl}${API_PATHS.devEmail}?to=${encodeURIComponent(email)}`, { maxRedirects: 0 });
+        assert(response.ok(), `Dev email answered HTTP ${response.status()}`);
+        const text = devEmailSchema.parse(await response.json()).data.email?.text;
+        const link = text?.match(/https?:\/\/[^\s]+/u)?.[0];
+        if (link !== undefined) {
+          const parsed = new URL(link);
+          assert(parsed.origin === webBaseUrl && parsed.pathname === AUTH_EMAIL_VERIFICATION_PATH, 'Unexpected verification link destination');
+          return { userId: signedUp.user.id, memberId, link };
+        }
+        await delay(200);
+      } while (Date.now() < deadline);
+      throw new E2eFailure('No verification message in the local dev sink');
+    };
+    const expectSession = async (context: BrowserContext, email: string): Promise<void> => {
+      const response = await context.request.get(`${webBaseUrl}${API_PATHS.me}`, { maxRedirects: 0 });
+      assert(response.ok(), `Fixture session answered HTTP ${response.status()}`);
+      const me = z.object({ ok: z.literal(true), data: z.object({ email: z.string() }) }).parse(await response.json());
+      assert(me.data.email === email, 'Browser session did not resolve the fixture account');
+    };
+    const verify = async (context: BrowserContext, link: string, email: string): Promise<Page> => {
+      const page = await context.newPage();
+      try {
+        await page.goto(link, { waitUntil: 'domcontentloaded' });
+      } catch {
+        throw new E2eFailure('Browser email verification navigation failed');
+      }
+      assert(new URL(page.url()).origin === webBaseUrl, 'Verification did not stay on the workspace host');
+      await expectSession(context, email);
+      return page;
+    };
+    const shots = join(rootDir, '../.claude/review', process.argv.includes('--provider-boundary-shots')
+      ? 'provider-boundary-496-shots' : 'provider-continuity-496-shots');
+    const capture = async (page: Page, filename: string): Promise<void> => {
+      if (process.env['AUTH_E2E_PROOF_SCREENSHOTS'] !== '1') return;
+      assert(await page.getByTestId('two-factor-code').inputValue() === '', 'Refusing to capture a nonempty challenge field');
+      mkdirSync(shots, { recursive: true, mode: 0o700 });
+      await page.screenshot({ path: join(shots, filename) });
+    };
+    const freshEmail = 'entitlement-verification@together.dev';
+    const registration = await open();
+    const fresh = await signup(registration, freshEmail);
+    await registration.close();
+    await check(freshEmail, null, 'registration alone did not qualify');
+    const freshLogin = await open();
+    await verify(freshLogin, fresh.link, freshEmail);
+    await check(freshEmail, fresh.memberId, 'fresh email verification sign-in qualified');
+    await freshLogin.close();
+
+    const passwordEmail = 'entitlement-password@together.dev';
+    const passwordSetup = await open();
+    const passwordMember = await signup(passwordSetup, passwordEmail);
+    await verify(passwordSetup, passwordMember.link, passwordEmail);
+    await passwordSetup.close();
+    await check(passwordEmail, null, 'password fixture did not qualify before sign-in');
+    const passwordLogin = await open();
+    const passwordPage = await passwordLogin.newPage();
+    await passwordPage.goto(`${webBaseUrl}/login`, { waitUntil: 'domcontentloaded' });
+    const passwordResponse = authResponse(passwordPage, AUTH_EMAIL_SIGN_IN_PATH);
+    await signInWithPassword(passwordPage, passwordEmail, password);
+    await assertNoBrowserSessionToken(await passwordResponse, 'Entitlement fixture password sign-in');
+    await expectSession(passwordLogin, passwordEmail);
+    await check(passwordEmail, passwordMember.memberId, 'completed password sign-in qualified');
+    await passwordLogin.close();
+
+    const enrollTotp = async (context: BrowserContext): Promise<() => Promise<string>> => {
+      const enrollment = enrollmentSchema.parse(await post(context, AUTH_TOTP_ENROLLMENT_PATH, { password }));
+      const secret = new URL(enrollment.totpURI).searchParams.get('secret');
+      assert(secret !== null, 'Enrollment did not return a TOTP fixture');
+      const totp = async (): Promise<string> => {
+        const periodMs = AUTH_POLICY.totpPeriodSeconds * 1000;
+        const remaining = periodMs - Date.now() % periodMs;
+        if (remaining < 5000) await delay(remaining + 100);
+        return generate({ secret, digits: AUTH_POLICY.totpDigits, period: AUTH_POLICY.totpPeriodSeconds });
+      };
+      await post(context, AUTH_TOTP_VERIFICATION_PATH, { code: await totp() });
+      return totp;
+    };
+    const completeTotp = async (page: Page, totp: () => Promise<string>): Promise<void> => {
+      const completed = authResponse(page, AUTH_TOTP_VERIFICATION_PATH);
+      await page.getByTestId('two-factor-code').fill(await totp());
+      await page.getByTestId('verify-login-totp').click();
+      await assertNoBrowserSessionToken(await completed, 'Completed TOTP');
+    };
+    const factorEmail = 'entitlement-factor@together.dev';
+    const factor = await open();
+    const enrolled = await signup(factor, factorEmail);
+    const page = await verify(factor, enrolled.link, factorEmail);
+    await check(factorEmail, null, 'same-session verification did not qualify');
+    const totp = await enrollTotp(factor);
+    await check(factorEmail, null, 'enrollment session rotation did not qualify');
+    await post(factor, BETTER_AUTH_SIGN_OUT_PATH, {});
+    await page.goto(`${webBaseUrl}/login`, { waitUntil: 'domcontentloaded' });
+    await signInWithPassword(page, factorEmail, password);
+    await page.getByTestId('two-factor-challenge').waitFor({ state: 'visible', timeout: 15000 });
+    await check(factorEmail, null, 'pending second factor did not qualify');
+    await capture(page, 'pending-factor.png');
+    await completeTotp(page, totp);
+    await check(factorEmail, enrolled.memberId, 'completed TOTP sign-in qualified');
+    await factor.close();
+
+    const oauthSetup = await open();
+    const oauth = await signup(oauthSetup, oauthIdentity.email);
+    await linkGoogleFixture(oauth.userId, oauthIdentity.subject);
+    await oauthSetup.close();
+    await check(oauthIdentity.email, null, 'unverified OAuth fixture did not qualify before callback');
+    const oneTapSetup = await open();
+    const oneTap = await signup(oneTapSetup, oneTapIdentity.email);
+    await verify(oneTapSetup, oneTap.link, oneTapIdentity.email);
+    const oneTapTotp = await enrollTotp(oneTapSetup);
+    await linkGoogleFixture(oneTap.userId, oneTapIdentity.subject);
+    await oneTapSetup.close();
+
+    const oauthLogin = await open();
+    const oneTapLogin = await open();
+    const fake = await installGoogleBrowserFake(oauthLogin, {
+      clientId: googleClientId, redirectUri: `${webBaseUrl}${AUTH_GOOGLE_CALLBACK_PATH}`, authorizationCode: googleAuthorizationCode,
+    });
+    const oauthPage = await oauthLogin.newPage();
+    await oauthPage.goto(`${webBaseUrl}/login`, { waitUntil: 'domcontentloaded' });
+    const callback = oauthPage.waitForResponse((response) => new URL(response.url()).pathname === AUTH_GOOGLE_CALLBACK_PATH);
+    const [, oneTapResponse] = await Promise.all([
+      oauthPage.getByTestId('continue-google').click(),
+      post(oneTapLogin, AUTH_ONE_TAP_CALLBACK_PATH, { idToken: oneTapCredential, callbackURL: `${webBaseUrl}/start` }),
+    ]);
+    assert((await callback).status() === 302, 'Google OAuth callback did not redirect');
+    assert(fake.served().authorizations === 1 && fake.failures().length === 0, 'Google OAuth did not complete through the local fake');
+    await oauthPage.waitForURL((url) => url.origin === webBaseUrl && url.pathname === '/start', { timeout: 15000 });
+    await expectSession(oauthLogin, oauthIdentity.email);
+    await check(oauthIdentity.email, oauth.memberId, 'completed Google OAuth callback with provider email verification qualified');
+    await oauthLogin.close();
+
+    const challenged = z.object({ twoFactorRedirect: z.literal(true) }).safeParse(oneTapResponse);
+    assert(challenged.success, 'One Tap did not hand off to the enrolled second factor');
+    const oneTapPage = await oneTapLogin.newPage();
+    await oneTapPage.goto(`${webBaseUrl}/login?twoFactor=required`, { waitUntil: 'domcontentloaded' });
+    await oneTapPage.getByTestId('two-factor-challenge').waitFor({ state: 'visible', timeout: 15000 });
+    await check(oneTapIdentity.email, null, 'One Tap with a pending second factor did not qualify');
+    await capture(oneTapPage, 'pending-one-tap-factor.png');
+    await completeTotp(oneTapPage, oneTapTotp);
+    await expectSession(oneTapLogin, oneTapIdentity.email);
+    await check(oneTapIdentity.email, oneTap.memberId, 'One Tap with a completed second factor qualified');
+    await oneTapLogin.close();
+
+    const passkeyEmail = 'entitlement-passkey@together.dev';
+    const passkey = await open();
+    await passkey.addInitScript(() => window.localStorage.setItem('together-language', 'en'));
+    const credential = await signup(passkey, passkeyEmail);
+    const passkeyPage = await verify(passkey, credential.link, passkeyEmail);
+    await installVirtualAuthenticator(passkeyPage);
+    await passkeyPage.goto(`${webBaseUrl}/account`, { waitUntil: 'domcontentloaded' });
+    await passkeyPage.getByRole('tab', { name: en.account.tabs.security }).click();
+    await passkeyPage.getByTestId('add-passkey-open').click();
+    await passkeyPage.getByTestId('passkey-name').fill('Entitlement fixture passkey');
+    await passkeyPage.getByTestId('passkey-proof-password').fill(password);
+    await passkeyPage.getByTestId('add-passkey').click();
+    await passkeyPage.getByText('Entitlement fixture passkey', { exact: true }).waitFor({ state: 'visible', timeout: 15000 });
+    await post(passkey, BETTER_AUTH_SIGN_OUT_PATH, {});
+    await check(passkeyEmail, null, 'passkey registration did not qualify');
+    await passkeyPage.goto(`${webBaseUrl}/login`, { waitUntil: 'domcontentloaded' });
+    const authenticated = authResponse(passkeyPage, AUTH_PASSKEY_AUTHENTICATION_PATH);
+    await passkeyPage.getByTestId('signin-passkey').click();
+    await assertNoBrowserSessionToken(await authenticated, 'Entitlement fixture passkey sign-in');
+    await expectSession(passkey, passkeyEmail);
+    await check(passkeyEmail, credential.memberId, 'completed passkey sign-in qualified');
+    await passkey.close();
+    await scoped.close();
+  } finally {
+    await browser.close();
+  }
+};
+
 const startedAt = Date.now();
 let server: ChildProcess | null = null;
+let databaseCreated = false;
+let webDirCreated = false;
 try {
   console.log('auth-e2e: preparing isolated database...');
   await setupDatabase(baseDatabaseUrl);
+  databaseCreated = true;
   await migrateAndSeed(e2eDatabaseUrl);
-  await prepareWelcomePurchases(e2eDatabaseUrl);
-  await prepareAttributionPurchase(e2eDatabaseUrl);
-  await prepareCheckoutAnalytics(e2eDatabaseUrl);
+  await removeRedundantSeededSubdomain(e2eDatabaseUrl);
+  if (!entitlementProofOnly) {
+    await prepareWelcomePurchases(e2eDatabaseUrl);
+    await prepareAttributionPurchase(e2eDatabaseUrl);
+    await prepareCheckoutAnalytics(e2eDatabaseUrl);
+  }
   console.log('auth-e2e: building the web SPA...');
+  mkdirSync(dirname(webDistDir), { recursive: true });
+  mkdirSync(webDistDir);
+  webDirCreated = true;
   await buildWeb();
-  const port = await ephemeralPort();
+  const port = await ephemeralPort(loopbackProof);
   const connectUrl = `http://127.0.0.1:${port}`;
   const webBaseUrl = `http://acme.localhost:${port}`;
+  const signer = createGoogleSigner(googleClientId);
   console.log(`auth-e2e: booting server on port ${port}...`);
   server = await bootServer({
     port,
     healthUrl: `${connectUrl}/api/health`,
+    entry: GOOGLE_FAKE_SERVER_ENTRY,
+    ...(loopbackProof ? { loopback: { entryArgs: ['--entitlement-proof'], readyLine: loopbackReadyLine } } : {}),
     env: {
+      ...(loopbackProof ? {
+        NODE_ENV: 'test',
+        NODE_OPTIONS: '--max-old-space-size=4096',
+        PATH: process.env['PATH'],
+        HOME: process.env['HOME'],
+        TMPDIR: process.env['TMPDIR'],
+      } : {}),
       DATABASE_URL: e2eDatabaseUrl,
       APP_BASE_URL: webBaseUrl,
       APP_BASE_DOMAIN: 'localhost',
-      WEB_DIST_DIR: 'dist/web',
+      WEB_DIST_DIR: webDistPath,
       AUTH_DEV_EXPOSE_MAGIC_LINKS: 'true',
+      AUTH_TRUSTED_PROXY_HEADER: E2E_CLIENT_ADDRESS_HEADER,
       EMAIL_PROVIDER: 'dev',
       SIMULATED_PAYMENTS: 'true',
+      GOOGLE_CLIENT_ID: googleClientId,
+      GOOGLE_CLIENT_SECRET: googleClientSecret,
+      ...googleFakeEnv({
+        clientId: googleClientId, clientSecret: googleClientSecret, redirectUri: `${webBaseUrl}${AUTH_GOOGLE_CALLBACK_PATH}`,
+        jwk: signer.jwk, idTokensByCode: { [googleAuthorizationCode]: signer.idToken(oauthIdentity) },
+      }),
     },
   });
-  await runPasswordResetPath(createAuthE2eTransport(connectUrl, webBaseUrl), webBaseUrl);
-  await runTotpPath(createAuthE2eTransport(connectUrl, webBaseUrl));
-  await runEmptySecureSessionCookiePath(createAuthE2eTransport(connectUrl, webBaseUrl));
-  await runIdentifierFirstPath(webBaseUrl);
-  await runMagicLinkReturnToPath(webBaseUrl);
-  const studioBaseUrl = `http://studio.localhost:${port}`;
-  await runWelcomePurchases({ connectUrl, webBaseUrl: studioBaseUrl, canonicalOrigin: studioBaseUrl });
-  await runAttributionPurchase(studioBaseUrl);
-  await runSignedOutDownloadReturn(studioBaseUrl);
-  await runCheckoutAnalyticsNavigation(studioBaseUrl);
-  await runFurgonetkaCheckoutNavigation(webBaseUrl);
-  await runPasskeyPath(webBaseUrl);
-  await runPasswordChangeSessionsPath(webBaseUrl);
+  if (loopbackProof) console.log(loopbackReadyLine);
+  if (!entitlementProofOnly) {
+    await runPasswordResetPath(createAuthE2eTransport(connectUrl, webBaseUrl), webBaseUrl);
+    await runTotpPath(createAuthE2eTransport(connectUrl, webBaseUrl));
+    await runEmptySecureSessionCookiePath(createAuthE2eTransport(connectUrl, webBaseUrl));
+    await runIdentifierFirstPath(webBaseUrl);
+    await runMagicLinkReturnToPath(webBaseUrl);
+    const studioBaseUrl = `http://studio.localhost:${port}`;
+    await runWelcomePurchases({ connectUrl, webBaseUrl: studioBaseUrl, canonicalOrigin: studioBaseUrl, launchBrowser });
+    await runAttributionPurchase(studioBaseUrl, launchBrowser);
+    await runSignedOutDownloadReturn(studioBaseUrl, launchBrowser);
+    await runCheckoutAnalyticsNavigation(studioBaseUrl, launchBrowser);
+    await runFurgonetkaCheckoutNavigation(webBaseUrl, launchBrowser);
+    await runPasskeyPath(webBaseUrl);
+    await runPasswordChangeSessionsPath(webBaseUrl);
+  }
+  await runEntitlementProofPath(webBaseUrl, e2eDatabaseUrl, signer.idToken(oneTapIdentity));
+  assert(!readServerOutput(server).includes(GOOGLE_FAKE_FAILURE_MARKER), 'The local Google adapter rejected an unexpected request');
   console.log(`\nauth-e2e: PASS (${((Date.now() - startedAt) / 1000).toFixed(1)}s)`);
 } catch (error) {
   const message = error instanceof E2eFailure ? error.message : String(error);
@@ -615,6 +941,6 @@ try {
   process.exitCode = 1;
 } finally {
   if (server) await killServer(server);
-  rmSync(webDistDir, { recursive: true, force: true });
-  await dropDatabase(baseDatabaseUrl);
+  if (webDirCreated) rmSync(webDistDir, { recursive: true, force: true });
+  if (databaseCreated) await dropDatabase(baseDatabaseUrl);
 }

@@ -73,6 +73,12 @@ describe('K3s release artifacts', () => {
           .toEqual([{ digest }]);
       }
 
+      const { configMapGenerator } = z.object({
+        configMapGenerator: z.array(z.object({ name: z.string(), literals: z.array(z.string()) })),
+      }).parse(parse(read(output, 'k8s/base/together/app/kustomization.yaml')));
+      expect(configMapGenerator.find(({ name }) => name === 'together-app-config')?.literals)
+        .toContain('NODE_BACKGROUND_TICKERS_ENABLED=false');
+
       const { patches } = overlayPatchSchema.parse(parse(read(output, `${overlayRoot}/app/kustomization.yaml`)));
       const cronJobPatches = patches.filter(({ target }) => target?.kind === 'CronJob');
       expect(cronJobPatches).toHaveLength(1);

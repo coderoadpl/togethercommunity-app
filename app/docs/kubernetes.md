@@ -285,13 +285,13 @@ Production refuses to boot without `CRON_SECRET`, and
 `/api/internal/marketing/imports/tick` accepts no other credential, so the
 CronJobs need only that one secret.
 
-Every server process also runs the three in-process tickers named in the last
-column. They and the CronJobs claim work through the same database claims, so
-running both at once is harmless: a row claimed by one caller is invisible to
-the other until its lease expires. The tickers cannot replace the CronJobs,
-because the HTTP calls also drain notification fan-out and purge rate-limit
-windows, and three of the endpoints have no ticker at all. No switch to turn
-the tickers off is needed or provided.
+By default, the Node server runs the three in-process tickers named in the
+last column outside test mode. The packaged K3s app sets
+`NODE_BACKGROUND_TICKERS_ENABLED=false`, so it relies on the CronJobs for this
+scheduled work. While the CronJobs are suspended, neither scheduler runs that
+work in K3s. The tickers cannot replace the CronJobs: the HTTP calls also
+drain notification fan-out and purge rate-limit windows, and three endpoints
+have no ticker at all.
 
 ## Routing
 

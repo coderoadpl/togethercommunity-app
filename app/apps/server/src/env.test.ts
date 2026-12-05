@@ -69,6 +69,22 @@ describe('production posture detection', () => {
   });
 });
 
+describe('Node background ticker configuration', () => {
+  it('defaults to true and accepts explicit true and false', () => {
+    expect(envSchema.parse({}).NODE_BACKGROUND_TICKERS_ENABLED).toBe('true');
+    expect(envSchema.parse({ NODE_BACKGROUND_TICKERS_ENABLED: 'true' }).NODE_BACKGROUND_TICKERS_ENABLED).toBe('true');
+    expect(envSchema.parse({ NODE_BACKGROUND_TICKERS_ENABLED: 'false' }).NODE_BACKGROUND_TICKERS_ENABLED).toBe('false');
+  });
+
+  it.each(['', '0', 'TRUE', ' true '])('rejects %j', (value) => {
+    const parsed = envSchema.safeParse({ NODE_BACKGROUND_TICKERS_ENABLED: value });
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error.flatten().fieldErrors.NODE_BACKGROUND_TICKERS_ENABLED).toBeDefined();
+    }
+  });
+});
+
 describe('redirect hit rate limit configuration', () => {
   it('accepts a non-negative per-redirect override and rejects invalid counts', () => {
     expect(envSchema.parse({

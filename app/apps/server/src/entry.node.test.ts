@@ -3,12 +3,14 @@ import { err, notFound, ok, orderSchema, tenantSchema, tenantSettingsSchema, typ
 import type { MetaCapiJob } from '#core/server/meta-capi-ports.js';
 import type { MetaCapiDispatchDeps } from '#core/server/usecases/meta-capi.js';
 
+import type * as Environment from './env.js';
 import type * as GracefulShutdown from './graceful-shutdown.js';
 import type { ShutdownPlan } from './graceful-shutdown.js';
 import { SERVER_HEADERS_TIMEOUT_MS, SERVER_KEEP_ALIVE_TIMEOUT_MS, SHUTDOWN_DRAIN_TIMEOUT_MS, SHUTDOWN_RELEASE_STEP_LIMIT } from './node-server-limits.js';
 
 interface EntryEnv {
   NODE_ENV: string;
+  NODE_BACKGROUND_TICKERS_ENABLED: Environment.Env['NODE_BACKGROUND_TICKERS_ENABLED'];
   INTERNAL_PORT?: number;
   PORT: number;
   WEB_DIST_DIR: string;
@@ -20,6 +22,7 @@ interface EntryEnv {
 const harness = vi.hoisted(() => {
   const env: EntryEnv = {
     NODE_ENV: 'test',
+    NODE_BACKGROUND_TICKERS_ENABLED: 'true',
     PORT: 47100,
     WEB_DIST_DIR: '/web-dist',
     EMAIL_DISPATCH_INTERVAL_MS: 1000,
@@ -102,6 +105,7 @@ beforeEach(() => {
   vi.resetModules();
   vi.clearAllMocks();
   harness.env.NODE_ENV = 'test';
+  harness.env.NODE_BACKGROUND_TICKERS_ENABLED = 'true';
   harness.deps.metaCapi = undefined;
   harness.env.PORT = 47100;
   harness.env.WEB_DIST_DIR = '/web-dist';
@@ -168,9 +172,35 @@ describe('entry.node composition', () => {
     await expect(importEntry()).rejects.toThrow('port unavailable');
   });
 
-  it('runs and unreferences production background tickers', async () => {
+  it.each([
+    ['production', 'false'],
+    ['test', 'true'],
+  ] as const)('starts no background tickers in %s with the flag set to %s', async (nodeEnv, enabled) => {
+    vi.useFakeTimers();
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    harness.env.NODE_ENV = nodeEnv;
+    harness.env.NODE_BACKGROUND_TICKERS_ENABLED = enabled;
+
+    await importEntry();
+    await vi.advanceTimersByTimeAsync(Math.max(harness.env.EMAIL_DISPATCH_INTERVAL_MS, harness.env.KSEF_DISPATCH_INTERVAL_MS));
+
+    expect(harness.serve).toHaveBeenCalledOnce();
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+    expect(harness.deps.sweepQuarantinedImages).not.toHaveBeenCalled();
+    expect(harness.deps.sweepKeyDownloadFiles).not.toHaveBeenCalled();
+    expect(harness.deps.releaseExpiredStockReservations).not.toHaveBeenCalled();
+    expect(harness.deps.dispatchEmails).not.toHaveBeenCalled();
+    expect(harness.deps.dispatchOrderRefundJobs).not.toHaveBeenCalled();
+    expect(harness.dispatchKsef).not.toHaveBeenCalled();
+    expect(harness.deps.dispatchAutoInvoices).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 'true'])('runs and unreferences production background tickers with flag %j', async (enabled) => {
+    const { envSchema } = await vi.importActual<typeof Environment>('./env.js');
     vi.useFakeTimers();
     harness.env.NODE_ENV = 'production';
+    harness.env.NODE_BACKGROUND_TICKERS_ENABLED = envSchema.parse({ NODE_BACKGROUND_TICKERS_ENABLED: enabled }).NODE_BACKGROUND_TICKERS_ENABLED;
     const now = '2026-11-01T10:00:00.000Z';
     const job: MetaCapiJob = {
       order: orderSchema.parse({ id: 'purchase', tenantId: 'workspace', memberId: 'buyer', productId: 'book',

@@ -20,7 +20,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import type { FurgonetkaService } from '#core/domain/furgonetka.js';
-import { furgonetkaPointTypeSchema, priceMajorSchema, SHIPPING_RATES_MAX, shippingRatesSchema, type ShippingRate } from '#core/domain/index.js';
+import { furgonetkaPointTypeSchema, priceMajorSchema, SHIPPING_RATES_MAX, shippingRatesSchema, type StoredShippingRate } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { ResponsiveTable, SectionCard, StatusView } from '../../../components/layout/index.js';
@@ -33,9 +33,9 @@ type RateDraft = {
   price: string;
   freeFrom: string;
   vatRatePercent: '5' | '8' | '23';
-  carrier: ShippingRate['carrier'];
-  pickupPoint: ShippingRate['pickupPoint'];
-  furgonetka?: ShippingRate['furgonetka'];
+  carrier: StoredShippingRate['carrier'];
+  pickupPoint: StoredShippingRate['pickupPoint'];
+  furgonetka?: StoredShippingRate['furgonetka'];
   estimateMin: string;
   estimateMax: string;
   active: boolean;
@@ -43,7 +43,7 @@ type RateDraft = {
 
 type ShippingDraft = { rates: RateDraft[]; token: string };
 
-const toDraft = (rate: ShippingRate): RateDraft => ({
+const toDraft = (rate: StoredShippingRate): RateDraft => ({
   id: rate.id,
   label: rate.label,
   price: (rate.amountCents / 100).toFixed(2),
@@ -222,6 +222,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                       <MenuItem value="inpost">{t.shipping.carriers.inpost}</MenuItem>
                       <MenuItem value="other">{t.shipping.carriers.other}</MenuItem>
                       <MenuItem value="furgonetka">{t.furgonetka.name}</MenuItem>
+                      {rate.carrier === 'dpd' ? <MenuItem value="dpd" disabled>{t.shipping.carriers.dpd}</MenuItem> : null}
                     </TextField>
                     {rate.carrier === 'furgonetka' ? <FurgonetkaRateFields rate={rate} disabled={disabled} setRate={(patch) => setRate(index, patch)} /> : null}
                   </TableCell>
@@ -235,6 +236,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                       <MenuItem value="none">{t.shipping.pickupPoints.none}</MenuItem>
                       {rate.carrier === 'furgonetka' ? <MenuItem value="furgonetka_point">{t.furgonetka.deliveryPoint}</MenuItem>
                         : <MenuItem value="inpost_locker">{t.shipping.pickupPoints.inpost_locker}</MenuItem>}
+                      {rate.pickupPoint === 'dpd_pickup' ? <MenuItem value="dpd_pickup" disabled>{t.shipping.orderDpdPickupPoint}</MenuItem> : null}
                     </TextField>
                   </TableCell>
                   <TableCell>

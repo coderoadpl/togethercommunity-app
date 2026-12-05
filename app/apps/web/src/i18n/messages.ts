@@ -1324,7 +1324,7 @@ export interface Messages {
     removeRate: string;
     maxRates: string;
     noRates: string;
-    carriers: { inpost: string; furgonetka: string; other: string };
+    carriers: { inpost: string; furgonetka: string; other: string; dpd: string };
     pickupPoints: { none: string; inpost_locker: string };
     geowidgetToken: string;
     geowidgetTokenHint: string;
@@ -1341,6 +1341,7 @@ export interface Messages {
     orderRate: string;
     orderPrice: string;
     orderPickupPoint: string;
+    orderDpdPickupPoint: string;
     orderAddress: string;
     orderPhone: string;
     toPack: string;

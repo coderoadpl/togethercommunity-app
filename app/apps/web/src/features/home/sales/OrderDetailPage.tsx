@@ -11,6 +11,7 @@ import {
   orderFulfilmentDisplay,
   orderLabel,
   orderLineLabel,
+  shipxServiceFor,
   staffRefundPreviewReadable,
   type OrderLine,
   type ParcelTemplate,
@@ -88,7 +89,8 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
       await queryClient.invalidateQueries(actions.ordersInvalidates());
     },
   });
-  const inpostOrder = detail.data?.order.shipping?.carrier === 'inpost';
+  const shipping = detail.data?.order.shipping;
+  const inpostOrder = shipping != null && shipxServiceFor(shipping) !== null;
   const shipx = useQuery({ ...actions[canShip ? 'shipxRefreshedShipment' : 'shipxShipment'](orderId), enabled: inpostOrder });
   const shipxShipment = shipx.data?.shipment;
   const queriedLabel = orderLabel(shipxShipment);
@@ -420,7 +422,7 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                   {[
                     { label: t.shipping.orderRate, value: order.shipping.label, stacked: false },
                     { label: t.shipping.orderPrice, value: formatPrice(order.shipping.amountCents, order.currency, language), stacked: false },
-                    ...(order.shipping.pickupPoint === null ? [] : [{ label: t.shipping.orderPickupPoint, value: [order.shipping.pickupPoint.code, order.shipping.pickupPoint.name, order.shipping.pickupPoint.address].filter((value) => value !== null && value !== '').join(', '), stacked: true }]),
+                    ...(order.shipping.pickupPoint === null ? [] : [{ label: order.shipping.pickupPoint.provider === 'dpd' ? t.shipping.orderDpdPickupPoint : t.shipping.orderPickupPoint, value: [order.shipping.pickupPoint.code, order.shipping.pickupPoint.name, order.shipping.pickupPoint.address].filter((value) => value !== null && value !== '').join(', '), stacked: true }]),
                     { label: t.shipping.orderAddress, value: [
                       order.shipping.address.name,
                       [order.shipping.address.line1, order.shipping.address.line2].filter((value) => value !== null && value !== '').join(', '),
@@ -434,7 +436,7 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                       <Typography sx={{ overflowWrap: 'anywhere' }}>{value}</Typography>
                     </Stack>
                   ))}
-                  {order.shipping.pickupPoint?.verified === false ? (
+                  {order.shipping.pickupPoint?.provider !== 'dpd' && order.shipping.pickupPoint?.verified === false ? (
                     <Alert severity="warning" data-testid="order-locker-unverified">
                       <AlertTitle>{t.shipping.orderLockerUnverified}</AlertTitle>
                       {t.shipping.orderLockerUnverifiedHint}

@@ -15,7 +15,7 @@ import {
 } from './custom-domain.js';
 import { staffGrantSourceSchema, staffRoleSchema } from './identity.js';
 import { languageSchema } from './language.js';
-import { inpostGeowidgetTokenSchema, shippingRatesSchema } from './shipping.js';
+import { inpostGeowidgetTokenSchema, shippingRatesSchema, storedShippingRatesSchema } from './shipping.js';
 import { storageCorsStatusSchema } from './storage.js';
 
 export const TENANT_NAME_MAX_LENGTH = 100;
@@ -190,7 +190,7 @@ export const tenantSettingsSchema = z.object({
   invoicingProvider: z.enum(['ifirma', 'ksef']).nullable().optional(),
   invoiceSellerName: z.string().nullable().optional(),
   invoiceSellerAddress: z.string().nullable().optional(),
-  shippingRates: shippingRatesSchema.optional(),
+  shippingRates: storedShippingRatesSchema.optional(),
   inpostGeowidgetToken: inpostGeowidgetTokenSchema.nullable().optional(),
   checkoutReturnOrigins: checkoutReturnOriginsSchema.optional(),
 }).extend(tenantSocialSchema.shape);

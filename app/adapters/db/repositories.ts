@@ -41,7 +41,7 @@ import {
   normalizeEmail,
   tenantSchema,
   checkoutAppearanceSchema,
-  shippingRatesSchema,
+  storedShippingRatesSchema,
   notificationSchema,
   orderSchema,
   ok,
@@ -163,6 +163,7 @@ import type {
   TenantDomainEventRepository,
   TenantDomainRepository,
   TenantRepository,
+  TenantSettingsPatch,
   TenantSecretRepository,
   TenantSecretScanPort,
   TenantTeamRepository,
@@ -4650,7 +4651,7 @@ const tenantColumnsWithoutOrganization = (): Omit<typeof tenants._.columns, 'org
   return columns;
 };
 
-const tenantSettingsColumns = (changes: Partial<TenantSettings>) => ({
+const tenantSettingsColumns = (changes: TenantSettingsPatch) => ({
   name: changes.name,
   defaultLanguage: changes.defaultLanguage,
   socialLinks: changes.socialLinks,
@@ -4797,7 +4798,7 @@ export const createTenantRepository = (
           analyticsConsentCookieValue: row.analyticsConsentCookieValue,
           analyticsLoadWithoutConsent: row.analyticsLoadWithoutConsent,
           checkoutAppearance: row.checkoutAppearance === null ? null : checkoutAppearanceSchema.parse(row.checkoutAppearance),
-          shippingRates: shippingRatesSchema.parse(row.shippingRates),
+          shippingRates: storedShippingRatesSchema.parse(row.shippingRates),
           inpostGeowidgetToken: row.inpostGeowidgetToken,
           checkoutReturnOrigins: row.checkoutReturnOrigins,
           accentColor: row.accentColor,

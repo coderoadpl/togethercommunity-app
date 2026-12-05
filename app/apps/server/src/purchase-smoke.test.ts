@@ -6,7 +6,7 @@ import { runSmokeTenantReseed } from '#adapters/db/smoke-tenant-reseed.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { shopManagementKeys, shopManagementKeyEvents, tenants } from '#adapters/db/schema.js';
 import { API_PATHS, PURCHASE_SMOKE_ROUTES } from '#core/contract/index.js';
-import { ok, purchaseSmokeCheckoutSchema, purchaseSmokeScenarioSchema, SMOKE_TENANT_ID, SMOKE_TENANT_MEMBER_EMAIL, type PurchaseSmokeCheckout, type ShopManagementKey, type TenantSecretKey } from '#core/domain/index.js';
+import { ok, purchaseSmokeCheckoutSchema, purchaseSmokeScenarioSchema, SMOKE_PURCHASE_SHIPPING_RATES, SMOKE_TENANT_ID, SMOKE_TENANT_MEMBER_EMAIL, type PurchaseSmokeCheckout, type ShopManagementKey, type TenantSecretKey } from '#core/domain/index.js';
 import { authenticateShopManagementKey, createShopManagementKey, fulfillStripeWebhook, getPurchaseSmokeResult, shopManagementKeyCapabilities, shopManagementKeyHash, startPurchaseSmokeCheckout, type Ctx, type StripeWebhookDeps } from '#core/server/index.js';
 import type { PaymentWebhookEvent } from '#core/server/ports.js';
 import type { PurchaseSmokeDeps } from '#core/server/usecases/purchase-smoke.js';
@@ -186,9 +186,10 @@ describe('exclusive purchase smoke use cases', () => {
   });
 
   it('refuses a fixture shipping rate that a free-delivery threshold would discount', async () => {
-    await deps.tenants.changeSettings(SMOKE_TENANT_ID, async (current) => ok({
-      shippingRates: (current.shippingRates ?? []).map((rate) => ({ ...rate, freeFromCents: 1 })),
+    const changed = await deps.tenants.changeSettings(SMOKE_TENANT_ID, async () => ok({
+      shippingRates: SMOKE_PURCHASE_SHIPPING_RATES.map((rate) => ({ ...rate, freeFromCents: 1 })),
     }));
+    expect(changed).toMatchObject({ ok: true });
     expect((await start({ runId: 'free-delivery', scenario: 'parcel-courier' })).ok).toBe(false);
     expect(paymentCreate).not.toHaveBeenCalled();
   });

@@ -39,6 +39,7 @@ export const transactionalEmailMessagesEn: TransactionalEmailMessages = {
     qrAlt: 'Order QR code',
     delivery: 'Delivery',
     pickupPoint: 'Parcel locker',
+    dpdPickupPoint: 'DPD Pickup point',
     personalization: 'Personalisation',
     personalizationCondition: 'Condition you accepted',
   },
@@ -47,7 +48,7 @@ export const transactionalEmailMessagesEn: TransactionalEmailMessages = {
     carrier: 'Carrier',
     trackingNumber: 'Tracking number',
     trackLabel: 'Track the parcel',
-    carriers: { inpost: 'InPost', furgonetka: 'Furgonetka' },
+    carriers: { inpost: 'InPost', furgonetka: 'Furgonetka', dpd: 'DPD' },
     render: ({ header, tenantName, tenantNameHtml, orderReference, orderReferenceHtml, track, items, delivery, tracking, socialLinks }) => ({
       subject: `Order shipped — ${tenantName} (${orderReference})`,
       html: `${header}<p>Hello!</p><p>Your order ${orderReferenceHtml} from ${tenantNameHtml} has been shipped.</p>${track.html}${items.html}${delivery.html}${tracking.html}${socialLinks.html}`,

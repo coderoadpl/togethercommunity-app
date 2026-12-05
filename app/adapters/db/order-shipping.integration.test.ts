@@ -1,24 +1,25 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { checkoutShippingSnapshotSchema, DELETED_MEMBER_DISPLAY, memberTombstone, orderLineSchema, orderSchema, orderShippingFrom, SIMULATED_SHIPPING_DETAILS, type Identity, type OrderShipping } from '#core/domain/index.js';
+import { DELETED_MEMBER_DISPLAY, memberTombstone, newCheckoutShippingSnapshotSchema, orderLineSchema, orderSchema, orderShippingFrom, SIMULATED_SHIPPING_DETAILS, type Identity, type OrderShipping } from '#core/domain/index.js';
 import { exportOrders } from '#core/server/index.js';
 import { writeSettings } from '#core/server/testing/tenant-settings-fake.js';
 
 import { createCheckoutSnapshotRepository } from './checkout-snapshots.js';
+import { createOrderFulfilmentRepository } from './order-fulfilment.js';
 import { createMemberErasureRepository, createOrderRepository, createTenantRepository } from './repositories.js';
-import { emailOutbox, members, orders, products, tenants, user } from './schema.js';
+import { checkoutSnapshots, emailOutbox, members, orderFulfilmentEvents, orders, products, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const now = '2026-11-05T12:00:00.000Z';
 const productLine = orderLineSchema.parse({ productId: 'accessory', name: 'Printed accessory', productType: 'physical', grossCents: 4900, netCents: 3984, vatCents: 916, vatRate: 23, vatExemptionBasis: null, issuedCount: 0 });
 const shippingLine = orderLineSchema.parse({ productId: 'shipping:locker', name: 'Parcel locker', productType: 'shipping', grossCents: 1499, netCents: 1219, vatCents: 280, vatRate: 23, vatExemptionBasis: null, issuedCount: null });
-const shipping: OrderShipping = {
+const shipping = {
   rateId: 'locker', label: 'Parcel locker', amountCents: 1499, vatRatePercent: 23, carrier: 'inpost',
   pickupPoint: { provider: 'inpost', code: 'WAW01M', name: 'Locker WAW01M', address: 'Main Street 1, Warsaw' },
   address: { name: 'Jane Buyer', line1: 'Garden Street 5', line2: 'Flat 2', postalCode: '00-950', city: 'Warsaw', country: 'PL' },
   phone: '+48600100200',
-};
+} satisfies OrderShipping;
 const order = (id: string, extra: Partial<ReturnType<typeof orderSchema.parse>> = {}) => orderSchema.parse({
   id, tenantId: 'workspace', memberId: 'member', productId: 'accessory', priceId: null, kind: 'one_time', status: 'paid',
   amountCents: 6399, currency: 'PLN', provider: 'simulated', providerObjectIds: { checkoutSession: `cs-${id}` }, couponId: null,
@@ -115,7 +116,7 @@ describe('order shipping persistence', () => {
   });
 
   it('round-trips a single Furgonetka slot in both checkout and order JSONB beside the legacy InPost order', async () => {
-    const snapshot = checkoutShippingSnapshotSchema.parse({
+    const snapshot = newCheckoutShippingSnapshotSchema.parse({
       rateId: 'dpd', carrier: 'furgonetka', label: 'DPD pickup', amountCents: 1499, vatRatePercent: 23, allowedCountries: ['PL'], phone: '+48500000000',
       furgonetka: { serviceId: 102, companyId: 101, carrierCode: 'dpd', carrierLabel: 'DPD', pointType: 'parcel_machine' },
       pickupPoint: { provider: 'furgonetka', carrierCode: 'dpd', code: '001 DpD-1', name: 'Example point', address: 'Example Street 2' },
@@ -133,6 +134,37 @@ describe('order shipping persistence', () => {
     expect(await repository.findById('workspace', 'broker-shipping')).toMatchObject({ shipping: stored.value });
     expect(await repository.findById('workspace', 'shipped')).toMatchObject({ shipping });
     expect(await repository.findById('other', 'broker-shipping')).toBeNull();
+  });
+
+  it('reads legacy DPD JSONB while the locked shipment writer leaves it unchanged', async () => {
+    const repository = createOrderRepository(database.db);
+    const dpdRate = { id: 'legacy-dpd', carrier: 'dpd', pickupPoint: 'dpd_pickup', label: 'DPD Pickup', amountCents: 1499, vatRatePercent: 23, active: true };
+    await database.db.update(tenants).set({ shippingRates: sql`${JSON.stringify([dpdRate])}::jsonb` }).where(eq(tenants.id, 'other'));
+    const settings = createTenantRepository(database.db);
+    expect(await settings.findSettings('other')).toMatchObject({ shippingRates: [dpdRate] });
+    expect(await writeSettings(settings, 'other', { name: 'Other workspace' })).toMatchObject({ shippingRates: [dpdRate] });
+
+    const pickupPoint = { provider: 'dpd', code: 'PL00123', name: 'Example shop', address: 'Example Street 3' } as const;
+    const snapshotShipping = { rateId: dpdRate.id, label: dpdRate.label, carrier: 'dpd', pickupPoint, amountCents: 1499, vatRatePercent: 23, allowedCountries: ['PL'] } as const;
+    const orderShipping = { ...shipping, rateId: dpdRate.id, label: dpdRate.label, carrier: 'dpd', pickupPoint } as const;
+    await database.db.insert(checkoutSnapshots).values({ id: 'snapshot-dpd', tenantId: 'workspace', lines: [productLine, shippingLine], shipping: { ...snapshotShipping, allowedCountries: ['PL'] }, currency: 'PLN', createdAt: now });
+    expect(await createCheckoutSnapshotRepository(database.db).findById('workspace', 'snapshot-dpd')).toMatchObject({ shipping: snapshotShipping });
+
+    const orderId = 'legacy-dpd-order';
+    await repository.create('workspace', order(orderId, { fulfilmentStatus: 'to_pack' }));
+    const whereOrder = and(eq(orders.tenantId, 'workspace'), eq(orders.id, orderId));
+    await database.db.update(orders).set({ shipping: orderShipping }).where(whereOrder);
+    expect(await repository.findById('workspace', orderId)).toMatchObject({ shipping: orderShipping, fulfilmentStatus: 'to_pack' });
+    const shipment = { trackingNumber: '000123UI', shippedAt: now, shippedBy: 'buyer' };
+    const attempt = await createOrderFulfilmentRepository(database.db).ship('workspace', {
+      orderId, eventId: 'blocked-shipment', shipment: { ...shipment, carrier: 'other' }, email: null,
+    });
+    expect(attempt).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(await repository.findById('workspace', orderId)).toMatchObject({ fulfilmentStatus: 'to_pack', shipping: orderShipping, shipment: null });
+    expect(await database.db.select().from(orderFulfilmentEvents).where(eq(orderFulfilmentEvents.orderId, orderId))).toEqual([]);
+
+    await database.db.update(orders).set({ fulfilmentStatus: 'shipped', shipment: { ...shipment, carrier: 'dpd' } }).where(whereOrder);
+    expect(await repository.findById('workspace', orderId)).toMatchObject({ fulfilmentStatus: 'shipped', shipping: orderShipping, shipment: { ...shipment, carrier: 'dpd' } });
   });
 
   it('pseudonymises the delivery name, street and phone on member erasure and keeps the rate and amounts', async () => {

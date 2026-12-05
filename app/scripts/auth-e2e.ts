@@ -13,6 +13,7 @@ import {
   AUTH_EMAIL_SIGN_IN_PATH,
   AUTH_EMAIL_VERIFICATION_PATH,
   AUTH_GOOGLE_CALLBACK_PATH,
+  AUTH_MAGIC_LINK_VERIFICATION_PATH,
   AUTH_ONE_TAP_CALLBACK_PATH,
   AUTH_PASSKEY_AUTHENTICATION_PATH,
   AUTH_TOTP_ENROLLMENT_PATH,
@@ -65,11 +66,11 @@ assertSafeE2eDatabaseReset(baseDatabaseUrl, E2E_DB, process.env);
 const e2eUrlObject = new URL(baseDatabaseUrl);
 if (loopbackProof && (
   baseDatabaseUrl !== process.env['DATABASE_URL'] || process.env['E2E_DATABASE_URL'] !== undefined
-  || process.env['E2E_ALLOW_REMOTE_DATABASE_RESET'] !== undefined || process.env['AUTH_E2E_PROOF_SCREENSHOTS'] === '1'
+  || process.env['E2E_ALLOW_REMOTE_DATABASE_RESET'] !== undefined
   || e2eUrlObject.protocol !== 'postgres:' || e2eUrlObject.hostname !== '127.0.0.1' || e2eUrlObject.port === ''
   || e2eUrlObject.search !== '' || e2eUrlObject.hash !== ''
 )) {
-  throw new Error('Loopback entitlement proof requires an explicit local database and no screenshot capture');
+  throw new Error('Loopback entitlement proof requires an explicit local database');
 }
 e2eUrlObject.pathname = `/${E2E_DB}`;
 const e2eDatabaseUrl = e2eUrlObject.toString();
@@ -603,12 +604,45 @@ const googleAuthorizationCode = 'auth-e2e-authorization';
 const oauthIdentity = { subject: 'entitlement-oauth', email: 'entitlement-oauth@together.dev', name: 'OAuth Test Member' };
 const oneTapIdentity = { subject: 'entitlement-one-tap', email: 'entitlement-one-tap@together.dev', name: 'One Tap Test Member' };
 
+const magicLinkWorkspace = 'entitlement-buyer';
+const magicLinkOwnerEmail = 'entitlement-buyer-owner@together.dev';
+const magicLinkBuyerEmail = 'entitlement-buyer@together.dev';
+const magicLinkProductId = 'entitlement-buyer-product';
+
+const prepareMagicLinkBuyer = async (databaseUrl: string): Promise<string> => {
+  const db = new pg.Client({ connectionString: databaseUrl });
+  const ownerId = crypto.randomUUID();
+  const buyerId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  await db.connect();
+  try {
+    await db.query(`INSERT INTO tenants (id, slug, name, created_at)
+      VALUES ($1, $1, 'Entitlement Buyer Workspace', $2)`, [magicLinkWorkspace, now]);
+    await db.query(`INSERT INTO "user" (id, name, email, email_verified)
+      VALUES ($1, 'Entitlement Buyer Owner', $2, true), ($3, 'Entitlement Buyer', $4, true)`,
+    [ownerId, magicLinkOwnerEmail, buyerId, magicLinkBuyerEmail]);
+    const credential = await db.query(`INSERT INTO account (id, account_id, provider_id, user_id, password, updated_at)
+      SELECT $1, $2, 'credential', $2, account.password, now()
+        FROM account JOIN "user" ON "user".id = account.user_id
+        WHERE "user".email = $3 AND account.provider_id = 'credential' AND account.password IS NOT NULL`,
+    [crypto.randomUUID(), ownerId, SMOKE_TENANT_CREATOR_EMAIL]);
+    assert(credential.rowCount === 1, 'Expected one seeded demo credential for the entitlement fixture owner');
+    await db.query(`INSERT INTO tenant_admins (tenant_id, id, user_id, role)
+      VALUES ($1, $2, $3, 'owner')`, [magicLinkWorkspace, crypto.randomUUID(), ownerId]);
+    await db.query(`INSERT INTO products (tenant_id, id, slug, title, description, type, price_cents, currency, published, created_at)
+      VALUES ($1, $2, $2, 'Entitlement Buyer Product', '', 'digital_download', 0, 'PLN', true, $3)`,
+    [magicLinkWorkspace, magicLinkProductId, now]);
+    return buyerId;
+  } finally {
+    await db.end();
+  }
+};
+
 const runEntitlementProofPath = async (webBaseUrl: string, databaseUrl: string, oneTapCredential: string): Promise<void> => {
   const productId = SMOKE_TENANT_COURSE_PRODUCT_ID;
   const password = passwordFixture('entitlement-fixture');
-  const headers = { origin: webBaseUrl };
-  const post = async (context: BrowserContext, path: string, data: object): Promise<unknown> => {
-    const send = () => context.request.post(`${webBaseUrl}${path}`, { headers, data, maxRedirects: 0 });
+  const post = async (context: BrowserContext, path: string, data: object, origin = webBaseUrl): Promise<unknown> => {
+    const send = () => context.request.post(`${origin}${path}`, { headers: { origin }, data, maxRedirects: 0 });
     let response = await send();
     if (path === BETTER_AUTH_SIGN_UP_PATH && response.status() === 429) {
       const retryAfter = Number(response.headers()['retry-after'] ?? response.headers()['x-retry-after']);
@@ -621,16 +655,18 @@ const runEntitlementProofPath = async (webBaseUrl: string, databaseUrl: string, 
     if (response.status() === 204) return null;
     return response.json();
   };
-  const attachMemberGrant = async (userId: string, email: string): Promise<string> => {
+  const attachMemberGrant = async (
+    userId: string, email: string, grant = { tenantId: SMOKE_TENANT_ID, productId },
+  ): Promise<string> => {
     const db = new pg.Client({ connectionString: databaseUrl });
     const memberId = crypto.randomUUID();
     const now = new Date().toISOString();
     await db.connect();
     try {
       await db.query(`INSERT INTO members (tenant_id, id, user_id, email, created_at)
-        VALUES ($1, $2, $3, $4, $5)`, [SMOKE_TENANT_ID, memberId, userId, email, now]);
+        VALUES ($1, $2, $3, $4, $5)`, [grant.tenantId, memberId, userId, email, now]);
       await db.query(`INSERT INTO product_grants (tenant_id, id, member_id, product_id, source, starts_at, created_at)
-        VALUES ($1, $2, $3, $4, 'manual', $5, $5)`, [SMOKE_TENANT_ID, crypto.randomUUID(), memberId, productId, now]);
+        VALUES ($1, $2, $3, $4, 'manual', $5, $5)`, [grant.tenantId, crypto.randomUUID(), memberId, grant.productId, now]);
       return memberId;
     } finally {
       await db.end();
@@ -652,22 +688,22 @@ const runEntitlementProofPath = async (webBaseUrl: string, databaseUrl: string, 
     await restrictBrowserToLocalRequests(context);
     return context;
   };
-  try {
+  const openEntitlementFixture = async (origin: string, ownerEmail: string, scopedProductId: string) => {
     const owner = await open();
-    await post(owner, AUTH_EMAIL_SIGN_IN_PATH, { email: SMOKE_TENANT_CREATOR_EMAIL, password: DEMO_SEED_PASSWORD });
+    await post(owner, AUTH_EMAIL_SIGN_IN_PATH, { email: ownerEmail, password: DEMO_SEED_PASSWORD }, origin);
     const key = z.object({ ok: z.literal(true), data: apiKeysApplicationCreateOutputSchema }).parse(
       await post(owner, API_PATHS.apiKeysApplication, {
         name: 'Entitlement browser fixture', scopes: ['entitlements:check', 'entitlements:members:read'],
-        expiresAt: new Date(Date.now() + 3600000).toISOString(), productIds: [productId],
-      }),
+        expiresAt: new Date(Date.now() + 3600000).toISOString(), productIds: [scopedProductId],
+      }, origin),
     ).data.secret;
     await owner.close();
     const scoped = await open();
     const check = async (email: string, expectedMemberId: string | null, label: string): Promise<void> => {
       const deadline = Date.now() + 5000;
       do {
-        const response = await scoped.request.post(`${webBaseUrl}${API_PATHS.m2mEntitlementCheck}`, {
-          headers: { [API_KEY_HEADER]: key }, data: { subjects: [{ email }], productIds: [productId] }, maxRedirects: 0,
+        const response = await scoped.request.post(`${origin}${API_PATHS.m2mEntitlementCheck}`, {
+          headers: { [API_KEY_HEADER]: key }, data: { subjects: [{ email }], productIds: [scopedProductId] }, maxRedirects: 0,
         });
         assert(response.ok(), `Scoped entitlement check answered HTTP ${response.status()}`);
         const [row] = z.object({ ok: z.literal(true), data: entitlementContracts.checkEntitlements.output })
@@ -675,7 +711,7 @@ const runEntitlementProofPath = async (webBaseUrl: string, databaseUrl: string, 
         const [product] = row?.products ?? [];
         const qualifies = expectedMemberId !== null;
         if (row?.identity === (qualifies ? 'verified' : null) && (row.member?.id ?? null) === expectedMemberId
-          && product?.productId === productId && product.access === qualifies) {
+          && product?.productId === scopedProductId && product.access === qualifies) {
           console.log(`auth-e2e entitlement: ${label} OK`);
           return;
         }
@@ -684,6 +720,11 @@ const runEntitlementProofPath = async (webBaseUrl: string, databaseUrl: string, 
       } while (Date.now() < deadline);
       throw new E2eFailure(`Scoped entitlement outcome did not match: ${label}`);
     };
+    return { check, close: () => scoped.close() };
+  };
+  try {
+    const fixture = await openEntitlementFixture(webBaseUrl, SMOKE_TENANT_CREATOR_EMAIL, productId);
+    const { check } = fixture;
     const signup = async (context: BrowserContext, email: string) => {
       const signedUp = z.object({ user: z.object({ id: z.string() }) }).parse(await post(context, BETTER_AUTH_SIGN_UP_PATH, {
         name: 'Entitlement Test Member', email, password, termsAccepted: true,
@@ -705,8 +746,8 @@ const runEntitlementProofPath = async (webBaseUrl: string, databaseUrl: string, 
       } while (Date.now() < deadline);
       throw new E2eFailure('No verification message in the local dev sink');
     };
-    const expectSession = async (context: BrowserContext, email: string): Promise<void> => {
-      const response = await context.request.get(`${webBaseUrl}${API_PATHS.me}`, { maxRedirects: 0 });
+    const expectSession = async (context: BrowserContext, email: string, origin = webBaseUrl): Promise<void> => {
+      const response = await context.request.get(`${origin}${API_PATHS.me}`, { maxRedirects: 0 });
       assert(response.ok(), `Fixture session answered HTTP ${response.status()}`);
       const me = z.object({ ok: z.literal(true), data: z.object({ email: z.string() }) }).parse(await response.json());
       assert(me.data.email === email, 'Browser session did not resolve the fixture account');
@@ -721,14 +762,6 @@ const runEntitlementProofPath = async (webBaseUrl: string, databaseUrl: string, 
       assert(new URL(page.url()).origin === webBaseUrl, 'Verification did not stay on the workspace host');
       await expectSession(context, email);
       return page;
-    };
-    const shots = join(rootDir, '../.claude/review', process.argv.includes('--provider-boundary-shots')
-      ? 'provider-boundary-496-shots' : 'provider-continuity-496-shots');
-    const capture = async (page: Page, filename: string): Promise<void> => {
-      if (process.env['AUTH_E2E_PROOF_SCREENSHOTS'] !== '1') return;
-      assert(await page.getByTestId('two-factor-code').inputValue() === '', 'Refusing to capture a nonempty challenge field');
-      mkdirSync(shots, { recursive: true, mode: 0o700 });
-      await page.screenshot({ path: join(shots, filename) });
     };
     const freshEmail = 'entitlement-verification@together.dev';
     const registration = await open();
@@ -787,7 +820,6 @@ const runEntitlementProofPath = async (webBaseUrl: string, databaseUrl: string, 
     await signInWithPassword(page, factorEmail, password);
     await page.getByTestId('two-factor-challenge').waitFor({ state: 'visible', timeout: 15000 });
     await check(factorEmail, null, 'pending second factor did not qualify');
-    await capture(page, 'pending-factor.png');
     await completeTotp(page, totp);
     await check(factorEmail, enrolled.memberId, 'completed TOTP sign-in qualified');
     await factor.close();
@@ -829,7 +861,6 @@ const runEntitlementProofPath = async (webBaseUrl: string, databaseUrl: string, 
     await oneTapPage.goto(`${webBaseUrl}/login?twoFactor=required`, { waitUntil: 'domcontentloaded' });
     await oneTapPage.getByTestId('two-factor-challenge').waitFor({ state: 'visible', timeout: 15000 });
     await check(oneTapIdentity.email, null, 'One Tap with a pending second factor did not qualify');
-    await capture(oneTapPage, 'pending-one-tap-factor.png');
     await completeTotp(oneTapPage, oneTapTotp);
     await expectSession(oneTapLogin, oneTapIdentity.email);
     await check(oneTapIdentity.email, oneTap.memberId, 'One Tap with a completed second factor qualified');
@@ -857,7 +888,38 @@ const runEntitlementProofPath = async (webBaseUrl: string, databaseUrl: string, 
     await expectSession(passkey, passkeyEmail);
     await check(passkeyEmail, credential.memberId, 'completed passkey sign-in qualified');
     await passkey.close();
-    await scoped.close();
+    await fixture.close();
+
+    const buyerWorkspace = new URL(webBaseUrl);
+    buyerWorkspace.hostname = `${magicLinkWorkspace}.localhost`;
+    const buyerOrigin = buyerWorkspace.origin;
+    const buyerId = await prepareMagicLinkBuyer(databaseUrl);
+    const buyerMemberId = await attachMemberGrant(buyerId, magicLinkBuyerEmail, {
+      tenantId: magicLinkWorkspace, productId: magicLinkProductId,
+    });
+    const buyerFixture = await openEntitlementFixture(buyerOrigin, magicLinkOwnerEmail, magicLinkProductId);
+    const buyer = await open();
+    const buyerPage = await buyer.newPage();
+    const returnTo = '/account';
+    await buyerPage.goto(`${buyerOrigin}/login?${new URLSearchParams({ returnTo }).toString()}`, { waitUntil: 'domcontentloaded' });
+    await requestMagicLink(buyerPage, magicLinkBuyerEmail);
+    const devLink = buyerPage.getByTestId('open-magic-link');
+    await devLink.waitFor({ state: 'visible', timeout: 15000 });
+    const href = await devLink.getAttribute('href');
+    assert(href !== null, 'Buyer magic link was missing from the local dev sink');
+    const link = new URL(href);
+    assert(link.origin === buyerOrigin && link.pathname === AUTH_MAGIC_LINK_VERIFICATION_PATH, 'Unexpected buyer magic-link destination');
+    await buyerFixture.check(magicLinkBuyerEmail, null, 'verified buyer did not qualify before following the magic link');
+    try {
+      await buyerPage.goto(link.toString(), { waitUntil: 'domcontentloaded' });
+      await buyerPage.waitForURL((url) => url.origin === buyerOrigin && url.pathname === returnTo, { timeout: 15000 });
+    } catch {
+      throw new E2eFailure('Buyer magic link did not return to the workspace account page');
+    }
+    await expectSession(buyer, magicLinkBuyerEmail, buyerOrigin);
+    await buyerFixture.check(magicLinkBuyerEmail, buyerMemberId, 'completed buyer magic-link sign-in qualified');
+    await buyer.close();
+    await buyerFixture.close();
   } finally {
     await browser.close();
   }

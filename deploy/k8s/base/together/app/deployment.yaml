@@ -1,0 +1,183 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: together-app
+  namespace: together
+  labels:
+    app.kubernetes.io/name: together-app
+    app.kubernetes.io/part-of: together
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 1200
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: together-app
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: together-app
+        app.kubernetes.io/part-of: together
+        togethercommunity.app/database-client: "true"
+    spec:
+      serviceAccountName: together-app
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: together-app
+      initContainers:
+        - name: schema-gate
+          image: ghcr.io/coderoadpl/togethercommunity-app
+          workingDir: /app
+          command: ["node", "--input-type=module", "--eval"]
+          args:
+            - |
+              import { readFileSync } from 'node:fs';
+              import pg from 'pg';
+              const journal = JSON.parse(readFileSync('drizzle/meta/_journal.json', 'utf8'));
+              const expected = Number(journal.entries.at(-1)?.when ?? 0);
+              const connectionString = (process.env.DATABASE_URL ?? '').replace(
+                /([?&]sslmode=)(?:require|prefer|verify-ca)(?![^&#])/gi,
+                (_match, prefix) => prefix + 'verify-full',
+              );
+              const deadlineSeconds = Number(process.env.SCHEMA_GATE_DEADLINE_SECONDS) || 300;
+              const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+              let latest = -1;
+              let reading = 'the journal has not been read yet';
+              setTimeout(() => {
+                console.error('schema-gate: no migration ' + expected + ' after ' + deadlineSeconds + ' s, ' + reading + '; exiting so the restarted gate reads the current Secret');
+                process.exit(1);
+              }, deadlineSeconds * 1000);
+              for (;;) {
+                const client = new pg.Client({ connectionString, connectionTimeoutMillis: 10000, statement_timeout: 10000, query_timeout: 15000 });
+                try {
+                  await client.connect();
+                  const result = await client.query('select coalesce(max(created_at), 0) as latest from public.__drizzle_migrations');
+                  latest = Number(result.rows[0].latest);
+                  reading = 'database is at ' + latest;
+                } catch (error) {
+                  const timedOut = error?.code === '57014' || (error instanceof Error && error.message === 'Query read timeout');
+                  reading = timedOut
+                    ? 'the journal query was cancelled at its time limit (the journal is locked or the database is overloaded)'
+                    : 'the journal could not be read';
+                  console.error('schema-gate: ' + (error instanceof Error ? error.message : String(error)));
+                } finally {
+                  await Promise.race([client.end().catch(() => undefined), sleep(2000)]);
+                }
+                if (latest >= expected) {
+                  console.log('schema-gate: database has migration ' + expected);
+                  process.exit(0);
+                }
+                console.log('schema-gate: waiting for migration ' + expected + ', ' + reading);
+                await sleep(5000);
+              }
+          env:
+            - name: SCHEMA_GATE_DEADLINE_SECONDS
+              value: "300"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: together-app-env
+                  key: DATABASE_URL
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+              ephemeral-storage: 16Mi
+            limits:
+              cpu: 200m
+              memory: 192Mi
+              ephemeral-storage: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: database-ca
+              mountPath: /etc/together/database-ca
+              readOnly: true
+      containers:
+        - name: app
+          image: ghcr.io/coderoadpl/togethercommunity-app
+          workingDir: /app
+          command: ["node", "apps/server/src/entry.node.js"]
+          envFrom:
+            - configMapRef:
+                name: together-app-config
+            - configMapRef:
+                name: together-site-config
+            - secretRef:
+                name: together-app-env
+          ports:
+            - name: http
+              containerPort: 48730
+              protocol: TCP
+            - name: internal
+              containerPort: 48732
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /api/health/live
+              port: http
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /api/health/live
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /api/health/ready
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+              ephemeral-storage: 128Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+              ephemeral-storage: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: database-ca
+              mountPath: /etc/together/database-ca
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: database-ca
+          configMap:
+            name: together-database-ca
+            optional: true

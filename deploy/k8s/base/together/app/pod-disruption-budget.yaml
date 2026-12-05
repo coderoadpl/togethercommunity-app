@@ -1,0 +1,13 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: together-app
+  namespace: together
+  labels:
+    app.kubernetes.io/name: together-app
+    app.kubernetes.io/part-of: together
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: together-app

@@ -22,6 +22,7 @@ describe('tenant-scoped conflict migration', () => {
       });
       await migrationDb.execute(sql`ALTER TABLE erased_member_imports DROP CONSTRAINT erased_member_imports_tenant_id_member_id_pk, ADD PRIMARY KEY (member_id)`);
       await migrationDb.execute(sql`ALTER TABLE processed_events DROP CONSTRAINT processed_events_tenant_id_id_pk, ADD PRIMARY KEY (id)`);
+      await migrationDb.execute(sql`ALTER TABLE member_sign_in_proofs DROP CONSTRAINT member_sign_in_proofs_event_fk`);
       await migrationDb.execute(sql`ALTER TABLE member_events DROP CONSTRAINT member_events_tenant_id_id_pk, ADD PRIMARY KEY (id)`);
       await migrationDb.insert(erasedMemberImports).values({
         tenantId: ACME, memberId: 'member-existing', legacyId: 'legacy-existing', emailHmac: 'existing-hmac', erasedAt: NOW,

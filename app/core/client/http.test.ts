@@ -18,6 +18,21 @@ const jsonResponse = (body: unknown, status = 200): Response =>
   });
 
 describe('createApiClient', () => {
+  it('passes application key pagination and preserves the existing optional abort signal', async () => {
+    const requests: Array<{ url: string; signal?: AbortSignal | null }> = [];
+    const signal = new AbortController().signal;
+    const api = createApiClient({ baseUrl: 'https://api.example.test', fetchImpl: async (url, init) => {
+      requests.push({ url: String(url), ...(init?.signal === undefined ? {} : { signal: init.signal }) });
+      return jsonResponse({ ok: true, data: { apiKeys: [], nextCursor: 'nextPage' } });
+    } });
+    expect(await api.listApplicationKeys(signal)).toEqual(ok({ apiKeys: [], nextCursor: 'nextPage' }));
+    expect(await api.listApplicationKeys(signal, { limit: 2, cursor: 'nextPage' })).toEqual(ok({ apiKeys: [], nextCursor: 'nextPage' }));
+    expect(requests).toEqual([
+      { url: 'https://api.example.test/api/api-keys/application', signal },
+      { url: 'https://api.example.test/api/api-keys/application?limit=2&cursor=nextPage', signal },
+    ]);
+  });
+
   it.each(['archive', 'restore'] as const)('posts the course %s action and preserves refusal details', async (action) => {
     const fetchImpl: typeof fetch = async (input, init) => {
       expect(input).toBe(`https://api.example.test/api/courses/${action}`);

@@ -61,6 +61,7 @@ interface Hoisted {
   createApiKey: ReturnType<typeof vi.fn>;
   createShopManagementKey: ReturnType<typeof vi.fn>;
   listShopManagementKeys: ReturnType<typeof vi.fn>;
+  listApplicationKeys: ReturnType<typeof vi.fn>;
   revokeShopManagementKey: ReturnType<typeof vi.fn>;
   purgeShopManagementKeys: ReturnType<typeof vi.fn>;
   listShopManagementKeyEvents: ReturnType<typeof vi.fn>;
@@ -181,6 +182,7 @@ const h = vi.hoisted(
     createApiKey: vi.fn(),
     createShopManagementKey: vi.fn(),
     listShopManagementKeys: vi.fn(),
+    listApplicationKeys: vi.fn(),
     revokeShopManagementKey: vi.fn(),
     purgeShopManagementKeys: vi.fn(),
     listShopManagementKeyEvents: vi.fn(),
@@ -353,6 +355,7 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     createApiKey: h.createApiKey,
     createShopManagementKey: h.createShopManagementKey,
     listShopManagementKeys: h.listShopManagementKeys,
+    listApplicationKeys: h.listApplicationKeys,
     revokeShopManagementKey: h.revokeShopManagementKey,
     purgeShopManagementKeys: h.purgeShopManagementKeys,
     listShopManagementKeyEvents: h.listShopManagementKeyEvents,
@@ -1683,14 +1686,23 @@ describe('activity report CLI parsing', () => {
     h.purgeShopManagementKeys.mockReset();
     await run('--json', 'api-key', 'shop-management', 'purge');
     expect(h.purgeShopManagementKeys).not.toHaveBeenCalled();
-    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Purging shop management keys requires --yes' } });
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Purging shop management keys and application keys requires --yes' } });
     expect(process.exitCode).toBe(2);
   });
-  it('purges the shop management keys with --yes and reports the count', async () => {
+  it('passes application key list paging options and prints the continuation', async () => {
+    h.listApplicationKeys.mockReset().mockResolvedValue(ok({ apiKeys: [], nextCursor: 'nextPage' }));
+    await run('api-key', 'application', 'list', '--limit', '2', '--cursor', 'previousPage');
+    expect(h.listApplicationKeys).toHaveBeenCalledExactlyOnceWith(undefined, { limit: 2, cursor: 'previousPage' });
+    expect(logSpy).toHaveBeenCalledWith('no application keys\nnext: --cursor nextPage');
+  });
+
+  it('purges the shop management keys and application keys with --yes and reports the count', async () => {
     h.purgeShopManagementKeys.mockReset().mockResolvedValue(ok({ purged: 3 }));
     await run('--json', 'api-key', 'shop-management', 'purge', '--yes');
     expect(h.purgeShopManagementKeys).toHaveBeenCalledOnce();
     expect(soleJson()).toEqual({ ok: true, data: { purged: 3 } });
+    await run('api-key', 'shop-management', 'purge', '--yes');
+    expect(logSpy).toHaveBeenCalledWith('purged 3 shop management keys and application keys');
   });
   it('lists the shop management key history for one key with paging options', async () => {
     const event = {

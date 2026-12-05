@@ -1,6 +1,6 @@
 {
-  "hash": "6354d1e910051dbec410e4629f23e8555d1dee42f0dbefcd17b03162cfd072be",
-  "shortId": "6354d1e91005",
+  "hash": "c1a074ee326f2fdb27879893bd4424e5b70088c67d1cdf5e7bf5fc68794a6731",
+  "shortId": "c1a074ee326f",
   "schema": {
     "constraints": [
       {
@@ -179,6 +179,11 @@
         "table": "shop_management_keys"
       },
       {
+        "definition": "CHECK (((jsonb_typeof(scopes) = 'array'::text) AND (scopes ? 'entitlements:check'::text) AND (scopes <@ '[\"entitlements:check\", \"entitlements:members:read\"]'::jsonb)))",
+        "name": "application_keys_scopes_check",
+        "table": "application_keys"
+      },
+      {
         "definition": "CHECK (((jsonb_typeof(tags) = 'array'::text) AND (jsonb_array_length(tags) <= 50)))",
         "name": "marketing_contacts_tags_check",
         "table": "marketing_contacts"
@@ -227,6 +232,11 @@
         "definition": "CHECK (((pending_since IS NULL) OR (pending_since ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'::text)))",
         "name": "change_proposal_images_pending_since_check",
         "table": "change_proposal_images"
+      },
+      {
+        "definition": "CHECK (((product_ids IS NULL) OR ((jsonb_typeof(product_ids) = 'array'::text) AND ((jsonb_array_length(product_ids) >= 1) AND (jsonb_array_length(product_ids) <= 50)))))",
+        "name": "application_keys_product_ids_check",
+        "table": "application_keys"
       },
       {
         "definition": "CHECK (((reason IS NULL) OR (reason ~ '^[a-z_]{1,64}$'::text)))",
@@ -660,6 +670,11 @@
       },
       {
         "definition": "CHECK ((period = ANY (ARRAY['minute'::text, 'day'::text])))",
+        "name": "application_key_rate_limit_buckets_period_check",
+        "table": "application_key_rate_limit_buckets"
+      },
+      {
+        "definition": "CHECK ((period = ANY (ARRAY['minute'::text, 'day'::text])))",
         "name": "shop_management_key_rate_limit_buckets_period_check",
         "table": "shop_management_key_rate_limit_buckets"
       },
@@ -897,6 +912,11 @@
         "definition": "CHECK (singleton)",
         "name": "order_feed_epoch_singleton_check",
         "table": "order_feed_epoch"
+      },
+      {
+        "definition": "FOREIGN KEY (api_key_id) REFERENCES application_keys(id) ON DELETE CASCADE",
+        "name": "application_key_rate_limit_buckets_api_key_id_fkey",
+        "table": "application_key_rate_limit_buckets"
       },
       {
         "definition": "FOREIGN KEY (api_key_id) REFERENCES shop_management_keys(id) ON DELETE CASCADE",
@@ -1192,6 +1212,11 @@
         "definition": "FOREIGN KEY (space_id) REFERENCES spaces(id) ON DELETE CASCADE",
         "name": "space_subscriptions_space_id_spaces_id_fk",
         "table": "space_subscriptions"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "application_keys_tenant_id_fkey",
+        "table": "application_keys"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -1909,6 +1934,11 @@
         "table": "buyer_conversation_attachments"
       },
       {
+        "definition": "FOREIGN KEY (tenant_id, event_id) REFERENCES member_events(tenant_id, id) ON DELETE CASCADE",
+        "name": "member_sign_in_proofs_event_fk",
+        "table": "member_sign_in_proofs"
+      },
+      {
         "definition": "FOREIGN KEY (tenant_id, form_id) REFERENCES marketing_signup_forms(tenant_id, id) ON DELETE CASCADE",
         "name": "marketing_signup_submission_form_fk",
         "table": "marketing_signup_submissions"
@@ -1957,6 +1987,11 @@
         "definition": "FOREIGN KEY (tenant_id, member_id) REFERENCES members(tenant_id, id) ON DELETE CASCADE",
         "name": "member_erasure_requests_tenant_member_fk",
         "table": "member_erasure_requests"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, member_id) REFERENCES members(tenant_id, id) ON DELETE CASCADE",
+        "name": "member_sign_in_proofs_member_fk",
+        "table": "member_sign_in_proofs"
       },
       {
         "definition": "FOREIGN KEY (tenant_id, member_id) REFERENCES members(tenant_id, id) ON DELETE CASCADE",
@@ -2160,6 +2195,11 @@
       },
       {
         "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
+        "name": "member_sign_in_proofs_account_fk",
+        "table": "member_sign_in_proofs"
+      },
+      {
+        "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
         "name": "passkey_user_id_user_id_fk",
         "table": "passkey"
       },
@@ -2195,6 +2235,11 @@
       },
       {
         "definition": "PRIMARY KEY (api_key_id, period)",
+        "name": "application_key_rate_limit_buckets_api_key_id_period_pk",
+        "table": "application_key_rate_limit_buckets"
+      },
+      {
+        "definition": "PRIMARY KEY (api_key_id, period)",
         "name": "shop_management_key_rate_limit_buckets_api_key_id_period_pk",
         "table": "shop_management_key_rate_limit_buckets"
       },
@@ -2207,6 +2252,11 @@
         "definition": "PRIMARY KEY (id)",
         "name": "account_pkey",
         "table": "account"
+      },
+      {
+        "definition": "PRIMARY KEY (id)",
+        "name": "application_keys_pkey",
+        "table": "application_keys"
       },
       {
         "definition": "PRIMARY KEY (id)",
@@ -2810,6 +2860,11 @@
       },
       {
         "definition": "PRIMARY KEY (tenant_id, event_id)",
+        "name": "member_sign_in_proofs_tenant_id_event_id_pk",
+        "table": "member_sign_in_proofs"
+      },
+      {
+        "definition": "PRIMARY KEY (tenant_id, event_id)",
         "name": "payment_event_rejections_tenant_id_event_id_pk",
         "table": "payment_event_rejections"
       },
@@ -3017,6 +3072,16 @@
       },
       {
         "arguments": "",
+        "definition": "CREATE OR REPLACE FUNCTION clear_account_sign_in_proofs() RETURNS trigger LANGUAGE plpgsql AS $function$ BEGIN DELETE FROM \"member_sign_in_proofs\" WHERE \"user_id\" = OLD.\"id\"; NEW.\"sign_in_incarnation\" := gen_random_uuid(); RETURN NEW; END; $function$",
+        "name": "clear_account_sign_in_proofs"
+      },
+      {
+        "arguments": "",
+        "definition": "CREATE OR REPLACE FUNCTION clear_member_sign_in_proofs() RETURNS trigger LANGUAGE plpgsql AS $function$ BEGIN DELETE FROM \"member_sign_in_proofs\" WHERE \"tenant_id\" = OLD.\"tenant_id\" AND \"member_id\" = OLD.\"id\"; NEW.\"sign_in_incarnation\" := gen_random_uuid(); RETURN NEW; END; $function$",
+        "name": "clear_member_sign_in_proofs"
+      },
+      {
+        "arguments": "",
         "definition": "CREATE OR REPLACE FUNCTION marketing_member_directory_changed() RETURNS trigger LANGUAGE plpgsql AS $function$ DECLARE address text; contact record; now_iso text := to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'); BEGIN FOR address IN SELECT DISTINCT value COLLATE \"C\" AS value FROM unnest(ARRAY[lower(btrim(NEW.email)), CASE WHEN TG_OP = 'UPDATE' THEN lower(btrim(OLD.email)) ELSE NULL END]) value WHERE value IS NOT NULL ORDER BY value COLLATE \"C\" LOOP PERFORM pg_advisory_xact_lock(hashtextextended(NEW.tenant_id || ':' || address, 0)); END LOOP; FOR contact IN SELECT * FROM marketing_contacts WHERE tenant_id = NEW.tenant_id AND member_id = NEW.id AND (NEW.deleted_at IS NOT NULL OR email <> lower(btrim(NEW.email))) FOR UPDATE LOOP UPDATE marketing_contacts SET member_id = NULL, updated_at = now_iso WHERE tenant_id = NEW.tenant_id AND id = contact.id; PERFORM pg_advisory_xact_lock(hashtextextended(NEW.tenant_id || ':contact:' || contact.id, 1)); INSERT INTO marketing_directory_events (id, tenant_id, subject_kind, subject_id, sequence, type, actor, import_id, payload, occurred_at, created_at) SELECT gen_random_uuid()::text, NEW.tenant_id, 'contact', contact.id, coalesce(max(sequence), 0) + 1, 'member_unlinked', 'member_projection', NULL, '{}'::jsonb, now_iso, now_iso FROM marketing_directory_events WHERE tenant_id = NEW.tenant_id AND subject_kind = 'contact' AND subject_id = contact.id; END LOOP; IF NEW.deleted_at IS NULL THEN FOR contact IN SELECT * FROM marketing_contacts WHERE tenant_id = NEW.tenant_id AND email = lower(btrim(NEW.email)) AND member_id IS NULL FOR UPDATE LOOP UPDATE marketing_contacts SET member_id = NEW.id, updated_at = now_iso WHERE tenant_id = NEW.tenant_id AND id = contact.id; PERFORM pg_advisory_xact_lock(hashtextextended(NEW.tenant_id || ':contact:' || contact.id, 1)); INSERT INTO marketing_directory_events (id, tenant_id, subject_kind, subject_id, sequence, type, actor, import_id, payload, occurred_at, created_at) SELECT gen_random_uuid()::text, NEW.tenant_id, 'contact', contact.id, coalesce(max(sequence), 0) + 1, 'member_linked', 'member_projection', NULL, '{}'::jsonb, now_iso, now_iso FROM marketing_directory_events WHERE tenant_id = NEW.tenant_id AND subject_kind = 'contact' AND subject_id = contact.id; END LOOP; END IF; INSERT INTO marketing_member_sync_jobs (tenant_id, member_id, revision, status, attempts, next_attempt_at, updated_at) VALUES (NEW.tenant_id, NEW.id, 1, CASE WHEN NEW.deleted_at IS NULL THEN 'pending' ELSE 'completed' END, 0, now_iso, now_iso) ON CONFLICT (tenant_id, member_id) DO UPDATE SET revision = marketing_member_sync_jobs.revision + 1, status = EXCLUDED.status, attempts = 0, next_attempt_at = now_iso, locked_by = NULL, locked_until = NULL, last_error = NULL, updated_at = now_iso; RETURN NEW; END; $function$",
         "name": "marketing_member_directory_changed"
       },
@@ -3176,6 +3241,11 @@
         "definition": "CREATE INDEX \"two_factor_userId_idx\" ON two_factor USING btree (user_id)",
         "name": "two_factor_userId_idx",
         "table": "two_factor"
+      },
+      {
+        "definition": "CREATE INDEX application_keys_tenant_created_id_idx ON application_keys USING btree (tenant_id, created_at, id)",
+        "name": "application_keys_tenant_created_id_idx",
+        "table": "application_keys"
       },
       {
         "definition": "CREATE INDEX auto_invoice_jobs_dispatch_idx ON auto_invoice_jobs USING btree (status, next_attempt_at)",
@@ -3643,6 +3713,16 @@
         "table": "member_events"
       },
       {
+        "definition": "CREATE INDEX member_sign_in_proofs_account_idx ON member_sign_in_proofs USING btree (user_id)",
+        "name": "member_sign_in_proofs_account_idx",
+        "table": "member_sign_in_proofs"
+      },
+      {
+        "definition": "CREATE INDEX member_sign_in_proofs_member_account_idx ON member_sign_in_proofs USING btree (tenant_id, member_id, user_id)",
+        "name": "member_sign_in_proofs_member_account_idx",
+        "table": "member_sign_in_proofs"
+      },
+      {
         "definition": "CREATE INDEX member_subscriptions_tenant_member_idx ON member_subscriptions USING btree (tenant_id, member_id)",
         "name": "member_subscriptions_tenant_member_idx",
         "table": "member_subscriptions"
@@ -3951,6 +4031,11 @@
         "definition": "CREATE INDEX verification_identifier_idx ON verification USING btree (identifier)",
         "name": "verification_identifier_idx",
         "table": "verification"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX application_keys_key_hash_uidx ON application_keys USING btree (key_hash)",
+        "name": "application_keys_key_hash_uidx",
+        "table": "application_keys"
       },
       {
         "definition": "CREATE UNIQUE INDEX auto_invoice_jobs_webhook_event_uidx ON auto_invoice_jobs USING btree (webhook_event_id)",
@@ -6458,6 +6543,14 @@
             "name": "avatar_cleared",
             "notNull": true,
             "type": "boolean"
+          },
+          {
+            "default": "gen_random_uuid()",
+            "generated": "",
+            "identity": "",
+            "name": "sign_in_incarnation",
+            "notNull": true,
+            "type": "uuid"
           },
           {
             "default": null,
@@ -10461,6 +10554,14 @@
             "type": "boolean"
           },
           {
+            "default": "gen_random_uuid()",
+            "generated": "",
+            "identity": "",
+            "name": "sign_in_incarnation",
+            "notNull": true,
+            "type": "uuid"
+          },
+          {
             "default": "now()",
             "generated": "",
             "identity": "",
@@ -13431,6 +13532,43 @@
           }
         ],
         "name": "api_key_rate_limit_buckets"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "api_key_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "count",
+            "notNull": true,
+            "type": "integer"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "period",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "window_started_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          }
+        ],
+        "name": "application_key_rate_limit_buckets"
       },
       {
         "columns": [
@@ -18370,6 +18508,91 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "created_at",
+            "notNull": true,
+            "type": "timestamp(3) with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "expires_at",
+            "notNull": true,
+            "type": "timestamp(3) with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "issued_by_user_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "key_hash",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "name",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "product_ids",
+            "notNull": false,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "revoked_at",
+            "notNull": false,
+            "type": "timestamp(3) with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "scopes",
+            "notNull": true,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "application_keys"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "decision",
             "notNull": true,
             "type": "text"
@@ -18777,6 +19000,43 @@
           }
         ],
         "name": "sns_webhook_deliveries"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "event_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "member_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "member_sign_in_proofs"
       },
       {
         "columns": [
@@ -19214,6 +19474,16 @@
       }
     ],
     "triggers": [
+      {
+        "definition": "CREATE TRIGGER clear_account_sign_in_proofs_on_account_id_change BEFORE UPDATE ON \"user\" FOR EACH ROW WHEN ((old.id IS DISTINCT FROM new.id)) EXECUTE FUNCTION clear_account_sign_in_proofs()",
+        "name": "clear_account_sign_in_proofs_on_account_id_change",
+        "table": "user"
+      },
+      {
+        "definition": "CREATE TRIGGER clear_member_sign_in_proofs_on_membership_change BEFORE UPDATE ON members FOR EACH ROW WHEN (((old.tenant_id IS DISTINCT FROM new.tenant_id) OR (old.id IS DISTINCT FROM new.id) OR (old.user_id IS DISTINCT FROM new.user_id) OR (old.deleted_at IS DISTINCT FROM new.deleted_at))) EXECUTE FUNCTION clear_member_sign_in_proofs()",
+        "name": "clear_member_sign_in_proofs_on_membership_change",
+        "table": "members"
+      },
       {
         "definition": "CREATE TRIGGER invoices_record_insert AFTER INSERT ON invoices FOR EACH ROW EXECUTE FUNCTION record_invoice_order_change()",
         "name": "invoices_record_insert",

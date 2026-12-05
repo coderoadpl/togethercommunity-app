@@ -36,11 +36,13 @@ export const run = (
     child.on('close', (code) => resolve({ code: code ?? 0, stdout, stderr }));
   });
 
-export const ephemeralPort = (): Promise<number> =>
+const LOOPBACK_HOST = '127.0.0.1';
+
+export const ephemeralPort = (loopback = false): Promise<number> =>
   new Promise((resolve, reject) => {
     const probe = createServer();
     probe.once('error', reject);
-    probe.listen(0, () => {
+    probe.listen(0, loopback ? LOOPBACK_HOST : undefined, () => {
       const address = probe.address();
       if (address === null || typeof address === 'string') {
         probe.close(() => reject(new Error('Could not allocate an ephemeral port')));
@@ -50,12 +52,12 @@ export const ephemeralPort = (): Promise<number> =>
     });
   });
 
-const portIsFree = (port: number): Promise<boolean> =>
+const portIsFree = (port: number, loopback: boolean): Promise<boolean> =>
   new Promise((resolve) => {
     const probe = createServer();
     probe.once('error', () => resolve(false));
     probe.once('listening', () => probe.close(() => resolve(true)));
-    probe.listen(port, '0.0.0.0');
+    probe.listen(port, loopback ? LOOPBACK_HOST : '0.0.0.0');
   });
 
 export const killServer = async (child: ChildProcess): Promise<void> => {
@@ -81,6 +83,7 @@ export interface BootServerOptions {
   env: NodeJS.ProcessEnv;
   timeoutMs?: number;
   entry?: string;
+  loopback?: { entryArgs: string[]; readyLine: string };
 }
 
 interface ServerLogCapture {
@@ -100,12 +103,13 @@ export const bootServer = async ({
   env,
   timeoutMs = 20_000,
   entry = 'apps/server/src/entry.node.ts',
+  loopback,
 }: BootServerOptions): Promise<ChildProcess> => {
-  if (!(await portIsFree(port))) throw new Error(`Port ${String(port)} is already occupied`);
-  const child = spawn(join(appDir, 'node_modules', '.bin', 'tsx'), [entry], {
+  if (!(await portIsFree(port, loopback !== undefined))) throw new Error(`Port ${String(port)} is already occupied`);
+  const child = spawn(join(appDir, 'node_modules', '.bin', 'tsx'), [entry, ...(loopback?.entryArgs ?? [])], {
     cwd: appDir,
     detached: true,
-    env: { ...process.env, ...env, PORT: String(port) },
+    env: { ...(loopback === undefined ? process.env : {}), ...env, PORT: String(port) },
   });
   const logs: ServerLogCapture = { output: '' };
   serverLogs.set(child, logs);
@@ -126,6 +130,10 @@ export const bootServer = async ({
       throw new Error(
         `Server exited before becoming ready (${exitInfo}).\n--- server output ---\n${logs.output}`,
       );
+    }
+    if (loopback !== undefined && !logs.output.split(/\r?\n/u).includes(loopback.readyLine)) {
+      await delay(250);
+      continue;
     }
     try {
       const signal = AbortSignal.timeout(Math.max(1, Math.min(1_000, deadline - Date.now())));

@@ -27,6 +27,11 @@ const fluxSchema = z.object({
 });
 
 const imageSchema = z.object({ images: z.array(z.object({ digest: z.string() })) });
+const overlayPatchSchema = z.object({
+  patches: z.array(z.object({ target: z.record(z.string()).optional(), patch: z.string() })),
+});
+const patchOperationsSchema = z.array(z.object({ op: z.string(), path: z.string(), value: z.unknown() }));
+const annotatedResourceSchema = z.object({ metadata: z.object({ annotations: z.record(z.string()) }) });
 
 const read = (root: string, file: string) => readFileSync(join(root, file), 'utf8');
 
@@ -63,6 +68,21 @@ describe('K3s release artifacts', () => {
       for (const [overlay, digest] of [['app', appDigest], ['migrate', appDigest], ['edge', edgeDigest], ['edge-wildcard', edgeDigest]]) {
         expect(imageSchema.parse(parse(read(output, `${overlayRoot}/${overlay}/kustomization.yaml`))).images)
           .toEqual([{ digest }]);
+      }
+
+      const { patches } = overlayPatchSchema.parse(parse(read(output, `${overlayRoot}/app/kustomization.yaml`)));
+      const cronJobs = patches.find(({ target }) => target?.kind === 'CronJob');
+      expect(cronJobs?.target).toEqual({ kind: 'CronJob' });
+      expect(patchOperationsSchema.parse(parse(cronJobs?.patch ?? '[]'))).toEqual([
+        { op: 'replace', path: '/spec/suspend', value: '${TOGETHER_CRONJOBS_SUSPENDED:=true}' },
+      ]);
+      for (const path of [
+        'k8s/base/together/namespace/namespace.yaml',
+        'k8s/base/edge/namespace/namespace.yaml',
+        'k8s/base/edge/caddy/persistent-volume-claim.yaml',
+      ]) {
+        const { metadata } = annotatedResourceSchema.parse(parse(read(output, path)));
+        expect(metadata.annotations['kustomize.toolkit.fluxcd.io/prune'], path).toBe('disabled');
       }
     } finally {
       rmSync(temp, { recursive: true, force: true });

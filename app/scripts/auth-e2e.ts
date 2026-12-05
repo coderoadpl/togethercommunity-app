@@ -46,7 +46,8 @@ import { runFurgonetkaCheckoutNavigation } from './furgonetka-e2e.js';
 import { createGoogleSigner, GOOGLE_FAKE_FAILURE_MARKER, GOOGLE_FAKE_SERVER_ENTRY, googleFakeEnv, installGoogleBrowserFake } from './google-fake.js';
 
 const viteBin = join(rootDir, 'node_modules/.bin/vite');
-const launchBrowser = () => chromium.launch({ headless: true });
+const chromeExecutablePath = process.env['PLAYWRIGHT_CHROME_EXECUTABLE_PATH'];
+const launchBrowser = () => chromium.launch(chromeExecutablePath ? { executablePath: chromeExecutablePath, headless: true } : { headless: true });
 const entitlementProofOnly = process.argv.includes('--entitlement-proof');
 const loopbackProof = entitlementProofOnly && process.argv.length === 3 && process.argv[2] === '--entitlement-proof';
 const loopbackReadyLine = 'auth-e2e: verified loopback listener';

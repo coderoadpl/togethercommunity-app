@@ -1985,6 +1985,8 @@ export const en: Messages = {
     retry: "Try again",
     error: "Could not load the timeline.",
     hidden: "Earlier conversations are hidden because the address changed owner.",
+    emailPreview: 'Preview email text',
+    emailPreviewNotice: 'Links and personal details are omitted.',
     note: "Note",
     email: "Email",
     sms: "SMS",

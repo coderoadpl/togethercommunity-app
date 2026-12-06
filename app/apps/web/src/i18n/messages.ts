@@ -1597,6 +1597,8 @@ export interface Messages {
     staff: string;
     buyer: string;
     automatic: string;
+    emailPreview: string;
+    emailPreviewNotice: string;
   };
   sales: {
     source: string;

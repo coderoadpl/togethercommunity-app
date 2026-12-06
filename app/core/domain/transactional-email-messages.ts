@@ -56,6 +56,7 @@ export interface TransactionalEmailMessages {
     personalizationCondition: string;
   };
   orderShipped: {
+    subject: (tenantName: string, orderReference: string) => string;
     items: string;
     carrier: string;
     trackingNumber: string;
@@ -70,7 +71,7 @@ export interface TransactionalEmailMessages {
       items: RenderedTextParts;
       delivery: RenderedTextParts;
       tracking: RenderedTextParts;
-    }) => TransactionalEmailMessageContent;
+    }) => RenderedTextParts;
   };
   welcomeSignIn: {
     actionLabels: Record<WelcomeSignInProductType, string>;
@@ -272,6 +273,7 @@ export interface TransactionalEmailMessages {
     }) => TransactionalEmailMessageContent;
   };
   orderSoldOutRefundEmail: {
+    subject: (tenantName: string, orderReference: string, refunded: boolean) => string;
     shopLabel: string;
     render: (input: BrandedInput & {
       tenantName: string;
@@ -285,7 +287,7 @@ export interface TransactionalEmailMessages {
       refund: { amount: string; amountHtml: string } | null;
       shopUrl: string;
       shopLink: string;
-    }) => TransactionalEmailMessageContent;
+    }) => RenderedTextParts;
   };
   orderRefundIssuedEmail: {
     shopLabel: string;

@@ -3894,7 +3894,7 @@ export const createOrderRepository = (
 };
 
 export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository => ({
-  findOrderByProviderObjectIds: async (tenantId, providerObjectIds, mode) => {
+  findOrderByProviderObjectIds: async (tenantId, providerObjectIds, mode, provider) => {
     const matches = Object.entries(orderProviderIdentifiers(providerObjectIds)).map(
       ([key, value]) => key === 'checkoutSession'
         ? sql`${orders.providerObjectIds} ? 'checkoutSession' and ${orders.providerObjectIds} ->> 'checkoutSession' = ${value}`
@@ -3907,6 +3907,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
       .where(and(
         eq(orders.tenantId, tenantId),
         ...(mode === undefined ? [] : [eq(orders.mode, mode)]),
+        ...(provider === undefined ? [] : [eq(orders.provider, provider)]),
         or(...matches),
       ))
       .orderBy(desc(orders.createdAt), desc(orders.id))

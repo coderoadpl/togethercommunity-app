@@ -206,7 +206,7 @@ const harness = (
   const subscriptions = new Map<string, MemberSubscription>();
   const prices = options.prices ?? [];
   const sent: string[] = [];
-  const enrollmentEmails: { to: string; payload: EmailOutboxPayload }[] = [];
+  const enrollmentEmails: { id: string; tenantId: string | null; to: string; payload: EmailOutboxPayload }[] = [];
   const queued: { to: string; payload: EmailOutboxPayload }[] = [];
   const autoInvoiceJobs: AutoInvoiceJob[] = [];
   const refundJobs = createOrderRefundJobFake();
@@ -310,11 +310,12 @@ const harness = (
       listPaidWithoutGrant: async () => [],
     },
     paymentRefunds: {
-      findOrderByProviderObjectIds: async (tenantId, providerObjectIds, mode) =>
+      findOrderByProviderObjectIds: async (tenantId, providerObjectIds, mode, provider) =>
         orders.find(
           (order) =>
             order.tenantId === tenantId &&
             (mode === undefined || order.mode === mode) &&
+            (provider === undefined || order.provider === provider) &&
             Object.entries(providerObjectIds).some(
               ([key, value]) => order.providerObjectIds[key] === value,
             ),
@@ -583,9 +584,10 @@ const harness = (
         members: deps.members,
         grants: deps.grants,
         emailOutbox: {
+          hasPurchaseConfirmation: async (tenantId, { outboxId }) => enrollmentEmails.some((message) => message.tenantId === tenantId && message.id === outboxId),
           enqueue: async (message) => {
             sent.push(message.to);
-            enrollmentEmails.push({ to: message.to, payload: message.payload });
+            enrollmentEmails.push(message);
             return ok({ id: message.id });
           },
           claimBatch: async () => ok([]),

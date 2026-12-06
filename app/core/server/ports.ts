@@ -2124,6 +2124,7 @@ export interface PaymentRefundRepository {
     tenantId: string,
     providerObjectIds: Record<string, string>,
     mode?: StripeMode,
+    provider?: Order['provider'],
   ): Promise<Order | null>;
   findLatestSubscriptionOrder(tenantId: string, providerSubscriptionId: string, mode?: StripeMode): Promise<Order | null>;
   listAccessRetainingOrdersForMemberProduct(
@@ -2327,8 +2328,12 @@ export interface PlatformAuthSendLog {
   }): Promise<Result<void, AppError>>;
 }
 
+export interface EnrollmentEmailOutboxRepository extends EmailOutboxRepository {
+  hasPurchaseConfirmation(tenantId: string, input: { orderId: string; outboxId: string }): Promise<boolean>;
+}
+
 export interface EnrollmentTransactionPort {
-  run<T>(operation: (deps: { members: MemberRepository; grants: ProductGrantRepository; emailOutbox: EmailOutboxRepository }) => Promise<Result<T, AppError>>, tenantId?: string): Promise<Result<T, AppError>>;
+  run<T>(operation: (deps: { members: MemberRepository; grants: ProductGrantRepository; emailOutbox: EnrollmentEmailOutboxRepository }) => Promise<Result<T, AppError>>, tenantId?: string): Promise<Result<T, AppError>>;
 }
 
 export interface CheckoutConsentJob {

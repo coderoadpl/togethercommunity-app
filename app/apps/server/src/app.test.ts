@@ -674,6 +674,7 @@ const deps = (input: {
           listGrantedProducts: async () => [],
         },
         emailOutbox: {
+          hasPurchaseConfirmation: async () => false,
           enqueue: async (message) => ok({ id: message.id }),
           claimBatch: async () => ok([]),
           markSent: async () => ok(undefined),
@@ -9349,7 +9350,9 @@ describe('checkout consent ordering', () => {
         ...base.paymentRefunds,
         findOrderByProviderObjectIds: async (_tenantId, providerObjectIds, mode) => {
           orderLookups.push(providerObjectIds);
-          return mode === 'test' ? null : orderResult;
+          return mode !== 'test' && orderResult?.providerObjectIds['checkoutSession'] === providerObjectIds['checkoutSession']
+            ? orderResult
+            : null;
         },
       },
       prices: {
@@ -9449,7 +9452,7 @@ describe('checkout consent ordering', () => {
         evidence: {
           ip: '203.0.113.90',
           userAgent: 'Webhook Browser/99',
-          proofRef: expect.stringMatching(/^product:webhook-product;order:id-\d+$/),
+          proofRef: `product:${attached.id};order:${order.id}`,
         },
       },
     ]);
@@ -9487,7 +9490,11 @@ describe('checkout consent ordering', () => {
     );
     event.id = 'evt_webhook_missing_capture';
     event.objectId = 'cs_webhook_missing_capture';
-    orderResult = order;
+    orderResult = {
+      ...order,
+      id: 'order-webhook-missing-capture',
+      providerObjectIds: { checkoutSession: event.objectId },
+    };
     if (event.checkoutSession !== null) {
       event.checkoutSession.metadata.checkoutConsentCaptureId = 'capture-gone';
       event.checkoutSession.email = 'replay-buyer@example.test';
@@ -11812,7 +11819,9 @@ const simulatedBundleApp = (couponScope: 'all' | 'first-only' = 'all', couponPer
   base.members.findById = async (_, id) => members.find((member) => member.id === id) ?? null;
   base.grants.createGrant = async (_, grant) => { grants.push(grant); return true; };
   base.orders.create = async (_, order) => { orders.push(order); };
-  base.enrollmentTransaction = { run: async (operation) => operation({ members: base.members, grants: base.grants, emailOutbox: base.emailOutbox }) };
+  base.enrollmentTransaction = { run: async (operation) => operation({
+    members: base.members, grants: base.grants, emailOutbox: { ...base.emailOutbox, hasPurchaseConfirmation: async () => false },
+  }) };
   base.paymentRefunds.findOrderByProviderObjectIds = async (_, providerIds) => orders.find((order) => order.providerObjectIds['checkoutSession'] === providerIds['checkoutSession']) ?? null;
   base.checkoutSnapshots = {
     findByProviderSession: async () => null,

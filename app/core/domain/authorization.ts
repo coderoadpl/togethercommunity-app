@@ -152,6 +152,8 @@ export const CAPABILITIES = [
   'organization:api-key:read',
   'organization:api-key:write',
   'organization:audit:read',
+  'entitlement:check',
+  'entitlement:member:read',
   'purchase-smoke:run',
 ] as const;
 
@@ -324,6 +326,11 @@ const ownerDelegatedProposalCapabilities = [
   'proposal:own:manage',
 ] as const satisfies readonly Capability[];
 
+const ownerDelegatedEntitlementCapabilities = [
+  'entitlement:check',
+  'entitlement:member:read',
+] as const satisfies readonly Capability[];
+
 // Only a shop management key exercises these (no session route uses them); the owner holds them so the key's owner intersection keeps them.
 const ownerDelegatedKeyCapabilities = [
   'integration:settings:read',
@@ -353,7 +360,7 @@ const organizationOwnerOnlyCapabilities = [
 export const ORGANIZATION_PRINCIPALS = ['organization-owner', 'organization-admin'] as const satisfies readonly Principal[];
 
 export const ROLE_CAPABILITIES: CapabilityMatrix = {
-  owner: [...sharedStaffCapabilities, ...ownerOnlyCapabilities, ...ownerDelegatedProposalCapabilities, ...ownerDelegatedKeyCapabilities],
+  owner: [...sharedStaffCapabilities, ...ownerOnlyCapabilities, ...ownerDelegatedProposalCapabilities, ...ownerDelegatedKeyCapabilities, ...ownerDelegatedEntitlementCapabilities],
   admin: sharedStaffCapabilities,
   member: memberSelfCapabilities,
   authenticated: [

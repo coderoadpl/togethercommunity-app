@@ -1,6 +1,14 @@
 import { PURCHASE_SMOKE_ROUTES, purchaseSmokeContracts } from '#core/contract/index.js';
 import type { PurchaseSmokeStart } from '#core/domain/index.js';
-import type { EmailSendPersonContext, Language, OrderChangeFeed, StripeMode } from '#core/domain/index.js';
+import type { EmailSendPersonContext, EntitlementCheckInput, Language, OrderChangeFeed, StripeMode } from '#core/domain/index.js';
+import {
+  apiKeysApplicationCreateOutputSchema,
+  apiKeysApplicationListOutputSchema,
+  type ApiKeysApplicationListQuery,
+  apiKeysApplicationRevokeOutputSchema,
+  entitlementContracts,
+  type ApiKeysApplicationCreateInput,
+} from '#core/contract/index.js';
 import { metaCapiStateSchema, metaCapiEventsOutputSchema, metaCapiConsentsOutputSchema, type MetaCapiDecisionInput } from '#core/contract/index.js';
 import { tenantTeamOutputSchema, tenantTeamMutationOutputSchema, tenantTeamInvitationOutputSchema } from '#core/contract/index.js';
 import { SALES_LINK_VARIANT_PARAM, type AddTenantAdminInput, type RemoveTenantAdminInput } from '#core/domain/index.js';
@@ -2908,6 +2916,39 @@ export const createApiClient = (options: ApiClientOptions) => ({
       signal,
     );
   },
+  listApplicationKeys: (signal?: AbortSignal, input: ApiKeysApplicationListQuery = {}) => {
+    const params = new URLSearchParams();
+    if (input.limit !== undefined) params.set('limit', String(input.limit));
+    if (input.cursor !== undefined) params.set('cursor', input.cursor);
+    const suffix = params.toString();
+    const path = API_ROUTES.apiKeysApplication.path;
+    return request(
+      options,
+      API_ROUTES.apiKeysApplication.method,
+      suffix.length > 0 ? `${path}?${suffix}` : path,
+      apiKeysApplicationListOutputSchema,
+      undefined,
+      signal,
+    );
+  },
+  createApplicationKey: (input: ApiKeysApplicationCreateInput, signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.apiKeysApplicationCreate.method,
+      API_ROUTES.apiKeysApplicationCreate.path,
+      apiKeysApplicationCreateOutputSchema,
+      input,
+      signal,
+    ),
+  revokeApplicationKey: (input: { id: string }, signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.apiKeysApplicationRevoke.method,
+      API_ROUTES.apiKeysApplicationRevoke.path.replace(':id', encodeURIComponent(input.id)),
+      apiKeysApplicationRevokeOutputSchema,
+      undefined,
+      signal,
+    ),
   purgeShopManagementKeys: (signal?: AbortSignal) =>
     request(
       options,
@@ -3464,6 +3505,38 @@ export const createShopManagementClient = (shopOptions: ShopManagementClientOpti
     ...shopCouponMethods(options),
   };
 };
+
+export interface ApplicationClientOptions {
+  baseUrl: string;
+  apiKey: string;
+  tenant?: string;
+  fetchImpl?: typeof fetch;
+}
+
+export const createApplicationClient = (applicationOptions: ApplicationClientOptions) => {
+  const options: ApiClientOptions = {
+    baseUrl: applicationOptions.baseUrl,
+    ...(applicationOptions.fetchImpl === undefined ? {} : { fetchImpl: applicationOptions.fetchImpl }),
+    refuseRedirects: { label: 'Entitlement check' },
+    headers: () => ({
+      [API_KEY_HEADER]: applicationOptions.apiKey,
+      ...(applicationOptions.tenant === undefined ? {} : { [TENANT_HEADER]: applicationOptions.tenant }),
+    }),
+  };
+  return {
+    checkEntitlements: (input: EntitlementCheckInput, signal?: AbortSignal) =>
+      request(
+        options,
+        API_ROUTES.m2mEntitlementCheck.method,
+        API_ROUTES.m2mEntitlementCheck.path,
+        entitlementContracts.checkEntitlements.output,
+        input,
+        signal,
+      ),
+  };
+};
+
+export type ApplicationClient = ReturnType<typeof createApplicationClient>;
 
 export const isProposedChange = (value: { outcome: string }): value is ChangeProposalProposedOutput =>
   value.outcome === 'proposed';

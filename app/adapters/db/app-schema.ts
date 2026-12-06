@@ -51,6 +51,7 @@ import type {
   StorageCorsProbeResult,
   TenantDomainEventKind,
   TenantApiKeyScope,
+  ApplicationKeyScope,
 } from '#core/domain/index.js';
 
 export const tenants = pgTable(
@@ -347,6 +348,36 @@ export const memberEvents = pgTable(
     }).onDelete('restrict'),
     index('member_events_tenant_member_occurred_idx')
       .on(table.tenantId, table.memberId, table.occurredAt, table.sequence),
+  ],
+);
+
+export const memberSignInProofs = pgTable(
+  'member_sign_in_proofs',
+  {
+    tenantId: text('tenant_id').notNull(),
+    eventId: text('event_id').notNull(),
+    memberId: text('member_id').notNull(),
+    userId: text('user_id').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.eventId] }),
+    foreignKey({
+      name: 'member_sign_in_proofs_event_fk',
+      columns: [table.tenantId, table.eventId],
+      foreignColumns: [memberEvents.tenantId, memberEvents.id],
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'member_sign_in_proofs_member_fk',
+      columns: [table.tenantId, table.memberId],
+      foreignColumns: [members.tenantId, members.id],
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'member_sign_in_proofs_account_fk',
+      columns: [table.userId],
+      foreignColumns: [user.id],
+    }).onDelete('cascade'),
+    index('member_sign_in_proofs_member_account_idx').on(table.tenantId, table.memberId, table.userId),
+    index('member_sign_in_proofs_account_idx').on(table.userId),
   ],
 );
 
@@ -1185,6 +1216,50 @@ export const shopManagementKeyEvents = pgTable(
       'shop_management_key_events_shape_check',
       sql`(${table.kind} = 'request' AND ${table.method} IS NOT NULL AND ${table.route} IS NOT NULL) OR (${table.kind} <> 'request' AND ${table.method} IS NULL AND ${table.route} IS NULL AND ${table.resourceId} IS NULL)`,
     ),
+  ],
+);
+
+export const applicationKeys = pgTable(
+  'application_keys',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    keyHash: text('key_hash').notNull(),
+    scopes: jsonb('scopes').$type<ApplicationKeyScope[]>().notNull(),
+    productIds: jsonb('product_ids').$type<string[]>(),
+    issuedByUserId: text('issued_by_user_id').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, precision: 3 }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true, precision: 3 }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true, precision: 3 }),
+  },
+  (table) => [
+    index('application_keys_tenant_created_id_idx').on(table.tenantId, table.createdAt, table.id),
+    uniqueIndex('application_keys_key_hash_uidx').on(table.keyHash),
+    check(
+      'application_keys_scopes_check',
+      sql`jsonb_typeof(${table.scopes}) = 'array' AND ${table.scopes} ? 'entitlements:check' AND ${table.scopes} <@ '["entitlements:check", "entitlements:members:read"]'::jsonb`,
+    ),
+    check(
+      'application_keys_product_ids_check',
+      sql`${table.productIds} IS NULL OR (jsonb_typeof(${table.productIds}) = 'array' AND jsonb_array_length(${table.productIds}) BETWEEN 1 AND 50)`,
+    ),
+  ],
+);
+
+export const applicationKeyRateLimitBuckets = pgTable(
+  'application_key_rate_limit_buckets',
+  {
+    apiKeyId: text('api_key_id').notNull().references(() => applicationKeys.id, { onDelete: 'cascade' }),
+    period: text('period', { enum: ['minute', 'day'] }).notNull(),
+    windowStartedAt: timestamp('window_started_at', { withTimezone: true, mode: 'string' }).notNull(),
+    count: integer('count').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.apiKeyId, table.period] }),
+    check('application_key_rate_limit_buckets_period_check', sql`${table.period} IN ('minute', 'day')`),
   ],
 );
 

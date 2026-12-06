@@ -18,6 +18,8 @@ import {
   CHANGE_PROPOSAL_FAMILY_CAPABILITIES,
   ORGANIZATION_PRINCIPALS,
   SHOP_MANAGEMENT_SCOPES_REFUSED_IN_PROPOSE_MODE,
+  applicationKeyCapabilities,
+  applicationKeyScopeSchema,
   changeProposalSubmitCapability,
   shopManagementCapabilities,
   shopManagementScopeSchema,
@@ -36,7 +38,9 @@ export const SHOP_MANAGEMENT_KEY_PRINCIPAL = 'shop-management-key (scope interse
 
 export const SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL = 'shop-management-key in propose mode (read scopes and proposal submission intersect issuing owner)';
 
-type InventoryPrincipal = Principal | typeof SHOP_MANAGEMENT_KEY_PRINCIPAL | typeof SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL;
+export const APPLICATION_KEY_PRINCIPAL = 'application-key (scope intersect issuing owner)';
+
+type InventoryPrincipal = Principal | typeof SHOP_MANAGEMENT_KEY_PRINCIPAL | typeof SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL | typeof APPLICATION_KEY_PRINCIPAL;
 
 export interface PermissionModeRow {
   principal: InventoryPrincipal;
@@ -99,6 +103,7 @@ const shopManagementKey = [SHOP_MANAGEMENT_KEY_PRINCIPAL, SHOP_MANAGEMENT_PROPOS
 const directShopManagementKey = [SHOP_MANAGEMENT_KEY_PRINCIPAL] as const;
 const purchaseSmokeKey = ['purchase-smoke-key'] as const;
 const proposeShopManagementKey = [SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL] as const;
+const applicationKey = [APPLICATION_KEY_PRINCIPAL] as const;
 
 const principalsForCapability = (capability: Capability): readonly Principal[] =>
   PRINCIPALS.filter((principal) => ROLE_CAPABILITIES[principal].includes(capability));
@@ -113,6 +118,10 @@ const shopManagementKeyHolds = (capability: Capability, mode: ShopManagementKeyM
   shopManagementCapabilities(grantableShopManagementScopes(mode), mode).includes(capability)
   && ROLE_CAPABILITIES.owner.includes(capability);
 
+const applicationKeyHolds = (capability: Capability): boolean =>
+  applicationKeyCapabilities(applicationKeyScopeSchema.options).includes(capability)
+  && ROLE_CAPABILITIES.owner.includes(capability);
+
 const effectiveAfter = (
   before: readonly InventoryPrincipal[],
   capability: Capability,
@@ -121,6 +130,7 @@ const effectiveAfter = (
     ...principalsForCapability(capability),
     ...(shopManagementKeyHolds(capability, 'direct') ? directShopManagementKey : []),
     ...(shopManagementKeyHolds(capability, 'propose') ? proposeShopManagementKey : []),
+    ...(applicationKeyHolds(capability) ? applicationKey : []),
   ];
   return before.filter((principal) => holders.includes(principal));
 };
@@ -400,6 +410,7 @@ const beforeForRoute = (
       return method === 'GET' ? shopManagementKey : directShopManagementKey;
     }
     if (selfAuthenticatingEntry.mechanism === 'Secret fingerprint read secret') return secretFingerprintReader;
+    if (selfAuthenticatingEntry.mechanism === 'Application key') return applicationKey;
     if (selfAuthenticatingEntry.mechanism.includes('secret')) return operatorSecret;
     if (selfAuthenticatingEntry.mechanism.includes('session')) return authenticated;
     return publicPrincipal;
@@ -438,6 +449,7 @@ const beforeForRoute = (
   if (path === '/api/platform/data-reset') return platformOwner;
   if (path === '/api/api-keys/:id/import-audit') return owner;
   if (path === '/api/api-keys/shop-management' || path.startsWith('/api/api-keys/shop-management/')) return owner;
+  if (path === '/api/api-keys/application' || path.startsWith('/api/api-keys/application/')) return owner;
   if (path === '/api/change-proposals' || path.startsWith('/api/change-proposals/')) return owner;
   if (path === '/api/posts/:postId/permanent') return staff;
   if (path === '/api/posts/pin') return staff;
@@ -1035,6 +1047,8 @@ const beforeForUseCase = (
   if (file === 'shop-integrations.ts') return name === 'getShopIntegrationSecrets' ? staff : owner;
   if (file === 'api-keys.ts') return name === 'listTenantApiKeys' ? staff : owner;
   if (file === 'shop-management-keys.ts') return owner;
+  if (file === 'application-keys.ts') return owner;
+  if (file === 'entitlement-check.ts') return applicationKey;
   if (file === 'tenant-secrets.ts') return name === 'getTenantSecretsMasked' ? staff : owner;
   if (file === 'storage-configuration.ts') return owner;
   if (file === 'configure-stripe.ts' || file === 'probe-stripe-permissions.ts') return owner;
@@ -1089,7 +1103,7 @@ const useCaseRows = (): PermissionRow[] =>
     }
     const before = beforeForUseCase(file, name, capability);
     const directory = ['marketing-contact-audience.ts', 'marketing-contact-campaigns.ts', 'marketing-outbox.ts', 'marketing-dispatch.ts', 'marketing-sns-inbox.ts', 'marketing-contacts.ts', 'marketing-lists.ts', 'marketing-contact-imports.ts', 'marketing-member-contacts.ts'].includes(file);
-    const reachable = directory || before === reportApiKey || before === purchaseSmokeKey || before === operatorSecret || before === proposeShopManagementKey || before === directShopManagementKey || before === shopManagementKey ? before : before === allHumans
+    const reachable = directory || before === reportApiKey || before === purchaseSmokeKey || before === operatorSecret || before === proposeShopManagementKey || before === directShopManagementKey || before === shopManagementKey || before === applicationKey ? before : before === allHumans
       ? allHumans
       : before === platformOwner
         ? platformOwner
@@ -1243,6 +1257,8 @@ export const renderPermissionTable = (inventory: PermissionInventory): string =>
     'The workspace `owner` and `admin` principals in the rows below include organization-derived roles. In a workspace linked to an active organization, an organization `owner` holds the workspace `owner` principal and an organization `admin` the workspace `admin` principal; `findStaffGrant` returns the higher of the direct and the derived role with its source (`direct` or `organization`, a tie keeps `direct`), read on every request. A suspended organization derives no workspace role, and `authorizeOrganization` refuses every `organization:*` capability outside the read allow-list in `core/domain/authorization.ts` while the organization is suspended. Staff notification recipients and the team list\'s members come from direct grants only.',
     '',
     `\`${SHOP_MANAGEMENT_KEY_PRINCIPAL}\` is the principal of every \`/api/m2m/shop\` route except the two \`/api/m2m/shop/purchase-smoke\` routes. Owner sessions are refused there; the caller is a shop management key acting as the owner who issued it, with the capabilities of its scopes (\`core/domain/shop-management-key.ts\`) intersected with that owner's capabilities, re-read on every request.`,
+    '',
+    `\`${APPLICATION_KEY_PRINCIPAL}\` is the principal of \`POST /api/m2m/entitlements/check\`. It is a separate key kind (\`core/domain/application-key.ts\`, table \`application_keys\`) whose scopes grant only \`entitlement:check\` and \`entitlement:member:read\`, intersected with the issuing owner's capabilities and re-read on every request; the use-case also refuses any caller that is not an application key. Application keys are created, listed and revoked only by a verified owner in their own session with a direct workspace grant, and the issuer must still hold a direct owner grant when the key is used.`,
     '',
     '`purchase-smoke-key` is the only principal of the two `/api/m2m/shop/purchase-smoke` routes and of `purchase-smoke.ts#startPurchaseSmokeCheckout` and `purchase-smoke.ts#getPurchaseSmokeResult`. It is a shop management key created with the `purchase-smoke` purpose in the fixed test workspace, in direct mode and with no scopes; `shopManagementKeyCapabilities` gives such a key exactly the capabilities of this principal, `purchase-smoke:run`, without intersecting them with its issuing owner, and gives every other key, purpose or not, no capability that this principal holds. No role, session or other key principal lists `purchase-smoke:run`, so these rows are derived like the others: BEFORE is the principal, AFTER is the matrix holders of the capability, and the generator fails when they differ. The registrar refuses this key on every other route and refuses every other key on these two routes; both use-cases authorize `purchase-smoke:run` in the fixed test workspace, re-read the key under the fixture lock before a checkout starts, and read a result only for the key that started the checkout.',
     '',

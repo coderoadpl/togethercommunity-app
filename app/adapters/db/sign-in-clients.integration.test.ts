@@ -194,6 +194,23 @@ it('stores one concurrent rotation and its event, and does not overlap old and n
   ]);
 });
 
+it.each([
+  { clockCase: 'advances', at: '2026-11-27T09:00:00.000-02:00', expectedAt: '2026-11-27T11:00:00.000Z', expectedExpiry: '2027-02-25T11:00:00.000Z' },
+  { clockCase: 'matches', at: '2026-11-27T13:00:00.000+03:00', expectedAt: now, expectedExpiry: expiry },
+  { clockCase: 'lags', at: '2026-11-27T12:30:00.000+03:00', expectedAt: now, expectedExpiry: expiry },
+])('normalizes sequential lifecycle timestamps when the clock $clockCase', async ({ clockCase, at, expectedAt, expectedExpiry }) => {
+  const input = draft(`chronology-${clockCase}.example.org`);
+  const repo = repository(left);
+  const secretExpiresAt = new Date(Date.parse(at) + 90 * 24 * 60 * 60 * 1000).toISOString();
+  expect(await repo.create(workspaceA, input)).toMatchObject({ ok: true });
+  expect(await repo.rotate(workspaceA, input.id, { ...rotation(), at, secretExpiresAt })).toMatchObject({ ok: true, value: {
+    updatedAt: expectedAt, secretRotatedAt: expectedAt, secretExpiresAt: expectedExpiry,
+  } });
+  expect(await repo.disable(workspaceA, input.id, { at: '2026-11-27T13:00:00.000+03:00', eventId: globalThis.crypto.randomUUID() }))
+    .toMatchObject({ ok: true, value: { updatedAt: expectedAt, retiredAt: expectedAt } });
+  expect((await eventsOf(input.id)).map(({ occurredAt }) => new Date(occurredAt).toISOString())).toEqual([now, expectedAt, expectedAt]);
+});
+
 it('preserves the original credential and projection when rotate or disable cannot append an event', async () => {
   const input = draft('failed-transition.example.org');
   const repo = repository(left);

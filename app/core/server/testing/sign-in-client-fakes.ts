@@ -12,6 +12,12 @@ export const createInMemorySignInClientRepository = (options: { baseDomain?: str
     return row?.tenantId === tenantId ? row : undefined;
   };
 
+  const transitionAt = (client: SignInClientPublic, at: string) => {
+    const requested = Date.parse(at);
+    const effective = Math.max(requested, Date.parse(client.updatedAt));
+    return { at: new Date(effective).toISOString(), shiftMs: effective - requested };
+  };
+
   const record = (tenantId: string, client: SignInClientPublic, kind: SignInClientEvent['kind'], stamp: SignInClientMutation) => {
     events.push({
       id: stamp.eventId, tenantId, clientId: client.id, kind, actorKind: 'direct_owner',
@@ -50,24 +56,27 @@ export const createInMemorySignInClientRepository = (options: { baseDomain?: str
       if (row === undefined) return err('client_not_found');
       if (row.publicClient.state === 'retired') return err('client_retired');
       if (row.publicClient.credentialVersion !== input.expectedCredentialVersion) return err('credential_version_changed');
+      const { at, shiftMs } = transitionAt(row.publicClient, input.at);
+      const secretExpiresAt = new Date(Date.parse(input.secretExpiresAt) + shiftMs).toISOString();
       row.publicClient = {
-        ...row.publicClient, secretExpiresAt: input.secretExpiresAt, secretRotatedAt: input.at,
-        updatedAt: input.at, credentialVersion: row.publicClient.credentialVersion + 1,
+        ...row.publicClient, secretExpiresAt, secretRotatedAt: at,
+        updatedAt: at, credentialVersion: row.publicClient.credentialVersion + 1,
       };
       row.secretHash = input.secretHash;
-      record(tenantId, row.publicClient, 'secret_rotated', input);
+      record(tenantId, row.publicClient, 'secret_rotated', { at, eventId: input.eventId });
       return ok(structuredClone(row.publicClient));
     },
     disable: async (tenantId, id, input) => {
       const row = find(tenantId, id);
       if (row === undefined) return err('client_not_found');
       if (row.publicClient.state === 'retired') return ok(structuredClone(row.publicClient));
+      const { at } = transitionAt(row.publicClient, input.at);
       row.publicClient = {
         ...row.publicClient, state: 'retired', name: null, redirectUris: [], secretExpiresAt: null,
-        retiredAt: input.at, updatedAt: input.at, credentialVersion: row.publicClient.credentialVersion + 1,
+        retiredAt: at, updatedAt: at, credentialVersion: row.publicClient.credentialVersion + 1,
       };
       row.secretHash = null;
-      record(tenantId, row.publicClient, 'retired', input);
+      record(tenantId, row.publicClient, 'retired', { at, eventId: input.eventId });
       return ok(structuredClone(row.publicClient));
     },
   };

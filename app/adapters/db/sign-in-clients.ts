@@ -33,6 +33,7 @@ type PublicRow = Pick<typeof signInClients.$inferSelect, Exclude<keyof typeof pu
 
 const iso = (value: string): string => new Date(value).toISOString();
 const nullableIso = (value: string | null): string | null => value === null ? null : iso(value);
+const transitionTime = (requestedAt: number, updatedAt: string): number => Math.max(requestedAt, Date.parse(updatedAt));
 const parsePublic = (row: PublicRow) => signInClientPublicSchema.parse({
   ...row,
   createdAt: iso(row.createdAt),
@@ -126,18 +127,23 @@ export const createSignInClientRepository = (
   }),
   rotate: async (tenantId, id, input) => withoutBoundValues(() => db.transaction(async (tx) => {
     const scope = scopedClient(tenantId, id);
-    const [locked] = await tx.select({ state: signInClients.state, version: signInClients.credentialVersion })
+    const [locked] = await tx.select({ state: signInClients.state, version: signInClients.credentialVersion, updatedAt: signInClients.updatedAt })
       .from(signInClients).where(scope).for('update');
     if (locked === undefined) return err('client_not_found');
     if (locked.state === 'retired') return err('client_retired');
     if (locked.version !== input.expectedCredentialVersion) return err('credential_version_changed');
 
+    const requestedAt = Date.parse(input.at);
+    const effectiveAt = transitionTime(requestedAt, locked.updatedAt);
+    const at = new Date(effectiveAt).toISOString();
+    const secretExpiresAt = effectiveAt === requestedAt ? input.secretExpiresAt
+      : new Date(Date.parse(input.secretExpiresAt) + (effectiveAt - requestedAt)).toISOString();
     const [row] = await tx.update(signInClients).set({
-      secretHash: input.secretHash, secretExpiresAt: input.secretExpiresAt, credentialVersion: locked.version + 1,
-      secretRotatedAt: input.at, updatedAt: input.at,
+      secretHash: input.secretHash, secretExpiresAt, credentialVersion: locked.version + 1,
+      secretRotatedAt: at, updatedAt: at,
     }).where(scope).returning(publicColumns);
     if (row === undefined) throw new Error('Locked sign-in client could not be rotated');
-    await appendEvent(tx, tenantId, id, 'secret_rotated', row.credentialVersion, input);
+    await appendEvent(tx, tenantId, id, 'secret_rotated', row.credentialVersion, { at, eventId: input.eventId });
     return ok(parsePublic(row));
   }, { isolationLevel: 'read committed' })),
   disable: async (tenantId, id, input) => withoutBoundValues(() => db.transaction(async (tx) => {
@@ -146,12 +152,13 @@ export const createSignInClientRepository = (
     if (locked === undefined) return err('client_not_found');
     if (locked.state === 'retired') return ok(parsePublic(locked));
 
+    const at = new Date(transitionTime(Date.parse(input.at), locked.updatedAt)).toISOString();
     const [row] = await tx.update(signInClients).set({
       state: 'retired', name: null, redirectUris: [], secretHash: null, secretExpiresAt: null,
-      credentialVersion: locked.credentialVersion + 1, retiredAt: input.at, updatedAt: input.at,
+      credentialVersion: locked.credentialVersion + 1, retiredAt: at, updatedAt: at,
     }).where(scope).returning(publicColumns);
     if (row === undefined) throw new Error('Locked sign-in client could not be retired');
-    await appendEvent(tx, tenantId, id, 'retired', row.credentialVersion, input);
+    await appendEvent(tx, tenantId, id, 'retired', row.credentialVersion, { at, eventId: input.eventId });
     return ok(parsePublic(row));
   }, { isolationLevel: 'read committed' })),
 });

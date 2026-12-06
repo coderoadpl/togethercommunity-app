@@ -49,8 +49,8 @@ export const transactionalEmailMessagesPl: TransactionalEmailMessages = {
     trackingNumber: 'Numer przesyłki',
     trackLabel: 'Śledź przesyłkę',
     carriers: { inpost: 'InPost', furgonetka: 'Furgonetka', dpd: 'DPD' },
+    subject: (tenantName, orderReference) => `Zamówienie wysłane — ${tenantName} (${orderReference})`,
     render: ({ header, tenantName, tenantNameHtml, orderReference, orderReferenceHtml, track, items, delivery, tracking, socialLinks }) => ({
-      subject: `Zamówienie wysłane — ${tenantName} (${orderReference})`,
       html: `${header}<p>Cześć!</p><p>Twoje zamówienie ${orderReferenceHtml} w ${tenantNameHtml} zostało wysłane.</p>${track.html}${items.html}${delivery.html}${tracking.html}${socialLinks.html}`,
       text: `Cześć!\n\nTwoje zamówienie ${orderReference} w ${tenantName} zostało wysłane.${track.text}${items.text}${delivery.text}${tracking.text}${socialLinks.text}`,
     }),
@@ -206,6 +206,7 @@ export const transactionalEmailMessagesPl: TransactionalEmailMessages = {
     },
   },
   orderSoldOutRefundEmail: {
+    subject: (tenantName, orderReference, refunded) => `Zamówienie anulowane, ${refunded ? 'zwracamy całą kwotę' : 'bez opłaty'} — ${tenantName} (${orderReference})`,
     shopLabel: 'Przejdź do sklepu',
     render: ({ header, socialLinks, tenantName, tenantNameHtml, orderId, orderIdHtml, orderReference, orderReferenceHtml, productTitles, productTitlesHtml, refund, shopUrl, shopLink }) => {
       const timing = [
@@ -221,7 +222,6 @@ export const transactionalEmailMessagesPl: TransactionalEmailMessages = {
         ? '<p>Nie pobraliśmy żadnej opłaty, więc nie ma czego zwracać.</p>'
         : `<p>Automatycznie zleciliśmy zwrot całej kwoty ${refund.amountHtml} na metodę płatności, której użyto. Nie musisz nic robić.</p><p>Kiedy pieniądze wrócą:</p><ul>${timing.map((line) => `<li>${line}</li>`).join('')}</ul>`;
       return {
-        subject: `Zamówienie anulowane, ${refund === null ? 'bez opłaty' : 'zwracamy całą kwotę'} — ${tenantName} (${orderReference})`,
         html: `${header}<p>Cześć!</p><p>Płatność za zamówienie ${orderReferenceHtml} na platformie ${tenantNameHtml} wpłynęła, gdy towar był już wyprzedany, więc całe zamówienie zostało anulowane i nic nie zostanie wysłane.</p><p>Numer zamówienia: ${orderIdHtml}<br>Wyprzedane: ${productTitlesHtml}</p>${refundHtml}<p>Przepraszamy za kłopot.</p><p>${shopLink}</p>${socialLinks.html}`,
         text: `Cześć!\n\nPłatność za zamówienie ${orderReference} na platformie ${tenantName} wpłynęła, gdy towar był już wyprzedany, więc całe zamówienie zostało anulowane i nic nie zostanie wysłane.\n\nNumer zamówienia: ${orderId}\nWyprzedane: ${productTitles}\n\n${refundText}\n\nPrzepraszamy za kłopot.\n\nPrzejdź do sklepu: ${shopUrl}${socialLinks.text}`,
       };

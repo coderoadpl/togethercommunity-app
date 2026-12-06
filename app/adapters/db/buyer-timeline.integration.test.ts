@@ -506,6 +506,46 @@ it('uses an order reference and creation time, and uses only terminal transactio
   expect((await timeline().forOrder(tenantId, id, first))?.entries.find((entry) => entry.id === 'purchase-mail')).toMatchObject({ status: 'sent', deliveryStatus: 'delivered' });
 });
 
+it('projects only a sent purchase email for the visible owner and tenant', async () => {
+  const tenantId = 'timeline-preview';
+  const id = tenantId + '-buyer-order';
+  const contactId = tenantId + '-contact';
+  await seedTenant(tenantId);
+  await seedContact(tenantId, contactId, human, 'buyer');
+  const payload = {
+    kind: 'welcome-sign-in', language: 'en', tenantName: 'Sample shop',
+    actionUrl: 'https://mail.example.invalid/access?token=synthetic-action',
+    purchase: {
+      orderNumber: id, lines: ['Printed guide'],
+      verificationUrl: 'https://mail.example.invalid/synthetic-proof',
+      qrImageUrl: 'https://mail.example.invalid/synthetic-qr',
+    },
+  };
+  const owned = { tenantId, to: human, createdAt: at, nextAttemptAt: at, status: 'sent',
+    ownerMemberId: 'buyer', ownerRecordedAt: at, kind: payload.kind, payload } as const;
+  await database.db.insert(emailOutbox).values([
+    { ...owned, id: 'preview-allowed' },
+    { ...owned, id: 'preview-unrecorded', ownerRecordedAt: null, ownerMemberId: null },
+    { ...owned, id: 'preview-queued', status: 'queued' },
+    { ...owned, id: 'preview-other-owner', ownerMemberId: 'other' },
+    { ...owned, id: 'preview-other-tenant', tenantId: 'foreign-timeline' },
+    { ...owned, id: 'preview-protected', kind: 'auth-magic-link' },
+    { ...owned, id: 'preview-invalid', payload: { ...payload, actionUrl: null } },
+  ]);
+  for (const page of [await timeline().forOrder(tenantId, id, first), await timeline().forContact(tenantId, contactId, first)]) {
+    const entries = page?.entries ?? [];
+    expect(entries.filter((entry) => entry.previewText !== undefined).map(({ id }) => id)).toEqual(['preview-allowed']);
+    expect(entries.find((entry) => entry.id === 'preview-allowed')).toMatchObject({ status: 'sent', bodyText: null, previewText: expect.stringContaining('Printed guide') });
+    expect(entries.find((entry) => entry.id === 'preview-unrecorded')).toMatchObject({ subject: payload.kind, bodyText: null });
+    expect(entries.find((entry) => entry.id === 'preview-protected')).toMatchObject({ subject: 'auth-magic-link', bodyText: null });
+    expect(entries.map((entry) => entry.id)).not.toEqual(expect.arrayContaining(['preview-other-owner']));
+    expect(entries.map((entry) => entry.id)).not.toEqual(expect.arrayContaining(['preview-other-tenant']));
+    expect(JSON.stringify(entries)).not.toMatch(/example\.invalid|actionUrl|synthetic-|payload|html/u);
+  }
+  expect(await timeline().forOrder('foreign-timeline', id, first)).toBeNull();
+  expect(await timeline().forContact('foreign-timeline', contactId, first)).toBeNull();
+});
+
 it('paginates within the same source by microsecond then descending id', async () => {
   const tenantId = 'timeline-microseconds';
   const order = tenantId + '-buyer-order';

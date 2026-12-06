@@ -2026,6 +2026,8 @@ export const pl: Messages = {
     retry: "Spróbuj ponownie",
     error: "Nie udało się wczytać historii.",
     hidden: "Wcześniejsze rozmowy są ukryte, ponieważ adres zmienił właściciela.",
+    emailPreview: 'Podgląd treści e-maila',
+    emailPreviewNotice: 'Skrócony podgląd pokazuje nazwy zamówionych pozycji. Pomija linki do logowania i weryfikacji, pole adresu dostawy oraz pola personalizacji z e-maila.',
     note: "Notatka",
     email: "E-mail",
     sms: "SMS",

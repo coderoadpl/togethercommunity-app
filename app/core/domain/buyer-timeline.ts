@@ -14,6 +14,7 @@ export const buyerTimelineEntrySchema = z.object({
   createdAt: buyerTimelineAtSchema,
   subject: z.string().nullable(),
   bodyText: z.string().nullable(),
+  previewText: z.string().min(1).optional(),
   status: buyerTimelineSendStatusSchema.nullable(),
   deliveryStatus: buyerTimelineDeliveryStatusSchema.nullable(),
 });

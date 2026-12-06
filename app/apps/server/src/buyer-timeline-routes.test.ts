@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
-import { appError, encodeBuyerTimelineCursor, err, notFound, ok, type Identity } from '#core/domain/index.js';
+import { appError, encodeBuyerTimelineCursor, err, notFound, ok, projectBuyerTimelineEmail, type Identity } from '#core/domain/index.js';
 import type { BuyerConversationRepository, BuyerTimelineRepository } from '#core/server/index.js';
 
 import type { AppVars } from './app-vars.js';
@@ -44,6 +44,33 @@ describe('staff buyer timeline routes', () => {
     }
     expect(forOrder).toHaveBeenCalledWith('workspace', 'owned', { limit: 5, cursor: undefined });
     expect(forContact).toHaveBeenCalledWith('workspace', 'owned', { limit: 5, cursor: undefined });
+  });
+
+  it('serializes only the public fields of a projected sent email', async () => {
+    const { app, forOrder, forContact } = harness();
+    const actionUrl = 'https://mail.example.invalid/access?token=synthetic-action';
+    const html = '<p>Not timeline content</p>';
+    const payload = {
+      kind: 'welcome-sign-in', language: 'en', tenantName: 'Sample shop', actionUrl, html,
+      purchase: { orderNumber: 'owned', lines: ['Printed guide'], verificationUrl: actionUrl, qrImageUrl: actionUrl },
+    };
+    const projected = projectBuyerTimelineEmail({ kind: payload.kind, masked: false, status: 'sent', payload });
+    const entry = {
+      id: 'notice', channel: 'email', direction: 'outbound', author: 'automatic', authorEmail: null,
+      createdAt: '2026-11-25T10:00:00Z', bodyText: null, status: 'sent', deliveryStatus: 'delivered', ...projected,
+    } as const;
+    const value = { ...page, entries: [{ ...entry, payload, actionUrl, html }] };
+    forOrder.mockResolvedValueOnce(ok(value));
+    forContact.mockResolvedValueOnce(ok(value));
+    for (const parent of ['/api/orders', '/api/marketing/contacts']) {
+      const response = await app.request(`${parent}/owned/timeline`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      const body = await response.text();
+      expect(body).toContain('Printed guide');
+      expect(body).not.toMatch(/actionUrl|synthetic-action|example\.invalid|payload|html|<p>/u);
+      expect(JSON.parse(body)).toEqual({ ok: true, data: { ...page, entries: [entry] } });
+    }
   });
 
   it('returns a conflict and the replacement revision for a stale page', async () => {

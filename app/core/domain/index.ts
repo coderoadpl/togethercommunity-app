@@ -159,3 +159,4 @@ export * from './sales-link-variants.js';
 export * from './purchase-smoke.js';
 
 export * from './buyer-timeline.js';
+export * from './buyer-timeline-email.js';

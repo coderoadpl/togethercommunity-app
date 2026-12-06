@@ -53,6 +53,8 @@ export const CAPABILITIES = [
   'member:product:read',
   'api-key:read',
   'api-key:write',
+  'sign-in-client:read',
+  'sign-in-client:write',
   'course:read',
   'course:write',
   'course:history:read',
@@ -152,6 +154,8 @@ export const CAPABILITIES = [
   'organization:api-key:read',
   'organization:api-key:write',
   'organization:audit:read',
+  'entitlement:check',
+  'entitlement:member:read',
   'purchase-smoke:run',
 ] as const;
 
@@ -189,6 +193,8 @@ const VERIFIED_EMAIL_CAPABILITIES: readonly Capability[] = [
   'platform:data:reset',
   'proposal:decide',
   'order:refund',
+  'sign-in-client:read',
+  'sign-in-client:write',
 ];
 
 export const requiresVerifiedEmail = (capability: Capability): boolean =>
@@ -308,6 +314,8 @@ const ownerOnlyCapabilities = [
   'tenant:secret:write',
   'tenant:organization:unlink',
   'api-key:write',
+  'sign-in-client:read',
+  'sign-in-client:write',
   'integration:test',
   'proposal:read',
   'proposal:decide',
@@ -322,6 +330,11 @@ const ownerDelegatedProposalCapabilities = [
   'proposal:submit:coupons',
   'proposal:asset:upload',
   'proposal:own:manage',
+] as const satisfies readonly Capability[];
+
+const ownerDelegatedEntitlementCapabilities = [
+  'entitlement:check',
+  'entitlement:member:read',
 ] as const satisfies readonly Capability[];
 
 // Only a shop management key exercises these (no session route uses them); the owner holds them so the key's owner intersection keeps them.
@@ -353,7 +366,7 @@ const organizationOwnerOnlyCapabilities = [
 export const ORGANIZATION_PRINCIPALS = ['organization-owner', 'organization-admin'] as const satisfies readonly Principal[];
 
 export const ROLE_CAPABILITIES: CapabilityMatrix = {
-  owner: [...sharedStaffCapabilities, ...ownerOnlyCapabilities, ...ownerDelegatedProposalCapabilities, ...ownerDelegatedKeyCapabilities],
+  owner: [...sharedStaffCapabilities, ...ownerOnlyCapabilities, ...ownerDelegatedProposalCapabilities, ...ownerDelegatedKeyCapabilities, ...ownerDelegatedEntitlementCapabilities],
   admin: sharedStaffCapabilities,
   member: memberSelfCapabilities,
   authenticated: [

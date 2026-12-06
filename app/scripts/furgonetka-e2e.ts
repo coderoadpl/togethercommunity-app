@@ -50,9 +50,13 @@ function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(`Furgonetka browser: ${message}`);
 }
 
-export const runFurgonetkaCheckoutNavigation = async (webOrigin: string): Promise<void> => {
+const launchConfiguredBrowser = () => {
   const executablePath = process.env['PLAYWRIGHT_CHROME_EXECUTABLE_PATH'];
-  const browser = await chromium.launch(executablePath ? { executablePath, headless: true } : { channel: 'chrome', headless: true });
+  return chromium.launch(executablePath ? { executablePath, headless: true } : { channel: 'chrome', headless: true });
+};
+
+export const runFurgonetkaCheckoutNavigation = async (webOrigin: string, launchBrowser = launchConfiguredBrowser): Promise<void> => {
+  const browser = await launchBrowser();
   try {
     for (const mode of ['live', 'test', 'staff'] as const) {
       const context = await browser.newContext({ bypassCSP: mode === 'live' });

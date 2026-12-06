@@ -16,7 +16,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { CheckoutSnapshotRepository } from '../checkout-snapshot-ports.js';
-import type { AutoInvoiceJob, CheckoutConsentJob, PaymentProvider, TenantRepository } from '../ports.js';
+import type { AutoInvoiceJob, CheckoutConsentJob, EmailOutboxEnqueueInput, EnrollmentEmailOutboxRepository, PaymentProvider, TenantRepository } from '../ports.js';
 import type { StockRepository } from '../stock-ports.js';
 import type { CheckoutDeps } from '../usecases/checkout.js';
 import type { StripeWebhookDeps } from '../usecases/stripe-webhook.js';
@@ -209,16 +209,21 @@ export const createLegacyCheckoutHarness = (options: {
     listPaidWithoutGrant: async () => [],
   };
   const paymentRefunds: StripeWebhookDeps['paymentRefunds'] = {
-    findOrderByProviderObjectIds: async (tenantId, ids, mode) => orders.find((order) => order.tenantId === tenantId &&
-      (mode === undefined || order.mode === mode) &&
+    findOrderByProviderObjectIds: async (tenantId, ids, mode, provider) => orders.find((order) => order.tenantId === tenantId &&
+      (mode === undefined || order.mode === mode) && (provider === undefined || order.provider === provider) &&
       Object.entries(ids).some(([key, value]) => order.providerObjectIds[key] === value)) ?? null,
     findLatestSubscriptionOrder: async () => null,
     listAccessRetainingOrdersForMemberProduct: async () => [],
     markOrderRefunded: async () => null,
     markOrderPartiallyRefunded: async () => null,
   };
-  const emailOutbox: StripeWebhookDeps['emailOutbox'] = {
-    enqueue: async (message) => ok({ id: message.id }),
+  const outboxMessages = new Map<string, EmailOutboxEnqueueInput>();
+  const emailOutbox: EnrollmentEmailOutboxRepository = {
+    hasPurchaseConfirmation: async (tenantId, { outboxId }) => outboxMessages.get(outboxId)?.tenantId === tenantId,
+    enqueue: async (message) => {
+      outboxMessages.set(message.id, message);
+      return ok({ id: message.id });
+    },
     claimBatch: async () => ok([]),
     markSent: async () => ok(undefined),
     markFailed: async () => ok({ redacted: false }),

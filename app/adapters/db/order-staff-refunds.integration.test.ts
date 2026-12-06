@@ -1686,6 +1686,29 @@ describe('staff refunds against a real database', () => {
     expect((await database.db.select().from(productStock).where(eq(productStock.productId, 'book')))[0]?.onHand).toBe(3);
   });
 
+  it.each([
+    ['direct', { ...shipping, carrier: 'dpd' }, false],
+    ['Furgonetka', { ...shipping, carrier: 'furgonetka', furgonetka: { serviceId: 102, companyId: 101, carrierCode: 'dpd', carrierLabel: 'DPD' } }, true],
+  ] as const satisfies readonly (readonly [string, OrderShipping, boolean])[])('preserves the refund and applies ship anyway stock changes only for supported %s DPD delivery', async (_label, storedShipping, canShip) => {
+    const h = harness();
+    await database.db.update(orders).set({ shipping: storedShipping }).where(eq(orders.id, 'order-1'));
+    await database.db.insert(productStock).values({ tenantId: 'tenant-a', productId: 'book', onHand: 3, reserved: 0, updatedAt: start });
+    await database.db.insert(stockEvents).values({ tenantId: 'tenant-a', productId: 'book', type: 'committed', quantity: -2, reference: { orderId: 'order-1', checkoutSnapshotId: 'snap-1' }, occurredAt: start });
+    expect(unwrap(await h.refund('order-1', { requestKey: 'req-1', expectedAmountCents: 4099 })).refund)
+      .toMatchObject({ restocked: true, removedFromPackingList: true });
+    const stockOnHand = async () => (await database.db.select().from(productStock).where(eq(productStock.productId, 'book')))[0]?.onHand;
+    expect(await stockOnHand()).toBe(5);
+    expect(await fulfilmentOf('order-1')).toBeNull();
+
+    const result = await h.deps.staffRefunds.shipAnyway('tenant-a', 'order-1', { actorUserId: 'staff-tenant-a', now: start });
+    expect(result).toMatchObject(canShip ? { ok: true, value: { fulfilmentStatus: 'to_pack' } } : {
+      ok: false, error: { code: 'validation', message: 'DPD delivery is read-only' },
+    });
+    expect(await stockOnHand()).toBe(canShip ? 3 : 5);
+    expect(await fulfilmentOf('order-1')).toBe(canShip ? 'to_pack' : null);
+    expect(await database.db.select().from(stockEvents).where(eq(stockEvents.type, 'adjusted'))).toHaveLength(canShip ? 1 : 0);
+  });
+
   it('refuses ship anyway while fewer units are on hand than the refund returned to stock and keeps the order off the packing list', async () => {
     const h = harness();
     await database.db.insert(productStock).values({ tenantId: 'tenant-a', productId: 'book', onHand: 0, reserved: 0, updatedAt: start });

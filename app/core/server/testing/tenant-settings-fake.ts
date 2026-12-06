@@ -1,6 +1,6 @@
 import { ok, type TenantSettings } from '#core/domain/index.js';
 
-import type { TenantRepository } from '../ports.js';
+import type { TenantRepository, TenantSettingsPatch } from '../ports.js';
 
 export const inMemoryChangeSettings = (
   read: (tenantId: string) => TenantSettings | null | Promise<TenantSettings | null>,
@@ -18,7 +18,7 @@ export const inMemoryChangeSettings = (
 export const writeSettings = async (
   tenants: Pick<TenantRepository, 'changeSettings'>,
   tenantId: string,
-  changes: Partial<TenantSettings>,
+  changes: TenantSettingsPatch,
 ): Promise<TenantSettings> => {
   const result = await tenants.changeSettings(tenantId, async () => ok(changes));
   if (result === null || !result.ok) throw new Error(`The settings of ${tenantId} were not written`);

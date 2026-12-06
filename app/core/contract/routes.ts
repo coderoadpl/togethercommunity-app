@@ -5,6 +5,7 @@ import { checkoutAnalyticsConfigSchema, checkoutPurchaseAnalyticsSchema, checkou
 import { ORDER_VERIFICATION_ROUTES } from './order-verification.js';
 import { META_CAPI_ROUTES } from './meta-capi.js';
 import { ORGANIZATION_ROUTES } from './organizations.js';
+import { SIGN_IN_CLIENT_ROUTES } from './sign-in-clients.js';
 import { metaCapiConfigSchema } from '#core/domain/meta-capi.js';
 import { ORDER_FULFILMENT_ROUTES } from './order-fulfilment.js';
 import { STAFF_REFUND_ROUTES } from './staff-refunds.js';
@@ -2061,6 +2062,7 @@ export const API_ROUTES = {
   operatorTenantReadiness: { method: 'GET', path: '/api/internal/tenants/:slug/readiness' },
   secretFingerprints: { method: 'GET', path: '/api/internal/secret-fingerprints' },
   ...ORGANIZATION_ROUTES,
+  ...SIGN_IN_CLIENT_ROUTES,
   activitySummary: { method: 'GET', path: '/api/reports/activity-summary' },
   memberActivity: { method: 'GET', path: '/api/reports/member-activity' },
   ...MARKETING_CONTACT_ROUTES,
@@ -2291,6 +2293,9 @@ export const API_ROUTES = {
   apiKeysShopManagementRevoke: { method: 'DELETE', path: '/api/api-keys/shop-management/:id' },
   apiKeysShopManagementPurge: { method: 'POST', path: '/api/api-keys/shop-management/purge' },
   apiKeysShopManagementEvents: { method: 'GET', path: '/api/api-keys/shop-management/events' },
+  apiKeysApplication: { method: 'GET', path: '/api/api-keys/application' },
+  apiKeysApplicationCreate: { method: 'POST', path: '/api/api-keys/application' },
+  apiKeysApplicationRevoke: { method: 'DELETE', path: '/api/api-keys/application/:id' },
   changeProposals: { method: 'GET', path: '/api/change-proposals' },
   changeProposalSummary: { method: 'GET', path: '/api/change-proposals/summary' },
   changeProposal: { method: 'GET', path: '/api/change-proposals/:id' },
@@ -2325,6 +2330,7 @@ export const API_ROUTES = {
   m2mAdoptStripeSubscription: { method: 'POST', path: '/api/m2m/subscriptions/adopt' },
   m2mListStripeSubscriptions: { method: 'GET', path: '/api/m2m/subscriptions/stripe' },
   m2mEnroll: { method: 'POST', path: '/api/m2m/enroll' },
+  m2mEntitlementCheck: { method: 'POST', path: '/api/m2m/entitlements/check' },
   m2mTransactionalMessagesCreate: { method: 'POST', path: '/api/m2m/transactional/messages' },
   m2mTransactionalMessage: { method: 'GET', path: '/api/m2m/transactional/messages/:id' },
   m2mImportValidate: { method: 'POST', path: '/api/m2m/import/validate' },
@@ -2728,6 +2734,8 @@ export const API_PATHS = {
   apiKeysShopManagementRevoke: API_ROUTES.apiKeysShopManagementRevoke.path,
   apiKeysShopManagementPurge: API_ROUTES.apiKeysShopManagementPurge.path,
   apiKeysShopManagementEvents: API_ROUTES.apiKeysShopManagementEvents.path,
+  apiKeysApplication: API_ROUTES.apiKeysApplication.path,
+  apiKeysApplicationRevoke: API_ROUTES.apiKeysApplicationRevoke.path,
   changeProposals: API_ROUTES.changeProposals.path,
   changeProposalSummary: API_ROUTES.changeProposalSummary.path,
   changeProposal: API_ROUTES.changeProposal.path,
@@ -2761,6 +2769,7 @@ export const API_PATHS = {
   m2mAdoptStripeSubscription: API_ROUTES.m2mAdoptStripeSubscription.path,
   m2mListStripeSubscriptions: API_ROUTES.m2mListStripeSubscriptions.path,
   m2mEnroll: API_ROUTES.m2mEnroll.path,
+  m2mEntitlementCheck: API_ROUTES.m2mEntitlementCheck.path,
   m2mTransactionalMessagesCreate: API_ROUTES.m2mTransactionalMessagesCreate.path,
   m2mTransactionalMessage: API_ROUTES.m2mTransactionalMessage.path,
   m2mImportValidate: API_ROUTES.m2mImportValidate.path,

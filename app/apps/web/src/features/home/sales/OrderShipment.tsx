@@ -2,6 +2,7 @@ import { Alert, Button, Link, MenuItem, Stack, TextField, Typography } from '@mu
 import { useState, type ReactNode } from 'react';
 import {
   SALES_LINK_TIME_ZONE,
+  isDpdShipping,
   shipmentTrackingUrl,
   shippingCarrierSchema,
   trackingNumberSchema,
@@ -51,14 +52,15 @@ export const OrderShipment = ({ order, canShip, pending, error, onShip }: OrderS
     );
   }
   if (order.fulfilmentStatus !== 'to_pack') return null;
-  if (!canShip) return label == null ? null : <Row label={t.shipping.trackingNumber}>{label.trackingNumber}</Row>;
+  if (!canShip || isDpdShipping(order.shipping)) return label == null ? null : <Row label={t.shipping.trackingNumber}>{label.trackingNumber}</Row>;
   return <OrderShipmentForm key={`${order.id}:${label?.trackingNumber ?? ''}`} order={order} pending={pending} error={error} onShip={onShip} />;
 };
 
 const OrderShipmentForm = ({ order, pending, error, onShip }: Omit<OrderShipmentProps, 'canShip'>) => {
   const t = useTranslations();
   const label = order.label;
-  const [carrier, setCarrier] = useState<ShippingCarrier>(label?.carrier ?? order.shipping?.carrier ?? 'inpost');
+  const preset = shippingCarrierSchema.safeParse(label?.carrier ?? order.shipping?.carrier ?? 'inpost');
+  const [carrier, setCarrier] = useState<ShippingCarrier>(preset.success ? preset.data : 'inpost');
   const [trackingNumber, setTrackingNumber] = useState(label?.trackingNumber ?? '');
   const [confirming, setConfirming] = useState(false);
   const tracking = trackingNumberSchema.safeParse(trackingNumber);

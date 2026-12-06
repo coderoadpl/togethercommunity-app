@@ -37,7 +37,7 @@ const correctionOf = (orderId: string, shipping: OrderShipping, draft: Draft): D
   if (draft.recipientName.trim() !== original.recipientName.trim()) { input.recipientName = draft.recipientName; expected.recipientName = shipping.address.name; }
   if (Object.keys(address).length > 0) { input.address = address; expected.address = expectedAddress; }
   const pointCode = shipping.pickupPoint?.provider === 'furgonetka' ? draft.locker.trim() : draft.locker.trim().toUpperCase();
-  if (shipping.pickupPoint !== null && pointCode !== original.locker) {
+  if (shipping.pickupPoint !== null && shipping.pickupPoint.provider !== 'dpd' && pointCode !== original.locker) {
     input.pickupPoint = shipping.pickupPoint.provider === 'furgonetka' ? { provider: 'furgonetka', code: pointCode } : { code: pointCode }; expected.pickupPoint = shipping.pickupPoint.code;
   }
   return input;
@@ -77,7 +77,7 @@ export const OrderDeliveryCorrectionDialog = ({ orderId, shipping, pending, erro
         {field('recipientName', copy.recipientName)}
         {field('line1', copy.line1)}{field('line2', copy.line2)}{field('postalCode', copy.postalCode)}{field('city', copy.city)}
         <TextField fullWidth label={copy.country} value={shipping.address.country} slotProps={{ input: { readOnly: true } }} />
-        {shipping.pickupPoint === null ? null : field('locker', shipping.pickupPoint.provider === 'furgonetka' ? t.furgonetka.pointCode : copy.locker)}
+        {shipping.pickupPoint === null || shipping.pickupPoint.provider === 'dpd' ? null : field('locker', shipping.pickupPoint.provider === 'furgonetka' ? t.furgonetka.pointCode : copy.locker)}
         {error == null ? null : <Alert severity="error">{failureMessage(error, t)}</Alert>}
       </>} />
   );

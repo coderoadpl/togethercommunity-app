@@ -1352,6 +1352,20 @@
       "when": 1796202600009,
       "tag": "0192_shop_coupons_scopes",
       "breakpoints": true
+    },
+    {
+      "idx": 193,
+      "version": "7",
+      "when": 1796202600010,
+      "tag": "0193_application_keys",
+      "breakpoints": true
+    },
+    {
+      "idx": 194,
+      "version": "7",
+      "when": 1796202600011,
+      "tag": "0194_sign_in_clients",
+      "breakpoints": true
     }
   ]
 }

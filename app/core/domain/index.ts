@@ -30,6 +30,9 @@ export * from './shop-management-key.js';
 export * from './shop-course-catalog.js';
 export * from './shop-coupon-catalog.js';
 export * from './shop-management-key-event.js';
+export * from './application-key.js';
+export * from './entitlement-check.js';
+export * from './sign-in-client.js';
 export * from './change-proposal.js';
 export * from './change-proposal-inputs.js';
 export * from './change-proposal-group.js';
@@ -157,3 +160,4 @@ export * from './sales-link-variants.js';
 export * from './purchase-smoke.js';
 
 export * from './buyer-timeline.js';
+export * from './buyer-timeline-email.js';

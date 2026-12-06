@@ -292,6 +292,25 @@ pnpm --silent run cli --tenant acme order refund order-id --amount 12.50 --remai
 pnpm --silent run cli --tenant acme --json order refund order-id --remainder 40.99 --request-key refund-2026-11-23-1 --yes
 ```
 
+## Sign-in clients
+
+Select the workspace and sign in as a verified direct owner. The deployment
+must allow that workspace and return host before creation or rotation.
+
+```bash
+pnpm --silent run cli --tenant acme sign-in-clients create 'External application' --redirect-uri https://callback.example.test/return --redirect-uri https://callback.example.test/alternate
+pnpm --silent run cli --tenant acme sign-in-clients list --limit 20
+pnpm --silent run cli --tenant acme sign-in-clients rotate-secret <id> --if-version <number>
+pnpm --silent run cli --tenant acme sign-in-clients disable <id>
+```
+
+Create and rotate print the new secret once. With `--json` it is in `data.secret`
+in the single output envelope. Keep that output out of logs and shell recordings.
+List includes the current version and prints a cursor when there is another page;
+pass it back with `list --cursor <id>`. Disable cannot be undone and the host
+cannot be registered again. The [registry](sign-in-clients.md) is dormant:
+none of these commands enables external sign-in.
+
 ## CLI parity inventory
 
 Run `pnpm run cli-parity` to list every method in the `core/client` API client
@@ -369,12 +388,26 @@ one JSON envelope.
 `api-keys shop-management list` (the mode is its last column) and
 `api-keys shop-management revoke <id>` list and revoke them; `api-keys list`,
 `create` and `revoke` handle only the other keys.
-`api-keys shop-management purge --yes` deletes every shop management key of the
-workspace, revoked or not, and prints the count; it refuses without `--yes`.
+`api-keys shop-management purge --yes` deletes every shop management key and
+every application key of the workspace, revoked or not, and prints the count of
+both; it refuses without `--yes`.
 `api-keys shop-management events [--key <id>] [--cursor <event-id>] [--limit <n>]`
 lists the workspace's shop management key history (creation, revocation, purge
 and keyed mutating requests handed to a shop route handler), newest first.
-The `shop products|prices|stock|orders|settings|branding|cover|images|files|sales-links|integrations|proposals|courses|modules|lessons` commands use such a key from the environment
+`api-keys application create <name> --expires-at <ISO> [--scope <scope...>] [--product <id...>]`
+creates an [application key](entitlement-check.md) for another application to
+check who has access; the scope defaults to `entitlements:check`, adding
+`entitlements:members:read` returns member ids and allows member id lookups,
+`--product` limits the key to those products, and the expiry is at most 90 days
+ahead. `api-keys application list [--limit <n>] [--cursor <cursor>]` and `api-keys application revoke <id>` list
+and revoke them; the list shows each key as `revoked`, `expired` or `active`,
+and the shop management purge also deletes them.
+`entitlement check [--subjects-file <path|->] [--email <address...>] [--member-id <id...>] [--product <id...>]`
+asks with such a key from the environment variable named by `--api-key-env`
+(default `TOGETHER_APPLICATION_KEY`); the subjects file holds one e-mail
+address or `member:<id>` per line and keeps addresses out of shell history.
+
+The `shop products|prices|stock|orders|settings|branding|cover|images|files|sales-links|integrations|proposals|courses|modules|lessons` commands use a shop management key from the environment
 variable named by `--api-key-env` (default `TOGETHER_SHOP_KEY`) and never send
 the stored session; see the guide for the full command list. With a
 propose-mode key the catalogue, `shop settings set` and

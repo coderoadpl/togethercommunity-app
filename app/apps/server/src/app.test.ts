@@ -1,6 +1,8 @@
 import { context, trace } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
+import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
+import { createInMemorySignInClientRepository } from '#core/server/testing/sign-in-client-fakes.js';
 import { createAvatarImageProcessor } from '#adapters/storage/avatar-images.js';
 import type { EntityVersionRecord, SurveyRepository } from '#core/server/index.js';
 import { createPersonalisationSlots } from '#adapters/personalisation/slots.js';
@@ -411,6 +413,9 @@ const deps = (input: {
       record: async () => undefined,
       list: async () => ({ events: [], nextCursor: null }),
     },
+    signInClients: createInMemorySignInClientRepository().repo,
+    signInClientHosts: new Map(),
+    signInClientCrypto: createSignInClientCrypto(),
     shopManagementKeys: {
       listByTenant: async () => [],
       create: async () => undefined,
@@ -421,6 +426,27 @@ const deps = (input: {
     shopManagementKeyRateLimits: {
       claim: async () => true,
       release: async () => undefined,
+    },
+    applicationKeys: {
+      listByTenant: async () => [],
+      create: async () => undefined,
+      findByHash: async () => null,
+      revoke: async () => null,
+    },
+    applicationKeyRateLimits: {
+      claim: async () => true,
+      release: async () => undefined,
+    },
+    entitlementSubjects: {
+      readInSnapshot: (read) => read({
+        findAccountByEmail: async () => null,
+        findAccountById: async () => null,
+        findMemberByUser: async () => null,
+        findMemberById: async () => null,
+        hasSignedIn: async () => false,
+        listActiveGrants: async () => [],
+        listSubscriptions: async () => [],
+      }),
     },
     changeProposals: changeProposalStore.repository,
     changeProposalEvents: changeProposalStore.events,
@@ -674,6 +700,7 @@ const deps = (input: {
           listGrantedProducts: async () => [],
         },
         emailOutbox: {
+          hasPurchaseConfirmation: async () => false,
           enqueue: async (message) => ok({ id: message.id }),
           claimBatch: async () => ok([]),
           markSent: async () => ok(undefined),
@@ -3532,6 +3559,38 @@ describe('public rate limiting', () => {
         body: JSON.stringify({ email: `member-${index}@example.com`, password: 'incorrect-password' }),
       })));
       expect(responses.map((response) => response.status)).toEqual(Array.from({ length: 11 }, () => 200));
+    },
+  );
+
+  it.each([BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_MAGIC_LINK_PATH])(
+    'passes only the trusted client address to the auth handler at %s', async (path) => {
+      const forwarded: Array<string | null> = [];
+      const send = async (trustedProxyHeader: string | null) => {
+        const configured = deps();
+        configured.authTrustedProxyHeader = trustedProxyHeader;
+        configured.auth = {
+          ...configured.auth,
+          handler: async (request: Request) => {
+            forwarded.push(request.headers.get('x-forwarded-for'));
+            return new Response(null, { status: 200 });
+          },
+        };
+        const response = await buildApp(configured).request(path, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            host: 'localhost:48730',
+            origin: 'http://localhost:48730',
+            'x-forwarded-for': '198.51.100.1',
+            'x-edge-client-ip': '203.0.113.5',
+          },
+          body: JSON.stringify({ email: 'member@example.com', password: 'incorrect-password' }),
+        });
+        expect(response.status).toBe(200);
+      };
+      await send(null);
+      await send('x-edge-client-ip');
+      expect(forwarded).toEqual([null, '203.0.113.5']);
     },
   );
 
@@ -9059,6 +9118,18 @@ describe('checkout consent evidence attribution', () => {
   });
 });
 
+const installCheckoutOrderStore = (base: AppDeps) => {
+  const orders: Order[] = [];
+  base.orders.create = async (tenantId, order) => { orders.push({ ...order, tenantId }); };
+  base.paymentRefunds.findOrderByProviderObjectIds = async (tenantId, ids, mode, provider) =>
+    orders.find((order) => order.tenantId === tenantId
+      && (mode === undefined || order.mode === mode)
+      && (provider === undefined || order.provider === provider)
+      && ids.checkoutSession !== undefined
+      && order.providerObjectIds.checkoutSession === ids.checkoutSession) ?? null;
+  return orders;
+};
+
 describe('checkout consent ordering', () => {
   it('does not record consent when a real checkout session is only started', async () => {
     const { app, captures, checkoutSessions, recorded } = consentApp(false);
@@ -9349,7 +9420,9 @@ describe('checkout consent ordering', () => {
         ...base.paymentRefunds,
         findOrderByProviderObjectIds: async (_tenantId, providerObjectIds, mode) => {
           orderLookups.push(providerObjectIds);
-          return mode === 'test' ? null : orderResult;
+          return mode !== 'test' && orderResult?.providerObjectIds['checkoutSession'] === providerObjectIds['checkoutSession']
+            ? orderResult
+            : null;
         },
       },
       prices: {
@@ -9449,7 +9522,7 @@ describe('checkout consent ordering', () => {
         evidence: {
           ip: '203.0.113.90',
           userAgent: 'Webhook Browser/99',
-          proofRef: expect.stringMatching(/^product:webhook-product;order:id-\d+$/),
+          proofRef: `product:${attached.id};order:${order.id}`,
         },
       },
     ]);
@@ -9479,7 +9552,8 @@ describe('checkout consent ordering', () => {
     event.id = 'evt_webhook_missing_order';
     event.objectId = 'cs_webhook_missing_order';
     orderResult = null;
-    expect((await deliver()).status).toBe(200);
+    expect((await deliver()).status).toBe(500);
+    expect(durableJobs).not.toContainEqual(expect.objectContaining({ webhookEventId: event.id }));
 
     const grantedBefore = await marketing.marketingConsents.listByEmail(
       acme.id,
@@ -9487,7 +9561,11 @@ describe('checkout consent ordering', () => {
     );
     event.id = 'evt_webhook_missing_capture';
     event.objectId = 'cs_webhook_missing_capture';
-    orderResult = order;
+    orderResult = {
+      ...order,
+      id: 'order-webhook-missing-capture',
+      providerObjectIds: { checkoutSession: event.objectId },
+    };
     if (event.checkoutSession !== null) {
       event.checkoutSession.metadata.checkoutConsentCaptureId = 'capture-gone';
       event.checkoutSession.email = 'replay-buyer@example.test';
@@ -9539,10 +9617,10 @@ describe('checkout consent ordering', () => {
   it.each([false, true])('records a signed shared-account checkout only in its workspace and once (foreign endpoint first: %s)', async (foreignFirst) => {
     const studio: Tenant = { ...acme, id: 't-studio', slug: 'studio', name: 'Studio' };
     const members: Member[] = [];
-    const orders: Order[] = [];
     const ledger = new Map<string, Parameters<AppDeps['processedPaymentEvents']['claim']>[1]>();
     const finalized = new Set<string>();
     const base = deps({ tenants: [acme, studio], members });
+    const orders = installCheckoutOrderStore(base);
     const secrets = new Map([
       [acme.id, 'whsec_acme_endpoint'], [studio.id, 'whsec_studio_endpoint'],
     ]);
@@ -9556,7 +9634,6 @@ describe('checkout consent ordering', () => {
       resolver: { resolve: async () => { throw new Error('Unexpected Stripe API lookup'); } },
       clientFactory: () => { throw new Error('Unexpected Stripe API client'); },
     }));
-    base.orders.create = async (_tenantId, order) => { orders.push(order); };
     base.processedPaymentEvents = {
       claim: async (tenantId, event) => {
         const key = `${tenantId}:${event.id}`;
@@ -11115,6 +11192,7 @@ describe('unlisted and free checkout', () => {
 
   it('fulfills a guest zero-price purchase with an order, grant and consent without Stripe or dev payments', async () => {
     const base = deps({ products: [hidden] });
+    installCheckoutOrderStore(base);
     const createSession = vi.fn(base.payment.createCheckoutSession);
     base.payment.createCheckoutSession = createSession;
     const createOrder = vi.fn(base.orders.create);
@@ -11155,6 +11233,7 @@ describe('unlisted and free checkout', () => {
 
   const trackedFreeCheckout = () => {
     const base = deps({ products: [hidden] });
+    installCheckoutOrderStore(base);
     const stock = createStockRepositoryFake();
     stock.track('t-acme', hidden.id, 1);
     base.stock = stock.repository;
@@ -11812,7 +11891,9 @@ const simulatedBundleApp = (couponScope: 'all' | 'first-only' = 'all', couponPer
   base.members.findById = async (_, id) => members.find((member) => member.id === id) ?? null;
   base.grants.createGrant = async (_, grant) => { grants.push(grant); return true; };
   base.orders.create = async (_, order) => { orders.push(order); };
-  base.enrollmentTransaction = { run: async (operation) => operation({ members: base.members, grants: base.grants, emailOutbox: base.emailOutbox }) };
+  base.enrollmentTransaction = { run: async (operation) => operation({
+    members: base.members, grants: base.grants, emailOutbox: { ...base.emailOutbox, hasPurchaseConfirmation: async () => false },
+  }) };
   base.paymentRefunds.findOrderByProviderObjectIds = async (_, providerIds) => orders.find((order) => order.providerObjectIds['checkoutSession'] === providerIds['checkoutSession']) ?? null;
   base.checkoutSnapshots = {
     findByProviderSession: async () => null,
@@ -12250,8 +12331,7 @@ describe('cart checkout over the public checkout routes', () => {
     stock.track(acme.id, frame, 3);
     stock.track(globex.id, foreignLamp, 4321);
     base.stock = stock.repository;
-    const orders: Order[] = [];
-    base.orders.create = async (_, order) => { orders.push(order); };
+    const orders = installCheckoutOrderStore(base);
     const coupon = couponSchema.parse({ id: 'coupon', tenantId: acme.id, code: 'CART', kind: 'percent', value: options.couponPercent ?? 10, scope: { kind: 'all' }, appliesTo: 'one_time', recurringDuration: 'first_invoice', startsAt: null, endsAt: null, maxRedemptions: null, maxRedemptionsPerMember: null, status: 'active', partnerLabel: null, stripeCouponId: null, stripePromotionCodeId: null, createdAt: now });
     base.coupons = { findByCode: async () => coupon, findById: async () => coupon, cacheStripeIds: async () => coupon, create: async () => coupon, archive: async () => coupon };
     base.couponRedemptions = { counts: async () => ({ total: 0, member: 0 }), createOrderAndClaim: async (_, input) => { orders.push(input.order); return true; } };

@@ -5,7 +5,7 @@ import { orderShipmentAllowed } from './fulfilment.js';
 import type { ShipmentProvider } from './furgonetka-fulfilment.js';
 import { err, ok, type Result } from './result.js';
 import { SHIPX_STATUS_CANCELED, shipxLabelUsable } from './shipx.js';
-import { furgonetkaPointCodeSchema, normalizeLockerPhone, rateNeedsPolishMobile, pickupPointCodeSchema, SHIPPING_ALLOWED_COUNTRIES, SHIPPING_FIELD_MAX_LENGTH, type OrderShipping, type FulfilmentStatus } from './shipping.js';
+import { furgonetkaPointCodeSchema, isDpdShipping, normalizeLockerPhone, rateNeedsPolishMobile, pickupPointCodeSchema, SHIPPING_ALLOWED_COUNTRIES, SHIPPING_FIELD_MAX_LENGTH, type OrderShipping, type FulfilmentStatus } from './shipping.js';
 
 const text = (max: number) => z.string().trim().min(1).max(max).refine(storableText);
 
@@ -63,7 +63,7 @@ export const deliveryCorrectionReasonSchema = z.enum(['unchanged', 'history_full
 export const deliveryCorrectionRefused = (reason: z.infer<typeof deliveryCorrectionReasonSchema>): AppError =>
   validation('Delivery details cannot be corrected', { deliveryCorrection: reason });
 
-export const deliveryCorrectionAllowed = (order: { status: string; fulfilmentStatus?: FulfilmentStatus | null | undefined }, shipments: readonly { provider?: ShipmentProvider; status: string; trackingNumber: string | null; boughtAt: string | null; operationToken: string | null; providerShipmentId: string | null; createAttemptedAt: string | null }[]): Result<void, AppError> => {
+export const deliveryCorrectionAllowed = (order: { status: string; fulfilmentStatus?: FulfilmentStatus | null | undefined; shipping?: OrderShipping | null | undefined }, shipments: readonly { provider?: ShipmentProvider; status: string; trackingNumber: string | null; boughtAt: string | null; operationToken: string | null; providerShipmentId: string | null; createAttemptedAt: string | null }[]): Result<void, AppError> => {
   if (order.fulfilmentStatus === 'shipped') return err(appError('delivery_correction_shipped', 'The order has already been shipped'));
   const allowed = orderShipmentAllowed(order);
   if (!allowed.ok) return allowed;
@@ -81,6 +81,7 @@ const addressLine = (address: OrderShipping['address']): string =>
   [address.line1, address.line2, `${address.postalCode} ${address.city}`].filter((value) => value !== null && value !== '').join(', ');
 
 export const correctedOrderShipping = (shipping: OrderShipping, command: DeliveryCorrectionCommand): Result<OrderShipping, AppError> => {
+  if (isDpdShipping(shipping)) return err(validation('DPD delivery is read-only'));
   const { input } = command;
   const expected = input.expected;
   if ((input.phone !== undefined && shipping.phone !== expected.phone)

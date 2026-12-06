@@ -522,6 +522,8 @@ import { shopProposalRoutes } from './shop-proposal-routes.js';
 import { shopCouponRoutes } from './shop-coupon-routes.js';
 import { shopCourseRoutes } from './shop-course-routes.js';
 import { registerChangeProposalRoutes } from './change-proposal-routes.js';
+import { registerSignInClientRoutes } from './sign-in-client-routes.js';
+import { registerEntitlementCheckRoute, registerApplicationKeyRoutes } from './entitlement-routes.js';
 import { purchaseSmokeRoutes } from './purchase-smoke-routes.js';
 import { registerShopMachineRoutes } from './shop-machine-auth.js';
 import {
@@ -1400,6 +1402,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerMarketingImportWorkerRoute(app, deps);
   registerM2mImportRoutes(app, deps);
   registerReportRoutes(app, deps);
+  registerEntitlementCheckRoute(app, deps);
   registerShopMachineRoutes(app, deps, [...shopCatalogRoutes(deps), ...shopOrderRoutes(deps), ...shopSettingsRoutes(deps), ...shopAssetsRoutes(deps), ...shopDownloadRoutes(deps), ...shopIntegrationRoutes(deps), ...shopProposalRoutes(deps), ...shopCourseRoutes(deps), ...shopCouponRoutes(deps), ...purchaseSmokeRoutes(deps)]);
 
   assertSelfAuthenticatingRouteManifest(
@@ -1470,6 +1473,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerOrderFulfilmentRoutes(app, deps);
   registerStaffRefundRoutes(app, deps);
   registerChangeProposalRoutes(app, deps);
+  registerSignInClientRoutes(app, deps);
   registerOrderChangeRoutes(app, deps);
   registerBuyerTimelineRoutes(app, deps);
   registerShipxRoutes(app, deps);
@@ -2501,6 +2505,8 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       deps,
     ));
   });
+
+  registerApplicationKeyRoutes(app, deps);
 
   app.get(API_PATHS.apiKeyImportAudit, async (c) => {
     const parsed = apiKeyImportAuditQuerySchema.safeParse({

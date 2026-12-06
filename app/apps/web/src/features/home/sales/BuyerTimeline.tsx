@@ -1,6 +1,6 @@
 import { Alert, Box, Button, Chip, Stack, Typography } from '@mui/material';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 
 import { buyerTimelinePagesFilter, timelineAccessRefused, timelineReplacementRevision, type BuyerTimelineConfirmation, type BuyerTimelineScope } from '#core/client/index.js';
 import type { BuyerTimelineEntry } from '#core/domain/index.js';
@@ -24,6 +24,21 @@ type BuyerTimelineProps = Omit<TimelineProps, 'scope'> & (
   { scope: 'order'; contactHeader?: never } | { scope: 'contact'; contactHeader: ContactHeader }
 );
 
+const EmailPreview = ({ text }: { text: string }) => {
+  const t = useTranslations().buyerTimeline;
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  return <>
+    <Button size="small" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>{t.emailPreview}</Button>
+    <Box id={id} hidden={!open}>
+      {open ? <>
+        <Typography variant="caption" color="text.secondary" component="p">{t.emailPreviewNotice}</Typography>
+        <PostBody variant="body2">{text}</PostBody>
+      </> : null}
+    </Box>
+  </>;
+};
+
 const TimelineEntry = ({ entry }: { entry: BuyerTimelineEntry }) => {
   const t = useTranslations();
   const { language } = useLanguage();
@@ -39,6 +54,7 @@ const TimelineEntry = ({ entry }: { entry: BuyerTimelineEntry }) => {
     </Typography>
     {entry.subject !== null ? <Typography variant="subtitle2" sx={{ overflowWrap: 'anywhere' }}>{entry.subject}</Typography> : null}
     {entry.bodyText !== null ? <PostBody variant="body2">{entry.bodyText}</PostBody> : null}
+    {entry.previewText !== undefined ? <EmailPreview key={entry.previewText} text={entry.previewText} /> : null}
   </Box>;
 };
 

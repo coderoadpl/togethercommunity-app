@@ -156,10 +156,17 @@ or `production`) has its own `serviceId` and `companyId` from that connection's
 catalogue. For `pickupPoint: "furgonetka_point"` add `pointType` (`any`,
 `parcel_machine` or `service_point`) to `furgonetka`; door rates use
 `pickupPoint: "none"` and omit `pointType`. Furgonetka checkout is currently
-fake-only. See the [setup and release gate](shop.md#furgonetka).
+fake-only. A Furgonetka rate with `furgonetka.carrierCode: "dpd"` is not direct
+DPD: its top-level `carrier` is `furgonetka`, not `dpd`, and it stays subject to
+the existing Furgonetka [setup and release gate](shop.md#furgonetka).
 
-The public `shippingRates` list in `GET /api/public/offer` and
-`GET /api/public/payment-config` includes only active rates. Each entry includes
+Staff `GET /api/tenant/settings` and shop-key `GET /api/m2m/shop/settings`
+can return legacy `shippingRates` entries with `carrier: "dpd"` or
+`pickupPoint: "dpd_pickup"`. The public `shippingRates` lists in
+`GET /api/public/offer` and `GET /api/public/payment-config` omit both kinds,
+even if active. Checkout neither offers nor accepts those rates and rejects
+`shipping.pickupPoint.provider: "dpd"` on a new purchase. Public lists include
+only active rates eligible for that read. Each entry includes
 `id`, `label`, the base `amountCents`, `carrier`, `pickupPoint`, and
 `freeFromCents` and `deliveryEstimateDays` when configured; it omits
 `vatRatePercent` and Furgonetka service and company IDs. For a custom storefront, compare the threshold with the gross
@@ -173,8 +180,10 @@ selection; Together calculates the fee on the server.
 
 The CLI `tenant settings-set --shipping-rates '<json-array>'` can update rates;
 use HTTP for the complete seller/legal/branding settings. Supplying
-`shippingRates` replaces that array, so preserve rates you want to keep. Clearable
-URL/contact fields accept `null` or an empty string; do not assume every field
+`shippingRates` replaces the whole list. Keep the supported rates you want and
+remove or convert every unsupported rate, even if inactive. Omit the field for
+unrelated writes; Studio leaves it out when saving only the Geowidget token.
+Clearable URL/contact fields accept `null` or an empty string; do not assume every field
 has the same clearing behavior.
 
 `checkoutReturnOrigins` lists the origins of the shop's own site to which a
@@ -993,11 +1002,18 @@ the taxonomy exit code, for example `unauthorized` (3), `forbidden` (4),
 the cursor to continue from after the resync and exits with code 30 instead of
 polling again.
 
-Before dispatch, an owner or admin with a staff session can correct delivery
-details using `POST /api/orders/:orderId/delivery-details` or
-`order delivery <orderId>`, provided no active InPost shipment blocks the change. See
+Staff and shop-key order reads, such as `GET /api/orders/:orderId` and
+`GET /api/m2m/shop/orders/:orderId`, can return stored `shipping.carrier`,
+`shipping.pickupPoint.provider` or `shipment.carrier` values of `dpd`.
+Treat those as historical values, not supported checkout or shipment input.
+
+Before dispatch, an owner or admin with `order:write` can correct delivery
+using `POST /api/orders/:orderId/delivery-details` or `order delivery <orderId>`,
+provided no active InPost shipment blocks the change. This route returns
+`400 validation` for an order whose stored shipping carrier or pickup-point
+provider is `dpd`. Shop management keys cannot call this route. See
 [Correct delivery details](shop.md#correct-delivery-details) for the request,
-audit and error codes. Shop management keys cannot call this route.
+audit and error codes.
 
 For shipping, select live, paid orders whose `fulfilmentStatus` is `to_pack`.
 Packing-list/export tools are also available, but they are not proof of carrier
@@ -1018,6 +1034,15 @@ The manual path does not require ShipX and queues tracking mail for a live order
 `other` has no generated carrier tracking URL. Repeating a completed shipment
 returns `fulfilment_conflict`. CLI: `orders ship '<order-id>' --carrier other
 --tracking TRACK1234`.
+
+Manual shipping returns `400 validation` for `carrier: "dpd"` in the
+request, or an otherwise eligible order whose stored shipping carrier or
+pickup-point provider is `dpd`. That applies to both the owner/admin ship
+route (`order:write`) and the [shop-key ship route](shop-management-keys.md#order-and-fulfilment-routes)
+(`shop:fulfilment:write`). Ordinary staff refunds remain available. **Ship
+anyway** (`POST /api/orders/:orderId/packing-list`, owner/admin session with
+`order:refund`) returns `400 validation` for the same legacy delivery and
+does not restore the order to packing. It is not a shop-key route.
 
 For pickup, staff can `GET /api/orders/verify/<order-number-or-opaque-token>`
 (`data.order`) or run `orders verify '<reference>'`. Check the live mode, payment,

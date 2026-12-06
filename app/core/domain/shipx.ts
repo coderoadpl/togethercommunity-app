@@ -86,7 +86,7 @@ export const resolveShipxSendingMethod = (
 };
 
 export const shipxServiceFor = (shipping: Pick<OrderShipping, 'carrier' | 'pickupPoint'>): ShipxService | null => {
-  if (shipping.carrier !== 'inpost') return null;
+  if (shipping.carrier !== 'inpost' || shipping.pickupPoint?.provider === 'dpd') return null;
   return shipping.pickupPoint === null ? 'inpost_courier_standard' : 'inpost_locker_standard';
 };
 

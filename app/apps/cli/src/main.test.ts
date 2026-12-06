@@ -59,8 +59,13 @@ interface Hoisted {
   activitySummary: ReturnType<typeof vi.fn>;
   memberActivity: ReturnType<typeof vi.fn>;
   createApiKey: ReturnType<typeof vi.fn>;
+  createSignInClient: ReturnType<typeof vi.fn>;
+  listSignInClients: ReturnType<typeof vi.fn>;
+  rotateSignInClientSecret: ReturnType<typeof vi.fn>;
+  disableSignInClient: ReturnType<typeof vi.fn>;
   createShopManagementKey: ReturnType<typeof vi.fn>;
   listShopManagementKeys: ReturnType<typeof vi.fn>;
+  listApplicationKeys: ReturnType<typeof vi.fn>;
   revokeShopManagementKey: ReturnType<typeof vi.fn>;
   purgeShopManagementKeys: ReturnType<typeof vi.fn>;
   listShopManagementKeyEvents: ReturnType<typeof vi.fn>;
@@ -179,8 +184,13 @@ const h = vi.hoisted(
     activitySummary: vi.fn(),
     memberActivity: vi.fn(),
     createApiKey: vi.fn(),
+    createSignInClient: vi.fn(),
+    listSignInClients: vi.fn(),
+    rotateSignInClientSecret: vi.fn(),
+    disableSignInClient: vi.fn(),
     createShopManagementKey: vi.fn(),
     listShopManagementKeys: vi.fn(),
+    listApplicationKeys: vi.fn(),
     revokeShopManagementKey: vi.fn(),
     purgeShopManagementKeys: vi.fn(),
     listShopManagementKeyEvents: vi.fn(),
@@ -351,8 +361,13 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     activitySummary: h.activitySummary,
     memberActivity: h.memberActivity,
     createApiKey: h.createApiKey,
+    createSignInClient: h.createSignInClient,
+    listSignInClients: h.listSignInClients,
+    rotateSignInClientSecret: h.rotateSignInClientSecret,
+    disableSignInClient: h.disableSignInClient,
     createShopManagementKey: h.createShopManagementKey,
     listShopManagementKeys: h.listShopManagementKeys,
+    listApplicationKeys: h.listApplicationKeys,
     revokeShopManagementKey: h.revokeShopManagementKey,
     purgeShopManagementKeys: h.purgeShopManagementKeys,
     listShopManagementKeyEvents: h.listShopManagementKeyEvents,
@@ -1578,6 +1593,42 @@ describe('post purge', () => {
 });
 
 
+describe('sign-in client CLI commands', () => {
+  it('creates a dormant sign-in client with repeated return addresses and prints the secret once', async () => {
+    const client = { id: 'client-1', name: 'External application', credentialVersion: 1 };
+    const redirectUris = ['https://callback.example.test/return', 'https://callback.example.test/alternate'];
+    h.createSignInClient.mockReset().mockResolvedValue(ok({ client, secret: 'new-client-test-secret' }));
+    await run('sign-in-clients', 'create', client.name, '--redirect-uri', redirectUris[0] ?? '', '--redirect-uri', redirectUris[1] ?? '');
+    expect(h.createSignInClient).toHaveBeenCalledExactlyOnceWith({ name: client.name, redirectUris });
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('created sign-in client External application (client-1)\nsecret (shown once): new-client-test-secret');
+  });
+  it('rotates a sign-in client secret only with an expected integer version', async () => {
+    const client = { id: 'client-1', credentialVersion: 2 };
+    h.rotateSignInClientSecret.mockReset().mockResolvedValue(ok({ client, secret: 'replacement-test-secret' }));
+    await run('sign-in-clients', 'rotate-secret', client.id, '--if-version', '1', '--json');
+    expect(h.rotateSignInClientSecret).toHaveBeenCalledExactlyOnceWith({ id: client.id, expectedCredentialVersion: 1 });
+    expect(soleJson()).toEqual({ ok: true, data: { client, secret: 'replacement-test-secret' } });
+  });
+  it('refuses an invalid version before rotating a sign-in client secret', async () => {
+    h.rotateSignInClientSecret.mockReset();
+    await run('sign-in-clients', 'rotate-secret', 'client-1', '--if-version', '1.5', '--json');
+    expect(h.rotateSignInClientSecret).not.toHaveBeenCalled();
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
+  it('lists sign-in clients with a bounded page request and prints the next cursor', async () => {
+    h.listSignInClients.mockReset().mockResolvedValue(ok({ clients: [], nextCursor: 'cursor-1' }));
+    await run('sign-in-clients', 'list', '--limit', '20', '--cursor', 'cursor-0');
+    expect(h.listSignInClients).toHaveBeenCalledExactlyOnceWith({ limit: 20, cursor: 'cursor-0' });
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('no sign-in clients\nnext cursor: cursor-1');
+  });
+  it('disables a sign-in client by ID and prints only its confirmation', async () => {
+    h.disableSignInClient.mockReset().mockResolvedValue(ok({ client: { id: 'client-1', state: 'retired' } }));
+    await run('sign-in-clients', 'disable', 'client-1');
+    expect(h.disableSignInClient).toHaveBeenCalledExactlyOnceWith({ id: 'client-1' });
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('disabled sign-in client client-1');
+  });
+});
+
 describe('activity report CLI parsing', () => {
   const range = ['--from', '1998-08-01T00:00:00Z', '--to', '1998-09-01T00:00:00Z'];
   afterEach(() => vi.unstubAllEnvs());
@@ -1683,14 +1734,23 @@ describe('activity report CLI parsing', () => {
     h.purgeShopManagementKeys.mockReset();
     await run('--json', 'api-key', 'shop-management', 'purge');
     expect(h.purgeShopManagementKeys).not.toHaveBeenCalled();
-    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Purging shop management keys requires --yes' } });
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Purging shop management keys and application keys requires --yes' } });
     expect(process.exitCode).toBe(2);
   });
-  it('purges the shop management keys with --yes and reports the count', async () => {
+  it('passes application key list paging options and prints the continuation', async () => {
+    h.listApplicationKeys.mockReset().mockResolvedValue(ok({ apiKeys: [], nextCursor: 'nextPage' }));
+    await run('api-key', 'application', 'list', '--limit', '2', '--cursor', 'previousPage');
+    expect(h.listApplicationKeys).toHaveBeenCalledExactlyOnceWith(undefined, { limit: 2, cursor: 'previousPage' });
+    expect(logSpy).toHaveBeenCalledWith('no application keys\nnext: --cursor nextPage');
+  });
+
+  it('purges the shop management keys and application keys with --yes and reports the count', async () => {
     h.purgeShopManagementKeys.mockReset().mockResolvedValue(ok({ purged: 3 }));
     await run('--json', 'api-key', 'shop-management', 'purge', '--yes');
     expect(h.purgeShopManagementKeys).toHaveBeenCalledOnce();
     expect(soleJson()).toEqual({ ok: true, data: { purged: 3 } });
+    await run('api-key', 'shop-management', 'purge', '--yes');
+    expect(logSpy).toHaveBeenCalledWith('purged 3 shop management keys and application keys');
   });
   it('lists the shop management key history for one key with paging options', async () => {
     const event = {

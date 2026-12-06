@@ -115,6 +115,7 @@ import type {
   DomainDnsRecord,
   TenantSecret,
   TenantSecretKey,
+  ShippingRate,
   TenantSettings,
   TermsConsent,
   AutomationIdempotencyKey,
@@ -156,9 +157,13 @@ import type {
   InvoicePosition,
   ImpersonationSession,
   TenantAuditEventInput,
+  ApplicationKey,
+  ApplicationKeyPageQuery,
   ShopManagementKey,
   ShopManagementKeyEvent,
   ShopManagementKeyEventPage,
+  SignInClientPage,
+  SignInClientPublic,
   ChangeProposal,
   ChangeProposalCap,
   ChangeProposalCountCap,
@@ -1121,6 +1126,83 @@ export interface ShopManagementKeyRepository {
     event: (apiKeyId: string) => ShopManagementKeyEvent,
     withdrawal: ChangeProposalWithdrawal,
   ): Promise<number>;
+}
+
+export type SignInClientWriteRefusal =
+  | 'host_unavailable'
+  | 'workspace_unavailable'
+  | 'client_not_found'
+  | 'credential_version_changed'
+  | 'client_retired';
+
+export interface SignInClientMutation {
+  at: string;
+  eventId: string;
+}
+
+interface SignInClientSecretState {
+  secretHash: string;
+  secretExpiresAt: string;
+}
+
+export interface NewSignInClient extends SignInClientMutation, SignInClientSecretState {
+  id: string;
+  name: string;
+  redirectHost: string;
+  redirectUris: string[];
+}
+
+export interface SignInClientRepository {
+  create(tenantId: string, input: NewSignInClient): Promise<Result<SignInClientPublic, SignInClientWriteRefusal>>;
+  findById(tenantId: string, id: string): Promise<SignInClientPublic | null>;
+  list(tenantId: string, query: { cursor?: string; limit: number }): Promise<SignInClientPage>;
+  rotate(tenantId: string, id: string, input: SignInClientMutation & SignInClientSecretState & {
+    expectedCredentialVersion: number;
+  }): Promise<Result<SignInClientPublic, SignInClientWriteRefusal>>;
+  disable(tenantId: string, id: string, input: SignInClientMutation): Promise<Result<SignInClientPublic, SignInClientWriteRefusal>>;
+}
+
+export interface SignInClientCrypto {
+  generateId(): string;
+  generateSecret(): string;
+  hash(secret: string): string;
+}
+
+export interface ApplicationKeyRepository {
+  listByTenant(tenantId: string, query: ApplicationKeyPageQuery): Promise<ApplicationKey[]>;
+  create(tenantId: string, key: ApplicationKey, event: ShopManagementKeyEvent): Promise<void>;
+  findByHash(tenantId: string, keyHash: string): Promise<ApplicationKey | null>;
+  revoke(tenantId: string, id: string, revokedAt: string, event: ShopManagementKeyEvent): Promise<ApplicationKey | null>;
+}
+
+export interface EntitlementSubjectReads {
+  findAccountByEmail(email: string): Promise<{ userId: string; emailVerified: boolean } | null>;
+  findAccountById(userId: string): Promise<{ userId: string; emailVerified: boolean } | null>;
+  findMemberByUser(tenantId: string, userId: string): Promise<Member | null>;
+  findMemberById(tenantId: string, memberId: string): Promise<Member | null>;
+  hasSignedIn(tenantId: string, memberId: string, userId: string): Promise<boolean>;
+  listActiveGrants(tenantId: string, memberId: string, now: string): Promise<ProductGrant[]>;
+  listSubscriptions(tenantId: string, memberId: string): Promise<MemberSubscription[]>;
+}
+
+export interface EntitlementSubjectReader {
+  readInSnapshot<T>(read: (reader: EntitlementSubjectReads) => Promise<T>): Promise<T>;
+}
+
+export interface ApplicationKeyRateLimitRepository {
+  claim(tenantId: string, input: {
+    apiKeyId: string;
+    period: 'minute' | 'day';
+    windowStartedAt: string;
+    limit: number;
+    weight: number;
+  }): Promise<boolean>;
+  release(tenantId: string, input: {
+    apiKeyId: string;
+    period: 'minute' | 'day';
+    windowStartedAt: string;
+    weight: number;
+  }): Promise<void>;
 }
 
 export interface ShopManagementKeyRateLimitRepository {
@@ -2123,6 +2205,7 @@ export interface PaymentRefundRepository {
     tenantId: string,
     providerObjectIds: Record<string, string>,
     mode?: StripeMode,
+    provider?: Order['provider'],
   ): Promise<Order | null>;
   findLatestSubscriptionOrder(tenantId: string, providerSubscriptionId: string, mode?: StripeMode): Promise<Order | null>;
   listAccessRetainingOrdersForMemberProduct(
@@ -2326,8 +2409,12 @@ export interface PlatformAuthSendLog {
   }): Promise<Result<void, AppError>>;
 }
 
+export interface EnrollmentEmailOutboxRepository extends EmailOutboxRepository {
+  hasPurchaseConfirmation(tenantId: string, input: { orderId: string; outboxId: string }): Promise<boolean>;
+}
+
 export interface EnrollmentTransactionPort {
-  run<T>(operation: (deps: { members: MemberRepository; grants: ProductGrantRepository; emailOutbox: EmailOutboxRepository }) => Promise<Result<T, AppError>>, tenantId?: string): Promise<Result<T, AppError>>;
+  run<T>(operation: (deps: { members: MemberRepository; grants: ProductGrantRepository; emailOutbox: EnrollmentEmailOutboxRepository }) => Promise<Result<T, AppError>>, tenantId?: string): Promise<Result<T, AppError>>;
 }
 
 export interface CheckoutConsentJob {
@@ -2526,6 +2613,8 @@ export interface OnboardingStateRepository {
 /** @public */
 export type TenantLookup = { tenantId: string } | { tenantSlug: string };
 
+export type TenantSettingsPatch = Partial<Omit<TenantSettings, 'shippingRates'>> & { shippingRates?: ShippingRate[] };
+
 export interface TenantRepository {
   findById(tenantId: string): Promise<Tenant | null>;
   findBySlug(slug: string): Promise<Tenant | null>;
@@ -2534,7 +2623,7 @@ export interface TenantRepository {
   /** `change` sees the row-locked settings and returns only the fields to write, so a concurrent write is never overwritten with stale values. */
   changeSettings(
     tenantId: string,
-    change: (current: TenantSettings) => Promise<Result<Partial<TenantSettings>, AppError>>,
+    change: (current: TenantSettings) => Promise<Result<TenantSettingsPatch, AppError>>,
   ): Promise<Result<TenantSettings, AppError> | null>;
   createTenantWithOwnerGrant(
     input: {

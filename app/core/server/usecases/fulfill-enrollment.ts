@@ -21,6 +21,7 @@ import {
 
 import type {
   DevMagicLinkReader,
+  EnrollmentEmailOutboxRepository,
   EnrollmentTransactionPort,
   ProductGrantRepository,
   ProductRepository,
@@ -105,7 +106,7 @@ const purchaseProductTypes = (lines: readonly OrderLine[]) => {
   return productTypes.length === 0 ? {} : { productTypes };
 };
 
-export const queueEnrollmentWelcome = async (
+const queueEnrollmentMessage = async (
   tenant: Pick<Tenant, 'id' | 'name' | 'slug'>,
   member: Member,
   product: Product,
@@ -113,6 +114,7 @@ export const queueEnrollmentWelcome = async (
   outbox: EmailOutboxRepository,
   deps: FulfillEnrollmentDeps,
   order?: Order,
+  outboxId?: string,
 ) => {
   const tenantBaseUrl = `${await resolveTenantOrigin(tenant, deps)}/`;
   const settings = await deps.tenants.findSettings(tenant.id);
@@ -139,7 +141,7 @@ export const queueEnrollmentWelcome = async (
   });
   const queued = await outbox.enqueue({
     owner: { memberId: member.id, contactId: null },
-    id: deps.ids.nextId(),
+    id: outboxId ?? deps.ids.nextId(),
     tenantId: tenant.id,
     to: member.email,
     payload: {
@@ -168,4 +170,29 @@ export const queueEnrollmentWelcome = async (
     now: deps.clock.nowIso(),
   });
   return queued;
+};
+
+export const queueEnrollmentWelcome = (
+  tenant: Pick<Tenant, 'id' | 'name' | 'slug'>,
+  member: Member,
+  product: Product,
+  language: string | null,
+  outbox: EmailOutboxRepository,
+  deps: FulfillEnrollmentDeps,
+  order?: Order,
+) => queueEnrollmentMessage(tenant, member, product, language, outbox, deps, order);
+
+export const queueCheckoutConfirmation = async (
+  tenant: Pick<Tenant, 'id' | 'name' | 'slug'>,
+  member: Member,
+  product: Product,
+  language: string | null,
+  outbox: EnrollmentEmailOutboxRepository,
+  deps: FulfillEnrollmentDeps,
+  order: Order,
+): Promise<Result<boolean, AppError>> => {
+  const outboxId = `checkout-confirmation:${tenant.id}:${order.id}`;
+  if (await outbox.hasPurchaseConfirmation(tenant.id, { orderId: order.id, outboxId })) return ok(false);
+  const queued = await queueEnrollmentMessage(tenant, member, product, language, outbox, deps, order, outboxId);
+  return queued.ok ? ok(true) : queued;
 };

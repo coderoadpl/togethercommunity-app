@@ -2,9 +2,10 @@ import { and, eq, inArray, isNotNull, isNull, lt, lte, notInArray, or, sql } fro
 
 import { scrubErasedEmailEvent } from '#core/domain/email-event-erasure.js';
 import { appError, emailEventSchema, err, emailOutboxPayloadSchema, internal, isTransactionalSuppressionReason, ok, REDACTED_AUTH_EMAIL_KINDS, renderEmailOutboxPayload, type AppError, type Result } from '#core/domain/index.js';
-import type { EmailOutboxItem, EmailOutboxRepository, EnrollmentTransactionPort, PlatformAuthSendLog, PlatformTransactionalPool } from '#core/server/index.js';
+import type { EmailOutboxItem, EnrollmentEmailOutboxRepository, EnrollmentTransactionPort, PlatformAuthSendLog, PlatformTransactionalPool } from '#core/server/index.js';
 import { safeErrorMessage, serializeErrorChain } from '#core/server/log-safety.js';
 
+import { buyerOrderReference } from './buyer-order-reference.js';
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { CANCELLED_OUTBOX_ATTEMPTS, cancelErasedOwnerOutboxSends, redactedOutboxPayload } from './email-send-erasure.js';
@@ -153,7 +154,15 @@ export const createPlatformAuthSendLog = (db: Db): PlatformAuthSendLog => ({
 export const createEmailOutboxRepository = (
   db: Db,
   attemptsCap = 5,
-): EmailOutboxRepository => ({
+): EnrollmentEmailOutboxRepository => ({
+  hasPurchaseConfirmation: async (tenantId, { orderId, outboxId }) => {
+    const [existing] = await db.select({ id: emailOutbox.id }).from(emailOutbox).where(and(
+      eq(emailOutbox.tenantId, tenantId),
+      eq(emailOutbox.kind, 'welcome-sign-in'),
+      or(eq(emailOutbox.id, outboxId), eq(buyerOrderReference(emailOutbox.payload), orderId)),
+    )).limit(1);
+    return existing !== undefined;
+  },
   enqueue: async (input) => {
     try {
       const payload = emailOutboxPayloadSchema.parse(input.payload);

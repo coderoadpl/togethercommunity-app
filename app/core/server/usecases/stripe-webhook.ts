@@ -61,7 +61,7 @@ import { serializeErrorChain } from '../log-safety.js';
 import { recordFulfilledCheckoutConsents, type FulfilledCheckoutConsentDeps } from './fulfilled-checkout-consents.js';
 import { resolveTenantOrigin } from '../tenant-url.js';
 import { ensureMember } from './ensure-member.js';
-import { fulfillEnrollment, queueEnrollmentWelcome, type FulfillEnrollmentDeps } from './fulfill-enrollment.js';
+import { fulfillEnrollment, queueCheckoutConfirmation, type FulfillEnrollmentDeps } from './fulfill-enrollment.js';
 import { tenantStaffRecipients } from './tenant-staff-recipients.js';
 import { validateCouponForCheckout } from './coupon-checkout.js';
 import { commitCheckoutStock } from './stock.js';
@@ -697,9 +697,8 @@ const applyCheckoutCompleted = async (
   }
   const product = await deps.products.findById(tenant.id, metadata.productId);
   if (event.mode === 'test') deps.logger.warn(`[stripe-test] fulfilled tenant=${tenant.id} checkout=${event.objectId}; member email suppressed`);
-  const paidOrder =
-    completedTestOrder ?? discounted?.order ??
-    (await appendOrder(
+  if (completedTestOrder === null && discounted === null) {
+    await appendOrder(
       tenant.id,
       {
         mode: event.mode ?? 'live',
@@ -735,7 +734,12 @@ const applyCheckoutCompleted = async (
         ...fulfilment,
       },
       deps,
-    ));
+    );
+  }
+  const paidOrder = completedTestOrder ?? await deps.paymentRefunds.findOrderByProviderObjectIds(
+    tenant.id, { checkoutSession: event.objectId }, 'live', provider,
+  );
+  if (paidOrder === null) return err(internal('Paid checkout order is missing'));
   if (couponOverRedeemed !== null) {
     deps.logger.warn(`[stripe-webhook] recorded tenant=${tenant.id} event=${event.id} session=${event.objectId} order=${paidOrder.id} coupon=${couponOverRedeemed.id} reason=coupon_over_redeemed`);
   }
@@ -743,8 +747,7 @@ const applyCheckoutCompleted = async (
     if (snapshot !== null && deps.stock !== undefined) {
       await deps.stock.release(tenant.id, { checkoutSnapshotId: snapshot.id, reason: 'out_of_stock', now: deps.clock.nowIso() });
     }
-    const persistedOrder = await deps.paymentRefunds.findOrderByProviderObjectIds(tenant.id, { checkoutSession: event.objectId });
-    const cancelled = await recordOutOfStockCancellation(tenant, persistedOrder ?? paidOrder, { buyerEmail: normalizeEmail(email), buyerLanguage: metadata.language ?? null, shortProductIds }, deps);
+    const cancelled = await recordOutOfStockCancellation(tenant, paidOrder, { buyerEmail: normalizeEmail(email), buyerLanguage: metadata.language ?? null, shortProductIds }, deps);
     if (!cancelled.ok) return cancelled;
     return ok({ processed: true, paidOrder, emailsQueued: cancelled.value.emailsQueued, refundQueued: cancelled.value.refundQueued });
   }
@@ -760,10 +763,12 @@ const applyCheckoutCompleted = async (
   if (event.mode !== 'test' && product !== null) {
     const member = await deps.members.findById(tenant.id, memberId);
     if (member === null) return err(internal('Purchased order member is missing'));
-    const persistedOrder = await deps.paymentRefunds.findOrderByProviderObjectIds(tenant.id, { checkoutSession: event.objectId });
-    const queued = await deps.enrollmentTransaction.run((transaction) => queueEnrollmentWelcome(tenant, member, product, metadata.language ?? null, transaction.emailOutbox, deps, persistedOrder ?? paidOrder), tenant.id);
+    const queued = await deps.enrollmentTransaction.run(
+      (transaction) => queueCheckoutConfirmation(tenant, member, product, metadata.language ?? null, transaction.emailOutbox, deps, paidOrder),
+      tenant.id,
+    );
     if (!queued.ok) return queued;
-    emailsQueued = true;
+    emailsQueued ||= queued.value;
   }
 
   if (price?.kind === 'recurring') {

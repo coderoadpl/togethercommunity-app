@@ -522,6 +522,7 @@ import { shopProposalRoutes } from './shop-proposal-routes.js';
 import { shopCouponRoutes } from './shop-coupon-routes.js';
 import { shopCourseRoutes } from './shop-course-routes.js';
 import { registerChangeProposalRoutes } from './change-proposal-routes.js';
+import { registerSignInClientRoutes } from './sign-in-client-routes.js';
 import { registerEntitlementCheckRoute, registerApplicationKeyRoutes } from './entitlement-routes.js';
 import { purchaseSmokeRoutes } from './purchase-smoke-routes.js';
 import { registerShopMachineRoutes } from './shop-machine-auth.js';
@@ -1472,6 +1473,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerOrderFulfilmentRoutes(app, deps);
   registerStaffRefundRoutes(app, deps);
   registerChangeProposalRoutes(app, deps);
+  registerSignInClientRoutes(app, deps);
   registerOrderChangeRoutes(app, deps);
   registerBuyerTimelineRoutes(app, deps);
   registerShipxRoutes(app, deps);

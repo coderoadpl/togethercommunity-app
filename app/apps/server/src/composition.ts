@@ -250,6 +250,8 @@ import {
   createUserDisplayReader,
 } from '#adapters/db/repositories.js';
 import { createAuth, createAuthPort, type Auth } from '#adapters/auth/create-auth.js';
+import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
+import { createSignInClientRepository } from '#adapters/db/sign-in-clients.js';
 import { createApiKeyCrypto } from '#adapters/auth/api-key-crypto.js';
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
 import { databaseHostFingerprint, databaseIdentityFingerprint } from '#adapters/crypto/database-fingerprint.js';
@@ -357,6 +359,7 @@ import type {
   ApplicationKeyRepository,
   EntitlementSubjectReader,
   ShopManagementKeyRepository,
+  SignInClientDeps,
   ImportRedirectRepository,
   ImportContentRepository,
   ImportUsersReader,
@@ -542,7 +545,7 @@ interface SweepTick {
   deadlineAt?: number;
 }
 
-export interface AppDeps {
+export interface AppDeps extends SignInClientDeps {
   purchaseSmoke: PurchaseSmokeRepository;
   purchaseSmokeTransaction: PurchaseSmokeTransaction;
   metaCapi?: MetaCapiDispatchDeps;
@@ -1864,6 +1867,11 @@ export const createDeps = (
     importAuditEvents: createImportAuditEventRepository(db),
     shopManagementKeyEvents: createShopManagementKeyEventRepository(db),
     shopManagementKeys: createShopManagementKeyRepository(db),
+    signInClients: createSignInClientRepository(db, baseDomain, [
+      new URL(env.APP_BASE_URL).hostname, env.APP_CUSTOM_DOMAIN_TARGET,
+    ]),
+    signInClientHosts: env.SIGN_IN_CLIENT_HOSTS,
+    signInClientCrypto: createSignInClientCrypto(),
     purchaseSmoke: createPurchaseSmokeRepository(db),
     purchaseSmokeTransaction: createPurchaseSmokeTransaction(db, { payment, secretCrypto, ids, clock }),
     shopManagementKeyRateLimits: createShopManagementKeyRateLimitRepository(db),

@@ -28,6 +28,7 @@ export * from './usecases/shop-management-keys.js';
 export * from './usecases/application-key-auth.js';
 export * from './usecases/application-keys.js';
 export * from './usecases/entitlement-check.js';
+export * from './usecases/sign-in-clients.js';
 export * from './usecases/shop-settings.js';
 export * from './usecases/shop-integrations.js';
 export * from './usecases/m2m-transactional-email.js';

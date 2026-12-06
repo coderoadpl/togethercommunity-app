@@ -256,6 +256,13 @@ access, including lapsed subscription information when present. This decision
 covers entitlement reads only. It does not authorize checkout, access to
 payment or order records, or deployment.
 
+Sign-in client registry ([owner decision of 2026-12-06 for PR #508](https://github.com/coderoadpl/togethercommunity-app/pull/508#issuecomment-7464804075)):
+the approved scope is the dormant registry and its four verified, direct-owner
+session operations, as described in [Sign-in clients](docs/sign-in-clients.md).
+This scope decision is not approval of any commit, merge, or deployment. It does
+not authorize live credential issuance, host-control claims, activation, or use
+of the client credential for authentication.
+
 Staging purchase run (proposed): only the repository owner's personal approving
 review on PR #548 for the exact proposed head commit can approve this decision.
 That same head must pass the applicable repository merge gates. The review date

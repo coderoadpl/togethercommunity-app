@@ -1,6 +1,8 @@
 import { context, trace } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
+import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
+import { createInMemorySignInClientRepository } from '#core/server/testing/sign-in-client-fakes.js';
 import { createAvatarImageProcessor } from '#adapters/storage/avatar-images.js';
 import type { EntityVersionRecord, SurveyRepository } from '#core/server/index.js';
 import { createPersonalisationSlots } from '#adapters/personalisation/slots.js';
@@ -411,6 +413,9 @@ const deps = (input: {
       record: async () => undefined,
       list: async () => ({ events: [], nextCursor: null }),
     },
+    signInClients: createInMemorySignInClientRepository().repo,
+    signInClientHosts: new Map(),
+    signInClientCrypto: createSignInClientCrypto(),
     shopManagementKeys: {
       listByTenant: async () => [],
       create: async () => undefined,

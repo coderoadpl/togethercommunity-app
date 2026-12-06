@@ -30,6 +30,10 @@ import { createNotificationRepository, createTenantSecretRepository } from './re
 import {
   changeProposalEvents,
   changeProposals,
+  couponEvents,
+  coupons,
+  courseLessons,
+  courseModules,
   courses,
   emailOutbox,
   entityVersions,
@@ -65,7 +69,10 @@ const owner: Identity = {
 
 const key: ShopManagementKey = {
   id: 'key-propose', tenantId: TENANT, name: 'Catalogue agent', keyHash: 'hash-propose',
-  scopes: ['shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write'],
+  scopes: [
+    'shop:catalog:read', 'shop:catalog:write', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:write', 'shop:courses:read', 'shop:courses:write',
+    'shop:coupons:read', 'shop:coupons:write',
+  ],
   mode: 'propose', issuedByUserId: OWNER, createdAt: '2026-02-25T00:00:00.000Z', expiresAt: '2026-03-20T00:00:00.000Z', revokedAt: null,
 };
 
@@ -119,6 +126,11 @@ const liveTables = async () => ({
   tenant: await database.db.select().from(tenants).where(eq(tenants.id, TENANT)),
   salesLinks: await database.db.select().from(salesLinks).where(eq(salesLinks.tenantId, TENANT)).orderBy(asc(salesLinks.id)),
   salesLinkEvents: await database.db.select().from(salesLinkEvents).where(eq(salesLinkEvents.tenantId, TENANT)),
+  courses: await database.db.select().from(courses).where(eq(courses.tenantId, TENANT)).orderBy(asc(courses.id)),
+  lessons: await database.db.select().from(courseLessons).where(eq(courseLessons.tenantId, TENANT)).orderBy(asc(courseLessons.id)),
+  modules: await database.db.select().from(courseModules).where(eq(courseModules.tenantId, TENANT)).orderBy(asc(courseModules.id)),
+  coupons: await database.db.select().from(coupons).where(eq(coupons.tenantId, TENANT)),
+  couponEvents: await database.db.select().from(couponEvents).where(eq(couponEvents.tenantId, TENANT)),
 });
 
 const insertProduct = async (id: string, values: { type: 'physical' | 'digital_download'; published?: boolean }) => {
@@ -143,7 +155,16 @@ beforeAll(async () => {
   await insertProduct('mug', { type: 'physical' });
   await insertProduct('live', { type: 'physical', published: true });
   await insertProduct('draft', { type: 'digital_download' });
-  await database.db.insert(courses).values({ id: 'course-intro', tenantId: TENANT, name: 'Intro course', description: '', createdAt: NOW });
+  await database.db.insert(courses).values([
+    { id: 'course-intro', tenantId: TENANT, name: 'Intro course', description: '', createdAt: NOW },
+    { id: 'course-public', tenantId: TENANT, name: 'Public course', description: '', publiclyVisible: true, createdAt: NOW },
+    { id: 'course-old', tenantId: TENANT, name: 'Old course', description: '', archivedAt: NOW, createdAt: NOW },
+  ]);
+  await database.db.insert(courseLessons).values({ id: 'lesson-tea', tenantId: TENANT, name: 'Tea', isPreview: true, createdAt: NOW });
+  await database.db.insert(courseModules).values({ id: 'module-tea', tenantId: TENANT, courseIds: ['course-public'], title: 'Tea', createdAt: NOW });
+  await database.db.insert(coupons).values({
+    id: 'coupon-live', tenantId: TENANT, code: 'LIVE5', kind: 'percent', value: 5, currency: null, scope: { kind: 'all' }, appliesTo: 'one_time', recurringDuration: 'first_invoice', createdAt: NOW,
+  });
   await database.db.insert(productPrices).values([
     { id: 'price-mug', tenantId: TENANT, productId: 'mug', kind: 'one_time', amountCents: 900, currency: 'EUR', active: true, createdAt: NOW },
     { id: 'price-live', tenantId: TENANT, productId: 'live', kind: 'one_time', amountCents: 1500, currency: 'EUR', active: true, createdAt: NOW },
@@ -155,7 +176,7 @@ beforeAll(async () => {
   });
   const saved = await createSalesLinkRepository(database.db).save(TENANT, {
     id: 'link-spring', tenantId: TENANT, slug: 'spring', title: 'Spring', heading: 'Spring sale', description: '', productIds: ['live'],
-    active: false, listed: false, validFrom: null, validTo: null, cancelReturnUrl: null, revision: 1, createdAt: NOW, updatedAt: NOW,
+    active: false, listed: false, validFrom: null, validTo: null, variantGroup: null, variantLabel: null, coverUrl: null, cancelReturnUrl: null, revision: 1, createdAt: NOW, updatedAt: NOW,
   }, null);
   if (!saved.ok) throw new Error(saved.error.message);
 });
@@ -178,6 +199,21 @@ const INPUTS: Record<ChangeProposalOperation, unknown> = {
   'sales-link.delete': { id: 'link-spring' },
   'settings.update': { name: 'Acme shop', invoiceVatMode: 'rate', invoiceVatRatePercent: 8 },
   'product.set-access': { id: 'draft', accessItems: [{ level: 'course', courseId: 'course-intro' }] },
+  'shipx.set-sender': {
+    sender: { name: 'Acme Studio', email: 'parcels@acme.example.test', phone: '600000000', street: 'Main', buildingNumber: '1', city: 'Warsaw', postCode: '00-001' },
+  },
+  'course.create': { name: 'Field course' },
+  'course.update': { id: 'course-public', name: 'Public tea course' },
+  'course.archive': { courseId: 'course-intro' },
+  'course.restore': { courseId: 'course-old' },
+  'lesson.create': { name: 'Tea basics' },
+  'lesson.update': { id: 'lesson-tea', name: 'Green tea' },
+  'lesson.update-content': { id: 'lesson-tea', contents: [{ type: 'html', html: '<p>Green tea</p>' }] },
+  'lesson.set-duration': { id: 'lesson-tea', durationMinutes: 45 },
+  'lesson.set-preview': { id: 'lesson-tea', isPreview: false },
+  'module.update': { id: 'module-tea', prefix: 'Part 1' },
+  'coupon.create': { code: 'spring10', kind: 'amount', value: 500, currency: 'PLN', scope: { kind: 'products', productIds: ['mug', 'live'] }, appliesTo: 'one_time' },
+  'coupon.archive': { couponId: 'coupon-live' },
 };
 
 describe('submitChangeProposal over the database', () => {

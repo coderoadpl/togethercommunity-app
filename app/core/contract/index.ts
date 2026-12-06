@@ -21,14 +21,18 @@ export { activitySummaryQuerySchema, memberActivityQuerySchema, activitySummaryS
 export * from './marketing-signup-forms.js';
 
 export * from './operator-tenant.js';
+export * from './secret-fingerprints.js';
+export * from './erasure-backfill.js';
 export * from './organizations.js';
 export * from './sign-in-clients.js';
 export * from './surveys.js';
+export * from './list-layouts.js';
 export * from './sales-links.js';
 export * from './order-verification.js';
 export * from './order-fulfilment.js';
 export * from './staff-refunds.js';
 export * from './order-changes.js';
+export * from './entitlements.js';
 export * from './shipx.js';
 
 export * from './consumer-sales.js';
@@ -40,5 +44,11 @@ export * from './shop-settings.js';
 export * from './shop-integrations.js';
 export * from './shop-assets.js';
 export * from './shop-downloads.js';
+export * from './shop-courses.js';
+export * from './shop-coupons.js';
 export * from './change-proposals.js';
 export * from './member-download-navigation.js';
+
+export * from './purchase-smoke.js';
+
+export * from './buyer-timeline.js';

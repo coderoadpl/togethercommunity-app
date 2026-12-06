@@ -10,10 +10,14 @@ import {
   changeProposalSchema,
   changeProposalTargetPriceSchema,
   computeCourseModuleName,
+  isCouponProposalOperation,
+  knownChangeProposalTargetKind,
+  storedChangeProposalSchema,
   type ChangeProposal,
   type ChangeProposalCountCap,
   type ChangeProposalEvent,
   type ChangeProposalEventKind,
+  type NewChangeProposal,
 } from '#core/domain/index.js';
 import type {
   ChangeProposalCreation,
@@ -41,11 +45,12 @@ import {
 } from './change-proposal-bounds.js';
 import { quarantinedImagesPresent } from './change-proposal-images.js';
 import type { Db } from './client.js';
-import { lockActiveCourses } from './course-reference-lock.js';
+import { lockCourseRows } from './course-reference-lock.js';
 import { holdProposedFiles, linkProposedFiles, lockProductFiles } from './key-download-files.js';
 import {
   changeProposalEvents,
   changeProposals,
+  coupons,
   courseLessons,
   courseModules,
   courses,
@@ -60,7 +65,7 @@ import {
 
 type ChangeProposalRow = typeof changeProposals.$inferSelect;
 
-export const parseProposal = (row: ChangeProposalRow): ChangeProposal => changeProposalSchema.parse({
+export const parseProposal = (row: ChangeProposalRow): ChangeProposal => storedChangeProposalSchema.parse({
   id: row.id,
   tenantId: row.tenantId,
   groupId: row.groupId,
@@ -181,10 +186,22 @@ export const keyAcceptsProposals = async (executor: Db, tenantId: string, keyId:
 const creationWindowStart = (now: string): string =>
   new Date(Date.parse(now) - CHANGE_PROPOSAL_LIMITS.creationWindowMs).toISOString();
 
-export const countCapReached = async (executor: Db, tenantId: string, keyId: string, now: string): Promise<ChangeProposalCountCap | null> => {
+const COUPON_OPERATIONS = sql`${changeProposals.operation} like 'coupon.%'`;
+
+export const countCapReached = async (
+  executor: Db,
+  tenantId: string,
+  keyId: string,
+  now: string,
+  operation: string,
+): Promise<ChangeProposalCountCap | null> => {
   const workspace = eq(changeProposals.tenantId, tenantId);
   const byKey = and(workspace, eq(changeProposals.proposedByKeyId, keyId));
   if (await countProposals(executor, and(byKey, pendingAt(now))) >= CHANGE_PROPOSAL_LIMITS.pendingPerKey) return 'key_pending';
+  if (isCouponProposalOperation(operation)
+    && await countProposals(executor, and(byKey, pendingAt(now), COUPON_OPERATIONS)) >= CHANGE_PROPOSAL_LIMITS.pendingCouponsPerKey) {
+    return 'key_coupons';
+  }
   if (await countProposals(executor, and(workspace, pendingAt(now))) >= CHANGE_PROPOSAL_LIMITS.pendingPerWorkspace) return 'workspace_pending';
   if (await countProposals(executor, and(byKey, gt(changeProposals.createdAt, creationWindowStart(now)))) >= CHANGE_PROPOSAL_LIMITS.createdPerKeyPerWindow) {
     return 'key_daily';
@@ -214,7 +231,7 @@ const lockPendingRow = async (
 export const insertProposal = async (
   executor: Db,
   tenantId: string,
-  parsed: ChangeProposal,
+  parsed: NewChangeProposal,
   event: ChangeProposalEventDraft,
 ): Promise<ChangeProposal> => {
   const [row] = await executor.insert(changeProposals).values({
@@ -335,6 +352,7 @@ export const withdrawPendingChangeProposalsOfKey = async (
 
 const changeProposalRepositoryOver = (db: Db, bounds: ChangeProposalBounds): ChangeProposalRepository => ({
   create: async (tenantId, proposal, event, now, images = [], files = []) => {
+    if (isCouponProposalOperation(proposal.operation) && (proposal.groupId !== null || proposal.groupPosition !== null)) return { kind: 'coupon_in_group' };
     const parsed = changeProposalSchema.parse(proposal);
     if (parsed.tenantId !== tenantId) throw new Error('Change proposal belongs to another tenant');
     if (parsed.status !== 'pending') throw new Error('A new change proposal must be pending');
@@ -344,14 +362,14 @@ const changeProposalRepositoryOver = (db: Db, bounds: ChangeProposalBounds): Cha
       if (!await keyAcceptsProposals(tx, tenantId, parsed.proposedByKeyId, now)) return { kind: 'key_inactive' };
       if (!await quarantinedImagesPresent(tx, tenantId, parsed.proposedByKeyId, images)) return { kind: 'image_missing' };
       if (!await holdProposedFiles(tx, tenantId, parsed.proposedByKeyId, files)) return { kind: 'file_unavailable' };
-      const cap = await countCapReached(tx, tenantId, parsed.proposedByKeyId, now);
+      const cap = await countCapReached(tx, tenantId, parsed.proposedByKeyId, now, parsed.operation);
       if (cap !== null) return { kind: 'cap_exceeded', cap };
       const created = await insertProposal(tx, tenantId, parsed, event);
       await linkProposedFiles(tx, tenantId, parsed.proposedByKeyId, files, created.id);
       return { kind: 'created', proposal: created };
     }), { kind: 'busy' } as const);
   },
-  countCapReached: (tenantId, keyId, now) => countCapReached(db, tenantId, keyId, now),
+  countCapReached: (tenantId, keyId, now, operation) => countCapReached(db, tenantId, keyId, now, operation),
   findById: async (tenantId, id) => {
     const [row] = await db
       .select()
@@ -454,6 +472,9 @@ export const createChangeProposalTargetLabelReader = (db: Db): ChangeProposalTar
     const productIds = idsOfKind(targets, 'product');
     const priceIds = idsOfKind(targets, 'price');
     const salesLinkIds = idsOfKind(targets, 'sales-link');
+    const courseIds = idsOfKind(targets, 'course');
+    const lessonIds = idsOfKind(targets, 'lesson');
+    const moduleIds = idsOfKind(targets, 'module');
     const productRows = productIds.length === 0 ? [] : await db
       .select({ id: products.id, label: products.title })
       .from(products)
@@ -475,10 +496,31 @@ export const createChangeProposalTargetLabelReader = (db: Db): ChangeProposalTar
       .select({ id: salesLinks.id, label: salesLinks.title })
       .from(salesLinks)
       .where(and(eq(salesLinks.tenantId, tenantId), inArray(salesLinks.id, salesLinkIds), isNull(salesLinks.deletedAt)));
+    const courseRows = courseIds.length === 0 ? [] : await db
+      .select({ id: courses.id, label: courses.name, publiclyVisible: courses.publiclyVisible, archivedAt: courses.archivedAt })
+      .from(courses)
+      .where(and(eq(courses.tenantId, tenantId), inArray(courses.id, courseIds)));
+    const lessonRows = lessonIds.length === 0 ? [] : await db
+      .select({ id: courseLessons.id, label: courseLessons.name })
+      .from(courseLessons)
+      .where(and(eq(courseLessons.tenantId, tenantId), inArray(courseLessons.id, lessonIds)));
+    const moduleRows = moduleIds.length === 0 ? [] : await db
+      .select({ id: courseModules.id, prefix: courseModules.prefix, title: courseModules.title })
+      .from(courseModules)
+      .where(and(eq(courseModules.tenantId, tenantId), inArray(courseModules.id, moduleIds)));
     return [
-      ...productRows.map((row) => ({ kind: 'product' as const, ...row, price: null })),
-      ...priceRows.map(({ id, label, ...price }) => ({ kind: 'price' as const, id, label, price: changeProposalTargetPriceSchema.parse(price) })),
-      ...salesLinkRows.map((row) => ({ kind: 'sales-link' as const, ...row, price: null })),
+      ...productRows.map((row) => ({ kind: 'product' as const, ...row, price: null, course: null })),
+      ...priceRows.map(({ id, label, ...price }) => ({ kind: 'price' as const, id, label, price: changeProposalTargetPriceSchema.parse(price), course: null })),
+      ...salesLinkRows.map((row) => ({ kind: 'sales-link' as const, ...row, price: null, course: null })),
+      ...courseRows.map((row) => ({
+        kind: 'course' as const,
+        id: row.id,
+        label: row.label,
+        price: null,
+        course: { publiclyVisible: row.publiclyVisible, archived: row.archivedAt !== null },
+      })),
+      ...lessonRows.map((row) => ({ kind: 'lesson' as const, ...row, price: null, course: null })),
+      ...moduleRows.map((row) => ({ kind: 'module' as const, id: row.id, label: computeCourseModuleName(row.prefix, row.title.trim()), price: null, course: null })),
     ];
   },
   accessTitles: async (tenantId, ids) => ({
@@ -488,7 +530,7 @@ export const createChangeProposalTargetLabelReader = (db: Db): ChangeProposalTar
     modules: (await inIdChunks(ids.moduleIds, (chunk) => db.select({ id: courseModules.id, prefix: courseModules.prefix, title: courseModules.title })
       .from(courseModules)
       .where(and(eq(courseModules.tenantId, tenantId), inArray(courseModules.id, chunk)))))
-      .map((row) => ({ id: row.id, title: computeCourseModuleName(row.prefix, row.title) })),
+      .map((row) => ({ id: row.id, title: computeCourseModuleName(row.prefix, row.title.trim()) })),
     lessons: await inIdChunks(ids.lessonIds, (chunk) => db.select({ id: courseLessons.id, title: courseLessons.name }).from(courseLessons)
       .where(and(eq(courseLessons.tenantId, tenantId), inArray(courseLessons.id, chunk)))),
   }),
@@ -513,9 +555,13 @@ const lockProductForDeletion = async (db: Db, tenantId: string, productId: strin
   return true;
 };
 
+const lockedIdsIn = async (rows: PromiseLike<ReadonlyArray<{ id: string }>>): Promise<string[]> => (await rows).map((row) => row.id);
+
 export const createChangeProposalTargetLocks = (db: Db): ChangeProposalTargetLocks => ({
   lock: async (tenantId, target, purpose = 'change') => {
-    switch (target.kind) {
+    const kind = knownChangeProposalTargetKind(target.kind);
+    if (kind === null) return false;
+    switch (kind) {
       case 'settings':
         return lockedRowExists(db.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update'));
       case 'product': {
@@ -534,6 +580,22 @@ export const createChangeProposalTargetLocks = (db: Db): ChangeProposalTargetLoc
         if (target.id === null) return false;
         return lockedRowExists(db.select({ id: productPrices.id }).from(productPrices)
           .where(and(eq(productPrices.tenantId, tenantId), eq(productPrices.id, target.id))).for('no key update'));
+      case 'course':
+        if (target.id === null) return true;
+        return lockedRowExists(db.select({ id: courses.id }).from(courses)
+          .where(and(eq(courses.tenantId, tenantId), eq(courses.id, target.id))).for('update'));
+      case 'lesson':
+        if (target.id === null) return true;
+        return lockedRowExists(db.select({ id: courseLessons.id }).from(courseLessons)
+          .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, target.id))).for('update'));
+      case 'module':
+        if (target.id === null) return true;
+        return lockedRowExists(db.select({ id: courseModules.id }).from(courseModules)
+          .where(and(eq(courseModules.tenantId, tenantId), eq(courseModules.id, target.id))).for('update'));
+      case 'coupon':
+        if (target.id === null) return true;
+        return lockedRowExists(db.select({ id: coupons.id }).from(coupons)
+          .where(and(eq(coupons.tenantId, tenantId), eq(coupons.id, target.id))).for('update'));
       case 'sales-link':
         // Sales-link writes take this workspace lock before their row lock; taking it first here keeps that order.
         await db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`sales-links:${tenantId}`}, 0))`);
@@ -542,7 +604,12 @@ export const createChangeProposalTargetLocks = (db: Db): ChangeProposalTargetLoc
           .where(and(eq(salesLinks.tenantId, tenantId), eq(salesLinks.id, target.id), isNull(salesLinks.deletedAt))).for('no key update'));
     }
   },
-  lockCourses: async (tenantId, courseIds) => {
-    await lockActiveCourses(db, tenantId, [...courseIds]);
+  lockCourses: async (tenantId, courseIds) => (await lockCourseRows(db, tenantId, courseIds)).map((row) => row.id),
+  lockLessonPlacement: async (tenantId, placement) => {
+    const courseIds = placement.courseIds.length === 0 ? [] : await lockedIdsIn(db.select({ id: courses.id }).from(courses)
+      .where(and(eq(courses.tenantId, tenantId), inArray(courses.id, [...placement.courseIds]))).orderBy(asc(courses.id)).for('share'));
+    const moduleIds = placement.moduleIds.length === 0 ? [] : await lockedIdsIn(db.select({ id: courseModules.id }).from(courseModules)
+      .where(and(eq(courseModules.tenantId, tenantId), inArray(courseModules.id, [...placement.moduleIds]))).orderBy(asc(courseModules.id)).for('share'));
+    return { courseIds, moduleIds };
   },
 });

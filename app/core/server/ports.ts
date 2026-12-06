@@ -1,4 +1,9 @@
+import type { ErasureBackfillCursor, ErasureBackfillEventPosition } from '../domain/erasure-backfill.js';
+import type { MarketingSesCorrelation } from '../domain/marketing-sns-erasure.js';
+
 import type {
+  OrganizationStripeEndpoint,
+  PurchaseSmokeReceipt,
   StorageListInput,
   StorageListPage,
   StorageReferenceInventory,
@@ -9,9 +14,12 @@ import type {
   ActivitySummary,
   ActivitySummaryQuery,
   AppError,
+  Chapter,
   Course,
+  CourseGroupConflict,
   CourseLesson,
   LessonAttachment,
+  LessonPlacingCourse,
   CourseModule,
   DmBlockDirections,
   DmConversation,
@@ -29,6 +37,7 @@ import type {
   EmailIntegrationTransport,
   EmailReputationCounts,
   EmailSendListQuery,
+  EmailSendPersonContext,
   EmailSendProjection,
   TransactionalEmailTransport,
   EmailOutboxPayload,
@@ -37,6 +46,7 @@ import type {
   MemberBanEvent,
   MemberBlock,
   MemberEvent,
+  MemberTimelineSourceEvent,
   MemberGrant,
   MemberCourseProgress,
   MemberSubscription,
@@ -58,6 +68,7 @@ import type {
   ProductPrice,
   ProcessedPaymentEvent,
   PaymentEventRejection,
+  PaymentRefundCoverage,
   Result,
   StaffRole,
   StreamVideo,
@@ -104,6 +115,7 @@ import type {
   DomainDnsRecord,
   TenantSecret,
   TenantSecretKey,
+  ShippingRate,
   TenantSettings,
   TermsConsent,
   AutomationIdempotencyKey,
@@ -111,6 +123,7 @@ import type {
   CampaignEngagementStats,
   CampaignResults,
   CampaignSend,
+  MarketingMessageDto,
   CheckoutConsentCapture,
   CheckoutBranding,
   Coupon,
@@ -144,6 +157,8 @@ import type {
   InvoicePosition,
   ImpersonationSession,
   TenantAuditEventInput,
+  ApplicationKey,
+  ApplicationKeyPageQuery,
   ShopManagementKey,
   ShopManagementKeyEvent,
   ShopManagementKeyEventPage,
@@ -156,7 +171,8 @@ import type {
   ChangeProposalListStatus,
   ChangeProposalEvent,
   ChangeProposalGroup,
-  ChangeProposalTarget,
+  ChangeProposalStoredTarget,
+  ChangeProposalTargetCourse,
   ChangeProposalTargetPrice,
   ChangeProposalTerminalStatus,
   ProposalImagePublication,
@@ -187,9 +203,17 @@ import type {
   WipedTable,
   CollectedShipping,
   FulfilmentStatus,
+  ListLayout,
+  ListLayoutId,
+  OrderBillingFilter,
+  OrderInvoiceRequestedFilter,
+  OrderInvoiceFilter,
+  OrderSortDirection,
+  OrderSortField,
 } from '#core/domain/index.js';
 import type { ChangeProposalProductFiles, KeyDownloadAttachRepository } from './key-download-ports.js';
 import type { ProductDraftRepository } from './product-draft-ports.js';
+import type { ShipxSenderStore } from './shipx-sender-ports.js';
 import type { StockRepository } from './stock-ports.js';
 
 /**
@@ -318,6 +342,98 @@ export interface CourseRepository {
   delete(tenantId: string, id: string): Promise<boolean>;
 }
 
+interface CourseStoredRenameState {
+  name: string;
+  publiclyVisible: boolean;
+  archived: boolean;
+}
+
+export interface CourseRenameRepository {
+  rename(tenantId: string, courseId: string, name: string, version: EntityVersionRecord): Promise<Course | null>;
+  /** The name exactly as stored, untrimmed, so a rename's stale check sees a change of surrounding whitespace too. */
+  findStoredRenameState(tenantId: string, courseId: string): Promise<CourseStoredRenameState | null>;
+}
+
+export interface CourseDescriptionRepository {
+  setDescription(tenantId: string, courseId: string, description: string, version: EntityVersionRecord): Promise<Course | null>;
+}
+
+export interface CourseStoredReachState {
+  name: string;
+  publiclyVisible: boolean;
+  archived: boolean;
+  salesUrl: string | null;
+}
+
+export type CoursePlacementFacts =
+  | { kind: 'too_large' }
+  | {
+    kind: 'read';
+    placedModuleIds: string[];
+    previewLessonIds: string[];
+    previewsOpenElsewhere: string[];
+  };
+
+export interface CourseReachChanges {
+  name?: string;
+  publiclyVisible?: boolean;
+  salesUrl?: string | null;
+}
+
+export interface CourseReachRepository {
+  /** The columns exactly as stored, so a comparison sees every change and an untouched value is never rewritten. */
+  findStoredReachState(tenantId: string, courseId: string): Promise<CourseStoredReachState | null>;
+  lockPlacement(tenantId: string, courseId: string, limits: { placedModules: number; lessonPlacements: number }): Promise<CoursePlacementFacts>;
+  patchReach(tenantId: string, courseId: string, changes: CourseReachChanges, version: EntityVersionRecord): Promise<Course | null>;
+}
+
+interface CourseStructureLessonShell {
+  id: string;
+  name: string;
+  isPreview: boolean;
+  contentBlocks: number;
+}
+
+interface CourseStructureModuleShell {
+  title: string;
+  prefix: string | null;
+  courseIds: string[];
+  chapters: Chapter[];
+}
+
+export interface CourseStructureRepository {
+  lessonShells(tenantId: string, lessonIds: readonly string[]): Promise<CourseStructureLessonShell[]>;
+  createLesson(tenantId: string, lesson: CourseLesson): Promise<void>;
+  moduleShell(tenantId: string, moduleId: string): Promise<CourseStructureModuleShell | null>;
+  storedModuleOrder(tenantId: string, courseId: string): Promise<string[] | null>;
+  /** The course row is written first so that a missing course leaves no module row behind and answers false. */
+  insertModuleInCourse(tenantId: string, courseId: string, module: CourseModule): Promise<boolean>;
+  /** A transaction of its own would break the caller's rollback guarantee. */
+  renameLesson(tenantId: string, lessonId: string, name: string, version: EntityVersionRecord): Promise<boolean>;
+  renameModule(tenantId: string, moduleId: string, changes: Pick<CourseModuleFieldChanges, 'title' | 'prefix'>, version: EntityVersionRecord): Promise<boolean>;
+  /** Locks the lesson row and returns its contents as stored, because parsing a lesson rewrites embed addresses. */
+  lessonContentForProposal(tenantId: string, lessonId: string): Promise<StoredLessonContent | null>;
+  replaceLessonContents(tenantId: string, lessonId: string, contents: readonly Record<string, unknown>[], version: EntityVersionRecord): Promise<boolean>;
+  lessonDurationForProposal(tenantId: string, lessonId: string): Promise<{ durationMinutes: number | null } | null>;
+  setLessonDuration(tenantId: string, lessonId: string, durationMinutes: number | null, version: EntityVersionRecord): Promise<boolean>;
+  /** Read without a lock, so a caller locks what it returns before relying on it. */
+  lessonPlacement(tenantId: string, lessonId: string): Promise<LessonPlacementIds>;
+  /** Reads the placement in one statement, so the modules it names are the ones behind the courses it names. */
+  lessonPreviewForProposal(tenantId: string, lessonId: string): Promise<{ isPreview: boolean; placingCourses: LessonPlacingCourse[]; placingModuleIds: string[] } | null>;
+  setLessonPreview(tenantId: string, lessonId: string, isPreview: boolean, version: EntityVersionRecord): Promise<boolean>;
+}
+
+export interface LessonPlacementIds {
+  courseIds: readonly string[];
+  moduleIds: readonly string[];
+}
+
+interface StoredLessonContent {
+  contents: Record<string, unknown>[];
+  isPreview: boolean;
+  publicCourseIds: string[];
+}
+
 export interface CourseArchiveRepository {
   setArchived(
     tenantId: string,
@@ -329,6 +445,51 @@ export interface CourseArchiveRepository {
     | { kind: 'not_found' }
     | { kind: 'referenced'; productTitles: string[] }
   >;
+}
+
+export interface CourseFieldChanges {
+  name?: string;
+  description?: string;
+  imageUrl?: string | null;
+  salesUrl?: string | null;
+  moduleOrder?: string[];
+  publiclyVisible?: boolean;
+}
+
+export interface CourseModuleFieldChanges {
+  courseIds?: string[];
+  title?: string;
+  prefix?: string | null;
+  chapters?: CourseModule['chapters'];
+}
+
+interface CourseWriteCourses {
+  updateFields(tenantId: string, courseId: string, changes: CourseFieldChanges, version?: EntityVersionRecord): Promise<Course | null>;
+  setArchived: CourseArchiveRepository['setArchived'];
+}
+
+interface CourseWriteModules {
+  list(tenantId: string): Promise<CourseModule[]>;
+  updateFields(tenantId: string, moduleId: string, changes: CourseModuleFieldChanges, version?: EntityVersionRecord): Promise<CourseModule | null>;
+}
+
+export interface CourseWriteRepositories {
+  courses: CourseWriteCourses;
+  modules: CourseWriteModules;
+  lessons: Pick<CourseLessonRepository, 'findByIds'>;
+}
+
+interface CourseWriteLocks {
+  course: Course | null;
+  module: CourseModule | null;
+}
+
+export interface CourseWriteTransaction {
+  run<T>(
+    tenantId: string,
+    targets: { courseId?: string; moduleId?: string },
+    operation: (locked: CourseWriteLocks, repositories: CourseWriteRepositories) => Promise<Result<T, AppError>>,
+  ): Promise<Result<T, AppError>>;
 }
 
 export interface CourseModuleRepository {
@@ -684,7 +845,7 @@ export interface NotificationFanoutBatchRepository {
   listStaffPage(
     tenantId: string,
     input: { afterUserId: string | null; limit: number },
-  ): Promise<Array<{ userId: string; email: string; language: Member['language'] }>>;
+  ): Promise<Array<{ userId: string; email: string; language: Member['language']; memberId?: string | null }>>;
   subscribeStaff(
     tenantId: string,
     input: { rootPostId: string; userIds: string[]; createdAt: string },
@@ -712,6 +873,7 @@ export interface NotificationFanoutJobRepository {
 }
 
 export interface NotificationDeliveryContext {
+  recipientMemberId: string | null;
   recipientEmail: string | null;
   tenantName: string;
   /** Lesson name for lesson contexts, space name for space contexts. */
@@ -852,6 +1014,7 @@ export interface MemberEventRepository {
     event: Omit<MemberEvent, 'tenantId'>,
   ): Promise<void>;
   listForMember(tenantId: string, memberId: string): Promise<MemberEvent[]>;
+  listForTimeline?(tenantId: string, memberId: string): Promise<MemberTimelineSourceEvent[]>;
 }
 
 export interface MemberPseudonymization {
@@ -870,6 +1033,7 @@ export interface MemberPseudonymizationResult {
   erasureRequestId: string | null;
   /** Avatar serve path cleared from the row, so the caller can delete the stored object the transaction cannot reach. */
   avatarUrl: string | null;
+  buyerAttachmentKeys?: string[];
 }
 
 /**
@@ -1002,6 +1166,43 @@ export interface SignInClientCrypto {
   generateId(): string;
   generateSecret(): string;
   hash(secret: string): string;
+}
+
+export interface ApplicationKeyRepository {
+  listByTenant(tenantId: string, query: ApplicationKeyPageQuery): Promise<ApplicationKey[]>;
+  create(tenantId: string, key: ApplicationKey, event: ShopManagementKeyEvent): Promise<void>;
+  findByHash(tenantId: string, keyHash: string): Promise<ApplicationKey | null>;
+  revoke(tenantId: string, id: string, revokedAt: string, event: ShopManagementKeyEvent): Promise<ApplicationKey | null>;
+}
+
+export interface EntitlementSubjectReads {
+  findAccountByEmail(email: string): Promise<{ userId: string; emailVerified: boolean } | null>;
+  findAccountById(userId: string): Promise<{ userId: string; emailVerified: boolean } | null>;
+  findMemberByUser(tenantId: string, userId: string): Promise<Member | null>;
+  findMemberById(tenantId: string, memberId: string): Promise<Member | null>;
+  hasSignedIn(tenantId: string, memberId: string, userId: string): Promise<boolean>;
+  listActiveGrants(tenantId: string, memberId: string, now: string): Promise<ProductGrant[]>;
+  listSubscriptions(tenantId: string, memberId: string): Promise<MemberSubscription[]>;
+}
+
+export interface EntitlementSubjectReader {
+  readInSnapshot<T>(read: (reader: EntitlementSubjectReads) => Promise<T>): Promise<T>;
+}
+
+export interface ApplicationKeyRateLimitRepository {
+  claim(tenantId: string, input: {
+    apiKeyId: string;
+    period: 'minute' | 'day';
+    windowStartedAt: string;
+    limit: number;
+    weight: number;
+  }): Promise<boolean>;
+  release(tenantId: string, input: {
+    apiKeyId: string;
+    period: 'minute' | 'day';
+    windowStartedAt: string;
+    weight: number;
+  }): Promise<void>;
 }
 
 export interface ShopManagementKeyRateLimitRepository {
@@ -1195,7 +1396,12 @@ export interface TenantSecretResolver {
   resolve(tenantId: string, key: TenantSecretKey): Promise<Result<string, AppError>>;
 }
 
+export interface WorkspaceTenantSecretResolver extends TenantSecretResolver {
+  readonly scope: 'workspace';
+}
+
 export interface PaymentWebhookEvent {
+  apiVersion?: string | null;
   foreignTenant?: true;
   tenantIds?: string[];
   customerId?: string | null;
@@ -1249,11 +1455,7 @@ export interface PaymentWebhookEvent {
     chargeId: string | null;
     paymentIntentId: string | null;
     invoiceId: string | null;
-    refund?: {
-      full: boolean;
-      amountRefundedCents: number | null;
-      amountCents: number | null;
-    } | null;
+    refund?: PaymentRefundCoverage | null;
   } | null;
   subscription?: {
     id: string;
@@ -1275,6 +1477,11 @@ export interface StripeWebhookOwnershipReader {
   }): Promise<boolean>;
 }
 
+export interface OrganizationStripeWebhookReader {
+  isInheriting(tenantId: string, organizationId: string, mode: StripeMode): Promise<boolean>;
+  findOwners(organizationId: string, mode: StripeMode, ids: Parameters<StripeWebhookOwnershipReader['hasForeignOwner']>[1]): Promise<string[]>;
+}
+
 export interface StripeTermsCollection {
   termsUrl: string;
   privacyUrl: string;
@@ -1282,6 +1489,35 @@ export interface StripeTermsCollection {
 }
 
 export interface PaymentProvider {
+  probeOrganizationStripePermissions?(input: {
+    organizationId: string;
+    restrictedKey: string;
+    mode: StripeMode;
+    origin: string;
+  }): Promise<Result<Array<StripePermissionCheck | { resource: 'Invoices'; permission: 'read'; status: 'missing' }>, AppError>>;
+  configureOrganizationWebhook?(input: {
+    organizationId: string;
+    restrictedKey: string;
+    mode: StripeMode;
+    webhookUrl: string;
+  }): Promise<Result<{ webhookEndpointId: string; webhookSecret: string; apiVersion: string }, AppError>>;
+  checkOrganizationWebhookEndpoint?(input: {
+    organizationId: string;
+    restrictedKey: string;
+    mode: StripeMode;
+    webhookEndpointId: string;
+  }): Promise<Result<{ accessible: boolean }, AppError>>;
+  deleteOrganizationWebhookEndpoint?(input: {
+    organizationId: string;
+    restrictedKey: string;
+    mode: StripeMode;
+    webhookEndpointId: string;
+  }): Promise<Result<{ deleted: boolean; absent?: true }, AppError>>;
+  listOrganizationWebhookEndpoints?(input: {
+    organizationId: string;
+    restrictedKey: string;
+    mode: StripeMode;
+  }): Promise<Result<Array<{ webhookEndpointId: string; createdAt: string }>, AppError>>;
   probeStripePermissions?(input: {
     tenantId: string;
     mode: StripeMode;
@@ -1313,7 +1549,7 @@ export interface PaymentProvider {
     lines?: { productId: string; name: string; grossCents: number; quantity?: number | undefined }[];
     shipping?: {
       allowedCountries: string[];
-      phone: true;
+      phone: boolean;
       option: {
         label: string;
         amountCents: number;
@@ -1333,7 +1569,7 @@ export interface PaymentProvider {
     promotionCodeId?: string;
     couponCheckoutSessionId?: string;
     expiresAt?: string;
-  }): Promise<Result<{ url: string; sessionId: string }, AppError>>;
+  }, credential?: { restrictedKey: string }): Promise<Result<{ url: string; sessionId: string }, AppError>>;
   ensureCouponPromotion?(input: {
     tenantId: string;
     couponId: string;
@@ -1349,7 +1585,7 @@ export interface PaymentProvider {
     mode?: 'live' | 'test';
     tenantId: string;
     sessionId: string;
-  }): Promise<Result<{ expired: true }, AppError>>;
+  }, credential?: { restrictedKey: string }): Promise<Result<{ expired: true }, AppError>>;
   cancelSubscription(input: {
     mode?: 'live' | 'test';
     tenantId: string;
@@ -1376,13 +1612,18 @@ export interface PaymentProvider {
     deadlineAt?: number;
   }): Promise<Result<ProviderRefund[], AppError>>;
   verifyWebhookEvent(input: {
-    tenantId: string;
     mode: 'live' | 'test';
     payloadRaw: string;
     signatureHeader: string;
     webhookSecret: string;
     validateInvoiceTenant?: (event: PaymentWebhookEvent) => Promise<Result<'owned' | 'unknown' | 'foreign' | 'conflict', AppError>>;
-  }): Promise<Result<PaymentWebhookEvent, AppError>>;
+  } & ({
+    tenantId: string;
+    credentialSource?: { kind: 'workspace' } | { kind: 'organization'; restrictedKey: string };
+  } | {
+    tenantId: null;
+    credentialSource: { kind: 'organization'; restrictedKey: string };
+  })): Promise<Result<PaymentWebhookEvent, AppError>>;
   test(input: {
     tenantId: string;
     appBaseUrl: string;
@@ -1556,7 +1797,7 @@ export interface StaffRefundCreationState {
 
 export type StaffRefundDecision =
   | { kind: 'existing'; refund: OrderStaffRefund }
-  | { kind: 'create'; refund: OrderStaffRefund };
+  | { kind: 'create'; refund: OrderStaffRefund; packingChoiceOffered: boolean };
 
 interface StaffRefundCreated {
   refund: OrderStaffRefund;
@@ -1584,6 +1825,10 @@ export interface OrderStaffRefundRepository {
   refundedCentsByOrder(tenantId: string, orderIds: readonly string[]): Promise<Map<string, number>>;
   activeRefundByOrder(tenantId: string, orderIds: readonly string[]): Promise<Map<string, Pick<OrderStaffRefund, 'status' | 'amountCents'>>>;
   noteChargeRefunded(tenantId: string, orderId: string, now: string): Promise<OrderStaffRefund[]>;
+  applyExternalRefundFulfilment(
+    tenantId: string,
+    input: { orderId: string; providerEventId: string; now: string; refundSucceeded: boolean },
+  ): Promise<'applied' | 'refund_success_unconfirmed' | 'issued_stock_unmapped' | 'already_applied' | 'order_missing' | 'cancelled_order' | 'not_to_pack' | 'staff_refund_exists' | 'label_bought' | 'shipment_exists' | 'shipment_in_progress'>;
   shipAnyway(tenantId: string, orderId: string, input: { actorUserId: string; now: string }): Promise<Result<Order, AppError>>;
 }
 
@@ -1911,6 +2156,11 @@ export interface OrderListQuery {
   couponId?: string;
   fulfilmentStatus?: FulfilmentStatus;
   search?: string;
+  invoice?: OrderInvoiceFilter;
+  billing?: OrderBillingFilter;
+  invoiceRequested?: OrderInvoiceRequestedFilter;
+  sortBy?: OrderSortField;
+  sortDirection?: OrderSortDirection;
   page: number;
   pageSize: number;
 }
@@ -1955,8 +2205,9 @@ export interface PaymentRefundRepository {
     tenantId: string,
     providerObjectIds: Record<string, string>,
     mode?: StripeMode,
+    provider?: Order['provider'],
   ): Promise<Order | null>;
-  findLatestSubscriptionOrder(tenantId: string, providerSubscriptionId: string): Promise<Order | null>;
+  findLatestSubscriptionOrder(tenantId: string, providerSubscriptionId: string, mode?: StripeMode): Promise<Order | null>;
   listAccessRetainingOrdersForMemberProduct(
     tenantId: string,
     memberId: string,
@@ -2014,6 +2265,12 @@ export interface PaymentEventRejectionRepository {
   ): Promise<PaymentEventRejection>;
   resolve(tenantId: string, eventId: string, resolvedAt: string): Promise<void>;
   listUnresolved(tenantId: string, limit: number): Promise<PaymentEventRejection[]>;
+}
+
+export interface ListLayoutRepository {
+  get(tenantId: string, userId: string, listId: ListLayoutId): Promise<ListLayout | null>;
+  put(tenantId: string, userId: string, listId: ListLayoutId, layout: ListLayout): Promise<void>;
+  delete(tenantId: string, userId: string, listId: ListLayoutId): Promise<void>;
 }
 
 /** Generates and hashes tenant API-key secrets; kept behind a port for deterministic tests. */
@@ -2089,8 +2346,10 @@ export interface EmailSendRepository {
     tenantId: string,
     kind: EmailEventMailKind,
     id: string,
+    context?: EmailSendPersonContext,
   ): Promise<EmailSendProjection | null>;
   listByEmailAcrossKinds(tenantId: string, email: string): Promise<EmailSendProjection[]>;
+  listForMember(tenantId: string, input: { memberId: string; email: string }): Promise<EmailSendProjection[]>;
 }
 
 export interface EmailOutboxItem {
@@ -2107,7 +2366,13 @@ export interface EmailOutboxItem {
   tenantTransportRequired: boolean;
 }
 
+export interface EmailSendOwner {
+  memberId: string | null;
+  contactId: string | null;
+}
+
 export interface EmailOutboxEnqueueInput {
+  owner: EmailSendOwner | { addressHmac: string };
   id: string;
   tenantId: string | null;
   to: string;
@@ -2122,8 +2387,8 @@ export interface EmailOutboxRepository {
   enqueue(input: EmailOutboxEnqueueInput): Promise<Result<{ id: string }, AppError>>;
   claimBatch(input: { now: string; limit: number; attemptsCap: number; runId: string }): Promise<Result<EmailOutboxItem[], AppError>>;
   markSent(input: { id: string; sentAt: string; sesMessageId: string; transport: TransactionalEmailTransport; runId: string }): Promise<Result<void, AppError>>;
-  markFailed(input: { id: string; attempts: number; nextAttemptAt: string; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string }): Promise<Result<void, AppError>>;
-  correlateBySesMessageId?(tenantId: string, sesMessageId: string): Promise<EmailOutboxItem | null>;
+  markFailed(input: { id: string; attempts: number; nextAttemptAt: string; failedAt: string; error: string; errorCode: AppError['code']; transport: TransactionalEmailTransport | null; runId: string }): Promise<Result<{ redacted: boolean }, AppError>>;
+  correlateBySesMessageId?(tenantId: string, sesMessageId: string, hmac?: EmailHmac): Promise<(EmailOutboxItem & { redacted?: boolean }) | null>;
   markDelivery?(input: {
     tenantId: string;
     id: string;
@@ -2135,7 +2400,7 @@ export interface EmailOutboxRepository {
 }
 
 export interface PlatformAuthSendLog {
-  queue(input: { id: string; tenantId: string; to: string; kind: RedactedAuthEmailKind; now: string }): Promise<Result<void, AppError>>;
+  queue(input: { id: string; tenantId: string; to: string; kind: RedactedAuthEmailKind; authUserId?: string | null; now: string }): Promise<Result<void, AppError>>;
   settle(input: {
     id: string;
     tenantId: string;
@@ -2144,8 +2409,12 @@ export interface PlatformAuthSendLog {
   }): Promise<Result<void, AppError>>;
 }
 
+export interface EnrollmentEmailOutboxRepository extends EmailOutboxRepository {
+  hasPurchaseConfirmation(tenantId: string, input: { orderId: string; outboxId: string }): Promise<boolean>;
+}
+
 export interface EnrollmentTransactionPort {
-  run<T>(operation: (deps: { members: MemberRepository; grants: ProductGrantRepository; emailOutbox: EmailOutboxRepository }) => Promise<Result<T, AppError>>): Promise<Result<T, AppError>>;
+  run<T>(operation: (deps: { members: MemberRepository; grants: ProductGrantRepository; emailOutbox: EnrollmentEmailOutboxRepository }) => Promise<Result<T, AppError>>, tenantId?: string): Promise<Result<T, AppError>>;
 }
 
 export interface CheckoutConsentJob {
@@ -2167,6 +2436,16 @@ export interface CheckoutConsentJobRepository {
   complete(tenantId: string, checkoutSessionId: string, completedAt: string): Promise<void>;
 }
 
+export interface PurchaseSmokeRefundAdvance {
+  orderId: string;
+  status: 'partially_refunded' | 'refunded';
+}
+
+export interface PurchaseSmokeEventRepository {
+  hasCheckout(tenantId: string, sessionId: string): Promise<boolean>;
+  recordAppliedEvent(tenantId: string, sessionId: string, receipt: PurchaseSmokeReceipt, refundAdvance?: PurchaseSmokeRefundAdvance): Promise<void>;
+}
+
 export interface PaymentTransactionPort {
   /** Every payment projection write of one webhook branch commits together or not at all. */
   run<T>(
@@ -2180,7 +2459,12 @@ export interface PaymentTransactionPort {
       emailOutbox: EmailOutboxRepository;
       autoInvoiceJobs: AutoInvoiceJobRepository;
       orderRefundJobs: OrderRefundJobRepository;
-      orderStaffRefunds?: Pick<OrderStaffRefundRepository, 'noteChargeRefunded'>;
+      orderStaffRefunds?: Pick<OrderStaffRefundRepository, 'noteChargeRefunded' | 'applyExternalRefundFulfilment'>;
+      externalRefundReviewReaders?: {
+        tenants: Pick<TenantRepository, 'findSettings'>;
+        tenantAccess: Pick<TenantAccessReader, 'listStaffForTenant'>;
+        tenantDomains: Pick<TenantDomainRepository, 'listByTenant'>;
+      };
       checkoutConsentJobs: CheckoutConsentJobRepository;
       consentTransaction: PaymentTransactionPort;
       consents: TermsConsentRepository;
@@ -2188,9 +2472,11 @@ export interface PaymentTransactionPort {
       marketingConsents: MarketingConsentRepository;
       confirmations: ConsentConfirmationTokenRepository;
       processedPaymentEvents: ProcessedPaymentEventRepository;
+      purchaseSmoke?: PurchaseSmokeEventRepository;
       enrollmentTransaction: EnrollmentTransactionPort;
       stock?: StockRepository;
     }) => Promise<Result<T, AppError>>,
+    tenantId?: string,
   ): Promise<Result<T, AppError>>;
 }
 
@@ -2327,6 +2613,8 @@ export interface OnboardingStateRepository {
 /** @public */
 export type TenantLookup = { tenantId: string } | { tenantSlug: string };
 
+export type TenantSettingsPatch = Partial<Omit<TenantSettings, 'shippingRates'>> & { shippingRates?: ShippingRate[] };
+
 export interface TenantRepository {
   findById(tenantId: string): Promise<Tenant | null>;
   findBySlug(slug: string): Promise<Tenant | null>;
@@ -2335,7 +2623,7 @@ export interface TenantRepository {
   /** `change` sees the row-locked settings and returns only the fields to write, so a concurrent write is never overwritten with stale values. */
   changeSettings(
     tenantId: string,
-    change: (current: TenantSettings) => Promise<Result<Partial<TenantSettings>, AppError>>,
+    change: (current: TenantSettings) => Promise<Result<TenantSettingsPatch, AppError>>,
   ): Promise<Result<TenantSettings, AppError> | null>;
   createTenantWithOwnerGrant(
     input: {
@@ -2367,7 +2655,7 @@ export interface MarketingConsentRepository {
   listByEmail(tenantId: string, email: string, definitionId?: string): Promise<MarketingConsent[]>;
   latestByEmail(tenantId: string, email: string, definitionId: string): Promise<MarketingConsent | null>;
   findById(tenantId: string, consentId: string): Promise<MarketingConsent | null>;
-  purgeStalePending(tenantId: string, olderThan: string, doubleOptInDefinitionIds: string[]): Promise<number>;
+  purgeStalePending(tenantId: string, olderThan: string, doubleOptInDefinitionIds: string[], now: string): Promise<number>;
 }
 
 export interface ConsentEvidenceRetentionRepository {
@@ -2375,7 +2663,7 @@ export interface ConsentEvidenceRetentionRepository {
   purgeExpired(
     tenantId: string,
     retentionStartedBefore: string,
-    options: { batchSize: number; deadlineMs: number },
+    options: { batchSize: number; deadlineMs: number; now: string },
   ): Promise<number>;
 }
 
@@ -2469,10 +2757,13 @@ export interface EmailLayoutRepository {
 export interface CampaignSendRepository {
   results(tenantId: string, campaignIds: string[]): Promise<Map<string, CampaignResults>>;
   progressStats(tenantId: string, campaignIds: string[]): Promise<Map<string, { queued: number; unresolved: number }>>;
-  claimRecipient(tenantId: string, send: CampaignSend, events?: EmailEvent[]): Promise<boolean>;
-  findById(tenantId: string, sendId: string): Promise<CampaignSend | null>;
+  claimRecipient(tenantId: string, send: CampaignSend, events?: EmailEvent[], hmac?: EmailHmac): Promise<boolean>;
+  recordPreparation(tenantId: string, sendId: string, preparation: { unsubscribeTokenId: string; subject?: string }, events?: EmailEvent[]): Promise<void>;
+  findById(tenantId: string, sendId: string, hmac?: EmailHmac): Promise<(CampaignSend & { redacted?: boolean }) | null>;
+  isErasedForDispatch(tenantId: string, sendId: string): Promise<boolean>;
+  findForApi(tenantId: string, sendId: string, hmac: EmailHmac): Promise<MarketingMessageDto | null>;
   update(tenantId: string, send: CampaignSend, events?: EmailEvent[]): Promise<CampaignSend | null>;
-  correlateBySesMessageId(tenantId: string, sesMessageId: string): Promise<CampaignSend | null>;
+  correlateBySesMessageId(tenantId: string, sesMessageId: string, hmac?: EmailHmac): Promise<(CampaignSend & { redacted?: boolean }) | null>;
   listByCampaign(tenantId: string, campaignId: string): Promise<CampaignSend[]>;
   listAll(tenantId: string): Promise<CampaignSend[]>;
   engagementStats(
@@ -2485,7 +2776,7 @@ export interface CampaignSendRepository {
     status?: CampaignSend['status'];
     cursor?: string;
     limit: number;
-  }): Promise<{ sends: CampaignSend[]; nextCursor: string | null }>;
+  }, hmac: EmailHmac): Promise<{ sends: MarketingMessageDto[]; nextCursor: string | null }>;
   hasPendingByCampaign(tenantId: string, campaignId: string): Promise<boolean>;
   pseudonymizeMember(tenantId: string, input: { memberId: string; email: string; tombstoneEmail: string }): Promise<number>;
   ageOutRenderedBodies(tenantId: string, olderThan: string, purgedAt: string): Promise<number>;
@@ -2493,7 +2784,12 @@ export interface CampaignSendRepository {
 
 export interface SuppressionRepository {
   isErased(tenantId: string, input: { email: string; emailHmac: string; memberId?: string | null; contactId?: string | null }): Promise<boolean>;
-  record(tenantId: string, suppression: Suppression, event?: EmailEvent): Promise<boolean>;
+  record(
+    tenantId: string,
+    suppression: Suppression,
+    event?: EmailEvent,
+    subject?: { memberId?: string | null; campaignSendId?: string | null },
+  ): Promise<boolean>;
   findActive(tenantId: string, emailHmac: string): Promise<Suppression | null>;
   isSuppressed(tenantId: string, emailHmac: string): Promise<boolean>;
   lift(tenantId: string, suppression: Suppression): Promise<Suppression | null>;
@@ -2930,7 +3226,53 @@ export interface OrganizationSecretRepository {
   delete(
     organizationId: string,
     input: { key: OrganizationSecretKey; group: ConfigGroup; audit: OrganizationSecretAuditInput },
-  ): Promise<{ status: 'deleted'; secret: OrganizationSecret } | { status: 'not_found' } | { status: 'config_inherited' } | OrganizationSuspended>;
+  ): Promise<{ status: 'deleted'; secret: OrganizationSecret } | { status: 'not_found' } | { status: 'config_inherited' } | { status: 'stripe_endpoint_configured' } | OrganizationSuspended>;
+}
+
+export interface OrganizationStripeModeState {
+  key: OrganizationSecret | null;
+  endpoint: OrganizationStripeEndpoint | null;
+  inherited: boolean;
+}
+
+export type OrganizationStripeWriteRefusal =
+  | OrganizationSuspended
+  | { status: 'organization_owner_required' }
+  | { status: 'configuration_changed' }
+  | { status: 'provider_account_mismatch' }
+  | { status: 'config_inherited' };
+
+export type OrganizationStripeSlot = { status: 'loaded'; state: OrganizationStripeModeState } | { status: 'unreadable' };
+
+// A provider deletion cannot be rolled back, so it is decided on the connection holding the slot lock, after the previous holder settled.
+export interface OrganizationStripeRepository {
+  readMode(organizationId: string, mode: StripeMode): Promise<OrganizationStripeModeState>;
+  loadSlot(organizationId: string, mode: StripeMode): Promise<OrganizationStripeSlot>;
+  configure(organizationId: string, input: {
+    mode: StripeMode;
+    actorUserId: string;
+    expectedEndpoint: OrganizationStripeEndpoint | null;
+    sameAccountProven: boolean;
+    key: Omit<OrganizationSecret, 'organizationId'>;
+    audit: Omit<OrganizationAuditEvent, 'organizationId'>;
+    register: () => Promise<Result<OrganizationStripeEndpoint, AppError>>;
+  }): Promise<{ status: 'configured'; state: OrganizationStripeModeState } | OrganizationStripeWriteRefusal | { status: 'provider_failed'; error: AppError }>;
+  reconcileConfiguration(organizationId: string, input: {
+    mode: StripeMode;
+    auditId: string;
+    replacedEndpointId: string | null;
+    removeEndpoint: () => Promise<boolean>;
+  }): Promise<{ status: 'committed'; state: OrganizationStripeModeState } | { status: 'rolled_back'; endpointRemoved: boolean } | { status: 'busy' }>;
+  sweep(organizationId: string, input: {
+    mode: StripeMode;
+    removeOrphans: (committed: OrganizationStripeModeState) => Promise<boolean>;
+  }): Promise<{ status: 'swept'; complete: boolean } | { status: 'busy' }>;
+  remove(organizationId: string, input: {
+    mode: StripeMode;
+    actorUserId: string;
+    audit: Omit<OrganizationAuditEvent, 'organizationId'>;
+    removeEndpoint: (state: OrganizationStripeModeState) => Promise<Result<void, AppError>>;
+  }): Promise<{ status: 'removed' } | OrganizationStripeWriteRefusal | { status: 'provider_failed'; error: AppError }>;
 }
 
 export interface TenantConfigSourceRepository {
@@ -2942,6 +3284,19 @@ type InheritedConfig<Value> = { source: 'workspace' } | { source: 'organization'
 export interface EffectiveTenantConfigReader {
   findInheritedSecret(tenantId: string, key: OrganizationSecretKey): Promise<InheritedConfig<OrganizationSecret>>;
   findInheritedSettings(tenantId: string, group: ConfigGroup): Promise<InheritedConfig<OrganizationSettings>>;
+}
+
+export interface OrganizationPaymentConfig {
+  source: 'organization';
+  keyPresent: boolean;
+  webhookReady: boolean;
+  keyMode: StripeMode | null;
+}
+
+export type PaymentSource = { source: 'workspace' } | OrganizationPaymentConfig;
+
+export interface PaymentSourceReader {
+  read(tenantId: string, mode: StripeMode): Promise<PaymentSource>;
 }
 
 type OrganizationMemberAuditInput = Omit<OrganizationAuditEvent, 'organizationId' | 'data'>;
@@ -3151,6 +3506,7 @@ export type ChangeProposalCreation =
   | { kind: 'key_inactive' }
   | { kind: 'image_missing' }
   | { kind: 'file_unavailable' }
+  | { kind: 'coupon_in_group' }
   | { kind: 'busy' };
 
 export interface ChangeProposalTransition {
@@ -3201,7 +3557,7 @@ export interface ChangeProposalRepository {
     images?: readonly ProposalImageReference[],
     files?: readonly string[],
   ): Promise<ChangeProposalCreation>;
-  countCapReached(tenantId: string, keyId: string, now: string): Promise<ChangeProposalCountCap | null>;
+  countCapReached(tenantId: string, keyId: string, now: string, operation: string): Promise<ChangeProposalCountCap | null>;
   findById(tenantId: string, id: string): Promise<ChangeProposal | null>;
   list(tenantId: string, query: ChangeProposalListQuery): Promise<ChangeProposalPage>;
   findByKey(tenantId: string, keyId: string, id: string): Promise<ChangeProposal | null>;
@@ -3249,7 +3605,10 @@ export type ChangeProposalGroupItemAddition =
   | { kind: 'not_found' }
   | { kind: 'group_closed'; current: ChangeProposalGroupWithItems; at: string }
   | { kind: 'group_full' }
-  | { kind: 'group_changed' };
+  | { kind: 'group_changed' }
+  | { kind: 'repeated_item'; existingId: string }
+  | { kind: 'coupon_in_group' }
+  | CourseGroupConflict;
 
 export interface ChangeProposalGroupItemTransition {
   id: string;
@@ -3316,20 +3675,17 @@ export interface ChangeProposalGroupRepository {
 }
 
 export interface ChangeProposalTargetLabelRequest {
-  kind: 'product' | 'price' | 'sales-link';
+  kind: 'product' | 'price' | 'sales-link' | 'course' | 'lesson' | 'module';
   id: string;
 }
 
 interface ChangeProposalTargetLabel extends ChangeProposalTargetLabelRequest {
   label: string;
   price: ChangeProposalTargetPrice | null;
+  course: ChangeProposalTargetCourse | null;
 }
 
 export interface ChangeProposalTargetLabelReader {
-  /**
-   * The live title of each existing target; a price answers its product's title and its own terms. A missing or deleted
-   * target has no entry.
-   */
   labels(tenantId: string, targets: readonly ChangeProposalTargetLabelRequest[]): Promise<ChangeProposalTargetLabel[]>;
   /** The live title of each course, module and lesson of the workspace among the ids; an id that names none has no entry. */
   accessTitles(tenantId: string, ids: AccessItemIds): Promise<ChangeProposalAccessTitles>;
@@ -3376,13 +3732,21 @@ export type ChangeProposalTargetLockPurpose = 'change' | 'delete' | 'files';
 
 export interface ChangeProposalTargetLocks {
   /**
-   * Locks the live row a proposal changes until the surrounding transaction ends; false when it does not exist.
+   * Locks the live row a proposal changes until the surrounding transaction ends; false when it does not exist or its kind is not one this release knows.
    * `delete` takes the row exclusively and locks what the deletion destroys with it, so nothing referencing it can be added or changed meanwhile.
    * `files` takes a product the way live file writes do (key-share compatibly, its stock row, then exclusively), so they serialise with it.
    */
-  lock(tenantId: string, target: ChangeProposalTarget, purpose?: ChangeProposalTargetLockPurpose): Promise<boolean>;
-  /** Locks the workspace's courses among `courseIds` the way the live write of a product's access items does, before any product row. */
-  lockCourses(tenantId: string, courseIds: readonly string[]): Promise<void>;
+  lock(tenantId: string, target: ChangeProposalStoredTarget, purpose?: ChangeProposalTargetLockPurpose): Promise<boolean>;
+  /**
+   * Locks the workspace's courses among `courseIds` the way the live write of a product's access items does, before any
+   * product row; a `course` target takes its row the same way. Returns the ids of the rows it locked, in id order.
+   */
+  lockCourses(tenantId: string, courseIds: readonly string[]): Promise<readonly string[]>;
+  /**
+   * Shares the courses and then the modules, each in id order, and returns the ids of the rows it locked, so a caller
+   * can refuse a decision that rests on a row it did not lock.
+   */
+  lockLessonPlacement(tenantId: string, placement: LessonPlacementIds): Promise<LessonPlacementIds>;
 }
 
 export interface SalesLinkRepository {
@@ -3529,15 +3893,27 @@ export interface QuarantinedImageLocks extends QuarantinedImageLiveUse {
   markDeleteUnresolved(tenantId: string, attemptId: string, image: ProposalImageReference, now: string | null): Promise<void>;
 }
 
+type CouponProposalInsertion = { kind: 'created'; coupon: Coupon } | { kind: 'code_taken' };
+
+export interface CouponProposalRepository {
+  /** `FOR SHARE`: a staff edit or removal of a named product waits for the proposal; two proposals naming it do not. */
+  lockProducts(tenantId: string, productIds: readonly string[]): Promise<string[]>;
+  codeFree(tenantId: string, code: string): Promise<boolean>;
+  insert(tenantId: string, coupon: Coupon, event: CouponEvent): Promise<CouponProposalInsertion>;
+  findById(tenantId: string, id: string): Promise<Coupon | null>;
+  archive: CouponManagementRepository['archive'];
+}
+
 export interface ChangeProposalRepositories {
   products: ProductRepository & ProductMetadataRepository & ProductBatchReader;
   prices: ProductPriceRepository;
   tenants: Pick<TenantRepository, 'findSettings' | 'changeSettings'>;
   downloadAssets: Pick<ProductDownloadAssetRepository, 'listByProduct' | 'listReadyByProduct'>;
   spaces: Pick<SpaceRepository, 'list' | 'findById'>;
-  courses: Pick<CourseRepository, 'findByIds'>;
+  courses: Pick<CourseRepository, 'findByIds' | 'findById' | 'create'> & CourseRenameRepository & CourseDescriptionRepository & CourseReachRepository & CourseArchiveRepository;
   modules: Pick<CourseModuleRepository, 'findByIds' | 'list'>;
-  lessons: CourseLessonIdLookup;
+  lessons: CourseLessonIdLookup & Pick<CourseLessonRepository, 'findByIds'>;
+  structure: CourseStructureRepository;
   stock: StockRepository;
   productDrafts: ProductDraftRepository;
   salesLinks: SalesLinkRepository;
@@ -3548,6 +3924,8 @@ export interface ChangeProposalRepositories {
   quarantinedImages: QuarantinedImageLocks;
   keyDownloadAttach: KeyDownloadAttachRepository;
   productFiles: ChangeProposalProductFiles;
+  shipxSender: ShipxSenderStore;
+  coupons: CouponProposalRepository;
 }
 
 export interface ChangeProposalPostCommitEffects {
@@ -3579,4 +3957,57 @@ export interface ChangeProposalTransaction {
     operation: (scope: ChangeProposalTransactionScope) => Promise<Result<T, AppError>>,
     options?: { groupId?: string },
   ): Promise<Result<T, AppError>>;
+}
+
+export interface ErasedAddressEvidence {
+  emailHmac: string;
+  erasedAt: string | null;
+  memberId: string | null;
+  contactId: string | null;
+  placeholder: string | null;
+}
+
+export interface BackfillDeliveryCandidate {
+  id: string;
+  sesMessageId: string | null;
+  email: string;
+  createdAt: string;
+  ownerId: string | null;
+  ownerDeletedAt: string | null;
+  liveOwner: boolean;
+  erasedSubject: boolean;
+}
+
+export interface BackfillDeliveryCandidates {
+  marketing: (BackfillDeliveryCandidate & { contactId: string | null })[];
+  transactional: BackfillDeliveryCandidate[];
+}
+
+export type BackfillPageMode = { apply: false } | { apply: true; audit(changed: number, suppressions?: number): PlatformAuditEvent };
+
+export type BackfillPageResult<Position, Counts = unknown> = ({ changed: number; next: Position | null; busy?: never } & Counts)
+  | { changed: 0; next: Position | null; busy: true };
+
+export interface ErasedAddressBackfillRepository {
+  listTenantIds(input: { tenantId: string | null; afterId: string | null; createdAtOrBefore: string; limit: number }): Promise<string[]>;
+  checkAddressKey(tenantId: string, hmac: EmailHmac): Promise<'matches' | 'mismatch' | 'unverified'>;
+  readSnapshot<T>(tenantId: string, read: (snapshot: {
+    readEvidence(): Promise<ErasedAddressEvidence[]>;
+    readDeliveryCandidates(): Promise<BackfillDeliveryCandidates>;
+  }) => Promise<T>): Promise<T>;
+  scrubInboxPage(tenantId: string, matcher: {
+    matches(event: MarketingSesCorrelation, delivery?: { kind: 'marketing' | 'transactional'; id: string }): boolean;
+    matchesAddress(email: string): boolean;
+    hmac: EmailHmac;
+  }, mode: BackfillPageMode, afterId: string | null):
+    Promise<BackfillPageResult<string, { deferred: number }>>;
+  scrubEventPage(tenantId: string, kind: 'marketing' | 'transactional', refIds: string[], after: ErasureBackfillEventPosition | null, mode: BackfillPageMode,
+    addresses: { hmac: EmailHmac; erasedKeys: ReadonlySet<string> }):
+    Promise<BackfillPageResult<ErasureBackfillEventPosition, { suppressions: number }>>;
+  scrubSuppressionKeys(tenantId: string, keys: string[], mode: BackfillPageMode): Promise<number>;
+}
+
+export interface BackfillCursorCodec {
+  seal(cursor: ErasureBackfillCursor): string;
+  open(token: string): unknown;
 }

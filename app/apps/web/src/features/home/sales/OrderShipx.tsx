@@ -1,9 +1,10 @@
 import { Alert, Button, Checkbox, FormControlLabel, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import { useState } from 'react';
-import { PARCEL_TEMPLATES, parcelTemplateSchema, SHIPX_SETUP_GAPS, SHIPX_STATUS_CANCELED, shipxAttemptUnconfirmed, shipxLabelUsable, type OrderListItem, type ParcelTemplate, type ShipxOrderView } from '#core/domain/index.js';
+import { z } from 'zod';
+import { PARCEL_TEMPLATES, parcelTemplateSchema, SHIPX_SETUP_GAPS, SHIPX_STATUS_CANCELED, shipxAllowedSendingMethods, shipxAttemptUnconfirmed, shipxErrorStateSchema, shipxLabelUsable, shipxLockerSendingMethodSchema, type OrderListItem, type ParcelTemplate, type ShipxOrderView, type ShipxSendingMethod } from '#core/domain/index.js';
 
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
-import { localizeShipxError, useTranslations } from '../../../i18n/index.js';
+import { errorDetailsOf, localizeShipxError, useTranslations } from '../../../i18n/index.js';
 
 interface OrderShipxProps {
   order: OrderListItem;
@@ -13,24 +14,42 @@ interface OrderShipxProps {
   discarding: boolean;
   downloading: boolean;
   error: unknown;
-  onCreate: (parcelTemplate: ParcelTemplate | undefined, markShipped: boolean) => void;
-  onDiscard: (parcelTemplate: ParcelTemplate | undefined) => void;
+  onCorrectDelivery?: (() => void) | undefined;
+  onCreate: (parcelTemplate: ParcelTemplate | undefined, markShipped: boolean, sendingMethod: ShipxSendingMethod | undefined) => void;
+  onDiscard: (parcelTemplate: ParcelTemplate | undefined, sendingMethod: ShipxSendingMethod | undefined) => void;
   onDownloadLabel: () => void;
 }
 
 const AUTOMATIC = 'automatic';
+const receiverRejectionSchema = z.object({ error: z.literal('validation_failed'), fields: z.record(z.unknown()) });
+const editableReceiverFields = new Set([
+  'receiver.phone', 'receiver.first_name', 'receiver.last_name', 'receiver.address.street',
+  'receiver.address.building_number', 'receiver.address.post_code', 'receiver.address.city',
+]);
+const readOnlyReceiverFields = new Set(['receiver.email', 'receiver.country', 'receiver.country_code', 'receiver.address.country', 'receiver.address.country_code']);
+const receiverRejection = (error: unknown, usesLocker: boolean): 'editable' | 'email_or_country' | null => {
+  const details = errorDetailsOf(error);
+  const state = shipxErrorStateSchema.safeParse(details);
+  if (state.success && state.data.state === 'receiver_invalid') return 'editable';
+  const rejected = receiverRejectionSchema.safeParse(details);
+  if (!rejected.success) return null;
+  const fields = Object.keys(rejected.data.fields);
+  if (fields.some((field) => editableReceiverFields.has(field) || (usesLocker && (field === 'target_point' || field === 'custom_attributes.target_point')))) return 'editable';
+  return fields.length > 0 && fields.every((field) => readOnlyReceiverFields.has(field)) ? 'email_or_country' : null;
+};
 
 const hintReason = (reason: ShipxOrderView['reason']): (typeof SHIPX_SETUP_GAPS)[number] | null =>
   SHIPX_SETUP_GAPS.find((candidate) => candidate === reason) ?? null;
 
-export const OrderShipx = ({ order, view, canCreate, pending, discarding, downloading, error, onCreate, onDiscard, onDownloadLabel }: OrderShipxProps) => {
+export const OrderShipx = ({ order, view, canCreate, pending, discarding, downloading, error, onCorrectDelivery, onCreate, onDiscard, onDownloadLabel }: OrderShipxProps) => {
   const t = useTranslations();
   const [markShipped, setMarkShipped] = useState(false);
   const [confirming, setConfirming] = useState<'create' | 'discard' | null>(null);
   const [parcelTemplate, setParcelTemplate] = useState<ParcelTemplate | undefined>(undefined);
+  const [sendingMethodOverride, setSendingMethodOverride] = useState<ShipxSendingMethod>();
   const shipment = view?.shipment ?? null;
   const labelCanceled = shipment?.status === SHIPX_STATUS_CANCELED;
-  const labelReady = !labelCanceled && (order.label != null || (shipment?.shipxShipmentId != null && shipxLabelUsable(shipment)));
+  const labelReady = !labelCanceled && (order.label?.carrier === 'inpost' || (shipment?.shipxShipmentId != null && shipxLabelUsable(shipment)));
   const canPrint = labelReady && (order.fulfilmentStatus !== 'shipped' || (
     order.shipment?.carrier === 'inpost' && order.shipment.trackingNumber.trim() === (shipment?.trackingNumber ?? order.label?.trackingNumber)?.trim()
   ));
@@ -41,6 +60,7 @@ export const OrderShipx = ({ order, view, canCreate, pending, discarding, downlo
   const discardable = shipment !== null && shipment.shipxShipmentId === null;
   const awaitingPayment = shipment?.shipxShipmentId != null && !labelReady && !labelCanceled && view.reason === null;
   const failure = error === null ? null : localizeShipxError(error, t);
+  const rejection = receiverRejection(error, view.service === 'inpost_locker_standard');
   const service = t.shipx.services[view.service];
   const createsShipment = shipment?.shipxShipmentId == null && !unconfirmed;
   const chosenTemplate = createsShipment ? parcelTemplate : undefined;
@@ -52,6 +72,25 @@ export const OrderShipx = ({ order, view, canCreate, pending, discarding, downlo
       : t.shipx.createConfirmBody({ service, size });
   const reason = canCreate ? hintReason(view.reason) : null;
   const hint = reason === null ? null : t.shipx.unavailableReasons[reason][view.environment];
+  const defaultMethod = createsShipment ? view.sendingMethod : null;
+  const sendingMethodSummary = defaultMethod === null ? null : t.shipx.sendingMethodSummary[defaultMethod];
+  const allowedMethods = shipxAllowedSendingMethods(view.service);
+  const availableOverride = sendingMethodOverride !== undefined && allowedMethods.includes(sendingMethodOverride) ? sendingMethodOverride : undefined;
+  const createMethod = defaultMethod === null ? undefined : availableOverride ?? defaultMethod;
+  const discardDefault = view.sendingMethodAfterDiscard ?? defaultMethod;
+  const discardMethod = discardDefault === null ? undefined : availableOverride ?? discardDefault;
+  const sendingMethodField = (selected: ShipxSendingMethod, id: string) => (
+    <TextField
+      select
+      fullWidth
+      id={id}
+      label={t.shipx.sendingMethodOverrideLabel}
+      value={selected}
+      onChange={(event) => setSendingMethodOverride(shipxLockerSendingMethodSchema.parse(event.target.value))}
+    >
+      {allowedMethods.map((method) => <MenuItem key={method} value={method}>{t.shipx.sendingMethods[method]}</MenuItem>)}
+    </TextField>
+  );
   const busy = pending || discarding;
   if (!labelReady && !showCreate && hint === null && shipment === null) return null;
   const parcelTemplateField = (
@@ -77,14 +116,15 @@ export const OrderShipx = ({ order, view, canCreate, pending, discarding, downlo
       {unconfirmed ? <Alert severity="warning" data-testid="order-shipx-unconfirmed">{t.shipx.attemptUnconfirmed}</Alert> : null}
       {labelCanceled ? <Alert severity="warning" data-testid="order-shipx-label-canceled">{order.fulfilmentStatus === 'to_pack' ? t.shipx.labelCanceled : t.shipx.labelCanceledEarlier}</Alert> : null}
       {awaitingPayment ? <Typography color="text.secondary" data-testid="order-shipx-pending">{t.shipx.paymentPending}</Typography> : null}
+      {showCreate && sendingMethodSummary !== null ? <Typography color="text.secondary">{sendingMethodSummary}</Typography> : null}
       <Stack direction={{ xs: 'column', sm: 'row' }} useFlexGap spacing="0.75rem">
         {showCreate ? (
-          <Button variant="contained" disabled={busy} onClick={() => { setMarkShipped(false); setConfirming('create'); }} data-testid="order-shipx-create">
+          <Button variant="contained" disabled={busy} onClick={() => { setMarkShipped(false); setSendingMethodOverride(undefined); setConfirming('create'); }} data-testid="order-shipx-create">
             {pending ? t.shipx.creating : t.shipx.create}
           </Button>
         ) : null}
         {showCreate && discardable ? (
-          <Button variant="outlined" color="warning" disabled={busy} onClick={() => setConfirming('discard')} data-testid="order-shipx-discard">
+          <Button variant="outlined" color="warning" disabled={busy} onClick={() => { setSendingMethodOverride(undefined); setConfirming('discard'); }} data-testid="order-shipx-discard">
             {t.shipx.discardAttempt}
           </Button>
         ) : null}
@@ -98,6 +138,8 @@ export const OrderShipx = ({ order, view, canCreate, pending, discarding, downlo
       {failure === null || (labelCanceled && failure.message === t.shipx.labelCanceled) ? null : (
         <Alert severity="error" data-testid="order-shipx-error">
           {failure.message}
+          {onCorrectDelivery !== undefined && rejection === 'editable' ? <Button onClick={onCorrectDelivery}>{t.deliveryCorrection.action}</Button> : null}
+          {rejection === 'email_or_country' ? <Typography component="div" variant="body2">{t.deliveryCorrection.receiverEmailOrCountry}</Typography> : null}
           {failure.detail === null ? null : <Typography component="div" variant="body2">{t.shipx.errorDetail({ detail: failure.detail })}</Typography>}
         </Alert>
       )}
@@ -107,6 +149,7 @@ export const OrderShipx = ({ order, view, canCreate, pending, discarding, downlo
         body={(
           <>
             {createsShipment ? parcelTemplateField : null}
+            {createMethod === undefined ? null : sendingMethodField(createMethod, "order-shipx-create-sending-method")}
             <Typography>{createConfirmBody}</Typography>
             <FormControlLabel
               control={<Checkbox checked={markShipped} onChange={(_event, checked) => setMarkShipped(checked)} />}
@@ -120,7 +163,7 @@ export const OrderShipx = ({ order, view, canCreate, pending, discarding, downlo
         pending={pending}
         onConfirm={() => {
           setConfirming(null);
-          onCreate(chosenTemplate, markShipped);
+          onCreate(chosenTemplate, markShipped, createMethod);
         }}
         onClose={() => setConfirming(null)}
         confirmTestId="order-shipx-confirm"
@@ -132,6 +175,7 @@ export const OrderShipx = ({ order, view, canCreate, pending, discarding, downlo
           <>
             <Typography>{unconfirmed ? t.shipx.discardConfirmBody : t.shipx.discardClaimConfirmBody}</Typography>
             {parcelTemplateField}
+            {discardMethod === undefined ? null : sendingMethodField(discardMethod, "order-shipx-discard-sending-method")}
           </>
         )}
         confirmLabel={t.shipx.discardConfirm}
@@ -140,7 +184,7 @@ export const OrderShipx = ({ order, view, canCreate, pending, discarding, downlo
         pending={discarding}
         onConfirm={() => {
           setConfirming(null);
-          onDiscard(parcelTemplate);
+          onDiscard(parcelTemplate, discardMethod);
         }}
         onClose={() => setConfirming(null)}
         confirmTestId="order-shipx-discard-confirm"

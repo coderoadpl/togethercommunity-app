@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { BASE_ERROR_CODES } from 'better-auth';
+import { signJWT } from 'better-auth/crypto';
 import { asc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { err, MAGIC_LINK_TOKEN_EXPIRES_IN_SECONDS, normalizeEmail, ok, PASSWORD_MIN_LENGTH, unavailable, validation } from '#core/domain/index.js';
-import { emailEvents, members, passkey, session, tenants, twoFactor, user, verification } from '#adapters/db/schema.js';
+import { emailEvents, emailOutbox as emailOutboxTable, members, passkey, session, tenants, twoFactor, user, verification } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { createDevEmailPort } from '#adapters/email/dev.js';
 import { createDevEmailReader, createDevMagicLinkReader, createTenantTeamRepository } from '#adapters/db/repositories.js';
@@ -34,6 +35,7 @@ import {
   PASSWORD_RESET_TOKEN_EXPIRES_IN_SECONDS,
   RESET_PASSWORD_CONTEXT_MAX_ENTRIES,
 } from './create-auth.js';
+import { createTestPasskey } from './passkey-test-authenticator.js';
 import { totpCode } from './totp-test-helper.js';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
@@ -44,6 +46,13 @@ beforeAll(async () => {
   );
 });
 afterAll(async () => { await database?.close(); });
+
+const currentAccountIncarnation = async (userId: string): Promise<string> => {
+  const [current] = await database.db.select({ value: sql<string>`${user}."sign_in_incarnation"` })
+    .from(user).where(eq(user.id, userId));
+  if (current === undefined) throw new Error('Missing fixture account');
+  return current.value;
+};
 
 let signUpIpSuffix = 1;
 
@@ -118,14 +127,20 @@ describe('ASVS authentication policy', () => {
 });
 
 describe('real-provider sign-in and passkey proofs', () => {
-  it('preserves magic-link sign-in and event recording when team activation fails', async () => {
+  it.each([false, true])('preserves magic-link sign-in and event recording when team activation fails (capture fails: %s)', async (captureFails) => {
     const warning = vi.fn();
-    const recordSignIn = vi.fn(async () => undefined);
+    const recordSignIn = vi.fn<NonNullable<Parameters<typeof createAuth>[1]['recordSignIn']>>(async () => undefined);
+    const sessionCounts: number[] = [];
+    const captureSignInBinding = vi.fn(async (_request: Request, userId: string) => {
+      sessionCounts.push((await database.db.select({ id: session.id }).from(session).where(eq(session.userId, userId))).length);
+      if (captureFails) throw new Error('Binding unavailable');
+      return Object.freeze({ tenantId: 'fixture', memberId: 'member', userId, accountIncarnation: await currentAccountIncarnation(userId), membershipIncarnation: 'membership' });
+    });
     const activateTeamInvitation = vi.fn(async () => {
       throw new Error('Team activation failed', { cause: new Error('Database unavailable\nConnection refused') });
     });
     const { auth, authPort, magicLinks } = buildAuth({
-      logger: { warn: warning }, recordSignIn, activateTeamInvitation,
+      logger: { warn: warning }, captureSignInBinding, recordSignIn, activateTeamInvitation,
     });
     const email = `activation-failure-${crypto.randomUUID()}@together.dev`;
     await authPort.requestMagicLink({
@@ -144,7 +159,20 @@ describe('real-provider sign-in and passkey proofs', () => {
     }))).toMatchObject({ email, emailVerified: true });
     expect(activateTeamInvitation).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => { expect(recordSignIn).toHaveBeenCalledTimes(1); });
-    expect(warning).toHaveBeenCalledExactlyOnceWith(
+    expect(sessionCounts).toEqual([0]);
+    expect(captureSignInBinding).toHaveBeenCalledBefore(activateTeamInvitation);
+    expect(activateTeamInvitation).toHaveBeenCalledBefore(recordSignIn);
+    const event = recordSignIn.mock.calls[0]?.[0];
+    expect(event?.emailVerified).toBe(true);
+    if (captureFails) {
+      expect(event?.proof).toBeUndefined();
+      expect(warning).toHaveBeenCalledWith('[auth] tenant-sign-in-events reason=capture_sign_in_binding_failed');
+    } else {
+      expect(event?.proof?.sessionId).toBe(event?.sessionId);
+      expect(event?.proof?.binding).toBe(await captureSignInBinding.mock.results[0]?.value);
+    }
+    expect(warning).toHaveBeenCalledTimes(captureFails ? 2 : 1);
+    expect(warning).toHaveBeenCalledWith(
       '[auth] tenant-sign-in-events reason=team_invitation_activation_failed errors=[{"name":"Error","message":"Team activation failed"},{"name":"Error","message":"Database unavailable\\nConnection refused"}]',
     );
   });
@@ -152,7 +180,10 @@ describe('real-provider sign-in and passkey proofs', () => {
   it.each([false, true])('keeps password credentials and sessions without activating an invitation on email verification (existing session: %s)', async (useExistingSession) => {
     const tenantId = crypto.randomUUID();
     const team = createTenantTeamRepository(database.db);
-    const recordSignIn = vi.fn(async () => undefined);
+    const recordSignIn = vi.fn<NonNullable<Parameters<typeof createAuth>[1]['recordSignIn']>>(async () => undefined);
+    const captureSignInBinding = vi.fn(async (_request: Request, userId: string) => Object.freeze({
+      tenantId, memberId: 'member', userId, accountIncarnation: await currentAccountIncarnation(userId), membershipIncarnation: 'membership',
+    }));
     const activateTeamInvitation = vi.fn(async (input: { userId: string; email: string; occurredAt: string }) => {
       await team.activateInvitation(tenantId, input.userId, crypto.randomUUID(), {
         id: crypto.randomUUID(), tenantId, kind: 'team.admin_activated',
@@ -160,7 +191,7 @@ describe('real-provider sign-in and passkey proofs', () => {
         subjectMemberId: null, reason: input.userId, at: input.occurredAt,
       });
     });
-    const { auth, authPort, db, emails, flushEmails } = buildAuth({ recordSignIn, activateTeamInvitation });
+    const { auth, authPort, db, emails, flushEmails } = buildAuth({ captureSignInBinding, recordSignIn, activateTeamInvitation });
     const email = `activation-verification-${crypto.randomUUID()}@together.dev`;
     await db.insert(tenants).values({
       id: tenantId, slug: `verification-${tenantId}`, name: 'Studio', createdAt: new Date().toISOString(),
@@ -183,9 +214,11 @@ describe('real-provider sign-in and passkey proofs', () => {
     await flushEmails();
     const message = await emails.findByRecipient(normalizeEmail(email));
     const verificationUrl = message?.text.match(/https?:\/\/\S+/)?.[0] ?? '';
-    const verified = await auth.handler(new Request(verificationUrl, {
+    captureSignInBinding.mockClear();
+    const verificationRequest = new Request(verificationUrl, {
       headers: useExistingSession ? { authorization: `Bearer ${originalToken}` } : {},
-    }));
+    });
+    const verified = await auth.handler(verificationRequest);
 
     expect(verified.status).toBe(302);
     expect(await authPort.getAuthenticatedUser(new Headers({
@@ -196,9 +229,23 @@ describe('real-provider sign-in and passkey proofs', () => {
     );
     expect(activateTeamInvitation).not.toHaveBeenCalled();
     expect(await team.list(tenantId)).toContainEqual(expect.objectContaining({ userId, status: 'invited' }));
-    expect(recordSignIn).not.toHaveBeenCalled();
+    const expectedRecordCount = useExistingSession ? 0 : 1;
+    if (!useExistingSession) {
+      await vi.waitFor(() => { expect(recordSignIn).toHaveBeenCalledTimes(1); });
+      const authenticated = await authPort.getAuthenticatedUser(new Headers({
+        authorization: `Bearer ${verified.headers.get('set-auth-token') ?? ''}`,
+      }));
+      expect(authenticated).toMatchObject({ userId, emailVerified: true });
+      expect(captureSignInBinding).toHaveBeenCalledExactlyOnceWith(verificationRequest, userId);
+      expect(recordSignIn).toHaveBeenCalledWith(expect.objectContaining({
+        request: verificationRequest, userId, sessionId: authenticated?.sessionId,
+        proof: { sessionId: authenticated?.sessionId, binding: await captureSignInBinding.mock.results[0]?.value },
+      }));
+    }
     const replayed = await auth.handler(new Request(verificationUrl));
     expect(replayed.status).toBe(302);
+    expect(captureSignInBinding).toHaveBeenCalledTimes(expectedRecordCount);
+    expect(recordSignIn).toHaveBeenCalledTimes(expectedRecordCount);
     expect(activateTeamInvitation).not.toHaveBeenCalled();
   });
 
@@ -207,7 +254,11 @@ describe('real-provider sign-in and passkey proofs', () => {
     { twoFactorEnabled: false, useExistingSession: false },
     { twoFactorEnabled: true, useExistingSession: true },
   ])('verifies email without bypassing two-factor (enabled: $twoFactorEnabled, existing session: $useExistingSession)', async ({ twoFactorEnabled, useExistingSession }) => {
-    const { auth, authPort, db, emails, flushEmails } = buildAuth();
+    const recordSignIn = vi.fn<NonNullable<Parameters<typeof createAuth>[1]['recordSignIn']>>(async () => undefined);
+    const captureSignInBinding = vi.fn(async (_request: Request, userId: string) => Object.freeze({
+      tenantId: 'fixture', memberId: 'member', userId, accountIncarnation: await currentAccountIncarnation(userId), membershipIncarnation: 'membership',
+    }));
+    const { auth, authPort, db, emails, flushEmails } = buildAuth({ captureSignInBinding, recordSignIn });
     const email = `two-factor-verification-${crypto.randomUUID()}@together.dev`;
     const callbackURL = 'http://studio.localhost:48730/login?verification=verified';
     let authenticated = await signUp(auth, email, { callbackURL });
@@ -250,6 +301,8 @@ describe('real-provider sign-in and passkey proofs', () => {
     await flushEmails();
     const message = await emails.findByRecipient(normalizeEmail(email));
     const verificationUrl = message?.text.match(/https?:\/\/\S+/)?.[0] ?? '';
+    recordSignIn.mockClear();
+    captureSignInBinding.mockClear();
     const verified = await auth.handler(new Request(verificationUrl, {
       headers: useExistingSession ? { cookie: originalCookie } : {},
       redirect: 'manual',
@@ -271,13 +324,23 @@ describe('real-provider sign-in and passkey proofs', () => {
       const responseCookies = verified.headers.getSetCookie()
         .map((entry) => entry.split(';')[0]).join('; ');
       expect(await authPort.getAuthenticatedUser(new Headers({ cookie: responseCookies }))).toBeNull();
+      expect(recordSignIn).not.toHaveBeenCalled();
+      expect(captureSignInBinding).toHaveBeenCalledTimes(1);
+      const provisionalBinding = await captureSignInBinding.mock.results[0]?.value;
       const completed = await post('/two-factor/verify-totp', { code: totpCode(secret) }, {
         cookie: challengeCookie,
       });
       expect(completed.status).toBe(200);
-      expect(await authPort.getAuthenticatedUser(new Headers({
+      const authenticated = await authPort.getAuthenticatedUser(new Headers({
         authorization: `Bearer ${completed.headers.get('set-auth-token') ?? ''}`,
-      }))).toMatchObject({ email, emailVerified: true });
+      }));
+      expect(authenticated).toMatchObject({ email, emailVerified: true });
+      await vi.waitFor(() => { expect(recordSignIn).toHaveBeenCalledTimes(1); });
+      expect(captureSignInBinding).toHaveBeenCalledTimes(2);
+      const event = recordSignIn.mock.calls[0]?.[0];
+      expect(event?.proof?.sessionId).toBe(authenticated?.sessionId);
+      expect(event?.proof?.binding).toBe(await captureSignInBinding.mock.results[1]?.value);
+      expect(event?.proof?.binding).not.toBe(provisionalBinding);
     } else {
       expect(verified.headers.get('location')).toBe(callbackURL);
       expect(challengeCookie).toBe('');
@@ -287,6 +350,8 @@ describe('real-provider sign-in and passkey proofs', () => {
         expect(verified.headers.getSetCookie().map((entry) => entry.split(';')[0])).toContain(originalCookie);
         expect(await authPort.getAuthenticatedUser(new Headers({ cookie: originalCookie })))
           .toMatchObject({ email, emailVerified: true });
+        expect(captureSignInBinding).not.toHaveBeenCalled();
+        expect(recordSignIn).not.toHaveBeenCalled();
       } else {
         expect(await authPort.getAuthenticatedUser(new Headers({
           authorization: `Bearer ${token ?? ''}`,
@@ -552,19 +617,31 @@ describe('real-provider sign-in and passkey proofs', () => {
     }
   });
 
-  it('does not activate invitations during password sign-in', async () => {
-    const recordSignIn = vi.fn(async () => undefined);
+  it.each(['current', 'absent', 'wrong-user', 'ambiguous'] as const)('records password sign-in independently of proof (%s binding)', async (mode) => {
+    const recordSignIn = vi.fn<NonNullable<Parameters<typeof createAuth>[1]['recordSignIn']>>(async () => undefined);
     const activateTeamInvitation = vi.fn(async () => { throw new Error('Tenant resolution unavailable'); });
     const warning = vi.fn();
-    const { auth, authPort, db } = buildAuth({ recordSignIn, activateTeamInvitation, logger: { warn: warning } });
+    let createAnotherSession: ((userId: string) => Promise<unknown>) | undefined;
+    const captureSignInBinding = vi.fn(async (_request: Request, userId: string) => {
+      await createAnotherSession?.(userId);
+      if (mode === 'absent') return null;
+      return Object.freeze({
+        tenantId: 'fixture', memberId: 'member', userId: mode === 'wrong-user' ? 'other-user' : userId,
+        accountIncarnation: await currentAccountIncarnation(userId), membershipIncarnation: 'membership',
+      });
+    });
+    const { auth, authPort, db } = buildAuth({ captureSignInBinding, recordSignIn, activateTeamInvitation, logger: { warn: warning } });
     const email = `activation-password-${crypto.randomUUID()}@together.dev`;
     expect((await signUp(auth, email)).status).toBe(200);
     await vi.waitFor(() => { expect(recordSignIn).toHaveBeenCalledTimes(1); });
     recordSignIn.mockClear();
     expect(activateTeamInvitation).not.toHaveBeenCalled();
     await db.update(user).set({ emailVerified: true }).where(eq(user.email, email));
+    captureSignInBinding.mockClear();
+    const { internalAdapter } = await auth.$context;
+    if (mode === 'ambiguous') createAnotherSession = (userId) => internalAdapter.createSession(userId);
 
-    const signedIn = await auth.handler(new Request('http://studio.localhost:48730/api/auth/sign-in/email', {
+    const signInRequest = new Request('http://studio.localhost:48730/api/auth/sign-in/email', {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -572,14 +649,30 @@ describe('real-provider sign-in and passkey proofs', () => {
         'x-forwarded-for': `198.51.100.${signUpIpSuffix++}`,
       },
       body: JSON.stringify({ email, password: SIGN_UP_PASSWORD }),
-    }));
+    });
+    const signedIn = await auth.handler(signInRequest);
 
     expect(signedIn.status).toBe(200);
-    expect(await authPort.getAuthenticatedUser(new Headers({
+    expect(await signedIn.clone().text()).not.toContain(await currentAccountIncarnation((await internalAdapter.findUserByEmail(email))?.user.id ?? ''));
+    const authenticated = await authPort.getAuthenticatedUser(new Headers({
       authorization: `Bearer ${signedIn.headers.get('set-auth-token') ?? ''}`,
-    }))).toMatchObject({ email, emailVerified: true });
+    }));
+    expect(authenticated).toMatchObject({ email, emailVerified: true });
     expect(activateTeamInvitation).not.toHaveBeenCalled();
     await vi.waitFor(() => { expect(recordSignIn).toHaveBeenCalledTimes(1); });
+    const event = recordSignIn.mock.calls[0]?.[0];
+    expect(event?.request).toBe(signInRequest);
+    expect(event?.sessionId).toBe(authenticated?.sessionId);
+    expect(captureSignInBinding).toHaveBeenCalledExactlyOnceWith(signInRequest, authenticated?.userId);
+    if (mode === 'current') {
+      expect(event?.proof?.sessionId).toBe(authenticated?.sessionId);
+      expect(event?.proof?.binding).toBe(await captureSignInBinding.mock.results[0]?.value);
+    } else {
+      expect(event?.proof).toBeUndefined();
+    }
+    if (mode === 'ambiguous') {
+      expect(await internalAdapter.listSessions(authenticated?.userId ?? '')).toHaveLength(3);
+    }
     expect(warning).not.toHaveBeenCalled();
   });
 
@@ -621,9 +714,12 @@ describe('real-provider sign-in and passkey proofs', () => {
   });
 
   it.each(['totp', 'backup-code'])('activates only magic-link invitations after %s proof and redeems each backup code once', async (proof) => {
-    const recordSignIn = vi.fn(async () => undefined);
+    const recordSignIn = vi.fn<NonNullable<Parameters<typeof createAuth>[1]['recordSignIn']>>(async () => undefined);
+    const captureSignInBinding = vi.fn(async (_request: Request, userId: string) => Object.freeze({
+      tenantId: 'fixture', memberId: 'member', userId, accountIncarnation: await currentAccountIncarnation(userId), membershipIncarnation: 'membership',
+    }));
     const activateTeamInvitation = vi.fn(async () => undefined);
-    const { auth, db } = buildAuth({ recordSignIn, activateTeamInvitation });
+    const { auth, db } = buildAuth({ captureSignInBinding, recordSignIn, activateTeamInvitation });
     const email = `two-factor-${Date.now()}@together.dev`;
     const password = passwordFixture('password-1234');
     const signedUp = await signUp(auth, email, { password });
@@ -650,17 +746,29 @@ describe('real-provider sign-in and passkey proofs', () => {
       backupCodes: z.array(z.string()).min(1),
     }).parse(await enabled.json());
     const secret = new URL(enrollment.totpURI).searchParams.get('secret') ?? '';
+    await vi.waitFor(() => { expect(recordSignIn).toHaveBeenCalledTimes(1); });
+    recordSignIn.mockClear();
+    captureSignInBinding.mockClear();
     const verifiedEnrollment = await post('/two-factor/verify-totp', {
       code: totpCode(secret),
     }, { authorization: `Bearer ${token}` });
     expect(verifiedEnrollment.status).toBe(200);
+    const replacementToken = verifiedEnrollment.headers.get('set-auth-token');
+    expect(replacementToken).not.toBeNull();
+    expect(replacementToken).not.toBe(token);
+    await vi.waitFor(() => { expect(recordSignIn).toHaveBeenCalledTimes(1); });
+    expect(recordSignIn.mock.calls[0]?.[0].proof).toBeUndefined();
+    expect(captureSignInBinding).not.toHaveBeenCalled();
     expect(activateTeamInvitation).not.toHaveBeenCalled();
 
     recordSignIn.mockClear();
+    captureSignInBinding.mockClear();
     const challenged = await post('/sign-in/email', { email, password });
     expect(challenged.status).toBe(200);
     expect(await challenged.json()).toMatchObject({ twoFactorRedirect: true });
     expect(recordSignIn).not.toHaveBeenCalled();
+    expect(captureSignInBinding).toHaveBeenCalledTimes(1);
+    const provisionalBinding = await captureSignInBinding.mock.results[0]?.value;
     const provisionalToken = challenged.headers.get('set-auth-token') ?? '';
     expect(await auth.api.getSession({
       headers: new Headers({ authorization: `Bearer ${provisionalToken}` }),
@@ -682,6 +790,11 @@ describe('real-provider sign-in and passkey proofs', () => {
     expect(completed.status).toBe(200);
     expect(activateTeamInvitation).not.toHaveBeenCalled();
     expect(recordSignIn).toHaveBeenCalledTimes(1);
+    expect(captureSignInBinding).toHaveBeenCalledTimes(2);
+    const event = recordSignIn.mock.calls[0]?.[0];
+    expect(event?.proof?.binding).toBe(await captureSignInBinding.mock.results[1]?.value);
+    expect(event?.proof?.binding).not.toBe(provisionalBinding);
+    expect(event?.proof?.sessionId).toBe(event?.sessionId);
     expect(completed.headers.get('set-auth-token')).not.toBeNull();
     const completedCookies = completed.headers.getSetCookie();
     const completedSessionCookie = completedCookies
@@ -754,6 +867,29 @@ describe('real-provider sign-in and passkey proofs', () => {
       code: enrollment.backupCodes[2],
     }, { cookie: nextChallengeCookie });
     expect(passwordCompleted.status).toBe(200);
+    expect(activateTeamInvitation).toHaveBeenCalledTimes(1);
+
+    const factorSessionToken = passwordCompleted.headers.get('set-auth-token');
+    const headers = { authorization: `Bearer ${factorSessionToken ?? ''}` };
+    await vi.waitFor(() => { expect(recordSignIn).toHaveBeenCalledTimes(3); });
+    recordSignIn.mockClear();
+    captureSignInBinding.mockClear();
+    const disabled = await post('/two-factor/disable', { password }, headers);
+    expect(disabled.status).toBe(200);
+    const rotatedToken = disabled.headers.get('set-auth-token');
+    expect(rotatedToken).not.toBeNull();
+    expect(rotatedToken).not.toBe(factorSessionToken);
+    const rotatedHeaders = new Headers({ authorization: `Bearer ${rotatedToken ?? ''}` });
+    const rotated = await auth.api.getSession({ headers: rotatedHeaders });
+    expect(rotated).not.toBeNull();
+    const updated = await db.update(session).set({ expiresAt: new Date(Date.now() + 60 * 60 * 1000) })
+      .where(eq(session.id, rotated?.session.id ?? '')).returning({ id: session.id });
+    expect(updated).toEqual([{ id: rotated?.session.id }]);
+    const refreshed = await auth.api.getSession({ headers: rotatedHeaders });
+    expect(refreshed?.session.id).toBe(rotated?.session.id);
+    expect(refreshed?.session.expiresAt.getTime()).toBeGreaterThan(Date.now() + 24 * 60 * 60 * 1000);
+    expect(captureSignInBinding).not.toHaveBeenCalled();
+    expect(recordSignIn).not.toHaveBeenCalled();
     expect(activateTeamInvitation).toHaveBeenCalledTimes(1);
   });
 
@@ -946,8 +1082,9 @@ const buildAuth = (options: {
   baseDomain?: string;
   singleTenantMode?: boolean;
   verifiedCustomHosts?: string[];
-  trustedOrigins?: string[];
-  recordSignIn?(input: { request: Request; userId: string; sessionId: string; occurredAt: string }): Promise<void>;
+  trustedOrigins?: Parameters<typeof createAuth>[1]['trustedOrigins'];
+  captureSignInBinding?: Parameters<typeof createAuth>[1]['captureSignInBinding'];
+  recordSignIn?: Parameters<typeof createAuth>[1]['recordSignIn'];
   activateTeamInvitation?(input: { request: Request; userId: string; email: string; occurredAt: string }): Promise<void>;
   platformTransportFails?: boolean;
   platformSendBlocker?: Promise<void>;
@@ -1010,6 +1147,7 @@ const buildAuth = (options: {
     ...(options.keepAlive === undefined ? {} : { keepAlive: options.keepAlive }),
     defaultTenantName: 'Together',
     google: null,
+    ...(options.captureSignInBinding === undefined ? {} : { captureSignInBinding: options.captureSignInBinding }),
     ...(options.recordSignIn === undefined ? {} : { recordSignIn: options.recordSignIn }),
     ...(options.activateTeamInvitation === undefined ? {} : { activateTeamInvitation: options.activateTeamInvitation }),
     ...(options.importGoogleAvatar === undefined ? {} : { importGoogleAvatar: options.importGoogleAvatar }),
@@ -1188,6 +1326,12 @@ describe('host-scoped credentials', () => {
   const baseDomain = 'together.example';
   const tenantHost = `acme.${baseDomain}`;
   const customHost = 'course.acme.example';
+  let hostScopeClient = 0;
+
+  const nextHostScopeIp = () => {
+    const sequence = hostScopeClient++;
+    return `198.18.${Math.floor(sequence / 254)}.${sequence % 254 + 1}`;
+  };
 
   const browserOrigin = (host: string) =>
     host === 'localhost:48730' ? authBaseUrl : `https://${host}`;
@@ -1203,14 +1347,14 @@ describe('host-scoped credentials', () => {
     auth: ReturnType<typeof buildAuth>['auth'],
     host: string,
     path: string,
-    init: { body?: unknown; cookie?: string; authorization?: string } = {},
+    init: { body?: unknown; cookie?: string; authorization?: string; transportOrigin?: string } = {},
   ) => auth.handler(new Request(`http://${host}/api/auth${path}`, {
     ...(init.body === undefined ? {} : { method: 'POST', body: JSON.stringify(init.body) }),
     headers: {
       'content-type': 'application/json',
       host,
-      origin: browserOrigin(host),
-      'x-forwarded-for': `203.0.113.${signUpIpSuffix++}`,
+      origin: init.transportOrigin ?? browserOrigin(host),
+      'x-forwarded-for': nextHostScopeIp(),
       ...(init.cookie === undefined ? {} : { cookie: init.cookie }),
       ...(init.authorization === undefined ? {} : { authorization: init.authorization }),
     },
@@ -1310,6 +1454,44 @@ describe('host-scoped credentials', () => {
 
     expect(completed.status).toBe(200);
     expect(sessionCookie(completed)).not.toContain('Domain=');
+  });
+
+  it('rejects an expired two-factor challenge before spending a TOTP attempt', async () => {
+    const { auth, db } = buildHostAuth();
+    const email = `expired-two-factor-${crypto.randomUUID()}@example.test`;
+    const password = passwordFixture('expired-two-factor');
+    const token = await register(auth, tenantHost, email, password);
+    const authorization = `Bearer ${token}`;
+    const enabled = await call(auth, tenantHost, '/two-factor/enable', { body: { password }, authorization });
+    expect(enabled.status).toBe(200);
+    const { totpURI } = z.object({ totpURI: z.string() }).parse(await enabled.json());
+    const secret = new URL(totpURI).searchParams.get('secret') ?? '';
+    const enrolled = await call(auth, tenantHost, '/two-factor/verify-totp', {
+      body: { code: totpCode(secret) }, authorization,
+    });
+    expect(enrolled.status).toBe(200);
+    const challenged = await call(auth, tenantHost, '/sign-in/email', { body: { email, password } });
+    expect(await challenged.json()).toMatchObject({ twoFactorRedirect: true });
+    const challengeCookie = challenged.headers.getSetCookie()
+      .find((header) => header.startsWith('better-auth.two_factor='))?.split(';', 1)[0] ?? '';
+    expect(challengeCookie).not.toBe('');
+    const { internalAdapter } = await auth.$context;
+    const account = await internalAdapter.findUserByEmail(email);
+    const userId = account?.user.id ?? '';
+    const challenges = await db.select().from(verification).where(eq(verification.value, userId));
+    const [challenge] = challenges.filter((row) => row.identifier.startsWith('2fa-'));
+    expect(challenge).toBeDefined();
+    await db.update(verification).set({ expiresAt: new Date(0) }).where(eq(verification.id, challenge?.id ?? ''));
+
+    const rejected = await call(auth, tenantHost, '/two-factor/verify-totp', {
+      body: { code: '000000' }, cookie: challengeCookie,
+    });
+
+    expect(rejected.status).toBe(401);
+    expect(await rejected.json()).toMatchObject({ code: 'INVALID_TWO_FACTOR_COOKIE' });
+    expect(rejected.headers.get('set-auth-token')).toBeNull();
+    const [enrollment] = await db.select().from(twoFactor).where(eq(twoFactor.userId, userId));
+    expect(enrollment?.failedVerificationCount).toBe(0);
   });
 
   it.each([
@@ -1428,6 +1610,293 @@ describe('host-scoped credentials', () => {
 
     expect(challengeCookie).not.toBe('');
     expect(challengeCookie).not.toContain('Domain=');
+  });
+
+  describe('passkey ceremonies with a workspace wildcard', () => {
+    const platformHost = `start.${baseDomain}`;
+    const otherWorkspaceHost = `studio.${baseDomain}`;
+    const wildcard = `https://*.${baseDomain}`;
+    const exactHost = `preview.${baseDomain}`;
+    const origins = [browserOrigin(platformHost), wildcard, browserOrigin(customHost), browserOrigin(exactHost)];
+    const buildCeremonyAuth = (overrides: Parameters<typeof buildAuth>[0] = {}) => buildAuth({
+      baseUrl: browserOrigin(platformHost), baseDomain, secureCookies: true,
+      verifiedCustomHosts: [customHost], trustedOrigins: origins,
+      ...overrides,
+    });
+
+    const requireCookie = (response: Response, name: string) => {
+      const cookie = response.headers.getSetCookie()
+        .find((value) => value.startsWith(`__Secure-better-auth.${name}=`));
+      expect(cookie).toBeDefined();
+      return cookie?.split(';', 1)[0] ?? '';
+    };
+
+    const expectOk = async (response: Response) => {
+      expect(response.status, await response.clone().text()).toBe(200);
+    };
+
+    const registerPasskey = async (auth: ReturnType<typeof buildAuth>['auth'], host: string, expectedRpId: string) => {
+      const email = `passkey-${crypto.randomUUID()}@example.test`;
+      const password = passwordFixture('passkey-ceremony');
+      const signedUp = await call(auth, host, '/sign-up/email', { body: { name: 'Ada', email, password } });
+      await expectOk(signedUp);
+      const session = requireCookie(signedUp, 'session_token');
+      const proof = await call(auth, host, '/verify-password', { body: { password }, cookie: session });
+      await expectOk(proof);
+      const authenticated = `${session}; ${requireCookie(proof, 'passkey_sensitive')}`;
+      const options = await call(auth, host, '/passkey/generate-register-options', { cookie: authenticated });
+      await expectOk(options);
+      const { challenge, rp, authenticatorSelection } = z.object({
+        challenge: z.string(), rp: z.object({ id: z.string() }),
+        authenticatorSelection: z.object({ userVerification: z.string() }),
+      }).parse(await options.json());
+      expect(rp.id).toBe(expectedRpId);
+      expect(authenticatorSelection.userVerification).toBe('preferred');
+      const credential = createTestPasskey(rp.id);
+      const response = await call(auth, host, '/passkey/verify-registration', {
+        body: { response: credential.register({ challenge, origin: browserOrigin(host) }) },
+        cookie: `${authenticated}; ${requireCookie(options, 'better-auth-passkey')}`,
+      });
+      await expectOk(response);
+      return { email, credential };
+    };
+
+    const passkeyAssertion = async (
+      auth: ReturnType<typeof buildAuth>['auth'], host: string, expectedRpId: string,
+      credential: ReturnType<typeof createTestPasskey>, origin: string,
+    ) => {
+      const options = await call(auth, host, '/passkey/generate-authenticate-options');
+      await expectOk(options);
+      const { challenge, rpId, userVerification } = z.object({
+        challenge: z.string(), rpId: z.string(), userVerification: z.string(),
+      }).parse(await options.json());
+      expect(rpId).toBe(expectedRpId);
+      expect(userVerification).toBe('preferred');
+      return {
+        body: { response: credential.authenticate({ challenge, origin }) },
+        cookie: requireCookie(options, 'better-auth-passkey'),
+      };
+    };
+
+    const authenticatePasskey = async (
+      auth: ReturnType<typeof buildAuth>['auth'], host: string, expectedRpId: string,
+      credential: ReturnType<typeof createTestPasskey>, origin = browserOrigin(host),
+      transportOrigin?: string,
+    ) => call(auth, host, '/passkey/verify-authentication', {
+      ...await passkeyAssertion(auth, host, expectedRpId, credential, origin),
+      ...(transportOrigin === undefined ? {} : { transportOrigin }),
+    });
+
+    const expectPasskeyRefused = async (response: Response) => {
+      expect(response.status, await response.clone().text()).toBe(400);
+      expect(await response.json()).toMatchObject({ code: 'AUTHENTICATION_FAILED' });
+      expect(response.headers.get('set-auth-token')).toBeNull();
+    };
+
+    it.each([
+      [platformHost, baseDomain, [platformHost]],
+      [tenantHost, baseDomain, [tenantHost, otherWorkspaceHost, platformHost]],
+      [customHost, customHost, [customHost]],
+    ] as const)('registers on %s and authenticates within relying party %s', async (host, rpId, signInHosts) => {
+      const { auth, authPort } = buildCeremonyAuth();
+      const { email, credential } = await registerPasskey(auth, host, rpId);
+      for (const signInHost of signInHosts) {
+        const response = await authenticatePasskey(auth, signInHost, rpId, credential);
+        await expectOk(response);
+        const headers = new Headers({ cookie: requireCookie(response, 'session_token') });
+        expect(await authPort.getAuthenticatedUser(headers)).toMatchObject({ email });
+      }
+    });
+
+    it('does not sign in when a credential belongs to the other relying party', async () => {
+      const { auth } = buildCeremonyAuth();
+      const platform = await registerPasskey(auth, platformHost, baseDomain);
+      const custom = await registerPasskey(auth, customHost, customHost);
+
+      for (const [host, rpId, credential] of [
+        [customHost, customHost, platform.credential],
+        [platformHost, baseDomain, custom.credential],
+      ] as const) {
+        await expectPasskeyRefused(await authenticatePasskey(auth, host, rpId, credential));
+      }
+    });
+
+    it.each([platformHost, exactHost])('accepts the independently trusted origin %s on a workspace host', async (originHost) => {
+      const { auth } = buildCeremonyAuth();
+      const { credential } = await registerPasskey(auth, platformHost, baseDomain);
+
+      await expectOk(await authenticatePasskey(auth, tenantHost, baseDomain, credential, browserOrigin(originHost)));
+    });
+
+    it.each([
+      [tenantHost, browserOrigin(otherWorkspaceHost)],
+      [tenantHost, `http://${tenantHost}`],
+      [tenantHost, `https://${tenantHost}:8443`],
+      [`deep.${tenantHost}`, `https://deep.${tenantHost}`],
+      [baseDomain, browserOrigin(baseDomain)],
+      [`caf\u00e9.${baseDomain}`, `https://xn--caf-dma.${baseDomain}`],
+      ['unverified.example', 'https://unverified.example'],
+    ] as const)('does not authenticate on %s with unlisted exact origin %s', async (host, origin) => {
+      const { auth } = buildCeremonyAuth();
+      const { credential } = await registerPasskey(auth, platformHost, baseDomain);
+      const context = await auth.$context;
+      context.skipOriginCheck = false;
+      await expectPasskeyRefused(await authenticatePasskey(
+        auth, host, baseDomain, credential, origin, browserOrigin(platformHost),
+      ));
+    });
+
+    it('rejects an untrusted passkey transport origin before verification', async () => {
+      const { auth } = buildCeremonyAuth();
+      const { credential } = await registerPasskey(auth, platformHost, baseDomain);
+      const context = await auth.$context;
+      context.skipOriginCheck = false;
+      const response = await authenticatePasskey(
+        auth, tenantHost, baseDomain, credential, browserOrigin(tenantHost), 'https://unverified.example',
+      );
+
+      expect(response.status, await response.clone().text()).toBe(403);
+      expect(await response.json()).toMatchObject({ code: 'INVALID_ORIGIN' });
+      expect(response.headers.get('set-auth-token')).toBeNull();
+    });
+
+    it('adds only the serving workspace origin already allowed by the matching wildcard', async () => {
+      const port = ':8443';
+      const platform = `${platformHost}${port}`;
+      const workspace = `${tenantHost}${port}`;
+      const portWildcard = `${wildcard}${port}`;
+      const { auth } = buildCeremonyAuth({
+        baseUrl: browserOrigin(platform), trustedOrigins: [browserOrigin(platform), portWildcard],
+      });
+      const { credential } = await registerPasskey(auth, workspace, baseDomain);
+      const context = await auth.$context;
+      expect(context.trustedOrigins).toContain(portWildcard);
+      expect(context.isTrustedOrigin(browserOrigin(workspace))).toBe(true);
+      expect(context.isTrustedOrigin(browserOrigin(tenantHost))).toBe(false);
+      await expectOk(await authenticatePasskey(auth, workspace, baseDomain, credential));
+      await expectPasskeyRefused(await authenticatePasskey(auth, workspace, baseDomain, credential, browserOrigin(tenantHost)));
+    });
+
+    it('keeps shared trusted origins unchanged after a server-side passkey verification', async () => {
+      const { auth } = buildCeremonyAuth();
+      const { email, credential } = await registerPasskey(auth, platformHost, baseDomain);
+      const workspaceOrigin = browserOrigin(tenantHost);
+      const { body, cookie } = await passkeyAssertion(auth, tenantHost, baseDomain, credential, workspaceOrigin);
+      const context = await auth.$context;
+      const initialOrigins = [...context.trustedOrigins];
+      expect(initialOrigins).not.toContain(workspaceOrigin);
+      const headers = new Headers({ origin: workspaceOrigin, cookie });
+      const request = new Request(`${workspaceOrigin}/api/auth/passkey/verify-authentication`, { method: 'POST', headers });
+
+      const verified = await auth.api.verifyPasskeyAuthentication({ request, headers, body, asResponse: false });
+
+      expect(verified).toMatchObject({ user: { email } });
+      expect(context.trustedOrigins).toEqual(initialOrigins);
+    });
+
+    it('keeps exact workspace origins isolated when two passkey requests overlap', async () => {
+      let releaseRequests: () => void = () => undefined;
+      const bothEntered = new Promise<void>((resolve) => { releaseRequests = resolve; });
+      let pending = 0;
+      const { auth } = buildCeremonyAuth({
+        trustedOrigins: async (request) => {
+          if (request && new URL(request.url).pathname.endsWith('/passkey/verify-authentication')) {
+            if (++pending === 2) releaseRequests();
+            await bothEntered;
+          }
+          return origins;
+        },
+      });
+      const first = await registerPasskey(auth, platformHost, baseDomain);
+      const second = await registerPasskey(auth, platformHost, baseDomain);
+      const otherOrigin = browserOrigin(otherWorkspaceHost);
+      const [notServing, serving] = await Promise.all([
+        authenticatePasskey(auth, tenantHost, baseDomain, first.credential, otherOrigin),
+        authenticatePasskey(auth, otherWorkspaceHost, baseDomain, second.credential, otherOrigin),
+      ]);
+
+      await expectPasskeyRefused(notServing);
+      await expectOk(serving);
+      await expectPasskeyRefused(await authenticatePasskey(auth, tenantHost, baseDomain, first.credential, otherOrigin));
+    });
+
+    it('retains the regression guard against using a revoked browser session for passkey registration', async () => {
+      const { auth } = buildCeremonyAuth();
+      const email = `stale-passkey-session-${crypto.randomUUID()}@example.test`;
+      const password = passwordFixture('stale-passkey-session');
+      const signedUp = await call(auth, tenantHost, '/sign-up/email', { body: { name: 'Ada', email, password } });
+      await expectOk(signedUp);
+      const sessionCookie = requireCookie(signedUp, 'session_token');
+      const proof = await call(auth, tenantHost, '/verify-password', { body: { password }, cookie: sessionCookie });
+      await expectOk(proof);
+      const proved = `${sessionCookie}; ${requireCookie(proof, 'passkey_sensitive')}`;
+      await expectOk(await call(auth, tenantHost, '/passkey/generate-register-options', { cookie: proved }));
+      await expectOk(await call(auth, tenantHost, '/revoke-sessions', { body: {}, cookie: sessionCookie }));
+
+      const stale = await call(auth, tenantHost, '/passkey/generate-register-options', { cookie: proved });
+
+      expect(stale.status).toBe(401);
+    });
+
+    it.each([tenantHost, customHost])('expires cookies in their original scope on %s', async (host) => {
+      const { auth } = buildCeremonyAuth();
+      const email = `cookie-scope-${crypto.randomUUID()}@example.test`;
+      const password = passwordFixture('cookie-scope');
+      const setCookie = (response: Response, name: string, expires: boolean) => {
+        const cookie = response.headers.getSetCookie().find((header) =>
+          header.startsWith(`__Secure-better-auth.${name}=`) && /; Max-Age=0(?:;|$)/u.test(header) === expires);
+        expect(cookie).toBeDefined();
+        return cookie ?? '';
+      };
+      const attributes = (cookie: string) => cookie.split('; ').slice(1)
+        .filter((value) => !value.startsWith('Max-Age=')).sort();
+      const expectedScope = ['Path=/', 'HttpOnly', 'SameSite=Lax', 'Secure',
+        ...(host === tenantHost ? [`Domain=.${baseDomain}`] : [])].sort();
+
+      const signedUp = await call(auth, host, '/sign-up/email', { body: { name: 'Ada', email, password } });
+      await expectOk(signedUp);
+      const temporary = await call(auth, host, '/sign-in/email', { body: { email, password, rememberMe: false } });
+      await expectOk(temporary);
+      const marker = setCookie(temporary, 'dont_remember', false);
+      expect(attributes(marker)).toEqual(expectedScope);
+      const remembered = await call(auth, host, '/sign-in/email', {
+        body: { email, password, rememberMe: true }, cookie: requireCookie(temporary, 'dont_remember'),
+      });
+      await expectOk(remembered);
+      expect(attributes(setCookie(remembered, 'dont_remember', true))).toEqual(attributes(marker));
+      const liveSession = setCookie(remembered, 'session_token', false);
+      const liveSessionCookie = requireCookie(remembered, 'session_token');
+      expect(attributes(liveSession)).toEqual(expectedScope);
+
+      const { internalAdapter } = await auth.$context;
+      const account = await internalAdapter.findUserByEmail(email);
+      expect(account).not.toBeNull();
+      const active = await internalAdapter.listSessions(account?.user.id ?? '');
+      const value = decodeURIComponent(liveSessionCookie.split('=')[1] ?? '');
+      const token = active.find((candidate) => value.startsWith(`${candidate.token}.`))?.token;
+      expect(token).toBeDefined();
+      const revoked = await call(auth, host, '/revoke-session', { body: { token }, cookie: liveSessionCookie });
+      await expectOk(revoked);
+      expect(attributes(setCookie(revoked, 'session_token', true))).toEqual(attributes(liveSession));
+      expect(await internalAdapter.findSession(token ?? '')).toBeNull();
+
+      const all = await call(auth, host, '/revoke-sessions', { body: {}, cookie: requireCookie(signedUp, 'session_token') });
+      await expectOk(all);
+      expect(attributes(setCookie(all, 'session_token', true))).toEqual(attributes(liveSession));
+      expect(await internalAdapter.listSessions(account?.user.id ?? '')).toEqual([]);
+    });
+
+    it('keeps a password sign-in on a wildcard workspace host unchanged', async () => {
+      const { auth } = buildCeremonyAuth();
+      const email = `workspace-sign-in-${crypto.randomUUID()}@example.test`;
+      const password = passwordFixture('workspace-sign-in');
+      await register(auth, tenantHost, email, password);
+      const response = await call(auth, tenantHost, '/sign-in/email', { body: { email, password } });
+      await expectOk(response);
+      expect(response.headers.getSetCookie()).toContainEqual(
+        expect.stringMatching(/; Domain=\.together\.example(?:;|$)/u),
+      );
+    });
   });
 
   const twoFactorChallengeLocation = async (
@@ -1636,7 +2105,7 @@ describe('soft email verification', () => {
     const message = await emails.findByRecipient(normalizeEmail(email));
     expect(message?.subject).toBe('Verify your email address');
     expect(message?.text).toContain('studio.localhost:48730');
-    expect((await createEmailSendRepository(db).listPage(tenantId, { limit: 10 })).sends)
+    expect((await createEmailSendRepository(db, { compute: (tenantId, email) => tenantId + ':' + email }).listPage(tenantId, { limit: 10 })).sends)
       .toContainEqual(expect.objectContaining({
         sourceKind: 'auth-email-verification',
         subject: 'auth-email-verification',
@@ -1703,6 +2172,217 @@ describe('soft email verification', () => {
     expect(message?.subject).toBe('Verify your email address');
     const actionUrl = message?.text.match(/https?:\/\/\S+/)?.[0] ?? '';
     expect(new URL(actionUrl).host).toBe('localhost:48730');
+  });
+});
+
+describe('legacy email verification links', () => {
+  it.each(['direct', 'from the outbox'] as const)('verifies a link issued without a user ID %s', async (delivery) => {
+    const { auth, authPort, emailOutbox, emails, flushEmails } = buildAuth();
+    const email = `legacy-verification-${crypto.randomUUID()}@example.test`;
+    expect((await authPort.ensureUser(email)).created).toBe(true);
+    const { secret, internalAdapter } = await auth.$context;
+    const token = await signJWT({ email: email.toLowerCase(), updateTo: undefined }, secret, 3600);
+    const link = new URL('/api/auth/verify-email', authBaseUrl);
+    link.searchParams.set('token', token);
+    const callback = `${authBaseUrl}/my`;
+    link.searchParams.set('callbackURL', callback);
+    let actionUrl = link.href;
+    if (delivery === 'from the outbox') {
+      const queued = await emailOutbox.enqueue({
+        id: crypto.randomUUID(), tenantId: null, to: email, now: new Date().toISOString(),
+        owner: { memberId: null, contactId: null },
+        payload: { kind: 'verify-email', language: 'en', actionUrl },
+      });
+      expect(queued.ok).toBe(true);
+      expect(await emails.findByRecipient(email)).toBeNull();
+      await flushEmails();
+      const delivered = await emails.findByRecipient(email);
+      actionUrl = delivered?.text.match(/https?:\/\/\S+/)?.[0] ?? '';
+      expect(actionUrl).toBe(link.href);
+    }
+
+    const verified = await auth.handler(new Request(actionUrl));
+
+    expect(verified.status).toBe(302);
+    expect(verified.headers.get('location')).toBe(callback);
+    expect((await internalAdapter.findUserByEmail(email))?.user.emailVerified).toBe(true);
+  });
+});
+
+describe('current email verification links', () => {
+  it('keeps platform signup successful when verification enqueue fails and queues a later resend', async () => {
+    const { auth, emailOutbox, emails, flushEmails } = buildAuth();
+    const email = `verification-retry-${crypto.randomUUID()}@example.test`;
+    const { internalAdapter } = await auth.$context;
+    let sessionExistsAtEnqueue = false;
+    const enqueue = vi.spyOn(emailOutbox, 'enqueue').mockImplementationOnce(async () => {
+      const account = await internalAdapter.findUserByEmail(email);
+      sessionExistsAtEnqueue = account !== null && (await internalAdapter.listSessions(account.user.id)).length > 0;
+      return err(unavailable('Verification outbox unavailable'));
+    });
+    const stderr = vi.spyOn(process.stderr, 'write');
+    const post = (path: string, body: object) => auth.handler(new Request(`${authBaseUrl}/api/auth${path}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: authBaseUrl,
+        'x-forwarded-for': `198.51.100.${signUpIpSuffix++}`,
+      },
+      body: JSON.stringify(body),
+    }));
+
+    try {
+      const signedUp = await post('/sign-up/email', { name: 'Ada', email, password: SIGN_UP_PASSWORD });
+
+      expect(signedUp.status, await signedUp.clone().text()).toBe(200);
+      expect((await internalAdapter.findUserByEmail(email))?.user).toMatchObject({ email, emailVerified: false });
+      expect(stderr).toHaveBeenCalledWith('[Better Auth] error: Failed to run background task:\n');
+      expect(sessionExistsAtEnqueue).toBe(true);
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      await flushEmails();
+      expect(await emails.findByRecipient(email)).toBeNull();
+
+      const resend = await post('/send-verification-email', { email });
+
+      expect(resend.status, await resend.clone().text()).toBe(200);
+      expect(enqueue).toHaveBeenCalledTimes(2);
+      expect(enqueue).toHaveBeenLastCalledWith(expect.objectContaining({
+        tenantId: null, to: email, payload: expect.objectContaining({ kind: 'verify-email' }),
+      }));
+      await flushEmails();
+      expect(await emails.findByRecipient(email)).toMatchObject({ subject: 'Verify your email address' });
+    } finally {
+      stderr.mockRestore();
+      enqueue.mockRestore();
+    }
+  });
+
+  const issueLink = async (fixture: ReturnType<typeof buildAuth>, email: string) => {
+    const signup = await signUp(fixture.auth, email);
+    expect(signup.status).toBe(200);
+    await fixture.flushEmails();
+    const delivered = await fixture.emails.findByRecipient(email);
+    return new URL(delivered?.text.match(/https?:\/\/\S+/)?.[0] ?? '');
+  };
+
+  it('verifies the account that requested the new link', async () => {
+    const fixture = buildAuth();
+    const email = `verification-current-${crypto.randomUUID()}@example.test`;
+    const link = await issueLink(fixture, email);
+    const { internalAdapter } = await fixture.auth.$context;
+    expect((await internalAdapter.findUserByEmail(email))?.user.emailVerified).toBe(false);
+
+    const response = await fixture.auth.handler(new Request(link));
+
+    expect(response.status).toBe(302);
+    expect((await internalAdapter.findUserByEmail(email))?.user.emailVerified).toBe(true);
+  });
+
+  it('refuses to verify the address for a different account', async () => {
+    const fixture = buildAuth();
+    const email = `verification-reassigned-${crypto.randomUUID()}@example.test`;
+    const link = await issueLink(fixture, email);
+    const { internalAdapter } = await fixture.auth.$context;
+    const previousOwner = await internalAdapter.findUserByEmail(email);
+    expect(previousOwner).not.toBeNull();
+    await fixture.db.update(user).set({ email: `previous-${email}` }).where(eq(user.email, email));
+    const nextOwner = await fixture.authPort.ensureUser(email);
+    expect(nextOwner.userId).not.toBe(previousOwner?.user.id);
+
+    link.searchParams.delete('callbackURL');
+    const response = await fixture.auth.handler(new Request(link));
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('set-auth-token')).toBeNull();
+    expect((await internalAdapter.findUserByEmail(email))?.user.emailVerified).toBe(false);
+  });
+
+  it('does not let a signed-in user start the disabled change-email flow', async () => {
+    const { auth } = buildAuth();
+    const email = `disabled-email-change-${crypto.randomUUID()}@example.test`;
+    const signup = await signUp(auth, email);
+    expect(signup.status).toBe(200);
+    const changed = await auth.handler(new Request(`${authBaseUrl}/api/auth/change-email`, {
+      method: 'POST', headers: {
+        authorization: `Bearer ${signup.headers.get('set-auth-token') ?? ''}`,
+        origin: authBaseUrl, 'content-type': 'application/json',
+      }, body: JSON.stringify({ newEmail: `changed-${email}` }),
+    }));
+
+    expect(changed.status).toBe(400);
+    expect(await changed.json()).toMatchObject({ code: 'CHANGE_EMAIL_DISABLED' });
+  });
+});
+
+describe('lookup and session outcomes', () => {
+  it('retains the regression guard for distinct PostgreSQL account lookups', async () => {
+    const { authPort } = buildAuth();
+    const tag = crypto.randomUUID();
+    const email = `account-${tag}@example.test`;
+    const related = `account-${tag}-extra@example.test`;
+    const first = await authPort.ensureUser(email);
+    const second = await authPort.ensureUser(related);
+
+    expect(await authPort.findUserByEmail(email.toUpperCase())).toMatchObject({ userId: first.userId });
+    expect(await authPort.findUserByEmail(related)).toMatchObject({ userId: second.userId });
+    expect(await authPort.findUserByEmail(`account-${tag.slice(0, 8)}@example.test`)).toBeNull();
+  });
+
+  it('retains the regression guard for expired-value cleanup at lookup', async () => {
+    const { auth, db } = buildAuth();
+    const { internalAdapter } = await auth.$context;
+    const identifier = `expired-lookup-${crypto.randomUUID()}`;
+    const value = await internalAdapter.createVerificationValue({
+      identifier, value: 'test-value', expiresAt: new Date(Date.now() + 60_000),
+    });
+    expect(await internalAdapter.findVerificationValue(identifier)).toMatchObject({ id: value.id });
+    await db.update(verification).set({ expiresAt: new Date(0) }).where(eq(verification.id, value.id));
+
+    await internalAdapter.findVerificationValue(identifier);
+
+    expect(await db.select().from(verification).where(eq(verification.id, value.id))).toEqual([]);
+  });
+
+  it('leaves the library account-deletion route disabled', async () => {
+    const { auth } = buildAuth();
+    const email = `disabled-delete-user-${crypto.randomUUID()}@example.test`;
+    const signup = await signUp(auth, email);
+    expect(signup.status).toBe(200);
+    const response = await auth.handler(new Request(`${authBaseUrl}/api/auth/delete-user`, {
+      method: 'POST', headers: {
+        authorization: `Bearer ${signup.headers.get('set-auth-token') ?? ''}`,
+        origin: authBaseUrl, 'content-type': 'application/json',
+      }, body: '{}',
+    }));
+
+    expect(response.status).toBe(404);
+    const { internalAdapter } = await auth.$context;
+    expect(await internalAdapter.findUserByEmail(email)).not.toBeNull();
+  });
+
+  it('reports when a requested revocation leaves the session in the store', async () => {
+    const { auth } = buildAuth();
+    const email = `revocation-outcome-${crypto.randomUUID()}@example.test`;
+    const signup = await signUp(auth, email);
+    expect(signup.status).toBe(200);
+    const { internalAdapter } = await auth.$context;
+    const account = await internalAdapter.findUserByEmail(email);
+    const [target] = await internalAdapter.listSessions(account?.user.id ?? '');
+    expect(target).toBeDefined();
+    const retained = vi.spyOn(internalAdapter, 'deleteSession').mockResolvedValue(undefined);
+    try {
+      const revoked = await auth.handler(new Request(`${authBaseUrl}/api/auth/revoke-session`, {
+        method: 'POST', headers: {
+          authorization: `Bearer ${signup.headers.get('set-auth-token') ?? ''}`,
+          origin: authBaseUrl, 'content-type': 'application/json',
+        }, body: JSON.stringify({ token: target?.token }),
+      }));
+      expect(revoked.status).toBe(200);
+      expect(await revoked.json()).toEqual({ status: false });
+      expect(await internalAdapter.findSession(target?.token ?? '')).not.toBeNull();
+    } finally {
+      retained.mockRestore();
+    }
   });
 });
 
@@ -1890,7 +2570,7 @@ describe('createAuthPort.requestMagicLink', () => {
     const link = await magicLinks.findByEmail(normalizeEmail(email));
     await auth.flushAuthEmails();
 
-    const projection = await createEmailSendRepository(db).listPage(tenantId, { limit: 10 });
+    const projection = await createEmailSendRepository(db, { compute: (tenantId, email) => tenantId + ':' + email }).listPage(tenantId, { limit: 10 });
     expect(projection.sends).toHaveLength(1);
     expect(projection.sends[0]).toMatchObject({
       kind: 'transactional',
@@ -2005,7 +2685,7 @@ describe('createAuthPort.requestMagicLink', () => {
     await auth.flushAuthEmails();
 
     expect(platformSendAttempts()).toBe(3);
-    const sends = await createEmailSendRepository(db).listPage(tenantId, { limit: 10 });
+    const sends = await createEmailSendRepository(db, { compute: (tenantId, email) => tenantId + ':' + email }).listPage(tenantId, { limit: 10 });
     expect(sends.sends).toEqual([expect.objectContaining({
       sourceKind: 'auth-magic-link',
       status: 'failed',
@@ -2296,7 +2976,7 @@ describe('reset password email', () => {
     expect(parsedActionUrl.searchParams.get('callbackURL')).toBe(
       'http://studio.localhost:48730/reset-password',
     );
-    expect((await createEmailSendRepository(db).listPage(tenantId, { limit: 10 })).sends)
+    expect((await createEmailSendRepository(db, { compute: (tenantId, email) => tenantId + ':' + email }).listPage(tenantId, { limit: 10 })).sends)
       .toContainEqual(expect.objectContaining({
         sourceKind: 'auth-password-reset',
         subject: 'auth-password-reset',
@@ -2657,5 +3337,149 @@ describe('operator owner lookup', () => {
     expect(await authPort.findUserByEmail(` ${email.toUpperCase()} `)).toEqual({ userId: owner.id, emailVerified: false });
     await internalAdapter.updateUser(owner.id, { emailVerified: true });
     expect(await authPort.findUserByEmail(email)).toEqual({ userId: owner.id, emailVerified: true });
+  });
+});
+
+describe('auth email ownership', () => {
+  const createTenant = async (db: ReturnType<typeof buildAuth>['db'], label: string) => {
+    const tenantId = `tenant-${label}-${crypto.randomUUID()}`;
+    await db.insert(tenants).values({
+      id: tenantId,
+      slug: `${label}-${crypto.randomUUID()}`,
+      name: 'Owner',
+      createdAt: new Date().toISOString(),
+    });
+    return tenantId;
+  };
+
+  const addMember = async (db: ReturnType<typeof buildAuth>['db'], tenantId: string, userId: string, email: string) => {
+    const memberId = `member-owner-${crypto.randomUUID()}`;
+    await db.insert(members).values({ id: memberId, tenantId, userId, email, createdAt: new Date().toISOString() });
+    return memberId;
+  };
+
+  const authRows = async (db: ReturnType<typeof buildAuth>['db'], tenantId: string, to: string) =>
+    db.select({
+      kind: emailOutboxTable.kind,
+      ownerMemberId: emailOutboxTable.ownerMemberId,
+      ownerContactId: emailOutboxTable.ownerContactId,
+      ownerRecordedAt: emailOutboxTable.ownerRecordedAt,
+    }).from(emailOutboxTable)
+      .where(sql`${emailOutboxTable.tenantId} = ${tenantId} and ${emailOutboxTable.to} = ${to}`)
+      .orderBy(asc(emailOutboxTable.kind));
+
+  const requestAll = async (fixture: ReturnType<typeof buildAuth>, tenantId: string, email: string) => {
+    const { auth, authPort } = fixture;
+    await authPort.requestMagicLink({
+      email,
+      callbackURL: 'http://studio.localhost:48730/my',
+      tenantId,
+      tenantName: 'Studio',
+      language: 'en',
+      baseUrl: 'http://studio.localhost:48730',
+    });
+    auth.setResetPasswordDeliveryContext(email, { tenantId, language: 'en', baseUrl: 'http://studio.localhost:48730' });
+    await auth.api.requestPasswordReset({
+      body: { email, redirectTo: 'http://studio.localhost:48730/reset-password' },
+      headers: new Headers({ origin: 'http://studio.localhost:48730', 'x-forwarded-for': `198.51.100.${signUpIpSuffix++}` }),
+    });
+    auth.setEmailVerificationDeliveryContext(email, { tenantId, language: 'en', baseUrl: 'http://studio.localhost:48730' });
+    await auth.api.sendVerificationEmail({
+      body: { email, callbackURL: 'http://studio.localhost:48730/login?verification=verified' },
+      headers: new Headers({ 'x-forwarded-for': `198.51.100.${signUpIpSuffix++}` }),
+    });
+    await auth.flushAuthEmails();
+  };
+
+  const signedUpUserId = async (fixture: ReturnType<typeof buildAuth>, email: string) => {
+    expect((await signUp(fixture.auth, email)).status).toBe(200);
+    await fixture.flushEmails();
+    const { internalAdapter } = await fixture.auth.$context;
+    const found = await internalAdapter.findUserByEmail(email);
+    if (found === null) throw new Error('signed-up user not found');
+    return found.user.id;
+  };
+
+  it('records the workspace member as owner of its magic-link, password-reset and verification emails', async () => {
+    const fixture = buildAuth();
+    const email = `owner-auth-${crypto.randomUUID()}@together.dev`;
+    const userId = await signedUpUserId(fixture, email);
+    const tenantId = await createTenant(fixture.db, 'owner-auth');
+    const memberId = await addMember(fixture.db, tenantId, userId, `owner-auth-other-${crypto.randomUUID()}@together.dev`);
+
+    await requestAll(fixture, tenantId, email);
+
+    const rows = await authRows(fixture.db, tenantId, normalizeEmail(email));
+    expect(rows.map((row) => row.kind)).toEqual(['auth-email-verification', 'auth-magic-link', 'auth-password-reset']);
+    for (const row of rows) {
+      expect(row).toMatchObject({ ownerMemberId: memberId, ownerContactId: null });
+      expect(row.ownerRecordedAt).not.toBeNull();
+    }
+  });
+
+  it('leaves a magic-link email to an address without an account without an owner', async () => {
+    const fixture = buildAuth();
+    const email = `owner-none-${crypto.randomUUID()}@together.dev`;
+    const tenantId = await createTenant(fixture.db, 'owner-none');
+
+    await fixture.authPort.requestMagicLink({
+      email,
+      callbackURL: 'http://studio.localhost:48730/my',
+      tenantId,
+      tenantName: 'Studio',
+      language: 'en',
+      baseUrl: 'http://studio.localhost:48730',
+    });
+    await fixture.auth.flushAuthEmails();
+
+    const rows = await authRows(fixture.db, tenantId, normalizeEmail(email));
+    expect(rows).toEqual([
+      expect.objectContaining({ kind: 'auth-magic-link', ownerMemberId: null, ownerContactId: null }),
+    ]);
+    expect(rows[0]?.ownerRecordedAt).not.toBeNull();
+  });
+
+  it('records and delivers a magic-link email without an owner when the owner lookup fails', async () => {
+    const fixture = buildAuth();
+    const email = `owner-lookup-failed-${crypto.randomUUID()}@together.dev`;
+    const tenantId = await createTenant(fixture.db, 'owner-lookup-failed');
+    await fixture.db.execute(sql`ALTER TABLE "user" RENAME TO user_lookup_failed`);
+    try {
+      await fixture.authPort.requestMagicLink({
+        email,
+        callbackURL: 'http://studio.localhost:48730/my',
+        tenantId,
+        tenantName: 'Studio',
+        language: 'en',
+        baseUrl: 'http://studio.localhost:48730',
+      });
+      await fixture.auth.flushAuthEmails();
+    } finally {
+      await fixture.db.execute(sql`ALTER TABLE user_lookup_failed RENAME TO "user"`);
+    }
+
+    expect(await authRows(fixture.db, tenantId, normalizeEmail(email))).toEqual([
+      expect.objectContaining({ kind: 'auth-magic-link', ownerMemberId: null, ownerContactId: null }),
+    ]);
+    expect(await fixture.magicLinks.findByEmail(normalizeEmail(email))).not.toBeNull();
+  });
+
+  it('records no owner for a user who is a member only of another workspace', async () => {
+    const fixture = buildAuth();
+    const email = `owner-other-${crypto.randomUUID()}@together.dev`;
+    const userId = await signedUpUserId(fixture, email);
+    const otherTenantId = await createTenant(fixture.db, 'owner-other');
+    await addMember(fixture.db, otherTenantId, userId, email);
+    const tenantId = await createTenant(fixture.db, 'owner-requesting');
+
+    await requestAll(fixture, tenantId, email);
+
+    const rows = await authRows(fixture.db, tenantId, normalizeEmail(email));
+    expect(rows.map((row) => row.kind)).toEqual(['auth-email-verification', 'auth-magic-link', 'auth-password-reset']);
+    for (const row of rows) {
+      expect(row).toMatchObject({ ownerMemberId: null, ownerContactId: null });
+      expect(row.ownerRecordedAt).not.toBeNull();
+    }
+    expect(await authRows(fixture.db, otherTenantId, normalizeEmail(email))).toEqual([]);
   });
 });

@@ -32,6 +32,20 @@ describe('sales-link persistence', () => {
     const events = await db.select().from(salesLinkEvents).where(eq(salesLinkEvents.salesLinkId, configured.id)).orderBy(salesLinkEvents.revision);
     expect(events.map((event) => event.snapshot.cancelReturnUrl)).toEqual([configured.cancelReturnUrl, null]);
   });
+  it('round-trips variant metadata through all reads, updates and event snapshots', async () => {
+    const repo = createSalesLinkRepository(db);
+    const presentation = { variantGroup: 'volumes', variantLabel: 'Volume 1', coverUrl: '/api/public/assets/product-cover/volume-1.png' };
+    const unset = { variantGroup: null, variantLabel: null, coverUrl: null };
+    const variant = { ...link, ...presentation, id: 'volume-1', slug: 'volume-1' };
+    expect(await repo.save('workspace', variant, null)).toMatchObject({ ok: true, value: presentation });
+    expect(await repo.findById('workspace', variant.id)).toMatchObject(presentation);
+    expect(await repo.findBySlug('workspace', variant.slug)).toMatchObject(presentation);
+    expect(await repo.list('workspace')).toContainEqual(expect.objectContaining({ id: variant.id, ...presentation }));
+    expect(await repo.save('workspace', { ...variant, revision: 2, ...unset }, 1)).toMatchObject({ ok: true, value: unset });
+    expect(await repo.findById('workspace', variant.id)).toMatchObject(unset);
+    const events = await db.select().from(salesLinkEvents).where(eq(salesLinkEvents.salesLinkId, variant.id)).orderBy(salesLinkEvents.revision);
+    expect(events.map((event) => event.snapshot)).toMatchObject([presentation, unset]);
+  });
   it('isolates products, slugs, reads, updates and deletes by workspace', async () => {
     const repo = createSalesLinkRepository(db);
     expect(await repo.save('workspace', link, null)).toMatchObject({ ok: true });

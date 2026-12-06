@@ -1,6 +1,6 @@
 import type { RouterRoute } from 'hono/types';
 
-import { API_PATHS, SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_PROPOSAL_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
+import { API_PATHS, PURCHASE_SMOKE_ROUTES, SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_COUPON_ROUTES, SHOP_COURSE_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_PROPOSAL_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
 import type { Capability } from '#core/domain/index.js';
 
 type SelfAuthenticatingRouteManifestEntry = {
@@ -12,6 +12,7 @@ type SelfAuthenticatingRouteManifestEntry = {
 
 export const SELF_AUTHENTICATING_ROUTE_MANIFEST: readonly SelfAuthenticatingRouteManifestEntry[] = [
   { path: API_PATHS.operatorTenantProvision, methods: ['POST'], mechanism: 'Operator secret', capability: 'tenant:provision' },
+  { path: API_PATHS.operatorErasureBackfill, methods: ['POST'], mechanism: 'Operator secret', capability: 'erasure:backfill' },
   { path: API_PATHS.operatorTenantReadiness, methods: ['GET'], mechanism: 'Operator secret', capability: 'tenant:readiness' },
   { path: API_PATHS.operatorOrganizationCreate, methods: ['POST'], mechanism: 'Operator secret', capability: 'tenant:provision' },
   { path: API_PATHS.operatorOrganizationLimits, methods: ['POST'], mechanism: 'Operator secret', capability: 'tenant:provision' },
@@ -51,6 +52,7 @@ export const SELF_AUTHENTICATING_ROUTE_MANIFEST: readonly SelfAuthenticatingRout
   { path: API_PATHS.smokeTenantReseed, methods: ['POST'], mechanism: 'Scheduler operator secret' },
   { path: API_PATHS.sanitizeStagingSecrets, methods: ['POST'], mechanism: 'Scheduler operator secret' },
   { path: API_PATHS.authSendLogLatest, methods: ['GET'], mechanism: 'Scheduler operator secret', capability: 'scheduler:read' },
+  { path: API_PATHS.secretFingerprints, methods: ['GET'], mechanism: 'Secret fingerprint read secret', capability: 'secret:fingerprint:read' },
   { path: API_PATHS.tenantDomainDispatch, methods: ['GET', 'POST'], mechanism: 'Scheduler operator secret' },
   { path: API_PATHS.globalSchedulerRuns, methods: ['GET'], mechanism: 'Scheduler operator secret' },
   { path: API_PATHS.globalSchedulerRun, methods: ['GET'], mechanism: 'Scheduler operator secret' },
@@ -65,6 +67,7 @@ export const SELF_AUTHENTICATING_ROUTE_MANIFEST: readonly SelfAuthenticatingRout
   { path: API_PATHS.m2mAdoptStripeSubscription, methods: ['POST'], mechanism: 'Tenant API key' },
   { path: API_PATHS.m2mListStripeSubscriptions, methods: ['GET'], mechanism: 'Tenant API key' },
   { path: API_PATHS.m2mEnroll, methods: ['POST'], mechanism: 'Tenant API key' },
+  { path: API_PATHS.m2mEntitlementCheck, methods: ['POST'], mechanism: 'Application key', capability: 'entitlement:check' },
   { path: API_PATHS.m2mTransactionalMessagesCreate, methods: ['POST'], mechanism: 'Tenant API key' },
   { path: API_PATHS.m2mTransactionalMessage, methods: ['GET'], mechanism: 'Tenant API key' },
   { path: API_PATHS.m2mImportValidate, methods: ['POST'], mechanism: 'Tenant API key' },
@@ -84,6 +87,8 @@ export const SELF_AUTHENTICATING_ROUTE_MANIFEST: readonly SelfAuthenticatingRout
   { path: '/api/m2m/marketing/consent-definitions', methods: ['GET'], mechanism: 'Tenant API key' },
   { path: '/api/m2m/marketing/templates', methods: ['GET'], mechanism: 'Tenant API key' },
   { path: '/api/internal/marketing/tick', methods: ['GET', 'POST'], mechanism: 'Scheduler operator secret' },
+  { path: PURCHASE_SMOKE_ROUTES.start.path, methods: ['POST'], mechanism: 'Shop management key' },
+  { path: PURCHASE_SMOKE_ROUTES.result.path, methods: ['GET'], mechanism: 'Shop management key' },
   { path: SHOP_CATALOG_ROUTES.listProducts.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'product:read' },
   { path: SHOP_CATALOG_ROUTES.createProduct.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'product:write' },
   { path: SHOP_CATALOG_ROUTES.updateProduct.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'product:write' },
@@ -105,6 +110,12 @@ export const SELF_AUTHENTICATING_ROUTE_MANIFEST: readonly SelfAuthenticatingRout
   { path: SHOP_ORDER_ROUTES.getOrder.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'order:read' },
   { path: SHOP_ORDER_ROUTES.shipOrder.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'order:write' },
   { path: SHOP_ORDER_ROUTES.issueOrderLine.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'order:write' },
+  { path: SHOP_ORDER_ROUTES.furgonetkaShipment.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'order:read' },
+  { path: SHOP_ORDER_ROUTES.furgonetkaQuote.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'order:write' },
+  { path: SHOP_ORDER_ROUTES.furgonetkaBuy.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'order:write' },
+  { path: SHOP_ORDER_ROUTES.furgonetkaRefresh.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'order:write' },
+  { path: SHOP_ORDER_ROUTES.furgonetkaDiscard.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'order:write' },
+  { path: SHOP_ORDER_ROUTES.furgonetkaLabel.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'order:write' },
   { path: SHOP_ORDER_ROUTES.shipxShipment.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'order:read' },
   { path: SHOP_ORDER_ROUTES.shipxCreate.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'order:write' },
   { path: SHOP_ORDER_ROUTES.shipxRefresh.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'order:write' },
@@ -140,12 +151,38 @@ export const SELF_AUTHENTICATING_ROUTE_MANIFEST: readonly SelfAuthenticatingRout
   { path: SHOP_INTEGRATION_ROUTES.storageConfigure.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'tenant:secret:write' },
   { path: SHOP_INTEGRATION_ROUTES.shipxSettings.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'tenant:secret:read' },
   { path: SHOP_INTEGRATION_ROUTES.shipxConfigure.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'tenant:secret:write' },
+  { path: SHOP_INTEGRATION_ROUTES.shipxSender.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'integration:settings:read' },
+  { path: SHOP_INTEGRATION_ROUTES.shipxSetSender.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'tenant:secret:write' },
+  { path: SHOP_INTEGRATION_ROUTES.furgonetkaSettings.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'tenant:secret:read' },
+  { path: SHOP_INTEGRATION_ROUTES.furgonetkaServices.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'tenant:secret:read' },
+  { path: SHOP_INTEGRATION_ROUTES.furgonetkaConfigure.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'tenant:secret:write' },
   { path: SHOP_PROPOSAL_ROUTES.listProposals.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'proposal:own:manage' },
   { path: SHOP_PROPOSAL_ROUTES.getProposal.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'proposal:own:manage' },
   { path: SHOP_PROPOSAL_ROUTES.withdrawProposal.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:own:manage' },
   { path: SHOP_PROPOSAL_ROUTES.createGroup.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:own:manage' },
   { path: SHOP_PROPOSAL_ROUTES.getGroup.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'proposal:own:manage' },
   { path: SHOP_PROPOSAL_ROUTES.withdrawGroup.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:own:manage' },
+  { path: SHOP_COURSE_ROUTES.listCourses.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'course:catalog:read' },
+  { path: SHOP_COURSE_ROUTES.getCourse.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'course:catalog:read' },
+  { path: SHOP_COURSE_ROUTES.listModules.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'course:catalog:read' },
+  { path: SHOP_COURSE_ROUTES.listLessons.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'course:catalog:read' },
+  { path: SHOP_COURSE_ROUTES.getLesson.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'course:catalog:read' },
+  { path: SHOP_COURSE_ROUTES.createCourse.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
+  { path: SHOP_COURSE_ROUTES.renameCourse.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
+  { path: SHOP_COURSE_ROUTES.updateCourse.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
+  { path: SHOP_COURSE_ROUTES.archiveCourse.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
+  { path: SHOP_COURSE_ROUTES.restoreCourse.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
+  { path: SHOP_COURSE_ROUTES.createLesson.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
+  { path: SHOP_COURSE_ROUTES.createModule.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
+  { path: SHOP_COURSE_ROUTES.renameLesson.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
+  { path: SHOP_COURSE_ROUTES.setLessonContent.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
+  { path: SHOP_COURSE_ROUTES.setLessonDuration.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
+  { path: SHOP_COURSE_ROUTES.setLessonPreview.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
+  { path: SHOP_COURSE_ROUTES.renameModule.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:courses' },
+  { path: SHOP_COUPON_ROUTES.listCoupons.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'coupon:catalog:read' },
+  { path: SHOP_COUPON_ROUTES.getCoupon.path, methods: ['GET'], mechanism: 'Shop management key', capability: 'coupon:catalog:read' },
+  { path: SHOP_COUPON_ROUTES.createCoupon.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:coupons' },
+  { path: SHOP_COUPON_ROUTES.archiveCoupon.path, methods: ['POST'], mechanism: 'Shop management key', capability: 'proposal:submit:coupons' },
 ] as const;
 
 export const selfAuthenticatingRouteManifestEntry = (

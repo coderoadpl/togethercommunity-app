@@ -4,10 +4,13 @@ import {
   appError,
   CHANGE_PROPOSAL_GROUP_LIMITS,
   CHANGE_PROPOSAL_LIMITS,
+  CHANGE_PROPOSAL_LIST_MAX_BYTES,
   changeProposalExpiresAt,
   changeProposalGroupKeyReceiptSchema,
   changeProposalGroupOwnerViewSchema,
   changeProposalReference,
+  LESSON_CONTENT_PROPOSAL_LIMITS,
+  LESSON_HTML_TEXT_BUDGET,
   ok,
   type AppError,
   type ChangeProposal,
@@ -24,6 +27,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
+import { groupLessonHtmlTexts, lessonHtmlText } from '../lesson-html-text.js';
 import type { ChangeProposalGroupRepository, ChangeProposalTransaction, StorageProvider } from '../ports.js';
 import {
   createChangeProposalStoreFake,
@@ -551,11 +555,17 @@ describe('proposal references inside a group', () => {
       .toMatchObject({ ok: false, error: { code: 'validation' } });
   });
 
-  it('leaves single proposals as they were: a reference is just an unknown id there', async () => {
+  it('refuses a value in the reference namespace in a single proposal before any dry run, and leaves other single proposals as they were', async () => {
     const h = harness();
 
-    expect(await submitChangeProposal(keyCtx(), { operation: 'product.publish', input: { id: changeProposalReference('generated-1') } }, h.deps))
-      .toMatchObject({ ok: false, error: { code: 'not_found' } });
+    for (const [operation, input] of [
+      ['product.publish', { id: changeProposalReference('generated-1') }],
+      ['product.update', { id: 'product-mug', title: '$proposal:' }],
+    ] as const) {
+      expect(await submitChangeProposal(keyCtx(), { operation, input }, h.deps), operation).toMatchObject({ ok: false, error: { code: 'validation' } });
+    }
+    expect(h.transaction.calls).toEqual([]);
+    expect(unwrap(await submitChangeProposal(keyCtx(), { operation: 'product.update', input: { id: 'product-mug', title: '$proposal' } }, h.deps)).groupId).toBeNull();
     const single = unwrap(await submitChangeProposal(keyCtx(), { operation: 'product.update', input: { id: 'product-mug', title: 'Big mug' } }, h.deps));
     expect(single.groupId).toBeNull();
     expect(await approveChangeProposal(ownerSession, { id: single.id }, h.deps)).toMatchObject({ ok: true, value: { status: 'applied', groupId: null, groupTitle: null } });
@@ -711,6 +721,337 @@ describe('other decisions on a group', () => {
   });
 });
 
+describe('a group holding an item this release cannot apply', () => {
+  const groupWithItemOf = async (h: Harness, operation: string, target: ChangeProposal['target']) => {
+    const groupId = await h.group();
+    const known = h.lastItemId(await h.add(groupId, 'product.update', { id: 'product-mug', title: 'Big mug' }));
+    h.store.seed({
+      id: 'item-later', tenantId: TENANT, groupId, groupPosition: 2, operation, input: { id: 'space-1', title: 'Intro' },
+      effect: { title: { before: 'Old', after: 'Intro' } }, target, status: 'pending', proposedByKeyId: KEY_ID, proposedByKeyName: 'Catalogue agent',
+      proposedByIssuerUserId: ISSUER, createdAt: NOW, expiresAt: changeProposalExpiresAt(NOW), decidedByUserId: null, decidedAt: null,
+      decisionNote: null, appliedResourceId: null, failureCode: null, failureMessage: null,
+    });
+    return { groupId, known };
+  };
+
+  it.each<[string, string, ChangeProposal['target'], string]>([
+    ['an unknown operation on an unknown target kind', 'space.update', { kind: 'space', id: 'space-1' },
+      'This release does not know the operation "space.update", so the proposal cannot be applied; nothing was changed'],
+    ['a known operation stored with an unknown target kind', 'product.update', { kind: 'space', id: 'space-1' },
+      'This release applies the operation "product.update" only to a product target, not to a "space" target, so the proposal cannot be applied; nothing was changed'],
+  ])('shows %s, ends its approval stale before any lock and applies no item', async (_label, operation, target, note) => {
+    const h = harness();
+    const { groupId, known } = await groupWithItemOf(h, operation, target);
+    const shown = unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps));
+    expect(changeProposalGroupOwnerViewSchema.parse(shown).items.map((item) => item.target)).toEqual([{ kind: 'product', id: 'product-mug' }, target]);
+    expect(changeProposalGroupKeyReceiptSchema.parse(unwrap(await getOwnChangeProposalGroup(keyCtx(), { id: groupId }, h.deps))).items).toHaveLength(2);
+    const live = structuredClone(h.state);
+    const runsBefore = h.transaction.calls.length;
+
+    const approved = unwrap(await h.approve(groupId));
+
+    expect(changeProposalGroupOwnerViewSchema.parse(approved).status).toBe('stale');
+    expect(h.state).toEqual(live);
+    expect(liveProduct(h, 'product-mug')?.title).toBe('Mug');
+    expect(h.transaction.calls.slice(runsBefore)).toEqual(['run']);
+    expect(approved.items.map((item) => [item.id, item.status, item.events.at(-1)?.note])).toEqual([
+      [known, 'stale', 'Not applied: item 2 (item-later) of this group could not be applied, so nothing in the group was changed'],
+      ['item-later', 'stale', note],
+    ]);
+  });
+
+  const seedItem = (h: Harness, groupId: string, groupPosition: number, fields: Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'>): void => {
+    h.store.seed({
+      ...fields, tenantId: TENANT, groupId, groupPosition, status: 'pending', proposedByKeyId: KEY_ID, proposedByKeyName: 'Catalogue agent',
+      proposedByIssuerUserId: ISSUER, createdAt: NOW, expiresAt: changeProposalExpiresAt(NOW), decidedByUserId: null, decidedAt: null,
+      decisionNote: null, appliedResourceId: null, failureCode: null, failureMessage: null,
+    });
+  };
+
+  const accessItems = [{ level: 'course', courseId: 'course-intro' }];
+
+  const courseAccess = (id: string): Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'> => ({
+    id, operation: 'product.set-access', input: { id: 'product-draft', accessItems },
+    effect: { accessItems: { before: [], after: accessItems } }, target: { kind: 'product', id: 'product-draft' },
+  });
+
+  const laterItem = (id: string): Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'> => ({
+    id, operation: 'space.update', input: { id: 'space-1', title: 'Intro' }, effect: { title: { before: 'Old', after: 'Intro' } },
+    target: { kind: 'space', id: 'space-1' },
+  });
+
+  const misfiledItem = (id: string): Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'> => ({
+    id, operation: 'product.update', input: { id: 'product-mug', title: 'Big mug' }, effect: { title: { before: 'Mug', after: 'Big mug' } },
+    target: { kind: 'price', id: 'price-mug' },
+  });
+
+  const stagedFileItem = (id: string): Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'> => ({
+    id, operation: 'download.add', input: { productId: 'product-draft', stagedFileId: 'staged-1' },
+    effect: { files: { before: [], after: [{ id: 'staged-1' }] } }, target: { kind: 'product', id: 'product-draft' },
+  });
+
+  const watchingAssets = (h: Harness) => {
+    const calls: string[] = [];
+    const transaction: FakeChangeProposalTransaction = {
+      ...h.transaction,
+      run: (tenantId, operation) => h.transaction.run(tenantId, (scope) => operation({
+        ...scope,
+        repositories: {
+          ...scope.repositories,
+          quarantinedImages: {
+            ...scope.repositories.quarantinedImages,
+            lockForPublication: async (...args) => {
+              calls.push('lockForPublication');
+              return scope.repositories.quarantinedImages.lockForPublication(...args);
+            },
+          },
+          productFiles: {
+            ...scope.repositories.productFiles,
+            lockStaged: async (...args) => {
+              calls.push('lockStaged');
+              return scope.repositories.productFiles.lockStaged(...args);
+            },
+          },
+        },
+      })),
+    };
+    const deps: Harness['deps'] = {
+      ...h.deps,
+      changeProposalTransaction: transaction,
+      keyDownloadFiles: {
+        ...h.deps.keyDownloadFiles,
+        findStaged: async (...args) => {
+          calls.push('findStaged');
+          return h.deps.keyDownloadFiles.findStaged(...args);
+        },
+        proposable: async () => {
+          calls.push('proposable');
+          return true;
+        },
+      },
+      quarantinedImages: {
+        ...h.deps.quarantinedImages,
+        recordPublications: async (...args) => {
+          calls.push('recordPublications');
+          return h.deps.quarantinedImages.recordPublications(...args);
+        },
+      },
+    };
+    return { calls, deps };
+  };
+
+  it.each<[string, (id: string) => Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'>]>([
+    ['an unknown operation', laterItem],
+    ['a known operation stored with another target kind', misfiledItem],
+  ])('takes no target or course lock at approval beside a sibling that would lock a course, for %s', async (_label, item) => {
+    const h = harness();
+    const groupId = await h.group();
+    seedItem(h, groupId, 1, courseAccess('item-access'));
+    seedItem(h, groupId, 2, item('item-later'));
+    const locksBefore = h.transaction.locks.length;
+    const courseLocksBefore = h.transaction.courseLocks.length;
+
+    expect(unwrap(await h.approve(groupId)).status).toBe('stale');
+
+    expect(h.transaction.locks.length).toBe(locksBefore);
+    expect(h.transaction.courseLocks.length).toBe(courseLocksBefore);
+  });
+
+  it('runs no file check, records no publication and prepares no image or file beside an item with a quarantined image and one with a staged file', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const cover = `/api/public/assets/product-cover/${'ab'.repeat(32)}.png`;
+    seedItem(h, groupId, 1, {
+      id: 'item-cover', operation: 'product.update', input: { id: 'product-mug', coverUrl: cover },
+      effect: { coverUrl: { before: null, after: cover } }, target: { kind: 'product', id: 'product-mug' },
+    });
+    seedItem(h, groupId, 2, stagedFileItem('item-file'));
+    seedItem(h, groupId, 3, misfiledItem('item-later'));
+    const watched = watchingAssets(h);
+    const live = structuredClone(h.state);
+
+    const approved = unwrap(await approveChangeProposalGroup(ownerSession, { id: groupId, itemIds: ['item-cover', 'item-file', 'item-later'] }, watched.deps));
+
+    expect(approved.items.map((item) => [item.id, item.status])).toEqual([['item-cover', 'stale'], ['item-file', 'stale'], ['item-later', 'stale']]);
+    expect(approved.items.at(-1)?.events.at(-1)?.note)
+      .toBe('This release applies the operation "product.update" only to a product target, not to a "price" target, so the proposal cannot be applied; nothing was changed');
+    expect(watched.calls).toEqual([]);
+    expect(h.transaction.locks).toEqual([]);
+    expect(h.state).toEqual(live);
+  });
+
+  it.each<[string, (id: string) => Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'>]>([
+    ['an unknown operation', laterItem],
+    ['a known operation stored with another target kind', misfiledItem],
+  ])('refuses a new item before any file check, lock or replay when the group holds %s', async (_label, item) => {
+    const h = harness();
+    const groupId = await h.group();
+    seedItem(h, groupId, 1, courseAccess('item-access'));
+    seedItem(h, groupId, 2, item('item-later'));
+    const watched = watchingAssets(h);
+    const callsBefore = [...h.transaction.calls];
+    const locksBefore = h.transaction.locks.length;
+    const courseLocksBefore = h.transaction.courseLocks.length;
+    const live = structuredClone(h.state);
+
+    expect(await submitGroupedChangeProposal(keyCtx(), {
+      groupId, operation: 'download.add', input: { productId: 'product-draft', stagedFileId: 'staged-incoming' },
+    }, watched.deps)).toMatchObject({
+      ok: false,
+      error: {
+        code: 'conflict',
+        message: 'Item 2 of this group cannot be applied by this release, so the group can no longer be applied as recorded; nothing was stored',
+        details: { changeProposalGroupItem: 'item-later' },
+      },
+    });
+
+    expect(watched.calls).toEqual([]);
+    expect(h.transaction.calls).toEqual(callsBefore);
+    expect(h.transaction.locks.length).toBe(locksBefore);
+    expect(h.transaction.courseLocks.length).toBe(courseLocksBefore);
+    expect(h.items(groupId).map((stored) => stored.id)).toEqual(['item-access', 'item-later']);
+    expect(h.state).toEqual(live);
+  });
+
+  const joiningWhileWaiting = (h: Harness, joining: ChangeProposal): ChangeProposalTransaction => {
+    const groups: ChangeProposalGroupRepository = {
+      ...h.store.groups,
+      findByKey: async (...args) => {
+        const found = await h.store.groups.findByKey(...args);
+        return found === null ? found : { ...found, items: [...found.items, joining] };
+      },
+    };
+    return {
+      ...h.transaction,
+      dryRun: (tenantId, operation, options) => h.transaction.dryRun(tenantId, (scope) => operation({
+        ...scope, repositories: { ...scope.repositories, changeProposalGroups: groups },
+      }), options),
+    };
+  };
+
+  it.each<[string, (id: string) => Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'>, { message: string; details?: { changeProposalGroupItem: string } }]>([
+    ['an item it cannot apply', laterItem, {
+      message: 'Item 2 of this group cannot be applied by this release, so the group can no longer be applied as recorded; nothing was stored',
+      details: { changeProposalGroupItem: 'item-joined' },
+    }],
+    ['an item it can apply', (id) => ({ ...misfiledItem(id), target: { kind: 'product', id: 'product-mug' } }), {
+      message: 'Another proposal joined this group meanwhile; nothing was stored, submit again',
+    }],
+  ])('answers a submission whose group gains %s while the submission waits for its dry run, before any lock or replay', async (_label, make, error) => {
+    const h = harness();
+    const groupId = await h.group();
+    seedItem(h, groupId, 1, courseAccess('item-access'));
+    const [first] = h.items(groupId);
+    if (first === undefined) throw new Error('The seeded item is missing');
+    const joining: ChangeProposal = { ...first, ...make('item-joined'), groupPosition: 2 };
+    const courseLocksBefore = h.transaction.courseLocks.length;
+    const locksBefore = h.transaction.locks.length;
+    const live = structuredClone(h.state);
+
+    expect(await submitGroupedChangeProposal(keyCtx(), { groupId, operation: 'product.update', input: { id: 'product-live', title: 'Late' } }, {
+      ...h.deps, changeProposalTransaction: joiningWhileWaiting(h, joining),
+    })).toMatchObject({ ok: false, error: { code: 'conflict', ...error } });
+
+    expect(h.transaction.courseLocks.length).toBe(courseLocksBefore);
+    expect(h.transaction.locks.length).toBe(locksBefore);
+    expect(h.items(groupId).map((stored) => stored.id)).toEqual(['item-access']);
+    expect(h.state).toEqual(live);
+  });
+
+  it.each<[string, Array<(id: string) => Pick<ChangeProposal, 'id' | 'operation' | 'input' | 'effect' | 'target'>>]>([
+    ['beside an item it cannot apply', [courseAccess, laterItem]],
+    ['when every item applies', [courseAccess, (id) => ({ ...misfiledItem(id), target: { kind: 'product', id: 'product-mug' } })]],
+  ])('records the expiry of a group that expires while its approval waits for the group lock, before any course lock, %s', async (_label, makers) => {
+    const h = harness();
+    const groupId = await h.group();
+    const ids = makers.map((make, index) => {
+      const itemId = `item-${String(index + 1)}`;
+      seedItem(h, groupId, index + 1, make(itemId));
+      return itemId;
+    });
+    const late: ChangeProposalTransaction = {
+      ...h.transaction,
+      run: (tenantId, operation) => h.transaction.run(tenantId, (scope) => operation({
+        ...scope,
+        repositories: {
+          ...scope.repositories,
+          changeProposalGroups: {
+            ...scope.repositories.changeProposalGroups,
+            lock: async (lockTenantId, id) => {
+              const locked = await scope.repositories.changeProposalGroups.lock(lockTenantId, id);
+              h.clock.now = changeProposalExpiresAt(NOW);
+              return locked;
+            },
+          },
+        },
+      })),
+    };
+    const courseLocksBefore = h.transaction.courseLocks.length;
+    const locksBefore = h.transaction.locks.length;
+    const live = structuredClone(h.state);
+
+    expect(await approveChangeProposalGroup(ownerSession, { id: groupId, itemIds: ids }, { ...h.deps, changeProposalTransaction: late }))
+      .toMatchObject({ ok: false, error: { code: 'conflict', details: { changeProposalGroupStatus: 'expired' } } });
+
+    expect(h.transaction.courseLocks.length).toBe(courseLocksBefore);
+    expect(h.transaction.locks.length).toBe(locksBefore);
+    expect(h.store.eventRows.map((event) => [event.proposalId, event.kind, event.at])).toEqual(ids.map((itemId) => [itemId, 'expired', changeProposalExpiresAt(NOW)]));
+    expect(h.state).toEqual(live);
+  });
+
+  it('records the expiry of a group that expires while its approval waits for a course lock, at that time, without a savepoint or replay', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    seedItem(h, groupId, 1, courseAccess('item-access'));
+    const observed = '2026-03-31T10:00:07.000Z';
+    const savepoints: string[] = [];
+    const late: ChangeProposalTransaction = {
+      ...h.transaction,
+      run: (tenantId, operation) => h.transaction.run(tenantId, (scope) => operation({
+        ...scope,
+        savepoint: (nested) => {
+          savepoints.push('savepoint');
+          return scope.savepoint(nested);
+        },
+        repositories: {
+          ...scope.repositories,
+          targets: {
+            ...scope.repositories.targets,
+            lockCourses: async (lockTenantId, courseIds) => {
+              const locked = await scope.repositories.targets.lockCourses(lockTenantId, courseIds);
+              h.clock.now = observed;
+              return locked;
+            },
+          },
+        },
+      })),
+    };
+    const locksBefore = h.transaction.locks.length;
+    const live = structuredClone(h.state);
+
+    expect(await approveChangeProposalGroup(ownerSession, { id: groupId, itemIds: ['item-access'] }, { ...h.deps, changeProposalTransaction: late }))
+      .toMatchObject({ ok: false, error: { code: 'conflict', details: { changeProposalGroupStatus: 'expired' } } });
+
+    expect(h.transaction.courseLocks.map((lock) => lock.courseIds)).toEqual([['course-intro']]);
+    expect(savepoints).toEqual([]);
+    expect(h.transaction.locks.length).toBe(locksBefore);
+    expect(h.store.eventRows.map((event) => [event.proposalId, event.kind, event.at])).toEqual([['item-access', 'expired', observed]]);
+    expect(h.state).toEqual(live);
+  });
+
+  it('is rejected by the owner and withdrawn by its key like any other group', async () => {
+    const h = harness();
+    const { groupId } = await groupWithItemOf(h, 'space.update', { kind: 'space', id: 'space-1' });
+    expect(unwrap(await rejectChangeProposalGroup(ownerSession, { id: groupId, note: 'Not in this version' }, h.deps)).items.map((item) => item.status))
+      .toEqual(['rejected', 'rejected']);
+
+    const withdrawing = harness();
+    const { groupId: withdrawnGroup } = await groupWithItemOf(withdrawing, 'space.update', { kind: 'space', id: 'space-1' });
+    expect(unwrap(await withdrawOwnChangeProposalGroup(keyCtx(), { id: withdrawnGroup }, withdrawing.deps)).items.map((item) => item.status))
+      .toEqual(['withdrawn', 'withdrawn']);
+  });
+});
+
 describe('reading groups', () => {
   it('gives the owner the group with its ordered items, effects and events, and lists items with their group', async () => {
     const h = harness();
@@ -737,6 +1078,198 @@ describe('reading groups', () => {
     expect(filtered.proposals.map((item) => item.id).toSorted()).toEqual(h.items(groupId).map((item) => item.id).toSorted());
     expect(unwrap(await getChangeProposal(ownerSession, { id: linked }, h.deps))).toMatchObject({ groupId, groupTitle: 'Spring launch', groupPosition: 5 });
     expect(unwrap(await getChangeProposal(ownerSession, { id: created }, h.deps)).groupPosition).toBe(1);
+  });
+
+  const seedLessonItem = (h: Harness, groupId: string, id: string, groupPosition: number, contents: { type: string; html: string }[]): void => {
+    h.store.seed({
+      id, tenantId: TENANT, groupId, groupPosition, operation: 'lesson.update-content', input: { id: 'lesson-clay', contents },
+      effect: { contents: { before: [], after: contents }, isPreview: { before: false, after: false }, publicCourseIds: { before: [], after: [] } },
+      target: { kind: 'lesson', id: 'lesson-clay' }, status: 'pending', proposedByKeyId: KEY_ID, proposedByKeyName: 'Catalogue agent',
+      proposedByIssuerUserId: ISSUER, createdAt: NOW, expiresAt: changeProposalExpiresAt(NOW), decidedByUserId: null, decidedAt: null,
+      decisionNote: null, appliedResourceId: null, failureCode: null, failureMessage: null,
+    });
+  };
+  const WEDGING = [{ type: 'html', html: '<p>Wedge <a href="https://studio.example/wedging">the clay</a></p>' }];
+  const WEDGING_TEXTS = [{
+    entry: 1,
+    text: {
+      available: true,
+      lines: [[{ kind: 'text', text: 'Wedge the clay' }, { kind: 'address', number: 1 }]],
+      addresses: ['https://studio.example/wedging'],
+    },
+  }];
+  const bytesOf = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
+  const HOSTED_RESPONSE_LIMIT_BYTES = 4_500_000;
+
+  it('gives the owner the text view of a new HTML block on a lesson content item, and the key receipt none', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const product = h.lastItemId(await h.add(groupId, 'product.update', { id: 'product-mug', title: 'Big mug' }));
+    seedLessonItem(h, groupId, 'item-lesson', 2, WEDGING);
+
+    const view = changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+
+    expect(view.items.map((item) => [item.id, item.lessonHtmlTexts])).toEqual([[product, undefined], ['item-lesson', WEDGING_TEXTS]]);
+    expect(view.items[0]).not.toHaveProperty('lessonHtmlTexts');
+    const receipt = changeProposalGroupKeyReceiptSchema.parse(unwrap(await getOwnChangeProposalGroup(keyCtx(), { id: groupId }, h.deps)));
+    expect(JSON.stringify(receipt)).not.toContain('lessonHtmlTexts');
+  });
+
+  it('carries the text view of a new HTML block in the answer of a group decision', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const product = h.lastItemId(await h.add(groupId, 'product.update', { id: 'product-mug', title: 'Big mug' }));
+    seedLessonItem(h, groupId, 'item-lesson', 2, WEDGING);
+
+    const rejected = changeProposalGroupOwnerViewSchema.parse(unwrap(await rejectChangeProposalGroup(ownerSession, { id: groupId, note: 'Later' }, h.deps)));
+
+    expect(rejected.items.map((item) => [item.id, item.status, item.lessonHtmlTexts])).toEqual([
+      [product, 'rejected', undefined],
+      ['item-lesson', 'rejected', WEDGING_TEXTS],
+    ]);
+  });
+
+  it('answers text views up to 1 MiB over all items of a group in item order, and every later block as not available', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const html = `<pre>${'clay '.repeat(3_900)}</pre>`;
+    const blocks = Array.from({ length: 20 }, () => ({ type: 'html', html }));
+    const ids = ['item-1', 'item-2', 'item-3'];
+    ids.forEach((id, index) => { seedLessonItem(h, groupId, id, index + 1, blocks); });
+    const view = lessonHtmlText(html);
+    const shown = Math.floor(LESSON_HTML_TEXT_BUDGET.groupBytes / bytesOf(view));
+    expect(shown).toBeGreaterThan(2 * blocks.length);
+    expect(shown).toBeLessThan(3 * blocks.length);
+    const expected = ids.map((_, item) => blocks.map((_block, index) => ({
+      entry: index + 1,
+      text: item * blocks.length + index < shown ? view : { available: false },
+    })));
+    const source = h.items(groupId).reduce((total, item) => total + bytesOf(item.input) + bytesOf(item.effect), 0);
+    expect(source + LESSON_HTML_TEXT_BUDGET.groupBytes).toBeLessThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+
+    const detail = changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+    const rejected = changeProposalGroupOwnerViewSchema.parse(unwrap(await rejectChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+
+    for (const answer of [detail, rejected]) {
+      expect(answer.items.map((item) => item.lessonHtmlTexts)).toEqual(expected);
+      const views = answer.items.flatMap((item) => (item.lessonHtmlTexts ?? []).flatMap(({ text }) => (text.available ? [text] : [])));
+      expect(bytesOf(views)).toBeLessThanOrEqual(LESSON_HTML_TEXT_BUDGET.groupBytes);
+      expect(bytesOf(views)).toBeGreaterThan(LESSON_HTML_TEXT_BUDGET.groupBytes - bytesOf(view));
+      expect(bytesOf(answer)).toBeLessThan(source + LESSON_HTML_TEXT_BUDGET.groupBytes + 64 * 1024);
+    }
+    expect(rejected.items.map((item) => item.status)).toEqual(['rejected', 'rejected', 'rejected']);
+  });
+
+  it('carries the text view of a new HTML block in the answer of a group approval', async () => {
+    const h = harness();
+    h.state.lessons.push({ id: 'lesson-clay', tenantId: TENANT, name: 'Clay', isPreview: false, contents: [], legacyId: null, createdAt: '2026-01-01T00:00:00.000Z' });
+    const groupId = await h.group();
+    const product = h.lastItemId(await h.add(groupId, 'product.update', { id: 'product-mug', title: 'Big mug' }));
+    seedLessonItem(h, groupId, 'item-lesson', 2, WEDGING);
+
+    const approved = changeProposalGroupOwnerViewSchema.parse(unwrap(await h.approve(groupId)));
+
+    expect(approved.status).toBe('applied');
+    expect(approved.items.map((item) => [item.id, item.status, item.lessonHtmlTexts])).toEqual([
+      [product, 'applied', undefined],
+      ['item-lesson', 'applied', WEDGING_TEXTS],
+    ]);
+    expect(h.state.lessons.find((row) => row.id === 'lesson-clay')?.contents).toEqual(WEDGING);
+  });
+
+  it('gives the text views of a group only the room its items leave under 4 MiB, so the whole answer stays below 4.5 MB', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const html = `<pre>${'clay '.repeat(3_900)}</pre>`;
+    const blocks = Array.from({ length: 25 }, () => ({ type: 'html', html }));
+    const ids = ['item-1', 'item-2', 'item-3', 'item-4'];
+    ids.forEach((id, index) => { seedLessonItem(h, groupId, id, index + 1, blocks); });
+    const view = lessonHtmlText(html);
+    const source = h.items(groupId).reduce((total, item) => total + bytesOf(item.input) + bytesOf(item.effect), 0);
+    const room = CHANGE_PROPOSAL_LIST_MAX_BYTES - source;
+    expect(room).toBeGreaterThan(bytesOf(view));
+    expect(room).toBeLessThan(LESSON_HTML_TEXT_BUDGET.groupBytes / 2);
+    const shown = Math.floor(room / bytesOf(view));
+    expect(shown).toBeLessThan(blocks.length);
+    const expected = ids.map((_, item) => blocks.map((_block, index) => ({
+      entry: index + 1,
+      text: item * blocks.length + index < shown ? view : { available: false },
+    })));
+
+    const detail = changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+    const rejected = changeProposalGroupOwnerViewSchema.parse(unwrap(await rejectChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+
+    for (const answer of [detail, rejected]) {
+      expect(answer.items.map((item) => item.lessonHtmlTexts)).toEqual(expected);
+      const views = answer.items.flatMap((item) => (item.lessonHtmlTexts ?? []).flatMap(({ text }) => (text.available ? [text] : [])));
+      expect(bytesOf(views)).toBeLessThanOrEqual(room);
+      expect(bytesOf(answer)).toBeLessThan(HOSTED_RESPONSE_LIMIT_BYTES);
+    }
+    expect(rejected.items.map((item) => item.status)).toEqual(['rejected', 'rejected', 'rejected', 'rejected']);
+  });
+
+  it('answers every text view of a group as not available when the views would take the whole answer past 4 MiB', async () => {
+    const h = harness();
+    const title = 'Glaze café — crème 🏺 '.repeat(30).slice(0, CHANGE_PROPOSAL_LIMITS.groupTitleMaxLength).trim();
+    const note = 'Later, after the kiln — crème brûlée 🏺 '.repeat(20).slice(0, CHANGE_PROPOSAL_LIMITS.decisionNoteMaxLength).trim();
+    expect(bytesOf(title)).toBeGreaterThan(title.length);
+    expect(bytesOf(note)).toBeGreaterThan(note.length);
+    const groupId = await h.group(title);
+    const html = `<pre>${'clay '.repeat(3_900)}</pre>`;
+    const blocks = [{ type: 'html', html }, { type: 'html', html }];
+    const ids = Array.from({ length: CHANGE_PROPOSAL_GROUP_LIMITS.itemsPerGroup }, (_, index) => `item-${String(index + 1)}`);
+    ids.forEach((id, index) => { seedLessonItem(h, groupId, id, index + 1, blocks); });
+    const source = h.items(groupId).reduce((total, item) => total + bytesOf(item.input) + bytesOf(item.effect), 0);
+    expect(source).toBeLessThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+    expect(CHANGE_PROPOSAL_LIST_MAX_BYTES - source).toBeGreaterThan(bytesOf(lessonHtmlText(html)));
+    const textsOf = groupLessonHtmlTexts(h.items(groupId));
+    const notAvailable = blocks.map((_block, index) => ({ entry: index + 1, text: { available: false } }));
+
+    const detail = changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+    const rejected = changeProposalGroupOwnerViewSchema.parse(unwrap(await rejectChangeProposalGroup(ownerSession, { id: groupId, note }, h.deps)));
+
+    for (const answer of [detail, rejected]) {
+      expect(answer.items.map((item) => item.lessonHtmlTexts)).toEqual(ids.map(() => notAvailable));
+      expect(bytesOf(answer)).toBeLessThanOrEqual(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+      const withViews = { ...answer, items: answer.items.map((item) => ({ ...item, lessonHtmlTexts: textsOf(item) })) };
+      expect(withViews.items.some((item) => item.lessonHtmlTexts?.some(({ text }) => text.available) === true)).toBe(true);
+      expect(bytesOf(withViews)).toBeGreaterThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+    }
+    expect(rejected.items.map((item) => [item.status, item.groupTitle, item.decisionNote])).toEqual(ids.map(() => ['rejected', title, note]));
+  });
+
+  it('leaves the text views out of a group answer when even its not-available entries would take it past 4 MiB', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const html = `<p>${'clay '.repeat(158)}</p>`;
+    const blocks = Array.from({ length: LESSON_CONTENT_PROPOSAL_LIMITS.entries }, () => ({ type: 'html', html }));
+    const ids = Array.from({ length: CHANGE_PROPOSAL_GROUP_LIMITS.itemsPerGroup }, (_, index) => `item-${String(index + 1)}`);
+    ids.forEach((id, index) => { seedLessonItem(h, groupId, id, index + 1, blocks); });
+    const source = h.items(groupId).reduce((total, item) => total + bytesOf(item.input) + bytesOf(item.effect), 0);
+    expect(source).toBeLessThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+    expect(groupLessonHtmlTexts(h.items(groupId))({ id: 'item-1' })?.[0]?.text).toEqual(lessonHtmlText(html));
+    const notAvailable = blocks.map((_block, index) => ({ entry: index + 1, text: { available: false } }));
+
+    const detail = changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+
+    for (const item of detail.items) expect(item).not.toHaveProperty('lessonHtmlTexts');
+    expect(bytesOf(detail)).toBeLessThanOrEqual(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+    expect(bytesOf({ ...detail, items: detail.items.map((item) => ({ ...item, lessonHtmlTexts: notAvailable })) })).toBeGreaterThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+  });
+
+  it('gives no text view to a group whose items alone take more than 4 MiB', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const html = `<pre>${'clay '.repeat(3_900)}</pre>`;
+    const blocks = Array.from({ length: 25 }, () => ({ type: 'html', html }));
+    const ids = ['item-1', 'item-2', 'item-3', 'item-4', 'item-5'];
+    ids.forEach((id, index) => { seedLessonItem(h, groupId, id, index + 1, blocks); });
+    const source = h.items(groupId).reduce((total, item) => total + bytesOf(item.input) + bytesOf(item.effect), 0);
+    expect(source).toBeGreaterThan(CHANGE_PROPOSAL_LIST_MAX_BYTES);
+
+    const detail = changeProposalGroupOwnerViewSchema.parse(unwrap(await getChangeProposalGroup(ownerSession, { id: groupId }, h.deps)));
+
+    expect(detail.items.map((item) => item.lessonHtmlTexts)).toEqual(ids.map(() => blocks.map((_block, index) => ({ entry: index + 1, text: { available: false } }))));
   });
 });
 
@@ -779,6 +1312,36 @@ describe('stable effects when the ids created at approval sort the other way', (
 
     expect(unwrap(await h.approve(groupId)).status).toBe('applied');
     expect(liveProduct(h, 'product-draft')).toBeUndefined();
+  });
+
+  it('keeps a literal text equal to an id the approval creates as written, and maps only the typed id positions', async () => {
+    const h = harness();
+    let sequence = 0;
+    let approving = false;
+    let named = false;
+    h.deps.ids.nextId = () => {
+      sequence += 1;
+      if (approving && !named) {
+        named = true;
+        return 'teapot-twin';
+      }
+      return `replayed-${String(sequence)}`;
+    };
+    const groupId = await h.group();
+    const created = h.lastItemId(await h.add(groupId, 'product.create', { title: 'Teapot', slug: 'teapot', type: 'physical', priceCents: 0 }));
+    await h.add(groupId, 'sales-link.create', { slug: 'twin-offer', title: 'teapot-twin', heading: 'teapot-twin', productIds: [changeProposalReference(created)] });
+    expect(h.items(groupId)[1]?.effect).toMatchObject({
+      title: { before: null, after: 'teapot-twin' },
+      heading: { before: null, after: 'teapot-twin' },
+      productIds: { before: null, after: [changeProposalReference(created)] },
+    });
+    approving = true;
+
+    const approved = unwrap(await h.approve(groupId));
+
+    expect(approved.items.map((item) => item.status)).toEqual(['applied', 'applied']);
+    expect(liveProduct(h, 'teapot-twin')).toMatchObject({ slug: 'teapot' });
+    expect(h.state.salesLinks.find((link) => link.slug === 'twin-offer')).toMatchObject({ title: 'teapot-twin', heading: 'teapot-twin', productIds: ['teapot-twin'] });
   });
 
   it('keeps the order of a sales link\'s products as given', async () => {

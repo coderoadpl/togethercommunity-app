@@ -3,14 +3,26 @@ import { createServer } from 'node:http';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve, extname, join } from 'node:path';
-import { chromium } from 'playwright-core';
+import { chromium, type Browser } from 'playwright-core';
 import { z } from 'zod';
-import { createVisualCapture, settlePage, waitForPaint } from './visual-browser-setup.js';
+import { createVisualCapture, rasterizeFullDocument, settlePage, waitForPaint } from './visual-browser-setup.js';
 import { captureDiagnosticFields } from './storybook-capture-diagnostics.js';
 import { componentScreenNames, componentScreens, componentStoryId } from './storybook-component-screens.js';
 import { pageScreens, pageStoryId, serverHtmlScreenNames } from './storybook-page-screens.js';
+import { assertRasterPinActive, parseRasterizationFacts, rasterPinSwitch, type RasterizationFacts } from './storybook-raster-pin.js';
 import { SCREENS, VIEWPORTS, includesViewport, type ScreenSpec } from './visual-screen-inventory.js';
 import { comparePng } from './visual-png-compare.js';
+import { createVisualReviewCheckpoint } from './storybook-visual-review-status.js';
+
+const readRasterizationFacts = async (browser: Browser) => {
+  const session = await browser.newBrowserCDPSession();
+  try {
+    const { gpu } = await session.send('SystemInfo.getInfo');
+    return parseRasterizationFacts(gpu);
+  } finally {
+    await session.detach().catch(() => undefined);
+  }
+};
 
 const updateMode = process.argv.includes('--update');
 const goldenAuthoringPlatform = 'darwin';
@@ -21,6 +33,18 @@ const shots = join(output, 'current');
 const diffs = join(output, 'diff');
 mkdirSync(shots, { recursive: true });
 mkdirSync(diffs, { recursive: true });
+const review = !updateMode && args.length === 0 && process.env['VISUAL_REVIEW_CAPTURE'] === 'true'
+  ? createVisualReviewCheckpoint(output, () => {
+      const serverScreens = [...serverHtmlScreenNames].map((name) => {
+        const screen = SCREENS.find((entry) => entry.name === name);
+        if (!screen) throw new Error('Review inventory unavailable');
+        return screen;
+      });
+      return [...pageScreens, ...componentScreens, ...serverScreens].flatMap((spec) => VIEWPORTS
+        .filter((viewport) => includesViewport(spec, viewport))
+        .map((viewport) => `${spec.name}--shadcn--${viewport.name}.png`));
+    })
+  : undefined;
 const updates: { baseline: string; current: string }[] = [];
 const root = resolve('storybook-static');
 const mime: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ico': 'image/x-icon' };
@@ -39,40 +63,70 @@ await new Promise<void>((resolve) => server.listen(0, '0.0.0.0', resolve));
 const address = server.address();
 if (address === null || typeof address === 'string') throw new Error('Missing static server port');
 const executablePath = process.env['PLAYWRIGHT_CHROME_EXECUTABLE_PATH'];
-const browser = await chromium.launch(executablePath ? { headless: true, executablePath } : { headless: true, channel: 'chrome' }).catch((error: unknown) => { server.close(); throw error; });
+const browser = await chromium.launch({
+  headless: true,
+  args: [rasterPinSwitch],
+  ...(executablePath ? { executablePath } : { channel: 'chrome' }),
+}).catch((error: unknown) => { server.close(); throw error; });
 const browserVersion = browser.version();
 const measurements: unknown[] = [];
 const startedAt = Date.now();
-const captureScreens: readonly ScreenSpec[] = [...pageScreens, ...componentScreens, ...[...serverHtmlScreenNames].map((name) => {
-  const screen = SCREENS.find((entry) => entry.name === name);
-  if (!screen) throw new Error(`Missing server HTML screen ${name}`);
-  return {
-    ...screen,
-    ready: async (page) => {
-      await page.frameLocator('iframe').getByTestId(name).waitFor({ timeout: 20000 });
-    },
-    settled: async (page) => {
-      await page.frameLocator('iframe').locator('body').evaluate(async () => { await document.fonts.ready; });
-    },
-  } satisfies ScreenSpec;
-})];
+let rasterizationFacts: RasterizationFacts | undefined;
+const writeMeasurements = () => writeFileSync(join(output, 'measurements.json'), JSON.stringify({
+  browserVersion, ...rasterizationFacts, milliseconds: Date.now() - startedAt, measurements,
+}, null, 2));
+review?.preflight('raster-pin');
 try {
+  rasterizationFacts = await readRasterizationFacts(browser);
+  assertRasterPinActive(rasterizationFacts);
+  review?.preflight('coverage-inventory');
+  const captureScreens: readonly ScreenSpec[] = [...pageScreens, ...componentScreens, ...[...serverHtmlScreenNames].map((name) => {
+    const screen = SCREENS.find((entry) => entry.name === name);
+    if (!screen) throw new Error(`Missing server HTML screen ${name}`);
+    return {
+      ...screen,
+      ready: async (page) => {
+        await page.frameLocator('iframe').getByTestId(name).waitFor({ timeout: 20000 });
+      },
+      settled: async (page) => {
+        await page.frameLocator('iframe').locator('body').evaluate(async () => { await document.fonts.ready; });
+      },
+    } satisfies ScreenSpec;
+  })];
+  review?.preflight('storybook-index');
   const index = z.object({ entries: z.record(z.object({ type: z.string() })) }).parse(JSON.parse(await readFile(join(root, 'index.json'), 'utf8')));
+  review?.preflight('golden-inventory');
   const goldens = await readdir(resolve('tasks/visual-goldens'));
   const expectedGoldens = new Set<string>();
   for (const spec of captureScreens) {
     for (const viewport of VIEWPORTS.filter((viewport) => includesViewport(spec, viewport))) {
       const id = componentStoryId(spec.name) ?? pageStoryId(spec.name, viewport.name);
-      if (index.entries[id]?.type !== 'story') throw new Error(`Missing story ${id} for ${spec.name} at ${viewport.name}`);
       const file = `${spec.name}--shadcn--${viewport.name}.png`;
-      if (expectedGoldens.has(file)) throw new Error(`Duplicate golden mapping: ${file}`);
+      if (index.entries[id]?.type !== 'story') {
+        review?.preflight('missing-story', file);
+        throw new Error(`Missing story ${id} for ${spec.name} at ${viewport.name}`);
+      }
+      if (expectedGoldens.has(file)) {
+        review?.preflight('duplicate-mapping', file);
+        throw new Error(`Duplicate golden mapping: ${file}`);
+      }
       expectedGoldens.add(file);
-      if (!updateMode) await stat(resolve('tasks/visual-goldens', file));
+      if (!updateMode) {
+        try { await stat(resolve('tasks/visual-goldens', file)); }
+        catch (error) {
+          review?.preflight(error instanceof Error && 'code' in error && error.code === 'ENOENT' ? 'golden-missing' : 'golden-unreadable', file);
+          throw error;
+        }
+      }
     }
   }
   const skipped = goldens.filter((file) => file.endsWith('.png') && !expectedGoldens.has(file));
-  if (skipped.length > 0) throw new Error(`Uncovered goldens: ${skipped.join(', ')}`);
+  if (skipped.length > 0) {
+    review?.uncovered(skipped);
+    throw new Error(`Uncovered goldens: ${skipped.join(', ')}`);
+  }
   const selected = args[1]?.split(',') ?? captureScreens.map((entry) => entry.name);
+  review?.preflight('selection-check');
   for (const name of selected) {
     if (!captureScreens.some((entry) => entry.name === name)) throw new Error(`Unknown page screen ${name}`);
   }
@@ -93,16 +147,18 @@ try {
         page.on('pageerror', (error) => errors.push(error.message));
         return { context, page, errors };
       };
+      review?.capture();
       const sharedCapture = await createCapture();
       for (const spec of specs) {
+        const screen = spec.name;
+        const file = `${screen}--shadcn--${viewport.name}`;
+        review?.capture(`${file}.png`);
         const capture = spec.isolateCapture ? await createCapture() : sharedCapture;
         const { page, errors } = capture;
-        const screen = spec.name;
         const id = componentStoryId(screen) ?? pageStoryId(screen, viewport.name);
         errors.length = 0;
         const captureStartedAt = Date.now();
         let failure: string | undefined;
-        const file = `${screen}--shadcn--${viewport.name}`;
         try {
           const host = spec.host ?? `${spec.tenantSlug ?? 'studio'}.localhost`;
           await page.goto(`http://${host}:${address.port}/iframe.html?id=${id}&viewMode=story`, { waitUntil: 'load' });
@@ -113,6 +169,7 @@ try {
             await spec.settled(page);
             await waitForPaint(page);
           }
+          if (spec.fullPage) await rasterizeFullDocument(page);
         } catch (error) { failure = String(error); }
         await page.screenshot({ path: join(shots, `${file}.png`), fullPage: spec.fullPage ?? false, animations: 'disabled', caret: 'hide', scale: 'css', mask: spec.mask?.(page) ?? [] });
         const size = (await stat(join(shots, `${file}.png`))).size;
@@ -121,12 +178,16 @@ try {
         const baseline = resolve(`tasks/visual-goldens/${screen}--shadcn--${viewport.name}.png`);
         const diff = join(diffs, `${file}.png`);
         let countedPixels: number | undefined;
+        review?.compare(`${file}.png`);
         const comparison = comparePng({ onCompared: (pixels) => { countedPixels = pixels; }, file, baselinePath: baseline, currentPath: join(shots, `${file}.png`), diffPath: diff, missingBaselineReason: 'Missing golden' });
+        review?.compared(`${file}.png`, comparison === null ? 'pass' : countedPixels !== undefined ? 'changed' : comparison.reason === 'Missing golden' ? 'golden-missing' : 'size-mismatch', countedPixels);
         const hasBaseline = await stat(baseline).then(() => true, () => false);
         const diagnostics = await page.evaluate(() => ({ calls: document.documentElement.dataset['fixtureCalls'], missing: document.documentElement.dataset['fixtureErrors'], pending: document.documentElement.dataset['fixturePending'], fetching: document.documentElement.dataset['fixtureFetching'], text: document.body.innerText.slice(0, 2000) }));
         const diagnosticFields = captureDiagnosticFields({ fixtureErrors: diagnostics.missing, text: diagnostics.text, pageErrors: errors });
         if (failure && diagnostics.fetching !== undefined) failure += `; fetching queries: ${diagnostics.fetching}; held calls: ${diagnostics.pending ?? '[]'}`;
         if ((!updateMode && comparison !== null) || failure || diagnosticFields.failsGate) process.exitCode = 1;
+        const fixtureFailed = Boolean(failure) || diagnosticFields.failsGate;
+        if (fixtureFailed) review?.fixture(`${file}.png`, true);
         const byteIdentical = hasBaseline && (await readFile(baseline)).equals(await readFile(join(shots, `${file}.png`)));
         if (updateMode && !byteIdentical) updates.push({ baseline, current: join(shots, `${file}.png`) });
         const fixturePath = componentScreenNames.has(screen) ? null : resolve(`apps/web/src/stories/fixtures/${spec.fixtureName ?? screen}.json`);
@@ -134,9 +195,11 @@ try {
         const result = { fixturePath, fixtureSha256, baseline, file, id, mode, viewport, milliseconds: Date.now() - captureStartedAt, comparison: comparison?.reason ?? `${String(countedPixels)} px differ`, countedPixels, byteIdentical, failure, missingFixtureCalls: diagnosticFields.missingFixtureCalls, fixtureExpectationIssues: diagnosticFields.fixtureExpectationIssues, unreadableFixtureDiagnostics: diagnosticFields.unreadableFixtureDiagnostics, errorBoundaryRendered: diagnosticFields.errorBoundaryRendered, pageErrors: diagnosticFields.pageErrors, diagnostics };
         if (spec.isolateCapture) await capture.context.close();
         measurements.push(result);
-        writeFileSync(join(output, 'measurements.json'), JSON.stringify({ browserVersion, milliseconds: Date.now() - startedAt, measurements }, null, 2));
+        writeMeasurements();
+        if (!fixtureFailed) review?.fixture(`${file}.png`, false);
         console.log(`${file}: ${result.comparison}; byte-identical=${byteIdentical}${failure ? `; ${failure}` : ''}${diagnosticFields.logSuffix}`);
       }
+      review?.capture();
       await sharedCapture.context.close();
     }
   }
@@ -148,8 +211,12 @@ try {
   process.exitCode = 1;
   throw error;
 } finally {
-  await browser.close();
-  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  writeMeasurements();
+  try {
+    await browser.close();
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
   console.log(`storybook-capture: ${process.exitCode === 1 ? 'FAIL' : 'PASS'} — ${measurements.length} captures compared with committed goldens`);
-  writeFileSync(join(output, 'measurements.json'), JSON.stringify({ browserVersion, milliseconds: Date.now() - startedAt, measurements }, null, 2));
 }
+review?.complete();

@@ -31,3 +31,11 @@ describe('derived order labels', () => {
     expect(orderFulfilmentDisplay({ fulfilmentStatus: null, label })).toBeNull();
   });
 });
+
+it('never derives an InPost label from a Furgonetka tracking number', () => {
+  const shipment = { provider: 'furgonetka' as const, providerShipmentId: '1001', status: 'confirmed', trackingNumber: 'BROKER1234', boughtAt: null };
+  expect(orderLabel(shipment)).toBeNull();
+  const paid = { ...shipment, boughtAt: '2026-11-28T10:00:00.000Z' };
+  expect(orderLabel(paid)).toEqual({ carrier: 'furgonetka', trackingNumber: 'BROKER1234' });
+  expect(orderLabel({ ...paid, status: 'canceled' })).toBeNull();
+});

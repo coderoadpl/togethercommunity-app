@@ -194,6 +194,10 @@ script. The owner accepts this platform-wide exposure on the strength of
 InPost being the only foreign code on those documents, the load conditions
 and the full-navigation exit.
 
+Furgonetka checkout uses typed pickup-point codes. The provider switch does
+not enable the buyer map or change the checkout document policy above. See
+[the separate map proposal and bundle evidence](docs/shop.md#furgonetka-points-map).
+
 Direct sales-link checkout (owner decision 2026-10-11): `/offer/` is forwarded
 so public sales links can render the server checkout handoff and crawler metadata.
 The explicit `checkout=together` fallback and `status=success|cancelled` return
@@ -203,20 +207,114 @@ Shop management keys (owner decision 2026-11-14, approved for PR #410 and #411):
 configure and operate a workspace's shop with tokens and without manual steps,
 including delivery, carrier and payment configuration. Workspace-bound,
 expiring, revocable keys with explicit scopes may therefore call the shop
-management routes under `/api/m2m/shop`; a key with `shop:integrations:write`
+management routes under `/api/m2m/shop`; a direct-mode key with `shop:integrations:write`
 may configure the payment account of its workspace, including the live slot,
-its carrier credentials and sender, its invoicing credentials and its object
-storage connection, and nothing else: a key never writes webhook signing
+its carrier credentials, sender and the two ShipX sending methods, its
+invoicing credentials and its object storage connection, and nothing else: a key never writes webhook signing
 secrets or webhook endpoint ids directly (the payment configuration creates
 them), the Meta Conversions API token, video-hosting, marketing or telemetry
 credentials, or any secret not on the allow-list in
 `core/domain/shop-management-key.ts`.
+On a propose-mode key `shop:integrations:write` grants only the InPost sender
+proposal and its narrow read.
 A key with `shop:fulfilment:write` can create carrier shipments (InPost ShipX)
 for its workspace's orders, which the carrier charges for.
 Keys are created and revoked only by a verified owner in their own session,
 never by another key. Risk accepted by the owner: whoever holds such a key can
-change that workspace's shop and, with the integration scope, its payment
-configuration, until the key expires or is revoked.
+change that workspace's shop and, with the integration scope on a direct-mode
+key, its payment configuration, until the key expires or is revoked.
+
+Purchase smoke key (owner decision 2026-11-29, approved for PR #500 and #493): a
+program may buy and refund in payment test mode on production to prove that
+payments work. A shop management key with the purpose `purchase-smoke` therefore
+exists for the synthetic `tenant-acme` workspace only. It carries no scope,
+holds only the closed `purchase-smoke:run` capability, which no session, role or
+other key holds, and is admitted on exactly two routes: starting one of four
+fixed test-mode checkouts for the seeded synthetic member, and reading the
+result of a checkout the same key started. The caller chooses no buyer, product,
+amount, mode, workspace or URL. It is issued, revoked and expires like any shop
+management key (a verified owner in their own session, 30 days at most), and the
+fixture reseed keeps it without minting, extending or restoring it. The
+workspace's payment slot uses a provider sandbox that serves only this fixture;
+the runner holds a separate restricted key of that sandbox, which the owner must
+restrict to reading checkouts, events and webhook endpoints and to creating and
+reading refunds. Risk accepted by the owner: whoever holds the key can start up
+to 40 test-mode checkouts per day in the fixture workspace and read their
+results, and whoever holds the runner's provider key can refund test payments in
+that sandbox, until the keys expire or are revoked; neither reaches live money.
+
+Application keys ([owner decision of 2026-11-29, confirmed 2026-12-05 for PR #496](https://github.com/coderoadpl/togethercommunity-app/pull/496#issuecomment-7445441787)):
+a verified owner with a direct workspace grant may issue a rate-limited key
+for that workspace in their own session. The key must expire within 90 days.
+The shop management key kill switch and purge also apply to application keys.
+Risk accepted by the owner: a holder with the required `entitlements:check`
+scope learns whether a named person currently has access to a product and
+receives related subscription information when available. The optional
+`entitlements:members:read` scope also allows lookup by member ID and reveals
+a matching person's workspace membership and member ID even without active
+access, including lapsed subscription information when present. This decision
+covers entitlement reads only. It does not authorize checkout, access to
+payment or order records, or deployment.
+
+Sign-in client registry ([owner decision of 2026-12-06 for PR #508](https://github.com/coderoadpl/togethercommunity-app/pull/508#issuecomment-7464804075)):
+the approved scope is the dormant registry and its four verified, direct-owner
+session operations, as described in [Sign-in clients](docs/sign-in-clients.md).
+This scope decision is not approval of any commit, merge, or deployment. It does
+not authorize live credential issuance, host-control claims, activation, or use
+of the client credential for authentication.
+
+Staging purchase run (proposed): only the repository owner's personal approving
+review on PR #548 for the exact proposed head commit can approve this decision.
+That same head must pass the applicable repository merge gates. The review date
+is the decision date; before enabling a job, record the approved SHA, review
+link and date here. Approval does not carry over to another head. An AI PASS,
+green checks or a merge without that review do not constitute owner approval.
+
+This proposal does not change current credential rules or enable a job. The
+staging review gate keeps existing bypass credentials in their current jobs. A
+separate, owner-approved change to that rule must be in effect and permit
+exactly one additional job before a follow-up workflow may read the staging
+bypass value.
+
+If these conditions are met, one additional CI job could run the purchase
+end-to-end runner (`pnpm run e2e:purchase:remote`) in payment test mode against
+`acme.staging.togethercommunity.app` after the staging smoke. It would send the
+staging deployment-protection bypass value only to that fixture host. It would
+sign in as the staging fixture creator/owner, hold that account's full staging
+session and use the owner's tenant secret API to store its own signing secret
+as the `tenant-acme` test-slot webhook secret. It would forward its own provider
+events, signed with that secret, to the staging webhook route. Its
+purchase-specific secrets would be the staging sandbox test-mode keys
+(`STRIPE_TEST_RESTRICTED_KEY_STAGING`, `STRIPE_TEST_PUBLISHABLE_KEY_STAGING`)
+and the optional `PURCHASE_E2E_STAFF_PASSWORD_STAGING` for the synthetic fixture
+owner. No production access, live-mode key, hosting login, hosting session or
+deployment token is in scope. The bypass value must stay out of provider URLs
+and any job other than the existing staging smoke and the separately authorized
+purchase job. The proposal does not change how the application registers
+webhook endpoints.
+
+Risk for the owner to approve: the full session can change any fixture workspace
+secret or setting, create test orders and refunds there, and carry any other
+staging roles the account holds. The proposal authorizes use only in the fixture
+workspace. The bypass value lets the job send requests past staging deployment
+protection. The runner checks the fixture target and payment test mode, but
+those checks do not restrict what the job can do with the full session. The
+proposed job must not override the fixture account email. Production data and
+live payments are outside the grant. Without a configured password the runner
+tries the publicly seeded demo password.
+
+Stop in-flight purchase runs and remove the workflow or its access to the
+staging bypass value to stop future delivery. Removal does not invalidate a
+copy already obtained. If credentials were disclosed, revoke or rotate the
+affected staging bypass value, sandbox key and fixture webhook signing secret
+at their respective sources; preserve the staging smoke's authorized access
+when replacing its bypass value. Deleting the optional password secret alone
+is not revocation. To revoke fixture-owner access already obtained, persist a
+non-demo `SMOKE_CREATOR_PASSWORD` on the staging deployment, rotate the fixture
+owner's account to that password and invalidate existing sessions. Without the
+deployment setting, a fixture reseed can restore the public demo password. If a
+purchase job is later authorized again, its `PURCHASE_E2E_STAFF_PASSWORD_STAGING`
+must match the configured fixture password.
 
 `pnpm run tenant-neutral-lint` (part of `pnpm run check`) fails on the denied
 patterns across every tracked file. An exception needs a line in

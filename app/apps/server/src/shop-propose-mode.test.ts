@@ -1,3 +1,4 @@
+import { purchaseSmokeRoutes } from './purchase-smoke-routes.js';
 import { createHash } from 'node:crypto';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -13,6 +14,9 @@ import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import {
   changeProposalEvents,
   changeProposals,
+  coupons,
+  courseLessons,
+  courseModules,
   courses,
   emailOutbox,
   entityVersions,
@@ -41,7 +45,10 @@ import {
   changeProposalsListOutputSchema,
   SHOP_ASSETS_ROUTES,
   SHOP_CATALOG_ROUTES,
+  SHOP_COUPON_ROUTES,
+  SHOP_COURSE_ROUTES,
   SHOP_DOWNLOAD_ROUTES,
+  SHOP_INTEGRATION_ROUTES,
   SHOP_PROPOSAL_ROUTES,
   SHOP_SETTINGS_ROUTES,
   shopAssetsContracts,
@@ -65,6 +72,8 @@ import { shopIntegrationRoutes } from './shop-integration-routes.js';
 import type { ShopMachineRoute } from './shop-machine-auth.js';
 import { shopOrderRoutes } from './shop-order-routes.js';
 import { shopProposalRoutes } from './shop-proposal-routes.js';
+import { shopCouponRoutes } from './shop-coupon-routes.js';
+import { shopCourseRoutes } from './shop-course-routes.js';
 import { shopSettingsRoutes } from './shop-settings-routes.js';
 
 const baseUrl = 'http://localhost:48730';
@@ -75,8 +84,8 @@ const START = Date.parse('2026-11-15T10:00:00.000Z');
 let minute = 0;
 let now = new Date(START).toISOString();
 const expiresAt = '2026-11-22T00:00:00.000Z';
-const PROPOSE_SCOPES = ['shop:catalog:read', 'shop:catalog:write', 'shop:orders:read', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:read'];
-const ALL_SCOPES = [...PROPOSE_SCOPES, 'shop:fulfilment:write', 'shop:integrations:write'];
+const PROPOSE_SCOPES = ['shop:catalog:read', 'shop:catalog:write', 'shop:orders:read', 'shop:settings:read', 'shop:settings:write', 'shop:integrations:read', 'shop:courses:read', 'shop:courses:write', 'shop:coupons:read', 'shop:coupons:write'];
+const ALL_SCOPES = [...PROPOSE_SCOPES.filter((scope) => scope !== 'shop:courses:write' && scope !== 'shop:coupons:write'), 'shop:fulfilment:write', 'shop:integrations:write'];
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let app: ReturnType<typeof buildApp>;
@@ -150,6 +159,10 @@ const liveState = async () => {
     salesLinks: forWorkspace(await database.db.select().from(salesLinks)),
     files: forWorkspace(await database.db.select().from(productDownloadAssets)),
     secrets: forWorkspace(await database.db.select().from(tenantSecrets)),
+    courses: forWorkspace(await database.db.select().from(courses)),
+    modules: forWorkspace(await database.db.select().from(courseModules)),
+    lessons: forWorkspace(await database.db.select().from(courseLessons)),
+    coupons: forWorkspace(await database.db.select().from(coupons)),
   });
 };
 
@@ -178,7 +191,8 @@ const routeClass = (route: ShopMachineRoute): string => {
 
 const registeredShopRoutes = (): readonly ShopMachineRoute[] => [
   ...shopCatalogRoutes(deps), ...shopOrderRoutes(deps), ...shopSettingsRoutes(deps), ...shopAssetsRoutes(deps),
-  ...shopDownloadRoutes(deps), ...shopIntegrationRoutes(deps), ...shopProposalRoutes(deps),
+  ...shopDownloadRoutes(deps), ...shopIntegrationRoutes(deps), ...shopProposalRoutes(deps), ...shopCourseRoutes(deps),
+  ...shopCouponRoutes(deps), ...purchaseSmokeRoutes(deps),
 ];
 
 const concretePath = (path: string): string => path
@@ -198,6 +212,11 @@ interface Fixture {
 
 const OWNER_FILE = { id: 'owner-workbook', key: 'acme/product-downloads/owner/workbook.pdf' };
 const ACCESS_COURSE = 'course-propose-access';
+const ARCHIVED_COURSE = 'course-propose-archived';
+const RENAMED_LESSON = 'lesson-propose-rename';
+const PREVIEW_LESSON = 'lesson-propose-preview';
+const RENAMED_MODULE = 'module-propose-rename';
+const LIVE_COUPON = 'coupon-propose-live';
 const PDF = new TextEncoder().encode('%PDF-1.7\nworkbook\n%%EOF\n');
 
 let fixture: Fixture;
@@ -220,7 +239,33 @@ const proposalBodies = (): Record<string, unknown> => ({
   [SHOP_ASSETS_ROUTES.updateSalesLink.path]: { ...salesLinkFields(), id: fixture.salesLink, expectedRevision: 1, heading: 'Proposed heading' },
   [SHOP_SETTINGS_ROUTES.updateSettings.path]: { name: 'Proposed shop name' },
   [SHOP_DOWNLOAD_ROUTES.removeProductDownload.path]: { productId: fixture.digital, assetId: OWNER_FILE.id },
+  [SHOP_INTEGRATION_ROUTES.shipxSetSender.path]: {
+    sender: { name: 'Acme Studio', email: 'parcels@acme.example.test', phone: '600000000', street: 'Main', buildingNumber: '1', city: 'Warsaw', postCode: '00-001' },
+  },
+  [SHOP_COURSE_ROUTES.createCourse.path]: { name: 'Proposed course' },
+  [SHOP_COURSE_ROUTES.renameCourse.path]: { name: 'Proposed course name' },
+  [SHOP_COURSE_ROUTES.updateCourse.path]: { publiclyVisible: true },
+  [SHOP_COURSE_ROUTES.archiveCourse.path]: {},
+  [SHOP_COURSE_ROUTES.restoreCourse.path]: {},
+  [SHOP_COURSE_ROUTES.createLesson.path]: { name: 'Proposed lesson' },
+  [SHOP_COURSE_ROUTES.createModule.path]: { courseId: '$proposal:no-earlier-item', title: 'Proposed module', chapters: [] },
+  [SHOP_COURSE_ROUTES.renameLesson.path]: { name: 'Proposed lesson name' },
+  [SHOP_COURSE_ROUTES.setLessonContent.path]: { contents: [{ type: 'html', html: '<p>Proposed lesson content</p>' }] },
+  [SHOP_COURSE_ROUTES.setLessonDuration.path]: { durationMinutes: 30 },
+  [SHOP_COURSE_ROUTES.setLessonPreview.path]: { isPreview: false },
+  [SHOP_COURSE_ROUTES.renameModule.path]: { title: 'Proposed module title' },
+  [SHOP_COUPON_ROUTES.createCoupon.path]: { code: 'proposed-spring', kind: 'percent', value: 10, scope: { kind: 'all' }, appliesTo: 'one_time' },
 });
+
+const NEEDS_EARLIER_ITEMS = `POST ${SHOP_COURSE_ROUTES.createModule.path}`;
+const REFUSED_IN_GROUPS: ReadonlySet<string> = new Set([`POST ${SHOP_COUPON_ROUTES.createCoupon.path}`, `POST ${SHOP_COUPON_ROUTES.archiveCoupon.path}`]);
+
+const SENDER_ROUTES: ReadonlySet<string> = new Set([
+  `${SHOP_INTEGRATION_ROUTES.shipxSender.method} ${SHOP_INTEGRATION_ROUTES.shipxSender.path}`,
+  `${SHOP_INTEGRATION_ROUTES.shipxSetSender.method} ${SHOP_INTEGRATION_ROUTES.shipxSetSender.path}`,
+]);
+
+const SENDER_SCOPES = ['shop:integrations:write'];
 
 const storageKeyOf = (url: string): string => decodeURIComponent(new URL(url).pathname.slice(1));
 
@@ -294,9 +339,18 @@ const imageUploadRoute = async (secret: string, route: ShopMachineRoute, candida
 
 const salesLinkFields = () => ({ slug: 'spring', title: 'Spring', heading: 'Spring offer', productIds: [fixture.published] });
 
-const salesLinkPath = (path: string): string => path.startsWith(SHOP_ASSETS_ROUTES.listSalesLinks.path)
-  ? path.replace(':id', fixture.salesLink)
-  : concretePath(path);
+const salesLinkPath = (path: string): string => {
+  if (path.startsWith(SHOP_ASSETS_ROUTES.listSalesLinks.path)) return path.replace(':id', fixture.salesLink);
+  if (path === SHOP_COURSE_ROUTES.restoreCourse.path) return path.replace(':id', ARCHIVED_COURSE);
+  if (path === SHOP_COURSE_ROUTES.renameLesson.path || path === SHOP_COURSE_ROUTES.setLessonContent.path || path === SHOP_COURSE_ROUTES.setLessonDuration.path) {
+    return path.replace(':id', RENAMED_LESSON);
+  }
+  if (path === SHOP_COURSE_ROUTES.setLessonPreview.path) return path.replace(':id', PREVIEW_LESSON);
+  if (path === SHOP_COURSE_ROUTES.renameModule.path) return path.replace(':id', RENAMED_MODULE);
+  if (path === SHOP_COUPON_ROUTES.archiveCoupon.path) return path.replace(':id', LIVE_COUPON);
+  const coursePaths: readonly string[] = [SHOP_COURSE_ROUTES.renameCourse.path, SHOP_COURSE_ROUTES.updateCourse.path, SHOP_COURSE_ROUTES.archiveCourse.path];
+  return coursePaths.includes(path) ? path.replace(':id', ACCESS_COURSE) : concretePath(path);
+};
 
 beforeAll(async () => {
   database = await createTestDatabase(
@@ -351,12 +405,23 @@ beforeAll(async () => {
   const digitalCreated = await keyed(direct.secret, 'POST', SHOP_CATALOG_ROUTES.createProduct.path, { title: 'Workbook', type: 'digital_download', priceCents: 900 });
   expect(digitalCreated.status).toBe(200);
   const digital = envelope(shopCatalogContracts.createProduct.output).parse(await digitalCreated.json()).data.product.id;
-  await database.db.insert(courses).values({ id: ACCESS_COURSE, tenantId: 'acme', name: 'Field course', description: '', createdAt: now });
+  await database.db.insert(courses).values([
+    { id: ACCESS_COURSE, tenantId: 'acme', name: 'Field course', description: '', createdAt: now },
+    { id: ARCHIVED_COURSE, tenantId: 'acme', name: 'Archived course', description: '', archivedAt: now, createdAt: now },
+  ]);
+  await database.db.insert(courseLessons).values([
+    { id: RENAMED_LESSON, tenantId: 'acme', name: 'Field lesson', isPreview: false, contents: [], createdAt: now },
+    { id: PREVIEW_LESSON, tenantId: 'acme', name: 'Free field lesson', isPreview: true, contents: [], createdAt: now },
+  ]);
+  await database.db.insert(courseModules).values({ id: RENAMED_MODULE, tenantId: 'acme', courseIds: [ACCESS_COURSE], title: 'Field module', prefix: null, chapters: [], createdAt: now });
   await database.db.insert(productDownloadAssets).values({
     id: OWNER_FILE.id, tenantId: 'acme', productId: digital, lineageId: OWNER_FILE.id, versionNumber: 1, versionNote: null, supersededAt: null, replacesAssetId: null,
     fileName: 'workbook.pdf', contentType: 'application/pdf', sizeBytes: PDF.byteLength, storageKey: OWNER_FILE.key, status: 'ready', createdAt: now, sha256: null,
   });
   imageStorage.objects.set(OWNER_FILE.key, { bytes: PDF, contentType: 'application/pdf' });
+  await database.db.insert(coupons).values({
+    id: LIVE_COUPON, tenantId: 'acme', code: 'LIVE-SPRING', kind: 'percent', value: 10, currency: null, scope: { kind: 'all' }, appliesTo: 'one_time', recurringDuration: 'first_invoice', createdAt: now,
+  });
   fixture = { published, draft, publishedPrice, salesLink, digital };
 }, 120_000);
 
@@ -391,6 +456,12 @@ describe('shop route classification', () => {
       'GET /api/m2m/shop/orders/:orderId': 'read',
       'POST /api/m2m/shop/orders/:orderId/ship': 'refuse side-effect',
       'POST /api/m2m/shop/orders/:orderId/lines/:productId/issue': 'refuse side-effect',
+      'GET /api/m2m/shop/orders/:orderId/furgonetka': 'read',
+      'POST /api/m2m/shop/orders/:orderId/furgonetka/quote': 'refuse side-effect',
+      'POST /api/m2m/shop/orders/:orderId/furgonetka': 'refuse side-effect',
+      'POST /api/m2m/shop/orders/:orderId/furgonetka/refresh': 'refuse side-effect',
+      'POST /api/m2m/shop/orders/:orderId/furgonetka/discard': 'refuse side-effect',
+      'POST /api/m2m/shop/orders/:orderId/furgonetka/label': 'refuse side-effect',
       'GET /api/m2m/shop/orders/:orderId/shipx': 'read',
       'POST /api/m2m/shop/orders/:orderId/shipx': 'refuse side-effect',
       'POST /api/m2m/shop/orders/:orderId/shipx/refresh': 'refuse side-effect',
@@ -426,13 +497,51 @@ describe('shop route classification', () => {
       'POST /api/m2m/shop/integrations/storage/configure': 'refuse secret',
       'GET /api/m2m/shop/integrations/shipx': 'read',
       'POST /api/m2m/shop/integrations/shipx/configure': 'refuse secret',
+      'GET /api/m2m/shop/integrations/shipx/sender': 'read',
+      'POST /api/m2m/shop/integrations/shipx/sender': 'proposal shipx.set-sender',
+      'GET /api/m2m/shop/integrations/furgonetka': 'read',
+      'POST /api/m2m/shop/integrations/furgonetka/configure': 'refuse secret',
+      'GET /api/m2m/shop/integrations/furgonetka/services': 'read',
+      'POST /api/m2m/shop/purchase-smoke/checkouts': 'purchase-smoke',
+      'GET /api/m2m/shop/purchase-smoke/checkouts/:reference/result': 'purchase-smoke',
       'GET /api/m2m/shop/proposals': 'proposal-management',
       'GET /api/m2m/shop/proposals/:id': 'proposal-management',
       'POST /api/m2m/shop/proposals/:id/withdraw': 'proposal-management',
       'POST /api/m2m/shop/proposals/groups': 'proposal-management',
       'GET /api/m2m/shop/proposals/groups/:id': 'proposal-management',
       'POST /api/m2m/shop/proposals/groups/:id/withdraw': 'proposal-management',
+      'GET /api/m2m/shop/courses': 'read',
+      'GET /api/m2m/shop/courses/:id': 'read',
+      'GET /api/m2m/shop/modules': 'read',
+      'GET /api/m2m/shop/lessons': 'read',
+      'GET /api/m2m/shop/lessons/:id': 'read',
+      'POST /api/m2m/shop/courses': 'proposal course.create',
+      'POST /api/m2m/shop/courses/:id': 'proposal course.update',
+      'POST /api/m2m/shop/courses/:id/update': 'proposal course.update',
+      'POST /api/m2m/shop/courses/:id/archive': 'proposal course.archive',
+      'POST /api/m2m/shop/courses/:id/restore': 'proposal course.restore',
+      'POST /api/m2m/shop/lessons': 'proposal lesson.create',
+      'POST /api/m2m/shop/modules': 'proposal module.create',
+      'POST /api/m2m/shop/lessons/:id': 'proposal lesson.update',
+      'POST /api/m2m/shop/lessons/:id/content': 'proposal lesson.update-content',
+      'POST /api/m2m/shop/lessons/:id/duration': 'proposal lesson.set-duration',
+      'POST /api/m2m/shop/lessons/:id/preview': 'proposal lesson.set-preview',
+      'POST /api/m2m/shop/modules/:id': 'proposal module.update',
+      'GET /api/m2m/shop/coupons': 'read',
+      'GET /api/m2m/shop/coupons/:id': 'read',
+      'POST /api/m2m/shop/coupons': 'proposal coupon.create',
+      'POST /api/m2m/shop/coupons/:id/archive': 'proposal coupon.archive',
     });
+  });
+
+  it('refuses a direct-mode key before the handler exactly on the course and coupon write routes', () => {
+    expect(registeredShopRoutes().filter((route) => route.method !== 'GET' && route.proposeMode.kind === 'proposal' && route.proposeMode.directMode === 'refuse')
+      .map((route) => `${route.method} ${route.path}`)).toEqual([
+      'POST /api/m2m/shop/courses', 'POST /api/m2m/shop/courses/:id', 'POST /api/m2m/shop/courses/:id/update',
+      'POST /api/m2m/shop/courses/:id/archive', 'POST /api/m2m/shop/courses/:id/restore', 'POST /api/m2m/shop/lessons', 'POST /api/m2m/shop/modules',
+      'POST /api/m2m/shop/lessons/:id', 'POST /api/m2m/shop/lessons/:id/content',
+      'POST /api/m2m/shop/lessons/:id/duration', 'POST /api/m2m/shop/lessons/:id/preview', 'POST /api/m2m/shop/modules/:id', 'POST /api/m2m/shop/coupons', 'POST /api/m2m/shop/coupons/:id/archive',
+    ]);
   });
 
   it('lists one permission row per key mode for every route whose handler both modes reach and for the access and product file proposal routes', () => {
@@ -453,6 +562,22 @@ describe('shop route classification', () => {
       'POST /api/m2m/shop/products/downloads': 'proposal download.add',
       'POST /api/m2m/shop/products/downloads/replace': 'proposal download.replace',
       'POST /api/m2m/shop/products/downloads/remove': 'proposal download.remove',
+      'GET /api/m2m/shop/integrations/shipx/sender': 'read',
+      'POST /api/m2m/shop/integrations/shipx/sender': 'proposal shipx.set-sender',
+      'POST /api/m2m/shop/courses': 'proposal course.create',
+      'POST /api/m2m/shop/courses/:id': 'proposal course.update',
+      'POST /api/m2m/shop/courses/:id/update': 'proposal course.update',
+      'POST /api/m2m/shop/courses/:id/archive': 'proposal course.archive',
+      'POST /api/m2m/shop/courses/:id/restore': 'proposal course.restore',
+      'POST /api/m2m/shop/lessons': 'proposal lesson.create',
+      'POST /api/m2m/shop/modules': 'proposal module.create',
+      'POST /api/m2m/shop/lessons/:id': 'proposal lesson.update',
+      'POST /api/m2m/shop/lessons/:id/content': 'proposal lesson.update-content',
+      'POST /api/m2m/shop/lessons/:id/duration': 'proposal lesson.set-duration',
+      'POST /api/m2m/shop/lessons/:id/preview': 'proposal lesson.set-preview',
+      'POST /api/m2m/shop/modules/:id': 'proposal module.update',
+      'POST /api/m2m/shop/coupons': 'proposal coupon.create',
+      'POST /api/m2m/shop/coupons/:id/archive': 'proposal coupon.archive',
     });
     const routeRows = collectPermissionInventory().routes;
     const rows = new Map(routeRows.map((row) => [row.subject, row]));
@@ -480,6 +605,7 @@ describe('a propose-mode key on every registered shop route', () => {
     const publicBefore = imageStorage.keysUnder('image-assets/');
     const candidate: { key: string | null } = { key: null };
     const outcomes: string[] = [];
+    const sender = await createShopKey(SENDER_SCOPES, 'propose');
     for (const route of registeredShopRoutes()) {
       const label = `${route.method} ${route.path}`;
       const mode = route.proposeMode;
@@ -491,11 +617,17 @@ describe('a propose-mode key on every registered shop route', () => {
         outcomes.push(`${label} quarantined`);
         continue;
       }
-      const body = route.method === 'GET' || route.method === 'DELETE' ? undefined : await bodyFor(proposer.secret, route.path, bodies);
-      const response = await keyed(proposer.secret, route.method, salesLinkPath(route.path), body);
+      const secret = SENDER_ROUTES.has(label) ? sender.secret : proposer.secret;
+      const body = route.method === 'GET' || route.method === 'DELETE' ? undefined : await bodyFor(secret, route.path, bodies);
+      const response = await keyed(secret, route.method, salesLinkPath(route.path), body);
       if (mode === undefined) {
         expect([401, 403], label).not.toContain(response.status);
         outcomes.push(`${label} read`);
+        continue;
+      }
+      if (mode.kind === 'proposal' && label === NEEDS_EARLIER_ITEMS) {
+        expect(response.status, label).toBe(400);
+        outcomes.push(`${label} needs a group`);
         continue;
       }
       if (mode.kind === 'proposal') {
@@ -512,16 +644,20 @@ describe('a propose-mode key on every registered shop route', () => {
     expect(imageStorage.keysUnder('image-assets/')).toEqual(publicBefore);
     expect(imageStorage.keysUnder('image-asset-quarantine/acme/').length).toBeGreaterThan(0);
     expect(imageStorage.keysUnder('acme/product-downloads/').filter((key) => !key.includes(`/${proposer.apiKey.id}/`))).toEqual([OWNER_FILE.key]);
-    expect(outcomes.filter((outcome) => outcome.endsWith('proposed'))).toHaveLength(18);
+    expect(outcomes.filter((outcome) => outcome.endsWith('proposed'))).toHaveLength(32);
     expect(outcomes.filter((outcome) => outcome.endsWith('quarantined'))).toHaveLength(8);
-    expect(outcomes.filter((outcome) => outcome.endsWith('refused'))).toHaveLength(14);
+    expect(outcomes.filter((outcome) => outcome.endsWith('refused'))).toHaveLength(22);
+    expect(outcomes.filter((outcome) => outcome.endsWith('needs a group'))).toEqual([`${NEEDS_EARLIER_ITEMS} needs a group`]);
     const stored = (await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === proposer.apiKey.id);
-    expect(stored).toHaveLength(18);
+    expect(stored).toHaveLength(31);
+    expect((await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === sender.apiKey.id).map((row) => row.operation))
+      .toEqual(['shipx.set-sender']);
   });
 
   it('never reaches a live write with the group header either: every proposal joins its group, refusals stay 403, reads still read', async () => {
     const bodies = proposalBodies();
     const grouper = await createShopKey(PROPOSE_SCOPES, 'propose');
+    const senderGrouper = await createShopKey(SENDER_SCOPES, 'propose');
     const before = await liveState();
     const publicBefore = imageStorage.keysUnder('image-assets/');
     const candidate: { key: string | null } = { key: null };
@@ -532,17 +668,22 @@ describe('a propose-mode key on every registered shop route', () => {
       if (mode?.kind === 'proposal-management') continue;
       minute += 1;
       now = new Date(START + minute * 60_000).toISOString();
-      const created = await keyed(grouper.secret, 'POST', SHOP_PROPOSAL_ROUTES.createGroup.path, { title: label });
+      const actor = SENDER_ROUTES.has(label) ? senderGrouper : grouper;
+      const created = await keyed(actor.secret, 'POST', SHOP_PROPOSAL_ROUTES.createGroup.path, { title: label });
       expect(created.status, label).toBe(201);
       const group = envelope(shopProposalContracts.createGroup.output).parse(await created.json()).data.group;
-      const body = route.method === 'GET' || route.method === 'DELETE' || mode?.kind === 'direct' ? undefined : await bodyFor(grouper.secret, route.path, bodies);
+      const body = route.method === 'GET' || route.method === 'DELETE' || mode?.kind === 'direct' ? undefined : await bodyFor(actor.secret, route.path, bodies);
       const response = mode?.kind === 'direct'
         ? null
-        : await keyed(grouper.secret, route.method, salesLinkPath(route.path), body, acmeHost, { 'x-proposal-group': group.id });
+        : await keyed(actor.secret, route.method, salesLinkPath(route.path), body, acmeHost, { 'x-proposal-group': group.id });
       if (response === null) {
         expect(await directRoute(grouper.secret, route, candidate, { 'x-proposal-group': group.id }), label).toBe(200);
       } else if (mode === undefined) {
         expect([401, 403], label).not.toContain(response.status);
+      } else if (mode.kind === 'proposal' && label === NEEDS_EARLIER_ITEMS) {
+        expect(response.status, label).toBe(400);
+      } else if (mode.kind === 'proposal' && REFUSED_IN_GROUPS.has(label)) {
+        expect(response.status, label).toBe(409);
       } else if (mode.kind === 'proposal') {
         expect(response.status, label).toBe(202);
         const receipt = envelope(changeProposalProposedOutputSchema).parse(await response.json()).data;
@@ -552,14 +693,15 @@ describe('a propose-mode key on every registered shop route', () => {
       } else {
         expect(response.status, label).toBe(403);
       }
-      const withdrawn = await keyed(grouper.secret, 'POST', SHOP_PROPOSAL_ROUTES.withdrawGroup.path.replace(':id', group.id), {});
+      const withdrawn = await keyed(actor.secret, 'POST', SHOP_PROPOSAL_ROUTES.withdrawGroup.path.replace(':id', group.id), {});
       expect(withdrawn.status, label).toBe(200);
     }
     expect(await liveState()).toBe(before);
     expect(imageStorage.keysUnder('image-assets/')).toEqual(publicBefore);
-    expect(proposed).toHaveLength(18);
-    const stored = (await database.db.select().from(changeProposals)).filter((row) => row.proposedByKeyId === grouper.apiKey.id);
-    expect(stored).toHaveLength(18);
+    expect(proposed).toHaveLength(30);
+    const stored = (await database.db.select().from(changeProposals))
+      .filter((row) => row.proposedByKeyId === grouper.apiKey.id || row.proposedByKeyId === senderGrouper.apiKey.id);
+    expect(stored).toHaveLength(30);
     expect(stored.every((row) => row.groupId !== null && row.groupPosition === 1)).toBe(true);
   });
 
@@ -594,12 +736,25 @@ describe('a propose-mode key on every registered shop route', () => {
   it.each([
     [['shop:catalog:write'], 'shop:catalog:write on a propose-mode key needs shop:catalog:read as well'],
     [['shop:catalog:read', 'shop:settings:write'], 'shop:settings:write on a propose-mode key needs shop:settings:read as well'],
+    [['shop:integrations:read', 'shop:integrations:write'], 'shop:integrations:read and shop:integrations:write cannot be granted together to a propose-mode key'],
+    [['shop:catalog:read', 'shop:fulfilment:write'], 'shop:fulfilment:write cannot be granted to a propose-mode key'],
+    [['shop:catalog:read', 'shop:courses:write'], 'shop:courses:write on a propose-mode key needs shop:courses:read as well'],
   ])('refuses to issue a propose-mode key with %j', async (scopes, message) => {
     const response = await sessionRequest(ownerToken, API_ROUTES.apiKeysShopManagementCreate.method, API_ROUTES.apiKeysShopManagementCreate.path, {
       name: 'Blind proposer', scopes, expiresAt, mode: 'propose',
     });
     expect(response.status).toBe(400);
     expect(JSON.stringify(await response.json())).toContain(message);
+  });
+});
+
+describe('a direct-mode key and the course write scope', () => {
+  it.each([undefined, 'direct'] as const)('is refused at issuance with the mode %s', async (mode) => {
+    const response = await sessionRequest(ownerToken, API_ROUTES.apiKeysShopManagementCreate.method, API_ROUTES.apiKeysShopManagementCreate.path, {
+      name: 'Live course writer', scopes: ['shop:courses:read', 'shop:courses:write'], expiresAt, ...(mode === undefined ? {} : { mode }),
+    });
+    expect(response.status).toBe(400);
+    expect(JSON.stringify(await response.json())).toContain('shop:courses:write cannot be granted to a direct-mode key');
   });
 });
 

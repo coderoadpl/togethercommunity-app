@@ -33,6 +33,14 @@ at all.
   `CourseRepository.update`, `CourseArchiveRepository.setArchived`,
   `CourseModuleRepository.update`, and
   `CourseLessonRepository.update` write the previous version with the mutation.
+- Course structure: `CourseWriteTransaction.run` groups the live writes of a
+  course editor save, a course history restore, a module attach or detach, a
+  module edit, and a course archive or restore with the previous version each
+  write records in one transaction. For a history restore that is the course
+  write only: the version lookup before it and the audit event after it run
+  outside the transaction. Attach and detach commit or roll back the changes
+  they need to the module's course list and the course's module order as a
+  unit.
 - Product-draft deletion: `ProductDraftRepository.deleteDraft` holds the
   tenant-scoped product row lock with `FOR UPDATE` while checking eligibility
   and deleting download assets, prices, and the product with its embedded access
@@ -40,19 +48,45 @@ at all.
   deletion. The existing tenant/product foreign key cascades deletion to the
   draft's price history in the same transaction, as detailed in
   [Product drafts](products.md); stored-object cleanup follows commit.
-- Privacy and identity: `MemberErasurePort.pseudonymize` erases all member
-  identifiers as one unit; `MemberErasureRequestRepository.create` and
+- Privacy and identity: `MemberErasurePort.pseudonymize` commits member
+  pseudonymization, buyer conversation scrubbing and attachment-row deletion
+  as one unit. Private attachment object deletion is attempted after commit.
+  `MemberErasureRequestRepository.create` and
   `MemberErasureRequestRepository.resolve` keep request projections and events
   together.
+- Buyer notes: `BuyerConversationRepository.addNote` validates the owner
+  revision, locks or opens the conversation, inserts the note and updates
+  `lastEntryAt` in one transaction. A shared tenant advisory lock serializes
+  it with exclusive member erasure.
 - Enrollment and tenant creation: `PurchaseRepository.createMemberGrant`,
   `EnrollmentTransactionPort.run`, and
   `TenantRepository.createTenantWithOwnerGrant` prevent partial grants,
   members, outbox messages, or ownerless tenants.
+- Refund fulfilment: `OrderStaffRefundRepository.create` locks the order and
+  saves the staff request and its packing-choice eligibility together with
+  any stock return and packing-list removal. Under the same tenant-scoped
+  order lock, `OrderStaffRefundRepository.applyExternalRefundFulfilment`
+  checks pickup quantities, staff choices and carrier state, and commits any
+  stock returns together with packing-list removal and the event marker.
+  The outer payment transaction also commits the staff review email, when
+  needed, together with the webhook's other writes.
+  `OrderStaffRefundRepository.shipAnyway` puts the order back on the packing
+  list and takes back outstanding stock returns in one transaction.
 - Payments and webhooks: `PaymentTransactionPort.run` keeps every payment
   projection write, automatic invoice job enqueue, and webhook finalization in
   one commit. `SubscriptionAdoptionTransaction.run` keeps the imported price,
   subscription projection, product grant, and append-only member event writes in
   one commit.
+- Purchase smoke checkouts: `PurchaseSmokeTransaction.run` takes the smoke
+  fixture advisory lock, re-reads the calling key, and writes the consent
+  capture, the pending order and the key's checkout binding in one commit, so
+  the daily cap and the one-checkout-per-run rule hold across overlapping
+  instances. A provider refusal rolls all of it back. The provider checkout call
+  runs inside the lock. The serverless function's 60-second maximum duration
+  (`vercel.json`) bounds it, before the payment client's own 80-second request
+  timeout; only the synthetic smoke workspace waits behind it. Key issue, revoke
+  and purge, key event writes, and the key rate-limit claim and release take the
+  same lock for that workspace only.
 - Physical collection: `OrderVerificationRepository.issueLine` serializes on the
   order row and writes the physical line counter and append-only issue event in
   one commit.
@@ -102,7 +136,15 @@ at all.
 - Coupons: `CouponManagementRepository.create`,
   `CouponManagementRepository.archive`, and
   `CouponRedemptionRepository.createOrderAndClaim` keep coupon projections,
-  events, orders, and redemption limits consistent.
+  events, orders, and redemption limits consistent. An approved coupon
+  proposal runs inside the change proposal transaction
+  (`adapters/db/change-proposal-transaction.ts`), which also records the
+  decision: a creation writes its coupon and creation event through
+  `CouponProposalRepository.insert`, and an archive writes the status change
+  and its archived event through the archive of the same port, which is the
+  staff `CouponManagementRepository.archive` bound to that transaction, whose
+  own transaction becomes a savepoint of it. Either way the coupon write, its
+  coupon event and the proposal decision commit together.
 - Moderation: `PostReportRepository.open`, `PostReportRepository.resolve`,
   `PostReportRepository.resolveAllForPost`, and `MemberRepository.setBanned`
   keep moderation projections and events consistent.
@@ -227,6 +269,27 @@ row or one with the edition number observed by the caller. Concurrent captures
 of different numbers preserve both editions in distinct version rows; a stale
 mark or duplicate number returns the existing `conflict` error.
 
+Course structure writes (`CourseWriteTransaction.run`) are one `READ COMMITTED`
+transaction that locks with `FOR UPDATE` the tenant-scoped rows the writer
+names: the `courses` row before the `course_modules` row when it names both,
+and no module row when the named course does not exist. Decisions about the
+live state are made under those locks; whatever else a writer reads, such as
+the workspace's modules for a module order, it reads after them. Each writer
+updates only the columns it needs: a course save the fields it was sent (the
+details form of the Studio course editor sends only the fields whose value
+differs from the one the form was loaded with or the value a successful save
+last sent for that field), attach and
+detach the course's module order and the module's course list, and a module
+edit the title, prefix and chapters it was sent. Attach and detach commit or
+roll back the list changes they need as a unit. A write that waited for a lock
+therefore keeps a change another writer committed meanwhile to a column it
+does not write. Two requests that both send a value for the same field end
+with the later one, so a form opened before another person saved that field
+overwrites it when it sends that field. Archive and restore decide whether anything
+changes, and build the previous version, from the locked row, and a history
+restore of a course keeps the stored module order only for modules attached
+when it holds the lock. The content version bump runs after the commit.
+
 Survey submissions take a `FOR UPDATE` lock on the member row, when present,
 before a `FOR SHARE` lock on the survey row. The survey lock allows concurrent
 submissions while excluding edits, deactivation and deletion. Member erasure
@@ -244,6 +307,46 @@ responses and survey events when their survey or workspace is deleted.
 Survey CSV exports read the complete tenant-scoped response set and member names
 in one SQL statement. PostgreSQL supplies one statement snapshot, so concurrent
 submissions cannot shift page boundaries and duplicate or omit exported rows.
+
+## Tenant erasure lock
+
+`lockEmailEventErasure` in `adapters/db/email-event-erasure.ts` takes the
+transaction-scoped exclusive advisory lock
+`pg_advisory_xact_lock(hashtextextended(tenantId, 814))`, where `814` is the
+hash seed that keeps this key apart from other tenant-keyed locks. One key
+covers the whole tenant, and Postgres releases it at commit or rollback.
+
+These transactions take it:
+
+- Member erasure: `MemberErasurePort.pseudonymize`, `repairErasedEmailEvents`,
+  and the erased-address backfill pages and suppression-key scrubs.
+- E-mail outbox: tenant `enqueue`, `markSent` and `markFailed` for a tenant row, the platform
+  auth e-mail `settle` for a tenant, and `EnrollmentTransactionPort.run` when
+  the caller passes a tenant.
+- Payments and orders: `PaymentTransactionPort.run` when the caller passes a
+  tenant, order shipment with a buyer address, and refund job writes that
+  queue a buyer notice or staff alerts.
+- Campaign sends: `claimRecipient`, `recordPreparation` and `update`.
+- Marketing: delivery transactions, signup form transactions, imports that
+  write suppressions, suppression `record`, `purgeStalePending`, the
+  marketing-consent batches of the consent evidence purge, and the send
+  ownership backfill in apply mode.
+
+Each of these transactions takes the lock before any other lock. `markSent` and
+`markFailed` read the outbox row's tenant with a plain `SELECT` first, which takes no row
+lock. After the tenant lock come the narrower locks: per-address advisory
+locks (seed `815` on the address HMAC, seed `0` on the marketing address,
+seed `3` on an import batch, each set taken in sorted key order), then row locks
+such as `SELECT ... FOR UPDATE` on the member row. Because every holder starts
+with the same tenant key, two of these transactions cannot wait on each other
+in opposite orders.
+
+The trade-off is serialization: within one tenant, these transactions run one
+at a time, so a long campaign batch, payment or erasure delays the others for
+that tenant. Different tenants hash to different keys and do not wait on each
+other, apart from hash collisions. In exchange, a send, a payment notice or a
+feedback event that starts before an erasure either commits first and is then
+scrubbed, or starts after the erasure commits and observes the erased state.
 
 ## Stock reservations
 

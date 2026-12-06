@@ -231,3 +231,20 @@ it('keeps staff test checkout and cancellation retries on the manual checkout pa
   expect(modes).toEqual(['test', 'test']);
   locationSpy.mockRestore();
 });
+
+it('gives a line with gallery images a compact image that opens its photos, and leaves other lines unchanged', async () => {
+  window.history.replaceState(null, '', '/offer/complete-bundle?checkout=together');
+  const images = [{ url: 'https://cdn.test/workbook-open.jpg', alt: 'The workbook opened' }, { url: 'https://cdn.test/workbook-back.jpg', alt: '' }];
+  server.use(http.get('/api/public/sales-links/:slug', () => HttpResponse.json({ ok: true, data: {
+    ...offer, lines: offer.lines.map((line, index) => index === 0 ? { ...line, coverUrl: 'https://cdn.test/workbook.jpg', images } : line),
+  } })));
+  renderOffer();
+  await userEvent.click(await screen.findByRole('button', { name: en.checkout.summaryDetails }));
+
+  const thumb = within(screen.getByTestId('offer-line-product-1')).getByRole('button', { name: en.productGallery.openGallery({ title: 'Printed workbook', count: 3 }) });
+  expect(within(thumb).getByTestId('product-gallery-count')).toHaveTextContent(en.productGallery.morePhotos({ count: 2 }));
+  expect(within(screen.getByTestId('offer-line-product-2')).queryByRole('button')).toBeNull();
+
+  await userEvent.click(thumb);
+  expect(within(screen.getByRole('dialog', { name: en.productGallery.viewerLabel({ title: 'Printed workbook' }) })).getByTestId('product-gallery-viewer-image')).toHaveAttribute('src', 'https://cdn.test/workbook.jpg');
+});

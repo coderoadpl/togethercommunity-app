@@ -21,6 +21,7 @@ import {
 
 import type {
   DevMagicLinkReader,
+  EnrollmentEmailOutboxRepository,
   EnrollmentTransactionPort,
   ProductGrantRepository,
   ProductRepository,
@@ -71,6 +72,7 @@ export const fulfillEnrollment = async (
   }
 
   await deps.authPort.initialize();
+  const emailsQueued = input.sendEmail && input.mode !== 'test';
   const completed = await deps.enrollmentTransaction.run(async (transaction) => {
     const member = await ensureMember(tenant.id, input.email, { ...deps, members: transaction.members }, input.name);
     if (!member.ok) return member;
@@ -79,15 +81,14 @@ export const fulfillEnrollment = async (
       { mode: input.mode ?? 'live', memberId: member.value.id, productId: input.productId, expiresAt: input.expiresAt, source: input.source },
       { ...deps, grants: transaction.grants },
     );
-    if (input.sendEmail && input.mode !== 'test') {
+    if (emailsQueued) {
       const queued = await queueEnrollmentWelcome(tenant, member.value, product, input.language, transaction.emailOutbox, deps);
       if (!queued.ok) return queued;
     }
     return ok({ member: member.value, grant });
-  });
+  }, emailsQueued ? tenant.id : undefined);
   if (!completed.ok) return completed;
-  const emailsQueued = input.sendEmail && input.mode !== 'test';
-  const magicLink = input.sendEmail && input.mode !== 'test' && deps.exposeMagicLinks
+  const magicLink = emailsQueued && deps.exposeMagicLinks
     ? await deps.devMagicLinks.findByEmail(completed.value.member.email)
     : null;
   return ok({ memberId: completed.value.member.id, grantId: completed.value.grant.grantId, renewed: completed.value.grant.renewed, magicLink, emailsQueued });
@@ -105,7 +106,7 @@ const purchaseProductTypes = (lines: readonly OrderLine[]) => {
   return productTypes.length === 0 ? {} : { productTypes };
 };
 
-export const queueEnrollmentWelcome = async (
+const queueEnrollmentMessage = async (
   tenant: Pick<Tenant, 'id' | 'name' | 'slug'>,
   member: Member,
   product: Product,
@@ -113,6 +114,7 @@ export const queueEnrollmentWelcome = async (
   outbox: EmailOutboxRepository,
   deps: FulfillEnrollmentDeps,
   order?: Order,
+  outboxId?: string,
 ) => {
   const tenantBaseUrl = `${await resolveTenantOrigin(tenant, deps)}/`;
   const settings = await deps.tenants.findSettings(tenant.id);
@@ -138,7 +140,8 @@ export const queueEnrollmentWelcome = async (
     language,
   });
   const queued = await outbox.enqueue({
-    id: deps.ids.nextId(),
+    owner: { memberId: member.id, contactId: null },
+    id: outboxId ?? deps.ids.nextId(),
     tenantId: tenant.id,
     to: member.email,
     payload: {
@@ -167,4 +170,29 @@ export const queueEnrollmentWelcome = async (
     now: deps.clock.nowIso(),
   });
   return queued;
+};
+
+export const queueEnrollmentWelcome = (
+  tenant: Pick<Tenant, 'id' | 'name' | 'slug'>,
+  member: Member,
+  product: Product,
+  language: string | null,
+  outbox: EmailOutboxRepository,
+  deps: FulfillEnrollmentDeps,
+  order?: Order,
+) => queueEnrollmentMessage(tenant, member, product, language, outbox, deps, order);
+
+export const queueCheckoutConfirmation = async (
+  tenant: Pick<Tenant, 'id' | 'name' | 'slug'>,
+  member: Member,
+  product: Product,
+  language: string | null,
+  outbox: EnrollmentEmailOutboxRepository,
+  deps: FulfillEnrollmentDeps,
+  order: Order,
+): Promise<Result<boolean, AppError>> => {
+  const outboxId = `checkout-confirmation:${tenant.id}:${order.id}`;
+  if (await outbox.hasPurchaseConfirmation(tenant.id, { orderId: order.id, outboxId })) return ok(false);
+  const queued = await queueEnrollmentMessage(tenant, member, product, language, outbox, deps, order, outboxId);
+  return queued.ok ? ok(true) : queued;
 };

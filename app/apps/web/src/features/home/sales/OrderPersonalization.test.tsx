@@ -147,6 +147,14 @@ describe('order personalisation in the panel', () => {
     expect(screen.getByTestId('order-personalization-product-1-text')).toHaveTextContent('For Alexa');
   });
 
+  it.each([true, false])('renders a note composer only for verified staff (%s)', async (emailVerified) => {
+    server.use(http.get('/api/orders/o1', () => HttpResponse.json({ ok: true, data: { order: personalisedOrder(), invoice: null } })),
+      http.get('/api/orders/o1/timeline', () => HttpResponse.json({ ok: true, data: { entries: [], ownerRevision: 'a'.repeat(64), nextCursor: null } })));
+    await renderAt('/panel/sales/$orderId', () => <OrderDetailPage orderId="o1" />, { ...panelContext, emailVerified });
+    expect(await screen.findByText(en.buyerTimeline.empty)).toBeInTheDocument();
+    expect(screen.queryByLabelText(en.buyerTimeline.noteBody) !== null).toBe(emailVerified);
+  });
+
   it('offers no correction to a viewer without order write access', async () => {
     server.use(http.get('/api/orders/o1', () => HttpResponse.json({ ok: true, data: { order: personalisedOrder(), invoice: null } })));
     await renderAt('/panel/sales/$orderId', () => <OrderDetailPage orderId="o1" />, { ...panelContext, tenant: { ...panelContext.tenant, staffRole: null } });

@@ -31,9 +31,10 @@ one Checkout Session) and the InPost parcel locker map token.
 | `id` | 1–40 lowercase letters, digits or hyphens; unique in the workspace |
 | `label` | 1–100 characters; shown to buyers, in Stripe Checkout, on the order and on the invoice |
 | `amountCents` | gross fee in the checkout currency, an integer of at least 0 |
+| `freeFromCents` | optional positive integer in the checkout currency; the fee is waived when the list-price product subtotal before discount codes reaches it and products still have an amount payable |
 | `vatRatePercent` | 5, 8 or 23; defaults to 23 |
-| `carrier` | `inpost` or `other` |
-| `pickupPoint` | `none` (delivery to an address) or `inpost_locker` |
+| `carrier` | `inpost`, `other` or `furgonetka` |
+| `pickupPoint` | `none` (delivery to an address), `inpost_locker` or `furgonetka_point` |
 | `active` | inactive options stay configured but are not offered |
 | `deliveryEstimateDays` | optional `{ min, max }` business days, both positive |
 
@@ -44,8 +45,22 @@ allowed shipping countries are the constant `SHIPPING_ALLOWED_COUNTRIES`
 The InPost Geowidget token is a public token issued for the browser map. It is
 stored as a plain workspace setting, not as a secret, and is returned by the
 public offer and payment configuration responses together with the active
-options (`id`, `label`, `amountCents`, `carrier`, `pickupPoint`,
-`deliveryEstimateDays`). The VAT rate and inactive options are not public.
+options (`id`, `label`, `amountCents`, `carrier`, `pickupPoint`, and
+`freeFromCents` and `deliveryEstimateDays` when configured). The VAT rate and
+inactive options are not public.
+
+Staff settings reads (`GET /api/tenant/settings`) and shop-key settings reads
+(`GET /api/m2m/shop/settings`) can still return stored rates with
+`carrier: "dpd"` or `pickupPoint: "dpd_pickup"`. Public offer and payment
+configuration reads omit such rates, even if active. Checkout neither offers
+nor accepts them, and direct DPD is not supported for new orders. DPD through
+[Furgonetka](#furgonetka) is separate: the rate uses `carrier: "furgonetka"`
+with `furgonetka.carrierCode: "dpd"`, subject to the existing Furgonetka gates.
+
+When replacing `shippingRates`, keep the supported rates you want and remove
+or convert every unsupported rate; marking one inactive does not make it valid
+input. Omit `shippingRates` on unrelated settings writes to leave the stored
+list intact. Studio does this when saving only the Geowidget token.
 
 ## Checkout
 
@@ -59,7 +74,12 @@ the link.
 The checkout page renders a **Delivery** section with the active options and
 their prices directly under the order summary, the variant chips and the price
 choice, before the personalisation, the invoice and discount code rows and the
-pay button. For a parcel locker option it shows, under the chosen option, a filled
+pay button. When the checkout offers exactly one delivery option, that option
+is selected when the section renders; with two or more options none is
+selected until the buyer chooses one, and a choice the buyer already made stays
+selected while it is still offered. Preselecting a parcel locker option opens
+nothing and loads no vendor code: the map still loads only when the buyer opens
+the picker. For a parcel locker option it shows, under the chosen option, a filled
 **Choose a parcel locker** button with a map pin that opens the
 [parcel locker picker](#parcel-locker-picker) with the InPost map (under the
 rule in
@@ -70,9 +90,12 @@ locker is chosen on the map the option shows a check with **Selected parcel
 locker**, the code, name and address and a **Change** button that reopens the
 picker, and the typed-code field closes. Without a map (no Geowidget token, a staff session or test mode, or
 a map that failed to load) the option shows the code input directly, with one
-short reason when there is one. The pay button stays disabled until an option,
-and a valid code when the option needs one, is chosen, and a line under the
-button says which of the two is missing.
+short reason when there is one. Both checkout layouts show a mobile phone
+field for any selected InPost rate. The pay button stays disabled until a
+delivery option is selected and the buyer has supplied a valid locker code and Polish
+mobile number when required. The single-product form names the missing
+requirement below the pay button; the cart form names a missing phone or a
+rejected locker.
 
 A typed code is checked at the carrier through the
 [parcel locker lookup](#parcel-locker-lookup-at-the-carrier) when the buyer
@@ -186,18 +209,19 @@ link checkout and the hosted cart page through `DeliveryStep`:
 ### Layout of the Together checkout page
 
 `/checkout/<productRef>` and `/offer/<slug>?checkout=together` show one short
-step before Stripe and keep only what Stripe Checkout does not show:
+step before Stripe with what Together needs before payment:
 
 1. A step indicator, `1 Delivery · 2 Details and payment`, or `1 Your order`
    when nothing is shipped. It is shown only when the order continues to
    Stripe.
 2. The offer title and one summary row, `N items · total`, with the total after
-   the discount code and the delivery fee. **Details and VAT** opens the cover,
-   the description and, for a sales link, the per-line net amount, VAT rate,
-   VAT amount and gross amount.
+   the discount code and the delivery fee. **Details and VAT** opens the
+   description and any [product photos](#product-photos). For a sales link it
+   also shows the per-line net amount, VAT rate, VAT amount and gross amount.
 3. The variant chips, the price choice when a product has several prices, the
-   delivery options with the parcel locker picker under the locker option, and
-   the personalisation rows.
+   delivery options with the parcel locker picker under the locker option, the
+   Polish mobile number for every InPost option (Stripe still asks for a phone
+   during the rollback window), and the personalisation rows.
 4. Two collapsed rows: **I need an invoice** (the invoice data stays on the
    page because Stripe's tax ID form does not guarantee an address for the
    invoice) and **I have a discount code** (the coupon rules and the lowest
@@ -206,7 +230,7 @@ step before Stripe and keep only what Stripe Checkout does not show:
    the compact [product safety line](#product-safety-information-gpsr).
 6. The pay button with the total, `Go to payment · PLN 159.00`, sticky at the
    bottom of the screen, a line that names what Stripe asks for next (email,
-   delivery address, terms) and, when the button is disabled, the reason under
+   delivery address and phone for a shipped order, terms) and, when the button is disabled, the reason under
    it.
 
 The email and the terms acceptance move to Stripe when the workspace has both a
@@ -249,7 +273,15 @@ keeps that page's content security policy, the map does not load, the picker
 says so, and the code input remains the way to choose a locker.
 
 The checkout request carries
-`shipping: { rateId, pickupPoint?: { provider: 'inpost', code, name?, address? } }`.
+`shipping: { rateId, phone?, pickupPoint?: { provider: 'inpost', code, name?, address? } }`
+for both single-product and cart checkout. `shipping.phone` is required for
+every rate with `carrier: 'inpost'` (parcel locker and courier). Enter a Polish
+mobile number: nine digits, optionally prefixed with `+48`, `0048` or `48`;
+spaces and dashes are accepted. The phone string is limited to 40 characters
+after trimming. Together stores it as `+48XXXXXXXXX` and uses it on the order
+instead of the number entered in Stripe. Stripe still collects a phone for one
+release so a rollback can fulfil existing checkouts. Other carriers do not
+require `shipping.phone` and still use the number from Stripe.
 The server validates it again:
 
 | Situation | Result |
@@ -258,6 +290,7 @@ The server validates it again:
 | no selected product ships and `shipping` is present | `validation` |
 | unknown or inactive option | `validation` |
 | locker option without a locker, or address option with one | `validation` |
+| missing or invalid Polish mobile number for an InPost rate after schema validation | `locker_phone_invalid` (HTTP 400, CLI exit 33) |
 | locker code not matching `^[A-Z0-9]{4,12}$` after trimming and upper-casing | `validation` |
 | locker code the carrier does not know | `validation` with the message `No InPost parcel locker has this code` and `details.pickupPointReason: 'not_found'` |
 | carrier point that is not a parcel locker or cannot hold parcels for collection | `validation`, `This InPost point cannot hold parcels for collection`, `not_usable` |
@@ -265,12 +298,15 @@ The server validates it again:
 | order total, shipping fee included, is zero (a free or fully discounted product with a zero-fee option) | `validation` with the message `Delivery is not available for free orders`, returned before any checkout snapshot or coupon session is written; the checkout page shows it as a localized message |
 
 The zero-total rule exists because a free order never reaches Stripe, so
-nothing would collect the delivery address. A fully discounted product with a
-paid delivery option is a normal Stripe checkout for the fee alone: Stripe
-collects the address, and the webhook claims the coupon redemption. When a
-concurrent buyer takes the coupon's last redemption before that claim, the buyer
-has already paid the delivery fee on Stripe, so the webhook still records the
-order normally, with the coupon and the discount Stripe applied, its delivery
+nothing would collect the delivery address. The threshold is evaluated against
+the list-price product subtotal, so a partial discount does not change whether
+delivery is free. When a coupon makes the products free, the rate's base fee
+applies even if the subtotal qualifies. If that fee is zero, checkout is refused.
+Otherwise Stripe charges only the delivery fee and collects the address, and
+the webhook claims the coupon redemption. When a concurrent buyer takes the
+coupon's last redemption before that claim, the buyer has already paid the
+delivery fee on Stripe, so the webhook still records the order normally, with
+the coupon and the discount Stripe applied, its delivery
 data and `to_pack` status, sends the purchase confirmation and logs a warning
 with `reason=coupon_over_redeemed`. No redemption row is written, so such a race
 can over-redeem a coupon by one shipped order; staff see the order on the
@@ -379,9 +415,12 @@ The checkout snapshot appends a shipping line after the product lines:
 `productType: 'shipping'`, `productId: 'shipping:<rateId>'`, the option label as
 its name, gross, net and VAT split at the option's VAT rate and
 `issuedCount: null`. `checkout_snapshots.shipping` freezes the option
-(`rateId`, `label`, `amountCents`, `vatRatePercent`, `carrier`, `pickupPoint`)
-and the allowed countries at checkout start, so later edits to the option do not
-change an order in flight.
+(`rateId`, `label`, `amountCents`, `vatRatePercent`, `carrier`, `pickupPoint`),
+the canonical `phone` for an InPost rate and the allowed countries at checkout
+start, so later edits to the option do not change an order in flight.
+`amountCents` is the effective fee charged: zero when the free-delivery
+threshold waives the fee, or the configured rate price if a coupon makes the
+products free.
 
 When Stripe reports the completed session, the webhook requires a shipping fee
 reported by the event (`shipping_cost.amount_total`, or
@@ -397,16 +436,28 @@ snapshot lines, shipping included. The paid order stores:
 - `orders.shipping`: the frozen option, the pickup point or `null` (with
   `verified: false` only when the carrier could not be asked), the
   delivery address (`name`, `line1`, `line2`, `postalCode`, `city`, `country`)
-  and the phone number collected by Stripe;
+  and the canonical phone from the checkout snapshot, falling back to the
+  Stripe phone for older snapshots without a stored phone and for other carriers;
 - `orders.fulfilment_status = 'to_pack'`. Orders without shipping keep `null`.
+
+Existing `checkout_snapshots.shipping` and `orders.shipping` may have
+`carrier: "dpd"` or a pickup point with `provider: "dpd"`. A stored
+`orders.shipment` may also have `carrier: "dpd"`. Staff and shop-key order
+reads can still show these values in `shipping.carrier`,
+`shipping.pickupPoint.provider` and `shipment.carrier`. The string
+`dpd_pickup` is the kind on a stored rate, not the provider on an order point.
+When a completed checkout has a shipping line, the webhook rejects it with a
+validation error before creating an order if its stored shipping has
+`carrier: "dpd"` or its pickup point has `provider: "dpd"`.
 
 Rollback: the unverified mark is one optional key, written only when the carrier
 could not be asked, in the same JSONB pickup point object of
-`checkout_snapshots.shipping` and `orders.shipping`; no migration adds it. Every
-schema the previous release uses to read stored orders, checkout snapshots,
-fulfilment views and e-mail payloads is non-strict, so that release reads such a
-row and drops the key, and e-mail payloads never carry it
-(`orderDeliveryDetails` copies only the code, name and address).
+`checkout_snapshots.shipping` and `orders.shipping`. This release also adds
+optional `checkout_snapshots.shipping.phone` and `orders.shipping.corrections`
+without a migration. The previous release can read the snapshots and orders,
+ignores these extra fields and continues to use the phone collected by Stripe
+when fulfilling a snapshot. E-mail payloads carry neither the pickup point's
+verification mark nor the correction history.
 `core/domain/shipping-rollback.test.ts` holds a literal copy of the previous
 release's shipping schemas and proves they parse what this release writes.
 
@@ -426,14 +477,16 @@ details because the session status endpoint returns no order data to buyers.
 
 Staff test purchases store the same snapshot and the pending test order
 receives the shipping data when the test session completes. Simulated
-purchases accept the same `shipping` input and use a fixed Polish address and
-phone number in place of the data Stripe would collect.
+purchases accept the same `shipping` input and use a fixed Polish address.
+They use the required checkout phone for InPost rates and a fixed phone for
+other carriers.
 
 Member erasure replaces the delivery name and street lines with the deleted
-member label and clears the phone number; the option, amounts, locker, postal
-code, city and country stay with the order. The delivery address in queued and
-sent purchase confirmation e-mails is pseudonymised the same way. See
-[Member erasure](member-erasure.md).
+member label and removes the order phone and delivery correction history. It
+also removes the checkout phone from snapshots linked to the erased member;
+the option, amounts, locker, postal code, city and country stay with the order.
+The delivery address in queued and sent purchase confirmation e-mails is
+pseudonymised the same way. See [Member erasure](member-erasure.md).
 
 My products shows a shipped physical purchase as "Will be shipped to" the
 locker code or, for address delivery, the city, until the order is shipped;
@@ -442,20 +495,75 @@ is shown below that line, see [Fulfilment](#fulfilment).
 
 ## Studio
 
+The Studio order detail **Buyer timeline** shows internal notes and automatic
+order mail for the recorded buyer, regardless of the address that received
+the mail. Staff with order write access can add an internal note; it is not
+sent to the buyer. See the [Buyer timeline reference](buyer-timeline.md).
+
 The order detail page shows a **Delivery** card (option, price, locker,
 address, phone, and a **Locker not verified** warning for a pickup point stored
 with `verified: false`) and a fulfilment chip (**To pack**, **Label ready** or **Shipped**). The orders
-list has a **Fulfilment** filter (all orders, `to_pack` or `shipped`, sent as
-`fulfilmentStatus`) and a **Fulfilment** column with the same chips. CSV and
+list has a **Fulfilment** filter under **Add filter** (all orders, `to_pack` or
+`shipped`, sent as `fulfilmentStatus`), also offered in the **Fulfilment**
+column's menu while that grid column is visible, and shows the same chips in
+that column and on the phone order cards. CSV and
 JSON exports add the columns `shipping_rate`, `shipping_point`, `shipping_name`,
 `shipping_phone`, `shipping_address`, `shipping_postal_code`, `shipping_city`,
 `shipping_country` and `fulfilment_status`, followed by `client_reference`
 (the storefront's `clientReference`, empty when the checkout had none),
 `personalization` (see [Personalisation](#personalisation)) and `cancel_reason`:
 `out_of_stock` for an order cancelled because its goods sold out before the
-payment arrived, empty otherwise. `cancel_reason` is the last column so the
-earlier column positions stay unchanged, and `status` keeps the payment status.
-The JSON export carries the same value as `cancelReason`.
+payment arrived, empty otherwise. In CSV, `refunded_amount` and then
+`invoice_requested` follow `cancel_reason`. The `status` column still reports
+the payment status. The JSON export carries the cancellation reason as
+`cancelReason`. The staff JSON export also carries `shipping.corrections` (see
+[Correct delivery details](#correct-delivery-details)); shop-key exports omit it.
+
+### Correct delivery details
+
+An owner or admin with `order:write` can correct the phone, recipient name,
+address or existing parcel locker in the **Delivery** card before dispatch.
+The delivery option, price, country and member e-mail cannot be changed here.
+The replacement locker must be verified by InPost, and a replacement InPost
+phone follows the [checkout format](#checkout). Delivery correction refuses
+an order whose shipping carrier or pickup-point provider is `dpd`, with
+`400 validation`; the stored point is not looked up as an InPost locker.
+
+`POST /api/orders/:orderId/delivery-details` is a staff-session route. The path
+supplies the order ID. Send at least one changed field and the corresponding
+previous value in `expected`, for example:
+
+```json
+{ "phone": "500 000 000", "expected": { "phone": null } }
+```
+
+Other editable fields are `recipientName`, `address` (any of `line1`,
+`line2`, `postalCode`, `city`) and `pickupPoint: { code }`. For a locker
+change, `expected.pickupPoint` is the stored locker code, not an object. For an
+address change, put the previous values for the same fields in
+`expected.address`. A `null` or empty `address.line2` clears that line.
+Success returns `data.order` with the updated delivery details and the staff
+history in `shipping.corrections`. The history is capped at 50 entries and is
+not returned to shop management keys. The correction does not send an e-mail
+or create a new label; subsequent dispatch uses the updated details.
+
+If an active shipment already has a provider ID, handle the change in InPost
+Manager. An active or unresolved creation attempt without an ID must be
+refreshed or discarded first. A recorded canceled label does not block a
+correction; saving does not replace it.
+
+| Situation | Error code | HTTP | CLI exit |
+|---|---|---|---|
+| Invalid InPost phone | `locker_phone_invalid` | 400 | 33 |
+| Order already dispatched | `delivery_correction_shipped` | 409 | 34 |
+| Non-canceled shipment already bought | `delivery_correction_shipment_bought` | 409 | 35 |
+| Non-canceled shipment exists or creation is active or unresolved | `delivery_correction_shipment_exists` | 409 | 36 |
+| Member erased | `delivery_correction_member_erased` | 409 | 37 |
+| Stored details differ from `expected`; reload the order before retrying | `delivery_correction_conflict` | 409 | 38 |
+| No field actually changes (`unchanged`), the history would exceed 50 entries (`history_full`), the address country is outside the allowed delivery countries (`country`), a Polish postal code is not in `00-000` form (`postal_code`), locker change on an address order (`locker_not_allowed`), InPost lookup unavailable (`locker_unavailable`) or locker unknown or unusable (`locker_invalid`) | `validation` with `details.deliveryCorrection` set to the reason | 400 | 2 |
+
+An order that is not paid, has nothing to pack or has no delivery details is a
+`validation` error (400, exit 2).
 
 ## Fulfilment
 
@@ -466,22 +574,25 @@ once staff mark the order as shipped. The only transition is `to_pack` →
 
 | Situation | Result |
 |---|---|
-| paid, refunded or partially refunded order that is `to_pack` | shipped; refunded orders can still be shipped because the goods may already be on the way |
+| paid, refunded or partially refunded order that is `to_pack`, with supported delivery | shipped; refunded orders can still be shipped because the goods may already be on the way |
+| otherwise eligible order with stored shipping carrier or pickup-point provider `dpd` | `validation` (HTTP 400, CLI exit 2); cannot be marked as shipped |
 | pending or failed order | `validation` |
 | order with nothing to ship (`null`) | `validation` |
 | order that is already `shipped` | `fulfilment_conflict` (HTTP 409, CLI exit 27) |
 
-Marking an order as shipped needs `order:write`, the same capability as
-recording an in-person collection. `POST /api/orders/<orderId>/ship` takes
-`{ carrier: 'inpost' | 'other', trackingNumber }`; the tracking number is
-trimmed and must have 4 to 64 characters. In one transaction the order row is
-locked, the status is checked again, `orders.shipment` receives
+An owner or admin uses `POST /api/orders/:orderId/ship` with `order:write`,
+the same capability as recording an in-person collection. The [shop-key ship
+route](shop-management-keys.md#order-and-fulfilment-routes) uses the same rules.
+The body accepts `carrier` of `inpost`, `other` or `furgonetka`, not `dpd`,
+and a `trackingNumber` trimmed to 4–64 characters. In one transaction the
+order row is locked, the status is checked again, `orders.shipment` receives
 `{ carrier, trackingNumber, shippedAt, shippedBy }`, an immutable
 `order_fulfilment_events` row (`type = 'shipped'`, the carrier and tracking
-number as payload, the staff user and the time) is appended and the buyer
-e-mail is queued. A unique index on the order and event type keeps one shipped
-event per order. Two concurrent requests serialize on the order row: one ships
-the order, the other returns `fulfilment_conflict` and queues nothing.
+number as payload, the staff user and the time) is appended and, except for a
+test-mode order or a simulated Furgonetka shipment, the buyer e-mail is
+queued. A unique index on the order and event type keeps one shipped event per
+order. Two concurrent requests serialize on the order row: one ships the
+order, the other returns `fulfilment_conflict` and queues nothing.
 
 A bought InPost label leaves the stored status `to_pack`; its derived
 **Label ready** display changes no fulfilment event. Use the same ship route
@@ -489,8 +600,10 @@ with the label's stored tracking number when the parcel is dispatched.
 
 The tracking link is derived from the carrier and the number by
 `shipmentTrackingUrl` in `core/domain/fulfilment.ts`: InPost parcels link to
-`https://inpost.pl/sledzenie-przesylek?number=<trackingNumber>`; `other` shows
-the number without a link. A new carrier is one entry in that map.
+`https://inpost.pl/sledzenie-przesylek?number=<trackingNumber>`. A stored
+shipment with `carrier: "dpd"` links to
+`https://tracktrace.dpd.com.pl/parcelDetails?p1=<trackingNumber>`. The number
+is URL-encoded. `other` and `furgonetka` have no generated link in this map.
 
 ### Shipment e-mail
 
@@ -501,15 +614,16 @@ opt-in during label creation.
 The buyer receives the `order-shipped` e-mail at the member e-mail address:
 "Order shipped — <workspace> (#<reference>)", where the reference is the first
 eight characters of the order id, upper-cased. Directly under the first sentence
-comes the tracking link (InPost), then the shipped items (product lines, not the
-delivery line; a line above one unit is named "<units> × <name>"), the delivery
-option with the locker code and details or the postal address (a locker name
+comes the tracking link when available, then the shipped items (product lines,
+not the delivery line; a line above one unit is named "<units> × <name>"), the
+delivery option with the locker code and details or the postal address (a locker name
 that repeats its code is printed once, the country by name), and one block with
 the full order number, the carrier (left out for `other`) and the tracking
-number. The language follows the member's
-language, then the workspace default. Test-mode orders send no e-mail, like
-other purchase e-mails. The message is queued in the same transaction as the
-shipment and dispatched right after commit; it uses the workspace transport
+number. Existing shipment e-mail data with pickup-point `provider: "dpd"`
+uses the localized **DPD Pickup point** label (shown here in English). The
+language follows the member's language, then the workspace default. Test-mode
+orders send no e-mail, like other purchase e-mails. The message is queued in
+the same transaction as the shipment and dispatched right after commit; it uses the workspace transport
 rules of other transactional e-mail and is not auth-bearing. Member erasure
 pseudonymises its delivery name and street lines like the purchase
 confirmation.
@@ -577,6 +691,14 @@ works as before.
    name, optional company, e-mail, phone (a Polish 9-digit number, `+48`
    accepted), street, building number, city and post code (`00-000`). The
    sender country is always `PL`.
+4. The two **Sending method** settings are shared by both connections. They
+   control how the sender hands the parcel over, not how the buyer receives it.
+   - **Locker shipments** (`inpost_locker_standard`): parcel locker drop-off
+     (`parcel_locker`, the default), InPost point drop-off (`pop`) or courier
+     pickup (`dispatch_order`).
+   - **Courier shipments** (`inpost_courier_standard`): InPost point drop-off
+     (`pop`, the default) or courier pickup (`dispatch_order`). InPost does not
+     accept parcel locker drop-off for this service.
 
 Each connection selects its API base URL: `https://api-shipx-pl.easypack24.net/v1`
 for production and `https://sandbox-api-shipx-pl.easypack24.net/v1` for the
@@ -590,9 +712,12 @@ tenant secrets (`shipx.production.organizationId`, `shipx.production.token`,
 Studio and the CLI, which only show a masked preview. They never appear in the
 public payment configuration or in tenant settings, and the server decrypts
 them only for the ShipX call. The sender block is stored on the workspace
-(`tenants.shipx_sender`). Both are read through `GET /api/integrations/shipx`,
+(`tenants.shipx_sender`), as are the sending methods
+(`tenants.shipx_locker_sending_method` and `tenants.shipx_courier_sending_method`).
+These settings are read through `GET /api/integrations/shipx`,
 never through the tenant settings that members can read: the answer carries the
-sender and, per connection, the masked organization id, the masked token and
+sender, `lockerSendingMethod`, `courierSendingMethod` and, per connection, the
+masked organization id, the masked token and
 `configured` (both stored). Reading needs `tenant:secret:read` (owners and
 admins); saving with `POST /api/integrations/shipx/configure` needs
 `tenant:secret:write` (owners). The body is strict:
@@ -600,18 +725,32 @@ admins); saving with `POST /api/integrations/shipx/configure` needs
 ```json
 {
   "sender": { "name": "Anna Sender", "email": "shop@example.com", "phone": "500600700", "street": "Example Street", "buildingNumber": "7", "city": "Warsaw", "postCode": "00-001" },
+  "lockerSendingMethod": "parcel_locker",
+  "courierSendingMethod": "pop",
   "production": { "organizationId": "1234", "token": "<ShipX token>" },
   "sandbox": { "clearCredentials": true }
 }
 ```
 
 Every part is optional and a part left out changes nothing: `sender: null`
-removes the sender, `production` and `sandbox` each take `organizationId`,
+removes the sender, `lockerSendingMethod` and `courierSendingMethod` each set
+one non-null workspace default, and `production` and `sandbox` each take `organizationId`,
 `token` or `clearCredentials: true` (not together with new credentials).
 Saving or clearing one connection never reads, writes or deletes the other
 connection's secrets. The single-connection fields of the earlier body
 (`environment`, top-level `organizationId`, `token` and `clearCredentials`) are
-refused with `validation`.
+refused with `validation`. A direct-mode shop management key with
+`shop:integrations:write` can also update both sending methods through its
+ShipX configuration route; that route refuses a propose-mode key.
+
+On rollback to a release that predates migration `0175_shipx_sending_method`,
+new shipments are again created without `sending_method` until a release with
+it is restored; a rollback to `6befddc8` or a later release keeps it. The
+InPost account default applies in the meantime and may be courier pickup. The
+workspace settings stay in the database and apply again after rolling forward.
+The CLI and typed shop-management client from that migration on need a server
+that has it for the ShipX settings and order shipment views: both responses
+gained required fields.
 
 The sender is optional because InPost does not require it: the ShipX
 documentation of the `sender` attribute on shipment creation says that when no
@@ -623,6 +762,21 @@ is sent as it is, and since InPost validates a sender object with its e-mail
 and a 9-digit phone
 ([ShipX documentation: sender form](https://dokumentacja-inpost.atlassian.net/wiki/spaces/PL/pages/11731043)),
 Studio, the CLI and the API refuse a sender without them.
+
+A [shop management key](shop-management-keys.md) can also reach the sender
+alone, without any credential, on `POST /api/m2m/shop/integrations/shipx/sender`:
+a direct-mode key with `shop:integrations:write` saves it live, and a
+propose-mode key with that scope proposes it as `shipx.set-sender`, which only
+the owner's approval stores. That route's input is stricter (single-line
+values, the phone stored as its nine digits). Label creation reads the
+workspace settings, the sender with both sending methods, once, after it has
+loaded the order and before it resolves the credentials, so an approved or
+saved sender is used by every label creation that reads the workspace settings
+afterwards, and a request that has already read them keeps its sender. An
+unconfirmed attempt that is adopted later and a shipment already created at the
+carrier are not rewritten. If the carrier refuses the sender, that label
+creation fails; the sender has to be corrected for label creation to succeed
+([Integration data](change-proposals.md#integration-data)).
 
 ### Parcel size
 
@@ -741,6 +895,13 @@ delivery option has the carrier `inpost`, when the staff role has `order:write`
 and the workspace is ready. The service follows the option: a parcel locker
 option sends `inpost_locker_standard` with the locker code as `target_point`,
 an address option sends `inpost_courier_standard` with the delivery address.
+The order page displays the workspace default for the service. The create
+confirmation preselects it and offers only the methods listed for that service
+above. Every new shipment explicitly sends `custom_attributes.sending_method`;
+Together never relies on the carrier account default. The recipient's locker
+code, when applicable, is still sent as `custom_attributes.target_point`.
+([InPost sending methods](https://dokumentacja-inpost.atlassian.net/wiki/spaces/PL/pages/18153491)
+and [shipment creation](https://dokumentacja-inpost.atlassian.net/wiki/spaces/PL/pages/11731061).)
 The confirmation names the service and parcel size. It offers an unchecked
 **Mark as shipped right away and e-mail the buyer** checkbox (test orders say
 that no e-mail is sent), and **Parcel size for this shipment**: **Automatic** (the largest product
@@ -749,16 +910,23 @@ optional `parcelTemplate` (`small`, `medium` or `large`) in the body of
 `POST /api/orders/<orderId>/shipx`, or with
 `order shipx create <orderId> --parcel-template <size>` in the CLI; another
 value is refused with `validation` before anything is claimed or sent to ShipX.
-Without it the parcel takes the largest product size. The size applies only
-when the request creates the ShipX shipment: a retry that finishes the payment
-of a stored shipment or looks up an unconfirmed attempt keeps the shipment
-ShipX already has, and **Discard the attempt and create again** offers the same
-choice for the new shipment. The receiver is the delivery name (split into
+Without it the parcel takes the largest product size. The same request accepts
+an optional `sendingMethod` (CLI `--sending-method`), including on the shop
+management key route. Both overrides apply only to new shipments. An
+incompatible method returns `400 validation` on a request to create a new
+shipment. If a shipment already exists or an attempt is unconfirmed, a request
+with `sendingMethod` returns `409 conflict` with
+`details.state: 'sending_method_locked'` first. Neither response claims the
+shipment. Omit that field to continue the existing shipment.
+**Discard the attempt and create again** offers
+both choices for the new shipment. The receiver is the delivery name (split into
 first and last name at the last space), the member e-mail and the delivery phone. For courier shipments the
 street line is split into street and building number; an address without a
-building number is refused with a validation message so staff can dispatch it
-manually. ShipX e-mail and SMS notifications (`additional_services`) stay off
-because Together sends its own shipment e-mail. The ShipX `reference` is the
+building number is refused with a validation message. Staff can
+[correct the delivery address](#correct-delivery-details) when no shipment
+blocks the change, or dispatch manually. ShipX e-mail and SMS notifications (`additional_services`) stay off;
+Together sends its own shipment e-mail for a live order, and none for a
+test-mode order. The ShipX `reference` is the
 order id (cut to 100 characters).
 
 `POST /api/orders/<orderId>/shipx` then:
@@ -787,13 +955,13 @@ order id (cut to 100 characters).
    transaction) is paid with the selected or the matching available offer
    (`POST /v1/shipments/<id>/buy`), at most once per request;
 4. stores the tracking number and the purchase time, then returns `{ order,
-   shipment }`. **The default changed: creating a label no longer marks the
-   order as shipped.** The order stays `to_pack`, no fulfilment event is
+   shipment }`. By default, the order stays `to_pack`, no fulfilment event is
    written and no buyer e-mail is queued. `markShipped: true` in the API body
    or `--mark-shipped` on `order shipx create` (also `shop orders shipx create`)
-   restores the one-step flow: the existing **Mark as shipped** use-case runs
+   opts in to the one-step flow: the existing **Mark as shipped** use-case runs
    with `inpost` and the stored tracking number. Its conditional transaction
-   writes the fulfilment event and queues the buyer e-mail. In either create
+   writes the fulfilment event and, except for a test-mode order, queues the
+   buyer e-mail. In either create
    mode, if another request dispatched the same InPost label meanwhile, the
    request returns the shipped order without queuing another e-mail. If the
    other request used a different carrier or tracking number, create returns
@@ -847,7 +1015,13 @@ attempt, and the last status, and the order stays to pack. A row that holds
 neither yet (the deadline passed before the create was recorded) is deleted,
 so the next click starts over with the current settings. `GET /api/orders/<orderId>/shipx`
 (`order:read`) returns the readiness and the stored shipment without calling
-ShipX or writing. `POST /api/orders/<orderId>/shipx/refresh` (`order:write`, CLI
+ShipX or writing. `sendingMethod` is the default for a new shipment, or `null`
+for a non-InPost order, a stored ShipX shipment or a recorded create attempt.
+For an unconfirmed attempt, `sendingMethodAfterDiscard` gives the default for
+creating a new shipment after the discard. The stored shipment carries
+`operationClaimed: true` while a
+request holds its creation claim; such a shipment blocks a
+[delivery correction](#correct-delivery-details). `POST /api/orders/<orderId>/shipx/refresh` (`order:write`, CLI
 `order shipx refresh <orderId>`) returns the same view after reading the live
 ShipX status once for a stored shipment that is not bought yet and storing it.
 When staff who may ship open the order, Studio loads the view through the
@@ -988,6 +1162,8 @@ paid yet.
 | the connection of the order's mode is not saved | `integration_not_configured` (HTTP 412, CLI exit 8) naming the connection |
 | order not to pack, or already shipped | `validation` or `fulfilment_conflict` |
 | delivery option not InPost, phone not a Polish number, building number missing | `validation` |
+| sending method incompatible with the service for a new shipment | `validation` (HTTP 400); nothing claimed |
+| `sendingMethod` supplied for an existing shipment or unconfirmed attempt | `conflict` (HTTP 409, CLI exit 6) with `details.state: 'sending_method_locked'` and `attempt: 'shipment'` or `'unconfirmed'`; nothing claimed |
 | another request holds the order's claim, or took it over during the request | `fulfilment_conflict` (HTTP 409, CLI exit 27) |
 | another request marked the order as shipped with a different carrier or tracking number while the shipment was bought | `fulfilment_conflict` with `details.state: 'manual_shipped'`, `trackingNumber` and `shipxShipmentId` |
 | the order left the packing list while the shipment was bought | `conflict` with `trackingNumber` and `shipxShipmentId`; cancel the label in Manager Paczek |
@@ -1015,18 +1191,164 @@ connection and a test-mode order:
 - the simplified creation buys the offer within the 20-second deadline; when
   it does not, the order page shows the pending status and a second click
   finishes;
-- ShipX accepts the shipment without `custom_attributes.sending_method` (the
-  documentation requires it only for Allegro services) and uses the
-  organization's default;
 - the receiver phone as 9 digits without `+48` is accepted;
 - courier shipments are priced with the template dimensions and the fixed
   weight of 5 kg;
+- check `parcel_locker`, `pop` and `dispatch_order` for locker shipments, and
+  `pop` and `dispatch_order` for courier shipments. For each service, check
+  whether `dispatch_order` books courier pickup itself or requires placing a
+  separate dispatch order in Manager Paczek;
 - the organization shipments list accepts `sort_by=created_at&sort_order=desc`
   with `per_page=50`, returns the newest shipments first and carries
   `reference` and `created_at` on each item, which the reconciliation of an
   unconfirmed attempt relies on;
 - a transaction `failure` (for example an empty sandbox balance) is reported
   with the ShipX reason.
+
+## Furgonetka
+
+**Enablement:** `FURGONETKA_HTTP=enabled` wires the real adapter for workspace
+settings and connection, the service catalogue, verification of typed pickup
+codes, shipment pricing and purchase, labels, and tracking. With
+`PAYMENT_PROVIDER=stripe`, leaving the switch unset or setting it to `disabled`
+leaves the Furgonetka integration absent. `PAYMENT_PROVIDER=fake` uses local
+Furgonetka fakes regardless of the switch. Neither mode enables the buyer map
+or changes the [checkout document policy](#content-security-policy-for-the-parcel-locker-map).
+For the first real shipment, follow the checklist in "First sandbox run and
+release acceptance" below. Until it passes, keep an InPost ShipX or manual
+delivery option available for live orders.
+
+### Connect the workspace
+
+1. Open **Studio → Settings → Shipping → Furgonetka** on the verified
+   workspace address, as a workspace owner with a verified email. Copy the
+   **OAuth redirect URI for both apps** exactly; it ends in
+   `/api/integrations/furgonetka/oauth/callback`. Use the URI Studio displays,
+   not an alias or an address built from a preview URL.
+2. Register separate OAuth apps in the Furgonetka sandbox and production
+   accounts. Enter the copied redirect URI in each registration. Save each
+   app's client ID and secret in its own slot in Studio, and use **Connect to
+   Furgonetka** in the same signed-in browser session. The grant binds to the
+   provider's active company. Changing one app does not reconnect the other.
+   Replacing the company requires explicit selection; old shipments must not
+   be operated under a different company. Disconnect clears the grant in
+   Together immediately. Together cannot confirm revocation in Furgonetka;
+   revoke the matching OAuth session there separately.
+3. Under **Checkout map key** in the production slot, use **Create map key**
+   for the verified HTTPS checkout origin, or paste an existing key registered
+   for that exact origin. If key creation returns a recovery state, find the
+   client in Furgonetka and paste its key rather than creating more clients.
+   If the checkout domain changes, register the new origin explicitly. A
+   saved map key does not enable the currently gated buyer map.
+
+### Delivery options and parcel defaults
+
+In **Delivery options**, add a Furgonetka rate and select the carrier and an
+account service from the connected catalogue. Select its sandbox and production
+services independently. Choose door delivery or pickup at a parcel locker, a
+staffed point or either. A rate with no service in a mode is not eligible there.
+An InPost locker sold through Furgonetka is a Furgonetka rate; direct InPost
+rates still use ShipX. The existing five-rate cap applies across all carriers.
+
+Set the buyer's gross shipping fee, VAT rate and optional delivery estimate on
+each rate. The [Furgonetka public retail tariff](https://shop.furgonetka.pl/cennik/furgonetka)
+is the pricing reference, not the charge for a given shipment. The checkout
+fee you set is independent of the carrier's current quote for your company,
+service, parcel and label choice. Editing a rate does not change past orders.
+
+Save **Sender and parcel defaults** per connection: the sender's contact and
+Polish street address, actual parcel measurements in cm/kg and contents when
+required. Set drop-off separately for each carrier. For a DPD Pickup Station,
+enter the exact station code on the `dpd` line, or use `any_apm` if the chosen
+service supports it. `any_parcel_shop` means any supported staffed point; a
+blank code omits the drop-off point and does not arrange a courier pickup.
+Choose **Digital label** for sending without a printer, only with a service
+and drop-off point that support it. In **Printed label** mode the choices are
+PDF A6 (default) or ZPL. Saving these defaults does not buy a shipment.
+
+### Set up tracking notifications
+
+1. After connecting the account, setting parcel defaults and adding delivery
+   rates, open **Studio → Settings → Shipping → Furgonetka → Tracking
+   notifications** on the verified workspace address. Select the matching
+   slot, choose **Generate webhook URL**, then **Copy webhook URL**. Copy the
+   full URL shown in Studio; its path is `/api/webhooks/furgonetka/<capability>`.
+   Treat it as a secret. Do not put it in tickets, chats, or screenshots.
+2. In the matching Furgonetka account, open **Settings → Notifications**.
+   Under **Webhook**, paste the URL, select **JSON**, choose the status groups
+   that should trigger notifications, and save. The MD5 salt is optional and
+   Together does not use it to authenticate the payload. This setting is
+   account-wide. Do not overwrite an existing destination; keep manual
+   refresh or arrange a relay instead.
+3. Use **Test** in Furgonetka. Together returns HTTP 200 with
+   `{"status":"OK"}` for an accepted request, including a sample package that
+   does not belong to the workspace. This confirms receipt, not shipment
+   status. If the URL is exposed, replace it in Studio and update the
+   provider configuration; the old URL stops working immediately.
+
+The webhook only schedules a refresh. It ignores state, tracking number,
+order reference and timestamps from the notification. Without a usable package
+ID, it schedules a bounded batch of recent active packages for that workspace,
+slot and company. The scheduled job reads current status from authenticated
+Furgonetka REST and ignores stale observations. **Refresh tracking** in
+Studio reads the same endpoint on demand. Carrier status appears on the
+order, but does not mark it shipped, notify the buyer, cancel the order or
+issue a refund. **Mark shipped** remains a separate staff action, as with
+ShipX. The endpoint rejects requests over 16 KiB and rate-limits ingress.
+Before live rollout, verify that hosting and proxy access logs redact the
+capability segment as Together's application telemetry does.
+
+### First sandbox run and release acceptance
+
+- Verify the real map with enforcing CSP on both server-forwarded and
+  statically served checkout forms. The supplied widget needs `blob:` for its
+  bootstrap script and workers; do not enable point delivery with typed input
+  in place of the map. Verify that the widget only loads after a buyer on an
+  eligible live point option opens it, never for workspace staff,
+  impersonation, test mode, success or ordinary offer pages, and that leaving
+  a document after injection performs a full navigation.
+- In sandbox, verify both point and door deliveries, address and phone
+  validation, carrier-specific drop-off, and digital versus printed labels.
+  Check the current gross PLN quote before confirming any purchase. If the
+  provider requires terms, the verified owner must accept the current versions;
+  a shop key cannot accept them. A confirmation must be bound to the same
+  parcel, service, label choice and price. Reconcile a lost response rather
+  than starting another purchase. Studio and CLI purchase, recovery and
+  label downloads are available only with the fake provider for now.
+- After the real sandbox adapter is enabled, paste the sandbox webhook URL and
+  send a test notification. On a bought sandbox package, use the tracking
+  simulator (`PUT /packages/tracking/simulate`) to move it to collected and
+  then delivered. Check that the scheduled refresh shows the same state as
+  **Refresh tracking**, and that a repeated or unknown-package notification
+  does not change order data. The sandbox order must stay **To pack** until
+  explicit dispatch; no sandbox step should send buyer mail. Verify
+  at-most-once buyer email separately with simulated infrastructure. Do not
+  use a production account for sandbox checks.
+
+In a fake-provider run, open a Furgonetka order in **Studio → Sales**. Choose
+**Get quote** to see the gross carrier price, then **Buy shipment** to confirm
+it. If terms are required, a verified workspace owner reviews and accepts them
+on the order page. Get a new quote after acceptance. **Refresh tracking**
+reconciles an existing attempt without charging again. If a draft is missing
+locally but appears in Furgonetka, enter its ID under **Match existing package**.
+This checks the account, reference, service and time without buying or
+shipping. If Furgonetka verifies that a failed command did not buy the
+shipment, get and confirm a fresh quote to retry. After purchase, download
+the label or show the sending code for a digital shipment. **Mark shipped**
+is separate from purchase; only live, non-simulated orders send a buyer email.
+
+The CLI equivalents are `orders furgonetka quote`, `buy`, `refresh` and
+`label`. Pass the quote handle with `--confirmation` on `buy`. Use
+`refresh --reconcile-package-id <id>` to match a saved draft without dispatch;
+this flag cannot be combined with `--mark-shipped`. Use `--out` to save a
+printed label to a new file. Consent and sending codes stay in Studio.
+
+The CI smoke scenario covers both OAuth slots, point and door checkout,
+immutable order data, purchase, consent, labels and dispatch. The browser E2E
+serves a fake widget with CSP disabled in its isolated browser context; it
+checks gating and document navigation, not the vendor's CSP or wire contract.
+InPost label purchase and dispatch keep their own fake regression in the PoC
+E2E suite.
 
 ## Product safety information (GPSR)
 
@@ -1204,15 +1526,35 @@ validation and checkout behaviour.
 
 ## Product photos
 
-A product shows its cover (`coverUrl`) and an ordered gallery of up to 12
-further photos (`images`, each `{ "url", "alt" }` with alternative text of up
-to 250 characters). Storefronts read both from the public offer and fall back
-to the cover when the gallery is empty. Gallery photos are uploaded with the
-`product-image` asset kind and attached by a product update that lists the
-whole gallery; the field rules, upload steps and rollback notes are in
-[Products: Gallery](products.md#gallery) and
-[Shop integration: Product gallery](shop-integration.md#product-gallery).
-Studio has no gallery editor yet; saving a product in Studio keeps its gallery.
+The cover remains the main image. If a product has no cover, its first gallery
+photo takes that place. Products without gallery photos keep their existing
+layout and have no photo viewer.
+
+- In the public workspace catalogue (`/#offer`), select the photo on a
+  product card to open its viewer. The checkout link stays separate.
+- On single-product checkout (`/checkout/<productRef>`), **Details and VAT**
+  shows the main image and, when there is more than one photo, a strip of
+  thumbnails for the others. Select the main image or a thumbnail to open the
+  viewer at that photo.
+- On the hosted sales-link offer page (`/offer/<slug>?checkout=together`),
+  **Details and VAT** shows a thumbnail that opens the viewer on each line
+  whose product has gallery photos.
+- On hosted cart checkout (`/checkout/cart/pay`), the line's cover thumbnail
+  opens the viewer when the product has gallery photos. On both line layouts,
+  the thumbnail shows how many more photos are available when there is more
+  than one photo.
+
+In the viewer, Left Arrow and Right Arrow cycle through the photos. Escape
+closes it and returns focus to the button that opened it, or to the main image
+when that button is gone, or to the product's placeholder when every photo
+failed to load. A horizontal one-finger swipe also
+moves between photos. The alt text is shown as the caption; an image with no
+alt text has no caption and is named by the product title and photo position,
+for example “Printed handbook, photo 2”.
+
+See [Products: Gallery](products.md#gallery) for editing in Studio, limits and
+rollback notes, and [Shop integration: Product gallery](shop-integration.md#product-gallery)
+for the public offer fields and upload steps.
 
 ## Personalisation
 
@@ -1337,7 +1679,8 @@ correction only and never overwritten, and `text`, `editedAt` and `editedBy`
 (the staff user id) are set. A line without a personalisation is `validation`,
 an unknown order `not_found`. The update of the order row produces an order
 change feed entry through the existing trigger. The condition and its
-acceptance cannot be edited.
+acceptance cannot be edited. To edit shipping rather than personalisation, use
+[Correct delivery details](#correct-delivery-details).
 
 ### Purchase confirmation
 
@@ -1375,8 +1718,9 @@ The page learns the last two from `GET /api/public/payment-config`: `canTest`
 is true for a signed-in owner or admin of the workspace, and `testEnabled` for
 the session-bound test-mode switch. Owners and admins, who use `/checkout/*`
 and `/offer/*?checkout=together` for test-mode purchases, never load the map:
-their delivery step shows only the locker code input with the hint "The
-parcel-locker map is available to buyers; enter the locker code." As defence in
+their delivery step uses the typed locker code input instead of the map, with
+the hint "The parcel-locker map is available to buyers; enter the locker
+code." The InPost mobile number is still required. As defence in
 depth the endpoint itself returns `inpostGeowidgetToken: null` with
 `inpostGeowidgetWithheld: true` to a staff session, and to an owner or admin
 viewing the workspace as a member (impersonation), so the page shows the same
@@ -1415,6 +1759,25 @@ form document.
 Follow-up: a browser check on staging lists the exact origins the map calls;
 any `connect-src` change for them needs a separate owner decision.
 
+### Furgonetka points map
+
+Buyers type the pickup-point code. Workspace settings can store a map client,
+but the checkout API does not serve its key, checkout does not load the
+widget, and neither the server nor Vercel gives it additional CSP sources.
+
+The map proposal is separate from the provider switch. The bundle evidence
+for `https://furgonetka.pl/js/dist/map/map.js` shows a runtime started from a
+`blob:` script and tiles rendered by `blob:` workers. An HTTPS script origin
+alone is not enough. The proposed checkout-only policy would also allow
+`https://fonts.googleapis.com` for styles, `https://fonts.gstatic.com` for
+fonts, and `https://api.furgonetka.pl` and `https://c.furgonetka.pl` for
+connections on server-rendered `/offer/*` forms. Allowing `blob:` would let
+scripts already running on those documents execute generated code. The
+proposed load conditions are a configured live key, a buyer opening the
+Furgonetka picker in a live checkout, no workspace staff or impersonation
+session, and a full document navigation on exit. This is not the shipped
+policy.
+
 ## CLI
 
 ```bash
@@ -1427,22 +1790,25 @@ pnpm --silent run cli --tenant acme product create --title 'Printed holder' \
   --type physical --delivery-method shipping --price-cents 4900
 pnpm --silent run cli --tenant acme product update <id> --delivery-method pickup
 pnpm --silent run cli --tenant acme checkout session --product <id> \
-  --shipping-rate locker --pickup-point WAW01M
+  --shipping-rate locker --pickup-point WAW01M --shipping-phone "+48 500 000 000"
 pnpm --silent run cli --tenant acme checkout session --line <id>:2 --line <other-id>:1 \
-  --shipping-rate locker --pickup-point WAW01M
+  --shipping-rate locker --pickup-point WAW01M --shipping-phone "+48 500 000 000"
 pnpm --silent run cli --tenant acme simulate-purchase --email buyer@example.com \
-  --product <id> --shipping-rate locker --pickup-point WAW01M
+  --product <id> --shipping-rate locker --pickup-point WAW01M --shipping-phone "+48 500 000 000"
 pnpm --silent run cli --tenant acme orders list --fulfilment to_pack
 pnpm --silent run cli --tenant acme orders packing-list --format csv --out packing-list.csv
 pnpm --silent run cli --tenant acme orders packing-list --format csv --mode test
 pnpm --silent run cli --tenant acme orders ship <orderId> --carrier inpost --tracking 520000011395200025754311
 pnpm --silent run cli --tenant acme orders list --fulfilment shipped
+pnpm --silent run cli --tenant acme order delivery <orderId> --phone '+48 500 000 000'
+pnpm --silent run cli --tenant acme order delivery <orderId> --line1 'Example Street 2' --postal-code '00-001' --city 'Warsaw'
 pnpm --silent run cli --tenant acme tenant shipx-set --slot sandbox \
   --organization-id 1234 --token-env SHIPX_SANDBOX_TOKEN
 pnpm --silent run cli --tenant acme tenant shipx-set --slot production \
   --organization-id 5678 --token-stdin < shipx-production-token.txt
 pnpm --silent run cli --tenant acme tenant shipx-set \
   --sender '{"name":"Anna Sender","email":"shop@example.com","phone":"500600700","street":"Example Street","buildingNumber":"7","city":"Warsaw","postCode":"00-001"}'
+pnpm --silent run cli --tenant acme tenant shipx-set --locker-sending-method parcel_locker --courier-sending-method pop
 pnpm --silent run cli --tenant acme tenant shipx-set --slot sandbox --clear-credentials
 pnpm --silent run cli --tenant acme tenant shipx
 pnpm --silent run cli --tenant acme product update <id> --parcel-template large
@@ -1450,6 +1816,7 @@ pnpm --silent run cli --tenant acme --json order shipx show <orderId>
 pnpm --silent run cli --tenant acme --json order shipx refresh <orderId>
 pnpm --silent run cli --tenant acme --json order shipx create <orderId>
 pnpm --silent run cli --tenant acme --json order shipx create <orderId> --mark-shipped
+pnpm --silent run cli --tenant acme --json order shipx create <orderId> --sending-method pop
 pnpm --silent run cli --tenant acme order shipx label <orderId> --out label.pdf
 pnpm --silent run cli --tenant acme order shipx discard <orderId>
 pnpm --silent run cli --tenant acme product update <id> \
@@ -1464,12 +1831,23 @@ pnpm --silent run cli --tenant acme checkout session --sales-link <link-id> --pr
 pnpm --silent run cli --tenant acme orders personalization <orderId> <productId> --text 'For Anna'
 ```
 
+`order delivery` reads the current order and sends expected previous values with
+the [delivery corrections](#correct-delivery-details). `--line1`, `--postal-code`
+and `--city` must be given together; `--line2` is optional, stays unchanged
+when omitted and is cleared with an empty string. If an active shipment already
+has an InPost ID, change the receiver in
+InPost Manager. If a creation attempt is in progress or unresolved and no ID
+exists, refresh the shipment or discard the attempt before correcting the
+details. A known canceled label does not block corrections, and saving a
+correction does not replace it.
+
 `--shipping-rates` replaces the whole list; an empty string for
 `--inpost-geowidget-token` clears the token. `--checkout-return-origins` replaces
 the list of shop origins that checkout return and cancel addresses may use
 (see [Return and cancel addresses](shop-integration.md#return-and-cancel-addresses));
 an empty string clears it. `--pickup-point` needs
-`--shipping-rate`. `checkout session --line <product-id>:<quantity>` posts a
+`--shipping-rate`. Every InPost rate also requires `--shipping-phone` (a Polish
+mobile number, for example `+48 500 000 000`). `checkout session --line <product-id>:<quantity>` posts a
 cart; repeat it once per product and leave out `--product` and `--sales-link`
 (see [Cart: several products and quantities](shop-integration.md#cart-several-products-and-quantities)).
 For an order with a line above one unit, `orders list` shows its product lines
@@ -1500,8 +1878,12 @@ that `--organization-id`, `--token-env`, `--token-stdin` and
 stays as it is. The token is read from the named environment variable or from
 stdin, never from a flag, so it does not reach the shell history.
 `--sender` needs no slot, and `--sender null` removes the sender so InPost uses
-the organization data. `tenant shipx` prints both connections with masked
-credentials and the sender.
+the organization data. Both `tenant shipx-set` and
+`shop integrations shipx configure` accept
+`--locker-sending-method <parcel_locker|pop|dispatch_order>` and
+`--courier-sending-method <pop|dispatch_order>` without a slot; the key command
+requires `shop:integrations:write` on a direct-mode key. `tenant shipx` prints both methods, the
+sender and both connections with masked credentials.
 
 ## Stock
 
@@ -1997,8 +2379,9 @@ to refund the payment in the Stripe Dashboard.
   product with `reference = { orderId, reason: "staff_refund" }`) and takes the
   order off the packing list by default; staff may untick either. Goods
   returned to stock cannot stay on the packing list: returning stock while
-  keeping a `to_pack` order on the list is refused with `validation` (put the
-  order back later with Ship anyway, which takes the stock back). With a
+  keeping a `to_pack` order on the list is refused with `validation` (only an
+  otherwise eligible order can be put back later with Ship anyway, which takes
+  the stock back; not direct DPD). With a
   shipment or bought label, stock return defaults to off and the label is not
   cancelled; any carrier shipment row of the order counts as a bought label,
   also a claim the carrier has not been called for yet (an attempt that failed
@@ -2013,14 +2396,56 @@ to refund the payment in the Stripe Dashboard.
   asking for either change with it is refused. Both
   choices apply when the refund is requested; a refund that later fails leaves
   them as chosen and the staff alert says so. "Ship anyway"
-  (`POST /api/orders/:orderId/packing-list`, `order ship-anyway`) puts an order
-  without fulfilment status back to `to_pack` and, in the same transaction,
-  takes back out of stock the units a staff refund returned (an `adjusted`
+  (`POST /api/orders/:orderId/packing-list`, `order ship-anyway`) puts an
+  otherwise eligible order without fulfilment status back to `to_pack` and, in
+  the same transaction, takes back out of stock the units a staff refund returned (an `adjusted`
   stock event with `reference = { orderId, reason: "staff_refund_ship_anyway" }`),
-  once. It takes back only units on hand that no other checkout has reserved
-  (`on_hand - reserved`); when fewer are free than it must take back, it is
-  refused with `conflict` naming the products, and staff adjust the stock
-  first.
+  once. A stored shipping carrier or pickup-point provider of `dpd` returns
+  `400 validation` before changing packing or stock; an ordinary refund is
+  unaffected (see the note after the routes below). It takes back only units
+  on hand that no other checkout has reserved (`on_hand - reserved`); when
+  fewer are free than it must take back, it is refused with `conflict` naming
+  the products, and staff adjust the stock first.
+- **Full refund made outside Together**: when the signed `charge.refunded`
+  event shows full coverage, the platform takes an eligible order off the
+  packing list. Before opening the fulfilment transaction it lists all refund
+  pages for the charge on the Stripe account that sent the event. Committed
+  stock returns only if every refund succeeded, refund IDs are unique, and the
+  total matches the refunded amount of the full charge. Stripe webhooks do not
+  need to include an expanded refund list. An API error or an incomplete list
+  leaves success unconfirmed.
+  Units already handed over never return automatically. When a pickup is
+  recorded, each returnable stock commitment must match its product line.
+  Untracked lines have no stock to return, and digital lines have no pickup
+  quantities. If a commitment cannot be matched, the order stays on the
+  packing list and no stock is returned. If refund success is unconfirmed, the
+  order is taken off the list but no stock is returned. Both outcomes send
+  staff a review email. A Furgonetka claim that has been released or reached
+  its lease expiration can be discarded in the same transaction, with an
+  audit event, only if there is no evidence of an attempted shipment. When
+  a label was bought, there is an active claim, or a shipment was attempted
+  or already exists, the order stays on the list, no stock is returned, and
+  the email tells staff not to pack before reviewing the order. Later events
+  do not restock an order already taken off the list.
+  A refund that later fails does not restore the order's payment status or add
+  it back to the list. Studio does not show **Ship anyway** for an external
+  refund alone; after checking Stripe, staff can use `order ship-anyway` or
+  `POST /api/orders/:orderId/packing-list` only for an otherwise eligible
+  order. The same stored shipping carrier or pickup-point provider of `dpd`
+  returns `400 validation` before changing packing or stock, with no separate
+  exception after an external-only refund. This takes back only the units the
+  platform automatically returned.
+  Existing shipments, bought labels and recorded staff packing decisions are
+  preserved. A partial staff refund with no packing choice and a cancelled
+  label do not block removal. For older requests without a recorded choice
+  flag, a failed amount smaller than the original total does not block
+  removal unless staff already changed stock or packing. If the carrier is
+  still creating a shipment, Stripe is asked to retry. An expired attempt
+  that never called the carrier does not block removal. Cancelled orders,
+  partial external refunds and events without proof of full coverage do not
+  change fulfilment. Test-mode refunds never consult or change live stock.
+  Stock returns use the `staff_refund` ledger reason so a rolled-back version
+  can still take them back, with `providerEventId` identifying external refund returns.
 - **Access and subscriptions**: the existing `charge.refunded` handler marks a
   fully refunded order `refunded` and revokes the grants of its products unless
   another purchase keeps them; a partial refund changes no grant. When the
@@ -2124,6 +2549,11 @@ Routes (session only, `order:refund`, see [the route table](route-table.md)):
 | `POST /api/orders/:orderId/refunds` | `{ requestKey, amountCents?, expectedAmountCents?, expectedRemainderCents?, reason?, restock?, removeFromPackingList?, expectedShipmentState? }` (`expectedAmountCents` required without `amountCents`, `expectedRemainderCents` with it) → `{ refund, created }` |
 | `POST /api/orders/:orderId/packing-list` | Ship anyway |
 
+Ordinary staff refunds remain available for orders with legacy direct DPD
+shipping. **Ship anyway** is a separate action: for an owner or admin with
+`order:refund`, it returns `400 validation` for a stored shipping carrier or
+pickup-point provider of `dpd` and does not restore the order to packing.
+
 The routes follow the origin and CSRF policy of other Studio writes and are
 rate-limited with the shared limiter per staff member and per workspace: 10 and
 60 requests a minute for refunds and ship anyway, 60 and 300 for previews; a
@@ -2134,8 +2564,9 @@ refused request answers `429 rate_limited` with `Retry-After`. The order detail
 the state and amount of the order's latest staff refund while it is unsettled; `refundJobStatus` keeps meaning only the
 sold-out refund job, and the shop key order list and the order feed carry no
 staff refund state. The orders export gains a
-trailing `refunded_amount` column (CSV, minor units) and `refundedCents` (JSON):
-the staff and sold-out refunds the platform saw reach Stripe (`submitted`,
+`refunded_amount` column (CSV, minor units), followed by the trailing
+`invoice_requested` (`yes`, `no` or `unknown`). `refunded_amount` and
+`refundedCents` (JSON) report the staff and sold-out refunds the platform saw reach Stripe (`submitted`,
 `succeeded` or `unconfirmed` with a Stripe refund of their own), never inferred
 from a `refunded` status; refunds made outside the platform, disputes, refunds
 only requested (`pending`, `running`, `blocked_permission`) and refunds with no
@@ -2295,10 +2726,12 @@ These parts of the shop are not built yet and are handled as described:
 
 - Returns (RMA): there is no return flow. Staff refund the buyer in Stripe and
   put the goods back with a stock adjustment whose reason is `returned`.
-- Carrier labels: only InPost is integrated, without dispatch orders (courier
-  pickup orders), webhooks, return labels or multi-parcel shipments; see
-  [InPost ShipX](#inpost-shipx). Other carriers stay manual: staff buy the label
-  with the carrier and type the tracking number when they mark the order as
-  shipped.
+- Carrier labels: only InPost is integrated, without webhooks, return labels
+  or multi-parcel shipments. Together sends `dispatch_order` as the sending
+  method only when it is saved for the service or chosen for a new shipment.
+  It does not call a separate dispatch-order API; whether the sending method
+  alone books courier pickup is not yet verified. See [InPost ShipX](#inpost-shipx).
+  Other carriers stay manual: staff buy the label with the carrier and type
+  the tracking number when they mark the order as shipped.
 - Parcel-locker map origins: the `connect-src` decision stays as described in
   [Content security policy for the parcel locker map](#content-security-policy-for-the-parcel-locker-map).

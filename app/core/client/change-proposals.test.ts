@@ -14,6 +14,14 @@ import {
   changeProposalsInvalidates,
   changeProposalsQuery,
   changeProposalSummaryQuery,
+  contentHistoryQuery,
+  couponOptionsQuery,
+  couponStatsDetailQuery,
+  coursesQuery,
+  lessonAttachmentsQuery,
+  lessonReferencesQuery,
+  lessonsQuery,
+  modulesQuery,
   productDownloadAssetsQuery,
   productPricesQuery,
   productsQuery,
@@ -23,6 +31,7 @@ import {
   tenantSettingsQuery,
 } from './queries.js';
 import { salesLinkActions } from './sales-links.js';
+import { shipxSettingsQuery } from './shipx.js';
 
 const receipt = {
   id: 'proposal-1', status: 'pending', operation: 'product.update', target: { kind: 'product', id: 'product-1' }, groupId: null,
@@ -398,6 +407,16 @@ describe('owner change proposal client', () => {
       productPricesQuery(api, 'product-1').queryKey,
       productStockQuery(api, 'product-1').queryKey,
       productDownloadAssetsQuery(api, 'product-1').queryKey,
+      shipxSettingsQuery(api).queryKey,
+      coursesQuery(api).queryKey,
+      coursesQuery(api, { archived: true }).queryKey,
+      couponOptionsQuery(api).queryKey,
+      couponStatsDetailQuery(api, 'coupon-1').queryKey,
+      modulesQuery(api).queryKey,
+      lessonsQuery(api).queryKey,
+      lessonReferencesQuery(api, 'lesson-1').queryKey,
+      lessonAttachmentsQuery(api, 'lesson-1').queryKey,
+      contentHistoryQuery(api, { courseId: 'course-1' }).queryKey,
     ]) expect(covered(queryKey), JSON.stringify(queryKey)).toBe(true);
   });
 });

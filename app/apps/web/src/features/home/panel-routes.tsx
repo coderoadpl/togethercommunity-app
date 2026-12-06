@@ -51,7 +51,7 @@ export const PanelProductDetailRoute = () => {
   }
   const product = products.data.products.find((entry) => entry.id === productId);
   if (!product) return <Navigate to="/panel/products" />;
-  return <ProductEditorPage product={product} />;
+  return <ProductEditorPage key={product.id} product={product} productsDataUpdatedAt={products.dataUpdatedAt} />;
 };
 
 export const PanelCoursesRoute = () => <CoursesListPanel />;
@@ -177,6 +177,7 @@ export const PanelMarketingSettingsRedirectRoute = () => (
 );
 
 export const PanelSalesRoute = () => <SalesPanel />;
+export { validateOrdersSearch } from './sales/order-filters.js';
 export const PanelOrderVerificationRoute = () => {
   const params = useParams({ strict: false });
   return <OrderVerificationPage reference={params.token ?? ''} />;

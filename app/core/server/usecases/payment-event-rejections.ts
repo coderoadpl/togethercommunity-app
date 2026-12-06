@@ -100,6 +100,7 @@ const notifyStaff = async (
   let queuedAny = false;
   for (const recipient of recipients) {
     const queued = await deps.emailOutbox.enqueue({
+      owner: { memberId: null, contactId: null },
       id: paymentEventRejectedOutboxId(tenant.id, rejection.eventId, recipient.email),
       tenantId: tenant.id,
       to: recipient.email,

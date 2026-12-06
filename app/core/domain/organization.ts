@@ -229,6 +229,10 @@ export const CONFIG_GROUP_POLICY: Readonly<Record<TenantSecretKey, ConfigGroup |
   'shipx.sandbox.token': 'workspace',
   'shipx.production.organizationId': 'workspace',
   'shipx.production.token': 'workspace',
+  'furgonetka.sandbox.clientId': 'workspace',
+  'furgonetka.sandbox.clientSecret': 'workspace',
+  'furgonetka.production.clientId': 'workspace',
+  'furgonetka.production.clientSecret': 'workspace',
 };
 
 export const NEVER_INHERIT_SECRET_KEYS: readonly TenantSecretKey[] = tenantSecretKeySchema.options

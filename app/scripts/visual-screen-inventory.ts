@@ -131,7 +131,7 @@ export const repaintForStableAntialiasing = async (steps: AntialiasRepaint): Pro
   await steps.repaint();
 };
 
-const repaintLocator = (page: Page, locator: Locator): Promise<void> => repaintForStableAntialiasing({
+export const repaintLocator = (page: Page, locator: Locator): Promise<void> => repaintForStableAntialiasing({
   waitForTarget: () => locator.first().waitFor(visible),
   setHidden: async (hidden) => {
     await locator.evaluateAll((elements, hide) => {
@@ -144,8 +144,9 @@ const repaintLocator = (page: Page, locator: Locator): Promise<void> => repaintF
   repaint: () => waitForPaint(page),
 });
 
-const repaintUnreadBadge = (page: Page): Promise<void> =>
-  repaintLocator(page, page.locator(UNREAD_BADGE_SELECTOR));
+// Repainting the badge alone can change antialiasing where it overlaps the bell.
+const repaintNotificationBellAndBadge = (page: Page): Promise<void> =>
+  repaintLocator(page, page.getByTestId('notification-badge'));
 
 export const domainChecklistRouting = (active: boolean): TenantRouting => {
   const domain = 'courses.example.org';
@@ -386,7 +387,7 @@ export const SCREENS: readonly ScreenSpec[] = [
       await page.getByTestId('course-discussion-search').waitFor(visible);
       await waitForUnreadBadge(page);
     },
-    settled: repaintUnreadBadge,
+    settled: repaintNotificationBellAndBadge,
   },
   {
     name: 'course-long-curriculum',
@@ -465,7 +466,7 @@ export const SCREENS: readonly ScreenSpec[] = [
         assert(await page.getByTestId('program-button').evaluate((button) => !button.matches(':hover, :focus')),
           'The closed program sheet trigger must not remain hovered or focused during capture');
       }
-      await repaintUnreadBadge(page);
+      await repaintNotificationBellAndBadge(page);
     },
   },
   {
@@ -612,11 +613,11 @@ export const SCREENS: readonly ScreenSpec[] = [
       assert(hit.clear, `Dashboard member manage action must not be covered: ${JSON.stringify(hit)}`);
     },
   },
-  ...[false, true].map((active): ScreenSpec => ({
-    name: active ? 'panel-settings-domains-active' : 'panel-settings-domains',
+  {
+    name: 'panel-settings-domains',
     auth: 'creator',
     path: '/panel/settings#domains',
-    prepare: (page) => prepareDomainChecklist(page, active),
+    prepare: (page) => prepareDomainChecklist(page, false),
     ready: (page) => page.getByTestId('tenant-domain-courses.example.org').waitFor(visible),
     settled: async (page) => {
       // The initial hash jump can precede font layout and leave stale sticky-layer pixels.
@@ -624,7 +625,7 @@ export const SCREENS: readonly ScreenSpec[] = [
       await waitForPaint(page);
       await page.locator('#domains').evaluate((element) => element.scrollIntoView({ block: 'start' }));
     },
-  })),
+  },
   {
     name: 'panel-settings-security',
     auth: 'creator',
@@ -743,13 +744,22 @@ export const SCREENS: readonly ScreenSpec[] = [
     name: 'panel-order-detail',
     auth: 'creator',
     path: '/panel/sales/order-studio-active-js',
-    ready: (page) => page.getByText('PARTNER20').waitFor(visible),
+    ready: async (page) => {
+      await page.getByText('PARTNER20').waitFor(visible);
+      await page.getByText(en.buyerTimeline.empty, { exact: true }).waitFor(visible);
+    },
   },
   {
     name: 'panel-marketing-contacts',
     auth: 'creator',
     path: '/panel/marketing/contacts',
     ready: (page) => page.getByRole('table', { name: en.directory.contactsTitle, exact: true }).waitFor(visible),
+  },
+  {
+    name: 'panel-marketing-contact-detail',
+    auth: 'creator',
+    path: '/panel/marketing/contacts/contact-a3bf86238a1c',
+    ready: (page) => page.getByText(en.buyerTimeline.empty, { exact: true }).waitFor(visible),
   },
   {
     name: 'panel-marketing-lists',

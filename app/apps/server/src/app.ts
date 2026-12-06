@@ -1,4 +1,5 @@
-import { API_PATHS } from '#core/contract/index.js';
+import { FURGONETKA_WEBHOOK_PREFIX } from '#core/contract/furgonetka.js';
+import { API_PATHS, API_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES } from '#core/contract/index.js';
 import { operatorTenantSecretGuard } from './operator-tenant-routes.js';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -15,6 +16,7 @@ import { isMarketingSignupSubmissionPath, requestBodyLimit } from './body-limits
 import { trustedAuthRequest } from './auth-network.js';
 import { impersonationGuard } from './impersonation-guard.js';
 import { registerInternalRoutes } from './internal-app.js';
+import { secretFingerprintsGuard } from './secret-fingerprints.js';
 import {
   assertPublicRouteManifest,
   PUBLIC_ROUTE_MANIFEST,
@@ -70,10 +72,18 @@ const redactedApiPath = (routes: RouterRoute[], requestPath: string): string => 
 const apiNotFoundMessage = (routes: RouterRoute[], method: string, requestPath: string): string =>
   `No API route for ${method} ${redactedApiPath(routes, requestPath)}`;
 
+const isFurgonetkaPath = (path: string): boolean =>
+  path.startsWith(FURGONETKA_WEBHOOK_PREFIX) || [API_ROUTES.furgonetkaSettings.path, SHOP_INTEGRATION_ROUTES.furgonetkaSettings.path]
+    .some((base) => path === base || path.startsWith(`${base}/`))
+  || [API_ROUTES.furgonetkaShipment.path, SHOP_ORDER_ROUTES.furgonetkaShipment.path]
+    .some((base) => routePathMatches(base, path) || routePathMatches(`${base}/*`, path));
+
 export const buildApp = (deps: AppDeps) => {
   const app = new Hono<AppVars>();
 
   app.use('*', async (c, next) => {
+    if (isFurgonetkaPath(c.req.path)) c.header('cache-control', 'private, no-store');
+    if (c.req.path === API_ROUTES.furgonetkaOAuthCallback.path) c.set('noReferrer', true);
     const checkoutSuccessPath = ['/checkout/', '/offer/'].some((prefix) => c.req.path.startsWith(prefix))
       && c.req.query('status') === 'success';
     await secureHeaders({
@@ -122,7 +132,7 @@ export const buildApp = (deps: AppDeps) => {
     }
     return bodyLimit({
       maxSize,
-      onError: () => isMarketingSignupSubmissionPath(c.req.path) ? new Response(null, { status: 413 }) : respond(err(validation(`Request body exceeds the ${maxSize} byte limit`))),
+      onError: () => isMarketingSignupSubmissionPath(c.req.path) || c.req.path.startsWith(FURGONETKA_WEBHOOK_PREFIX) ? new Response(null, { status: 413 }) : respond(err(validation(`Request body exceeds the ${maxSize} byte limit`))),
     })(c, next);
   });
   app.use('*', signInTimingMiddleware(deps.signInTelemetrySecret));
@@ -146,13 +156,15 @@ export const buildApp = (deps: AppDeps) => {
   app.use(API_PATHS.memberProductDownload, memberDownloadNavigation);
   app.use('/api/*', requestOriginGuard(deps));
   app.use(API_PATHS.operatorTenantProvision, operatorTenantSecretGuard(deps.operatorSecret));
+  app.use(API_PATHS.operatorErasureBackfill, operatorTenantSecretGuard(deps.operatorSecret));
   app.use(API_PATHS.operatorTenantReadiness, operatorTenantSecretGuard(deps.operatorSecret));
+  app.use(API_PATHS.secretFingerprints, secretFingerprintsGuard(deps));
   app.use(API_PATHS.operatorOrganizationCreate, operatorTenantSecretGuard(deps.operatorSecret));
   app.use(API_PATHS.operatorOrganizationLimits, operatorTenantSecretGuard(deps.operatorSecret));
   app.use('*', impersonationGuard(deps));
-  app.onError((error) => {
+  app.onError((error, c) => {
     if (error instanceof HTTPException) return error.getResponse();
-    recordException(error);
+    recordException(isFurgonetkaPath(c.req.path) ? new Error('Furgonetka request failed') : error);
     return respond(err(internal()));
   });
 

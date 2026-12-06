@@ -39,6 +39,7 @@ export const transactionalEmailMessagesPl: TransactionalEmailMessages = {
     qrAlt: 'Kod QR zamówienia',
     delivery: 'Dostawa',
     pickupPoint: 'Paczkomat',
+    dpdPickupPoint: 'Punkt DPD Pickup',
     personalization: 'Personalizacja',
     personalizationCondition: 'Zaakceptowany warunek',
   },
@@ -47,9 +48,9 @@ export const transactionalEmailMessagesPl: TransactionalEmailMessages = {
     carrier: 'Przewoźnik',
     trackingNumber: 'Numer przesyłki',
     trackLabel: 'Śledź przesyłkę',
-    carriers: { inpost: 'InPost' },
+    carriers: { inpost: 'InPost', furgonetka: 'Furgonetka', dpd: 'DPD' },
+    subject: (tenantName, orderReference) => `Zamówienie wysłane — ${tenantName} (${orderReference})`,
     render: ({ header, tenantName, tenantNameHtml, orderReference, orderReferenceHtml, track, items, delivery, tracking, socialLinks }) => ({
-      subject: `Zamówienie wysłane — ${tenantName} (${orderReference})`,
       html: `${header}<p>Cześć!</p><p>Twoje zamówienie ${orderReferenceHtml} w ${tenantNameHtml} zostało wysłane.</p>${track.html}${items.html}${delivery.html}${tracking.html}${socialLinks.html}`,
       text: `Cześć!\n\nTwoje zamówienie ${orderReference} w ${tenantName} zostało wysłane.${track.text}${items.text}${delivery.text}${tracking.text}${socialLinks.text}`,
     }),
@@ -205,6 +206,7 @@ export const transactionalEmailMessagesPl: TransactionalEmailMessages = {
     },
   },
   orderSoldOutRefundEmail: {
+    subject: (tenantName, orderReference, refunded) => `Zamówienie anulowane, ${refunded ? 'zwracamy całą kwotę' : 'bez opłaty'} — ${tenantName} (${orderReference})`,
     shopLabel: 'Przejdź do sklepu',
     render: ({ header, socialLinks, tenantName, tenantNameHtml, orderId, orderIdHtml, orderReference, orderReferenceHtml, productTitles, productTitlesHtml, refund, shopUrl, shopLink }) => {
       const timing = [
@@ -220,7 +222,6 @@ export const transactionalEmailMessagesPl: TransactionalEmailMessages = {
         ? '<p>Nie pobraliśmy żadnej opłaty, więc nie ma czego zwracać.</p>'
         : `<p>Automatycznie zleciliśmy zwrot całej kwoty ${refund.amountHtml} na metodę płatności, której użyto. Nie musisz nic robić.</p><p>Kiedy pieniądze wrócą:</p><ul>${timing.map((line) => `<li>${line}</li>`).join('')}</ul>`;
       return {
-        subject: `Zamówienie anulowane, ${refund === null ? 'bez opłaty' : 'zwracamy całą kwotę'} — ${tenantName} (${orderReference})`,
         html: `${header}<p>Cześć!</p><p>Płatność za zamówienie ${orderReferenceHtml} na platformie ${tenantNameHtml} wpłynęła, gdy towar był już wyprzedany, więc całe zamówienie zostało anulowane i nic nie zostanie wysłane.</p><p>Numer zamówienia: ${orderIdHtml}<br>Wyprzedane: ${productTitlesHtml}</p>${refundHtml}<p>Przepraszamy za kłopot.</p><p>${shopLink}</p>${socialLinks.html}`,
         text: `Cześć!\n\nPłatność za zamówienie ${orderReference} na platformie ${tenantName} wpłynęła, gdy towar był już wyprzedany, więc całe zamówienie zostało anulowane i nic nie zostanie wysłane.\n\nNumer zamówienia: ${orderId}\nWyprzedane: ${productTitles}\n\n${refundText}\n\nPrzepraszamy za kłopot.\n\nPrzejdź do sklepu: ${shopUrl}${socialLinks.text}`,
       };
@@ -239,6 +240,16 @@ export const transactionalEmailMessagesPl: TransactionalEmailMessages = {
         text: `Cześć!\n\nZwrot ${amount} za zamówienie ${orderReference} na platformie ${tenantName} został zlecony na metodę płatności, której użyto. Nie musisz nic robić.\n\nKiedy pieniądze wrócą:\n${timing.map((line) => `- ${line}`).join('\n')}\n\nPrzejdź do sklepu: ${shopUrl}${socialLinks.text}`,
       };
     },
+  },
+  externalRefundStockReviewEmail: {
+    subject: 'Sprawdź stan magazynowy po zwrocie wykonanym poza Together',
+    summaries: {
+      refund_success_unconfirmed: 'Zamówienie zdjęto z listy pakowania. Towar nie wrócił na stan, ponieważ nie ma potwierdzenia, że zwrot się powiódł.',
+      issued_stock_unmapped: 'Zamówienie nadal jest na liście pakowania, a towar nie wrócił na stan: nie udało się powiązać wydanych sztuk z historią magazynową. Nie pakuj zamówienia przed sprawdzeniem.',
+      shipment_exists: 'Zamówienie nadal jest na liście pakowania, a towar nie wrócił na stan: dla tego zamówienia utworzono przesyłkę lub kupiono etykietę. Nie pakuj zamówienia przed sprawdzeniem.',
+    },
+    review: 'Sprawdź zwrot w panelu Stripe i ustal, które sztuki już wydano, zanim zmienisz stan magazynowy lub wyślesz zamówienie.',
+    openOrder: 'Otwórz zamówienie w Studio',
   },
   staffRefundAlertEmail: {
     subjects: {

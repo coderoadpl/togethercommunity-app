@@ -1,3 +1,4 @@
+import { cancelOwnedQueuedSends, eraseMemberSendSubjects, markOwnerSendsRedacted, markSendsByAddressOrConsent } from './email-send-erasure.js';
 import { lockEmailEventErasure, scrubMemberEmailEvents } from './email-event-erasure.js';
 import { metaCapiConsentEvidence, metaCapiOutbox } from './meta-capi-schema.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
@@ -8,7 +9,8 @@ import { erasedPersonalizationLines, erasedPurchasePersonalizations, linesHavePe
 import { DEFAULT_PARCEL_TEMPLATE, lessonEditionSchema, orderProviderIdentifiers, storedProductCompliance, type StoredProductCompliance } from '#core/domain/index.js';
 import { eraseMarketingDeliveryPayloads } from './marketing-delivery-erasure.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
-import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
+import { eraseBuyerConversations } from './buyer-conversation-erasure.js';
+import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
 
 import migrationJournal from '../../drizzle/meta/_journal.json' with { type: 'json' };
 import committedFingerprint from '../../drizzle/meta/schema-fingerprint.json' with { type: 'json' };
@@ -19,6 +21,7 @@ import {
   SUBSCRIPTION_GRACE_DAYS,
   computeCourseModuleName,
   effectiveStaffGrant,
+  isDpdShipping,
   orderBillingDataSchema,
   organizationRoleSchema,
   courseLessonSchema,
@@ -39,7 +42,7 @@ import {
   normalizeEmail,
   tenantSchema,
   checkoutAppearanceSchema,
-  shippingRatesSchema,
+  storedShippingRatesSchema,
   notificationSchema,
   orderSchema,
   ok,
@@ -110,6 +113,7 @@ import type {
   CourseModuleRepository,
   CourseRepository,
   CourseArchiveRepository,
+  CourseRenameRepository,
   CheckoutConsentCaptureRepository,
   DevEmailReader,
   DevMagicLinkReader,
@@ -160,6 +164,7 @@ import type {
   TenantDomainEventRepository,
   TenantDomainRepository,
   TenantRepository,
+  TenantSettingsPatch,
   TenantSecretRepository,
   TenantSecretScanPort,
   TenantTeamRepository,
@@ -183,7 +188,6 @@ import { fingerprintHash, introspectSchema, shortFingerprint } from './schema-fi
 import {
   account,
   consents,
-  campaignSends,
   checkoutSnapshots,
   checkoutConsentCaptures,
   couponCheckoutSessions,
@@ -227,6 +231,7 @@ import {
   salesLinks,
   products,
   spaces,
+  staffListLayouts,
   suppressions,
   spaceEventRsvps,
   spaceEvents,
@@ -319,13 +324,13 @@ const parseLesson = (
 ): CourseLesson =>
   courseLessonSchema.parse({ ...lesson, durationMinutes: lesson.durationMinutes ?? undefined });
 
-const parseModule = (module: Omit<CourseModule, 'name'>): CourseModule =>
+export const parseModule = (module: Omit<CourseModule, 'name'>): CourseModule =>
   courseModuleSchema.parse({
     ...module,
-    name: computeCourseModuleName(module.prefix, module.title),
+    name: computeCourseModuleName(module.prefix, module.title.trim()),
   });
 
-const parseCourse = (course: Course): Course => courseSchema.parse({
+export const parseCourse = (course: Course): Course => courseSchema.parse({
   ...course,
   archivedAt: course.archivedAt ? new Date(course.archivedAt).toISOString() : null,
 });
@@ -522,7 +527,7 @@ export const createProductRepository = (
   },
 });
 
-export const createCourseRepository = (db: Db): CourseRepository & CourseArchiveRepository => ({
+export const createCourseRepository = (db: Db): CourseRepository & CourseArchiveRepository & CourseRenameRepository => ({
   list: async (tenantId) =>
     (await db.select().from(courses).where(eq(courses.tenantId, tenantId)).orderBy(asc(courses.createdAt))).map(
       parseCourse,
@@ -571,6 +576,17 @@ export const createCourseRepository = (db: Db): CourseRepository & CourseArchive
       await insertEntityVersion(tx, tenantId, version);
       return apply(tx);
     });
+  },
+  rename: async (tenantId, courseId, name, version) => db.transaction(async (tx) => {
+    await insertEntityVersion(tx, tenantId, version);
+    const [saved] = await tx.update(courses).set({ name })
+      .where(and(eq(courses.tenantId, tenantId), eq(courses.id, courseId))).returning();
+    return saved ? parseCourse(saved) : null;
+  }),
+  findStoredRenameState: async (tenantId, courseId) => {
+    const [row] = await db.select({ name: courses.name, publiclyVisible: courses.publiclyVisible, archivedAt: courses.archivedAt }).from(courses)
+      .where(and(eq(courses.tenantId, tenantId), eq(courses.id, courseId))).limit(1);
+    return row ? { name: row.name, publiclyVisible: row.publiclyVisible, archived: row.archivedAt !== null } : null;
   },
   setArchived: async (tenantId, courseId, archivedAt, version) => db.transaction(async (tx) => {
     const [existing] = await tx.select().from(courses)
@@ -2936,15 +2952,33 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
           eq(orders.tenantId, tenantId), eq(orders.memberId, input.memberId), eq(orders.id, metaCapiOutbox.orderId),
         ))),
       ));
+      const snapshotOrder = and(
+        eq(orders.tenantId, tenantId),
+        eq(checkoutSnapshots.providerSessionId, sql`${orders.providerObjectIds}->>'checkoutSession'`),
+      );
+      await tx.update(checkoutSnapshots).set({ shipping: sql`${checkoutSnapshots.shipping} - 'phone'` }).where(and(
+        eq(checkoutSnapshots.tenantId, tenantId),
+        or(
+          exists(tx.select({ id: orders.id }).from(orders).where(and(snapshotOrder, eq(orders.memberId, input.memberId)))),
+          and(
+            notExists(tx.select({ id: orders.id }).from(orders).where(snapshotOrder)),
+            exists(tx.select({ id: couponCheckoutSessions.id }).from(couponCheckoutSessions).where(and(
+              eq(couponCheckoutSessions.tenantId, tenantId),
+              eq(couponCheckoutSessions.providerSessionId, checkoutSnapshots.providerSessionId),
+              sql`lower(${couponCheckoutSessions.memberEmail}) = lower(${member.email})`,
+            ))),
+          ),
+        ),
+      ));
       const erasedAddress = sql`jsonb_build_object('name', ${input.postAuthorDisplay}::text, 'line1', ${input.postAuthorDisplay}::text, 'line2', null)`;
       await tx.update(orders).set({
-        shipping: sql`case
+        shipping: sql`(case
           when jsonb_typeof(${orders.shipping}->'address') = 'object'
             then jsonb_set(${orders.shipping}, '{address}', (${orders.shipping}->'address') || ${erasedAddress})
           when jsonb_typeof(${orders.shipping}->'address') <> 'null'
             then jsonb_set(${orders.shipping}, '{address}', ${erasedAddress})
           else ${orders.shipping}
-        end || jsonb_build_object('phone', null)`,
+        end - 'corrections') || jsonb_build_object('phone', null)`,
       }).where(and(
         eq(orders.tenantId, tenantId), eq(orders.memberId, input.memberId), isNotNull(orders.shipping),
         sql`jsonb_typeof(${orders.shipping}) = 'object'`,
@@ -2980,11 +3014,16 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         sql`lower(btrim(${emailOutbox.to})) = ${normalizeEmail(member.email)}`,
         sql`jsonb_typeof(${emailOutbox.payload}#>'{shipment,delivery,address}') = 'object'`,
       ));
+      const markedCampaignSends = await markSendsByAddressOrConsent(tx, tenantId, { memberId: input.memberId, email: member.email, at: input.deletedAt });
       await scrubMemberEmailEvents(tx, tenantId, {
-        memberId: input.memberId, email: member.email, emailHmac: emailHmac.compute(tenantId, member.email),
+        memberId: input.memberId, email: member.email, emailHmac: emailHmac.compute(tenantId, member.email), markedCampaignSends,
       }, emailHmac);
-      await eraseMarketingDeliveryPayloads(tx, tenantId, { email: member.email, deletedAt: input.deletedAt });
-      await eraseMarketingMemberContact(tx, tenantId, { ...input, email: normalizeEmail(member.email) }, emailHmac);
+      await eraseMarketingDeliveryPayloads(tx, tenantId, { memberId: input.memberId, email: member.email, deletedAt: input.deletedAt });
+      const contactIds = await eraseMarketingMemberContact(tx, tenantId, { ...input, email: normalizeEmail(member.email) }, emailHmac);
+      const sendOwner = { memberId: input.memberId, contactIds, at: input.deletedAt };
+      await markOwnerSendsRedacted(tx, tenantId, sendOwner);
+      await cancelOwnedQueuedSends(tx, tenantId, sendOwner);
+      const buyerAttachmentKeys = await eraseBuyerConversations(tx, tenantId, { memberId: input.memberId, contactIds, erasedAt: input.deletedAt });
 
       await tx.insert(erasedMemberImports).values({
         memberId: member.id,
@@ -3078,6 +3117,11 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         ),
       ));
 
+      await tx.delete(staffListLayouts).where(and(
+        eq(staffListLayouts.tenantId, tenantId),
+        eq(staffListLayouts.userId, member.userId),
+      ));
+
       await tx
         .update(members)
         .set({
@@ -3101,14 +3145,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         emailHmac: emailHmac.compute(tenantId, member.email), reason: 'erasure',
         sourceRef: input.memberId, createdAt: input.deletedAt,
       }).onConflictDoNothing();
-      await tx
-        .update(campaignSends)
-        .set({ memberId: null, email: input.tombstoneEmail })
-        .where(and(
-          eq(campaignSends.tenantId, tenantId),
-          eq(campaignSends.memberId, input.memberId),
-          eq(campaignSends.email, member.email),
-        ));
+      await eraseMemberSendSubjects(tx, tenantId, { ...input, email: member.email });
       await tx
         .update(couponRedemptions)
         .set({ email: input.tombstoneEmail })
@@ -3196,6 +3233,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
           deletedTeamInvitations: deletedInvitations.length,
           erasureRequestId: openErasureRequest?.id ?? null,
           avatarUrl: member.avatarUrl,
+          ...(buyerAttachmentKeys.length === 0 ? {} : { buyerAttachmentKeys }),
         };
       }
 
@@ -3206,6 +3244,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         deletedTeamInvitations: deletedInvitations.length,
         erasureRequestId: openErasureRequest?.id ?? null,
         avatarUrl: member.avatarUrl,
+          ...(buyerAttachmentKeys.length === 0 ? {} : { buyerAttachmentKeys }),
       };
     }),
 });
@@ -3499,6 +3538,17 @@ export const createOrderRepository = (
       : sql`${orders.attribution}->>'utmSource' = ${query.source}`);
     if (query.couponId !== undefined) conditions.push(eq(orders.couponId, query.couponId));
     if (query.fulfilmentStatus !== undefined) conditions.push(eq(orders.fulfilmentStatus, query.fulfilmentStatus));
+    if (query.invoice !== undefined) {
+      const invoiced = sql`EXISTS (SELECT 1 FROM ${invoices} WHERE ${invoices.tenantId} = ${orders.tenantId} AND ${invoices.orderId} = ${orders.id})`;
+      conditions.push(query.invoice === 'with' ? invoiced : sql`NOT ${invoiced}`);
+    }
+    if (query.billing === 'requested') conditions.push(isNotNull(orders.billing));
+    if (query.billing === 'none') conditions.push(isNull(orders.billing));
+    if (query.billing === 'company') conditions.push(sql`${orders.billing} IS NOT NULL AND ${orders.billing}->>'nip' IS NOT NULL`);
+    if (query.billing === 'private') conditions.push(sql`${orders.billing} IS NOT NULL AND ${orders.billing}->>'nip' IS NULL`);
+    if (query.invoiceRequested === 'yes') conditions.push(eq(orders.invoiceRequested, true));
+    if (query.invoiceRequested === 'no') conditions.push(eq(orders.invoiceRequested, false));
+    if (query.invoiceRequested === 'unknown') conditions.push(isNull(orders.invoiceRequested));
     if (query.search !== undefined) {
       const pattern = `%${query.search.replaceAll('%', '\\%').replaceAll('_', '\\_')}%`;
       const search = or(
@@ -3514,7 +3564,7 @@ export const createOrderRepository = (
   const selectListRows = () => db
     .select({
       order: orders,
-      labelShipment: { shipxShipmentId: orderShipments.providerShipmentId, status: orderShipments.status, trackingNumber: orderShipments.trackingNumber },
+      labelShipment: { provider: orderShipments.provider, providerShipmentId: orderShipments.providerShipmentId, boughtAt: orderShipments.boughtAt, status: orderShipments.status, trackingNumber: orderShipments.trackingNumber },
       memberEmail: members.email,
       memberName: members.displayName,
       productTitle: products.title,
@@ -3554,9 +3604,11 @@ export const createOrderRepository = (
 
   return {
     completeTestCheckout: async (tenantId, order) => db.transaction(async (tx) => {
+      if (isDpdShipping(order.shipping)) throw new Error('DPD delivery is read-only');
       const [row] = await tx.update(orders).set({
         status: 'paid', paidAt: order.paidAt, providerObjectIds: order.providerObjectIds,
         billing: order.billing ?? null,
+        invoiceRequested: order.invoiceRequested ?? null,
         attribution: order.attribution ?? null,
         shipping: order.shipping ?? null,
         fulfilmentStatus: order.fulfilmentStatus ?? null,
@@ -3572,6 +3624,7 @@ export const createOrderRepository = (
       return parseOrder(row);
     }),
     create: async (tenantId, order) => db.transaction(async (tx) => {
+      if (isDpdShipping(order.shipping)) throw new Error('DPD delivery is read-only');
       if (order.salesLinkId != null) await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`sales-links:${tenantId}`}, 0))`);
       const rows = await tx
         .insert(orders)
@@ -3591,6 +3644,7 @@ export const createOrderRepository = (
           couponId: order.couponId,
           discountCents: order.discountCents,
           billing: order.billing ?? null,
+          invoiceRequested: order.invoiceRequested ?? null,
           attribution: order.attribution ?? null,
           clientReference: order.clientReference ?? null,
           paidAt: order.paidAt ?? null,
@@ -3627,7 +3681,7 @@ export const createOrderRepository = (
       const rows = await db
         .select({
           order: orders,
-          labelShipment: { shipxShipmentId: orderShipments.providerShipmentId, status: orderShipments.status, trackingNumber: orderShipments.trackingNumber },
+          labelShipment: { provider: orderShipments.provider, providerShipmentId: orderShipments.providerShipmentId, boughtAt: orderShipments.boughtAt, status: orderShipments.status, trackingNumber: orderShipments.trackingNumber },
           memberEmail: members.email,
           memberName: members.displayName,
           productTitle: products.title,
@@ -3663,9 +3717,11 @@ export const createOrderRepository = (
     },
     list: async (tenantId, query) => {
       const conditions = conditionsFor(tenantId, query);
+      const direction = query.sortDirection === 'asc' ? asc : desc;
+      const sortColumn = query.sortBy === 'amountCents' ? orders.amountCents : orders.createdAt;
       const rows = await selectListRows()
         .where(and(...conditions))
-        .orderBy(desc(orders.createdAt), desc(orders.id))
+        .orderBy(direction(sortColumn), ...(query.sortBy === 'amountCents' ? [direction(orders.createdAt)] : []), direction(orders.id))
         .limit(query.pageSize)
         .offset((query.page - 1) * query.pageSize);
       const totals = await db
@@ -3696,7 +3752,7 @@ export const createOrderRepository = (
       const rows = await db
         .select({
           order: orders,
-          labelShipment: { shipxShipmentId: orderShipments.providerShipmentId, status: orderShipments.status, trackingNumber: orderShipments.trackingNumber },
+          labelShipment: { provider: orderShipments.provider, providerShipmentId: orderShipments.providerShipmentId, boughtAt: orderShipments.boughtAt, status: orderShipments.status, trackingNumber: orderShipments.trackingNumber },
           memberEmail: members.email,
           memberName: members.displayName,
           productTitle: products.title,
@@ -3838,7 +3894,7 @@ export const createOrderRepository = (
 };
 
 export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository => ({
-  findOrderByProviderObjectIds: async (tenantId, providerObjectIds, mode) => {
+  findOrderByProviderObjectIds: async (tenantId, providerObjectIds, mode, provider) => {
     const matches = Object.entries(orderProviderIdentifiers(providerObjectIds)).map(
       ([key, value]) => key === 'checkoutSession'
         ? sql`${orders.providerObjectIds} ? 'checkoutSession' and ${orders.providerObjectIds} ->> 'checkoutSession' = ${value}`
@@ -3851,6 +3907,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
       .where(and(
         eq(orders.tenantId, tenantId),
         ...(mode === undefined ? [] : [eq(orders.mode, mode)]),
+        ...(provider === undefined ? [] : [eq(orders.provider, provider)]),
         or(...matches),
       ))
       .orderBy(desc(orders.createdAt), desc(orders.id))
@@ -3858,7 +3915,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
     const row = rows[0];
     return row ? parseOrder(row) : null;
   },
-  findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId) => {
+  findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId, mode) => {
     const rows = await db
       .select()
       .from(orders)
@@ -3866,6 +3923,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
         and(
           eq(orders.tenantId, tenantId),
           sql`${orders.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`,
+          ...(mode === undefined ? [] : [eq(orders.mode, mode)]),
         ),
       )
       .orderBy(desc(orders.createdAt), desc(orders.id))
@@ -4597,7 +4655,7 @@ const tenantColumnsWithoutOrganization = (): Omit<typeof tenants._.columns, 'org
   return columns;
 };
 
-const tenantSettingsColumns = (changes: Partial<TenantSettings>) => ({
+const tenantSettingsColumns = (changes: TenantSettingsPatch) => ({
   name: changes.name,
   defaultLanguage: changes.defaultLanguage,
   socialLinks: changes.socialLinks,
@@ -4744,7 +4802,7 @@ export const createTenantRepository = (
           analyticsConsentCookieValue: row.analyticsConsentCookieValue,
           analyticsLoadWithoutConsent: row.analyticsLoadWithoutConsent,
           checkoutAppearance: row.checkoutAppearance === null ? null : checkoutAppearanceSchema.parse(row.checkoutAppearance),
-          shippingRates: shippingRatesSchema.parse(row.shippingRates),
+          shippingRates: storedShippingRatesSchema.parse(row.shippingRates),
           inpostGeowidgetToken: row.inpostGeowidgetToken,
           checkoutReturnOrigins: row.checkoutReturnOrigins,
           accentColor: row.accentColor,

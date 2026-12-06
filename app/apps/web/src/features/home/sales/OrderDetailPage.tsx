@@ -11,9 +11,11 @@ import {
   orderFulfilmentDisplay,
   orderLabel,
   orderLineLabel,
+  shipxServiceFor,
   staffRefundPreviewReadable,
   type OrderLine,
   type ParcelTemplate,
+  type ShipxSendingMethod,
 } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
@@ -23,10 +25,15 @@ import { formatDateTime, formatPrice } from '../../../lib/format.js';
 import { OrderDetailValue } from '../../../theme.js';
 import { usePanelContext } from '../panel-context.js';
 import { PanelBackLink } from '../PanelBackLink.js';
+import { BuyerTimeline } from './BuyerTimeline.js';
 import { OrderMemberIdentity } from './OrderMemberIdentity.js';
+import { OrderInvoiceRequestState } from './OrderInvoiceCells.js';
 import { OrderShipment } from './OrderShipment.js';
 import { OrderRefundJob, RefundStatusChip } from './OrderRefundJob.js';
 import { OrderCancelledChip } from './OrderCancelledChip.js';
+import { OrderDeliveryCorrection } from './OrderDeliveryCorrection.js';
+import { OrderFurgonetka } from './OrderFurgonetka.js';
+import { saveShipmentLabel } from './shipment-label-download.js';
 import { OrderShipx } from './OrderShipx.js';
 import { OrderPersonalization } from './OrderPersonalization.js';
 import { OffPackingListNote, OrderPaymentCard, OrderStaffRefundHistory, type RefundActionState } from './OrderStaffRefunds.js';
@@ -37,15 +44,6 @@ const columnSx = { display: { xs: 'contents', lg: 'flex' }, flexDirection: 'colu
 const Slot = ({ order, children }: { order: number; children: ReactNode }) => (
   <Box sx={{ order: { xs: order, lg: 0 }, minWidth: 0 }}>{children}</Box>
 );
-
-const saveLabel = (file: { filename: string; contentType: string; bytes: Uint8Array }) => {
-  const url = URL.createObjectURL(new Blob([Uint8Array.from(file.bytes)], { type: file.contentType }));
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = file.filename;
-  anchor.click();
-  URL.revokeObjectURL(url);
-};
 
 export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
   const t = useTranslations();
@@ -91,7 +89,8 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
       await queryClient.invalidateQueries(actions.ordersInvalidates());
     },
   });
-  const inpostOrder = detail.data?.order.shipping?.carrier === 'inpost';
+  const shipping = detail.data?.order.shipping;
+  const inpostOrder = shipping != null && shipxServiceFor(shipping) !== null;
   const shipx = useQuery({ ...actions[canShip ? 'shipxRefreshedShipment' : 'shipxShipment'](orderId), enabled: inpostOrder });
   const shipxShipment = shipx.data?.shipment;
   const queriedLabel = orderLabel(shipxShipment);
@@ -111,21 +110,20 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
       await queryClient.invalidateQueries(actions.ordersInvalidates());
     },
   });
-  const createShipmentWith = (parcelTemplate: ParcelTemplate | undefined, markShipped = false) => {
-    createShipment.mutate({ orderId, markShipped, ...(parcelTemplate === undefined ? {} : { parcelTemplate }) });
+  const createShipmentWith = (shipmentOrderId: string, parcelTemplate: ParcelTemplate | undefined, sendingMethod: ShipxSendingMethod | undefined, markShipped = false) => {
+    createShipment.mutate({ orderId: shipmentOrderId, markShipped, ...(parcelTemplate === undefined ? {} : { parcelTemplate }), ...(sendingMethod === undefined ? {} : { sendingMethod }) });
   };
-  const recreateTemplate = useRef<ParcelTemplate | undefined>(undefined);
   const discardShipment = useMutation({
     ...actions.shipxDiscard,
-    onSuccess: async () => {
-      await queryClient.invalidateQueries(actions.shipxShipmentInvalidates(orderId));
-      createShipmentWith(recreateTemplate.current);
+    onSuccess: async (_result, { orderId: discardOrderId, parcelTemplate, sendingMethod }) => {
+      await queryClient.invalidateQueries(actions.shipxShipmentInvalidates(discardOrderId));
+      createShipmentWith(discardOrderId, parcelTemplate, sendingMethod);
     },
   });
   const downloadLabel = useMutation({
     ...actions.shipxLabel,
     onSuccess: (file) => {
-      saveLabel(file);
+      saveShipmentLabel(file);
     },
   });
   const refreshInvoice = useMutation({
@@ -267,6 +265,8 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
             )}
             {staffRefunds.length === 0 ? null : <Slot order={3}><OrderStaffRefundHistory refunds={staffRefunds} order={order} /></Slot>}
             {detail.data.refundJob === null ? null : <Slot order={4}><OrderRefundJob job={detail.data.refundJob} /></Slot>}
+            {tenant.staffRole !== null && capabilitiesForPrincipal(tenant.staffRole).includes('order:read') ?
+              <Slot order={8}><BuyerTimeline key={JSON.stringify([tenant.id, orderId])} scope="order" tenantId={tenant.id} scopeId={orderId} canWrite={canShip && emailVerified && !impersonating} /></Slot> : null}
             <Slot order={8}><DownloadCopies query={{ orderId }} /></Slot>
           </Box>
           <Box sx={columnSx}>
@@ -304,6 +304,7 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
             )}
             <Slot order={10}>
               <SectionCard title={t.sales.invoiceStatus}>
+                <OrderInvoiceRequestState order={order} variant="labelled" />
                 <Stack
                   direction={{ xs: 'column', sm: 'row' }}
                   useFlexGap
@@ -421,7 +422,7 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                   {[
                     { label: t.shipping.orderRate, value: order.shipping.label, stacked: false },
                     { label: t.shipping.orderPrice, value: formatPrice(order.shipping.amountCents, order.currency, language), stacked: false },
-                    ...(order.shipping.pickupPoint === null ? [] : [{ label: t.shipping.orderPickupPoint, value: [order.shipping.pickupPoint.code, order.shipping.pickupPoint.name, order.shipping.pickupPoint.address].filter((value) => value !== null && value !== '').join(', '), stacked: true }]),
+                    ...(order.shipping.pickupPoint === null ? [] : [{ label: order.shipping.pickupPoint.provider === 'dpd' ? t.shipping.orderDpdPickupPoint : t.shipping.orderPickupPoint, value: [order.shipping.pickupPoint.code, order.shipping.pickupPoint.name, order.shipping.pickupPoint.address].filter((value) => value !== null && value !== '').join(', '), stacked: true }]),
                     { label: t.shipping.orderAddress, value: [
                       order.shipping.address.name,
                       [order.shipping.address.line1, order.shipping.address.line2].filter((value) => value !== null && value !== '').join(', '),
@@ -435,13 +436,15 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                       <Typography sx={{ overflowWrap: 'anywhere' }}>{value}</Typography>
                     </Stack>
                   ))}
-                  {order.shipping.pickupPoint?.verified === false ? (
+                  {order.shipping.pickupPoint?.provider !== 'dpd' && order.shipping.pickupPoint?.verified === false ? (
                     <Alert severity="warning" data-testid="order-locker-unverified">
                       <AlertTitle>{t.shipping.orderLockerUnverified}</AlertTitle>
                       {t.shipping.orderLockerUnverifiedHint}
                     </Alert>
                   ) : null}
-                  <OrderShipx
+                  <OrderDeliveryCorrection order={order} view={shipx.data} canCorrect={canShip}>
+                    {(onCorrectDelivery) => <OrderShipx
+                    onCorrectDelivery={onCorrectDelivery}
                     order={order}
                     view={shipx.data}
                     canCreate={canShip}
@@ -449,22 +452,24 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                     error={createShipment.error ?? discardShipment.error ?? downloadLabel.error}
                     discarding={discardShipment.isPending}
                     downloading={downloadLabel.isPending}
-                    onCreate={(parcelTemplate, markShipped) => {
+                    onCreate={(parcelTemplate, markShipped, sendingMethod) => {
                       downloadLabel.reset();
                       discardShipment.reset();
-                      createShipmentWith(parcelTemplate, markShipped);
+                      createShipmentWith(order.id, parcelTemplate, sendingMethod, markShipped);
                     }}
-                    onDiscard={(parcelTemplate) => {
+                    onDiscard={(parcelTemplate, sendingMethod) => {
                       createShipment.reset();
                       downloadLabel.reset();
-                      recreateTemplate.current = parcelTemplate;
-                      discardShipment.mutate(order.id);
+                      discardShipment.mutate({ orderId: order.id, parcelTemplate, sendingMethod });
                     }}
                     onDownloadLabel={() => {
                       createShipment.reset();
                       downloadLabel.mutate(order.id);
                     }}
-                  />
+                  />}
+                  </OrderDeliveryCorrection>
+                  {order.shipping.carrier === 'furgonetka' ? <OrderFurgonetka key={order.id} order={order}
+                    canWrite={canShip && !impersonating} canAccept={tenant.staffRole === 'owner' && emailVerified && !impersonating} /> : null}
                   <OrderShipment
                     order={order}
                     canShip={canShip}

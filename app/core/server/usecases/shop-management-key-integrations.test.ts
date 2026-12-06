@@ -144,7 +144,7 @@ describe('shop management key integration allow-list', () => {
     expect(SHOP_MANAGEMENT_KEY_SECRET_KEYS).toEqual([
       'ifirma.invoiceApiKey', 'ifirma.username', 'ksef.token', 'ksef.contextNip', 'ksef.test.token', 'ksef.test.contextNip',
     ]);
-    expect(SHOP_MANAGEMENT_KEY_INTEGRATION_OPERATIONS).toEqual(['stripe:configure', 'stripe:probe', 'shipx:configure', 'storage:configure']);
+    expect(SHOP_MANAGEMENT_KEY_INTEGRATION_OPERATIONS).toEqual(['stripe:configure', 'stripe:probe', 'shipx:configure', 'furgonetka:configure', 'storage:configure']);
     expect(shopManagementKeyMayWriteSecret('unknown.secret')).toBe(false);
   });
 
@@ -194,19 +194,19 @@ describe('shop management key integration allow-list', () => {
     expect(await probeStripePermissions(keyCtx, { mode: 'live' }, h.deps)).toMatchObject({ ok: true, value: { allOk: true } });
   });
 
-  it('lets a key ctx configure the carrier credentials and the object storage connection', async () => {
+  it('lets a key ctx configure the carrier credentials, sending methods and the object storage connection', async () => {
     const h = harness();
-    expect(await configureShipx(keyCtx, { sandbox: { organizationId: '5678', token: 'sandbox-token-4321' } }, h.deps))
+    expect(await configureShipx(keyCtx, { lockerSendingMethod: 'dispatch_order', courierSendingMethod: 'pop', sandbox: { organizationId: '5678', token: 'sandbox-token-4321' } }, h.deps))
       .toMatchObject({ ok: true, value: { sandbox: { token: { maskedPreview: '••••4321' }, configured: true }, production: { configured: false } } });
     expect(await configureShipx(keyCtx, { production: { organizationId: '1234', token: 'carrier-token-9876' } }, h.deps))
-      .toMatchObject({ ok: true, value: { sandbox: { configured: true }, production: { token: { maskedPreview: '••••9876' }, configured: true } } });
+      .toMatchObject({ ok: true, value: { lockerSendingMethod: 'dispatch_order', courierSendingMethod: 'pop', sandbox: { configured: true }, production: { token: { maskedPreview: '••••9876' }, configured: true } } });
     expect(await configureStorageConnection(keyCtx, {
       provider: 'minio', endpoint: 'http://127.0.0.1:19000', region: 'us-east-1', bucket: 'shop', accessKeyId: 'access', secretAccessKey: 'secret',
     }, h.deps)).toMatchObject({ ok: true, value: { secret: { key: 's3.configuration' } } });
     expect(h.rows.map((row) => row.key).sort()).toEqual([
       's3.configuration', 'shipx.production.organizationId', 'shipx.production.token', 'shipx.sandbox.organizationId', 'shipx.sandbox.token',
     ]);
-    expect(await configureShipx(keyCtx, { sandbox: { clearCredentials: true } }, h.deps)).toMatchObject({ ok: true, value: { sandbox: { configured: false }, production: { configured: true } } });
+    expect(await configureShipx(keyCtx, { courierSendingMethod: 'dispatch_order', sandbox: { clearCredentials: true } }, h.deps)).toMatchObject({ ok: true, value: { lockerSendingMethod: 'dispatch_order', courierSendingMethod: 'dispatch_order', sandbox: { configured: false }, production: { configured: true } } });
     expect(h.rows.map((row) => row.key).sort()).toEqual(['s3.configuration', 'shipx.production.organizationId', 'shipx.production.token']);
   });
 
@@ -215,6 +215,18 @@ describe('shop management key integration allow-list', () => {
     const value = key === 'stripe.restrictedKey' ? 'rk_live_owner' : 'owner-value';
     expect(await setTenantSecret(sessionCtx, { key, value }, h.deps)).toMatchObject({ ok: true, value: { key } });
     expect(await deleteTenantSecret(sessionCtx, key, h.deps)).toEqual(ok({ key }));
+  });
+
+  it.each([
+    'furgonetka.sandbox.clientId', 'furgonetka.sandbox.clientSecret',
+    'furgonetka.production.clientId', 'furgonetka.production.clientSecret',
+  ] as const)('protects %s from generic session and shop-key writes', async (key) => {
+    const h = harness([stored(key)]);
+    for (const [context, code] of [[sessionCtx, 'validation'], [keyCtx, 'forbidden']] as const) {
+      expect(await setTenantSecret(context, { key, value: 'example-override' }, h.deps)).toMatchObject({ ok: false, error: { code } });
+      expect(await deleteTenantSecret(context, key, h.deps)).toMatchObject({ ok: false, error: { code } });
+    }
+    expect(h.rows).toEqual([stored(key)]);
   });
 
   it('still lets an owner session remove the Stripe test slot', async () => {

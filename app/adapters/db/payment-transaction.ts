@@ -2,6 +2,7 @@ import { internal, type AppError, type Result } from '#core/domain/index.js';
 import { serializeErrorChain } from '#core/server/log-safety.js';
 import type { EnrollmentTransactionPort, PaymentTransactionPort } from '#core/server/index.js';
 
+import { lockEmailEventErasure } from './email-event-erasure.js';
 import { createCouponRedemptionRepository } from './coupon-repositories.js';
 import { createCheckoutConsentJobRepository } from './checkout-consent-jobs.js';
 import { createAutoInvoiceJobRepository } from './auto-invoice-jobs.js';
@@ -17,16 +18,21 @@ import {
   createPaymentRefundRepository,
   createProcessedPaymentEventRepository,
   createProductGrantRepository,
+  createTenantAccessReader,
+  createTenantDomainRepository,
+  createTenantRepository,
   createTermsConsentRepository,
 } from './repositories.js';
 import { createMarketingConsentRepository, createConsentConfirmationTokenRepository } from './marketing-repositories.js';
 import type { Db } from './client.js';
+import { createPurchaseSmokeRepository } from './purchase-smoke.js';
 
 export const createPaymentTransactionPort = (db: Db): PaymentTransactionPort => ({
-  run: async (operation) => {
+  run: async (operation, tenantId) => {
     let rejected: Result<never, AppError> | null = null;
     try {
       return await db.transaction(async (tx) => {
+        if (tenantId !== undefined) await lockEmailEventErasure(tx, tenantId);
         const members = createMemberRepository(tx);
         const grants = createProductGrantRepository(tx);
         const emailOutbox = createEmailOutboxRepository(tx);
@@ -66,6 +72,11 @@ export const createPaymentTransactionPort = (db: Db): PaymentTransactionPort => 
           autoInvoiceJobs: createAutoInvoiceJobRepository(tx),
           orderRefundJobs: createOrderRefundJobRepository(tx),
           orderStaffRefunds: createOrderStaffRefundRepository(tx),
+          externalRefundReviewReaders: {
+            tenants: createTenantRepository(tx),
+            tenantAccess: createTenantAccessReader(tx),
+            tenantDomains: createTenantDomainRepository(tx),
+          },
           checkoutConsentJobs: createCheckoutConsentJobRepository(tx),
           consentTransaction: createPaymentTransactionPort(tx),
           consents: createTermsConsentRepository(tx),
@@ -73,6 +84,7 @@ export const createPaymentTransactionPort = (db: Db): PaymentTransactionPort => 
           marketingConsents: createMarketingConsentRepository(tx),
           confirmations: createConsentConfirmationTokenRepository(tx),
           processedPaymentEvents: createProcessedPaymentEventRepository(tx),
+          purchaseSmoke: createPurchaseSmokeRepository(tx),
           enrollmentTransaction,
           stock: createStockRepository(tx),
         });

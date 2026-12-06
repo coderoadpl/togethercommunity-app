@@ -1,3 +1,6 @@
+import { context, trace } from '@opentelemetry/api';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
 import { createInMemorySignInClientRepository } from '#core/server/testing/sign-in-client-fakes.js';
 import { createAvatarImageProcessor } from '#adapters/storage/avatar-images.js';
@@ -15,6 +18,7 @@ import { InMemoryMarketingSignupFormRepository } from '#core/server/testing/mark
 import { createOrderRefundJobFake } from '#core/server/testing/order-refund-job-fake.js';
 import { unusedKeyDownloadRepositories } from '#core/server/testing/key-download-fakes.js';
 import { createStockRepositoryFake } from '#core/server/testing/stock-fake.js';
+import { courseWriteFakeWithoutLocksOrRollback } from '#core/server/testing/course-write-fake.js';
 import { createPickupPointDirectoryFake, TEST_PICKUP_POINTS } from '#core/server/testing/pickup-point-fake.js';
 import {
   changeProposalOwnerViewFakes,
@@ -43,10 +47,13 @@ import {
   envelopeSchema,
   healthOutputSchema,
   imageAssetUploadOutputSchema,
+  LIST_LAYOUT_EXPECTED_USER_HEADER,
   myProductsOutputSchema,
   ordersListOutputSchema,
   salesLinkContracts,
+  SHOP_ORDER_ROUTES,
   SCHEDULER_OPERATOR_SECRET_HEADER,
+  SECRET_FINGERPRINT_READ_SECRET_HEADER,
   studentLessonOutputSchema,
   TENANT_HEADER,
 } from '#core/contract/index.js';
@@ -63,6 +70,7 @@ import { tenantDomainFixture, tenantDomainRepositoryStub } from '#core/server/te
 import { inMemoryChangeSettings } from '#core/server/testing/tenant-settings-fake.js';
 import { collectRuntimeRoutes } from '../../../scripts/generate-route-table.mjs';
 import type { AppDeps, MarketingAppDeps } from './composition.js';
+import { makeErasureBackfillFixture } from '#core/server/testing/erasure-backfill-fakes.js';
 import { selectDevEndpoints, selectDomainProvisioner, selectPlatformReset } from './composition.js';
 import { buildApp } from './app.js';
 import { DEEP_HEALTH_CACHE_TTL_MS } from './deep-health-route.js';
@@ -74,6 +82,7 @@ import { selfAuthenticatingRouteManifestEntry } from './self-authenticating-rout
 import {
   err,
   emailEventSchema,
+  listLayoutSchema,
   orderListItemSchema,
   salesLinkSchema,
   couponSchema,
@@ -151,6 +160,23 @@ import {
   InMemoryTenantSesSettingsRepository,
   InMemoryUnsubscribeTokenRepository,
 } from '#core/server/testing/marketing-fakes.js';
+import { withWorkspaceOnlyResolver, workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
+import type { AppError, PublicDmMessage, Result } from '#core/domain/index.js';
+import type * as coreServer from '#core/server/index.js';
+
+const dmSend = vi.hoisted(() => {
+  const state: { answer: Result<PublicDmMessage, AppError> | null } = { answer: null };
+  return state;
+});
+
+vi.mock('#core/server/index.js', async (importOriginal) => {
+  const original = await importOriginal<typeof coreServer>();
+  return {
+    ...original,
+    sendDmMessage: async (...args: Parameters<typeof original.sendDmMessage>) =>
+      dmSend.answer ?? original.sendDmMessage(...args),
+  };
+});
 
 const parseCsp = (response: Response): Map<string, Set<string>> => {
   const directives = new Map<string, Set<string>>();
@@ -255,6 +281,7 @@ const deps = (input: {
   let nextId = 0;
   const changeProposalStore = createChangeProposalStoreFake();
   const appDeps: AppDeps = {
+    paymentSource: workspaceOnlyPaymentSource,
     telemetry: { recordAppError: vi.fn() },
     auth: {
       handler: async () => new Response(null, { status: 404 }),
@@ -400,13 +427,48 @@ const deps = (input: {
       claim: async () => true,
       release: async () => undefined,
     },
+    applicationKeys: {
+      listByTenant: async () => [],
+      create: async () => undefined,
+      findByHash: async () => null,
+      revoke: async () => null,
+    },
+    applicationKeyRateLimits: {
+      claim: async () => true,
+      release: async () => undefined,
+    },
+    entitlementSubjects: {
+      readInSnapshot: (read) => read({
+        findAccountByEmail: async () => null,
+        findAccountById: async () => null,
+        findMemberByUser: async () => null,
+        findMemberById: async () => null,
+        hasSignedIn: async () => false,
+        listActiveGrants: async () => [],
+        listSubscriptions: async () => [],
+      }),
+    },
     changeProposals: changeProposalStore.repository,
     changeProposalEvents: changeProposalStore.events,
     changeProposalGroups: changeProposalStore.groups,
     changeProposalTransaction: createChangeProposalTransactionFake(emptyCatalogState(), changeProposalStore),
     quarantinedImages: createQuarantinedImagesFake(emptyCatalogState(), changeProposalStore).repository,
+    purchaseSmoke: {
+      hasCheckout: async () => false,
+      recordAppliedEvent: async () => undefined,
+      findRun: async () => null,
+      countSince: async () => 0,
+      create: async () => undefined,
+      result: async () => null,
+    },
+    purchaseSmokeTransaction: { run: async () => { throw new Error('No route in this suite starts a purchase smoke checkout'); } },
     ...changeProposalOwnerViewFakes(emptyCatalogState()),
     ...unusedKeyDownloadRepositories(),
+    shopCourseCatalog: {
+      listCourses: async () => [], findCourse: async () => null, modulesOfCourses: async () => [], listModules: async () => [],
+      listLessons: async () => [], findLesson: async () => null, existingCourseIds: async () => [], existingLessonIds: async () => [],
+    },
+    shopCouponCatalog: { listCoupons: async () => [], findCoupon: async () => null },
     changeProposalOwnerNotifier: createUnreadNotificationsFake().changeProposalOwnerNotifier,
     importContent: {
       commit: async () => 'saved',
@@ -564,6 +626,11 @@ const deps = (input: {
       resolve: async () => undefined,
       listUnresolved: async () => [],
     },
+    listLayouts: {
+      get: async () => null,
+      put: async () => undefined,
+      delete: async () => undefined,
+    },
     purchases: {
       createMemberGrant: async (purchase) => ({
         member: {
@@ -604,7 +671,7 @@ const deps = (input: {
       enqueue: async (message) => ok({ id: message.id }),
       claimBatch: async () => ok([]),
       markSent: async () => ok(undefined),
-      markFailed: async () => ok(undefined),
+      markFailed: async () => ok({ redacted: false }),
       correlateBySesMessageId: async () => null,
       markDelivery: async () => ok(undefined),
     },
@@ -633,10 +700,11 @@ const deps = (input: {
           listGrantedProducts: async () => [],
         },
         emailOutbox: {
+          hasPurchaseConfirmation: async () => false,
           enqueue: async (message) => ok({ id: message.id }),
           claimBatch: async () => ok([]),
           markSent: async () => ok(undefined),
-          markFailed: async () => ok(undefined),
+          markFailed: async () => ok({ redacted: false }),
         },
       }),
     },
@@ -696,6 +764,12 @@ const deps = (input: {
     autoInvoiceDispatchSecret: 'test-auto-invoice-dispatch-secret',
     domainCheckSecret: 'test-domain-check-secret',
     operatorSecret: 'test-operator-secret',
+    secretFingerprintReadSecret: 'test-secret-fingerprint-read-secret',
+    secretFingerprints: [
+      { name: 'CRON_SECRET', set: true, fingerprint: '0123456789abcdef' },
+      { name: 'SMTP_PASSWORD', set: false, fingerprint: null },
+    ],
+    erasureBackfill: makeErasureBackfillFixture().deps,
     sanitizeStagingSecrets: input.sanitizeStagingSecrets ?? {
       production: false,
       databaseFingerprint: 'staging-fingerprint',
@@ -785,6 +859,7 @@ const deps = (input: {
     },
     lessonEditions: { list: async () => [], find: async () => null, mark: async () => 'conflict', unmark: async () => false },
     lessonEditionTransaction: { run: async () => { throw new Error('Unexpected lesson edition transaction'); } },
+    courseWrites: { run: (tenantId, targets, operation) => courseWriteFakeWithoutLocksOrRollback(appDeps).run(tenantId, targets, operation) },
     entityVersions: {
       list: async () => [],
       findById: async () => null,
@@ -1288,6 +1363,18 @@ describe('order list payment mode', () => {
     expect(h.list).toHaveBeenCalledExactlyOnceWith(acme.id, { page: 1, pageSize: 20 });
   });
 
+  it('passes the invoice, billing and sort parameters of the list and the export to the repository', async () => {
+    const h = harness();
+    const search = 'invoice=without&billing=company&invoiceRequested=unknown&sortBy=amountCents&sortDirection=asc';
+    expect((await h.app.request(`/api/orders?${search}`, { headers: { host: 'acme.localhost' } })).status).toBe(200);
+    expect((await h.app.request(`/api/orders/export?format=csv&${search}`, { headers: { host: 'acme.localhost' } })).status).toBe(200);
+    const filters = { invoice: 'without', billing: 'company', invoiceRequested: 'unknown', sortBy: 'amountCents', sortDirection: 'asc' };
+    expect(h.list.mock.calls).toEqual([
+      [acme.id, { ...filters, page: 1, pageSize: 20 }],
+      [acme.id, { ...filters, mode: 'live', page: 1, pageSize: 100 }],
+    ]);
+  });
+
   it.each(['staging', ''])('rejects invalid mode=%s before reading orders', async (mode) => {
     const h = harness();
     const response = await h.app.request(`/api/orders?mode=${mode}`, { headers: { host: 'acme.localhost' } });
@@ -1380,6 +1467,7 @@ const marketingDeps = (): MarketingAppDeps => {
     listPage: async () => ({ sends: [], nextCursor: null }),
     findById: async () => null,
     listByEmailAcrossKinds: async () => [],
+    listForMember: async () => [],
   },
   definitions: new InMemoryConsentDefinitionRepository(),
   marketingConsents: new InMemoryMarketingConsentRepository(),
@@ -2024,6 +2112,7 @@ describe('marketing HTTP surfaces', () => {
         vi.spyOn(marketing.campaigns, 'create'),
         vi.spyOn(marketing.campaignSends, 'listPage'),
         vi.spyOn(marketing.campaignSends, 'findById'),
+        vi.spyOn(marketing.campaignSends, 'findForApi'),
         vi.spyOn(marketing.campaignSends, 'claimRecipient'),
         vi.spyOn(marketing.events, 'listByRef'),
         vi.spyOn(marketing.events, 'append'),
@@ -2084,7 +2173,7 @@ describe('marketing HTTP surfaces', () => {
         expect(await response.json()).toMatchObject({ ok: true });
       }
       expect(suppressions).toHaveBeenCalledWith('t-acme', { limit: 50 });
-      expect(sends).toHaveBeenCalledWith('t-acme', { limit: 50 });
+      expect(sends).toHaveBeenCalledWith('t-acme', { limit: 50 }, marketing.hmac);
     },
   );
 
@@ -3473,6 +3562,38 @@ describe('public rate limiting', () => {
     },
   );
 
+  it.each([BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_MAGIC_LINK_PATH])(
+    'passes only the trusted client address to the auth handler at %s', async (path) => {
+      const forwarded: Array<string | null> = [];
+      const send = async (trustedProxyHeader: string | null) => {
+        const configured = deps();
+        configured.authTrustedProxyHeader = trustedProxyHeader;
+        configured.auth = {
+          ...configured.auth,
+          handler: async (request: Request) => {
+            forwarded.push(request.headers.get('x-forwarded-for'));
+            return new Response(null, { status: 200 });
+          },
+        };
+        const response = await buildApp(configured).request(path, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            host: 'localhost:48730',
+            origin: 'http://localhost:48730',
+            'x-forwarded-for': '198.51.100.1',
+            'x-edge-client-ip': '203.0.113.5',
+          },
+          body: JSON.stringify({ email: 'member@example.com', password: 'incorrect-password' }),
+        });
+        expect(response.status).toBe(200);
+      };
+      await send(null);
+      await send('x-edge-client-ip');
+      expect(forwarded).toEqual([null, '203.0.113.5']);
+    },
+  );
+
   const exhausted: AppDeps['rateLimitBuckets'] = {
     claim: async () => false,
     purgeExpired: async () => 0,
@@ -3768,6 +3889,87 @@ describe('public rate limiting', () => {
   });
 });
 
+describe('public sign-up server failure', () => {
+  const failingSignup = async (cause = 'Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)\nparams: reader@example.org') => {
+    const errors: string[] = [];
+    const configured = deps({ logger: { error: (message) => errors.push(message), warn: () => undefined } });
+    const consentVersion = { id: 'newsletter-v1', tenantId: acme.id, definitionId: 'newsletter', version: 1, label: 'the monthly newsletter', documentVersionRef: { mode: 'url', url: 'https://studio.example.org/privacy' }, createdAt: '2026-07-01T00:00:00.000Z', createdBy: null } as const;
+    const definitions = new InMemoryConsentDefinitionRepository();
+    await definitions.create(acme.id, {
+      id: 'newsletter', tenantId: acme.id, key: 'newsletter', kind: 'optional_marketing', channel: 'email', doubleOptIn: false,
+      documentRef: { mode: 'url', url: 'https://studio.example.org/privacy' }, status: 'active', createdAt: '2026-07-01T00:00:00.000Z', updatedAt: '2026-07-01T00:00:00.000Z',
+    }, consentVersion);
+    configured.marketing = { ...marketingDeps(), definitions };
+    const forms = new InMemoryMarketingSignupFormRepository();
+    forms.forms.push({
+      id: 'form-1', tenantId: acme.id, slug: 'newsletter', name: 'Newsletter', consentDefinitionId: 'newsletter', consentVersion,
+      listId: null, tags: [], collectName: false, successText: { en: 'Thank you', pl: 'Thank you' },
+      redirectUrl: null, allowedOrigins: [], token: 'form_token_1234567890123456', status: 'active', revision: 1,
+      createdAt: '2026-07-01T00:00:00.000Z', updatedAt: '2026-07-01T00:00:00.000Z',
+    });
+    configured.marketingSignup = {
+      dispatchEmail: () => undefined,
+      forms,
+      transaction: { run: async () => err(internal(cause)) },
+      clock: { nowIso: () => '2026-07-01T00:00:00.000Z' },
+      ids: { nextId: () => 'id-1' },
+      tokens: { nextToken: () => 'token-1' },
+      hmac: { compute: () => 'hash' },
+    };
+    return { app: buildApp(configured), errors };
+  };
+  const loggedCause = `[signup] tenant=${acme.id} form=newsletter error=internal:Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)`;
+  const submission = { email: 'reader@example.org', token: 'form_token_1234567890123456' };
+
+  it('answers a JSON sign-up that fails on the server with the generic internal error and logs the cause with the workspace', async () => {
+    const { app, errors } = await failingSignup();
+
+    const response = await app.request('/api/public/marketing/forms/newsletter/submit?lang=en', {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', 'content-type': 'application/json' },
+      body: JSON.stringify(submission),
+    });
+
+    expect(response.status).toBe(500);
+    const text = await response.text();
+    expect(JSON.parse(text)).toMatchObject({ ok: false, error: { code: 'internal', message: 'Internal error' } });
+    expect(text).not.toContain('email_outbox');
+    expect(text).not.toContain('enqueue');
+    expect(errors).toEqual([loggedCause]);
+  });
+
+  it('answers a form-page sign-up that fails on the server with the generic alert and logs the cause with the workspace', async () => {
+    const { app, errors } = await failingSignup();
+
+    const response = await app.request('/api/public/marketing/forms/newsletter/submit?lang=en', {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(submission).toString(),
+    });
+
+    expect(response.status).toBe(500);
+    expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
+    const html = await response.text();
+    expect(html).toContain(`<p class="signup-alert" id="signup-error" role="alert" tabindex="-1">${publicMarketingMessagesEn.signupFailed}</p>`);
+    expect(html).not.toContain('email_outbox');
+    expect(html).not.toContain('enqueue');
+    expect(errors).toEqual([loggedCause]);
+  });
+
+  it('logs a sign-up failure cause on one line without addresses or link parameters', async () => {
+    const { app, errors } = await failingSignup('Could not enqueue email for reader@example.org\r\nfrom https://studio.example.org/join?ref=reader@example.org&token=abc#form\nparams: reader@example.org');
+
+    const response = await app.request('/api/public/marketing/forms/newsletter/submit?lang=en', {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', 'content-type': 'application/json' },
+      body: JSON.stringify(submission),
+    });
+
+    expect(response.status).toBe(500);
+    expect(errors).toEqual([`[signup] tenant=${acme.id} form=newsletter error=internal:Could not enqueue email for [email] from https://studio.example.org/join`]);
+  });
+});
+
 describe('email dispatch route', () => {
   it('requires the shared secret and returns the dispatch envelope', async () => {
     const app = buildApp(deps());
@@ -4022,7 +4224,7 @@ describe('automatic invoice dispatch route', () => {
 describe('smoke tenant reseed route', () => {
   const smokeTenantReseed = (run: SmokeTenantReseedPort['run']) => ({
     reseed: { run },
-    platformAudit: { record: vi.fn(async () => undefined) },
+    platformAudit: { record: vi.fn<NonNullable<AppDeps['smokeTenantReseed']>['platformAudit']['record']>(async () => undefined) },
     environment: 'production',
     ids: { nextId: () => 'audit-1' },
     clock: { nowIso: () => '2026-09-05T12:00:00.000Z' },
@@ -4048,9 +4250,56 @@ describe('smoke tenant reseed route', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       ok: true,
-      data: { tenantId: 'tenant-acme', environment: 'production', durationMs: 0, wiped: [] },
+      data: { tenantId: 'tenant-acme', environment: 'production', durationMs: 0, wiped: [], testPayments: 'not-configured' },
     });
     expect(composed.platformAudit.record).toHaveBeenCalledOnce();
+  });
+
+  it('answers a thrown test payments failure with a bare internal error and keeps its detail out of the audit', async () => {
+    const leaks = [
+      'params: ["9f2c4e1ab0d3"]',
+      'https://checkout.stripe.com/c/pay/cs_test_a1B2c3D4e5',
+      'https://acme.localhost/api/webhooks/stripe/tenant-acme?mode=test',
+      'Stripe request req_7Hq2LmN9xY failed',
+      `key_hash=${'5eab'.repeat(16)}`,
+    ];
+    const base = deps();
+    const composed = {
+      ...smokeTenantReseed(async () => ({ tenantId: 'tenant-acme', wiped: [] })),
+      testPayments: {
+        restrictedKey: 'rk_test_seam',
+        configure: {
+          ...base,
+          payment: {
+            ...base.payment,
+            configureWebhook: async () => ok({ webhookEndpointId: 'we_seam', webhookSecret: 'whsec_seam' }),
+            deleteWebhookEndpoint: async () => ok({ deleted: true as const }),
+          },
+          tenantSecrets: {
+            ...base.tenantSecrets,
+            upsertMany: async () => { throw new Error(`insert into tenant_secrets failed\n${leaks.join('\n')}`); },
+          },
+        },
+      },
+    };
+    const app = buildApp({ ...base, smokeTenantReseed: composed });
+
+    const response = await app.request(API_PATHS.smokeTenantReseed, {
+      method: 'POST',
+      headers: { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' },
+    });
+
+    expect(response.status).toBe(500);
+    const body = await response.text();
+    expect(JSON.parse(body)).toEqual({ ok: false, error: { code: 'internal', message: expect.any(String) } });
+    const audits = JSON.stringify(composed.platformAudit.record.mock.calls);
+    for (const leak of [...leaks, 'tenant_secrets', 'rk_test_seam', 'whsec_seam']) {
+      expect(body).not.toContain(leak);
+      expect(audits).not.toContain(leak);
+    }
+    expect(composed.platformAudit.record.mock.calls.map(([event]) => event)).toEqual([
+      expect.objectContaining({ action: 'reseed-acme', status: 'succeeded', detail: 'test payments pending' }),
+    ]);
   });
 
   it('reports a deployment that composed no reseed', async () => {
@@ -4769,7 +5018,11 @@ describe('server edge security baseline', () => {
       const directives = await htmlDocument(path);
       expect(directives.get('script-src'), path).toEqual(new Set(["'self'", scriptNonce(directives), 'https://geowidget.inpost.pl']));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'", 'https://geowidget.inpost.pl']));
-      expect(directives.get('connect-src'), path).toEqual(new Set(["'self'", path.startsWith('/offer/') ? 'https://*.sentry.io' : 'https:']));
+      expect(directives.get('font-src'), path).toEqual(new Set(["'self'", 'data:']));
+      expect(directives.has('worker-src'), path).toBe(false);
+      expect(directives.get('connect-src'), path).toEqual(new Set(path.startsWith('/offer/')
+        ? ["'self'", 'https://*.sentry.io']
+        : ["'self'", 'https:']));
     }
     for (const path of [
       '/checkout/product-1?status=success', '/checkout/product-1?status=success&session_id=cs_live_one',
@@ -4781,6 +5034,7 @@ describe('server edge security baseline', () => {
       ]));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'"]));
       expect(directives.get('connect-src'), path).toEqual(new Set(["'self'", 'https:']));
+      expect(directives.has('worker-src'), path).toBe(false);
     }
     for (const path of [
       '/', '/login', '/login?status=cancelled', '/register', '/my', '/my?checkout=together', '/my/products', '/my/products?status=cancelled',
@@ -4789,9 +5043,11 @@ describe('server edge security baseline', () => {
       const directives = await htmlDocument(path);
       expect(directives.get('script-src'), path).toEqual(new Set(["'self'", scriptNonce(directives)]));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'"]));
+      expect(directives.has('worker-src'), path).toBe(false);
     }
     const legal = await h.app.request('/legal/terms', { headers: { host: 'acme.localhost' } });
     expect(legal.headers.get('content-security-policy')).not.toContain('geowidget.inpost.pl');
+    expect(legal.headers.get('content-security-policy')).not.toContain('furgonetka.pl');
   });
 
   it('gives the hosted cart documents and a "cart" product reference exactly the policy of the single-product checkout documents', async () => {
@@ -4821,6 +5077,7 @@ describe('server edge security baseline', () => {
       expect(await policy(`/checkout/cart${query === '' ? '' : `?${query}`}`), query).toEqual(cart);
       expect(cart.get('script-src'), query).toEqual(scriptSources);
       expect(cart.get('style-src'), query).toEqual(new Set(["'self'", "'unsafe-inline'", ...(scriptSources === form ? ['https://geowidget.inpost.pl'] : [])]));
+      expect(cart.has('worker-src'), query).toBe(false);
       expect(cart.get('connect-src'), query).toEqual(new Set(["'self'", 'https:']));
     }
     expect(await policy('/checkout/cart/pay')).toEqual(await policy('/checkout/product-1'));
@@ -4843,9 +5100,10 @@ describe('server edge security baseline', () => {
     ]) {
       const response = await h.app.request(path, { headers: { host: 'acme.localhost' } });
       const directives = parseCsp(response);
+      const formDocument = path.startsWith('/checkout/') || path.includes('checkout=together') || path.includes('status=cancelled');
       expect(directives.get('script-src')).toEqual(new Set([
         "'self'", scriptNonce(directives),
-        ...(path.startsWith('/checkout/') || path.includes('checkout=together') || path.includes('status=cancelled') ? ['https://geowidget.inpost.pl'] : []),
+        ...(formDocument ? ['https://geowidget.inpost.pl'] : []),
       ]));
       const serverDocument = path.startsWith('/offer/') || path.startsWith('/legal/') || path.startsWith('/api/');
       expect(directives.get('connect-src')).toEqual(new Set([
@@ -5048,6 +5306,52 @@ describe('lesson attachment download route', () => {
 
     expect(response.status).toBe(404);
     expect(await response.json()).toMatchObject({ ok: false, error: { code: 'not_found' } });
+  });
+});
+
+describe('attachments of a free preview lesson in a public course', () => {
+  const course: Course = {
+    id: 'course-open', tenantId: acme.id, name: 'Open course', description: '', imageUrl: null, salesUrl: null, moduleOrder: ['module-open'],
+    publiclyVisible: true, archivedAt: null, legacyId: null, createdAt: '1998-07-12T00:00:00.000Z',
+  };
+  const lesson: CourseLesson = {
+    id: 'lesson-open', tenantId: acme.id, name: 'Open lesson', isPreview: true, contents: [], legacyId: null, createdAt: '1998-07-12T00:00:00.000Z',
+  };
+  const placing: CourseModule = {
+    id: 'module-open', tenantId: acme.id, courseIds: [course.id], title: 'Open module', prefix: null, name: 'Open module', legacyId: null,
+    createdAt: '1998-07-12T00:00:00.000Z', chapters: [{ id: 'chapter-open', name: 'Chapter', contents: [{ id: 'entry-open', name: lesson.name, lessonId: lesson.id }] }],
+  };
+  const attachment: LessonAttachment = {
+    id: 'attachment-open', tenantId: acme.id, lessonId: lesson.id, fileName: 'worksheet.pdf', contentType: 'application/pdf', sizeBytes: 2048,
+    storageKey: 'lesson-attachments/worksheet.pdf', status: 'ready', createdAt: '1998-07-12T00:00:00.000Z',
+  };
+  const presignGet = vi.fn(() => ok('https://download.example.test/signed'));
+  const visitorApp = () => {
+    const base = deps();
+    return scopedApp('none', {
+      overrides: {
+        authPort: { ...base.authPort, getAuthenticatedUser: async () => null },
+        courses: { ...base.courses, list: async () => [course], findById: async (tenantId, id) => (tenantId === acme.id && id === course.id ? course : null) },
+        modules: { ...base.modules, list: async () => [placing] },
+        lessons: { ...base.lessons, findById: async (tenantId, id) => (tenantId === acme.id && id === lesson.id ? lesson : null) },
+        attachments: {
+          ...base.attachments,
+          findById: async (tenantId, id) => (tenantId === acme.id && id === attachment.id ? attachment : null),
+          listReadyByLesson: async () => [attachment],
+        },
+        storage: { ...base.storage, presignGet },
+      },
+    });
+  };
+  const headers = { host: 'acme.localhost:48730' };
+
+  it('refuses the attachment list and a download to an anonymous visitor, signing no object address', async () => {
+    const app = visitorApp();
+    const list = await app.request(API_PATHS.studentLessonAttachments.replace(':lessonId', lesson.id), { headers });
+    const download = await app.request(API_PATHS.studentLessonAttachmentDownload.replace(':lessonId', lesson.id).replace(':attachmentId', attachment.id), { headers });
+
+    expect({ list: list.status, download: download.status }).toEqual({ list: 401, download: 401 });
+    expect(presignGet).not.toHaveBeenCalled();
   });
 });
 
@@ -6050,6 +6354,51 @@ describe('new route authorization', () => {
     expect(response.status).toBe(200);
   });
 
+  it('answers a support message that cannot be queued with the generic internal error and logs the cause with the workspace', async () => {
+    const errors: string[] = [];
+    const base = deps();
+    const response = await scopedApp('member', {
+      overrides: {
+        emailOutbox: { ...base.emailOutbox, enqueue: async () => err(internal('Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)\nparams: member@example.org')) },
+        logger: { error: (message) => errors.push(message), warn: () => undefined },
+      },
+    }).request(API_PATHS.supportMessage, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ subject: 'Help', body: 'Body' }),
+    });
+
+    expect(response.status).toBe(500);
+    const text = await response.text();
+    expect(JSON.parse(text)).toMatchObject({ ok: false, error: { code: 'internal', message: 'Internal error' } });
+    expect(text).not.toContain('email_outbox');
+    expect(text).not.toContain('enqueue');
+    expect(errors).toEqual([`[support-message] tenant=${acme.id} error=internal:Could not enqueue email: Failed query: insert into "email_outbox" ("id") values ($1)`]);
+  });
+
+  it('answers a direct message send that fails on the server with the generic internal error and logs the cause with the workspace', async () => {
+    const errors: string[] = [];
+    dmSend.answer = err(internal('Could not store the message: Failed query: insert into "dm_messages" ("id") values ($1)\nparams: member@example.org'));
+    try {
+      const response = await scopedApp('member', {
+        overrides: { logger: { error: (message) => errors.push(message), warn: () => undefined } },
+      }).request(API_PATHS.messagesSend, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ conversationId: 'conversation-1', body: 'Hello' }),
+      });
+
+      expect(response.status).toBe(500);
+      const text = await response.text();
+      expect(JSON.parse(text)).toMatchObject({ ok: false, error: { code: 'internal', message: 'Internal error' } });
+      expect(text).not.toContain('dm_messages');
+      expect(text).not.toContain('member@example.org');
+      expect(errors).toEqual([`[dm-message] tenant=${acme.id} error=internal:Could not store the message: Failed query: insert into "dm_messages" ("id") values ($1)`]);
+    } finally {
+      dmSend.answer = null;
+    }
+  });
+
   it('denies members and permits staff on order reconciliation', async () => {
     expect(
       (await scopedApp('member').request(API_PATHS.ordersReconciliation, { headers })).status,
@@ -6275,6 +6624,19 @@ describe('post search route', () => {
   });
 });
 
+describe('Furgonetka webhook ingress', () => {
+  it('rejects oversized notifications and does not reveal the capability in routing errors', async () => {
+    const app = scopedApp('none');
+    const capability = 'a'.repeat(64);
+    const path = API_ROUTES.furgonetkaWebhookReceiver.path.replace(':capability', capability);
+    const payload = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ data: 'x'.repeat(16384) }) };
+    expect((await app.request(path, payload)).status).toBe(413);
+    const hidden = await app.request(path);
+    expect(hidden.status).toBe(404);
+    expect(await hidden.text()).not.toContain(capability);
+  });
+});
+
 describe('public route manifest', () => {
   it('records the approved mutating surfaces', () => {
     const mutatingSurfaces = new Set(PUBLIC_ROUTE_MANIFEST
@@ -6285,6 +6647,7 @@ describe('public route manifest', () => {
       'Unsubscribe preference changes',
       'Double opt-in confirmation',
       'Amazon SNS delivery webhook',
+      'Capability-scoped Furgonetka tracking signal',
       'Stripe payment webhook',
       'Checkout session start',
       'Rate-limited JSON consent decision with an opaque checkout or order credential; no cross-origin writes',
@@ -7367,20 +7730,52 @@ describe('public payment-config route', () => {
     } });
   });
 
-  it('exposes only active shipping rates with public fields and the parcel locker map token', async () => {
+  it.each([API_PATHS.publicPaymentConfig, API_PATHS.publicOffer])('exposes active shipping rates and the map token at %s', async (path) => {
     const base = deps();
     const app = buildApp({ ...base, tenants: { ...base.tenants, findSettings: async (tenantId) => {
       const settings = await base.tenants.findSettings(tenantId);
       return settings === null ? null : { ...settings, inpostGeowidgetToken: 'public-map-token', shippingRates: [
-        { id: 'locker', label: 'Parcel locker', amountCents: 1499, vatRatePercent: 23, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true, deliveryEstimateDays: { min: 1, max: 2 } },
+        { id: 'locker', label: 'Parcel locker', amountCents: 1499, freeFromCents: 9900, vatRatePercent: 23, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true, deliveryEstimateDays: { min: 1, max: 2 } },
         { id: 'courier', label: 'Courier', amountCents: 1999, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: false },
       ] };
     } } });
-    const response = await app.request(API_PATHS.publicPaymentConfig, { headers: { [TENANT_HEADER]: 'acme' } });
+    const response = await app.request(path, { headers: { [TENANT_HEADER]: 'acme' } });
     expect(await response.json()).toMatchObject({ ok: true, data: {
       inpostGeowidgetToken: 'public-map-token',
-      shippingRates: [{ id: 'locker', label: 'Parcel locker', amountCents: 1499, carrier: 'inpost', pickupPoint: 'inpost_locker', deliveryEstimateDays: { min: 1, max: 2 } }],
+      shippingRates: [{ id: 'locker', label: 'Parcel locker', amountCents: 1499, freeFromCents: 9900, carrier: 'inpost', pickupPoint: 'inpost_locker', deliveryEstimateDays: { min: 1, max: 2 } }],
     } });
+  });
+
+  it.each([
+    ['member', 'checkout.example.test', true], ['owner', 'checkout.example.test', false], ['member', 'another.example.test', false],
+  ] as const)('only offers the Furgonetka map to buyers on its registered production host: %s %s', async (role, host, allowed) => {
+    const base = deps({ domains: [tenantDomainFixture({ id: 'checkout-origin', tenantId: acme.id, domain: 'checkout.example.test', kind: 'custom', verified: true })] });
+    const map = vi.fn(async () => ({ apiKey: 'example-map-key' }));
+    const app = scopedApp(role, { overrides: {
+      appBaseUrl: 'https://app.example.test', tenantDomains: base.tenantDomains,
+      tenantSecrets: { ...base.tenantSecrets, findByKey: async (tenantId, key) => ({ tenantId, key, id: key, ciphertext: 'fixture', authTag: 'tag', iv: 'iv', maskedPreview: 'masked', updatedAt: '2026-11-05T12:00:00Z' }) },
+      tenants: { ...base.tenants, findSettings: async (tenantId) => {
+        const settings = await base.tenants.findSettings(tenantId);
+        return settings === null ? null : { ...settings, shippingRates: [
+          { id: 'dpd', label: 'DPD pickup', carrier: 'furgonetka', pickupPoint: 'furgonetka_point', active: true, amountCents: 1379, vatRatePercent: 23,
+            furgonetka: { carrierCode: 'dpd', carrierLabel: 'DPD', pointType: 'parcel_machine', services: { production: { companyId: 41, serviceId: 42 } } } },
+        ] };
+      } },
+      furgonetkaCheckout: { company: async () => 41, service: async () => ok(undefined), lookup: async () => ({ kind: 'not_found' }), map },
+    } });
+    const response = await app.request(API_PATHS.publicPaymentConfig, { headers: { host, [TENANT_HEADER]: 'acme', cookie: 'session=fixture' } });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    const packet: unknown = await response.json();
+    expect(packet).toMatchObject({ ok: true, data: { shippingRates: [expect.objectContaining({ furgonetka: { carrierCode: 'dpd', carrierLabel: 'DPD', pointType: 'parcel_machine' } })] } });
+    expect(packet).not.toHaveProperty('data.shippingRates.0.furgonetka.services');
+    if (allowed) {
+      expect(map).toHaveBeenCalledExactlyOnceWith(acme.id, 'https://checkout.example.test');
+      expect(packet).toHaveProperty('data.furgonetkaMap.apiKey', 'example-map-key');
+    } else {
+      expect(map).not.toHaveBeenCalled();
+      expect(packet).not.toHaveProperty('data.furgonetkaMap');
+    }
   });
 
   it.each([
@@ -8723,6 +9118,18 @@ describe('checkout consent evidence attribution', () => {
   });
 });
 
+const installCheckoutOrderStore = (base: AppDeps) => {
+  const orders: Order[] = [];
+  base.orders.create = async (tenantId, order) => { orders.push({ ...order, tenantId }); };
+  base.paymentRefunds.findOrderByProviderObjectIds = async (tenantId, ids, mode, provider) =>
+    orders.find((order) => order.tenantId === tenantId
+      && (mode === undefined || order.mode === mode)
+      && (provider === undefined || order.provider === provider)
+      && ids.checkoutSession !== undefined
+      && order.providerObjectIds.checkoutSession === ids.checkoutSession) ?? null;
+  return orders;
+};
+
 describe('checkout consent ordering', () => {
   it('does not record consent when a real checkout session is only started', async () => {
     const { app, captures, checkoutSessions, recorded } = consentApp(false);
@@ -9013,7 +9420,9 @@ describe('checkout consent ordering', () => {
         ...base.paymentRefunds,
         findOrderByProviderObjectIds: async (_tenantId, providerObjectIds, mode) => {
           orderLookups.push(providerObjectIds);
-          return mode === 'test' ? null : orderResult;
+          return mode !== 'test' && orderResult?.providerObjectIds['checkoutSession'] === providerObjectIds['checkoutSession']
+            ? orderResult
+            : null;
         },
       },
       prices: {
@@ -9113,7 +9522,7 @@ describe('checkout consent ordering', () => {
         evidence: {
           ip: '203.0.113.90',
           userAgent: 'Webhook Browser/99',
-          proofRef: expect.stringMatching(/^product:webhook-product;order:id-\d+$/),
+          proofRef: `product:${attached.id};order:${order.id}`,
         },
       },
     ]);
@@ -9143,7 +9552,8 @@ describe('checkout consent ordering', () => {
     event.id = 'evt_webhook_missing_order';
     event.objectId = 'cs_webhook_missing_order';
     orderResult = null;
-    expect((await deliver()).status).toBe(200);
+    expect((await deliver()).status).toBe(500);
+    expect(durableJobs).not.toContainEqual(expect.objectContaining({ webhookEventId: event.id }));
 
     const grantedBefore = await marketing.marketingConsents.listByEmail(
       acme.id,
@@ -9151,7 +9561,11 @@ describe('checkout consent ordering', () => {
     );
     event.id = 'evt_webhook_missing_capture';
     event.objectId = 'cs_webhook_missing_capture';
-    orderResult = order;
+    orderResult = {
+      ...order,
+      id: 'order-webhook-missing-capture',
+      providerObjectIds: { checkoutSession: event.objectId },
+    };
     if (event.checkoutSession !== null) {
       event.checkoutSession.metadata.checkoutConsentCaptureId = 'capture-gone';
       event.checkoutSession.email = 'replay-buyer@example.test';
@@ -9203,10 +9617,10 @@ describe('checkout consent ordering', () => {
   it.each([false, true])('records a signed shared-account checkout only in its workspace and once (foreign endpoint first: %s)', async (foreignFirst) => {
     const studio: Tenant = { ...acme, id: 't-studio', slug: 'studio', name: 'Studio' };
     const members: Member[] = [];
-    const orders: Order[] = [];
     const ledger = new Map<string, Parameters<AppDeps['processedPaymentEvents']['claim']>[1]>();
     const finalized = new Set<string>();
     const base = deps({ tenants: [acme, studio], members });
+    const orders = installCheckoutOrderStore(base);
     const secrets = new Map([
       [acme.id, 'whsec_acme_endpoint'], [studio.id, 'whsec_studio_endpoint'],
     ]);
@@ -9216,11 +9630,10 @@ describe('checkout consent ordering', () => {
       if (secret === undefined) throw new Error('Unknown workspace');
       return ok(secret);
     };
-    base.payment = createStripePaymentProvider({
+    base.payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
       resolver: { resolve: async () => { throw new Error('Unexpected Stripe API lookup'); } },
       clientFactory: () => { throw new Error('Unexpected Stripe API client'); },
-    });
-    base.orders.create = async (_tenantId, order) => { orders.push(order); };
+    }));
     base.processedPaymentEvents = {
       claim: async (tenantId, event) => {
         const key = `${tenantId}:${event.id}`;
@@ -9346,10 +9759,10 @@ describe('checkout consent ordering', () => {
         .mockImplementation(async (_tenantId, ids) => ids.subscription === 'sub-foreign');
       const resolve = vi.fn(async () => { throw new Error('Unexpected Stripe API credentials lookup'); });
       const clientFactory = vi.fn(() => { throw new Error('Unexpected Stripe API client'); });
-      const payment = createStripePaymentProvider({
+      const payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
         resolver: { resolve },
         clientFactory,
-      });
+      }));
       const payload = JSON.stringify({
         id: 'evt-signed-initial', type: 'invoice.paid', livemode: true,
         data: { object: {
@@ -9462,10 +9875,10 @@ describe('checkout consent ordering', () => {
     };
     const deliver = async (signatureHeader: string | undefined, configure: (base: AppDeps) => void = () => undefined) => {
       const base = deps({ tenants: [acme] });
-      base.payment = createStripePaymentProvider({
+      base.payment = createStripePaymentProvider(withWorkspaceOnlyResolver({
         resolver: { resolve: async () => { throw new Error('Unexpected Stripe API lookup'); } },
         clientFactory: () => { throw new Error('Unexpected Stripe API client'); },
-      });
+      }));
       base.tenantAccess = {
         ...base.tenantAccess,
         listStaffForTenant: async () => [{ userId: 'owner-1', email: 'owner@togethercommunity.app', staffRole: 'owner', language: 'en' }],
@@ -10495,7 +10908,7 @@ describe('impersonation HTTP surface', () => {
     expect(mutations.length).toBeGreaterThan(100);
     for (const route of mutations) {
       const path = route.path.replaceAll(/:[^/]+/g, 'x').replaceAll('*', 'x');
-      const requestHeaders = [API_PATHS.operatorTenantProvision, API_PATHS.operatorOrganizationCreate, API_PATHS.operatorOrganizationLimits].some((operatorPath) => operatorPath === route.path)
+      const requestHeaders = [API_PATHS.operatorTenantProvision, API_PATHS.operatorErasureBackfill, API_PATHS.operatorOrganizationCreate, API_PATHS.operatorOrganizationLimits].some((operatorPath) => operatorPath === route.path)
         ? { ...impersonated, [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' }
         : impersonated;
       const response = await app.request(path, { method: route.method, headers: requestHeaders });
@@ -10575,16 +10988,18 @@ describe('content history HTTP surface', () => {
     const saved: Course[] = [];
     const recorded: TenantAuditEventInput[] = [];
     const base = deps();
+    const courses: AppDeps['courses'] = {
+      ...base.courses,
+      findById: async (_tenantId, id) => (id === historyCourse.id ? historyCourse : null),
+      update: async (_tenantId, course) => {
+        saved.push(course);
+        return course;
+      },
+    };
     const app = scopedApp('owner', {
       overrides: {
-        courses: {
-          ...base.courses,
-          findById: async (_tenantId, id) => (id === historyCourse.id ? historyCourse : null),
-          update: async (_tenantId, course) => {
-            saved.push(course);
-            return course;
-          },
-        },
+        courses,
+        courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses, modules: base.modules, lessons: base.lessons }),
         entityVersions: {
           list: async () => [
             {
@@ -10777,6 +11192,7 @@ describe('unlisted and free checkout', () => {
 
   it('fulfills a guest zero-price purchase with an order, grant and consent without Stripe or dev payments', async () => {
     const base = deps({ products: [hidden] });
+    installCheckoutOrderStore(base);
     const createSession = vi.fn(base.payment.createCheckoutSession);
     base.payment.createCheckoutSession = createSession;
     const createOrder = vi.fn(base.orders.create);
@@ -10817,6 +11233,7 @@ describe('unlisted and free checkout', () => {
 
   const trackedFreeCheckout = () => {
     const base = deps({ products: [hidden] });
+    installCheckoutOrderStore(base);
     const stock = createStockRepositoryFake();
     stock.track('t-acme', hidden.id, 1);
     base.stock = stock.repository;
@@ -10865,6 +11282,29 @@ describe('unlisted and free checkout', () => {
     base.processedPaymentEvents.claim = async () => { throw new Error('Payment event storage unavailable'); };
     const response = await start(buildApp(base), 'first@example.com');
     expect(response.status).toBe(500);
+    expect(stock.levels.get('t-acme', hidden.id)).toMatchObject({ onHand: 1, reserved: 0 });
+    expect(stock.events.map((event) => event.type)).toEqual(['reserved', 'released']);
+  });
+
+  it('answers a free fulfilment failure with the generic internal error and logs the cause', async () => {
+    const { base, stock, start } = trackedFreeCheckout();
+    const snapshots = new Map<string, CheckoutSnapshot>();
+    base.checkoutSnapshots = {
+      create: async (_, snapshot) => { snapshots.set(snapshot.id, snapshot); },
+      attachProviderSession: async () => undefined,
+      findById: async (_, id) => snapshots.get(id) ?? null,
+      findByProviderSession: async () => null,
+    };
+    base.paymentTransaction.run = async () => { throw new Error('Order storage unavailable on db-node-7'); };
+    const logger = { error: vi.fn(), warn: vi.fn() };
+    base.logger = logger;
+    const response = await start(buildApp(base), 'first@example.com');
+    expect(response.status).toBe(500);
+    const text = await response.text();
+    expect(text).not.toContain('Order storage unavailable');
+    expect(JSON.parse(text)).toMatchObject({ ok: false, error: { code: 'internal', message: 'Internal error' } });
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('[stripe-webhook] tenant=t-acme'));
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Order storage unavailable on db-node-7'));
     expect(stock.levels.get('t-acme', hidden.id)).toMatchObject({ onHand: 1, reserved: 0 });
     expect(stock.events.map((event) => event.type)).toEqual(['reserved', 'released']);
   });
@@ -11212,15 +11652,91 @@ describe('operator provisioning public-surface regression', () => {
     const base = deps();
     const publicApp = new Hono<AppVars>();
     registerPublicRoutes(publicApp, base);
-    for (const route of [API_ROUTES.operatorTenantProvision, API_ROUTES.operatorTenantReadiness]) {
+    for (const [route, mechanism] of [
+      [API_ROUTES.operatorTenantProvision, 'Operator secret'],
+      [API_ROUTES.operatorTenantReadiness, 'Operator secret'],
+      [API_ROUTES.operatorErasureBackfill, 'Operator secret'],
+      [API_ROUTES.secretFingerprints, 'Secret fingerprint read secret'],
+    ] as const) {
       expect(publicRouteManifestEntry(route)).toBeUndefined();
       expect(publicApp.routes.some((candidate) => candidate.path === route.path)).toBe(false);
-      expect(selfAuthenticatingRouteManifestEntry(route)?.mechanism).toBe('Operator secret');
+      expect(selfAuthenticatingRouteManifestEntry(route)?.mechanism).toBe(mechanism);
       expect(collectRuntimeRoutes().some((candidate) => candidate.path === route.path && candidate.method === route.method)).toBe(true);
     }
     const app = buildApp(base);
     expect((await app.request(API_PATHS.operatorTenantProvision, { method: 'POST', body: '{}' })).status).toBe(401);
+    expect(selfAuthenticatingRouteManifestEntry(API_ROUTES.operatorErasureBackfill)).toMatchObject({ capability: 'erasure:backfill' });
+    expect(await app.request(API_PATHS.operatorErasureBackfill, { method: 'POST', body: '{}',
+      headers: { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' },
+    })).toHaveProperty('status', 200);
     expect((await app.request(API_PATHS.operatorTenantReadiness.replace(':slug', 'acme'))).status).toBe(401);
+    expect((await app.request(API_PATHS.secretFingerprints)).status).toBe(401);
+  });
+
+  it('answers a wrong read secret on the fingerprint route exactly like a wrong secret on the other operator routes', async () => {
+    const app = buildApp(deps());
+    const readiness = await app.request(API_PATHS.operatorTenantReadiness.replace(':slug', 'acme'), {
+      headers: { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'wrong-operator-secret' },
+    });
+    const fingerprints = await app.request(API_PATHS.secretFingerprints, {
+      headers: { [SECRET_FINGERPRINT_READ_SECRET_HEADER]: 'wrong-read-secret' },
+    });
+    expect(fingerprints.status).toBe(readiness.status);
+    expect(await fingerprints.text()).toBe(await readiness.text());
+  });
+
+  it.each([
+    ['the operator secret in the operator header', { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' }],
+    ['the operator secret in the read header', { [SECRET_FINGERPRINT_READ_SECRET_HEADER]: 'test-operator-secret' }],
+    ['the read secret in the operator header', { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-secret-fingerprint-read-secret' }],
+  ])('refuses %s at the early guard while the operator routes still accept the operator secret', async (_case, credential) => {
+    const base = deps();
+    const getAuthenticatedUser = vi.fn(base.authPort.getAuthenticatedUser);
+    const app = buildApp({ ...base, authPort: { ...base.authPort, getAuthenticatedUser } });
+    const cookie = `${impersonationCookieName(base.secureCookies)}=untrusted-view-cookie`;
+    const fingerprints = await app.request(API_PATHS.secretFingerprints, { headers: { cookie, ...credential } });
+    const wrong = await app.request(API_PATHS.secretFingerprints, { headers: { [SECRET_FINGERPRINT_READ_SECRET_HEADER]: 'wrong-read-secret' } });
+    expect(fingerprints.status).toBe(401);
+    expect(await fingerprints.text()).toBe(await wrong.text());
+    expect(getAuthenticatedUser).not.toHaveBeenCalled();
+    const readiness = await app.request(API_PATHS.operatorTenantReadiness.replace(':slug', 'acme'), {
+      headers: { cookie, [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' },
+    });
+    expect(readiness.status).not.toBe(401);
+    expect(getAuthenticatedUser).toHaveBeenCalled();
+  });
+
+  it('rejects the matching read secret at the early guard when the deployment configured none', async () => {
+    const base = deps();
+    const getAuthenticatedUser = vi.fn(base.authPort.getAuthenticatedUser);
+    const app = buildApp({ ...base, secretFingerprintReadSecret: undefined, authPort: { ...base.authPort, getAuthenticatedUser } });
+    const response = await app.request(API_PATHS.secretFingerprints, {
+      headers: {
+        cookie: `${impersonationCookieName(base.secureCookies)}=untrusted-view-cookie`,
+        [SECRET_FINGERPRINT_READ_SECRET_HEADER]: 'test-secret-fingerprint-read-secret',
+      },
+    });
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ ok: false, error: { code: 'unauthorized', message: 'Invalid operator secret' } });
+    expect(getAuthenticatedUser).not.toHaveBeenCalled();
+  });
+
+  it('serves the composed fingerprints to the read secret without a session', async () => {
+    const app = buildApp(deps());
+    const response = await app.request(API_PATHS.secretFingerprints, {
+      headers: { [SECRET_FINGERPRINT_READ_SECRET_HEADER]: 'test-secret-fingerprint-read-secret' },
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      ok: true,
+      data: {
+        secrets: [
+          { name: 'CRON_SECRET', set: true, fingerprint: '0123456789abcdef' },
+          { name: 'SMTP_PASSWORD', set: false, fingerprint: null },
+        ],
+      },
+    });
   });
 });
 
@@ -11239,7 +11755,9 @@ it.each([undefined, 'wrong-operator-secret'])('rejects operator authentication b
     ...(secret === undefined ? {} : { [SCHEDULER_OPERATOR_SECRET_HEADER]: secret }),
   };
   expect((await app.request(API_PATHS.operatorTenantProvision, { method: 'POST', headers, body: '{}' })).status).toBe(401);
+  expect((await app.request(API_PATHS.operatorErasureBackfill, { method: 'POST', headers, body: '{}' })).status).toBe(401);
   expect((await app.request(API_PATHS.operatorTenantReadiness.replace(':slug', 'acme'), { headers })).status).toBe(401);
+  expect((await app.request(API_PATHS.secretFingerprints, { headers })).status).toBe(401);
   expect(getAuthenticatedUser).not.toHaveBeenCalled();
   expect(findBySlug).not.toHaveBeenCalled();
 });
@@ -11352,7 +11870,7 @@ describe('public surveys', () => {
 });
 
 
-const simulatedBundleApp = (couponScope: 'all' | 'first-only' = 'all') => {
+const simulatedBundleApp = (couponScope: 'all' | 'first-only' = 'all', couponPercent = 10) => {
   const products: Product[] = [
     { ...product({ id: 'print', tenantId: acme.id, title: 'Printed item', published: true }), type: 'physical', priceCents: 1050, vatRate: 5 },
     { ...product({ id: 'digital', tenantId: acme.id, title: 'Digital item', published: true }), type: 'digital_download', priceCents: 1080, vatRate: 8 },
@@ -11365,7 +11883,7 @@ const simulatedBundleApp = (couponScope: 'all' | 'first-only' = 'all') => {
   const couponSessions = new Map<string, CouponCheckoutSession>();
   const now = base.clock.nowIso();
   const link = salesLinkSchema.parse({ id: 'bundle-link', tenantId: acme.id, slug: 'bundle', title: 'Complete bundle', heading: 'Complete bundle', productIds: products.map((item) => item.id), active: true, revision: 1, createdAt: now, updatedAt: now });
-  const coupon = couponSchema.parse({ id: 'coupon', tenantId: acme.id, code: 'BUNDLE', kind: 'percent', value: 10, scope: couponScope === 'all' ? { kind: 'all' } : { kind: 'products', productIds: ['print'] }, appliesTo: 'one_time', recurringDuration: 'first_invoice', startsAt: null, endsAt: null, maxRedemptions: null, maxRedemptionsPerMember: null, status: 'active', partnerLabel: null, stripeCouponId: null, stripePromotionCodeId: null, createdAt: now });
+  const coupon = couponSchema.parse({ id: 'coupon', tenantId: acme.id, code: 'BUNDLE', kind: 'percent', value: couponPercent, scope: couponScope === 'all' ? { kind: 'all' } : { kind: 'products', productIds: ['print'] }, appliesTo: 'one_time', recurringDuration: 'first_invoice', startsAt: null, endsAt: null, maxRedemptions: null, maxRedemptionsPerMember: null, status: 'active', partnerLabel: null, stripeCouponId: null, stripePromotionCodeId: null, createdAt: now });
   base.devEndpoints = { simulatedPayments: true, exposeMagicLinks: false };
   base.salesLinks = { list: async () => [link], findById: async (tenantId, id) => tenantId === acme.id && id === link.id ? link : null, findBySlug: async () => link, save: async (_, next) => ok(next), delete: async () => ok(undefined) };
   base.prices.listActiveByProducts = async () => products.map((item) => ({ id: `price-${item.id}`, productId: item.id, tenantId: acme.id, amountCents: item.priceCents, currency: 'PLN', kind: 'one_time', interval: null, active: true, createdAt: now }));
@@ -11373,7 +11891,9 @@ const simulatedBundleApp = (couponScope: 'all' | 'first-only' = 'all') => {
   base.members.findById = async (_, id) => members.find((member) => member.id === id) ?? null;
   base.grants.createGrant = async (_, grant) => { grants.push(grant); return true; };
   base.orders.create = async (_, order) => { orders.push(order); };
-  base.enrollmentTransaction = { run: async (operation) => operation({ members: base.members, grants: base.grants, emailOutbox: base.emailOutbox }) };
+  base.enrollmentTransaction = { run: async (operation) => operation({
+    members: base.members, grants: base.grants, emailOutbox: { ...base.emailOutbox, hasPurchaseConfirmation: async () => false },
+  }) };
   base.paymentRefunds.findOrderByProviderObjectIds = async (_, providerIds) => orders.find((order) => order.providerObjectIds['checkoutSession'] === providerIds['checkoutSession']) ?? null;
   base.checkoutSnapshots = {
     findByProviderSession: async () => null,
@@ -11393,16 +11913,72 @@ const simulatedBundleApp = (couponScope: 'all' | 'first-only' = 'all') => {
 
 it.each([undefined, 'BUNDLE'])('simulates the full sales link through the HTTP route with coupon %s', async (couponCode) => {
   const h = simulatedBundleApp();
-  const response = await purchase(h.app, { host: 'acme.localhost' }, { productId: 'print', salesLinkId: 'bundle-link', email: 'buyer@example.test', ...(couponCode === undefined ? {} : { couponCode }) });
+  const response = await purchase(h.app, { host: 'acme.localhost' }, { productId: 'print', salesLinkId: 'bundle-link', invoiceRequested: true, email: 'buyer@example.test', ...(couponCode === undefined ? {} : { couponCode }) });
   expect(await response.json()).toMatchObject({ ok: true, data: { productId: 'print', alreadyOwned: false, orderId: expect.any(String) } });
   expect(response.status).toBe(200);
   expect(h.orders).toHaveLength(1);
-  expect(h.orders[0]).toMatchObject({ salesLinkId: 'bundle-link', amountCents: couponCode === undefined ? 2130 : 1917, discountCents: couponCode === undefined ? 0 : 213, lines: [{ productId: 'print', grossCents: 1050, vatRate: 5, issuedCount: 0 }, { productId: 'digital', grossCents: 1080, vatRate: 8 }] });
+  expect(h.orders[0]).toMatchObject({ salesLinkId: 'bundle-link', invoiceRequested: true, amountCents: couponCode === undefined ? 2130 : 1917, discountCents: couponCode === undefined ? 0 : 213, lines: [{ productId: 'print', grossCents: 1050, vatRate: 5, issuedCount: 0 }, { productId: 'digital', grossCents: 1080, vatRate: 8 }] });
   expect(h.grants.map((grant) => grant.productId)).toEqual(['digital']);
   if (couponCode !== undefined) {
     expect([...h.couponSessions.values()]).toMatchObject([{ originalCents: 2130, finalCents: 1917 }]);
     expect([...h.snapshots.values()]).toMatchObject([{ salesLinkId: 'bundle-link', lines: [{ productId: 'print' }, { productId: 'digital' }] }]);
   }
+});
+
+const simulatedShippedBundle = (couponPercent: number, amountCents: number, couponScope: 'all' | 'first-only' = 'all') => {
+  const h = simulatedBundleApp(couponScope, couponPercent);
+  const print = h.products.find((item) => item.id === 'print');
+  if (print === undefined) throw new Error('Expected the printed item');
+  print.deliveryMethod = 'shipping';
+  h.base.tenants.findSettings = async () => tenantSettingsSchema.parse({ name: acme.name, billingPortalUrl: null, bunnyStreamLibraryId: null, shippingRates: [
+    { id: 'courier', label: 'Courier', amountCents, freeFromCents: 2130, carrier: 'other', pickupPoint: 'none', active: true },
+  ] });
+  const stock = createStockRepositoryFake();
+  stock.track(acme.id, 'print', 1);
+  h.base.stock = stock.repository;
+  return { ...h, stock, buy: () => purchase(h.app, { host: 'acme.localhost' }, {
+    productId: 'print', salesLinkId: h.link.id, email: 'buyer@example.test', couponCode: 'BUNDLE', shipping: { rateId: 'courier' },
+  }) };
+};
+
+it.each([
+  { couponPercent: 100, shippingCents: 1499, netCents: 1219, vatCents: 280, payableCents: 0, discountCents: 2130 },
+  { couponPercent: 10, shippingCents: 0, netCents: 0, vatCents: 0, payableCents: 1917, discountCents: 213 },
+])('records the correct threshold delivery after a $couponPercent% coupon in a simulated purchase', async ({ couponPercent, shippingCents, netCents, vatCents, payableCents, discountCents }) => {
+  const h = simulatedShippedBundle(couponPercent, 1499);
+  const response = await h.buy();
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ ok: true, data: { orderId: expect.any(String) } });
+  expect([...h.couponSessions.values()]).toMatchObject([{ originalCents: 2130, discountCents, finalCents: payableCents }]);
+  const [snapshot] = h.snapshots.values();
+  expect(snapshot?.shipping).toMatchObject({ rateId: 'courier', amountCents: shippingCents });
+  expect(snapshot?.lines.at(-1)).toMatchObject({ productType: 'shipping', grossCents: shippingCents });
+  expect(h.orders).toMatchObject([{
+    provider: 'simulated', amountCents: payableCents + shippingCents, discountCents, shipping: { amountCents: shippingCents },
+  }]);
+  expect(h.orders[0]?.lines?.at(-1)).toMatchObject({ productType: 'shipping', grossCents: shippingCents, netCents, vatCents });
+  expect(h.stock.events.map((event) => event.type)).toEqual(['reserved', 'committed']);
+});
+
+it('refuses a product-scoped coupon on a shipped bundle that meets the threshold', async () => {
+  const h = simulatedShippedBundle(10, 1499, 'first-only');
+  const response = await h.buy();
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Coupon cannot be applied' } });
+  expect(h.snapshots.size).toBe(0);
+  expect(h.couponSessions.size).toBe(0);
+  expect(h.orders).toHaveLength(0);
+});
+
+it('refuses a full coupon with a zero base delivery fee before recording a simulated purchase', async () => {
+  const h = simulatedShippedBundle(100, 0);
+  const response = await h.buy();
+  expect(response.status).toBe(400);
+  expect(await response.json()).toEqual({ ok: false, error: { code: 'validation', message: 'Delivery is not available for free orders' } });
+  expect(h.snapshots.size).toBe(0);
+  expect(h.couponSessions.size).toBe(0);
+  expect(h.orders).toHaveLength(0);
+  expect(h.stock.events).toEqual([]);
 });
 
 it('asks the carrier once for the parcel locker of a simulated purchase through the HTTP route', async () => {
@@ -11415,9 +11991,15 @@ it('asks the carrier once for the parcel locker of a simulated purchase through 
   ] });
   const directory = createPickupPointDirectoryFake();
   h.base.pickupPoints = directory;
-  const response = await purchase(h.app, { host: 'acme.localhost' }, {
+  const missingPhone = await purchase(h.app, { host: 'acme.localhost' }, {
     productId: 'print', salesLinkId: 'bundle-link', email: 'buyer@example.test',
     shipping: { rateId: 'locker', pickupPoint: { provider: 'inpost', code: 'waw01m' } },
+  });
+  expect(await missingPhone.json()).toMatchObject({ ok: false, error: { code: 'locker_phone_invalid' } });
+  expect(h.orders).toHaveLength(0);
+  const response = await purchase(h.app, { host: 'acme.localhost' }, {
+    productId: 'print', salesLinkId: 'bundle-link', email: 'buyer@example.test',
+    shipping: { rateId: 'locker', phone: '+48 500 000 000', pickupPoint: { provider: 'inpost', code: 'waw01m' } },
   });
   expect(await response.json()).toMatchObject({ ok: true, data: { orderId: expect.any(String) } });
   expect(directory.lookups).toHaveLength(1);
@@ -11556,7 +12138,7 @@ it('exposes only public sales-link fields and accepts its slug for checkout', as
   const response = await h.app.request('/api/public/sales-links/bundle', { headers: { host: 'acme.localhost' } });
   const body = envelopeSchema(salesLinkContracts.getPublicSalesLink.output).parse(await response.json());
   if (!body.ok) throw new Error(body.error.message);
-  expect(body.data.salesLink).toEqual({ slug: 'bundle', heading: 'Complete bundle', description: '', validFrom: null, validTo: null });
+  expect(body.data.salesLink).toEqual({ slug: 'bundle', heading: 'Complete bundle', description: '', validFrom: null, validTo: null, variantGroup: null, variantLabel: null, coverUrl: null });
   expect(response.headers.has('etag')).toBe(false);
   expect(response.headers.get('cache-control')).toBe('no-store');
   const raw = await h.app.request('/api/public/sales-links/bundle', { headers: { host: 'acme.localhost' } });
@@ -11580,21 +12162,47 @@ it('revalidates listed sales links by revision and validity boundaries before re
   now = link.validFrom;
   const first = await requestPublicOffer(h.app, { ...headers, 'if-none-match': before.headers.get('etag') ?? '' });
   expect(first.status).toBe(200);
-  expect((await first.json()).data.salesLinks).toHaveLength(1);
+  expect((await first.json()).data.salesLinks).toMatchObject([{ slug: link.slug, variantGroup: null, variantLabel: null, coverUrl: null, soldOut: false, available: null }]);
   const etag = first.headers.get('etag') ?? '';
   const reads = findByIds.mock.calls.length;
   const second = await requestPublicOffer(h.app, { ...headers, 'if-none-match': etag });
   expect(second.status).toBe(304);
   expect(findByIds).toHaveBeenCalledTimes(reads);
   expect(findBySlug).not.toHaveBeenCalled();
-  link = { ...link, revision: 2, heading: 'Updated bundle' };
+  const presentation = { variantGroup: 'volumes', variantLabel: 'Volume 1', coverUrl: '/api/public/assets/product-cover/volume-1.png' };
+  link = { ...link, ...presentation, revision: 2, heading: 'Updated bundle' };
   const changed = await requestPublicOffer(h.app, { ...headers, 'if-none-match': etag });
   expect(changed.status).toBe(200);
-  expect((await changed.json()).data.salesLinks[0].heading).toBe('Updated bundle');
+  expect((await changed.json()).data.salesLinks).toMatchObject([{ slug: link.slug, heading: 'Updated bundle', ...presentation }]);
+  const offer = await h.app.request(`/api/public/sales-links/${link.slug}`, { headers });
+  expect(offer.status).toBe(200);
+  expect(await offer.json()).toMatchObject({ data: { salesLink: presentation } });
   now = link.validTo;
   const expired = await requestPublicOffer(h.app, { ...headers, 'if-none-match': changed.headers.get('etag') ?? '' });
   expect(expired.status).toBe(200);
   expect((await expired.json()).data.salesLinks).toEqual([]);
+});
+
+it('changes the offer ETag when stock of a listed link product sold only through links changes', async () => {
+  const h = simulatedBundleApp();
+  const print = h.products.find((item) => item.id === 'print');
+  if (print === undefined) throw new Error('Missing bundle product');
+  print.salesChannel = 'sales_links_only';
+  const stock = createStockRepositoryFake();
+  stock.track(acme.id, 'print', 2);
+  h.base.stock = stock.repository;
+  const link = { ...h.link, listed: true };
+  h.base.salesLinkManagement = { salesLinks: { ...h.salesLinks, list: async () => [link] }, products: h.base.products, prices: h.base.prices, tenants: h.base.tenants, clock: h.base.clock, ids: h.base.ids, stock: stock.repository };
+  const headers = { host: 'acme.localhost' };
+  const first = await requestPublicOffer(h.app, headers);
+  expect(first.status).toBe(200);
+  expect((await first.json()).data.salesLinks).toMatchObject([{ slug: link.slug, soldOut: false, available: 2 }]);
+  const now = h.base.clock.nowIso();
+  await stock.repository.reserve(acme.id, { checkoutSnapshotId: 'snapshot-1', items: [{ productId: 'print', quantity: 2 }], expiresAt: new Date(Date.parse(now) + 35 * 60_000).toISOString(), now });
+  const changed = await requestPublicOffer(h.app, { ...headers, 'if-none-match': first.headers.get('etag') ?? '' });
+  expect(changed.status).toBe(200);
+  expect(changed.headers.get('etag')).not.toBe(first.headers.get('etag'));
+  expect((await changed.json()).data.salesLinks).toMatchObject([{ slug: link.slug, soldOut: true, available: 0 }]);
 });
 
 it('uses current bundle price amounts, currencies and identifiers for coupon previews and simulated orders', async () => {
@@ -11686,7 +12294,7 @@ describe('cart checkout over the public checkout routes', () => {
   const foreignLamp = '00000000-0000-4000-8000-0000000000b1';
   const unknownProduct = '00000000-0000-4000-8000-0000000000c1';
   const headers = { host: 'acme.localhost:48730', 'content-type': 'application/json' };
-  const cartApp = (options: { couponPercent?: number; deliveryCents?: number; returnOrigins?: string[]; linkOnlyProductId?: string; missingProductId?: string; legalUrls?: boolean } = {}) => {
+  const cartApp = (options: { couponPercent?: number; deliveryCents?: number; freeFromCents?: number; returnOrigins?: string[]; linkOnlyProductId?: string; missingProductId?: string; legalUrls?: boolean } = {}) => {
     const catalogue: Product[] = [
       { ...product({ id: poster, tenantId: acme.id, title: 'Poster', published: true }), type: 'physical', vatRate: 8 },
       { ...product({ id: mug, tenantId: acme.id, title: 'Mug', published: true }), type: 'physical', vatRate: 23 },
@@ -11708,7 +12316,7 @@ describe('cart checkout over the public checkout routes', () => {
       const stored = found === null || options.legalUrls !== true ? found : { ...found, termsUrl: 'https://acme.example/terms', privacyUrl: 'https://acme.example/privacy' };
       const withOrigins = stored === null || options.returnOrigins === undefined ? stored : { ...stored, checkoutReturnOrigins: options.returnOrigins };
       return withOrigins === null || options.deliveryCents === undefined ? withOrigins : { ...withOrigins, shippingRates: [
-        { id: 'courier', label: 'Courier', amountCents: options.deliveryCents, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true },
+        { id: 'courier', label: 'Courier', amountCents: options.deliveryCents, freeFromCents: options.freeFromCents, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true },
       ] };
     };
     const snapshots = new Map<string, CheckoutSnapshot>();
@@ -11723,8 +12331,7 @@ describe('cart checkout over the public checkout routes', () => {
     stock.track(acme.id, frame, 3);
     stock.track(globex.id, foreignLamp, 4321);
     base.stock = stock.repository;
-    const orders: Order[] = [];
-    base.orders.create = async (_, order) => { orders.push(order); };
+    const orders = installCheckoutOrderStore(base);
     const coupon = couponSchema.parse({ id: 'coupon', tenantId: acme.id, code: 'CART', kind: 'percent', value: options.couponPercent ?? 10, scope: { kind: 'all' }, appliesTo: 'one_time', recurringDuration: 'first_invoice', startsAt: null, endsAt: null, maxRedemptions: null, maxRedemptionsPerMember: null, status: 'active', partnerLabel: null, stripeCouponId: null, stripePromotionCodeId: null, createdAt: now });
     base.coupons = { findByCode: async () => coupon, findById: async () => coupon, cacheStripeIds: async () => coupon, create: async () => coupon, archive: async () => coupon };
     base.couponRedemptions = { counts: async () => ({ total: 0, member: 0 }), createOrderAndClaim: async (_, input) => { orders.push(input.order); return true; } };
@@ -11898,6 +12505,22 @@ describe('cart checkout over the public checkout routes', () => {
     expect(h.createCheckoutSession).not.toHaveBeenCalled();
   });
 
+  it('sends free cart delivery to the payment adapter even when the coupon drops the total below the threshold', async () => {
+    const h = cartApp({ deliveryCents: 1500, freeFromCents: 9500 });
+    const response = await h.post(API_PATHS.checkoutSession, {
+      ...sessionBody, lines: [{ productId: frame, quantity: 2 }, { productId: ebook, quantity: 1 }], shipping: { rateId: 'courier' },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ ok: true, data: { coupon: { originalCents: 9500, finalCents: 8550 } } });
+    expect(h.createCheckoutSession).toHaveBeenCalledOnce();
+    expect(h.createCheckoutSession.mock.calls[0]?.[0]).toMatchObject({
+      priceCents: 9500, promotionCodeId: 'promo-cart', shipping: { option: { amountCents: 0, currency: 'PLN' } },
+    });
+    const [snapshot] = h.snapshots.values();
+    expect(snapshot?.shipping?.amountCents).toBe(0);
+    expect(snapshot?.lines.at(-1)).toMatchObject({ productType: 'shipping', grossCents: 0, netCents: 0, vatCents: 0 });
+  });
+
   describe('a cart that a full coupon makes free', () => {
     const freeBody = { email: 'buyer@example.test', termsAccepted: true, couponCode: 'CART' };
 
@@ -11925,8 +12548,8 @@ describe('cart checkout over the public checkout routes', () => {
       expect(h.stock.levels.get(acme.id, poster)).toMatchObject({ onHand: 3, reserved: 0 });
     });
 
-    it('still charges a paid delivery rate through Stripe for a shipped cart', async () => {
-      const h = cartApp({ couponPercent: 100, deliveryCents: 1500 });
+    it.each([undefined, 9500])('charges the base delivery fee through Stripe for a fully discounted cart (threshold %s)', async (freeFromCents) => {
+      const h = cartApp({ couponPercent: 100, deliveryCents: 1500, ...(freeFromCents === undefined ? {} : { freeFromCents }) });
       const response = await h.post(API_PATHS.checkoutSession, { ...freeBody, lines: [{ productId: frame, quantity: 2 }, { productId: ebook, quantity: 1 }], shipping: { rateId: 'courier' } });
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ ok: true, data: {
@@ -11936,16 +12559,19 @@ describe('cart checkout over the public checkout routes', () => {
       expect(h.createCheckoutSession.mock.calls[0]?.[0]).toMatchObject({
         priceCents: 9500, promotionCodeId: 'promo-cart',
         lines: [{ productId: frame, quantity: 2, grossCents: 8000 }, { productId: ebook, quantity: 1, grossCents: 1500 }],
-        shipping: { option: { label: 'Courier', amountCents: 1500, currency: 'PLN' } },
+        shipping: { allowedCountries: ['PL'], option: { label: 'Courier', amountCents: 1500, currency: 'PLN' } },
       });
-      expect([...h.snapshots.values()].map((snapshot) => snapshot.lines.map((line) => [line.productId, line.quantity, line.grossCents]))).toEqual([
-        [[frame, 2, 8000], [ebook, 1, 1500], ['shipping:courier', undefined, 1500]],
+      const [snapshot] = h.snapshots.values();
+      expect(snapshot?.shipping).toMatchObject({ rateId: 'courier', amountCents: 1500 });
+      expect(snapshot?.shipping).not.toHaveProperty('baseAmountCents');
+      expect(snapshot?.lines.map((line) => [line.productId, line.quantity, line.grossCents])).toEqual([
+        [frame, 2, 8000], [ebook, 1, 1500], ['shipping:courier', undefined, 1500],
       ]);
       expect(h.orders).toHaveLength(0);
       expect(h.stock.levels.get(acme.id, frame)).toMatchObject({ onHand: 3, reserved: 2 });
     });
 
-    it('refuses a shipped cart with a free delivery rate before any snapshot, hold or order', async () => {
+    it('refuses a shipped cart with a zero base delivery fee before any snapshot, hold or order', async () => {
       const h = cartApp({ couponPercent: 100, deliveryCents: 0 });
       const response = await h.post(API_PATHS.checkoutSession, { ...freeBody, lines: [{ productId: frame, quantity: 2 }, { productId: ebook, quantity: 1 }], shipping: { rateId: 'courier' } });
       expect(response.status).toBe(400);
@@ -12056,8 +12682,10 @@ describe('catalog cleanup authorization', () => {
   it.each(['archive', 'restore'] as const)('allows staff and refuses members for course %s', async (action) => {
     const base = deps();
     const setArchived = vi.fn<AppDeps['courses']['setArchived']>(async (_tenantId, _id, archivedAt) => ({ kind: 'saved', course: { ...course, archivedAt } }));
+    const courses: AppDeps['courses'] = { ...base.courses, findById: async () => action === 'archive' ? course : { ...course, archivedAt: '2026-10-02T00:00:00.000Z' }, setArchived };
     const overrides: Partial<AppDeps> = {
-      courses: { ...base.courses, findById: async () => action === 'archive' ? course : { ...course, archivedAt: '2026-10-02T00:00:00.000Z' }, setArchived },
+      courses,
+      courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses, modules: base.modules, lessons: base.lessons }),
       products: { ...base.products, listByTenant: async () => [] },
     };
     const path = action === 'archive' ? API_PATHS.coursesArchive : API_PATHS.coursesRestore;
@@ -12791,8 +13419,28 @@ describe('workspace checkout terms collected by Stripe', () => {
     expect(h.create.mock.calls[0]?.[0]).not.toHaveProperty('customerEmail');
     expect(capture).toHaveBeenCalledExactlyOnceWith(acme.id, expect.objectContaining({
       id: h.create.mock.calls[0]?.[0].checkoutConsentCaptureId,
-      capture: expect.objectContaining({ termsAccepted: false, selectedDefinitionIds: ['marketing'], billing }),
+      capture: expect.objectContaining({ termsAccepted: false, selectedDefinitionIds: ['marketing'], billing, invoiceRequested: true }),
     }));
+  });
+
+  const cartProductId = '00000000-0000-4000-8000-000000000001';
+  it.each([
+    { selection: { productId: 'digital' }, invoiceRequested: false },
+    { selection: { lines: [{ productId: cartProductId, quantity: 1 }] }, invoiceRequested: true },
+  ])('captures the explicit invoice choice on product and cart checkouts ($invoiceRequested)', async ({ selection, invoiceRequested }) => {
+    const h = await directSalesLinkApp();
+    h.products.push({ ...product({ id: cartProductId, tenantId: acme.id, title: 'Cart download', published: true }), type: 'digital_download', priceCents: 1080, vatRate: 8 });
+    const capture = vi.spyOn(h.base.checkoutConsentCaptures, 'create');
+    const response = await start(h, { ...selection, email: 'buyer@example.test', termsAccepted: true, invoiceRequested });
+    expect(response.status).toBe(200);
+    expect(capture).toHaveBeenCalledExactlyOnceWith(acme.id, expect.objectContaining({ capture: expect.objectContaining({ invoiceRequested }) }));
+  });
+
+  it.each([{ productId: 'digital' }, { lines: [{ productId: cartProductId, quantity: 1 }] }])('rejects conflicting billing and invoice choice on %o', async (selection) => {
+    const h = await directSalesLinkApp();
+    const response = await start(h, { ...selection, invoiceRequested: false, billing });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'validation', message: 'billing requires invoiceRequested to be true or omitted' } });
   });
 
   it('passes Stripe terms and captures legal URLs for a staff test-mode sales-link checkout', async () => {
@@ -13375,4 +14023,196 @@ describe('checkout personalisation through the public routes', () => {
     expect(h.orders[0]?.lines?.[0]).toMatchObject({ productId: 'print', personalization: { ...setting, text: 'For Alex', requestedAt: h.base.clock.nowIso(), conditionAcceptedAt: h.base.clock.nowIso() } });
     expect(h.orders[0]?.lines?.[1]).not.toHaveProperty('personalization');
   });
+});
+
+describe('saved list layout routes', () => {
+  const headers = { host: 'acme.localhost:48730', origin: 'http://acme.localhost:48730', 'content-type': 'application/json', [LIST_LAYOUT_EXPECTED_USER_HEADER]: 'user-1' };
+  const path = API_PATHS.getListLayout.replace(':listId', 'orders');
+  const layout = { version: 1, columns: [{ field: 'createdAt', visible: true, width: 180 }], sort: null, filters: { billing: 'requested' } };
+  const storeApp = (scope: 'member' | 'staff') => {
+    const rows = new Map<string, unknown>();
+    const listLayouts: AppDeps['listLayouts'] = {
+      get: async (tenantId, userId, listId) => {
+        const stored = rows.get(`${tenantId}|${userId}|${listId}`);
+        return stored === undefined ? null : listLayoutSchema.parse(stored);
+      },
+      put: async (tenantId, userId, listId, value) => { rows.set(`${tenantId}|${userId}|${listId}`, value); },
+      delete: async (tenantId, userId, listId) => { rows.delete(`${tenantId}|${userId}|${listId}`); },
+    };
+    return { app: scopedApp(scope, { overrides: { listLayouts } }), rows };
+  };
+
+  it('saves, reads and resets the signed-in staff user\'s layout in this workspace', async () => {
+    const { app, rows } = storeApp('staff');
+    expect(await (await app.request(path, { headers })).json()).toEqual({ ok: true, data: { layout: null } });
+    const saved = await app.request(path, { method: 'PUT', headers, body: JSON.stringify({ layout }) });
+    expect(saved.status).toBe(200);
+    expect([...rows.keys()]).toHaveLength(1);
+    expect([...rows.keys()]).toEqual([`${acme.id}|user-1|orders`]);
+    expect(await (await app.request(path, { headers })).json()).toEqual({ ok: true, data: { layout } });
+    expect((await app.request(path, { method: 'DELETE', headers })).status).toBe(200);
+    expect(rows.size).toBe(0);
+  });
+
+  it('rejects every operation when the expected account does not match the signed-in user', async () => {
+    const { app, rows } = storeApp('staff');
+    const body = JSON.stringify({ layout });
+    expect((await app.request(path, { method: 'PUT', headers, body })).status).toBe(200);
+    const attemptedHeaders = { ...headers, [LIST_LAYOUT_EXPECTED_USER_HEADER]: 'user-2' };
+    const requests = [
+      { method: 'GET', headers: attemptedHeaders },
+      { method: 'PUT', headers: attemptedHeaders, body: JSON.stringify({ layout: { ...layout, filters: {} } }) },
+      { method: 'DELETE', headers: attemptedHeaders },
+    ];
+    for (const request of requests) {
+      const response = await app.request(path, request);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    }
+    expect([...rows.entries()]).toEqual([[`${acme.id}|user-1|orders`, layout]]);
+  });
+
+  it('refuses a member, an unknown list and a malformed layout', async () => {
+    const member = storeApp('member');
+    expect((await member.app.request(path, { headers })).status).toBe(403);
+    expect((await member.app.request(path, { method: 'PUT', headers, body: JSON.stringify({ layout }) })).status).toBe(403);
+    const staff = storeApp('staff');
+    expect((await staff.app.request(API_PATHS.getListLayout.replace(':listId', 'members'), { headers })).status).toBe(400);
+    expect((await staff.app.request(path, { method: 'PUT', headers, body: JSON.stringify({ layout: { ...layout, version: 2 } }) })).status).toBe(400);
+    expect((await staff.app.request(path, { method: 'PUT', headers: { ...headers, 'content-type': 'text/plain' }, body: JSON.stringify({ layout }) })).status).toBe(400);
+    expect(member.rows.size + staff.rows.size).toBe(0);
+  });
+});
+
+
+it('redacts exceptions from Studio and machine Furgonetka order routes in exported spans', async () => {
+  const exporter = new InMemorySpanExporter();
+  const provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+  const marker = 'fixture-sender-phone';
+  const fail = async () => { throw new Error(`Failed query params: ${marker}`); };
+  const base = deps({ getAuthenticatedUser: fail });
+  const app = buildApp({ ...base, shopManagementKeys: { ...base.shopManagementKeys, findByHash: fail } });
+  provider.register();
+  try {
+    const cases = [
+      { route: API_ROUTES.furgonetkaQuote, headers: { cookie: 'session=fixture', origin: 'http://acme.localhost:48730' } },
+      { route: SHOP_ORDER_ROUTES.furgonetkaQuote, headers: { 'x-api-key': 'fixture-shop-api-key' } },
+    ];
+    for (const { route, headers } of cases) {
+      exporter.reset();
+      const requestHeaders = new Headers({ host: 'acme.localhost:48730', 'content-type': 'application/json' });
+      for (const [key, value] of Object.entries(headers)) if (value !== undefined) requestHeaders.set(key, value);
+      const response = await app.request(route.path.replace(':orderId', 'test-order'), { method: 'POST', headers: requestHeaders, body: '{}' });
+      expect(response.status).toBe(500);
+      await provider.forceFlush();
+      const errors = exporter.getFinishedSpans().flatMap((span) => span.events).filter((event) => event.name === 'exception');
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.attributes).toMatchObject({ 'exception.message': 'Furgonetka request failed' });
+      expect(JSON.stringify(errors)).not.toContain(marker);
+    }
+  } finally {
+    await provider.shutdown();
+    context.disable();
+    trace.disable();
+  }
+});
+
+describe('buyer-facing payment provider failures', () => {
+  const providerReason = 'Stripe rejected the checkout request: provider-detail-7f3a';
+  const buyerError = {
+    code: 'integration_unavailable',
+    message: 'The payment could not be started; try again later',
+    details: { paymentRefusal: 'checkout_payment_unavailable' },
+  };
+  const cartProductId = '00000000-0000-4000-8000-000000000001';
+  const startCheckout = (h: Awaited<ReturnType<typeof directSalesLinkApp>>, body: Record<string, unknown>) =>
+    h.app.request(API_PATHS.checkoutSession, {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', origin: 'http://acme.localhost:48730', 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'buyer@example.test', termsAccepted: true, ...body }),
+    });
+  const expectBuyerAnswer = async (response: Response) => {
+    expect(response.status).toBe(503);
+    const text = await response.text();
+    expect(text).not.toContain('provider-detail-7f3a');
+    expect(JSON.parse(text)).toMatchObject({ ok: false, error: buyerError });
+  };
+
+  it.each([
+    ['single product', { productId: 'digital' }],
+    ['sales link', { productId: 'print', salesLinkSlug: 'bundle' }],
+    ['cart', { lines: [{ productId: cartProductId, quantity: 1 }] }],
+  ])('answers a failed %s checkout with the fixed buyer message and logs the provider reason', async (_case, selection) => {
+    const h = await directSalesLinkApp();
+    h.products.push({ ...product({ id: cartProductId, tenantId: acme.id, title: 'Cart download', published: true }), type: 'digital_download', priceCents: 1080, vatRate: 8 });
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.create.mockResolvedValueOnce(err(validation(providerReason)));
+    await expectBuyerAnswer(await startCheckout(h, selection));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`[checkout] Payment provider failed the checkout session tenant=${acme.id} code=validation: ${providerReason}`));
+  });
+
+  it('answers a failed coupon promotion on checkout with the fixed buyer message and logs the provider reason', async () => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.base.payment.ensureCouponPromotion = async () => err(validation('Stripe rejected the coupon request: provider-detail-7f3a'));
+    await expectBuyerAnswer(await startCheckout(h, { productId: 'print', salesLinkSlug: 'bundle', couponCode: 'BUNDLE' }));
+    expect(h.create).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`[checkout] Payment provider failed the coupon promotion tenant=${acme.id} code=validation: Stripe rejected the coupon request: provider-detail-7f3a`));
+  });
+
+  it.each([
+    ['script', 'application/json', JSON.stringify({})],
+    ['form', 'application/x-www-form-urlencoded', ''],
+  ])('answers a failed %s direct checkout with the fixed buyer message and logs the provider reason', async (_case, contentType, body) => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.create.mockResolvedValueOnce(err(validation(providerReason)));
+    await expectBuyerAnswer(await h.app.request('/api/public/sales-links/bundle/checkout', {
+      method: 'POST', headers: { host: 'acme.localhost', 'content-type': contentType }, body,
+    }));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`[checkout] Payment provider failed the checkout session tenant=${acme.id} code=validation: ${providerReason}`));
+  });
+
+  it('answers a failed coupon promotion on a direct checkout with the fixed buyer message and logs the provider reason', async () => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.base.payment.ensureCouponPromotion = async () => err(validation('Stripe rejected the coupon request: provider-detail-7f3a'));
+    await expectBuyerAnswer(await h.app.request('/api/public/sales-links/bundle/checkout', {
+      method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' }, body: JSON.stringify({ couponCode: 'BUNDLE' }),
+    }));
+    expect(h.create).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`[checkout] Payment provider failed the coupon promotion tenant=${acme.id} code=validation: Stripe rejected the coupon request: provider-detail-7f3a`));
+  });
+
+  it('keeps the credentials out of the logged provider reason', async () => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.create.mockResolvedValueOnce(err(validation('Stripe rejected the checkout request: rk_live_abcdefghijklmnop')));
+    await expectBuyerAnswer(await startCheckout(h, { productId: 'digital' }));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Stripe rejected the checkout request: [credential]'));
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('rk_live_abcdefghijklmnop'));
+  });
+
+  it('keeps the logged provider reason on one line', async () => {
+    const h = await directSalesLinkApp();
+    const warn = vi.spyOn(h.base.logger, 'warn');
+    h.create.mockResolvedValueOnce(err(validation('Stripe rejected the checkout request:\r\ncode=forged\u2028tenant=forged')));
+    await expectBuyerAnswer(await startCheckout(h, { productId: 'digital' }));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Stripe rejected the checkout request: code=forged tenant=forged'));
+    expect(warn.mock.calls.map(([line]) => line).join('|')).not.toMatch(/[\r\n\u2028]/u);
+  });
+});
+
+it.each([API_PATHS.orderNoteAdd.replace(':orderId', 'order-1'), API_PATHS.contactNoteAdd.replace(':contactId', 'contact-1')])('requires same-origin for browser note writes at %s', async (path) => {
+  const addNote = vi.fn(async () => err(notFound()));
+  const app = scopedApp('owner', { overrides: { buyerConversations: { addNote } } });
+  const origin = 'http://acme.localhost:48730';
+  const post = (requestOrigin: string) => app.request(origin + path, {
+    method: 'POST', headers: { host: 'acme.localhost:48730', origin: requestOrigin, cookie: 'session=staff', 'content-type': 'application/json' },
+    body: JSON.stringify({ ownerRevision: 'a'.repeat(64), body: 'Note' }),
+  });
+  expect((await post('https://other.example.test')).status).toBe(403);
+  expect(addNote).not.toHaveBeenCalled();
+  expect((await post(origin)).status).toBe(404);
+  expect(addNote).toHaveBeenCalledTimes(1);
 });

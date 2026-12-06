@@ -24,6 +24,10 @@ import {
   createChangeProposalTargetLocks,
 } from './change-proposals.js';
 import type { Db } from './client.js';
+import { createCouponProposalRepository } from './coupon-proposals.js';
+import { createCourseReachRepository } from './course-reach.js';
+import { createCourseStructureRepository } from './course-structure.js';
+import { updateCourseFields } from './course-writes.js';
 import { createChangeProposalProductFiles, createKeyDownloadAttachRepository } from './key-download-files.js';
 import { createProductDraftRepository } from './product-drafts.js';
 import {
@@ -37,6 +41,7 @@ import {
   createTenantRepository,
 } from './repositories.js';
 import { createSalesLinkRepository } from './sales-links.js';
+import { createShipxSenderStore } from './shipx-sender.js';
 import { createStockRepository } from './stock.js';
 
 type PostCommitEffect = () => Promise<void>;
@@ -48,6 +53,7 @@ const repositoriesOver = (tx: Db, bounds: ChangeProposalBounds): ChangeProposalR
   const downloadAssets = createProductDownloadAssetRepository(tx);
   const spaces = createSpaceRepository(tx);
   const courses = createCourseRepository(tx);
+  const courseReach = createCourseReachRepository(tx);
   const modules = createCourseModuleRepository(tx);
   const lessons = createCourseLessonRepository(tx);
   return {
@@ -65,12 +71,27 @@ const repositoriesOver = (tx: Db, bounds: ChangeProposalBounds): ChangeProposalR
       list: (tenantId, options) => spaces.list(tenantId, options),
       findById: (tenantId, id) => spaces.findById(tenantId, id),
     },
-    courses: { findByIds: (tenantId, ids) => courses.findByIds(tenantId, ids) },
+    courses: {
+      findByIds: (tenantId, ids) => courses.findByIds(tenantId, ids),
+      findById: (tenantId, id) => courses.findById(tenantId, id),
+      create: (tenantId, course) => courses.create(tenantId, course),
+      rename: (tenantId, courseId, name, version) => courses.rename(tenantId, courseId, name, version),
+      findStoredRenameState: (tenantId, courseId) => courses.findStoredRenameState(tenantId, courseId),
+      setDescription: (tenantId, courseId, description, version) => updateCourseFields(tx, tenantId, courseId, { description }, version),
+      findStoredReachState: (tenantId, courseId) => courseReach.findStoredReachState(tenantId, courseId),
+      lockPlacement: (tenantId, courseId, limits) => courseReach.lockPlacement(tenantId, courseId, limits),
+      patchReach: (tenantId, courseId, changes, version) => courseReach.patchReach(tenantId, courseId, changes, version),
+      setArchived: (tenantId, courseId, archivedAt, version) => courses.setArchived(tenantId, courseId, archivedAt, version),
+    },
     modules: {
       findByIds: (tenantId, ids) => modules.findByIds(tenantId, ids),
       list: (tenantId) => modules.list(tenantId),
     },
-    lessons: { existingIds: (tenantId, ids) => lessons.existingIds(tenantId, ids) },
+    lessons: {
+      existingIds: (tenantId, ids) => lessons.existingIds(tenantId, ids),
+      findByIds: (tenantId, ids) => lessons.findByIds(tenantId, ids),
+    },
+    structure: createCourseStructureRepository(tx),
     stock: createStockRepository(tx),
     productDrafts: createProductDraftRepository(tx),
     salesLinks: createSalesLinkRepository(tx),
@@ -81,6 +102,8 @@ const repositoriesOver = (tx: Db, bounds: ChangeProposalBounds): ChangeProposalR
     quarantinedImages: createQuarantinedImageLocks(tx),
     keyDownloadAttach: createKeyDownloadAttachRepository(tx),
     productFiles: createChangeProposalProductFiles(tx),
+    shipxSender: createShipxSenderStore(tx),
+    coupons: createCouponProposalRepository(tx),
   };
 };
 

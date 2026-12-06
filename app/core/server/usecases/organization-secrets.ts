@@ -110,6 +110,8 @@ export const deleteOrganizationSecret = async (
     case 'deleted': return ok({ key });
     case 'organization_suspended': return err(organizationSuspendedError());
     case 'not_found': return err(notFound(`No secret "${key}" in this organization`));
+    case 'stripe_endpoint_configured':
+      return err(appError('conflict', 'Use the dedicated organization Stripe mode removal before deleting this key'));
     case 'config_inherited':
       return err(appError('conflict', `A workspace takes ${ORGANIZATION_SECRET_GROUP[key]} from the organization; switch it back to its own values first`));
   }

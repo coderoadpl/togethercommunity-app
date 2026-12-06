@@ -22,6 +22,8 @@ import {
   type OrderShipping,
   type ParcelTemplate,
   type ShipxEnvironment,
+  type ShipxCourierSendingMethod,
+  type ShipxLockerSendingMethod,
   type ShipxSender,
   type TenantSecret,
   type TenantSecretKey,
@@ -85,6 +87,7 @@ const baseOrder = orderListItemSchema.parse({
   shipping: lockerShipping, fulfilmentStatus: 'to_pack',
 });
 
+const courierOrder: OrderListItem = { ...baseOrder, shipping: { ...lockerShipping, rateId: 'courier', pickupPoint: null } };
 const testOrder: OrderListItem = { ...baseOrder, mode: 'test' };
 
 const product = (id: string, parcelTemplate: ParcelTemplate) => productSchema.parse({
@@ -115,6 +118,8 @@ const harness = (options: {
   realAvailable?: boolean;
   secrets?: Partial<Record<TenantSecretKey, string>>;
   sender?: ShipxSender | null;
+  lockerSendingMethod?: ShipxLockerSendingMethod;
+  courierSendingMethod?: ShipxCourierSendingMethod;
   legacyEnvironment?: ShipxEnvironment;
   ship?: OrderFulfilmentRepository['ship'];
 } = {}) => {
@@ -125,6 +130,8 @@ const harness = (options: {
   const settings = createShipxSettingsRepositoryFake({
     workspace: {
       sender: options.sender === undefined ? sender : options.sender,
+      ...(options.lockerSendingMethod === undefined ? {} : { lockerSendingMethod: options.lockerSendingMethod }),
+      ...(options.courierSendingMethod === undefined ? {} : { courierSendingMethod: options.courierSendingMethod }),
       ...(options.legacyEnvironment === undefined ? {} : { legacyEnvironment: options.legacyEnvironment }),
     },
   });
@@ -180,6 +187,9 @@ const harness = (options: {
   return { deps, real, fake, shipments, settings, ship, wait, resolve, findByKey, row, eventTypes, seed, advance };
 };
 
+const sendingMethodConflict = appError('conflict', 'The InPost shipment already exists; its sending method cannot be changed. Retry without sendingMethod to continue it, or change it in Manager Paczek', { state: 'sending_method_locked', attempt: 'shipment' });
+const unconfirmedSendingMethodConflict = appError('conflict', 'The previous InPost attempt is unconfirmed; its sending method cannot be changed. Check the order in Manager Paczek without paying. Retrying without sendingMethod continues the previous attempt and may pay for it with its original sending method. Discard the attempt only after checking in Manager Paczek that InPost has no shipment for this order', { state: 'sending_method_locked', attempt: 'unconfirmed' });
+
 const write = ctx(['order:write', 'order:read']);
 const TRACKING = '520000011395200025754311';
 const noCalls = { create: [], get: [], find: [], buy: [], label: [], credentials: [] };
@@ -202,6 +212,18 @@ describe('an order cancelled out of stock', () => {
 });
 
 describe('create InPost shipment', () => {
+  it('refuses a stored DPD Pickup point before any ShipX or fulfilment call', async () => {
+    const order = orderListItemSchema.parse({ ...baseOrder, shipping: {
+      ...baseOrder.shipping, carrier: 'dpd', pickupPoint: { provider: 'dpd', code: 'PL00123', name: null, address: null },
+    } });
+    const h = harness({ order });
+    expect(await createInpostShipment(write, { orderId: order.id, markShipped: true }, h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(h.real.calls).toEqual(noCalls);
+    expect(h.fake.calls).toEqual(noCalls);
+    expect(h.ship).not.toHaveBeenCalled();
+    expect(h.row()).toBeUndefined();
+  });
+
   it('creates, polls until paid and explicitly ships through the fulfilment use-case', async () => {
     const h = harness({
       real: createScriptedShipxClient({
@@ -224,6 +246,7 @@ describe('create InPost shipment', () => {
     expect(h.real.calls.create[0]).toMatchObject({
       reference: 'order-1',
       service: 'inpost_locker_standard',
+      sendingMethod: 'parcel_locker',
       parcelTemplate: 'large',
       targetPoint: 'WAW01M',
       receiver: { firstName: 'Jane', lastName: 'Buyer', email: 'buyer@example.org', phone: '500000000', address: null },
@@ -570,11 +593,15 @@ describe('create InPost shipment', () => {
     expect((await h.shipments.repository.listEvents('workspace', 'order-1')).at(-1)).toMatchObject({ type: 'operation_finished', details: { outcome: 'unconfirmed' } });
 
     h.advance(60_000);
+    const acquire = vi.spyOn(h.shipments.repository, 'acquire');
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'dispatch_order' }, h.deps)).toEqual(err(unconfirmedSendingMethodConflict));
+    expect(acquire).not.toHaveBeenCalled();
+    expect(real.calls.find).toEqual([]);
     expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({
       ok: false,
       error: { code: 'conflict', message: 'ShipX did not confirm the previous attempt; check Manager Paczek', details: { state: 'unconfirmed', attemptedAt: NOW } },
     });
-    expect(real.calls.create).toHaveLength(1);
+    expect(real.calls.create.map((request) => request.sendingMethod)).toEqual(['parcel_locker']);
     expect(real.calls.find).toEqual(['order-1']);
     expect(h.row()).toMatchObject({ status: 'unknown', createAttemptedAt: NOW });
     expect(h.ship).not.toHaveBeenCalled();
@@ -673,14 +700,101 @@ describe('create InPost shipment', () => {
     });
   });
 
-  it('builds a courier shipment with the address for address deliveries', async () => {
-    const h = harness({ order: { ...baseOrder, shipping: { ...lockerShipping, rateId: 'courier', pickupPoint: null } } });
+  it.each([{}, { courierSendingMethod: 'dispatch_order' }, { courierSendingMethod: 'pop' }] as const)('builds a courier shipment with the address and settings %o', async (settings) => {
+    const h = harness({ order: courierOrder, lockerSendingMethod: 'pop', ...settings });
+    const sendingMethod = 'courierSendingMethod' in settings ? settings.courierSendingMethod : 'pop';
+    expect(await getInpostShipment(ctx(['order:read']), { orderId: 'order-1' }, h.deps)).toMatchObject({
+      ok: true, value: { available: true, sendingMethod },
+    });
     expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({ ok: true });
     expect(h.real.calls.create[0]).toMatchObject({
       service: 'inpost_courier_standard',
+      sendingMethod,
       targetPoint: null,
       receiver: { address: { street: 'Garden Street', buildingNumber: '5', city: 'Warsaw', postCode: '00-950', countryCode: 'PL' } },
     });
+  });
+
+  it('uses the locker setting independently of the courier setting', async () => {
+    const h = harness({ lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order' });
+    expect(await getInpostShipment(ctx(['order:read']), { orderId: 'order-1' }, h.deps)).toMatchObject({
+      ok: true, value: { available: true, sendingMethod: 'pop' },
+    });
+    expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({ ok: true });
+    expect(h.real.calls.create[0]).toMatchObject({ service: 'inpost_locker_standard', sendingMethod: 'pop', targetPoint: 'WAW01M' });
+  });
+
+  it('finishes a previously created courier shipment without exposing the current sending method', async () => {
+    const h = harness({ order: courierOrder, courierSendingMethod: 'pop' });
+    h.seed({ shipxShipmentId: '1001', status: 'offer_selected' });
+    expect(await getInpostShipment(ctx(['order:read']), { orderId: 'order-1' }, h.deps)).toMatchObject({
+      ok: true, value: { available: true, sendingMethod: null },
+    });
+    const acquire = vi.spyOn(h.shipments.repository, 'acquire');
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'parcel_locker' }, h.deps)).toEqual(err(sendingMethodConflict));
+    expect(acquire).not.toHaveBeenCalled();
+    expect(h.real.calls).toEqual(noCalls);
+    expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({ ok: true });
+    expect(h.real.calls.create).toEqual([]);
+    expect(h.real.calls.get).toEqual(['1001']);
+  });
+
+  it('validates an incompatible courier override for a new shipment before claiming', async () => {
+    const h = harness({ order: courierOrder });
+    const acquire = vi.spyOn(h.shipments.repository, 'acquire');
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'parcel_locker' }, h.deps)).toMatchObject({
+      ok: false, error: { code: 'validation' },
+    });
+    expect(acquire).not.toHaveBeenCalled();
+    expect(h.real.calls).toEqual(noCalls);
+  });
+
+  it('rejects an incompatible courier override for an unconfirmed attempt before claiming', async () => {
+    const h = harness({ order: courierOrder });
+    h.seed({ status: 'unknown', createAttemptedAt: NOW });
+    const acquire = vi.spyOn(h.shipments.repository, 'acquire');
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'parcel_locker' }, h.deps)).toEqual(err(unconfirmedSendingMethodConflict));
+    expect(acquire).not.toHaveBeenCalled();
+    expect(await h.eventTypes()).toEqual([]);
+    expect(h.real.calls).toEqual(noCalls);
+  });
+
+  it('acquires a free claim row with no ShipX attempt and sends the override', async () => {
+    const h = harness({ order: courierOrder });
+    h.seed({});
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'dispatch_order' }, h.deps)).toMatchObject({ ok: true });
+    expect(h.real.calls.create.map((request) => request.sendingMethod)).toEqual(['dispatch_order']);
+    expect((await h.shipments.repository.listEvents('workspace', 'order-1')).at(-1)).toMatchObject({ type: 'operation_finished', details: { outcome: 'bought' } });
+  });
+
+  it('refuses an override while another request holds the claim before any ShipX attempt', async () => {
+    const h = harness({ order: courierOrder });
+    h.seed({ operationToken: 'other', operationStartedAt: NOW });
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'dispatch_order' }, h.deps)).toMatchObject({
+      ok: false, error: { code: 'fulfilment_conflict', details: { state: 'lease_held' } },
+    });
+    expect(h.row()).toMatchObject({ shipxShipmentId: null, createAttemptedAt: null, operationToken: 'other' });
+    expect(await h.eventTypes()).toEqual([]);
+    expect(h.real.calls).toEqual(noCalls);
+  });
+
+  it.each([
+    { patch: { shipxShipmentId: '1001', status: 'offer_selected' }, conflict: sendingMethodConflict },
+    { patch: { createAttemptedAt: NOW, status: 'unknown' }, conflict: unconfirmedSendingMethodConflict },
+  ])('refuses an override without taking a claim if $patch.status appears during acquisition', async ({ patch, conflict }) => {
+    const h = harness({ order: courierOrder });
+    const repository = h.shipments.repository;
+    h.deps.shipxShipments = {
+      ...repository,
+      acquire: (tenantId, input) => {
+        h.seed(patch);
+        return repository.acquire(tenantId, input);
+      },
+    };
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'dispatch_order' }, h.deps)).toEqual(err(conflict));
+    expect(await h.eventTypes()).toEqual([]);
+    expect(h.row()).toMatchObject({ ...patch, operationToken: null });
+    expect(h.real.calls).toEqual(noCalls);
   });
 
   it('requires the credentials of the order slot before calling ShipX and creates without a sender when none is saved', async () => {
@@ -967,17 +1081,28 @@ describe('stored single ShipX connection', () => {
 });
 
 describe('discard an unconfirmed InPost attempt', () => {
+  it('returns the courier default for a new shipment after discard', async () => {
+    const h = harness({ order: courierOrder });
+    h.seed({ status: 'unknown', createAttemptedAt: NOW });
+    expect(await getInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({
+      ok: true, value: { service: 'inpost_courier_standard', sendingMethod: null, sendingMethodAfterDiscard: 'pop' },
+    });
+  });
+
   it('removes the unconfirmed attempt so the next click creates the shipment', async () => {
     const h = harness();
     h.seed({ status: 'unknown', createAttemptedAt: '2026-11-08T09:55:00.000Z' });
+    expect(await getInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({
+      ok: true, value: { sendingMethod: null, sendingMethodAfterDiscard: 'parcel_locker' },
+    });
     expect(await discardInpostShipmentAttempt(write, { orderId: 'order-1' }, h.deps)).toEqual({ ok: true, value: { discarded: true } });
     expect(h.row()).toBeUndefined();
     expect(await h.shipments.repository.listEvents('workspace', 'order-1')).toEqual([{
       orderId: 'order-1', shipxShipmentId: null, type: 'attempt_discarded', actorUserId: 'staff', operationToken: null,
       details: { status: 'unknown', createAttemptedAt: '2026-11-08T09:55:00.000Z' }, createdAt: NOW,
     }]);
-    expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({ ok: true });
-    expect(h.real.calls.create).toHaveLength(1);
+    expect(await createInpostShipment(write, { orderId: 'order-1', sendingMethod: 'pop' }, h.deps)).toMatchObject({ ok: true });
+    expect(h.real.calls.create.map((request) => request.sendingMethod)).toEqual(['pop']);
   });
 
   it('resets a claim left before any ShipX call so a changed environment or organization cannot block the order', async () => {
@@ -1017,7 +1142,7 @@ describe('InPost shipment view and label', () => {
     const h = harness();
     expect(await getInpostShipment(ctx(['order:read']), { orderId: 'order-1' }, h.deps)).toEqual({
       ok: true,
-      value: { available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', parcelTemplate: 'large', shipment: null },
+      value: { available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: 'parcel_locker', parcelTemplate: 'large', shipment: null },
     });
     expect(h.resolve).not.toHaveBeenCalled();
     const missing = harness({ secrets: { ...sandboxOnly, 'shipx.production.token': 'only-token' } });
@@ -1030,6 +1155,14 @@ describe('InPost shipment view and label', () => {
 
   const ebook = productSchema.parse({ ...product('ebook', 'small'), type: 'digital_download', deliveryMethod: 'pickup', parcelTemplate: undefined });
   const course = productSchema.parse({ ...product('course', 'large'), type: 'course', deliveryMethod: 'pickup' });
+
+  it('exposes a held creation claim in the refreshed shipment without exposing its token', async () => {
+    const h = harness();
+    h.seed({ shipxShipmentId: null, status: 'creating', createAttemptedAt: null, operationToken: 'held-token' });
+    const result = await refreshInpostShipment(write, { orderId: 'order-1' }, h.deps);
+    expect(result).toMatchObject({ ok: true, value: { shipment: { shipxShipmentId: null, createAttemptedAt: null, operationClaimed: true } } });
+    expect(JSON.stringify(result)).not.toContain('held-token');
+  });
 
   const sizedParcel = async (lines: OrderLine[] | undefined, catalog: ReturnType<typeof product>[]) => {
     const h = harness({ order: orderListItemSchema.parse({ ...baseOrder, lines }) });
@@ -1289,6 +1422,8 @@ describe('ShipX settings', () => {
       ok: true,
       value: {
         sender,
+        lockerSendingMethod: 'parcel_locker',
+        courierSendingMethod: 'pop',
         production: {
           organizationId: { maskedPreview: '••••1234', updatedAt: '2026-11-08T10:00:00.000Z' },
           token: { maskedPreview: '••••9876', updatedAt: '2026-11-08T10:00:00.000Z' },
@@ -1313,6 +1448,23 @@ describe('ShipX settings', () => {
     expect(h.settings.legacyReads).toEqual([]);
   });
 
+  it('changes the courier method without replacing the locker method or other settings', async () => {
+    const h = settingsHarness();
+    const reader = ctx(['tenant:secret:read']);
+    expect(await getShipxSettings(reader, h.deps)).toMatchObject({ ok: true, value: { sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop' } });
+    await configureShipx(owner, { sender, sandbox: { organizationId: '5678', token: 'sandbox-token' } }, h.deps);
+    expect(await configureShipx(owner, { lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order' }, h.deps)).toMatchObject({
+      ok: true, value: { sender, lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order', sandbox: { configured: true } },
+    });
+    expect(await configureShipx(owner, { courierSendingMethod: 'parcel_locker' }, h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(await configureShipx(owner, { courierSendingMethod: null }, h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(await getShipxSettings(reader, h.deps)).toMatchObject({ ok: true, value: { lockerSendingMethod: 'pop', courierSendingMethod: 'dispatch_order' } });
+    expect(await configureShipx(owner, { courierSendingMethod: 'pop' }, h.deps)).toMatchObject({
+      ok: true, value: { sender, lockerSendingMethod: 'pop', courierSendingMethod: 'pop', sandbox: { configured: true } },
+    });
+    expect(await getShipxSettings(reader, h.deps)).toMatchObject({ ok: true, value: { lockerSendingMethod: 'pop', courierSendingMethod: 'pop' } });
+  });
+
   it('counts a slot as configured with its organization id and token, without a sender', async () => {
     const h = settingsHarness();
     expect(await configureShipx(owner, { sandbox: { organizationId: '5678', token: 'sandbox-token' } }, h.deps)).toMatchObject({
@@ -1331,6 +1483,8 @@ describe('ShipX settings', () => {
       ok: true,
       value: {
         sender: null,
+        lockerSendingMethod: 'parcel_locker',
+        courierSendingMethod: 'pop',
         [environment]: {
           organizationId: { maskedPreview: '••••4321', updatedAt: '2026-11-01T00:00:00.000Z' },
           token: { maskedPreview: '••••oken', updatedAt: '2026-11-01T00:00:00.000Z' },
@@ -1351,7 +1505,9 @@ describe('ShipX settings', () => {
       },
     });
     const unnamed = settingsHarness({ secrets: [previewed('shipx.organizationId', '••••4321'), previewed('shipx.token', '••••oken')] });
-    expect(await getShipxSettings(ctx(['tenant:secret:read']), unnamed.deps)).toEqual({ ok: true, value: { sender: null, sandbox: unset, production: unset } });
+    expect(await getShipxSettings(ctx(['tenant:secret:read']), unnamed.deps)).toEqual({
+      ok: true, value: { sender: null, lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'pop', sandbox: unset, production: unset },
+    });
   });
 
   it('changes nothing when encrypting a value fails', async () => {
@@ -1467,10 +1623,19 @@ describe('label creation without dispatch', () => {
     expect(await createInpostShipment(write, { orderId: 'order-1', markShipped }, h.deps)).toMatchObject({
       ok: true, value: { order: { fulfilmentStatus: markShipped ? 'shipped' : 'to_pack' }, shipment: { trackingNumber: TRACKING } },
     });
-    expect(h.deps.orderDetails.findById).toHaveBeenCalledTimes(2);
+    expect(h.deps.orderDetails.findById).toHaveBeenCalledTimes(3);
     expect(h.ship).toHaveBeenCalledTimes(markShipped ? 1 : 0);
     if (markShipped) expect(h.ship.mock.calls[0]?.[1].email?.payload.shipment.trackingNumber).toBe(TRACKING);
     else expect(h.deps.ship.dispatchEmail).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('reports a missing local shipment after label purchase with markShipped %s', async (markShipped) => {
+    const h = harness();
+    const findShipment = vi.spyOn(h.deps.shipxShipments, 'findByOrder').mockResolvedValueOnce(null);
+    expect(await createInpostShipment(write, { orderId: 'order-1', markShipped }, h.deps)).toEqual(err(notFound('The InPost shipment was not found')));
+    expect(findShipment).toHaveBeenCalledExactlyOnceWith('workspace', 'order-1');
+    expect(h.row()).toMatchObject({ status: 'confirmed', trackingNumber: TRACKING, operationToken: null });
+    expect(h.ship).toHaveBeenCalledTimes(markShipped ? 1 : 0);
   });
 
   it.each([false, true])('reuses a bought label with markShipped %s and finishes its claim', async (markShipped) => {
@@ -1611,10 +1776,60 @@ describe.each([false, true])('label purchase races with markShipped %s', (markSh
   });
 });
 
+it('reports an order that disappears after an InPost label is bought without dispatch', async () => {
+  const h = harness();
+  h.deps.shipx.real = createScriptedShipxClient({ polls: [(id) => {
+    vi.mocked(h.deps.orderDetails.findById).mockResolvedValue(null);
+    return ok(remoteShipment(id, { status: 'confirmed', trackingNumber: TRACKING }));
+  }] }).client;
+  expect(await createInpostShipment(write, { orderId: 'order-1', markShipped: false }, h.deps)).toEqual(err(notFound('Order was not found')));
+  expect(h.row()).toMatchObject({ status: 'confirmed', trackingNumber: TRACKING });
+  expect(h.ship).not.toHaveBeenCalled();
+});
+
+it('preserves the dispatch error when the order disappears after an InPost label is bought', async () => {
+  const failure = appError('validation', 'Dispatch failed');
+  const h = harness({ ship: async () => {
+    vi.mocked(h.deps.orderDetails.findById).mockResolvedValue(null);
+    return err(failure);
+  } });
+  expect(await createInpostShipment(write, { orderId: 'order-1', markShipped: true }, h.deps)).toEqual(err(failure));
+  expect(h.ship).toHaveBeenCalledTimes(1);
+  expect(h.deps.ship.dispatchEmail).not.toHaveBeenCalled();
+});
+
 it('preserves a failed dispatch error while the bought label order remains to pack', async () => {
   const failure = appError('validation', 'Dispatch failed', { field: 'trackingNumber' });
   const h = harness({ ship: async () => err(failure) });
   expect(await createInpostShipment(write, { orderId: 'order-1', markShipped: true }, h.deps)).toEqual({ ok: false, error: failure });
   expect(h.deps.ship.dispatchEmail).not.toHaveBeenCalled();
   expect((await h.shipments.repository.listEvents('workspace', 'order-1')).at(-1)).toMatchObject({ type: 'operation_finished', details: { outcome: 'failed' } });
+});
+
+describe('corrected delivery shipment handling', () => {
+  const corrected = (): OrderListItem => ({ ...baseOrder, shipping: { ...lockerShipping, pickupPoint: { provider: 'inpost', code: 'ABC01M', name: null, address: null }, phone: '+48500000000', corrections: [
+    { field: 'phone', from: null, to: '+48500000000', at: NOW, byUserId: 'staff', byEmail: 'staff@example.org' },
+  ] } });
+  it('reloads delivery after acquiring the order lease before making a carrier request', async () => {
+    const h = harness();
+    vi.mocked(h.deps.orderDetails.findById).mockResolvedValueOnce({ ...baseOrder, shipping: { ...lockerShipping, phone: '+44 7700 900000' } }).mockResolvedValue(corrected());
+    expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({ ok: true });
+    expect(h.real.calls.create[0]?.receiver.phone).toBe('500000000');
+  });
+  it('does not call ShipX when delivery details disappear after the lease is taken', async () => {
+    const h = harness();
+    vi.mocked(h.deps.orderDetails.findById).mockResolvedValueOnce(baseOrder).mockResolvedValueOnce({ ...baseOrder, shipping: null });
+    expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toEqual(err(appError('validation', 'Order has no delivery details')));
+    expect(h.real.calls).toEqual(noCalls);
+    expect(h.fake.calls).toEqual(noCalls);
+    expect(h.ship).not.toHaveBeenCalled();
+    expect(h.row()?.operationToken).toBeNull();
+    expect(await h.eventTypes()).toContain('operation_finished');
+  });
+  it('retries a draft created with corrected details even when its local claim is older', async () => {
+    const h = harness({ order: corrected() });
+    h.seed({ shipxShipmentId: 'draft', status: 'created', createAttemptedAt: NOW });
+    expect(await createInpostShipment(write, { orderId: 'order-1' }, h.deps)).toMatchObject({ ok: true });
+    expect(h.real.calls.create).toHaveLength(0);
+  });
 });

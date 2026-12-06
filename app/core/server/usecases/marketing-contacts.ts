@@ -1,4 +1,4 @@
-import { err, ok, notFound, validation, marketingContactListQuerySchema, marketingContactUpsertSchema, marketingContactUpdateSchema, marketingContactPublicSchema, marketingCanonicalJson, type Result, type AppError, type MarketingContactPage, type MarketingContactPublic } from '#core/domain/index.js';
+import { err, ok, notFound, validation, marketingContactListQuerySchema, marketingContactUpsertSchema, marketingContactUpdateSchema, marketingContactPublicSchema, marketingCanonicalJson, type Result, type AppError, type MarketingContactPage, type MarketingContactPublic, type MarketingContactDetail } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
 import { authorizeRequiredTenant } from '../authorize.js';
@@ -18,11 +18,11 @@ export const listMarketingContacts = async (ctx: Ctx, input: unknown, deps: Mark
   if (parsed.data.consentDefinitionId !== undefined && await deps.definitions.findById(tenant.value, parsed.data.consentDefinitionId) === null) return err(notFound('Consent definition was not found'));
   return ok(await deps.contacts.listPage(tenant.value, parsed.data));
 };
-export const getMarketingContact = async (ctx: Ctx, input: { contactId: string }, deps: MarketingContactDeps): Promise<Result<{ contact: MarketingContactPublic; events: Awaited<ReturnType<MarketingContactDeps['directoryEvents']['list']>> }, AppError>> => {
+export const getMarketingContact = async (ctx: Ctx, input: { contactId: string }, deps: MarketingContactDeps): Promise<Result<MarketingContactDetail, AppError>> => {
   const tenant = authorizeRequiredTenant(ctx, 'marketing:contact:read');
   if (!tenant.ok) return tenant;
-  const contact = await deps.contacts.findById(tenant.value, input.contactId);
-  return contact === null ? err(notFound('Contact was not found')) : ok({ contact: marketingContactPublicSchema.parse(contact), events: await deps.directoryEvents.list(tenant.value, 'contact', contact.id) });
+  const detail = await deps.contacts.findDetail(tenant.value, input.contactId);
+  return detail === null ? err(notFound('Contact was not found')) : ok(detail);
 };
 export const upsertMarketingContact = async (ctx: Ctx, input: unknown, deps: MarketingContactDeps): Promise<Result<{ contact: MarketingContactPublic; outcome: string }, AppError>> => {
   const tenant = authorizeRequiredTenant(ctx, 'marketing:contact:write');

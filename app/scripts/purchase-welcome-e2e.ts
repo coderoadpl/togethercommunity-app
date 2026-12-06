@@ -82,11 +82,15 @@ export const prepareAttributionPurchase = async (databaseUrl: string): Promise<v
   }
 };
 
-export const runAttributionPurchase = async (webBaseUrl: string): Promise<void> => {
+const launchConfiguredBrowser = () => {
   const chromeExecutablePath = process.env['PLAYWRIGHT_CHROME_EXECUTABLE_PATH'];
-  const browser = await chromium.launch(chromeExecutablePath
+  return chromium.launch(chromeExecutablePath
     ? { executablePath: chromeExecutablePath, headless: true }
     : { channel: 'chrome', headless: true });
+};
+
+export const runAttributionPurchase = async (webBaseUrl: string, launchBrowser = launchConfiguredBrowser): Promise<void> => {
+  const browser = await launchBrowser();
   try {
     const context = await browser.newContext();
     await restrictBrowserToLocalRequests(context);
@@ -123,13 +127,10 @@ export const runAttributionPurchase = async (webBaseUrl: string): Promise<void> 
   }
 };
 
-export const runSignedOutDownloadReturn = async (webBaseUrl: string): Promise<void> => {
+export const runSignedOutDownloadReturn = async (webBaseUrl: string, launchBrowser = launchConfiguredBrowser): Promise<void> => {
   const buyerEmail = 'student.active@together.dev';
   const productId = 'product-download-workbook';
-  const chromeExecutablePath = process.env['PLAYWRIGHT_CHROME_EXECUTABLE_PATH'];
-  const browser = await chromium.launch(chromeExecutablePath
-    ? { executablePath: chromeExecutablePath, headless: true }
-    : { channel: 'chrome', headless: true });
+  const browser = await launchBrowser();
   try {
     const context = await browser.newContext();
     await restrictBrowserToLocalRequests(context);
@@ -166,12 +167,10 @@ export const runWelcomePurchases = async (input: {
   webBaseUrl: string;
   canonicalOrigin: string;
   verify?: (context: BrowserContext, link: string) => Promise<string>;
+  launchBrowser?: typeof launchConfiguredBrowser;
 }): Promise<void> => {
   const { request } = createAuthE2eTransport(input.connectUrl, input.webBaseUrl);
-  const chromeExecutablePath = process.env['PLAYWRIGHT_CHROME_EXECUTABLE_PATH'];
-  const browser = await chromium.launch(chromeExecutablePath
-    ? { executablePath: chromeExecutablePath, headless: true }
-    : { channel: 'chrome', headless: true });
+  const browser = await (input.launchBrowser ?? launchConfiguredBrowser)();
   try {
     for (const purchase of purchases) {
       const email = `welcome-${purchase.productId}@together.dev`;

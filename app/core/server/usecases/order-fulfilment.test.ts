@@ -83,6 +83,15 @@ const harness = (order: OrderListItem | null = baseOrder) => {
 const shipInput = { orderId: 'order-1', carrier: 'inpost', trackingNumber: ' 520000011395200025754311 ' };
 
 describe('ship order', () => {
+  it('refuses direct DPD input and cannot mark an existing DPD order shipped as another carrier', async () => {
+    const h = harness(orderWith({ shipping: { ...shipping, carrier: 'dpd', pickupPoint: null } }));
+    expect(await shipOrder(ctx(['order:write']), { ...shipInput, carrier: 'dpd' }, h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(h.findById).not.toHaveBeenCalled();
+    expect(await shipOrder(ctx(['order:write']), { ...shipInput, carrier: 'other' }, h.deps)).toMatchObject({ ok: false, error: { code: 'validation', message: 'DPD delivery is read-only' } });
+    expect(h.ship).not.toHaveBeenCalled();
+    expect(h.dispatchEmail).not.toHaveBeenCalled();
+  });
+
   it('records the shipment with the staff identity and clock and queues one e-mail in the same repository call', async () => {
     const h = harness();
     const result = await shipOrder(ctx(['order:write']), shipInput, h.deps);
@@ -180,6 +189,13 @@ describe('ship order', () => {
     const h = harness(orderWith({ fulfilmentStatus: null, shipping: null }));
     expect(await shipOrder(ctx(['order:write']), shipInput, h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(h.ship).not.toHaveBeenCalled();
+  });
+
+  it('refuses to ship a paid order to pack without delivery details', async () => {
+    const h = harness(orderWith({ shipping: null }));
+    expect(await shipOrder(ctx(['order:write']), shipInput, h.deps)).toEqual(err(appError('validation', 'Order has no delivery details')));
+    expect(h.ship).not.toHaveBeenCalled();
+    expect(h.dispatchEmail).not.toHaveBeenCalled();
   });
 
   it('skips the e-mail for test-mode orders', async () => {
@@ -341,4 +357,22 @@ describe('correct order personalisation', () => {
     expect(await correctOrderPersonalization(ctx(['order:write']), { orderId: 'missing', productId: 'stand', text: 'ok' }, h.deps))
       .toMatchObject({ ok: false, error: { code: 'not_found' } });
   });
+});
+
+it('queues a Furgonetka shipment email only for a live, non-simulated order that passes the dispatch lock', async () => {
+  const input = { ...shipInput, carrier: 'furgonetka', trackingNumber: 'BROKER1234' };
+  const live = harness();
+  live.ship.mockResolvedValueOnce(err(appError('fulfilment_conflict', 'Order is already shipped')));
+  expect((await shipOrder(ctx(['order:write']), input, live.deps)).ok).toBe(false);
+  expect((await shipOrder(ctx(['order:write']), input, live.deps)).ok).toBe(true);
+  expect(live.dispatchEmail).toHaveBeenCalledTimes(1);
+  const payload = live.ship.mock.calls[1]?.[1].email?.payload;
+  expect(payload).toMatchObject({ shipment: { carrier: 'furgonetka', trackingNumber: 'BROKER1234', trackingUrl: null } });
+  expect(emailOutboxPayloadSchema.safeParse(payload).success).toBe(true);
+  for (const order of [orderWith({ mode: 'test' }), orderWith({ provider: 'simulated' })]) {
+    const test = harness(order);
+    expect((await shipOrder(ctx(['order:write']), input, test.deps)).ok).toBe(true);
+    expect(test.ship.mock.calls[0]?.[1].email).toBeNull();
+    expect(test.dispatchEmail).not.toHaveBeenCalled();
+  }
 });

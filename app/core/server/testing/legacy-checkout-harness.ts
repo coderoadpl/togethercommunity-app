@@ -16,7 +16,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { CheckoutSnapshotRepository } from '../checkout-snapshot-ports.js';
-import type { AutoInvoiceJob, CheckoutConsentJob, PaymentProvider, TenantRepository } from '../ports.js';
+import type { AutoInvoiceJob, CheckoutConsentJob, EmailOutboxEnqueueInput, EnrollmentEmailOutboxRepository, PaymentProvider, TenantRepository } from '../ports.js';
 import type { StockRepository } from '../stock-ports.js';
 import type { CheckoutDeps } from '../usecases/checkout.js';
 import type { StripeWebhookDeps } from '../usecases/stripe-webhook.js';
@@ -25,6 +25,7 @@ import { createOrderRefundJobFake } from './order-refund-job-fake.js';
 import { createStockRepositoryFake } from './stock-fake.js';
 import { createInMemoryTenantDomainRepository } from './tenant-domain-fakes.js';
 import { inMemoryChangeSettings } from './tenant-settings-fake.js';
+import { workspaceOnlyPaymentSource } from './payment-source-fake.js';
 
 export const legacyNow = '2026-11-15T10:00:00.000Z';
 export const legacyBaseUrl = 'https://acme.togethercommunity.app';
@@ -54,7 +55,7 @@ const legacyPrices: readonly ProductPrice[] = [
 const legacySalesLink: SalesLink = {
   id: 'link-1', tenantId: legacyTenant.id, slug: 'collection', title: 'Collection', heading: 'Collection', description: '',
   productIds: [legacyCourse.id, legacyPoster.id], active: true, listed: false, validFrom: null, validTo: null,
-  cancelReturnUrl: null, createdAt: '2026-11-01T09:00:00.000Z', updatedAt: '2026-11-01T09:00:00.000Z', revision: 1,
+  variantGroup: null, variantLabel: null, coverUrl: null, cancelReturnUrl: null, createdAt: '2026-11-01T09:00:00.000Z', updatedAt: '2026-11-01T09:00:00.000Z', revision: 1,
 };
 
 const legacySettings = tenantSettingsSchema.parse({
@@ -131,6 +132,7 @@ export const createLegacyCheckoutHarness = (options: {
   };
 
   const checkoutDeps: CheckoutDeps & { logger: { warn(message: string): void; error(message: string): void } } = {
+    paymentSource: workspaceOnlyPaymentSource,
     products,
     prices,
     tenants,
@@ -207,19 +209,24 @@ export const createLegacyCheckoutHarness = (options: {
     listPaidWithoutGrant: async () => [],
   };
   const paymentRefunds: StripeWebhookDeps['paymentRefunds'] = {
-    findOrderByProviderObjectIds: async (tenantId, ids, mode) => orders.find((order) => order.tenantId === tenantId &&
-      (mode === undefined || order.mode === mode) &&
+    findOrderByProviderObjectIds: async (tenantId, ids, mode, provider) => orders.find((order) => order.tenantId === tenantId &&
+      (mode === undefined || order.mode === mode) && (provider === undefined || order.provider === provider) &&
       Object.entries(ids).some(([key, value]) => order.providerObjectIds[key] === value)) ?? null,
     findLatestSubscriptionOrder: async () => null,
     listAccessRetainingOrdersForMemberProduct: async () => [],
     markOrderRefunded: async () => null,
     markOrderPartiallyRefunded: async () => null,
   };
-  const emailOutbox: StripeWebhookDeps['emailOutbox'] = {
-    enqueue: async (message) => ok({ id: message.id }),
+  const outboxMessages = new Map<string, EmailOutboxEnqueueInput>();
+  const emailOutbox: EnrollmentEmailOutboxRepository = {
+    hasPurchaseConfirmation: async (tenantId, { outboxId }) => outboxMessages.get(outboxId)?.tenantId === tenantId,
+    enqueue: async (message) => {
+      outboxMessages.set(message.id, message);
+      return ok({ id: message.id });
+    },
     claimBatch: async () => ok([]),
     markSent: async () => ok(undefined),
-    markFailed: async () => ok(undefined),
+    markFailed: async () => ok({ redacted: false }),
   };
   const processedPaymentEvents: StripeWebhookDeps['processedPaymentEvents'] = {
     claim: async (_tenantId, event, lease) => {

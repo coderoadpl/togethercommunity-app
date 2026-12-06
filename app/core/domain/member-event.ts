@@ -86,7 +86,7 @@ const memberTimelineEventRegistry = defineMemberEventRegistry({
     courseTitle: z.string().nullable(),
     lessonTitle: z.string().nullable(),
   }),
-  'email-sent': memberEventRegistry['email-sent'],
+  'email-sent': memberEventRegistry['email-sent'].extend({ subjectRedacted: z.literal(true).optional() }),
 });
 
 type MemberEventFromRegistry<TRegistry extends MemberEventRegistry> = {
@@ -139,6 +139,7 @@ export const memberEventSchema = createMemberEventSchema(memberEventRegistry);
 export const memberTimelineEventSchema = createMemberEventSchema(memberTimelineEventRegistry);
 
 export type MemberTimelineEvent = z.output<typeof memberTimelineEventSchema>;
+export type MemberTimelineSourceEvent = Exclude<MemberEvent, { type: 'email-sent' }> | Extract<MemberTimelineEvent, { type: 'email-sent' }>;
 
 export const memberBanEventSchema = createMemberEventSchema({
   banned: memberEventRegistry.banned,

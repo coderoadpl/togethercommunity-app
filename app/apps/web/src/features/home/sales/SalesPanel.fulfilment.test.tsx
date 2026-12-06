@@ -31,6 +31,15 @@ const order = (id: string, fulfilmentStatus: 'to_pack' | 'shipped' | null): Orde
 
 const panelContext = { tenant: { id: 't1', slug: 'acme', name: 'Acme', staffRole: 'owner' as const, memberId: 'm1' }, email: 'owner@example.com', emailVerified: true };
 
+const chooseFilter = async (label: string, option: string) => {
+  await userEvent.click(screen.getByRole('button', { name: en.dataGrid.addFilter }));
+  const dialog = await screen.findByRole('dialog', { name: en.dataGrid.addFilter });
+  await userEvent.click(within(dialog).getByRole('combobox', { name: label }));
+  await userEvent.click(await screen.findByRole('option', { name: option }));
+  await userEvent.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: en.dataGrid.addFilter })).toBeNull());
+};
+
 const renderAt = async (path: string, component: () => ReactElement, context: PanelContextValue = panelContext) => {
   const rootRoute = createRootRoute();
   const route = createRoute({ getParentRoute: () => rootRoute, path, component });
@@ -81,9 +90,9 @@ describe('sales fulfilment', () => {
     expect(chips.map((chip) => chip.textContent)).toEqual([en.shipping.fulfilmentStatuses.to_pack, en.shipping.fulfilmentStatuses.shipped]);
     expect(screen.getByRole('columnheader', { name: en.shipping.fulfilmentColumn })).toBeInTheDocument();
     expect(screen.queryByTestId('sales-packing-list')).toBeNull();
+    expect(screen.queryByText(en.shipping.packingListFilterHint)).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('combobox', { name: en.shipping.fulfilmentFilter }));
-    await userEvent.click(await screen.findByRole('option', { name: en.shipping.fulfilmentStatuses.to_pack }));
+    await chooseFilter(en.shipping.fulfilmentFilter, en.shipping.fulfilmentStatuses.to_pack);
     await waitFor(() => expect(listQueries.at(-1)?.get('fulfilmentStatus')).toBe('to_pack'));
     await waitFor(() => expect(screen.getAllByTestId('sales-row')).toHaveLength(1));
 
@@ -93,21 +102,21 @@ describe('sales fulfilment', () => {
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('sales-packing-list-live-only')).toHaveTextContent(en.shipping.packingListLiveOnly);
 
-    await userEvent.click(screen.getByRole('combobox', { name: en.sales.mode }));
-    await userEvent.click(await screen.findByRole('option', { name: en.integrations.stripeTestMode }));
+    await chooseFilter(en.sales.mode, en.integrations.stripeTestMode);
     await waitFor(() => expect(listQueries.at(-1)?.get('mode')).toBe('test'));
     await userEvent.click(await screen.findByRole('button', { name: en.shipping.packingListDownload }));
     await waitFor(() => expect(click).toHaveBeenCalledTimes(2));
     expect(packingQueries.at(-1)?.get('mode')).toBe('test');
     expect(screen.queryByTestId('sales-packing-list-live-only')).toBeNull();
+    expect(screen.getByText(en.shipping.packingListFilterHint)).toBeVisible();
 
-    await userEvent.click(screen.getByRole('combobox', { name: en.sales.mode }));
-    await userEvent.click(await screen.findByRole('option', { name: en.integrations.stripeLiveMode }));
+    await chooseFilter(en.sales.mode, en.integrations.stripeLiveMode);
     await waitFor(() => expect(listQueries.at(-1)?.get('mode')).toBe('live'));
     await userEvent.click(await screen.findByRole('button', { name: en.shipping.packingListDownload }));
     await waitFor(() => expect(click).toHaveBeenCalledTimes(3));
     expect(packingQueries.at(-1)?.get('mode')).toBe('live');
     expect(screen.queryByTestId('sales-packing-list-live-only')).toBeNull();
+    expect(screen.getByText(en.shipping.packingListFilterHint)).toBeVisible();
   });
 });
 
@@ -176,11 +185,11 @@ describe('order detail shipment', () => {
       http.get('/api/orders/o1', () => HttpResponse.json({ ok: true, data: { order: shipped, invoice: null } })),
       http.get('/api/orders/o1/shipx', () => {
         views.push('stored');
-        return HttpResponse.json({ ok: true, data: { available: false, reason: 'not_to_pack', environment: 'production', service: 'inpost_locker_standard', parcelTemplate: 'medium', shipment } });
+        return HttpResponse.json({ ok: true, data: { available: false, reason: 'not_to_pack', environment: 'production', service: 'inpost_locker_standard', sendingMethod: null, parcelTemplate: 'medium', shipment } });
       }),
       http.post('/api/orders/o1/shipx/refresh', () => {
         views.push('refreshed');
-        return HttpResponse.json({ ok: true, data: { available: false, reason: 'not_to_pack', environment: 'production', service: 'inpost_locker_standard', parcelTemplate: 'medium', shipment } });
+        return HttpResponse.json({ ok: true, data: { available: false, reason: 'not_to_pack', environment: 'production', service: 'inpost_locker_standard', sendingMethod: null, parcelTemplate: 'medium', shipment } });
       }),
       http.post('/api/orders/o1/shipx/label', () => labelAnswer === 'error'
         ? HttpResponse.json({ ok: false, error: { code: 'shipx_rejected', message: 'InPost could not generate the label', details: { status: 400, error: 'label_generation_failed', description: 'Template error', fields: {} } } }, { status: 422 })
@@ -214,7 +223,7 @@ describe('order detail shipment', () => {
       http.get('/api/orders/o1', () => HttpResponse.json({ ok: true, data: { order: order('o1', 'to_pack'), invoice: null } })),
       http.get('/api/orders/o1/shipx', () => {
         views.push('stored');
-        return HttpResponse.json({ ok: true, data: { available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', parcelTemplate: 'medium', shipment } });
+        return HttpResponse.json({ ok: true, data: { available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: null, parcelTemplate: 'medium', shipment } });
       }),
       http.post('/api/orders/o1/shipx/refresh', () => {
         views.push('refreshed');
@@ -228,7 +237,7 @@ describe('order detail shipment', () => {
     expect(screen.queryByTestId('order-shipx-create')).toBeNull();
   });
 
-  it('discards an unconfirmed InPost attempt and creates the shipment again with the chosen parcel size', async () => {
+  it('discards an unconfirmed InPost attempt and creates the shipment again with the chosen parcel size and method', async () => {
     const calls: string[] = [];
     const createBodies: unknown[] = [];
     server.use(
@@ -236,7 +245,7 @@ describe('order detail shipment', () => {
       http.post('/api/orders/o1/shipx/refresh', () => HttpResponse.json({
         ok: true,
         data: {
-          available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', parcelTemplate: 'medium',
+          available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: calls.includes('discard') ? 'parcel_locker' : null, sendingMethodAfterDiscard: 'parcel_locker', parcelTemplate: 'medium',
           shipment: calls.includes('discard') ? null : {
             shipxShipmentId: null, status: 'unknown', trackingNumber: null, environment: 'production', createAttemptedAt: '2026-11-08T09:55:00.000Z',
             boughtAt: null, labelFetchedAt: null, createdAt: '2026-11-08T09:55:00.000Z', updatedAt: '2026-11-08T09:55:00.000Z',
@@ -261,9 +270,13 @@ describe('order detail shipment', () => {
     expect(within(dialog).getByText(en.shipx.discardConfirmBody)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole('combobox', { name: en.shipx.parcelTemplateOverrideLabel }));
     await userEvent.click(await screen.findByRole('option', { name: en.shipx.parcelTemplates.large }));
+    const method = within(dialog).getByRole('combobox', { name: en.shipx.sendingMethodOverrideLabel });
+    expect(method).toHaveTextContent(en.shipx.sendingMethods.parcel_locker);
+    await userEvent.click(method);
+    await userEvent.click(await screen.findByRole('option', { name: en.shipx.sendingMethods.pop }));
     await userEvent.click(within(dialog).getByRole('button', { name: en.shipx.discardConfirm }));
     await waitFor(() => expect(calls).toEqual(['discard', 'create']));
-    expect(createBodies).toEqual([{ orderId: 'o1', markShipped: false, parcelTemplate: 'large' }]);
+    expect(createBodies).toEqual([{ orderId: 'o1', markShipped: false, parcelTemplate: 'large', sendingMethod: 'pop' }]);
   });
 
   it('creates the InPost shipment with the parcel size staff chose and without one by default', async () => {
@@ -272,7 +285,7 @@ describe('order detail shipment', () => {
       http.get('/api/orders/o1', () => HttpResponse.json({ ok: true, data: { order: { ...order('o1', 'to_pack'), memberEmail: 'buyer@example.org' }, invoice: null } })),
       http.post('/api/orders/o1/shipx/refresh', () => HttpResponse.json({
         ok: true,
-        data: { available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', parcelTemplate: 'medium', shipment: null },
+        data: { available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: 'parcel_locker', parcelTemplate: 'medium', shipment: null },
       })),
       http.post('/api/orders/o1/shipx', async ({ request }) => {
         createBodies.push(await request.json());
@@ -286,7 +299,7 @@ describe('order detail shipment', () => {
     expect(within(automatic).getByRole('combobox', { name: en.shipx.parcelTemplateOverrideLabel }))
       .toHaveTextContent(en.shipx.parcelTemplateAutomatic({ size: en.shipx.parcelTemplates.medium }));
     await userEvent.click(within(automatic).getByRole('button', { name: en.shipx.createConfirm }));
-    await waitFor(() => expect(createBodies).toEqual([{ orderId: 'o1', markShipped: false }]));
+    await waitFor(() => expect(createBodies).toEqual([{ orderId: 'o1', markShipped: false, sendingMethod: 'parcel_locker' }]));
 
     await userEvent.click(await screen.findByRole('button', { name: en.shipx.create }));
     const chosen = await screen.findByRole('dialog');
@@ -294,7 +307,7 @@ describe('order detail shipment', () => {
     await userEvent.click(await screen.findByRole('option', { name: en.shipx.parcelTemplates.large }));
     expect(within(chosen).getByText(/Parcel locker shipment, size Large/)).toBeInTheDocument();
     await userEvent.click(within(chosen).getByRole('button', { name: en.shipx.createConfirm }));
-    await waitFor(() => expect(createBodies).toEqual([{ orderId: 'o1', markShipped: false }, { orderId: 'o1', markShipped: false, parcelTemplate: 'large' }]));
+    await waitFor(() => expect(createBodies).toEqual([{ orderId: 'o1', markShipped: false, sendingMethod: 'parcel_locker' }, { orderId: 'o1', markShipped: false, parcelTemplate: 'large', sendingMethod: 'parcel_locker' }]));
   });
 
   it('shows the conflict when the order was shipped meanwhile', async () => {
@@ -367,8 +380,7 @@ it('shows a distinct label-ready chip while keeping the order in the to-pack fil
   const chips = await screen.findAllByTestId('sales-fulfilment-chip');
   expect(chips.map((chip) => chip.textContent)).toEqual(['To pack', 'Label ready', 'Shipped']);
   expect(chips[2]).toHaveClass('MuiChip-colorSuccess');
-  await userEvent.click(screen.getByRole('combobox', { name: en.shipping.fulfilmentFilter }));
-  await userEvent.click(await screen.findByRole('option', { name: en.shipping.fulfilmentStatuses.to_pack }));
+  await chooseFilter(en.shipping.fulfilmentFilter, en.shipping.fulfilmentStatuses.to_pack);
   await waitFor(() => expect(listQueries.at(-1)?.get('fulfilmentStatus')).toBe('to_pack'));
   await waitFor(() => expect(screen.getAllByTestId('sales-row')).toHaveLength(1));
   const row = screen.getByTestId('sales-row');
@@ -381,7 +393,7 @@ it('keeps the stored label when the ShipX query returns stale data', async () =>
   server.use(
     http.get('/api/orders/o1', () => HttpResponse.json({ ok: true, data: { order: { ...order('o1', 'to_pack'), label }, invoice: null } })),
     http.post('/api/orders/o1/shipx/refresh', () => HttpResponse.json({ ok: true, data: {
-      available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', parcelTemplate: 'medium', shipment: null,
+      available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: 'parcel_locker', parcelTemplate: 'medium', shipment: null,
     } })),
   );
   const { queryClient } = await renderAt('/panel/sales/$orderId', () => <OrderDetailPage orderId="o1" />);
@@ -397,7 +409,7 @@ it('clears the ready chip and tracking prefill when the refreshed shipment is ca
   server.use(
     http.get('/api/orders/o1', () => HttpResponse.json({ ok: true, data: { order: { ...order('o1', 'to_pack'), label }, invoice: null } })),
     http.post('/api/orders/o1/shipx/refresh', () => HttpResponse.json({ ok: true, data: {
-      available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', parcelTemplate: 'medium',
+      available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: null, parcelTemplate: 'medium',
       shipment: {
         shipxShipmentId: '1001', status: 'canceled', trackingNumber: label.trackingNumber, environment: 'production', createAttemptedAt: null,
         boughtAt: '2026-11-08T10:00:00.000Z', labelFetchedAt: null, createdAt: '2026-11-08T10:00:00.000Z', updatedAt: '2026-11-08T10:00:00.000Z',
@@ -416,7 +428,7 @@ it('shows a refreshed ready label on the Delivery card and dispatches with its s
   const trackingNumber = 'LABEL1234';
   const invalidateQueries = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
   const refreshed = vi.fn(() => HttpResponse.json({ ok: true, data: {
-    available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', parcelTemplate: 'medium',
+    available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: null, parcelTemplate: 'medium',
     shipment: {
       shipxShipmentId: '1001', status: 'confirmed', trackingNumber, environment: 'production', createAttemptedAt: null,
       boughtAt: '2026-11-08T10:00:00.000Z', labelFetchedAt: null, createdAt: '2026-11-08T10:00:00.000Z', updatedAt: '2026-11-08T10:00:00.000Z',

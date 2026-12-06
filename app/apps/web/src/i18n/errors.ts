@@ -89,6 +89,10 @@ export const localizeErrorCode = (code: ErrorCode, t: Messages): string => {
     case 'conflict':
     case 'feed_cursor_reset':
       return t.errors.messageConflict;
+    case 'buyer_owner_erased':
+      return t.buyerTimeline.ownerErased;
+    case 'owner_revision_stale':
+      return t.buyerTimeline.ownerChanged;
     case 'tenant_not_found':
       return t.errors.messageTenantNotFound;
     case 'integration_not_configured':
@@ -116,14 +120,27 @@ export const localizeErrorCode = (code: ErrorCode, t: Messages): string => {
       return t.errors.messageInvoiceExemptionBasisMissing;
     case 'shipping_required':
       return t.errors.messageShippingRequired;
+    case 'locker_phone_invalid':
+      return t.shipping.inpostPhoneInvalid;
     case 'sold_out':
       return t.errors.messageSoldOut;
+    case 'delivery_correction_shipped':
+      return t.deliveryCorrection.shipped;
+    case 'delivery_correction_shipment_exists':
+      return t.deliveryCorrection.shipmentRefresh;
+    case 'delivery_correction_member_erased':
+      return t.deliveryCorrection.memberErased;
+    case 'delivery_correction_conflict':
+      return t.deliveryCorrection.conflict;
+    case 'delivery_correction_shipment_bought':
+      return t.deliveryCorrection.bought;
     case 'fulfilment_conflict':
       return t.errors.messageFulfilmentConflict;
     case 'shipx_unavailable':
       return t.errors.messageShipxUnavailable;
     case 'shipx_rejected':
       return t.errors.messageShipxRejected;
+    case 'erasure_key_mismatch':
     case 'internal':
       return t.errors.messageInternal;
   }
@@ -160,13 +177,22 @@ const panelHintOf = (code: ErrorCode, t: Messages): string | null => {
     case 'slug_reserved':
     case 'impersonation_read_only':
     case 'shipping_required':
+    case 'locker_phone_invalid':
     case 'sold_out':
+    case 'delivery_correction_shipped':
+    case 'delivery_correction_shipment_exists':
+    case 'delivery_correction_member_erased':
+    case 'delivery_correction_conflict':
+    case 'delivery_correction_shipment_bought':
     case 'fulfilment_conflict':
     case 'shipx_unavailable':
     case 'shipx_rejected':
     case 'feed_cursor_reset':
     case 'workspace_quota_exceeded':
     case 'organization_managed':
+    case 'erasure_key_mismatch':
+    case 'buyer_owner_erased':
+    case 'owner_revision_stale':
     case 'internal':
       return null;
   }

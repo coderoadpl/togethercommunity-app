@@ -135,7 +135,7 @@ const harness = (options: {
     },
     claimBatch: async () => ok([]),
     markSent: async () => ok(undefined),
-    markFailed: async () => ok(undefined),
+    markFailed: async () => ok({ redacted: false }),
   };
 
   const devMagicLinks: DevMagicLinkReader = {
@@ -163,7 +163,9 @@ const harness = (options: {
         },
       },
       authPort,
-      enrollmentTransaction: { run: async (operation) => operation({ members: membersRepo, grants: grantsRepo, emailOutbox }) },
+      enrollmentTransaction: { run: async (operation) => operation({
+        members: membersRepo, grants: grantsRepo, emailOutbox: { ...emailOutbox, hasPurchaseConfirmation: async () => { throw new Error('Enrollment does not look up checkout confirmations'); } },
+      }) },
       dispatchEmail: () => undefined,
       devMagicLinks,
       prices: {
@@ -435,6 +437,25 @@ describe('m2mEnroll', () => {
 
     expect(queued.ok).toBe(true);
     expect(new URL(h.captured.at(-1)?.callbackURL ?? '').pathname).toBe('/my/course/p2');
+  });
+
+  it('keeps explicit welcome sends for the same order independent', async () => {
+    const purchased = product('p1', true);
+    const h = harness({ products: [purchased] });
+    const email = 'fresh@together.dev';
+    expect(await m2mEnroll(TENANT, { email, productId: 'p1', doNotSendEmail: true }, h.deps)).toMatchObject({ ok: true });
+    const order = h.orders[0];
+    const member = await h.deps.members.findByEmail(TENANT.id, email);
+    if (member === null || order === undefined) throw new Error('Expected an enrolled member and order');
+    const send = () => h.deps.enrollmentTransaction.run(({ emailOutbox }) => queueEnrollmentWelcome(TENANT, member, purchased, 'en', emailOutbox, h.deps, order));
+
+    const first = await send();
+    const second = await send();
+
+    if (!first.ok || !second.ok) throw new Error('Expected two explicit sends');
+    expect(first.value.id).not.toBe(second.value.id);
+    expect(h.captured).toHaveLength(2);
+    expect(h.sent).toHaveLength(2);
   });
 
   it('is not found for an unpublished product', async () => {

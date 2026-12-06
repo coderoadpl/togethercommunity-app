@@ -3,7 +3,14 @@ import { setupServer } from 'msw/node';
 
 import pkg from '../../../../package.json' with { type: 'json' };
 
+const emptyTimeline = () => HttpResponse.json({ ok: true, data: { entries: [], nextCursor: null, ownerRevision: 'a'.repeat(64) } });
+
 export const server = setupServer(
+  http.get('*/api/orders/:orderId/timeline', emptyTimeline),
+  http.get('*/api/marketing/contacts/:contactId/timeline', emptyTimeline),
+  http.get('*/api/panel/list-layouts/:listId', () => HttpResponse.json({ ok: true, data: { layout: null } })),
+  http.put('*/api/panel/list-layouts/:listId', async ({ request }) => HttpResponse.json({ ok: true, data: await request.json() })),
+  http.delete('*/api/panel/list-layouts/:listId', () => HttpResponse.json({ ok: true, data: { reset: true } })),
   http.get('*/api/me/meta-capi/consents', () => HttpResponse.json({ ok: true, data: { consents: [] } })),
   http.get('*/api/tenant-secrets', () => HttpResponse.json({ ok: true, data: { secrets: [], stripeMode: null, stripeWebhookUrl: 'https://example.org/api/webhooks/stripe' } })),
   http.get('*/api/my/products', () =>
@@ -36,9 +43,14 @@ export const server = setupServer(
   http.get('*/api/public/spaces/:spaceId/events', () =>
     HttpResponse.json({ ok: true, data: { events: [], nextCursor: null } }),
   ),
+  http.get('*/api/integrations/furgonetka', () =>
+    HttpResponse.json({ ok: false, error: { code: 'integration_not_configured', message: 'Furgonetka is not enabled.' } }, { status: 412 }),
+  ),
   http.get('*/api/integrations/shipx', () =>
     HttpResponse.json({ ok: true, data: {
       sender: null,
+      lockerSendingMethod: 'parcel_locker',
+      courierSendingMethod: 'pop',
       sandbox: { organizationId: null, token: null, configured: false },
       production: { organizationId: null, token: null, configured: false },
     } }),
@@ -47,10 +59,10 @@ export const server = setupServer(
     HttpResponse.json({ ok: true, data: { rejections: [] } }),
   ),
   http.get('*/api/orders/:orderId/shipx', () =>
-    HttpResponse.json({ ok: true, data: { available: false, reason: 'not_inpost', environment: 'production', service: null, parcelTemplate: 'medium', shipment: null } }),
+    HttpResponse.json({ ok: true, data: { available: false, reason: 'not_inpost', environment: 'production', service: null, sendingMethod: null, parcelTemplate: 'medium', shipment: null } }),
   ),
   http.post('*/api/orders/:orderId/shipx/refresh', () =>
-    HttpResponse.json({ ok: true, data: { available: false, reason: 'not_inpost', environment: 'production', service: null, parcelTemplate: 'medium', shipment: null } }),
+    HttpResponse.json({ ok: true, data: { available: false, reason: 'not_inpost', environment: 'production', service: null, sendingMethod: null, parcelTemplate: 'medium', shipment: null } }),
   ),
   http.get('*/api/public/parcel-lockers/:code', () =>
     HttpResponse.json({ ok: true, data: { status: 'unavailable' } }),

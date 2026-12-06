@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from '#core/client/index.js';
 import type { ErrorCode, OrderListItem, ShipxOrderView, ShipxShipment } from '#core/domain/index.js';
 import { LanguageProvider } from '../../../i18n/index.js';
+import { en } from '../../../i18n/en.js';
 import { pl } from '../../../i18n/pl.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { sampleBundleOrder } from '../../../test/sales-link-fixtures.js';
@@ -19,7 +20,7 @@ const shipping = {
 
 const toPack: OrderListItem = { ...sampleBundleOrder, mode: 'live', shipping, fulfilmentStatus: 'to_pack' };
 
-const ready: ShipxOrderView = { available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', parcelTemplate: 'large', shipment: null };
+const ready: ShipxOrderView = { available: true, reason: null, environment: 'production', service: 'inpost_locker_standard', sendingMethod: 'parcel_locker', parcelTemplate: 'large', shipment: null };
 
 const shipment = (change: Partial<ShipxShipment> = {}): ShipxShipment => ({
   shipxShipmentId: '1001', status: 'confirmed', trackingNumber: '520000011395200025754311', environment: 'production', createAttemptedAt: null,
@@ -33,16 +34,72 @@ const props = {
 };
 
 describe('OrderShipx', () => {
+  it.each([
+    [{ 'receiver.phone': ['invalid'] }, true],
+    [{ 'receiver.address.city': ['required'] }, true],
+    [{ 'receiver.email': ['invalid'], 'receiver.first_name': ['required'] }, true],
+    [{ 'custom_attributes.target_point': ['invalid'] }, true],
+    [{ target_point: ['invalid'] }, true],
+    [{ receiver: ['invalid'] }, false],
+    [{ 'sender.phone': ['invalid'] }, false],
+    [{ organization_id: ['invalid'] }, false],
+  ])('shows correction only for carrier receiver fields %o', (fields, visible) => {
+    const onCorrectDelivery = vi.fn();
+    renderWithProviders(<OrderShipx {...props} onCorrectDelivery={onCorrectDelivery} error={new ApiError({ code: 'shipx_rejected', message: 'InPost rejected the shipment data', details: { status: 400, error: 'validation_failed', fields } })} />);
+    expect(screen.queryByRole('button', { name: 'Correct delivery details' }) !== null).toBe(visible);
+  });
+  it.each(['receiver.email', 'receiver.address.country_code'])('explains why %s cannot be corrected', (field) => {
+    const error = new ApiError({ code: 'shipx_rejected', message: 'InPost rejected the shipment data', details: { status: 400, error: 'validation_failed', fields: { [field]: ['invalid'] } } });
+    renderWithProviders(<OrderShipx {...props} onCorrectDelivery={vi.fn()} error={error} />);
+    const alert = within(screen.getByTestId('order-shipx-error'));
+    expect(alert.queryByRole('button', { name: en.deliveryCorrection.action })).not.toBeInTheDocument();
+    expect(alert.getByText(en.deliveryCorrection.receiverEmailOrCountry)).toBeVisible();
+  });
+  it('opens the delivery correction from a receiver validation failure', async () => {
+    const onCorrectDelivery = vi.fn();
+    renderWithProviders(<OrderShipx {...props} onCorrectDelivery={onCorrectDelivery} error={new ApiError({ code: 'validation', message: 'Invalid receiver', details: { state: 'receiver_invalid', field: 'phone' } })} />);
+    await userEvent.click(within(screen.getByTestId('order-shipx-error')).getByRole('button', { name: 'Correct delivery details' }));
+    expect(onCorrectDelivery).toHaveBeenCalledOnce();
+  });
+
   it('creates the shipment after a confirmation with the one-step checkbox off by default', async () => {
     const onCreate = vi.fn();
-    renderWithProviders(<OrderShipx {...props} onCreate={onCreate} />);
+    renderWithProviders(<OrderShipx {...props} onCreate={onCreate} view={{ ...ready, sendingMethod: 'pop' }} />);
+    expect(screen.getByText('Sending method: drop-off at an InPost point')).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: 'Create InPost shipment' }));
     const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('combobox', { name: en.shipx.sendingMethodOverrideLabel })).toHaveTextContent(en.shipx.sendingMethods.pop);
     expect(within(dialog).getByText('InPost creates and charges a Parcel locker shipment, size Large (C, 41 × 38 × 64 cm). The label will be ready to print; the order stays to pack until you mark it as shipped.')).toBeVisible();
     expect(within(dialog).getByRole('checkbox', { name: 'Mark as shipped right away and e-mail the buyer' })).not.toBeChecked();
     expect(onCreate).not.toHaveBeenCalled();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Create shipment' }));
     expect(onCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('preselects the courier default and only offers point drop-off and courier pickup', async () => {
+    const onCreate = vi.fn();
+    renderWithProviders(<OrderShipx {...props} onCreate={onCreate} view={{ ...ready, service: 'inpost_courier_standard', sendingMethod: 'pop' }} />);
+    expect(screen.getByText('Sending method: drop-off at an InPost point')).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Create InPost shipment' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    const method = dialog.getByRole('combobox', { name: en.shipx.sendingMethodOverrideLabel });
+    expect(method).toHaveTextContent(en.shipx.sendingMethods.pop);
+    await userEvent.click(method);
+    expect(screen.queryByRole('option', { name: en.shipx.sendingMethods.parcel_locker })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('option', { name: en.shipx.sendingMethods.dispatch_order }));
+    await userEvent.click(dialog.getByRole('button', { name: 'Create shipment' }));
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, false, 'dispatch_order');
+  });
+
+  it('offers courier pickup for a new locker shipment', async () => {
+    const onCreate = vi.fn();
+    renderWithProviders(<OrderShipx {...props} onCreate={onCreate} />);
+    await userEvent.click(screen.getByRole('button', { name: en.shipx.create }));
+    const dialog = within(await screen.findByRole('dialog'));
+    await userEvent.click(dialog.getByRole('combobox', { name: en.shipx.sendingMethodOverrideLabel }));
+    await userEvent.click(screen.getByRole('option', { name: en.shipx.sendingMethods.dispatch_order }));
+    await userEvent.click(dialog.getByRole('button', { name: en.shipx.createConfirm }));
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, false, 'dispatch_order');
   });
 
   it('offers the parcel size only when the click creates a shipment', async () => {
@@ -51,15 +108,16 @@ describe('OrderShipx', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Create InPost shipment' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).queryByRole('combobox', { name: 'Parcel size for this shipment' })).toBeNull();
+    expect(within(dialog).queryByRole('combobox', { name: en.shipx.sendingMethodOverrideLabel })).toBeNull();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Create shipment' }));
-    expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, false);
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, false, undefined);
   });
 
   it('keeps the sandbox confirmation with or without the one-step opt-in', async () => {
     renderWithProviders(<OrderShipx {...props} order={{ ...toPack, mode: 'test' }} view={{ ...ready, environment: 'sandbox' }} />);
     await userEvent.click(screen.getByRole('button', { name: 'Create InPost shipment' }));
     const dialog = within(await screen.findByRole('dialog'));
-    const body = 'Test order: the InPost sandbox creates a Parcel locker shipment, size Large (C, 41 × 38 × 64 cm). Nothing is charged and no e-mail is sent.';
+    const body = 'Test order: the InPost sandbox creates and buys a Parcel locker shipment, size Large (C, 41 × 38 × 64 cm). No e-mail is sent.';
     expect(dialog.getByText(body)).toBeVisible();
     await userEvent.click(dialog.getByRole('checkbox', { name: 'Mark as shipped right away (no e-mail is sent)' }));
     expect(dialog.getByText(body)).toBeVisible();
@@ -123,12 +181,26 @@ describe('OrderShipx', () => {
     else expect(print).toBeNull();
   });
 
+  it('retries an unconfirmed attempt without choosing a sending method', async () => {
+    const onCreate = vi.fn();
+    renderWithProviders(<OrderShipx
+      {...props}
+      onCreate={onCreate}
+      view={{ ...ready, sendingMethod: null, sendingMethodAfterDiscard: 'parcel_locker', shipment: shipment({ shipxShipmentId: null, status: 'unknown', trackingNumber: null, boughtAt: null, createAttemptedAt: '2026-11-08T09:55:00.000Z' }) }}
+    />);
+    await userEvent.click(screen.getByRole('button', { name: en.shipx.create }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.queryByRole('combobox', { name: en.shipx.sendingMethodOverrideLabel })).not.toBeInTheDocument();
+    await userEvent.click(dialog.getByRole('button', { name: en.shipx.createConfirm }));
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, false, undefined);
+  });
+
   it('warns about an unconfirmed attempt and discards it only after a confirmation', async () => {
     const onDiscard = vi.fn();
     renderWithProviders(<OrderShipx
       {...props}
       onDiscard={onDiscard}
-      view={{ ...ready, shipment: shipment({ shipxShipmentId: null, status: 'unknown', trackingNumber: null, boughtAt: null, createAttemptedAt: '2026-11-08T09:55:00.000Z' }) }}
+      view={{ ...ready, service: 'inpost_courier_standard', sendingMethod: null, sendingMethodAfterDiscard: 'pop', shipment: shipment({ shipxShipmentId: null, status: 'unknown', trackingNumber: null, boughtAt: null, createAttemptedAt: '2026-11-08T09:55:00.000Z' }) }}
     />);
     expect(screen.getByTestId('order-shipx-unconfirmed')).toHaveTextContent(/check Manager Paczek/);
     expect(screen.queryByTestId('order-shipx-status')).toBeNull();
@@ -137,8 +209,9 @@ describe('OrderShipx', () => {
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('Discard the unconfirmed attempt?')).toBeVisible();
     expect(within(dialog).getByText(/second paid shipment/)).toBeVisible();
+    expect(within(dialog).getByRole('combobox', { name: en.shipx.sendingMethodOverrideLabel })).toHaveTextContent(en.shipx.sendingMethods.pop);
     await userEvent.click(within(dialog).getByRole('button', { name: 'Discard and create again' }));
-    expect(onDiscard).toHaveBeenCalledTimes(1);
+    expect(onDiscard).toHaveBeenCalledExactlyOnceWith(undefined, 'pop');
   });
 
   it('discards a claim left before any create attempt without sending staff to Manager Paczek', async () => {
@@ -198,7 +271,33 @@ describe('OrderShipx', () => {
     expect(screen.queryByRole('button', { name: 'Create InPost shipment' })).toBeNull();
   });
 
+  it.each([
+    ['en', 'unconfirmed', en],
+    ['en', 'shipment', en],
+    ['pl', 'unconfirmed', pl],
+    ['pl', 'shipment', pl],
+  ] as const)('shows the %s sending-method conflict for %s', (language, attempt, messages) => {
+    languagePreference.save(language);
+    const error = new ApiError({ code: 'conflict', message: 'Sending method locked', details: { state: 'sending_method_locked', attempt } });
+    renderWithProviders(<LanguageProvider><OrderShipx {...props} error={error} /></LanguageProvider>);
+    const alert = screen.getByTestId('order-shipx-error');
+    expect(alert).toHaveTextContent(messages.shipx.failures.sendingMethodLocked[attempt]);
+    expect(alert).not.toHaveTextContent('Sending method locked');
+  });
+
   describe('in Polish', () => {
+    it('shows distinct sending-method copy in the summary and in the picker', async () => {
+      languagePreference.save('pl');
+      renderWithProviders(<LanguageProvider><OrderShipx {...props} /></LanguageProvider>);
+      const summary = pl.shipx.sendingMethodSummary.parcel_locker;
+      const option = pl.shipx.sendingMethods.parcel_locker;
+      expect(screen.getByText(summary)).toBeVisible();
+      expect(summary.toLocaleLowerCase('pl')).not.toContain(option.toLocaleLowerCase('pl'));
+      await userEvent.click(screen.getByTestId('order-shipx-create'));
+      const dialog = within(await screen.findByRole('dialog'));
+      expect(dialog.getByRole('combobox', { name: pl.shipx.sendingMethodOverrideLabel })).toHaveTextContent(option);
+    });
+
     const failed = (code: ErrorCode, message: string, details?: unknown) => new ApiError({ code, message, ...(details === undefined ? {} : { details }) });
 
     const renderPolish = (error: ApiError) => {
@@ -259,7 +358,7 @@ it('passes the one-step opt-in only when checked', async () => {
   expect(within(dialog).getByText(`InPost creates and charges a Parcel locker shipment, size Large (C, 41 × 38 × 64 cm). The order is then marked as shipped and ${toPack.memberEmail} receives the tracking e-mail.`)).toBeVisible();
   expect(within(dialog).queryByText(/order stays to pack/)).toBeNull();
   await userEvent.click(within(dialog).getByRole('button', { name: 'Create shipment' }));
-  expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, true);
+  expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, true, 'parcel_locker');
 });
 
 it('never offers another create for a bought label on an order still to pack', () => {

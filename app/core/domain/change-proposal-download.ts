@@ -179,8 +179,10 @@ export const keyDownloadBytesMatch = (contentType: KeyDownloadContentType, head:
 
 const FORBIDDEN_NAME_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 
+export const hasControlOrBidiCharacters = (text: string): boolean => FORBIDDEN_NAME_CHARACTERS.test(text);
+
 export const keyDownloadFileNameSchema = z.string().trim().min(1).max(255)
-  .refine((name) => !FORBIDDEN_NAME_CHARACTERS.test(name), { message: 'File names cannot contain control or bidirectional formatting characters' });
+  .refine((name) => !hasControlOrBidiCharacters(name), { message: 'File names cannot contain control or bidirectional formatting characters' });
 
 /** An audio-only MP4 is commonly named `.mp4`; the preferred type above stays the one the CLI declares for the extension. */
 const KEY_DOWNLOAD_ALSO_ALLOWED_TYPES: Readonly<Record<string, readonly KeyDownloadContentType[]>> = {

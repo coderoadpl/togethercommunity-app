@@ -15,11 +15,27 @@ and `LANG=C` alone do not override them. Empty coupon validity fields must show
 `dd/mm/yyyy, --:--`; an `mm/dd/yyyy` placeholder with an AM/PM field indicates
 native locale drift, not a changing default date.
 
-The catalogue currently covers 240 captures in Shadcn, the maintained base theme
+The catalogue currently covers 242 captures in Shadcn, including the contact
+detail screen at desktop and mobile widths. Shadcn is the maintained base theme
 described in the [Storybook reference](storybook.md#supported-scope). Other themes and synthetic
 states remain available for review without separate committed PNG baselines.
 
 Lesson player captures derive long text in the page story from the unchanged recorded fixture and show the full page, including the centred reading preview, its control, and the discussion below it at desktop and both mobile widths.
+
+## Rasterization pin
+
+Under the default launch on the CI runner, the browser drew the same small
+shapes with one of two antialiasing results, producing two different images of
+one settled page. The capture browser is therefore launched with the browser's
+`msaa_is_slow_2` GPU workaround (`--msaa_is_slow_2`), which produced one image
+in each of 12 measured launches on the CI runner.
+
+Goldens are recorded and compared under this workaround. Before the first
+screenshot, comparison and authoring read the browser's GPU workaround list and
+stop when `msaa_is_slow_2` is missing, so a browser version that drops or
+renames the workaround fails the job instead of comparing on an unpinned path.
+`measurements.json` records `driverBugWorkarounds` and `featureStatus`
+alongside `browserVersion`.
 
 ## Storybook
 
@@ -30,9 +46,11 @@ only. `scripts/storybook-page-screens.ts` maps screens to story IDs, including
 the original Start, LessonPlayer, SpaceFeed and hosted legal document IDs.
 Every mapped viewport must exist in Storybook's built index. Every committed
 PNG must be covered; a missing story, missing golden or unmapped golden fails.
-The inherited active-named DNS goldens repeat the pending DNS capture after a
-same-document navigation. Both map to the pending story to preserve that page
-state; verified DNS has separate Active stories.
+The two inherited active-named DNS goldens, which repeated the pending DNS
+capture after a same-document navigation, are retired; the pending DNS capture
+covers that page state, and verified DNS keeps separate Active stories without
+committed goldens. The orders grid (`panel-sales-grid`) takes their two slots
+as a component screen at desktop and mobile width.
 
 Settings security and team have separate desktop and mobile captures using the
 recorded owner fixture. The team story adds a synthetic pending invitation to
@@ -73,18 +91,48 @@ frame navigation, so capture readiness does not use its network-idle wait.
 It fixes Date to the recording time and sets locale to `pl-PL`,
 timezone to UTC, color scheme to light, scale to 1 and reduced motion. It shares
 the live harness's request policy, stream suppression, font readiness and
-animation freezing. Each story must finish its fixture calls and queries before capture; fonts and
-image decoding also settle before screenshots. Panel stories load their shell
+animation freezing. The request policy first aborts the mutation paths it lists
+and lets other local requests through. Of the remaining external requests, an
+image gets a fixed placeholder and a navigation of an identified child frame to
+an external document gets a blank black stand-in document, so an embedded player
+does not show the browser's own error page, whose layout depends on when the
+frame was sized; every other external request, including a document whose frame
+cannot be identified, is aborted. Each
+story must finish its fixture calls and queries before capture; fonts and
+image decoding also settle, every attached child frame showing an `http` or
+`https` document finishes loading within 20 seconds or fails the capture (a
+frame that detaches during the wait is skipped, and nothing is retried), then a
+paint is requested in it and awaited for at most two seconds without failing
+the capture (Chrome does not run animation frames in a hidden cross-origin
+frame, so a paint cannot always be confirmed), and
+data grids finish sizing their content to their measured rows before screenshots.
+Before a full-page Storybook capture, after those waits and after the screen's
+own settle step, the page is scrolled from the top down one visible height at a
+time to the bottom with a paint wait at each stop, then returned to its previous
+scroll position for a final paint wait right before the single screenshot;
+viewport captures skip this pass. A full-page shot
+composites tiles that Chrome may have rasterised only off-screen, and repeated
+frames of one page on the CI runner differed in such regions (the disclosure
+icons of the mobile sales-link offer, and on another capture a mobile survey
+editor left blank below the first viewport); frames taken after the pass matched
+the baselines. The pass removes that observed cause but does not make a
+differing frame impossible, so the comparison limit is unchanged and nothing is
+retried. Panel stories load their shell
 fonts before mounting to reproduce navigation within an already loaded panel.
-Course captures repaint their asynchronously settled notification badge, public
+The course and long-curriculum captures repaint the notification bell and its
+badge once the unread count has settled, and other captures repaint the public
 sidebar icons and editor upload control before the screenshot: repeated runs of
 those screens alternated between two antialias states for the same geometry, and
-forcing a re-raster once the chrome is final made them byte-stable. The mobile
+forcing a re-raster once the chrome is final made them byte-stable. The bell and
+its badge are repainted together, because repainting only the badge can change
+antialiasing where it overlaps the bell. The mobile
 lesson lightbox captures repaint the lesson footer bar behind the scrim for the
 same reason: the lesson image can finish loading after the overlay opens and move
 that bar, and repeated runs left its outlined previous-lesson button one pixel
 apart. The differences were seen only in the mobile captures, so the repaint runs
-below 900 px. Each repaint
+below 900 px. The telemetry overview story repaints its whole container for the
+same reason, because repeated runs left its alert icons and rounded card corners
+in one of two antialias states. Each repaint
 first waits for its target, so a selector that stops matching fails the capture
 instead of silently skipping the re-raster.
 The mobile long-curriculum capture moves the pointer off the program button and
@@ -151,6 +199,76 @@ pnpm exec tsx scripts/storybook-capture.ts out/visual-debug login,lesson
 
 The optional output directory and comma-separated screen list are diagnostic
 controls. The default `pnpm run visual` always captures the full catalogue.
+
+## Visual Review (local only)
+
+Pilot wiring is not on `staging` and is not active. Do not enable the pilot or
+open live CI HTML until a trusted publication process independent of PR code
+verifies the report bytes and selects what is published. A content security
+policy in the local template cannot constrain HTML or artifact paths produced
+by PR-modified code in the same runner. For live review, continue to use PR
+Files and the Conversation gallery for committed images, the visual job's logs
+and raw `visual` artifact for gate diagnostics, and `dispatch-ci` for planned
+visual skips.
+
+### Proposed CI contract (held)
+
+The proposed entry point is **Checks → ci → Summary → Visual Review** for
+opted-in, same-repository PRs into `staging`. The gate section compares the
+capture with the checked-out golden; the PR section compares tracked goldens
+at the event merge base and head. A green gate can still have committed golden
+changes. A future trusted publisher could attach `visual-review-attempt-<n>`
+only when evidence exists. The report shows up to 50 gate-first rows within
+20 MiB and explains omissions. Missing or expired evidence is not clean. Match
+its stamped head and attempt to the PR and run: reruns reuse the event base and
+head, and a reused visual job can show its older stamp. Opting out would leave
+the gate, approvals and baseline ownership unchanged.
+
+### Reporter interface for the proposed integration
+
+- Set `VISUAL_REVIEW_CAPTURE=true` only on the ordinary full `pnpm run visual`
+  step for eligible runs. The best-effort checkpoint is
+  `app/out/visual-review-capture.json`, outside the existing raw upload. Version
+  1 records the run and attempt, discoverable inventory (or `null`), phase,
+  fixed reason, active path, uncovered names, and per-capture comparison,
+  optional counted pixels and fixture status. `complete` requires the full
+  inventory. No raw diagnostics are consumed by the reporter.
+- From the checkout, use Node 24 with the installed app dependencies:
+  `node app/scripts/visual-review.ts generate` and
+  `node app/scripts/visual-review.ts summary` (absolute script path also works).
+  Both use `VISUAL_REVIEW_ENABLED=true` and standard `GITHUB_EVENT_PATH`,
+  `GITHUB_EVENT_NAME`, `GITHUB_REPOSITORY`, `GITHUB_RUN_ID`,
+  `GITHUB_RUN_ATTEMPT`, `GITHUB_WORKSPACE`, `RUNNER_TEMP`; both take
+  `VISUAL_REVIEW_GATE_OUTCOME` from the original visual step's `outcome`.
+  The script also checks event eligibility and reads the checkout SHA from Git.
+- Generation uses a fresh directory in `RUNNER_TEMP`. It emits `state_path`
+  for `state.json` and `report_path` for `index.html` via `GITHUB_OUTPUT`. An
+  empty `report_path` means no upload. A future trusted publisher must not use a
+  path reported by PR code as upload authority. The final summary would run after
+  upload with `VISUAL_REVIEW_GENERATION_OUTCOME`, `VISUAL_REVIEW_STATE_PATH`,
+  `VISUAL_REVIEW_UPLOAD_OUTCOME` and `VISUAL_REVIEW_ARTIFACT_ID`. When the
+  job's remaining time prevents generation, pass
+  `VISUAL_REVIEW_GENERATION_SKIP_REASON=budget`. The summary writes
+  `GITHUB_STEP_SUMMARY`; only a successful current-attempt upload with a valid
+  artifact ID gets a download link. If checkout, Node or install is missing,
+  the workflow can write a fixed, no-download fallback from validated event
+  identity and the gate outcome. Reporting never changes that outcome.
+
+### Synthetic offline fixtures
+
+Use `generateVisualReview(workspace, identity, gate, options?)` from
+`scripts/visual-review.ts` with Node 24. It returns `{ state, html }`; write the
+non-null HTML to `index.html` and open that locally generated file offline. Use
+a scratch Git repository with synthetic PNGs
+only, and identity `{ repository, pr, base, head, run, attempt }` (strings;
+`base` and `head` are full commit SHAs). Leave `allowFetch` off. For a green
+fixture, commit a modified PNG on the head and checkpoint a passing capture
+with an identical checked-out golden and actual. For red, checkpoint a
+`changed` record with `countedPixels` above 10 and place the supplied diff in
+`app/out/visual/diff/`; add a `size-mismatch` record with different-size golden
+and actual PNGs to exercise that presentation. See the
+[reporter fixtures](../config-regression/visual-review.test.ts) for paths and
+checkpoint examples. The fixture API never starts Storybook or a browser.
 
 ## Add a screen
 
@@ -231,8 +349,8 @@ password and magic-link sign-in establish creator and member sessions. The boot
 splash holds `/api/me`, waits for public branding, captures the pending state,
 then releases the request and requires the dashboard to replace the splash.
 The lesson requires the server's HTTPS frame policy and script nonce and a real
-HTTPS media embed. External media delivery remains blocked by the shared request
-policy; provider uptime is outside this gate.
+HTTPS media embed. The shared request policy replaces the external embed with a
+blank stand-in document, so provider uptime is outside this gate.
 
 This e2e subset asserts live behavior and retains screenshots in
 `out/visual-app/current`. Pixel comparison belongs to the Storybook gate, so
@@ -312,11 +430,12 @@ The owner decision names ten baselines: six changed by #448, and four changed by
 #450 and recorded again in #452. Each one is byte for byte the capture in the
 `current` directory of the `visual` artifact of the source run below. The
 SHA-256 is that of the PNG committed under `tasks/visual-goldens/` by the named
-baseline commit; `staging` still carries those bytes. Each baseline commit
-changes PNG files only.
+baseline commit. Each baseline commit changes PNG files only. All ten were
+recorded again when the rasterization pin was introduced (see Rasterization
+pin), so the files now under `tasks/visual-goldens/` no longer hold these bytes.
 
 In both source runs the `visual` job ran on the `macos-26` runner with browser
-152.0.7977.82 and measured all 240 captures of the catalogue. Their
+152.0.7977.82 and measured all 240 captures then in the catalogue. Their
 `measurements.json` holds no measurement with a `failure`, a missing fixture
 call, a fixture expectation issue, unreadable fixture diagnostics, a rendered
 error boundary or a page error. The listed captures are the only ones whose

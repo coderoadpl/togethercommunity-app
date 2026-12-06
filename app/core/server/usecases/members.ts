@@ -34,6 +34,7 @@ import type {
   TenantSecretResolver,
 } from '../ports.js';
 import { deleteAvatarImage } from './image-assets.js';
+import { deleteBuyerAttachments } from './buyer-attachments-storage.js';
 
 export interface MembersDeps {
   members: MemberRepository;
@@ -180,6 +181,8 @@ export const removeMember = async (
     postAuthorDisplay: DELETED_MEMBER_DISPLAY,
   });
   if (result === null) return err(notFound(`No member "${input.memberId}" in this tenant`));
+
+  await deleteBuyerAttachments(tenant.value, result.buyerAttachmentKeys ?? [], deps);
 
   if (result.avatarUrl !== null) {
     const avatarRemoved = await deleteAvatarImage(tenant.value, result.avatarUrl, deps);

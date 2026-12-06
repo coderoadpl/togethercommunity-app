@@ -1,13 +1,16 @@
 import { asc, eq } from 'drizzle-orm';
 import pg from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { checkoutSessionInputSchema, err, ok, publicStockLookup, refundFailure, type CheckoutSessionInput, type ProviderRefund } from '#core/domain/index.js';
-import { dispatchOrderRefundJobs, fulfillStripeWebhook, releaseExpiredStockReservations, simulatePurchase, startCheckoutSession, validateCheckoutSelection, type PaymentProvider, type PaymentWebhookEvent } from '#core/server/index.js';
+import { buyerTimelineQuerySchema, checkoutSessionInputSchema, err, ok, publicStockLookup, refundFailure, type CheckoutSessionInput, type Identity, type ProviderRefund } from '#core/domain/index.js';
+import { checkEntitlements, dispatchOrderRefundJobs, fulfillStripeWebhook, releaseExpiredStockReservations, simulatePurchase, startCheckoutSession, validateCheckoutSelection, type PaymentProvider, type PaymentWebhookEvent } from '#core/server/index.js';
 import { createLegacyCheckoutHarness, legacyBaseUrl, legacyProducts, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 
+import { createBuyerTimelineRepository } from './buyer-timeline.js';
 import { createCheckoutSnapshotRepository } from './checkout-snapshots.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
+import { createEntitlementSubjectReader } from './entitlement-subjects.js';
+import { captureMemberSignInBinding, recordMemberSignIn } from './member-events.js';
 import { waitForSettledOrderChanges } from './order-change-feed-test-helpers.js';
 import { createOrderChangeRepository } from './order-changes.js';
 import { createOrderRefundJobRepository } from './order-refund-jobs.js';
@@ -21,10 +24,11 @@ import {
   createProductGrantRepository,
 } from './repositories.js';
 import {
-  autoInvoiceJobs, checkoutConsentCaptures, checkoutConsentJobs, checkoutSnapshots, emailEvents, emailOutbox, members, metaCapiOutbox, orderRefundJobs, orders, processedPaymentEvents, productGrants,
-  memberEvents, productPrices, products, productStock, stockEvents, stockReservations, consents, tenants,
+  autoInvoiceJobs, checkoutConsentCaptures, checkoutConsentJobs, checkoutSnapshots, emailEvents, emailOutbox, marketingContacts, members, metaCapiOutbox, orderRefundJobs, orders, processedPaymentEvents, productGrants,
+  memberEvents, productPrices, products, productStock, stockEvents, stockReservations, consents, tenants, user,
 } from './schema.js';
 import { createStockRepository } from './stock.js';
+import { waitForTestCondition } from './test-condition.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -46,6 +50,12 @@ const harness = () => {
     tenantAccess: { listStaffForTenant: async () => [{ userId: 'owner', email: 'owner@example.com', staffRole: 'owner', language: 'en' }] },
   });
   return h;
+};
+
+const keyIssuer: Identity = {
+  userId: 'owner', email: 'owner@example.com', name: 'Owner', emailVerified: true, image: null, tenantAccess: 'staff',
+  tenantId: legacyTenant.id, tenantSlug: legacyTenant.slug, tenantName: legacyTenant.name, staffRole: 'owner', memberId: null,
+  memberDisplayName: null, memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: null,
 };
 
 const track = async (productId: string, onHand: number) => {
@@ -145,7 +155,7 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(async () => { await database?.close(); });
 beforeEach(async () => {
-  for (const table of [orderRefundJobs, autoInvoiceJobs, metaCapiOutbox, emailEvents, emailOutbox, consents, productGrants, processedPaymentEvents, orders, memberEvents, members, stockReservations, stockEvents, productStock, checkoutSnapshots, checkoutConsentCaptures]) {
+  for (const table of [orderRefundJobs, autoInvoiceJobs, metaCapiOutbox, emailEvents, emailOutbox, consents, productGrants, processedPaymentEvents, orders, memberEvents, marketingContacts, members, stockReservations, stockEvents, productStock, checkoutSnapshots, checkoutConsentCaptures]) {
     await database.db.delete(table);
   }
   await createCheckoutConsentCaptureRepository(database.db).create(legacyTenant.id, {
@@ -154,6 +164,97 @@ beforeEach(async () => {
       termsAccepted: true, termsUrl: 'https://acme.togethercommunity.app/terms', privacyUrl: 'https://acme.togethercommunity.app/privacy',
       selectedDefinitionIds: [], attachedDefinitionIds: [], collectedAt: '2026-11-15T10:00:00.000Z', confirmationBaseUrl: `${legacyBaseUrl}/marketing/confirm`,
     },
+  });
+});
+
+const confirmationEvents = (): [PaymentWebhookEvent, PaymentWebhookEvent] => {
+  const completed: PaymentWebhookEvent = {
+    id: 'event-confirmation-completed', type: 'checkout.session.completed', objectId: 'session-confirmation', tenantIds: [legacyTenant.id], livemode: true,
+    checkoutSession: {
+      ...sessionBase, paymentIntentId: 'intent-confirmation', amountTotalCents: 4900,
+      metadata: { attribution: null, tenantId: legacyTenant.id, productId: 'course-1', priceId: null, memberEmail: sessionBase.email, language: 'en', checkoutConsentCaptureId: null, couponCheckoutSessionId: null },
+    },
+  };
+  return [completed, { ...completed, id: 'event-confirmation-async', type: 'checkout.session.async_payment_succeeded' }];
+};
+
+const seedConfirmationContact = async () => {
+  const tenantId = legacyTenant.id;
+  const memberId = 'confirmation-member';
+  const id = 'confirmation-contact';
+  const email = sessionBase.email;
+  const createdAt = '2026-11-15T09:00:00.000Z';
+  await database.db.insert(members).values({ id: memberId, tenantId, userId: 'confirmation-user', email, createdAt });
+  await database.db.insert(marketingContacts).values({ id, tenantId, memberId, email, emailHmac: 'b'.repeat(64), createdAt, updatedAt: createdAt });
+  return id;
+};
+
+describe('buyer confirmation for paid checkout events', () => {
+  it('creates one order, stock decrement, confirmation, and buyer contact entry across concurrent events', async () => {
+    const h = harness();
+    const contactId = await seedConfirmationContact();
+    await track('course-1', 3);
+    const makeMagicLink = vi.spyOn(h.webhookDeps.authPort, 'createEnrollmentMagicLink');
+    const dispatch = vi.spyOn(h.webhookDeps, 'dispatchEmail');
+
+    const results = await Promise.all(confirmationEvents().map((event) => fulfillStripeWebhook(legacyTenant, event, h.webhookDeps)));
+
+    expect(results).toStrictEqual([ok({ processed: true }), ok({ processed: true })]);
+    const rows = await tenantRows();
+    expect.soft(rows.orders).toHaveLength(1);
+    expect.soft(rows.levels).toStrictEqual([{ productId: 'course-1', onHand: 2, reserved: 0 }]);
+    expect.soft(rows.stockEventTypes.filter((type) => type.startsWith('committed'))).toStrictEqual(['committed_late']);
+    expect.soft(rows.emails).toStrictEqual([{ kind: 'welcome-sign-in', to: sessionBase.email }]);
+    const history = await createBuyerTimelineRepository(database.db).forContact(legacyTenant.id, contactId, buyerTimelineQuerySchema.parse({}));
+    if (!history.ok) throw new Error(history.error.message);
+    expect.soft(history.value.entries).toMatchObject([{ channel: 'email', author: 'automatic', direction: 'outbound', status: 'queued' }]);
+    expect.soft(makeMagicLink).toHaveBeenCalledTimes(1);
+    expect.soft(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('recognizes an already sent confirmation stored under an older outbox ID', async () => {
+    const h = harness();
+    const [completed, succeeded] = confirmationEvents();
+    const makeMagicLink = vi.spyOn(h.webhookDeps.authPort, 'createEnrollmentMagicLink');
+    const dispatch = vi.spyOn(h.webhookDeps, 'dispatchEmail');
+    expect(await fulfillStripeWebhook(legacyTenant, completed, h.webhookDeps)).toStrictEqual(ok({ processed: true }));
+    const legacyId = 'legacy-confirmation';
+    await database.db.update(emailOutbox).set({ id: legacyId, status: 'sent' }).where(eq(emailOutbox.tenantId, legacyTenant.id));
+    await database.db.update(emailEvents).set({ id: `${legacyId}:queued`, refId: legacyId }).where(eq(emailEvents.tenantId, legacyTenant.id));
+
+    expect(await fulfillStripeWebhook(legacyTenant, succeeded, h.webhookDeps)).toStrictEqual(ok({ processed: true }));
+
+    expect(await database.db.select({ id: emailOutbox.id, status: emailOutbox.status }).from(emailOutbox).where(eq(emailOutbox.tenantId, legacyTenant.id)))
+      .toStrictEqual([{ id: legacyId, status: 'sent' }]);
+    expect(makeMagicLink).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a paid order when its confirmation is missing and an enqueue conflict rolls back the second event', async () => {
+    const h = harness();
+    const [completed, succeeded] = confirmationEvents();
+    const dispatch = vi.spyOn(h.webhookDeps, 'dispatchEmail');
+    await track('course-1', 3);
+    expect(await fulfillStripeWebhook(legacyTenant, completed, h.webhookDeps)).toStrictEqual(ok({ processed: true }));
+    dispatch.mockClear();
+    const foreignTenantId = 'confirmation-other-workspace';
+    await database.db.insert(tenants).values({ id: foreignTenantId, slug: foreignTenantId, name: 'Other Workspace', createdAt: '2026-11-15T09:00:00.000Z' });
+    await database.db.delete(emailEvents).where(eq(emailEvents.tenantId, legacyTenant.id));
+    await database.db.update(emailOutbox).set({ tenantId: foreignTenantId, ownerMemberId: null, ownerContactId: null }).where(eq(emailOutbox.tenantId, legacyTenant.id));
+
+    expect(await fulfillStripeWebhook(legacyTenant, succeeded, h.webhookDeps)).toMatchObject({ ok: false, error: { code: 'internal' } });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect((await tenantRows()).emails).toStrictEqual([]);
+    expect(await database.db.select().from(processedPaymentEvents).where(eq(processedPaymentEvents.id, succeeded.id))).toHaveLength(0);
+    await database.db.delete(emailOutbox).where(eq(emailOutbox.tenantId, foreignTenantId));
+
+    expect(await fulfillStripeWebhook(legacyTenant, succeeded, h.webhookDeps)).toStrictEqual(ok({ processed: true }));
+
+    const rows = await tenantRows();
+    expect(rows.orders).toHaveLength(1);
+    expect(rows.levels).toStrictEqual([{ productId: 'course-1', onHand: 2, reserved: 0 }]);
+    expect(rows.emails).toStrictEqual([{ kind: 'welcome-sign-in', to: sessionBase.email }]);
+    expect(dispatch).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -197,6 +298,30 @@ describe('payment for goods that sold out after the hold ended', () => {
     ]);
     expect(await database.db.select({ orderId: checkoutConsentJobs.orderId }).from(checkoutConsentJobs).where(eq(checkoutConsentJobs.tenantId, legacyTenant.id))).toStrictEqual([]);
     expect(h.errors).toStrictEqual([]);
+
+    const [buyer] = await database.db.select({ id: members.id, userId: members.userId }).from(members).where(eq(members.tenantId, legacyTenant.id));
+    if (buyer === undefined) throw new Error('The sold-out payment left no member');
+    await database.db.insert(user).values({ id: buyer.userId, name: 'Buyer', email: 'buyer@example.com', emailVerified: true });
+    const binding = await captureMemberSignInBinding(database.db, legacyTenant.id, buyer.userId);
+    if (binding === null) throw new Error('Missing buyer sign-in binding');
+    await recordMemberSignIn(database.db, legacyTenant.id, {
+      userId: buyer.userId, emailVerified: true, sessionId: 'buyer', occurredAt: '2026-11-15T10:42:30.000Z',
+      proof: { sessionId: 'buyer', binding },
+    });
+    const subjects = createEntitlementSubjectReader(database.db);
+    const check = (productIds?: string[]) => checkEntitlements(
+      { identity: keyIssuer, capabilities: ['entitlement:check'], machineActor: { kind: 'application_key', apiKeyId: 'ek-oos' } },
+      { subjects: [{ email: 'buyer@example.com' }], ...(productIds === undefined ? {} : { productIds }) },
+      { productIds: null },
+      { entitlementSubjects: subjects, clock: { nowIso: () => '2026-11-15T10:43:00.000Z' } },
+    );
+    expect(await check(['printed-1'])).toMatchObject(ok({ results: [{ products: [{ productId: 'printed-1', access: false, source: null, subscription: null }] }] }));
+    expect(await check()).toMatchObject(ok({ results: [{ products: [] }] }));
+    await database.db.insert(productGrants).values({
+      id: 'grant-control', tenantId: legacyTenant.id, memberId: buyer.id, productId: 'course-1', source: 'manual', mode: 'live',
+      startsAt: '2026-11-01T09:00:00.000Z', createdAt: '2026-11-01T09:00:00.000Z',
+    });
+    expect(await check(['printed-1', 'course-1'])).toMatchObject(ok({ results: [{ products: [{ access: false }, { productId: 'course-1', access: true, source: 'grant' }] }] }));
   });
 
   it('cancels a two-line order when one line is short and decrements neither line nor grants the other one', async () => {
@@ -500,7 +625,7 @@ describe('refund dispatcher for orders cancelled out of stock', () => {
     expect(await storedOrder()).toStrictEqual(cancelled);
   });
 
-  it('gives each due job to exactly one of two concurrent dispatcher runs', async () => {
+  it('gives each due job to exactly one of two concurrent dispatcher runs', async ({ signal }) => {
     const h = harness();
     await track('printed-1', 2);
     const firstSnapshot = await publicCheckout(h, printedRequest);
@@ -519,10 +644,15 @@ describe('refund dispatcher for orders cancelled out of stock', () => {
     const gate = new Promise<void>((resolve) => { open = resolve; });
     const first = refundDispatcher(h, gate);
     const second = refundDispatcher(h, gate);
-    const running = Promise.all([first.run(), second.run()]);
-    for (let wait = 0; wait < 200 && first.calls.length + second.calls.length < 2; wait += 1) await new Promise((resolve) => setTimeout(resolve, 10));
-    open();
-    const results = await running;
+    const running = [first.run(), second.run()];
+    const settled = Promise.allSettled(running);
+    try {
+      await waitForTestCondition(AbortSignal.any([signal, AbortSignal.timeout(5_000)]), () => first.calls.length + second.calls.length >= 2);
+    } finally {
+      open();
+      await settled;
+    }
+    const results = await Promise.all(running);
 
     const calls = [...first.calls, ...second.calls];
     expect(calls.map((call) => call.paymentIntentId).toSorted()).toStrictEqual(['pi_oos_c1', 'pi_oos_c2']);

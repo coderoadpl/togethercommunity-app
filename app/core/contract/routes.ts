@@ -1,3 +1,4 @@
+import { furgonetkaCheckoutMapSchema } from '#core/domain/furgonetka.js';
 import { tenantTeamMemberSchema, tenantTeamOrganizationSchema, addTenantAdminInputSchema, removeTenantAdminInputSchema } from '#core/domain/index.js';
 import { createShopManagementKeyInputSchema, shopManagementKeyEventSchema, shopManagementKeyPublicSchema } from '#core/domain/index.js';
 import { checkoutAnalyticsConfigSchema, checkoutPurchaseAnalyticsSchema, checkoutReturnOriginsSchema } from '#core/domain/index.js';
@@ -8,13 +9,17 @@ import { SIGN_IN_CLIENT_ROUTES } from './sign-in-clients.js';
 import { metaCapiConfigSchema } from '#core/domain/meta-capi.js';
 import { ORDER_FULFILMENT_ROUTES } from './order-fulfilment.js';
 import { STAFF_REFUND_ROUTES } from './staff-refunds.js';
+import { BUYER_TIMELINE_ROUTES } from './buyer-timeline.js';
 import { ORDER_CHANGE_ROUTES } from './order-changes.js';
+import { FURGONETKA_ROUTES } from './furgonetka.js';
+
 import { SHIPX_ROUTES } from './shipx.js';
 import { COUPON_CODE_MAX_LENGTH, productStockSchema, productVatRateSchema, publicProductStockSchema } from '#core/domain/index.js';
 import { adjustStockInputSchema, enableStockTrackingInputSchema, stockThresholdInputSchema } from '#core/domain/index.js';
 import { orderRefundJobViewSchema, orderRefundTotalsSchema, orderStaffRefundViewSchema } from '#core/domain/index.js';
 import { SALES_LINK_ROUTES } from './sales-links.js';
 import { SURVEY_ROUTES } from './surveys.js';
+import { LIST_LAYOUT_ROUTES } from './list-layouts.js';
 import { campaignWithoutStatisticsSchema } from '#core/domain/telemetry-report.js';
 import { telemetryConnectionSchema, telemetryStoreViewSchema } from '#core/domain/telemetry.js';
 import { adoptStripeSubscriptionInputSchema, adoptStripeSubscriptionOutputSchema, listStripeSubscriptionsOutputSchema } from '#core/domain/index.js';
@@ -38,6 +43,7 @@ import {
   checkoutPersonalizationsSchema,
   checkoutSessionInputSchema,
   salesLinkVariantSelectionSchema,
+  salesLinkPresentationFieldsSchema,
   checkoutSessionStatusInputSchema,
   couponCheckoutBreakdownSchema,
   couponRecurringDurationSchema,
@@ -429,7 +435,7 @@ export const publicOfferQuerySchema = z.object({
 });
 
 export const publicOfferOutputSchema = z.object({
-  salesLinks: z.array(z.object({ id: z.string(), slug: productSlugSchema, heading: z.string(), description: z.string(), totalCents: z.number().int().nonnegative(), currency: z.string() })).default([]),
+  salesLinks: z.array(z.object({ ...salesLinkPresentationFieldsSchema.shape, id: z.string(), slug: productSlugSchema, heading: z.string(), description: z.string(), totalCents: z.number().int().nonnegative(), currency: z.string(), soldOut: z.boolean().default(false), available: z.number().int().nonnegative().nullable().default(null) })).default([]),
   tenant: z.object({
     slug: z.string(),
     name: z.string(),
@@ -514,6 +520,7 @@ export const publicPaymentConfigOutputSchema = z.object({
   shippingRates: z.array(publicShippingRateSchema).default([]),
   inpostGeowidgetToken: z.string().nullable().default(null),
   inpostGeowidgetWithheld: z.boolean().default(false),
+  furgonetkaMap: furgonetkaCheckoutMapSchema.optional(),
 });
 
 export const checkoutSessionRequestSchema = checkoutSessionInputSchema;
@@ -756,6 +763,7 @@ export const simulatePurchaseInputSchema = z.object({
   marketingConsentDefinitionIds: z.array(z.string().min(1)).default([]),
   couponCode: z.string().trim().min(1).max(COUPON_CODE_MAX_LENGTH).optional(),
   billing: billingDataSchema.optional(),
+  invoiceRequested: z.boolean().optional(),
   shipping: checkoutShippingInputSchema.optional(),
   personalizations: checkoutPersonalizationsSchema.optional(),
 });
@@ -2050,7 +2058,9 @@ export const authSendLogLatestOutputSchema = z.object({
 export const API_ROUTES = {
   ...META_CAPI_ROUTES,
   operatorTenantProvision: { method: 'POST', path: '/api/internal/tenants/provision' },
+  operatorErasureBackfill: { method: 'POST', path: '/api/internal/erasure/backfill-addresses' },
   operatorTenantReadiness: { method: 'GET', path: '/api/internal/tenants/:slug/readiness' },
+  secretFingerprints: { method: 'GET', path: '/api/internal/secret-fingerprints' },
   ...ORGANIZATION_ROUTES,
   ...SIGN_IN_CLIENT_ROUTES,
   activitySummary: { method: 'GET', path: '/api/reports/activity-summary' },
@@ -2058,12 +2068,16 @@ export const API_ROUTES = {
   ...MARKETING_CONTACT_ROUTES,
   ...MARKETING_SIGNUP_ROUTES,
   ...SURVEY_ROUTES,
+  ...LIST_LAYOUT_ROUTES,
   ...SALES_LINK_ROUTES,
   ...ORDER_VERIFICATION_ROUTES,
   ...ORDER_FULFILMENT_ROUTES,
   ...STAFF_REFUND_ROUTES,
   ...ORDER_CHANGE_ROUTES,
+  ...BUYER_TIMELINE_ROUTES,
   ...SHIPX_ROUTES,
+  ...FURGONETKA_ROUTES,
+
   health: { method: 'GET', path: '/api/health' },
   healthLive: { method: 'GET', path: '/api/health/live' },
   healthReady: { method: 'GET', path: '/api/health/ready' },
@@ -2279,6 +2293,9 @@ export const API_ROUTES = {
   apiKeysShopManagementRevoke: { method: 'DELETE', path: '/api/api-keys/shop-management/:id' },
   apiKeysShopManagementPurge: { method: 'POST', path: '/api/api-keys/shop-management/purge' },
   apiKeysShopManagementEvents: { method: 'GET', path: '/api/api-keys/shop-management/events' },
+  apiKeysApplication: { method: 'GET', path: '/api/api-keys/application' },
+  apiKeysApplicationCreate: { method: 'POST', path: '/api/api-keys/application' },
+  apiKeysApplicationRevoke: { method: 'DELETE', path: '/api/api-keys/application/:id' },
   changeProposals: { method: 'GET', path: '/api/change-proposals' },
   changeProposalSummary: { method: 'GET', path: '/api/change-proposals/summary' },
   changeProposal: { method: 'GET', path: '/api/change-proposals/:id' },
@@ -2307,11 +2324,13 @@ export const API_ROUTES = {
   bunnyVideos: { method: 'GET', path: '/api/integrations/bunny/videos' },
   bunnyTestConnection: { method: 'POST', path: '/api/integrations/bunny/test' },
   stripeWebhook: { method: 'POST', path: '/api/webhooks/stripe/:tenantId' },
+  organizationStripeWebhook: { method: 'POST', path: '/api/webhooks/stripe-organization/:organizationId' },
   adoptStripeSubscription: { method: 'POST', path: '/api/subscriptions/adopt' },
   listStripeSubscriptions: { method: 'GET', path: '/api/subscriptions/stripe' },
   m2mAdoptStripeSubscription: { method: 'POST', path: '/api/m2m/subscriptions/adopt' },
   m2mListStripeSubscriptions: { method: 'GET', path: '/api/m2m/subscriptions/stripe' },
   m2mEnroll: { method: 'POST', path: '/api/m2m/enroll' },
+  m2mEntitlementCheck: { method: 'POST', path: '/api/m2m/entitlements/check' },
   m2mTransactionalMessagesCreate: { method: 'POST', path: '/api/m2m/transactional/messages' },
   m2mTransactionalMessage: { method: 'GET', path: '/api/m2m/transactional/messages/:id' },
   m2mImportValidate: { method: 'POST', path: '/api/m2m/import/validate' },
@@ -2410,11 +2429,16 @@ export const API_PATHS = {
   issueOrderLine: API_ROUTES.issueOrderLine.path,
   shipOrder: API_ROUTES.shipOrder.path,
   correctOrderPersonalization: API_ROUTES.correctOrderPersonalization.path,
+  correctOrderDelivery: API_ROUTES.correctOrderDelivery.path,
   ordersPackingList: API_ROUTES.ordersPackingList.path,
   orderRefundPreview: API_ROUTES.orderRefundPreview.path,
   orderRefundCreate: API_ROUTES.orderRefundCreate.path,
   orderShipAnyway: API_ROUTES.orderShipAnyway.path,
   orderChanges: API_ROUTES.orderChanges.path,
+  orderTimeline: API_ROUTES.orderTimeline.path,
+  contactTimeline: API_ROUTES.contactTimeline.path,
+  orderNoteAdd: API_ROUTES.orderNoteAdd.path,
+  contactNoteAdd: API_ROUTES.contactNoteAdd.path,
   shipxShipment: API_ROUTES.shipxShipment.path,
   shipxRefresh: API_ROUTES.shipxRefresh.path,
   shipxCreate: API_ROUTES.shipxCreate.path,
@@ -2437,9 +2461,14 @@ export const API_PATHS = {
   getPublicSurvey: API_ROUTES.getPublicSurvey.path,
   submitSurvey: API_ROUTES.submitSurvey.path,
   previewSurveyEnding: API_ROUTES.previewSurveyEnding.path,
+  getListLayout: API_ROUTES.getListLayout.path,
+  saveListLayout: API_ROUTES.saveListLayout.path,
+  resetListLayout: API_ROUTES.resetListLayout.path,
 
   operatorTenantProvision: API_ROUTES.operatorTenantProvision.path,
+  operatorErasureBackfill: API_ROUTES.operatorErasureBackfill.path,
   operatorTenantReadiness: API_ROUTES.operatorTenantReadiness.path,
+  secretFingerprints: API_ROUTES.secretFingerprints.path,
   activitySummary: API_ROUTES.activitySummary.path,
   memberActivity: API_ROUTES.memberActivity.path,
   listMarketingSignupForms: API_ROUTES.listMarketingSignupForms.path,
@@ -2705,6 +2734,8 @@ export const API_PATHS = {
   apiKeysShopManagementRevoke: API_ROUTES.apiKeysShopManagementRevoke.path,
   apiKeysShopManagementPurge: API_ROUTES.apiKeysShopManagementPurge.path,
   apiKeysShopManagementEvents: API_ROUTES.apiKeysShopManagementEvents.path,
+  apiKeysApplication: API_ROUTES.apiKeysApplication.path,
+  apiKeysApplicationRevoke: API_ROUTES.apiKeysApplicationRevoke.path,
   changeProposals: API_ROUTES.changeProposals.path,
   changeProposalSummary: API_ROUTES.changeProposalSummary.path,
   changeProposal: API_ROUTES.changeProposal.path,
@@ -2732,11 +2763,13 @@ export const API_PATHS = {
   bunnyVideos: API_ROUTES.bunnyVideos.path,
   bunnyTestConnection: API_ROUTES.bunnyTestConnection.path,
   stripeWebhook: API_ROUTES.stripeWebhook.path,
+  organizationStripeWebhook: API_ROUTES.organizationStripeWebhook.path,
   adoptStripeSubscription: API_ROUTES.adoptStripeSubscription.path,
   listStripeSubscriptions: API_ROUTES.listStripeSubscriptions.path,
   m2mAdoptStripeSubscription: API_ROUTES.m2mAdoptStripeSubscription.path,
   m2mListStripeSubscriptions: API_ROUTES.m2mListStripeSubscriptions.path,
   m2mEnroll: API_ROUTES.m2mEnroll.path,
+  m2mEntitlementCheck: API_ROUTES.m2mEntitlementCheck.path,
   m2mTransactionalMessagesCreate: API_ROUTES.m2mTransactionalMessagesCreate.path,
   m2mTransactionalMessage: API_ROUTES.m2mTransactionalMessage.path,
   m2mImportValidate: API_ROUTES.m2mImportValidate.path,
@@ -2827,6 +2860,9 @@ export const API_PATHS = {
   organizationWorkspaceUnlink: API_ROUTES.organizationWorkspaceUnlink.path,
   organizationWorkspaceSources: API_ROUTES.organizationWorkspaceSources.path,
   tenantOrganizationUnlink: API_ROUTES.tenantOrganizationUnlink.path,
+  organizationStripeConfigure: API_ROUTES.organizationStripeConfigure.path,
+  organizationStripeStatus: API_ROUTES.organizationStripeStatus.path,
+  organizationStripeRemove: API_ROUTES.organizationStripeRemove.path,
   organizationSecrets: API_ROUTES.organizationSecrets.path,
   organizationSecretDelete: API_ROUTES.organizationSecretDelete.path,
 } as const;
@@ -2844,3 +2880,4 @@ export const TENANT_HEADER = 'x-tenant';
 /** Header carrying a tenant API-key secret for the M2M enroll endpoint. */
 export const API_KEY_HEADER = 'x-api-key';
 export const SCHEDULER_OPERATOR_SECRET_HEADER = 'x-scheduler-operator-secret';
+export const SECRET_FINGERPRINT_READ_SECRET_HEADER = 'x-secret-fingerprint-read-secret';

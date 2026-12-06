@@ -1,4 +1,8 @@
-import type { AppError, EmailOutboxPayload, OrderListItem, OrderShipment, Result } from '#core/domain/index.js';
+import type { AppError, DeliveryCorrectionCommand, EmailOutboxPayload, OrderListItem, OrderShipment, Result, ShippingCarrier } from '#core/domain/index.js';
+
+export interface OrderDeliveryRepository {
+  correctDelivery(tenantId: string, command: DeliveryCorrectionCommand): Promise<Result<{ order: OrderListItem }, AppError>>;
+}
 
 export interface OrderShipmentEmail {
   id: string;
@@ -10,7 +14,7 @@ export interface OrderFulfilmentRepository {
   ship(tenantId: string, input: {
     orderId: string;
     eventId: string;
-    shipment: OrderShipment;
+    shipment: OrderShipment & { carrier: ShippingCarrier };
     email: OrderShipmentEmail | null;
   }): Promise<Result<OrderListItem, AppError>>;
 }

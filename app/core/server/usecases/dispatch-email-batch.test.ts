@@ -29,7 +29,7 @@ const setup = async ({
 } = {}) => {
   const events = new InMemoryEmailEventRepository();
   const emailOutbox = new InMemoryEmailOutboxRepository(events);
-  await emailOutbox.enqueue({
+  await emailOutbox.enqueue({ owner: { memberId: null, contactId: null },
     id: 'outbox-1',
     tenantId,
     to: 'member@example.test',
@@ -200,7 +200,7 @@ describe('auth outbox transport isolation', () => {
 describe('transactional email event lifecycle', () => {
   it('attributes the claimed budget to each tenant in a shared batch', async () => {
     const deps = await setup();
-    await deps.emailOutbox.enqueue({
+    await deps.emailOutbox.enqueue({ owner: { memberId: null, contactId: null },
       id: 'outbox-2',
       tenantId: 'tenant-1',
       to: 'second@example.test',
@@ -211,7 +211,7 @@ describe('transactional email event lifecycle', () => {
       },
       now: NOW,
     });
-    await deps.emailOutbox.enqueue({
+    await deps.emailOutbox.enqueue({ owner: { memberId: null, contactId: null },
       id: 'outbox-3',
       tenantId: 'tenant-2',
       to: 'other@example.test',
@@ -336,5 +336,24 @@ describe('transactional email event lifecycle', () => {
       'outbox-1',
     )).map((event) => event.type))
       .toEqual(['queued', 'claimed', 'rendered', 'failed']);
+  });
+
+  it('reports only the error code and no recipient for a failure the outbox recorded as redacted', async () => {
+    const deps = await setup();
+    const markFailed = deps.emailOutbox.markFailed.bind(deps.emailOutbox);
+    vi.spyOn(deps.emailOutbox, 'markFailed').mockImplementation(async (input) => {
+      const marked = await markFailed(input);
+      return marked.ok ? ok({ redacted: true }) : marked;
+    });
+    const finalize = vi.spyOn(deps.runs, 'finalize');
+    const logged: string[] = [];
+    await dispatchEmailBatch({
+      ...deps,
+      attemptsCap: 1,
+      logger: { error: (line: string) => { logged.push(line); } },
+      email: { send: async () => err(internal('Mailbox member@example.test rejected the message')) },
+    });
+    expect(finalize.mock.calls[0]?.[1].tenants.map((tenant) => tenant.errors)).toEqual([['internal']]);
+    expect(logged).toEqual(['[email-outbox] terminal failure id=outbox-1 attempts=1 code=internal']);
   });
 });

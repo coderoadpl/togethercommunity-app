@@ -26,6 +26,7 @@ import {
   type Product,
   type ProductPrice,
   type Result,
+  type StripeMode,
   type Tenant,
 } from '#core/domain/index.js';
 
@@ -36,6 +37,8 @@ import type {
   CouponRepository,
   IdGenerator,
   PaymentProvider,
+  PaymentSource,
+  PaymentSourceReader,
   OrderRepository,
   ProductPriceRepository,
   ProductPriceHistoryRepository,
@@ -47,11 +50,14 @@ import type {
   TenantRepository,
 } from '../ports.js';
 import type { CheckoutSnapshotRepository } from '../checkout-snapshot-ports.js';
+import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
+import { resolveCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import type { StockRepository } from '../stock-ports.js';
 import { captureCouponCheckout, ensureCheckoutCouponPromotion, validateSelectionCoupon } from './checkout-coupon.js';
 import { resolveCheckoutReturnAddresses, resolveSalesLinkPrices, salesLinkVariantEligible, selectSalesLinkVariants, withCheckoutPersonalizations, withCheckoutShipping, type CheckoutSelection } from './checkout-selection.js';
 import { buildCheckoutLines, captureCheckoutSelection, paymentLines } from './checkout-lines.js';
+import { memoizedPaymentSource, organizationCheckoutReady } from './payment-source.js';
 import { cleanUpFailedCheckout, ensureProductsInStock, releaseCheckoutStock, reserveCheckoutStock, withCheckoutStockHold, type CheckoutStockDeps } from './stock.js';
 
 export interface CheckoutDeps {
@@ -61,6 +67,7 @@ export interface CheckoutDeps {
   products: ProductRepository;
   prices: ProductPriceRepository;
   tenantSecrets: TenantSecretRepository;
+  paymentSource: PaymentSourceReader;
   payment: PaymentProvider;
   orders?: OrderRepository;
   coupons?: CouponRepository;
@@ -72,6 +79,7 @@ export interface CheckoutDeps {
   clock?: Clock;
   stock?: StockRepository;
   logger?: CheckoutStockDeps['logger'];
+  furgonetkaCheckout?: FurgonetkaCheckoutDirectory;
   pickupPoints?: PickupPointDirectory;
 }
 
@@ -79,19 +87,43 @@ export type { CheckoutSelection } from './checkout-selection.js';
 
 const TERMS_REQUIRED_MESSAGE = 'Accepting the terms and privacy policy is required';
 
-export const getPaymentConfig = async (
-  tenantId: string,
-  deps: Pick<CheckoutDeps, 'tenantSecrets' | 'secretCrypto'>,
-  mode: 'live' | 'test' = 'live',
-): Promise<Result<{ stripeConfigured: boolean }, AppError>> => {
+const STRIPE_NOT_CONFIGURED_MESSAGE = 'Stripe is not configured for this tenant';
+
+type WorkspacePaymentConfigDeps = Pick<CheckoutDeps, 'tenantSecrets' | 'secretCrypto'>;
+
+const workspacePaymentsConfigured = async (tenantId: string, deps: WorkspacePaymentConfigDeps, mode: StripeMode): Promise<boolean> => {
   const [key, webhookSecret] = await Promise.all([
     deps.tenantSecrets.findByKey(tenantId, mode === 'test' ? 'stripe.testRestrictedKey' : 'stripe.restrictedKey'),
     deps.tenantSecrets.findByKey(tenantId, mode === 'test' ? 'stripe.testWebhookSecret' : 'stripe.webhookSecret'),
   ]);
-  if (key === null || webhookSecret === null) return ok({ stripeConfigured: false });
-  const decrypted = deps.secretCrypto?.decrypt(key);
-  const conflicts = decrypted !== undefined && decrypted.ok && stripeKeyModeConflicts(decrypted.value, mode);
-  return ok({ stripeConfigured: !conflicts });
+  if (key === null || webhookSecret === null) return false;
+  if (deps.secretCrypto === undefined) return true;
+  const decryptedKey = deps.secretCrypto.decrypt(key);
+  return decryptedKey.ok && deps.secretCrypto.decrypt(webhookSecret).ok && !stripeKeyModeConflicts(decryptedKey.value, mode);
+};
+
+const paymentsConfigured = (tenantId: string, source: PaymentSource, deps: WorkspacePaymentConfigDeps, mode: StripeMode): Promise<boolean> =>
+  source.source === 'organization' ? Promise.resolve(organizationCheckoutReady(source, mode)) : workspacePaymentsConfigured(tenantId, deps, mode);
+
+export const getPaymentConfig = async (
+  tenantId: string,
+  deps: Pick<CheckoutDeps, 'tenantSecrets' | 'secretCrypto' | 'paymentSource'>,
+  mode: StripeMode = 'live',
+): Promise<Result<{ stripeConfigured: boolean }, AppError>> =>
+  ok({ stripeConfigured: await paymentsConfigured(tenantId, await deps.paymentSource.read(tenantId, mode), deps, mode) });
+
+// A workspace without Stripe still completes free orders, so only an inherited configuration is refused ahead of the free-order and coupon branches.
+const inheritedPaymentsRefusal = (source: PaymentSource, mode: StripeMode): AppError | null =>
+  source.source === 'organization' && !organizationCheckoutReady(source, mode) ? validation(STRIPE_NOT_CONFIGURED_MESSAGE) : null;
+
+export const checkoutPaymentSource = async (
+  tenantId: string,
+  mode: StripeMode,
+  deps: Pick<CheckoutDeps, 'paymentSource'>,
+): Promise<Result<PaymentSourceReader, AppError>> => {
+  const paymentSource = memoizedPaymentSource(deps.paymentSource);
+  const refusal = inheritedPaymentsRefusal(await paymentSource.read(tenantId, mode), mode);
+  return refusal === null ? ok(paymentSource) : err(refusal);
 };
 
 export const testCheckoutRejection = (
@@ -178,8 +210,8 @@ const selectCheckoutProducts = async (
 export const validateCheckoutSelection = async (
   tenantId: string,
   input: Pick<CheckoutSessionInput, 'productId' | 'priceId' | 'salesLinkId' | 'salesLinkSlug' | 'variantSelections' | 'shipping' | 'returnUrl' | 'cancelUrl' | 'personalizations'>,
-  deps: Pick<CheckoutDeps, 'products' | 'prices' | 'salesLinks' | 'clock' | 'tenants' | 'pickupPoints'>,
-  options: { shipping: 'resolve' | 'ignore' } = { shipping: 'resolve' },
+  deps: Pick<CheckoutDeps, 'products' | 'prices' | 'salesLinks' | 'clock' | 'tenants' | 'pickupPoints' | 'furgonetkaCheckout'>,
+  options: { shipping: 'resolve' | 'ignore'; mode?: 'live' | 'test' } = { shipping: 'resolve' },
 ): Promise<Result<CheckoutSelection, AppError>> => {
   const returns = await resolveCheckoutReturnAddresses(tenantId, input, deps);
   if (!returns.ok) return returns;
@@ -188,55 +220,70 @@ export const validateCheckoutSelection = async (
   const personalized = withCheckoutPersonalizations(selection.value, input.personalizations, deps.clock);
   if (!personalized.ok) return personalized;
   const withReturns = { ...personalized.value, ...returns.value };
-  return options.shipping === 'ignore' ? ok(withReturns) : withCheckoutShipping(tenantId, withReturns, input.shipping, deps);
+  return options.shipping === 'ignore' ? ok(withReturns) : withCheckoutShipping(tenantId, withReturns, input.shipping, deps, options.mode);
 };
 
-const freeShippedOrder = async (
+export const priceShippedCheckout = async (
   tenantId: string,
   input: Pick<CheckoutSessionInput, 'couponCode' | 'email'>,
   selection: CheckoutSelection,
   deps: CheckoutDeps,
-): Promise<boolean> => {
-  if (selection.shipping === undefined || selection.shipping.amountCents > 0 || selection.price?.kind === 'recurring') return false;
+): Promise<Result<{ selection: CheckoutSelection; coupon?: Awaited<ReturnType<typeof validateSelectionCoupon>> }, AppError>> => {
+  const { shipping } = selection;
+  if (shipping === undefined || shipping.amountCents > 0 || selection.price?.kind === 'recurring') return ok({ selection });
   const built = await buildCheckoutLines(tenantId, selection, deps);
-  if (!built.ok) return false;
-  if (built.value.totalCents === 0) return true;
-  if (input.couponCode === undefined) return false;
+  if (!built.ok) return built;
+  const { totalCents, currency } = built.value;
+  if (totalCents === 0) return err(validation(FREE_ORDER_DELIVERY_UNAVAILABLE));
+  if (input.couponCode === undefined) return ok({ selection });
   const coupon = await validateSelectionCoupon(tenantId, {
     code: input.couponCode,
     ...(input.email === undefined ? {} : { email: input.email }),
-    amountCents: built.value.totalCents, currency: built.value.currency,
+    amountCents: totalCents, currency,
   }, selection, deps);
-  return coupon.ok && coupon.value.breakdown.finalCents === 0;
+  if (!coupon.ok || coupon.value.breakdown.finalCents > 0) return ok({ selection, coupon });
+  if (shipping.baseAmountCents === undefined) return err(validation(FREE_ORDER_DELIVERY_UNAVAILABLE));
+  return ok({ selection: { ...selection, shipping: { ...shipping, amountCents: shipping.baseAmountCents } }, coupon });
 };
 
 export const startCheckoutSession = async (
   tenant: Tenant,
   tenantBaseUrl: string,
   input: CheckoutSessionInput | CheckoutCartInput,
-  selection: CheckoutSelection,
+  initialSelection: CheckoutSelection,
   deps: CheckoutDeps,
   checkoutConsentCaptureId?: string,
   testSession?: { mode: 'test'; memberId: string },
   stripeTerms?: StripeTermsCollection,
 ): Promise<Result<{
   url: string;
+  sessionId?: string;
   coupon?: CouponCheckoutBreakdown;
   couponCheckoutSessionId?: string;
   checkoutSnapshotId?: string;
   free: boolean;
 }, AppError>> => {
-  const { product, price } = selection;
+  const invoiceRequest = resolveCheckoutInvoiceRequest(input);
+  if (!invoiceRequest.ok) return invoiceRequest;
+  const mode = testSession?.mode ?? 'live';
+  const paymentSource = await deps.paymentSource.read(tenant.id, mode);
+  const inheritedRefusal = inheritedPaymentsRefusal(paymentSource, mode);
+  if (inheritedRefusal !== null) return err(inheritedRefusal);
+  if (initialSelection.shipping?.carrier === 'furgonetka' && initialSelection.furgonetkaMode !== mode) {
+    return err(validation('Resolve the Furgonetka delivery option for the checkout mode'));
+  }
   const fields = attributionSchema.parse(input.attribution);
   if (fields !== undefined && deps.clock === undefined) return err(validation('Checkout clock is not configured'));
   const attribution = fields === undefined || deps.clock === undefined ? undefined : { ...fields, capturedAt: deps.clock.nowIso() };
-  if (await freeShippedOrder(tenant.id, input, selection, deps)) return err(validation(FREE_ORDER_DELIVERY_UNAVAILABLE));
+  const priced = await priceShippedCheckout(tenant.id, input, initialSelection, deps);
+  if (!priced.ok) return priced;
+  const { selection, coupon: pricedShippingCoupon } = priced.value;
+  const { product, price, shipping } = selection;
   const captured = await captureCheckoutSelection(tenant.id, selection, deps, attribution, input.clientReference);
   if (!captured.ok) return captured;
   const { totalCents, currency, lines, checkoutSnapshotId } = captured.value;
   const shippingCents = captured.value.shippingCents ?? 0;
-  const shipping = selection.shipping;
-  const mode = testSession?.mode ?? 'live';
+  const invoiceRequested = invoiceRequest.value;
   if (mode === 'test') {
     const rejected = testCheckoutRejection(input, selection);
     if (rejected !== null) return err(rejected);
@@ -272,7 +319,7 @@ export const startCheckoutSession = async (
     ) {
       return err(validation('Coupon checkout is not configured'));
     }
-    const validated = await validateSelectionCoupon(tenant.id, {
+    const validated = pricedShippingCoupon ?? await validateSelectionCoupon(tenant.id, {
       code: input.couponCode,
       ...(input.email === undefined ? {} : { email: input.email }),
       amountCents: totalCents, currency,
@@ -281,6 +328,7 @@ export const startCheckoutSession = async (
     const freeCoupon = validated.value.breakdown.finalCents === 0 && shippingCents === 0 && price?.kind !== 'recurring';
     if (input.email === undefined && (stripeTerms === undefined || freeCoupon)) return err(validation('An email is required to use a coupon'));
     if (freeCoupon && stripeTerms !== undefined && input.termsAccepted !== true) return err(validation(TERMS_REQUIRED_MESSAGE));
+    if (!freeCoupon && !await paymentsConfigured(tenant.id, paymentSource, deps, mode)) return err(validation(STRIPE_NOT_CONFIGURED_MESSAGE));
     const capturedCoupon = await captureCouponCheckout(tenant.id, { ...validated.value, memberEmail: input.email ?? null }, selection, deps);
     if (!capturedCoupon.ok) return capturedCoupon;
     const checkoutSessionId = capturedCoupon.value;
@@ -313,9 +361,7 @@ export const startCheckoutSession = async (
     return ok({ url: `${checkoutPath}?status=success&purchase_kind=${purchaseKind}`, free: true, ...(checkoutSnapshotId === undefined ? {} : { checkoutSnapshotId }) });
   }
   if (input.couponCode === undefined) {
-    const configured = await getPaymentConfig(tenant.id, deps, mode);
-    if (!configured.ok) return configured;
-    if (!configured.value.stripeConfigured) return err(validation('Stripe is not configured for this tenant'));
+    if (!await paymentsConfigured(tenant.id, paymentSource, deps, mode)) return err(validation(STRIPE_NOT_CONFIGURED_MESSAGE));
   }
   if (stripeTerms !== undefined && stripeTerms.termsAcceptanceMessage.length > 1200) {
     return err(validation('Checkout terms acceptance text exceeds 1200 characters'));
@@ -389,6 +435,7 @@ export const startCheckoutSession = async (
         amountCents: totalCents + shippingCents, currency,
         provider: 'stripe', providerObjectIds: { checkoutSession: created.value.sessionId },
         couponId: null, discountCents: 0, billing: null, lines, salesLinkId: selection.salesLinkId ?? null, createdAt: deps.clock.nowIso(),
+        ...(invoiceRequested === null ? {} : { invoiceRequested }),
       });
     } catch (cause) {
       await deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId: created.value.sessionId, mode: 'test' });
@@ -409,6 +456,7 @@ export const startCheckoutSession = async (
   }
   return ok({
     url: created.value.url,
+    ...(testSession === undefined ? {} : { sessionId: created.value.sessionId }),
     ...(applied === undefined ? {} : { coupon: applied.breakdown }),
     ...(applied === undefined ? {} : { couponCheckoutSessionId: applied.checkoutSessionId }),
     free: false,

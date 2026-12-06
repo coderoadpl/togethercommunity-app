@@ -3,10 +3,14 @@ import { and, asc, count, eq, gt, inArray, lte, ne, or, sql } from 'drizzle-orm'
 import {
   CHANGE_PROPOSAL_GROUP_LIMITS,
   changeProposalEffectWithinLimit,
+  changeProposalGroupHeldByKey,
   changeProposalGroupOpen,
+  changeProposalCourseGroupConflict,
+  changeProposalGroupRepeatedItem,
   changeProposalGroupSchema,
   changeProposalLifetimeStart,
   changeProposalSchema,
+  isCouponProposalOperation,
   type ChangeProposal,
   type ChangeProposalGroup,
 } from '#core/domain/index.js';
@@ -55,17 +59,20 @@ const groupRow = (tenantId: string, id: string, keyId?: string) => and(
   ...(keyId === undefined ? [] : [eq(changeProposalGroups.proposedByKeyId, keyId)]),
 );
 
-const itemsOf = async (executor: Db, tenantId: string, groupId: string): Promise<ChangeProposal[]> =>
-  (await executor
-    .select()
-    .from(changeProposals)
-    .where(and(eq(changeProposals.tenantId, tenantId), eq(changeProposals.groupId, groupId)))
-    .orderBy(asc(changeProposals.groupPosition))).map(parseProposal);
+const itemRowsOf = (executor: Db, tenantId: string, groupId: string) => executor
+  .select()
+  .from(changeProposals)
+  .where(and(eq(changeProposals.tenantId, tenantId), eq(changeProposals.groupId, groupId)))
+  .orderBy(asc(changeProposals.groupPosition));
+
+const heldBy = async (executor: Db, tenantId: string, row: ChangeProposalGroupRow, keyId?: string): Promise<ChangeProposalGroupWithItems | null> => {
+  const rows = await itemRowsOf(executor, tenantId, row.id);
+  return keyId === undefined || changeProposalGroupHeldByKey(rows, keyId) ? { group: parseGroup(row), items: rows.map(parseProposal) } : null;
+};
 
 const findGroup = async (executor: Db, tenantId: string, id: string, keyId?: string): Promise<ChangeProposalGroupWithItems | null> => {
   const [row] = await executor.select().from(changeProposalGroups).where(groupRow(tenantId, id, keyId)).limit(1);
-  if (row === undefined) return null;
-  return { group: parseGroup(row), items: await itemsOf(executor, tenantId, row.id) };
+  return row === undefined ? null : heldBy(executor, tenantId, row, keyId);
 };
 
 const lockGroup = async (executor: Db, tenantId: string, id: string, keyId?: string): Promise<ChangeProposalGroupWithItems | null> => {
@@ -78,7 +85,7 @@ const lockGroup = async (executor: Db, tenantId: string, id: string, keyId?: str
     .where(and(eq(changeProposals.tenantId, tenantId), eq(changeProposals.groupId, row.id)))
     .orderBy(asc(changeProposals.createdAt), asc(changeProposals.id))
     .for('update');
-  return { group: parseGroup(row), items: await itemsOf(executor, tenantId, row.id) };
+  return heldBy(executor, tenantId, row, keyId);
 };
 
 const countOpenGroups = async (executor: Db, tenantId: string, keyId: string, now: string): Promise<number> => {
@@ -158,6 +165,7 @@ const groupRepositoryOver = (db: Db, bounds: ChangeProposalBounds): ChangePropos
       if (!await quarantinedImagesPresent(tx, tenantId, parsed.proposedByKeyId, images)) return { kind: 'image_missing' };
       const current = await lockGroup(tx, tenantId, groupId, parsed.proposedByKeyId);
       if (current === null) return { kind: 'not_found' };
+      if (isCouponProposalOperation(parsed.operation)) return { kind: 'coupon_in_group' };
       const now = clock.nowIso();
       if (!changeProposalGroupOpen(current.group, current.items, now)) return { kind: 'group_closed', current, at: now };
       if (current.items.length >= CHANGE_PROPOSAL_GROUP_LIMITS.itemsPerGroup) return { kind: 'group_full' };
@@ -165,8 +173,12 @@ const groupRepositoryOver = (db: Db, bounds: ChangeProposalBounds): ChangePropos
       if (current.items.length + 1 !== groupPosition || (first !== undefined && first.expiresAt !== parsed.expiresAt)) {
         return { kind: 'group_changed' };
       }
+      const repeated = changeProposalGroupRepeatedItem(current.items, parsed.operation);
+      if (repeated !== null) return { kind: 'repeated_item', existingId: repeated };
+      const course = changeProposalCourseGroupConflict(current.items, parsed);
+      if (course !== null) return course;
       if (!await holdProposedFiles(tx, tenantId, parsed.proposedByKeyId, files)) return { kind: 'file_unavailable' };
-      const cap = await countCapReached(tx, tenantId, parsed.proposedByKeyId, now);
+      const cap = await countCapReached(tx, tenantId, parsed.proposedByKeyId, now, parsed.operation);
       if (cap !== null) return { kind: 'cap_exceeded', cap };
       const created = await insertProposal(tx, tenantId, parsed, event);
       await linkProposedFiles(tx, tenantId, parsed.proposedByKeyId, files, created.id);

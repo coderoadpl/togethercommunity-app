@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
   Alert,
@@ -67,10 +68,13 @@ export const checkoutRefusal = (message: string, t: Translations): string | null
 };
 
 export const lockerRefusalError = (error: unknown): boolean =>
-  error instanceof ApiError && pickupPointRejectionReason(error.appError.details) !== null;
+  error instanceof ApiError && (error.appError.code === 'locker_phone_invalid' || pickupPointRejectionReason(error.appError.details) !== null);
 
-export const checkoutSessionError = (error: unknown, t: Translations): string =>
-  (error instanceof ApiError ? checkoutRefusal(error.appError.message, t) : null) ?? localizeError(error, t);
+const furgonetkaPointRefusal = z.object({ furgonetkaPointInvalid: z.literal(true) });
+export const checkoutSessionError = (error: unknown, t: Translations): string => {
+  if (error instanceof ApiError && furgonetkaPointRefusal.safeParse(error.appError.details).success) return t.furgonetka.pointNotFound;
+  return (error instanceof ApiError ? checkoutRefusal(error.appError.message, t) : null) ?? localizeError(error, t);
+};
 
 export const useInvoiceFields = () => {
   const t = useTranslations();
@@ -89,10 +93,10 @@ export const useInvoiceFields = () => {
     city: { id: 'checkout-city', label: t.checkout.cityLabel, value: city, setValue: setCity, autoComplete: 'address-level2' },
     country: { id: 'checkout-country', label: t.checkout.countryLabel, value: country, setValue: setCountry, autoComplete: 'country' },
   } satisfies Record<string, InvoiceField>;
-  const billing: { billing?: BillingData } = visible
-    ? { billing: { nip: nip === '' ? null : nip, companyName, address: billingAddress, postalCode, city, country } }
-    : {};
-  return { visible, toggle: () => setVisible((current) => !current), fields, billing };
+  const request: { invoiceRequested: boolean; billing?: BillingData } = visible
+    ? { invoiceRequested: true, billing: { nip: nip === '' ? null : nip, companyName, address: billingAddress, postalCode, city, country } }
+    : { invoiceRequested: false };
+  return { visible, toggle: () => setVisible((current) => !current), fields, request };
 };
 
 export const InvoiceFields = ({ invoice }: { invoice: ReturnType<typeof useInvoiceFields> }) => {

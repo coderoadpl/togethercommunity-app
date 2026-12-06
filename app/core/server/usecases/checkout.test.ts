@@ -1,11 +1,13 @@
-import type { CheckoutPersonalizationRequest, CheckoutSnapshot, CouponCheckoutSession } from '#core/domain/index.js';
+import type { CheckoutPersonalizationRequest, CheckoutSessionInput, CheckoutSnapshot, CouponCheckoutSession } from '#core/domain/index.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   COUPON_CODE_MAX_LENGTH,
   err,
   integrationUnavailable,
+  notFound,
   ok,
+  validation,
   type Coupon,
   type Order,
   type Product,
@@ -13,9 +15,10 @@ import {
   type Tenant,
   type TenantSecret,
 } from '#core/domain/index.js';
-import type { CheckoutDeps, PaymentProvider } from '#core/server/index.js';
+import type { CheckoutDeps, PaymentProvider, PaymentSourceReader } from '#core/server/index.js';
 
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
+import { workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
 
 const tenant: Tenant = {
   id: 'tenant-a',
@@ -89,6 +92,7 @@ const recurringPrice: ProductPrice = {
 };
 
 const checkoutDeps = (): CheckoutDeps => ({
+  paymentSource: workspaceOnlyPaymentSource,
   products: {
     listByTenant: async () => [],
     listPublishedByTenant: async () => [],
@@ -327,9 +331,58 @@ describe('createCheckoutSession', () => {
     expect(providerSessions).toBe(1);
   });
 
+  it('hands the provider a discount for every invoice when a subscription checkout uses a forever coupon', async () => {
+    const base = checkoutDeps();
+    const foreverCoupon: Coupon = { ...freeCoupon, id: 'coupon-forever', code: 'ALWAYS', value: 50, appliesTo: 'recurring', recurringDuration: 'forever' };
+    const promotions: Parameters<NonNullable<PaymentProvider['ensureCouponPromotion']>>[0][] = [];
+    const sessions: Parameters<PaymentProvider['createCheckoutSession']>[0][] = [];
+    const result = await (await import('./checkout.js')).createCheckoutSession(
+      tenant,
+      'https://alpha.example.com',
+      { productId: product.id, priceId: recurringPrice.id, email: 'buyer@example.com', couponCode: 'ALWAYS' },
+      {
+        ...base,
+        prices: { ...base.prices, findById: async () => recurringPrice },
+        payment: {
+          ...base.payment,
+          ensureCouponPromotion: async (input) => {
+            promotions.push(input);
+            return ok({ stripeCouponId: 'stripe-coupon', stripePromotionCodeId: 'promotion-always' });
+          },
+          createCheckoutSession: async (input) => {
+            sessions.push(input);
+            return ok({ url: 'https://checkout.stripe.test/subscription', sessionId: 'cs-sub' });
+          },
+        },
+        coupons: {
+          findByCode: async () => foreverCoupon,
+          findById: async () => foreverCoupon,
+          cacheStripeIds: async () => foreverCoupon,
+        },
+        couponRedemptions: {
+          counts: async () => ({ total: 0, member: 0 }),
+          createOrderAndClaim: async () => true,
+        },
+        couponCheckoutSessions: {
+          create: async () => undefined,
+          attachProviderSession: async () => undefined,
+          findById: async () => null,
+        },
+        priceHistory: { lowestSince: async () => recurringPrice.amountCents },
+        ids: { nextId: () => 'coupon-session-forever' },
+        clock: { nowIso: () => '2026-07-27T00:00:00.000Z' },
+      },
+    );
+
+    expect(result).toMatchObject({ ok: true, value: { free: false } });
+    expect(promotions).toEqual([expect.objectContaining({ couponId: 'coupon-forever', recurringDuration: 'forever' })]);
+    expect(sessions).toEqual([expect.objectContaining({ recurringInterval: 'month', promotionCodeId: 'promotion-always' })]);
+  });
+
   it('roundtrips product, email, language, metadata inputs and tenant-host return URLs', async () => {
     const calls: Parameters<PaymentProvider['createCheckoutSession']>[0][] = [];
     const deps: CheckoutDeps = {
+      paymentSource: workspaceOnlyPaymentSource,
       products: {
         listByTenant: async () => [],
         listPublishedByTenant: async () => [],
@@ -397,6 +450,7 @@ describe('createCheckoutSession', () => {
   it('marks a recurring-price return as a subscription success', async () => {
     const calls: Parameters<PaymentProvider['createCheckoutSession']>[0][] = [];
     const deps: CheckoutDeps = {
+      paymentSource: workspaceOnlyPaymentSource,
       products: {
         listByTenant: async () => [],
         listPublishedByTenant: async () => [],
@@ -513,7 +567,7 @@ it('records the sandbox session as a pending test order before returning its URL
   const create = vi.fn(base.payment.createCheckoutSession);
   const { startCheckoutSession } = await import('./checkout.js');
   const result = await startCheckoutSession(tenant, 'https://alpha.example.com',
-    { productId: product.id, email: 'staff@example.test', attribution: { utmSource: 'meta', fbclid: 'X' } }, { product, price: null }, {
+    { productId: product.id, invoiceRequested: false, email: 'staff@example.test', attribution: { utmSource: 'meta', fbclid: 'X' } }, { product, price: null }, {
       ...base, payment: { ...base.payment, createCheckoutSession: create },
       ids: { nextId: () => 'order-test' }, clock: { nowIso: () => '2026-09-12T12:00:00.000Z' },
       orders: { create: async (_tenantId, order) => { recorded.push(order); }, completeTestCheckout: async () => null,
@@ -522,7 +576,15 @@ it('records the sandbox session as a pending test order before returning its URL
   expect(result).toMatchObject({ ok: true });
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ mode: 'test', customerEmail: 'staff@example.test',
     successUrl: expect.stringContaining('test_purchase=1') }));
-  expect(recorded).toMatchObject([{ attribution: { utmSource: 'meta', fbclid: 'X', capturedAt: '2026-09-12T12:00:00.000Z' }, mode: 'test', status: 'pending', memberId: 'staff-member', providerObjectIds: { checkoutSession: 'default' } }]);
+  expect(recorded).toMatchObject([{ invoiceRequested: false, attribution: { utmSource: 'meta', fbclid: 'X', capturedAt: '2026-09-12T12:00:00.000Z' }, mode: 'test', status: 'pending', memberId: 'staff-member', providerObjectIds: { checkoutSession: 'default' } }]);
+});
+
+it('rejects billing data when the invoice choice is explicitly no', async () => {
+  const { startCheckoutSession } = await import('./checkout.js');
+  const result = await startCheckoutSession(tenant, 'https://alpha.example.com', { productId: product.id, invoiceRequested: false,
+    billing: { nip: null, companyName: 'Jane Example', address: 'Main Street 1', postalCode: '00-001', city: 'Warsaw', country: 'PL' },
+  }, { product, price: null }, checkoutDeps());
+  expect(result).toMatchObject({ ok: false, error: { code: 'validation', message: 'billing requires invoiceRequested to be true or omitted' } });
 });
 
 const bundleCheckout = () => {
@@ -534,7 +596,7 @@ const bundleCheckout = () => {
   const link = {
     id: 'link-1', tenantId: tenant.id, slug: 'collection', title: 'Collection', heading: 'Collection',
     description: '', productIds: products.map((item) => item.id), active: true, listed: false,
-    validFrom: null, validTo: null, createdAt: product.createdAt, updatedAt: product.createdAt, revision: 1,
+    validFrom: null, validTo: null, variantGroup: null, variantLabel: null, coverUrl: null, createdAt: product.createdAt, updatedAt: product.createdAt, revision: 1,
   };
   const snapshots: CheckoutSnapshot[] = [];
   const calls: Parameters<PaymentProvider['createCheckoutSession']>[0][] = [];
@@ -580,23 +642,93 @@ it('creates one checkout with ordered product lines and freezes their VAT amount
   ]);
 });
 
-it.each(['inactive', 'expired', 'unpublished', 'subscription', 'mixed-currency', 'wrong-first-product'])(
-  'rejects an unavailable bundle: %s', async (reason) => {
-    const h = bundleCheckout();
-    if (reason === 'inactive') h.link.active = false;
-    if (reason === 'expired' && h.deps.salesLinks !== undefined) h.deps.salesLinks = { ...h.deps.salesLinks, findById: async () => ({ ...h.link, validTo: '2026-10-01T00:00:00.000Z' }) };
-    if (reason === 'unpublished' && h.products[1]) h.products[1].published = false;
-    if (reason === 'subscription' && h.products[1]) h.products[1].type = 'membership';
-    if (reason === 'mixed-currency' && h.products[1]) h.products[1].currency = 'EUR';
-    const { createCheckoutSession } = await import('./checkout.js');
-    const result = await createCheckoutSession(tenant, 'https://workspace.example.com', {
-      productId: reason === 'wrong-first-product' ? 'physical-1' : product.id, salesLinkId: h.link.id,
-    }, h.deps);
-    expect(result.ok).toBe(false);
-    expect(h.calls).toHaveLength(0);
-  },
-);
+it.each([
+  { reason: 'inactive', change: { active: false } },
+  { reason: 'not yet valid', change: { validFrom: '2026-10-09T00:00:00.000Z' } },
+  { reason: 'expired', change: { validTo: '2026-10-01T00:00:00.000Z' } },
+  { reason: 'missing', change: null },
+])('rejects a $reason sales link', async ({ change }) => {
+  const h = bundleCheckout();
+  if (h.deps.salesLinks === undefined) throw new Error('Missing sales-link fixture');
+  h.deps.salesLinks.findById = async () => change === null ? null : { ...h.link, ...change };
+  const { createCheckoutSession } = await import('./checkout.js');
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, salesLinkId: h.link.id }, h.deps))
+    .toEqual(err(notFound('Sales link not found')));
+  expect(h.calls).toHaveLength(0);
+});
 
+it('rejects a sales link when the clock is unavailable', async () => {
+  const h = bundleCheckout();
+  const { createCheckoutSession } = await import('./checkout.js');
+  delete h.deps.clock;
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, salesLinkId: h.link.id }, h.deps))
+    .toEqual(err(notFound('Sales link not found')));
+  expect(h.calls).toHaveLength(0);
+});
+
+it.each([
+  { reason: 'unpublished', change: { published: false }, error: notFound('Sales link not found') },
+  { reason: 'missing', change: null, error: notFound('Sales link not found') },
+  { reason: 'a membership', change: { type: 'membership' as const }, error: validation('Subscriptions cannot be included in a sales link') },
+])('rejects a sales link when a linked product is $reason', async ({ change, error }) => {
+  const h = bundleCheckout();
+  const findProduct = h.deps.products.findById;
+  h.deps.products.findById = async (tenantId, id) => {
+    const found = await findProduct(tenantId, id);
+    return id !== 'physical-1' || found === null ? found : change === null ? null : { ...found, ...change };
+  };
+  const { createCheckoutSession } = await import('./checkout.js');
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, salesLinkId: h.link.id }, h.deps)).toEqual(err(error));
+  expect(h.calls).toHaveLength(0);
+});
+
+it('rejects a sales link whose first product does not match the request', async () => {
+  const h = bundleCheckout();
+  const { createCheckoutSession } = await import('./checkout.js');
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: 'physical-1', salesLinkId: h.link.id }, h.deps))
+    .toEqual(err(validation('Invalid sales link selection')));
+  expect(h.calls).toHaveLength(0);
+});
+
+it.each(['no active one-time price', 'two active one-time prices'])('rejects a linked product with %s', async (reason) => {
+  const h = bundleCheckout();
+  const listPrices = h.deps.prices.listActiveByProducts;
+  h.deps.prices.listActiveByProducts = async (tenantId, ids) => {
+    const prices = await listPrices(tenantId, ids);
+    const primary = prices.find((price) => price.productId === product.id);
+    if (primary === undefined) throw new Error('Missing price fixture');
+    return reason === 'no active one-time price'
+      ? prices.filter((price) => price.productId !== product.id)
+      : [...prices, { ...primary, id: 'second-active-price' }];
+  };
+  const { createCheckoutSession } = await import('./checkout.js');
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, salesLinkId: h.link.id }, h.deps))
+    .toEqual(err(validation('Every sales-link product requires exactly one active one-time price')));
+  expect(h.calls).toHaveLength(0);
+});
+
+it('rejects a sales link with one-time prices in different currencies', async () => {
+  const h = bundleCheckout();
+  const listPrices = h.deps.prices.listActiveByProducts;
+  h.deps.prices.listActiveByProducts = async (tenantId, ids) => (await listPrices(tenantId, ids))
+    .map((price) => price.productId === 'physical-1' ? { ...price, currency: 'EUR' } : price);
+  const { createCheckoutSession } = await import('./checkout.js');
+  expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, salesLinkId: h.link.id }, h.deps))
+    .toEqual(err(validation('Sales-link products must use the same currency')));
+  expect(h.calls).toHaveLength(0);
+});
+
+it.each([
+  { reason: 'a coupon', product: { ...product }, coupon: { couponCode: 'EXAMPLE' } },
+  { reason: 'a zero total', product: { ...product, priceCents: 0 }, coupon: {} },
+])('rejects a staff test checkout with $reason', async ({ product: selected, coupon }) => {
+  const h = checkoutDeps();
+  const startPayment = vi.spyOn(h.payment, 'createCheckoutSession');
+  const { startCheckoutSession } = await import('./checkout.js');
+  expect(await startCheckoutSession(tenant, 'https://workspace.example.com', { productId: selected.id, ...coupon }, { product: selected, price: null }, h, undefined, { mode: 'test', memberId: 'staff-member' }))
+    .toEqual(err(validation('Test checkout requires a paid price without a coupon')));
+  expect(startPayment).not.toHaveBeenCalled();
+});
 
 it('rejects a recurring price for a physical product before creating a checkout session', async () => {
   const base = checkoutDeps();
@@ -677,6 +809,23 @@ const directCheckout = async (cancelReturnUrl?: string | null) => {
   }, deps);
   return { ...h, deps, settings, start };
 };
+
+it.each([false, true])('rejects a direct sales link without a first product (link exists: %s)', async (exists) => {
+  const h = await directCheckout();
+  if (h.deps.salesLinks === undefined) throw new Error('Missing sales-link fixture');
+  h.deps.salesLinks.findBySlug = async () => exists ? { ...h.link, productIds: [] } : null;
+  expect(await h.start()).toEqual(err(notFound('Sales link not found')));
+  expect(h.snapshots).toHaveLength(0);
+  expect(h.calls).toHaveLength(0);
+});
+
+it('rejects a direct sales link without a configured Stripe account', async () => {
+  const h = await directCheckout();
+  h.deps.tenantSecrets.findByKey = async () => null;
+  expect(await h.start()).toEqual(err(validation('Stripe is not configured for this tenant')));
+  expect(h.snapshots).toHaveLength(0);
+  expect(h.calls).toHaveLength(0);
+});
 
 it('creates an anonymous direct session using tenant language, legal URLs and branding', async () => {
   const h = await directCheckout();
@@ -973,6 +1122,154 @@ const trackPrintedItem = (deps: CheckoutDeps) => {
   return { stock, release };
 };
 
+describe('workspace payment readiness for coupon checkout', () => {
+  const couponCheckout = async (patch: Partial<Coupon> = {}) => {
+    const h = await directCouponCheckout(patch);
+    const { stock } = trackPrintedItem(h.deps);
+    const providerCalls = [
+      h.ensurePromotion,
+      vi.spyOn(h.deps.payment, 'createCheckoutSession'),
+      vi.spyOn(h.deps.payment, 'expireCheckoutSession'),
+      vi.spyOn(h.deps.payment, 'cancelSubscription'),
+      vi.spyOn(h.deps.payment, 'verifyWebhookEvent'),
+      vi.spyOn(h.deps.payment, 'test'),
+    ];
+    const { createCheckoutSession } = await import('./checkout.js');
+    const start = (code = 'SAVE', overrides: Partial<CheckoutSessionInput> = {}) => createCheckoutSession(tenant, 'https://workspace.example.com', {
+      productId: product.id, salesLinkId: h.link.id, email: 'buyer@example.test', couponCode: code, ...overrides,
+    }, h.deps);
+    return { ...h, start, stock, providerCalls };
+  };
+
+  const omitSigningSecret = (h: Awaited<ReturnType<typeof couponCheckout>>) => {
+    const configuredFind = h.deps.tenantSecrets.findByKey;
+    h.deps.tenantSecrets.findByKey = (tenantId, key) => key === 'stripe.webhookSecret' ? Promise.resolve(null) : configuredFind(tenantId, key);
+  };
+
+  const expectNoPaymentWork = (h: Awaited<ReturnType<typeof couponCheckout>>) => {
+    for (const providerCall of h.providerCalls) expect(providerCall).not.toHaveBeenCalled();
+    expect(h.sessions).toHaveLength(0);
+    expect(h.stock.reservations).toHaveLength(0);
+  };
+
+  it.each([
+    { stored: 'restricted key', key: 'stripe.restrictedKey', discount: 'without a coupon', code: undefined },
+    { stored: 'restricted key', key: 'stripe.restrictedKey', discount: 'with a payable coupon', code: 'SAVE' },
+    { stored: 'webhook signing secret', key: 'stripe.webhookSecret', discount: 'without a coupon', code: undefined },
+    { stored: 'webhook signing secret', key: 'stripe.webhookSecret', discount: 'with a payable coupon', code: 'SAVE' },
+  ])('refuses checkout $discount when the $stored cannot be read', async ({ key, code }) => {
+    const h = await couponCheckout();
+    if (h.deps.secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
+    const decrypt = h.deps.secretCrypto.decrypt;
+    vi.spyOn(h.deps.secretCrypto, 'decrypt').mockImplementation((stored) =>
+      stored.ciphertext === key ? err(validation('Stored value cannot be read')) : decrypt(stored));
+
+    expect(await h.start('SAVE', { couponCode: code })).toEqual(err(validation('Stripe is not configured for this tenant')));
+    expectNoPaymentWork(h);
+  });
+
+  it('refuses a fully discounted recurring checkout without configured payments', async () => {
+    const h = await couponCheckout({ value: 100 });
+    omitSigningSecret(h);
+    h.deps.prices.findById = async () => recurringPrice;
+
+    expect(await h.start('SAVE', { salesLinkId: undefined, priceId: recurringPrice.id }))
+      .toEqual(err(validation('Stripe is not configured for this tenant')));
+    expectNoPaymentWork(h);
+  });
+
+  it('refuses a fully discounted checkout with a restored delivery fee without configured payments', async () => {
+    const h = await couponCheckout({ value: 100 });
+    omitSigningSecret(h);
+    const printed = h.products[1];
+    const tenants = h.deps.tenants;
+    if (printed === undefined || tenants === undefined) throw new Error('Missing delivery fixture');
+    printed.deliveryMethod = 'shipping';
+    tenants.findSettings = async () => ({ ...h.settings, shippingRates: [
+      { id: 'courier', label: 'Courier', amountCents: 1999, freeFromCents: 7000, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true },
+    ] });
+
+    expect(await h.start('SAVE', { shipping: { rateId: 'courier' } }))
+      .toEqual(err(validation('Stripe is not configured for this tenant')));
+    expectNoPaymentWork(h);
+  });
+
+  it('refuses a payable cart coupon checkout without configured payments', async () => {
+    const h = await couponCheckout();
+    omitSigningSecret(h);
+    const lines = h.products.map((item, index) => {
+      item.id = `00000000-0000-4000-8000-00000000000${index + 1}`;
+      if (item.type === 'physical') h.stock.track(tenant.id, item.id, 1);
+      return { productId: item.id, quantity: 1 };
+    });
+    const input = { lines, email: 'buyer@example.test', couponCode: 'SAVE' };
+    const { validateCartSelection } = await import('./checkout-cart.js');
+    const { startCheckoutSession } = await import('./checkout.js');
+    const selection = await validateCartSelection(tenant.id, input, h.deps);
+    if (!selection.ok) throw new Error(selection.error.message);
+
+    expect(await startCheckoutSession(tenant, 'https://workspace.example.com', input, selection.value, h.deps))
+      .toEqual(err(validation('Stripe is not configured for this tenant')));
+    expectNoPaymentWork(h);
+  });
+
+  it.each([
+    { reason: 'the webhook signing secret is missing', keyMode: 'live', hasSigningSecret: false },
+    { reason: 'both Stripe secrets are missing', keyMode: null, hasSigningSecret: false },
+    { reason: 'the restricted key is missing', keyMode: null, hasSigningSecret: true },
+    { reason: 'the restricted key is for test mode', keyMode: 'test', hasSigningSecret: true },
+  ])('refuses a payable coupon checkout when $reason', async ({ keyMode, hasSigningSecret }) => {
+    const h = await couponCheckout();
+    const configuredFind = h.deps.tenantSecrets.findByKey;
+    const findByKey = vi.spyOn(h.deps.tenantSecrets, 'findByKey').mockImplementation((tenantId, key) =>
+      (key === 'stripe.restrictedKey' && keyMode === null) || (key === 'stripe.webhookSecret' && !hasSigningSecret)
+        ? Promise.resolve(null) : configuredFind(tenantId, key));
+    if (keyMode === 'test') {
+      if (h.deps.secretCrypto === undefined) throw new Error('Missing secret crypto fixture');
+      vi.spyOn(h.deps.secretCrypto, 'decrypt').mockReturnValue(ok('rk_test_available'));
+    }
+
+    expect(await h.start()).toEqual(err(validation('Stripe is not configured for this tenant')));
+    expect(findByKey.mock.calls).toEqual([[tenant.id, 'stripe.restrictedKey'], [tenant.id, 'stripe.webhookSecret']]);
+    for (const providerCall of h.providerCalls) expect(providerCall).not.toHaveBeenCalled();
+    expect(h.sessions).toHaveLength(0);
+    expect(h.stock.reservations).toHaveLength(0);
+  });
+
+  it('completes a fully discounted one-time checkout without configured payments', async () => {
+    const h = await couponCheckout({ value: 100 });
+    const findByKey = vi.spyOn(h.deps.tenantSecrets, 'findByKey').mockResolvedValue(null);
+
+    expect(await h.start()).toEqual(ok({
+      url: 'https://workspace.example.com/offer/collection?status=success&purchase_kind=one_time',
+      coupon: {
+        couponId: h.coupon.id, code: 'SAVE', originalCents: 7000, discountCents: 7000, finalCents: 0,
+        lowestPriceLast30DaysCents: 7000, currency: 'PLN',
+      },
+      couponCheckoutSessionId: 'id-2', checkoutSnapshotId: 'id-1', free: true,
+    }));
+    expect(findByKey).not.toHaveBeenCalled();
+    for (const providerCall of h.providerCalls) expect(providerCall).not.toHaveBeenCalled();
+    expect(h.sessions).toHaveLength(1);
+    expect(h.stock.reservations).toHaveLength(1);
+  });
+
+  it.each(['unknown', 'expired', 'exhausted'] as const)('refuses an %s coupon before checking payment readiness', async (reason) => {
+    const h = await couponCheckout(reason === 'expired' ? { endsAt: '2026-09-01T00:00:00.000Z' }
+      : reason === 'exhausted' ? { maxRedemptions: 1 } : {});
+    const findByKey = vi.spyOn(h.deps.tenantSecrets, 'findByKey').mockResolvedValue(null);
+    if (h.deps.coupons === undefined || h.deps.couponRedemptions === undefined) throw new Error('Missing coupon fixture');
+    if (reason === 'unknown') h.deps.coupons.findByCode = async () => null;
+    if (reason === 'exhausted') h.deps.couponRedemptions.counts = async () => ({ total: 1, member: 0 });
+
+    expect(await h.start()).toEqual(err(validation('Coupon cannot be applied')));
+    expect(findByKey).not.toHaveBeenCalled();
+    for (const providerCall of h.providerCalls) expect(providerCall).not.toHaveBeenCalled();
+    expect(h.sessions).toHaveLength(0);
+    expect(h.stock.reservations).toHaveLength(0);
+  });
+});
+
 it('surfaces the snapshot binding failure and still releases the SPA stock hold when expiring the session fails too', async () => {
   const h = bundleCheckout();
   const held = trackPrintedItem(h.deps);
@@ -1010,6 +1307,49 @@ it.each(['succeeds', 'fails'] as const)('surfaces the SPA coupon binding failure
     expect(logger.error).not.toHaveBeenCalled();
     expect(held.stock.levels.get(tenant.id, 'physical-1')).toMatchObject({ onHand: 1, reserved: 0 });
   }
+});
+
+describe('a checkout started directly through the use-case for a mode inherited from the organization', () => {
+  const inheritedLive: PaymentSourceReader = {
+    read: async () => ({ source: 'organization', keyPresent: true, webhookReady: false, keyMode: 'live' }),
+  };
+
+  const orderFixture = (order: 'free' | 'coupon', paymentSource: PaymentSourceReader) => {
+    const h = bundleCheckout();
+    h.deps.paymentSource = paymentSource;
+    const held = trackPrintedItem(h.deps);
+    if (order === 'free') for (const item of h.products) item.priceCents = 0;
+    const coupon = { ...freeCoupon, code: 'SAVE', value: 50 };
+    const couponSessions: CouponCheckoutSession[] = [];
+    const ensurePromotion = vi.fn(async () => ok({ stripeCouponId: 'stripe-coupon', stripePromotionCodeId: 'promotion-save' }));
+    let nextId = 0;
+    h.deps.ids = { nextId: () => `id-${++nextId}` };
+    h.deps.coupons = { findByCode: async () => coupon, findById: async () => coupon, cacheStripeIds: async () => coupon };
+    h.deps.couponRedemptions = { counts: async () => ({ total: 0, member: 0 }), createOrderAndClaim: async () => true };
+    h.deps.couponCheckoutSessions = { create: async (_, session) => { couponSessions.push(session); }, attachProviderSession: async () => undefined, findById: async () => null };
+    h.deps.priceHistory = { lowestSince: async (_, input) => input.currentAmountCents };
+    h.deps.payment.ensureCouponPromotion = ensurePromotion;
+    const input = { productId: product.id, salesLinkId: h.link.id, email: 'buyer@example.test', ...(order === 'coupon' ? { couponCode: 'SAVE' } : {}) };
+    const writes = () => ({
+      snapshots: h.snapshots.length, stockHolds: held.stock.reservations.length, couponSessions: couponSessions.length,
+      providerSessions: h.calls.length, promotions: ensurePromotion.mock.calls.length,
+    });
+    return { h, input, writes };
+  };
+
+  it.each(['free', 'coupon'] as const)('refuses a %s order before it writes a snapshot, a stock hold or a coupon session or calls the provider', async (order) => {
+    const { createCheckoutSession } = await import('./checkout.js');
+    const inherited = orderFixture(order, inheritedLive);
+    expect(await createCheckoutSession(tenant, 'https://workspace.example.com', inherited.input, inherited.h.deps))
+      .toEqual({ ok: false, error: { code: 'validation', message: 'Stripe is not configured for this tenant' } });
+    expect(inherited.writes()).toEqual({ snapshots: 0, stockHolds: 0, couponSessions: 0, providerSessions: 0, promotions: 0 });
+
+    const workspace = orderFixture(order, workspaceOnlyPaymentSource);
+    expect(await createCheckoutSession(tenant, 'https://workspace.example.com', workspace.input, workspace.h.deps)).toMatchObject({ ok: true, value: { free: order === 'free' } });
+    expect(workspace.writes()).toEqual(order === 'free'
+      ? { snapshots: 1, stockHolds: 1, couponSessions: 0, providerSessions: 0, promotions: 0 }
+      : { snapshots: 1, stockHolds: 1, couponSessions: 1, providerSessions: 1, promotions: 1 });
+  });
 });
 
 it('surfaces the original failure when releasing the stock hold after a failed Stripe session creation fails too', async () => {

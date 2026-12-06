@@ -35,6 +35,7 @@ import {
   run,
   tsxBin,
 } from './server-harness.js';
+import { runFurgonetkaSmoke } from './furgonetka-smoke.js';
 import { ensureWebBundleFresh } from './web-bundle-freshness.js';
 import { passwordFixture } from './password-fixture.js';
 import { SmokeFailure } from './smoke-failure.js';
@@ -752,7 +753,8 @@ const driveCli = async (port: number, homes: string[]): Promise<void> => {
     'the granted product did not appear in the buyer\'s "my products" list',
   );
 
-  const shippingRates = JSON.stringify([{ id: 'smoke-locker', label: 'Smoke parcel locker', amountCents: 1499, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true }]);
+  const legacyRate = { id: 'smoke-locker', label: 'Smoke parcel locker', amountCents: 1499, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true, vatRatePercent: 23 } as const;
+  const shippingRates = JSON.stringify([legacyRate]);
   expectOk(
     await cli(['--json', '--api-url', url, '--tenant', 'acme', 'tenant', 'settings-set', '--shipping-rates', shippingRates], authedHome),
     'shipping: configure delivery options',
@@ -782,7 +784,7 @@ const driveCli = async (port: number, homes: string[]): Promise<void> => {
   const shippedPurchase = simulatePurchaseSchema.parse(expectOk(
     await cli([
       '--json', '--api-url', url, '--tenant', 'acme', 'simulate-purchase', '--email', shippedBuyer, '--product', shippedProduct.product.id,
-      '--shipping-rate', 'smoke-locker', '--pickup-point', 'waw01m',
+      '--shipping-phone', '+48 500 000 000', '--shipping-rate', 'smoke-locker', '--pickup-point', 'waw01m',
     ], anonHome),
     'shipping: simulated shipped purchase',
   ));
@@ -796,6 +798,11 @@ const driveCli = async (port: number, homes: string[]): Promise<void> => {
       && shippedOrder.shipping.address.country === 'PL' && shippedOrder.amountCents === 6399,
     `shipping: the simulated shipped order is missing from the orders to pack: ${JSON.stringify(shippedOrder)}`,
   );
+  await runFurgonetkaSmoke({
+    url, databaseUrl: smokeDatabaseUrl, productId: shippedProduct.product.id, productCents: 4900, webhookSecret, legacyRate,
+    cli: (args, actor, env) => run(tsxBin, ['apps/cli/src/main.ts', '--json', '--api-url', url, '--tenant', 'acme', ...args],
+      { ...env, HOME: actor === 'owner' ? authedHome : anonHome }),
+  });
 };
 
 const proveCliPasswordRotation = async (port: number, homes: string[]): Promise<void> => {

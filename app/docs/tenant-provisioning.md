@@ -61,11 +61,17 @@ pnpm --silent run cli --api-url https://platform.example \
 | `storageConfigured` | A stored storage configuration exists. |
 | `lastProbeOk` | The latest persisted storage CORS results are nonempty, all successful, and no older than the stored configuration. |
 | `lastProbeAt` | Timestamp of that persisted CORS evidence, or null. |
-| `stripeConfigured` | Both restricted-key and webhook-secret records exist in a Stripe slot. |
+| `stripeConfigured` | A workspace slot has restricted-key and webhook-secret records, or an inherited slot has a decryptable organization key of the requested mode and a decryptable current organization endpoint secret. |
 | `mode` | `live` takes precedence when both slots are configured; otherwise `test`, or null. |
-| `webhookEndpointRegistered` | The selected slot has a stored webhook endpoint registration ID. |
+| `webhookEndpointRegistered` | The selected workspace slot has a stored webhook endpoint registration ID, or the selected inherited slot meets the organization key and endpoint readiness checks. |
 | `legalUrlsSet` | Both terms and privacy URLs are non-null. |
 | `publishedProducts` | Number of published products. |
+
+A ready inherited slot can be selected for `mode`; live retains precedence over
+test regardless of each slot's source. The organization key and current endpoint
+provide its configuration; see
+[Workspaces linked to an organization](payments.md#workspaces-linked-to-an-organization).
+The answer has no further field for this.
 
 For live launch, all booleans should be true, `mode` should be `live`, and the
 published product count should be positive. Storage and payment setup are optional

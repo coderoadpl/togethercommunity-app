@@ -8,15 +8,15 @@ feedback depends on the selected transport.
 Magic links, password-reset links and verification links always use the platform transport. When
 the recipient is already a member of the tenant that initiated the request, the tenant send log
 stores a projection before sending and settles it after the transport responds. The durable row
-contains only the normalized recipient, auth-message kind, lifecycle timestamps and status,
-platform transport marker, and returned provider message id. It never contains the rendered
-subject, template variables, body, URL or bearer value. Its lifecycle events follow the same
+stores the normalized recipient, auth-message kind and delivery metadata, plus the ownership
+timestamp and tenant member resolved from the auth user, if available. It never assigns a
+contact owner. Erasure can set `redacted_at`. The row never contains the rendered subject, template variables, body, URL or bearer value. Its lifecycle events follow the same
 redaction rule, and member and contact histories resolve the localized kind label at read time.
 
-The platform transport currently has no tenant-bound feedback configuration set, so these rows
+The platform transport has no tenant-bound feedback configuration set, so these rows
 normally remain at `sent`. If verified feedback for the provider message id enters a tenant's
 existing inbox, the normal transactional correlation path can advance the row to delivered,
-bounced or complained. Two-factor authentication currently uses authenticator and backup codes,
+bounced or complained. Two-factor authentication uses authenticator and backup codes,
 not mailed codes; a future mailed-code flow must add its own redacted auth-message kind before it
 can send.
 
@@ -47,8 +47,33 @@ oracle.
 | Platform pool | Pool-level acceptance and only the feedback exposed by the platform transport | Results describe the shared fallback pool rather than a tenant-owned sender identity. |
 
 Permanent bounces and complaints received from tenant SES create a tenant suppression keyed by the
-recipient address. This protects later marketing sends but does not silently block transactional
-messages such as password resets or invoices.
+feedback recipient’s address HMAC. This protects later marketing sends but does not silently block
+transactional messages such as password resets or invoices. When feedback does not name a bounced
+or complaining recipient and the destination list does not contain exactly one address, Together
+creates no suppression for it.
+
+### Suppression lists
+
+Studio and `GET /api/m2m/marketing/suppressions` list active and lifted
+suppressions. For addresses processed by member erasure, they return `null` for
+both `email` and `meta`. The reason, dates and workspace-scoped HMAC remain.
+References on manual blocks are cleared because the stored reason does not
+identify whether staff supplied the reference. Active rows continue to block by HMAC.
+
+Global unsubscribe links issued before erasure still work; any new suppression
+for the erased address is stored by HMAC, without an email address or metadata.
+If a suppression was stored without those details, later writes for the same
+workspace and HMAC do not restore them, even if the earlier block was lifted.
+SES complaints and permanent bounces can block an erased address, including
+when a later recipient uses it. They use the feedback recipient's HMAC and store
+neither the address nor raw metadata in the suppression. If an erasure block
+is active, the feedback block replaces it and the old row remains as lifted
+erasure evidence. Staff can lift a permanent bounce block; complaint blocks
+remain permanent. Lifting a replacement bounce block unblocks the address and does
+not reactivate the lifted erasure block; transactional M2M mail to an address with a
+recorded member erasure follows
+[the relationship rule](member-erasure.md#transactional-m2m-after-erasure). The cleanup runs as part of a member erasure; see
+[Member erasure](member-erasure.md), which also describes the operator backfill for completed erasures.
 
 Reputation dashboards and automatic campaign pausing are meaningful only for tenant SES traffic with
 a working configuration-set event destination. SMTP and Resend operators must monitor reputation and
@@ -76,9 +101,13 @@ including consent confirmations. A transactional message may explicitly override
 M2M HTTP 202 means the send receipt, unsubscribe token and final payload have committed to the
 marketing outbox. A scheduled campaign advances its member cursor in that same transaction.
 The dispatcher claims one row at a time, paces it, then checks campaign state, current consent,
-suppression, SES readiness and shared tenant quota before submitting to SES. Suppressions committed
+suppression, SES readiness and shared tenant quota before submitting to SES. The dispatcher also
+refuses, without contacting SES, a send whose recorded owner is erased. Suppressions committed
 before that final check prevent marketing delivery; an already submitted message cannot be recalled.
-Transactional password resets, invoices and other service messages retain their existing policy.
+Transactional password resets, invoices and other service messages use separate
+dispatch rules. The supported range for `EMAIL_DISPATCH_ATTEMPTS_CAP` is 1 to
+2147483646. The attempt count 2147483647 marks transactional outbox rows cancelled
+by [member erasure](member-erasure.md).
 
 Pending and explicitly throttled requests can be retried under a fenced lease. The worker persists
 `dispatching` before calling SES and disables opaque SDK retries. An expired dispatch lease or an
@@ -163,7 +192,7 @@ SNS processing gets at most the first five seconds; bulk work shares the remaini
 across campaigns and tenants. Retention and identity/reputation maintenance use the last completed
 `marketing_maintenance` scheduler run to keep their 30-minute schedule. Overdue maintenance runs
 before campaigns so bulk sending cannot consume its entire budget. The batch budget is `min(floor(0.9 × SES rate × send seconds), daily remaining, batch cap)`.
-Delayed cron invocations still run overdue maintenance; failed or incomplete passes retry on the next tick.
+Delayed cron invocations run overdue maintenance; failed or incomplete passes retry on the next tick.
 The internal marketing tick runs SES identity refreshes, reputation alerts, outbox dispatch, retention
 and campaign dispatch through one scheduler worker context: the tenant worker identity plus the
 `operator-secret` capability set, which is the narrowest principal holding `scheduler:dispatch`. A failed
@@ -210,7 +239,110 @@ the send projection into waiting, sent, failed, skipped, delivered, bounced,
 complained and unresolved-delivery counts. Waiting excludes sends whose provider
 acceptance is uncertain.
 The separate queued and unresolved acceptance counters come from indexed
-send/outbox aggregates. Contact send history uses the same journal and events as
-member campaigns. The synthetic end-to-end regression is
+send/outbox aggregates.
+
+The contact card uses `GET /api/marketing/sends` with `contactId`. Send rows
+record the intended member or contact when queued. A send stays visible to its
+recorded contact after relinking, but is masked if its recorded member no longer
+matches. Studio member history follows the recorded member even after an address
+change. Recorded address-only sends stay out of person views.
+
+An owner-unknown row can appear on a person view only at the person's current
+address, and only if its campaign member or order buyer is unassigned or matches
+that person. It is always masked, even without erasure evidence. Masked list
+and member detail responses replace the recipient with `redacted@anonymized.invalid`.
+Contact-scoped detail returns `not_found` for any masked row. The member timeline
+never carries a recipient; it masks legacy copied subjects and excludes events
+for recorded sends that do not name the requested member as owner.
+
+The separate [Buyer timeline](buyer-timeline.md) shows internal notes and
+eligible automatic order mail by recorded order buyer or contact owner and
+epoch, not by recipient address. It can show order mail sent to a former
+address but excludes campaign, consent and other non-order mail. Neither view
+changes how e-mails are sent.
+
+A redaction marker or an erased recorded owner masks a send. For owner-less
+sends, including rows with unknown ownership and recorded address-only rows,
+evidence includes a tombstone delivery address or a tenant address HMAC in
+`erased_member_imports` or an erasure suppression. Transactional sends also
+check for an erased order buyer. Marketing sends also check for an erased
+legacy campaign member, a `contact_erased` directory event for the send's
+contact, a legacy contact's tombstone address, or consent linked to an erased
+member. Editing a contact's source or archive state is not proof of erasure.
+For marketing sends, neither consent nor HMAC evidence masks a send with a
+live send-time campaign member or a recorded member owner. A contact-only
+assignment or the contact's current member link does not count.
+HMAC evidence can mask owner-less operational mail or mail to a reused address.
+It never assigns ownership and never overrides a live recorded member owner
+(or, for marketing, a live send-time campaign member); a marker takes
+precedence.
+
+Masked Studio JSON sends set `subjectRedacted` and return `failureMessage: null`.
+They show a fixed message-kind label and omit the campaign name: API marketing
+sends use `api-campaign` (shown as “API campaign” in English Studio). The workspace
+delivery log, its unscoped detail, and workspace CSV are records by delivery
+address: they retain the stored recipient, which may be a tombstone. Contact CSV
+uses the placeholder instead. CSV leaves redacted auth subjects empty and omits
+redaction flags and failure text columns. Detail events omit personal fields like
+headers and recipients while retaining types, timestamps and provider IDs.
+
+`GET /api/m2m/marketing/messages/:id` and `GET /api/m2m/marketing/messages`
+without `email` return a masked DTO with `subjectRedacted`, the fixed kind as its
+subject, `redacted@anonymized.invalid` as its email and null `memberId`,
+`contactId`, `audienceSnapshotId`, `consentRowId`, `unsubscribeTokenId` and
+`idempotencySource`. Only detail includes scrubbed events. The list with `email`
+excludes masked sends before pagination. Masked M2M transactional detail uses
+the same recipient placeholder and null `failureMessage`.
+
+Late provider feedback for a masked send omits personal fields in the receipt
+and events. The SNS inbox also scrubs receipts that contain a feedback address
+with erasure evidence, even when the correlated send remains visible. A
+complaint or permanent bounce can block delivery by address HMAC. If the
+feedback address has erasure evidence, the suppression omits plaintext email
+and raw metadata. A contact's retained HMAC is evidence when its directory
+records a `contact_erased` event, or when the contact has a legacy tombstone
+address; the contact's source field is not evidence.
+
+### Backfill older send ownership
+
+After applying the database migration, run from `app/` with the target database
+and the existing address HMAC key configured through `DATABASE_URL` and
+`SECRETS_MASTER_KEY`. Start with a tenant-scoped dry run. The command prints
+one JSON object: `{tenantId, mode, transactional:{linked,redacted}, marketing:{linked,redacted}}`.
+
+```bash
+pnpm exec tsx scripts/backfill-send-ownership.ts --tenant <tenant-id>
+```
+
+Check the counts and take a restorable database backup before adding `--apply`.
+Repeat per tenant. The operation is idempotent and uses bounded batches ordered
+by send ID. Transactional rows record only the order buyer or the notification's
+member, never a contact. A notification links only when the outbox kind
+matches the rendered email kind and the member already existed when the
+notification was created. The mapping is `dm-message` → `direct-message`,
+`dm-report` → `thread-reply`; the other supported kinds keep their names.
+Only rows with `owner_recorded_at IS NULL` can receive owner IDs; marketing
+links use existing campaign member or contact IDs. An unmarked legacy row can
+receive a marker from a linked erased owner, address HMAC, or (for marketing)
+consent linked to an erased member. A live send-time member prevents either
+consent or HMAC evidence from marking a marketing send. Contact-mode sends
+use the member copied from the audience snapshot, not the contact's current
+member link. A live order buyer or notification member proven by the backfill
+also prevents HMAC masking of the transactional send. A legacy row can be
+linked and marked in the same run. With ownership already recorded, the
+command can add a marker to marketing rows without a recorded member owner or
+live send-time campaign member when erased-member consent or address HMAC
+evidence applies. It also repairs already-marked rows that retain the
+original subject. The `redacted` count includes new markers and these repairs.
+
+To keep subjects neutral even for readers that ignore the marker, backfill
+replaces the stored campaign subject and the stored subject of marked sent
+transactional mail. Transactional mail eligible for dispatch retains
+its subject; if it is marked when it completes, the outbox replaces the stored
+subject at that point. Backfill does not change send statuses or member events.
+`--apply` takes the tenant erasure lock before reading each batch; a dry run
+does not. An unknown tenant ID fails without writing or printing a result.
+
+The synthetic end-to-end regression is
 `scripts/marketing-contacts.e2e.test.ts`; it runs the real HTTP app, typed client,
 CLI and PostgreSQL repositories with fake SES/clock boundaries and signed feedback.

@@ -39,8 +39,9 @@ import {
   updateLesson,
   updateModule,
   updateProductAccessItems,
-  type CourseManagementDeps,
+  type CourseWriteDeps,
 } from './course-management.js';
+import { courseWriteFakeWithoutLocksOrRollback } from '../testing/course-write-fake.js';
 
 const now = '2026-07-12T00:00:00.000Z';
 
@@ -274,15 +275,19 @@ const deps = (input: {
   removedObjects?: string[];
   storageDeleteFails?: boolean;
   errors?: string[];
-} = {}): CourseManagementDeps & { courses: CourseRepository & CourseArchiveRepository; lessons: CourseLessonRepository & CourseLessonIdLookup } => {
+} = {}): CourseWriteDeps & { courses: CourseRepository & CourseArchiveRepository; lessons: CourseLessonRepository & CourseLessonIdLookup } => {
   const ids = input.ids ?? ['generated-id'];
   const versions = input.versions ?? [];
   const attachments = input.attachments ?? [];
+  const courses = courseRepo(input.courses ?? [], versions, input.products);
+  const modules = moduleRepo(input.modules ?? [], versions);
+  const lessons = lessonRepo(input.lessons ?? [], versions);
   return {
     logger: { error: (message) => input.errors?.push(message) },
-    courses: courseRepo(input.courses ?? [], versions, input.products),
-    modules: moduleRepo(input.modules ?? [], versions),
-    lessons: lessonRepo(input.lessons ?? [], versions),
+    courses,
+    modules,
+    lessons,
+    courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses, modules, lessons }),
     products: productRepo(input.products ?? [], versions, input.contentVersionBumps),
     progress: progressRepo(input.progress ?? []),
     attachments: {
@@ -784,6 +789,20 @@ describe('course management use-cases', () => {
       d,
     );
     expect(result).toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
+
+  it('refuses a module order with duplicate ids before reading any module', async () => {
+    const d = deps({ courses: [course('c1', 't-acme', ['m1'])] });
+    const unreadModules = { ...d.modules, list: () => Promise.reject(new Error('Modules must not be read')) };
+    const result = await updateCourse(
+      { identity: identity('t-acme', 'owner') },
+      { id: 'c1', moduleOrder: ['m1', 'm1'] },
+      { ...d, courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses: d.courses, modules: unreadModules, lessons: d.lessons }) },
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: 'validation', message: 'Module order may not contain duplicate module ids' },
+    });
   });
 
   it('lists what references a lesson before deletion', async () => {

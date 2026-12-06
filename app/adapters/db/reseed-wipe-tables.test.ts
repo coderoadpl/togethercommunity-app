@@ -40,6 +40,7 @@ describe('DEMO_TENANT_WIPE_TABLES', () => {
       schema.apiKeyRateLimitBuckets,
       schema.shopManagementKeyRateLimitBuckets,
       schema.signInClientHostReservations,
+      schema.applicationKeyRateLimitBuckets,
       schema.rateLimitBuckets,
       schema.platformAuditEvents,
       schema.orderFeedEpoch,
@@ -47,6 +48,7 @@ describe('DEMO_TENANT_WIPE_TABLES', () => {
       schema.organizationMembers,
       schema.organizationAuditEvents,
       schema.organizationSecrets,
+      schema.organizationStripeEndpoints,
     ].map(getTableName).toSorted();
 
     expect(tablesWithoutTenantId).toEqual(allowedTablesWithoutTenantId);

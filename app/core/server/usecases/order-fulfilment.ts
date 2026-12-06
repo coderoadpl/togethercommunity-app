@@ -9,6 +9,7 @@ import {
   orderLineQuantity,
   orderPersonalizationSummary,
   orderShipmentAllowed,
+  orderShipmentSendsMail,
   packingListQuerySchema,
   productLines,
   resolveEmailLanguage,
@@ -20,6 +21,7 @@ import {
   type OrderExportFile,
   type OrderListItem,
   type OrderShipment,
+  type ShippingCarrier,
   type Result,
 } from '#core/domain/index.js';
 import { neutralizeFormula, quoteCsv } from '#core/domain/csv.js';
@@ -49,10 +51,10 @@ const shipmentEmail = async (
   ctx: Ctx,
   tenantId: string,
   order: OrderListItem,
-  shipment: OrderShipment,
+  shipment: OrderShipment & { carrier: ShippingCarrier },
   deps: ShipOrderDeps,
 ): Promise<Result<OrderShipmentEmail | null, AppError>> => {
-  if (order.mode === 'test') return ok(null);
+  if (!orderShipmentSendsMail(order, shipment.carrier)) return ok(null);
   if (order.shipping == null) return err(validation('Order has no delivery details'));
   const [member, settings] = await Promise.all([
     deps.members.findById(tenantId, order.memberId),
@@ -92,7 +94,7 @@ export const shipOrder = async (
   if (order === null) return err(notFound('Order was not found'));
   const allowed = orderShipmentAllowed(order);
   if (!allowed.ok) return allowed;
-  const shipment: OrderShipment = {
+  const shipment = {
     carrier: parsed.data.carrier,
     trackingNumber: parsed.data.trackingNumber,
     shippedAt: deps.clock.nowIso(),

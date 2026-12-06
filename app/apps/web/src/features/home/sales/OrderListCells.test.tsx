@@ -20,6 +20,7 @@ import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { PanelContextProvider } from '../panel-context.js';
 import { OrderMemberIdentity } from './OrderMemberIdentity.js';
+import { OrderInvoiceRequestState, orderInvoiceRequestKind } from './OrderInvoiceCells.js';
 import { OrderProductSummary } from './OrderProductSummary.js';
 import { SalesPanel } from './SalesPanel.js';
 
@@ -158,9 +159,43 @@ describe('SalesPanel row', () => {
     expect([...dateLink.children].map((child) => child.textContent)).toEqual(['25 Nov 2026', '09:44']);
     expect(within(withCoupon).getByTestId('sales-row-coupon')).toHaveTextContent('AUTUMN20');
     expect(within(withoutCoupon).getByTestId('sales-row-coupon')).toHaveTextContent('—');
-    expect(within(withCoupon).getByTestId('order-member-email').closest('td')).toHaveAttribute('title', 'Ada\nada@example.com');
-    const erasedCell = within(erased).getByTestId('order-member-erased').closest('td');
+    expect(within(withCoupon).getByTestId('order-member-email').closest('[title]')).toHaveAttribute('title', 'Ada\nada@example.com');
+    const erasedCell = within(erased).getByTestId('order-member-erased').closest('[title]');
     expect(erasedCell).toHaveAttribute('title', en.deletedContent.member);
     expect(erased).not.toHaveTextContent(memberTombstone('m3').email);
   });
+});
+
+it.each([
+  { invoiceRequested: true, kind: 'yes' },
+  { invoiceRequested: false, kind: 'no' },
+  { invoiceRequested: null, kind: 'unknown' },
+].flatMap(({ invoiceRequested, kind }) => [
+  { invoiceRequested, kind, language: 'en', dictionary: en },
+  { invoiceRequested, kind, language: 'pl', dictionary: pl },
+]))('describes the $kind invoice choice in $language', ({ invoiceRequested, kind, language, dictionary }) => {
+  window.localStorage.setItem('together-language', language);
+  const row = order({ invoiceRequested });
+  const state = orderInvoiceRequestKind(row);
+  expect(state).toBe(kind);
+  const value = dictionary.sales.invoiceRequestedStates[state];
+  const hint = dictionary.sales.invoiceRequestedHints[state];
+  renderWithProviders(<LanguageProvider>
+    <OrderInvoiceRequestState order={row} />
+    <OrderInvoiceRequestState order={row} variant="caption" />
+    <OrderInvoiceRequestState order={row} variant="labelled" />
+  </LanguageProvider>);
+  const cell = screen.getByTestId('sales-invoice-request-state');
+  expect(cell).toHaveTextContent(value);
+  expect(cell).toHaveAccessibleDescription(hint);
+  const labelled = screen.getByTestId('sales-invoice-request-labelled');
+  expect(labelled).toHaveTextContent(dictionary.sales.invoiceRequestedLabelled({ value }));
+  expect(labelled).toHaveAccessibleDescription(hint);
+  const caption = screen.queryByTestId('sales-invoice-request-caption');
+  if (state === 'unknown') {
+    expect(caption).toBeNull();
+  } else {
+    expect(caption).toHaveTextContent(dictionary.sales.invoiceRequestedCaption({ value }));
+    expect(caption).toHaveAccessibleDescription(hint);
+  }
 });

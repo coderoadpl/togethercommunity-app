@@ -1,6 +1,8 @@
 import { z } from 'zod';
 
+import { buyerTimelineOwnerRevisionSchema } from './buyer-timeline.js';
 import { normalizeEmail } from './email.js';
+import { marketingDirectoryEventSchema } from './marketing-directory-event.js';
 
 const marketingAddressSchema = z.string().transform(normalizeEmail).pipe(z.string().email());
 export const marketingNameSchema = z.string().trim().max(200);
@@ -25,6 +27,12 @@ export const marketingContactSchema = z.object({
 export type MarketingContact = z.output<typeof marketingContactSchema>;
 export const marketingContactPublicSchema = marketingContactSchema.omit({ emailHmac: true });
 export type MarketingContactPublic = z.output<typeof marketingContactPublicSchema>;
+export const marketingContactDetailSchema = z.object({
+  contact: marketingContactPublicSchema,
+  events: z.array(marketingDirectoryEventSchema),
+  ownerRevision: buyerTimelineOwnerRevisionSchema,
+});
+export type MarketingContactDetail = z.output<typeof marketingContactDetailSchema>;
 const marketingConsentStateSchema = z.enum(['none', 'pending_confirmation', 'active', 'withdrawn']);
 export const marketingContactListQuerySchema = z.object({
   id: z.string().min(1).optional(), search: z.string().trim().max(200).optional(), tags: marketingTagsSchema.optional(),

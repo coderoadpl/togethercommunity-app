@@ -51,15 +51,17 @@ export interface TransactionalEmailMessages {
     qrAlt: string;
     delivery: string;
     pickupPoint: string;
+    dpdPickupPoint: string;
     personalization: string;
     personalizationCondition: string;
   };
   orderShipped: {
+    subject: (tenantName: string, orderReference: string) => string;
     items: string;
     carrier: string;
     trackingNumber: string;
     trackLabel: string;
-    carriers: Record<'inpost', string>;
+    carriers: Record<'inpost' | 'furgonetka' | 'dpd', string>;
     render: (input: BrandedInput & {
       tenantName: string;
       tenantNameHtml: string;
@@ -69,7 +71,7 @@ export interface TransactionalEmailMessages {
       items: RenderedTextParts;
       delivery: RenderedTextParts;
       tracking: RenderedTextParts;
-    }) => TransactionalEmailMessageContent;
+    }) => RenderedTextParts;
   };
   welcomeSignIn: {
     actionLabels: Record<WelcomeSignInProductType, string>;
@@ -271,6 +273,7 @@ export interface TransactionalEmailMessages {
     }) => TransactionalEmailMessageContent;
   };
   orderSoldOutRefundEmail: {
+    subject: (tenantName: string, orderReference: string, refunded: boolean) => string;
     shopLabel: string;
     render: (input: BrandedInput & {
       tenantName: string;
@@ -284,7 +287,7 @@ export interface TransactionalEmailMessages {
       refund: { amount: string; amountHtml: string } | null;
       shopUrl: string;
       shopLink: string;
-    }) => TransactionalEmailMessageContent;
+    }) => RenderedTextParts;
   };
   orderRefundIssuedEmail: {
     shopLabel: string;
@@ -298,6 +301,12 @@ export interface TransactionalEmailMessages {
       shopUrl: string;
       shopLink: string;
     }) => TransactionalEmailMessageContent;
+  };
+  externalRefundStockReviewEmail: {
+    subject: string;
+    summaries: Record<'refund_success_unconfirmed' | 'issued_stock_unmapped' | 'shipment_exists', string>;
+    review: string;
+    openOrder: string;
   };
   staffRefundAlertEmail: {
     subjects: Record<OrderRefundAlert, string>;

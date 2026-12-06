@@ -23,6 +23,7 @@
           "discountCents": 7980,
           "fulfilmentStatus": null,
           "id": "order-studio-active-js",
+          "invoiceRequested": null,
           "kind": "one_time",
           "label": null,
           "lines": [
@@ -67,6 +68,14 @@
           "remainingCents": 31920
         },
         "staffRefunds": []
+      }
+    },
+    "getOrderTimeline:[\"order-studio-active-js\",{}]": {
+      "ok": true,
+      "value": {
+        "entries": [],
+        "nextCursor": null,
+        "ownerRevision": "ea6a07409b8d170dedcaa596f498dab9a95ee6855d52ac3f087d7e00be229ad2"
       }
     },
     "getTenantSettings:[]": {

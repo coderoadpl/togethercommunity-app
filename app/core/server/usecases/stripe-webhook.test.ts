@@ -855,6 +855,42 @@ describe('fulfillStripeWebhook', () => {
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
 
+  it('fails and leaves a paid checkout retryable when its persisted order is missing', async () => {
+    const h = await consentHarness();
+    const event = completedEvent({ checkoutConsentCaptureId: 'capture-consent' });
+    const findOrder = vi.spyOn(h.deps.paymentRefunds, 'findOrderByProviderObjectIds').mockResolvedValue(null);
+    const enqueue = vi.spyOn(h.deps.emailOutbox, 'enqueue');
+    const enqueueEnrollmentEmail = vi.fn();
+    const enrollmentTransaction = h.deps.enrollmentTransaction;
+    h.deps.enrollmentTransaction = {
+      run: (operation) => enrollmentTransaction.run((repositories) => operation({
+        ...repositories,
+        emailOutbox: {
+          ...repositories.emailOutbox,
+          enqueue: (message) => {
+            enqueueEnrollmentEmail(message);
+            return repositories.emailOutbox.enqueue(message);
+          },
+        },
+      })),
+    };
+    const dispatch = vi.spyOn(h.deps, 'dispatchEmail');
+    const finalize = vi.spyOn(h.deps.processedPaymentEvents, 'finalize');
+
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(err(internal('Paid checkout order is missing')));
+    expect(findOrder).toHaveBeenCalledWith(tenantA.id, { checkoutSession: event.objectId }, 'live', 'stripe');
+    expect(enqueueEnrollmentEmail).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(finalize).not.toHaveBeenCalled();
+    expect(h.autoInvoiceJobs).toHaveLength(0);
+    expect(h.orders).toHaveLength(0);
+    expect(h.events.size).toBe(0);
+
+    findOrder.mockRestore();
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+  });
+
   it('does not dispatch when the payment transaction rejects after queuing email', async () => {
     const h = harness();
     const transaction = h.deps.paymentTransaction;

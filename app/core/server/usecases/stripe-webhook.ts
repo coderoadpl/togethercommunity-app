@@ -697,9 +697,8 @@ const applyCheckoutCompleted = async (
   }
   const product = await deps.products.findById(tenant.id, metadata.productId);
   if (event.mode === 'test') deps.logger.warn(`[stripe-test] fulfilled tenant=${tenant.id} checkout=${event.objectId}; member email suppressed`);
-  const appliedOrder =
-    completedTestOrder ?? discounted?.order ??
-    (await appendOrder(
+  if (completedTestOrder === null && discounted === null) {
+    await appendOrder(
       tenant.id,
       {
         mode: event.mode ?? 'live',
@@ -735,10 +734,12 @@ const applyCheckoutCompleted = async (
         ...fulfilment,
       },
       deps,
-    ));
+    );
+  }
   const paidOrder = completedTestOrder ?? await deps.paymentRefunds.findOrderByProviderObjectIds(
     tenant.id, { checkoutSession: event.objectId }, 'live', provider,
-  ) ?? appliedOrder;
+  );
+  if (paidOrder === null) return err(internal('Paid checkout order is missing'));
   if (couponOverRedeemed !== null) {
     deps.logger.warn(`[stripe-webhook] recorded tenant=${tenant.id} event=${event.id} session=${event.objectId} order=${paidOrder.id} coupon=${couponOverRedeemed.id} reason=coupon_over_redeemed`);
   }

@@ -70,10 +70,12 @@ it('opens and closes a sent email preview using the keyboard and renders only in
   expect(screen.getByText('auth-magic-link')).toBeInTheDocument();
   expect(toggle).toHaveAttribute('aria-expanded', 'false');
   expect(screen.queryByText(previewText)).not.toBeInTheDocument();
+  expect(screen.queryByText(en.buyerTimeline.emailPreviewNotice)).not.toBeInTheDocument();
   await user.tab();
   expect(toggle).toHaveFocus();
   await user.keyboard('{Enter}');
   expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByText(en.buyerTimeline.emailPreviewNotice)).toBeVisible();
   const content = screen.getByText(previewText);
   expect(content).toBeVisible();
   expect(content.closest('[id]')?.id).toBe(toggle.getAttribute('aria-controls'));

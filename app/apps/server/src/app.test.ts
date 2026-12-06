@@ -9060,6 +9060,18 @@ describe('checkout consent evidence attribution', () => {
   });
 });
 
+const installCheckoutOrderStore = (base: AppDeps) => {
+  const orders: Order[] = [];
+  base.orders.create = async (tenantId, order) => { orders.push({ ...order, tenantId }); };
+  base.paymentRefunds.findOrderByProviderObjectIds = async (tenantId, ids, mode, provider) =>
+    orders.find((order) => order.tenantId === tenantId
+      && (mode === undefined || order.mode === mode)
+      && (provider === undefined || order.provider === provider)
+      && ids.checkoutSession !== undefined
+      && order.providerObjectIds.checkoutSession === ids.checkoutSession) ?? null;
+  return orders;
+};
+
 describe('checkout consent ordering', () => {
   it('does not record consent when a real checkout session is only started', async () => {
     const { app, captures, checkoutSessions, recorded } = consentApp(false);
@@ -9482,7 +9494,8 @@ describe('checkout consent ordering', () => {
     event.id = 'evt_webhook_missing_order';
     event.objectId = 'cs_webhook_missing_order';
     orderResult = null;
-    expect((await deliver()).status).toBe(200);
+    expect((await deliver()).status).toBe(500);
+    expect(durableJobs).not.toContainEqual(expect.objectContaining({ webhookEventId: event.id }));
 
     const grantedBefore = await marketing.marketingConsents.listByEmail(
       acme.id,
@@ -9546,10 +9559,10 @@ describe('checkout consent ordering', () => {
   it.each([false, true])('records a signed shared-account checkout only in its workspace and once (foreign endpoint first: %s)', async (foreignFirst) => {
     const studio: Tenant = { ...acme, id: 't-studio', slug: 'studio', name: 'Studio' };
     const members: Member[] = [];
-    const orders: Order[] = [];
     const ledger = new Map<string, Parameters<AppDeps['processedPaymentEvents']['claim']>[1]>();
     const finalized = new Set<string>();
     const base = deps({ tenants: [acme, studio], members });
+    const orders = installCheckoutOrderStore(base);
     const secrets = new Map([
       [acme.id, 'whsec_acme_endpoint'], [studio.id, 'whsec_studio_endpoint'],
     ]);
@@ -9563,7 +9576,6 @@ describe('checkout consent ordering', () => {
       resolver: { resolve: async () => { throw new Error('Unexpected Stripe API lookup'); } },
       clientFactory: () => { throw new Error('Unexpected Stripe API client'); },
     }));
-    base.orders.create = async (_tenantId, order) => { orders.push(order); };
     base.processedPaymentEvents = {
       claim: async (tenantId, event) => {
         const key = `${tenantId}:${event.id}`;
@@ -11122,6 +11134,7 @@ describe('unlisted and free checkout', () => {
 
   it('fulfills a guest zero-price purchase with an order, grant and consent without Stripe or dev payments', async () => {
     const base = deps({ products: [hidden] });
+    installCheckoutOrderStore(base);
     const createSession = vi.fn(base.payment.createCheckoutSession);
     base.payment.createCheckoutSession = createSession;
     const createOrder = vi.fn(base.orders.create);
@@ -11162,6 +11175,7 @@ describe('unlisted and free checkout', () => {
 
   const trackedFreeCheckout = () => {
     const base = deps({ products: [hidden] });
+    installCheckoutOrderStore(base);
     const stock = createStockRepositoryFake();
     stock.track('t-acme', hidden.id, 1);
     base.stock = stock.repository;
@@ -12259,8 +12273,7 @@ describe('cart checkout over the public checkout routes', () => {
     stock.track(acme.id, frame, 3);
     stock.track(globex.id, foreignLamp, 4321);
     base.stock = stock.repository;
-    const orders: Order[] = [];
-    base.orders.create = async (_, order) => { orders.push(order); };
+    const orders = installCheckoutOrderStore(base);
     const coupon = couponSchema.parse({ id: 'coupon', tenantId: acme.id, code: 'CART', kind: 'percent', value: options.couponPercent ?? 10, scope: { kind: 'all' }, appliesTo: 'one_time', recurringDuration: 'first_invoice', startsAt: null, endsAt: null, maxRedemptions: null, maxRedemptionsPerMember: null, status: 'active', partnerLabel: null, stripeCouponId: null, stripePromotionCodeId: null, createdAt: now });
     base.coupons = { findByCode: async () => coupon, findById: async () => coupon, cacheStripeIds: async () => coupon, create: async () => coupon, archive: async () => coupon };
     base.couponRedemptions = { counts: async () => ({ total: 0, member: 0 }), createOrderAndClaim: async (_, input) => { orders.push(input.order); return true; } };

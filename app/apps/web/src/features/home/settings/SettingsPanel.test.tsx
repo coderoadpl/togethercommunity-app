@@ -18,6 +18,7 @@ import {
   TENANT_OG_DESCRIPTION_MAX_LENGTH,
   TENANT_OG_TITLE_MAX_LENGTH,
   type ShipxSettingsView,
+  type StoredShippingRate,
 } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
@@ -68,7 +69,7 @@ interface StoredSettings {
   videoAutoplayDefault?: boolean;
   memberVideoAutoplayOverride?: boolean;
   defaultLanguage?: 'pl' | 'en';
-  shippingRates?: Array<{ id: string; label: string; amountCents: number; freeFromCents?: number; vatRatePercent: 5 | 8 | 23; carrier: 'inpost' | 'other'; pickupPoint: 'none' | 'inpost_locker'; active: boolean; deliveryEstimateDays?: { min: number; max: number } }>;
+  shippingRates?: StoredShippingRate[];
   inpostGeowidgetToken?: string | null;
   checkoutReturnOrigins?: string[];
 }
@@ -1707,6 +1708,43 @@ describe('SettingsPanel analytics', () => {
 
 describe('SettingsPanel shipping', () => {
   const locker = { id: 'locker', label: 'Parcel locker', amountCents: 1499, vatRatePercent: 23 as const, carrier: 'inpost' as const, pickupPoint: 'inpost_locker' as const, active: true };
+  const legacyDpd = { ...locker, id: 'legacy-dpd', label: 'Historical delivery', carrier: 'dpd', pickupPoint: 'dpd_pickup' } as const;
+
+  it.each([
+    [null, ' public-map-token ', 'public-map-token'],
+    ['public-map-token', '', null],
+  ] as const)('saves only the map token when it changes from %s with a legacy DPD rate', async (initial, input, expected) => {
+    const { updates } = renderPanel({ ...EMPTY_SETTINGS, shippingRates: [legacyDpd], inpostGeowidgetToken: initial });
+    await openSettingsSection(en.shipping.settingsHeading);
+    const card = within(await screen.findByTestId('shipping-settings'));
+    await waitFor(() => expect(card.getByRole('textbox', { name: `${en.shipping.rateLabel} 1` })).toHaveValue(legacyDpd.label));
+    fireEvent.change(card.getByRole('textbox', { name: en.shipping.geowidgetToken }), { target: { value: input } });
+    await userEvent.click(card.getByRole('button', { name: en.common.save }));
+
+    await waitFor(() => expect(updates).toEqual([{ inpostGeowidgetToken: expected }]));
+    expect(card.getByRole('textbox', { name: `${en.shipping.rateLabel} 1` })).toHaveValue(legacyDpd.label);
+  });
+
+  it('rejects a rate edit with a legacy DPD row until that carrier is explicitly converted', async () => {
+    const { updates } = renderPanel({ ...EMPTY_SETTINGS, shippingRates: [legacyDpd, locker], inpostGeowidgetToken: 'public-map-token' });
+    await openSettingsSection(en.shipping.settingsHeading);
+    const card = within(await screen.findByTestId('shipping-settings'));
+    const carrier = await card.findByText(en.shipping.carriers.dpd, { selector: '[role="combobox"]' });
+    const save = card.getByRole('button', { name: en.common.save });
+    fireEvent.change(card.getByRole('textbox', { name: `${en.shipping.rateLabel} 2` }), { target: { value: 'Updated locker' } });
+    await userEvent.click(save);
+    expect(await card.findByRole('alert')).toHaveTextContent(en.errors.messageValidation);
+    expect(updates).toEqual([]);
+
+    await userEvent.click(carrier);
+    expect(screen.getByRole('option', { name: en.shipping.carriers.dpd })).toHaveAttribute('aria-disabled', 'true');
+    await userEvent.click(screen.getByRole('option', { name: en.shipping.carriers.other }));
+    await userEvent.click(save);
+    await waitFor(() => expect(updates).toEqual([{ shippingRates: [
+      { ...legacyDpd, carrier: 'other', pickupPoint: 'none' },
+      { ...locker, label: 'Updated locker' },
+    ] }]));
+  });
 
   it('adds, edits and deactivates delivery options and saves the map token', async () => {
     const { updates } = renderPanel({ ...EMPTY_SETTINGS, shippingRates: [locker], inpostGeowidgetToken: null });
@@ -1753,7 +1791,7 @@ describe('SettingsPanel shipping', () => {
     }
     await userEvent.clear(threshold);
     await userEvent.click(save);
-    await waitFor(() => expect(updates).toEqual([{ shippingRates: [locker], inpostGeowidgetToken: null }]));
+    await waitFor(() => expect(updates).toEqual([{ shippingRates: [locker] }]));
   });
 
   it('caps the list at five options and refuses an invalid row before saving', async () => {

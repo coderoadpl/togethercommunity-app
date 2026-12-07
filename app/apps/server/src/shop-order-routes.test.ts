@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
+import { setStoredOrderShipping } from '#adapters/db/order-shipping-test-fixture.js';
 import { createOrderRepository } from '#adapters/db/repositories.js';
 import {
   members,
@@ -27,7 +28,7 @@ import {
   SHOP_ORDER_ROUTES,
   shopOrderContracts,
 } from '#core/contract/index.js';
-import { orderSchema } from '#core/domain/index.js';
+import { orderSchema, type OrderShipping } from '#core/domain/index.js';
 
 import { buildApp } from './app.js';
 import { createDeps } from './composition.js';
@@ -118,13 +119,13 @@ const lockerShipping = {
   address: { name: 'Jane Buyer', line1: 'Garden Street 5', line2: null, postalCode: '00-950', city: 'Warsaw', country: 'PL' },
   phone: '+48500000000',
   corrections: [{ field: 'phone', from: null, to: '+48500000000', at: now, byUserId: 'staff-audit', byEmail: 'staff-audit@example.org' }],
-};
+} satisfies OrderShipping;
 
 const courierShipping = {
   ...lockerShipping, rateId: 'courier', label: 'Courier', carrier: 'other', pickupPoint: null,
-};
+} satisfies OrderShipping;
 
-const order = (tenantId: string, id: string, options: { mode?: 'live' | 'test'; shipping?: typeof lockerShipping | typeof courierShipping | null; quantity?: number } = {}) => orderSchema.parse({
+const order = (tenantId: string, id: string, options: { mode?: 'live' | 'test'; shipping?: OrderShipping | null; quantity?: number } = {}) => orderSchema.parse({
   id, tenantId, memberId: `member-${tenantId}`, productId: `book-${tenantId}`, priceId: null, kind: 'one_time', status: 'paid',
   mode: options.mode ?? 'live', amountCents: 6398, currency: 'PLN', provider: 'simulated', providerObjectIds: {}, couponId: null,
   discountCents: 0, createdAt: now, paidAt: now,
@@ -371,6 +372,21 @@ describe('shop order routes with a shop management key', () => {
     const rows = envelope(shopOrderContracts.ordersPackingList.output).parse(await packing.json()).data.content.split('\n');
     expect(rows[0]).toMatch(/,quantity,personalization$/);
     expect(rows.find((row) => row.startsWith(`"${orderId}"`))).toMatch(/"Printed handbook × 2",.*,"2",""$/);
+  });
+
+  it('serves a stored DPD pickup point through the order detail contract but rejects DPD shipment input', async () => {
+    const orderId = 'historic-dpd-order';
+    const pickupPoint = { provider: 'dpd', code: 'PL00123', name: 'Example shop', address: 'Example Street 3' } satisfies NonNullable<OrderShipping['pickupPoint']>;
+    await createOrderRepository(database.db).create('acme', order('acme', orderId));
+    await setStoredOrderShipping(database.db, 'acme', orderId, { ...lockerShipping, label: 'DPD Pickup', carrier: 'dpd', pickupPoint });
+    const key = await createShopKey([READ, FULFIL]);
+    const detail = await keyed(key, 'GET', orderPath(SHOP_ORDER_ROUTES.getOrder.path, orderId));
+    expect(detail.status).toBe(200);
+    expect(envelope(shopOrderContracts.getOrder.output).parse(await detail.json()).data.order.shipping)
+      .toMatchObject({ carrier: 'dpd', pickupPoint });
+    const rejected = await keyed(key, 'POST', orderPath(SHOP_ORDER_ROUTES.shipOrder.path, orderId), { carrier: 'dpd', trackingNumber: '000123UI' });
+    expect(rejected.status).toBe(400);
+    expect(await createOrderRepository(database.db).findById('acme', orderId)).toMatchObject({ fulfilmentStatus: 'to_pack', shipment: null });
   });
 
   it('serves the line personalisation on the keyed list, detail, export and packing list', async () => {

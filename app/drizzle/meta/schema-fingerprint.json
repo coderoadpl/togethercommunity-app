@@ -1,6 +1,6 @@
 {
-  "hash": "6354d1e910051dbec410e4629f23e8555d1dee42f0dbefcd17b03162cfd072be",
-  "shortId": "6354d1e91005",
+  "hash": "78b463b4eabd8207e4d2c5b8a39c63f68d3c7adeb8b52850927518b9aae8e456",
+  "shortId": "78b463b4eabd",
   "schema": {
     "constraints": [
       {
@@ -52,6 +52,11 @@
         "definition": "CHECK ((((scope = 'order'::text) AND (order_id IS NOT NULL) AND (owner_member_id IS NOT NULL) AND (owner_contact_id IS NULL) AND (owner_epoch = 0)) OR ((scope = 'contact'::text) AND (order_id IS NULL) AND (owner_contact_id IS NOT NULL))))",
         "name": "buyer_conversations_shape_check",
         "table": "buyer_conversations"
+      },
+      {
+        "definition": "CHECK ((((state = 'pending_activation'::text) AND (retired_at IS NULL) AND (name IS NOT NULL) AND ((char_length(name) >= 1) AND (char_length(name) <= 120)) AND ((cardinality(redirect_uris) >= 1) AND (cardinality(redirect_uris) <= 5)) AND (array_position(redirect_uris, NULL::text) IS NULL) AND (secret_hash IS NOT NULL) AND (secret_hash ~ '^v1:[A-Za-z0-9_-]{43}$'::text) AND (secret_expires_at IS NOT NULL)) OR ((state = 'retired'::text) AND (retired_at IS NOT NULL) AND (name IS NULL) AND (cardinality(redirect_uris) = 0) AND (secret_hash IS NULL) AND (secret_expires_at IS NULL))))",
+        "name": "sign_in_clients_lifecycle_check",
+        "table": "sign_in_clients"
       },
       {
         "definition": "CHECK ((((status = 'failed'::text) AND (failure_code IS NOT NULL)) OR ((status <> 'failed'::text) AND (failure_code IS NULL) AND (failure_message IS NULL))))",
@@ -174,9 +179,19 @@
         "table": "change_proposals"
       },
       {
+        "definition": "CHECK (((host_verified_at IS NULL) AND (activated_at IS NULL)))",
+        "name": "sign_in_clients_activation_check",
+        "table": "sign_in_clients"
+      },
+      {
         "definition": "CHECK (((jsonb_typeof(scopes) = 'array'::text) AND (scopes <> '[]'::jsonb) AND (scopes <@ '[\"shop:catalog:read\", \"shop:catalog:write\", \"shop:orders:read\", \"shop:fulfilment:write\", \"shop:settings:read\", \"shop:settings:write\", \"shop:integrations:read\", \"shop:integrations:write\", \"shop:courses:read\", \"shop:courses:write\", \"shop:coupons:read\", \"shop:coupons:write\"]'::jsonb)))",
         "name": "shop_management_keys_scopes_check",
         "table": "shop_management_keys"
+      },
+      {
+        "definition": "CHECK (((jsonb_typeof(scopes) = 'array'::text) AND (scopes ? 'entitlements:check'::text) AND (scopes <@ '[\"entitlements:check\", \"entitlements:members:read\"]'::jsonb)))",
+        "name": "application_keys_scopes_check",
+        "table": "application_keys"
       },
       {
         "definition": "CHECK (((jsonb_typeof(tags) = 'array'::text) AND (jsonb_array_length(tags) <= 50)))",
@@ -227,6 +242,11 @@
         "definition": "CHECK (((pending_since IS NULL) OR (pending_since ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'::text)))",
         "name": "change_proposal_images_pending_since_check",
         "table": "change_proposal_images"
+      },
+      {
+        "definition": "CHECK (((product_ids IS NULL) OR ((jsonb_typeof(product_ids) = 'array'::text) AND ((jsonb_array_length(product_ids) >= 1) AND (jsonb_array_length(product_ids) <= 50)))))",
+        "name": "application_keys_product_ids_check",
+        "table": "application_keys"
       },
       {
         "definition": "CHECK (((reason IS NULL) OR (reason ~ '^[a-z_]{1,64}$'::text)))",
@@ -312,6 +332,11 @@
         "definition": "CHECK (((vat_rate IS NULL) OR (vat_rate = ANY (ARRAY['5'::jsonb, '8'::jsonb, '23'::jsonb, '\"exempt\"'::jsonb]))))",
         "name": "products_vat_rate_check",
         "table": "products"
+      },
+      {
+        "definition": "CHECK ((actor_kind = 'direct_owner'::text))",
+        "name": "sign_in_client_events_actor_check",
+        "table": "sign_in_client_events"
       },
       {
         "definition": "CHECK ((amount_cents > 0))",
@@ -429,6 +454,16 @@
         "table": "change_proposals"
       },
       {
+        "definition": "CHECK ((credential_version > 0))",
+        "name": "sign_in_client_events_version_check",
+        "table": "sign_in_client_events"
+      },
+      {
+        "definition": "CHECK ((credential_version > 0))",
+        "name": "sign_in_clients_version_check",
+        "table": "sign_in_clients"
+      },
+      {
         "definition": "CHECK ((decided_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'::text))",
         "name": "change_proposals_decided_at_check",
         "table": "change_proposals"
@@ -532,6 +567,11 @@
         "definition": "CHECK ((kind = ANY (ARRAY['created'::text, 'revoked'::text, 'purged'::text, 'request'::text])))",
         "name": "shop_management_key_events_kind_check",
         "table": "shop_management_key_events"
+      },
+      {
+        "definition": "CHECK ((kind = ANY (ARRAY['created'::text, 'secret_rotated'::text, 'retired'::text])))",
+        "name": "sign_in_client_events_kind_check",
+        "table": "sign_in_client_events"
       },
       {
         "definition": "CHECK ((kind = ANY (ARRAY['email_out'::text, 'email_in'::text, 'sms_out'::text, 'sms_in'::text, 'note'::text])))",
@@ -657,6 +697,11 @@
         "definition": "CHECK ((pending_bytes >= 0))",
         "name": "telemetry_pending_bytes_nonnegative",
         "table": "telemetry_accounting"
+      },
+      {
+        "definition": "CHECK ((period = ANY (ARRAY['minute'::text, 'day'::text])))",
+        "name": "application_key_rate_limit_buckets_period_check",
+        "table": "application_key_rate_limit_buckets"
       },
       {
         "definition": "CHECK ((period = ANY (ARRAY['minute'::text, 'day'::text])))",
@@ -897,6 +942,11 @@
         "definition": "CHECK (singleton)",
         "name": "order_feed_epoch_singleton_check",
         "table": "order_feed_epoch"
+      },
+      {
+        "definition": "FOREIGN KEY (api_key_id) REFERENCES application_keys(id) ON DELETE CASCADE",
+        "name": "application_key_rate_limit_buckets_api_key_id_fkey",
+        "table": "application_key_rate_limit_buckets"
       },
       {
         "definition": "FOREIGN KEY (api_key_id) REFERENCES shop_management_keys(id) ON DELETE CASCADE",
@@ -1149,6 +1199,11 @@
         "table": "coupon_redemption_events"
       },
       {
+        "definition": "FOREIGN KEY (redirect_host, client_id) REFERENCES sign_in_client_host_reservations(hostname, client_id)",
+        "name": "sign_in_clients_reservation_fk",
+        "table": "sign_in_clients"
+      },
+      {
         "definition": "FOREIGN KEY (reference) REFERENCES purchase_smoke_checkouts(reference) ON DELETE CASCADE",
         "name": "purchase_smoke_receipts_reference_fkey",
         "table": "purchase_smoke_receipts"
@@ -1192,6 +1247,11 @@
         "definition": "FOREIGN KEY (space_id) REFERENCES spaces(id) ON DELETE CASCADE",
         "name": "space_subscriptions_space_id_spaces_id_fk",
         "table": "space_subscriptions"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "application_keys_tenant_id_fkey",
+        "table": "application_keys"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -1710,6 +1770,11 @@
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "sign_in_clients_tenant_id_fkey",
+        "table": "sign_in_clients"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "sns_webhook_deliveries_tenant_id_tenants_id_fk",
         "table": "sns_webhook_deliveries"
       },
@@ -1864,6 +1929,11 @@
         "table": "marketing_campaign_audience_snapshots"
       },
       {
+        "definition": "FOREIGN KEY (tenant_id, client_id) REFERENCES sign_in_clients(tenant_id, client_id) ON DELETE CASCADE",
+        "name": "sign_in_client_events_client_fk",
+        "table": "sign_in_client_events"
+      },
+      {
         "definition": "FOREIGN KEY (tenant_id, consent_definition_id) REFERENCES consent_definitions(tenant_id, id) ON DELETE RESTRICT",
         "name": "marketing_signup_form_definition_fk",
         "table": "marketing_signup_forms"
@@ -1907,6 +1977,11 @@
         "definition": "FOREIGN KEY (tenant_id, entry_id) REFERENCES buyer_conversation_entries(tenant_id, id) ON DELETE CASCADE",
         "name": "buyer_conversation_attachments_entry_fk",
         "table": "buyer_conversation_attachments"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, event_id) REFERENCES member_events(tenant_id, id) ON DELETE CASCADE",
+        "name": "member_sign_in_proofs_event_fk",
+        "table": "member_sign_in_proofs"
       },
       {
         "definition": "FOREIGN KEY (tenant_id, form_id) REFERENCES marketing_signup_forms(tenant_id, id) ON DELETE CASCADE",
@@ -1957,6 +2032,11 @@
         "definition": "FOREIGN KEY (tenant_id, member_id) REFERENCES members(tenant_id, id) ON DELETE CASCADE",
         "name": "member_erasure_requests_tenant_member_fk",
         "table": "member_erasure_requests"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, member_id) REFERENCES members(tenant_id, id) ON DELETE CASCADE",
+        "name": "member_sign_in_proofs_member_fk",
+        "table": "member_sign_in_proofs"
       },
       {
         "definition": "FOREIGN KEY (tenant_id, member_id) REFERENCES members(tenant_id, id) ON DELETE CASCADE",
@@ -2160,6 +2240,11 @@
       },
       {
         "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
+        "name": "member_sign_in_proofs_account_fk",
+        "table": "member_sign_in_proofs"
+      },
+      {
+        "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
         "name": "passkey_user_id_user_id_fk",
         "table": "passkey"
       },
@@ -2195,8 +2280,18 @@
       },
       {
         "definition": "PRIMARY KEY (api_key_id, period)",
+        "name": "application_key_rate_limit_buckets_api_key_id_period_pk",
+        "table": "application_key_rate_limit_buckets"
+      },
+      {
+        "definition": "PRIMARY KEY (api_key_id, period)",
         "name": "shop_management_key_rate_limit_buckets_api_key_id_period_pk",
         "table": "shop_management_key_rate_limit_buckets"
+      },
+      {
+        "definition": "PRIMARY KEY (client_id)",
+        "name": "sign_in_clients_pkey",
+        "table": "sign_in_clients"
       },
       {
         "definition": "PRIMARY KEY (email)",
@@ -2204,9 +2299,19 @@
         "table": "dev_magic_links"
       },
       {
+        "definition": "PRIMARY KEY (hostname)",
+        "name": "sign_in_client_host_reservations_pkey",
+        "table": "sign_in_client_host_reservations"
+      },
+      {
         "definition": "PRIMARY KEY (id)",
         "name": "account_pkey",
         "table": "account"
+      },
+      {
+        "definition": "PRIMARY KEY (id)",
+        "name": "application_keys_pkey",
+        "table": "application_keys"
       },
       {
         "definition": "PRIMARY KEY (id)",
@@ -2600,6 +2705,11 @@
       },
       {
         "definition": "PRIMARY KEY (id)",
+        "name": "sign_in_client_events_pkey",
+        "table": "sign_in_client_events"
+      },
+      {
+        "definition": "PRIMARY KEY (id)",
         "name": "space_events_pkey",
         "table": "space_events"
       },
@@ -2810,6 +2920,11 @@
       },
       {
         "definition": "PRIMARY KEY (tenant_id, event_id)",
+        "name": "member_sign_in_proofs_tenant_id_event_id_pk",
+        "table": "member_sign_in_proofs"
+      },
+      {
+        "definition": "PRIMARY KEY (tenant_id, event_id)",
         "name": "payment_event_rejections_tenant_id_event_id_pk",
         "table": "payment_event_rejections"
       },
@@ -2959,9 +3074,19 @@
         "table": "meta_capi_events"
       },
       {
+        "definition": "UNIQUE (client_id)",
+        "name": "sign_in_client_reservations_client_id_key",
+        "table": "sign_in_client_host_reservations"
+      },
+      {
         "definition": "UNIQUE (email)",
         "name": "user_email_unique",
         "table": "user"
+      },
+      {
+        "definition": "UNIQUE (hostname, client_id)",
+        "name": "sign_in_client_reservations_binding_key",
+        "table": "sign_in_client_host_reservations"
       },
       {
         "definition": "UNIQUE (id)",
@@ -2982,6 +3107,11 @@
         "definition": "UNIQUE (slug)",
         "name": "tenants_slug_unique",
         "table": "tenants"
+      },
+      {
+        "definition": "UNIQUE (tenant_id, client_id)",
+        "name": "sign_in_clients_tenant_client_key",
+        "table": "sign_in_clients"
       },
       {
         "definition": "UNIQUE (tenant_id, id)",
@@ -3014,6 +3144,16 @@
         "arguments": "",
         "definition": "CREATE OR REPLACE FUNCTION capture_single_order_line() RETURNS trigger LANGUAGE plpgsql AS $function$ BEGIN IF NEW.lines = '[]'::jsonb THEN NEW.lines := order_single_product_line(NEW.tenant_id, NEW.product_id, NEW.amount_cents + NEW.discount_cents); END IF; RETURN NEW; END; $function$",
         "name": "capture_single_order_line"
+      },
+      {
+        "arguments": "",
+        "definition": "CREATE OR REPLACE FUNCTION clear_account_sign_in_proofs() RETURNS trigger LANGUAGE plpgsql AS $function$ BEGIN DELETE FROM \"member_sign_in_proofs\" WHERE \"user_id\" = OLD.\"id\"; NEW.\"sign_in_incarnation\" := gen_random_uuid(); RETURN NEW; END; $function$",
+        "name": "clear_account_sign_in_proofs"
+      },
+      {
+        "arguments": "",
+        "definition": "CREATE OR REPLACE FUNCTION clear_member_sign_in_proofs() RETURNS trigger LANGUAGE plpgsql AS $function$ BEGIN DELETE FROM \"member_sign_in_proofs\" WHERE \"tenant_id\" = OLD.\"tenant_id\" AND \"member_id\" = OLD.\"id\"; NEW.\"sign_in_incarnation\" := gen_random_uuid(); RETURN NEW; END; $function$",
+        "name": "clear_member_sign_in_proofs"
       },
       {
         "arguments": "",
@@ -3176,6 +3316,11 @@
         "definition": "CREATE INDEX \"two_factor_userId_idx\" ON two_factor USING btree (user_id)",
         "name": "two_factor_userId_idx",
         "table": "two_factor"
+      },
+      {
+        "definition": "CREATE INDEX application_keys_tenant_created_id_idx ON application_keys USING btree (tenant_id, created_at, id)",
+        "name": "application_keys_tenant_created_id_idx",
+        "table": "application_keys"
       },
       {
         "definition": "CREATE INDEX auto_invoice_jobs_dispatch_idx ON auto_invoice_jobs USING btree (status, next_attempt_at)",
@@ -3643,6 +3788,16 @@
         "table": "member_events"
       },
       {
+        "definition": "CREATE INDEX member_sign_in_proofs_account_idx ON member_sign_in_proofs USING btree (user_id)",
+        "name": "member_sign_in_proofs_account_idx",
+        "table": "member_sign_in_proofs"
+      },
+      {
+        "definition": "CREATE INDEX member_sign_in_proofs_member_account_idx ON member_sign_in_proofs USING btree (tenant_id, member_id, user_id)",
+        "name": "member_sign_in_proofs_member_account_idx",
+        "table": "member_sign_in_proofs"
+      },
+      {
         "definition": "CREATE INDEX member_subscriptions_tenant_member_idx ON member_subscriptions USING btree (tenant_id, member_id)",
         "name": "member_subscriptions_tenant_member_idx",
         "table": "member_subscriptions"
@@ -3868,6 +4023,21 @@
         "table": "shop_management_keys"
       },
       {
+        "definition": "CREATE INDEX sign_in_client_events_client_time_idx ON sign_in_client_events USING btree (tenant_id, client_id, occurred_at, id)",
+        "name": "sign_in_client_events_client_time_idx",
+        "table": "sign_in_client_events"
+      },
+      {
+        "definition": "CREATE INDEX sign_in_clients_retired_idx ON sign_in_clients USING btree (tenant_id, retired_at, client_id) WHERE (state = 'retired'::text)",
+        "name": "sign_in_clients_retired_idx",
+        "table": "sign_in_clients"
+      },
+      {
+        "definition": "CREATE INDEX sign_in_clients_tenant_created_idx ON sign_in_clients USING btree (tenant_id, created_at, client_id)",
+        "name": "sign_in_clients_tenant_created_idx",
+        "table": "sign_in_clients"
+      },
+      {
         "definition": "CREATE INDEX space_event_rsvps_tenant_event_idx ON space_event_rsvps USING btree (tenant_id, event_id)",
         "name": "space_event_rsvps_tenant_event_idx",
         "table": "space_event_rsvps"
@@ -3951,6 +4121,11 @@
         "definition": "CREATE INDEX verification_identifier_idx ON verification USING btree (identifier)",
         "name": "verification_identifier_idx",
         "table": "verification"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX application_keys_key_hash_uidx ON application_keys USING btree (key_hash)",
+        "name": "application_keys_key_hash_uidx",
+        "table": "application_keys"
       },
       {
         "definition": "CREATE UNIQUE INDEX auto_invoice_jobs_webhook_event_uidx ON auto_invoice_jobs USING btree (webhook_event_id)",
@@ -6458,6 +6633,14 @@
             "name": "avatar_cleared",
             "notNull": true,
             "type": "boolean"
+          },
+          {
+            "default": "gen_random_uuid()",
+            "generated": "",
+            "identity": "",
+            "name": "sign_in_incarnation",
+            "notNull": true,
+            "type": "uuid"
           },
           {
             "default": null,
@@ -10461,6 +10644,14 @@
             "type": "boolean"
           },
           {
+            "default": "gen_random_uuid()",
+            "generated": "",
+            "identity": "",
+            "name": "sign_in_incarnation",
+            "notNull": true,
+            "type": "uuid"
+          },
+          {
             "default": "now()",
             "generated": "",
             "identity": "",
@@ -11727,6 +11918,131 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "activated_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "client_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "credential_version",
+            "notNull": true,
+            "type": "integer"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "host_verified_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "name",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "redirect_host",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "redirect_uris",
+            "notNull": true,
+            "type": "text[]"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "retired_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "secret_expires_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "secret_hash",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "secret_rotated_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "state",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "updated_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          }
+        ],
+        "name": "sign_in_clients"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "active",
             "notNull": true,
             "type": "boolean"
@@ -12286,6 +12602,67 @@
           }
         ],
         "name": "furgonetka_oauth_states"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "actor_kind",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "client_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "credential_version",
+            "notNull": true,
+            "type": "integer"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "kind",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "occurred_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "sign_in_client_events"
       },
       {
         "columns": [
@@ -13431,6 +13808,43 @@
           }
         ],
         "name": "api_key_rate_limit_buckets"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "api_key_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "count",
+            "notNull": true,
+            "type": "integer"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "period",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "window_started_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          }
+        ],
+        "name": "application_key_rate_limit_buckets"
       },
       {
         "columns": [
@@ -15928,6 +16342,35 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "client_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "hostname",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "reserved_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          }
+        ],
+        "name": "sign_in_client_host_reservations"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "comment",
             "notNull": true,
             "type": "text"
@@ -18370,6 +18813,91 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "created_at",
+            "notNull": true,
+            "type": "timestamp(3) with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "expires_at",
+            "notNull": true,
+            "type": "timestamp(3) with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "issued_by_user_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "key_hash",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "name",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "product_ids",
+            "notNull": false,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "revoked_at",
+            "notNull": false,
+            "type": "timestamp(3) with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "scopes",
+            "notNull": true,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "application_keys"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "decision",
             "notNull": true,
             "type": "text"
@@ -18777,6 +19305,43 @@
           }
         ],
         "name": "sns_webhook_deliveries"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "event_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "member_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "member_sign_in_proofs"
       },
       {
         "columns": [
@@ -19214,6 +19779,16 @@
       }
     ],
     "triggers": [
+      {
+        "definition": "CREATE TRIGGER clear_account_sign_in_proofs_on_account_id_change BEFORE UPDATE ON \"user\" FOR EACH ROW WHEN ((old.id IS DISTINCT FROM new.id)) EXECUTE FUNCTION clear_account_sign_in_proofs()",
+        "name": "clear_account_sign_in_proofs_on_account_id_change",
+        "table": "user"
+      },
+      {
+        "definition": "CREATE TRIGGER clear_member_sign_in_proofs_on_membership_change BEFORE UPDATE ON members FOR EACH ROW WHEN (((old.tenant_id IS DISTINCT FROM new.tenant_id) OR (old.id IS DISTINCT FROM new.id) OR (old.user_id IS DISTINCT FROM new.user_id) OR (old.deleted_at IS DISTINCT FROM new.deleted_at))) EXECUTE FUNCTION clear_member_sign_in_proofs()",
+        "name": "clear_member_sign_in_proofs_on_membership_change",
+        "table": "members"
+      },
       {
         "definition": "CREATE TRIGGER invoices_record_insert AFTER INSERT ON invoices FOR EACH ROW EXECUTE FUNCTION record_invoice_order_change()",
         "name": "invoices_record_insert",

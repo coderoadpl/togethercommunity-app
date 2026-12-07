@@ -1,6 +1,6 @@
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 
-import { appError, buyerTimelineEntrySchema, encodeBuyerTimelineCursor, renderEmailOutboxPayload, type BuyerTimelinePage, type BuyerTimelineQuery } from '#core/domain/index.js';
+import { appError, buyerTimelineEntrySchema, encodeBuyerTimelineCursor, projectBuyerTimelineEmail, type BuyerTimelinePage, type BuyerTimelineQuery } from '#core/domain/index.js';
 
 import type { Db } from './client.js';
 import { automaticTimelineRows, type TimelineMailOwner } from './buyer-timeline-mail.js';
@@ -63,12 +63,6 @@ const timelineRows = (result: unknown) => {
   });
 };
 
-const automaticSubject = (row: Row) => {
-  if (row.masked) return row.kind;
-  const rendered = renderEmailOutboxPayload(row.payload);
-  return rendered.success ? rendered.data.subject : row.kind;
-};
-
 const isDeliveryStatus = (status: string | null) => status === 'delivered' || status === 'bounced' || status === 'complained';
 
 const project = (row: Row) => buyerTimelineEntrySchema.parse({
@@ -78,7 +72,7 @@ const project = (row: Row) => buyerTimelineEntrySchema.parse({
   author: row.masked && row.rank === notes ? null : row.rank === mail ? 'automatic' : row.direction === 'inbound' ? 'buyer' : 'staff',
   authorEmail: row.masked || row.direction === 'inbound' ? null : row.author_email,
   createdAt: row.created_at,
-  subject: row.rank === mail ? automaticSubject(row) : row.masked ? null : row.subject,
+  ...(row.rank === mail ? projectBuyerTimelineEmail(row) : { subject: row.masked ? null : row.subject }),
   bodyText: row.masked ? null : row.body_text,
   status: row.status ?? (isDeliveryStatus(row.delivery) ? null : row.delivery),
   deliveryStatus: isDeliveryStatus(row.delivery) ? row.delivery : null,

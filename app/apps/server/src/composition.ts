@@ -138,9 +138,11 @@ import { createPaymentTransactionPort } from '#adapters/db/payment-transaction.j
 import { createStripeWebhookOwnershipReader } from '#adapters/db/stripe-webhook-ownership.js';
 import { createMemberErasureRequestRepository } from '#adapters/db/member-erasure-requests.js';
 import { createActivityReportRepository } from '#adapters/db/activity-reports.js';
-import { createMemberEventRepository } from '#adapters/db/member-events.js';
+import { captureMemberSignInBinding, createMemberEventRepository, recordMemberSignIn } from '#adapters/db/member-events.js';
 import { createImportAuditEventRepository } from '#adapters/db/import-audit-events.js';
 import { createShopManagementKeyEventRepository } from '#adapters/db/shop-management-key-events.js';
+import { createApplicationKeyRateLimitRepository, createApplicationKeyRepository } from '#adapters/db/application-keys.js';
+import { createEntitlementSubjectReader } from '#adapters/db/entitlement-subjects.js';
 import { createShopManagementKeyRateLimitRepository, createShopManagementKeyRepository } from '#adapters/db/shop-management-keys.js';
 import {
   createImpersonationSessionRepository,
@@ -248,6 +250,8 @@ import {
   createUserDisplayReader,
 } from '#adapters/db/repositories.js';
 import { createAuth, createAuthPort, type Auth } from '#adapters/auth/create-auth.js';
+import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
+import { createSignInClientRepository } from '#adapters/db/sign-in-clients.js';
 import { createApiKeyCrypto } from '#adapters/auth/api-key-crypto.js';
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
 import { databaseHostFingerprint, databaseIdentityFingerprint } from '#adapters/crypto/database-fingerprint.js';
@@ -351,7 +355,11 @@ import type {
   ImportAuditEventRepository,
   ShopManagementKeyEventRepository,
   ShopManagementKeyRateLimitRepository,
+  ApplicationKeyRateLimitRepository,
+  ApplicationKeyRepository,
+  EntitlementSubjectReader,
   ShopManagementKeyRepository,
+  SignInClientDeps,
   ImportRedirectRepository,
   ImportContentRepository,
   ImportUsersReader,
@@ -537,7 +545,7 @@ interface SweepTick {
   deadlineAt?: number;
 }
 
-export interface AppDeps {
+export interface AppDeps extends SignInClientDeps {
   purchaseSmoke: PurchaseSmokeRepository;
   purchaseSmokeTransaction: PurchaseSmokeTransaction;
   metaCapi?: MetaCapiDispatchDeps;
@@ -654,6 +662,9 @@ export interface AppDeps {
   shopManagementKeyEvents: ShopManagementKeyEventRepository;
   shopManagementKeys: ShopManagementKeyRepository;
   shopManagementKeyRateLimits: ShopManagementKeyRateLimitRepository;
+  applicationKeys: ApplicationKeyRepository;
+  applicationKeyRateLimits: ApplicationKeyRateLimitRepository;
+  entitlementSubjects: EntitlementSubjectReader;
   changeProposals: ChangeProposalRepository;
   changeProposalEvents: ChangeProposalEventRepository;
   changeProposalGroups: ChangeProposalGroupRepository;
@@ -1622,6 +1633,14 @@ export const createDeps = (
   const members = createMemberRepository(db);
   const memberEvents = createMemberEventRepository(db);
   const team = createTenantTeamRepository(db);
+  const resolveSignInTenant = async (request: Request): Promise<string | null> => {
+    const resolved = await resolveTenant(
+      request.headers.get('host') ?? new URL(request.url).host,
+      request.headers.get(TENANT_HEADER),
+      { tenantDomains, tenants, baseDomain, platformHost, singleTenantMode },
+    );
+    return resolved.ok ? resolved.value?.tenant.id ?? null : null;
+  };
   const auth = createAuth(db, {
     secret: env.BETTER_AUTH_SECRET,
     baseUrl: env.APP_BASE_URL,
@@ -1653,23 +1672,13 @@ export const createDeps = (
         reason: userId, at: occurredAt,
       });
     },
-    recordSignIn: async ({ request, userId, sessionId, occurredAt }) => {
-      const resolved = await resolveTenant(
-        request.headers.get('host') ?? new URL(request.url).host,
-        request.headers.get(TENANT_HEADER),
-        { tenantDomains, tenants, baseDomain, platformHost, singleTenantMode },
-      );
-      if (!resolved.ok || resolved.value === null) return;
-      const tenantId = resolved.value.tenant.id;
-      const member = await tenantAccess.findMember(tenantId, userId);
-      if (member === null || member.deletedAt !== null) return;
-      await memberEvents.append(tenantId, {
-        id: `sign-in:${sessionId}`,
-        memberId: member.id,
-        type: 'sign-in',
-        payload: {},
-        occurredAt,
-      });
+    captureSignInBinding: async (request, userId) => {
+      const tenantId = await resolveSignInTenant(request);
+      return tenantId === null ? null : captureMemberSignInBinding(db, tenantId, userId);
+    },
+    recordSignIn: async ({ request, ...signIn }) => {
+      const tenantId = await resolveSignInTenant(request);
+      if (tenantId !== null) await recordMemberSignIn(db, tenantId, signIn);
     },
     importGoogleAvatar: async ({ userId, sourceUrl }) => {
       const tenantIds = await accountAvatarTenants.listTenantIdsForUser(userId);
@@ -1858,9 +1867,17 @@ export const createDeps = (
     importAuditEvents: createImportAuditEventRepository(db),
     shopManagementKeyEvents: createShopManagementKeyEventRepository(db),
     shopManagementKeys: createShopManagementKeyRepository(db),
+    signInClients: createSignInClientRepository(db, baseDomain, [
+      new URL(env.APP_BASE_URL).hostname, env.APP_CUSTOM_DOMAIN_TARGET,
+    ]),
+    signInClientHosts: env.SIGN_IN_CLIENT_HOSTS,
+    signInClientCrypto: createSignInClientCrypto(),
     purchaseSmoke: createPurchaseSmokeRepository(db),
     purchaseSmokeTransaction: createPurchaseSmokeTransaction(db, { payment, secretCrypto, ids, clock }),
     shopManagementKeyRateLimits: createShopManagementKeyRateLimitRepository(db),
+    applicationKeys: createApplicationKeyRepository(db),
+    applicationKeyRateLimits: createApplicationKeyRateLimitRepository(db),
+    entitlementSubjects: createEntitlementSubjectReader(db),
     changeProposals: createChangeProposalRepository(db, options.changeProposalBounds),
     changeProposalEvents: createChangeProposalEventRepository(db),
     changeProposalGroups: createChangeProposalGroupRepository(db, options.changeProposalBounds),

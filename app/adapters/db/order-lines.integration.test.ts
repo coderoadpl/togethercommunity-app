@@ -111,7 +111,7 @@ describe('order and checkout snapshots', () => {
   it.each([undefined, 'live', 'test'] as const)('reads checkout snapshots only within their workspace and preserves source prices and session correlation in mode %s', async (mode) => {
     const repository = createCheckoutSnapshotRepository(database.db);
     const providerSessionId = mode === undefined ? null : `cs-${mode}`;
-    const snapshot = checkoutSnapshotSchema.parse({ id: `checkout-${mode ?? 'legacy'}`, tenantId: 'workspace', salesLinkId: 'sales-link', lines: [physicalLine, digitalLine], currency: 'PLN', createdAt: now,
+    const snapshot = checkoutSnapshotSchema.omit({ shipping: true }).parse({ id: `checkout-${mode ?? 'legacy'}`, tenantId: 'workspace', salesLinkId: 'sales-link', lines: [physicalLine, digitalLine], currency: 'PLN', createdAt: now,
       ...(mode === undefined ? {} : { mode, providerSessionId, attribution: { utmSource: 'meta', fbclid: 'X', capturedAt: now } }),
     });
     const storedSnapshot = { attribution: null, shipping: null, ...snapshot, mode: mode ?? null, providerSessionId };

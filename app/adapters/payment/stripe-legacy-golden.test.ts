@@ -192,7 +192,7 @@ const courseOrders: Order[] = [
 
 const courseJobs: AutoInvoiceJob[] = [
   {
-    id: 'webhook-id-6',
+    id: 'webhook-id-5',
     tenantId: 'tenant-a',
     webhookEventId: 'evt_legacy_golden',
     orderId: 'webhook-id-4',
@@ -734,7 +734,7 @@ describe('legacy checkout through the Stripe adapter and a signed completion', (
     expect(h.orders).toStrictEqual(printedOrders);
     expect(h.autoInvoiceJobs).toStrictEqual([
       {
-        id: 'webhook-id-5',
+        id: 'webhook-id-4',
         tenantId: 'tenant-a',
         webhookEventId: 'evt_legacy_golden',
         orderId: 'webhook-id-3',
@@ -801,7 +801,7 @@ describe('legacy checkout through the Stripe adapter and a signed completion', (
     expect(h.orders).toStrictEqual(bundleOrders);
     expect(h.autoInvoiceJobs).toStrictEqual([
       {
-        id: 'webhook-id-6',
+        id: 'webhook-id-5',
         tenantId: 'tenant-a',
         webhookEventId: 'evt_legacy_golden',
         orderId: 'webhook-id-4',
@@ -873,7 +873,7 @@ describe('legacy checkout through the Stripe adapter and a signed completion', (
     expect(h.orders).toStrictEqual(directOrders);
     expect(h.autoInvoiceJobs).toStrictEqual([
       {
-        id: 'webhook-id-6',
+        id: 'webhook-id-5',
         tenantId: 'tenant-a',
         webhookEventId: 'evt_legacy_golden',
         orderId: 'webhook-id-4',

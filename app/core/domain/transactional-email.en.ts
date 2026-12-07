@@ -39,6 +39,7 @@ export const transactionalEmailMessagesEn: TransactionalEmailMessages = {
     qrAlt: 'Order QR code',
     delivery: 'Delivery',
     pickupPoint: 'Parcel locker',
+    dpdPickupPoint: 'DPD Pickup point',
     personalization: 'Personalisation',
     personalizationCondition: 'Condition you accepted',
   },
@@ -47,9 +48,9 @@ export const transactionalEmailMessagesEn: TransactionalEmailMessages = {
     carrier: 'Carrier',
     trackingNumber: 'Tracking number',
     trackLabel: 'Track the parcel',
-    carriers: { inpost: 'InPost', furgonetka: 'Furgonetka' },
+    carriers: { inpost: 'InPost', furgonetka: 'Furgonetka', dpd: 'DPD' },
+    subject: (tenantName, orderReference) => `Order shipped — ${tenantName} (${orderReference})`,
     render: ({ header, tenantName, tenantNameHtml, orderReference, orderReferenceHtml, track, items, delivery, tracking, socialLinks }) => ({
-      subject: `Order shipped — ${tenantName} (${orderReference})`,
       html: `${header}<p>Hello!</p><p>Your order ${orderReferenceHtml} from ${tenantNameHtml} has been shipped.</p>${track.html}${items.html}${delivery.html}${tracking.html}${socialLinks.html}`,
       text: `Hello!\n\nYour order ${orderReference} from ${tenantName} has been shipped.${track.text}${items.text}${delivery.text}${tracking.text}${socialLinks.text}`,
     }),
@@ -205,6 +206,7 @@ export const transactionalEmailMessagesEn: TransactionalEmailMessages = {
     },
   },
   orderSoldOutRefundEmail: {
+    subject: (tenantName, orderReference, refunded) => `Order cancelled, ${refunded ? 'full refund on its way' : 'nothing charged'} — ${tenantName} (${orderReference})`,
     shopLabel: 'Visit the shop',
     render: ({ header, socialLinks, tenantName, tenantNameHtml, orderId, orderIdHtml, orderReference, orderReferenceHtml, productTitles, productTitlesHtml, refund, shopUrl, shopLink }) => {
       const timing = [
@@ -220,7 +222,6 @@ export const transactionalEmailMessagesEn: TransactionalEmailMessages = {
         ? '<p>You were not charged, so there is nothing to refund.</p>'
         : `<p>A full refund of ${refund.amountHtml} to the payment method you used has been started automatically. You do not need to do anything.</p><p>When the money comes back:</p><ul>${timing.map((line) => `<li>${line}</li>`).join('')}</ul>`;
       return {
-        subject: `Order cancelled, ${refund === null ? 'nothing charged' : 'full refund on its way'} — ${tenantName} (${orderReference})`,
         html: `${header}<p>Hello!</p><p>Your payment for order ${orderReferenceHtml} on ${tenantNameHtml} arrived after the goods had sold out, so the whole order was cancelled and nothing will be sent.</p><p>Order number: ${orderIdHtml}<br>Sold out: ${productTitlesHtml}</p>${refundHtml}<p>We are sorry for the trouble.</p><p>${shopLink}</p>${socialLinks.html}`,
         text: `Hello!\n\nYour payment for order ${orderReference} on ${tenantName} arrived after the goods had sold out, so the whole order was cancelled and nothing will be sent.\n\nOrder number: ${orderId}\nSold out: ${productTitles}\n\n${refundText}\n\nWe are sorry for the trouble.\n\nVisit the shop: ${shopUrl}${socialLinks.text}`,
       };

@@ -552,6 +552,21 @@ describe('replayCheckoutSession', () => {
 const jsonResponse = (body: unknown, init: ResponseInit = {}): Response =>
   new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' }, ...init });
 
+const stagingFixturePrerequisites = (settings: unknown, checkedAt: string) => {
+  const stripeWebhookUrl = `${options.baseUrl}/api/webhooks/stripe/${SMOKE_TENANT_ID}?mode=test`;
+  return new Map<string, unknown>([
+    [`GET ${API_PATHS.health}`, health('staging', false)],
+    [`GET ${API_PATHS.me}`, meData],
+    [`GET ${API_PATHS.orders}`, { orders: [], total: 0, page: 1, pageSize: 100 }],
+    [`GET ${API_PATHS.tenantSecrets}`, { secrets: [], stripeMode: null, stripeWebhookUrl, stripeTestLastEventAt: checkedAt }],
+    [`POST ${API_PATHS.tenantSecrets}`, { secret: { key: 'stripe.testWebhookSecret', maskedPreview: 'masked', updatedAt: checkedAt } }],
+    [`POST ${API_PATHS.stripeConfigure}`, { mode: 'test', webhookUrl: stripeWebhookUrl }],
+    [`GET ${API_PATHS.tenantSettings}`, { settings }],
+  ]);
+};
+
+const stagingSignIn = () => jsonResponse({ token: 'session-token', user: { id: 'user-1' } }, { headers: { 'set-auth-token': 'session-token' } });
+
 const recordingFetch = (answer: (url: URL, init: RequestInit | undefined) => Response) => {
   const calls: Array<{ method: string; url: URL; redirect: RequestRedirect | undefined; init: RequestInit | undefined }> = [];
   const request: typeof fetch = async (input, init) => {
@@ -625,7 +640,28 @@ describe('runPurchaseE2e', () => {
     expect(JSON.stringify(result)).not.toContain(marker);
   });
 
-  it('sends the fixture phone on each physical staging checkout and no shipping on the digital checkout', async () => {
+  it.each(['historic-dpd', FIXTURE.rateId])('does not write fixture settings with an unsupported saved shipping rate (%s)', async (id) => {
+    const settings = { name: 'Acme Courses', billingPortalUrl: null, bunnyStreamLibraryId: null, shippingRates: [
+      { id, label: 'Historic pickup', amountCents: 1599, vatRatePercent: 23, carrier: 'dpd', pickupPoint: 'dpd_pickup', active: true },
+    ] };
+    const responses = stagingFixturePrerequisites(settings, '2026-11-25T12:00:00.000Z');
+    const { calls, request } = recordingFetch((url, init) => {
+      if (url.pathname === BETTER_AUTH_PASSWORD_SIGN_IN_PATH) return stagingSignIn();
+      const method = init?.method ?? 'GET';
+      const data = responses.get(`${method} ${url.pathname}`);
+      if (data !== undefined) return jsonResponse({ ok: true, data });
+      throw new Error(`unexpected ${method} ${url.pathname}`);
+    });
+    const result = await runPurchaseE2e({ ...options, testOrderCap: 4 }, request, scriptedTiming());
+    expect(result.failing).toEqual(['fixtures']);
+    expect(result.checks.find(({ name }) => name === 'fixtures')).toMatchObject({
+      status: 'failed', detail: 'Purchase fixture requires all saved shipping rates to be supported by settings writes',
+    });
+    expect(calls.at(-1)).toMatchObject({ method: 'GET', url: new URL(API_PATHS.tenantSettings, options.baseUrl) });
+    expect(calls.some(({ method, url }) => method === 'POST' && url.pathname === API_PATHS.tenantSettingsUpdate)).toBe(false);
+  });
+
+  it('preserves supported rates and sends the fixture phone only on physical staging checkouts', async () => {
     const createdAt = '2026-11-25T12:00:00.000Z';
     const parcelId = 'product-parcel';
     const salesLinkId = 'bundle-1';
@@ -634,16 +670,10 @@ describe('runPurchaseE2e', () => {
       description: '', coverUrl: null, priceCents: FIXTURE.parcelPriceCents, currency: 'PLN', published: true,
       deliveryMethod: 'shipping', accessItems: [], legacyId: null, vatRate: 23, createdAt,
     };
-    const settings = { name: 'Acme Courses', billingPortalUrl: null, bunnyStreamLibraryId: null };
-    const stripeWebhookUrl = `${options.baseUrl}/api/webhooks/stripe/${SMOKE_TENANT_ID}?mode=test`;
+    const savedRate = { id: 'existing', label: 'Existing courier', amountCents: 1599, vatRatePercent: 23, carrier: 'other', pickupPoint: 'none', active: true };
+    const settings = { name: 'Acme Courses', billingPortalUrl: null, bunnyStreamLibraryId: null, shippingRates: [savedRate] };
     const responses = new Map<string, unknown>([
-      [`GET ${API_PATHS.health}`, health('staging', false)],
-      [`GET ${API_PATHS.me}`, meData],
-      [`GET ${API_PATHS.orders}`, { orders: [], total: 0, page: 1, pageSize: 100 }],
-      [`GET ${API_PATHS.tenantSecrets}`, { secrets: [], stripeMode: null, stripeWebhookUrl, stripeTestLastEventAt: createdAt }],
-      [`POST ${API_PATHS.tenantSecrets}`, { secret: { key: 'stripe.testWebhookSecret', maskedPreview: 'masked', updatedAt: createdAt } }],
-      [`POST ${API_PATHS.stripeConfigure}`, { mode: 'test', webhookUrl: stripeWebhookUrl }],
-      [`GET ${API_PATHS.tenantSettings}`, { settings }],
+      ...stagingFixturePrerequisites(settings, createdAt),
       [`POST ${API_PATHS.tenantSettingsUpdate}`, { settings }],
       [`GET ${API_PATHS.products}`, { products: [product, { ...product, id: FIXTURE.digitalProductId, type: 'course', slug: 'fixture-course' }] }],
       [`GET ${API_PATHS.productPrices.replace(':productId', parcelId)}`, { prices: [{
@@ -661,11 +691,9 @@ describe('runPurchaseE2e', () => {
     ]);
     const refusal = 'Test checkout requires a paid price without a coupon';
     const checkoutBodies: unknown[] = [];
-    const { request } = recordingFetch((url, init) => {
+    const { calls, request } = recordingFetch((url, init) => {
       const method = init?.method ?? 'GET';
-      if (url.pathname === BETTER_AUTH_PASSWORD_SIGN_IN_PATH) {
-        return jsonResponse({ token: 'session-token', user: { id: 'user-1' } }, { headers: { 'set-auth-token': 'session-token' } });
-      }
+      if (url.pathname === BETTER_AUTH_PASSWORD_SIGN_IN_PATH) return stagingSignIn();
       if (method === 'POST' && url.pathname === API_PATHS.stripeTestSession) {
         return jsonResponse({ ok: true, data: { enabled: true } }, { headers: { 'set-cookie': 'together_stripe_test=enabled' } });
       }
@@ -680,6 +708,10 @@ describe('runPurchaseE2e', () => {
     });
     const result = await runPurchaseE2e({ ...options, testOrderCap: 4 }, request, scriptedTiming());
     expect(result.checks.find(({ name }) => name === 'fixtures')).toMatchObject({ status: 'ok' });
+    const update = calls.find(({ method, url }) => method === 'POST' && url.pathname === API_PATHS.tenantSettingsUpdate);
+    expect(JSON.parse(String(update?.init?.body))).toMatchObject({
+      shippingRates: [savedRate, { id: FIXTURE.rateId }, { id: FIXTURE.courierRateId }],
+    });
     expect(result.checks.find(({ name }) => name === 'coupon-refused-in-test-mode')).toMatchObject({ status: 'ok' });
     const lockerShipping = { rateId: FIXTURE.rateId, phone: PURCHASE_SMOKE_PHONE, pickupPoint: { provider: 'inpost', code: options.lockerCode } };
     expect(checkoutBodies).toMatchObject([

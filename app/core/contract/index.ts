@@ -24,6 +24,7 @@ export * from './operator-tenant.js';
 export * from './secret-fingerprints.js';
 export * from './erasure-backfill.js';
 export * from './organizations.js';
+export * from './sign-in-clients.js';
 export * from './surveys.js';
 export * from './list-layouts.js';
 export * from './sales-links.js';
@@ -31,6 +32,7 @@ export * from './order-verification.js';
 export * from './order-fulfilment.js';
 export * from './staff-refunds.js';
 export * from './order-changes.js';
+export * from './entitlements.js';
 export * from './shipx.js';
 
 export * from './consumer-sales.js';

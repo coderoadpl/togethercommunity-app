@@ -10,6 +10,7 @@ import type { OrderRefundAlert } from './order-refund-job.js';
 import { currencyFractionDigits, type StaffRefundReason } from './order-staff-refund.js';
 import { currencySchema, productTypeSchema } from './product.js';
 import { productVatRateSchema } from './product-vat.js';
+import { storedShippingCarrierSchema } from './shipping.js';
 import { absoluteBrandingAssetUrl, resolveTenantLogo } from './tenant.js';
 import { transactionalEmailMessagesEn } from './transactional-email.en.js';
 import type { NotificationFooterKind, TransactionalEmailMessages, WelcomeSignInProductType } from './transactional-email-messages.js';
@@ -36,7 +37,12 @@ const purchaseLineSchema = z.object({
 
 const purchaseDeliverySchema = z.object({
   method: z.string().min(1),
-  pickupPoint: z.object({ code: z.string().min(1), name: z.string().nullable(), address: z.string().nullable() }).nullable(),
+  pickupPoint: z.object({
+    provider: z.enum(['inpost', 'dpd']).optional(),
+    code: z.string().min(1),
+    name: z.string().nullable(),
+    address: z.string().nullable(),
+  }).nullable(),
   address: z.object({
     name: z.string(),
     line1: z.string(),
@@ -75,7 +81,7 @@ export const orderShippedEmailDetailsSchema = z.object({
   orderNumber: z.string().min(1),
   items: z.array(z.string().min(1)).min(1),
   delivery: purchaseDeliverySchema,
-  carrier: z.enum(['inpost', 'other', 'furgonetka']),
+  carrier: storedShippingCarrierSchema,
   trackingNumber: z.string().min(1),
   trackingUrl: z.string().url().nullable(),
 });
@@ -192,9 +198,11 @@ const brandSocialLinks = (
   };
 };
 
+type PurchaseItems = Pick<z.output<typeof purchaseEmailDetailsSchema>, 'lines' | 'currency' | 'totalCents'>;
+
 const purchaseItems = (
   language: string,
-  purchase: z.output<typeof purchaseEmailDetailsSchema>,
+  purchase: PurchaseItems,
   labels: TransactionalEmailMessages['purchase'],
 ): { html: string; text: string } => {
   if (purchase.currency === undefined || purchase.totalCents === undefined || !purchase.lines.every((line) => typeof line !== 'string')) {
@@ -233,8 +241,9 @@ const purchaseDelivery = (
   const present = (value: string | null): value is string => value !== null && value !== '';
   const repeatsCode = (name: string | null, code: string) =>
     name !== null && name.toUpperCase().includes(code.toUpperCase());
+  const pointLabel = point?.provider === 'dpd' ? labels.dpdPickupPoint : labels.pickupPoint;
   const destination = point !== null
-    ? [`${labels.pickupPoint}: ${point.code}`, ...[repeatsCode(point.name, point.code) ? null : point.name, point.address].filter(present)]
+    ? [`${pointLabel}: ${point.code}`, ...[repeatsCode(point.name, point.code) ? null : point.name, point.address].filter(present)]
     : address === null
       ? []
       : [address.name, address.line1, address.line2, `${address.postalCode} ${address.city}`.trim(), countryName(languageOrDefault(language), address.country)].filter(present);
@@ -281,6 +290,20 @@ export const welcomeSignIn = (
   }));
 };
 
+export const purchaseConfirmationSubject = (language: string, tenantName: string, orderNumber: string): string =>
+  messagesFor(language).purchase.subject(shortOrderReference(orderNumber), tenantName);
+
+export const purchaseConfirmationPreviewText = (
+  language: string,
+  tenantName: string,
+  purchase: PurchaseItems & { orderNumber: string },
+): string => {
+  const labels = messagesFor(language).purchase;
+  const intro = labels.paymentReceived(shortOrderReference(purchase.orderNumber), tenantName);
+  const items = purchaseItems(language, purchase, labels);
+  return `${labels.heading}\n\n${intro}\n\n${labels.orderNumber}: ${purchase.orderNumber}\n${labels.lines}:\n${items.text}\n\n${labels.notInvoice}`;
+};
+
 const purchaseConfirmation = (
   language: string,
   input: {
@@ -319,11 +342,14 @@ const purchaseConfirmation = (
     ? labels.notInvoice
     : `${labels.notInvoice} ${labels.invoiceContact(`${labels.contactLabel} (${contactUrl})`)}`;
   return emailMessageSchema.parse({
-    subject: labels.subject(orderReference, input.tenantName),
+    subject: purchaseConfirmationSubject(language, input.tenantName, purchase.orderNumber),
     html: `${input.header}<h1>${escapeHtml(labels.heading)}</h1><p>${introHtml}</p><p><strong>${escapeHtml(labels.orderNumber)}:</strong> ${escapeHtml(purchase.orderNumber)}</p><p><strong>${escapeHtml(labels.lines)}</strong></p>${items.html}${personalizations.html}${delivery.html}<p><strong>${input.actionLink}</strong></p><p>${escapeHtml(labels.signInValidity)}${signInLaterHtml}</p><p>${invoiceHtml}</p><p>${escapeHtml(labels.verification)}</p><img src="${escapeHtml(purchase.qrImageUrl)}" alt="${escapeHtml(labels.qrAlt)}" width="256" height="256" />${input.socialLinks.html}`,
     text: `${labels.heading}\n\n${intro}\n\n${labels.orderNumber}: ${purchase.orderNumber}\n${labels.lines}:\n${items.text}${personalizations.text}${delivery.text}\n\n${input.actionLabel}: ${input.actionUrl}\n${labels.signInValidity}${signInLaterText}\n\n${invoiceText}\n\n${labels.verificationText}${input.socialLinks.text}`,
   });
 };
+
+export const orderShippedEmailSubject = (language: string, tenantName: string, orderNumber: string): string =>
+  messagesFor(language).orderShipped.subject(tenantName, shortOrderReference(orderNumber));
 
 export const orderShipped = (
   language: string,
@@ -339,7 +365,7 @@ export const orderShipped = (
     ...carrierLines,
     [labels.trackingNumber, shipment.trackingNumber] as const,
   ];
-  return emailMessageSchema.parse(labels.render({
+  const content = labels.render({
     tenantName: input.tenantName,
     tenantNameHtml: escapeHtml(input.tenantName),
     orderReference,
@@ -358,7 +384,8 @@ export const orderShipped = (
     },
     header: brandHeader(input.branding),
     socialLinks: brandSocialLinks(input.branding),
-  }));
+  });
+  return emailMessageSchema.parse({ subject: orderShippedEmailSubject(language, input.tenantName, shipment.orderNumber), ...content });
 };
 
 export const resetPassword = (
@@ -767,6 +794,9 @@ export const orderOutOfStockEmail = (
   }));
 };
 
+export const orderSoldOutRefundEmailSubject = (language: string, tenantName: string, orderId: string, amountCents: number): string =>
+  messagesFor(language).orderSoldOutRefundEmail.subject(tenantName, shortOrderReference(orderId), amountCents > 0);
+
 export const orderSoldOutRefundEmail = (
   language: string,
   input: {
@@ -784,7 +814,7 @@ export const orderSoldOutRefundEmail = (
   const amount = new Intl.NumberFormat(resolvedLanguage === 'pl' ? 'pl-PL' : 'en-GB', { style: 'currency', currency: input.currency })
     .format(input.amountCents / 100);
   const productTitles = input.productTitles.join(', ');
-  return emailMessageSchema.parse(messages.orderSoldOutRefundEmail.render({
+  const content = messages.orderSoldOutRefundEmail.render({
     header: brandHeader(input.branding),
     socialLinks: brandSocialLinks(input.branding),
     tenantName: input.tenantName,
@@ -798,7 +828,8 @@ export const orderSoldOutRefundEmail = (
     refund: input.amountCents > 0 ? { amount, amountHtml: escapeHtml(amount) } : null,
     shopUrl: input.shopUrl,
     shopLink: link(input.shopUrl, messages.orderSoldOutRefundEmail.shopLabel),
-  }));
+  });
+  return emailMessageSchema.parse({ subject: orderSoldOutRefundEmailSubject(language, input.tenantName, input.orderId, input.amountCents), ...content });
 };
 
 const minorUnitsAmount = (language: string, amountCents: number, currency: string): string =>

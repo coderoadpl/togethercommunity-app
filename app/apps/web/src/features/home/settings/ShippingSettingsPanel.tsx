@@ -20,7 +20,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import type { FurgonetkaService } from '#core/domain/furgonetka.js';
-import { furgonetkaPointTypeSchema, priceMajorSchema, SHIPPING_RATES_MAX, shippingRatesSchema, type ShippingRate } from '#core/domain/index.js';
+import { furgonetkaPointTypeSchema, priceMajorSchema, SHIPPING_RATES_MAX, shippingCarrierSchema, shippingRatesSchema, type StoredShippingRate } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { ResponsiveTable, SectionCard, StatusView } from '../../../components/layout/index.js';
@@ -33,9 +33,9 @@ type RateDraft = {
   price: string;
   freeFrom: string;
   vatRatePercent: '5' | '8' | '23';
-  carrier: ShippingRate['carrier'];
-  pickupPoint: ShippingRate['pickupPoint'];
-  furgonetka?: ShippingRate['furgonetka'];
+  carrier: StoredShippingRate['carrier'];
+  pickupPoint: StoredShippingRate['pickupPoint'];
+  furgonetka?: StoredShippingRate['furgonetka'];
   estimateMin: string;
   estimateMax: string;
   active: boolean;
@@ -43,7 +43,7 @@ type RateDraft = {
 
 type ShippingDraft = { rates: RateDraft[]; token: string };
 
-const toDraft = (rate: ShippingRate): RateDraft => ({
+const toDraft = (rate: StoredShippingRate): RateDraft => ({
   id: rate.id,
   label: rate.label,
   price: (rate.amountCents / 100).toFixed(2),
@@ -132,26 +132,28 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
   const settings = useQuery(actions.tenantSettings);
-  const [draft, setDraft] = useState<ShippingDraft | null>(null);
+  const [draft, setDraft] = useState<Partial<ShippingDraft>>({});
   const [invalid, setInvalid] = useState(false);
-  const value = draft ?? {
-    rates: (settings.data?.settings.shippingRates ?? []).map(toDraft),
-    token: settings.data?.settings.inpostGeowidgetToken ?? '',
+  const savedRates = (settings.data?.settings.shippingRates ?? []).map(toDraft);
+  const savedToken = settings.data?.settings.inpostGeowidgetToken ?? '';
+  const value = { rates: draft.rates ?? savedRates, token: draft.token ?? savedToken };
+  const setRates = (rates: RateDraft[]) => {
+    setInvalid(false);
+    setDraft({ ...draft, rates });
   };
   const update = useMutation({
     ...actions.updateTenantSettings,
     onSuccess: async () => {
       await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
       await queryClient.invalidateQueries(actions.publicPaymentConfig);
-      setDraft(null);
+      setDraft({});
     },
   });
   const unavailable = !settings.isSuccess || update.isPending;
   const disabled = !canEdit || unavailable;
   useToastOutcome(update.isSuccess, t.common.saved, update.error === null ? null : localizePanelError(update.error, t));
   const setRate = (index: number, patch: Partial<RateDraft>) => {
-    setInvalid(false);
-    setDraft({ ...value, rates: value.rates.map((rate, position) => position === index ? { ...rate, ...patch } : rate) });
+    setRates(value.rates.map((rate, position) => position === index ? { ...rate, ...patch } : rate));
   };
 
   return (
@@ -162,12 +164,19 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       actions={canEdit ? <Button type="submit" variant="contained" disabled={unavailable}>{t.common.save}</Button> : undefined}
       onSubmit={(event) => {
         event.preventDefault();
-        const rates = parseRates(value.rates);
+        if (disabled) return;
+        const token = draft.token?.trim();
+        const tokenPatch = token === undefined || token === savedToken.trim() ? {} : { inpostGeowidgetToken: token === '' ? null : token };
+        if (draft.rates === undefined || JSON.stringify(draft.rates) === JSON.stringify(savedRates)) {
+          if ('inpostGeowidgetToken' in tokenPatch) update.mutate(tokenPatch);
+          return;
+        }
+        const rates = parseRates(draft.rates);
         if (!rates.success) {
           setInvalid(true);
           return;
         }
-        update.mutate({ shippingRates: rates.data, inpostGeowidgetToken: value.token.trim() === '' ? null : value.token.trim() });
+        update.mutate({ ...tokenPatch, shippingRates: rates.data });
       }}
     >
       {value.rates.length === 0 ? <Typography color="text.secondary">{t.shipping.noRates}</Typography> : (
@@ -216,12 +225,19 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                   <TableCell>
                     <TextField select size="small" value={rate.carrier} disabled={disabled} slotProps={{ htmlInput: { 'aria-label': `${t.shipping.rateCarrier} ${index + 1}` } }}
                       onChange={(event) => {
-                        if (event.target.value === 'furgonetka') setRate(index, { carrier: 'furgonetka', pickupPoint: 'none', active: false });
-                        else setRate(index, { carrier: event.target.value === 'other' ? 'other' : 'inpost', pickupPoint: rate.pickupPoint === 'furgonetka_point' ? 'none' : rate.pickupPoint, furgonetka: undefined });
+                        const carrier = shippingCarrierSchema.safeParse(event.target.value);
+                        if (!carrier.success) return;
+                        if (carrier.data === 'furgonetka') setRate(index, { carrier: carrier.data, pickupPoint: 'none', active: false });
+                        else setRate(index, {
+                          carrier: carrier.data,
+                          pickupPoint: rate.pickupPoint === 'furgonetka_point' || rate.pickupPoint === 'dpd_pickup' ? 'none' : rate.pickupPoint,
+                          furgonetka: undefined,
+                        });
                       }}>
                       <MenuItem value="inpost">{t.shipping.carriers.inpost}</MenuItem>
                       <MenuItem value="other">{t.shipping.carriers.other}</MenuItem>
                       <MenuItem value="furgonetka">{t.furgonetka.name}</MenuItem>
+                      {rate.carrier === 'dpd' ? <MenuItem value="dpd" disabled>{t.shipping.carriers.dpd}</MenuItem> : null}
                     </TextField>
                     {rate.carrier === 'furgonetka' ? <FurgonetkaRateFields rate={rate} disabled={disabled} setRate={(patch) => setRate(index, patch)} /> : null}
                   </TableCell>
@@ -235,6 +251,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                       <MenuItem value="none">{t.shipping.pickupPoints.none}</MenuItem>
                       {rate.carrier === 'furgonetka' ? <MenuItem value="furgonetka_point">{t.furgonetka.deliveryPoint}</MenuItem>
                         : <MenuItem value="inpost_locker">{t.shipping.pickupPoints.inpost_locker}</MenuItem>}
+                      {rate.pickupPoint === 'dpd_pickup' ? <MenuItem value="dpd_pickup" disabled>{t.shipping.orderDpdPickupPoint}</MenuItem> : null}
                     </TextField>
                   </TableCell>
                   <TableCell>
@@ -251,10 +268,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
                   </TableCell>
                   <TableCell>
                     <Button size="small" color="error" disabled={disabled} aria-label={`${t.shipping.removeRate} ${index + 1}`}
-                      onClick={() => {
-                        setInvalid(false);
-                        setDraft({ ...value, rates: value.rates.filter((_rate, position) => position !== index) });
-                      }}>
+                      onClick={() => setRates(value.rates.filter((_rate, position) => position !== index))}>
                       {t.common.remove}
                     </Button>
                   </TableCell>
@@ -268,7 +282,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       {canEdit ? (
         <Stack direction="row" useFlexGap spacing="0.75rem" sx={{ alignItems: 'center' }}>
           <Button variant="outlined" disabled={disabled || value.rates.length >= SHIPPING_RATES_MAX}
-            onClick={() => setDraft({ ...value, rates: [...value.rates, emptyRate(value.rates.length)] })}>
+            onClick={() => setRates([...value.rates, emptyRate(value.rates.length)])}>
             {t.shipping.addRate}
           </Button>
           {value.rates.length >= SHIPPING_RATES_MAX ? <FormHelperText>{t.shipping.maxRates}</FormHelperText> : null}
@@ -282,7 +296,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
           value={value.token}
           disabled={disabled}
           inputProps={{ 'aria-describedby': 'shipping-geowidget-token-hint' }}
-          onChange={(event) => setDraft({ ...value, token: event.target.value })}
+          onChange={(event) => setDraft({ ...draft, token: event.target.value })}
         />
         <FormHelperText id="shipping-geowidget-token-hint">{t.shipping.geowidgetTokenHint}</FormHelperText>
       </FormControl>

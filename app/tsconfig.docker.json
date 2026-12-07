@@ -9,5 +9,5 @@
     "types": ["node"]
   },
   "include": ["core", "adapters", "apps/server"],
-  "exclude": ["node_modules", "dist", "**/*.test.ts", "**/*.test.tsx", "apps/web", "apps/cli", "**/test/**"]
+  "exclude": ["node_modules", "dist", "**/*.test.ts", "**/*.test.tsx", "apps/web", "apps/cli", "**/test/**", "apps/server/src/auth-e2e-loopback.ts"]
 }

@@ -1,5 +1,5 @@
 import { furgonetkaCliInput, furgonetkaCliOptions, furgonetkaCliSlot, furgonetkaConfigureOptions, furgonetkaServicesText, furgonetkaSettingsText, furgonetkaSlotText } from './furgonetka-settings.js';
-import { changeProposalAccessChange, changeProposalAccessUnavailable, changeProposalApplicable, changeProposalCourseSummary, changeProposalCreatedProductAccess, changeProposalGroupCourseNameDrift, changeProposalGroupStepAccess, changeProposalSetsCourseDescription, changeProposalSetsLessonFlag, courseDescriptionReview, lessonContentReview, lessonFlagsSentences, visibleUntrustedText, changeProposalListStatusSchema, isCouponProposalOperation, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
+import { changeProposalAccessChange, changeProposalAccessUnavailable, changeProposalApplicable, changeProposalCourseSummary, changeProposalCreatedProductAccess, changeProposalGroupCourseNameDrift, changeProposalGroupStepAccess, changeProposalSetsCourseDescription, changeProposalSetsLessonFlag, courseDescriptionReview, lessonContentReview, lessonFlagsSentences, visibleUntrustedText, changeProposalListStatusSchema, isCouponProposalOperation, changeProposalReference, courseGroupFollowUp, type CourseGroupFollowUp, isChangeProposalReference, changeProposalNotApplicableNote, registeredChangeProposalOperation, orderBillingFilterSchema, orderInvoiceFilterSchema, orderInvoiceRequestedFilterSchema, orderSortDirectionSchema, orderSortFieldSchema, deliveryMethodSchema, applicationKeyScopeSchema, fulfilmentStatusSchema, orderFulfilmentDisplay, productPersonalizationSchema, isKnownShopManagementScope, SHOP_COUPONS_READ_DISCLOSURE, SHOP_COUPONS_WRITE_DISCLOSURE, SHOP_COURSES_READ_DISCLOSURE, SHOP_COURSES_WRITE_DISCLOSURE, shopManagementKeyModeSchema, shopManagementScopeSchema, type ChangeProposalGroupOwnerView, type ChangeProposalOwnerView, parcelTemplateSchema, shipxEnvironmentSchema, shipxSenderSchema, type ShipxOrderView, productComplianceSchema, shippingCarrierSchema, shippingRatesSchema, stripeModeSchema, variantGroupSchema, variantLabelSchema, stripeProbePermissionsInputSchema, type CheckoutShippingInput, type ShippingRate, type TenantSettings, shipxLockerSendingMethodSchema } from '#core/domain/index.js';
 import { consumerSalesRequestSchema } from '#core/contract/index.js';
 import { registerSalesLinkCommands } from './sales-link-commands.js';
 import { registerSurveyCommands } from './survey-commands.js';
@@ -23,6 +23,7 @@ import {
 } from '#core/client/index.js';
 import {
   API_KEY_HEADER,
+  apiKeysApplicationListQuerySchema,
   EXIT_CODE_BY_ERROR_CODE,
   TENANT_HEADER,
   type TenantRedirectCreateBody,
@@ -81,6 +82,7 @@ import {
   type CliProfile,
 } from './config.js';
 import { registerReportCommands } from './report-commands.js';
+import { formatApplicationKeys, registerEntitlementCommands } from './entitlement-commands.js';
 import { registerShopKeyCommands } from './shop-key-commands.js';
 import { furgonetkaBuyOptions, furgonetkaLabelLine, furgonetkaQuoteFlags, furgonetkaQuoteLine, furgonetkaQuoteOptions, furgonetkaRefreshFlags, furgonetkaRefreshOptions, furgonetkaShipFlag, furgonetkaShipmentLine, writeFurgonetkaLabel } from './furgonetka-orders.js';
 import { shipxCreateLine } from './shipx-output.js';
@@ -869,6 +871,7 @@ registerOperatorCommands(program, cliCtx, () => {
 });
 (await import('./shop-manifest/commands.js')).registerShopManifestCommands(program, cliCtx);
 registerShopKeyCommands(program, cliCtx);
+registerEntitlementCommands(program, cliCtx);
 
 const saveActiveProfile = (ctx: CliCtx, patch: Partial<CliProfile>): void => {
   saveConfig(
@@ -4307,6 +4310,109 @@ apiKey
     }),
   );
 
+const applicationKey = apiKey
+  .command('application')
+  .description('Application keys for another application of the workspace owner, for example to check who has access (verified owner session only)');
+
+const applicationKeyCreateOptionsSchema = z.object({
+  scope: z.array(applicationKeyScopeSchema).min(1).default(['entitlements:check']),
+  expiresAt: z.string().datetime(),
+  product: z.array(z.string().min(1)).min(1).optional(),
+});
+
+applicationKey
+  .command('create <name...>')
+  .description('Create an application key; the secret is shown once')
+  .option('--scope <scope...>', 'entitlements:check (default) and optionally entitlements:members:read, which adds member ids, member id lookups and lapsed subscriptions')
+  .option('--expires-at <iso>', 'ISO datetime when the key expires (required), at most 90 days ahead')
+  .option('--product <id...>', 'Products the key may check; without it the key covers every product of the workspace')
+  .action(
+    withInput(z.tuple([z.array(z.string().min(1)).min(1), applicationKeyCreateOptionsSchema]), async (ctx, [nameWords, options]) => {
+      emit(
+        await ctx.api.createApplicationKey({
+          name: nameWords.join(' '),
+          scopes: options.scope,
+          expiresAt: options.expiresAt,
+          ...(options.product === undefined ? {} : { productIds: options.product }),
+        }),
+        ctx.json,
+        (data) => `created application key ${data.apiKey.name} (${data.apiKey.id})\nsecret (shown once): ${data.secret}`,
+      );
+    }),
+  );
+
+applicationKey.command('list')
+  .description('List one page of application keys (no secrets)')
+  .option('--limit <n>', 'Keys per page (1–100, default 50)')
+  .option('--cursor <cursor>', 'Continue from the previous page')
+  .action(withInput(z.tuple([apiKeysApplicationListQuerySchema]), async (ctx, [options]) => {
+    const { limit, cursor } = options;
+    emit(await ctx.api.listApplicationKeys(undefined, {
+      ...(limit === undefined ? {} : { limit }),
+      ...(cursor === undefined ? {} : { cursor }),
+    }), ctx.json, (data) => [
+      formatApplicationKeys(data.apiKeys, Date.now()),
+      ...(data.nextCursor === null ? [] : [`next: --cursor ${terminalSafeText(data.nextCursor)}`]),
+    ].join('\n'));
+  }));
+
+applicationKey
+  .command('revoke <id>')
+  .description('Revoke an application key')
+  .action(
+    withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [id]) => {
+      emit(await ctx.api.revokeApplicationKey({ id }), ctx.json, (data) =>
+        `revoked application key ${data.apiKey.name} (${data.apiKey.id})`,
+      );
+    }),
+  );
+
+const signInClients = program.command('sign-in-clients')
+  .description('Manage dormant sign-in clients (verified direct owner session only)');
+
+signInClients
+  .command('create <name>')
+  .description('Create a pending sign-in client; the secret is shown once')
+  .requiredOption('--redirect-uri <uri>', 'Exact HTTPS return address; repeat for each address',
+    (value: string, previous: string[]) => [...previous, value], [])
+  .action(withInput(z.tuple([z.string().min(1), z.object({ redirectUri: z.array(z.string()).min(1).max(5) })]),
+    async (ctx, [name, options]) => {
+      emit(await ctx.api.createSignInClient({ name, redirectUris: options.redirectUri }), ctx.json, (data) =>
+        `created sign-in client ${data.client.name} (${data.client.id})\nsecret (shown once): ${data.secret}`);
+    }));
+
+signInClients
+  .command('list')
+  .description('List a page of sign-in clients (no secrets)')
+  .option('--cursor <id>', 'Start after this client ID')
+  .option('--limit <number>', 'Page size (1 to 100)')
+  .action(withInput(z.tuple([z.object({ cursor: z.string().min(1).optional(), limit: positiveIntegerOptionSchema })]),
+    async (ctx, [options]) => {
+      emit(await ctx.api.listSignInClients(options), ctx.json, (data) => [
+        ...(data.clients.length === 0 ? ['no sign-in clients'] : data.clients.map((client) =>
+          `${client.id}  ${client.state}  v${String(client.credentialVersion)}  ${client.redirectHost}`)),
+        ...(data.nextCursor === null ? [] : [`next cursor: ${data.nextCursor}`]),
+      ].join('\n'));
+    }));
+
+signInClients
+  .command('rotate-secret <id>')
+  .description('Replace the secret without overlap; the new secret is shown once')
+  .requiredOption('--if-version <number>', 'Current credential version')
+  .action(withInput(z.tuple([z.string().min(1), z.object({
+    ifVersion: z.string().regex(/^[1-9][0-9]{0,9}$/u).transform(Number).pipe(z.number().max(2_147_483_647)),
+  })]), async (ctx, [id, options]) => {
+    emit(await ctx.api.rotateSignInClientSecret({ id, expectedCredentialVersion: options.ifVersion }), ctx.json, (data) =>
+      `rotated sign-in client ${data.client.id} to v${String(data.client.credentialVersion)}\nsecret (shown once): ${data.secret}`);
+  }));
+
+signInClients
+  .command('disable <id>')
+  .description('Permanently retire a sign-in client; its host stays reserved')
+  .action(withInput(z.tuple([z.string().min(1), noOptionsSchema]), async (ctx, [id]) => {
+    emit(await ctx.api.disableSignInClient({ id }), ctx.json, (data) => `disabled sign-in client ${data.client.id}`);
+  }));
+
 const shopManagementKey = apiKey
   .command('shop-management')
   .description('Shop management keys (verified owner session only)');
@@ -4389,16 +4495,16 @@ shopManagementKey
 
 shopManagementKey
   .command('purge')
-  .description('Delete every shop management key of the workspace, revoked or not')
+  .description('Delete every shop management key and every application key of the workspace, revoked or not')
   .option('--yes', 'confirm the permanent deletion')
   .action(
     withInput(z.tuple([z.object({ yes: z.boolean().optional() })]), async (ctx, [options]) => {
       if (options.yes !== true) {
-        emit(err(validation('Purging shop management keys requires --yes')), ctx.json, () => '');
+        emit(err(validation('Purging shop management keys and application keys requires --yes')), ctx.json, () => '');
         return;
       }
       emit(await ctx.api.purgeShopManagementKeys(), ctx.json, (data) =>
-        `purged ${String(data.purged)} shop management keys`,
+        `purged ${String(data.purged)} shop management keys and application keys`,
       );
     }),
   );

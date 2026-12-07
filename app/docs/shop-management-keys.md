@@ -1670,8 +1670,16 @@ issuing owner's account. Invoices and refunds are not available with a shop
 management key; they stay on the staff session routes. A shop key never
 refunds; a propose-mode key never refunds: no scope grants `order:refund`, and
 the [staff refund routes](shop.md#staff-refunds) answer a key `401`.
-[Delivery correction](shop.md#correct-delivery-details) likewise needs a staff
-session. Shop-key responses, including JSON exports, omit `shipping.corrections`.
+[Delivery correction](shop.md#correct-delivery-details)
+(`POST /api/orders/:orderId/delivery-details`, `order:write`) and **Ship anyway**
+(`POST /api/orders/:orderId/packing-list`, `order:refund`) are owner/admin
+session routes, not shop-key routes. For a stored shipping carrier or
+pickup-point provider of `dpd`, delivery correction returns `400 validation`
+before dispatch (an already shipped order answers
+`409 delivery_correction_shipped` first), and **Ship anyway** returns
+`400 validation` and does not put such an order back on the packing list.
+Ordinary staff refunds remain available. Shop-key responses, including JSON
+exports, omit `shipping.corrections`.
 
 | Method and path | Scope | Session counterpart |
 |---|---|---|
@@ -1708,6 +1716,10 @@ and `refundedCents` (JSON) report the platform-recorded staff and sold-out
 refunds that reached the provider, not the paid amount of a `refunded` order (see
 [Staff refunds](shop.md#staff-refunds)).
 
+Order JSON reads such as `GET /api/m2m/shop/orders/:orderId` can still show
+`dpd` in `shipping.carrier`, `shipping.pickupPoint.provider` or
+`shipment.carrier` on a stored order. These values are read-only.
+
 Each order line in the list, detail and verify responses carries `quantity`
 (1 for lines stored without one) and `issuedCount`, as on the session routes;
 the packing list ends with the session's `quantity` column. Issuing a line takes
@@ -1718,9 +1730,12 @@ any other body, as described in the
 
 Fulfilment keeps the session rules. Shipping an order that has already been
 shipped answers `409 fulfilment_conflict`; issuing more units of a line than
-are left to issue answers `409 conflict`. A manual shipment (`carrier` `other` or
-`inpost` with a tracking number) needs no ShipX configuration and e-mails the
-buyer the tracking number for a live order. `POST .../shipx` creates and pays
+are left to issue answers `409 conflict`. A manual shipment with a tracking
+number needs no ShipX configuration and e-mails the buyer for a live order,
+except for simulated Furgonetka shipments. The direct-key ship route returns
+`400 validation` for request `carrier: "dpd"` or if an otherwise eligible
+order's stored shipping carrier or pickup-point provider is `dpd`, even when
+the request names a supported carrier. `POST .../shipx` creates and pays
 a real InPost shipment for a live order when the workspace's `production`
 ShipX connection is saved, so automate it only with explicit operational
 approval; a test-mode order uses the `sandbox` connection. Its body
@@ -1883,6 +1898,14 @@ Merge and clear semantics:
   link or shipping rate.
 - `socialLinks`, `shippingRates` and `checkoutAppearance` are replaced as a
   whole, never merged entry by entry.
+- With `shop:settings:read`, `GET /api/m2m/shop/settings` can return stored
+  rates with `carrier: "dpd"` or `pickupPoint: "dpd_pickup"`; public
+  `GET /api/public/offer` and `GET /api/public/payment-config` omit them,
+  and checkout does not accept them. When replacing `shippingRates`, remove
+  or convert every unsupported rate, even if inactive. Omit the list on
+  unrelated writes, including token-only saves, to preserve it. A Furgonetka
+  rate with `carrier: "furgonetka"` and `furgonetka.carrierCode: "dpd"` remains
+  supported under the [Furgonetka gates](shop.md#furgonetka).
 - VAT stays coherent after the merge, as in the session route: `exempt` clears
   the rate, `rate` clears the exemption basis, and `exempt` without a usable
   legal basis answers `422 invoice_exemption_basis_missing`.
@@ -2620,6 +2643,9 @@ default) or `disabled`; any other value stops the server from booting. With
   (`DELETE /api/api-keys/shop-management/:id`) and purgeable (below) through the
   owner session.
 - Legacy keys behave exactly as with `enabled`.
+- The switch covers [application keys](entitlement-check.md) too: every request
+  under `/api/m2m/entitlements` answers `404` the same way, and creating an
+  application key is refused.
 
 The switch is read at boot: change it and redeploy (or restart) the server.
 
@@ -2627,14 +2653,19 @@ The switch is read at boot: change it and redeploy (or restart) the server.
 
 `POST /api/api-keys/shop-management/purge` (CLI
 `api-key shop-management purge --yes`) is the owner's kill switch for one
-workspace: it deletes every shop management key of the workspace, revoked or
-not, in one transaction with one `purged` key event per deleted key, and answers
-`{"purged": <count>}`. It needs the same verified owner session as
+workspace: it deletes every shop management key and every
+[application key](entitlement-check.md) of the workspace, revoked or not, in one
+transaction with one `purged` key event per deleted key, and answers
+`{"purged": <count>}` with the count of both kinds. It needs the same verified owner session as
 creation, refuses an admin, an unverified owner, an owner viewing as a member
-and any API key, and works with the switch in either state. Legacy keys and
+and any API key, and works with the switch in either state. An owner whose
+role comes from an organization may purge as well, and the purge deletes the
+application keys too, although only an owner with a direct workspace grant
+creates, lists or revokes application keys one by one: the purge is the stop
+action and stays available to every verified owner. Legacy keys and
 other workspaces' keys are untouched, and the keys' rate-limit buckets go with
-them. A workspace without shop management keys answers `{"purged": 0}` and gets
-no event. The key history, including the creation and revocation events of the
+them. A workspace with neither shop management keys nor application keys
+answers `{"purged": 0}` and gets no event. The key history, including the creation and revocation events of the
 deleted keys, stays.
 
 ## Rollback
@@ -3038,6 +3069,13 @@ The off switch (`SHOP_MANAGEMENT_KEYS=disabled`) and the purge remain owner
 controls, not rollback steps: the switch stops every shop route on a
 deployment, and the purge deletes a workspace's shop management keys, for
 example when a key may have leaked.
+
+A retreat from the release that adds [application keys](entitlement-check.md)
+to the one before it leaves the application keys in their own tables, unread.
+That earlier release's purge does not delete them and it has no route that
+revokes them, so purge or revoke the application keys again as soon as the
+newer release is back; a key known to have leaked is revoked before the
+retreat.
 
 See also the [CLI reference](cli.md) and [security notes](security.md).
 

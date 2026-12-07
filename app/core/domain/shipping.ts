@@ -54,15 +54,16 @@ export const requiresWorkspaceCheckout = (product: {
 
 const shippingVatRateSchema = z.union([z.literal(5), z.literal(8), z.literal(23)]);
 
-export const shippingCarrierSchema = z.enum(['inpost', 'other', 'furgonetka']);
-const deliveryCarrierSchema = z.enum(['inpost', 'other', 'furgonetka']);
+export const storedShippingCarrierSchema = z.enum(['inpost', 'other', 'furgonetka', 'dpd']);
+export const shippingCarrierSchema = storedShippingCarrierSchema.exclude(['dpd']);
 
 export type ShippingCarrier = z.infer<typeof shippingCarrierSchema>;
-type DeliveryCarrier = z.infer<typeof deliveryCarrierSchema>;
+type StoredShippingCarrier = z.infer<typeof storedShippingCarrierSchema>;
 
-export const rateNeedsPolishMobile = (rate: { carrier: DeliveryCarrier }): boolean => rate.carrier === 'inpost' || rate.carrier === 'furgonetka';
+export const rateNeedsPolishMobile = (rate: { carrier: StoredShippingCarrier }): boolean => rate.carrier === 'inpost' || rate.carrier === 'furgonetka';
 
-const pickupPointKindSchema = z.enum(['none', 'inpost_locker', 'furgonetka_point']);
+const storedPickupPointKindSchema = z.enum(['none', 'inpost_locker', 'furgonetka_point', 'dpd_pickup']);
+const pickupPointKindSchema = storedPickupPointKindSchema.exclude(['dpd_pickup']);
 export const furgonetkaPointTypeSchema = z.enum(['any', 'parcel_machine', 'service_point']);
 export type FurgonetkaPointType = z.infer<typeof furgonetkaPointTypeSchema>;
 
@@ -79,12 +80,6 @@ const furgonetkaRateSchema = z.object({
 const furgonetkaSnapshotSchema = furgonetkaServiceBindingSchema.extend(furgonetkaPublicFields);
 export type FurgonetkaShippingSnapshot = z.infer<typeof furgonetkaSnapshotSchema>;
 
-const validFurgonetkaRate = (rate: { carrier: DeliveryCarrier; pickupPoint: z.infer<typeof pickupPointKindSchema>; furgonetka?: { pointType?: FurgonetkaPointType | undefined } | undefined }): boolean => {
-  if (rate.carrier !== 'furgonetka') return rate.furgonetka === undefined && rate.pickupPoint !== 'furgonetka_point';
-  if (rate.furgonetka === undefined || rate.pickupPoint === 'inpost_locker') return false;
-  return (rate.pickupPoint === 'furgonetka_point') === (rate.furgonetka.pointType !== undefined);
-};
-
 const deliveryEstimateDaysSchema = z
   .object({ min: z.number().int().positive(), max: z.number().int().positive() })
   .refine((estimate) => estimate.min <= estimate.max, {
@@ -98,23 +93,38 @@ const shippingRateIdSchema = z
   .string()
   .regex(/^[a-z0-9-]{1,40}$/, 'Rate id must be 1–40 lowercase letters, digits or hyphens');
 
-export const shippingRateFieldsSchema = z.object({
+const storedShippingRateFieldsSchema = z.object({
   id: shippingRateIdSchema,
   label: z.string().trim().min(1).max(100),
   amountCents: z.number().int().safe().nonnegative(),
   freeFromCents: freeFromCentsSchema,
   vatRatePercent: shippingVatRateSchema.default(23),
-  carrier: deliveryCarrierSchema,
-  pickupPoint: pickupPointKindSchema,
+  carrier: storedShippingCarrierSchema,
+  pickupPoint: storedPickupPointKindSchema,
   active: z.boolean(),
   furgonetka: furgonetkaRateSchema.optional(),
   deliveryEstimateDays: deliveryEstimateDaysSchema.optional(),
 });
 
-export const shippingRateSchema = shippingRateFieldsSchema.refine((rate) => validFurgonetkaRate(rate) && (
-  !rate.active || rate.furgonetka === undefined || rate.furgonetka.services.production !== undefined || rate.furgonetka.services.sandbox !== undefined
-), 'A Furgonetka delivery option requires a matching delivery kind and an active option needs a service');
+export const shippingRateFieldsSchema = storedShippingRateFieldsSchema.extend({
+  carrier: shippingCarrierSchema,
+  pickupPoint: pickupPointKindSchema,
+});
 
+const validFurgonetkaRate = (rate: z.output<typeof storedShippingRateFieldsSchema>): boolean => {
+  const config = rate.furgonetka;
+  if (rate.carrier !== 'furgonetka') return config === undefined && rate.pickupPoint !== 'furgonetka_point';
+  if (config === undefined || (rate.pickupPoint !== 'none' && rate.pickupPoint !== 'furgonetka_point')) return false;
+  return (rate.pickupPoint === 'furgonetka_point') === (config.pointType !== undefined) && (
+    !rate.active || config.services.production !== undefined || config.services.sandbox !== undefined
+  );
+};
+
+const furgonetkaRateError = 'A Furgonetka delivery option requires a matching delivery kind and an active option needs a service';
+const storedShippingRateSchema = storedShippingRateFieldsSchema.refine(validFurgonetkaRate, furgonetkaRateError);
+export const shippingRateSchema = shippingRateFieldsSchema.refine(validFurgonetkaRate, furgonetkaRateError);
+
+export type StoredShippingRate = z.output<typeof storedShippingRateSchema>;
 export type ShippingRate = z.output<typeof shippingRateSchema>;
 
 export const effectiveShippingCents = (
@@ -123,10 +133,13 @@ export const effectiveShippingCents = (
   productsPayableCents = productsTotalCents,
 ): number => productsPayableCents > 0 && rate.freeFromCents !== undefined && productsTotalCents >= rate.freeFromCents ? 0 : rate.amountCents;
 
-export const shippingRatesSchema = z
-  .array(shippingRateSchema)
+const shippingRateList = <Rate extends z.ZodType<{ id: string }, z.ZodTypeDef, unknown>>(rate: Rate) => z
+  .array(rate)
   .max(SHIPPING_RATES_MAX, `At most ${SHIPPING_RATES_MAX} shipping rates are supported`)
-  .refine((rates) => new Set(rates.map((rate) => rate.id)).size === rates.length, 'Shipping rate ids must be unique');
+  .refine((rates) => new Set(rates.map((item) => item.id)).size === rates.length, 'Shipping rate ids must be unique');
+
+export const storedShippingRatesSchema = shippingRateList(storedShippingRateSchema);
+export const shippingRatesSchema = shippingRateList(shippingRateSchema);
 
 export const inpostGeowidgetTokenSchema = z.string().trim().min(1).max(4000);
 
@@ -135,7 +148,7 @@ export const publicShippingRateSchema = z.object({
   label: z.string(),
   amountCents: z.number().int().nonnegative(),
   freeFromCents: freeFromCentsSchema,
-  carrier: deliveryCarrierSchema,
+  carrier: shippingCarrierSchema,
   pickupPoint: pickupPointKindSchema,
   furgonetka: z.object(furgonetkaPublicFields).optional(),
   deliveryEstimateDays: z.object({ min: z.number().int().positive(), max: z.number().int().positive() }).optional(),
@@ -143,8 +156,11 @@ export const publicShippingRateSchema = z.object({
 
 export type PublicShippingRate = z.infer<typeof publicShippingRateSchema>;
 
-export const publicShippingRates = (rates: ShippingRate[] | null | undefined, connected?: { slot: FurgonetkaSlot; companyId: number }): PublicShippingRate[] =>
-  (rates ?? []).filter((rate) => rate.active && (rate.carrier !== 'furgonetka' ||
+const isCheckoutRate = (rate: StoredShippingRate): rate is ShippingRate =>
+  rate.carrier !== 'dpd' && rate.pickupPoint !== 'dpd_pickup';
+
+export const publicShippingRates = (rates: StoredShippingRate[] | null | undefined, connected?: { slot: FurgonetkaSlot; companyId: number }): PublicShippingRate[] =>
+  (rates ?? []).filter(isCheckoutRate).filter((rate) => rate.active && (rate.carrier !== 'furgonetka' ||
     (connected !== undefined && rate.furgonetka?.services[connected.slot]?.companyId === connected.companyId))).map((rate) => ({
     id: rate.id,
     label: rate.label,
@@ -208,14 +224,16 @@ const furgonetkaStoredPointSchema = inpostStoredPointSchema.extend({
   provider: z.literal('furgonetka'), carrierCode: furgonetkaCarrierCodeSchema, code: furgonetkaPointCodeSchema,
   name: z.string().max(200).refine(storableText).nullable(), address: z.string().max(300).refine(storableText).nullable(),
 });
-const storedPickupPointSchema = z.discriminatedUnion('provider', [inpostStoredPointSchema, furgonetkaStoredPointSchema]);
+const dpdStoredPointSchema = inpostStoredPointSchema.extend({ provider: z.literal('dpd') });
+const storedPickupPointSchema = z.discriminatedUnion('provider', [inpostStoredPointSchema, furgonetkaStoredPointSchema, dpdStoredPointSchema]);
+const checkoutStoredPickupPointSchema = z.discriminatedUnion('provider', [inpostStoredPointSchema, furgonetkaStoredPointSchema]);
 
 const shippingSelectionFields = {
   rateId: z.string().min(1),
   label: z.string().min(1),
   amountCents: z.number().int().nonnegative(),
   vatRatePercent: shippingVatRateSchema,
-  carrier: deliveryCarrierSchema,
+  carrier: storedShippingCarrierSchema,
   pickupPoint: storedPickupPointSchema.nullable(),
   furgonetka: furgonetkaSnapshotSchema.optional(),
 };
@@ -235,12 +253,19 @@ export const checkoutShippingSnapshotFieldsSchema = z.object({
   phone: z.string().refine((phone) => normalizeLockerPhone(phone) === phone, 'Phone must be a canonical Polish number').optional(),
 });
 
-export const checkoutShippingSnapshotSchema = checkoutShippingSnapshotFieldsSchema.refine((shipping) => validFurgonetkaSnapshot(shipping)
-  && (shipping.carrier !== 'furgonetka' || shipping.phone !== undefined), 'Invalid shipping service snapshot');
+const validCheckoutSnapshot = (shipping: z.output<typeof checkoutShippingSnapshotFieldsSchema>): boolean =>
+  validFurgonetkaSnapshot(shipping) && (shipping.carrier !== 'furgonetka' || shipping.phone !== undefined);
+
+export const checkoutShippingSnapshotSchema = checkoutShippingSnapshotFieldsSchema.refine(validCheckoutSnapshot, 'Invalid shipping service snapshot');
+export const newCheckoutShippingSnapshotSchema = checkoutShippingSnapshotFieldsSchema.extend({
+  carrier: shippingCarrierSchema,
+  pickupPoint: checkoutStoredPickupPointSchema.nullable(),
+}).refine(validCheckoutSnapshot, 'Invalid shipping service snapshot');
 
 export type CheckoutShippingSnapshot = z.infer<typeof checkoutShippingSnapshotSchema>;
+export type NewCheckoutShippingSnapshot = z.infer<typeof newCheckoutShippingSnapshotSchema>;
 
-export type CheckoutShippingSelection = CheckoutShippingSnapshot & {
+export type CheckoutShippingSelection = NewCheckoutShippingSnapshot & {
   baseAmountCents?: number;
   deliveryEstimateDays?: { min: number; max: number };
 };
@@ -274,6 +299,9 @@ export const orderShippingSchema = orderShippingFieldsSchema.refine(validFurgone
 
 export type OrderShipping = z.infer<typeof orderShippingSchema>;
 
+export const isDpdShipping = (shipping: Pick<OrderShipping, 'carrier' | 'pickupPoint'> | null | undefined): boolean =>
+  shipping?.carrier === 'dpd' || shipping?.pickupPoint?.provider === 'dpd';
+
 export const fulfilmentStatusSchema = z.enum(['to_pack', 'shipped']);
 
 export type FulfilmentStatus = z.infer<typeof fulfilmentStatusSchema>;
@@ -299,7 +327,7 @@ export const SIMULATED_SHIPPING_DETAILS: CollectedShipping = {
 
 export const resolveCheckoutShipping = (
   products: Array<{ deliveryMethod?: DeliveryMethod | undefined }>,
-  rates: ShippingRate[] | null | undefined,
+  rates: StoredShippingRate[] | null | undefined,
   input: z.output<typeof checkoutShippingInputSchema> | undefined,
   productsTotalCents: number,
   slot?: FurgonetkaSlot,
@@ -309,7 +337,7 @@ export const resolveCheckoutShipping = (
     return input === undefined ? ok(null) : err(validation('Shipping is not available for the selected products'));
   }
   if (input === undefined) return err(appError('shipping_required', 'Choose a delivery option before checkout'));
-  const rate = (rates ?? []).find((candidate) => candidate.id === input.rateId && candidate.active);
+  const rate = (rates ?? []).filter(isCheckoutRate).find((candidate) => candidate.id === input.rateId && candidate.active);
   if (rate === undefined) return err(validation('The selected delivery option is not available'));
   if (rate.pickupPoint === 'none' && input.pickupPoint !== undefined) {
     return err(validation('The selected delivery option does not use a pickup point'));
@@ -484,13 +512,14 @@ export const parcelLockerLookupView = (lookup: PickupPointLookup): ParcelLockerL
   return { status: 'found', ...pickupPointDetails(known.point), usable: reason === null, reason };
 };
 
-export const hasActiveParcelLockerRate = (rates: ShippingRate[] | null | undefined): boolean =>
-  (rates ?? []).some((rate) => rate.active && rate.pickupPoint === 'inpost_locker');
+export const hasActiveParcelLockerRate = (rates: StoredShippingRate[] | null | undefined): boolean =>
+  (rates ?? []).some((rate) => isCheckoutRate(rate) && rate.active && rate.pickupPoint === 'inpost_locker');
 
 export const orderShippingFrom = (
   snapshot: CheckoutShippingSnapshot,
   collected: CollectedShipping | null | undefined,
 ): Result<OrderShipping, AppError> => {
+  if (isDpdShipping(snapshot)) return err(validation('DPD delivery is read-only'));
   const country = collected?.address.country?.toUpperCase() ?? null;
   if (collected == null || country === null || !snapshot.allowedCountries.includes(country)) {
     return err(validation('Checkout shipping address is missing or outside the allowed countries'));

@@ -22,6 +22,7 @@ import {
   SMOKE_TENANT_SLUG,
   purchaseSmokeScenarioSchema,
   purchaseSmokeStartSchema,
+  shippingRatesSchema,
   type AppError,
   type PurchaseSmokeCheckout,
   type PurchaseSmokeReceipt,
@@ -809,6 +810,8 @@ const ensureFixtures = async (
   origin: string,
 ): Promise<Fixtures> => {
   const settings = valueOf(await api.getTenantSettings(), 'settings read').settings;
+  const savedRates = shippingRatesSchema.safeParse(settings.shippingRates ?? []);
+  if (!savedRates.success) throw new Error('Purchase fixture requires all saved shipping rates to be supported by settings writes');
   const rate = {
     id: FIXTURE.rateId,
     label: FIXTURE.rateLabel,
@@ -827,7 +830,7 @@ const ensureFixtures = async (
     pickupPoint: 'none',
     active: true,
   } as const;
-  const otherRates = (settings.shippingRates ?? []).filter((candidate) => candidate.id !== FIXTURE.rateId && candidate.id !== FIXTURE.courierRateId);
+  const otherRates = savedRates.data.filter((candidate) => candidate.id !== FIXTURE.rateId && candidate.id !== FIXTURE.courierRateId);
   valueOf(await api.updateTenantSettings({
     shippingRates: [...otherRates, rate, courier],
     ...(settings.termsUrl === null ? { termsUrl: new URL('/terms', origin).toString() } : {}),

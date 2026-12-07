@@ -25,9 +25,15 @@ export const AddMemberDialog = ({ onClose, onCreated }: {
   const [productIds, setProductIds] = useState<string[]>([]);
   const createMember = useMutation({
     ...actions.createMember,
-    onSuccess: async ({ memberId }) => {
-      await queryClient.invalidateQueries(actions.membersInvalidates());
-      onCreated(memberId);
+    onSuccess: async () => {
+      const memberList = { ...actions.members, exact: true };
+      await queryClient.cancelQueries(memberList);
+      void queryClient.invalidateQueries({
+        ...actions.membersInvalidates(),
+        predicate: (query) => query.queryKey.length > memberList.queryKey.length,
+      });
+      await queryClient.invalidateQueries({ ...memberList, refetchType: 'none' });
+      await queryClient.prefetchQuery(actions.members);
     },
   });
 
@@ -46,7 +52,7 @@ export const AddMemberDialog = ({ onClose, onCreated }: {
           email,
           ...(displayName.trim() === '' ? {} : { displayName: displayName.trim() }),
           ...(productIds.length === 0 ? {} : { productIds }),
-        });
+        }, { onSuccess: ({ memberId }) => onCreated(memberId) });
       }}>
         <DialogTitle id={titleId}>{t.members.add}</DialogTitle>
         <DialogContent>

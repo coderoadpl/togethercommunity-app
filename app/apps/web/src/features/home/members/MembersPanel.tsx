@@ -26,6 +26,7 @@ import { matchesQuery, SearchField, useDebouncedValue } from '../../../component
 import { localizeErrorCodeForPanel, localizePanelError, useLanguage, useTranslations, type Messages } from '../../../i18n/index.js';
 import { formatDate } from '../../../lib/format.js';
 import { EntryDate } from '../../../theme.js';
+import { AddMemberDialog } from './AddMemberDialog.js';
 import { ErasureRequestsSection } from './ErasureRequestsSection.js';
 import { TenantAuditLogSection } from './TenantAuditLogSection.js';
 
@@ -51,6 +52,7 @@ export const MembersPanel = () => {
   const navigate = useNavigate();
   const members = useQuery(actions.members);
   const queryClient = useQueryClient();
+  const [adding, setAdding] = useState(false);
   const [exporting, setExporting] = useState<MemberExportFormat | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -132,10 +134,12 @@ export const MembersPanel = () => {
           >
             {exporting === 'json' ? t.members.exporting : t.members.exportJson}
           </Button>
+          <Button id="invite-members" sx={{ scrollMarginTop: '1rem' }} variant="contained" onClick={() => setAdding(true)}>
+            {t.members.add}
+          </Button>
         </Stack>
       }
     >
-      <Stack id="invite-members" sx={{ scrollMarginTop: '1rem' }}>
       <ListSection
         toolbar={{
           search: (
@@ -243,7 +247,15 @@ export const MembersPanel = () => {
           </ResponsiveTable>
         )}
       </ListSection>
-      </Stack>
+      {adding ? (
+        <AddMemberDialog
+          onClose={() => setAdding(false)}
+          onCreated={(memberId) => {
+            setAdding(false);
+            openMember(memberId);
+          }}
+        />
+      ) : null}
       <ErasureRequestsSection />
       <TenantAuditLogSection />
       {exportError !== null ? <Alert severity="error">{exportError}</Alert> : null}

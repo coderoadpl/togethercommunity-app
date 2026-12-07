@@ -1418,7 +1418,10 @@ const nameFromEmail = (email: string): string => email.split('@')[0] ?? email;
  * account (and thus a password) is only ever created on real sign-up/import;
  * these accounts sign in via magic link or passkey.
  */
-export const createAuthPort = (auth: Auth): AuthPort => ({
+export const createAuthPort = (
+  auth: Auth,
+  withUserCreation: (create: () => Promise<{ id: string }>) => Promise<{ id: string }> = (create) => create(),
+): AuthPort => ({
   initialize: async () => { await auth.$context; },
   findUserByEmail: async (email) => {
     const { internalAdapter } = await auth.$context;
@@ -1463,11 +1466,11 @@ export const createAuthPort = (auth: Auth): AuthPort => ({
     if (existing) return { userId: existing.user.id, created: false };
 
     try {
-      const created = await internalAdapter.createUser({
+      const created = await withUserCreation(() => internalAdapter.createUser({
         name: nameFromEmail(normalizedEmail),
         email: normalizedEmail,
         emailVerified: false,
-      }, { method: 'admin' });
+      }, { method: 'admin' }));
       return { userId: created.id, created: true };
     } catch (cause) {
       // A concurrent ensureUser may have won the unique-email race; re-read.

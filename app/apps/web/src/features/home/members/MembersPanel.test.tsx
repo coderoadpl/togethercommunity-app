@@ -1,6 +1,7 @@
 import {
   createMemoryHistory,
   createRootRoute,
+  createRoute,
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
@@ -64,14 +65,26 @@ const members: MemberWithProductIds[] = [
 const useMembers = () =>
   server.use(http.get('/api/members', () => HttpResponse.json({ ok: true, data: { members } })));
 
+const products = ['Guide', 'Course'].map((title, index) => ({
+  id: `product-${index}`, tenantId: 'tenant', type: 'digital_download', title, slug: title.toLowerCase(),
+  description: '', coverUrl: null, priceCents: 0, currency: 'PLN', visibility: 'listed', salesChannel: 'any',
+  deliveryMethod: 'pickup', published: true, accessItems: [], legacyId: null, createdAt: '2026-07-12T10:00:00.000Z',
+}));
+
 const renderPanel = async () => {
-  const rootRoute = createRootRoute({ component: MembersPanel });
+  const rootRoute = createRootRoute();
+  const listRoute = createRoute({ getParentRoute: () => rootRoute, path: '/panel/members', component: MembersPanel });
+  const detailRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/panel/members/$memberId',
+    component: () => <div>{detailRoute.useParams().memberId}</div>,
+  });
   const router = createRouter({
-    routeTree: rootRoute,
+    routeTree: rootRoute.addChildren([listRoute, detailRoute]),
     history: createMemoryHistory({ initialEntries: ['/panel/members'] }),
   });
   await router.load();
-  return renderWithProviders(<RouterProvider router={router} />);
+  return { ...renderWithProviders(<RouterProvider router={router} />), router };
 };
 
 describe('MembersPanel', () => {
@@ -96,6 +109,54 @@ describe('MembersPanel', () => {
     expect(await screen.findByText(en.members.empty)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: en.members.checkoutLinkAction })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: en.members.checkoutLinkAction })).toBeNull();
+  });
+
+  it('opens the invite anchor action, submits selected products and opens the new member', async () => {
+    useMembers();
+    const received: unknown[] = [];
+    server.use(
+      http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products } })),
+      http.post('/api/members', async ({ request }) => {
+        received.push(await request.json());
+        return HttpResponse.json({ ok: true, data: { memberId: 'new-member' } });
+      }),
+    );
+    const { router } = await renderPanel();
+    const add = screen.getByRole('button', { name: en.members.add });
+    expect(add).toHaveAttribute('id', 'invite-members');
+    const user = userEvent.setup();
+    await user.click(add);
+    const dialog = within(screen.getByRole('dialog', { name: en.members.add }));
+    const submit = dialog.getByRole('button', { name: en.members.add });
+    expect(submit).toBeDisabled();
+    await user.type(dialog.getByRole('textbox', { name: en.members.colEmail }), 'new@example.test');
+    await user.type(dialog.getByRole('textbox', { name: en.members.addDisplayName }), 'New Member');
+    await user.click(await dialog.findByRole('checkbox', { name: 'Guide' }));
+    await user.click(dialog.getByRole('checkbox', { name: 'Course' }));
+    await user.click(submit);
+    await waitFor(() => expect(router.state.location.pathname).toBe('/panel/members/new-member'));
+    expect(received).toEqual([{ email: 'new@example.test', displayName: 'New Member', productIds: ['product-0', 'product-1'] }]);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('shows a duplicate email error inline without losing the form', async () => {
+    useMembers();
+    server.use(
+      http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: [] } })),
+      http.post('/api/members', () => HttpResponse.json({
+        ok: false, error: { code: 'member_email_exists', message: 'A member with this email already exists' },
+      }, { status: 409 })),
+    );
+    const { router } = await renderPanel();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: en.members.add }));
+    const dialog = within(screen.getByRole('dialog', { name: en.members.add }));
+    const email = dialog.getByRole('textbox', { name: en.members.colEmail });
+    await user.type(email, 'duplicate@example.test');
+    await user.click(dialog.getByRole('button', { name: en.members.add }));
+    expect(await dialog.findByRole('alert')).toHaveTextContent(en.members.addDuplicateEmail);
+    expect(email).toHaveValue('duplicate@example.test');
+    expect(router.state.location.pathname).toBe('/panel/members');
   });
 
   it('renders the members table newest-first with emails and product counts', async () => {

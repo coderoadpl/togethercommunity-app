@@ -113,6 +113,7 @@ import {
   messagesStartInputSchema,
   messagesThreadInputSchema,
   memberBanInputSchema,
+  memberCreateInputSchema,
   memberHomeFeedGetInputSchema,
   memberProgressResetInputSchema,
   memberErasureRequestCreateInputSchema,
@@ -358,6 +359,7 @@ import {
   listMemberGrants,
   listMemberLessonAttachments,
   listMemberTimeline,
+  createMember,
   listMembers,
   listModules,
   listMyCourses,
@@ -2353,6 +2355,12 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   app.get(API_PATHS.members, async (c) => {
     const result = await listMembers(ctxOf(c), deps);
     return respond(result.ok ? ok({ members: result.value }) : result);
+  });
+
+  app.post(API_PATHS.memberCreate, async (c) => {
+    const parsed = memberCreateInputSchema.safeParse(await readJson(c.req.raw));
+    if (!parsed.success) return respond(err(validation('Invalid member creation payload', parsed.error.flatten())));
+    return respond(await createMember(ctxOf(c), parsed.data, deps));
   });
 
   app.get(API_PATHS.membersExport, async (c) => {

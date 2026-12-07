@@ -3,6 +3,7 @@ export { buildCheckoutConsentCapture, resolveCheckoutInvoiceRequest } from './ch
 export * from './authorize.js';
 export * from './ports.js';
 export * from './meta-capi-ports.js';
+export type { MemberCreationTransaction } from './member-creation-ports.js';
 export * from './usecases/meta-capi.js';
 export * from './marketing-retention.js';
 export * from './post-content.js';
@@ -38,6 +39,7 @@ export * from './usecases/m2m-import-redirects.js';
 export * from './usecases/tenant-redirects.js';
 export * from './usecases/fulfill-enrollment.js';
 export * from './usecases/my-products.js';
+export * from './usecases/create-member.js';
 export * from './usecases/members.js';
 export * from './usecases/member-learning.js';
 export * from './usecases/member-navigation.js';

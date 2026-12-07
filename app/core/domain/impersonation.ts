@@ -54,6 +54,7 @@ export const tenantAuditEventSchema = z.object({
     'redirect_deleted',
     'post_purged',
     'tenant_provisioned',
+    'member.created',
     'team.admin_added',
     'team.admin_invited',
     'team.admin_activated',

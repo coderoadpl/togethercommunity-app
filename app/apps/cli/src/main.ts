@@ -755,6 +755,11 @@ const notificationsListOptionsSchema = z.object({
 const notificationReadOptionsSchema = z.object({
   all: z.boolean().optional(),
 });
+const memberCreateOptionsSchema = z.object({
+  email: z.string().min(1),
+  name: z.string().optional(),
+  product: z.array(z.string().min(1)).optional(),
+});
 const memberBanOptionsSchema = z.object({
   member: z.string().min(1),
   reason: z.string().max(500).optional(),
@@ -4052,6 +4057,22 @@ program
   );
 
 const member = program.command('member').description('Members of the active tenant (staff only)');
+
+member
+  .command('add')
+  .description('Add a member and optionally grant products')
+  .requiredOption('--email <email>')
+  .option('--name <name>')
+  .option('--product <id...>')
+  .action(
+    withInput(z.tuple([memberCreateOptionsSchema]), async (ctx, [options]) => {
+      emit(await ctx.api.createMember({
+        email: options.email,
+        ...(options.name === undefined ? {} : { displayName: options.name }),
+        ...(options.product === undefined ? {} : { productIds: options.product }),
+      }), ctx.json, (data) => `added member ${data.memberId}`);
+    }),
+  );
 
 member
   .command('ban')

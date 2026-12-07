@@ -132,6 +132,7 @@ import { createPaymentEventRejectionRepository } from '#adapters/db/payment-even
 import { createStaffListLayoutRepository } from '#adapters/db/staff-list-layouts.js';
 import { createRefundJobQueue } from '#adapters/db/refund-job-queue.js';
 import { createOrderStaffRefundRepository } from '#adapters/db/order-staff-refunds.js';
+import { createMemberCreationTransaction } from '#adapters/db/member-creation.js';
 import { createEmailOutboxRepository, createEnrollmentTransactionPort, createPlatformAuthSendLog, createPlatformTransactionalPool } from '#adapters/db/email-outbox.js';
 import { createEmailEventRepository } from '#adapters/db/email-events.js';
 import { createPaymentTransactionPort } from '#adapters/db/payment-transaction.js';
@@ -340,6 +341,7 @@ import type {
   ConsentConfirmationTokenRepository,
   ConsentDefinitionRepository,
   EnrollmentTransactionPort,
+  MemberCreationTransaction,
   PaymentTransactionPort,
   DevMagicLinkReader,
   DevSinkPurge,
@@ -714,6 +716,7 @@ export interface AppDeps extends SignInClientDeps {
   emailTransports: EmailIntegrationTransportResolver;
   emailOutbox: EmailOutboxRepository;
   enrollmentTransaction: EnrollmentTransactionPort;
+  memberCreation: MemberCreationTransaction;
   subscriptionAdoptionTransaction: SubscriptionAdoptionTransaction;
   paymentTransaction: PaymentTransactionPort;
   dispatchEmails(trigger: 'cron' | 'dev' | 'manual'): Promise<Result<DispatchEmailBatchResult, AppError>>;
@@ -1641,7 +1644,7 @@ export const createDeps = (
     );
     return resolved.ok ? resolved.value?.tenant.id ?? null : null;
   };
-  const auth = createAuth(db, {
+  const authSettings = {
     secret: env.BETTER_AUTH_SECRET,
     baseUrl: env.APP_BASE_URL,
     baseDomain,
@@ -1736,7 +1739,8 @@ export const createDeps = (
       },
       logger,
     }),
-  });
+  } satisfies Parameters<typeof createAuth>[1];
+  const auth = createAuth(db, authSettings);
 
   const purchase: FurgonetkaPurchaseDeps | undefined = furgonetka === undefined || furgonetkaProvider === undefined ? undefined : {
     settings: furgonetka, provider: furgonetkaProvider, orderDetails: orderRepository, clock,
@@ -1943,6 +1947,9 @@ export const createDeps = (
     emailTransports,
     emailOutbox,
     enrollmentTransaction: createEnrollmentTransactionPort(db),
+    memberCreation: createMemberCreationTransaction(db, (tx) => ({
+      ensureUser: (email) => createAuthPort(createAuth(tx, authSettings), (create) => tx.transaction(() => create())).ensureUser(email),
+    })),
     subscriptionAdoptionTransaction: createSubscriptionAdoptionTransaction(db),
     paymentTransaction: createPaymentTransactionPort(db),
     consentTokens: { nextToken: () => randomUUID().replaceAll('-', '') },

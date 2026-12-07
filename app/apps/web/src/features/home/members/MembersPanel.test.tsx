@@ -1,19 +1,23 @@
+import { useQuery } from '@tanstack/react-query';
 import {
   createMemoryHistory,
   createRootRoute,
+  createRoute,
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { MemberWithProductIds } from '#core/domain/index.js';
 
+import { actions } from '../../../api.js';
 import { en } from '../../../i18n/en.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
+import { AddMemberDialog } from './AddMemberDialog.js';
 import { MembersPanel } from './MembersPanel.js';
 
 const members: MemberWithProductIds[] = [
@@ -64,14 +68,75 @@ const members: MemberWithProductIds[] = [
 const useMembers = () =>
   server.use(http.get('/api/members', () => HttpResponse.json({ ok: true, data: { members } })));
 
+const products = ['Guide', 'Course'].map((title, index) => ({
+  id: `product-${index}`, tenantId: 'tenant', type: 'digital_download', title, slug: title.toLowerCase(),
+  description: '', coverUrl: null, priceCents: 0, currency: 'PLN', visibility: 'listed', salesChannel: 'any',
+  deliveryMethod: 'pickup', published: true, accessItems: [], legacyId: null, createdAt: '2026-07-12T10:00:00.000Z',
+}));
+
+const newMember: MemberWithProductIds = {
+  id: 'new-member', email: 'new@example.test', displayName: 'New Member', tags: [],
+  marketingConsents: {}, externalCustomerIds: {}, createdAt: '2026-07-12T13:00:00.000Z',
+  deletedAt: null, bannedAt: null, bannedReason: null, productIds: ['product-0', 'product-1'],
+  activeProductIds: ['product-0', 'product-1'],
+};
+const newMemberPath = '/panel/members/new-member';
+const listResponse = (entries: MemberWithProductIds[]) => HttpResponse.json({ ok: true, data: { members: entries } });
+
+const holdResponse = () => {
+  let release = (): void => undefined;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  return { pending, release };
+};
+
+const mockMemberCreation = () => {
+  const received: unknown[] = [];
+  server.use(
+    http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products } })),
+    http.post('/api/members', async ({ request }) => {
+      received.push(await request.json());
+      return HttpResponse.json({ ok: true, data: { memberId: newMember.id } });
+    }),
+  );
+  return received;
+};
+
+const memberDialog = () => within(screen.getByRole('dialog', { name: en.members.add }));
+
+const enterNewMemberEmail = (user: ReturnType<typeof userEvent.setup>) =>
+  user.type(memberDialog().getByRole('textbox', { name: en.members.colEmail }), newMember.email);
+
+const submitNewMember = async () => {
+  const user = userEvent.setup();
+  await user.click(screen.getByRole('button', { name: en.members.add }));
+  await enterNewMemberEmail(user);
+  await user.click(memberDialog().getByRole('button', { name: en.members.add }));
+};
+
 const renderPanel = async () => {
-  const rootRoute = createRootRoute({ component: MembersPanel });
+  const rootRoute = createRootRoute();
+  const listRoute = createRoute({ getParentRoute: () => rootRoute, path: '/panel/members', component: MembersPanel });
+  const detailRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/panel/members/$memberId',
+    component: () => <div>{detailRoute.useParams().memberId}</div>,
+  });
   const router = createRouter({
-    routeTree: rootRoute,
+    routeTree: rootRoute.addChildren([listRoute, detailRoute]),
     history: createMemoryHistory({ initialEntries: ['/panel/members'] }),
   });
   await router.load();
-  return renderWithProviders(<RouterProvider router={router} />);
+  return { ...renderWithProviders(<RouterProvider router={router} />), router };
+};
+
+const watchNewMemberNavigation = ({ queryClient, router }: Awaited<ReturnType<typeof renderPanel>>) => {
+  const cachedMemberIdsAtNavigation: string[][] = [];
+  const unsubscribe = router.subscribe('onBeforeNavigate', ({ toLocation }) => {
+    if (toLocation.pathname !== newMemberPath) return;
+    const cached = queryClient.getQueryData<{ members: MemberWithProductIds[] }>(actions.members.queryKey);
+    cachedMemberIdsAtNavigation.push(cached?.members.map(({ id }) => id) ?? []);
+  });
+  return { cachedMemberIdsAtNavigation, unsubscribe };
 };
 
 describe('MembersPanel', () => {
@@ -96,6 +161,156 @@ describe('MembersPanel', () => {
     expect(await screen.findByText(en.members.empty)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: en.members.checkoutLinkAction })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: en.members.checkoutLinkAction })).toBeNull();
+  });
+
+  it('opens the invite anchor, submits selected products and waits for the new member before navigating', async () => {
+    const received = mockMemberCreation();
+    let refetchStarted = false;
+    const refetch = holdResponse();
+    server.use(http.get('/api/members', async () => {
+      if (received.length === 0) return listResponse(members);
+      refetchStarted = true;
+      await refetch.pending;
+      return listResponse([...members, newMember]);
+    }));
+    const panel = await renderPanel();
+    const { cachedMemberIdsAtNavigation, unsubscribe } = watchNewMemberNavigation(panel);
+    try {
+      const add = screen.getByRole('button', { name: en.members.add });
+      expect(add).toHaveAttribute('id', 'invite-members');
+      const user = userEvent.setup();
+      await user.click(add);
+      const dialog = memberDialog();
+      const submit = dialog.getByRole('button', { name: en.members.add });
+      expect(submit).toBeDisabled();
+      await enterNewMemberEmail(user);
+      await user.type(dialog.getByRole('textbox', { name: en.members.addDisplayName }), 'New Member');
+      await user.click(await dialog.findByRole('checkbox', { name: 'Guide' }));
+      await user.click(dialog.getByRole('checkbox', { name: 'Course' }));
+      await user.click(submit);
+      await waitFor(() => expect(refetchStarted).toBe(true));
+      expect(panel.router.state.location.pathname).toBe('/panel/members');
+      expect(dialog.getByRole('button', { name: en.members.adding })).toBeDisabled();
+      refetch.release();
+      await waitFor(() => expect(panel.router.state.location.pathname).toBe(newMemberPath));
+      expect(cachedMemberIdsAtNavigation).toEqual([[...members.map(({ id }) => id), newMember.id]]);
+      expect(received).toEqual([{ email: 'new@example.test', displayName: 'New Member', productIds: ['product-0', 'product-1'] }]);
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    } finally {
+      refetch.release();
+      unsubscribe();
+    }
+  });
+
+  it('replaces an in-flight initial member list request after creating a member', async () => {
+    const initialList = holdResponse();
+    const refreshedList = holdResponse();
+    const received = mockMemberCreation();
+    let listRequests = 0;
+    server.use(http.get('/api/members', async () => {
+      listRequests += 1;
+      if (received.length === 0) {
+        await initialList.pending;
+        return listResponse(members);
+      }
+      await refreshedList.pending;
+      return listResponse([...members, newMember]);
+    }));
+    const panel = await renderPanel();
+    const { cachedMemberIdsAtNavigation, unsubscribe } = watchNewMemberNavigation(panel);
+    try {
+      await waitFor(() => expect(listRequests).toBe(1));
+      await submitNewMember();
+      await waitFor(() => expect(panel.queryClient.getQueryState(actions.members.queryKey)?.isInvalidated).toBe(true));
+      initialList.release();
+      refreshedList.release();
+      await waitFor(() => expect(panel.router.state.location.pathname).toBe(newMemberPath));
+      expect(cachedMemberIdsAtNavigation).toEqual([[...members.map(({ id }) => id), newMember.id]]);
+      expect(listRequests).toBe(2);
+    } finally {
+      initialList.release();
+      refreshedList.release();
+      unsubscribe();
+    }
+  });
+
+  it('opens the created member while the panel audit refresh is still pending', async () => {
+    const auditRefresh = holdResponse();
+    const received = mockMemberCreation();
+    let auditRefreshStarted = false;
+    server.use(
+      http.get('/api/members', () => listResponse(received.length === 0 ? members : [...members, newMember])),
+      http.get('/api/tenant/audit-events', async () => {
+        if (received.length > 0) {
+          auditRefreshStarted = true;
+          await auditRefresh.pending;
+        }
+        return HttpResponse.json({ ok: true, data: { events: [], nextCursor: null } });
+      }),
+    );
+    const panel = await renderPanel();
+    const { cachedMemberIdsAtNavigation, unsubscribe } = watchNewMemberNavigation(panel);
+    try {
+      await screen.findByText(en.members.auditLogEmpty);
+      await submitNewMember();
+      await waitFor(() => expect(auditRefreshStarted).toBe(true));
+      await waitFor(() => expect(panel.router.state.location.pathname).toBe(newMemberPath));
+      expect(cachedMemberIdsAtNavigation).toEqual([[...members.map(({ id }) => id), newMember.id]]);
+    } finally {
+      auditRefresh.release();
+      unsubscribe();
+    }
+  });
+
+  it('does not notify the parent if the dialog unmounts while refreshing the member list', async () => {
+    const refetch = holdResponse();
+    const received = mockMemberCreation();
+    const onCreated = vi.fn();
+    let refetchStarted = false;
+    server.use(http.get('/api/members', async () => {
+      if (received.length === 0) return listResponse(members);
+      refetchStarted = true;
+      await refetch.pending;
+      return listResponse([...members, newMember]);
+    }));
+    const DialogWithMemberList = () => {
+      useQuery(actions.members);
+      return <AddMemberDialog onClose={vi.fn()} onCreated={onCreated} />;
+    };
+    const { queryClient, unmount } = renderWithProviders(<DialogWithMemberList />);
+    try {
+      await waitFor(() => expect(queryClient.getQueryData(actions.members.queryKey)).toEqual({ members }));
+      const user = userEvent.setup();
+      await enterNewMemberEmail(user);
+      await user.click(memberDialog().getByRole('button', { name: en.members.add }));
+      await waitFor(() => expect(refetchStarted).toBe(true));
+      unmount();
+      refetch.release();
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(onCreated).not.toHaveBeenCalled();
+    } finally {
+      refetch.release();
+    }
+  });
+
+  it('shows a duplicate email error inline without losing the form', async () => {
+    useMembers();
+    server.use(
+      http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: [] } })),
+      http.post('/api/members', () => HttpResponse.json({
+        ok: false, error: { code: 'member_email_exists', message: 'A member with this email already exists' },
+      }, { status: 409 })),
+    );
+    const { router } = await renderPanel();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: en.members.add }));
+    const dialog = within(screen.getByRole('dialog', { name: en.members.add }));
+    const email = dialog.getByRole('textbox', { name: en.members.colEmail });
+    await user.type(email, 'duplicate@example.test');
+    await user.click(dialog.getByRole('button', { name: en.members.add }));
+    expect(await dialog.findByRole('alert')).toHaveTextContent(en.members.addDuplicateEmail);
+    expect(email).toHaveValue('duplicate@example.test');
+    expect(router.state.location.pathname).toBe('/panel/members');
   });
 
   it('renders the members table newest-first with emails and product counts', async () => {

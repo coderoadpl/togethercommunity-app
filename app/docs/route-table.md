@@ -460,6 +460,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /api/download-copies` | authenticated | read | download copies |
 | `GET /api/my/products/:productId/downloads/:assetId` | authenticated | read | member product download |
 | `GET /api/members` | authenticated | read | members |
+| `POST /api/members` | authenticated | mutating | member create |
 | `GET /api/members/export` | authenticated | read | members export |
 | `POST /api/members/ban` | authenticated | mutating | member ban |
 | `GET /api/members/:memberId/grants` | authenticated | read | member grants |

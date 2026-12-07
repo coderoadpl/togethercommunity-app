@@ -58,6 +58,7 @@ interface Hoisted {
   fingerprintClientOptions: ReturnType<typeof vi.fn<(options: ClientModule.ApiClientOptions) => void>>;
   activitySummary: ReturnType<typeof vi.fn>;
   memberActivity: ReturnType<typeof vi.fn>;
+  createMember: ReturnType<typeof vi.fn<ClientModule.ApiClient['createMember']>>;
   createApiKey: ReturnType<typeof vi.fn>;
   createSignInClient: ReturnType<typeof vi.fn>;
   listSignInClients: ReturnType<typeof vi.fn>;
@@ -183,6 +184,7 @@ const h = vi.hoisted(
     fingerprintClientOptions: vi.fn<(options: ClientModule.ApiClientOptions) => void>(),
     activitySummary: vi.fn(),
     memberActivity: vi.fn(),
+    createMember: vi.fn<ClientModule.ApiClient['createMember']>(),
     createApiKey: vi.fn(),
     createSignInClient: vi.fn(),
     listSignInClients: vi.fn(),
@@ -360,6 +362,7 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     },
     activitySummary: h.activitySummary,
     memberActivity: h.memberActivity,
+    createMember: h.createMember,
     createApiKey: h.createApiKey,
     createSignInClient: h.createSignInClient,
     listSignInClients: h.listSignInClients,
@@ -1626,6 +1629,23 @@ describe('sign-in client CLI commands', () => {
     await run('sign-in-clients', 'disable', 'client-1');
     expect(h.disableSignInClient).toHaveBeenCalledExactlyOnceWith({ id: 'client-1' });
     expect(logSpy).toHaveBeenCalledExactlyOnceWith('disabled sign-in client client-1');
+  });
+});
+
+describe('member add', () => {
+  it('passes the name and product IDs and returns the new member ID', async () => {
+    h.createMember.mockReset().mockResolvedValue(ok({ memberId: 'new-member' }));
+    await run('member', 'add', '--email', 'member@example.test', '--name', 'New Member', '--product', 'guide', 'course', '--json');
+    expect(h.createMember).toHaveBeenCalledExactlyOnceWith({ email: 'member@example.test', displayName: 'New Member', productIds: ['guide', 'course'] });
+    expect(soleJson()).toMatchObject({ ok: true, data: { memberId: 'new-member' } });
+  });
+
+  it('returns the duplicate email error and its exit code', async () => {
+    h.createMember.mockReset().mockResolvedValue(err(appError('member_email_exists', 'A member with this email already exists')));
+    await run('member', 'add', '--email', 'member@example.test', '--json');
+    expect(h.createMember).toHaveBeenCalledExactlyOnceWith({ email: 'member@example.test' });
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'member_email_exists' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.member_email_exists);
   });
 });
 

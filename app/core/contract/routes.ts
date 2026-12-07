@@ -607,6 +607,9 @@ export const myProductsOutputSchema = z.object({
   ),
 });
 
+export { memberCreateInputSchema, type MemberCreateInput } from '#core/domain/member-creation.js';
+export const memberCreateOutputSchema = z.object({ memberId: z.string().min(1) });
+
 export const membersListOutputSchema = z.object({
   members: z.array(memberWithProductIdsSchema),
 });
@@ -2262,6 +2265,7 @@ export const API_ROUTES = {
   myProducts: { method: 'GET', path: '/api/my/products' },
   memberProductDownload: { method: 'GET', path: '/api/my/products/:productId/downloads/:assetId' },
   members: { method: 'GET', path: '/api/members' },
+  memberCreate: { method: 'POST', path: '/api/members' },
   memberErasureRequests: { method: 'GET', path: '/api/members/erasure-requests' },
   memberErasureReject: {
     method: 'POST',
@@ -2707,6 +2711,7 @@ export const API_PATHS = {
   myProducts: API_ROUTES.myProducts.path,
   memberProductDownload: API_ROUTES.memberProductDownload.path,
   members: API_ROUTES.members.path,
+  memberCreate: API_ROUTES.memberCreate.path,
   memberErasureRequests: API_ROUTES.memberErasureRequests.path,
   memberErasureReject: API_ROUTES.memberErasureReject.path,
   membersExport: API_ROUTES.membersExport.path,

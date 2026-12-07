@@ -2764,6 +2764,15 @@ export interface Messages {
   };
   members: {
     heading: string;
+    add: string;
+    adding: string;
+    addDisplayName: string;
+    addProducts: string;
+    addProductsUnavailable: string;
+    addNoProducts: string;
+    addProductLimit: (params: { count: number }) => string;
+    addDuplicateEmail: string;
+    addErasedEmail: string;
     exportCsv: string;
     exportJson: string;
     exporting: string;

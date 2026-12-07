@@ -28,6 +28,7 @@ const headingFor = (error: unknown, t: Messages): string => {
     case 'organization_managed':
       return t.errors.headingForbidden;
     case 'conflict':
+    case 'member_email_exists':
     case 'fulfilment_conflict':
     case 'delivery_correction_shipped':
     case 'delivery_correction_shipment_exists':

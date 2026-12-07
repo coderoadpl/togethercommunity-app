@@ -114,6 +114,7 @@ export * from './invoice-positions.js';
 export * from './ksef.js';
 export * from './versioning.js';
 export * from './version-preview.js';
+export * from './member-creation.js';
 export * from './member-data-export.js';
 export * from './member-erasure-request.js';
 export * from './password.js';

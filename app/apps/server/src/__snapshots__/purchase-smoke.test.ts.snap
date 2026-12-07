@@ -396,6 +396,7 @@ exports[`enumerates the mounted application surface and authorizes exactly the t
   "GET | /api/member/settings |  | session |  |  | deny",
   "GET | /api/member/upcoming-events |  | session |  |  | deny",
   "GET | /api/members |  | session |  |  | deny",
+  "POST | /api/members |  | session |  |  | deny",
   "GET | /api/members/:id/emails |  | session |  |  | deny",
   "DELETE | /api/members/:memberId |  | session |  |  | deny",
   "GET | /api/members/:memberId/commerce |  | session |  |  | deny",

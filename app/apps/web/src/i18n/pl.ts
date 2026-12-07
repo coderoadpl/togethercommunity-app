@@ -3389,6 +3389,15 @@ export const pl: Messages = {
   },
   members: {
     heading: 'Uczestnicy',
+    add: 'Dodaj uczestnika',
+    adding: 'Dodawanie uczestnika…',
+    addDisplayName: 'Nazwa wyświetlana (opcjonalnie)',
+    addProducts: 'Dostęp do produktów (opcjonalnie)',
+    addNoProducts: 'Nie ma jeszcze produktów, do których możesz przyznać dostęp.',
+    addProductsUnavailable: 'Nie udało się wczytać produktów. Nadal możesz dodać uczestnika bez dostępu do produktów.',
+    addProductLimit: ({ count }) => format('Jednorazowo możesz przyznać dostęp do maksymalnie {count} produktów.', { count }),
+    addDuplicateEmail: 'W tej przestrzeni jest już uczestnik o tym adresie e-mail.',
+    addErasedEmail: 'Dane tego uczestnika zostały usunięte. Nie można go przywrócić.',
     exportCsv: 'Eksportuj CSV',
     exportJson: 'Eksportuj JSON',
     exporting: 'Eksportowanie…',
@@ -3449,6 +3458,7 @@ export const pl: Messages = {
     auditLogHeading: 'Dziennik działań zespołu',
     auditLogEmpty: 'Brak zapisanych działań.',
     auditLogKind: {
+      'member.created': 'Dodanie uczestnika',
       'team.admin_invited': 'Wysłanie zaproszenia',
       'team.admin_activated': 'Aktywacja administratora',
       'team.invitation_revoked': 'Cofnięcie zaproszenia',

@@ -76,6 +76,7 @@ describe('CLI parity inventory', () => {
     expect(rows.map((row) => row.action).sort()).toEqual(methods);
     expect(rows.find((row) => row.action === 'updateLesson')).toEqual({ action: 'updateLesson', area: 'lessons', cli: true });
     expect(rows.find((row) => row.action === 'm2mEnroll')?.cli).toBe(true);
+    expect(rows.find((row) => row.action === 'createMember')).toEqual({ action: 'createMember', area: 'members', cli: true });
     expect(rows.find((row) => row.action === 'studentLessonPlayback')?.cli).toBe(false);
     for (const action of ['createSignInClient', 'listSignInClients', 'rotateSignInClientSecret', 'disableSignInClient']) {
       expect(rows.find((row) => row.action === action)?.cli, action).toBe(true);

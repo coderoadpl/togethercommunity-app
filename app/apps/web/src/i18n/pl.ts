@@ -3458,7 +3458,7 @@ export const pl: Messages = {
     auditLogHeading: 'Dziennik działań zespołu',
     auditLogEmpty: 'Brak zapisanych działań.',
     auditLogKind: {
-      'member.created': 'Dodano uczestnika',
+      'member.created': 'Dodanie uczestnika',
       'team.admin_invited': 'Wysłanie zaproszenia',
       'team.admin_activated': 'Aktywacja administratora',
       'team.invitation_revoked': 'Cofnięcie zaproszenia',

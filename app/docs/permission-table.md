@@ -12,7 +12,7 @@ The `member` and `authenticated` matrix rows carried historically derived edge c
 
 Directory imports additionally require the relevant contact, list, consent or suppression writes; previews and row results require corresponding reads. List previews require both `marketing:list:read` and `marketing:contact:read`. The table lists the primary capability, while use-case guards enforce these conjunctions. Marketing API keys cannot invoke scheduler operations.
 
-`POST /api/members` requires `member:remove` and additionally requires `member:grant:write` when the request includes one or more products.
+`POST /api/members` requires `member:create` and additionally requires `member:grant:write` when the request includes one or more products.
 
 Staff acting on their own account share all member capabilities. Tenant identity resolution ensures their member row, while impersonation retains its separate read allowlist and mutation guard.
 
@@ -52,7 +52,7 @@ The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. 
 
 `proposal:submit:coupons` is listed for `owner` only so that the intersection of a propose-mode shop management key with its issuing owner keeps it; no owner-session route uses it. The direct-mode rows of `POST /api/m2m/shop/coupons` and `POST /api/m2m/shop/coupons/:id/archive` list no capability, their capability cell reading `none (refused in this mode)`, and no principal: `shop:coupons:write` cannot be granted to a direct-mode key, which key creation and a database check refuse, and both routes refuse a direct-mode key before any handler runs. A propose-mode key reaches them only as a `coupon.create` or `coupon.archive` proposal, neither of which can be part of a group. Each operation runs in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner, and needs `coupon:write`, which the owner holds: `coupon.create` inserts the coupon and `coupon.archive` changes only the status of an active coupon to archived.
 
-Closed capability count: 158. Route rows: 662. Exported `Ctx` use-case rows: 487.
+Closed capability count: 159. Route rows: 662. Exported `Ctx` use-case rows: 487.
 
 ## Human-readable diff
 
@@ -543,7 +543,7 @@ no changes
 | `GET /api/download-copies` | order:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `GET /api/my/products/:productId/downloads/:assetId` | member:product:read | owner, admin, member | owner, admin, member | yes | identity middleware + use-case guard |
 | `GET /api/members` | member:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
-| `POST /api/members` | member:remove | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/members` | member:create | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `GET /api/members/export` | member:export | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/members/ban` | member:ban | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `GET /api/members/:memberId/grants` | member:grant:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
@@ -825,7 +825,7 @@ no changes
 | `course-management.ts#listLessonReferences` | course:read | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
 | `course-management.ts#deleteLesson` | course:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
 | `course-management.ts#updateProductAccessItems` | product:access:write | owner, admin | owner, admin | yes | core/server/usecases/course-management.ts authorization call |
-| `create-member.ts#createMember` | member:remove | owner, admin | owner, admin | yes | core/server/usecases/create-member.ts authorization call |
+| `create-member.ts#createMember` | member:create | owner, admin | owner, admin | yes | core/server/usecases/create-member.ts authorization call |
 | `create-tenant.ts#createTenant` | tenant:create | owner, admin, member, authenticated | owner, admin, member, authenticated | yes | core/server/usecases/create-tenant.ts authorization call |
 | `direct-messages.ts#startDmConversation` | dm:write | owner, admin, member | owner, admin, member | yes | core/server/usecases/direct-messages.ts authorization call |
 | `direct-messages.ts#sendDmMessage` | dm:write | owner, admin, member | owner, admin, member | yes | core/server/usecases/direct-messages.ts authorization call |

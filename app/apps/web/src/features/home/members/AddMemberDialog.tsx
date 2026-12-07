@@ -25,8 +25,8 @@ export const AddMemberDialog = ({ onClose, onCreated }: {
   const [productIds, setProductIds] = useState<string[]>([]);
   const createMember = useMutation({
     ...actions.createMember,
-    onSuccess: ({ memberId }) => {
-      void queryClient.invalidateQueries(actions.membersInvalidates());
+    onSuccess: async ({ memberId }) => {
+      await queryClient.invalidateQueries(actions.membersInvalidates());
       onCreated(memberId);
     },
   });

@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { MemberWithProductIds } from '#core/domain/index.js';
 
+import { actions } from '../../../api.js';
 import { en } from '../../../i18n/en.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
@@ -111,17 +112,37 @@ describe('MembersPanel', () => {
     expect(screen.queryByRole('link', { name: en.members.checkoutLinkAction })).toBeNull();
   });
 
-  it('opens the invite anchor action, submits selected products and opens the new member', async () => {
-    useMembers();
+  it('opens the invite anchor, submits selected products and waits for the new member before navigating', async () => {
     const received: unknown[] = [];
+    const newMember: MemberWithProductIds = {
+      id: 'new-member', email: 'new@example.test', displayName: 'New Member', tags: [],
+      marketingConsents: {}, externalCustomerIds: {}, createdAt: '2026-07-12T13:00:00.000Z',
+      deletedAt: null, bannedAt: null, bannedReason: null, productIds: ['product-0', 'product-1'],
+      activeProductIds: ['product-0', 'product-1'],
+    };
+    let refetchStarted = false;
+    let releaseRefetch: () => void = () => undefined;
+    const refetch = new Promise<void>((resolve) => { releaseRefetch = resolve; });
     server.use(
+      http.get('/api/members', async () => {
+        if (received.length === 0) return HttpResponse.json({ ok: true, data: { members } });
+        refetchStarted = true;
+        await refetch;
+        return HttpResponse.json({ ok: true, data: { members: [...members, newMember] } });
+      }),
       http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products } })),
       http.post('/api/members', async ({ request }) => {
         received.push(await request.json());
-        return HttpResponse.json({ ok: true, data: { memberId: 'new-member' } });
+        return HttpResponse.json({ ok: true, data: { memberId: newMember.id } });
       }),
     );
-    const { router } = await renderPanel();
+    const { queryClient, router } = await renderPanel();
+    const cachedMemberIdsAtNavigation: string[][] = [];
+    const unsubscribe = router.subscribe('onBeforeNavigate', ({ toLocation }) => {
+      if (toLocation.pathname !== '/panel/members/new-member') return;
+      const cached = queryClient.getQueryData<{ members: MemberWithProductIds[] }>(actions.members.queryKey);
+      cachedMemberIdsAtNavigation.push(cached?.members.map(({ id }) => id) ?? []);
+    });
     const add = screen.getByRole('button', { name: en.members.add });
     expect(add).toHaveAttribute('id', 'invite-members');
     const user = userEvent.setup();
@@ -133,10 +154,20 @@ describe('MembersPanel', () => {
     await user.type(dialog.getByRole('textbox', { name: en.members.addDisplayName }), 'New Member');
     await user.click(await dialog.findByRole('checkbox', { name: 'Guide' }));
     await user.click(dialog.getByRole('checkbox', { name: 'Course' }));
-    await user.click(submit);
-    await waitFor(() => expect(router.state.location.pathname).toBe('/panel/members/new-member'));
-    expect(received).toEqual([{ email: 'new@example.test', displayName: 'New Member', productIds: ['product-0', 'product-1'] }]);
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    try {
+      await user.click(submit);
+      await waitFor(() => expect(refetchStarted).toBe(true));
+      expect(router.state.location.pathname).toBe('/panel/members');
+      expect(dialog.getByRole('button', { name: en.members.adding })).toBeDisabled();
+      releaseRefetch();
+      await waitFor(() => expect(router.state.location.pathname).toBe('/panel/members/new-member'));
+      expect(cachedMemberIdsAtNavigation).toEqual([[...members.map(({ id }) => id), newMember.id]]);
+      expect(received).toEqual([{ email: 'new@example.test', displayName: 'New Member', productIds: ['product-0', 'product-1'] }]);
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    } finally {
+      releaseRefetch();
+      unsubscribe();
+    }
   });
 
   it('shows a duplicate email error inline without losing the form', async () => {

@@ -26,7 +26,7 @@ export const createMember = async (
   input: MemberCreateInput,
   { memberCreation, clock, ids }: CreateMemberDeps,
 ): Promise<Result<{ memberId: string }, AppError>> => {
-  const tenant = authorizeTenant(ctx, 'member:remove');
+  const tenant = authorizeTenant(ctx, 'member:create');
   if (!tenant.ok) return tenant;
 
   const parsed = memberCreateInputSchema.safeParse(input);

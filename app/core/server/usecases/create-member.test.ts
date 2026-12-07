@@ -66,7 +66,7 @@ const fixture = () => {
 describe('createMember', () => {
   it('creates a normalized member and records the actor and subject', async () => {
     const { deps, ensureUser, members, audit } = fixture();
-    const result = await createMember({ ...ctx, capabilities: ['member:remove'] }, input, deps);
+    const result = await createMember({ ...ctx, capabilities: ['member:create'] }, input, deps);
     expect(result).toEqual({ ok: true, value: { memberId: 'id-1' } });
     expect(ensureUser).toHaveBeenCalledExactlyOnceWith('new@example.test');
     expect(members).toMatchObject([{ id: 'id-1', displayName: 'New Member', tenantId: 'tenant' }]);
@@ -76,10 +76,17 @@ describe('createMember', () => {
     }]);
   });
 
+  it('does not allow member removal permission to substitute for creation permission', async () => {
+    const { deps, ensureUser } = fixture();
+    await expect(createMember({ ...ctx, capabilities: ['member:remove'] }, input, deps))
+      .resolves.toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(ensureUser).not.toHaveBeenCalled();
+  });
+
   it('requires both capabilities before opening the transaction when granting products', async () => {
     const run = vi.fn(async () => { throw new Error('Forbidden requests must not open a transaction'); });
     const deps = { memberCreation: { run }, clock, ids: { nextId: () => 'unused' } };
-    for (const capabilities of [['member:remove'], ['member:grant:write']] as const) {
+    for (const capabilities of [['member:create'], ['member:grant:write']] as const) {
       await expect(createMember({ ...ctx, capabilities }, { ...input, productIds: ['product'] }, deps))
         .resolves.toMatchObject({ ok: false, error: { code: 'forbidden' } });
     }

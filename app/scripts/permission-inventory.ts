@@ -269,7 +269,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path.startsWith('/api/my/products/')) return 'member:product:read';
   if (path === '/api/members/ban') return 'member:ban';
   if (path.startsWith('/api/impersonation/') || path === '/api/tenant/audit-events') return 'member:impersonate';
-  if (path === '/api/members') return method === 'POST' ? 'member:remove' : 'member:read';
+  if (path === '/api/members') return method === 'POST' ? 'member:create' : 'member:read';
   if (path === '/api/members/erasure-requests') return 'member:erasure:read';
   if (/^\/api\/members\/erasure-requests\/:requestId\/reject$/.test(path)) return 'member:remove';
   if (path === '/api/members/export') return 'member:export';
@@ -837,10 +837,10 @@ const capabilityFromBody = (
     return { capability, keyModes };
   }
   if (subject === 'create-member.ts#createMember') {
-    if (!sameCapabilities(capabilities, ['member:remove', 'member:grant:write'])) {
-      throw new Error(`${subject} must authorize member:remove and conditionally require member:grant:write`);
+    if (!sameCapabilities(capabilities, ['member:create', 'member:grant:write'])) {
+      throw new Error(`${subject} must authorize member:create and conditionally require member:grant:write`);
     }
-    return { capability: 'member:remove' };
+    return { capability: 'member:create' };
   }
   const buyerTimelineConjunction = subject === 'buyer-timeline.ts#getContactTimeline';
   if (buyerTimelineConjunction && !sameCapabilities(capabilities, ['marketing:contact:read', 'order:read'])) {
@@ -1254,7 +1254,7 @@ export const renderPermissionTable = (inventory: PermissionInventory): string =>
     '',
     'Directory imports additionally require the relevant contact, list, consent or suppression writes; previews and row results require corresponding reads. List previews require both `marketing:list:read` and `marketing:contact:read`. The table lists the primary capability, while use-case guards enforce these conjunctions. Marketing API keys cannot invoke scheduler operations.',
     '',
-    '`POST /api/members` requires `member:remove` and additionally requires `member:grant:write` when the request includes one or more products.',
+    '`POST /api/members` requires `member:create` and additionally requires `member:grant:write` when the request includes one or more products.',
     '',
     'Staff acting on their own account share all member capabilities. Tenant identity resolution ensures their member row, while impersonation retains its separate read allowlist and mutation guard.',
     '',

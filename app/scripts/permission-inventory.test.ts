@@ -46,7 +46,7 @@ describe('permission inventory', () => {
       inventory.routes.find((entry) => entry.subject === 'POST /api/members'),
       inventory.useCases.find((entry) => entry.subject === 'create-member.ts#createMember'),
     ]) {
-      expect(row).toMatchObject({ capability: 'member:remove', before: ['owner', 'admin'], after: ['owner', 'admin'], derivable: true });
+      expect(row).toMatchObject({ capability: 'member:create', before: ['owner', 'admin'], after: ['owner', 'admin'], derivable: true });
     }
     for (const name of ['startPurchaseSmokeCheckout', 'getPurchaseSmokeResult']) {
       expect(inventory.useCases.find((entry) => entry.subject === `purchase-smoke.ts#${name}`))

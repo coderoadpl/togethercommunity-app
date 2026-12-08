@@ -7,17 +7,9 @@ import { useId, useState } from 'react';
 
 import { actions } from '../../../api.js';
 import { localizeInvoiceError, useLanguage, useTranslations } from '../../../i18n/index.js';
+import { downloadBlob } from '../../../lib/download-blob.js';
 import { formatPrice } from '../../../lib/format.js';
 import { InvoicePreviewXml } from '../../../theme.js';
-
-const savePreviewFile = (file: Blob, filename: string) => {
-  const url = URL.createObjectURL(file);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.click();
-  URL.revokeObjectURL(url);
-};
 
 const PreviewDialog = ({ orderId, onClose }: { orderId: string; onClose: () => void }) => {
   const t = useTranslations();
@@ -38,7 +30,7 @@ const PreviewDialog = ({ orderId, onClose }: { orderId: string; onClose: () => v
     setPdfError(null);
     try {
       const { bytes, filename, contentType } = await queryClient.fetchQuery({ ...actions.downloadKsefInvoicePreview(orderId), retry: false });
-      savePreviewFile(new Blob([Uint8Array.from(bytes)], { type: contentType }), filename);
+      downloadBlob(new Blob([Uint8Array.from(bytes)], { type: contentType }), filename);
     } catch (error) {
       setPdfError(localizeInvoiceError(error, t));
     } finally {
@@ -122,7 +114,7 @@ const PreviewDialog = ({ orderId, onClose }: { orderId: string; onClose: () => v
               <Button aria-expanded={showXml} aria-controls={xmlId} onClick={() => setShowXml(!showXml)}>{showXml ? copy.hideXml : copy.showXml}</Button>
               {showXml ? <>
                 <Button onClick={() => void copyXml(data.xml)}>{copy.copy}</Button>
-                <Button onClick={() => savePreviewFile(new Blob([data.xml], { type: 'application/xml' }), `${summary.invoiceNumber.toLowerCase().replaceAll('/', '-')}.xml`)}>{copy.downloadXml}</Button>
+                <Button onClick={() => downloadBlob(new Blob([data.xml], { type: 'application/xml' }), `${summary.invoiceNumber.toLowerCase().replaceAll('/', '-')}.xml`)}>{copy.downloadXml}</Button>
               </> : null}
             </Stack>
             {pdfError === null ? null : <Alert severity="error">{pdfError}</Alert>}

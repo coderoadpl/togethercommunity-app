@@ -35,7 +35,7 @@ describe('staff KSeF invoice preview dialog', () => {
   it('shows a local warning, the fiscal summary, and on-demand XML and PDF downloads', async () => {
     const downloads: string[] = [];
     const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:invoice-preview');
-    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { downloads.push(this.download); });
     const fetchPreview = vi.fn(() => HttpResponse.json({ ok: true, data: success }));
     const fetchPdf = vi.fn(() => new HttpResponse('%PDF-1.4', {
@@ -61,6 +61,7 @@ describe('staff KSeF invoice preview dialog', () => {
     await user.click(dialog.getByRole('button', { name: copy.pdf }));
     await waitFor(() => expect(downloads).toEqual(['preview-2027-000000.xml', 'preview-2027-000000.pdf']));
     expect(createUrl.mock.calls.map(([file]) => file instanceof Blob ? file.type : null)).toEqual(['application/xml', 'application/pdf']);
+    expect(revokeUrl.mock.calls).toEqual([['blob:invoice-preview'], ['blob:invoice-preview']]);
     expect(fetchPreview).toHaveBeenCalledOnce();
     expect(fetchPdf).toHaveBeenCalledOnce();
     await user.click(dialog.getByRole('button', { name: copy.close }));

@@ -268,7 +268,7 @@ describe('exportOrders — CSV', () => {
     expect(JSON.parse(json.value.content)).toMatchObject([{ invoiceRequested: true }, { invoiceRequested: false }, { invoiceRequested: null }]);
   });
 
-  it('exports the immutable billing snapshot in CSV and JSON', async () => {
+  it('exports effective billing in CSV and both billing snapshots in JSON', async () => {
     const billing = {
       nip: '5555555555',
       companyName: 'Acme sp. z o.o.',
@@ -277,15 +277,20 @@ describe('exportOrders — CSV', () => {
       city: 'Warszawa',
       country: 'PL',
     };
-    const h = harness([orderItem('o1', { billing })]);
+    const billingCorrection = { ...billing, companyName: 'Example Company', address: 'New Street 2', postalCode: '00-002', city: 'Example City' };
+    const h = harness([orderItem('o1', { billing }), orderItem('o2', { billing, billingCorrection })]);
     const csv = await exportOrders({ identity: identity('owner') }, { format: 'csv' }, h.deps);
     const json = await exportOrders({ identity: identity('owner') }, { format: 'json' }, h.deps);
 
     expect(csv).toMatchObject({ ok: true });
-    if (csv.ok) expect(csv.value.content).toContain('"5555555555","Acme sp. z o.o.","Prosta 1","00-001","Warszawa","PL"');
+    if (csv.ok) {
+      const [, originalRow, correctedRow] = csv.value.content.split('\n');
+      expect(originalRow).toContain('"5555555555","Acme sp. z o.o.","Prosta 1","00-001","Warszawa","PL"');
+      expect(correctedRow).toContain('"5555555555","Example Company","New Street 2","00-002","Example City","PL"');
+    }
     expect(json).toMatchObject({ ok: true });
     if (json.ok) {
-      expect(orderListItemSchema.array().parse(JSON.parse(json.value.content))[0]?.billing).toEqual(billing);
+      expect(orderListItemSchema.array().parse(JSON.parse(json.value.content))).toMatchObject([{ billing }, { billing, billingCorrection }]);
     }
   });
 

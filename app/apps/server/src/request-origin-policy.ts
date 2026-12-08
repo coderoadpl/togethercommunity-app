@@ -106,6 +106,7 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.productStockEnable,
     API_ROUTES.productStockAdjust,
     API_ROUTES.productStockThreshold,
+    API_ROUTES.orderBillingCorrection,
     API_ROUTES.invoiceIssue,
     API_ROUTES.invoiceSend,
     API_ROUTES.invoiceRefresh,

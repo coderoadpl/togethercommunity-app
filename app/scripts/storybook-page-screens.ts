@@ -45,6 +45,7 @@ const pageScreenNames = new Set([
   'panel-coupon-create',
   'panel-coupon-detail',
   'panel-order-detail',
+  'panel-order-billing-correction',
   'panel-marketing-contacts',
   'panel-marketing-contact-detail',
   'panel-marketing-lists',
@@ -81,6 +82,7 @@ export const serverHtmlScreenNames = new Set([
 ]);
 
 export const pageStoryId = (screen: string, viewport: string): string => {
+  if (screen === 'panel-order-billing-correction') return `panel-order-detail--billing-correction-${viewport}`;
   if (screen === 'lesson-lightbox-light' || screen === 'lesson-lightbox-dark') {
     return `pages-lessonplayer--lightbox-${screen.endsWith('dark') ? 'dark' : 'light'}-${viewport}`;
   }

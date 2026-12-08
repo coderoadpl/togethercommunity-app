@@ -110,6 +110,11 @@ export const billingDataSchema = z.object({
 
 export type BillingData = z.output<typeof billingDataSchema>;
 
+export const billingCorrectionSchema = billingDataSchema.refine(
+  ({ country, postalCode }) => country !== 'PL' || /^\d{2}-\d{3}$/.test(postalCode),
+  { path: ['postalCode'], message: 'Enter a Polish postal code in NN-NNN format' },
+);
+
 export const orderBillingDataSchema = billingDataSchema.extend({
   country: z.string().trim().length(2).transform((value) => value.toUpperCase()),
   companyName: z.string().trim().max(200),
@@ -253,7 +258,17 @@ export const orderProviderIdentifiers = (providerObjectIds: Record<string, strin
   Object.fromEntries(Object.entries(providerObjectIds)
     .filter(([key]) => ORDER_PROVIDER_IDENTIFIER_KEYS.some((identifier) => identifier === key)));
 
+export const effectiveInvoiceBilling = (order: { billing?: BillingData | null | undefined; billingCorrection?: BillingData | null | undefined }): BillingData | null =>
+  order.billingCorrection ?? order.billing ?? null;
+
+export const needsInvoiceBillingDetails = (order: Parameters<typeof effectiveInvoiceBilling>[0]): boolean => {
+  const billing = effectiveInvoiceBilling(order);
+  return billing?.nip != null && !billingDataSchema.safeParse(billing).success;
+};
+
 export const orderListItemSchema = orderSchema.extend({
+  billingCorrection: billingDataSchema.nullable().optional(),
+  hasMultipleInvoices: z.boolean().optional(),
   invoice: invoiceSchema.nullable().optional(),
   lines: z.array(orderLineSchema.extend({
     // Typed as optional so order fixtures written before quantities compile; parsing always fills it.

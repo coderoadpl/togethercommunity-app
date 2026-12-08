@@ -206,8 +206,10 @@ describe('exportMyData', () => {
       kind: 'one_time', status: 'paid', mode: 'live', amountCents: 1200, currency: 'PLN', provider: 'simulated',
       providerObjectIds: {}, couponId: null, discountCents: 0, createdAt: now, invoiceRequested: true,
     });
+    const billing = { nip: '5555555555', companyName: 'Example Company', address: '', postalCode: '', city: '', country: 'PL' };
+    const billingCorrection = { ...billing, address: 'New Street 2', postalCode: '00-002', city: 'Example City' };
     const orders = [
-      own,
+      { ...own, billing, billingCorrection, hasMultipleInvoices: true },
       { ...own, id: 'own-other-order', invoiceRequested: false },
       { ...own, id: 'another-member-order', memberId: 'member-2', invoiceRequested: false },
       { ...own, id: 'another-workspace-order', tenantId: 'tenant-2' },
@@ -219,8 +221,9 @@ describe('exportMyData', () => {
     const result = await exportMyData(context('member'), harness);
     if (!result.ok) throw new Error('Export failed');
     expect(JSON.parse(result.value.content)).toMatchObject({
-      orders: [{ id: 'own-order', invoiceRequested: true }, { id: 'own-other-order', invoiceRequested: false }],
+      orders: [{ id: 'own-order', invoiceRequested: true, billing, billingCorrection }, { id: 'own-other-order', invoiceRequested: false }],
     });
+    expect(result.value.content).not.toContain('hasMultipleInvoices');
   });
 
   it('returns the member disclosure package', async () => {

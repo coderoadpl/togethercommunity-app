@@ -179,6 +179,7 @@ import {
   tenantRedirectDeleteSchema,
   tenantRedirectUpdateSchema,
   tenantSettingsUpdateInputSchema,
+  orderBillingCorrectionInputSchema,
   impersonationStartRequestSchema,
   tenantAuditEventsQuerySchema,
   termsConsentRequestSchema,
@@ -433,6 +434,7 @@ import {
   removeMember,
   reportPost,
   requestInvoice,
+  correctInvoiceBilling,
   sendInvoice,
   resetMemberCourseProgress,
   listTenantAuditEvents,
@@ -3089,6 +3091,12 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         },
       ),
     );
+  });
+
+  app.post(API_PATHS.orderBillingCorrection, async (c) => {
+    const parsed = orderBillingCorrectionInputSchema.safeParse(await readJson(c.req.raw));
+    if (!parsed.success) return respond(err(validation('Invalid billing details', parsed.error.flatten())));
+    return respond(await correctInvoiceBilling(ctxOf(c), c.req.param('orderId'), parsed.data, deps));
   });
 
   app.post(API_PATHS.invoiceIssue, async (c) => {

@@ -24,7 +24,7 @@ let database: Awaited<ReturnType<typeof createTestDatabase>>;
 beforeAll(async () => {
   const baseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
   database = await createTestDatabase('together_invoice_billing_correction', baseUrl);
-  await database.db.insert(tenants).values(['workspace', 'other'].map((id) => ({ id, slug: id, name: id, invoicingProvider: 'ifirma', invoiceVatRatePercent: 23, createdAt: now })));
+  await database.db.insert(tenants).values(['workspace', 'other'].map((id) => ({ id, slug: id, name: id, invoicingProvider: 'ifirma' as const, invoiceVatRatePercent: 23, createdAt: now })));
   await database.db.insert(user).values({ id: 'buyer', email: 'buyer@example.test', name: 'Buyer' });
   await database.db.insert(members).values({ id: 'buyer', tenantId: 'workspace', userId: 'buyer', email: 'buyer@example.test', createdAt: now });
   await database.db.insert(products).values({ id: 'product', tenantId: 'workspace', slug: 'download', type: 'digital_download', title: 'Download', description: '', priceCents: 100, currency: 'PLN', published: true, createdAt: now });
@@ -100,14 +100,11 @@ const withTransactionGate = (onEnter: () => void | Promise<void>): InvoiceDeps['
 
 const waitForLockOrEntry = async (secondEntered: () => boolean): Promise<boolean> => {
   while (!secondEntered()) {
-    const result = await database.db.execute<{ blocked: boolean }>(sql`
-      select exists (
-        select from pg_stat_activity
-        where datname = current_database() and wait_event_type = 'Lock'
-          and cardinality(pg_blocking_pids(pid)) > 0
-      ) as blocked
-    `);
-    if (result.rows[0]?.blocked === true) return !secondEntered();
+    const lockWaits = await database.db.select({ marker: sql`1` }).from(sql`pg_stat_activity`).where(sql`
+      datname = current_database() and wait_event_type = 'Lock'
+        and cardinality(pg_blocking_pids(pid)) > 0
+    `).limit(1);
+    if (lockWaits.length > 0) return !secondEntered();
   }
   return false;
 };

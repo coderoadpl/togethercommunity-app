@@ -60,7 +60,7 @@ describe('staff KSeF invoice preview dialog', () => {
     await user.click(dialog.getByRole('button', { name: copy.downloadXml }));
     await user.click(dialog.getByRole('button', { name: copy.pdf }));
     await waitFor(() => expect(downloads).toEqual(['preview-2027-000000.xml', 'preview-2027-000000.pdf']));
-    expect(createUrl.mock.calls.map(([blob]) => blob.type)).toEqual(['application/xml', 'application/pdf']);
+    expect(createUrl.mock.calls.map(([file]) => file instanceof Blob ? file.type : null)).toEqual(['application/xml', 'application/pdf']);
     expect(fetchPreview).toHaveBeenCalledOnce();
     expect(fetchPdf).toHaveBeenCalledOnce();
     await user.click(dialog.getByRole('button', { name: copy.close }));

@@ -1693,7 +1693,7 @@ it.each([undefined, {}])('omits empty checkout branding (%j)', (checkoutBranding
   expect(params).not.toHaveProperty('branding_settings');
 });
 
-it('creates direct checkout with required consent, tax IDs and exact lines without requiring an address', () => {
+it('creates direct checkout with required consent and billing address, optional tax IDs and exact lines', () => {
   const message = 'I accept the [Terms](https://example.com/terms) and the [Privacy policy](https://example.com/privacy).';
   const params = stripeCheckoutSessionParams({
     tenantId: 'tenant-a', productId: 'product-1', productName: 'Course One', priceCents: 4900,
@@ -1707,7 +1707,8 @@ it('creates direct checkout with required consent, tax IDs and exact lines witho
     mode: 'payment', locale: 'en', success_url: 'https://alpha.example.com/success', cancel_url: 'https://alpha.example.com/',
     payment_intent_data: { metadata: { tenantId: 'tenant-a' } },
     consent_collection: { terms_of_service: 'required' },
-    custom_text: { terms_of_service_acceptance: { message } }, tax_id_collection: { enabled: true }, allow_promotion_codes: false,
+    custom_text: { terms_of_service_acceptance: { message } }, tax_id_collection: { enabled: true },
+    billing_address_collection: 'required', allow_promotion_codes: false,
     line_items: [
       { quantity: 1, price_data: { currency: 'pln', unit_amount: 4900, product_data: { name: 'Course One' } } },
       { quantity: 1, price_data: { currency: 'pln', unit_amount: 2100, product_data: { name: 'Book' } } },
@@ -1795,6 +1796,16 @@ it.each([
   } } });
 });
 
+it.each(['5260250274', '526-025-02-74'])('maps a Polish national tax ID (%s) from a signed session', async (value) => {
+  const result = await verify(JSON.stringify({ id: 'evt_nip', type: 'checkout.session.completed', data: { object: {
+    id: 'cs_nip', customer_details: { name: 'Example Company', address: null,
+      tax_ids: [{ type: 'pl_nip', value: '1234567890' }, { type: 'pl_nip', value }] },
+  } } }));
+  expect(result).toMatchObject({ ok: true, value: { checkoutSession: {
+    billing: { companyName: 'Example Company', nip: '5260250274', country: 'PL' },
+  } } });
+});
+
 it('retains a Polish VAT ID with the supplied foreign billing country', async () => {
   const result = await verify(JSON.stringify({ id: 'evt_foreign_pl_vat', type: 'checkout.session.completed', data: { object: {
     id: 'cs_foreign_pl_vat', customer_details: { email: 'buyer@example.test', name: 'Example Company',
@@ -1817,7 +1828,6 @@ it('ignores invalid VAT IDs without losing a complete billing address or a later
 
 it.each([
   { line1: 'Main 1', line2: 'Unit 2', postal_code: '10115', city: 'Berlin', state: null, country: 'DE' },
-  { line1: null, line2: null, postal_code: null, city: null, state: null, country: 'DE' },
   { line1: 'Main 1', line2: null, postal_code: null, city: null, state: null, country: 'PL' },
 ])('preserves supplied billing addresses without a Polish NIP (%j)', async (address) => {
   const result = await verify(JSON.stringify({ id: 'evt_foreign', type: 'checkout.session.completed', data: { object: {
@@ -1832,6 +1842,55 @@ it.each([
 });
 
 it.each([
+  { line1: null, line2: null, postal_code: null, city: null, state: null, country: 'DE' },
+  { line1: '', line2: '  ', postal_code: '', city: null, state: 'Mazovia', country: 'PL' },
+])('does not keep country or state alone with a foreign or malformed tax ID (%j)', async (address) => {
+  for (const taxId of [{ type: 'eu_vat', value: 'DE123456789' }, { type: 'pl_nip', value: '526/0250274' }]) {
+    const result = await verify(JSON.stringify({ id: 'evt_country_only', type: 'checkout.session.completed', data: { object: {
+      id: 'cs_country_only', customer_details: { name: 'Buyer', address, tax_ids: [taxId] },
+    } } }));
+    expect(result).toMatchObject({ ok: true, value: { checkoutSession: { customerCountry: address.country, billing: null } } });
+  }
+});
+
+it.each([{ tax_ids: [], business_name: ' \t ' }, {}])('keeps a full billing address and falls back to the buyer name without a tax ID (%j)', async (details) => {
+  const result = await verify(JSON.stringify({ id: 'evt_consumer', type: 'checkout.session.completed', data: { object: {
+    id: 'cs_consumer', customer_details: { email: 'buyer@example.test', name: 'Buyer',
+      address: { line1: 'Main 1', line2: null, postal_code: '00-001', city: 'Warsaw', state: null, country: 'PL' },
+      ...details },
+  } } }));
+  expect(result).toMatchObject({ ok: true, value: { checkoutSession: {
+    customerCountry: 'PL', billing: { companyName: 'Buyer', nip: null, address: 'Main 1', postalCode: '00-001', city: 'Warsaw', country: 'PL' },
+  } } });
+});
+
+it('prefers the business name for billing and accepts a formatted national NIP', async () => {
+  const result = await verify(JSON.stringify({ id: 'evt_business', type: 'checkout.session.completed', data: { object: {
+    id: 'cs_business', customer_details: { name: 'Buyer', business_name: ' Example Company ', address: null,
+      tax_ids: [{ type: 'pl_nip', value: 'PL 526-025 02-74' }] },
+  } } }));
+  expect(result).toMatchObject({ ok: true, value: { checkoutSession: {
+    customerName: 'Buyer', billing: { companyName: 'Example Company', nip: '5260250274' },
+  } } });
+});
+
+it('ignores a null tax ID value and accepts a later formatted EU VAT ID with a lowercase PL prefix', async () => {
+  const result = await verify(JSON.stringify({ id: 'evt_formatted_vat', type: 'checkout.session.completed', data: { object: {
+    id: 'cs_formatted_vat', customer_details: { name: 'Buyer', address: null,
+      tax_ids: [{ type: 'pl_nip', value: null }, { type: 'eu_vat', value: 'pl 526-025 02-74' }] },
+  } } }));
+  expect(result).toMatchObject({ ok: true, value: { checkoutSession: { billing: { nip: '5260250274', country: 'PL' } } } });
+});
+
+it.each(['PL526x0250274', 'PL526/0250274', 'PLPL5260250274'])('keeps only the address when a Polish VAT ID contains invalid characters (%s)', async (value) => {
+  const result = await verify(JSON.stringify({ id: 'evt_malformed_vat', type: 'checkout.session.completed', data: { object: {
+    id: 'cs_malformed_vat', customer_details: { name: 'Buyer', address: { city: 'Warsaw', country: 'PL' },
+      tax_ids: [{ type: 'eu_vat', value }] },
+  } } }));
+  expect(result).toMatchObject({ ok: true, value: { checkoutSession: { billing: { nip: null, city: 'Warsaw', country: 'PL' } } } });
+});
+
+it.each([
   null,
   { line1: 'Main 1', line2: null, postal_code: null, city: null, state: null, country: null },
 ])('does not infer Polish billing without a supplied country or Polish NIP (%j)', async (address) => {
@@ -1841,6 +1900,52 @@ it.each([
   expect(result).toMatchObject({ ok: true, value: { checkoutSession: {
     billing: null,
   } } });
+});
+
+it.each([
+  {
+    label: 'skips a numeric tax ID value before a valid Polish entry',
+    details: { tax_ids: [{ type: 'pl_nip', value: 1234563218 }, { type: 'pl_nip', value: '5260250274' }] },
+    billing: { nip: '5260250274', country: 'PL' },
+  },
+  {
+    label: 'uses the buyer name when the business name is not a string',
+    details: { business_name: 42, address: { line1: 'Main 1', country: 'PL' } },
+    billing: { companyName: 'Buyer', address: 'Main 1', country: 'PL', nip: null },
+  },
+  {
+    label: 'uses the buyer name and keeps the NIP when the business name is too long',
+    details: { business_name: 'B'.repeat(201), tax_ids: [{ type: 'pl_nip', value: '5260250274' }] },
+    billing: { companyName: 'Buyer', nip: '5260250274', country: 'PL' },
+  },
+  {
+    label: 'empties an overlong joined address without losing other billing fields',
+    details: {
+      address: { line1: 'A'.repeat(150), line2: 'B'.repeat(150), postal_code: '00-001', city: 'Warsaw', country: 'PL' },
+      tax_ids: [{ type: 'pl_nip', value: '5260250274' }],
+    },
+    billing: { address: '', companyName: 'Buyer', postalCode: '00-001', city: 'Warsaw', country: 'PL', nip: '5260250274' },
+  },
+  {
+    label: 'falls back to PL for an empty country when there is a Polish NIP',
+    details: { address: { country: '' }, tax_ids: [{ type: 'pl_nip', value: '5260250274' }] },
+    billing: { country: 'PL', nip: '5260250274' },
+  },
+  {
+    label: 'discards billing with an address but no two-letter country or Polish NIP',
+    details: { address: { line1: 'Main 1', country: 'P1' } },
+    billing: null,
+  },
+  {
+    label: 'omits a whitespace-only second address line and its separator',
+    details: { address: { line1: 'Main 1', line2: ' \t ', country: 'PL' } },
+    billing: { address: 'Main 1', country: 'PL' },
+  },
+])('normalizes Stripe billing: $label', async ({ details, billing }) => {
+  const result = await verify(JSON.stringify({ id: 'evt_normalized_billing', type: 'checkout.session.completed', data: { object: {
+    id: 'cs_normalized_billing', customer_details: { name: 'Buyer', ...details },
+  } } }));
+  expect(result).toMatchObject({ ok: true, value: { checkoutSession: { billing } } });
 });
 
 it.each([
@@ -1920,7 +2025,7 @@ it.each([
   expect(body.get('tax_id_collection[enabled]')).toBe(checkout.startsWith('direct') ? 'true' : null);
   expect(body.get('allow_promotion_codes')).toBe(checkout === 'direct' ? 'false' : null);
   expect(body.get('discounts[0][promotion_code]')).toBe(checkout === 'direct-coupon' ? 'promo-1' : null);
-  expect(body.has('billing_address_collection')).toBe(false);
+  expect(body.get('billing_address_collection')).toBe(checkout.startsWith('direct') ? 'required' : null);
 });
 
 const STRIPE_TERMS_URL_REFUSAL = 'You cannot collect consent to your terms of service unless a URL is set in the Stripe Dashboard. Update your public business details in the Dashboard https://dashboard.stripe.com/settings/public with a Terms of service URL to collect terms of service consent.';

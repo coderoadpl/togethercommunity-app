@@ -326,7 +326,7 @@ describe('requestInvoice', () => {
     ]);
     if (provider === 'ksef') {
       expect(h.frozenXml()).toContain('<P_15>205.19</P_15>');
-      expect(h.frozenXml()).toContain('<P_6>2026-07-27</P_6>');
+      expect(h.frozenXml()).not.toContain('<P_6>');
     }
   });
 
@@ -391,7 +391,7 @@ describe('requestInvoice', () => {
       { name: 'Poster', quantity: 3, grossCents: 9000, netCents: 7317, vatCents: 1683, vat: { kind: 'rate', percent: 23 } },
     ]);
     expect(h.frozenXml()).toContain('<P_7>Poster</P_7><P_8A>szt.</P_8A><P_8B>3</P_8B><P_9A>24.39</P_9A><P_11>73.17</P_11><P_12>23</P_12>');
-    expect(h.frozenXml()).toContain('<P_6>2026-07-27</P_6>');
+    expect(h.frozenXml()).not.toContain('<P_6>');
   });
 
   it('sends iFirma positions for a single multi-unit line', async () => {
@@ -420,7 +420,17 @@ describe('requestInvoice', () => {
     else expect(h.issuedPositions()).toEqual(expected);
   });
 
-  it('preserves the complete single-product KSeF XML without a sale-date element', async () => {
+  it.each([
+    { paidAt: '2026-07-25T22:30:00.000Z', saleDate: '2026-07-26' },
+    { paidAt: null, saleDate: '2026-07-25' },
+  ])('uses the Warsaw sale date $saleDate for a non-itemized KSeF invoice', async ({ paidAt, saleDate }) => {
+    const h = harness({ provider: 'ksef' });
+    h.deps.orderDetails.findById = async () => ({ ...order(), paidAt, createdAt: '2026-07-24T22:30:00.000Z' });
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: true });
+    expect(h.frozenXml()).toContain(`<P_1>2026-07-27</P_1><P_2>FV/2026/000001</P_2><P_6>${saleDate}</P_6>`);
+  });
+
+  it('preserves the complete single-product KSeF XML without a sale-date element on the issue date', async () => {
     const h = harness({ provider: 'ksef' });
     h.deps.orderDetails.findById = async () => ({ ...order(), lines: [
       { productId: 'product-1', name: 'Course', productType: 'course', grossCents: 7900,

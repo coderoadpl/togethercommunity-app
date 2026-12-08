@@ -2278,6 +2278,7 @@ export const en: Messages = {
       sameDay: 'Same as the issue date; P_6 is omitted',
       seller: 'Seller',
       buyer: 'Buyer',
+      taxId: 'Tax ID (NIP)',
       vatRate: 'VAT rate',
       exempt: 'Exempt',
       net: 'Net',

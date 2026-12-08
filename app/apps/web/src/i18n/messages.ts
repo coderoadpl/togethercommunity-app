@@ -1841,6 +1841,7 @@ export interface Messages {
       sameDay: string;
       seller: string;
       buyer: string;
+      taxId: string;
       vatRate: string;
       exempt: string;
       net: string;

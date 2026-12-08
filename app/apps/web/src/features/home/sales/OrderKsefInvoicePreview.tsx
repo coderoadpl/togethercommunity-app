@@ -8,6 +8,7 @@ import { useId, useState } from 'react';
 import { actions } from '../../../api.js';
 import { localizeInvoiceError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatPrice } from '../../../lib/format.js';
+import { InvoicePreviewXml } from '../../../theme.js';
 
 const savePreviewFile = (file: Blob, filename: string) => {
   const url = URL.createObjectURL(file);
@@ -86,7 +87,7 @@ const PreviewDialog = ({ orderId, onClose }: { orderId: string; onClose: () => v
                 <Box key={label} sx={{ flex: 1, overflowWrap: 'anywhere' }}>
                   <Typography component="h3" variant="subtitle2">{label}</Typography>
                   <Typography variant="body2">{party.name}</Typography>
-                  {party.nip === null ? null : <Typography variant="body2">NIP: {party.nip}</Typography>}
+                  {party.nip === null ? null : <Typography variant="body2">{copy.taxId}: {party.nip}</Typography>}
                   <Typography variant="body2">{party.addressLine}</Typography>
                 </Box>
               ))}
@@ -127,10 +128,9 @@ const PreviewDialog = ({ orderId, onClose }: { orderId: string; onClose: () => v
             {pdfError === null ? null : <Alert severity="error">{pdfError}</Alert>}
             {clipboard === 'failed' ? <Alert severity="error">{copy.copyFailed}</Alert> : null}
             {clipboard === 'copied' ? <Typography role="status" variant="body2">{copy.copied}</Typography> : null}
-            <Box component="pre" id={xmlId} hidden={!showXml} tabIndex={showXml ? 0 : -1}
-              sx={{ m: 0, p: '0.75rem', maxHeight: '15rem', overflow: 'auto', bgcolor: 'action.hover', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+            <InvoicePreviewXml id={xmlId} hidden={!showXml} tabIndex={showXml ? 0 : -1}>
               {showXml ? data.xml : null}
-            </Box>
+            </InvoicePreviewXml>
           </> : null}
         </Stack>
       </DialogContent>

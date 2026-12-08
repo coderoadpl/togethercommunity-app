@@ -2319,6 +2319,7 @@ export const pl: Messages = {
       sameDay: 'Jak data wystawienia; pole P_6 pominięto',
       seller: 'Sprzedawca',
       buyer: 'Nabywca',
+      taxId: 'NIP',
       vatRate: 'Stawka VAT',
       exempt: 'Zwolniona',
       net: 'Netto',

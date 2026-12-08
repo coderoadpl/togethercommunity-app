@@ -32,6 +32,7 @@ const storageHost = 'storage.example.test';
 const email = 'shop-replay-owner@example.test';
 const password = 'shop-replay-password-15';
 const buyerEmail = 'buyer@example.org';
+const organizationIdTooLongForAUuidSegment = '90000000000000000001';
 const now = '2026-11-15T10:00:00.000Z';
 const expiresAt = '2026-11-22T00:00:00.000Z';
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAGUlEQVQokWMwTptJEmIY1ZA2GkrGwzVpAABIfDIQjwcm5wAAAABJRU5ErkJggg==', 'base64');
@@ -184,7 +185,7 @@ describe('shop management key replay on a clean workspace', () => {
     expect(unwrapped(await provisioning.configureStripe({ mode: 'live', restrictedKey: 'rk_live_replay_fixture' })))
       .toEqual({ mode: 'live', webhookUrl: 'http://acme.localhost:48730/api/webhooks/stripe/acme' });
     unwrapped(await provisioning.configureStorage(storage));
-    expect(unwrapped(await provisioning.configureShipx({ sender, sandbox: { organizationId: '12345', token: 'shipx-token-abcd' } })))
+    expect(unwrapped(await provisioning.configureShipx({ sender, sandbox: { organizationId: organizationIdTooLongForAUuidSegment, token: 'shipx-token-abcd' } })))
       .toMatchObject({ sandbox: { configured: true }, production: { configured: false } });
     const masked = JSON.stringify(unwrapped(await provisioning.listIntegrationSecrets()));
     for (const secret of ['rk_test_replay_fixture', 'rk_live_replay_fixture', 'secret-access-key', 'shipx-token-abcd']) expect(masked).not.toContain(secret);
@@ -327,7 +328,7 @@ describe('shop management key replay on a clean workspace', () => {
       `${SHOP_SETTINGS_ROUTES.updateSettings.path} -`,
     ]);
     const recorded = JSON.stringify(history.map(({ route, resourceId }) => ({ route, resourceId })));
-    for (const secret of ['rk_test_replay_fixture', 'rk_live_replay_fixture', 'access-key-id', 'secret-access-key', '12345', 'shipx-token-abcd']) {
+    for (const secret of ['rk_test_replay_fixture', 'rk_live_replay_fixture', 'access-key-id', 'secret-access-key', organizationIdTooLongForAUuidSegment, 'shipx-token-abcd']) {
       expect(recorded).not.toContain(secret);
     }
   });

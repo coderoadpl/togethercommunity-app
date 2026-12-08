@@ -286,7 +286,7 @@ const idOrNull = (value: unknown): string | null => {
 };
 
 const checkoutBilling = (details: Stripe.Checkout.Session.CustomerDetails | null) => {
-  if (details === null) return null;
+  if (details === null || (details.tax_ids?.length ?? 0) === 0) return null;
   const nip = details.tax_ids
     ?.filter((item) => {
       const type: string = item.type;

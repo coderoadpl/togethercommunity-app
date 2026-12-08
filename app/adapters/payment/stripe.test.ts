@@ -1851,6 +1851,15 @@ it.each([
   expect(result).toMatchObject({ ok: true, value: { checkoutSession: { customerCountry: address.country, billing: null } } });
 });
 
+it.each([{ tax_ids: [] }, {}])('stores no billing for a buyer who supplied a full address and no tax ID (%j)', async (taxIds) => {
+  const result = await verify(JSON.stringify({ id: 'evt_consumer', type: 'checkout.session.completed', data: { object: {
+    id: 'cs_consumer', customer_details: { email: 'buyer@example.test', name: 'Buyer',
+      address: { line1: 'Main 1', line2: null, postal_code: '00-001', city: 'Warsaw', state: null, country: 'PL' },
+      ...taxIds },
+  } } }));
+  expect(result).toMatchObject({ ok: true, value: { checkoutSession: { customerCountry: 'PL', billing: null } } });
+});
+
 it.each([
   null,
   { line1: 'Main 1', line2: null, postal_code: null, city: null, state: null, country: null },

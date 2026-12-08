@@ -1903,6 +1903,52 @@ it.each([
 });
 
 it.each([
+  {
+    label: 'skips a numeric tax ID value before a valid Polish entry',
+    details: { tax_ids: [{ type: 'pl_nip', value: 5260250274 }, { type: 'pl_nip', value: '5260250274' }] },
+    billing: { nip: '5260250274', country: 'PL' },
+  },
+  {
+    label: 'uses the buyer name when the business name is not a string',
+    details: { business_name: 42, address: { line1: 'Main 1', country: 'PL' } },
+    billing: { companyName: 'Buyer', address: 'Main 1', country: 'PL', nip: null },
+  },
+  {
+    label: 'uses the buyer name and keeps the NIP when the business name is too long',
+    details: { business_name: 'B'.repeat(201), tax_ids: [{ type: 'pl_nip', value: '5260250274' }] },
+    billing: { companyName: 'Buyer', nip: '5260250274', country: 'PL' },
+  },
+  {
+    label: 'empties an overlong joined address without losing other billing fields',
+    details: {
+      address: { line1: 'A'.repeat(150), line2: 'B'.repeat(150), postal_code: '00-001', city: 'Warsaw', country: 'PL' },
+      tax_ids: [{ type: 'pl_nip', value: '5260250274' }],
+    },
+    billing: { address: '', companyName: 'Buyer', postalCode: '00-001', city: 'Warsaw', country: 'PL', nip: '5260250274' },
+  },
+  {
+    label: 'falls back to PL for an empty country when there is a Polish NIP',
+    details: { address: { country: '' }, tax_ids: [{ type: 'pl_nip', value: '5260250274' }] },
+    billing: { country: 'PL', nip: '5260250274' },
+  },
+  {
+    label: 'discards billing with an address but no two-letter country or Polish NIP',
+    details: { address: { line1: 'Main 1', country: 'P1' } },
+    billing: null,
+  },
+  {
+    label: 'omits a whitespace-only second address line and its separator',
+    details: { address: { line1: 'Main 1', line2: ' \t ', country: 'PL' } },
+    billing: { address: 'Main 1', country: 'PL' },
+  },
+])('normalizes Stripe billing: $label', async ({ details, billing }) => {
+  const result = await verify(JSON.stringify({ id: 'evt_normalized_billing', type: 'checkout.session.completed', data: { object: {
+    id: 'cs_normalized_billing', customer_details: { name: 'Buyer', ...details },
+  } } }));
+  expect(result).toMatchObject({ ok: true, value: { checkoutSession: { billing } } });
+});
+
+it.each([
   [{ email: 'buyer@example.test', address: { line1: null, line2: null, postal_code: null, city: null, state: null, country: 'PL' } }, 'PL'],
   [{ email: 'buyer@example.test', address: { line1: 'Main 1', line2: null, postal_code: null, city: null, state: null, country: null } }, null],
   [{ email: 'buyer@example.test', address: null }, null],

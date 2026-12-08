@@ -251,16 +251,19 @@ campaign fields and the return address), which asks for the terms itself; see
 [Stripe accounts without a Dashboard terms URL](#stripe-accounts-without-a-dashboard-terms-url).
 
 Webhook fulfillment uses the session customer details for email, name, billing
-address and tax IDs. The billing name comes from the non-blank business name when
-available, otherwise from the customer name. Together accepts `pl_nip` or an
-`eu_vat` ID starting with `PL`, regardless of prefix casing. It strips one leading
-`PL` prefix, whitespace and hyphens, then validates and stores the digits-only
-NIP. A foreign tax ID is not stored and does not appear on the invoice. Billing
-is kept with a valid Polish NIP or an address with a country and at least one
-non-blank street line, city or postcode. Country and state alone do not count
-as an address. Under the All-orders invoice scope, consumer invoices retain the
-collected name, country, postcode, city and street address, including
-country-and-postcode-only billing. A NIP remains optional. The B2B-only scope
+address and tax IDs. The billing name uses the non-blank business name if it fits
+storage limits, otherwise the customer name if it fits. Together accepts `pl_nip`
+or an `eu_vat` ID starting with `PL`, regardless of prefix casing. It strips one
+leading `PL` prefix, whitespace and hyphens, then validates and stores the
+digits-only NIP. A foreign tax ID is not stored and does not appear on the invoice.
+A name or address field that exceeds storage limits is left empty if there is
+no valid fallback; it does not discard a valid Polish NIP. An invalid or missing
+country falls back to `PL` only with a valid Polish NIP. Without a NIP, billing
+requires a valid country and at least one non-empty street address, city or
+postcode after validation. Country and state alone do not count as an address.
+Under the All-orders invoice scope, consumer invoices retain the stored name,
+country, postcode, city and street address, including country-and-postcode-only
+billing. A NIP remains optional. The B2B-only scope
 still skips orders without a NIP; orders with a NIP still require complete Polish
 billing details. iFirma retains its domestic-address restriction. Live order
 lines, grants and confirmation email continue through the existing fulfillment
@@ -509,8 +512,9 @@ without it is unknown. Sending `false` with `billing` returns a `validation`
 error.
 
 Stripe-hosted direct sales-link checkouts record yes when the buyer supplies a
-valid Polish NIP in Stripe Checkout, and unknown otherwise. Billing without a
-NIP on a direct checkout is not proof of an invoice request. Orders from before
+valid Polish NIP in Stripe Checkout, even if another billing field exceeds storage
+limits, and unknown otherwise. Billing without a NIP on a direct checkout is not
+proof of an invoice request. Orders from before
 recording began and staff or integration orders that did not record a choice are
 unknown. A paid or failed renewal inherits the value from the latest order of
 the same Stripe subscription. The choice does not control invoice issuance.

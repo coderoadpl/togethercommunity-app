@@ -3,7 +3,7 @@ import { salesLinkVariantSelectionSchema } from './sales-link-variants.js';
 import { attributionSchema } from './attribution.js';
 
 import { languageSchema } from './language.js';
-import { billingDataSchema, clientReferenceSchema, type BillingData } from './commerce.js';
+import { billingDataSchema, clientReferenceSchema, nipSchema, orderBillingDataSchema, type BillingData } from './commerce.js';
 import { COUPON_CODE_MAX_LENGTH } from './coupon.js';
 import { checkoutShippingInputSchema, type CollectedShipping } from './shipping.js';
 import { cartLinesSchema } from './checkout-cart.js';
@@ -136,6 +136,60 @@ export const checkoutShippingFromStripe = (
     },
     shippingCostCents: shippingCostCents ?? parsedOrNull(stripeShippingAmountSchema, fields['total_details'])?.amount_shipping ?? null,
   };
+};
+
+type OrderBillingData = z.output<typeof orderBillingDataSchema>;
+
+const polishTaxIdPrefix = /^PL/i;
+const stripeBillingTextSchema = z.string().trim().catch('');
+const stripeCheckoutTaxIdSchema = z.object({ type: z.string(), value: z.string() });
+const stripeCheckoutBillingDetailsSchema = z.object({
+  name: stripeBillingTextSchema,
+  business_name: stripeBillingTextSchema,
+  address: z.object({
+    line1: stripeBillingTextSchema,
+    line2: stripeBillingTextSchema,
+    city: stripeBillingTextSchema,
+    postal_code: stripeBillingTextSchema,
+    country: z.string().trim().regex(/^[A-Za-z]{2}$/).catch(''),
+  }).optional().catch(undefined),
+  tax_ids: z.array(z.unknown()).catch([]),
+});
+
+const checkoutNip = (taxIds: readonly unknown[]): string | null => {
+  for (const candidate of taxIds) {
+    const parsed = stripeCheckoutTaxIdSchema.safeParse(candidate);
+    if (!parsed.success) continue;
+    const { type, value } = parsed.data;
+    if (type !== 'pl_nip' && !(type === 'eu_vat' && polishTaxIdPrefix.test(value))) continue;
+    const nip = nipSchema.safeParse(value.replace(polishTaxIdPrefix, '').replace(/[\s-]/g, ''));
+    if (nip.success) return nip.data;
+  }
+  return null;
+};
+
+const orderBillingField = (schema: z.ZodType<string, z.ZodTypeDef, string>, value: string | undefined): string => {
+  const parsed = schema.safeParse(value);
+  return parsed.success ? parsed.data : '';
+};
+
+export const checkoutBillingFromStripe = (details: unknown): OrderBillingData | null => {
+  const parsed = stripeCheckoutBillingDetailsSchema.safeParse(details);
+  if (!parsed.success) return null;
+  const customer = parsed.data;
+  const providerAddress = customer.address;
+  const nip = checkoutNip(customer.tax_ids);
+  const { shape } = orderBillingDataSchema;
+  const companyName = orderBillingField(shape.companyName, customer.business_name)
+    || orderBillingField(shape.companyName, customer.name);
+  const address = orderBillingField(shape.address, [providerAddress?.line1, providerAddress?.line2].filter(Boolean).join(', '));
+  const postalCode = orderBillingField(shape.postalCode, providerAddress?.postal_code);
+  const city = orderBillingField(shape.city, providerAddress?.city);
+  const country = orderBillingField(shape.country, providerAddress?.country) || (nip === null ? '' : 'PL');
+  const hasAddress = [address, postalCode, city].some((field) => field !== '');
+  if (country === '' || (!hasAddress && nip === null)) return null;
+  const billing = orderBillingDataSchema.safeParse({ companyName, address, postalCode, city, country, nip });
+  return billing.success ? billing.data : null;
 };
 
 export const stripeWebhookPayloadSchema = z.object({

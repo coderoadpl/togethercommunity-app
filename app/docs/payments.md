@@ -223,8 +223,9 @@ agents are refused as well. This also applies to `?checkout=together` and
 fallback rewrites.
 
 The direct handoff requires configured live payments before it creates any
-checkout record or calls Stripe. Stripe receives one line per product, the
-tenant language, tax ID collection and a mandatory terms checkbox. An eligible
+checkout record or calls Stripe. Stripe receives one line per product and the
+tenant language. It requires a billing address and terms acceptance from every
+direct checkout buyer and offers optional tax ID collection. An eligible
 URL coupon (`?code=`) that leaves an amount to pay and does not require the
 buyer's email is applied as a Stripe promotion code. An eligible coupon that
 covers the whole amount or needs the buyer's email uses the Together checkout
@@ -250,15 +251,20 @@ campaign fields and the return address), which asks for the terms itself; see
 [Stripe accounts without a Dashboard terms URL](#stripe-accounts-without-a-dashboard-terms-url).
 
 Webhook fulfillment uses the session customer details for email, name, billing
-address when supplied, and tax IDs. Polish `eu_vat` IDs starting with `PL` are
-stored as digits-only billing NIP even when the optional address is incomplete.
-Foreign and incomplete addresses are retained even without a Polish NIP.
-Under the All-orders invoice scope, consumer invoices retain the collected name,
-country, postcode, city and street address, including country-and-postcode-only
-billing. A NIP remains optional. The B2B-only scope still skips orders without a
-NIP; orders with a NIP still require complete Polish billing details. iFirma
-retains its domestic-address restriction. Live order lines, grants and confirmation email
-continue through the existing fulfillment flow.
+address and tax IDs. The billing name comes from the non-blank business name when
+available, otherwise from the customer name. Together accepts `pl_nip` or an
+`eu_vat` ID starting with `PL`, regardless of prefix casing. It strips one leading
+`PL` prefix, whitespace and hyphens, then validates and stores the digits-only
+NIP. A foreign tax ID is not stored and does not appear on the invoice. Billing
+is kept with a valid Polish NIP or an address with a country and at least one
+non-blank street line, city or postcode. Country and state alone do not count
+as an address. Under the All-orders invoice scope, consumer invoices retain the
+collected name, country, postcode, city and street address, including
+country-and-postcode-only billing. A NIP remains optional. The B2B-only scope
+still skips orders without a NIP; orders with a NIP still require complete Polish
+billing details. iFirma retains its domestic-address restriction. Live order
+lines, grants and confirmation email continue through the existing fulfillment
+flow.
 
 Purchase emails are dispatched immediately after the payment transaction commits.
 The opportunistic dispatcher runs one bounded batch without delaying the webhook
@@ -502,11 +508,12 @@ flag. If the flag is omitted, a request with `billing` counts as yes and one
 without it is unknown. Sending `false` with `billing` returns a `validation`
 error.
 
-Orders from before recording began, Stripe-hosted direct sales-link checkouts,
-and staff or integration orders that did not record a choice are unknown. A
-paid or failed renewal inherits the value from the latest order of the same
-Stripe subscription. Recorded billing data alone on an order is not proof the
-buyer asked for an invoice, and the choice does not control invoice issuance.
+Stripe-hosted direct sales-link checkouts record yes when the buyer supplies a
+valid Polish NIP in Stripe Checkout, and unknown otherwise. Billing without a
+NIP on a direct checkout is not proof of an invoice request. Orders from before
+recording began and staff or integration orders that did not record a choice are
+unknown. A paid or failed renewal inherits the value from the latest order of
+the same Stripe subscription. The choice does not control invoice issuance.
 
 Order lists, details and JSON exports, including the shop-key API, carry
 `invoiceRequested` (`true`, `false` or `null`). Filter lists and exports with

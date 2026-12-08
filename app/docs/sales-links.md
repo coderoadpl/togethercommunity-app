@@ -262,9 +262,14 @@ do not unlock real access and are excluded from revenue. A return query alone
 does not enable the TEST indicator for anonymous visitors. A test event for
 one tenant cannot fulfill a checkout for another tenant.
 
-Stripe collects the buyer email, name, billing address when provided, and tax
-IDs. A Polish `eu_vat` value prefixed with `PL` becomes the order's digits-only
-NIP. Foreign and incomplete billing addresses are retained without a Polish NIP.
+Stripe collects the buyer email, name, a required billing address and an optional
+tax ID. The order's billing name uses the non-blank business name when available,
+otherwise the customer name. Together accepts `pl_nip` or an `eu_vat` ID starting
+with `PL`, regardless of prefix casing. It strips one leading `PL` prefix,
+whitespace and hyphens, then validates and stores the digits-only NIP. A foreign
+tax ID is not stored and does not appear on the invoice. Billing is kept with a
+valid Polish NIP or an address with a country and at least one non-blank street
+line, city or postcode. Country and state alone do not count as an address.
 The All-orders invoice scope accepts consumer country-and-postcode-only billing
 and preserves the other collected fields. A NIP is optional; the B2B-only scope
 continues to skip orders without one. iFirma supports domestic addresses only.

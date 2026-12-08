@@ -3656,18 +3656,23 @@ it('preserves the direct checkout NIP on the order and invoice job with an incom
   expect(h.autoInvoiceJobs).toHaveLength(1);
 });
 
-it.each([
-  { companyName: 'Buyer Name', nip: null, address: '', postalCode: '00-001', city: '', country: 'PL' },
-  { companyName: 'Buyer Name', nip: null, address: 'Main 1', postalCode: '10115', city: 'Berlin', country: 'DE' },
-  null,
-])('sets the direct checkout invoice flag from parsed billing (%j)', async (billing) => {
-  const h = await directBundlePayment();
-  if (h.event.checkoutSession === null) throw new Error('Missing session');
-  h.event.checkoutSession.metadata.checkoutConsentCaptureId = null;
-  h.event.checkoutSession.billing = billing;
-  expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
-  expect(h.orders[0]).toMatchObject({ billing, invoiceRequested: billing !== null });
-  expect(h.enrollmentEmails).toHaveLength(1);
+it('records a direct checkout invoice request only with a Polish NIP and otherwise leaves it unknown', async () => {
+  const cases = [
+    { billing: { companyName: 'Buyer Company', nip: '5260250274', address: 'Main 1', postalCode: '00-001', city: 'Warsaw', country: 'PL' }, invoiceRequested: true },
+    { billing: { companyName: 'Buyer Name', nip: null, address: '', postalCode: '00-001', city: '', country: 'PL' }, invoiceRequested: null },
+    { billing: { companyName: 'Buyer Name', nip: null, address: 'Main 1', postalCode: '10115', city: 'Berlin', country: 'DE' }, invoiceRequested: null },
+    { billing: null, invoiceRequested: null },
+  ];
+  for (const { billing, invoiceRequested } of cases) {
+    const h = await directBundlePayment();
+    if (h.event.checkoutSession === null) throw new Error('Missing session');
+    h.event.checkoutSession.metadata.checkoutConsentCaptureId = null;
+    h.event.checkoutSession.billing = billing;
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+    expect(h.orders[0]?.billing).toEqual(billing);
+    expect(h.orders[0]?.invoiceRequested ?? null).toBe(invoiceRequested);
+    expect(h.enrollmentEmails).toHaveLength(1);
+  }
 });
 
 it('fulfills direct checkout with buyer details and consent URLs from checkout, once', async () => {

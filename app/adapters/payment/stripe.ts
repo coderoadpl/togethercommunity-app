@@ -285,21 +285,23 @@ const idOrNull = (value: unknown): string | null => {
   return null;
 };
 
+const polishTaxIdPrefix = /^PL/i;
+
 const checkoutBilling = (details: Stripe.Checkout.Session.CustomerDetails | null) => {
-  if (details === null || (details.tax_ids?.length ?? 0) === 0) return null;
+  if (details === null) return null;
   const nip = details.tax_ids
     ?.filter((item) => {
       const type: string = item.type;
-      return type === 'pl_nip' || (type === 'eu_vat' && item.value?.startsWith('PL'));
+      return type === 'pl_nip' || (type === 'eu_vat' && polishTaxIdPrefix.test(item.value ?? ''));
     })
-    .map((item) => nipSchema.safeParse(item.value?.replace(/\D/g, '')))
+    .map((item) => nipSchema.safeParse(item.value?.replace(polishTaxIdPrefix, '').replace(/[\s-]/g, '')))
     .find((parsed) => parsed.success)?.data ?? null;
   const address = details.address;
   const hasAddress = [address?.line1, address?.line2, address?.city, address?.postal_code]
     .some((field) => typeof field === 'string' && field.trim() !== '');
   if (!hasAddress && nip === null) return null;
   const billing = orderBillingDataSchema.safeParse({
-    companyName: details.name ?? '',
+    companyName: details.business_name?.trim() || (details.name ?? ''),
     address: [address?.line1, address?.line2].filter(Boolean).join(', '),
     postalCode: address?.postal_code ?? '',
     city: address?.city ?? '',

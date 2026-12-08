@@ -376,7 +376,7 @@ const checkoutInvoiceChoice = async (
 ): Promise<{ billing: NonNullable<Order['billing']> | null; invoiceRequested: boolean | null }> => {
   if (event.checkoutSession?.metadata.directCheckout === true) {
     const billing = event.checkoutSession.billing ?? null;
-    return { billing, invoiceRequested: billing !== null };
+    return { billing, invoiceRequested: billing?.nip != null ? true : null };
   }
   const captureId = event.checkoutSession?.metadata.checkoutConsentCaptureId;
   if (captureId === undefined || captureId === null || deps.checkoutConsentCaptures === undefined) return { billing: null, invoiceRequested: null };

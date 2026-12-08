@@ -564,6 +564,7 @@ const directParams = {
     },
   },
   tax_id_collection: { enabled: true },
+  billing_address_collection: 'required',
   allow_promotion_codes: false,
   success_url: 'https://acme.togethercommunity.app/offer/collection?status=success&purchase_kind=one_time&salesLinkId=link-1&session_id={CHECKOUT_SESSION_ID}',
   cancel_url: 'https://acme.togethercommunity.app/offer/collection?status=cancelled&salesLinkId=link-1',
@@ -589,7 +590,7 @@ const directParams = {
 };
 
 const directBody = [
-  'branding_settings[display_name]=Acme&branding_settings[button_color]=%23112233&mode=payment&payment_intent_data[metadata][tenantId]=tenant-a&consent_collection[terms_of_service]=required&custom_text[terms_of_service_acceptance][message]=pl%3A%20I%20accept%20the%20[Terms]%28https%3A%2F%2Facme.togethercommunity.app%2Fterms%29%20and%20the%20[Privacy%20policy]%28https%3A%2F%2Facme.togethercommunity.app%2Fprivacy%29.&tax_id_collection[enabled]=true&allow_promotion_codes=false&success_url=https%3A%2F%2Facme.togethercommunity.app%2Foffer%2Fcollection%3Fstatus%3Dsuccess%26purchase_kind%3Done_time%26salesLinkId%3Dlink-1%26session_id%3D%7BCHECKOUT_SESSION_ID%7D&cancel_url=https%3A%2F%2Facme.togethercommunity.app%2Foffer%2Fcollection%3Fstatus%3Dcancelled%26salesLinkId%3Dlink-1&expires_at=1794738660&locale=pl&line_items[0][quantity]=1&line_items[0][price_data][currency]=pln&line_items[0][price_data][unit_amount]=4900&line_items[0][price_data][product_data][name]=Course%20One&line_items[1][quantity]=1&line_items[1][price_data][currency]=pln&line_items[1][price_data][unit_amount]=3500&line_items[1][price_data][product_data][name]=Poster&metadata[directCheckout]=true&metadata[termsUrl]=https%3A%2F%2Facme.togethercommunity.app%2Fterms&metadata[privacyUrl]=https%3A%2F%2Facme.togethercommunity.app%2Fprivacy&metadata[salesLinkId]=link-1&metadata[checkoutSnapshotId]=checkout-id-1&metadata[productIds]=[%22course-1%22%2C%22poster-1%22]&metadata[tenantId]=tenant-a&metadata[productId]=course-1&metadata[priceId]=&metadata[memberEmail]=&metadata[language]=pl',
+  'branding_settings[display_name]=Acme&branding_settings[button_color]=%23112233&mode=payment&payment_intent_data[metadata][tenantId]=tenant-a&consent_collection[terms_of_service]=required&custom_text[terms_of_service_acceptance][message]=pl%3A%20I%20accept%20the%20[Terms]%28https%3A%2F%2Facme.togethercommunity.app%2Fterms%29%20and%20the%20[Privacy%20policy]%28https%3A%2F%2Facme.togethercommunity.app%2Fprivacy%29.&tax_id_collection[enabled]=true&billing_address_collection=required&allow_promotion_codes=false&success_url=https%3A%2F%2Facme.togethercommunity.app%2Foffer%2Fcollection%3Fstatus%3Dsuccess%26purchase_kind%3Done_time%26salesLinkId%3Dlink-1%26session_id%3D%7BCHECKOUT_SESSION_ID%7D&cancel_url=https%3A%2F%2Facme.togethercommunity.app%2Foffer%2Fcollection%3Fstatus%3Dcancelled%26salesLinkId%3Dlink-1&expires_at=1794738660&locale=pl&line_items[0][quantity]=1&line_items[0][price_data][currency]=pln&line_items[0][price_data][unit_amount]=4900&line_items[0][price_data][product_data][name]=Course%20One&line_items[1][quantity]=1&line_items[1][price_data][currency]=pln&line_items[1][price_data][unit_amount]=3500&line_items[1][price_data][product_data][name]=Poster&metadata[directCheckout]=true&metadata[termsUrl]=https%3A%2F%2Facme.togethercommunity.app%2Fterms&metadata[privacyUrl]=https%3A%2F%2Facme.togethercommunity.app%2Fprivacy&metadata[salesLinkId]=link-1&metadata[checkoutSnapshotId]=checkout-id-1&metadata[productIds]=[%22course-1%22%2C%22poster-1%22]&metadata[tenantId]=tenant-a&metadata[productId]=course-1&metadata[priceId]=&metadata[memberEmail]=&metadata[language]=pl',
 ];
 
 const directEvent: PaymentWebhookEvent = {
@@ -646,6 +647,7 @@ const directOrders: Order[] = [
     providerObjectIds: { checkoutSession: 'cs_live_golden1', customerCountry: 'PL', paymentIntent: 'pi_golden1' },
     discountCents: 0,
     billing: { nip: '5260250274', companyName: 'Buyer Company', address: 'Main 1', postalCode: '00-001', city: 'Warsaw', country: 'PL' },
+    invoiceRequested: true,
     attribution: null,
     lines: [
       {

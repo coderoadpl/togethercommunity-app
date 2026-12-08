@@ -3659,14 +3659,14 @@ it('preserves the direct checkout NIP on the order and invoice job with an incom
 it.each([
   { companyName: 'Buyer Name', nip: null, address: '', postalCode: '00-001', city: '', country: 'PL' },
   { companyName: 'Buyer Name', nip: null, address: 'Main 1', postalCode: '10115', city: 'Berlin', country: 'DE' },
-])('retains direct checkout address data without an invoice request or a Polish NIP ($country)', async (billing) => {
+  null,
+])('sets the direct checkout invoice flag from parsed billing (%j)', async (billing) => {
   const h = await directBundlePayment();
   if (h.event.checkoutSession === null) throw new Error('Missing session');
   h.event.checkoutSession.metadata.checkoutConsentCaptureId = null;
   h.event.checkoutSession.billing = billing;
   expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
-  expect(h.orders[0]?.billing).toEqual(billing);
-  expect(h.orders[0]).not.toHaveProperty('invoiceRequested');
+  expect(h.orders[0]).toMatchObject({ billing, invoiceRequested: billing !== null });
   expect(h.enrollmentEmails).toHaveLength(1);
 });
 

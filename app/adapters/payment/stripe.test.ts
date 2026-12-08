@@ -1693,7 +1693,7 @@ it.each([undefined, {}])('omits empty checkout branding (%j)', (checkoutBranding
   expect(params).not.toHaveProperty('branding_settings');
 });
 
-it('creates direct checkout with required consent, tax IDs and exact lines without requiring an address', () => {
+it('creates direct checkout with required consent and billing address, optional tax IDs and exact lines', () => {
   const message = 'I accept the [Terms](https://example.com/terms) and the [Privacy policy](https://example.com/privacy).';
   const params = stripeCheckoutSessionParams({
     tenantId: 'tenant-a', productId: 'product-1', productName: 'Course One', priceCents: 4900,
@@ -1707,7 +1707,8 @@ it('creates direct checkout with required consent, tax IDs and exact lines witho
     mode: 'payment', locale: 'en', success_url: 'https://alpha.example.com/success', cancel_url: 'https://alpha.example.com/',
     payment_intent_data: { metadata: { tenantId: 'tenant-a' } },
     consent_collection: { terms_of_service: 'required' },
-    custom_text: { terms_of_service_acceptance: { message } }, tax_id_collection: { enabled: true }, allow_promotion_codes: false,
+    custom_text: { terms_of_service_acceptance: { message } }, tax_id_collection: { enabled: true },
+    billing_address_collection: 'required', allow_promotion_codes: false,
     line_items: [
       { quantity: 1, price_data: { currency: 'pln', unit_amount: 4900, product_data: { name: 'Course One' } } },
       { quantity: 1, price_data: { currency: 'pln', unit_amount: 2100, product_data: { name: 'Book' } } },
@@ -1795,6 +1796,16 @@ it.each([
   } } });
 });
 
+it.each(['5260250274', '526-025-02-74'])('maps a Polish national tax ID (%s) from a signed session', async (value) => {
+  const result = await verify(JSON.stringify({ id: 'evt_nip', type: 'checkout.session.completed', data: { object: {
+    id: 'cs_nip', customer_details: { name: 'Example Company', address: null,
+      tax_ids: [{ type: 'pl_nip', value: '1234567890' }, { type: 'pl_nip', value }] },
+  } } }));
+  expect(result).toMatchObject({ ok: true, value: { checkoutSession: {
+    billing: { companyName: 'Example Company', nip: '5260250274', country: 'PL' },
+  } } });
+});
+
 it('retains a Polish VAT ID with the supplied foreign billing country', async () => {
   const result = await verify(JSON.stringify({ id: 'evt_foreign_pl_vat', type: 'checkout.session.completed', data: { object: {
     id: 'cs_foreign_pl_vat', customer_details: { email: 'buyer@example.test', name: 'Example Company',
@@ -1817,7 +1828,6 @@ it('ignores invalid VAT IDs without losing a complete billing address or a later
 
 it.each([
   { line1: 'Main 1', line2: 'Unit 2', postal_code: '10115', city: 'Berlin', state: null, country: 'DE' },
-  { line1: null, line2: null, postal_code: null, city: null, state: null, country: 'DE' },
   { line1: 'Main 1', line2: null, postal_code: null, city: null, state: null, country: 'PL' },
 ])('preserves supplied billing addresses without a Polish NIP (%j)', async (address) => {
   const result = await verify(JSON.stringify({ id: 'evt_foreign', type: 'checkout.session.completed', data: { object: {
@@ -1829,6 +1839,16 @@ it.each([
     billing: { companyName: 'Buyer', address: [address.line1, address.line2].filter(Boolean).join(', '),
       postalCode: address.postal_code ?? '', city: address.city ?? '', country: address.country, nip: null },
   } } });
+});
+
+it.each([
+  { line1: null, line2: null, postal_code: null, city: null, state: null, country: 'DE' },
+  { line1: '', line2: '  ', postal_code: '', city: null, state: 'Mazovia', country: 'PL' },
+])('does not treat country or state alone as a billing address (%j)', async (address) => {
+  const result = await verify(JSON.stringify({ id: 'evt_country_only', type: 'checkout.session.completed', data: { object: {
+    id: 'cs_country_only', customer_details: { name: 'Buyer', address, tax_ids: [] },
+  } } }));
+  expect(result).toMatchObject({ ok: true, value: { checkoutSession: { customerCountry: address.country, billing: null } } });
 });
 
 it.each([
@@ -1920,7 +1940,7 @@ it.each([
   expect(body.get('tax_id_collection[enabled]')).toBe(checkout.startsWith('direct') ? 'true' : null);
   expect(body.get('allow_promotion_codes')).toBe(checkout === 'direct' ? 'false' : null);
   expect(body.get('discounts[0][promotion_code]')).toBe(checkout === 'direct-coupon' ? 'promo-1' : null);
-  expect(body.has('billing_address_collection')).toBe(false);
+  expect(body.get('billing_address_collection')).toBe(checkout.startsWith('direct') ? 'required' : null);
 });
 
 const STRIPE_TERMS_URL_REFUSAL = 'You cannot collect consent to your terms of service unless a URL is set in the Stripe Dashboard. Update your public business details in the Dashboard https://dashboard.stripe.com/settings/public with a Terms of service URL to collect terms of service consent.';

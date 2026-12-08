@@ -356,7 +356,7 @@ const issueKsef = async (
   const xml = renderFa3Invoice({
     invoiceNumber: allocated.p2,
     issueDate,
-    ...(itemizedInvoice(order) ? { saleDate: warsawDate(order.createdAt) } : {}),
+    saleDate: warsawDate(order.paidAt ?? order.createdAt),
     generatedAt: createdAt,
     seller: {
       nip: credentials.value.contextNip,

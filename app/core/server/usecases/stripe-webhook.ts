@@ -374,7 +374,10 @@ const checkoutInvoiceChoice = async (
   event: PaymentWebhookEvent,
   deps: StripeWebhookDeps,
 ): Promise<{ billing: NonNullable<Order['billing']> | null; invoiceRequested: boolean | null }> => {
-  if (event.checkoutSession?.metadata.directCheckout === true) return { billing: event.checkoutSession.billing ?? null, invoiceRequested: null };
+  if (event.checkoutSession?.metadata.directCheckout === true) {
+    const billing = event.checkoutSession.billing ?? null;
+    return { billing, invoiceRequested: billing !== null };
+  }
   const captureId = event.checkoutSession?.metadata.checkoutConsentCaptureId;
   if (captureId === undefined || captureId === null || deps.checkoutConsentCaptures === undefined) return { billing: null, invoiceRequested: null };
   const capture = await deps.checkoutConsentCaptures.findById(tenantId, captureId);

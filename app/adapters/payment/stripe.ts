@@ -245,6 +245,7 @@ export const stripeCheckoutSessionParams = (
     }),
     ...(input.directCheckout === undefined ? {} : {
       tax_id_collection: { enabled: true },
+      billing_address_collection: 'required' as const,
       ...(input.promotionCodeId === undefined ? { allow_promotion_codes: false } : {}),
     }),
     success_url: input.successUrl,
@@ -287,16 +288,22 @@ const idOrNull = (value: unknown): string | null => {
 const checkoutBilling = (details: Stripe.Checkout.Session.CustomerDetails | null) => {
   if (details === null) return null;
   const nip = details.tax_ids
-    ?.filter((item) => item.type === 'eu_vat' && item.value?.startsWith('PL'))
+    ?.filter((item) => {
+      const type: string = item.type;
+      return type === 'pl_nip' || (type === 'eu_vat' && item.value?.startsWith('PL'));
+    })
     .map((item) => nipSchema.safeParse(item.value?.replace(/\D/g, '')))
     .find((parsed) => parsed.success)?.data ?? null;
-  if (details.address == null && nip === null) return null;
+  const address = details.address;
+  const hasAddress = [address?.line1, address?.line2, address?.city, address?.postal_code]
+    .some((field) => typeof field === 'string' && field.trim() !== '');
+  if (!hasAddress && nip === null) return null;
   const billing = orderBillingDataSchema.safeParse({
     companyName: details.name ?? '',
-    address: [details.address?.line1, details.address?.line2].filter(Boolean).join(', '),
-    postalCode: details.address?.postal_code ?? '',
-    city: details.address?.city ?? '',
-    country: details.address?.country ?? (nip === null ? '' : 'PL'),
+    address: [address?.line1, address?.line2].filter(Boolean).join(', '),
+    postalCode: address?.postal_code ?? '',
+    city: address?.city ?? '',
+    country: address?.country ?? (nip === null ? '' : 'PL'),
     nip,
   });
   return billing.success ? billing.data : null;

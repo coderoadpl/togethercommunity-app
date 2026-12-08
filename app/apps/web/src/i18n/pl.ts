@@ -1915,6 +1915,14 @@ export const pl: Messages = {
     showMore: 'Pokaż więcej',
     showLess: 'Pokaż mniej',
   },
+  billingCorrection: {
+    action: 'Uzupełnij dane do faktury',
+    save: 'Zapisz dane do faktury',
+    nip: 'NIP (bez możliwości zmiany)',
+    fields: { companyName: 'Nazwa firmy', address: 'Adres do faktury', postalCode: 'Kod pocztowy', city: 'Miejscowość', country: 'Kod kraju' },
+    invalid: 'Wpisz poprawną wartość.',
+    polishAddress: 'Wpisz PL dla polskiego adresu do faktury.',
+  },
   deliveryCorrection: {
     shipmentExists: 'Przesyłka InPost jest już utworzona — zmień odbiorcę w Managerze Paczek InPost.',
     shipmentAttempt: 'Trwa lub nie zakończyła się próba utworzenia przesyłki. Odśwież przesyłkę albo odrzuć tę próbę, potem popraw dane.',

@@ -106,6 +106,8 @@ import {
   type ImpersonationSession,
   type ImportAuditEvent,
   type TenantAuditEventInput,
+  type BillingData,
+  type Invoice,
   type Member,
   type Membership,
   type LessonAttachment,
@@ -136,6 +138,7 @@ import {
   type PaymentWebhookEvent,
   type SmokeTenantReseedPort,
   type StoredEntityVersion,
+  type LockedInvoiceOrder,
 } from '#core/server/index.js';
 import { authenticateMarketingApiKey } from './marketing-routes.js';
 import {
@@ -3419,6 +3422,131 @@ describe('marketing HTTP surfaces', () => {
       expect(response.status).toBe(403);
       expect(await marketing.snsInbox.list('t-acme')).toEqual([]);
     });
+  });
+});
+
+describe('invoice billing correction route', () => {
+  const billing = { nip: '5555555555', companyName: 'Example Company', address: 'Main Street 1', postalCode: '00-001', city: 'Warsaw', country: 'PL' };
+  const order: NonNullable<LockedInvoiceOrder['order']> = { status: 'paid', billing: { ...billing, address: '' } };
+  const failed: Invoice = {
+    id: 'failed', tenantId: acme.id, orderId: 'order', provider: 'ifirma', status: 'failed',
+    providerInvoiceId: null, invoiceNumber: null, pdfUrl: null, error: null, issuedAt: null, createdAt: '2026-12-01T10:00:00.000Z',
+  };
+  const held: Invoice & { ksef: NonNullable<Invoice['ksef']> } = {
+    ...failed, id: 'held', provider: 'ksef', status: 'requested',
+    ksef: {
+      environment: 'test', credentialMode: 'test', schemaSystemCode: 'FA (3)', schemaVersion: '1-0E',
+      contextNip: billing.nip, sellerName: 'Example Seller', sellerAddress: 'Main Street 2',
+      state: 'held', p2: null, invoiceType: 'VAT', issueDate: null, xmlArtifactKey: null, xmlByteSize: null, xmlSha256: null,
+      authConfigVersion: 1, sessionReference: null, invoiceReference: null, ksefNumber: null,
+      lastStatusCode: null, lastStatusDescription: null, lastStatusDetails: [], lastStatusExtensions: {},
+      lastPolledAt: null, acquisitionAt: null, invoicingAt: null, permanentStorageAt: null, upoArtifactKey: null,
+      upoSha256: null, upoRetrievedAt: null, originalSessionReference: null, originalKsefNumber: null,
+      lastTransportError: null, retryAt: null, attempt: 0, correlationChecks: 0, version: 0,
+    },
+  };
+  const setup = (scope: Parameters<typeof scopedApp>[0] | 'anonymous', stored: LockedInvoiceOrder['order'] = order, records: Invoice[] = []) => {
+    const base = deps();
+    const append = vi.fn(base.invoices.appendEvent);
+    const check = vi.fn((tenantId: string, orderId: string) => tenantId === acme.id && orderId === 'order');
+    let saved: BillingData | undefined;
+    const write = vi.fn(async (value: BillingData) => { saved = value; });
+    const issue = vi.fn(base.invoicing.issueInvoice);
+    const repository: AppDeps['invoices'] = {
+      ...base.invoices,
+      appendEvent: append,
+      withInvoiceOrderLock: async (tenantId, orderId, work) => work({
+        order: check(tenantId, orderId) && stored !== null ? { ...stored, billingCorrection: saved } : null,
+        invoices: repository,
+        numbers: { allocate: async () => { throw new Error('Unexpected invoice number allocation'); } },
+        listInvoiceRecords: async () => records,
+        writeBillingCorrection: async (_tenantId, value) => write(value),
+      }),
+    };
+    const app = scopedApp(scope === 'anonymous' ? 'none' : scope, { overrides: {
+      invoices: repository,
+      invoicing: { ...base.invoicing, issueInvoice: issue },
+      ...(scope === 'anonymous' ? { authPort: { ...base.authPort, getAuthenticatedUser: async () => null } } : {}),
+    } });
+    const host = 'acme.localhost:48730';
+    const origin = `http://${host}`;
+    const post = (body: unknown = billing, orderId = 'order', requestOrigin = origin) => app.request(origin + API_PATHS.orderBillingCorrection.replace(':orderId', orderId), {
+      method: 'POST', headers: { host, origin: requestOrigin, cookie: 'session=staff', 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    return { post, check, write, append, issue };
+  };
+
+  it.each(['owner', 'staff'] as const)('saves and audits a replacement without issuing as %s', async (scope) => {
+    const h = setup(scope);
+    const first = await h.post({ ...billing, address: ' Main Street 1 ' });
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual({ ok: true, data: null });
+    expect(h.write).toHaveBeenNthCalledWith(1, billing);
+    const replacement = { ...billing, city: 'Example City' };
+    expect((await h.post(replacement)).status).toBe(200);
+    expect(h.write).toHaveBeenNthCalledWith(2, replacement);
+    expect(h.append).toHaveBeenNthCalledWith(2, acme.id, expect.objectContaining({ orderId: 'order', type: 'billing_corrected',
+      meta: expect.objectContaining({ actorId: 'user-1', before: expect.objectContaining({ source: 'staff' }), changedFields: ['city'] }),
+    }));
+    expect(h.issue).not.toHaveBeenCalled();
+  });
+
+  it('permits the sole unnumbered held KSeF record', async () => {
+    const h = setup('owner', order, [held]);
+    expect((await h.post()).status).toBe(200);
+    expect(h.append).toHaveBeenCalledWith(acme.id, expect.objectContaining({ invoiceId: held.id }));
+  });
+
+  it.each([['anonymous', 401], ['none', 403], ['member', 403]] as const)('does not read orders without a permitted session (%s)', async (scope, status) => {
+    const h = setup(scope);
+    expect((await h.post()).status).toBe(status);
+    expect(h.check).not.toHaveBeenCalled();
+  });
+
+  it('blocks a cross-origin mutation before reading orders', async () => {
+    const h = setup('owner');
+    expect((await h.post(billing, 'order', 'https://other.example.test')).status).toBe(403);
+    expect(h.check).not.toHaveBeenCalled();
+  });
+
+  it('uses tenant-scoped lookup and cannot update an order invisible in the workspace', async () => {
+    const h = setup('owner');
+    const response = await h.post(billing, 'other-workspace-order');
+    expect(response.status).toBe(404);
+    expect(h.check).toHaveBeenCalledWith(acme.id, 'other-workspace-order');
+    expect(h.write).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['unpaid', { ...order, status: 'pending' }, billing],
+    ['refunded', { ...order, status: 'refunded' }, billing],
+    ['missing checkout billing', { ...order, billing: null }, billing],
+    ['consumer', { ...order, billing: { ...billing, nip: null } }, billing],
+    ['missing body NIP', order, { ...billing, nip: null }],
+    ['different NIP', order, { ...billing, nip: '5260250274' }],
+    ['incomplete address', order, { ...billing, postalCode: '' }],
+  ] as const)('rejects %s without writing or auditing', async (_label, stored, input) => {
+    const h = setup('owner', stored);
+    const response = await h.post(input);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(h.write).not.toHaveBeenCalled();
+    expect(h.append).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['failed', [failed]],
+    ['issued', [{ ...failed, status: 'issued' }]],
+    ['held with a number', [{ ...held, ksef: { ...held.ksef, ksefNumber: 'number' } }]],
+    ['held with another invoice record', [held, failed]],
+    ['frozen XML', [{ ...held, status: 'queued', ksef: { ...held.ksef, state: 'queued', p2: 'FV/1', issueDate: '2026-12-01', xmlArtifactKey: 'frozen.xml', xmlByteSize: 1, xmlSha256: 'a'.repeat(64) } }]],
+  ] as const)('rejects an invoice history containing %s', async (_label, records) => {
+    const h = setup('owner', order, [...records]);
+    const response = await h.post();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(h.write).not.toHaveBeenCalled();
+    expect(h.append).not.toHaveBeenCalled();
   });
 });
 

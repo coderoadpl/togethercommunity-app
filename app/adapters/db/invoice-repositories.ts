@@ -1,6 +1,6 @@
 import { and, desc, eq, sql } from 'drizzle-orm';
 
-import { invoiceEventSchema, invoiceSchema, type AppError, type Invoice, type Result } from '#core/domain/index.js';
+import { billingDataSchema, err, invoiceEventSchema, invoiceSchema, orderBillingDataSchema, type AppError } from '#core/domain/index.js';
 import type { InvoiceRepository, KsefSubmissionRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
@@ -8,7 +8,7 @@ import { fiscalArtifacts, invoiceEvents, invoices, ksefSubmissionJobs, orders } 
 import { createKsefNumberRepository } from './ksef-repositories.js';
 
 class InvoiceTransactionRejected extends Error {
-  constructor(readonly result: Result<Invoice, AppError>) {
+  constructor(readonly error: AppError) {
     super('Invoice transaction rejected');
   }
 }
@@ -16,20 +16,36 @@ class InvoiceTransactionRejected extends Error {
 export const createInvoiceRepository = (
   db: Db,
 ): InvoiceRepository & KsefSubmissionRepository => ({
-  withKsefInvoiceLock: async (tenantId, orderId, work) => {
+  withInvoiceOrderLock: async (tenantId, orderId, work) => {
     try {
       return await db.transaction(async (tx) => {
-        await tx.select({ id: orders.id }).from(orders)
-          .where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId))).for('update');
+        const orderFilter = and(eq(orders.tenantId, tenantId), eq(orders.id, orderId));
+        const [row] = await tx.select({ status: orders.status, billing: orders.billing, billingCorrection: orders.billingCorrection })
+          .from(orders).where(orderFilter).for('update');
         const result = await work({
+          order: row === undefined ? null : {
+            status: row.status,
+            billing: row.billing === null ? null : orderBillingDataSchema.parse(row.billing),
+            billingCorrection: row.billingCorrection === null ? null : billingDataSchema.parse(row.billingCorrection),
+          },
           invoices: createInvoiceRepository(tx),
           numbers: createKsefNumberRepository(tx),
+          listInvoiceRecords: async (scopedTenantId) => {
+            if (scopedTenantId !== tenantId) throw new Error('Invoice order lock tenant mismatch');
+            return (await tx.select().from(invoices)
+              .where(and(eq(invoices.tenantId, scopedTenantId), eq(invoices.orderId, orderId))).limit(2))
+              .map((invoice) => invoiceSchema.parse(invoice));
+          },
+          writeBillingCorrection: async (scopedTenantId, billingCorrection) => {
+            if (scopedTenantId !== tenantId) throw new Error('Invoice order lock tenant mismatch');
+            await tx.update(orders).set({ billingCorrection }).where(orderFilter);
+          },
         });
-        if (!result.ok) throw new InvoiceTransactionRejected(result);
+        if (!result.ok) throw new InvoiceTransactionRejected(result.error);
         return result;
       });
     } catch (cause) {
-      if (cause instanceof InvoiceTransactionRejected) return cause.result;
+      if (cause instanceof InvoiceTransactionRejected) return err(cause.error);
       throw cause;
     }
   },

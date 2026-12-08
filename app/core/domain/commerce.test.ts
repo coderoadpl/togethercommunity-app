@@ -4,6 +4,8 @@ import {
   SUBSCRIPTION_GRACE_DAYS,
   allocateOrderLineGross,
   billingDataSchema,
+  effectiveInvoiceBilling,
+  needsInvoiceBillingDetails,
   checkoutSnapshotSchema,
   orderBillingDataSchema,
   orderLineLabel,
@@ -79,6 +81,24 @@ describe('order line quantity', () => {
     expect(issueOrderLineInputSchema.parse({ orderId: 'order-1', productId: 'p1' })).toEqual({ orderId: 'order-1', productId: 'p1', count: 1 });
     expect(issueOrderLineInputSchema.parse({ orderId: 'order-1', productId: 'p1', count: 2 }).count).toBe(2);
     for (const count of [0, -1, 1.5, '2']) expect(issueOrderLineInputSchema.safeParse({ orderId: 'order-1', productId: 'p1', count }).success).toBe(false);
+  });
+});
+
+describe('effective invoice billing', () => {
+  const billing = { nip: '5555555555', companyName: 'Example Company', address: '', postalCode: '00-001', city: 'Warsaw', country: 'PL' };
+  it('prefers the staff correction without changing the checkout snapshot', () => {
+    const corrected = { ...billing, address: 'Main Street 1' };
+    const order = { billing, billingCorrection: corrected };
+    expect(effectiveInvoiceBilling(order)).toBe(corrected);
+    expect(needsInvoiceBillingDetails(order)).toBe(false);
+    expect(order.billing.address).toBe('');
+  });
+
+  it('falls back to captured data and distinguishes missing business details from consumers', () => {
+    expect(effectiveInvoiceBilling({ billing, billingCorrection: null })).toBe(billing);
+    expect(effectiveInvoiceBilling({})).toBeNull();
+    expect(needsInvoiceBillingDetails({ billing })).toBe(true);
+    expect(needsInvoiceBillingDetails({ billing: { ...billing, nip: null } })).toBe(false);
   });
 });
 

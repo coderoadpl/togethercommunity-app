@@ -838,6 +838,8 @@ export const orderDetailOutputSchema = z.object({
   refundTotals: orderRefundTotalsSchema.nullable().default(null),
 });
 export const invoiceOutputSchema = z.object({ invoice: invoiceSchema });
+export const orderBillingCorrectionInputSchema = billingDataSchema;
+export const orderBillingCorrectionOutputSchema = z.null();
 
 export const ordersExportQuerySchema = exportOrdersQuerySchema;
 
@@ -2145,6 +2147,7 @@ export const API_ROUTES = {
   ordersReconciliation: { method: 'GET', path: '/api/orders/reconciliation' },
   paymentEventRejections: { method: 'GET', path: '/api/orders/rejected-payments' },
   order: { method: 'GET', path: '/api/orders/:orderId' },
+  orderBillingCorrection: { method: 'POST', path: '/api/orders/:orderId/billing-details' },
   invoiceIssue: { method: 'POST', path: '/api/orders/:orderId/invoice' },
   invoiceSend: { method: 'POST', path: '/api/orders/:orderId/invoice/send' },
   invoiceRefresh: { method: 'POST', path: '/api/invoices/:invoiceId/refresh' },
@@ -2594,6 +2597,7 @@ export const API_PATHS = {
   ordersReconciliation: API_ROUTES.ordersReconciliation.path,
   paymentEventRejections: API_ROUTES.paymentEventRejections.path,
   order: API_ROUTES.order.path,
+  orderBillingCorrection: API_ROUTES.orderBillingCorrection.path,
   invoiceIssue: API_ROUTES.invoiceIssue.path,
   invoiceSend: API_ROUTES.invoiceSend.path,
   invoiceRefresh: API_ROUTES.invoiceRefresh.path,

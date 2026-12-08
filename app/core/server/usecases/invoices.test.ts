@@ -15,6 +15,7 @@ import {
 import type { InvoiceDeps } from './invoices.js';
 import {
   autoIssueOnPayment,
+  correctInvoiceBilling,
   downloadInvoiceUpo,
   downloadMemberInvoice,
   refreshInvoiceStatus,
@@ -271,9 +272,17 @@ const harness = (options: {
       },
     },
   };
-  deps.invoices.withKsefInvoiceLock = async (_tenantId, _orderId, work) => {
+  let saved: OrderListItem['billingCorrection'];
+  deps.invoices.withInvoiceOrderLock = async (tenantId, orderId, work) => {
     if (deps.ksef === undefined) throw new Error('KSeF test dependencies missing');
-    return work({ invoices: deps.invoices, numbers: deps.ksef.numbers });
+    const detail = await deps.orderDetails.findById(tenantId, orderId);
+    return work({
+      order: detail === null || detail.tenantId !== tenantId || detail.id !== orderId ? null : { ...detail, billingCorrection: saved ?? detail.billingCorrection },
+      invoices: deps.invoices,
+      numbers: deps.ksef.numbers,
+      listInvoiceRecords: async () => invoices.filter((invoice) => invoice.orderId === orderId && invoice.tenantId === tenantId),
+      writeBillingCorrection: async (_tenantId, correction) => { saved = correction; },
+    });
   };
   return {
     allocationCount: () => allocationCount,
@@ -310,6 +319,58 @@ const ctx = {
     memberVideoAutoplay: false,
   },
 };
+
+describe('correctInvoiceBilling', () => {
+  const incomplete = { ...billing, companyName: '', address: '' };
+
+  it.each(['ifirma', 'ksef'] as const)('issues using the correction read under the %s claim lock', async (provider) => {
+    const h = harness({ provider });
+    h.deps.orderDetails.findById = async () => order(incomplete);
+    expect(await correctInvoiceBilling(ctx, 'order-1', billing, h.deps)).toEqual(ok(null));
+    expect(h.invoices).toHaveLength(0);
+    expect(h.calls()).toBe(0);
+    expect(h.allocationCount()).toBe(0);
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: true });
+    if (provider === 'ifirma') expect(h.issuedBilling()).toEqual(billing);
+    else expect(h.frozenXml()).toContain(billing.address);
+  });
+
+  it('audits replacements without duplicating personal values', async () => {
+    const h = harness();
+    h.deps.orderDetails.findById = async () => order(incomplete);
+    const replacement = { ...billing, address: 'Second Street 2' };
+    expect(await correctInvoiceBilling(ctx, 'order-1', billing, h.deps)).toEqual(ok(null));
+    expect(await correctInvoiceBilling(ctx, 'order-1', replacement, h.deps)).toEqual(ok(null));
+    expect(h.events).toEqual([
+      expect.objectContaining({ type: 'billing_corrected', orderId: 'order-1', tenantId: 'tenant-1', invoiceId: null, occurredAt: now, meta: {
+        actorId: 'user-1', before: { source: 'checkout', populatedFields: ['postalCode', 'city', 'country'] },
+        after: { source: 'staff', populatedFields: ['companyName', 'address', 'postalCode', 'city', 'country'] }, changedFields: ['companyName', 'address'],
+      } }),
+      expect.objectContaining({ type: 'billing_corrected', meta: {
+        actorId: 'user-1', before: { source: 'staff', populatedFields: ['companyName', 'address', 'postalCode', 'city', 'country'] },
+        after: { source: 'staff', populatedFields: ['companyName', 'address', 'postalCode', 'city', 'country'] }, changedFields: ['address'],
+      } }),
+    ]);
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: true });
+    expect(h.issuedBilling()).toEqual(replacement);
+  });
+
+  it('allows updating the sole held invoice and freezes corrected data only when sent', async () => {
+    const h = harness({ provider: 'ksef', submissionMode: 'manual' });
+    const held = await requestInvoice(ctx, 'order-1', h.deps);
+    expect(held).toMatchObject({ ok: true, value: { ksef: { state: 'held', ksefNumber: null, xmlArtifactKey: null } } });
+    h.deps.orderDetails.findById = async () => order(incomplete);
+    expect(await correctInvoiceBilling(ctx, 'order-1', billing, h.deps)).toEqual(ok(null));
+    expect(h.frozenXml()).toBeNull();
+    expect(await sendInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: true, value: { ksef: { state: 'queued' } } });
+    const xml = h.frozenXml();
+    expect(xml).toContain(billing.address);
+    expect(await correctInvoiceBilling(ctx, 'order-1', { ...billing, address: 'Never Printed' }, h.deps))
+      .toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(h.frozenXml()).toBe(xml);
+    expect(h.events.filter((event) => event.type === 'billing_corrected')).toHaveLength(1);
+  });
+});
 
 describe('requestInvoice', () => {
   it.each(['ifirma', 'ksef'] as const)('freezes mixed-rate discounted positions for %s', async (provider) => {

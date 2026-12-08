@@ -3596,6 +3596,7 @@ export const createOrderRepository = (
       couponCode: row.couponCode,
       salesLinkTitle: row.salesLinkTitle ?? undefined,
       invoice: invoiceRows.find((invoice) => invoice.orderId === row.order.id) ?? null,
+      hasMultipleInvoices: invoiceRows.filter((invoice) => invoice.orderId === row.order.id).length > 1,
       ...(row.order.cancelReason == null ? {} : {
         refundJobStatus: refundJobRows.find((job) => job.orderId === row.order.id)?.status ?? null,
       }),
@@ -3687,6 +3688,7 @@ export const createOrderRepository = (
           productTitle: products.title,
           couponCode: coupons.code,
           salesLinkTitle: salesLinks.title,
+          hasMultipleInvoices: sql<boolean>`(SELECT count(*) > 1 FROM ${invoices} WHERE ${invoices.tenantId} = ${orders.tenantId} AND ${invoices.orderId} = ${orders.id})`,
         })
         .from(orders)
         .leftJoin(orderShipments, and(eq(orderShipments.tenantId, orders.tenantId), eq(orderShipments.orderId, orders.id)))
@@ -3765,7 +3767,7 @@ export const createOrderRepository = (
         .leftJoin(coupons, and(eq(orders.couponId, coupons.id), eq(coupons.tenantId, orders.tenantId)))
         .where(and(eq(orders.tenantId, tenantId), eq(orders.memberId, memberId)))
         .orderBy(desc(orders.createdAt), desc(orders.id));
-      return rows.map((row) => orderListItemSchema.parse({ ...normalizeOrderDates(row.order), ...row, label: orderLabel(row.labelShipment) }));
+      return rows.map((row) => orderListItemSchema.omit({ billingCorrection: true, hasMultipleInvoices: true }).parse({ ...normalizeOrderDates(row.order), ...row, label: orderLabel(row.labelShipment) }));
     },
     listBillingForMember: async (tenantId, memberId, page, pageSize) => {
       const memberCondition = and(

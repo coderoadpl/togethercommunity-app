@@ -7,6 +7,9 @@ import {
   SALES_LINK_TIME_ZONE,
   SHIPX_STATUS_CANCELED,
   capabilitiesForPrincipal,
+  effectiveInvoiceBilling,
+  invoiceAllowsBillingCorrection,
+  needsInvoiceBillingDetails,
   isActiveStaffRefundStatus,
   orderFulfilmentDisplay,
   orderLabel,
@@ -31,6 +34,7 @@ import { OrderInvoiceRequestState } from './OrderInvoiceCells.js';
 import { OrderShipment } from './OrderShipment.js';
 import { OrderRefundJob, RefundStatusChip } from './OrderRefundJob.js';
 import { OrderCancelledChip } from './OrderCancelledChip.js';
+import { OrderBillingCorrection } from './OrderBillingCorrection.js';
 import { OrderDeliveryCorrection } from './OrderDeliveryCorrection.js';
 import { OrderFurgonetka } from './OrderFurgonetka.js';
 import { saveShipmentLabel } from './shipment-label-download.js';
@@ -153,6 +157,10 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
   }
 
   const order = { ...detail.data.order, label: shipxShipment?.status === SHIPX_STATUS_CANCELED ? null : queriedLabel ?? detailLabel };
+  const billing = effectiveInvoiceBilling(order);
+  const billingIncomplete = needsInvoiceBillingDetails(order);
+  const canCorrectBilling = canWriteInvoice && !impersonating && order.status === 'paid'
+    && order.hasMultipleInvoices !== true && invoiceAllowsBillingCorrection(detail.data.invoice);
   const fulfilmentDisplay = orderFulfilmentDisplay(order);
   const attributionRows = [
     [t.sales.utmSource, order.attribution?.utmSource],
@@ -288,15 +296,15 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                 </SectionCard>
               </Slot>
             )}
-            {order.billing == null ? null : (
+            {billing === null ? null : (
               <Slot order={9}>
                 <SectionCard title={t.sales.billingDetails}>
                   <Stack useFlexGap spacing="0.25rem">
-                    <Typography>{order.billing.companyName}</Typography>
-                    <Typography>{order.billing.nip ?? ''}</Typography>
-                    <Typography>{order.billing.address}</Typography>
+                    <Typography>{billing.companyName}</Typography>
+                    <Typography>{billing.nip ?? ''}</Typography>
+                    <Typography>{billing.address}</Typography>
                     <Typography>
-                      {order.billing.postalCode} {order.billing.city}, {order.billing.country}
+                      {billing.postalCode} {billing.city}, {billing.country}
                     </Typography>
                   </Stack>
                 </SectionCard>
@@ -380,13 +388,16 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                         {refreshInvoice.isPending ? t.sales.refreshingInvoice : t.sales.refreshInvoice}
                       </Button>
                     ) : null}
-                  {canWriteInvoice && detail.data.invoice?.ksef?.state === 'held' ? (
+                  {canCorrectBilling && billingIncomplete && billing !== null ? (
+                    <OrderBillingCorrection orderId={order.id} billing={billing} />
+                  ) : null}
+                  {canWriteInvoice && !billingIncomplete && detail.data.invoice?.ksef?.state === 'held' ? (
                     <Button variant="contained" disabled={sendInvoice.isPending}
                       onClick={() => sendInvoice.mutate(order.id)}>
                       {t.sales.sendToKsef}
                     </Button>
                   ) : null}
-                  {canWriteInvoice && order.billing != null && (detail.data.invoice === null || detail.data.invoice.status === 'failed') ? (
+                  {canWriteInvoice && billing !== null && !(canCorrectBilling && billingIncomplete) && (detail.data.invoice === null || detail.data.invoice.status === 'failed') ? (
                     <Button
                       variant="contained"
                       disabled={issueInvoice.isPending}

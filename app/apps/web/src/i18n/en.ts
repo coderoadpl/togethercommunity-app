@@ -1874,6 +1874,14 @@ export const en: Messages = {
     showMore: 'Show more',
     showLess: 'Show less',
   },
+  billingCorrection: {
+    action: 'Complete invoice data',
+    save: 'Save billing details',
+    nip: 'NIP (read-only)',
+    fields: { companyName: 'Company name', address: 'Billing address', postalCode: 'Postal code', city: 'City', country: 'Country code' },
+    invalid: 'Enter a valid value.',
+    polishAddress: 'Enter PL for a Polish billing address.',
+  },
   deliveryCorrection: {
     shipmentExists: 'An InPost shipment already exists — change the receiver in InPost Manager.',
     shipmentAttempt: 'A shipment creation attempt is in progress or unresolved. Refresh the shipment or discard the attempt, then correct the details.',

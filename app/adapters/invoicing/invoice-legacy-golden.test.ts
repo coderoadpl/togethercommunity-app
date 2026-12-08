@@ -124,9 +124,15 @@ const invoiceHarness = (provider: 'ifirma' | 'ksef', order: OrderListItem) => {
       },
     },
   };
-  deps.invoices.withKsefInvoiceLock = async (_tenantId, _orderId, work) => {
+  deps.invoices.withInvoiceOrderLock = async (_tenantId, _orderId, work) => {
     if (deps.ksef === undefined) throw new Error('KSeF test dependencies missing');
-    return work({ invoices: deps.invoices, numbers: deps.ksef.numbers });
+    return work({
+      order,
+      invoices: deps.invoices,
+      numbers: deps.ksef.numbers,
+      listInvoiceRecords: async () => invoices,
+      writeBillingCorrection: async () => { throw new Error('Unexpected billing correction'); },
+    });
   };
   return { deps, events, ifirmaBodies, xml };
 };

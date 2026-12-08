@@ -30,9 +30,15 @@ export const invoiceSchema = z.object({
 
 export type Invoice = z.infer<typeof invoiceSchema>;
 
+export const invoiceAllowsBillingCorrection = (invoice: Invoice | null | undefined): boolean =>
+  invoice == null || (invoice.provider === 'ksef' && invoice.status === 'requested' && invoice.ksef?.state === 'held'
+    && invoice.ksef.ksefNumber === null && invoice.ksef.originalKsefNumber === null
+    && invoice.ksef.xmlArtifactKey === null && invoice.invoiceNumber === null);
+
 const invoiceEventTypeSchema = z.enum([
   'requested',
   'provider_created',
+  'billing_corrected',
   'issued',
   'delivered',
   'failed',

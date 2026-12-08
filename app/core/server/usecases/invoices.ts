@@ -2,9 +2,11 @@ import {
   allocatePaidOrderLineGross,
   appError,
   billingDataSchema,
+  effectiveInvoiceBilling,
   err,
   forbidden,
   integrationNotConfigured,
+  invoiceAllowsBillingCorrection,
   invoiceVatTreatmentsEqual,
   lineInvoicePositions,
   linesNeedInvoicePositions,
@@ -142,15 +144,24 @@ const invoicingConfig = async (
     : username;
 };
 
-const issueIfirma = async (
+type IfirmaClaim = { invoice: Invoice; ready: false } | {
+  invoice: Invoice;
+  ready: true;
+  billing: BillingData | null;
+  vatResolution: ReturnType<typeof resolveOrderVat>;
+};
+
+const claimIfirmaInvoice = async (
   tenantId: string,
   order: OrderListItem,
   billing: BillingData | null,
-  deps: InvoiceDeps,
-): Promise<Result<Invoice, AppError>> => {
+  vatResolution: ReturnType<typeof resolveOrderVat>,
+  deps: Pick<InvoiceDeps, 'invoices' | 'ids' | 'clock'>,
+): Promise<Result<IfirmaClaim, AppError>> => {
   const existing = await deps.invoices.findCurrentByOrder(tenantId, order.id);
-  if (existing !== null && existing.provider !== 'ifirma') return ok(existing);
-  if (existing !== null && existing.status !== 'failed') return ok(existing);
+  if (existing !== null && (existing.provider !== 'ifirma' || existing.status !== 'failed')) {
+    return ok({ invoice: existing, ready: false });
+  }
   if (
     existing?.status === 'failed' &&
     existing.providerInvoiceId === null &&
@@ -159,8 +170,6 @@ const issueIfirma = async (
     return err(validation('iFirma may already have created this invoice. Verify it in iFirma before retrying.'));
   }
   const createdAt = deps.clock.nowIso();
-  const settings = await deps.tenants.findSettings(tenantId);
-  const vatResolution = resolveOrderVat(order, settings);
   if (existing !== null && vatResolution.ok) {
     const previous = await deps.invoices.findLatestRequestedEvent(tenantId, existing.id);
     if (!invoiceVatTreatmentsEqual(previous?.meta.vat, vatResolution.treatment)) {
@@ -170,7 +179,7 @@ const issueIfirma = async (
       ));
     }
   }
-  let invoice: Invoice = existing === null
+  const invoice: Invoice = existing === null
     ? {
         id: deps.ids.nextId(),
         tenantId,
@@ -199,8 +208,26 @@ const issueIfirma = async (
     : await deps.invoices.claimRetry(tenantId, invoice, requested);
   if (!claimed) {
     const winner = await deps.invoices.findCurrentByOrder(tenantId, order.id);
-    return winner === null ? err(validation('Invoice request could not be claimed')) : ok(winner);
+    return winner === null ? err(validation('Invoice request could not be claimed')) : ok({ invoice: winner, ready: false });
   }
+  return ok({ invoice, ready: true, billing, vatResolution });
+};
+
+const issueIfirma = async (
+  tenantId: string,
+  order: OrderListItem,
+  deps: InvoiceDeps,
+): Promise<Result<Invoice, AppError>> => {
+  const vatResolution = resolveOrderVat(order, await deps.tenants.findSettings(tenantId));
+  const claim = deps.invoices.withInvoiceOrderLock === undefined
+    ? await claimIfirmaInvoice(tenantId, order, effectiveInvoiceBilling(order), vatResolution, deps)
+    : await deps.invoices.withInvoiceOrderLock(tenantId, order.id, (locked) => locked.order === null
+      ? Promise.resolve(err(notFound('Order was not found')))
+      : claimIfirmaInvoice(tenantId, order, effectiveInvoiceBilling(locked.order), vatResolution, { ...deps, invoices: locked.invoices }));
+  if (!claim.ok) return claim;
+  if (!claim.value.ready) return ok(claim.value.invoice);
+  let { invoice } = claim.value;
+  const { billing } = claim.value;
   let providerCreateUncertain = false;
   const fail = async (failure: AppError): Promise<Result<Invoice, AppError>> => {
     const projectionError = providerCreateUncertain && invoice.providerInvoiceId === null
@@ -475,7 +502,6 @@ const issueKsef = async (
 const issue = async (
   tenantId: string,
   order: OrderListItem,
-  billing: BillingData | null,
   deps: InvoiceDeps,
 ): Promise<Result<Invoice, AppError>> => {
   const settings = await deps.tenants.findSettings(tenantId);
@@ -484,13 +510,18 @@ const issue = async (
     return err(integrationNotConfigured('Choose an invoice provider in Settings → Company before issuing invoices'));
   }
   if (order.mode === 'test' && provider !== 'ksef') return err(validation('Test orders cannot be invoiced'));
-  if (provider !== 'ksef') return issueIfirma(tenantId, order, billing, deps);
+  if (provider !== 'ksef') return issueIfirma(tenantId, order, deps);
   const configuration = await prepareKsefInvoice(tenantId, order, deps, settings);
-  if (deps.invoices.withKsefInvoiceLock !== undefined && deps.ksef !== undefined) {
+  if (deps.invoices.withInvoiceOrderLock !== undefined && deps.ksef !== undefined) {
     const ksef = deps.ksef;
-    return deps.invoices.withKsefInvoiceLock(tenantId, order.id, (repositories) => issueKsef(tenantId, order, billing, { ...deps, invoices: repositories.invoices, ksef: { ...ksef, numbers: repositories.numbers } }, configuration));
+    return deps.invoices.withInvoiceOrderLock(tenantId, order.id, async (locked) => {
+      if (locked.order === null) return err(notFound('Order was not found'));
+      return issueKsef(tenantId, order, effectiveInvoiceBilling(locked.order), {
+        ...deps, invoices: locked.invoices, ksef: { ...ksef, numbers: locked.numbers },
+      }, configuration);
+    });
   }
-  return issueKsef(tenantId, order, billing, deps, configuration);
+  return issueKsef(tenantId, order, effectiveInvoiceBilling(order), deps, configuration);
 };
 
 export const downloadInvoice = async (
@@ -613,7 +644,47 @@ export const requestInvoice = async (
   const order = await deps.orderDetails.findById(tenant.value, orderId);
   if (order === null) return err(notFound('Order was not found'));
   if (order.cancelReason != null) return err(cancelledOutOfStockRefusal());
-  return issue(tenant.value, order, order.billing ?? null, deps);
+  return issue(tenant.value, order, deps);
+};
+
+const editableBillingFields = ['companyName', 'address', 'postalCode', 'city', 'country'] as const;
+
+const billingAuditState = (billing: BillingData | null, source: 'checkout' | 'staff') => ({
+  source,
+  populatedFields: editableBillingFields.filter((field) => Boolean(billing?.[field])),
+});
+
+export const correctInvoiceBilling = async (
+  ctx: Ctx,
+  orderId: string,
+  billing: BillingData,
+  deps: Pick<InvoiceDeps, 'invoices' | 'ids' | 'clock'>,
+): Promise<Result<null, AppError>> => {
+  const tenant = authorizeTenant(ctx, 'invoice:write');
+  if (!tenant.ok) return tenant;
+  if (deps.invoices.withInvoiceOrderLock === undefined) return err(integrationNotConfigured('Billing corrections are unavailable'));
+  return deps.invoices.withInvoiceOrderLock(tenant.value, orderId, async (locked) => {
+    const order = locked.order;
+    if (order === null) return err(notFound('Order was not found'));
+    if (order.status !== 'paid' || order.billing?.nip == null) {
+      return err(validation('Billing corrections require a paid business order with a NIP'));
+    }
+    if (billing.nip !== order.billing.nip) return err(validation('The NIP must match the one recorded at payment'));
+    const records = await locked.listInvoiceRecords(tenant.value);
+    const invoice = records[0];
+    if (records.length > 1 || !invoiceAllowsBillingCorrection(invoice)) {
+      return err(appError('conflict', 'Billing details cannot be changed after an invoice has been created'));
+    }
+    const before = effectiveInvoiceBilling(order);
+    await locked.writeBillingCorrection(tenant.value, billing);
+    await locked.invoices.appendEvent(tenant.value, eventFor(deps, tenant.value, orderId, invoice?.id ?? null, 'billing_corrected', null, {
+      actorId: ctx.identity.userId,
+      before: billingAuditState(before, order.billingCorrection == null ? 'checkout' : 'staff'),
+      after: billingAuditState(billing, 'staff'),
+      changedFields: editableBillingFields.filter((field) => before?.[field] !== billing[field]),
+    }));
+    return ok(null);
+  });
 };
 
 export const sendInvoice = async (
@@ -626,18 +697,19 @@ export const sendInvoice = async (
   const order = await deps.orderDetails.findById(tenant.value, orderId);
   if (order === null) return err(notFound('Order was not found'));
   if (order.cancelReason != null) return err(cancelledOutOfStockRefusal());
-  if (deps.invoices.withKsefInvoiceLock === undefined || deps.ksef === undefined) {
+  if (deps.invoices.withInvoiceOrderLock === undefined || deps.ksef === undefined) {
     return err(integrationNotConfigured('KSeF submission is unavailable in this deployment'));
   }
   const ksef = deps.ksef;
   const settings = await deps.tenants.findSettings(tenant.value);
   const configuration = await prepareKsefInvoice(tenant.value, order, deps, settings);
-  return deps.invoices.withKsefInvoiceLock(tenant.value, orderId, async (repositories) => {
-    const invoice = await repositories.invoices.findCurrentByOrder(tenant.value, orderId);
+  return deps.invoices.withInvoiceOrderLock(tenant.value, orderId, async (locked) => {
+    if (locked.order === null) return err(notFound('Order was not found'));
+    const invoice = await locked.invoices.findCurrentByOrder(tenant.value, orderId);
     if (invoice === null || invoice.provider !== 'ksef') return err(validation('Request a KSeF invoice before sending it'));
     if (invoice.ksef?.state !== 'held') return ok(invoice);
-    return issueKsef(tenant.value, order, order.billing ?? null, {
-      ...deps, invoices: repositories.invoices, ksef: { ...ksef, numbers: repositories.numbers },
+    return issueKsef(tenant.value, order, effectiveInvoiceBilling(locked.order), {
+      ...deps, invoices: locked.invoices, ksef: { ...ksef, numbers: locked.numbers },
     }, configuration, ctx.identity.userId);
   });
 };
@@ -653,7 +725,7 @@ export const issueAutoInvoiceOnPayment = async (
     const skipped = eventFor(deps, tenantId, order.id, null, 'skipped', null, { reason });
     await deps.invoices.appendEvent(tenantId, skipped);
   };
-  if ((settings.autoIssueInvoiceScope ?? 'b2b_only') === 'b2b_only' && order.billing?.nip == null) {
+  if ((settings.autoIssueInvoiceScope ?? 'b2b_only') === 'b2b_only' && effectiveInvoiceBilling(order)?.nip == null) {
     await skip('b2b_only');
     return;
   }
@@ -663,7 +735,7 @@ export const issueAutoInvoiceOnPayment = async (
   }
   const detail = await deps.orderDetails.findById(tenantId, order.id);
   if (detail === null) return;
-  await issue(tenantId, detail, order.billing ?? null, deps);
+  await issue(tenantId, detail, deps);
 };
 
 export const autoIssueOnPayment = async (

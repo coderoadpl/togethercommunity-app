@@ -1485,6 +1485,14 @@ export interface Messages {
     showMore: string;
     showLess: string;
   };
+  billingCorrection: {
+    action: string;
+    save: string;
+    nip: string;
+    fields: { companyName: string; address: string; postalCode: string; city: string; country: string };
+    invalid: string;
+    polishAddress: string;
+  };
   deliveryCorrection: {
     shipmentExists: string;
     shipmentAttempt: string;

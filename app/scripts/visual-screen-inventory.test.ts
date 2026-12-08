@@ -1,4 +1,4 @@
-import { access, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
 import { componentScreenNames, componentScreens, retapDisclosureOnPhone } from './storybook-component-screens.js';
@@ -117,7 +117,7 @@ describe('capture viewport selection', () => {
     const screens = [...pageScreens, ...SCREENS.filter((spec) => serverHtmlScreenNames.has(spec.name))];
     const fixtures = screens.filter((spec) => !componentScreenNames.has(spec.name))
       .map((spec) => `apps/web/src/stories/fixtures/${spec.fixtureName ?? spec.name}.json`);
-    await Promise.all(fixtures.map((path) => access(path)));
+    await Promise.all(fixtures.map((path) => readFile(path)));
   });
 
   it('restricts a mobile-only interaction even for members', () => {

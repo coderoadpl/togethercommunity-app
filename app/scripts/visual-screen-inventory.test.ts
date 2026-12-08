@@ -1,8 +1,8 @@
-import { readFile } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
-import { componentScreens, retapDisclosureOnPhone } from './storybook-component-screens.js';
-import { pageScreens, pageStoryId } from './storybook-page-screens.js';
+import { componentScreenNames, componentScreens, retapDisclosureOnPhone } from './storybook-component-screens.js';
+import { pageScreens, pageStoryId, serverHtmlScreenNames } from './storybook-page-screens.js';
 import { includesViewport, repaintForStableAntialiasing, SCREENS, VIEWPORTS, type AntialiasRepaint, type ScreenSpec } from './visual-screen-inventory.js';
 
 const screen = (auth: ScreenSpec['auth'], name = 'screen'): ScreenSpec => ({
@@ -111,6 +111,13 @@ describe('capture viewport selection', () => {
     if (spec === undefined) throw new Error('Billing correction capture is not registered');
     expect(VIEWPORTS.filter((viewport) => includesViewport(spec, viewport)).map((viewport) => pageStoryId(spec.name, viewport.name)))
       .toEqual(['panel-order-detail--billing-correction-desktop', 'panel-order-detail--billing-correction-mobile']);
+  });
+
+  it('resolves a fixture file for every page capture', async () => {
+    const screens = [...pageScreens, ...SCREENS.filter((spec) => serverHtmlScreenNames.has(spec.name))];
+    const fixtures = screens.filter((spec) => !componentScreenNames.has(spec.name))
+      .map((spec) => `apps/web/src/stories/fixtures/${spec.fixtureName ?? spec.name}.json`);
+    await Promise.all(fixtures.map((path) => access(path)));
   });
 
   it('restricts a mobile-only interaction even for members', () => {

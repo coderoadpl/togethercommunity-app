@@ -20,17 +20,20 @@ const unavailable = () => err(integrationUnavailable('FA(3) XSD validator is una
 
 type Fa3ValidatorOptions = { executable?: string; schemaPath?: string; timeoutMs?: number };
 
+const spawnValidator = (executable: string, schemaPath: string) => {
+  try {
+    return spawn(executable, ['--noout', '--schema', schemaPath, '-'], { stdio: ['pipe', 'ignore', 'pipe'] });
+  } catch {
+    return null;
+  }
+};
+
 const validate = (
   xml: string,
   { executable = 'xmllint', schemaPath = defaultSchemaPath, timeoutMs = 10_000 }: Fa3ValidatorOptions,
 ): Promise<Result<void, AppError>> => new Promise((resolve) => {
-  let child;
-  try {
-    child = spawn(executable, ['--noout', '--schema', schemaPath, '-'], { stdio: ['pipe', 'ignore', 'pipe'] });
-  } catch {
-    resolve(unavailable());
-    return;
-  }
+  const child = spawnValidator(executable, schemaPath);
+  if (child === null) return resolve(unavailable());
   let timedOut = false;
   const timeout = setTimeout(() => {
     timedOut = true;

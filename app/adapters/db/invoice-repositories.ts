@@ -93,6 +93,10 @@ export const createInvoiceRepository = (
         .where(eq(invoices.tenantId, tenantId))
         .orderBy(desc(invoices.createdAt), desc(invoices.id))
     ).map((row) => invoiceSchema.parse(row.invoice)),
+  listInvoiceRecordsByOrder: async (tenantId, orderId) => (
+    await db.select().from(invoices)
+      .where(and(eq(invoices.tenantId, tenantId), eq(invoices.orderId, orderId))).limit(2)
+  ).map((invoice) => invoiceSchema.parse(invoice)),
   findCurrentByOrder: async (tenantId, orderId) => {
     const row = (
       await db

@@ -46,6 +46,7 @@ const pageScreenNames = new Set([
   'panel-coupon-detail',
   'panel-order-detail',
   'panel-order-billing-correction',
+  'panel-order-ksef-invoice-preview',
   'panel-marketing-contacts',
   'panel-marketing-contact-detail',
   'panel-marketing-lists',
@@ -83,6 +84,7 @@ export const serverHtmlScreenNames = new Set([
 
 export const pageStoryId = (screen: string, viewport: string): string => {
   if (screen === 'panel-order-billing-correction') return `panel-order-detail--billing-correction-${viewport}`;
+  if (screen === 'panel-order-ksef-invoice-preview') return `panel-order-detail--ksef-invoice-preview-${viewport}`;
   if (screen === 'lesson-lightbox-light' || screen === 'lesson-lightbox-dark') {
     return `pages-lessonplayer--lightbox-${screen.endsWith('dark') ? 'dark' : 'light'}-${viewport}`;
   }

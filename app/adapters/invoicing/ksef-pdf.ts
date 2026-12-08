@@ -42,7 +42,7 @@ interface TextLine {
   bold?: boolean;
 }
 
-const createPdf = (lines: TextLine[], rules: Array<{ y: number; width?: number }>): Uint8Array => {
+const createPdf = (lines: TextLine[], rules: Array<{ y: number; width?: number }>, preview: boolean): Uint8Array => {
   const pageFor = (y: number): number => Math.max(0, Math.floor((790 - y) / 745));
   const pageCount = Math.max(1, ...lines.map((line) => pageFor(line.y) + 1));
   const regularFont = 3 + pageCount * 2;
@@ -56,6 +56,7 @@ const createPdf = (lines: TextLine[], rules: Array<{ y: number; width?: number }
       ...rules.filter((rule) => pageFor(rule.y) === page).map((rule) =>
         `45 ${String(rule.y + page * 745)} m ${String(45 + (rule.width ?? 505))} ${String(rule.y + page * 745)} l S`),
       '0 g',
+      ...(preview ? ['BT', '/F2 13 Tf', '45 815 Td', '(PODGLAD - NIE WYSLANO DO KSeF) Tj', 'ET'] : []),
       ...lines.filter((line) => pageFor(line.y) === page).flatMap((line) => [
         'BT',
         `/${line.bold === true ? 'F2' : 'F1'} ${String(line.size ?? 10)} Tf`,
@@ -84,7 +85,9 @@ const createPdf = (lines: TextLine[], rules: Array<{ y: number; width?: number }
 };
 
 export const createKsefInvoicePdf = (): KsefInvoicePdf => ({
-  render: ({ invoice, xml }) => {
+  render: (input) => {
+    const { xml, preview } = input;
+    const saleDate = value(xml, 'P_6');
     const seller = section(xml, 'Podmiot1');
     const buyer = section(xml, 'Podmiot2');
     const rows = sections(xml, 'FaWiersz').map((row, index) => ({
@@ -105,6 +108,7 @@ export const createKsefInvoicePdf = (): KsefInvoicePdf => ({
       { x: 45, y: 790, text: 'FAKTURA VAT', size: 20, bold: true },
       { x: 45, y: 765, text: `Numer: ${value(xml, 'P_2')}`, size: 11, bold: true },
       { x: 360, y: 765, text: `Data wystawienia: ${value(xml, 'P_1')}` },
+      ...(saleDate === '' ? [] : [{ x: 360, y: 735, text: `Data sprzedazy: ${saleDate}` }]),
       { x: 45, y: 720, text: 'SPRZEDAWCA', size: 9, bold: true },
       { x: 45, y: 702, text: value(seller, 'Nazwa'), bold: true },
       { x: 45, y: 686, text: `NIP: ${value(seller, 'NIP')}` },
@@ -143,8 +147,8 @@ export const createKsefInvoicePdf = (): KsefInvoicePdf => ({
             text: `Zwolnienie z VAT: ${value(xml, 'P_19A') || value(xml, 'P_19C')}`,
           }]
         : []),
-      { x: 45, y: footerTop - 47, text: 'NUMER KSeF', size: 9, bold: true },
-      { x: 45, y: footerTop - 69, text: invoice.ksef?.ksefNumber ?? 'Oczekuje na przyjecie w KSeF', size: 12, bold: true },
+      ...(preview === true ? [] : [{ x: 45, y: footerTop - 47, text: 'NUMER KSeF', size: 9, bold: true },
+      { x: 45, y: footerTop - 69, text: input.invoice.ksef?.ksefNumber ?? 'Oczekuje na przyjecie w KSeF', size: 12, bold: true },
       { x: 45, y: footerTop - 117, text: 'Weryfikacja', size: 9, bold: true },
       {
         x: 45,
@@ -152,8 +156,8 @@ export const createKsefInvoicePdf = (): KsefInvoicePdf => ({
         text: 'Wizualizacja faktury ustrukturyzowanej FA(3). Zweryfikuj numer KSeF w systemie Ministerstwa Finansow.',
         size: 8,
       },
-      { x: 45, y: footerTop - 154, text: `SHA-256 XML: ${invoice.ksef?.xmlSha256 ?? ''}`, size: 7 },
+      { x: 45, y: footerTop - 154, text: `SHA-256 XML: ${input.invoice.ksef?.xmlSha256 ?? ''}`, size: 7 }]),
     ];
-    return createPdf(lines, [{ y: 750 }, { y: 642 }, { y: 612 }, { y: footerTop - 2 }, { y: footerTop - 92 }]);
+    return createPdf(lines, [{ y: 750 }, { y: 642 }, { y: 612 }, { y: footerTop - 2 }, ...(preview === true ? [] : [{ y: footerTop - 92 }])], preview === true);
   },
 });

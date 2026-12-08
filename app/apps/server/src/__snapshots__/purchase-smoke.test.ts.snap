@@ -447,6 +447,8 @@ exports[`enumerates the mounted application surface and authorizes exactly the t
   "POST | /api/orders/:orderId/furgonetka/regulations/accept |  | session |  |  | deny",
   "POST | /api/orders/:orderId/furgonetka/sending-code |  | session |  |  | deny",
   "POST | /api/orders/:orderId/invoice |  | session |  |  | deny",
+  "GET | /api/orders/:orderId/invoice/preview |  | session |  |  | deny",
+  "GET | /api/orders/:orderId/invoice/preview/pdf |  | session |  |  | deny",
   "POST | /api/orders/:orderId/invoice/send |  | session |  |  | deny",
   "POST | /api/orders/:orderId/lines/:productId/issue |  | session |  |  | deny",
   "POST | /api/orders/:orderId/packing-list |  | session |  |  | deny",

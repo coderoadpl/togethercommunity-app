@@ -545,6 +545,14 @@ it('enumerates the mounted application surface and authorizes exactly the two cl
   vi.restoreAllMocks();
 });
 
+it.each([API_PATHS.invoicePreview, API_PATHS.invoicePreviewPdf])('does not admit the purchase smoke key on %s', async (route) => {
+  const response = await buildApp(deps).request(`${baseUrl}${route.replace(':orderId', 'preview-order')}`, {
+    headers: { host: 'acme.localhost:48730', 'x-api-key': SECRET },
+  });
+  expect(response.status).toBe(401);
+  expect(await response.json()).toMatchObject({ ok: false, error: { code: 'unauthorized' } });
+});
+
 it('records a start attempt without any value from the request body', async () => {
   const response = await buildApp(deps).request(`${baseUrl}${PURCHASE_SMOKE_ROUTES.start.path}`, {
     method: 'POST', headers: { host: 'acme.localhost:48730', 'x-api-key': SECRET, 'content-type': 'application/json' },

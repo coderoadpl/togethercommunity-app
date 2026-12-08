@@ -3371,6 +3371,16 @@ export const ProposedSourceText = styled(Typography)<AsElement>(({ theme }) => (
   backgroundColor: theme.palette.action.hover,
 }));
 
+export const InvoicePreviewXml = styled('pre')(({ theme }) => ({
+  margin: 0,
+  padding: '0.75rem',
+  maxHeight: '15rem',
+  overflow: 'auto',
+  backgroundColor: theme.palette.action.hover,
+  whiteSpace: 'pre-wrap',
+  overflowWrap: 'anywhere',
+}));
+
 export const PanelNavItem = styled(ListItemButton)(({ theme }) => ({
   borderRadius: theme.shape.borderRadius,
   marginBottom: 2,

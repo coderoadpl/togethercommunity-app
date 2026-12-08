@@ -1,3 +1,6 @@
+import { promises } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
 import { describe, expect, it } from 'vitest';
 
 import { lineInvoicePositions, renderFa3Invoice } from '#core/domain/index.js';
@@ -19,6 +22,22 @@ const xml = renderFa3Invoice({
   discountCents: 0,
   vat: { kind: 'rate', percent: 23 },
 });
+
+const unavailableResult = {
+  ok: false,
+  error: { code: 'integration_unavailable', message: 'FA(3) XSD validator is unavailable' },
+};
+
+const withValidatorExecutable = async (script: string, run: (executable: string) => Promise<void>) => {
+  const dir = await promises.mkdtemp(`${process.env.TMPDIR ?? '/tmp'}/fa3-validator-`);
+  try {
+    const executable = `${dir}/validator`;
+    await promises.writeFile(executable, `#!/bin/sh\n${script}\n`, { mode: 0o700 });
+    await run(executable);
+  } finally {
+    await promises.rm(dir, { recursive: true, force: true });
+  }
+};
 
 describe('FA(3) XSD validator', () => {
   it('accepts the canonical renderer output', async () => {
@@ -99,8 +118,76 @@ describe('FA(3) XSD validator', () => {
 
     expect(await createFa3XsdValidator().validate(malformed)).toMatchObject({
       ok: false,
+      error: { code: 'validation', details: expect.stringMatching(/^-:[^\n]*(?:\n-:[^\n]*)*$/) },
+    });
+  });
+
+  it('reports malformed XML as a document validation error', async () => {
+    expect(await createFa3XsdValidator().validate('<Faktura>')).toMatchObject({
+      ok: false,
       error: { code: 'validation' },
     });
+  });
+
+  it('fails closed without leaking a missing schema path', async () => {
+    const schemaPath = fileURLToPath(new URL('./missing-schema-for-ksef-test.xsd', import.meta.url));
+    expect(await createFa3XsdValidator({ schemaPath }).validate(xml)).toEqual(unavailableResult);
+  });
+
+  it('returns only document diagnostics from stderr', async () => {
+    const diagnostic = '-:3: element P_12: Schemas validity error : sample';
+    await withValidatorExecutable(
+      `printf '%s\\n' '${diagnostic}' '/srv/private/schema.xsd:1: warning: sample' >&2\nexit 3`,
+      async (executable) => {
+        expect(await createFa3XsdValidator({ executable }).validate(xml)).toMatchObject({
+          ok: false,
+          error: { code: 'validation', details: diagnostic },
+        });
+      },
+    );
+  });
+
+  it.each([1, 4])('reports an unparsable document for exit %i', async (code) => {
+    const diagnostic = '-:1: parser error : Premature end of data in tag Faktura line 1';
+    await withValidatorExecutable(
+      `printf '%s\\n' '${diagnostic}' >&2\nexit ${code}`,
+      async (executable) => {
+        expect(await createFa3XsdValidator({ executable }).validate('<Faktura>')).toMatchObject({
+          ok: false,
+          error: { code: 'validation', details: diagnostic },
+        });
+      },
+    );
+  });
+
+  it.each([1, 3, 4])('fails closed for exit %i without a document diagnostic', async (code) => {
+    await withValidatorExecutable(
+      `printf '%s\\n' '/srv/private/schema.xsd:1: warning: sample' >&2\nexit ${code}`,
+      async (executable) => {
+        expect(await createFa3XsdValidator({ executable }).validate(xml)).toEqual(unavailableResult);
+      },
+    );
+  });
+
+  it.each([
+    { outcome: 'is killed', timeoutMs: 10_000, script: `: > "$0.started"\nprintf 'private diagnostic' >&2\nkill -TERM "$$"` },
+    { outcome: 'times out', timeoutMs: 200, script: `printf 'private diagnostic' >&2\nexec sleep 30` },
+  ])('fails closed without exposing stderr when the validator $outcome', async ({ outcome, timeoutMs, script }) => {
+    await withValidatorExecutable(script, async (executable) => {
+      const startedAt = performance.now();
+      const result = await createFa3XsdValidator({ executable, timeoutMs }).validate(xml);
+      const elapsedMs = performance.now() - startedAt;
+      expect(result).toEqual(unavailableResult);
+      if (outcome === 'is killed') {
+        expect((await promises.stat(`${executable}.started`)).isFile()).toBe(true);
+      } else {
+        expect(elapsedMs).toBeGreaterThanOrEqual(150);
+      }
+    });
+  });
+
+  it('fails closed when the XSD validator executable name is empty', async () => {
+    await expect(createFa3XsdValidator({ executable: '' }).validate(xml)).resolves.toEqual(unavailableResult);
   });
 
   it('fails closed when the XSD validator executable is unavailable', async () => {

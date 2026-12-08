@@ -1,8 +1,9 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { delay, http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { actions } from '../../../api.js';
 import { en } from '../../../i18n/en.js';
 import { localizeInvoiceError } from '../../../i18n/index.js';
 import { renderWithProviders } from '../../../test/render.js';
@@ -24,9 +25,9 @@ const success = { summary, xml, structural: { ok: true, errors: [] }, xsdValid: 
 
 const openPreview = async () => {
   const user = userEvent.setup();
-  renderWithProviders(<OrderKsefInvoicePreview orderId="order-1" />);
+  const { queryClient } = renderWithProviders(<OrderKsefInvoicePreview orderId="order-1" />);
   await user.click(screen.getByRole('button', { name: copy.action }));
-  return { user, dialog: within(screen.getByRole('dialog', { name: copy.action })) };
+  return { user, queryClient, dialog: within(screen.getByRole('dialog', { name: copy.action })) };
 };
 
 describe('staff KSeF invoice preview dialog', () => {
@@ -77,6 +78,29 @@ describe('staff KSeF invoice preview dialog', () => {
       expect(dialog.queryByText(copy.pass)).not.toBeInTheDocument();
     },
   );
+
+  it('removes previously loaded preview content and actions when a refetch is refused', async () => {
+    server.use(http.get(read, () => HttpResponse.json({ ok: true, data: success })));
+    const { user, dialog, queryClient } = await openPreview();
+    expect(await dialog.findByText(summary.seller.name)).toBeVisible();
+    await user.click(dialog.getByRole('button', { name: copy.showXml }));
+    expect(dialog.getByText(xml)).toBeVisible();
+    const previewActions = [copy.pdf, copy.hideXml, copy.copy, copy.downloadXml];
+    for (const name of previewActions) expect(dialog.getByRole('button', { name })).toBeVisible();
+
+    const error = { code: 'forbidden', message: 'Invoice preview access denied' };
+    server.use(http.get(read, () => HttpResponse.json({ ok: false, error }, { status: 403 })));
+    const { queryKey } = actions.previewKsefInvoice('order-1');
+    await act(() => queryClient.refetchQueries({ queryKey, exact: true }));
+
+    expect(await dialog.findByText(localizeInvoiceError({ appError: error }, en))).toBeVisible();
+    expect(dialog.queryByText(summary.seller.name)).not.toBeInTheDocument();
+    expect(dialog.queryByRole('table', { name: copy.vatRate })).not.toBeInTheDocument();
+    expect(dialog.queryByText(xml)).not.toBeInTheDocument();
+    for (const name of [...previewActions, copy.showXml]) {
+      expect(dialog.queryByRole('button', { name })).not.toBeInTheDocument();
+    }
+  });
 
   it('shows a pending state followed by the same localized refusal as issuing', async () => {
     const error = { code: 'integration_not_configured', message: 'Direct KSeF is not configured' };

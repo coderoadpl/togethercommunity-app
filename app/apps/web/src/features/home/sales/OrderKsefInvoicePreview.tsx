@@ -37,7 +37,7 @@ const PreviewDialog = ({ orderId, onClose }: { orderId: string; onClose: () => v
       setDownloadingPdf(false);
     }
   };
-  const data = preview.data;
+  const data = preview.isError ? undefined : preview.data;
   const summary = data?.summary;
   const amount = (cents: number) => summary === undefined ? '' : formatPrice(cents, summary.currency, language);
   const copyXml = async (xml: string) => {

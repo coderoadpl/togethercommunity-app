@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { promises } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
@@ -125,16 +125,16 @@ describe('FA(3) XSD validator', () => {
     ['is killed', 'kill -TERM "$$"'],
     ['times out', 'exec sleep 30'],
   ])('fails closed without exposing stderr when the validator %s', async (_outcome, command) => {
-    const dir = await mkdtemp(`${process.env.TMPDIR ?? '/tmp'}/fa3-validator-`);
+    const dir = await promises.mkdtemp(`${process.env.TMPDIR ?? '/tmp'}/fa3-validator-`);
     try {
       const executable = `${dir}/validator`;
-      await writeFile(executable, `#!/bin/sh\nprintf 'private diagnostic' >&2\n${command}\n`, { mode: 0o700 });
+      await promises.writeFile(executable, `#!/bin/sh\nprintf 'private diagnostic' >&2\n${command}\n`, { mode: 0o700 });
       expect(await createFa3XsdValidator({ executable, timeoutMs: 200 }).validate(xml)).toEqual({
         ok: false,
         error: { code: 'integration_unavailable', message: 'FA(3) XSD validator is unavailable' },
       });
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await promises.rm(dir, { recursive: true, force: true });
     }
   });
 

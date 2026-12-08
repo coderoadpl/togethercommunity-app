@@ -982,6 +982,12 @@ export const shipOrderAnywayMutation = (api: ApiClient) =>
     call: (orderId: string) => api.shipOrderAnyway({ orderId }),
   });
 
+export const correctInvoiceBillingMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...salesScopes.all(), 'billing-correction'],
+    call: (input: Parameters<ApiClient['correctInvoiceBilling']>[0]) => api.correctInvoiceBilling(input),
+  });
+
 export const issueInvoiceMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: [...salesScopes.all(), 'invoice'],

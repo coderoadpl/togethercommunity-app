@@ -599,6 +599,7 @@ export const orders = pgTable(
     couponId: text('coupon_id').references(() => coupons.id, { onDelete: 'set null' }),
     discountCents: integer('discount_cents').notNull().default(0),
     billing: jsonb('billing').$type<BillingData>(),
+    billingCorrection: jsonb('billing_correction').$type<BillingData>(),
     invoiceRequested: boolean('invoice_requested'),
     attribution: jsonb('attribution').$type<OrderAttribution>(),
     clientReference: text('client_reference'),
@@ -693,6 +694,7 @@ export const invoiceEvents = pgTable(
       enum: [
         'requested',
         'provider_created',
+        'billing_corrected',
         'issued',
         'delivered',
         'failed',

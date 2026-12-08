@@ -1,14 +1,18 @@
 import { Tooltip } from '@mui/material';
 
-import type { OrderListItem } from '#core/domain/index.js';
+import { effectiveInvoiceBilling, type OrderListItem } from '#core/domain/index.js';
 
 import { useTranslations } from '../../../i18n/index.js';
 import { StudioGridCaptionHint, StudioGridHint, StudioGridMutedHint } from '../../../theme.js';
 
 type OrderBillingKind = 'company' | 'private' | 'none';
 
-const orderBillingKind = (order: Pick<OrderListItem, 'billing'>): OrderBillingKind =>
-  order.billing == null ? 'none' : order.billing.nip == null ? 'private' : 'company';
+type InvoiceBillingOrder = Parameters<typeof effectiveInvoiceBilling>[0];
+
+const orderBillingKind = (order: InvoiceBillingOrder): OrderBillingKind => {
+  const billing = effectiveInvoiceBilling(order);
+  return billing === null ? 'none' : billing.nip === null ? 'private' : 'company';
+};
 
 const useOrderInvoiceState = () => {
   const t = useTranslations();
@@ -31,7 +35,7 @@ export const OrderInvoiceState = ({ order }: { order: Pick<OrderListItem, 'invoi
   );
 };
 
-export const OrderBillingState = ({ order, caption = false }: { order: Pick<OrderListItem, 'billing'>; caption?: boolean }) => {
+export const OrderBillingState = ({ order, caption = false }: { order: InvoiceBillingOrder; caption?: boolean }) => {
   const t = useTranslations();
   const kind = orderBillingKind(order);
   const Hint = caption ? StudioGridCaptionHint : kind === 'none' ? StudioGridMutedHint : StudioGridHint;

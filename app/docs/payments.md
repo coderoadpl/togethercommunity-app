@@ -269,7 +269,7 @@ empty name. A NIP remains optional. The B2B-only scope
 still skips orders without a NIP; orders with a NIP still require complete Polish
 billing details. iFirma retains its domestic-address restriction. Live order
 lines, grants and confirmation email continue through the existing fulfillment
-flow.
+flow. Staff can [complete billing details for eligible business orders](invoicing.md#complete-a-business-buyers-billing-details) without changing the checkout snapshot.
 
 Purchase emails are dispatched immediately after the payment transaction commits.
 The opportunistic dispatcher runs one bounded batch without delaying the webhook

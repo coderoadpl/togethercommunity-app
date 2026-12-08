@@ -1,6 +1,6 @@
 {
-  "hash": "78b463b4eabd8207e4d2c5b8a39c63f68d3c7adeb8b52850927518b9aae8e456",
-  "shortId": "78b463b4eabd",
+  "hash": "0163a4d1a7a22c56e6ae06fdeac0d54e02d50aa2f60f3d78db1119ff6d89989b",
+  "shortId": "0163a4d1a7a2",
   "schema": {
     "constraints": [
       {
@@ -5998,6 +5998,14 @@
             "generated": "",
             "identity": "",
             "name": "billing",
+            "notNull": false,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "billing_correction",
             "notNull": false,
             "type": "jsonb"
           },

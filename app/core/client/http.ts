@@ -7,7 +7,7 @@ import {
   type RotateSignInClientSecretInput,
 } from '#core/contract/index.js';
 import { PURCHASE_SMOKE_ROUTES, purchaseSmokeContracts } from '#core/contract/index.js';
-import type { PurchaseSmokeStart } from '#core/domain/index.js';
+import type { BillingData, PurchaseSmokeStart } from '#core/domain/index.js';
 import type { EmailSendPersonContext, EntitlementCheckInput, Language, OrderChangeFeed, StripeMode } from '#core/domain/index.js';
 import {
   apiKeysApplicationCreateOutputSchema,
@@ -252,6 +252,7 @@ import {
   ordersReconciliationOutputSchema,
   paymentEventRejectionsOutputSchema,
   orderDetailOutputSchema,
+  orderBillingCorrectionOutputSchema,
   invoiceOutputSchema,
   ordersExportOutputSchema,
   productPriceCreateOutputSchema,
@@ -1705,6 +1706,15 @@ export const createApiClient = (options: ApiClientOptions) => ({
       API_ROUTES.order.path.replace(':orderId', encodeURIComponent(id)),
       orderDetailOutputSchema,
       undefined,
+      signal,
+    ),
+  correctInvoiceBilling: (input: { orderId: string; billing: BillingData }, signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.orderBillingCorrection.method,
+      API_ROUTES.orderBillingCorrection.path.replace(':orderId', encodeURIComponent(input.orderId)),
+      orderBillingCorrectionOutputSchema,
+      input.billing,
       signal,
     ),
   issueInvoice: (orderId: string, signal?: AbortSignal) =>

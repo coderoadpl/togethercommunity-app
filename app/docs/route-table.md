@@ -541,6 +541,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /api/orders/consumer-sales-summary` | authenticated | read | consumer sales summary |
 | `GET /api/orders/export` | authenticated | read | orders export |
 | `GET /api/orders/:orderId` | authenticated | read | order |
+| `POST /api/orders/:orderId/billing-details` | authenticated | mutating | order billing correction |
 | `POST /api/orders/:orderId/invoice` | authenticated | mutating | invoice issue |
 | `POST /api/orders/:orderId/invoice/send` | authenticated | mutating | invoice send |
 | `POST /api/invoices/:invoiceId/refresh` | authenticated | mutating | invoice refresh |

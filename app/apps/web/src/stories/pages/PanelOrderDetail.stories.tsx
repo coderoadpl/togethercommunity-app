@@ -85,3 +85,21 @@ export const DispatchLabelConfirmation: Story = {
     await userEvent.click(await within(canvasElement).findByTestId('order-ship'));
   },
 };
+
+const billingCorrectionStory = (viewport: 'desktop' | 'mobile'): Story => {
+  const recorded = fixture.calls['getOrder:["order-studio-active-js"]'].value;
+  return {
+    parameters: { fixture: { ...fixture, calls: { ...fixture.calls,
+      'getOrder:["order-studio-active-js"]': { ok: true, value: { ...recorded, order: { ...recorded.order,
+        billing: { nip: '5555555555', companyName: 'Example Company', address: '', postalCode: '', city: '', country: 'PL' },
+      } } },
+    } } },
+    globals: { viewport: { value: viewport } },
+    play: async ({ canvasElement }) => {
+      await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Complete invoice data' }));
+    },
+  };
+};
+
+export const BillingCorrectionDesktop: Story = billingCorrectionStory('desktop');
+export const BillingCorrectionMobile: Story = billingCorrectionStory('mobile');

@@ -99,14 +99,29 @@ const withTransactionGate = (onEnter: () => void | Promise<void>): InvoiceDeps['
 };
 
 const waitForLockOrEntry = async (secondEntered: () => boolean): Promise<boolean> => {
-  while (!secondEntered()) {
-    const lockWaits = await database.db.select({ marker: sql`1` }).from(sql`pg_stat_activity`).where(sql`
-      datname = current_database() and wait_event_type = 'Lock'
-        and cardinality(pg_blocking_pids(pid)) > 0
-    `).limit(1);
-    if (lockWaits.length > 0) return !secondEntered();
+  let stopped = false;
+  const probe = async (): Promise<boolean> => {
+    while (!stopped && !secondEntered()) {
+      const lockWaits = await database.db.select({ marker: sql`1` }).from(sql`pg_stat_activity`).where(sql`
+        datname = current_database() and wait_event_type = 'Lock'
+          and cardinality(pg_blocking_pids(pid)) > 0
+      `).limit(1);
+      if (lockWaits.length > 0) return !secondEntered();
+    }
+    return false;
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('Second invoice operation neither entered nor showed a PostgreSQL lock wait within 5 seconds'));
+    }, 5_000);
+  });
+  try {
+    return await Promise.race([probe(), deadline]);
+  } finally {
+    stopped = true;
+    clearTimeout(timer);
   }
-  return false;
 };
 
 type InvoiceOrderOperation<T> = (repository: InvoiceDeps['invoices']) => Promise<T>;

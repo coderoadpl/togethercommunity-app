@@ -368,6 +368,25 @@ describe('correctInvoiceBilling', () => {
     expect(h.invoices).toMatchObject([{ id, status: 'issued', error: null }]);
   });
 
+  it('marks a legacy iFirma validation failure as incomplete billing without contacting iFirma', async () => {
+    const h = harness();
+    const detail = order(incomplete);
+    h.deps.orderDetails.findById = async () => detail;
+    const legacy: Invoice = {
+      id: 'legacy-invoice', tenantId: detail.tenantId, orderId: detail.id, provider: 'ifirma', status: 'failed',
+      providerInvoiceId: null, invoiceNumber: null, pdfUrl: null, error: 'validation', issuedAt: null, createdAt: now,
+    };
+    h.invoices.push(legacy);
+    h.events.push({
+      id: 'legacy-request', tenantId: detail.tenantId, orderId: detail.id, invoiceId: legacy.id,
+      type: 'requested', error: null, meta: { vat: { kind: 'rate', percent: 23 } }, occurredAt: now,
+    });
+
+    expect(await requestInvoice(ctx, detail.id, h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(h.invoices).toEqual([{ ...legacy, error: INVOICE_BILLING_DETAILS_INCOMPLETE }]);
+    expect(h.calls()).toBe(0);
+  });
+
   it.each([
     { options: { providerValidationFailure: true }, error: 'validation', code: 'validation' },
     { options: { uncertainFailure: true }, error: 'provider_create_uncertain', code: 'integration_unavailable' },

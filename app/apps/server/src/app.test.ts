@@ -3807,6 +3807,7 @@ describe('KSeF invoice preview', () => {
     const app = scopedApp('staff', { overrides: { orderDetails: { findById } } });
     const response = await app.request(route.replace(':orderId', id), { headers: { [TENANT_HEADER]: 'acme' } });
     expect(response.status).toBe(404);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
     expect(await response.json()).toMatchObject({ ok: false, error: { code: 'not_found' } });
     expect(findById).not.toHaveBeenCalled();
   });

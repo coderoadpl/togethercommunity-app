@@ -24,11 +24,18 @@ const validate = (
   xml: string,
   { executable = 'xmllint', schemaPath = defaultSchemaPath, timeoutMs = 10_000 }: Fa3ValidatorOptions,
 ): Promise<Result<void, AppError>> => new Promise((resolve) => {
-  const child = spawn(executable, ['--noout', '--schema', schemaPath, '-'], { stdio: ['pipe', 'ignore', 'pipe'] });
+  let child;
+  try {
+    child = spawn(executable, ['--noout', '--schema', schemaPath, '-'], { stdio: ['pipe', 'ignore', 'pipe'] });
+  } catch {
+    resolve(unavailable());
+    return;
+  }
   let timedOut = false;
   const timeout = setTimeout(() => {
     timedOut = true;
     child.kill('SIGKILL');
+    resolve(unavailable());
   }, timeoutMs);
   let diagnostic = '';
   child.stderr.setEncoding('utf8');
@@ -45,7 +52,9 @@ const validate = (
     if (timedOut || signal !== null) return resolve(unavailable());
     if (code === xmllintExit.valid) return resolve(ok(undefined));
     if (code === xmllintExit.schemaViolation || code === xmllintExit.malformedDocument) {
-      return resolve(err(validation('Generated FA(3) failed XSD validation', diagnostic.trim())));
+      const lines = diagnostic.split('\n').map((line) => line.trim()).filter((line) => line.startsWith('-:'));
+      if (lines.length === 0) return resolve(unavailable());
+      return resolve(err(validation('Generated FA(3) failed XSD validation', lines.join('\n'))));
     }
     resolve(unavailable());
   });

@@ -143,6 +143,7 @@ import {
   paidWithoutGrantRowSchema,
   paymentEventRejectionListQuerySchema,
   paymentEventRejectionSchema,
+  fa3InvoiceSummarySchema,
   invoiceSchema,
   importBatchResponseSchema,
   importAuditEventSchema,
@@ -837,6 +838,18 @@ export const orderDetailOutputSchema = z.object({
   refundJob: orderRefundJobViewSchema.nullable().default(null),
   staffRefunds: z.array(orderStaffRefundViewSchema).default([]),
   refundTotals: orderRefundTotalsSchema.nullable().default(null),
+});
+export const invoicePreviewOutputSchema = z.object({
+  summary: fa3InvoiceSummarySchema,
+  xml: z.string(),
+  structural: z.object({ ok: z.boolean(), errors: z.array(z.string()) }),
+  xsdValid: z.boolean().nullable(),
+  xsdErrors: z.array(z.string()),
+});
+export const invoicePreviewPdfOutputSchema = z.object({
+  filename: z.string().regex(/^preview-[0-9]{4}-000000\.pdf$/u),
+  contentType: z.literal('application/pdf'),
+  bytes: z.instanceof(Uint8Array),
 });
 export const invoiceOutputSchema = z.object({ invoice: invoiceSchema });
 export const orderBillingCorrectionInputSchema = billingCorrectionSchema;
@@ -2151,6 +2164,8 @@ export const API_ROUTES = {
   orderBillingCorrection: { method: 'POST', path: '/api/orders/:orderId/billing-details' },
   invoiceIssue: { method: 'POST', path: '/api/orders/:orderId/invoice' },
   invoiceSend: { method: 'POST', path: '/api/orders/:orderId/invoice/send' },
+  invoicePreview: { method: 'GET', path: '/api/orders/:orderId/invoice/preview' },
+  invoicePreviewPdf: { method: 'GET', path: '/api/orders/:orderId/invoice/preview/pdf' },
   invoiceRefresh: { method: 'POST', path: '/api/invoices/:invoiceId/refresh' },
   invoiceDownload: { method: 'GET', path: '/api/invoices/:invoiceId/download' },
   invoiceUpoDownload: { method: 'GET', path: '/api/invoices/:invoiceId/upo' },
@@ -2601,6 +2616,8 @@ export const API_PATHS = {
   orderBillingCorrection: API_ROUTES.orderBillingCorrection.path,
   invoiceIssue: API_ROUTES.invoiceIssue.path,
   invoiceSend: API_ROUTES.invoiceSend.path,
+  invoicePreview: API_ROUTES.invoicePreview.path,
+  invoicePreviewPdf: API_ROUTES.invoicePreviewPdf.path,
   invoiceRefresh: API_ROUTES.invoiceRefresh.path,
   invoiceDownload: API_ROUTES.invoiceDownload.path,
   invoiceUpoDownload: API_ROUTES.invoiceUpoDownload.path,

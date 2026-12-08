@@ -92,6 +92,26 @@ describe('KSeF invoice PDF', () => {
     expect(source).toContain('Wizualizacja');
   });
 
+  it('prints the distinct sale date in both versions but hides sent-only metadata in the preview', () => {
+    const laterXml = xml.replace('</P_2>', '</P_2><P_6>2026-07-26</P_6>');
+    const renderer = createKsefInvoicePdf();
+    const issuedWithoutSaleDate = Buffer.from(renderer.render({ invoice, xml })).toString('latin1');
+    expect(issuedWithoutSaleDate).not.toContain('Data sprzedazy:');
+    expect(issuedWithoutSaleDate).not.toContain('PODGLAD - NIE WYSLANO DO KSeF');
+    const issued = Buffer.from(renderer.render({ invoice, xml: laterXml })).toString('latin1');
+    const preview = Buffer.from(renderer.render({ preview: true, xml: laterXml.replace('FV/2026/000001', 'PREVIEW/2026/000000') })).toString('latin1');
+    expect(issued).toContain('Data sprzedazy: 2026-07-26');
+    expect(preview).toContain('Data sprzedazy: 2026-07-26');
+    expect(issued).toContain('5555555555-20260728-ABCDEF-01');
+    expect(issued).toContain('a'.repeat(64));
+    expect(issued).not.toContain('PODGLAD - NIE WYSLANO DO KSeF');
+    expect(preview).toContain('PODGLAD - NIE WYSLANO DO KSeF');
+    expect(preview).toContain('PREVIEW/2026/000000');
+    expect(preview).not.toContain('5555555555-20260728-ABCDEF-01');
+    expect(preview).not.toContain('a'.repeat(64));
+    expect(preview).not.toContain('Wizualizacja');
+  });
+
   it('renders the exempt rate, summary, and legal basis', () => {
     const exemptXml = renderFa3Invoice({
       invoiceNumber: 'FV/2026/000002',

@@ -1672,6 +1672,7 @@ export interface LockedInvoiceOrder {
 }
 
 export interface InvoiceRepository {
+  listInvoiceRecordsByOrder?(tenantId: string, orderId: string): Promise<Invoice[]>;
   withInvoiceOrderLock?<T>(
     tenantId: string,
     orderId: string,
@@ -1938,7 +1939,7 @@ export interface Fa3Validator {
 }
 
 export interface KsefInvoicePdf {
-  render(input: { invoice: Invoice; xml: string }): Uint8Array;
+  render(input: { invoice: Invoice; xml: string; preview?: false } | { xml: string; preview: true }): Uint8Array;
 }
 
 export interface CouponRepository {

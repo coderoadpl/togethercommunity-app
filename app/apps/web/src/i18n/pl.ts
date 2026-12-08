@@ -2308,7 +2308,7 @@ export const pl: Messages = {
     },
     invoicePreview: {
       action: 'Podgląd KSeF',
-      notice: 'To lokalny podgląd. Nic nie wysłano do KSeF i nie przydzielono numeru faktury.',
+      notice: 'To lokalny podgląd. Nic nie wysłano do KSeF i nie przydzielono numeru faktury. Pozytywny wynik sprawdzeń nie oznacza, że KSeF przyjmie fakturę.',
       loading: 'Przygotowywanie podglądu faktury…',
       pass: 'XML zgodny ze schematem FA(3)',
       fail: 'XML niezgodny ze schematem FA(3)',

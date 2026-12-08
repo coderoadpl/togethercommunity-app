@@ -2267,7 +2267,7 @@ export const en: Messages = {
     },
     invoicePreview: {
       action: 'Preview KSeF invoice',
-      notice: 'Local preview only. Nothing was sent to KSeF and no invoice number was allocated.',
+      notice: 'Local preview only. Nothing was sent to KSeF and no invoice number was allocated. Passing these checks does not mean KSeF will accept the invoice.',
       loading: 'Preparing the invoice preview…',
       pass: 'FA(3) schema: PASS',
       fail: 'FA(3) schema: FAIL',

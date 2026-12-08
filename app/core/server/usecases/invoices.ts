@@ -334,30 +334,33 @@ interface KsefInvoiceConfiguration {
 const missingInvoiceProvider = () => integrationNotConfigured('Choose an invoice provider in Settings → Company before issuing invoices');
 const ksefPreviewUnavailable = () => integrationNotConfigured('KSeF invoice preview is unavailable in this deployment');
 
-const incompleteKsefBilling = validation('Invoicing requires complete billing details and a Polish billing address');
+const ksefCheckFailure = (error: AppError, reason: 'incomplete_billing' | 'other' = 'other') => ({
+  ...err(error),
+  reason,
+});
 
 const checkKsefInvoice = (
   order: OrderListItem,
   billing: BillingData | null,
   { settings, credentials }: KsefInvoiceConfiguration,
-): Result<{ seller: Fa3InvoiceInput['seller']; vat: InvoiceVatTreatment; manual: boolean }, AppError> => {
-  if (order.currency !== 'PLN') return err(validation('KSeF invoices require an order ledger amount in PLN'));
+) => {
+  if (order.currency !== 'PLN') return ksefCheckFailure(validation('KSeF invoices require an order ledger amount in PLN'));
   if (billing !== null && !(billing.nip === null ? orderBillingDataSchema : billingDataSchema).safeParse(billing).success) {
-    return err(incompleteKsefBilling);
+    return ksefCheckFailure(validation('Invoicing requires complete billing details and a Polish billing address'), 'incomplete_billing');
   }
   if (settings === null) {
-    return err(validation('Select a VAT rate or the VAT-exempt option in Settings before issuing invoices.'));
+    return ksefCheckFailure(validation('Select a VAT rate or the VAT-exempt option in Settings before issuing invoices.'));
   }
   const vatResolution = resolveOrderVat(order, settings);
   if (!vatResolution.ok) {
-    return err(vatResolution.reason === 'exempt_basis_missing'
+    return ksefCheckFailure(vatResolution.reason === 'exempt_basis_missing'
       ? appError('invoice_exemption_basis_missing', 'VAT exemption is selected but the legal basis is missing.')
       : validation('Select a VAT rate or the VAT-exempt option in Settings before issuing invoices.'));
   }
   if (settings.invoiceSellerName == null || settings.invoiceSellerAddress == null) {
-    return err(validation('Set the invoice seller name and address before issuing through KSeF'));
+    return ksefCheckFailure(validation('Set the invoice seller name and address before issuing through KSeF'));
   }
-  if (!credentials.ok) return credentials;
+  if (!credentials.ok) return ksefCheckFailure(credentials.error);
   return ok({
     seller: { nip: credentials.value.contextNip, name: settings.invoiceSellerName, addressLine: settings.invoiceSellerAddress },
     vat: vatResolution.treatment,
@@ -393,10 +396,10 @@ const issueKsef = async (
   if (existing !== null && (existing.ksef?.state !== 'held' || actorId === undefined)) return ok(existing);
   const checked = checkKsefInvoice(order, billing, configuration);
   if (!checked.ok) {
-    if (checked.error === incompleteKsefBilling) {
+    if (checked.reason === 'incomplete_billing') {
       await deps.invoices.appendEvent(tenantId, eventFor(deps, tenantId, order.id, existing?.id ?? null, 'failed', checked.error.code, { message: checked.error.message }));
     }
-    return checked;
+    return err(checked.error);
   }
   const { seller, vat, manual } = checked.value;
   const credentialMode = order.mode === 'test' ? 'test' : 'live';
@@ -693,7 +696,7 @@ const buildKsefPreview = async (tenantId: string, orderId: string, deps: KsefPre
   const billing = effectiveInvoiceBilling(order);
   const credentials = await deps.ksef.credentials.resolve(tenantId, order.mode === 'test' ? 'test' : 'live');
   const checked = checkKsefInvoice(order, billing, { settings, credentials });
-  if (!checked.ok) return checked;
+  if (!checked.ok) return err(checked.error);
   const issueInstant = deps.clock.nowIso();
   const placeholder = `PREVIEW/${warsawDate(issueInstant).slice(0, 4)}/000000`;
   const input = assembleFa3Invoice(order, billing, checked.value.seller, checked.value.vat, placeholder, issueInstant);

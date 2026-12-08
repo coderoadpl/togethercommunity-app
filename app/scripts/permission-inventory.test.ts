@@ -40,8 +40,8 @@ describe('course structure and coupon reads', () => {
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(634);
-    expect(inventory.useCases).toHaveLength(483);
+    expect(inventory.routes).toHaveLength(636);
+    expect(inventory.useCases).toHaveLength(485);
     for (const row of [
       inventory.routes.find((entry) => entry.subject === 'POST /api/members'),
       inventory.useCases.find((entry) => entry.subject === 'create-member.ts#createMember'),

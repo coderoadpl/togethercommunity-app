@@ -16,8 +16,12 @@ describe('checkoutBillingFromStripe', () => {
     })).toEqual({ companyName: '', address: '', postalCode: '', city: '', country: 'PL', nip: '5260250274' });
   });
 
-  it('reports no billing when the tax IDs are not a list and no address was collected', () => {
-    expect(checkoutBillingFromStripe({ name: 'Buyer', tax_ids: { type: 'pl_nip', value: '5260250274' } })).toBeNull();
+  it('keeps the collected address without a NIP when the tax IDs are not a list', () => {
+    expect(checkoutBillingFromStripe({
+      name: 'Buyer',
+      address: { line1: 'Main 1', country: 'PL' },
+      tax_ids: { type: 'pl_nip', value: '5260250274' },
+    })).toEqual({ companyName: 'Buyer', address: 'Main 1', postalCode: '', city: '', country: 'PL', nip: null });
   });
 });
 

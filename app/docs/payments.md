@@ -261,9 +261,10 @@ no valid fallback; it does not discard a valid Polish NIP. An invalid or missing
 country falls back to `PL` only with a valid Polish NIP. Without a NIP, billing
 requires a valid country and at least one non-empty street address, city or
 postcode after validation. Country and state alone do not count as an address.
-Under the All-orders invoice scope, consumer invoices retain the stored name,
-country, postcode, city and street address, including country-and-postcode-only
-billing. A NIP remains optional. The B2B-only scope
+Under the All-orders invoice scope, consumer invoices use the non-empty stored
+name, country, postcode, city and street address, including
+country-and-postcode-only billing; iFirma receives a placeholder for an empty
+name, postcode or city. A NIP remains optional. The B2B-only scope
 still skips orders without a NIP; orders with a NIP still require complete Polish
 billing details. iFirma retains its domestic-address restriction. Live order
 lines, grants and confirmation email continue through the existing fulfillment

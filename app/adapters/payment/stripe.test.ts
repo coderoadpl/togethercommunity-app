@@ -1905,7 +1905,7 @@ it.each([
 it.each([
   {
     label: 'skips a numeric tax ID value before a valid Polish entry',
-    details: { tax_ids: [{ type: 'pl_nip', value: 5260250274 }, { type: 'pl_nip', value: '5260250274' }] },
+    details: { tax_ids: [{ type: 'pl_nip', value: 1234563218 }, { type: 'pl_nip', value: '5260250274' }] },
     billing: { nip: '5260250274', country: 'PL' },
   },
   {

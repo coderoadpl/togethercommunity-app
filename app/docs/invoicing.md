@@ -118,6 +118,12 @@ pnpm --silent run cli --tenant acme invoice send --order-id <order-id>
 
 The VAT setting is labeled **Default VAT rate**. It applies to products without their own rate; an explicit product rate takes precedence.
 
+### Preview before sending
+
+In **Sales**, open a paid order in a workspace using Direct KSeF and select **Preview KSeF invoice**. An owner or admin with `invoice:write` can preview an order with no invoice record, or with only a held KSeF invoice that has no number or frozen XML. Use the normal download for a document that already exists.
+
+The preview reads the order, including any billing correction, and uses the same FA(3) assembly as issuing. It does not write invoices, invoice events, number counters, fiscal artifacts, or invoice audit events, and it contacts neither KSeF nor any other provider. The usual staff authentication and identity handling still applies. The non-fiscal P_2 placeholder is `PREVIEW/YYYY/000000`, with the Warsaw year at preview time. The dialog shows the fiscal summary, local structure check failures and the official FA(3) XSD result, including errors or an explicit unavailable status. Passing these checks is not acceptance by KSeF. Staff can inspect or download the XML and download a PDF marked `PODGLAD - NIE WYSLANO DO KSeF` without KSeF verification details. Each preview request reads the current data and uses the current issue date; it does not freeze a document for later sending.
+
 ### Submission states
 
 - **Waiting to be sent to KSeF** means an unnumbered held invoice awaits a staff send action.

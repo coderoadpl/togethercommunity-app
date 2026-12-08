@@ -1828,6 +1828,34 @@ export interface Messages {
       'held' | 'queued' | 'session_opened' | 'submitting' | 'processing' | 'awaiting_upo' | 'succeeded' | 'rejected' | 'numbering_conflict',
       string
     >;
+    invoicePreview: {
+      action: string;
+      notice: string;
+      loading: string;
+      pass: string;
+      fail: string;
+      unavailable: string;
+      structuralFail: string;
+      issueDate: string;
+      saleDate: string;
+      sameDay: string;
+      seller: string;
+      buyer: string;
+      vatRate: string;
+      exempt: string;
+      net: string;
+      vat: string;
+      gross: string;
+      total: string;
+      pdf: string;
+      showXml: string;
+      hideXml: string;
+      copy: string;
+      copied: string;
+      copyFailed: string;
+      downloadXml: string;
+      close: string;
+    };
     invoiceBillingDetailsIncomplete: string;
     invoiceStatuses: Record<
       'requested' | 'queued' | 'submitting' | 'processing' | 'issued' | 'delivered' | 'failed' | 'conflict',

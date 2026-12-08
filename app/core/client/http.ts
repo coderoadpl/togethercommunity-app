@@ -254,6 +254,8 @@ import {
   orderDetailOutputSchema,
   orderBillingCorrectionOutputSchema,
   invoiceOutputSchema,
+  invoicePreviewOutputSchema,
+  invoicePreviewPdfOutputSchema,
   ordersExportOutputSchema,
   productPriceCreateOutputSchema,
   productPriceDeactivateOutputSchema,
@@ -1735,6 +1737,14 @@ export const createApiClient = (options: ApiClientOptions) => ({
       {},
       signal,
     ),
+  previewKsefInvoice: (orderId: string, signal?: AbortSignal) => request(
+    options, API_ROUTES.invoicePreview.method, API_ROUTES.invoicePreview.path.replace(':orderId', encodeURIComponent(orderId)),
+    invoicePreviewOutputSchema, undefined, signal,
+  ),
+  downloadKsefInvoicePreview: (orderId: string, signal?: AbortSignal) => request(
+    options, API_ROUTES.invoicePreviewPdf.method, API_ROUTES.invoicePreviewPdf.path.replace(':orderId', encodeURIComponent(orderId)),
+    invoicePreviewPdfOutputSchema, undefined, signal, { headers: {}, responseBinary: 'application/pdf' },
+  ),
   refreshInvoice: (invoiceId: string, signal?: AbortSignal) =>
     request(
       options,

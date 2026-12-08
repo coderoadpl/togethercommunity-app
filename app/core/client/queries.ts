@@ -1000,6 +1000,20 @@ export const sendInvoiceMutation = (api: ApiClient) =>
     call: (orderId: string) => api.sendInvoice(orderId),
   });
 
+export const previewKsefInvoiceQuery = (api: ApiClient, orderId: string) =>
+  defineQuery({
+    queryKey: [...salesScopes.all(), 'invoice-preview', orderId],
+    call: ({ signal }) => api.previewKsefInvoice(orderId, signal),
+  });
+
+export const downloadKsefInvoicePreviewQuery = (api: ApiClient, orderId: string) =>
+  defineQuery({
+    queryKey: [...salesScopes.all(), 'invoice-preview-pdf', orderId],
+    staleTime: 0,
+    gcTime: 0,
+    call: ({ signal }) => api.downloadKsefInvoicePreview(orderId, signal),
+  });
+
 export const refreshInvoiceMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: [...salesScopes.all(), 'invoice-refresh'],

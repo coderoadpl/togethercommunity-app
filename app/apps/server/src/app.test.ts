@@ -34,6 +34,8 @@ import { readStoredMarketingSesEvents } from '#core/domain/marketing-sns-erasure
 import { paymentEventRejectedOutboxId } from '#core/domain/payment-event-rejection.js';
 import { createInMemoryMarketingDelivery } from '#core/server/testing/marketing-delivery-fakes.js';
 import { createHtmlToText } from '#adapters/email/html-to-text.js';
+import { createFa3XsdValidator } from '#adapters/invoicing/fa3-validator.js';
+import { createKsefInvoicePdf } from '#adapters/invoicing/ksef-pdf.js';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createHmac } from 'node:crypto';
@@ -47,6 +49,7 @@ import {
   envelopeSchema,
   healthOutputSchema,
   imageAssetUploadOutputSchema,
+  invoicePreviewOutputSchema,
   LIST_LAYOUT_EXPECTED_USER_HEADER,
   myProductsOutputSchema,
   ordersListOutputSchema,
@@ -93,6 +96,7 @@ import {
   memberSchema,
   forbidden,
   impersonationCookieName,
+  integrationNotConfigured,
   integrationUnavailable,
   stripeTermsUrlMissing,
   internal,
@@ -3564,6 +3568,266 @@ describe('invoice billing correction route', () => {
     expect(await response.json()).toMatchObject({ ok: false, error: { code: 'conflict' } });
     expect(h.write).not.toHaveBeenCalled();
     expect(h.append).not.toHaveBeenCalled();
+  });
+});
+
+describe('KSeF invoice preview', () => {
+  const billing = { nip: '1111111111', companyName: 'Corrected Buyer', address: 'Example Street 1', postalCode: '00-001', city: 'Warsaw', country: 'PL' };
+  const order = orderListItemSchema.parse({
+    id: 'preview-order', tenantId: acme.id, memberId: 'member-1', productId: 'printed-material', priceId: null,
+    kind: 'one_time', status: 'paid', mode: 'test', amountCents: 20519, currency: 'PLN', provider: 'stripe',
+    providerObjectIds: {}, couponId: 'coupon-1', couponCode: 'SAVE', discountCents: 2281,
+    billing: { ...billing, companyName: 'Original Buyer', address: '' }, billingCorrection: billing,
+    createdAt: '2026-12-29T22:00:00.000Z', paidAt: '2026-12-29T23:30:00.000Z',
+    memberEmail: 'buyer@example.test', memberName: 'Buyer', productTitle: 'Printed material',
+    lines: [
+      { productId: 'printed-material', name: 'Printed material', productType: 'physical', quantity: 2, grossCents: 10500, netCents: 10000, vatCents: 500, vatRate: 5, vatExemptionBasis: null, issuedCount: 0 },
+      { productId: 'download', name: 'Download', productType: 'physical', quantity: 3, grossCents: 12300, netCents: 10000, vatCents: 2300, vatRate: 23, vatExemptionBasis: null, issuedCount: 0 },
+    ],
+  });
+  const year = 2027;
+  const placeholder = `PREVIEW/${String(year)}/000000`;
+  const fiscalNumber = `FV/${String(year)}/000001`;
+  const credentialMaterial = {
+    token: 'test-preview-credential-sentinel',
+    accessToken: 'test-preview-access-sentinel',
+    refreshToken: 'test-preview-refresh-sentinel',
+    certificate: 'test-preview-certificate-sentinel',
+    privateKey: 'test-preview-private-key-sentinel',
+  };
+  const setup = (
+    scope: Parameters<typeof scopedApp>[0] = 'staff',
+    detail = order,
+    settings = completeSettings,
+    options: { validator?: NonNullable<AppDeps['ksef']>['validator']; credentialsMissing?: boolean; ksefUnavailable?: boolean } = {},
+  ) => {
+    const base = deps();
+    const records: Invoice[] = [];
+    const configured = ksefDeps(vi.fn(async () => ok({ processed: false, invoiceId: null, processedCount: 0 })));
+    configured.environment = 'production';
+    const allocate = vi.fn(async () => ok({ p2: fiscalNumber, sequence: 1 }));
+    const resolve = vi.fn<NonNullable<AppDeps['ksef']>['credentials']['resolve']>(async (tenantId, mode = 'live') => options.credentialsMissing
+      ? err(integrationNotConfigured('KSeF credentials are missing'))
+      : ok({ tenantId, credentialSlot: mode, contextNip: '5555555555', ...credentialMaterial }));
+    const forbiddenCall = vi.fn((): never => { throw new Error('Unexpected provider or invoice persistence operation'); });
+    configured.client = {
+      validateCredentials: forbiddenCall, openSession: forbiddenCall, submitInvoice: forbiddenCall,
+      listSessionInvoices: forbiddenCall, getInvoiceStatus: forbiddenCall, downloadUpo: forbiddenCall,
+      verifyDuplicateOriginal: forbiddenCall, closeSession: forbiddenCall,
+    };
+    configured.artifacts = { findByKey: forbiddenCall, store: forbiddenCall };
+    configured.numbers = { allocate };
+    configured.credentials = { resolve };
+    configured.validator = options.validator ?? createFa3XsdValidator();
+    configured.pdf = createKsefInvoicePdf();
+    const findById = vi.fn(async (tenantId: string, id: string) => tenantId === detail.tenantId && id === detail.id ? detail : null);
+    const readRecords = vi.fn(async (tenantId: string, orderId: string) => records.filter((row) => row.tenantId === tenantId && row.orderId === orderId));
+    const create = vi.fn<AppDeps['invoices']['create']>(async (_tenantId, invoice) => { records.push(invoice); return true; });
+    const append = vi.fn(base.invoices.appendEvent);
+    const save = vi.fn<NonNullable<AppDeps['invoices']['createFrozenKsef']>>(async (_tenantId, invoice) => {
+      records.splice(0, records.length, invoice);
+      return true;
+    });
+    const lock = vi.fn();
+    const repository: AppDeps['invoices'] = {
+      ...base.invoices, create, appendEvent: append, createFrozenKsef: save,
+      claimRetry: forbiddenCall, update: forbiddenCall, checkpointKsef: forbiddenCall,
+      listInvoiceRecordsByOrder: readRecords,
+      findCurrentByOrder: async (tenantId, id) => (await readRecords(tenantId, id))[0] ?? null,
+      withInvoiceOrderLock: async (tenantId, orderId, work) => {
+        lock(tenantId, orderId);
+        return work({ order: await findById(tenantId, orderId), invoices: repository, numbers: { allocate }, listInvoiceRecords: readRecords.bind(null, tenantId, orderId), writeBillingCorrection: forbiddenCall });
+      },
+    };
+    const recordAudit = vi.fn(base.auditEvents.record);
+    const app = scopedApp(scope, { overrides: {
+      clock: { nowIso: () => '2026-12-31T23:30:00.000Z' }, orderDetails: { findById },
+      tenants: { ...base.tenants, findSettings: async () => settings },
+      invoices: repository, auditEvents: { ...base.auditEvents, record: recordAudit },
+      invoicing: { issueInvoice: forbiddenCall, getInvoiceStatus: forbiddenCall, downloadInvoice: forbiddenCall, testConnection: forbiddenCall },
+      payment: { test: forbiddenCall, createCheckoutSession: forbiddenCall, expireCheckoutSession: forbiddenCall, cancelSubscription: forbiddenCall, verifyWebhookEvent: forbiddenCall },
+      ...(options.ksefUnavailable ? {} : { ksef: configured }),
+    } });
+    const request = (path: string, method = 'GET', id = detail.id, extraHeaders: Record<string, string> = {}) =>
+      app.request(path.replace(':orderId', id), { method, headers: { [TENANT_HEADER]: 'acme', ...extraHeaders } });
+    const preview = async () => {
+      const response = await request(API_PATHS.invoicePreview);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('private, no-store');
+      const envelope = envelopeSchema(invoicePreviewOutputSchema).parse(await response.json());
+      if (!envelope.ok) throw new Error(envelope.error.message);
+      return envelope.data;
+    };
+    const noInvoiceEffects = () => {
+      for (const effect of [create, save, append, allocate, lock, recordAudit, forbiddenCall, configured.dispatch]) {
+        expect(effect).not.toHaveBeenCalled();
+      }
+    };
+    return { request, preview, records, create, save, allocate, findById, readRecords, resolve, noInvoiceEffects, lock };
+  };
+  const tag = (xml: string, name: string) => new RegExp(`<${name}>([^<]*)</${name}>`, 'u').exec(xml)?.[1];
+  const cents = (xml: string, name: string) => Math.round(Number(tag(xml, name)) * 100);
+
+  it('previews the held invoice without writes or provider calls, and matches queued issuance except for P_2', async () => {
+    const h = setup('staff', { ...order, mode: 'live' });
+    const before = await h.preview();
+    expect(h.records).toEqual([]);
+    h.noInvoiceEffects();
+    expect((await h.request(API_PATHS.invoiceIssue, 'POST')).status).toBe(200);
+    const held = structuredClone(h.records);
+    expect(held).toMatchObject([{ ksef: { state: 'held', p2: null, xmlArtifactKey: null } }]);
+    expect(h.create).toHaveBeenCalledOnce();
+    expect(h.lock).toHaveBeenCalledOnce();
+    h.create.mockClear();
+    h.lock.mockClear();
+    h.resolve.mockClear();
+    const { xml, summary, structural, xsdValid, xsdErrors } = await h.preview();
+    expect(xml).toBe(before.xml);
+    expect({ structural, xsdValid, xsdErrors }).toEqual({ structural: { ok: true, errors: [] }, xsdValid: true, xsdErrors: [] });
+    expect(summary).toMatchObject({
+      invoiceNumber: placeholder, issueDate: '2027-01-01', saleDate: '2026-12-30', currency: 'PLN', exemption: null,
+      buyer: { nip: billing.nip, name: billing.companyName, addressLine: `${billing.address}, ${billing.postalCode} ${billing.city}` },
+      seller: { nip: '5555555555', name: 'Acme Seller', addressLine: '10 Example Street' },
+    });
+    expect(xml).not.toContain('Original Buyer');
+    expect(xml).not.toContain('test-ksef-cron-secret');
+    expect(tag(xml, 'P_2')).toBe(summary.invoiceNumber);
+    expect(tag(xml, 'P_1')).toBe(summary.issueDate);
+    expect(tag(xml, 'P_6')).toBe(summary.saleDate);
+    expect(tag(xml, 'KodWaluty')).toBe(summary.currency);
+    expect(xml).toContain(`<Nazwa>${summary.buyer.name}</Nazwa>`);
+    expect(xml).toContain(`<Nazwa>${summary.seller.name}</Nazwa>`);
+    expect(summary.vatTotals).toEqual([[23, '1'], [5, '3']].map(([vatRate, suffix]) => ({
+      vatRate, netCents: cents(xml, `P_13_${suffix}`), vatCents: cents(xml, `P_14_${suffix}`),
+      grossCents: cents(xml, `P_13_${suffix}`) + cents(xml, `P_14_${suffix}`),
+    })));
+    expect(summary.totals).toEqual({ netCents: cents(xml, 'P_13_1') + cents(xml, 'P_13_3'), vatCents: cents(xml, 'P_14_1') + cents(xml, 'P_14_3'), grossCents: cents(xml, 'P_15') });
+    expect(summary.totals.grossCents).toBe(order.amountCents);
+    const xmlLines = [...xml.matchAll(/<FaWiersz>(.*?)<\/FaWiersz>/gu)].map(([row]) => ({
+      name: tag(row, 'P_7'), quantity: Number(tag(row, 'P_8B')), unitNet: tag(row, 'P_9A'), netCents: cents(row, 'P_11'), vatRate: Number(tag(row, 'P_12')),
+    }));
+    expect(summary.positions).toMatchObject(xmlLines);
+    expect(summary.positions.filter(({ vatRate }) => vatRate === 23).map(({ quantity }) => quantity)).toEqual([2, 1]);
+    expect(summary.positions.find(({ vatRate }) => vatRate === 5)).toMatchObject({ quantity: 2, grossCents: 9450 });
+    expect(summary.vatTotals.map(({ grossCents }) => grossCents)).toEqual([11069, 9450]);
+
+    const pdf = await h.request(API_PATHS.invoicePreviewPdf);
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers.get('cache-control')).toBe('private, no-store');
+    expect(pdf.headers.get('content-type')).toBe('application/pdf');
+    expect(pdf.headers.get('content-disposition')).toBe('attachment; filename="preview-2027-000000.pdf"');
+    const source = Buffer.from(await pdf.arrayBuffer()).toString('latin1');
+    expect(source).toMatch(/^%PDF-/u);
+    expect(source).toContain('PODGLAD - NIE WYSLANO DO KSeF');
+    expect(source).toContain('Data sprzedazy: 2026-12-30');
+    expect(source).not.toContain('SHA-256');
+    expect(source).not.toContain('Wizualizacja');
+    expect(h.records).toEqual(held);
+    h.noInvoiceEffects();
+    expect(h.resolve).toHaveBeenCalledTimes(2);
+    expect(h.resolve).toHaveBeenCalledWith(acme.id, 'live');
+    expect(h.readRecords).toHaveBeenCalledWith(acme.id, order.id);
+
+    expect((await h.request(API_PATHS.invoiceSend, 'POST')).status).toBe(200);
+    expect(h.allocate).toHaveBeenCalledWith(acme.id, expect.objectContaining({ year, environment: 'production' }));
+    expect(h.save.mock.calls[0]?.[3].content).toBe(xml.replace(`<P_2>${placeholder}</P_2>`, `<P_2>${fiscalNumber}</P_2>`));
+    for (const route of [API_PATHS.invoicePreview, API_PATHS.invoicePreviewPdf]) expect((await h.request(route)).status).toBe(409);
+  });
+
+  it.each([['art_113_1', 'art. 113 ust. 1 ustawy', 'P_19A'], ['other', 'Example exemption basis', 'P_19C']] as const)(
+    'matches automatic issuance for %s and reports the XSD-validated XML exemption', async (invoiceExemptionBasisKind, basis, field) => {
+      const h = setup('owner', { ...order, paidAt: '2026-12-31T23:10:00.000Z', lines: [] }, {
+        ...completeSettings, ksefSubmissionMode: 'automatic', invoiceVatMode: 'exempt', invoiceExemptionBasisKind, invoiceExemptionBasis: basis,
+      });
+      const { xml, summary, structural, xsdValid } = await h.preview();
+      expect(xsdValid).toBe(true);
+      expect(structural.ok).toBe(true);
+      expect(summary.exemption).toEqual({ field, basis: tag(xml, field) });
+      expect(summary.exemption?.basis).toBe(basis);
+      expect(summary.saleDate).toBeNull();
+      expect(tag(xml, 'P_6')).toBeUndefined();
+      expect(summary.vatTotals).toEqual([{ vatRate: 'exempt', netCents: cents(xml, 'P_13_7'), vatCents: 0, grossCents: cents(xml, 'P_15') }]);
+      expect(summary.positions).toMatchObject([{ vatRate: 'exempt', vatCents: 0 }]);
+      expect(tag(xml, 'P_12')).toBe('zw');
+      h.noInvoiceEffects();
+      expect(h.resolve).toHaveBeenCalledWith(acme.id, 'test');
+      expect((await h.request(API_PATHS.invoiceIssue, 'POST')).status).toBe(200);
+      expect(h.save.mock.calls[0]?.[3].content).toBe(xml.replace(`<P_2>${placeholder}</P_2>`, `<P_2>${fiscalNumber}</P_2>`));
+    },
+  );
+
+  it('distinguishes a missing validator from an invalid FA(3) document', async () => {
+    const offline = setup('owner', order, completeSettings, { validator: createFa3XsdValidator({ executable: 'missing-xmllint-for-preview-test' }) });
+    expect(await offline.preview()).toMatchObject({ structural: { ok: true }, xsdValid: null, xsdErrors: ['FA(3) XSD validator is unavailable'] });
+    const invalid = setup('owner', order, { ...completeSettings, invoiceSellerName: '' });
+    expect(await invalid.preview()).toMatchObject({ structural: { ok: true }, xsdValid: false, xsdErrors: expect.arrayContaining([expect.stringContaining('Nazwa')]) });
+  });
+
+  it('only exposes fiscal data and validation status in the raw response', async () => {
+    const h = setup();
+    const response = await h.request(API_PATHS.invoicePreview);
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    const raw = z.object({ data: z.record(z.string(), z.unknown()) }).passthrough().parse(JSON.parse(body));
+    expect(Object.keys(raw).sort()).toEqual(['data', 'ok']);
+    expect(Object.keys(raw.data).sort()).toEqual(['structural', 'summary', 'xml', 'xsdErrors', 'xsdValid']);
+    const summary = z.record(z.string(), z.unknown()).parse(raw.data['summary']);
+    expect(Object.keys(summary).sort()).toEqual(['buyer', 'currency', 'exemption', 'invoiceNumber', 'issueDate', 'positions', 'saleDate', 'seller', 'totals', 'vatTotals']);
+    for (const [key, value] of Object.entries(credentialMaterial)) {
+      expect(body).not.toContain(`"${key}"`);
+      expect(body).not.toContain(value);
+    }
+    expect(h.resolve).toHaveBeenCalledOnce();
+  });
+
+  it.each([API_PATHS.invoicePreview, API_PATHS.invoicePreviewPdf])('restricts %s to staff in the order workspace', async (route) => {
+    const member = setup('member');
+    const denied = await member.request(route);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(member.findById).not.toHaveBeenCalled();
+    const foreign = setup('owner', { ...order, tenantId: 'another-workspace' });
+    const hidden = await foreign.request(route);
+    const issue = await foreign.request(API_PATHS.invoiceIssue, 'POST');
+    expect(hidden.status).toBe(404);
+    expect(issue.status).toBe(404);
+    expect(await hidden.json()).toEqual(await issue.json());
+    expect(foreign.findById).toHaveBeenCalledWith(acme.id, order.id);
+    expect(foreign.readRecords).not.toHaveBeenCalled();
+  });
+
+  it.each([API_PATHS.invoicePreview, API_PATHS.invoicePreviewPdf])('returns the refusal codes on %s without effects', async (route) => {
+    const cases = [
+      [setup('owner', { ...order, status: 'pending' }), 400, 'validation'],
+      [setup('owner', { ...order, cancelReason: 'out_of_stock' }), 409, 'conflict'],
+      [setup('owner', { ...order, currency: 'EUR' }), 400, 'validation'],
+      [setup('owner', { ...order, billingCorrection: null }), 400, 'validation'],
+      [setup('owner', order, { ...completeSettings, invoicingProvider: null }), 412, 'integration_not_configured'],
+      [setup('owner', order, { ...completeSettings, invoicingProvider: 'ifirma' }), 400, 'validation'],
+      [setup('owner', { ...order, mode: 'live' }, { ...completeSettings, invoicingProvider: 'ifirma' }), 412, 'integration_not_configured'],
+      [setup('owner', order, completeSettings, { ksefUnavailable: true }), 412, 'integration_not_configured'],
+      [setup('owner', order, completeSettings, { credentialsMissing: true }), 412, 'integration_not_configured'],
+      [setup('owner', { ...order, lines: [] }, { ...completeSettings, invoiceVatMode: 'exempt', invoiceExemptionBasis: null }), 422, 'invoice_exemption_basis_missing'],
+      [setup('owner', { ...order, lines: [] }, { ...completeSettings, invoiceVatMode: null, invoiceVatRatePercent: null }), 400, 'validation'],
+      [setup('owner', order, { ...completeSettings, invoiceSellerName: null }), 400, 'validation'],
+    ] as const;
+    for (const [h, status, code] of cases) {
+      const response = await h.request(route);
+      expect(response.status).toBe(status);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code } });
+      h.noInvoiceEffects();
+    }
+  });
+
+  it('refuses a held invoice when another record exists', async () => {
+    const h = setup();
+    expect((await h.request(API_PATHS.invoiceIssue, 'POST')).status).toBe(200);
+    const held = h.records[0];
+    if (held === undefined) throw new Error('Expected a held invoice');
+    h.records.push({ ...held, id: 'prior-failure', status: 'failed' });
+    expect((await h.request(API_PATHS.invoicePreview)).status).toBe(409);
+    expect((await h.request(API_PATHS.invoicePreviewPdf)).status).toBe(409);
+    expect(h.save).not.toHaveBeenCalled();
   });
 });
 
@@ -10825,6 +11089,22 @@ describe('impersonation HTTP surface', () => {
 
   const cookieOf = (response: Response): string =>
     (response.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+
+  it('blocks both KSeF preview reads just like issuing and sending while impersonating', async () => {
+    const findById = vi.fn(async () => null);
+    const { app } = impersonatingApp({ orderDetails: { findById } });
+    const started = await app.request(API_PATHS.impersonationStart, {
+      method: 'POST', headers, body: JSON.stringify({ memberId: 'member-1' }),
+    });
+    expect(started.status).toBe(200);
+    const cookie = cookieOf(started);
+    for (const [path, method] of [[API_PATHS.invoiceIssue, 'POST'], [API_PATHS.invoiceSend, 'POST'], [API_PATHS.invoicePreview, 'GET'], [API_PATHS.invoicePreviewPdf, 'GET']] as const) {
+      const response = await app.request(path.replace(':orderId', 'preview-order'), { method, headers: { ...headers, cookie } });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'impersonation_read_only' } });
+    }
+    expect(findById).not.toHaveBeenCalled();
+  });
 
   it('returns only member settings while impersonating, never the staff projection', async () => {
     const base = deps();

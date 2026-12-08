@@ -343,6 +343,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/orders/consumer-sales-summary') return 'order:export';
   if (path === '/api/orders/export') return 'order:export';
   if (path === '/api/sales/summary') return 'sales:read';
+  if (path === '/api/orders/:orderId/invoice/preview' || path === '/api/orders/:orderId/invoice/preview/pdf') return 'invoice:write';
   if (path.includes('/invoice') || path.includes('/invoices/')) {
     if (path.startsWith('/api/me/')) return 'invoice:member-read';
     return method === 'GET' ? 'invoice:read' : 'invoice:write';

@@ -435,6 +435,8 @@ import {
   reportPost,
   requestInvoice,
   correctInvoiceBilling,
+  downloadKsefInvoicePreview,
+  previewKsefInvoice,
   sendInvoice,
   resetMemberCourseProgress,
   listTenantAuditEvents,
@@ -3143,6 +3145,27 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       dispatchKsefInBackground(deps.ksef, deps.logger, 'invoice send', deps.trackBackgroundWork);
     }
     return respond(result.ok ? ok({ invoice: result.value }) : result);
+  });
+
+  app.get(API_PATHS.invoicePreview, async (c) => {
+    if (deps.orderDetails === undefined) return respond(err(internal('Order details are unavailable')));
+    const result = await previewKsefInvoice(ctxOf(c), c.req.param('orderId'), { ...deps, orderDetails: deps.orderDetails });
+    const response = respond(result);
+    response.headers.set('cache-control', 'private, no-store');
+    return response;
+  });
+
+  app.get(API_PATHS.invoicePreviewPdf, async (c) => {
+    if (deps.orderDetails === undefined) return respond(err(internal('Order details are unavailable')));
+    const result = await downloadKsefInvoicePreview(ctxOf(c), c.req.param('orderId'), { ...deps, orderDetails: deps.orderDetails });
+    if (!result.ok) return respond(result);
+    return new Response(Uint8Array.from(result.value.content).buffer, {
+      headers: {
+        'content-type': 'application/pdf',
+        'content-disposition': `attachment; filename="${result.value.filename}"`,
+        'cache-control': 'private, no-store',
+      },
+    });
   });
 
   app.post(API_PATHS.invoiceRefresh, async (c) => {

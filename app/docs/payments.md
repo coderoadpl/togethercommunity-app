@@ -264,7 +264,8 @@ postcode after validation. Country and state alone do not count as an address.
 Under the All-orders invoice scope, consumer invoices use the non-empty stored
 name, country, postcode, city and street address, including
 country-and-postcode-only billing; iFirma receives a placeholder for an empty
-name, postcode or city. A NIP remains optional. The B2B-only scope
+name, postcode or city, and a KSeF invoice uses the same placeholder for an
+empty name. A NIP remains optional. The B2B-only scope
 still skips orders without a NIP; orders with a NIP still require complete Polish
 billing details. iFirma retains its domestic-address restriction. Live order
 lines, grants and confirmation email continue through the existing fulfillment

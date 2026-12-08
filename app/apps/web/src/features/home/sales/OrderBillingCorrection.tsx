@@ -32,7 +32,7 @@ const BillingCorrectionDialog = ({ orderId, billing, title, close, onSaved }: { 
       pending={save.isPending} confirmDisabled={!parsed.success} onClose={close}
       onConfirm={() => { if (parsed.success) save.mutate({ orderId, billing: parsed.data }); }}
       body={<>
-        <TextField fullWidth label={copy.nip} value={billing.nip ?? ''} slotProps={{ input: { readOnly: true } }} />
+        <TextField fullWidth label={copy.nip} value={billing.nip ?? ''} slotProps={{ input: { readOnly: true } }} sx={{ mt: '0.5rem' }} />
         {fields.map((field) => (
           <TextField key={field} fullWidth required label={copy.fields[field]} value={draft[field]}
             disabled={save.isPending} error={errors[field] !== undefined}

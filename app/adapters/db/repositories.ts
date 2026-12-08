@@ -22,6 +22,8 @@ import {
   computeCourseModuleName,
   effectiveStaffGrant,
   isDpdShipping,
+  billingDataSchema,
+  effectiveInvoiceBilling,
   orderBillingDataSchema,
   organizationRoleSchema,
   courseLessonSchema,
@@ -3767,7 +3769,7 @@ export const createOrderRepository = (
         .leftJoin(coupons, and(eq(orders.couponId, coupons.id), eq(coupons.tenantId, orders.tenantId)))
         .where(and(eq(orders.tenantId, tenantId), eq(orders.memberId, memberId)))
         .orderBy(desc(orders.createdAt), desc(orders.id));
-      return rows.map((row) => orderListItemSchema.omit({ billingCorrection: true, hasMultipleInvoices: true }).parse({ ...normalizeOrderDates(row.order), ...row, label: orderLabel(row.labelShipment) }));
+      return rows.map((row) => orderListItemSchema.omit({ hasMultipleInvoices: true }).parse({ ...normalizeOrderDates(row.order), ...row, label: orderLabel(row.labelShipment) }));
     },
     listBillingForMember: async (tenantId, memberId, page, pageSize) => {
       const memberCondition = and(
@@ -3786,6 +3788,7 @@ export const createOrderRepository = (
             id: orders.id,
             createdAt: orders.createdAt,
             billing: orders.billing,
+            billingCorrection: orders.billingCorrection,
             invoiceId: invoices.id,
             invoiceStatus: invoices.status,
             invoiceProvider: invoices.provider,
@@ -3806,7 +3809,10 @@ export const createOrderRepository = (
         orders: rows.map((row) => ({
           id: row.id,
           createdAt: row.createdAt,
-          billing: row.billing === null ? null : orderBillingDataSchema.parse(row.billing),
+          billing: effectiveInvoiceBilling({
+            billing: row.billing === null ? null : orderBillingDataSchema.parse(row.billing),
+            billingCorrection: row.billingCorrection === null ? null : billingDataSchema.parse(row.billingCorrection),
+          }),
           invoice: row.invoiceId === null
             ? null
             : {

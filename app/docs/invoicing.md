@@ -63,9 +63,11 @@ pnpm --silent run cli --tenant acme orders consumer-sales-summary --from 2026-09
 
 ## Complete a business buyer's billing details
 
-In **Sales**, open the paid order and select **Complete invoice data** if the business buyer's billing details are incomplete. An owner or admin with `invoice:write` can save a complete name and Polish address through `POST /api/orders/:orderId/billing-details`. The order must already have a NIP, and that NIP cannot change. Saving is allowed only before any invoice record exists or while the only record is a held KSeF invoice with no number or frozen XML.
+In **Sales**, open the paid order and select **Complete invoice data** if the business buyer's billing details are incomplete. An owner or admin with `invoice:write` can save a complete name and Polish address through `POST /api/orders/:orderId/billing-details`. The order must already have a NIP, and that NIP cannot change. Use a postal code in `NN-NNN` format. Saving is allowed only before any invoice record exists or while the only record is a held KSeF invoice with no number or frozen XML.
 
-The correction is stored separately without changing what the buyer supplied at payment. Saving does not issue the invoice; the normal issue or send action uses the corrected data. Each save, including replacements, records the actor, time, order, changed fields and redacted before/after field state in the invoice audit trail. The audit event does not copy names, addresses or the NIP. The correction and audit event commit together, and frozen XML is never regenerated.
+The correction is stored separately without changing what the buyer supplied at payment. Use **Correct invoice data** to replace a saved correction while it is still eligible. Saving does not issue the invoice; the normal issue or send action uses the corrected data. Each save, including replacements, records the actor, time, order, changed fields and redacted before/after field state in the invoice audit trail. The audit event does not copy names, addresses or the NIP. The correction and audit event commit together, and frozen XML is never regenerated.
+
+The orders CSV export uses the effective billing shown on the invoice; the JSON export keeps the checkout snapshot in `billing` and the staff correction in `billingCorrection`.
 
 ## Retention and erasure
 

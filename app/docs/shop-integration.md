@@ -937,6 +937,8 @@ list:
 Each `order` has the shape of an entry in `data.orders` of the order list, in
 its state at the time of the read, not at the time of the change. An order
 changed several times within one page appears once, at its latest cursor.
+Consumers must read `billingCorrection` when present; `billing` alone shows
+only the original checkout data and misses staff corrections.
 Payment, refunds, collection, shipping and issuing or changing the invoice all
 produce a change, and so does every change of `refundJobStatus` on an order
 cancelled out of stock (`cancelReason: "out_of_stock"`). The member name and e-mail address, the product title and the

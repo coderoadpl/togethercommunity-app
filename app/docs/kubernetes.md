@@ -4,7 +4,8 @@ This is the contract between the application image and a Kubernetes
 deployment: what to build, which commands to run, which ports and probes to
 wire, which environment variables the processes read, and which scheduled
 calls replace the platform crons in [`vercel.json`](../vercel.json). The
-manifests themselves live outside this repository. The
+[packaged manifests](../../deploy/k8s) live here; the production delivery
+repository pins the signed release separately. The
 [self-host guide](self-host.md) covers the single-machine Compose stack. It
 runs the same Node entry, so the shutdown sequence and the not-found answers
 described here apply there too; its Compose file and environment are otherwise
@@ -53,6 +54,12 @@ already carries it, and a different runtime value would make the server and the
 browser disagree. `APP_BASE_DOMAIN` in the pod environment must equal the build
 argument. The image labels `org.opencontainers.image.version` and
 `org.opencontainers.image.revision` repeat the two identity values.
+
+## Release workflows
+
+`release-production.yml` publishes the signed release, and
+`rollback-production.yml` approves a previously published candidate. Both
+accept only `workflow_dispatch` (manual dispatch); neither starts automatically.
 
 ## Commands
 
@@ -188,7 +195,10 @@ Required by the chosen configuration:
 - Google sign-in: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
 - Trace export: `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_SERVICE_NAME`
 
-Optional: `DATABASE_POOL_MAX`, `OPERATOR_SECRET`, `PLATFORM_OWNER_EMAILS`,
+The packaged production overlay wires the SES settings. Supply the SMTP
+settings in a separate overlay if using SMTP instead.
+
+Optional: `DATABASE_POOL_MAX`, `OPERATOR_SECRET`, `SECRET_FINGERPRINT_READ_SECRET`, `PLATFORM_OWNER_EMAILS`,
 `PRODUCTION_DATABASE_FINGERPRINT`, `APP_CUSTOM_DOMAIN_TARGET`,
 `DOMAIN_PROVISIONER_APEX_A_RECORD`, `TENANT_CREATION`, `SHOP_MANAGEMENT_KEYS`,
 `SIGN_IN_CLIENT_HOSTS` (see [deployment environments](deployment-environments.md)), `PLATFORM_EGRESS_IP`,
@@ -295,6 +305,13 @@ drain notification fan-out and purge rate-limit windows, and three endpoints
 have no ticker at all.
 
 ## Routing
+
+Run `pnpm run caddy-routes:generate` from `app/` after changing `vercel.json`.
+The generated Caddy rules supply static response headers and keep the offer
+SPA rewrites from taking precedence over crawler requests. The Node upstream
+serves static files, handles application routes, and supplies the general SPA
+fallback. There are no Vercel edge redirects; a new one needs an explicit
+translation before the generator will accept it.
 
 The server owns the paths the hosted platform forwards to its function:
 `/api/`, `/u/`, `/marketing/`, `/legal/`, `/courses/`, `/link/` and `/offer/`

@@ -7,7 +7,11 @@ import { describe, expect, it } from 'vitest';
 import { parse, parseAllDocuments } from 'yaml';
 import { z } from 'zod';
 
-const deploy = join(import.meta.dirname, '..', '..', 'deploy');
+import { generateCaddyRoutes } from '../scripts/generate-caddy-routes.js';
+
+const app = join(import.meta.dirname, '..');
+const repo = join(app, '..');
+const deploy = join(repo, 'deploy');
 const appDigest = `sha256:${'a'.repeat(64)}`;
 const edgeDigest = `sha256:${'b'.repeat(64)}`;
 const commit = 'c'.repeat(40);
@@ -37,12 +41,29 @@ const resourceMetadataSchema = z.object({
 const pruneAnnotation = 'kustomize.toolkit.fluxcd.io/prune';
 
 const read = (root: string, file: string) => readFileSync(join(root, file), 'utf8');
+const workflowTriggersSchema = z.object({
+  on: z.union([z.string().transform((name) => [name]), z.array(z.string()), z.record(z.unknown()).transform(Object.keys)]),
+});
 
 const buildRelease = (output: string, mode: string) => execFileSync(process.execPath, [
   join(deploy, 'build-release.mjs'), output, appDigest, edgeDigest, commit, sequence, mode,
 ]);
 
+describe('K3s release workflows', () => {
+  it.each(['release-production.yml', 'rollback-production.yml'])('only permits manual dispatch of %s', (file) => {
+    const source = read(repo, `.github/workflows/${file}`);
+    expect(workflowTriggersSchema.parse(parse(source)).on, `${file} workflow triggers`).toEqual(['workflow_dispatch']);
+  });
+});
+
 describe('K3s release artifacts', () => {
+  it('ships the Caddy routes generated from the Vercel deployment rules', () => {
+    const directory = 'k8s/base/edge/caddy';
+    const vercel: unknown = JSON.parse(read(app, 'vercel.json'));
+    expect(read(deploy, `${directory}/together.caddy`)).toMatch(/^\s*import vercel-routes\.caddy$/mu);
+    expect(read(deploy, `${directory}/vercel-routes.caddy`), 'Run pnpm run caddy-routes:generate from app/').toBe(generateCaddyRoutes(vercel));
+  });
+
   it.each(['default', 'wildcard'])('packages %s release inputs for Flux', (mode) => {
     const temp = mkdtempSync(join(tmpdir(), 'together-release-'));
     try {

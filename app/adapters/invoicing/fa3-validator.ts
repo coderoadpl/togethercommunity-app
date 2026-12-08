@@ -15,7 +15,8 @@ const defaultSchemaPath = fileURLToPath(
   new URL('./xsd/schemat_FA(3)_v1-0E.xsd', import.meta.url),
 );
 
-const xmllintExit = { valid: 0, schemaViolation: 3, malformedDocument: 4 } as const;
+// xmllint from libxml2 2.9 exits 1 for a document that does not parse; 2.15 exits 4.
+const xmllintExit = { valid: 0, unclassified: 1, schemaViolation: 3, malformedDocument: 4 } as const;
 const unavailable = () => err(integrationUnavailable('FA(3) XSD validator is unavailable'));
 
 type Fa3ValidatorOptions = { executable?: string; schemaPath?: string; timeoutMs?: number };
@@ -54,7 +55,11 @@ const validate = (
     clearTimeout(timeout);
     if (timedOut || signal !== null) return resolve(unavailable());
     if (code === xmllintExit.valid) return resolve(ok(undefined));
-    if (code === xmllintExit.schemaViolation || code === xmllintExit.malformedDocument) {
+    if (
+      code === xmllintExit.unclassified
+      || code === xmllintExit.schemaViolation
+      || code === xmllintExit.malformedDocument
+    ) {
       const lines = diagnostic.split('\n').map((line) => line.trim()).filter((line) => line.startsWith('-:'));
       if (lines.length === 0) return resolve(unavailable());
       return resolve(err(validation('Generated FA(3) failed XSD validation', lines.join('\n'))));

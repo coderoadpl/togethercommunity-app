@@ -147,7 +147,20 @@ describe('FA(3) XSD validator', () => {
     );
   });
 
-  it.each([3, 4])('fails closed for exit %i without a document diagnostic', async (code) => {
+  it.each([1, 4])('reports an unparsable document for exit %i', async (code) => {
+    const diagnostic = '-:1: parser error : Premature end of data in tag Faktura line 1';
+    await withValidatorExecutable(
+      `printf '%s\\n' '${diagnostic}' >&2\nexit ${code}`,
+      async (executable) => {
+        expect(await createFa3XsdValidator({ executable }).validate('<Faktura>')).toMatchObject({
+          ok: false,
+          error: { code: 'validation', details: diagnostic },
+        });
+      },
+    );
+  });
+
+  it.each([1, 3, 4])('fails closed for exit %i without a document diagnostic', async (code) => {
     await withValidatorExecutable(
       `printf '%s\\n' '/srv/private/schema.xsd:1: warning: sample' >&2\nexit ${code}`,
       async (executable) => {

@@ -10,7 +10,7 @@ import { localizePanelError, useTranslations } from '../../../i18n/index.js';
 
 const fields = ['companyName', 'address', 'postalCode', 'city', 'country'] as const;
 
-const BillingCorrectionDialog = ({ orderId, billing, title, close }: { orderId: string; billing: BillingData; title: string; close: () => void }) => {
+const BillingCorrectionDialog = ({ orderId, billing, title, close, onSaved }: { orderId: string; billing: BillingData; title: string; close: () => void; onSaved: () => void }) => {
   const t = useTranslations();
   const copy = t.billingCorrection;
   const queryClient = useQueryClient();
@@ -21,6 +21,7 @@ const BillingCorrectionDialog = ({ orderId, billing, title, close }: { orderId: 
   const save = useMutation({
     ...actions.correctInvoiceBilling,
     onSuccess: async () => {
+      onSaved();
       await queryClient.invalidateQueries(actions.ordersInvalidates());
       close();
     },
@@ -43,14 +44,14 @@ const BillingCorrectionDialog = ({ orderId, billing, title, close }: { orderId: 
   );
 };
 
-export const OrderBillingCorrection = ({ orderId, billing, editing }: { orderId: string; billing: BillingData; editing: boolean }) => {
+export const OrderBillingCorrection = ({ orderId, billing, editing, onSaved }: { orderId: string; billing: BillingData; editing: boolean; onSaved: () => void }) => {
   const t = useTranslations();
   const [open, setOpen] = useState(false);
   const title = editing ? t.billingCorrection.edit : t.billingCorrection.action;
   return (
     <>
       <Button variant="outlined" onClick={() => setOpen(true)}>{title}</Button>
-      {open ? <BillingCorrectionDialog orderId={orderId} billing={billing} title={title} close={() => setOpen(false)} /> : null}
+      {open ? <BillingCorrectionDialog orderId={orderId} billing={billing} title={title} close={() => setOpen(false)} onSaved={onSaved} /> : null}
     </>
   );
 };

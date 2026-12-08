@@ -393,7 +393,7 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                       </Button>
                     ) : null}
                   {canCorrectBilling && (billingIncomplete || hasBillingCorrection) && billing !== null ? (
-                    <OrderBillingCorrection orderId={order.id} billing={billing} editing={hasBillingCorrection} />
+                    <OrderBillingCorrection orderId={order.id} billing={billing} editing={hasBillingCorrection} onSaved={issueInvoice.reset} />
                   ) : null}
                   {canWriteInvoice && !billingIncomplete && detail.data.invoice?.ksef?.state === 'held' ? (
                     <Button variant="contained" disabled={sendInvoice.isPending}

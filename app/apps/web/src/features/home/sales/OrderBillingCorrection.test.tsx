@@ -96,26 +96,45 @@ describe('invoice billing correction in order detail', () => {
     server.use(http.get('/api/orders/o1', () => responseFor(order, billingFailure)));
     await renderOrder();
     expect(await screen.findByRole('button', { name: copy.action })).toBeVisible();
-    expect(screen.getByText('Invoice billing details are incomplete. Complete the billing details and issue the invoice again.')).toBeVisible();
+    expect(screen.getByText(en.sales.invoiceBillingDetailsIncomplete)).toBeVisible();
     expect(screen.queryByRole('button', { name: en.sales.issueInvoice })).not.toBeInTheDocument();
   });
 
-  it('offers issue for a legacy validation failure and refreshes the projection after retrying', async () => {
+  it('offers issue again without the old error after correcting a legacy validation failure', async () => {
+    const user = userEvent.setup();
+    const corrected = { ...original, address: 'Main Street 1', postalCode: '00-001', city: 'Warsaw' };
     let current = failed;
+    let currentOrder = order;
     server.use(
-      http.get('/api/orders/o1', () => responseFor(order, current)),
+      http.get('/api/orders/o1', () => responseFor(currentOrder, current)),
       http.post('/api/orders/o1/invoice', () => {
         current = billingFailure;
         return HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Invoicing requires complete billing details and a Polish billing address' } }, { status: 400 });
+      }),
+      http.post('/api/orders/o1/billing-details', () => {
+        currentOrder = { ...order, billingCorrection: corrected };
+        return HttpResponse.json({ ok: true, data: null });
       }),
     );
     await renderOrder();
     const issue = await screen.findByRole('button', { name: en.sales.issueInvoice });
     expect(issue).toBeVisible();
     expect(screen.queryByRole('button', { name: copy.action })).not.toBeInTheDocument();
-    await userEvent.click(issue);
-    expect(await screen.findByRole('button', { name: copy.action })).toBeVisible();
+    await user.click(issue);
+    const complete = await screen.findByRole('button', { name: copy.action });
+    expect(screen.getByText(en.sales.invoiceBillingDetailsIncomplete)).toBeVisible();
     expect(screen.queryByRole('button', { name: en.sales.issueInvoice })).not.toBeInTheDocument();
+
+    await user.click(complete);
+    const dialog = within(screen.getByRole('dialog', { name: copy.action }));
+    fireEvent.change(dialog.getByLabelText(/Billing address/), { target: { value: corrected.address } });
+    fireEvent.change(dialog.getByLabelText(/Postal code/), { target: { value: corrected.postalCode } });
+    fireEvent.change(dialog.getByLabelText(/City/), { target: { value: corrected.city } });
+    await user.click(dialog.getByRole('button', { name: copy.save }));
+
+    expect(await screen.findByRole('button', { name: en.sales.issueInvoice })).toBeEnabled();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.queryByText(en.errors.messageValidation)).not.toBeInTheDocument();
   });
 
   it('does not present a correction to a viewer without invoice write access', async () => {

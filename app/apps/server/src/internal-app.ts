@@ -197,6 +197,7 @@ import {
   isPlatformOwner,
   internal,
   memberExportFormatSchema,
+  notFound,
   ok,
   SMOKE_TENANT_MEMBER_EMAIL,
   tenantNotFound,
@@ -3152,15 +3153,22 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     return response;
   };
 
+  const previewOrderId = z.string().min(1).max(255).refine((id) => !id.includes('\u0000'));
+  const previewOrderNotFound = () => privateInvoicePreviewResponse(respond(err(notFound('Order was not found'))));
+
   app.get(API_PATHS.invoicePreview, async (c) => {
+    const orderId = previewOrderId.safeParse(c.req.param('orderId'));
+    if (!orderId.success) return previewOrderNotFound();
     if (deps.orderDetails === undefined) return privateInvoicePreviewResponse(respond(err(internal('Order details are unavailable'))));
-    const result = await previewKsefInvoice(ctxOf(c), c.req.param('orderId'), { ...deps, orderDetails: deps.orderDetails });
+    const result = await previewKsefInvoice(ctxOf(c), orderId.data, { ...deps, orderDetails: deps.orderDetails });
     return privateInvoicePreviewResponse(respond(result));
   });
 
   app.get(API_PATHS.invoicePreviewPdf, async (c) => {
+    const orderId = previewOrderId.safeParse(c.req.param('orderId'));
+    if (!orderId.success) return previewOrderNotFound();
     if (deps.orderDetails === undefined) return privateInvoicePreviewResponse(respond(err(internal('Order details are unavailable'))));
-    const result = await downloadKsefInvoicePreview(ctxOf(c), c.req.param('orderId'), { ...deps, orderDetails: deps.orderDetails });
+    const result = await downloadKsefInvoicePreview(ctxOf(c), orderId.data, { ...deps, orderDetails: deps.orderDetails });
     if (!result.ok) return privateInvoicePreviewResponse(respond(result));
     return privateInvoicePreviewResponse(new Response(Uint8Array.from(result.value.content).buffer, {
       headers: {

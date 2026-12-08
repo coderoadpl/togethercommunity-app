@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { INVOICE_BILLING_DETAILS_INCOMPLETE, type Invoice, type OrderListItem } from '#core/domain/index.js';
 
 import { en } from '../../../i18n/en.js';
+import { localizePanelError } from '../../../i18n/index.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { sampleBundleOrder } from '../../../test/sales-link-fixtures.js';
 import { server } from '../../../test/server.js';
@@ -135,6 +136,29 @@ describe('invoice billing correction in order detail', () => {
     expect(await screen.findByRole('button', { name: en.sales.issueInvoice })).toBeEnabled();
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.queryByText(en.errors.messageValidation)).not.toBeInTheDocument();
+  });
+
+  it('keeps an issue error that the saved correction does not resolve', async () => {
+    const user = userEvent.setup();
+    const corrected = { ...original, address: 'Main Street 1', postalCode: '00-001', city: 'Warsaw' };
+    const notConfigured = localizePanelError({ appError: { code: 'integration_not_configured' } }, en);
+    server.use(
+      http.get('/api/orders/o1', () => responseFor({ ...order, billingCorrection: corrected })),
+      http.post('/api/orders/o1/invoice', () =>
+        HttpResponse.json({ ok: false, error: { code: 'integration_not_configured', message: 'Invoicing is not configured' } }, { status: 412 })),
+      http.post('/api/orders/o1/billing-details', () => HttpResponse.json({ ok: true, data: null })),
+    );
+    await renderOrder();
+    await user.click(await screen.findByRole('button', { name: en.sales.issueInvoice }));
+    expect(await screen.findByText(notConfigured)).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: copy.edit }));
+    const dialog = within(screen.getByRole('dialog', { name: copy.edit }));
+    fireEvent.change(dialog.getByLabelText(/Billing address/), { target: { value: 'Different Street 2' } });
+    await user.click(dialog.getByRole('button', { name: copy.save }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByText(notConfigured)).toBeVisible();
   });
 
   it('does not present a correction to a viewer without invoice write access', async () => {

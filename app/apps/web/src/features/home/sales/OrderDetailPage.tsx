@@ -24,7 +24,7 @@ import {
 
 import { actions } from '../../../api.js';
 import { PanelPage, SectionCard } from '../../../components/layout/index.js';
-import { localizeInvoiceError, localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
+import { errorCodeOf, localizeInvoiceError, localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDateTime, formatPrice } from '../../../lib/format.js';
 import { OrderDetailValue } from '../../../theme.js';
 import { usePanelContext } from '../panel-context.js';
@@ -165,6 +165,9 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
     && order.hasMultipleInvoices !== true && invoiceAllowsBillingCorrection(detail.data.invoice);
   const showFailedInvoiceBillingHint = canCorrectBilling && billingIncomplete
     && detail.data.invoice?.error === INVOICE_BILLING_DETAILS_INCOMPLETE;
+  const clearResolvedIssueError = () => {
+    if (errorCodeOf(issueInvoice.error) === 'validation') issueInvoice.reset();
+  };
   const fulfilmentDisplay = orderFulfilmentDisplay(order);
   const attributionRows = [
     [t.sales.utmSource, order.attribution?.utmSource],
@@ -393,7 +396,7 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                       </Button>
                     ) : null}
                   {canCorrectBilling && (billingIncomplete || hasBillingCorrection) && billing !== null ? (
-                    <OrderBillingCorrection orderId={order.id} billing={billing} editing={hasBillingCorrection} onSaved={issueInvoice.reset} />
+                    <OrderBillingCorrection orderId={order.id} billing={billing} editing={hasBillingCorrection} onSaved={clearResolvedIssueError} />
                   ) : null}
                   {canWriteInvoice && !billingIncomplete && detail.data.invoice?.ksef?.state === 'held' ? (
                     <Button variant="contained" disabled={sendInvoice.isPending}

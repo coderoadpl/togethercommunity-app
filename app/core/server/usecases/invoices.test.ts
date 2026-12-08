@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  INVOICE_BILLING_DETAILS_INCOMPLETE,
   err,
   integrationUnavailable,
   integrationNotConfigured,
   ok,
   renderFa3Invoice,
+  validation,
   type Invoice,
   type InvoiceEvent,
   type InvoicePosition,
@@ -66,6 +68,7 @@ const harness = (options: {
   fail?: boolean;
   failAfterCreate?: boolean;
   uncertainFailure?: boolean;
+  providerValidationFailure?: boolean;
   provider?: 'ifirma' | 'ksef' | null;
   nowIso?: string;
 } = {}) => {
@@ -138,6 +141,7 @@ const harness = (options: {
           await onProviderInvoiceCreateUncertain();
           return err(integrationUnavailable('connection lost'));
         }
+        if (options.providerValidationFailure === true) return err(validation('Provider rejected the invoice'));
         if (providerInvoiceId === null && options.failAfterCreate === true) {
           await onProviderInvoiceCreated('provider-1');
           return err(integrationUnavailable('read-back offline'));
@@ -333,6 +337,52 @@ describe('correctInvoiceBilling', () => {
     expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: true });
     if (provider === 'ifirma') expect(h.issuedBilling()).toEqual(billing);
     else expect(h.frozenXml()).toContain(billing.address);
+  });
+
+  it('corrects the same failed iFirma record and issues it using the saved billing', async () => {
+    const h = harness();
+    h.deps.orderDetails.findById = async () => order(incomplete);
+
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toEqual(
+      err(validation('Invoicing requires complete billing details and a Polish billing address')),
+    );
+    expect(h.invoices).toMatchObject([{
+      status: 'failed', error: INVOICE_BILLING_DETAILS_INCOMPLETE, providerInvoiceId: null, invoiceNumber: null,
+    }]);
+    expect(h.calls()).toBe(0);
+    expect(h.events.filter((event) => event.type === 'failed')).toMatchObject([{
+      error: 'validation', meta: { message: 'Invoicing requires complete billing details and a Polish billing address' },
+    }]);
+    const id = h.invoices[0]?.id;
+
+    expect(await correctInvoiceBilling(ctx, 'order-1', billing, h.deps)).toEqual(ok(null));
+    const lock = h.deps.invoices.withInvoiceOrderLock;
+    if (lock === undefined) throw new Error('Expected invoice order locking');
+    expect(await lock('tenant-1', 'order-1', async ({ order }) => ok(order?.billingCorrection))).toEqual(ok(billing));
+    expect(h.events.at(-1)).toMatchObject({ type: 'billing_corrected', invoiceId: id });
+    expect(h.calls()).toBe(0);
+
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: true, value: { id, status: 'issued' } });
+    expect(h.calls()).toBe(1);
+    expect(h.issuedBilling()).toEqual(billing);
+    expect(h.invoices).toMatchObject([{ id, status: 'issued', error: null }]);
+  });
+
+  it.each([
+    { options: { providerValidationFailure: true }, error: 'validation', code: 'validation' },
+    { options: { uncertainFailure: true }, error: 'provider_create_uncertain', code: 'integration_unavailable' },
+  ] as const)('refuses a correction after a provider failure stored as $error', async ({ options, error, code }) => {
+    const h = harness(options);
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code } });
+    expect(h.calls()).toBe(1);
+    expect(h.invoices).toMatchObject([{ status: 'failed', error, providerInvoiceId: null, invoiceNumber: null }]);
+
+    expect(await correctInvoiceBilling(ctx, 'order-1', { ...billing, address: 'Second Street 2' }, h.deps))
+      .toMatchObject({ ok: false, error: { code: 'conflict', message: 'Billing details cannot be changed after an invoice has been created' } });
+    const lock = h.deps.invoices.withInvoiceOrderLock;
+    if (lock === undefined) throw new Error('Expected invoice order locking');
+    expect(await lock('tenant-1', 'order-1', async ({ order }) => ok(order?.billingCorrection))).toEqual(ok(undefined));
+    expect(h.events.filter((event) => event.type === 'billing_corrected')).toEqual([]);
   });
 
   it('rejects an invalid address from an internal caller without storing or auditing it', async () => {
@@ -915,7 +965,7 @@ describe('autoIssueOnPayment', () => {
     expect(h.events.filter((event) => event.type === 'failed')).toMatchObject([{ error: 'validation',
       meta: { message: 'Invoicing requires complete billing details and a Polish billing address' } }]);
     expect(h.events.filter((event) => event.type === 'skipped')).toHaveLength(0);
-    if (provider === 'ifirma') expect(h.invoices).toMatchObject([{ status: 'failed', error: 'validation' }]);
+    if (provider === 'ifirma') expect(h.invoices).toMatchObject([{ status: 'failed', error: INVOICE_BILLING_DETAILS_INCOMPLETE }]);
   });
 
   it('records a skipped event when no invoicing provider is chosen', async () => {

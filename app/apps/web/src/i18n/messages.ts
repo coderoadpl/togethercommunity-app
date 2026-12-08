@@ -1828,6 +1828,7 @@ export interface Messages {
       'held' | 'queued' | 'session_opened' | 'submitting' | 'processing' | 'awaiting_upo' | 'succeeded' | 'rejected' | 'numbering_conflict',
       string
     >;
+    invoiceBillingDetailsIncomplete: string;
     invoiceStatuses: Record<
       'requested' | 'queued' | 'submitting' | 'processing' | 'issued' | 'delivered' | 'failed' | 'conflict',
       string

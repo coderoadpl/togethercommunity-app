@@ -4,6 +4,7 @@ import { Alert, AlertTitle, Box, Button, Chip, Link, Stack, Typography, useMedia
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  INVOICE_BILLING_DETAILS_INCOMPLETE,
   SALES_LINK_TIME_ZONE,
   SHIPX_STATUS_CANCELED,
   capabilitiesForPrincipal,
@@ -60,7 +61,7 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
   const detail = useQuery(actions.order(orderId));
   const issueInvoice = useMutation({
     ...actions.issueInvoice,
-    onSuccess: async () => {
+    onSettled: async () => {
       await queryClient.invalidateQueries(actions.ordersInvalidates());
     },
   });
@@ -162,6 +163,8 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
   const hasBillingCorrection = order.billingCorrection != null;
   const canCorrectBilling = canWriteInvoice && !impersonating && order.status === 'paid'
     && order.hasMultipleInvoices !== true && invoiceAllowsBillingCorrection(detail.data.invoice);
+  const showFailedInvoiceBillingHint = canCorrectBilling && billingIncomplete
+    && detail.data.invoice?.error === INVOICE_BILLING_DETAILS_INCOMPLETE;
   const fulfilmentDisplay = orderFulfilmentDisplay(order);
   const attributionRows = [
     [t.sales.utmSource, order.attribution?.utmSource],
@@ -409,7 +412,8 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                   ) : null}
                 </Stack>
                 {sendInvoice.isError ? <Alert severity="error">{localizeInvoiceError(sendInvoice.error, t)}</Alert> : null}
-                {issueInvoice.isError ? <Alert severity="error">{localizeInvoiceError(issueInvoice.error, t)}</Alert> : null}
+                {showFailedInvoiceBillingHint ? <Alert severity="error">{t.sales.invoiceBillingDetailsIncomplete}</Alert>
+                  : issueInvoice.isError ? <Alert severity="error">{localizeInvoiceError(issueInvoice.error, t)}</Alert> : null}
                 {refreshInvoice.isError ? <Alert severity="error">{localizePanelError(refreshInvoice.error, t)}</Alert> : null}
               </SectionCard>
             </Slot>

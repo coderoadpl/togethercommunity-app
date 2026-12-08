@@ -1,4 +1,5 @@
 import {
+  INVOICE_BILLING_DETAILS_INCOMPLETE,
   allocatePaidOrderLineGross,
   appError,
   billingCorrectionSchema,
@@ -230,11 +231,11 @@ const issueIfirma = async (
   let { invoice } = claim.value;
   const { billing } = claim.value;
   let providerCreateUncertain = false;
-  const fail = async (failure: AppError): Promise<Result<Invoice, AppError>> => {
-    const projectionError = providerCreateUncertain && invoice.providerInvoiceId === null
+  const fail = async (failure: AppError, projectionError: string = failure.code): Promise<Result<Invoice, AppError>> => {
+    const error = providerCreateUncertain && invoice.providerInvoiceId === null
       ? 'provider_create_uncertain'
-      : failure.code;
-    const failed: Invoice = { ...invoice, status: 'failed', error: projectionError };
+      : projectionError;
+    const failed: Invoice = { ...invoice, status: 'failed', error };
     const failedEvent = eventFor(deps, tenantId, order.id, invoice.id, 'failed', failure.code, {
       message: failure.message,
     });
@@ -242,7 +243,7 @@ const issueIfirma = async (
     return err(failure);
   };
   if (billing !== null && !(billing.nip === null ? orderBillingDataSchema : billingDataSchema).safeParse(billing).success) {
-    return fail(validation('Invoicing requires complete billing details and a Polish billing address'));
+    return fail(validation('Invoicing requires complete billing details and a Polish billing address'), INVOICE_BILLING_DETAILS_INCOMPLETE);
   }
   const config = await invoicingConfig(tenantId, deps);
   if (!config.ok) return fail(config.error);

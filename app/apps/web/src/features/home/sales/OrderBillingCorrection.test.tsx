@@ -4,7 +4,7 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Router
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { OrderListItem } from '#core/domain/index.js';
+import { INVOICE_BILLING_DETAILS_INCOMPLETE, type Invoice, type OrderListItem } from '#core/domain/index.js';
 
 import { en } from '../../../i18n/en.js';
 import { renderWithProviders } from '../../../test/render.js';
@@ -27,7 +27,13 @@ const renderOrder = async (staffRole: 'owner' | 'admin' | null = 'owner') => {
   </PanelContextProvider>);
 };
 
-const responseFor = (data: OrderListItem) => HttpResponse.json({ ok: true, data: { order: data, invoice: null } });
+const responseFor = (data: OrderListItem, invoice: Invoice | null = null) => HttpResponse.json({ ok: true, data: { order: data, invoice } });
+
+const failed: Invoice = {
+  id: 'invoice-1', tenantId: order.tenantId, orderId: order.id, provider: 'ifirma', status: 'failed',
+  providerInvoiceId: null, invoiceNumber: null, pdfUrl: null, error: 'validation', issuedAt: null, createdAt: order.createdAt,
+};
+const billingFailure = { ...failed, error: INVOICE_BILLING_DETAILS_INCOMPLETE };
 
 describe('invoice billing correction in order detail', () => {
   beforeEach(() => {
@@ -84,6 +90,32 @@ describe('invoice billing correction in order detail', () => {
     expect(edit.getByLabelText(/Billing address/)).toHaveValue(corrected.address);
     expect(edit.getByLabelText(/Postal code/)).toHaveValue(corrected.postalCode);
     expect(edit.getByLabelText(/City/)).toHaveValue(corrected.city);
+  });
+
+  it('offers the correction and explains the pre-provider billing failure', async () => {
+    server.use(http.get('/api/orders/o1', () => responseFor(order, billingFailure)));
+    await renderOrder();
+    expect(await screen.findByRole('button', { name: copy.action })).toBeVisible();
+    expect(screen.getByText('Invoice billing details are incomplete. Complete the billing details and issue the invoice again.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: en.sales.issueInvoice })).not.toBeInTheDocument();
+  });
+
+  it('offers issue for a legacy validation failure and refreshes the projection after retrying', async () => {
+    let current = failed;
+    server.use(
+      http.get('/api/orders/o1', () => responseFor(order, current)),
+      http.post('/api/orders/o1/invoice', () => {
+        current = billingFailure;
+        return HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Invoicing requires complete billing details and a Polish billing address' } }, { status: 400 });
+      }),
+    );
+    await renderOrder();
+    const issue = await screen.findByRole('button', { name: en.sales.issueInvoice });
+    expect(issue).toBeVisible();
+    expect(screen.queryByRole('button', { name: copy.action })).not.toBeInTheDocument();
+    await userEvent.click(issue);
+    expect(await screen.findByRole('button', { name: copy.action })).toBeVisible();
+    expect(screen.queryByRole('button', { name: en.sales.issueInvoice })).not.toBeInTheDocument();
   });
 
   it('does not present a correction to a viewer without invoice write access', async () => {

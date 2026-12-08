@@ -2306,6 +2306,7 @@ export const pl: Messages = {
       rejected: 'Odrzucona przez KSeF',
       numbering_conflict: 'Twardy konflikt numeracji',
     },
+    invoiceBillingDetailsIncomplete: 'Brakuje pełnych danych do faktury. Uzupełnij dane do faktury i wystaw ją ponownie.',
     invoiceStatuses: {
       requested: 'Zlecona',
       queued: 'W kolejce',

@@ -80,6 +80,7 @@ import { PUBLIC_ROUTE_MANIFEST, publicRouteManifestEntry } from './public-route-
 import { selectPublicRateLimitPolicies } from './public-rate-limit.js';
 import { selfAuthenticatingRouteManifestEntry } from './self-authenticating-route-manifest.js';
 import {
+  INVOICE_BILLING_DETAILS_INCOMPLETE,
   err,
   emailEventSchema,
   listLayoutSchema,
@@ -3497,6 +3498,16 @@ describe('invoice billing correction route', () => {
     expect(h.append).toHaveBeenCalledWith(acme.id, expect.objectContaining({ invoiceId: held.id }));
   });
 
+  it('permits a sole failed iFirma record after the pre-provider billing check', async () => {
+    const h = setup('owner', order, [{ ...failed, error: INVOICE_BILLING_DETAILS_INCOMPLETE }]);
+    const response = await h.post();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, data: null });
+    expect(h.write).toHaveBeenCalledWith(billing);
+    expect(h.append).toHaveBeenCalledWith(acme.id, expect.objectContaining({ type: 'billing_corrected', invoiceId: failed.id }));
+    expect(h.issue).not.toHaveBeenCalled();
+  });
+
   it.each([['anonymous', 401], ['none', 403], ['member', 403]] as const)('does not read orders without a permitted session (%s)', async (scope, status) => {
     const h = setup(scope);
     expect((await h.post()).status).toBe(status);
@@ -3537,6 +3548,11 @@ describe('invoice billing correction route', () => {
 
   it.each([
     ['failed', [failed]],
+    ['failed with validation', [{ ...failed, error: 'validation' }]],
+    ['failed with uncertain create', [{ ...failed, error: 'provider_create_uncertain' }]],
+    ['billing failure with a provider id', [{ ...failed, error: INVOICE_BILLING_DETAILS_INCOMPLETE, providerInvoiceId: 'provider-1' }]],
+    ['billing failure with an invoice number', [{ ...failed, error: INVOICE_BILLING_DETAILS_INCOMPLETE, invoiceNumber: 'FV/1' }]],
+    ['billing failure with another invoice record', [{ ...failed, error: INVOICE_BILLING_DETAILS_INCOMPLETE }, { ...failed, id: 'other' }]],
     ['issued', [{ ...failed, status: 'issued' }]],
     ['held with a number', [{ ...held, ksef: { ...held.ksef, ksefNumber: 'number' } }]],
     ['held with another invoice record', [held, failed]],

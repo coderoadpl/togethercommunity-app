@@ -2265,6 +2265,7 @@ export const en: Messages = {
       rejected: 'Rejected by KSeF',
       numbering_conflict: 'Hard numbering conflict',
     },
+    invoiceBillingDetailsIncomplete: 'Invoice billing details are incomplete. Complete the billing details and issue the invoice again.',
     invoiceStatuses: {
       requested: 'Requested',
       queued: 'Queued',

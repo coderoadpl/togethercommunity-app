@@ -1,6 +1,4 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
@@ -127,9 +125,9 @@ describe('FA(3) XSD validator', () => {
     ['is killed', 'kill -TERM "$$"'],
     ['times out', 'exec sleep 30'],
   ])('fails closed without exposing stderr when the validator %s', async (_outcome, command) => {
-    const dir = await mkdtemp(join(tmpdir(), 'fa3-validator-'));
+    const dir = await mkdtemp(`${process.env.TMPDIR ?? '/tmp'}/fa3-validator-`);
     try {
-      const executable = join(dir, 'validator');
+      const executable = `${dir}/validator`;
       await writeFile(executable, `#!/bin/sh\nprintf 'private diagnostic' >&2\n${command}\n`, { mode: 0o700 });
       expect(await createFa3XsdValidator({ executable, timeoutMs: 200 }).validate(xml)).toEqual({
         ok: false,

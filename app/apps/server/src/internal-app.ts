@@ -3147,25 +3147,27 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     return respond(result.ok ? ok({ invoice: result.value }) : result);
   });
 
-  app.get(API_PATHS.invoicePreview, async (c) => {
-    if (deps.orderDetails === undefined) return respond(err(internal('Order details are unavailable')));
-    const result = await previewKsefInvoice(ctxOf(c), c.req.param('orderId'), { ...deps, orderDetails: deps.orderDetails });
-    const response = respond(result);
+  const privateInvoicePreviewResponse = (response: Response) => {
     response.headers.set('cache-control', 'private, no-store');
     return response;
+  };
+
+  app.get(API_PATHS.invoicePreview, async (c) => {
+    if (deps.orderDetails === undefined) return privateInvoicePreviewResponse(respond(err(internal('Order details are unavailable'))));
+    const result = await previewKsefInvoice(ctxOf(c), c.req.param('orderId'), { ...deps, orderDetails: deps.orderDetails });
+    return privateInvoicePreviewResponse(respond(result));
   });
 
   app.get(API_PATHS.invoicePreviewPdf, async (c) => {
-    if (deps.orderDetails === undefined) return respond(err(internal('Order details are unavailable')));
+    if (deps.orderDetails === undefined) return privateInvoicePreviewResponse(respond(err(internal('Order details are unavailable'))));
     const result = await downloadKsefInvoicePreview(ctxOf(c), c.req.param('orderId'), { ...deps, orderDetails: deps.orderDetails });
-    if (!result.ok) return respond(result);
-    return new Response(Uint8Array.from(result.value.content).buffer, {
+    if (!result.ok) return privateInvoicePreviewResponse(respond(result));
+    return privateInvoicePreviewResponse(new Response(Uint8Array.from(result.value.content).buffer, {
       headers: {
         'content-type': 'application/pdf',
         'content-disposition': `attachment; filename="${result.value.filename}"`,
-        'cache-control': 'private, no-store',
       },
-    });
+    }));
   });
 
   app.post(API_PATHS.invoiceRefresh, async (c) => {

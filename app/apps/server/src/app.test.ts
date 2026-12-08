@@ -3826,7 +3826,9 @@ describe('KSeF invoice preview', () => {
     if (held === undefined) throw new Error('Expected a held invoice');
     h.records.push({ ...held, id: 'prior-failure', status: 'failed' });
     expect((await h.request(API_PATHS.invoicePreview)).status).toBe(409);
-    expect((await h.request(API_PATHS.invoicePreviewPdf)).status).toBe(409);
+    const pdf = await h.request(API_PATHS.invoicePreviewPdf);
+    expect(pdf.status).toBe(409);
+    expect(pdf.headers.get('cache-control')).toBe('private, no-store');
     expect(h.save).not.toHaveBeenCalled();
   });
 });

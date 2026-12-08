@@ -3340,6 +3340,15 @@ export const en: Messages = {
   },
   members: {
     heading: 'Members',
+    add: 'Add member',
+    adding: 'Adding member…',
+    addDisplayName: 'Display name (optional)',
+    addProducts: 'Products to grant now (optional)',
+    addNoProducts: 'There are no products to grant yet.',
+    addProductsUnavailable: 'Could not load products. You can still add the member without product access.',
+    addProductLimit: ({ count }) => format('You can grant up to {count} products at a time.', { count }),
+    addDuplicateEmail: 'A member with this email already exists in this workspace.',
+    addErasedEmail: 'This member was erased and cannot be restored.',
     exportCsv: 'Export CSV',
     exportJson: 'Export JSON',
     exporting: 'Exporting…',
@@ -3395,6 +3404,7 @@ export const en: Messages = {
     auditLogHeading: 'Team activity log',
     auditLogEmpty: 'No recorded activity yet.',
     auditLogKind: {
+      'member.created': 'Member added',
       'team.admin_invited': 'Administrator invited',
       'team.admin_activated': 'Administrator activated',
       'team.invitation_revoked': 'Invitation revoked',

@@ -62,6 +62,7 @@ import type {
   ImpersonationStartRequest,
   TenantAuditEventsQueryInput,
   MemberBanInput,
+  MemberCreateInput,
   MemberRemoveInput,
   MemberErasureRequestCreateInput,
   MemberErasureRequestsQueryInput,
@@ -1138,6 +1139,12 @@ export const rejectErasureRequestMutation = (api: ApiClient) =>
     mutationKey: ['erasure-requests', 'reject'],
     call: (input: { requestId: string; note: string }) =>
       api.rejectErasureRequest(input.requestId, input.note),
+  });
+
+export const createMemberMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...membersScopes.all(), 'create'],
+    call: (input: MemberCreateInput) => api.createMember(input),
   });
 
 export const removeMemberMutation = (api: ApiClient) =>

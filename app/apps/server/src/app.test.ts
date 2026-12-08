@@ -675,6 +675,15 @@ const deps = (input: {
       correlateBySesMessageId: async () => null,
       markDelivery: async () => ok(undefined),
     },
+    memberCreation: {
+      run: async (_tenantId, operation) => operation({
+        authPort: appDeps.authPort,
+        members: appDeps.members,
+        products: appDeps.products,
+        grants: appDeps.grants,
+        auditEvents: appDeps.auditEvents,
+      }),
+    },
     enrollmentTransaction: {
       run: async (operation) => operation({
         members: {

@@ -62,6 +62,10 @@ at all.
   `EnrollmentTransactionPort.run`, and
   `TenantRepository.createTenantWithOwnerGrant` prevent partial grants,
   members, outbox messages, or ownerless tenants.
+- Staff member creation: `MemberCreationTransaction.run` commits the sign-in
+  identity, tenant member, any initial manual grants, and the audit event in
+  one transaction. It takes the same tenant advisory lock as enrollment and
+  erasure, and rolls back every write on a refused grant.
 - Refund fulfilment: `OrderStaffRefundRepository.create` locks the order and
   saves the staff request and its packing-choice eligibility together with
   any stock return and packing-list removal. Under the same tenant-scoped

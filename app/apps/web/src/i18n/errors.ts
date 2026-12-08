@@ -89,6 +89,8 @@ export const localizeErrorCode = (code: ErrorCode, t: Messages): string => {
     case 'conflict':
     case 'feed_cursor_reset':
       return t.errors.messageConflict;
+    case 'member_email_exists':
+      return t.members.addDuplicateEmail;
     case 'buyer_owner_erased':
       return t.buyerTimeline.ownerErased;
     case 'owner_revision_stale':
@@ -166,6 +168,7 @@ const panelHintOf = (code: ErrorCode, t: Messages): string | null => {
     case 'banned':
     case 'not_found':
     case 'conflict':
+    case 'member_email_exists':
     case 'tenant_not_found':
     case 'integration_unavailable':
     case 'unavailable':

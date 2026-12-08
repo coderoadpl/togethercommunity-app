@@ -225,6 +225,7 @@ import {
   messagesUnreadOutputSchema,
   memberBillingOrdersOutputSchema,
   memberBanOutputSchema,
+  memberCreateOutputSchema,
   memberDataExportOutputSchema,
   memberErasureRequestOutputSchema,
   memberErasureRequestMutationOutputSchema,
@@ -389,6 +390,7 @@ import {
   type ImpersonationStartRequest,
   type TenantAuditEventsQueryInput,
   type MemberBanInput,
+  type MemberCreateInput,
   type MemberErasureRequestCreateInput,
   type MemberErasureRequestsQueryInput,
   type ModuleAttachInput,
@@ -1957,6 +1959,8 @@ export const createApiClient = (options: ApiClientOptions) => ({
     ),
   listMembers: (signal?: AbortSignal) =>
     request(options, API_ROUTES.members.method, API_ROUTES.members.path, membersListOutputSchema, undefined, signal),
+  createMember: (input: MemberCreateInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.memberCreate.method, API_ROUTES.memberCreate.path, memberCreateOutputSchema, input, signal),
   setMemberBanned: (input: MemberBanInput, signal?: AbortSignal) =>
     request(
       options,

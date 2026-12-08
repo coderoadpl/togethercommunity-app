@@ -40,8 +40,14 @@ describe('course structure and coupon reads', () => {
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(632);
-    expect(inventory.useCases).toHaveLength(481);
+    expect(inventory.routes).toHaveLength(633);
+    expect(inventory.useCases).toHaveLength(482);
+    for (const row of [
+      inventory.routes.find((entry) => entry.subject === 'POST /api/members'),
+      inventory.useCases.find((entry) => entry.subject === 'create-member.ts#createMember'),
+    ]) {
+      expect(row).toMatchObject({ capability: 'member:create', before: ['owner', 'admin'], after: ['owner', 'admin'], derivable: true });
+    }
     for (const name of ['startPurchaseSmokeCheckout', 'getPurchaseSmokeResult']) {
       expect(inventory.useCases.find((entry) => entry.subject === `purchase-smoke.ts#${name}`))
         .toMatchObject({ capability: 'purchase-smoke:run', before: ['purchase-smoke-key'], after: ['purchase-smoke-key'], derivable: true });

@@ -536,7 +536,7 @@ const issue = async (
   order: OrderListItem,
   deps: InvoiceDeps,
 ): Promise<Result<Invoice, AppError>> => {
-  const settings = await deps.tenants.findSettings(tenantId);
+  const settings = await readInvoiceSettings(deps.tenants, tenantId);
   const provider = settings?.invoicingProvider ?? null;
   if (provider === null) {
     return err(missingInvoiceProvider());
@@ -671,12 +671,14 @@ type KsefPreviewDeps = Pick<InvoiceDeps, 'orderDetails' | 'tenants' | 'clock'> &
   ksef?: { credentials: KsefCredentialResolver; validator?: Fa3Validator; pdf?: KsefInvoicePdf };
 };
 
+const readInvoiceSettings = (tenants: InvoiceDeps['tenants'], tenantId: string) => tenants.findSettings(tenantId);
+
 const buildKsefPreview = async (tenantId: string, orderId: string, deps: KsefPreviewDeps) => {
   const order = await deps.orderDetails.findById(tenantId, orderId);
   if (order === null) return err(notFound('Order was not found'));
   if (order.cancelReason != null) return err(cancelledOutOfStockRefusal());
   if (order.status !== 'paid') return err(validation('Only paid orders can be issued'));
-  const settings = await deps.tenants.findSettings(tenantId);
+  const settings = await readInvoiceSettings(deps.tenants, tenantId);
   if (settings?.invoicingProvider == null) return err(missingInvoiceProvider());
   if (settings.invoicingProvider !== 'ksef') {
     return err(order.mode === 'test'

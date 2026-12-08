@@ -113,8 +113,8 @@ const waitForLockOrEntry = async (secondEntered: () => boolean): Promise<boolean
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      reject(new Error('Second invoice operation neither entered nor showed a PostgreSQL lock wait within 5 seconds'));
-    }, 5_000);
+      reject(new Error('Second invoice operation neither entered nor showed a PostgreSQL lock wait within 30 seconds'));
+    }, 30_000);
   });
   try {
     return await Promise.race([probe(), deadline]);

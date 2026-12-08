@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
 import { componentScreens, retapDisclosureOnPhone } from './storybook-component-screens.js';
-import { pageScreens } from './storybook-page-screens.js';
+import { pageScreens, pageStoryId } from './storybook-page-screens.js';
 import { includesViewport, repaintForStableAntialiasing, SCREENS, VIEWPORTS, type AntialiasRepaint, type ScreenSpec } from './visual-screen-inventory.js';
 
 const screen = (auth: ScreenSpec['auth'], name = 'screen'): ScreenSpec => ({
@@ -104,6 +104,13 @@ describe('capture viewport selection', () => {
     ['public', 'checkout', ['desktop', 'mobile', 'mobile-375']],
   ] satisfies [ScreenSpec['auth'], string, string[]][])('captures %s %s at its supported widths', (auth, name, expected) => {
     expect(VIEWPORTS.filter((viewport) => includesViewport(screen(auth, name), viewport)).map((viewport) => viewport.name)).toEqual(expected);
+  });
+
+  it('captures both order billing correction stories at their matching widths', () => {
+    const spec = pageScreens.find((entry) => entry.name === 'panel-order-billing-correction');
+    if (spec === undefined) throw new Error('Billing correction capture is not registered');
+    expect(VIEWPORTS.filter((viewport) => includesViewport(spec, viewport)).map((viewport) => pageStoryId(spec.name, viewport.name)))
+      .toEqual(['panel-order-detail--billing-correction-desktop', 'panel-order-detail--billing-correction-mobile']);
   });
 
   it('restricts a mobile-only interaction even for members', () => {

@@ -750,6 +750,12 @@ export const SCREENS: readonly ScreenSpec[] = [
     },
   },
   {
+    name: 'panel-order-billing-correction',
+    auth: 'creator',
+    path: '/panel/sales/order-studio-active-js',
+    ready: (page) => page.getByRole('dialog', { name: en.billingCorrection.action, exact: true }).waitFor(visible),
+  },
+  {
     name: 'panel-marketing-contacts',
     auth: 'creator',
     path: '/panel/marketing/contacts',

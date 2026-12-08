@@ -11,36 +11,47 @@ import {
 } from '#core/domain/index.js';
 import type { Fa3Validator } from '#core/server/index.js';
 
-const schemaPath = fileURLToPath(
+const defaultSchemaPath = fileURLToPath(
   new URL('./xsd/schemat_FA(3)_v1-0E.xsd', import.meta.url),
 );
 
-const validate = (executable: string, xml: string): Promise<Result<void, AppError>> =>
-  new Promise((resolve) => {
-    const process = spawn(
-      executable,
-      ['--noout', '--schema', schemaPath, '-'],
-      { stdio: ['pipe', 'ignore', 'pipe'], timeout: 10_000 },
-    );
-    let diagnostic = '';
-    process.stderr.setEncoding('utf8');
-    process.stderr.on('data', (chunk: string) => {
-      diagnostic += chunk;
-    });
-    process.stdin.on('error', () => undefined);
-    process.on('error', (cause) => {
-      resolve(err(integrationUnavailable(`FA(3) XSD validator is unavailable: ${cause.message}`)));
-    });
-    process.on('close', (code) => {
-      resolve(code === 0
-        ? ok(undefined)
-        : err(validation('Generated FA(3) failed XSD validation', diagnostic.trim())));
-    });
-    process.stdin.end(xml, 'utf8');
-  });
+const xmllintExit = { valid: 0, schemaViolation: 3, malformedDocument: 4 } as const;
+const unavailable = () => err(integrationUnavailable('FA(3) XSD validator is unavailable'));
 
-export const createFa3XsdValidator = (
-  options: { executable?: string } = {},
-): Fa3Validator => ({
-  validate: (xml) => validate(options.executable ?? 'xmllint', xml),
+type Fa3ValidatorOptions = { executable?: string; schemaPath?: string; timeoutMs?: number };
+
+const validate = (
+  xml: string,
+  { executable = 'xmllint', schemaPath = defaultSchemaPath, timeoutMs = 10_000 }: Fa3ValidatorOptions,
+): Promise<Result<void, AppError>> => new Promise((resolve) => {
+  const child = spawn(executable, ['--noout', '--schema', schemaPath, '-'], { stdio: ['pipe', 'ignore', 'pipe'] });
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    child.kill('SIGKILL');
+  }, timeoutMs);
+  let diagnostic = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (chunk: string) => {
+    diagnostic += chunk;
+  });
+  child.stdin.on('error', () => undefined);
+  child.once('error', () => {
+    clearTimeout(timeout);
+    resolve(unavailable());
+  });
+  child.once('close', (code, signal) => {
+    clearTimeout(timeout);
+    if (timedOut || signal !== null) return resolve(unavailable());
+    if (code === xmllintExit.valid) return resolve(ok(undefined));
+    if (code === xmllintExit.schemaViolation || code === xmllintExit.malformedDocument) {
+      return resolve(err(validation('Generated FA(3) failed XSD validation', diagnostic.trim())));
+    }
+    resolve(unavailable());
+  });
+  child.stdin.end(xml, 'utf8');
+});
+
+export const createFa3XsdValidator = (options: Fa3ValidatorOptions = {}): Fa3Validator => ({
+  validate: (xml) => validate(xml, options),
 });

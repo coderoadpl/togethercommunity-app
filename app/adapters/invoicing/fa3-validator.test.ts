@@ -1,3 +1,8 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import { describe, expect, it } from 'vitest';
 
 import { lineInvoicePositions, renderFa3Invoice } from '#core/domain/index.js';
@@ -101,6 +106,38 @@ describe('FA(3) XSD validator', () => {
       ok: false,
       error: { code: 'validation' },
     });
+  });
+
+  it('reports malformed XML as a document validation error', async () => {
+    expect(await createFa3XsdValidator().validate('<Faktura>')).toMatchObject({
+      ok: false,
+      error: { code: 'validation' },
+    });
+  });
+
+  it('fails closed without leaking a missing schema path', async () => {
+    const schemaPath = fileURLToPath(new URL('./missing-schema-for-ksef-test.xsd', import.meta.url));
+    expect(await createFa3XsdValidator({ schemaPath }).validate(xml)).toEqual({
+      ok: false,
+      error: { code: 'integration_unavailable', message: 'FA(3) XSD validator is unavailable' },
+    });
+  });
+
+  it.each([
+    ['is killed', 'kill -TERM "$$"'],
+    ['times out', 'exec sleep 30'],
+  ])('fails closed without exposing stderr when the validator %s', async (_outcome, command) => {
+    const dir = await mkdtemp(join(tmpdir(), 'fa3-validator-'));
+    try {
+      const executable = join(dir, 'validator');
+      await writeFile(executable, `#!/bin/sh\nprintf 'private diagnostic' >&2\n${command}\n`, { mode: 0o700 });
+      expect(await createFa3XsdValidator({ executable, timeoutMs: 200 }).validate(xml)).toEqual({
+        ok: false,
+        error: { code: 'integration_unavailable', message: 'FA(3) XSD validator is unavailable' },
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('fails closed when the XSD validator executable is unavailable', async () => {

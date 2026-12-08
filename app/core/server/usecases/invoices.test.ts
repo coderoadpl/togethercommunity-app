@@ -20,6 +20,7 @@ import {
   correctInvoiceBilling,
   downloadInvoiceUpo,
   downloadMemberInvoice,
+  previewKsefInvoice,
   refreshInvoiceStatus,
   requestInvoice,
   sendInvoice,
@@ -323,6 +324,26 @@ const ctx = {
     memberVideoAutoplay: false,
   },
 };
+
+describe('previewKsefInvoice', () => {
+  it('preserves the first 20 nonempty XSD diagnostics and limits each to 300 characters', async () => {
+    const { deps } = harness({ provider: 'ksef' });
+    if (deps.ksef === undefined) throw new Error('Expected KSeF test dependencies');
+    const lines = Array.from({ length: 25 }, (_, index) => `Diagnostic ${String(index + 1)}: ${'x'.repeat(300)}`);
+    const result = await previewKsefInvoice(ctx, 'order-1', {
+      ...deps,
+      invoices: { listInvoiceRecordsByOrder: async () => [] },
+      ksef: {
+        ...deps.ksef,
+        validator: { validate: async () => err(validation('Invalid invoice', lines.join('\r\n \r\n'))) },
+      },
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      value: { xsdValid: false, xsdErrors: lines.slice(0, 20).map((line) => line.slice(0, 300)) },
+    });
+  });
+});
 
 describe('correctInvoiceBilling', () => {
   const incomplete = { ...billing, companyName: '', address: '' };

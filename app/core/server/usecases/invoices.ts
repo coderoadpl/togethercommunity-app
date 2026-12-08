@@ -703,6 +703,12 @@ const buildKsefPreview = async (tenantId: string, orderId: string, deps: KsefPre
   return ok({ input, xml: renderFa3Invoice(input) });
 };
 
+const previewXsdDiagnosticLines = (diagnostics: string) => diagnostics.split(/\r?\n/u)
+  .map((line) => line.trim())
+  .filter(Boolean)
+  .slice(0, 20)
+  .map((line) => line.slice(0, 300));
+
 const previewXsdResult = async (xml: string, validator: Fa3Validator | undefined) => {
   const xsd = await validator?.validate(xml);
   if (xsd === undefined || (!xsd.ok && xsd.error.code !== 'validation')) {
@@ -710,10 +716,8 @@ const previewXsdResult = async (xml: string, validator: Fa3Validator | undefined
   }
   if (xsd.ok) return { xsdValid: true, xsdErrors: [] };
   const details = xsd.error.details;
-  const xsdErrors = typeof details === 'string'
-    ? details.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean)
-    : [];
-  return { xsdValid: false, xsdErrors: xsdErrors.length === 0 ? [xsd.error.message] : xsdErrors };
+  const xsdErrors = typeof details === 'string' ? previewXsdDiagnosticLines(details) : [];
+  return { xsdValid: false, xsdErrors: xsdErrors.length === 0 ? previewXsdDiagnosticLines(xsd.error.message) : xsdErrors };
 };
 
 export const previewKsefInvoice = async (ctx: Ctx, orderId: string, deps: KsefPreviewDeps) => {

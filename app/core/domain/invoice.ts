@@ -30,6 +30,11 @@ export const invoiceSchema = z.object({
 
 export type Invoice = z.infer<typeof invoiceSchema>;
 
+export const invoiceAllowsKsefPreview = (invoice: Invoice | null | undefined): boolean =>
+  invoice == null || (invoice.provider === 'ksef' && invoice.status === 'requested' && invoice.ksef?.state === 'held'
+    && invoice.ksef.ksefNumber === null && invoice.ksef.originalKsefNumber === null
+    && invoice.ksef.xmlArtifactKey === null && invoice.invoiceNumber === null && invoice.providerInvoiceId === null);
+
 export const INVOICE_BILLING_DETAILS_INCOMPLETE = 'billing_details_incomplete';
 
 export const invoiceAllowsBillingCorrection = (invoice: Invoice | null | undefined): boolean =>

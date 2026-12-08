@@ -150,6 +150,14 @@ describe('POST /api/m2m/entitlements/check', () => {
     expect(response.status).toBe(401);
   });
 
+  it.each([API_PATHS.invoicePreview, API_PATHS.invoicePreviewPdf])('does not admit an application key on %s', async (route) => {
+    const response = await app.request(`${baseUrl}${route.replace(':orderId', 'preview-order')}`, {
+      headers: { host: acmeHost, 'x-api-key': 'check-secret' },
+    });
+    expect(response.status).toBe(401);
+    expect(await errorCode(response)).toBe('unauthorized');
+  });
+
   it('never answers from another workspace where the same person has access', async () => {
     await database.db.insert(products).values({ id: 'prod-studio', tenantId: 'studio', slug: 'studio-pro', title: 'Studio Pro', description: '', priceCents: 1000, currency: 'PLN', published: true, createdAt: CREATED_AT });
     await database.db.insert(productGrants).values({ id: 'g-ada-studio', tenantId: 'studio', memberId: 'm-ada-studio', productId: 'prod-studio', source: 'manual', mode: 'live', startsAt: CREATED_AT, createdAt: CREATED_AT });

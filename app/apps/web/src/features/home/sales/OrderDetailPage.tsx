@@ -10,6 +10,7 @@ import {
   capabilitiesForPrincipal,
   effectiveInvoiceBilling,
   invoiceAllowsBillingCorrection,
+  invoiceAllowsKsefPreview,
   needsInvoiceBillingDetails,
   isActiveStaffRefundStatus,
   orderFulfilmentDisplay,
@@ -36,6 +37,7 @@ import { OrderShipment } from './OrderShipment.js';
 import { OrderRefundJob, RefundStatusChip } from './OrderRefundJob.js';
 import { OrderCancelledChip } from './OrderCancelledChip.js';
 import { OrderBillingCorrection } from './OrderBillingCorrection.js';
+import { OrderKsefInvoicePreview } from './OrderKsefInvoicePreview.js';
 import { OrderDeliveryCorrection } from './OrderDeliveryCorrection.js';
 import { OrderFurgonetka } from './OrderFurgonetka.js';
 import { saveShipmentLabel } from './shipment-label-download.js';
@@ -59,6 +61,10 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
   const queryClient = useQueryClient();
   const canWriteInvoice = tenant.staffRole === 'owner' || tenant.staffRole === 'admin';
   const detail = useQuery(actions.order(orderId));
+  const canCheckKsef = canWriteInvoice && !impersonating && detail.data?.order.status === 'paid'
+    && detail.data.order.cancelReason == null && detail.data.order.hasMultipleInvoices !== true
+    && invoiceAllowsKsefPreview(detail.data.invoice);
+  const invoiceSettings = useQuery({ ...actions.tenantSettings, enabled: canCheckKsef });
   const issueInvoice = useMutation({
     ...actions.issueInvoice,
     onSettled: async () => {
@@ -397,6 +403,9 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                     ) : null}
                   {canCorrectBilling && (billingIncomplete || hasBillingCorrection) && billing !== null ? (
                     <OrderBillingCorrection orderId={order.id} billing={billing} editing={hasBillingCorrection} onSaved={clearResolvedIssueError} />
+                  ) : null}
+                  {canCheckKsef && invoiceSettings.data?.settings.invoicingProvider === 'ksef' ? (
+                    <OrderKsefInvoicePreview orderId={order.id} />
                   ) : null}
                   {canWriteInvoice && !billingIncomplete && detail.data.invoice?.ksef?.state === 'held' ? (
                     <Button variant="contained" disabled={sendInvoice.isPending}

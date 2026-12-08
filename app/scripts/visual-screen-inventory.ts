@@ -757,6 +757,14 @@ export const SCREENS: readonly ScreenSpec[] = [
     ready: (page) => page.getByRole('dialog', { name: en.billingCorrection.action, exact: true }).waitFor(visible),
   },
   {
+    name: 'panel-order-ksef-invoice-preview',
+    auth: 'creator',
+    path: '/panel/sales/order-studio-active-js',
+    fixtureName: 'panel-order-detail',
+    ready: (page) => page.getByRole('dialog', { name: en.sales.invoicePreview.action, exact: true })
+      .getByText(en.sales.invoicePreview.pass, { exact: true }).waitFor(visible),
+  },
+  {
     name: 'panel-marketing-contacts',
     auth: 'creator',
     path: '/panel/marketing/contacts',

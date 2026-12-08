@@ -9,6 +9,7 @@ import {
   forbidden,
   integrationNotConfigured,
   invoiceAllowsBillingCorrection,
+  invoiceAllowsKsefPreview,
   invoiceVatTreatmentsEqual,
   lineInvoicePositions,
   linesNeedInvoicePositions,
@@ -18,10 +19,12 @@ import {
   orderLineQuantity,
   renderFa3Invoice,
   resolveOrderVat,
+  summarizeFa3Invoice,
   validateFa3Structure,
   validation,
   type AppError,
   type BillingData,
+  type Fa3InvoiceInput,
   type Invoice,
   type InvoiceEvent,
   type InvoicePosition,
@@ -126,6 +129,34 @@ const warsawDate = (iso: string): string =>
     month: '2-digit',
     day: '2-digit',
   }).format(new Date(iso));
+
+const assembleFa3Invoice = (
+  order: OrderListItem,
+  billing: BillingData | null,
+  seller: Fa3InvoiceInput['seller'],
+  vat: InvoiceVatTreatment,
+  invoiceNumber: string,
+  generatedAt: string,
+): Fa3InvoiceInput => ({
+  invoiceNumber,
+  issueDate: warsawDate(generatedAt),
+  saleDate: warsawDate(order.paidAt ?? order.createdAt),
+  generatedAt,
+  seller,
+  buyer: billing === null
+    ? null
+    : {
+        nip: billing.nip,
+        name: billing.companyName,
+        addressLine: [billing.address, [billing.postalCode, billing.city].filter(Boolean).join(' ')].filter(Boolean).join(', '),
+        country: billing.country,
+      },
+  productName: order.lines?.length === 1 ? order.lines[0]?.name ?? order.productTitle : order.productTitle,
+  grossAmountCents: order.amountCents,
+  discountCents: order.discountCents,
+  vat,
+  ...(itemizedInvoice(order) ? { positions: invoicePositions(order, vat) ?? [] } : {}),
+});
 
 const invoicingConfig = async (
   tenantId: string,
@@ -300,6 +331,43 @@ interface KsefInvoiceConfiguration {
   credentials: Result<KsefCredentials, AppError>;
 }
 
+const missingInvoiceProvider = () => integrationNotConfigured('Choose an invoice provider in Settings → Company before issuing invoices');
+const ksefPreviewUnavailable = () => integrationNotConfigured('KSeF invoice preview is unavailable in this deployment');
+
+const ksefCheckFailure = (error: AppError, reason: 'incomplete_billing' | 'other' = 'other') => ({
+  ...err(error),
+  reason,
+});
+
+const checkKsefInvoice = (
+  order: OrderListItem,
+  billing: BillingData | null,
+  { settings, credentials }: KsefInvoiceConfiguration,
+) => {
+  if (order.currency !== 'PLN') return ksefCheckFailure(validation('KSeF invoices require an order ledger amount in PLN'));
+  if (billing !== null && !(billing.nip === null ? orderBillingDataSchema : billingDataSchema).safeParse(billing).success) {
+    return ksefCheckFailure(validation('Invoicing requires complete billing details and a Polish billing address'), 'incomplete_billing');
+  }
+  if (settings === null) {
+    return ksefCheckFailure(validation('Select a VAT rate or the VAT-exempt option in Settings before issuing invoices.'));
+  }
+  const vatResolution = resolveOrderVat(order, settings);
+  if (!vatResolution.ok) {
+    return ksefCheckFailure(vatResolution.reason === 'exempt_basis_missing'
+      ? appError('invoice_exemption_basis_missing', 'VAT exemption is selected but the legal basis is missing.')
+      : validation('Select a VAT rate or the VAT-exempt option in Settings before issuing invoices.'));
+  }
+  if (settings.invoiceSellerName == null || settings.invoiceSellerAddress == null) {
+    return ksefCheckFailure(validation('Set the invoice seller name and address before issuing through KSeF'));
+  }
+  if (!credentials.ok) return ksefCheckFailure(credentials.error);
+  return ok({
+    seller: { nip: credentials.value.contextNip, name: settings.invoiceSellerName, addressLine: settings.invoiceSellerAddress },
+    vat: vatResolution.treatment,
+    manual: settings.ksefSubmissionMode === 'manual',
+  });
+};
+
 const prepareKsefInvoice = async (
   tenantId: string,
   order: OrderListItem,
@@ -326,37 +394,25 @@ const issueKsef = async (
   const existing = await deps.invoices.findCurrentByOrder(tenantId, order.id);
   if (existing !== null && existing.provider !== 'ksef') return ok(existing);
   if (existing !== null && (existing.ksef?.state !== 'held' || actorId === undefined)) return ok(existing);
-  if (order.currency !== 'PLN') return err(validation('KSeF invoices require an order ledger amount in PLN'));
-  if (billing !== null && !(billing.nip === null ? orderBillingDataSchema : billingDataSchema).safeParse(billing).success) {
-    const failure = validation('Invoicing requires complete billing details and a Polish billing address');
-    await deps.invoices.appendEvent(tenantId, eventFor(deps, tenantId, order.id, existing?.id ?? null, 'failed', failure.code, { message: failure.message }));
-    return err(failure);
+  const checked = checkKsefInvoice(order, billing, configuration);
+  if (!checked.ok) {
+    if (checked.reason === 'incomplete_billing') {
+      await deps.invoices.appendEvent(tenantId, eventFor(deps, tenantId, order.id, existing?.id ?? null, 'failed', checked.error.code, { message: checked.error.message }));
+    }
+    return err(checked.error);
   }
-  const { settings, credentials } = configuration;
-  if (settings === null) {
-    return err(validation('Select a VAT rate or the VAT-exempt option in Settings before issuing invoices.'));
-  }
-  const vatResolution = resolveOrderVat(order, settings);
-  if (!vatResolution.ok) {
-    return err(vatResolution.reason === 'exempt_basis_missing'
-      ? appError('invoice_exemption_basis_missing', 'VAT exemption is selected but the legal basis is missing.')
-      : validation('Select a VAT rate or the VAT-exempt option in Settings before issuing invoices.'));
-  }
-  if (settings.invoiceSellerName == null || settings.invoiceSellerAddress == null) {
-    return err(validation('Set the invoice seller name and address before issuing through KSeF'));
-  }
+  const { seller, vat, manual } = checked.value;
   const credentialMode = order.mode === 'test' ? 'test' : 'live';
   const environment = order.mode === 'test' ? 'test' : deps.ksef.environment;
-  if (!credentials.ok) return credentials;
   const createdAt = deps.clock.nowIso();
-  if (actorId === undefined && settings.ksefSubmissionMode === 'manual') {
+  if (actorId === undefined && manual) {
     const invoice: Invoice = {
       id: deps.ids.nextId(), tenantId, orderId: order.id, provider: 'ksef', status: 'requested',
       providerInvoiceId: null, invoiceNumber: null, pdfUrl: null, error: null, issuedAt: null, createdAt,
       ksef: {
         environment, credentialMode, schemaSystemCode: 'FA (3)', schemaVersion: '1-0E',
-        contextNip: credentials.value.contextNip, sellerName: settings.invoiceSellerName,
-        sellerAddress: settings.invoiceSellerAddress, invoiceType: 'VAT', state: 'held',
+        contextNip: seller.nip, sellerName: seller.name,
+        sellerAddress: seller.addressLine, invoiceType: 'VAT', state: 'held',
         p2: null, issueDate: null, xmlArtifactKey: null, xmlByteSize: null, xmlSha256: null,
         authConfigVersion: 1, sessionReference: null, invoiceReference: null, ksefNumber: null,
         lastStatusCode: null, lastStatusDescription: null, lastStatusDetails: [], lastStatusExtensions: {},
@@ -382,30 +438,7 @@ const issueKsef = async (
   if (!allocation.ok) return allocation;
   const allocated = allocation.value;
   const invoiceId = existing?.id ?? deps.ids.nextId();
-  const xml = renderFa3Invoice({
-    invoiceNumber: allocated.p2,
-    issueDate,
-    saleDate: warsawDate(order.paidAt ?? order.createdAt),
-    generatedAt: createdAt,
-    seller: {
-      nip: credentials.value.contextNip,
-      name: settings.invoiceSellerName,
-      addressLine: settings.invoiceSellerAddress,
-    },
-    buyer: billing === null
-      ? null
-      : {
-          nip: billing.nip,
-          name: billing.companyName,
-          addressLine: [billing.address, [billing.postalCode, billing.city].filter(Boolean).join(' ')].filter(Boolean).join(', '),
-          country: billing.country,
-        },
-    productName: order.lines?.length === 1 ? order.lines[0]?.name ?? order.productTitle : order.productTitle,
-    grossAmountCents: order.amountCents,
-    discountCents: order.discountCents,
-    vat: vatResolution.treatment,
-    ...(itemizedInvoice(order) ? { positions: invoicePositions(order, vatResolution.treatment) ?? [] } : {}),
-  });
+  const xml = renderFa3Invoice(assembleFa3Invoice(order, billing, seller, vat, allocated.p2, createdAt));
   const structural = validateFa3Structure(xml);
   if (!structural.ok) return err(validation('Generated FA(3) failed local validation', structural.errors));
   const xsd = await deps.ksef.validator.validate(xml);
@@ -429,9 +462,9 @@ const issueKsef = async (
       credentialMode,
       schemaSystemCode: 'FA (3)',
       schemaVersion: '1-0E',
-      contextNip: credentials.value.contextNip,
-      sellerName: settings.invoiceSellerName,
-      sellerAddress: settings.invoiceSellerAddress,
+      contextNip: seller.nip,
+      sellerName: seller.name,
+      sellerAddress: seller.addressLine,
       p2: allocated.p2,
       invoiceType: 'VAT',
       issueDate,
@@ -467,8 +500,8 @@ const issueKsef = async (
     ...(actorId === undefined ? {} : { actorId }),
     p2: allocated.p2,
     xmlSha256,
-    vat: vatResolution.treatment,
-    positions: invoicePositions(order, vatResolution.treatment),
+    vat,
+    positions: invoicePositions(order, vat),
   });
   const stored = await deps.invoices.createFrozenKsef(
     tenantId,
@@ -506,10 +539,10 @@ const issue = async (
   order: OrderListItem,
   deps: InvoiceDeps,
 ): Promise<Result<Invoice, AppError>> => {
-  const settings = await deps.tenants.findSettings(tenantId);
+  const settings = await readInvoiceSettings(deps.tenants, tenantId);
   const provider = settings?.invoicingProvider ?? null;
   if (provider === null) {
-    return err(integrationNotConfigured('Choose an invoice provider in Settings → Company before issuing invoices'));
+    return err(missingInvoiceProvider());
   }
   if (order.mode === 'test' && provider !== 'ksef') return err(validation('Test orders cannot be invoiced'));
   if (provider !== 'ksef') return issueIfirma(tenantId, order, deps);
@@ -635,6 +668,83 @@ const cancelledOutOfStockRefusal = (): AppError => appError(
   'This order was cancelled because its goods sold out before the payment arrived and is being refunded, so it gets no invoice',
   { invoiceRefusal: 'order_cancelled_out_of_stock' },
 );
+
+type KsefPreviewDeps = Pick<InvoiceDeps, 'orderDetails' | 'tenants' | 'clock'> & {
+  invoices: Pick<InvoiceRepository, 'listInvoiceRecordsByOrder'>;
+  ksef?: { credentials: KsefCredentialResolver; validator?: Fa3Validator; pdf?: KsefInvoicePdf };
+};
+
+const readInvoiceSettings = (tenants: InvoiceDeps['tenants'], tenantId: string) => tenants.findSettings(tenantId);
+
+const buildKsefPreview = async (tenantId: string, orderId: string, deps: KsefPreviewDeps) => {
+  const order = await deps.orderDetails.findById(tenantId, orderId);
+  if (order === null) return err(notFound('Order was not found'));
+  if (order.cancelReason != null) return err(cancelledOutOfStockRefusal());
+  if (order.status !== 'paid') return err(validation('Only paid orders can be issued'));
+  const settings = await readInvoiceSettings(deps.tenants, tenantId);
+  if (settings?.invoicingProvider == null) return err(missingInvoiceProvider());
+  if (settings.invoicingProvider !== 'ksef') {
+    return err(order.mode === 'test'
+      ? validation('Test orders cannot be invoiced')
+      : integrationNotConfigured('Choose Direct KSeF before previewing invoices'));
+  }
+  if (deps.ksef === undefined || deps.invoices.listInvoiceRecordsByOrder === undefined) return err(ksefPreviewUnavailable());
+  const records = await deps.invoices.listInvoiceRecordsByOrder(tenantId, orderId);
+  if (records.length > 1 || !invoiceAllowsKsefPreview(records[0])) {
+    return err(appError('conflict', 'This order already has an invoice that cannot be previewed'));
+  }
+  const billing = effectiveInvoiceBilling(order);
+  const credentials = await deps.ksef.credentials.resolve(tenantId, order.mode === 'test' ? 'test' : 'live');
+  const checked = checkKsefInvoice(order, billing, { settings, credentials });
+  if (!checked.ok) return err(checked.error);
+  const issueInstant = deps.clock.nowIso();
+  const placeholder = `PREVIEW/${warsawDate(issueInstant).slice(0, 4)}/000000`;
+  const input = assembleFa3Invoice(order, billing, checked.value.seller, checked.value.vat, placeholder, issueInstant);
+  return ok({ input, xml: renderFa3Invoice(input) });
+};
+
+const previewXsdDiagnosticLines = (diagnostics: string) => diagnostics.split(/\r?\n/u)
+  .map((line) => line.trim())
+  .filter(Boolean)
+  .slice(0, 20)
+  .map((line) => line.slice(0, 300));
+
+const previewXsdResult = async (xml: string, validator: Fa3Validator | undefined) => {
+  const xsd = await validator?.validate(xml);
+  if (xsd === undefined || (!xsd.ok && xsd.error.code !== 'validation')) {
+    return { xsdValid: null, xsdErrors: ['FA(3) XSD validator is unavailable'] };
+  }
+  if (xsd.ok) return { xsdValid: true, xsdErrors: [] };
+  const details = xsd.error.details;
+  const xsdErrors = typeof details === 'string' ? previewXsdDiagnosticLines(details) : [];
+  return { xsdValid: false, xsdErrors: xsdErrors.length === 0 ? previewXsdDiagnosticLines(xsd.error.message) : xsdErrors };
+};
+
+export const previewKsefInvoice = async (ctx: Ctx, orderId: string, deps: KsefPreviewDeps) => {
+  const tenant = authorizeTenant(ctx, 'invoice:write');
+  if (!tenant.ok) return tenant;
+  const preview = await buildKsefPreview(tenant.value, orderId, deps);
+  if (!preview.ok) return preview;
+  const { input, xml } = preview.value;
+  return ok({
+    summary: summarizeFa3Invoice(input),
+    xml,
+    structural: validateFa3Structure(xml),
+    ...await previewXsdResult(xml, deps.ksef?.validator),
+  });
+};
+
+export const downloadKsefInvoicePreview = async (ctx: Ctx, orderId: string, deps: KsefPreviewDeps) => {
+  const tenant = authorizeTenant(ctx, 'invoice:write');
+  if (!tenant.ok) return tenant;
+  const preview = await buildKsefPreview(tenant.value, orderId, deps);
+  if (!preview.ok) return preview;
+  if (deps.ksef?.pdf === undefined) return err(validation('The KSeF invoice visualization is unavailable'));
+  return ok({
+    content: deps.ksef.pdf.render({ xml: preview.value.xml, preview: true }),
+    filename: `preview-${preview.value.input.invoiceNumber.slice('PREVIEW/'.length).replaceAll('/', '-')}.pdf`,
+  });
+};
 
 export const requestInvoice = async (
   ctx: Ctx,

@@ -1,7 +1,8 @@
 import { userEvent, within } from 'storybook/test';
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { meOutputSchema, orderDetailOutputSchema, publicOfferOutputSchema, tenantSettingsOutputSchema } from '#core/contract/index.js';
+import { invoicePreviewOutputSchema, orderDetailOutputSchema, tenantSettingsOutputSchema } from '#core/contract/index.js';
 import { renderFa3Invoice, summarizeFa3Invoice, validateFa3Structure, type Fa3InvoiceInput } from '#core/domain/index.js';
+import { en } from '../../i18n/en.js';
 import fixture from '../fixtures/panel-order-detail.json';
 import { withPage } from '../page-decorators.js';
 
@@ -106,55 +107,44 @@ const billingCorrectionStory = (viewport: 'desktop' | 'mobile'): Story => {
 export const BillingCorrectionDesktop: Story = billingCorrectionStory('desktop');
 export const BillingCorrectionMobile: Story = billingCorrectionStory('mobile');
 
-const previewInput: Fa3InvoiceInput = {
+const previewInput = {
   invoiceNumber: 'PREVIEW/2026/000000', issueDate: '2026-12-08', saleDate: '2026-12-06', generatedAt: '2026-12-08T10:00:00Z',
-  seller: { nip: '5555555555', name: 'Example Seller', addressLine: '2 Example Street, 00-001 Warsaw' },
-  buyer: { nip: '1111111111', name: 'Example Buyer', addressLine: '1 Example Street, 00-001 Warsaw' },
+  seller: { nip: '5555555555', name: 'Acme Demo Seller', addressLine: '2 Example Street, 00-001 Warsaw' },
+  buyer: { nip: '1111111111', name: 'Acme Demo Buyer', addressLine: '1 Example Street, 00-001 Warsaw' },
   productName: 'Download', grossAmountCents: 12300, discountCents: 0, vat: { kind: 'rate', percent: 23 },
-};
+} satisfies Fa3InvoiceInput;
 const previewXml = renderFa3Invoice(previewInput);
-const previewTenant = { id: 'preview-tenant', slug: 'studio', name: 'Example Workspace' };
-const previewPrincipal = 'staff@example.test';
-const previewOrderId = 'preview-order';
-const previewOrderDetail = orderDetailOutputSchema.parse({
-  order: {
-    id: previewOrderId, tenantId: previewTenant.id, memberId: 'example-buyer', productId: 'example-download', priceId: null,
-    kind: 'one_time', status: 'paid', amountCents: 12300, currency: 'PLN', provider: 'simulated', providerObjectIds: {},
-    couponId: null, couponCode: null, discountCents: 0, createdAt: '2026-12-06T09:00:00Z', paidAt: '2026-12-06T09:00:00Z',
-    memberEmail: 'buyer@example.test', memberName: 'Example Buyer', productTitle: 'Download',
-    billing: { companyName: 'Example Buyer', nip: '1111111111', address: '1 Example Street', postalCode: '00-001', city: 'Warsaw', country: 'PL' },
-    lines: [{ productId: 'example-download', name: 'Download', productType: 'digital_download', quantity: 1, netCents: 10000, vatCents: 2300, grossCents: 12300, vatRate: 23, vatExemptionBasis: null, issuedCount: null }],
+const previewOrder = fixture.calls['getOrder:["order-studio-active-js"]'].value.order;
+const previewSettings = fixture.calls['getTenantSettings:[]'].value;
+const previewFixture = { ...fixture, calls: { ...fixture.calls,
+  'getOrder:["order-studio-active-js"]': { ok: true, value: orderDetailOutputSchema.parse({
+    order: {
+      id: previewOrder.id, tenantId: previewOrder.tenantId, memberId: 'example-buyer', productId: 'example-download', priceId: null,
+      kind: 'one_time', status: 'paid', amountCents: 12300, currency: 'PLN', provider: 'simulated', providerObjectIds: {},
+      couponId: null, couponCode: null, discountCents: 0, createdAt: '2026-12-06T09:00:00Z', paidAt: '2026-12-06T09:00:00Z',
+      memberEmail: 'buyer@example.test', memberName: previewInput.buyer.name, productTitle: 'Download',
+      billing: { companyName: previewInput.buyer.name, nip: previewInput.buyer.nip, address: '1 Example Street', postalCode: '00-001', city: 'Warsaw', country: 'PL' },
+      lines: [{ productId: 'example-download', name: 'Download', productType: 'digital_download', quantity: 1, netCents: 10000, vatCents: 2300, grossCents: 12300, vatRate: 23, vatExemptionBasis: null, issuedCount: null }],
+    },
+  }) },
+  'getTenantSettings:[]': { ok: true, value: tenantSettingsOutputSchema.parse({
+    ...previewSettings, settings: { ...previewSettings.settings, invoicingProvider: 'ksef' },
+  }) },
+  'previewKsefInvoice:["order-studio-active-js"]': { ok: true, value: invoicePreviewOutputSchema.parse({
+    summary: summarizeFa3Invoice(previewInput), xml: previewXml, structural: validateFa3Structure(previewXml), xsdValid: true, xsdErrors: [],
+  }) },
+} };
+
+const ksefInvoicePreviewStory = (viewport: 'desktop' | 'mobile'): Story => ({
+  parameters: { fixture: previewFixture },
+  globals: { viewport: { value: viewport } },
+  play: async ({ canvasElement }) => {
+    const { action, pass } = en.sales.invoicePreview;
+    await userEvent.click(await within(canvasElement).findByRole('button', { name: action }));
+    const dialog = within(await within(canvasElement.ownerDocument.body).findByRole('dialog', { name: action }));
+    await dialog.findByText(pass);
   },
-  invoice: null, refundJob: null,
 });
 
-export const KsefInvoicePreview: Story = {
-  parameters: { fixture: {
-    route: `/panel/sales/${previewOrderId}`, scenario: 'ksef-invoice-preview', principal: previewPrincipal, tenant: previewTenant.slug,
-    calls: {
-      'me:[]': { ok: true, value: meOutputSchema.parse({
-        tenantAccess: 'staff', userId: 'example-staff', email: previewPrincipal, name: 'Example Staff', emailVerified: true,
-        tenant: { ...previewTenant, staffRole: 'owner', memberId: 'example-staff-member', banned: false },
-      }) },
-      'publicOffer:[]': { ok: true, value: publicOfferOutputSchema.parse({ tenant: previewTenant, contentVersion: 1, products: [] }) },
-      'getTenantSettings:[]': { ok: true, value: tenantSettingsOutputSchema.parse({
-        settings: { name: previewTenant.name, invoicingProvider: 'ksef', billingPortalUrl: null, bunnyStreamLibraryId: null },
-      }) },
-      'getChangeProposalSummary:[]': { ok: true, value: { hasProposals: false, pending: 0, pendingGroups: 0 } },
-      'unreadNotificationCount:[]': { ok: true, value: { unread: 0 } },
-      'listDmReports:[{"limit":1,"status":"open"}]': { ok: true, value: { nextCursor: null, openCount: 0, reports: [] } },
-      'listReports:[{"limit":1,"status":"open"}]': { ok: true, value: { nextCursor: null, openCount: 0, items: [] } },
-      'getOrder:["preview-order"]': { ok: true, value: previewOrderDetail },
-      'getOrderTimeline:["preview-order",{}]': { ok: true, value: { entries: [], nextCursor: null, ownerRevision: 'a'.repeat(64) } },
-      'listDownloadCopies:[{"orderId":"preview-order"}]': { ok: true, value: { copies: [] } },
-      'previewKsefInvoice:["preview-order"]': { ok: true, value: {
-        summary: summarizeFa3Invoice(previewInput), xml: previewXml, structural: validateFa3Structure(previewXml), xsdValid: true, xsdErrors: [],
-      } },
-    },
-  } },
-  play: async ({ canvasElement }) => {
-    await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Preview KSeF invoice' }));
-    const dialog = within(await within(canvasElement.ownerDocument.body).findByRole('dialog', { name: 'Preview KSeF invoice' }));
-    await dialog.findByText('FA(3) schema: PASS');
-  },
-};
+export const KsefInvoicePreviewDesktop: Story = ksefInvoicePreviewStory('desktop');
+export const KsefInvoicePreviewMobile: Story = ksefInvoicePreviewStory('mobile');

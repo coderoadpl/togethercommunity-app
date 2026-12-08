@@ -106,11 +106,14 @@ describe('capture viewport selection', () => {
     expect(VIEWPORTS.filter((viewport) => includesViewport(screen(auth, name), viewport)).map((viewport) => viewport.name)).toEqual(expected);
   });
 
-  it('captures both order billing correction stories at their matching widths', () => {
-    const spec = pageScreens.find((entry) => entry.name === 'panel-order-billing-correction');
-    if (spec === undefined) throw new Error('Billing correction capture is not registered');
+  it.each([
+    ['panel-order-billing-correction', ['panel-order-detail--billing-correction-desktop', 'panel-order-detail--billing-correction-mobile']],
+    ['panel-order-ksef-invoice-preview', ['panel-order-detail--ksef-invoice-preview-desktop', 'panel-order-detail--ksef-invoice-preview-mobile']],
+  ] satisfies [string, string[]][])('captures both %s stories at their matching widths', (name, storyIds) => {
+    const spec = pageScreens.find((entry) => entry.name === name);
+    if (spec === undefined) throw new Error(`Capture is not registered: ${name}`);
     expect(VIEWPORTS.filter((viewport) => includesViewport(spec, viewport)).map((viewport) => pageStoryId(spec.name, viewport.name)))
-      .toEqual(['panel-order-detail--billing-correction-desktop', 'panel-order-detail--billing-correction-mobile']);
+      .toEqual(storyIds);
   });
 
   it('resolves a fixture file for every page capture', async () => {

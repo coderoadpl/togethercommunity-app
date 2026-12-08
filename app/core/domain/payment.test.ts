@@ -1,6 +1,29 @@
 import { describe, expect, it } from 'vitest';
 
-import { checkoutShippingFromStripe } from './payment.js';
+import { checkoutBillingFromStripe, checkoutShippingFromStripe } from './payment.js';
+
+describe('checkoutBillingFromStripe', () => {
+  it.each([null, undefined, 'customer', 42, []])('reports no billing for customer details it cannot read: %j', (details) => {
+    expect(checkoutBillingFromStripe(details)).toBeNull();
+  });
+
+  it('keeps a valid Polish NIP when every other field has an unexpected shape', () => {
+    expect(checkoutBillingFromStripe({
+      name: 7,
+      business_name: { text: 'Buyer' },
+      address: 'Main 1',
+      tax_ids: [null, 'pl_nip', { type: 'pl_nip' }, { type: 'eu_vat', value: 'pl 526-025-02-74' }],
+    })).toEqual({ companyName: '', address: '', postalCode: '', city: '', country: 'PL', nip: '5260250274' });
+  });
+
+  it('keeps the collected address without a NIP when the tax IDs are not a list', () => {
+    expect(checkoutBillingFromStripe({
+      name: 'Buyer',
+      address: { line1: 'Main 1', country: 'PL' },
+      tax_ids: { type: 'pl_nip', value: '5260250274' },
+    })).toEqual({ companyName: 'Buyer', address: 'Main 1', postalCode: '', city: '', country: 'PL', nip: null });
+  });
+});
 
 const address = (line1: string) => ({ line1, line2: null, postal_code: '00-950', city: 'Warsaw', state: null, country: 'PL' });
 

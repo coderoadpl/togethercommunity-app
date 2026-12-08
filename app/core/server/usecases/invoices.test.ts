@@ -335,6 +335,17 @@ describe('correctInvoiceBilling', () => {
     else expect(h.frozenXml()).toContain(billing.address);
   });
 
+  it('rejects an invalid address from an internal caller without storing or auditing it', async () => {
+    const h = harness();
+    h.deps.orderDetails.findById = async () => order(incomplete);
+    expect(await correctInvoiceBilling(ctx, 'order-1', { ...billing, address: ' ' }, h.deps))
+      .toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(h.events).toEqual([]);
+    const lock = h.deps.invoices.withInvoiceOrderLock;
+    if (lock === undefined) throw new Error('Expected invoice order locking');
+    expect(await lock('tenant-1', 'order-1', async ({ order }) => ok(order?.billingCorrection))).toEqual(ok(undefined));
+  });
+
   it('audits replacements without duplicating personal values', async () => {
     const h = harness();
     h.deps.orderDetails.findById = async () => order(incomplete);

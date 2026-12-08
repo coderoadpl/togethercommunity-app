@@ -1,6 +1,7 @@
 import {
   allocatePaidOrderLineGross,
   appError,
+  billingCorrectionSchema,
   billingDataSchema,
   effectiveInvoiceBilling,
   err,
@@ -657,12 +658,15 @@ const billingAuditState = (billing: BillingData | null, source: 'checkout' | 'st
 export const correctInvoiceBilling = async (
   ctx: Ctx,
   orderId: string,
-  billing: BillingData,
+  input: BillingData,
   deps: Pick<InvoiceDeps, 'invoices' | 'ids' | 'clock'>,
 ): Promise<Result<null, AppError>> => {
   const tenant = authorizeTenant(ctx, 'invoice:write');
   if (!tenant.ok) return tenant;
   if (deps.invoices.withInvoiceOrderLock === undefined) return err(integrationNotConfigured('Billing corrections are unavailable'));
+  const parsed = billingCorrectionSchema.safeParse(input);
+  if (!parsed.success) return err(validation('Invalid billing details', parsed.error.flatten()));
+  const billing = parsed.data;
   return deps.invoices.withInvoiceOrderLock(tenant.value, orderId, async (locked) => {
     const order = locked.order;
     if (order === null) return err(notFound('Order was not found'));

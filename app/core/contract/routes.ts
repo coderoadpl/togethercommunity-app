@@ -258,6 +258,7 @@ import {
   updateLastViewedInputSchema,
   updatePostInputSchema,
   updateProductAccessItemsInputSchema,
+  billingCorrectionSchema,
   billingDataSchema,
   orderBillingDataSchema,
 } from '#core/domain/index.js';
@@ -838,7 +839,7 @@ export const orderDetailOutputSchema = z.object({
   refundTotals: orderRefundTotalsSchema.nullable().default(null),
 });
 export const invoiceOutputSchema = z.object({ invoice: invoiceSchema });
-export const orderBillingCorrectionInputSchema = billingDataSchema;
+export const orderBillingCorrectionInputSchema = billingCorrectionSchema;
 export const orderBillingCorrectionOutputSchema = z.null();
 
 export const ordersExportQuerySchema = exportOrdersQuerySchema;

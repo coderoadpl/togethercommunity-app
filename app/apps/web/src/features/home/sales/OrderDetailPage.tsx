@@ -159,6 +159,7 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
   const order = { ...detail.data.order, label: shipxShipment?.status === SHIPX_STATUS_CANCELED ? null : queriedLabel ?? detailLabel };
   const billing = effectiveInvoiceBilling(order);
   const billingIncomplete = needsInvoiceBillingDetails(order);
+  const hasBillingCorrection = order.billingCorrection != null;
   const canCorrectBilling = canWriteInvoice && !impersonating && order.status === 'paid'
     && order.hasMultipleInvoices !== true && invoiceAllowsBillingCorrection(detail.data.invoice);
   const fulfilmentDisplay = orderFulfilmentDisplay(order);
@@ -388,8 +389,8 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                         {refreshInvoice.isPending ? t.sales.refreshingInvoice : t.sales.refreshInvoice}
                       </Button>
                     ) : null}
-                  {canCorrectBilling && billingIncomplete && billing !== null ? (
-                    <OrderBillingCorrection orderId={order.id} billing={billing} />
+                  {canCorrectBilling && (billingIncomplete || hasBillingCorrection) && billing !== null ? (
+                    <OrderBillingCorrection orderId={order.id} billing={billing} editing={hasBillingCorrection} />
                   ) : null}
                   {canWriteInvoice && !billingIncomplete && detail.data.invoice?.ksef?.state === 'held' ? (
                     <Button variant="contained" disabled={sendInvoice.isPending}

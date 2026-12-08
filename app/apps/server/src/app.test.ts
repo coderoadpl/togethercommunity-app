@@ -3525,6 +3525,7 @@ describe('invoice billing correction route', () => {
     ['missing body NIP', order, { ...billing, nip: null }],
     ['different NIP', order, { ...billing, nip: '5260250274' }],
     ['incomplete address', order, { ...billing, postalCode: '' }],
+    ['invalid Polish postal code', order, { ...billing, postalCode: '00001' }],
   ] as const)('rejects %s without writing or auditing', async (_label, stored, input) => {
     const h = setup('owner', stored);
     const response = await h.post(input);

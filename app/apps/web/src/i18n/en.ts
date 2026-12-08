@@ -1876,11 +1876,13 @@ export const en: Messages = {
   },
   billingCorrection: {
     action: 'Complete invoice data',
+    edit: 'Correct invoice data',
     save: 'Save billing details',
     nip: 'NIP (read-only)',
     fields: { companyName: 'Company name', address: 'Billing address', postalCode: 'Postal code', city: 'City', country: 'Country code' },
     invalid: 'Enter a valid value.',
     polishAddress: 'Enter PL for a Polish billing address.',
+    polishPostalCode: 'Enter a Polish postal code in NN-NNN format.',
   },
   deliveryCorrection: {
     shipmentExists: 'An InPost shipment already exists — change the receiver in InPost Manager.',

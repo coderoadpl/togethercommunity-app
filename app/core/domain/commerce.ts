@@ -110,6 +110,11 @@ export const billingDataSchema = z.object({
 
 export type BillingData = z.output<typeof billingDataSchema>;
 
+export const billingCorrectionSchema = billingDataSchema.refine(
+  ({ country, postalCode }) => country !== 'PL' || /^\d{2}-\d{3}$/.test(postalCode),
+  { path: ['postalCode'], message: 'Enter a Polish postal code in NN-NNN format' },
+);
+
 export const orderBillingDataSchema = billingDataSchema.extend({
   country: z.string().trim().length(2).transform((value) => value.toUpperCase()),
   companyName: z.string().trim().max(200),

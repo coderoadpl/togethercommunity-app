@@ -1487,11 +1487,13 @@ export interface Messages {
   };
   billingCorrection: {
     action: string;
+    edit: string;
     save: string;
     nip: string;
     fields: { companyName: string; address: string; postalCode: string; city: string; country: string };
     invalid: string;
     polishAddress: string;
+    polishPostalCode: string;
   };
   deliveryCorrection: {
     shipmentExists: string;

@@ -1,4 +1,4 @@
-import { fireEvent, screen, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { http, HttpResponse } from 'msw';
@@ -57,14 +57,18 @@ describe('invoice billing correction in order detail', () => {
     expect(dialog.getByLabelText(copy.nip)).toHaveAttribute('readonly');
     expect(dialog.getByLabelText(/Company name/)).toHaveValue(original.companyName);
     expect(dialog.getByLabelText(/Billing address/)).toHaveAccessibleDescription(copy.invalid);
-    expect(dialog.getByLabelText(/Postal code/)).toHaveAccessibleDescription(copy.invalid);
+    expect(dialog.getByLabelText(/Postal code/)).toHaveAccessibleDescription(copy.polishPostalCode);
     expect(dialog.getByLabelText(/City/)).toHaveAccessibleDescription(copy.invalid);
     const save = dialog.getByRole('button', { name: copy.save });
     expect(save).toBeDisabled();
     expect(screen.queryByRole('button', { name: en.sales.issueInvoice })).not.toBeInTheDocument();
     fireEvent.change(dialog.getByLabelText(/Billing address/), { target: { value: corrected.address } });
-    fireEvent.change(dialog.getByLabelText(/Postal code/), { target: { value: corrected.postalCode } });
     fireEvent.change(dialog.getByLabelText(/City/), { target: { value: corrected.city } });
+    const postalCode = dialog.getByLabelText(/Postal code/);
+    fireEvent.change(postalCode, { target: { value: '00001' } });
+    expect(postalCode).toHaveAccessibleDescription(copy.polishPostalCode);
+    expect(save).toBeDisabled();
+    fireEvent.change(postalCode, { target: { value: corrected.postalCode } });
     const country = dialog.getByLabelText(/Country code/);
     fireEvent.change(country, { target: { value: 'DE' } });
     expect(country).toHaveAccessibleDescription(copy.polishAddress);
@@ -72,9 +76,14 @@ describe('invoice billing correction in order detail', () => {
     fireEvent.change(country, { target: { value: 'pl' } });
     await user.click(save);
     expect(await screen.findByRole('button', { name: en.sales.issueInvoice })).toBeVisible();
-    expect(screen.queryByRole('dialog', { name: copy.action })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.getByText(corrected.address)).toBeVisible();
     expect(bodies).toEqual([corrected]);
+    await user.click(screen.getByRole('button', { name: copy.edit }));
+    const edit = within(screen.getByRole('dialog', { name: copy.edit }));
+    expect(edit.getByLabelText(/Billing address/)).toHaveValue(corrected.address);
+    expect(edit.getByLabelText(/Postal code/)).toHaveValue(corrected.postalCode);
+    expect(edit.getByLabelText(/City/)).toHaveValue(corrected.city);
   });
 
   it('does not present a correction to a viewer without invoice write access', async () => {

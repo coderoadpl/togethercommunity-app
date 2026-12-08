@@ -22,6 +22,7 @@ import {
   validation,
   type AppError,
   type BillingData,
+  type Fa3InvoiceInput,
   type Invoice,
   type InvoiceEvent,
   type InvoicePosition,
@@ -126,6 +127,34 @@ const warsawDate = (iso: string): string =>
     month: '2-digit',
     day: '2-digit',
   }).format(new Date(iso));
+
+const assembleFa3Invoice = (
+  order: OrderListItem,
+  billing: BillingData | null,
+  seller: Fa3InvoiceInput['seller'],
+  vat: InvoiceVatTreatment,
+  invoiceNumber: string,
+  generatedAt: string,
+): Fa3InvoiceInput => ({
+  invoiceNumber,
+  issueDate: warsawDate(generatedAt),
+  saleDate: warsawDate(order.paidAt ?? order.createdAt),
+  generatedAt,
+  seller,
+  buyer: billing === null
+    ? null
+    : {
+        nip: billing.nip,
+        name: billing.companyName,
+        addressLine: [billing.address, [billing.postalCode, billing.city].filter(Boolean).join(' ')].filter(Boolean).join(', '),
+        country: billing.country,
+      },
+  productName: order.lines?.length === 1 ? order.lines[0]?.name ?? order.productTitle : order.productTitle,
+  grossAmountCents: order.amountCents,
+  discountCents: order.discountCents,
+  vat,
+  ...(itemizedInvoice(order) ? { positions: invoicePositions(order, vat) ?? [] } : {}),
+});
 
 const invoicingConfig = async (
   tenantId: string,
@@ -382,30 +411,11 @@ const issueKsef = async (
   if (!allocation.ok) return allocation;
   const allocated = allocation.value;
   const invoiceId = existing?.id ?? deps.ids.nextId();
-  const xml = renderFa3Invoice({
-    invoiceNumber: allocated.p2,
-    issueDate,
-    saleDate: warsawDate(order.paidAt ?? order.createdAt),
-    generatedAt: createdAt,
-    seller: {
-      nip: credentials.value.contextNip,
-      name: settings.invoiceSellerName,
-      addressLine: settings.invoiceSellerAddress,
-    },
-    buyer: billing === null
-      ? null
-      : {
-          nip: billing.nip,
-          name: billing.companyName,
-          addressLine: [billing.address, [billing.postalCode, billing.city].filter(Boolean).join(' ')].filter(Boolean).join(', '),
-          country: billing.country,
-        },
-    productName: order.lines?.length === 1 ? order.lines[0]?.name ?? order.productTitle : order.productTitle,
-    grossAmountCents: order.amountCents,
-    discountCents: order.discountCents,
-    vat: vatResolution.treatment,
-    ...(itemizedInvoice(order) ? { positions: invoicePositions(order, vatResolution.treatment) ?? [] } : {}),
-  });
+  const xml = renderFa3Invoice(assembleFa3Invoice(order, billing, {
+    nip: credentials.value.contextNip,
+    name: settings.invoiceSellerName,
+    addressLine: settings.invoiceSellerAddress,
+  }, vatResolution.treatment, allocated.p2, createdAt));
   const structural = validateFa3Structure(xml);
   if (!structural.ok) return err(validation('Generated FA(3) failed local validation', structural.errors));
   const xsd = await deps.ksef.validator.validate(xml);

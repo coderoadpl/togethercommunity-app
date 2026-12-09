@@ -295,6 +295,7 @@ describe('staging-smoke workflow', () => {
   it('counts only passed and failed checks as measured, so a skipped one stays observe-only', () => {
     const outputs = runStep('Collect the failing checks', {
       ALIAS_MATCHED: 'true',
+      ALIAS_CHECKED: 'true',
       SMOKE_FAILING: 'health-deep',
       UNPINNED: '',
     }, {
@@ -312,6 +313,46 @@ describe('staging-smoke workflow', () => {
       failing: 'health-deep',
       checks: 'deployment-alias,health-attestation,health-deep',
     });
+  });
+
+  it('measures the alias only when it compared a commit', () => {
+    const collect = step('Collect the failing checks');
+
+    expect(collect.env?.['ALIAS_CHECKED']).toBe('${{ steps.alias.outputs.checked }}');
+    expect(runStep('Collect the failing checks', {
+      ALIAS_MATCHED: 'true',
+      ALIAS_CHECKED: 'false',
+      SMOKE_FAILING: '',
+      UNPINNED: '',
+    })).toEqual({ failing: '', checks: '' });
+    expect(runStep('Collect the failing checks', {
+      ALIAS_MATCHED: 'false',
+      ALIAS_CHECKED: 'true',
+      SMOKE_FAILING: '',
+      UNPINNED: '',
+    })).toEqual({ failing: 'deployment-alias', checks: 'deployment-alias' });
+    expect(runStep('Wait for the staging alias to serve the expected commit', {
+      STAGING_BASE_URL: 'https://acme.staging.togethercommunity.app',
+      EXPECTED_SHA: '',
+      VERCEL_AUTOMATION_BYPASS_SECRET: '',
+    })).toEqual({ checked: 'false', matched: 'true' });
+  });
+
+  it('keeps an unpinned database fingerprint out of the measured and the failing checks', () => {
+    expect(runStep('Collect the failing checks', {
+      ALIAS_MATCHED: 'true',
+      ALIAS_CHECKED: 'true',
+      SMOKE_FAILING: 'database-fingerprint',
+      UNPINNED: 'true',
+    }, {
+      'staging-smoke.log': [
+        '  [ok] health-attestation (120ms)',
+        '  [failed] database-fingerprint (1ms) — STAGING_DATABASE_FINGERPRINT is not set',
+        'smoke:staging: unpinned=true',
+        'smoke:staging: FAIL failing=database-fingerprint',
+        '',
+      ].join('\n'),
+    })).toEqual({ failing: '', checks: 'deployment-alias,health-attestation' });
   });
 
   it('pages the on-call number with the failing checks', () => {

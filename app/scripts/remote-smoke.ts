@@ -657,7 +657,7 @@ export const remoteSmokeOptionsFromEnv = (env: Environment): RemoteSmokeOptions 
     tenant,
     publicPagePath: provided(env, 'PUBLIC_PAGE_PATH') ?? '/',
     ...(expectedSha === null ? {} : { expectedSha }),
-    member: memberFromEnv(env, tenant),
+    member: provided(env, 'SMOKE_MEMBER_CHECKS') === 'skip' ? { status: 'absent' } : memberFromEnv(env, tenant),
     ...(tenant === SMOKE_TENANT_SLUG ? { expectedCourseTitle: SMOKE_TENANT_COURSE_TITLE } : {}),
   };
 };
@@ -682,13 +682,13 @@ export const stagingSmokeOptionsFromEnv = (env: Environment): StagingSmokeOption
   };
 };
 
+export const checkLine = (check: RemoteSmokeCheck): string => {
+  const detail = check.detail === null ? '' : ` — ${check.detail.replace(/\s+/g, ' ')}`;
+  return `  [${check.status}] ${check.name} (${String(check.ms)}ms)${detail}`;
+};
+
 const writeChecks = (checks: readonly RemoteSmokeCheck[]): void => {
-  for (const check of checks) {
-    const detail = check.detail === null ? '' : ` — ${check.detail}`;
-    process.stdout.write(
-      `  [${check.status}] ${check.name} (${String(check.ms)}ms)${detail}\n`,
-    );
-  }
+  for (const check of checks) process.stdout.write(`${checkLine(check)}\n`);
 };
 
 const elapsed = (startedAt: number): string => ((Date.now() - startedAt) / 1000).toFixed(1);

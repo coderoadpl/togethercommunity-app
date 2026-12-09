@@ -39,7 +39,7 @@ const step = (name: string) => {
   return found;
 };
 
-const runStep = (name: string, env: Record<string, string>, files: Record<string, string> = {}) => {
+const executeStep = (name: string, env: Record<string, string>, files: Record<string, string> = {}) => {
   const script = step(name).run;
   if (script === undefined) throw new Error(`prod-smoke step "${name}" runs no script`);
   const directory = mkdtempSync(join(tmpdir(), 'prod-smoke-workflow-'));
@@ -54,14 +54,38 @@ const runStep = (name: string, env: Record<string, string>, files: Record<string
       env: { PATH: process.env.PATH ?? '', GITHUB_OUTPUT: output, ...env },
     });
     if (result.error !== undefined) throw result.error;
-    expect(result.status, result.stderr).toBe(0);
-    return Object.fromEntries(readFileSync(output, 'utf8').split('\n')
-      .filter((line) => line.includes('='))
-      .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
+    const written = readFileSync(output, 'utf8');
+    return {
+      status: result.status,
+      log: `${result.stdout}${result.stderr}`,
+      written,
+      outputs: Object.fromEntries(written.split('\n')
+        .filter((line) => line.includes('='))
+        .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)])),
+    };
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 };
+
+const runStep = (name: string, env: Record<string, string>, files: Record<string, string> = {}) => {
+  const result = executeStep(name, env, files);
+  expect(result.status, result.log).toBe(0);
+  return result.outputs;
+};
+
+const DEPLOYED_SHA = '0123456789abcdef0123456789abcdef01234567';
+const TENANT_HOST = `https://${SMOKE_TENANT_SLUG}.togethercommunity.app`;
+
+const resolveTarget = (overrides: Record<string, string>) => executeStep('Resolve the deployment under test', {
+  EVENT_NAME: 'workflow_dispatch',
+  DISPATCH_BASE_URL: '',
+  DISPATCH_SHA: '',
+  DEPLOYMENT_SHA: DEPLOYED_SHA,
+  PROD_BASE_URL: TENANT_HOST,
+  SMOKE_TENANT: SMOKE_TENANT_SLUG,
+  ...overrides,
+});
 
 describe('prod-smoke workflow', () => {
   it('reseeds the smoke tenant with the operator secret before the checks', () => {
@@ -120,13 +144,46 @@ describe('prod-smoke workflow', () => {
       EVENT_NAME: event,
       DISPATCH_BASE_URL: dispatched,
       DISPATCH_SHA: '',
-      DEPLOYMENT_SHA: 'abc123',
+      DEPLOYMENT_SHA: DEPLOYED_SHA,
       PROD_BASE_URL: prodBaseUrl,
       SMOKE_TENANT: SMOKE_TENANT_SLUG,
     });
 
     expect(outputs['tenant_base_url']).toBe(`https://${SMOKE_TENANT_SLUG}.togethercommunity.app`);
     expect(outputs['production']).toBe(production);
+  });
+
+  it('passes a full commit through and keeps the deployment commit on a deployment event', () => {
+    expect(resolveTarget({ DISPATCH_SHA: DEPLOYED_SHA }).outputs).toEqual({
+      tenant_base_url: TENANT_HOST,
+      expected_sha: DEPLOYED_SHA,
+      base_url: TENANT_HOST,
+      production: 'true',
+    });
+    expect(resolveTarget({ EVENT_NAME: 'deployment_status' }).outputs['expected_sha']).toBe(DEPLOYED_SHA);
+  });
+
+  it.each([
+    { name: 'a trailing slash', value: `${TENANT_HOST}/`, variable: 'DISPATCH_BASE_URL' },
+    { name: 'a port', value: `${TENANT_HOST}:443`, variable: 'DISPATCH_BASE_URL' },
+    { name: 'a path', value: `${TENANT_HOST}/api`, variable: 'DISPATCH_BASE_URL' },
+    { name: 'a query', value: `${TENANT_HOST}?probe=1`, variable: 'DISPATCH_BASE_URL' },
+    { name: 'credentials', value: 'https://user@preview.example.test', variable: 'DISPATCH_BASE_URL' },
+    { name: 'an upper-case host', value: `https://${SMOKE_TENANT_SLUG.toUpperCase()}.togethercommunity.app`, variable: 'DISPATCH_BASE_URL' },
+    { name: 'a second output line', value: `${TENANT_HOST}\nproduction=true`, variable: 'DISPATCH_BASE_URL' },
+    { name: 'surrounding whitespace', value: ` ${TENANT_HOST}`, variable: 'DISPATCH_BASE_URL' },
+    { name: 'the http scheme', value: 'http://preview.example.test', variable: 'DISPATCH_BASE_URL' },
+    { name: 'a trailing slash in PROD_BASE_URL', value: `${TENANT_HOST}/`, variable: 'PROD_BASE_URL' },
+    { name: 'a short SHA', value: 'abc123', variable: 'DISPATCH_SHA' },
+    { name: 'an upper-case SHA', value: DEPLOYED_SHA.toUpperCase(), variable: 'DISPATCH_SHA' },
+    { name: 'a SHA with a second output line', value: `${DEPLOYED_SHA}\nproduction=true`, variable: 'DISPATCH_SHA' },
+  ])('rejects $name loudly before writing any output', ({ value, variable }) => {
+    const result = resolveTarget({ [variable]: value });
+
+    expect(result.status).not.toBe(0);
+    expect(result.written).toBe('');
+    expect(result.log).toMatch(/^::error::/m);
+    expect(result.log).not.toContain(value);
   });
 
   it('reads and records production alert state only for a run against the production smoke host', () => {
@@ -174,7 +231,8 @@ describe('prod-smoke workflow', () => {
   it('names every check it measured so a new one cannot page before it is green', () => {
     const failures = step('Collect the failing checks');
 
-    expect(failures.env?.['ALIAS_MATCHED']).toBe('${{ steps.alias.outputs.matched }}');
+    expect(failures.env?.['ALIAS_CHECKED']).toBe('${{ steps.alias.outputs.checked }}');
+    expect(failures.env?.['RESEED_ATTEMPTED']).toBe('${{ steps.reseed.outputs.attempted }}');
     expect(failures.run).toContain('smoke.log');
     expect(failures.run).toContain('echo "checks=$measured"');
     expect(step('Gate the alert on a state change').with)
@@ -184,7 +242,8 @@ describe('prod-smoke workflow', () => {
   it('counts only passed and failed checks as measured, so a skipped one stays observe-only', () => {
     const outputs = runStep('Collect the failing checks', {
       RESEED_OUTCOME: 'success',
-      ALIAS_MATCHED: 'true',
+      RESEED_ATTEMPTED: 'true',
+      ALIAS_CHECKED: 'true',
       ALIAS_FAILING: '',
       SMOKE_FAILING: 'public-offer',
     }, {
@@ -204,14 +263,59 @@ describe('prod-smoke workflow', () => {
     });
   });
 
-  it('signs the smoke member in with the secret it is seeded with', () => {
+  it('signs the smoke member in with the secret it is seeded with, on the production smoke host only', () => {
     const env = step('Smoke the deployment').env ?? {};
 
     expect(workflow.jobs.smoke.env['SMOKE_TENANT'])
       .toBe(`\${{ vars.SMOKE_TENANT || '${SMOKE_TENANT_SLUG}' }}`);
-    expect(env['SMOKE_MEMBER_EMAIL']).toBe('${{ secrets.SMOKE_MEMBER_EMAIL }}');
-    expect(env['SMOKE_MEMBER_PASSWORD']).toBe('${{ secrets.SMOKE_MEMBER_PASSWORD }}');
+    expect(env['SMOKE_MEMBER_EMAIL'])
+      .toBe("${{ steps.target.outputs.production == 'true' && secrets.SMOKE_MEMBER_EMAIL || '' }}");
+    expect(env['SMOKE_MEMBER_PASSWORD'])
+      .toBe("${{ steps.target.outputs.production == 'true' && secrets.SMOKE_MEMBER_PASSWORD || '' }}");
+    expect(env['SMOKE_MEMBER_CHECKS'])
+      .toBe("${{ steps.target.outputs.production == 'true' && 'run' || 'skip' }}");
     expect(env).not.toHaveProperty('SMOKE_CREATOR_PASSWORD');
+  });
+
+  it.each([
+    { name: 'a reseed skipped without a request', env: { RESEED_OUTCOME: 'success' }, failing: '', checks: '' },
+    { name: 'an attempted reseed', env: { RESEED_OUTCOME: 'success', RESEED_ATTEMPTED: 'true' }, failing: '', checks: 'reseed' },
+    { name: 'a failed reseed', env: { RESEED_OUTCOME: 'failure', RESEED_ATTEMPTED: 'true' }, failing: 'reseed', checks: 'reseed' },
+    { name: 'an alias with no commit to compare', env: { ALIAS_CHECKED: 'false' }, failing: '', checks: '' },
+    { name: 'a compared alias', env: { ALIAS_CHECKED: 'true' }, failing: '', checks: 'deployment-alias' },
+  ])('measures $name only when it really ran', ({ env, failing, checks }) => {
+    expect(runStep('Collect the failing checks', {
+      RESEED_OUTCOME: 'skipped',
+      RESEED_ATTEMPTED: '',
+      ALIAS_CHECKED: '',
+      ALIAS_FAILING: '',
+      SMOKE_FAILING: '',
+      ...env,
+    })).toEqual({ failing, checks });
+  });
+
+  it('marks the reseed attempted only on the path that sends the request', () => {
+    const reseed = (env: Record<string, string>) => executeStep('Reseed the smoke tenant', {
+      BASE_URL: 'http://127.0.0.1:9',
+      TENANT_BASE_URL: 'http://127.0.0.1:9',
+      OPERATOR_SECRET: 'operator-secret',
+      SMOKE_TENANT: SMOKE_TENANT_SLUG,
+      ...env,
+    });
+
+    expect(reseed({ OPERATOR_SECRET: '' })).toMatchObject({ status: 0, written: '' });
+    expect(reseed({ TENANT_BASE_URL: 'https://preview.example.test' })).toMatchObject({ status: 0, written: '' });
+    expect(reseed({ SMOKE_TENANT: 'studio' })).toMatchObject({ status: 0, written: '' });
+    const attempted = reseed({});
+    expect(attempted.status).not.toBe(0);
+    expect(attempted.outputs).toEqual({ attempted: 'true' });
+  });
+
+  it('lets an alias with no commit to compare through without marking it compared', () => {
+    expect(runStep('Wait for the deployment to serve the expected commit', {
+      BASE_URL: TENANT_HOST,
+      EXPECTED_SHA: '',
+    })).toEqual({ checked: 'false', matched: 'true' });
   });
 });
 

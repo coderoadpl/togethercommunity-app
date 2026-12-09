@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { renderFa3Invoice, type Invoice, type KsefInvoiceData } from '#core/domain/index.js';
 
-import { createKsefInvoicePdf, ksefVerificationUrl, wrapText } from './ksef-pdf.js';
+import { createKsefInvoicePdf, helveticaWidths, ksefVerificationUrl, wrapText } from './ksef-pdf.js';
 
 const issuedKsef: KsefInvoiceData = {
   environment: 'test',
@@ -100,6 +100,11 @@ const withRowNames = (names: string[], exempt = false): string => (exempt ? exem
   ).join(''));
 
 const decoded = (bytes: Uint8Array): string => new TextDecoder('windows-1250').decode(bytes);
+
+const windows1250Codes = new Map(Array.from({ length: 224 }, (_, index) => [decoded(Uint8Array.of(index + 32)), index + 32] as const));
+
+const textWidth = (text: string): number =>
+  [...text].reduce((width, character) => width + (helveticaWidths[(windows1250Codes.get(character) ?? 32) - 32] ?? 0), 0) / 100;
 
 const render = (invoiceXml: string, preview = false, issued: Invoice = invoice): Uint8Array =>
   createKsefInvoicePdf().render(preview ? { xml: invoiceXml, preview } : { invoice: issued, xml: invoiceXml });
@@ -360,10 +365,14 @@ describe('KSeF invoice PDF', () => {
     expect(lines.every(({ x, y }) => x >= right || y < bottom || y > top)).toBe(true);
   });
 
-  it('labels the verification code OFFLINE until KSeF assigns a number', () => {
-    const lines = pdfText(xml, { ...invoice, ksef: { ...issuedKsef, ksefNumber: null } });
-    expect(lines.find(({ text }) => text === 'OFFLINE')).toMatchObject({ x: 45 });
-    expect(lines.map(({ text }) => text)).toContain('Oczekuje na przyj\u0119cie w KSeF');
+  it('omits the verification code until KSeF assigns a number', () => {
+    const pending: Invoice = { ...invoice, status: 'requested', ksef: { ...issuedKsef, state: 'processing', ksefNumber: null } };
+    const streams = streamsOf(render(xml, false, pending));
+    const source = streams.join('\n');
+    expect(streams.flatMap(rectsOf)).toEqual([]);
+    expect(source).not.toContain('ksef.mf.gov.pl');
+    expect(source).not.toContain('OFFLINE');
+    expect(streams.flatMap(pageText).map(({ text }) => text)).toContain('Oczekuje na przyj\u0119cie w KSeF');
   });
 
   it('omits the verification code when the invoice holds no XML hash', () => {
@@ -431,6 +440,48 @@ describe('KSeF invoice PDF', () => {
     const other = pdfText(xml.replace('</Fa>', '<Platnosc><PlatnoscInna>1</PlatnoscInna><OpisPlatnosci>Barter</OpisPlatnosci></Platnosc></Fa>'));
     expect(other.map(({ text }) => text)).toContain('Forma p\u0142atno\u015Bci: Barter');
     expect(pdfText(xml).map(({ text }) => text)).not.toContain('P\u0142atno\u015B\u0107');
+  });
+
+  it('wraps long payment lines inside their column and moves the footer below them', () => {
+    const description = Array.from({ length: 25 }, (_, index) => `Barter${String(index % 10)}`).join(' ').padEnd(200, 'x');
+    const dueDates = ['2026-08-11', '2026-08-18', '2026-08-25', '2026-09-01', '2026-09-08', '2026-09-15'];
+    const payment = `<Platnosc>${dueDates.map((date) => `<TerminPlatnosci><Termin>${date}</Termin></TerminPlatnosci>`).join('')}<PlatnoscInna>1</PlatnoscInna><OpisPlatnosci>${description}</OpisPlatnosci></Platnosc>`;
+    const bytes = render(xml.replace('</Fa>', `${payment}</Fa>`));
+    const lines = streamsOf(bytes).flatMap(pageText);
+    const titleY = lines.find(({ text }) => text === 'P\u0142atno\u015B\u0107')?.y ?? 0;
+    const footerY = lines.find(({ text }) => text.startsWith('Razem brutto'))?.y ?? 0;
+    const between = ({ y }: { y: number }) => y < titleY && y > footerY;
+    const paymentBody = lines.filter((line) => line.x === 45 && between(line));
+    const vatLines = lines.filter((line) => line.x === 330 && between(line));
+    const lastPaymentY = paymentBody.at(-1)?.y ?? 0;
+    const ruleYs = streamsOf(bytes).flatMap((stream) => [...stream.matchAll(/^45 (\d+) m 550 \d+ l S$/gmu)].map(([, y]) => Number(y)));
+
+    expect(description).toHaveLength(200);
+    expect(paymentBody.length).toBeGreaterThan(3);
+    expect(paymentBody.every(({ text }) => textWidth(text) <= 270)).toBe(true);
+    expect(paymentBody.map(({ text }) => text).join(' ')).toBe(`Termin p\u0142atno\u015Bci: ${dueDates.join(', ')} Forma p\u0142atno\u015Bci: ${description}`);
+    expect(paymentBody.map(({ y }) => y)).toEqual(paymentBody.map((_, index) => titleY - 22 - index * 18));
+    expect(vatLines.length).toBeGreaterThan(0);
+    expect(paymentBody.every((line) => vatLines.every((vat) => vat.y !== line.y || line.x + textWidth(line.text) < vat.x))).toBe(true);
+    expect(lastPaymentY - footerY).toBeGreaterThanOrEqual(24);
+    expect(ruleYs.filter((y) => y < titleY).every((y) => y < footerY)).toBe(true);
+    expect(lines.find(({ text }) => text === 'NUMER KSeF')?.y).toBeLessThan(footerY);
+  });
+
+  it.each(['constructor', 'toString', '__proto__'])('ignores the inherited key %s as a payment form', (form) => {
+    const withDescription = pdfText(xml.replace('</Fa>', `<Platnosc><FormaPlatnosci>${form}</FormaPlatnosci><OpisPlatnosci>Barter</OpisPlatnosci></Platnosc></Fa>`));
+    expect(withDescription.map(({ text }) => text)).toContain('Forma p\u0142atno\u015Bci: Barter');
+    const bare = pdfText(xml.replace('</Fa>', `<Platnosc><FormaPlatnosci>${form}</FormaPlatnosci></Platnosc></Fa>`));
+    expect(bare.map(({ text }) => text).filter((text) => text.startsWith('Forma p\u0142atno\u015Bci'))).toEqual([]);
+  });
+
+  it.each([
+    { label: 'an invoice-level form code', invoiceLevel: '<FormaPlatnosci>6</FormaPlatnosci>', expected: 'przelew' },
+    { label: 'an invoice-level description', invoiceLevel: '<PlatnoscInna>1</PlatnoscInna><OpisPlatnosci>Barter</OpisPlatnosci>', expected: 'Barter' },
+  ])('prints $label instead of the form of a partial payment', ({ invoiceLevel, expected }) => {
+    const partial = '<ZnacznikZaplatyCzesciowej>1</ZnacznikZaplatyCzesciowej><ZaplataCzesciowa><KwotaZaplatyCzesciowej>50.00</KwotaZaplatyCzesciowej><DataZaplatyCzesciowej>2026-07-28</DataZaplatyCzesciowej><FormaPlatnosci>1</FormaPlatnosci></ZaplataCzesciowa>';
+    const lines = pdfText(xml.replace('</Fa>', `<Platnosc>${partial}${invoiceLevel}</Platnosc></Fa>`)).map(({ text }) => text);
+    expect(lines.filter((text) => text.startsWith('Forma p\u0142atno\u015Bci'))).toEqual([`Forma p\u0142atno\u015Bci: ${expected}`]);
   });
 });
 

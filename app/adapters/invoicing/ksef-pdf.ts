@@ -1,6 +1,7 @@
 import QRCode from 'qrcode';
 import { z } from 'zod';
 
+import type { Invoice } from '#core/domain/index.js';
 import type { KsefInvoicePdf } from '#core/server/index.js';
 
 const decodeXml = (value: string): string =>
@@ -81,7 +82,7 @@ interface FilledRect {
   height: number;
 }
 
-const helveticaWidths = [
+export const helveticaWidths = [
   278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278,
   556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
   1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
@@ -121,6 +122,9 @@ const pageStride = 745;
 const rowStep = 24;
 const qrModule = 3;
 const qrQuietZone = 4 * qrModule;
+const paymentLineWidth = 270;
+const paymentLineStep = 18;
+const paymentFooterGap = 48;
 
 export const wrapText = (text: string, width: number, glyphWidths: readonly number[], characterLimit = Infinity): string[] => {
   const line = printable(text);
@@ -220,15 +224,15 @@ const otherSummaries = [
   { field: '11', label: 'Procedura marży', vat: null },
 ] as const;
 
-const paymentForms: Readonly<Record<string, string>> = {
-  1: 'gotówka',
-  2: 'karta',
-  3: 'bon',
-  4: 'czek',
-  5: 'kredyt',
-  6: 'przelew',
-  7: 'mobilna',
-};
+const paymentForms: ReadonlyMap<string, string> = new Map([
+  ['1', 'gotówka'],
+  ['2', 'karta'],
+  ['3', 'bon'],
+  ['4', 'czek'],
+  ['5', 'kredyt'],
+  ['6', 'przelew'],
+  ['7', 'mobilna'],
+]);
 
 const vatSummaryLines = (xml: string, rows: ReadonlyArray<{ vat: string }>): Array<[string, string | null]> => {
   const totals = section(xml, 'Fa').replace(/<FaWiersz>[\s\S]*?<\/FaWiersz>/gu, '');
@@ -251,12 +255,24 @@ const vatSummaryLines = (xml: string, rows: ReadonlyArray<{ vat: string }>): Arr
 
 const paymentLines = (xml: string): string[] => {
   const payment = section(xml, 'Platnosc');
+  const invoiceLevelPayment = payment.replace(/<ZaplataCzesciowa>[\s\S]*?<\/ZaplataCzesciowa>/gu, '');
   const dueDates = values(payment, 'Termin');
-  const form = paymentForms[value(payment, 'FormaPlatnosci')] ?? value(payment, 'OpisPlatnosci');
+  const form = paymentForms.get(value(invoiceLevelPayment, 'FormaPlatnosci')) ?? value(invoiceLevelPayment, 'OpisPlatnosci');
   return [
     ...(dueDates.length === 0 ? [] : [`Termin płatności: ${dueDates.join(', ')}`]),
     ...(form === '' ? [] : [`Forma płatności: ${form}`]),
-  ];
+  ].flatMap((line) => wrapText(line, paymentLineWidth, helveticaWidths));
+};
+
+interface VerificationCode {
+  url: string;
+  ksefNumber: string;
+}
+
+const verificationCode = (ksef: NonNullable<Invoice['ksef']> | null, sellerNip: string, issueDate: string): VerificationCode | null => {
+  if (ksef === null || ksef.ksefNumber === null || ksef.xmlSha256 === null) return null;
+  const url = ksefVerificationUrl({ environment: ksef.environment, sellerNip, issueDate, xmlSha256Hex: ksef.xmlSha256 });
+  return url === null ? null : { url, ksefNumber: ksef.ksefNumber };
 };
 
 const pageFor = (y: number): number => Math.max(0, Math.floor((pageTop - y) / pageStride));
@@ -310,25 +326,25 @@ const createPdf = (lines: TextLine[], rules: Array<{ y: number; width?: number }
   return Uint8Array.from(body, (character) => character.charCodeAt(0));
 };
 
-const verificationBlock = (top: number, url: string | null, ksefNumber: string | null, xmlSha256: string): { lines: TextLine[]; rects: FilledRect[] } => {
-  const rects = url === null ? [] : qrRects(url, 45, top);
+const verificationBlock = (top: number, code: VerificationCode | null, xmlSha256: string): { lines: TextLine[]; rects: FilledRect[] } => {
+  const rects = code === null ? [] : qrRects(code.url, 45, top);
   const qrSize = Math.max(0, ...rects.map((rect) => top - rect.y));
-  const textX = url === null ? 45 : 45 + qrSize + qrQuietZone;
+  const textX = code === null ? 45 : 45 + qrSize + qrQuietZone;
   const textWidth = 550 - textX;
-  const note = url === null
+  const note = code === null
     ? 'Wizualizacja faktury ustrukturyzowanej FA(3). Zweryfikuj numer KSeF w systemie Ministerstwa Finansów.'
     : 'Wizualizacja faktury ustrukturyzowanej FA(3). Zeskanuj kod QR lub otwórz poniższy adres, aby zweryfikować fakturę w KSeF.';
   const textLines: Array<{ text: string; size: number; step: number }> = [
     ...wrapSized(note, textWidth, 8).map((text) => ({ text, size: 8, step: 10 })),
-    ...(url === null ? [] : wrapSized(url, textWidth, 7).map((text, index) => ({ text, size: 7, step: index === 0 ? 14 : 9 }))),
-    { text: `SHA-256 XML: ${xmlSha256}`, size: 7, step: url === null ? 19 : 14 },
+    ...(code === null ? [] : wrapSized(code.url, textWidth, 7).map((text, index) => ({ text, size: 7, step: index === 0 ? 14 : 9 }))),
+    { text: `SHA-256 XML: ${xmlSha256}`, size: 7, step: code === null ? 19 : 14 },
   ];
   let y = top - 3 + 10;
   const lines: TextLine[] = textLines.map(({ text, size, step }) => {
     y -= step;
     return { x: textX, y, text, size };
   });
-  if (url !== null) lines.push({ x: 45, y: top - qrSize - qrQuietZone - 8, text: ksefNumber ?? 'OFFLINE', size: 8, bold: true });
+  if (code !== null) lines.push({ x: 45, y: top - qrSize - qrQuietZone - 8, text: code.ksefNumber, size: 8, bold: true });
   return { lines, rects };
 };
 
@@ -376,7 +392,9 @@ export const createKsefInvoicePdf = (): KsefInvoicePdf => ({
     });
     const layoutExtra = firstRowY - nextRowY - rows.length * rowStep;
     const summaryTop = Math.min(500, 576 - rows.length * rowStep) - layoutExtra;
-    const footerTop = summaryTop - 52 - summaries.length * 36;
+    const vatSummaryHeight = 52 + summaries.length * 36;
+    const paymentHeight = payment.length === 0 ? 0 : 22 + (payment.length - 1) * paymentLineStep + paymentFooterGap;
+    const footerTop = summaryTop - Math.max(vatSummaryHeight, paymentHeight);
     const lines: TextLine[] = [
       { x: 45, y: pageTop, text: 'FAKTURA VAT', size: 20, bold: true },
       { x: 45, y: 765, text: `Numer: ${value(xml, 'P_2')}`, size: 11, bold: true },
@@ -395,13 +413,7 @@ export const createKsefInvoicePdf = (): KsefInvoicePdf => ({
     const ksef = preview === true ? null : input.invoice.ksef ?? null;
     const verification = preview === true ? { lines: [], rects: [] } : verificationBlock(
       footerTop - 132,
-      ksef === null || ksef.xmlSha256 === null ? null : ksefVerificationUrl({
-        environment: ksef.environment,
-        sellerNip: value(seller, 'NIP'),
-        issueDate: value(xml, 'P_1'),
-        xmlSha256Hex: ksef.xmlSha256,
-      }),
-      ksef?.ksefNumber ?? null,
+      verificationCode(ksef, value(seller, 'NIP'), value(xml, 'P_1')),
       ksef?.xmlSha256 ?? '',
     );
     const summaryLines: TextLine[] = [
@@ -412,7 +424,7 @@ export const createKsefInvoicePdf = (): KsefInvoicePdf => ({
       ]),
       ...(payment.length === 0 ? [] : [
         { x: 45, y: summaryTop, text: 'Płatność', size: 11, bold: true },
-        ...payment.map((text, index) => ({ x: 45, y: summaryTop - 22 - index * 18, text })),
+        ...payment.map((text, index) => ({ x: 45, y: summaryTop - 22 - index * paymentLineStep, text })),
       ]),
       { x: 330, y: footerTop + 24, text: `${summaries.length === 1 && exempt ? 'Razem' : 'Razem brutto'}: ${value(xml, 'P_15')} PLN`, size: 12, bold: true },
       ...(exempt

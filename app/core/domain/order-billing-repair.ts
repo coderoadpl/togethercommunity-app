@@ -2,6 +2,8 @@ import { z } from 'zod';
 
 const blankText = z.string().regex(/^\s*$/);
 
+export const repairInstantSchema = z.string().datetime({ offset: true });
+
 export const storedOrderBillingSchema = z.object({
   nip: z.string().nullable().optional(),
   companyName: z.string().optional(),

@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 
 import {
-  orderBillingDataSchema, nipSchema, placeholderOrderBillingSchema, storedOrderBillingSchema,
+  orderBillingDataSchema, nipSchema, placeholderOrderBillingSchema, repairInstantSchema, storedOrderBillingSchema,
   type AppError, type checkoutBillingFromStripe, type Result, type StoredOrderBilling,
 } from '#core/domain/index.js';
 
@@ -47,6 +47,11 @@ interface OrderRow {
   billingCorrection: unknown;
   invoiceRequested: boolean | null;
   invoiced: boolean;
+  createdAt: number | null;
+}
+
+export interface RepairPlanOptions {
+  recordingBegan?: string;
 }
 
 export interface OrderBillingImage {
@@ -88,19 +93,27 @@ const billingChangeBlocked = (order: Pick<OrderRow, 'invoiced' | 'billingCorrect
 const invoicedOrderIds = async (db: Db, tenantId: string) => new Set((await db.selectDistinct({ orderId: invoices.orderId }).from(invoices)
   .where(eq(invoices.tenantId, tenantId))).map((row) => row.orderId));
 
+const instant = (value: string) => {
+  const parsed = repairInstantSchema.safeParse(value);
+  return parsed.success ? Date.parse(parsed.data) : null;
+};
+
 const loadOrders = async (db: Db, tenantId: string, lock: boolean): Promise<OrderRow[]> => {
   const query = db.select({
     id: orders.id, status: orders.status, mode: orders.mode, provider: orders.provider, providerObjectIds: orders.providerObjectIds,
     salesLinkId: orders.salesLinkId, billing: orders.billing, billingCorrection: orders.billingCorrection, invoiceRequested: orders.invoiceRequested,
+    createdAt: orders.createdAt,
   }).from(orders).where(and(
     eq(orders.tenantId, tenantId),
     inArray(orders.status, [...COMPLETED_STATUSES]),
-    or(isNull(orders.invoiceRequested), isNull(orders.billing), sql`nullif(btrim(${orders.billing}->>'nip'), '') is null`),
+    or(isNull(orders.invoiceRequested), isNull(orders.billing), sql`coalesce(${orders.billing}->>'nip', '') !~ '[0-9]'`),
   )).orderBy(orders.id);
   const rows = await (lock ? query.for('update') : query);
   const invoiced = await invoicedOrderIds(db, tenantId);
   return rows
-    .map(({ providerObjectIds, ...row }) => ({ ...row, checkoutSession: providerObjectIds['checkoutSession'] ?? null, invoiced: invoiced.has(row.id) }))
+    .map(({ providerObjectIds, createdAt, ...row }) => ({
+      ...row, checkoutSession: providerObjectIds['checkoutSession'] ?? null, invoiced: invoiced.has(row.id), createdAt: instant(createdAt),
+    }))
     .sort((left, right) => Number(left.id > right.id) - Number(left.id < right.id));
 };
 
@@ -128,7 +141,7 @@ const verifiedCheckout = (order: OrderRow, read: CheckoutRead | undefined) =>
 
 const fillBlank = (stored: string | undefined, provider: string) => isBlank(stored) && provider !== '' ? provider : stored;
 
-const planOrder = (order: OrderRow, lookups: Lookups, report: ReportLists): OrderChange | null => {
+const planOrder = (order: OrderRow, lookups: Lookups, recordingBegan: number | null, report: ReportLists): OrderChange | null => {
   const stored = classifyBilling(order.billing);
   if (stored.kind === 'unreadable' || stored.kind === 'invalidTaxId') {
     report.skipped[stored.kind].push(order.id);
@@ -148,6 +161,7 @@ const planOrder = (order: OrderRow, lookups: Lookups, report: ReportLists): Orde
   });
   const directCheckout = checkout?.directCheckout === true;
   const platformForm = order.provider === 'stripe' && order.checkoutSession !== null && (order.salesLinkId === null || checkout?.directCheckout === false);
+  const formBeforeRecording = platformForm && recordingBegan !== null && order.createdAt !== null && order.createdAt < recordingBegan;
 
   const provided = checkout?.billing ?? null;
   if (directCheckout && provided !== null && provided.nip !== null && !billingChangeBlocked(order)) {
@@ -172,7 +186,7 @@ const planOrder = (order: OrderRow, lookups: Lookups, report: ReportLists): Orde
       return null;
     }
     report.bogusBillingCleared.push(order.id);
-    return change(null, platformForm ? false : order.invoiceRequested);
+    return change(null, formBeforeRecording ? false : null);
   }
 
   if (order.invoiceRequested !== null) return null;
@@ -184,7 +198,7 @@ const planOrder = (order: OrderRow, lookups: Lookups, report: ReportLists): Orde
     report.invoiceRequestedYes.push(order.id);
     return change(storedValue, true);
   }
-  if (!platformForm) return null;
+  if (!formBeforeRecording) return null;
   if (order.invoiced) {
     report.skipped.invoiced.push(order.id);
     return null;
@@ -193,9 +207,10 @@ const planOrder = (order: OrderRow, lookups: Lookups, report: ReportLists): Orde
   return change(null, false);
 };
 
-const plan = (rows: readonly OrderRow[], lookups: Lookups) => {
+const plan = (rows: readonly OrderRow[], lookups: Lookups, options: RepairPlanOptions) => {
   const lists = emptyReport();
-  const changes = rows.flatMap((row) => planOrder(row, lookups, lists) ?? []);
+  const recordingBegan = options.recordingBegan === undefined ? null : Date.parse(repairInstantSchema.parse(options.recordingBegan));
+  const changes = rows.flatMap((row) => planOrder(row, lookups, recordingBegan, lists) ?? []);
   const ids = (list: readonly string[]) => ({ count: list.length, orderIds: list });
   return {
     changes,
@@ -257,18 +272,18 @@ const writeOrder = async (tx: Db, tenantId: string, change: OrderChange) => {
   expectOneRow(await tx.update(orders).set(values).where(order).returning({ id: orders.id }));
 };
 
-export const previewOrderBillingRepair = async (db: Db, tenantId: string, reader: CheckoutBillingReader) => {
+export const previewOrderBillingRepair = async (db: Db, tenantId: string, reader: CheckoutBillingReader, options: RepairPlanOptions = {}) => {
   const lookups = await readCheckouts(db, tenantId, reader);
-  return plan(await loadOrders(db, tenantId, false), lookups).report;
+  return plan(await loadOrders(db, tenantId, false), lookups, options).report;
 };
 
 export const applyOrderBillingRepair = async (
   db: Db, tenantId: string, reader: CheckoutBillingReader,
-  options: { expectMax?: number; saveRestorePoint: (entries: OrderBillingRestoreEntry[]) => Promise<void> },
+  options: RepairPlanOptions & { expectMax?: number; saveRestorePoint: (entries: OrderBillingRestoreEntry[]) => Promise<void> },
 ) => {
   const lookups = await readCheckouts(db, tenantId, reader);
   const applied = await db.transaction(async (tx) => {
-    const planned = plan(await loadOrders(tx, tenantId, true), lookups);
+    const planned = plan(await loadOrders(tx, tenantId, true), lookups, options);
     if (planned.changes.length > MAX_REPAIR_ENTRIES) {
       throw new RepairRefusal('EntryLimitExceeded', `Refusing to apply: more than ${String(MAX_REPAIR_ENTRIES)} orders would change`);
     }

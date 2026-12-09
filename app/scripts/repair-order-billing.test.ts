@@ -22,6 +22,8 @@ type SessionBody = Record<string, unknown> | null;
 const execute = promisify(execFile);
 const key = Buffer.alloc(32, 7).toString('base64');
 const at = '2026-11-04T12:00:00.000Z';
+const recordingBegan = '2026-11-20T00:00:00.000Z';
+const afterRecording = '2026-11-21T00:00:00.000Z';
 const tenantId = 'workspace-one';
 const anotherTenant = 'workspace-two';
 const providerNip = '1234563218';
@@ -136,6 +138,7 @@ const expectNoPersonalData = (output: string) => {
   for (const text of personalText) expect(output).not.toContain(text);
 };
 const saveTo = (path: string) => (entries: OrderBillingRestoreEntry[]) => writeOrderBillingRestoreFile(path, tenantId, at, entries);
+const recordingOption = { recordingBegan };
 
 const changedIds = [
   'address-together', 'bogus-direct', 'bogus-form', 'bogus-simulated', 'form-no-billing', 'link-form-nip', 'nip-unknown',
@@ -173,7 +176,7 @@ const expectedAfterApply = {
   'bogus-direct': { status: 'paid', billing: null, invoiceRequested: null },
   'bogus-simulated': { status: 'paid', billing: null, invoiceRequested: null },
   'bogus-form': { status: 'paid', billing: null, invoiceRequested: false },
-  'whitespace-nip': { status: 'paid', billing: null, invoiceRequested: true },
+  'whitespace-nip': { status: 'paid', billing: null, invoiceRequested: null },
   'nip-unknown': { status: 'paid', billing: { ...address, nip: storedNip }, invoiceRequested: true },
   'address-together': { status: 'paid', billing: address, invoiceRequested: true },
   'form-no-billing': { status: 'refunded', billing: null, invoiceRequested: false },
@@ -185,7 +188,7 @@ it('previews every operation with masked tax ids and changes nothing', async () 
   await insertMainOrders(database.db);
   const before = await allOrders(database.db);
   const provider = fakeProvider();
-  const report = await previewOrderBillingRepair(database.db, tenantId, provider.reader);
+  const report = await previewOrderBillingRepair(database.db, tenantId, provider.reader, recordingOption);
   expect(report).toEqual(expectedPlan);
   expectNoPersonalData(JSON.stringify(report));
   expect([...provider.requests].sort()).toEqual([
@@ -200,12 +203,12 @@ it('refuses to apply above --expect-max or onto an existing restore file without
   await insertMainOrders(database.db);
   const before = await allOrders(database.db);
   const refused = join(directory, 'refused.json');
-  await expect(applyOrderBillingRepair(database.db, tenantId, fakeProvider().reader, { saveRestorePoint: saveTo(refused), expectMax: 10 }))
+  await expect(applyOrderBillingRepair(database.db, tenantId, fakeProvider().reader, { ...recordingOption, saveRestorePoint: saveTo(refused), expectMax: 10 }))
     .rejects.toMatchObject({ name: 'ExpectMaxExceeded', message: 'Refusing to apply: 11 orders would change, more than --expect-max 10' });
   await expect(stat(refused)).rejects.toMatchObject({ code: 'ENOENT' });
   const existing = join(directory, 'existing.json');
   await writeFile(existing, 'kept\n');
-  await expect(applyOrderBillingRepair(database.db, tenantId, fakeProvider().reader, { saveRestorePoint: saveTo(existing) }))
+  await expect(applyOrderBillingRepair(database.db, tenantId, fakeProvider().reader, { ...recordingOption, saveRestorePoint: saveTo(existing) }))
     .rejects.toMatchObject({ code: 'EEXIST' });
   expect(await readFile(existing, 'utf8')).toBe('kept\n');
   expect(await allOrders(database.db)).toEqual(before);
@@ -216,7 +219,7 @@ it('applies the repair, keeps other tenants, records before and after images and
   await insertMainOrders(database.db);
   const before = await allOrders(database.db);
   const restoreFile = join(directory, 'first.json');
-  const result = await applyOrderBillingRepair(database.db, tenantId, fakeProvider().reader, { saveRestorePoint: saveTo(restoreFile), expectMax: 11 });
+  const result = await applyOrderBillingRepair(database.db, tenantId, fakeProvider().reader, { ...recordingOption, saveRestorePoint: saveTo(restoreFile), expectMax: 11 });
   expect(result).toEqual({ applied: expectedPlan });
   expectNoPersonalData(JSON.stringify(result));
 
@@ -238,7 +241,7 @@ it('applies the repair, keeps other tenants, records before and after images and
     id: 'bogus-direct', before: { billing: placeholder, invoiceRequested: null }, after: { billing: null, invoiceRequested: null },
   });
 
-  const replay = await applyOrderBillingRepair(database.db, tenantId, fakeProvider().reader, { saveRestorePoint: saveTo(join(directory, 'second.json')), expectMax: 0 });
+  const replay = await applyOrderBillingRepair(database.db, tenantId, fakeProvider().reader, { ...recordingOption, saveRestorePoint: saveTo(join(directory, 'second.json')), expectMax: 0 });
   expect(replay).toEqual({ applied: nothingLeft });
   expect(await allOrders(database.db)).toEqual([...after.values()]);
 }, 60000);
@@ -248,13 +251,13 @@ it('restores its own apply in one pass and replays the restore as a no-op', asyn
   await insertMainOrders(database.db);
   const before = await billingState(database.db);
   const restoreFile = join(directory, 'apply.json');
-  await applyOrderBillingRepair(database.db, tenantId, fakeProvider().reader, { saveRestorePoint: saveTo(restoreFile) });
+  await applyOrderBillingRepair(database.db, tenantId, fakeProvider().reader, { ...recordingOption, saveRestorePoint: saveTo(restoreFile) });
 
   const restored = await restoreOrderBillingRepair(database.db, tenantId, await readOrderBillingRestoreFile(restoreFile, tenantId));
   expect(restored).toEqual({ restored: ids(changedIds), unchanged: ids([]), invoicedSinceApply: ids([]), changedSinceApply: ids([]), missing: ids([]) });
   expectNoPersonalData(JSON.stringify(restored));
   expect(await billingState(database.db)).toEqual(before);
-  expect(await previewOrderBillingRepair(database.db, tenantId, fakeProvider().reader)).toEqual(expectedPlan);
+  expect(await previewOrderBillingRepair(database.db, tenantId, fakeProvider().reader, recordingOption)).toEqual(expectedPlan);
 
   const again = await restoreOrderBillingRepair(database.db, tenantId, await readOrderBillingRestoreFile(restoreFile, tenantId));
   expect(again).toEqual({ restored: ids([]), unchanged: ids(changedIds), invoicedSinceApply: ids([]), changedSinceApply: ids([]), missing: ids([]) });
@@ -284,7 +287,7 @@ it('rolls a failed apply back without leaving any order pending', async () => {
   const before = await allOrders(database.db);
   await database.db.execute(`alter table orders add constraint reject_restored_tax_id check (billing->>'nip' is distinct from '${providerNip}') not valid`);
   const restoreFile = join(directory, 'rolled-back.json');
-  await expect(applyOrderBillingRepair(database.db, tenantId, fakeProvider().reader, { saveRestorePoint: saveTo(restoreFile) }))
+  await expect(applyOrderBillingRepair(database.db, tenantId, fakeProvider().reader, { ...recordingOption, saveRestorePoint: saveTo(restoreFile) }))
     .rejects.toMatchObject({ cause: { code: '23514' } });
   expect(await allOrders(database.db)).toEqual(before);
   expect((await readOrderBillingRestoreFile(restoreFile, tenantId)).map((entry) => entry.id)).toEqual(changedIds);
@@ -343,6 +346,38 @@ it('treats an order whose checkout session or mode changed during the provider r
   expect((await allOrders(database.db)).map(({ billing }) => billing)).toEqual([placeholder, placeholder]);
 }, 60000);
 
+it('writes no only for hosted-form orders created before recording began and never keeps an answer on a cleared stub', async () => {
+  const { database, directory } = await createWorkspace();
+  await database.db.insert(orders).values([
+    { ...purchase, ...form('form-before', 'cs_form_before') },
+    { ...purchase, ...form('form-at', 'cs_form_at'), createdAt: recordingBegan },
+    { ...purchase, ...form('form-after', 'cs_form_after'), createdAt: afterRecording },
+    { ...purchase, ...form('stub-form-after', 'cs_stub_after'), billing: placeholder, createdAt: afterRecording },
+    { ...purchase, ...linked('direct-stub-yes', 'cs_bogus'), billing: placeholder, invoiceRequested: true },
+    { ...purchase, id: 'tab-nip-stub', billing: { ...placeholder, nip: '\t' }, invoiceRequested: true },
+  ]);
+  const before = await billingState(database.db);
+  const cleared = ids(['direct-stub-yes', 'stub-form-after', 'tab-nip-stub']);
+
+  expect(await previewOrderBillingRepair(database.db, tenantId, fakeProvider().reader))
+    .toMatchObject({ changedOrders: 3, bogusBillingCleared: cleared, invoiceRequestedNo: ids([]) });
+  const report = await previewOrderBillingRepair(database.db, tenantId, fakeProvider().reader, { recordingBegan: '2026-11-20T01:00:00+01:00' });
+  expect(report).toMatchObject({ changedOrders: 4, bogusBillingCleared: cleared, invoiceRequestedNo: ids(['form-before']) });
+
+  const restoreFile = join(directory, 'recording.json');
+  await applyOrderBillingRepair(database.db, tenantId, fakeProvider().reader, { ...recordingOption, saveRestorePoint: saveTo(restoreFile) });
+  const rows = new Map((await allOrders(database.db)).map((row) => [row.id, row]));
+  expect(rows.get('form-before')).toMatchObject({ billing: null, invoiceRequested: false });
+  for (const id of ['form-at', 'form-after', 'stub-form-after', 'direct-stub-yes', 'tab-nip-stub']) {
+    expect(rows.get(id)).toMatchObject({ status: 'paid', billing: null, invoiceRequested: null });
+  }
+
+  const restored = await restoreOrderBillingRepair(database.db, tenantId, await readOrderBillingRestoreFile(restoreFile, tenantId));
+  expect(restored.restored).toEqual(ids(['direct-stub-yes', 'form-before', 'stub-form-after', 'tab-nip-stub']));
+  expect(await billingState(database.db)).toEqual(before);
+  expect(before.find((row) => row.id === 'direct-stub-yes')).toMatchObject({ billing: placeholder, invoiceRequested: true });
+}, 60000);
+
 it('refuses more entries than one restore file holds and rejects damaged, duplicate or old restore files', async () => {
   const { database, directory } = await createWorkspace();
   const bulk = Array.from({ length: MAX_REPAIR_ENTRIES + 1 }, (_, index) => ({ ...purchase, id: `bulk-${String(index)}`, billing: { ...address, nip: storedNip } }));
@@ -368,12 +403,12 @@ it('refuses more entries than one restore file holds and rejects damaged, duplic
   }
 }, 120000);
 
-const runScript = (url: string, args: string[]) => execute(process.execPath, ['--import', 'tsx', 'scripts/repair-order-billing.ts', ...args], {
-  env: { ...process.env, DATABASE_URL: url, SECRETS_MASTER_KEY: key },
+const runScript = (url: string, args: string[], secretsMasterKey = key) => execute(process.execPath, ['--import', 'tsx', 'scripts/repair-order-billing.ts', ...args], {
+  env: { ...process.env, DATABASE_URL: url, SECRETS_MASTER_KEY: secretsMasterKey },
 });
 
-const failedRun = async (url: string, args: string[]) => {
-  const failure = await runScript(url, args).then(() => null, (error: unknown) => z.object({ code: z.number(), stdout: z.string(), stderr: z.string() }).parse(error));
+const failedRun = async (url: string, args: string[], secretsMasterKey = key) => {
+  const failure = await runScript(url, args, secretsMasterKey).then(() => null, (error: unknown) => z.object({ code: z.number(), stdout: z.string(), stderr: z.string() }).parse(error));
   if (failure === null) throw new Error('The script was expected to fail');
   expectNoPersonalData(failure.stdout + failure.stderr);
   const lines = failure.stderr.trim().split('\n');
@@ -386,13 +421,17 @@ it('prints a tenant-scoped dry run from the command line without personal data o
   await database.db.insert(orders).values([
     { ...purchase, id: 'other-bogus', tenantId: anotherTenant, billing: placeholder },
     { ...purchase, id: 'other-unknown', tenantId: anotherTenant, billing: { ...address, nip: storedNip } },
+    { ...purchase, ...form('other-form', 'cs_other_form'), tenantId: anotherTenant },
     { ...purchase, id: 'own-bogus', billing: placeholder },
   ]);
   const before = await allOrders(database.db);
-  const { stdout } = await runScript(database.url, ['--tenant', anotherTenant]);
-  const output = z.object({ tenantId: z.string(), mode: z.string(), planned: z.object({ changedOrders: z.number(), bogusBillingCleared: z.unknown(), invoiceRequestedYes: z.unknown() }) })
-    .parse(JSON.parse(stdout));
-  expect(output).toEqual({ tenantId: anotherTenant, mode: 'dry-run', planned: { changedOrders: 2, bogusBillingCleared: ids(['other-bogus']), invoiceRequestedYes: ids(['other-unknown']) } });
+  const { stdout } = await runScript(database.url, ['--tenant', anotherTenant, '--recording-began', '2026-11-20T01:00:00+01:00']);
+  const output = z.object({ tenantId: z.string(), mode: z.string(), planned: z.object({
+    changedOrders: z.number(), bogusBillingCleared: z.unknown(), invoiceRequestedYes: z.unknown(), invoiceRequestedNo: z.unknown(),
+  }) }).parse(JSON.parse(stdout));
+  expect(output).toEqual({ tenantId: anotherTenant, mode: 'dry-run', planned: {
+    changedOrders: 3, bogusBillingCleared: ids(['other-bogus']), invoiceRequestedYes: ids(['other-unknown']), invoiceRequestedNo: ids(['other-form']),
+  } });
   expectNoPersonalData(stdout);
   expect(await allOrders(database.db)).toEqual(before);
 }, 60000);
@@ -418,6 +457,12 @@ it('reports a failed write as one line without personal data', async () => {
   expect(await allOrders(database.db)).toEqual(before);
 }, 60000);
 
+it('reports a malformed secrets master key at the environment stage', async () => {
+  const { database } = await createWorkspace();
+  const result = await failedRun(database.url, ['--tenant', tenantId], Buffer.alloc(8, 7).toString('base64'));
+  expect(result).toEqual({ code: 1, error: { stage: 'environment', name: 'Error', step: 'secrets-master-key' } });
+}, 60000);
+
 it('reports a damaged restore file as one line without personal data', async () => {
   const { database, directory } = await createWorkspace();
   const restoreFile = join(directory, 'damaged.json');
@@ -433,6 +478,9 @@ it.each([
   { args: ['--tenant', tenantId, '--apply', '--restore-file', 'unused.json', '--expect-max=-1'], field: 'expect-max' },
   { args: ['--tenant', tenantId, '--expect-max', '3'], field: 'apply' },
   { args: ['--tenant', tenantId, '--restore', 'unused.json', '--apply', '--restore-file', 'unused.json'], field: 'restore' },
+  { args: ['--tenant', tenantId, '--restore', 'unused.json', '--recording-began', recordingBegan], field: 'restore' },
+  { args: ['--tenant', tenantId, '--recording-began', '2026-11-20T00:00:00'], field: 'recording-began' },
+  { args: ['--tenant', tenantId, '--recording-began', '2026-11-20'], field: 'recording-began' },
 ])('refuses invalid arguments $args before touching the database', async ({ args, field }) => {
   const { database } = await createWorkspace();
   const result = await failedRun(database.url, args);

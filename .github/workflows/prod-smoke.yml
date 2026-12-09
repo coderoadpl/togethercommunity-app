@@ -52,8 +52,8 @@ jobs:
           DISPATCH_SHA: ${{ inputs.expected_sha }}
           DEPLOYMENT_SHA: ${{ github.event.deployment.sha }}
         run: |
-          tenant_pattern='^[abcdefghijklmnopqrstuvwxyz0123456789]([abcdefghijklmnopqrstuvwxyz0123456789-]*[abcdefghijklmnopqrstuvwxyz0123456789])?$'
-          if [[ ! "$SMOKE_TENANT" =~ $tenant_pattern ]]; then
+          tenant_pattern='^[abcdefghijklmnopqrstuvwxyz0123456789]([abcdefghijklmnopqrstuvwxyz0123456789-]{0,61}[abcdefghijklmnopqrstuvwxyz0123456789])?$'
+          if [[ ! "$SMOKE_TENANT" =~ $tenant_pattern ]] || [ "$SMOKE_TENANT" = "staging" ]; then
             echo "::error::SMOKE_TENANT is not one lower-case tenant label; nothing was smoked"
             exit 1
           fi

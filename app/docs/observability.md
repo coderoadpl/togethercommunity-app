@@ -274,8 +274,9 @@ to that commit.
 
 The resolved host must be one canonical https origin: `https://`, a lower-case
 host name, and nothing after it (no credentials, port, path, query or trailing
-slash). `SMOKE_TENANT` must be one lower-case label: letters, digits and inner
-hyphens, with no dot. The commit must be empty or the full 40-character
+slash). `SMOKE_TENANT` must be one lower-case label of at most 63 characters:
+letters, digits and inner hyphens, with no dot, and never `staging`, the label
+of the staging platform host. The commit must be empty or the full 40-character
 lower-case SHA. Any other value fails the run with an error before anything is
 smoked, so it never reaches the alert gate. The wait keeps only a full commit id
 from the health response; anything else is treated as not matching.

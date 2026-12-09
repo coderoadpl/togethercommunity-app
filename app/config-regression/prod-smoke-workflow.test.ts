@@ -216,6 +216,8 @@ describe('prod-smoke workflow', () => {
     { name: 'an empty value', value: '' },
     { name: 'an upper-case value', value: SMOKE_TENANT_SLUG.toUpperCase() },
     { name: 'a second line', value: `${SMOKE_TENANT_SLUG}\nproduction=true` },
+    { name: 'more than 63 characters', value: 'a'.repeat(64) },
+    { name: 'the staging platform label', value: 'staging' },
   ])('rejects a SMOKE_TENANT with $name before writing any output', ({ value }) => {
     const result = resolveTarget({ SMOKE_TENANT: value });
 
@@ -225,7 +227,7 @@ describe('prod-smoke workflow', () => {
       .toBe('::error::SMOKE_TENANT is not one lower-case tenant label; nothing was smoked');
   });
 
-  it.each([SMOKE_TENANT_SLUG, 'akademia-2'])('accepts the tenant label %s', (tenant) => {
+  it.each([SMOKE_TENANT_SLUG, 'akademia-2', 'a', 'a'.repeat(63)])('accepts the tenant label %s', (tenant) => {
     const result = resolveTarget({ EVENT_NAME: 'deployment_status', SMOKE_TENANT: tenant });
 
     expect(result.status, result.log).toBe(0);

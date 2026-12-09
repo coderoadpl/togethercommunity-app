@@ -19,7 +19,7 @@ const adapterPaymentExternal = 'node_modules/stripe(/|$)';
 const adapterPaymentTestExternal = 'node_modules/(stripe|vitest)(/|$)';
 const adapterVideoExternal = 'node_modules/zod(/|$)';
 const adapterVideoTestExternal = 'node_modules/(vitest|zod)(/|$)';
-const adapterInvoicingExternal = 'node_modules/zod(/|$)';
+const adapterInvoicingExternal = 'node_modules/(libxml2-wasm|zod)(/|$)';
 const adapterInvoicingTestExternal = 'node_modules/(vitest|zod)(/|$)';
 const adapterNotificationsTestExternal = 'node_modules/vitest(/|$)';
 const adapterQrExternal = 'node_modules/qrcode(/|$)';
@@ -302,13 +302,13 @@ module.exports = {
       name: 'adapter-invoicing-builtin-allowlist',
       severity: 'error',
       from: { path: '^adapters/invoicing/', pathNot: '\\.test\\.tsx?$' },
-      to: { dependencyTypes: ['core'], pathNot: '^(node:)?(child_process|crypto|url)$' },
+      to: { dependencyTypes: ['core'], pathNot: '^(node:)?(crypto|url)$' },
     },
     {
       name: 'adapter-invoicing-test-builtin-allowlist',
       severity: 'error',
       from: { path: '^adapters/invoicing/.*\\.test\\.tsx?$' },
-      to: { dependencyTypes: ['core'], pathNot: '^(node:)?(child_process|crypto|fs|url)$' },
+      to: { dependencyTypes: ['core'], pathNot: '^(node:)?(crypto|fs|os|path|url)$' },
     },
     {
       name: 'adapter-qr-external-allowlist',

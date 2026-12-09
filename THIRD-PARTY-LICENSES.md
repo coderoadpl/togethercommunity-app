@@ -903,6 +903,7 @@ invoices can be checked locally.
 - [knip@6.29.0](https://knip.dev) - ISC
 - [kysely@0.29.2](https://kysely.dev) - MIT
 - [levn@0.4.1](https://github.com/gkz/levn) - MIT
+- [libxml2-wasm@0.7.2](https://jameslan.github.io/libxml2-wasm/) - MIT
 - [lines-and-columns@1.2.4](https://github.com/eventualbuddha/lines-and-columns#readme) - MIT
 - [linkifyjs@4.3.3](https://linkify.js.org) - MIT
 - [locate-path@5.0.0](https://github.com/sindresorhus/locate-path#readme) - MIT

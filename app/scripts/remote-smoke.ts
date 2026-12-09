@@ -352,6 +352,10 @@ const runTenantSurfaceChecks = async (
 
 type Health = z.output<typeof healthOutputSchema>;
 
+const assertKsefValidator = (health: Health): void => {
+  if (health.ksefValidator !== 'ok') throw new Error('health did not confirm a working KSeF FA(3) validator');
+};
+
 const assertSchemaCurrent = (health: Health): void => {
   if (health.schemaCurrent) return;
   if (health.migrationJournal === 'unreadable') {
@@ -378,6 +382,7 @@ export const runRemoteSmoke = async (
     );
     if (health.database !== 'up') throw new Error('health reported the database down');
     assertSchemaCurrent(health);
+    assertKsefValidator(health);
     if (options.expectedSha !== undefined && health.sha !== options.expectedSha) {
       throw new Error(`expected SHA ${options.expectedSha}, received ${health.sha}`);
     }
@@ -568,6 +573,7 @@ export const runStagingSmoke = async (
 
   const health = await run.step('health-attestation', async () => {
     const attestation = await readHealth(run.get);
+    assertKsefValidator(attestation);
     if (options.expectedSha !== undefined && attestation.sha !== options.expectedSha) {
       throw new Error(`expected SHA ${options.expectedSha}, received ${attestation.sha}`);
     }

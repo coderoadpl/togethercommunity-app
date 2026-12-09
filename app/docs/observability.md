@@ -149,6 +149,12 @@ before this field answer without `instance`. `shop plan`, `shop apply` and
 `shop drift` use it to derive and verify workspace hosts
 ([shop-manifest.md](shop-manifest.md)).
 
+The same response reports `ksefValidator` as `ok` when the process can
+validate a built-in FA(3) document, or `unavailable` otherwise. The result is
+cached for the life of the process. It does not change the HTTP status,
+`status`, liveness, or readiness. Older releases omit it; remote smoke for a
+new release requires `ok`.
+
 ## `GET /api/health/deep`
 
 Unauthenticated, rate-limited to 12 requests per minute per address
@@ -257,7 +263,7 @@ which need not know the reseed route at all.
 
 Checks, in order:
 
-1. `health-attestation` — `sha` matches `EXPECTED_SHA`, database up, schema current.
+1. `health-attestation` — `sha` matches `EXPECTED_SHA`, database up, schema current, and `ksefValidator` is `ok`.
 2. `health-deep` — `/api/health/deep` answers 200 with `ok: true`.
 3. `public-offer` — the anonymous offer for the tenant; on the smoke tenant it must list at least one published product.
 4. `public-page` — the tenant storefront returns HTML.
@@ -442,7 +448,7 @@ so re-run the push run. See [Promotion Guard](promotion.md#promotion-guard).
 
 Checks, in order:
 
-1. `health-attestation` — `/api/health` answers a parseable attestation. If an
+1. `health-attestation` — `/api/health` answers a parseable attestation with `ksefValidator` set to `ok`. If an
    expected commit was supplied, the attestation must report that commit when
    the smoke measures the deployment, even if the alias matched earlier.
 2. `staging-environment` — the database is `up`, `environment` is `staging`, `production` is `false`, the schema is current.

@@ -38,6 +38,7 @@ const healthPayload = (overrides: Record<string, unknown> = {}) => ({
     schemaCurrent: true,
     schemaFingerprint: 'c087b16a6bb6',
     schemaFingerprintMatch: true,
+    ksefValidator: 'ok',
     ...overrides,
   },
 });
@@ -284,6 +285,12 @@ describe('remote smoke', () => {
 
     expect(result.ok).toBe(false);
     expect(result.failing).toEqual(['lesson-playback']);
+  });
+
+  it.each(['unavailable', undefined])('fails without a working KSeF validator (%s)', async (ksefValidator) => {
+    const result = await runRemoteSmoke(options, stubbedFetch({ health: healthPayload({ ksefValidator }) }));
+    expect(result.failing).toEqual(['health-attestation']);
+    expect(result.checks[0]?.detail).toBe('health did not confirm a working KSeF FA(3) validator');
   });
 
   it('fails when a different deployment SHA answers', async () => {
@@ -554,6 +561,12 @@ describe('staging smoke', () => {
     expect(request.mock.calls).toHaveLength(12);
     expect(request.mock.calls.every(([, init]) =>
       new Headers(init?.headers).get(VERCEL_BYPASS_HEADER) === 'bypass-secret')).toBe(true);
+  });
+
+  it('fails staging smoke when the KSeF validator is unavailable', async () => {
+    const result = await runStagingSmoke(stagingOptions, stubbedFetch({ health: stagingHealth({ ksefValidator: 'unavailable' }) }));
+    expect(result.failing).toEqual(['health-attestation']);
+    expect(detailOf(result, 'health-attestation')).toBe('health did not confirm a working KSeF FA(3) validator');
   });
 
   it.each([STAGING_FINGERPRINT, null])(

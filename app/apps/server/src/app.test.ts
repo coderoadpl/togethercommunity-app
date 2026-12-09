@@ -1111,6 +1111,7 @@ const deps = (input: {
       read: async () => input.accountSecurity ?? { hasPassword: false, twoFactorEnabled: false },
     },
     accountIdentities: { findById: async () => null },
+    ksefValidatorHealth: async () => 'ok',
     health: {
       pingDatabase: async () => input.databaseUp ?? true,
       migrationCounts: async () => input.migrationCounts ?? { expected: 82, applied: 82, current: true },
@@ -3757,7 +3758,7 @@ describe('KSeF invoice preview', () => {
   );
 
   it('distinguishes a missing validator from an invalid FA(3) document', async () => {
-    const offline = setup('owner', order, completeSettings, { validator: createFa3XsdValidator({ executable: 'missing-xmllint-for-preview-test' }) });
+    const offline = setup('owner', order, completeSettings, { validator: { validate: async () => err(integrationUnavailable('FA(3) XSD validator is unavailable')) } });
     expect(await offline.preview()).toMatchObject({ structural: { ok: true }, xsdValid: null, xsdErrors: ['FA(3) XSD validator is unavailable'] });
     const invalid = setup('owner', order, { ...completeSettings, invoiceSellerName: '' });
     expect(await invalid.preview()).toMatchObject({ structural: { ok: true }, xsdValid: false, xsdErrors: expect.arrayContaining([expect.stringContaining('Nazwa')]) });
@@ -4962,12 +4963,19 @@ describe('health route', () => {
         schemaCurrent: true,
         schemaFingerprint: 'c087b16a6bb6',
         schemaFingerprintMatch: true,
+        ksefValidator: 'ok',
         instance: { baseDomain: 'localhost', singleTenant: false, databaseIdentity: '0123456789abcdef' },
       },
     });
 
     const down = await buildApp(deps({ databaseUp: false })).request(API_PATHS.health);
     expect(await down.json()).toMatchObject({ ok: true, data: { database: 'down' } });
+  });
+
+  it('reports an unavailable KSeF validator without flipping health status', async () => {
+    const response = await buildApp({ ...deps(), ksefValidatorHealth: async () => 'unavailable' }).request(API_PATHS.health);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ ok: true, data: { status: 'ok', ksefValidator: 'unavailable' } });
   });
 
   it('describes a single-tenant instance without a base domain', async () => {

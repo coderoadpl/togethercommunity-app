@@ -391,10 +391,8 @@ Scheduler run records are operational telemetry, not lifecycle projections.
 A run row is finalized once from `running` to `completed` or `failed`; its
 per-tenant rows are written at finalization and are not mutated afterward.
 
-Checkout billing repair (proposed): only the repository owner's own comment on
-PR #621 that approves this paragraph can make it a decision; its link and date
-are recorded here before the merge. An AI PASS, green checks or a merge without
-that comment do not constitute owner approval.
+Checkout billing repair ([owner decision of 2026-12-09 for PR #621](https://github.com/coderoadpl/togethercommunity-app/pull/621#issuecomment-7562975915)):
+this scope decision is not approval of any commit, merge or deployment.
 A paid order's billing snapshot stays immutable for the application: no route,
 session, key, scheduled job or other script writes it, and the database trigger
 that rejects such a write stays enabled. One operator-run script,

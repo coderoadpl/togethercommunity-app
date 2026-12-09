@@ -9,7 +9,7 @@ import { z } from 'zod';
 import {
   applyOrderBillingRepair, MAX_REPAIR_ENTRIES, previewOrderBillingRepair, restoreOrderBillingRepair, type OrderBillingRestoreEntry,
 } from '#adapters/db/order-billing-repair.js';
-import { invoices, members, orders, products, tenants } from '#adapters/db/schema.js';
+import { erasedMemberImports, invoices, members, orders, products, tenants } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { createRecordedStripeCheckoutBillingReader } from '#adapters/payment/stripe-testing.js';
 import { ok } from '#core/domain/index.js';
@@ -145,6 +145,7 @@ const changedIds = [
   'placeholder-fill', 'restore-nip-paid', 'restore-nip-refunded', 'whitespace-nip',
 ];
 const skipped = {
+  erasedMember: ids([]),
   unverified: ids(['bogus-unverified', 'failing-flag-set', 'incomplete-body', 'link-no-session', 'tenant-mismatch']),
   invoiced: ids(['bogus-invoiced']),
   directCheckoutAddressOnly: ids(['address-direct']),
@@ -378,6 +379,43 @@ it('writes no only for hosted-form orders created before recording began and nev
   expect(before.find((row) => row.id === 'direct-stub-yes')).toMatchObject({ billing: placeholder, invoiceRequested: true });
 }, 60000);
 
+it('leaves orders of erased members untouched on the dry run and on apply and lists them', async () => {
+  const { database, directory } = await createWorkspace();
+  await database.db.insert(members).values([
+    { id: 'erased', tenantId, userId: 'erased-user', email: 'erased@example.test', createdAt: at, deletedAt: at },
+    { id: 'recorded-erased', tenantId, userId: 'recorded-user', email: 'recorded@example.test', createdAt: at },
+  ]);
+  await database.db.insert(erasedMemberImports).values({ tenantId, memberId: 'recorded-erased', emailHmac: 'hmac', erasedAt: at });
+  await database.db.execute(`update members set deleted_at = '${at}' where tenant_id = '${anotherTenant}' and id = 'buyer'`);
+  await database.db.insert(orders).values([
+    { ...purchase, ...linked('erased-nip', 'cs_nip_paid'), memberId: 'erased', billing: placeholder },
+    { ...purchase, id: 'erased-stub', memberId: 'erased', billing: placeholder },
+    { ...purchase, ...form('erased-form', 'cs_form_before'), memberId: 'erased' },
+    { ...purchase, id: 'recorded-erased-flag', memberId: 'recorded-erased', billing: { ...address, nip: storedNip } },
+    { ...purchase, id: 'kept-buyer', billing: { ...address, nip: storedNip } },
+  ]);
+  const before = await allOrders(database.db);
+  const expected = {
+    changedOrders: 1, taxIdRestored: { count: 0, orders: [] }, bogusBillingCleared: ids([]), invoiceRequestedYes: ids(['kept-buyer']), invoiceRequestedNo: ids([]),
+    skipped: {
+      erasedMember: ids(['erased-form', 'erased-nip', 'erased-stub', 'recorded-erased-flag']), unverified: ids([]), invoiced: ids([]),
+      directCheckoutAddressOnly: ids([]), unreadable: ids([]), invalidTaxId: ids([]), invalidBilling: ids([]),
+    },
+  };
+  const provider = fakeProvider();
+  expect(await previewOrderBillingRepair(database.db, tenantId, provider.reader, recordingOption)).toEqual(expected);
+  expect(provider.requests).toEqual([]);
+  expect(await allOrders(database.db)).toEqual(before);
+
+  const restoreFile = join(directory, 'erased.json');
+  expect(await applyOrderBillingRepair(database.db, tenantId, fakeProvider().reader, { ...recordingOption, saveRestorePoint: saveTo(restoreFile) }))
+    .toEqual({ applied: expected });
+  const after = new Map((await allOrders(database.db)).map((row) => [row.id, row]));
+  for (const row of before.filter((order) => order.id !== 'kept-buyer')) expect(after.get(row.id)).toEqual(row);
+  expect(after.get('kept-buyer')).toMatchObject({ billing: { ...address, nip: storedNip }, invoiceRequested: true });
+  expect((await readOrderBillingRestoreFile(restoreFile, tenantId)).map((entry) => entry.id)).toEqual(['kept-buyer']);
+}, 60000);
+
 it('refuses more entries than one restore file holds and rejects damaged, duplicate or old restore files', async () => {
   const { database, directory } = await createWorkspace();
   const bulk = Array.from({ length: MAX_REPAIR_ENTRIES + 1 }, (_, index) => ({ ...purchase, id: `bulk-${String(index)}`, billing: { ...address, nip: storedNip } }));
@@ -395,6 +433,8 @@ it('refuses more entries than one restore file holds and rejects damaged, duplic
     { text: fileWith({ orders: Array.from({ length: MAX_REPAIR_ENTRIES + 1 }, (_, index) => ({ ...entry, id: `order-${String(index)}` })) }), name: 'ZodError' },
     { text: fileWith({ version: 1, orders: [{ id: 'order', status: 'paid', billing: null, invoiceRequested: null }] }), name: 'RestoreFileUnsupportedFormat' },
     { text: fileWith({}).slice(0, -5), name: 'RestoreFileNotJson' },
+    { text: fileWith({ orders: [{ ...entry, before: { billing: { ...address, nip: storedNip, phone: '+48000000000' }, invoiceRequested: true } }] }), name: 'ZodError' },
+    { text: fileWith({ orders: [{ ...entry, after: { billing: { ...address, city: 7 }, invoiceRequested: true } }] }), name: 'ZodError' },
   ];
   for (const [index, { text, name }] of cases.entries()) {
     const path = join(directory, `case-${String(index)}.json`);

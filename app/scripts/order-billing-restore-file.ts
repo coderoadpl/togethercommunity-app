@@ -3,11 +3,16 @@ import { dirname } from 'node:path';
 import { z } from 'zod';
 
 import { MAX_REPAIR_ENTRIES, RepairRefusal, type OrderBillingRestoreEntry } from '#adapters/db/order-billing-repair.js';
+import { storedOrderBillingSchema } from '#core/domain/index.js';
 
 const RESTORE_FILE_KIND = 'order-billing-repair';
 const RESTORE_FILE_VERSION = 2;
 
-const imageSchema = z.object({ billing: z.record(z.unknown()).nullable(), invoiceRequested: z.boolean().nullable() }).strict();
+const billingSchema = z.record(z.unknown())
+  .refine((billing) => storedOrderBillingSchema.safeParse(billing).success, 'Billing must be a stored order billing')
+  .nullable();
+
+const imageSchema = z.object({ billing: billingSchema, invoiceRequested: z.boolean().nullable() }).strict();
 
 const restoreFileSchema = z.object({
   kind: z.literal(RESTORE_FILE_KIND),

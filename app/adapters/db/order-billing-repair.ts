@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 
 import {
   orderBillingDataSchema, nipSchema, placeholderOrderBillingSchema, repairInstantSchema, storedOrderBillingSchema,
@@ -6,7 +6,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { Db } from './client.js';
-import { invoices, orders } from './schema.js';
+import { erasedMemberImports, invoices, members, orders } from './schema.js';
 
 const COMPLETED_STATUSES = ['paid', 'partially_refunded', 'refunded'] as const;
 
@@ -47,6 +47,7 @@ interface OrderRow {
   billingCorrection: unknown;
   invoiceRequested: boolean | null;
   invoiced: boolean;
+  memberErased: boolean;
   createdAt: number | null;
 }
 
@@ -93,6 +94,12 @@ const billingChangeBlocked = (order: Pick<OrderRow, 'invoiced' | 'billingCorrect
 const invoicedOrderIds = async (db: Db, tenantId: string) => new Set((await db.selectDistinct({ orderId: invoices.orderId }).from(invoices)
   .where(eq(invoices.tenantId, tenantId))).map((row) => row.orderId));
 
+const erasedMemberIds = async (db: Db, tenantId: string) => {
+  const deleted = await db.select({ memberId: members.id }).from(members).where(and(eq(members.tenantId, tenantId), isNotNull(members.deletedAt)));
+  const recorded = await db.select({ memberId: erasedMemberImports.memberId }).from(erasedMemberImports).where(eq(erasedMemberImports.tenantId, tenantId));
+  return new Set([...deleted, ...recorded].map((row) => row.memberId));
+};
+
 const instant = (value: string) => {
   const parsed = repairInstantSchema.safeParse(value);
   return parsed.success ? Date.parse(parsed.data) : null;
@@ -100,7 +107,7 @@ const instant = (value: string) => {
 
 const loadOrders = async (db: Db, tenantId: string, lock: boolean): Promise<OrderRow[]> => {
   const query = db.select({
-    id: orders.id, status: orders.status, mode: orders.mode, provider: orders.provider, providerObjectIds: orders.providerObjectIds,
+    id: orders.id, memberId: orders.memberId, status: orders.status, mode: orders.mode, provider: orders.provider, providerObjectIds: orders.providerObjectIds,
     salesLinkId: orders.salesLinkId, billing: orders.billing, billingCorrection: orders.billingCorrection, invoiceRequested: orders.invoiceRequested,
     createdAt: orders.createdAt,
   }).from(orders).where(and(
@@ -110,9 +117,11 @@ const loadOrders = async (db: Db, tenantId: string, lock: boolean): Promise<Orde
   )).orderBy(orders.id);
   const rows = await (lock ? query.for('update') : query);
   const invoiced = await invoicedOrderIds(db, tenantId);
+  const erased = await erasedMemberIds(db, tenantId);
   return rows
-    .map(({ providerObjectIds, createdAt, ...row }) => ({
-      ...row, checkoutSession: providerObjectIds['checkoutSession'] ?? null, invoiced: invoiced.has(row.id), createdAt: instant(createdAt),
+    .map(({ providerObjectIds, createdAt, memberId, ...row }) => ({
+      ...row, checkoutSession: providerObjectIds['checkoutSession'] ?? null, invoiced: invoiced.has(row.id), memberErased: erased.has(memberId),
+      createdAt: instant(createdAt),
     }))
     .sort((left, right) => Number(left.id > right.id) - Number(left.id < right.id));
 };
@@ -125,13 +134,14 @@ interface ReportLists {
   invoiceRequestedYes: string[];
   invoiceRequestedNo: string[];
   skipped: {
-    unverified: string[]; invoiced: string[]; directCheckoutAddressOnly: string[]; unreadable: string[]; invalidTaxId: string[]; invalidBilling: string[];
+    erasedMember: string[]; unverified: string[]; invoiced: string[]; directCheckoutAddressOnly: string[]; unreadable: string[]; invalidTaxId: string[];
+    invalidBilling: string[];
   };
 }
 
 const emptyReport = (): ReportLists => ({
   taxIdRestored: [], bogusBillingCleared: [], invoiceRequestedYes: [], invoiceRequestedNo: [],
-  skipped: { unverified: [], invoiced: [], directCheckoutAddressOnly: [], unreadable: [], invalidTaxId: [], invalidBilling: [] },
+  skipped: { erasedMember: [], unverified: [], invoiced: [], directCheckoutAddressOnly: [], unreadable: [], invalidTaxId: [], invalidBilling: [] },
 });
 
 const verifiedCheckout = (order: OrderRow, read: CheckoutRead | undefined) =>
@@ -142,6 +152,10 @@ const verifiedCheckout = (order: OrderRow, read: CheckoutRead | undefined) =>
 const fillBlank = (stored: string | undefined, provider: string) => isBlank(stored) && provider !== '' ? provider : stored;
 
 const planOrder = (order: OrderRow, lookups: Lookups, recordingBegan: number | null, report: ReportLists): OrderChange | null => {
+  if (order.memberErased) {
+    report.skipped.erasedMember.push(order.id);
+    return null;
+  }
   const stored = classifyBilling(order.billing);
   if (stored.kind === 'unreadable' || stored.kind === 'invalidTaxId') {
     report.skipped[stored.kind].push(order.id);
@@ -221,6 +235,7 @@ const plan = (rows: readonly OrderRow[], lookups: Lookups, options: RepairPlanOp
       invoiceRequestedYes: ids(lists.invoiceRequestedYes),
       invoiceRequestedNo: ids(lists.invoiceRequestedNo),
       skipped: {
+        erasedMember: ids(lists.skipped.erasedMember),
         unverified: ids(lists.skipped.unverified),
         invoiced: ids(lists.skipped.invoiced),
         directCheckoutAddressOnly: ids(lists.skipped.directCheckoutAddressOnly),
@@ -235,7 +250,7 @@ const plan = (rows: readonly OrderRow[], lookups: Lookups, options: RepairPlanOp
 const readCheckouts = async (db: Db, tenantId: string, reader: CheckoutBillingReader): Promise<Lookups> => {
   const lookups = new Map<string, CheckoutRead>();
   for (const order of await loadOrders(db, tenantId, false)) {
-    if (order.checkoutSession === null || !needsCheckoutContext(order, classifyBilling(order.billing))) continue;
+    if (order.memberErased || order.checkoutSession === null || !needsCheckoutContext(order, classifyBilling(order.billing))) continue;
     const { checkoutSession, mode } = order;
     lookups.set(order.id, { checkoutSession, mode, result: await reader.read(tenantId, mode, checkoutSession) });
   }

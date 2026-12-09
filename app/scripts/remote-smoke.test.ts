@@ -288,11 +288,12 @@ describe('remote smoke', () => {
     expect(result.failing).toEqual(['lesson-playback']);
   });
 
-  it.each(['unavailable', undefined])('fails without a working KSeF validator (%s)', async (ksefValidator) => {
+  it.each(['unavailable', undefined, null, 'unexpected'])('fails without a working KSeF validator (%s)', async (ksefValidator) => {
     const result = await runRemoteSmoke(options, stubbedFetch({ health: healthPayload({ ksefValidator }) }));
 
     expect(result.ok).toBe(false);
     expect(result.failing).toEqual(['ksef-validator']);
+    expect(result.checks.find((check) => check.name === 'health-attestation')?.status).toBe('ok');
     expect(detailOf(result, 'ksef-validator')).toBe('health did not confirm a working KSeF FA(3) validator');
   });
 
@@ -569,11 +570,12 @@ describe('staging smoke', () => {
       new Headers(init?.headers).get(VERCEL_BYPASS_HEADER) === 'bypass-secret')).toBe(true);
   });
 
-  it.each(['unavailable', undefined])('fails without a working KSeF validator (%s)', async (ksefValidator) => {
+  it.each(['unavailable', undefined, null, 'unexpected'])('fails without a working KSeF validator (%s)', async (ksefValidator) => {
     const result = await runStagingSmoke(stagingOptions, stubbedFetch({ health: stagingHealth({ ksefValidator }) }));
 
     expect(result.ok).toBe(false);
     expect(result.failing).toEqual(['ksef-validator']);
+    expect(result.checks.find((check) => check.name === 'health-attestation')?.status).toBe('ok');
     expect(detailOf(result, 'ksef-validator')).toBe('health did not confirm a working KSeF FA(3) validator');
   });
 
@@ -689,7 +691,7 @@ describe('staging smoke', () => {
       .toBe(`the staging database is unpinned: set STAGING_DATABASE_FINGERPRINT=${STAGING_FINGERPRINT}`);
   });
 
-  it('fails when another database than the pinned one answers', async () => {
+  it('passes the validator check on a staging runtime even when the pinned fingerprint differs', async () => {
     const result = await runStagingSmoke(
       stagingOptions,
       stubbedFetch({ health: stagingHealth({ databaseFingerprint: 'ff00ff00ff00' }) }),
@@ -698,6 +700,8 @@ describe('staging smoke', () => {
     expect(result.failing).toEqual(['database-fingerprint']);
     expect(detailOf(result, 'database-fingerprint'))
       .toBe(`expected database fingerprint ${STAGING_FINGERPRINT}, received ff00ff00ff00`);
+    expect(result.checks.find((check) => check.name === 'staging-environment')?.status).toBe('ok');
+    expect(result.checks.find((check) => check.name === 'ksef-validator')?.status).toBe('ok');
   });
 
   it('fails when the staging host reports the production posture', async () => {
@@ -709,6 +713,8 @@ describe('staging smoke', () => {
     );
 
     expect(result.failing).toEqual(['staging-environment', 'database-fingerprint']);
+    expect(result.checks.map((check) => check.name)).not.toContain('ksef-validator');
+    expect(result.skipped).not.toContain('ksef-validator');
     expect(detailOf(result, 'staging-environment'))
       .toBe('health reports environment "production", not staging');
   });

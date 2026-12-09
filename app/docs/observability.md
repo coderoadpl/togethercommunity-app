@@ -460,7 +460,9 @@ Checks, in order:
    the smoke measures the deployment, even if the alias matched earlier.
 2. `staging-environment` — the database is `up`, `environment` is `staging`, `production` is `false`, the schema is current.
 3. `database-fingerprint` — `databaseFingerprint` differs from `PRODUCTION_DATABASE_FINGERPRINT` **and** equals `STAGING_DATABASE_FINGERPRINT`.
-4. `ksef-validator` — the attestation reports `ksefValidator` as `ok`.
+4. `ksef-validator` — the attestation reports `ksefValidator` as `ok`. This
+   check is reported only when `staging-environment` passes in the same run,
+   so a runtime that is not staging cannot clear it to page.
 5. `health-deep` — `/api/health/deep` answers 200 with `ok: true`.
 6. `public-offer` — the seeded tenant offer lists at least one published product.
 7. `public-page` — the seeded tenant storefront returns HTML.

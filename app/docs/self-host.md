@@ -79,9 +79,10 @@ throttling and transient network failures.
 `pnpm run quickstart:probe` performs a clean local Git clone, builds the real
 production image, and runs it with the documented `APP_ENV=self-host`
 production posture. Its disposable Compose override provides an SMTP capture
-service. The probe registers an owner, creates the single workspace, and waits
-for the setup checklist in Chrome. It also verifies that running the seed twice
-leaves every table's row count unchanged. The probe fails when
+service. Before browser setup, the probe requires the built image's `/api/health`
+to report `ksefValidator: ok`. It then registers an owner, creates the single
+workspace, and waits for the setup checklist in Chrome. The probe also verifies
+that running the seed twice leaves every table's row count unchanged. It fails when
 clone-to-authenticated-panel takes 900 seconds or more, and the CI smoke job
 executes that same automated path on every pull request. The first workspace
 can be created before the registered address is verified; verification is

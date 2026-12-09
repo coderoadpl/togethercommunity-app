@@ -265,6 +265,14 @@ A manual dispatch may point `base_url` at any host; left empty it smokes
 `health-attestation` match are then both skipped, so any commit the host serves
 is accepted.
 
+Only a run against the production smoke host —
+`https://<SMOKE_TENANT>.togethercommunity.app`, the host a `deployment_status`
+run smokes — reads and records the production alert state and may send an SMS.
+A dispatch aimed at any other host, including a `PROD_BASE_URL` that differs from
+it, is summary-only: the run still fails on a failing check and its job summary
+says that no alert state was read or recorded, but the alert gate does not run,
+so it can neither arm, clear nor page a production check.
+
 The wait comes first so the reseed always reaches the build under test — on the
 deployment the alias would otherwise still be answering from the previous one,
 which need not know the reseed route at all.

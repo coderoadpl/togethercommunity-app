@@ -17,6 +17,7 @@ const workflowSchema = z.object({
       steps: z.array(z.object({
         name: z.string().optional(),
         if: z.string().optional(),
+        uses: z.string().optional(),
         'continue-on-error': z.boolean().optional(),
         env: z.record(z.string()).optional(),
         run: z.string().optional(),
@@ -104,8 +105,44 @@ describe('prod-smoke workflow', () => {
     const target = step('Resolve the deployment under test');
 
     expect(target.run).toContain('tenant_base_url="https://$SMOKE_TENANT.togethercommunity.app"');
-    expect(target.run).toContain('base_url=${DISPATCH_BASE_URL:-$PROD_BASE_URL}');
+    expect(target.run).toContain('base_url="${DISPATCH_BASE_URL:-$PROD_BASE_URL}"');
     expect(source).not.toContain(['coder', 'oad'].join(''));
+  });
+
+  it.each([
+    { event: 'deployment_status', dispatched: '', prodBaseUrl: 'https://acme.togethercommunity.app', production: 'true' },
+    { event: 'workflow_dispatch', dispatched: '', prodBaseUrl: 'https://acme.togethercommunity.app', production: 'true' },
+    { event: 'workflow_dispatch', dispatched: 'https://acme.togethercommunity.app', prodBaseUrl: '', production: 'true' },
+    { event: 'workflow_dispatch', dispatched: 'https://preview.example.test', prodBaseUrl: 'https://acme.togethercommunity.app', production: 'false' },
+    { event: 'workflow_dispatch', dispatched: '', prodBaseUrl: 'https://other.example.test', production: 'false' },
+  ])('treats a $event run against "$dispatched" as production=$production', ({ event, dispatched, prodBaseUrl, production }) => {
+    const outputs = runStep('Resolve the deployment under test', {
+      EVENT_NAME: event,
+      DISPATCH_BASE_URL: dispatched,
+      DISPATCH_SHA: '',
+      DEPLOYMENT_SHA: 'abc123',
+      PROD_BASE_URL: prodBaseUrl,
+      SMOKE_TENANT: SMOKE_TENANT_SLUG,
+    });
+
+    expect(outputs['tenant_base_url']).toBe(`https://${SMOKE_TENANT_SLUG}.togethercommunity.app`);
+    expect(outputs['production']).toBe(production);
+  });
+
+  it('reads and records production alert state only for a run against the production smoke host', () => {
+    const steps = workflow.jobs.smoke.steps;
+    const gate = step('Gate the alert on a state change');
+
+    expect(gate.if).toBe(
+      "always() && steps.alias.outputs.matched != '' && steps.target.outputs.production == 'true'",
+    );
+    for (const alert of steps.filter((candidate) => candidate.uses === './.github/actions/alert-sms')) {
+      expect(steps.indexOf(alert)).toBeGreaterThan(steps.indexOf(gate));
+      expect(alert.if).toMatch(/^steps\.alert\.outputs\.(should_page|recovered) == 'true'$/);
+    }
+    expect(step('Summarize the smoke checks').env?.['PRODUCTION'])
+      .toBe('${{ steps.target.outputs.production }}');
+    expect(step('Fail the run on a failing smoke').if).toBe("steps.failures.outputs.failing != ''");
   });
 
   it('keeps the operator secret away from a dispatched foreign host', () => {

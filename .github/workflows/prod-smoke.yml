@@ -55,11 +55,18 @@ jobs:
           tenant_base_url="https://$SMOKE_TENANT.togethercommunity.app"
           echo "tenant_base_url=$tenant_base_url" >> "$GITHUB_OUTPUT"
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            echo "base_url=${DISPATCH_BASE_URL:-$PROD_BASE_URL}" >> "$GITHUB_OUTPUT"
+            base_url="${DISPATCH_BASE_URL:-$PROD_BASE_URL}"
             echo "expected_sha=$DISPATCH_SHA" >> "$GITHUB_OUTPUT"
           else
-            echo "base_url=$tenant_base_url" >> "$GITHUB_OUTPUT"
+            base_url="$tenant_base_url"
             echo "expected_sha=$DEPLOYMENT_SHA" >> "$GITHUB_OUTPUT"
+          fi
+          echo "base_url=$base_url" >> "$GITHUB_OUTPUT"
+          if [ "$base_url" = "$tenant_base_url" ]; then
+            echo "production=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$base_url is not the production smoke host $tenant_base_url; the run reports to its summary only and leaves the production alert state alone"
+            echo "production=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Wait for the deployment to serve the expected commit
         id: alias
@@ -159,6 +166,7 @@ jobs:
         if: always()
         env:
           BASE_URL: ${{ steps.target.outputs.base_url }}
+          PRODUCTION: ${{ steps.target.outputs.production }}
           FAILING: ${{ steps.failures.outputs.failing }}
           RESEED_OUTCOME: ${{ steps.reseed.outcome }}
         run: |
@@ -167,6 +175,10 @@ jobs:
             echo ""
             echo "Target: \`$BASE_URL\`"
             echo ""
+            if [ "$PRODUCTION" != "true" ]; then
+              echo "> Not the production smoke host: no alert state is read or recorded and no SMS is sent."
+              echo ""
+            fi
             if [ "$RESEED_OUTCOME" = "failure" ]; then
               echo "- [failed] reseed — the smoke tenant was not reseeded before the checks"
             fi
@@ -181,7 +193,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Gate the alert on a state change
         id: alert
-        if: always() && steps.alias.outputs.matched != ''
+        if: always() && steps.alias.outputs.matched != '' && steps.target.outputs.production == 'true'
         uses: ./.github/actions/alert-gate
         with:
           monitor: prod-smoke.yml

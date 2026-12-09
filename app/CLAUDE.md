@@ -391,6 +391,30 @@ Scheduler run records are operational telemetry, not lifecycle projections.
 A run row is finalized once from `running` to `completed` or `failed`; its
 per-tenant rows are written at finalization and are not mutated afterward.
 
+Checkout billing repair (proposed): only the repository owner's own comment on
+PR #621 that approves this paragraph can make it a decision; its link and date
+are recorded here before the merge. An AI PASS, green checks or a merge without
+that comment do not constitute owner approval.
+A paid order's billing snapshot stays immutable for the application: no route,
+session, key, scheduled job or other script writes it, and the database trigger
+that rejects such a write stays enabled. One operator-run script,
+`scripts/repair-order-billing.ts`, may rewrite the stored `billing` and
+`invoice_requested` of orders recorded before the current checkout billing
+rules, and only in the three ways described in
+[Repair older checkout billing](docs/invoicing.md#repair-older-checkout-billing):
+restoring a NIP held by the order's own Stripe checkout session, clearing the
+billing stub the checkout once stored, and backfilling an unknown
+`invoice_requested`. It never changes billing on an order that has an invoice
+record, works on one workspace per run from an operator's terminal, saves the
+previous values to a restore file before the first write and adds every change
+to the order change log. On production the owner takes a restore point and
+runs it. Risk accepted by the owner: a stored snapshot changes after payment;
+an order that gains a NIP leaves the uninvoiced consumer sales summary, also
+for months already exported, so the accountant must be told which orders
+changed; and an `invoice_requested = true` stored on a cleared stub is no
+longer recorded as a request. Any further writer of paid-order billing needs a new dated owner
+decision here.
+
 ## Verify features through the CLI first
 
 The CLI is the default verification path because its envelopes and exit codes

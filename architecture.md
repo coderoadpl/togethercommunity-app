@@ -182,7 +182,9 @@ This convention governs the following durable workflows:
   campaigns and deliveries keep durable state and events. Every marketing send
   rechecks current consent and suppression, so late withdrawals take effect.
 - Paid orders retain immutable billing snapshots, and invoices use projections
-  plus events. Direct KSeF submission freezes canonical XML and its hash before
+  plus events. No application path rewrites a snapshot; the one exception is
+  the operator-run checkout billing repair recorded in `app/CLAUDE.md`
+  (Lifecycle data), which never touches an invoiced order. Direct KSeF submission freezes canonical XML and its hash before
   asynchronous delivery and retains provider references for recovery.
 
 Scheduler runs are operational telemetry, not lifecycle projections. A run is

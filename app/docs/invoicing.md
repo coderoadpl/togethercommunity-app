@@ -1,6 +1,6 @@
 # iFirma and invoices
 
-Together delegates VAT invoice issuance to the tenant's iFirma account. The tenant remains the seller of record. Together stores the paid order ledger, immutable billing snapshot, iFirma document reference, assigned invoice number, and lifecycle events.
+Together delegates VAT invoice issuance to the tenant's iFirma account. The tenant remains the seller of record. Together stores the paid order ledger, immutable billing snapshot, iFirma document reference, assigned invoice number, and lifecycle events. No route, session, key or scheduled job changes a billing snapshot after payment; the single exception is the operator-run [repair of older checkout billing](#repair-older-checkout-billing).
 
 Together can also submit FA(3) invoices directly to KSeF 2.0. Direct KSeF uses Together's own immutable per-tenant P_2 numbering, stores the exact XML and SHA-256 before transport, and processes every network step asynchronously.
 
@@ -40,7 +40,7 @@ Automatic issuance runs outside the payment-webhook response path after payment 
 
 On the Together checkout page, a buyer can reveal the invoice fields and supply a name and address without a NIP. A direct sales-link checkout can retain billing even without an invoice request. Staff can issue a B2C invoice from the paid order detail during the applicable three-month request window.
 
-If the paid order has no billing snapshot, Together cannot add or edit one after payment. Handle that exceptional request directly in iFirma within the applicable legal window, using the paid order ledger as the amount source.
+If the paid order has no billing snapshot, Together cannot add or edit one after payment. Handle that exceptional request directly in iFirma within the applicable legal window, using the paid order ledger as the amount source. The [repair of older checkout billing](#repair-older-checkout-billing) is not a way to serve such a request: it writes only a tax ID that the order's own Stripe checkout session already holds.
 
 ## Uninvoiced consumer sales summary
 
@@ -48,7 +48,7 @@ On the Studio Orders page, **Uninvoiced consumer sales** defaults to the previou
 
 Selection is scoped to the workspace: live paid orders only, with neither full nor partial refunds, no NIP in the immutable billing snapshot (an absent snapshot also qualifies), and no issued, in-flight, accepted, or ambiguous invoice. Invoice rows in `requested`, `queued`, `submitting`, `processing`, `issued`, `delivered`, or `conflict` status exclude the order, including accepted KSeF invoices awaiting UPO and KSeF 440 conflicts. A failed invoice also excludes the order if it has `provider_create_uncertain`, a stored issue timestamp, an iFirma provider invoice ID, or a KSeF number (including the original number). A skipped invoice event, an absent invoice, or a definitive failure without that evidence does not exclude the order. The inclusive calendar-day range uses the order's `createdAt` date in the workspace timezone. There is no configurable workspace timezone; this summary uses `Europe/Warsaw`, the existing Studio sales-link timezone constant. Test-mode orders are excluded, as in the orders export.
 
-The summary is input for the accountant's collective **internal document (WEW)** and is not itself a tax document. It is computed live. An invoice issued later on request removes that order from subsequent summary runs, including a re-run of the original sales month; it does not move the sale into the invoice month. Export once per month after the applicable on-request window, or keep the exported file as the record used for bookkeeping. Invoices handled directly outside Together must be reconciled by the accountant because this summary sees only invoice rows recorded in Together.
+The summary is input for the accountant's collective **internal document (WEW)** and is not itself a tax document. It is computed live. An invoice issued later on request removes that order from subsequent summary runs, including a re-run of the original sales month; it does not move the sale into the invoice month. A tax ID restored by the [repair of older checkout billing](#repair-older-checkout-billing) has the same effect: the order leaves every later run, including a re-run of a month that was already exported. Export once per month after the applicable on-request window, or keep the exported file as the record used for bookkeeping. Invoices handled directly outside Together must be reconciled by the accountant because this summary sees only invoice rows recorded in Together.
 
 **Download CSV** exports one row per rate and a `TOTAL` row, then a second section with included order numbers (order IDs), Warsaw calendar dates, allocated paid gross amounts, and JSON rate breakdowns. The file records the range, timezone, currency, counts, and integer-cent amounts. JSON also includes the list of included order IDs. If eligible orders have missing lines or unresolved stored VAT rates, the summary returns a validation error identifying the orders; it does not guess a rate or omit them. A period containing multiple currencies also returns a validation error rather than summing different currencies. A positive payment with zero stored line gross cannot be allocated and is also rejected.
 
@@ -82,6 +82,12 @@ The orders CSV export uses the effective billing shown on the invoice; the JSON 
 Pass `--recording-began` the moment the deployment began recording the buyer's invoice choice: the time the release that sends `invoiceRequested` from the hosted checkout went live on that deployment, as an ISO 8601 date-time with `Z` or an explicit offset, for example `2026-11-20T09:30:00+01:00`. Without the option the script never writes `false`. An order whose stored creation time is not such a date-time is treated as created after the instant. The option is valid for a dry run and for `--apply`, never with `--restore`.
 
 The script never changes billing on an order that has any invoice record, never restores a tax ID over a billing correction, and never writes billing that fails the checkout billing rules. Stored billing it cannot read, a NIP that fails validation and billing it would write but that fails validation are each skipped into their own list. A Stripe sales-link order whose decision depends on its session is reported as unverified and left unchanged when the session cannot be read, is incomplete, belongs to another workspace or another order, or no longer matches the session ID and mode the order has when the rows are locked. This applies also when `invoice_requested` is already set. It reads sessions with the workspace's Stripe key for the order's mode and changes nothing at Stripe. Its output lists order IDs and counts only, with any NIP masked to the last three digits.
+
+The repair is the one exception to the rule that a paid order's billing snapshot never changes, and it is not a correction: it writes a tax ID and address only from the order's own checkout session, removes a stub that is not an invoice request, and fills an unknown `invoice_requested` by the rule live checkouts use. Staff changes to invoice data stay separate corrections. Three effects reach beyond the repaired rows:
+
+- **Consumer sales summary.** An order that gains a NIP leaves the [Uninvoiced consumer sales summary](#uninvoiced-consumer-sales-summary), also for months that were already exported. After an apply, give the accountant the `taxIdRestored` order IDs of every month whose summary was exported before the repair.
+- **A stored yes on a stub.** A billing stub that carries `invoice_requested = true` loses that value with the stub: the flag becomes unknown, or `false` under the exception above. The dry run lists every cleared stub under `bogusBillingCleared`, and the restore file keeps each previous value.
+- **Change log consumers.** Every repaired order appears again in the order change feed with its final state.
 
 Run it from `app/` with `DATABASE_URL` and `SECRETS_MASTER_KEY` set for the target database. Start with a dry run, the default:
 
@@ -121,7 +127,7 @@ When a run fails, the script prints one JSON line to stderr with the failing sta
 
 ## Retention and erasure
 
-Paid-order billing snapshots are immutable. Invoices and their append-only lifecycle events are fiscal records. Member erasure pseudonymizes the member but does not delete invoice rows or their order relationship.
+Paid-order billing snapshots are immutable for the application. The only path that rewrites one is the operator-run [repair of older checkout billing](#repair-older-checkout-billing), under the decision recorded in `app/CLAUDE.md`, and it never touches an order that has an invoice record. Invoices and their append-only lifecycle events are fiscal records. Member erasure pseudonymizes the member but does not delete invoice rows or their order relationship.
 
 ## Direct KSeF 2.0
 

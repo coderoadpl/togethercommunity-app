@@ -95,9 +95,9 @@ Applying runs every write in one transaction and changes at most 5,000 orders; a
 pnpm exec tsx scripts/repair-order-billing.ts --tenant <tenant-id> --recording-began <instant> --apply --restore-file <path> --expect-max <count>
 ```
 
-Give the apply the same `--recording-began` as the dry run it follows.
+Give the apply the same `--recording-began` as the dry run it follows. Both print the instant they used as `recordingBegan`, in UTC, or `null` without the option, so the two runs can be compared.
 
-If an apply fails after the file is written, the transaction rolls back and the file remains, describing changes that were never committed. Delete it, and give every new apply a new path.
+If an apply fails after the file is written, the transaction rolls back and the file remains, describing changes that were never committed. Delete it, and give every new apply a new path. The one exception is an error line with stage `database` and step `close` that follows the result line of an apply or a restore: the changes are committed and only closing the connection failed. Keep the restore file and rerun the dry run to confirm the result.
 
 Paid-order billing is immutable for the application: the trigger rejects a billing change only while the order's previous status is `paid`. The script moves each affected paid order to `pending`, then sets its billing, `invoice_requested` and `paid` status in one statement, inside the same transaction, so the trigger stays enabled for every other writer. Every order update adds a marker to the [order change log](data-atomicity.md#order-change-log): two for a paid order whose billing changes and one for an order whose only change is `invoice_requested`, on apply and on restore. The feed reads each order's entry at fetch time, so its consumers re-read the order's final committed state and never see the intermediate `pending`.
 

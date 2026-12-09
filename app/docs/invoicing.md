@@ -71,6 +71,38 @@ The correction is stored separately without changing what the buyer supplied at 
 
 The orders CSV export uses the effective billing shown on the invoice; the JSON export keeps the checkout snapshot in `billing` and the staff correction in `billingCorrection`.
 
+## Repair older checkout billing
+
+`scripts/repair-order-billing.ts` repairs one workspace's paid, partially refunded and refunded orders recorded before the current checkout billing rules:
+
+- **Tax ID restore.** A Stripe-hosted direct checkout whose session carries a valid Polish NIP (`pl_nip`, or `eu_vat` with a `PL` prefix) but whose stored billing has no NIP gets that NIP and `invoice_requested = true`. Stored billing keeps every other field; an order without stored billing receives the billing derived from the session. Staff complete a missing name or address with **Complete invoice data**.
+- **Billing stub cleanup.** Billing with no NIP and an empty address, postal code and city is not an invoice request. It is set to `NULL` with `invoice_requested = false`, so the order leaves the invoice list, the billing filter and the invoice-requested filter.
+- **Invoice-request backfill.** Where `invoice_requested` is unknown, an order with a NIP, or with an address from anything other than a direct checkout, becomes `true`; an order without billing becomes `false`. An address without a NIP from a direct checkout stays unknown, as described in [payments](payments.md).
+
+The script never changes billing on an order that has any invoice record, never restores a tax ID over a billing correction, and skips an order whose Stripe session could not be read; the output lists the skipped orders. It reads sessions with the workspace's Stripe key for the order's mode and changes nothing at Stripe. Its output lists order IDs and counts only, with any NIP masked to the last three digits.
+
+Run it from `app/` with `DATABASE_URL` and `SECRETS_MASTER_KEY` set for the target database. Start with a dry run, the default:
+
+```bash
+pnpm exec tsx scripts/repair-order-billing.ts --tenant <tenant-id>
+```
+
+Applying runs every write in one transaction. Before the first write it saves the previous `billing` and `invoice_requested` of each order it changes to `--restore-file`. The file is created with mode `0600`, an existing file is never overwritten, and it is read back before any write. It contains billing data, so keep it with the database backups and delete it when it is no longer needed. `--expect-max` refuses the run when more orders would change than the dry run showed:
+
+```bash
+pnpm exec tsx scripts/repair-order-billing.ts --tenant <tenant-id> --apply --restore-file <path> --expect-max <count>
+```
+
+Paid-order billing is immutable for the application. To change it, the script moves each affected paid order to `pending` and back to `paid` inside the same transaction, so the immutability trigger stays enabled for every other writer.
+
+To undo an apply, restore the saved values in one transaction:
+
+```bash
+pnpm exec tsx scripts/repair-order-billing.ts --tenant <tenant-id> --restore <path>
+```
+
+Apply and restore print the counts again after they finish. A second apply reports no changes. On production, the owner takes a restore point first and runs the commands.
+
 ## Retention and erasure
 
 Paid-order billing snapshots are immutable. Invoices and their append-only lifecycle events are fiscal records. Member erasure pseudonymizes the member but does not delete invoice rows or their order relationship.

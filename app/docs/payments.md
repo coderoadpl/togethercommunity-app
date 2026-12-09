@@ -519,9 +519,12 @@ limits, and unknown otherwise. Billing without a NIP on a direct checkout is not
 proof of an invoice request. Orders from before
 recording began stay unknown until the
 [checkout billing repair](invoicing.md#repair-older-checkout-billing) backfills
-them by the same rule; it sets no only for orders from the platform's own
-checkout form. Staff or integration orders that did not record a choice stay
-unknown. A paid or failed renewal inherits the value from the latest order of
+them by the same rule; it sets no only when it is given the instant recording
+began, and then only for orders without billing that have the stored shape of
+the platform's own checkout form and were created before that instant. API
+checkouts from that period store the same shape and also become no.
+Staff-created orders and orders without a checkout session that did not record
+a choice stay unknown. A paid or failed renewal inherits the value from the latest order of
 the same Stripe subscription. The choice does not control invoice issuance.
 
 Order lists, details and JSON exports, including the shop-key API, carry

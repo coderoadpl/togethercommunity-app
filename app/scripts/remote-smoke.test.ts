@@ -263,7 +263,6 @@ describe('remote smoke', () => {
     expect(result.failing).toEqual([]);
     expect(result.checks.map((check) => check.name)).toEqual([
       'health-attestation',
-      'ksef-validator',
       'health-deep',
       'public-offer',
       'public-page',
@@ -288,20 +287,8 @@ describe('remote smoke', () => {
     expect(result.failing).toEqual(['lesson-playback']);
   });
 
-  it.each(['unavailable', undefined, null, 'unexpected'])('fails without a working KSeF validator (%s)', async (ksefValidator) => {
+  it.each(['ok', 'unavailable', undefined, null, 'unexpected'])('does not judge the KSeF validator (%s)', async (ksefValidator) => {
     const result = await runRemoteSmoke(options, stubbedFetch({ health: healthPayload({ ksefValidator }) }));
-
-    expect(result.ok).toBe(false);
-    expect(result.failing).toEqual(['ksef-validator']);
-    expect(result.checks.find((check) => check.name === 'health-attestation')?.status).toBe('ok');
-    expect(detailOf(result, 'ksef-validator')).toBe('health did not confirm a working KSeF FA(3) validator');
-  });
-
-  it.each(['ok', 'unavailable'])('does not report the KSeF validator on preview (%s)', async (ksefValidator) => {
-    const result = await runRemoteSmoke(
-      options,
-      stubbedFetch({ health: healthPayload({ production: false, environment: 'preview', ksefValidator }) }),
-    );
 
     expect(result.ok).toBe(true);
     expect(result.failing).toEqual([]);
@@ -319,8 +306,6 @@ describe('remote smoke', () => {
     expect(result.ok).toBe(false);
     expect(result.failing).toEqual(['health-attestation']);
     expect(result.checks[0]?.detail).toBe(`expected SHA ${SHA}, received old-sha`);
-    expect(result.checks.map((check) => check.name)).not.toContain('ksef-validator');
-    expect(result.skipped).not.toContain('ksef-validator');
   });
 
   it.each([

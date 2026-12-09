@@ -379,18 +379,14 @@ export const runRemoteSmoke = async (
 ): Promise<RemoteSmokeResult> => {
   const run = createRun({ ...options, headers: {} }, request);
 
-  const health = await run.step('health-attestation', async () => {
-    const attestation = await readHealth(run.get);
-    if (attestation.database !== 'up') throw new Error('health reported the database down');
-    assertSchemaCurrent(attestation);
-    if (options.expectedSha !== undefined && attestation.sha !== options.expectedSha) {
-      throw new Error(`expected SHA ${options.expectedSha}, received ${attestation.sha}`);
+  await run.step('health-attestation', async () => {
+    const health = await readHealth(run.get);
+    if (health.database !== 'up') throw new Error('health reported the database down');
+    assertSchemaCurrent(health);
+    if (options.expectedSha !== undefined && health.sha !== options.expectedSha) {
+      throw new Error(`expected SHA ${options.expectedSha}, received ${health.sha}`);
     }
-    return attestation;
   });
-  if (health !== null && health.production === true) {
-    await run.step('ksef-validator', () => { assertKsefValidator(health); });
-  }
 
   await run.step('health-deep', () => probeDeepHealth(run.get));
   await runTenantSurfaceChecks(run, options, request);

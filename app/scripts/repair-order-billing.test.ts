@@ -426,10 +426,10 @@ it('prints a tenant-scoped dry run from the command line without personal data o
   ]);
   const before = await allOrders(database.db);
   const { stdout } = await runScript(database.url, ['--tenant', anotherTenant, '--recording-began', '2026-11-20T01:00:00+01:00']);
-  const output = z.object({ tenantId: z.string(), mode: z.string(), planned: z.object({
+  const output = z.object({ tenantId: z.string(), mode: z.string(), recordingBegan: z.string().nullable(), planned: z.object({
     changedOrders: z.number(), bogusBillingCleared: z.unknown(), invoiceRequestedYes: z.unknown(), invoiceRequestedNo: z.unknown(),
   }) }).parse(JSON.parse(stdout));
-  expect(output).toEqual({ tenantId: anotherTenant, mode: 'dry-run', planned: {
+  expect(output).toEqual({ tenantId: anotherTenant, mode: 'dry-run', recordingBegan, planned: {
     changedOrders: 3, bogusBillingCleared: ids(['other-bogus']), invoiceRequestedYes: ids(['other-unknown']), invoiceRequestedNo: ids(['other-form']),
   } });
   expectNoPersonalData(stdout);

@@ -106,19 +106,20 @@ const repair = async (db: Db, options: Options, environment: Environment) => {
     read: (tenantId: string, mode: 'live' | 'test', checkoutSessionId: string) =>
       atStage('provider', 'read', () => provider.read(tenantId, mode, checkoutSessionId)),
   };
-  const recordingBegan = options['recording-began'] === undefined ? {} : { recordingBegan: options['recording-began'] };
+  const recordingBegan = options['recording-began'] === undefined ? null : new Date(options['recording-began']).toISOString();
+  const planOptions = recordingBegan === null ? {} : { recordingBegan };
   const restoreFile = options['restore-file'];
   if (options.apply && restoreFile !== undefined) {
     const result = await atStage('database', 'apply', () => applyOrderBillingRepair(db, tenant.id, reader, {
       saveRestorePoint: (entries) => atStage('restore-file', 'write', () => writeOrderBillingRestoreFile(restoreFile, tenant.id, new Date().toISOString(), entries)),
       ...(options['expect-max'] === undefined ? {} : { expectMax: options['expect-max'] }),
-      ...recordingBegan,
+      ...planOptions,
     }));
-    console.log(JSON.stringify({ tenantId: tenant.id, mode: 'apply', ...result }));
+    console.log(JSON.stringify({ tenantId: tenant.id, mode: 'apply', recordingBegan, ...result }));
     return;
   }
-  const planned = await atStage('database', 'dry-run', () => previewOrderBillingRepair(db, tenant.id, reader, recordingBegan));
-  console.log(JSON.stringify({ tenantId: tenant.id, mode: 'dry-run', planned }));
+  const planned = await atStage('database', 'dry-run', () => previewOrderBillingRepair(db, tenant.id, reader, planOptions));
+  console.log(JSON.stringify({ tenantId: tenant.id, mode: 'dry-run', recordingBegan, planned }));
 };
 
 const run = async () => {

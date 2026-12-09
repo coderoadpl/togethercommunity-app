@@ -75,11 +75,11 @@ The orders CSV export uses the effective billing shown on the invoice; the JSON 
 
 `scripts/repair-order-billing.ts` repairs one workspace's paid, partially refunded and refunded orders recorded before the current checkout billing rules:
 
-- **Tax ID restore.** A Stripe-hosted direct checkout whose session carries a valid Polish NIP (`pl_nip`, or `eu_vat` with a `PL` prefix) but whose stored billing has no NIP gets that NIP and `invoice_requested = true`. Stored billing keeps every other field; an order without stored billing receives the billing derived from the session. Staff complete a missing name or address with **Complete invoice data**.
-- **Billing stub cleanup.** Billing with no NIP and an empty address, postal code and city is not an invoice request. It is set to `NULL` with `invoice_requested = false`, so the order leaves the invoice list, the billing filter and the invoice-requested filter.
-- **Invoice-request backfill.** Where `invoice_requested` is unknown, an order with a NIP, or with an address from anything other than a direct checkout, becomes `true`; an order without billing becomes `false`. An address without a NIP from a direct checkout stays unknown, as described in [payments](payments.md).
+- **Tax ID restore.** A Stripe-hosted direct checkout whose session carries a valid Polish NIP (`pl_nip`, or `eu_vat` with a `PL` prefix) but whose stored billing has no NIP gets that NIP and `invoice_requested = true`. Stored billing keeps every other field; a billing stub also takes each blank address, postal code and city from the session, field by field, and an order without stored billing receives the billing derived from the session. A tax ID on a session that was not a direct checkout is never restored. Staff complete a missing name or address with **Complete invoice data**.
+- **Billing stub cleanup.** A billing stub is exactly the shape the checkout once stored: a company name and country, an empty address, postal code and city, and no NIP. It is not an invoice request and is set to `NULL`, so the order leaves the invoice list, the billing filter and the invoice-requested filter. A stub from the platform's own checkout form gets `invoice_requested = false`; on a direct checkout the flag stays as it was.
+- **Invoice-request backfill.** Where `invoice_requested` is unknown, the script applies the rule live checkouts use. A valid NIP sets `true`. An address without a NIP sets `true` unless the order came from a direct checkout, where it stays unknown, as described in [payments](payments.md). An order without billing becomes `false` only when it came from the platform's own checkout form: a Stripe checkout session with no sales link, or a sales-link session that was not a direct checkout. Direct checkouts without a NIP, Stripe orders without a checkout session, other providers and staff or integration orders stay unknown, because stored orders cannot show which form the buyer used.
 
-The script never changes billing on an order that has any invoice record, never restores a tax ID over a billing correction, and skips an order whose Stripe session could not be read; the output lists the skipped orders. It reads sessions with the workspace's Stripe key for the order's mode and changes nothing at Stripe. Its output lists order IDs and counts only, with any NIP masked to the last three digits.
+The script never changes billing on an order that has any invoice record, never restores a tax ID over a billing correction, and never writes billing that fails the checkout billing rules. Stored billing it cannot read, a NIP that fails validation and billing it would write but that fails validation are each skipped into their own list. A Stripe sales-link order whose decision depends on its session is reported as unverified and left unchanged when the session cannot be read, is incomplete, belongs to another workspace or another order, or no longer matches the session ID and mode the order has when the rows are locked. This applies also when `invoice_requested` is already set. It reads sessions with the workspace's Stripe key for the order's mode and changes nothing at Stripe. Its output lists order IDs and counts only, with any NIP masked to the last three digits.
 
 Run it from `app/` with `DATABASE_URL` and `SECRETS_MASTER_KEY` set for the target database. Start with a dry run, the default:
 
@@ -87,13 +87,15 @@ Run it from `app/` with `DATABASE_URL` and `SECRETS_MASTER_KEY` set for the targ
 pnpm exec tsx scripts/repair-order-billing.ts --tenant <tenant-id>
 ```
 
-Applying runs every write in one transaction. Before the first write it saves the previous `billing` and `invoice_requested` of each order it changes to `--restore-file`. The file is created with mode `0600`, an existing file is never overwritten, and it is read back before any write. It contains billing data, so keep it with the database backups and delete it when it is no longer needed. `--expect-max` refuses the run when more orders would change than the dry run showed:
+Applying runs every write in one transaction and changes at most 5,000 orders; a larger run is refused before the restore file is written. Before the first write it saves, for each order it changes, the `billing` and `invoice_requested` before the repair and the values the repair writes to `--restore-file`. The file is created with mode `0600`, an existing file is never overwritten, and the file and its directory are synced to disk and the file is read back before any write. It contains billing data, so create it in a private directory, keep it with the database backups and delete it when it is no longer needed. `--expect-max` refuses the run when more orders would change than the dry run showed:
 
 ```bash
 pnpm exec tsx scripts/repair-order-billing.ts --tenant <tenant-id> --apply --restore-file <path> --expect-max <count>
 ```
 
-Paid-order billing is immutable for the application. To change it, the script moves each affected paid order to `pending` and back to `paid` inside the same transaction, so the immutability trigger stays enabled for every other writer.
+If an apply fails after the file is written, the transaction rolls back and the file remains, describing changes that were never committed. Delete it, and give every new apply a new path.
+
+Paid-order billing is immutable for the application: the trigger rejects a billing change only while the order's previous status is `paid`. The script moves each affected paid order to `pending`, then sets its billing, `invoice_requested` and `paid` status in one statement, inside the same transaction, so the trigger stays enabled for every other writer. Every order update adds a marker to the [order change log](data-atomicity.md#order-change-log): two for a paid order whose billing changes and one for an order whose only change is `invoice_requested`, on apply and on restore. The feed reads each order's entry at fetch time, so its consumers re-read the order's final committed state and never see the intermediate `pending`.
 
 To undo an apply, restore the saved values in one transaction:
 
@@ -101,7 +103,17 @@ To undo an apply, restore the saved values in one transaction:
 pnpm exec tsx scripts/repair-order-billing.ts --tenant <tenant-id> --restore <path>
 ```
 
-Apply and restore print the counts again after they finish. A second apply reports no changes. On production, the owner takes a restore point first and runs the commands.
+Restore locks each listed order and writes it back only when it still holds the values the repair wrote. The output lists every entry once:
+
+- `restored`: the order held the repaired values and got its previous values back.
+- `unchanged`: the order already holds its previous values; nothing is written.
+- `invoicedSinceApply`: restoring would change billing, but the order has an invoice record or a billing correction since the apply; nothing is written.
+- `changedSinceApply`: something else changed the order's billing or `invoice_requested` since the apply; nothing is written.
+- `missing`: the order no longer exists.
+
+One conflicting or missing order never stops the rest. A restore file from an earlier version of the script is refused. Apply and restore print only the counts and order IDs they handled; rerun the dry run to confirm the result. A second apply reports no changes. On production, the owner takes a restore point first and runs the commands.
+
+When a run fails, the script prints one JSON line to stderr with the failing stage (`arguments`, `environment`, `restore-file`, `database` or `provider`), the error name, a Postgres error code when there is one, and a step label, and exits with code 1. It never prints error messages, which can carry order data.
 
 ## Retention and erasure
 

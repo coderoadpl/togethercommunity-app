@@ -517,7 +517,10 @@ Stripe-hosted direct sales-link checkouts record yes when the buyer supplies a
 valid Polish NIP in Stripe Checkout, even if another billing field exceeds storage
 limits, and unknown otherwise. Billing without a NIP on a direct checkout is not
 proof of an invoice request. Orders from before
-recording began and staff or integration orders that did not record a choice are
+recording began stay unknown until the
+[checkout billing repair](invoicing.md#repair-older-checkout-billing) backfills
+them by the same rule; it sets no only for orders from the platform's own
+checkout form. Staff or integration orders that did not record a choice stay
 unknown. A paid or failed renewal inherits the value from the latest order of
 the same Stripe subscription. The choice does not control invoice issuance.
 

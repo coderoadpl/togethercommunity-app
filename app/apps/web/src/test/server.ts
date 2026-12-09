@@ -90,6 +90,7 @@ export const server = setupServer(
         schemaCurrent: true,
         schemaFingerprint: 'c087b16a6bb6',
         schemaFingerprintMatch: true,
+        ksefValidator: 'ok',
       },
     }),
   ),

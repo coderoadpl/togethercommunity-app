@@ -8,6 +8,7 @@ import { chromium, type Browser } from 'playwright-core';
 import { z } from 'zod';
 
 import { uniqueTestDatabaseName } from '#adapters/db/test-database-name.js';
+import { envelopeSchema, healthOutputSchema } from '#core/contract/index.js';
 
 import { assertSafeE2eDatabaseReset } from './e2e-config.js';
 import { dockerfileBaseImages, pullImages } from './docker-pull.js';
@@ -271,6 +272,13 @@ try {
 
   const baseUrl = `http://localhost:${String(httpPort)}`;
   await waitForReady(baseUrl, cloneApp, project);
+  const healthResponse = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(15_000) });
+  assert(healthResponse.ok, `KSeF FA(3) validator health request returned HTTP ${String(healthResponse.status)}`);
+  const health = envelopeSchema(healthOutputSchema).safeParse(await healthResponse.json());
+  assert(
+    health.success && health.data.ok && health.data.data.ksefValidator === 'ok',
+    'Production image health did not confirm a working KSeF FA(3) validator',
+  );
   console.log('quickstart:probe: completing first-run setup in the browser...');
   await driveFirstRun(baseUrl);
 

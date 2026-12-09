@@ -327,7 +327,7 @@ invoices can be checked locally.
 - [@jridgewell/sourcemap-codec@1.5.5](https://github.com/jridgewell/sourcemaps/tree/main/packages/sourcemap-codec) - MIT
 - [@jridgewell/trace-mapping@0.3.31](https://github.com/jridgewell/sourcemaps/tree/main/packages/trace-mapping) - MIT
 - [@levischuck/tiny-cbor@0.2.11](https://github.com/levischuck/tiny-cbor#readme) - MIT
-- [@mongodb-js/saslprep@1.4.12](https://github.com/mongodb-js/devtools-shared/tree/main/packages/saslprep) - MIT
+- [@mongodb-js/saslprep@1.6.3](https://github.com/mongodb-js/devtools-shared/tree/main/packages/saslprep) - MIT
 - [@mswjs/interceptors@0.41.9](https://github.com/mswjs/interceptors#readme) - MIT
 - [@mui/core-downloads-tracker@9.2.0](https://mui.com/) - MIT
 - [@mui/material@9.2.0](https://mui.com/material-ui/) - MIT
@@ -666,7 +666,7 @@ invoices can be checked locally.
 - [brace-expansion@5.0.8](https://github.com/juliangruber/brace-expansion#readme) - MIT
 - [braces@3.0.3](https://github.com/micromatch/braces) - MIT
 - [browserslist@4.28.4](https://github.com/browserslist/browserslist#readme) - MIT
-- [bson@7.3.1](https://github.com/mongodb/js-bson#readme) - Apache-2.0
+- [bson@7.3.4](https://github.com/mongodb/js-bson#readme) - Apache-2.0
 - [buffer-from@1.1.2](https://github.com/LinusU/buffer-from#readme) - MIT
 - [bundle-name@4.1.0](https://github.com/sindresorhus/bundle-name#readme) - MIT
 - [call-bind-apply-helpers@1.0.2](https://github.com/ljharb/call-bind-apply-helpers#readme) - MIT
@@ -903,6 +903,7 @@ invoices can be checked locally.
 - [knip@6.29.0](https://knip.dev) - ISC
 - [kysely@0.29.2](https://kysely.dev) - MIT
 - [levn@0.4.1](https://github.com/gkz/levn) - MIT
+- [libxml2-wasm@0.7.2](https://jameslan.github.io/libxml2-wasm/) - MIT
 - [lines-and-columns@1.2.4](https://github.com/eventualbuddha/lines-and-columns#readme) - MIT
 - [linkifyjs@4.3.3](https://linkify.js.org) - MIT
 - [locate-path@5.0.0](https://github.com/sindresorhus/locate-path#readme) - MIT
@@ -932,7 +933,7 @@ invoices can be checked locally.
 - [minimist@1.2.8](https://github.com/minimistjs/minimist) - MIT
 - [minipass@7.1.3](https://github.com/isaacs/minipass#readme) - BlueOak-1.0.0
 - [mongodb-connection-string-url@7.0.2](https://github.com/mongodb-js/mongodb-connection-string-url) - Apache-2.0
-- [mongodb@7.5.0](https://github.com/mongodb/node-mongodb-native) - Apache-2.0
+- [mongodb@7.10.0](https://github.com/mongodb/node-mongodb-native) - Apache-2.0
 - [ms@2.1.3](https://github.com/vercel/ms#readme) - MIT
 - [msw@2.15.0](https://mswjs.io) - MIT
 - [mute-stream@3.0.0](https://github.com/npm/mute-stream#readme) - ISC

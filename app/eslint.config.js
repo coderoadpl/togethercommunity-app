@@ -606,7 +606,7 @@ export default tseslint.config(
             },
             {
               from: ['adapter-invoicing'],
-              allow: ['node:child_process', 'node:crypto', 'node:url', 'zod'],
+              allow: ['libxml2-wasm', 'node:crypto', 'node:url', 'zod'],
             },
             { from: ['adapter-notifications'], allow: [] },
             { from: ['adapter-qr'], allow: ['qrcode'] },
@@ -910,7 +910,7 @@ export default tseslint.config(
           rules: [
             {
               from: ['adapter-invoicing'],
-              allow: ['node:child_process', 'node:crypto', 'node:fs', 'node:url', 'vitest', 'zod'],
+              allow: ['node:crypto', 'node:fs', 'node:os', 'node:path', 'node:url', 'vitest', 'zod'],
             },
             { from: ['adapter-notifications'], allow: ['vitest'] },
             { from: ['adapter-qr'], allow: ['qrcode', 'vitest'] },

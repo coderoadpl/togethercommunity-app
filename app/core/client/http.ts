@@ -253,6 +253,7 @@ import {
   paymentEventRejectionsOutputSchema,
   orderDetailOutputSchema,
   orderBillingCorrectionOutputSchema,
+  billingLookupOutputSchema,
   invoiceOutputSchema,
   invoicePreviewOutputSchema,
   invoicePreviewPdfOutputSchema,
@@ -1710,6 +1711,10 @@ export const createApiClient = (options: ApiClientOptions) => ({
       undefined,
       signal,
     ),
+  lookupCheckoutBilling: (input: { nip: string }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.checkoutBillingLookup.method, API_ROUTES.checkoutBillingLookup.path, billingLookupOutputSchema, input, signal),
+  lookupOrderBilling: (orderId: string, signal?: AbortSignal) =>
+    request(options, API_ROUTES.orderBillingLookup.method, API_ROUTES.orderBillingLookup.path.replace(':orderId', encodeURIComponent(orderId)), billingLookupOutputSchema, {}, signal),
   correctInvoiceBilling: (input: { orderId: string; billing: BillingData }, signal?: AbortSignal) =>
     request(
       options,

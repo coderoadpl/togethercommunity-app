@@ -89,23 +89,33 @@ export const DispatchLabelConfirmation: Story = {
   },
 };
 
-const billingCorrectionStory = (viewport: 'desktop' | 'mobile'): Story => {
+const billingCorrectionStory = (viewport: 'desktop' | 'mobile', lookUp = false): Story => {
   const recorded = fixture.calls['getOrder:["order-studio-active-js"]'].value;
   return {
     parameters: { fixture: { ...fixture, calls: { ...fixture.calls,
+      [`lookupOrderBilling:${JSON.stringify([recorded.order.id])}`]: { ok: true, value: {
+        companyName: 'Example Company', address: 'Example Street 12', postalCode: '00-916', city: 'Warsaw', country: 'PL',
+      } },
       'getOrder:["order-studio-active-js"]': { ok: true, value: { ...recorded, order: { ...recorded.order,
         billing: { nip: '5555555555', companyName: 'Example Company', address: '', postalCode: '', city: '', country: 'PL' },
       } } },
     } } },
     globals: { viewport: { value: viewport } },
     play: async ({ canvasElement }) => {
-      await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Complete invoice data' }));
+      const canvas = within(canvasElement);
+      await userEvent.click(await canvas.findByRole('button', { name: en.billingCorrection.action }));
+      if (lookUp) {
+        const dialog = within(await within(canvasElement.ownerDocument.body).findByRole('dialog', { name: en.billingCorrection.action }));
+        await userEvent.click(dialog.getByRole('button', { name: en.billingLookup.action }));
+        await dialog.findByDisplayValue('Example Street 12');
+      }
     },
   };
 };
 
 export const BillingCorrectionDesktop: Story = billingCorrectionStory('desktop');
 export const BillingCorrectionMobile: Story = billingCorrectionStory('mobile');
+export const BillingLookupFilled: Story = billingCorrectionStory('desktop', true);
 
 const previewInput = {
   invoiceNumber: 'PREVIEW/2026/000000', issueDate: '2026-12-08', saleDate: '2026-12-06', generatedAt: '2026-12-08T10:00:00Z',

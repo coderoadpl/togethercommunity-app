@@ -5,6 +5,7 @@ import type { Clock, PublicRateLimitRepository } from '../ports.js';
 export interface RateLimitWindow {
   limit: number;
   windowMs: number;
+  startsAt?: string;
 }
 
 export interface PublicRateLimitDeps {
@@ -24,7 +25,7 @@ export const claimRateLimitWindow = async (
 ): Promise<Result<void, AppError>> => {
   if (input.window.limit <= 0 || input.window.windowMs <= 0) return ok(undefined);
   const now = deps.clock.nowIso();
-  const startedAt = windowStart(now, input.window.windowMs);
+  const startedAt = input.window.startsAt ?? windowStart(now, input.window.windowMs);
   const claimed = await deps.buckets.claim({
     scope: input.scope,
     key: input.key,

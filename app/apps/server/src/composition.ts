@@ -56,6 +56,8 @@ import { createShipxSettingsRepository, createShipxShipmentRepository } from '#a
 import { createFakePickupPointDirectory, createFakeShipxClient } from '#adapters/shipx/fake.js';
 import { createShipxHttpClient } from '#adapters/shipx/http.js';
 import { createInpostPointsDirectory } from '#adapters/shipx/points.js';
+import { createFakeVatRegister } from '#adapters/invoicing/vat-register-fake.js';
+import { createVatRegister } from '#adapters/invoicing/vat-register.js';
 import { createBuyerConversationRepository } from '#adapters/db/buyer-conversations.js';
 import { createBuyerTimelineRepository } from '#adapters/db/buyer-timeline.js';
 import type { BuyerConversationRepository, BuyerTimelineRepository, OrderChangeFeedDeps, OrderDeliveryRepository, OrderFulfilmentRepository, OrderPersonalizationRepository, OrderVerificationRepository, PickupPointDirectory, ShipxClients, ShipxSenderStore, ShipxSettingsRepository, ShipxShipmentRepository } from '#core/server/index.js';
@@ -429,6 +431,7 @@ import type {
   TenantApiKeyRepository,
   ApiKeyRateLimitRepository,
   PublicRateLimitRepository,
+  VatRegister,
   DomainProvisioner,
   TenantDirectory,
   TenantDomainEventRepository,
@@ -622,6 +625,7 @@ export interface AppDeps extends SignInClientDeps {
   prices: ProductPriceRepository;
   orders: OrderRepository & MemberOrderListReader;
   orderDetails?: OrderDetailRepository;
+  billingLookup?: { register: VatRegister; buckets: PublicRateLimitRepository; clock: Clock };
   orderRefundJobs?: Pick<OrderRefundJobRepository, 'findByOrderId'>;
   orderStaffRefunds?: OrderStaffRefundRepository;
   orderVerification?: OrderVerificationRepository;
@@ -1820,6 +1824,12 @@ export const createDeps = (
     orders: orderRepository,
     consumerSales: createConsumerSalesRepository(db),
     orderDetails: orderRepository,
+    billingLookup: {
+      register: !isLocalDevelopmentEnvironment(env) && env.NODE_ENV !== 'test' && env.PAYMENT_PROVIDER !== 'fake'
+        ? createVatRegister() : createFakeVatRegister(),
+      buckets: publicRateLimitBuckets,
+      clock,
+    },
     orderRefundJobs: createOrderRefundJobRepository(db),
     orderStaffRefunds: createOrderStaffRefundRepository(db),
     orderVerification: createOrderVerificationRepository(db),

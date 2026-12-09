@@ -1915,6 +1915,14 @@ export const pl: Messages = {
     showMore: 'Pokaż więcej',
     showLess: 'Pokaż mniej',
   },
+  billingLookup: {
+    action: 'Pobierz dane po NIP',
+    loading: 'Pobieranie danych firmy…',
+    found: 'Dane firmy zostały uzupełnione. Możesz je edytować.',
+    notFound: 'Nie znaleziono firmy. Wpisz dane ręcznie.',
+    rateLimited: 'Wyczerpano limit wyszukiwań. Wpisz dane ręcznie.',
+    unavailable: 'Wyszukiwanie jest niedostępne. Wpisz dane ręcznie.',
+  },
   billingCorrection: {
     action: 'Uzupełnij dane do faktury',
     edit: 'Popraw dane do faktury',

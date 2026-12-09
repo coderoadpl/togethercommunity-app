@@ -272,7 +272,12 @@ production) and `parcel-locker:tenant` (600 per minute) buckets, and every
 call to the carrier, from that route or from checkout, draws on the
 platform-wide `parcel-locker:global` budget (1,200 per minute), of which the
 route may use at most its `parcel-locker:public` share (600 per minute), see
-[Parcel locker lookup](#parcel-locker-lookup). Expired windows
+[Parcel locker lookup](#parcel-locker-lookup). The public VAT register lookup
+claims `billing-lookup:ip` (5 per minute) and `billing-lookup:ip:daily` (10
+per Warsaw day) per client address, and it and the staff lookup draw on the
+daily `vat-register:tenant:daily` (30 per workspace), `vat-register:public:daily`
+(60, public route only) and `vat-register:daily` (80) budgets, see
+[VAT register lookup](#vat-register-lookup). Expired windows
 are deleted by the hourly KSeF dispatch run.
 
 New passwords require at least 15 characters, with no character-class rules.
@@ -1916,8 +1921,11 @@ shop route answers a signed link or the content of a product file.
 
 ## Parcel locker lookup
 
-`GET /api/public/parcel-lockers/<code>` is the one public route that makes the
-server call a third party on an anonymous request. Its limits:
+`GET /api/public/parcel-lockers/<code>` is one of two dedicated public lookup
+endpoints that ask a third party on an anonymous request; the other is the
+[VAT register lookup](#vat-register-lookup). Other public routes can contact a
+third party too, for example checkout session creation, which asks the carrier
+as described below. The limits of the parcel locker lookup:
 
 - The outbound call goes to one fixed host,
   `https://api-shipx-pl.easypack24.net/v1/points/`, for live and test mode; no
@@ -1971,6 +1979,101 @@ server call a third party on an anonymous request. Its limits:
 
 Checkout session creation asks the carrier through the same adapter, also
 within the existing checkout write limits. See [the shop guide](shop.md#parcel-locker-lookup-at-the-carrier).
+
+## VAT register lookup
+
+Two routes fill invoice billing fields from the public VAT taxpayer register of
+the Polish Ministry of Finance:
+
+- `POST /api/public/checkout/billing-lookup` takes `{ "nip": "..." }` from an
+  anonymous checkout buyer. The workspace comes from the standard tenant
+  resolver (host or tenant header); an unknown workspace answers
+  `tenant_not_found` (HTTP 404) before anything else. The body must be
+  `application/json` and match a strict schema; the route is classified
+  `public` in the request-origin policy, so it has no request-origin check, and
+  it sends no open CORS headers.
+- `POST /api/orders/:orderId/billing-details/lookup` is the staff variant for
+  the billing correction dialog. It needs a session with `invoice:write` in the
+  workspace, passes the standard session request-origin check, and looks up the
+  NIP recorded on the order at payment; the request body is ignored. The order
+  must be a paid business order with a NIP whose invoice records still allow a
+  billing correction, checked before any budget is claimed.
+
+Both answer with `Cache-Control: no-store`. What reaches the register:
+
+- The adapter (`adapters/invoicing/vat-register.ts`) calls one fixed HTTPS
+  origin, `https://wykazpodatnikowvat.mf.gov.pl`, with
+  `GET /api/search/nip/<nip>?date=<YYYY-MM-DD>`. The request carries only the
+  NIP and the current Warsaw date: no buyer, order, workspace or address data,
+  and no credentials.
+- The NIP is normalised (spaces and hyphens removed, at most 64 input
+  characters) and must be ten digits with a valid checksum before any budget is
+  claimed or any call is made; the adapter checks the digit and date shapes
+  again before building the URL.
+- Redirects are refused (`redirect: 'error'`, and a redirected response is
+  discarded), the call times out after 5 seconds and is never retried.
+- The body is read as a stream and dropped above 128 KiB (also when
+  `Content-Length` announces more), must be valid UTF-8 JSON, and is parsed
+  with zod into the subject's name and its working and residence addresses;
+  every other field the register returns is dropped. The route answers only a
+  company name, a street address, a postal code, a city and the country `PL`.
+- A register status other than 200, a redirect, a timeout, an oversize or
+  unparsable body, or a schema mismatch answers `integration_unavailable`; a
+  register `429` answers `rate_limited`, carrying the register's
+  `Retry-After` only when it is a whole number of seconds (one to five digits,
+  from 1 to 86,400); an HTTP date or any other value is dropped. An empty
+  subject answers `not_found`.
+- Deployments in local development, in tests and with `PAYMENT_PROVIDER=fake`
+  use a fake register that never leaves the process.
+
+Every lookup claims PostgreSQL fixed-window buckets in `rate_limit_buckets`
+before the register is asked. The figures are fixed in code and do not depend
+on `APP_ENV` or any environment variable:
+
+| Scope | Key | Limit | Window | Routes |
+| --- | --- | --- | --- | --- |
+| `billing-lookup:ip` | client address and minute start | 5 | the fixed UTC minute | public |
+| `billing-lookup:ip:daily` | client address and Warsaw date | 10 | the Warsaw day | public |
+| `vat-register:tenant:daily` | workspace id and Warsaw date | 30 | the Warsaw day | public and staff |
+| `vat-register:public:daily` | `platform` and Warsaw date | 60 | the Warsaw day | public |
+| `vat-register:daily` | `platform` and Warsaw date | 80 | the Warsaw day | public and staff |
+
+- The public route claims in this order: per-address minute, per-address day,
+  workspace, public share, total. The staff route claims the workspace bucket
+  and then the total, so the public route can never use the last 20 of the
+  deployment-wide 80; staff of a workspace whose own bucket is not spent can
+  use them. Each key carries its own window (the minute start or the
+  Warsaw date), so a delayed claim of the previous window never resets the
+  current one.
+- Claims are not refunded: a refusal by a later bucket, a failed register call
+  or a `not_found` answer keeps every claim made before it. A claim that throws
+  fails the request.
+- The Warsaw date is read once before the daily claims; if Warsaw midnight
+  passes while they run, the lookup answers `rate_limited` with
+  `Retry-After: 1` instead of asking the register with the old date.
+- Every `rate_limited` answer carries `Retry-After`: until the refusing
+  bucket's window ends (the next minute or the next Warsaw midnight). For a
+  register `429` it is the register's own delay when the register named a
+  valid one (see above), and otherwise the whole seconds until the next Warsaw
+  midnight, at least 1. The message does not name the bucket.
+
+Known limits:
+
+- Requests without a trusted client address (see the forwarding resolution
+  above) share one `unattributed` per-address key.
+- IPv6 clients are keyed by the full address, so a client holding a /64 can
+  rotate addresses; the workspace, public-share and total buckets still cap it.
+- The public share and the total are deployment-wide: anonymous lookups in one
+  workspace can spend the public share of every workspace, within that
+  workspace's own daily cap of 30.
+- The workspace bucket of 30 is shared by anonymous checkout lookups and staff
+  lookups of that workspace, and the public route claims it before the public
+  share and the total. Anonymous traffic can therefore use all 30 lookups of a
+  workspace and leave its staff without lookups until the next Warsaw
+  midnight, and a checkout lookup that the public share or the total refuses
+  afterwards still counts against the workspace bucket. Staff then type the
+  billing details by hand: the lookup only fills form fields, and saving a
+  billing correction or issuing an invoice does not depend on it.
 
 ## InPost ShipX credentials
 

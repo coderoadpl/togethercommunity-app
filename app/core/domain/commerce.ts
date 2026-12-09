@@ -93,6 +93,8 @@ const hasValidNipChecksum = (nip: string): boolean => {
 
 export const nipSchema = z.string().refine(hasValidNipChecksum, 'NIP must contain 10 digits and a valid checksum');
 
+export const lookupNipSchema = z.string().max(64).transform((nip) => nip.replace(/[\s-]/gu, '')).pipe(nipSchema);
+
 export const billingDataSchema = z.object({
   nip: nipSchema.nullable().default(null),
   companyName: z.string().trim().min(1).max(200),

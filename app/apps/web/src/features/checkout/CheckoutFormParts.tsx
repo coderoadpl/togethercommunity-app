@@ -1,3 +1,4 @@
+import { useMutation } from '@tanstack/react-query';
 import { z } from 'zod';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
@@ -18,11 +19,16 @@ import {
   Typography,
 } from '@mui/material';
 
-import { CART_CURRENCY_MISMATCH_MESSAGE, FREE_ORDER_DELIVERY_UNAVAILABLE, PICKUP_POINT_REJECTION_MESSAGES, PICKUP_POINT_REJECTION_REASONS, pickupPointRejectionReason, type BillingData, type CouponCheckoutBreakdown } from '#core/domain/index.js';
+import { CART_CURRENCY_MISMATCH_MESSAGE, FREE_ORDER_DELIVERY_UNAVAILABLE, PICKUP_POINT_REJECTION_MESSAGES, PICKUP_POINT_REJECTION_REASONS, pickupPointRejectionReason, lookupNipSchema, type BillingData, type CouponCheckoutBreakdown } from '#core/domain/index.js';
 import { ApiError } from '#core/client/index.js';
 
+import type { BillingLookupOutput } from '#core/contract/index.js';
+
+import { actions } from '../../api.js';
+import { BillingLookupButton } from '../../components/ui/BillingLookupButton.js';
 import { localizeError, useTranslations } from '../../i18n/index.js';
 import { formatPrice } from '../../lib/format.js';
+import { mergeBillingLookup, type BillingLookupField } from '../../lib/merge-billing-lookup.js';
 import { CheckoutDisclosureButton, FinePrint } from '../../theme.js';
 import { rowAction } from './checkout-keys.js';
 
@@ -79,24 +85,34 @@ export const checkoutSessionError = (error: unknown, t: Translations): string =>
 export const useInvoiceFields = () => {
   const t = useTranslations();
   const [visible, setVisible] = useState(false);
-  const [nip, setNip] = useState('');
-  const [companyName, setCompanyName] = useState('');
-  const [billingAddress, setBillingAddress] = useState('');
-  const [postalCode, setPostalCode] = useState('');
-  const [city, setCity] = useState('');
-  const [country, setCountry] = useState('PL');
+  const [draft, setDraft] = useState({ nip: '', companyName: '', address: '', postalCode: '', city: '', country: 'PL' });
+  const pendingLookup = useRef<{ nip: string; edited: Set<BillingLookupField> } | null>(null);
+  const fieldState = (field: keyof typeof draft) => ({
+    value: draft[field],
+    setValue: (value: string) => {
+      if (field !== 'nip') pendingLookup.current?.edited.add(field);
+      setDraft((current) => ({ ...current, [field]: value }));
+    },
+  });
   const fields = {
-    nip: { id: 'checkout-nip', label: t.checkout.nipLabel, value: nip, setValue: setNip },
-    company: { id: 'checkout-company', label: t.checkout.companyNameLabel, value: companyName, setValue: setCompanyName, autoComplete: 'organization' },
-    address: { id: 'checkout-address', label: t.checkout.addressLabel, value: billingAddress, setValue: setBillingAddress, autoComplete: 'street-address' },
-    postalCode: { id: 'checkout-postal-code', label: t.checkout.postalCodeLabel, value: postalCode, setValue: setPostalCode, autoComplete: 'postal-code' },
-    city: { id: 'checkout-city', label: t.checkout.cityLabel, value: city, setValue: setCity, autoComplete: 'address-level2' },
-    country: { id: 'checkout-country', label: t.checkout.countryLabel, value: country, setValue: setCountry, autoComplete: 'country' },
+    nip: { id: 'checkout-nip', label: t.checkout.nipLabel, ...fieldState('nip') },
+    company: { id: 'checkout-company', label: t.checkout.companyNameLabel, ...fieldState('companyName'), autoComplete: 'organization' },
+    address: { id: 'checkout-address', label: t.checkout.addressLabel, ...fieldState('address'), autoComplete: 'street-address' },
+    postalCode: { id: 'checkout-postal-code', label: t.checkout.postalCodeLabel, ...fieldState('postalCode'), autoComplete: 'postal-code' },
+    city: { id: 'checkout-city', label: t.checkout.cityLabel, ...fieldState('city'), autoComplete: 'address-level2' },
+    country: { id: 'checkout-country', label: t.checkout.countryLabel, ...fieldState('country'), autoComplete: 'country' },
   } satisfies Record<string, InvoiceField>;
+  const parsedNip = lookupNipSchema.safeParse(draft.nip);
   const request: { invoiceRequested: boolean; billing?: BillingData } = visible
-    ? { invoiceRequested: true, billing: { nip: nip === '' ? null : nip, companyName, address: billingAddress, postalCode, city, country } }
+    ? { invoiceRequested: true, billing: { ...draft, nip: parsedNip.success ? parsedNip.data : draft.nip || null } }
     : { invoiceRequested: false };
-  return { visible, toggle: () => setVisible((current) => !current), fields, request };
+  const startLookup = () => { pendingLookup.current = { nip: draft.nip, edited: new Set() }; };
+  const fillBilling = (billing: BillingLookupOutput) => {
+    const pending = pendingLookup.current;
+    pendingLookup.current = null;
+    if (pending !== null) setDraft((current) => mergeBillingLookup(current, pending, billing));
+  };
+  return { visible, toggle: () => setVisible((current) => !current), fields, request, lookupNip: parsedNip.success ? parsedNip.data : null, startLookup, fillBilling };
 };
 
 export const InvoiceFields = ({ invoice }: { invoice: ReturnType<typeof useInvoiceFields> }) => {
@@ -139,10 +155,16 @@ const InvoiceInput = ({ field, required = true, inputProps }: {
 );
 
 export const InvoiceInputs = ({ invoice }: { invoice: ReturnType<typeof useInvoiceFields> }) => {
-  const { fields } = invoice;
+  const { fields, lookupNip } = invoice;
+  const { mutateAsync } = useMutation(actions.lookupCheckoutBilling);
   return (
     <Stack useFlexGap spacing="0.75rem">
-      <InvoiceInput field={fields.nip} required={false} inputProps={{ inputMode: 'numeric', pattern: '[0-9]{10}' }} />
+      <InvoiceInput field={fields.nip} required={false} inputProps={{ inputMode: 'numeric', pattern: '(?:[\\s\\-]*[0-9]){10}[\\s\\-]*' }} />
+      <BillingLookupButton key={fields.nip.value} disabled={lookupNip === null}
+        lookup={(signal) => {
+          invoice.startLookup();
+          return mutateAsync({ nip: lookupNip ?? '', signal });
+        }} onFound={invoice.fillBilling} />
       <InvoiceInput field={fields.company} />
       <InvoiceInput field={fields.address} />
       <Box data-testid="checkout-invoice-locality" sx={{ display: 'grid', gap: '0.75rem', gridTemplateColumns: { xs: '1fr', sm: 'minmax(0, 1fr) minmax(0, 2fr)' } }}>

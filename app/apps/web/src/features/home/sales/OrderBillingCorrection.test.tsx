@@ -12,6 +12,7 @@ import { renderWithProviders } from '../../../test/render.js';
 import { sampleBundleOrder } from '../../../test/sales-link-fixtures.js';
 import { server } from '../../../test/server.js';
 import { PanelContextProvider } from '../panel-context.js';
+import { OrderBillingCorrection } from './OrderBillingCorrection.js';
 import { OrderDetailPage } from './OrderDetailPage.js';
 
 const original = { nip: '5555555555', companyName: 'Example Company', address: '', postalCode: '', city: '', country: 'PL' };
@@ -166,5 +167,79 @@ describe('invoice billing correction in order detail', () => {
     await renderOrder(null);
     expect(await screen.findByText(original.companyName)).toBeVisible();
     expect(screen.queryByRole('button', { name: copy.action })).not.toBeInTheDocument();
+  });
+});
+
+const sample = { companyName: 'Example Company', address: 'Example Street 12', postalCode: '00-916', city: 'Warsaw', country: 'PL' };
+const lookupDraft = { nip: '0000000000', companyName: 'Draft Company', address: '', postalCode: '', city: '', country: 'PL' };
+const button = () => screen.getByRole('button', { name: en.billingLookup.action });
+
+const openCorrection = async (nip = lookupDraft.nip) => {
+  const saved = vi.fn();
+  renderWithProviders(<OrderBillingCorrection orderId="order-1" billing={{ ...lookupDraft, nip }} editing={false} onSaved={saved} />);
+  await userEvent.click(screen.getByRole('button', { name: en.billingCorrection.action }));
+  return saved;
+};
+
+describe('order billing correction NIP lookup', () => {
+  it('fills only the draft and keeps the original NIP when saving edited details', async () => {
+    const save = vi.fn();
+    const lookup = vi.fn(() => HttpResponse.json({ ok: true, data: sample }));
+    server.use(
+      http.post('/api/orders/order-1/billing-details/lookup', lookup),
+      http.post('/api/orders/order-1/billing-details', async ({ request }) => {
+        save(await request.json());
+        return HttpResponse.json({ ok: true, data: null });
+      }),
+    );
+    const saved = await openCorrection();
+    expect(screen.getByRole('textbox', { name: en.billingCorrection.nip })).toHaveAttribute('readonly');
+    await userEvent.click(button());
+    expect(await screen.findByDisplayValue(sample.companyName)).toBeInTheDocument();
+    expect(lookup).toHaveBeenCalledOnce();
+    for (const field of ['companyName', 'address', 'postalCode', 'city', 'country'] as const) {
+      expect(screen.getByRole('textbox', { name: en.billingCorrection.fields[field] })).toHaveValue(sample[field]);
+    }
+    expect(save).not.toHaveBeenCalled();
+    expect(saved).not.toHaveBeenCalled();
+    await userEvent.type(screen.getByRole('textbox', { name: en.billingCorrection.fields.address }), ' unit 2');
+    await userEvent.click(screen.getByRole('button', { name: en.billingCorrection.save }));
+    await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    expect(save).toHaveBeenCalledExactlyOnceWith({ ...sample, nip: lookupDraft.nip, address: `${sample.address} unit 2` });
+  });
+
+  it('keeps edits after clicking and leaves a populated field alone when the register returns it empty', async () => {
+    let answer: (response: Response) => void = () => undefined;
+    const pending = new Promise<Response>((resolve) => { answer = resolve; });
+    server.use(http.post('/api/orders/order-1/billing-details/lookup', () => pending));
+    await openCorrection();
+    const company = screen.getByRole('textbox', { name: en.billingCorrection.fields.companyName });
+    const postalCode = screen.getByRole('textbox', { name: en.billingCorrection.fields.postalCode });
+    await userEvent.type(postalCode, '00-001');
+    await userEvent.click(button());
+    await userEvent.clear(company);
+    await userEvent.type(company, 'Typed Company');
+    answer(HttpResponse.json({ ok: true, data: { ...sample, postalCode: '' } }));
+    expect(await screen.findByDisplayValue(sample.address)).toBeInTheDocument();
+    expect(company).toHaveValue('Typed Company');
+    expect(postalCode).toHaveValue('00-001');
+  });
+
+  it('disables the lookup when the recorded NIP is invalid', async () => {
+    await openCorrection('0000000001');
+    expect(button()).toBeDisabled();
+  });
+
+  it('keeps the form editable when the register is unavailable', async () => {
+    server.use(http.post('/api/orders/order-1/billing-details/lookup', () => HttpResponse.json({
+      ok: false, error: { code: 'integration_unavailable', message: 'Lookup unavailable' },
+    }, { status: 503 })));
+    await openCorrection();
+    await userEvent.click(button());
+    expect(await screen.findByText(en.billingLookup.unavailable)).toHaveAttribute('role', 'status');
+    const company = screen.getByRole('textbox', { name: en.billingCorrection.fields.companyName });
+    expect(company).toHaveValue(lookupDraft.companyName);
+    await userEvent.type(company, ' Ltd');
+    expect(company).toHaveValue('Draft Company Ltd');
   });
 });

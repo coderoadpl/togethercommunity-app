@@ -46,6 +46,7 @@ const APPROVED_PUBLIC_SERVER_IMPORTS = [
   'getPublicOrderQr',
   'getPublicSalesLink',
   'listPublicSalesLinks',
+  'lookupCheckoutBilling',
   'getPublicSpaceEvent',
   'getPublicSpaceEvents',
   'getPublicSpaceFeed',

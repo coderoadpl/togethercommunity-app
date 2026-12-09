@@ -151,6 +151,44 @@ describe('alert gate', () => {
     }).shouldPage).toBe(true);
   });
 
+  it('clears the KSeF validator only after it has actually passed', () => {
+    const attestationFailed = decideAlert({
+      previous: state({ cleared: ['health-attestation'] }),
+      previousConclusion: 'success',
+      failing: ['health-attestation'],
+      checks: ['health-attestation'],
+    });
+    expect(attestationFailed.next.cleared).toEqual(['health-attestation']);
+
+    const checks = ['health-attestation', 'ksef-validator'];
+    const firstValidatorFailure = decideAlert({
+      previous: attestationFailed.next,
+      previousConclusion: 'failure',
+      failing: ['ksef-validator'],
+      checks,
+    });
+    expect(firstValidatorFailure.shouldPage).toBe(false);
+    expect(firstValidatorFailure.observeOnly).toBe(true);
+    expect(firstValidatorFailure.next.cleared).toEqual(['health-attestation']);
+
+    const green = decideAlert({
+      previous: firstValidatorFailure.next,
+      previousConclusion: 'failure',
+      failing: [],
+      checks,
+    });
+    expect(green.next.cleared).toContain('ksef-validator');
+
+    const laterValidatorFailure = decideAlert({
+      previous: green.next,
+      previousConclusion: 'success',
+      failing: ['ksef-validator'],
+      checks,
+    });
+    expect(laterValidatorFailure.shouldPage).toBe(true);
+    expect(laterValidatorFailure.pageable).toEqual(['ksef-validator']);
+  });
+
   it('pages for the cleared checks even while a new one is still observed', () => {
     const decision = decideAlert({
       previous: state(),

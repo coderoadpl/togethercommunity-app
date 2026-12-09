@@ -300,6 +300,7 @@ export const healthOutputSchema = attestationSchema.extend({
   schemaCurrent: z.boolean(),
   schemaFingerprint: z.string().regex(/^[0-9a-f]{12}$/).nullable(),
   schemaFingerprintMatch: z.boolean().nullable(),
+  ksefValidator: z.enum(['ok', 'unavailable']).optional(),
   instance: instanceDescriptionSchema.optional(),
 });
 

@@ -362,6 +362,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
         database: (await deps.health.pingDatabase()) ? ('up' as const) : ('down' as const),
         ...deps.deploymentIdentity,
         ...(await deps.health.schemaStatus()),
+        ksefValidator: await deps.ksefValidatorHealth(),
         instance: describeInstance(deps),
       }),
     ),

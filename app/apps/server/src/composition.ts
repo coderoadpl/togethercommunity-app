@@ -272,7 +272,7 @@ import { createFakeInvoicing } from '#adapters/invoicing/fake.js';
 import { createIfirmaInvoicing } from '#adapters/invoicing/ifirma.js';
 import { createKsefClient } from '#adapters/invoicing/ksef.js';
 import { createKsefInvoicePdf } from '#adapters/invoicing/ksef-pdf.js';
-import { createFa3XsdValidator } from '#adapters/invoicing/fa3-validator.js';
+import { createFa3XsdValidator, getFa3ValidatorHealth } from '#adapters/invoicing/fa3-validator.js';
 import { createBunnyVideoLibrary } from '#adapters/video/bunny.js';
 import { createManualDomainProvisioner } from '#adapters/domains/manual.js';
 import { createVercelDomainProvisioner } from '#adapters/domains/vercel.js';
@@ -755,6 +755,7 @@ export interface AppDeps extends SignInClientDeps {
   accountSecurity: AccountSecurityReader;
   accountIdentities: AccountIdentityReader;
   health: HealthPort;
+  ksefValidatorHealth(): Promise<'ok' | 'unavailable'>;
   appVersion: string;
   commitSha: string;
   deploymentIdentity: DeploymentIdentity;
@@ -2000,6 +2001,7 @@ export const createDeps = (
     accountSecurity,
     accountIdentities: createAccountIdentityReader(db),
     health: createHealthPort(db),
+    ksefValidatorHealth: getFa3ValidatorHealth,
     appVersion: APP_VERSION,
     commitSha: env.APP_COMMIT_SHA ?? 'unknown',
     deploymentIdentity: selectDeploymentIdentity(env),

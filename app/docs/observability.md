@@ -50,16 +50,24 @@ restore the last recorded state, and outputs `should_page`, `recovered`,
 and on nothing else.
 
 Only a check with a real result is measured. The smoke monitors hand the gate the
-checks their log reports as `ok` or `failed`; a `skipped` or `warning` check is
-neither measured nor failing, so it is never cleared to page by a run that did
-not exercise it and keeps its observe-only state until it passes here.
+checks their log reports as `ok` or `failed`. A `skipped` or `warning` check has
+no pass or fail result, so it neither clears nor pages and stays observe-only
+until it passes on that environment. A skipped reseed and an alias wait that had
+no commit to compare are not measured either. While the staging database
+fingerprint is unpinned, `database-fingerprint` is neither measured nor failing.
 
 State travels between runs as one workflow artifact per monitor and environment,
-`alert-gate-<workflow>-<environment>`, holding whether the monitor has ever been
-green, whether a page is still outstanding, the failing set that was last paged
-for, and the names cleared to page (every check that has been green here at least
-once). The artifact is overwritten by every run that records state and kept for
-the repository's artifact retention period.
+`alert-gate-<workflow>-<environment>`, holding a format version, whether the
+monitor has ever been green, whether a page is still outstanding, the failing set
+that was last paged for, and the names cleared to page (every check that has been
+green here at least once). The artifact is overwritten by every run that records
+state and kept for the repository's artifact retention period.
+
+Clearances recorded before the format version existed are dropped on the first
+green run that reads them: that run keeps only the checks that passed in it and
+records the current version. A check that run did not measure is observe-only
+again until it passes. Until that green run, a red run decides with the recorded
+clearances and keeps the state in its old format.
 
 If the artifact list answers and its newest entries hold no unexpired state, the
 gate starts in observe-only. If it reads the recorded state, it uses it and records the next
@@ -252,26 +260,34 @@ decides whether that failure pages.
 ## Post-deploy remote smoke
 
 `.github/workflows/prod-smoke.yml` runs on a `deployment_status` event with
-state `success` and environment `Production`, and on `workflow_dispatch`. Both
-the wait and the checks target `$PROD_BASE_URL` — every tenant host serves
-`/api/health`, so the commit attestation holds on the tenant's own host and the
-smoke never signs a member of one tenant in on another's. It waits until that
-host reports the deployment's commit (up to five minutes), reseeds the smoke
-tenant, then runs `pnpm run smoke:remote` (`app/scripts/remote-smoke.ts`) with
-`EXPECTED_SHA` set to that commit.
+state `success` and environment `Production`, and on `workflow_dispatch`. A
+`deployment_status` run smokes the tenant smoke host
+`https://<SMOKE_TENANT>.togethercommunity.app`; a manual dispatch smokes its
+`base_url` input, or `PROD_BASE_URL` when the input is empty. Both the wait and
+the checks target that one host — every tenant host serves `/api/health`, so the
+commit attestation holds on the tenant's own host and the smoke never signs a
+member of one tenant in on another's. It waits until that host reports the
+deployment's commit (up to five minutes), reseeds the smoke tenant, then runs
+`pnpm run smoke:remote` (`app/scripts/remote-smoke.ts`) with `EXPECTED_SHA` set
+to that commit.
 
-A manual dispatch may point `base_url` at any host; left empty it smokes
-`PROD_BASE_URL`. It may also leave `expected_sha` empty, and the wait and the
+The resolved host must be one canonical https origin: `https://`, a lower-case
+host name, and nothing after it (no credentials, port, path, query or trailing
+slash). The commit must be empty or the full 40-character lower-case SHA. Any
+other value fails the run with an error before anything is smoked, so it never
+reaches the alert gate.
+
+A manual dispatch may leave `expected_sha` empty, and the wait and the
 `health-attestation` match are then both skipped, so any commit the host serves
 is accepted.
 
-Only a run against the production smoke host —
-`https://<SMOKE_TENANT>.togethercommunity.app`, the host a `deployment_status`
-run smokes — reads and records the production alert state and may send an SMS.
-A dispatch aimed at any other host, including a `PROD_BASE_URL` that differs from
-it, is summary-only: the run still fails on a failing check and its job summary
-says that no alert state was read or recorded, but the alert gate does not run,
-so it can neither arm, clear nor page a production check.
+Only a run against the tenant smoke host reads and records the production alert
+state and may send an SMS. Every other target, including a `PROD_BASE_URL` that
+differs from it, is summary-only: the run still fails on a failing check and its
+job summary says that no alert state was read or recorded, but the alert gate
+does not run, so it can neither arm, clear nor page a production check. The
+operator secret is never sent to such a target and the smoke step gets no member
+credentials, so its reseed and its member checks are skipped.
 
 The wait comes first so the reseed always reaches the build under test — on the
 deployment the alias would otherwise still be answering from the previous one,
@@ -302,7 +318,8 @@ Checks 5–8 need the synthetic member. When **both** `SMOKE_MEMBER_EMAIL` and
 the reason `SMOKE_MEMBER_EMAIL and SMOKE_MEMBER_PASSWORD are not configured`,
 prints `smoke:remote: NOTICE member checks skipped — set SMOKE_MEMBER_EMAIL and
 SMOKE_MEMBER_PASSWORD`, and exits 0. The public surface is still smoked, the run
-stays green and no SMS is sent.
+stays green and no SMS is sent. A run against any target other than the tenant
+smoke host skips the four checks the same way, whatever secrets are set.
 
 When only **one** of the two is set the smoke fails `member-sign-in` with the
 name of the missing variable: a half-configured secret pair is a
@@ -360,7 +377,7 @@ synthetic demo tenant instead of the deployment that matters.
 | `SMOKE_TENANT` | prod-health, prod-smoke, main-watchdog | `acme` — the tenant slug the production smoke variables build their default host from. |
 | `PROD_HEALTH_HOST` | prod-health, main-watchdog | `<SMOKE_TENANT>.togethercommunity.app` — the host `/api/health` and `/api/health/deep` are probed on. |
 | `MAIN_WATCHDOG_ACKNOWLEDGED_SHA` | main-watchdog | Empty — nothing is acknowledged. The owner sets it to the full commit at the head of `main` when that commit can get no `ci` push run (see [Main watchdog](#main-watchdog)). |
-| `PROD_BASE_URL` | prod-smoke | `https://<SMOKE_TENANT>.togethercommunity.app` — the deployment smoked on `deployment` events and on a dispatch that leaves `base_url` empty. |
+| `PROD_BASE_URL` | prod-smoke | `https://<SMOKE_TENANT>.togethercommunity.app` — the deployment smoked by a dispatch that leaves `base_url` empty; `deployment_status` runs always smoke the tenant smoke host. It must be a canonical https origin, and any value other than the tenant smoke host makes such a dispatch summary-only. |
 | `STAGING_HOST` | staging-links | `acme.staging.togethercommunity.app` — the seeded tenant host published as the deployment's environment URL and pinned on the promotion pull request. |
 | `VERCEL_DEPLOYMENTS_URL` | staging-links | `https://vercel.com/dashboard` — the deployments list linked from the same places. |
 

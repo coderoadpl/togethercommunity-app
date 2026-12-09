@@ -3918,7 +3918,7 @@ describe('KSeF HTTP surfaces', () => {
     expect(dispatch).toHaveBeenCalledOnce();
   });
 
-  it('purges expired rate-limit windows on the same hourly run', async () => {
+  it('purges expired rate-limit windows on the same dispatch run', async () => {
     const purgeExpired = vi.fn(async () => 3);
     const app = ksefApp(
       async () => ok({ processed: false, invoiceId: null, processedCount: 0 }),

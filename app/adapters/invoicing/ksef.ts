@@ -114,6 +114,59 @@ const encryptedForCertificate = (content: Uint8Array, certificate: string): Buff
   }, content);
 };
 
+type BootstrapStage = 'challenge' | 'certificates' | 'encrypt' | 'ksef-token' | 'poll' | 'redeem';
+
+const errorNamePattern = /^[A-Za-z][A-Za-z0-9]{0,39}$/;
+const errorCodePattern = /^[A-Z][A-Z0-9_]{0,59}$/;
+// A closed list, because an open subtype pattern would let a reflected token through as a media type.
+const mediaTypePattern =
+  /^(?:application\/(?:json|problem\+json|xml|octet-stream)|text\/(?:html|plain|xml))$/;
+
+const propertyOf = (value: unknown, key: string): unknown => {
+  if (typeof value !== 'object' || value === null) return undefined;
+  try {
+    return Reflect.get(value, key);
+  } catch {
+    return undefined;
+  }
+};
+
+const matching = (value: unknown, pattern: RegExp): string | undefined =>
+  typeof value === 'string' && pattern.test(value) ? value : undefined;
+
+const errorClass = (thrown: unknown): string => {
+  const name = matching(propertyOf(thrown, 'name'), errorNamePattern) ?? 'unknown';
+  const code = matching(propertyOf(thrown, 'code'), errorCodePattern);
+  return code === undefined ? name : `${name} ${code}`;
+};
+
+const failureClass = (thrown: unknown): string => {
+  const cause = propertyOf(thrown, 'cause');
+  return cause === undefined || cause === null
+    ? errorClass(thrown)
+    : `${errorClass(thrown)}, caused by ${errorClass(cause)}`;
+};
+
+const answerShape = (response: Response): string => {
+  const contentType = response.headers.get('content-type');
+  const mediaType = contentType === null
+    ? 'no content type'
+    : matching(contentType.split(';', 1)[0]?.trim().toLowerCase(), mediaTypePattern)
+      ?? 'other content type';
+  return `HTTP ${String(response.status)}, ${mediaType}`;
+};
+
+type JsonBody = { json: true; value: unknown } | { json: false; answer: string };
+
+const jsonBody = async (response: Response): Promise<JsonBody> => {
+  try {
+    return { json: true, value: await response.json() };
+  } catch (cause) {
+    if (cause instanceof SyntaxError) return { json: false, answer: answerShape(response) };
+    throw cause;
+  }
+};
+
 const responseError = async (response: Response): Promise<AppError> => {
   const body = await response.clone().json().catch(() => null);
   if (response.status === 401) return integrationAuth('KSeF access token was rejected');
@@ -168,12 +221,20 @@ export const createKsefClient = (options: KsefClientOptions): KsefClientPort => 
     try {
       const response = await request(environment, '/security/public-key-certificates');
       if (!response.ok) return err(await responseError(response));
-      const parsed = z.array(certificateSchema).safeParse(await response.json());
+      const body = await jsonBody(response);
+      if (!body.json) {
+        return err(integrationUnavailable(
+          `KSeF public certificate endpoint got an answer that is not JSON (${body.answer})`,
+        ));
+      }
+      const parsed = z.array(certificateSchema).safeParse(body.value);
       return parsed.success
         ? ok(parsed.data)
         : err(integrationUnavailable('KSeF returned invalid public certificates'));
-    } catch {
-      return err(integrationUnavailable('KSeF public certificate endpoint is unreachable'));
+    } catch (cause) {
+      return err(integrationUnavailable(
+        `KSeF public certificate endpoint is unreachable (${failureClass(cause)})`,
+      ));
     }
   };
 
@@ -197,17 +258,26 @@ export const createKsefClient = (options: KsefClientOptions): KsefClientPort => 
     environment: KsefEnvironment,
     credentials: KsefCredentials,
   ): Promise<Result<CachedTokens, AppError>> => {
+    let stage: BootstrapStage = 'challenge';
+    const notJson = (answer: string) => err(integrationUnavailable(
+      `KSeF authentication got an answer that is not JSON (stage ${stage}: ${answer})`,
+    ));
     try {
       const challengeResponse = await request(environment, '/auth/challenge', { method: 'POST' });
       if (!challengeResponse.ok) return err(await responseError(challengeResponse));
-      const challenge = challengeSchema.safeParse(await challengeResponse.json());
+      const challengeBody = await jsonBody(challengeResponse);
+      if (!challengeBody.json) return notJson(challengeBody.answer);
+      const challenge = challengeSchema.safeParse(challengeBody.value);
       if (!challenge.success) return err(integrationUnavailable('KSeF returned an invalid auth challenge'));
+      stage = 'certificates';
       const certificate = await activeCertificate(environment, 'KsefTokenEncryption');
       if (!certificate.ok) return certificate;
+      stage = 'encrypt';
       const encryptedToken = encryptedForCertificate(
         new TextEncoder().encode(`${credentials.token}|${String(challenge.data.timestampMs)}`),
         certificate.value.certificate,
       ).toString('base64');
+      stage = 'ksef-token';
       const initResponse = await request(environment, '/auth/ksef-token', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -219,8 +289,11 @@ export const createKsefClient = (options: KsefClientOptions): KsefClientPort => 
         }),
       });
       if (!initResponse.ok) return err(await responseError(initResponse));
-      const initialized = authInitSchema.safeParse(await initResponse.json());
+      const initBody = await jsonBody(initResponse);
+      if (!initBody.json) return notJson(initBody.answer);
+      const initialized = authInitSchema.safeParse(initBody.value);
       if (!initialized.success) return err(integrationUnavailable('KSeF returned an invalid auth operation'));
+      stage = 'poll';
       let complete = false;
       for (let attempt = 0; attempt < 30; attempt += 1) {
         const pollResponse = await request(
@@ -229,7 +302,9 @@ export const createKsefClient = (options: KsefClientOptions): KsefClientPort => 
           { headers: { authorization: `Bearer ${initialized.data.authenticationToken.token}` } },
         );
         if (!pollResponse.ok) return err(await responseError(pollResponse));
-        const polled = authStatusSchema.safeParse(await pollResponse.json());
+        const pollBody = await jsonBody(pollResponse);
+        if (!pollBody.json) return notJson(pollBody.answer);
+        const polled = authStatusSchema.safeParse(pollBody.value);
         if (!polled.success) return err(integrationUnavailable('KSeF returned an invalid auth status'));
         if (polled.data.status.code === 200) {
           complete = true;
@@ -241,12 +316,15 @@ export const createKsefClient = (options: KsefClientOptions): KsefClientPort => 
         await wait(500);
       }
       if (!complete) return err(integrationUnavailable('KSeF authentication did not complete in time'));
+      stage = 'redeem';
       const redeemResponse = await request(environment, '/auth/token/redeem', {
         method: 'POST',
         headers: { authorization: `Bearer ${initialized.data.authenticationToken.token}` },
       });
       if (!redeemResponse.ok) return err(await responseError(redeemResponse));
-      const redeemed = tokensSchema.safeParse(await redeemResponse.json());
+      const redeemBody = await jsonBody(redeemResponse);
+      if (!redeemBody.json) return notJson(redeemBody.answer);
+      const redeemed = tokensSchema.safeParse(redeemBody.value);
       if (!redeemed.success) return err(integrationUnavailable('KSeF returned invalid access tokens'));
       const cached = {
         accessToken: redeemed.data.accessToken.token,
@@ -256,8 +334,10 @@ export const createKsefClient = (options: KsefClientOptions): KsefClientPort => 
       };
       tokens.set(sessionKey(environment, credentials), cached);
       return ok(cached);
-    } catch {
-      return err(integrationUnavailable('KSeF authentication is unreachable'));
+    } catch (cause) {
+      return err(integrationUnavailable(
+        `KSeF authentication is unreachable (stage ${stage}: ${failureClass(cause)})`,
+      ));
     }
   };
 
@@ -272,7 +352,13 @@ export const createKsefClient = (options: KsefClientOptions): KsefClientPort => 
         headers: { authorization: `Bearer ${cached.refreshToken}` },
       });
       if (!response.ok) return bootstrap(environment, credentials);
-      const parsed = refreshedTokenSchema.safeParse(await response.json());
+      const body = await jsonBody(response);
+      if (!body.json) {
+        return err(integrationUnavailable(
+          `KSeF token refresh got an answer that is not JSON (${body.answer})`,
+        ));
+      }
+      const parsed = refreshedTokenSchema.safeParse(body.value);
       if (!parsed.success) return err(integrationUnavailable('KSeF returned an invalid refreshed token'));
       const refreshed = {
         ...cached,
@@ -281,8 +367,8 @@ export const createKsefClient = (options: KsefClientOptions): KsefClientPort => 
       };
       tokens.set(sessionKey(environment, credentials), refreshed);
       return ok(refreshed);
-    } catch {
-      return err(integrationUnavailable('KSeF token refresh is unreachable'));
+    } catch (cause) {
+      return err(integrationUnavailable(`KSeF token refresh is unreachable (${failureClass(cause)})`));
     }
   };
 
@@ -318,8 +404,8 @@ export const createKsefClient = (options: KsefClientOptions): KsefClientPort => 
         response = await send(refreshed.value.accessToken);
       }
       return response.ok ? ok(response) : err(await responseError(response));
-    } catch {
-      return err(integrationUnavailable('KSeF request outcome is unknown'));
+    } catch (cause) {
+      return err(integrationUnavailable(`KSeF request outcome is unknown (${failureClass(cause)})`));
     }
   };
 

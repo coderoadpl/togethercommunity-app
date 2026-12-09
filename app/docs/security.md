@@ -1925,7 +1925,7 @@ shop route answers a signed link or the content of a product file.
 endpoints that ask a third party on an anonymous request; the other is the
 [VAT register lookup](#vat-register-lookup). Other public routes can contact a
 third party too, for example checkout session creation, which asks the carrier
-as described below. Its limits:
+as described below. The limits of the parcel locker lookup:
 
 - The outbound call goes to one fixed host,
   `https://api-shipx-pl.easypack24.net/v1/points/`, for live and test mode; no

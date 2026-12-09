@@ -52,8 +52,9 @@ const BillingCorrectionDialog = ({ orderId, billing, title, close, onSaved }: { 
             disabled={save.isPending} error={errors[field] !== undefined}
             helperText={errors[field] === undefined ? undefined : fieldHelp[field]}
             onChange={(event) => {
+              const { value } = event.target;
               pendingLookup.current?.edited.add(field);
-              setDraft({ ...draft, [field]: event.target.value });
+              setDraft((current) => ({ ...current, [field]: value }));
             }} />
         ))}
         {save.isError ? <Alert severity="error">{localizePanelError(save.error, t)}</Alert> : null}

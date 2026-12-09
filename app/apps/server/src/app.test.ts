@@ -4002,7 +4002,9 @@ describe('billing lookup routes', () => {
 
   it('requires a workspace and applies the same per-minute address limit across workspaces', async () => {
     const h = setup();
-    expect((await h.post('unknown')).status).toBe(404);
+    const unknown = await h.post('unknown');
+    expect(unknown.status).toBe(404);
+    expect(await unknown.json()).toMatchObject({ ok: false, error: { code: 'tenant_not_found' } });
     expect((await h.post(acme.slug, '192.0.2.1', '0000000001')).status).toBe(400);
     expect(h.claim).not.toHaveBeenCalled();
     for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -4028,7 +4030,7 @@ describe('billing lookup routes', () => {
     expect(h.lookup).toHaveBeenCalledTimes(11);
   });
 
-  it('reserves twenty lookups for staff after checkout spends its share and caps the total at eighty', async () => {
+  it('keeps twenty lookups for staff of a workspace whose own bucket is not spent after checkout spends its share, and caps the total at eighty', async () => {
     const h = setup();
     for (let minute = 0; minute < 2; minute += 1) {
       for (let address = 1; address <= 6; address += 1) {

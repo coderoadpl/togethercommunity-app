@@ -1921,9 +1921,11 @@ shop route answers a signed link or the content of a product file.
 
 ## Parcel locker lookup
 
-`GET /api/public/parcel-lockers/<code>` is one of two public routes that make
-the server call a third party on an anonymous request; the other is the
-[VAT register lookup](#vat-register-lookup). Its limits:
+`GET /api/public/parcel-lockers/<code>` is one of two dedicated public lookup
+endpoints that ask a third party on an anonymous request; the other is the
+[VAT register lookup](#vat-register-lookup). Other public routes can contact a
+third party too, for example checkout session creation, which asks the carrier
+as described below. Its limits:
 
 - The outbound call goes to one fixed host,
   `https://api-shipx-pl.easypack24.net/v1/points/`, for live and test mode; no
@@ -1985,10 +1987,11 @@ the Polish Ministry of Finance:
 
 - `POST /api/public/checkout/billing-lookup` takes `{ "nip": "..." }` from an
   anonymous checkout buyer. The workspace comes from the standard tenant
-  resolver (host or tenant header); an unknown workspace answers `not_found`
-  before anything else. The body must be `application/json` and match a strict
-  schema; the route is classified `public` in the request-origin policy, so it
-  has no request-origin check, and it sends no open CORS headers.
+  resolver (host or tenant header); an unknown workspace answers
+  `tenant_not_found` (HTTP 404) before anything else. The body must be
+  `application/json` and match a strict schema; the route is classified
+  `public` in the request-origin policy, so it has no request-origin check, and
+  it sends no open CORS headers.
 - `POST /api/orders/:orderId/billing-details/lookup` is the staff variant for
   the billing correction dialog. It needs a session with `invoice:write` in the
   workspace, passes the standard session request-origin check, and looks up the
@@ -2016,7 +2019,10 @@ Both answer with `Cache-Control: no-store`. What reaches the register:
   company name, a street address, a postal code, a city and the country `PL`.
 - A register status other than 200, a redirect, a timeout, an oversize or
   unparsable body, or a schema mismatch answers `integration_unavailable`; a
-  register `429` answers `rate_limited`; an empty subject answers `not_found`.
+  register `429` answers `rate_limited`, carrying the register's
+  `Retry-After` only when it is a whole number of seconds (one to five digits,
+  from 1 to 86,400); an HTTP date or any other value is dropped. An empty
+  subject answers `not_found`.
 - Deployments in local development, in tests and with `PAYMENT_PROVIDER=fake`
   use a fake register that never leaves the process.
 
@@ -2034,8 +2040,9 @@ on `APP_ENV` or any environment variable:
 
 - The public route claims in this order: per-address minute, per-address day,
   workspace, public share, total. The staff route claims the workspace bucket
-  and then the total, so staff keep at least 20 lookups a day after the public
-  share is spent. Each key carries its own window (the minute start or the
+  and then the total, so the public route can never use the last 20 of the
+  deployment-wide 80; staff of a workspace whose own bucket is not spent can
+  use them. Each key carries its own window (the minute start or the
   Warsaw date), so a delayed claim of the previous window never resets the
   current one.
 - Claims are not refunded: a refusal by a later bucket, a failed register call
@@ -2045,8 +2052,9 @@ on `APP_ENV` or any environment variable:
   passes while they run, the lookup answers `rate_limited` with
   `Retry-After: 1` instead of asking the register with the old date.
 - Every `rate_limited` answer carries `Retry-After`: until the refusing
-  bucket's window ends (the next minute or the next Warsaw midnight), and for a
-  register `429` that names no delay, the whole seconds until the next Warsaw
+  bucket's window ends (the next minute or the next Warsaw midnight). For a
+  register `429` it is the register's own delay when the register named a
+  valid one (see above), and otherwise the whole seconds until the next Warsaw
   midnight, at least 1. The message does not name the bucket.
 
 Known limits:
@@ -2058,6 +2066,14 @@ Known limits:
 - The public share and the total are deployment-wide: anonymous lookups in one
   workspace can spend the public share of every workspace, within that
   workspace's own daily cap of 30.
+- The workspace bucket of 30 is shared by anonymous checkout lookups and staff
+  lookups of that workspace, and the public route claims it before the public
+  share and the total. Anonymous traffic can therefore use all 30 lookups of a
+  workspace and leave its staff without lookups until the next Warsaw
+  midnight, and a checkout lookup that the public share or the total refuses
+  afterwards still counts against the workspace bucket. Staff then type the
+  billing details by hand: the lookup only fills form fields, and saving a
+  billing correction or issuing an invoice does not depend on it.
 
 ## InPost ShipX credentials
 

@@ -38,8 +38,16 @@ export const claimCheckoutBillingMinute = async (clientAddress: string, deps: Pu
   }, { buckets: deps.buckets, clock: { nowIso: () => now } });
 };
 
+const MAX_RETRY_AFTER_SECONDS = 86_400;
+
+const namesDelay = (details: unknown): boolean => {
+  if (typeof details !== 'object' || details === null) return false;
+  const seconds: unknown = Reflect.get(details, 'retryAfterSeconds');
+  return typeof seconds === 'number' && Number.isInteger(seconds) && seconds >= 1 && seconds <= MAX_RETRY_AFTER_SECONDS;
+};
+
 const withRetryAfter = (error: AppError, nextMidnight: number, deps: BillingLookupDeps) => {
-  if (error.code !== 'rate_limited' || typeof Reflect.get(error.details ?? {}, 'retryAfterSeconds') === 'number') return err(error);
+  if (error.code !== 'rate_limited' || namesDelay(error.details)) return err(error);
   const retryAfterSeconds = Math.max(1, Math.ceil((nextMidnight - Date.parse(deps.clock.nowIso())) / 1_000));
   const details = typeof error.details === 'object' && error.details !== null ? error.details : {};
   return err(appError(error.code, error.message, { ...details, retryAfterSeconds }));

@@ -72,6 +72,20 @@ describe('billing lookup', () => {
     expect(await lookupCheckoutBilling(publicInput, named.deps)).toMatchObject({ ok: false, error: { details: { retryAfterSeconds: 30 } } });
   });
 
+  it.each([
+    ['a primitive', 30],
+    ['a null', null],
+    ['a negative delay', { retryAfterSeconds: -5 }],
+    ['a zero delay', { retryAfterSeconds: 0 }],
+    ['a fractional delay', { retryAfterSeconds: 1.5 }],
+    ['a non-finite delay', { retryAfterSeconds: Number.POSITIVE_INFINITY }],
+    ['a delay above one day', { retryAfterSeconds: 86_401 }],
+    ['a textual delay', { retryAfterSeconds: '30' }],
+  ])('falls back to the next Warsaw midnight when the register limit carries %s', async (_shape, details) => {
+    const h = harness(err(appError('rate_limited', 'Too many requests', details)));
+    expect(await lookupCheckoutBilling(publicInput, h.deps)).toMatchObject({ ok: false, error: { code: 'rate_limited', details: { retryAfterSeconds: 81_900 } } });
+  });
+
   it('does not call the register when Warsaw midnight passes while a claim is pending', async () => {
     const h = harness(ok(subject));
     let instant = '2026-10-25T22:59:59.900Z';

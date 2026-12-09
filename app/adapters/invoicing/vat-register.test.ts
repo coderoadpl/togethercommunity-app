@@ -45,6 +45,22 @@ describe('VAT register adapter', () => {
     } });
   });
 
+  it('passes a whole-second register delay through on a 429', async () => {
+    const { register } = withResponse(new Response('Untrusted body', { status: 429, headers: { 'Retry-After': '120' } }));
+    expect(await register.lookup(nip, date)).toEqual({ ok: false, error: {
+      code: 'rate_limited', message: 'Too many requests', details: { retryAfterSeconds: 120 },
+    } });
+  });
+
+  it.each([['Wed, 21 Oct 2026 07:28:00 GMT'], ['0'], ['-5'], ['1.5'], ['86401'], ['000000'], [''], [null]])(
+    'drops an unusable register delay %j on a 429', async (retryAfter) => {
+      const headers = new Headers();
+      if (retryAfter !== null) headers.set('Retry-After', retryAfter);
+      const { register } = withResponse(new Response('Untrusted body', { status: 429, headers }));
+      expect(await register.lookup(nip, date)).toEqual({ ok: false, error: { code: 'rate_limited', message: 'Too many requests' } });
+    },
+  );
+
   it.each(['not JSON', '{"result": {"subject": {"name": 42}}}'])('refuses an unexpected 200 body', async (body) => {
     expect(await withResponse(new Response(body)).register.lookup(nip, date)).toMatchObject({ ok: false, error: { code: 'integration_unavailable' } });
   });

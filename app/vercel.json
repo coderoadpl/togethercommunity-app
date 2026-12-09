@@ -260,7 +260,7 @@
     },
     {
       "path": "/api/internal/dispatch-ksef",
-      "schedule": "0 * * * *"
+      "schedule": "* * * * *"
     },
     {
       "path": "/api/internal/domain-check",

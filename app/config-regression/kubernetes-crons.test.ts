@@ -31,7 +31,7 @@ describe('Kubernetes scheduled calls', () => {
 
   it('catches a cron that is added, dropped or rescheduled on one side only', () => {
     const documented = read('docs/kubernetes.md');
-    const rescheduled = documented.replace('| `/api/internal/dispatch-ksef` | `0 * * * *` |', '| `/api/internal/dispatch-ksef` | `*/5 * * * *` |');
+    const rescheduled = documented.replace('| `/api/internal/dispatch-ksef` | `* * * * *` |', '| `/api/internal/dispatch-ksef` | `*/5 * * * *` |');
     const dropped = documented.replace(/^\| `\/api\/internal\/domain-check` .*\n/mu, '');
 
     expect(rescheduled).not.toBe(documented);

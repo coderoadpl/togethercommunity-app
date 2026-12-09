@@ -392,3 +392,233 @@ describe('KSeF API client', () => {
       .get('x-continuation-token')).toBe('next-page');
   });
 });
+
+describe('KSeF failure diagnosis', () => {
+  const token = 'tenant-ksef-token';
+  const contextNip = '5555555555';
+  const bearer = 'operation-jwt';
+  const input = {
+    environment: 'test' as const,
+    credentials: { tenantId: 'tenant-1', credentialSlot: 'live' as const, token, contextNip },
+  };
+
+  type Route = () => Response | Promise<Response>;
+
+  const html = (body = '<html><body>Gateway</body></html>'): Response =>
+    new Response(body, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } });
+
+  const timeout = (): DOMException =>
+    new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+
+  const fetchFailed = (code: string, name = 'Error'): TypeError => {
+    const cause = Object.assign(new Error(`connect ${code} api-test.ksef.mf.gov.pl`), { code });
+    cause.name = name;
+    return new TypeError('fetch failed', { cause });
+  };
+
+  const fetcherWith = (routes: Record<string, Route>): typeof fetch => async (request) => {
+    const url = new URL(typeof request === 'string' ? request : request instanceof URL ? request.href : request.url);
+    const path = url.pathname.replace(/^\/v2/, '');
+    const route = routes[path];
+    if (route !== undefined) return route();
+    if (path === '/auth/challenge') return json({ challenge: 'challenge-1', timestampMs: 1785186000000 });
+    if (path === '/security/public-key-certificates') {
+      return json([{
+        certificate,
+        publicKeyId: 'public-key-id',
+        validFrom: '1998-01-01T00:00:00Z',
+        validTo: '1999-01-01T00:00:00Z',
+        usage: ['KsefTokenEncryption', 'SymmetricKeyEncryption'],
+      }]);
+    }
+    if (path === '/auth/ksef-token') {
+      return json({
+        referenceNumber: 'auth-ref',
+        authenticationToken: { token: bearer, validUntil: '1998-07-27T11:00:00Z' },
+      }, 202);
+    }
+    if (path === '/auth/auth-ref') return json({ status: { code: 200, description: 'ok' } });
+    if (path === '/auth/token/redeem') {
+      return json({
+        accessToken: { token: 'access-1', validUntil: '1998-07-27T10:00:10Z' },
+        refreshToken: { token: 'refresh-1', validUntil: '1998-08-03T10:00:00Z' },
+      });
+    }
+    if (path === '/auth/token/refresh') {
+      return json({ accessToken: { token: 'access-2', validUntil: '1998-07-27T10:30:00Z' } });
+    }
+    throw new Error(`Unexpected request: ${url.pathname}`);
+  };
+
+  const clientWith = (routes: Record<string, Route>, now = () => new Date('1998-07-27T10:00:00Z')) =>
+    createKsefClient({
+      fetcher: fetcherWith(routes),
+      baseUrls: { test: 'https://test.example.com/v2', production: 'https://production.example.com/v2' },
+      now,
+      wait: async () => undefined,
+    });
+
+  const failure = (message: string) => ({ ok: false, error: { code: 'integration_unavailable', message } });
+
+  it.each([
+    {
+      scenario: 'a timeout at the challenge',
+      routes: { '/auth/challenge': () => { throw timeout(); } },
+      message: 'KSeF authentication is unreachable (stage challenge: TimeoutError)',
+    },
+    {
+      scenario: 'an HTML answer at the challenge',
+      routes: { '/auth/challenge': () => html() },
+      message: 'KSeF authentication got an answer that is not JSON (stage challenge: HTTP 200, text/html)',
+    },
+    {
+      scenario: 'a timeout while reading the challenge body',
+      routes: {
+        '/auth/challenge': () => new Response(new ReadableStream({
+          pull: (controller) => { controller.error(timeout()); },
+        }), { headers: { 'content-type': 'application/json' } }),
+      },
+      message: 'KSeF authentication is unreachable (stage challenge: TimeoutError)',
+    },
+    {
+      scenario: 'an unreachable certificate list',
+      routes: { '/security/public-key-certificates': () => { throw fetchFailed('ECONNRESET'); } },
+      message: 'KSeF public certificate endpoint is unreachable (TypeError, caused by Error ECONNRESET)',
+    },
+    {
+      scenario: 'an HTML certificate list',
+      routes: { '/security/public-key-certificates': () => html() },
+      message: 'KSeF public certificate endpoint got an answer that is not JSON (HTTP 200, text/html)',
+    },
+    {
+      scenario: 'a fetch failure at the KSeF token step',
+      routes: { '/auth/ksef-token': () => { throw fetchFailed('ENOTFOUND'); } },
+      message: 'KSeF authentication is unreachable (stage ksef-token: TypeError, caused by Error ENOTFOUND)',
+    },
+    {
+      scenario: 'a timeout while polling',
+      routes: { '/auth/auth-ref': () => { throw timeout(); } },
+      message: 'KSeF authentication is unreachable (stage poll: TimeoutError)',
+    },
+    {
+      scenario: 'a non-JSON poll answer without a content type',
+      routes: { '/auth/auth-ref': () => new Response(new TextEncoder().encode('busy'), { status: 200 }) },
+      message: 'KSeF authentication got an answer that is not JSON (stage poll: HTTP 200, no content type)',
+    },
+    {
+      scenario: 'a connect timeout at redeem',
+      routes: {
+        '/auth/token/redeem': () => { throw fetchFailed('UND_ERR_CONNECT_TIMEOUT', 'ConnectTimeoutError'); },
+      },
+      message: 'KSeF authentication is unreachable (stage redeem: TypeError, caused by ConnectTimeoutError UND_ERR_CONNECT_TIMEOUT)',
+    },
+  ])('reports the step and failure class for $scenario', async ({ routes, message }) => {
+    expect(await clientWith(routes).validateCredentials(input)).toEqual(failure(message));
+  });
+
+  it('reports the certificates stage when choosing the active certificate throws', async () => {
+    const client = clientWith({}, () => { throw new RangeError('clock unavailable'); });
+    expect(await client.validateCredentials(input)).toEqual(
+      failure('KSeF authentication is unreachable (stage certificates: RangeError)'),
+    );
+  });
+
+  it('reports the encrypt stage when the active certificate cannot be parsed', async () => {
+    const client = clientWith({
+      '/security/public-key-certificates': () => json([{
+        certificate: Buffer.from('not-a-certificate').toString('base64'),
+        publicKeyId: 'public-key-id',
+        validFrom: '1998-01-01T00:00:00Z',
+        validTo: '1999-01-01T00:00:00Z',
+        usage: ['KsefTokenEncryption'],
+      }]),
+    });
+    const result = await client.validateCredentials(input);
+    expect(result).toMatchObject({ ok: false, error: { code: 'integration_unavailable' } });
+    expect(result.ok ? '' : result.error.message)
+      .toMatch(/^KSeF authentication is unreachable \(stage encrypt: Error ERR_OSSL_[A-Z0-9_]+\)$/);
+  });
+
+  it.each([
+    {
+      scenario: 'an unreachable refresh endpoint',
+      route: () => { throw fetchFailed('ENOTFOUND'); },
+      message: 'KSeF token refresh is unreachable (TypeError, caused by Error ENOTFOUND)',
+    },
+    {
+      scenario: 'an HTML refresh answer',
+      route: () => html(),
+      message: 'KSeF token refresh got an answer that is not JSON (HTTP 200, text/html)',
+    },
+  ])('reports the failure class for $scenario', async ({ route, message }) => {
+    const client = clientWith({ '/auth/token/refresh': route });
+    expect((await client.validateCredentials(input)).ok).toBe(true);
+    expect(await client.validateCredentials(input)).toEqual(failure(message));
+  });
+
+  it('reports the failure class when a protected request does not answer', async () => {
+    const client = clientWith({
+      '/auth/token/redeem': () => json({
+        accessToken: { token: 'access-1', validUntil: '1998-07-27T11:00:00Z' },
+        refreshToken: { token: 'refresh-1', validUntil: '1998-08-03T10:00:00Z' },
+      }),
+      '/sessions/online': () => { throw timeout(); },
+    });
+    expect(await client.openSession(input)).toEqual(
+      failure('KSeF request outcome is unknown (TimeoutError)'),
+    );
+  });
+
+  it('never puts secrets, bodies, headers or error messages into the diagnosis', async () => {
+    const secrets = [token, contextNip, bearer, `Bearer ${bearer}`];
+    const leaky = `token=${token} nip=${contextNip} authorization=Bearer ${bearer}`;
+    const leakyError = (): Error => new Error(leaky, { cause: new Error(leaky) });
+    const hostile = (name: string, code: unknown): Error =>
+      Object.assign(new Error(leaky), { name, code, cause: { name: leaky, code: leaky } });
+    const scenarios: Array<{ routes: Record<string, Route>; message: string }> = [
+      {
+        routes: { '/auth/challenge': () => { throw leakyError(); } },
+        message: 'KSeF authentication is unreachable (stage challenge: Error, caused by Error)',
+      },
+      {
+        routes: {
+          '/auth/challenge': () => new Response(`<html>${leaky}</html>`, {
+            status: 200,
+            headers: { 'content-type': `text/html; charset=utf-8; token=${token}; nip=${contextNip}; bearer=${bearer}` },
+          }),
+        },
+        message: 'KSeF authentication got an answer that is not JSON (stage challenge: HTTP 200, text/html)',
+      },
+      {
+        routes: {
+          '/auth/challenge': () => new Response(`{"challenge": "${leaky}`, {
+            status: 200,
+            headers: { 'content-type': `text/${token}-${contextNip}+${bearer}` },
+          }),
+        },
+        message: 'KSeF authentication got an answer that is not JSON (stage challenge: HTTP 200, other content type)',
+      },
+      {
+        routes: { '/auth/auth-ref': () => { throw hostile('Error with spaces', 'econnreset lower'); } },
+        message: 'KSeF authentication is unreachable (stage poll: unknown, caused by unknown)',
+      },
+      {
+        routes: { '/auth/token/redeem': () => { throw hostile('A'.repeat(41), `E${'E'.repeat(60)}`); } },
+        message: 'KSeF authentication is unreachable (stage redeem: unknown, caused by unknown)',
+      },
+      {
+        routes: { '/auth/ksef-token': () => { throw hostile(token, 42); } },
+        message: 'KSeF authentication is unreachable (stage ksef-token: unknown, caused by unknown)',
+      },
+      {
+        routes: { '/auth/challenge': () => Promise.reject(leaky) },
+        message: 'KSeF authentication is unreachable (stage challenge: unknown)',
+      },
+    ];
+    for (const { routes, message } of scenarios) {
+      const result = await clientWith(routes).validateCredentials(input);
+      expect(result).toEqual(failure(message));
+      for (const secret of secrets) expect(result.ok ? '' : result.error.message).not.toContain(secret);
+    }
+  });
+});

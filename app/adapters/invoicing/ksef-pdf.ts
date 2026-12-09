@@ -42,8 +42,70 @@ interface TextLine {
   bold?: boolean;
 }
 
+const helveticaWidths = [
+  278, 278, 355, 556, 556, 889, 667, 222, 333, 333, 389, 584, 278, 333, 278, 278,
+  556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
+  1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
+  667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
+  222, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
+  556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
+];
+const helveticaBoldWidths = [
+  278, 333, 474, 556, 556, 889, 722, 278, 333, 333, 389, 584, 278, 333, 278, 278,
+  556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611,
+  975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778,
+  667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556,
+  278, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611,
+  611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584,
+];
+const asciiSpace = 32;
+const defaultFontSize = 10;
+const fontUnitsPerPoint = 1000 / defaultFontSize;
+const lineStep = 12;
+const pageTop = 790;
+const pageStride = 745;
+const rowStep = 24;
+
+const wrapText = (text: string, width: number, glyphWidths: readonly number[], characterLimit = Infinity): string[] => {
+  const printable = ascii(text);
+  if (printable === '') return [''];
+  const lines: string[] = [];
+  for (let start = 0; start < printable.length;) {
+    let end = start;
+    let lastBreak = start;
+    let advance = 0;
+    while (end < printable.length && end - start < characterLimit) {
+      advance += glyphWidths[printable.charCodeAt(end) - asciiSpace] ?? 0;
+      if (end > start && advance > width * fontUnitsPerPoint) break;
+      end += 1;
+      if (printable[end - 1] === ' ') lastBreak = end;
+    }
+    if (end < printable.length && printable[end] !== ' ' && lastBreak > start) end = lastBreak;
+    lines.push(printable.slice(start, end));
+    start = end;
+  }
+  return lines;
+};
+
+const stackedText = (lines: string[], x: number, y: number, bold = false): TextLine[] =>
+  lines.map((text, index) => ({ x, y: y - index * lineStep, text, bold }));
+
+const partyBlock = (x: number, width: number, title: string, name: string, nip: string, address: string) => {
+  const names = wrapText(name, width, helveticaBoldWidths);
+  const addresses = wrapText(address, width, helveticaWidths);
+  const nameExtra = (names.length - 1) * lineStep;
+  const lines: TextLine[] = [
+    { x, y: 720, text: title, size: 9, bold: true },
+    ...stackedText(names, x, 702, true),
+    { x, y: 686 - nameExtra, text: nip },
+    ...stackedText(addresses, x, 670 - nameExtra),
+  ];
+  return { lines, extraHeight: nameExtra + (addresses.length - 1) * lineStep };
+};
+
+const pageFor = (y: number): number => Math.max(0, Math.floor((pageTop - y) / pageStride));
+
 const createPdf = (lines: TextLine[], rules: Array<{ y: number; width?: number }>, preview: boolean): Uint8Array => {
-  const pageFor = (y: number): number => Math.max(0, Math.floor((790 - y) / 745));
   const pageCount = Math.max(1, ...lines.map((line) => pageFor(line.y) + 1));
   const regularFont = 3 + pageCount * 2;
   const objects = [
@@ -54,13 +116,13 @@ const createPdf = (lines: TextLine[], rules: Array<{ y: number; width?: number }
     const stream = [
       '0.82 G',
       ...rules.filter((rule) => pageFor(rule.y) === page).map((rule) =>
-        `45 ${String(rule.y + page * 745)} m ${String(45 + (rule.width ?? 505))} ${String(rule.y + page * 745)} l S`),
+        `45 ${String(rule.y + page * pageStride)} m ${String(45 + (rule.width ?? 505))} ${String(rule.y + page * pageStride)} l S`),
       '0 g',
       ...(preview ? ['BT', '/F2 13 Tf', '45 815 Td', '(PODGLAD - NIE WYSLANO DO KSeF) Tj', 'ET'] : []),
       ...lines.filter((line) => pageFor(line.y) === page).flatMap((line) => [
         'BT',
-        `/${line.bold === true ? 'F2' : 'F1'} ${String(line.size ?? 10)} Tf`,
-        `${String(line.x)} ${String(line.y + page * 745)} Td`,
+        `/${line.bold === true ? 'F2' : 'F1'} ${String(line.size ?? defaultFontSize)} Tf`,
+        `${String(line.x)} ${String(line.y + page * pageStride)} Td`,
         `(${escaped(line.text)}) Tj`,
         'ET',
       ]),
@@ -102,38 +164,47 @@ export const createKsefInvoicePdf = (): KsefInvoicePdf => ({
     const exempt = rows.some((row) => row.vat === 'zw');
     const summaries = ([['23', '1'], ['8', '2'], ['5', '3'], ['zw', '7']] as const)
       .filter(([rate]) => rows.some((row) => row.vat === rate));
-    const summaryTop = Math.min(500, 576 - rows.length * 24);
+    const buyerNip = value(buyer, 'NIP');
+    const sellerBlock = partyBlock(45, 255, 'SPRZEDAWCA', value(seller, 'Nazwa'), `NIP: ${value(seller, 'NIP')}`, value(seller, 'AdresL1'));
+    const buyerBlock = partyBlock(310, 240, 'NABYWCA', value(buyer, 'Nazwa') || 'Konsument', buyerNip ? `NIP: ${buyerNip}` : 'bez NIP', value(buyer, 'AdresL1'));
+    const partyExtra = Math.max(sellerBlock.extraHeight, buyerBlock.extraHeight);
+    const firstRowY = 600;
+    let nextRowY = firstRowY - partyExtra;
+    const rowLines = rows.flatMap((row): TextLine[] => {
+      const name = wrapText(row.name, 230, helveticaWidths, 40);
+      const extraHeight = (name.length - 1) * lineStep;
+      const page = pageFor(nextRowY);
+      if (extraHeight < pageStride && pageFor(nextRowY - extraHeight) !== page) {
+        nextRowY = pageTop - (page + 1) * pageStride;
+      }
+      const y = nextRowY;
+      nextRowY -= rowStep + extraHeight;
+      return [
+        { x: 45, y, text: row.number },
+        ...stackedText(name, 75, y),
+        { x: 315, y, text: `${row.quantity} ${row.unit}` },
+        { x: 370, y, text: row.netUnit },
+        { x: 440, y, text: row.vat === 'zw' ? 'zw' : `${row.vat}%` },
+        { x: 495, y, text: row.net },
+      ];
+    });
+    const layoutExtra = firstRowY - nextRowY - rows.length * rowStep;
+    const summaryTop = Math.min(500, 576 - rows.length * rowStep) - layoutExtra;
     const footerTop = summaryTop - 52 - summaries.length * 36;
     const lines: TextLine[] = [
-      { x: 45, y: 790, text: 'FAKTURA VAT', size: 20, bold: true },
+      { x: 45, y: pageTop, text: 'FAKTURA VAT', size: 20, bold: true },
       { x: 45, y: 765, text: `Numer: ${value(xml, 'P_2')}`, size: 11, bold: true },
       { x: 360, y: 765, text: `Data wystawienia: ${value(xml, 'P_1')}` },
       ...(saleDate === '' ? [] : [{ x: 360, y: 735, text: `Data sprzedazy: ${saleDate}` }]),
-      { x: 45, y: 720, text: 'SPRZEDAWCA', size: 9, bold: true },
-      { x: 45, y: 702, text: value(seller, 'Nazwa'), bold: true },
-      { x: 45, y: 686, text: `NIP: ${value(seller, 'NIP')}` },
-      { x: 45, y: 670, text: value(seller, 'AdresL1') },
-      { x: 310, y: 720, text: 'NABYWCA', size: 9, bold: true },
-      { x: 310, y: 702, text: value(buyer, 'Nazwa') || 'Konsument', bold: true },
-      { x: 310, y: 686, text: value(buyer, 'NIP') ? `NIP: ${value(buyer, 'NIP')}` : 'bez NIP' },
-      { x: 310, y: 670, text: value(buyer, 'AdresL1') },
-      { x: 45, y: 625, text: 'Lp.', bold: true },
-      { x: 75, y: 625, text: 'Nazwa', bold: true },
-      { x: 315, y: 625, text: 'Ilosc', bold: true },
-      { x: 370, y: 625, text: 'Netto', bold: true },
-      { x: 440, y: 625, text: 'VAT', bold: true },
-      { x: 495, y: 625, text: 'Wartosc', bold: true },
-      ...rows.flatMap((row, index): TextLine[] => {
-        const y = 600 - index * 24;
-        return [
-          { x: 45, y, text: row.number },
-          { x: 75, y, text: row.name.slice(0, 40) },
-          { x: 315, y, text: `${row.quantity} ${row.unit}` },
-          { x: 370, y, text: row.netUnit },
-          { x: 440, y, text: row.vat === 'zw' ? 'zw' : `${row.vat}%` },
-          { x: 495, y, text: row.net },
-        ];
-      }),
+      ...sellerBlock.lines,
+      ...buyerBlock.lines,
+      { x: 45, y: 625 - partyExtra, text: 'Lp.', bold: true },
+      { x: 75, y: 625 - partyExtra, text: 'Nazwa', bold: true },
+      { x: 315, y: 625 - partyExtra, text: 'Ilosc', bold: true },
+      { x: 370, y: 625 - partyExtra, text: 'Netto', bold: true },
+      { x: 440, y: 625 - partyExtra, text: 'VAT', bold: true },
+      { x: 495, y: 625 - partyExtra, text: 'Wartosc', bold: true },
+      ...rowLines,
       { x: 330, y: summaryTop, text: 'Podsumowanie VAT', size: 11, bold: true },
       ...summaries.flatMap(([rate, suffix], index): TextLine[] => [
         { x: 330, y: summaryTop - 22 - index * 36, text: rate === 'zw' ? `Wartosc sprzedazy zwolnionej: ${value(xml, 'P_13_7')} PLN` : `Netto: ${value(xml, `P_13_${suffix}`)} PLN` },
@@ -158,6 +229,6 @@ export const createKsefInvoicePdf = (): KsefInvoicePdf => ({
       },
       { x: 45, y: footerTop - 154, text: `SHA-256 XML: ${input.invoice.ksef?.xmlSha256 ?? ''}`, size: 7 }]),
     ];
-    return createPdf(lines, [{ y: 750 }, { y: 642 }, { y: 612 }, { y: footerTop - 2 }, ...(preview === true ? [] : [{ y: footerTop - 92 }])], preview === true);
+    return createPdf(lines, [{ y: 750 }, { y: 642 - partyExtra }, { y: 612 - partyExtra }, { y: footerTop - 2 }, ...(preview === true ? [] : [{ y: footerTop - 92 }])], preview === true);
   },
 });

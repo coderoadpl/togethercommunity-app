@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -47,6 +49,30 @@ const step = (name: string) => {
   const found = job.steps.find((candidate) => candidate.name === name);
   if (found === undefined) throw new Error(`staging-smoke has no step named "${name}"`);
   return found;
+};
+
+const runStep = (name: string, env: Record<string, string>, files: Record<string, string> = {}) => {
+  const script = step(name).run;
+  if (script === undefined) throw new Error(`staging-smoke step "${name}" runs no script`);
+  const directory = mkdtempSync(join(tmpdir(), 'staging-smoke-workflow-'));
+  try {
+    for (const [file, content] of Object.entries(files)) writeFileSync(join(directory, file), content);
+    const output = join(directory, 'github-output');
+    writeFileSync(output, '');
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+      cwd: directory,
+      encoding: 'utf8',
+      timeout: 5_000,
+      env: { PATH: process.env.PATH ?? '', GITHUB_OUTPUT: output, ...env },
+    });
+    if (result.error !== undefined) throw result.error;
+    expect(result.status, result.stderr).toBe(0);
+    return Object.fromEntries(readFileSync(output, 'utf8').split('\n')
+      .filter((line) => line.includes('='))
+      .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 };
 
 const pollMinutes = Number(job.env['ALIAS_POLL_ATTEMPTS']) * Number(job.env['ALIAS_POLL_SECONDS'])
@@ -264,6 +290,28 @@ describe('staging-smoke workflow', () => {
       .toBe("steps.smoke.outputs.failed == 'true' && steps.smoke.outputs.unpinned != 'true'");
     expect(step('Summarize the staging smoke').run).toContain('STAGING_DATABASE_FINGERPRINT');
     expect(step('Collect the failing checks').run).toContain('[ "$UNPINNED" != "true" ]');
+  });
+
+  it('counts only passed and failed checks as measured, so a skipped one stays observe-only', () => {
+    const outputs = runStep('Collect the failing checks', {
+      ALIAS_MATCHED: 'true',
+      SMOKE_FAILING: 'health-deep',
+      UNPINNED: '',
+    }, {
+      'staging-smoke.log': [
+        '  [ok] health-attestation (120ms)',
+        '  [failed] health-deep (40ms) — deep health returned HTTP 503',
+        '  [warning] storage-presign (15ms) — unsanitized secrets',
+        '  [skipped] auth-mail-serverless (0ms) — OPERATOR_SECRET is not configured',
+        'smoke:staging: FAIL failing=health-deep',
+        '',
+      ].join('\n'),
+    });
+
+    expect(outputs).toEqual({
+      failing: 'health-deep',
+      checks: 'deployment-alias,health-attestation,health-deep',
+    });
   });
 
   it('pages the on-call number with the failing checks', () => {

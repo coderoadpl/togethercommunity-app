@@ -49,6 +49,11 @@ restore the last recorded state, and outputs `should_page`, `recovered`,
 `observe_only`, `pageable` and `reason`. The SMS steps are gated on those outputs
 and on nothing else.
 
+Only a check with a real result is measured. The smoke monitors hand the gate the
+checks their log reports as `ok` or `failed`; a `skipped` or `warning` check is
+neither measured nor failing, so it is never cleared to page by a run that did
+not exercise it and keeps its observe-only state until it passes here.
+
 State travels between runs as one workflow artifact per monitor and environment,
 `alert-gate-<workflow>-<environment>`, holding whether the monitor has ever been
 green, whether a page is still outstanding, the failing set that was last paged

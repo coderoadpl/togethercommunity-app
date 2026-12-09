@@ -212,7 +212,7 @@ jobs:
           if [ -n "$ALIAS_MATCHED" ]; then
             measured="deployment-alias"
           fi
-          for name in $(sed -n 's/^  \[[^]]*\] \([^ ]*\) .*/\1/p' staging-smoke.log 2>/dev/null); do
+          for name in $(sed -nE 's/^  \[(ok|failed)\] ([^ ]+) .*/\2/p' staging-smoke.log 2>/dev/null); do
             measured="${measured:+$measured,}$name"
           done
           echo "checks=$measured" >> "$GITHUB_OUTPUT"

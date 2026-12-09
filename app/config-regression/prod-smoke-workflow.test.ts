@@ -1,4 +1,6 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -34,6 +36,30 @@ const step = (name: string) => {
   const found = workflow.jobs.smoke.steps.find((candidate) => candidate.name === name);
   if (found === undefined) throw new Error(`prod-smoke has no step named "${name}"`);
   return found;
+};
+
+const runStep = (name: string, env: Record<string, string>, files: Record<string, string> = {}) => {
+  const script = step(name).run;
+  if (script === undefined) throw new Error(`prod-smoke step "${name}" runs no script`);
+  const directory = mkdtempSync(join(tmpdir(), 'prod-smoke-workflow-'));
+  try {
+    for (const [file, content] of Object.entries(files)) writeFileSync(join(directory, file), content);
+    const output = join(directory, 'github-output');
+    writeFileSync(output, '');
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+      cwd: directory,
+      encoding: 'utf8',
+      timeout: 5_000,
+      env: { PATH: process.env.PATH ?? '', GITHUB_OUTPUT: output, ...env },
+    });
+    if (result.error !== undefined) throw result.error;
+    expect(result.status, result.stderr).toBe(0);
+    return Object.fromEntries(readFileSync(output, 'utf8').split('\n')
+      .filter((line) => line.includes('='))
+      .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 };
 
 describe('prod-smoke workflow', () => {
@@ -116,6 +142,29 @@ describe('prod-smoke workflow', () => {
     expect(failures.run).toContain('echo "checks=$measured"');
     expect(step('Gate the alert on a state change').with)
       .toMatchObject({ checks: '${{ steps.failures.outputs.checks }}' });
+  });
+
+  it('counts only passed and failed checks as measured, so a skipped one stays observe-only', () => {
+    const outputs = runStep('Collect the failing checks', {
+      RESEED_OUTCOME: 'success',
+      ALIAS_MATCHED: 'true',
+      ALIAS_FAILING: '',
+      SMOKE_FAILING: 'public-offer',
+    }, {
+      'smoke.log': [
+        '  [ok] health-attestation (120ms)',
+        '  [failed] public-offer (40ms) — offer returned HTTP 500',
+        '  [skipped] member-sign-in (0ms) — SMOKE_MEMBER_EMAIL and SMOKE_MEMBER_PASSWORD are not configured',
+        '  [warning] health-deep (15ms) — tenant-secret-decryption failed',
+        'smoke:remote: FAIL failing=public-offer',
+        '',
+      ].join('\n'),
+    });
+
+    expect(outputs).toEqual({
+      failing: 'public-offer',
+      checks: 'reseed,deployment-alias,health-attestation,public-offer',
+    });
   });
 
   it('signs the smoke member in with the secret it is seeded with', () => {

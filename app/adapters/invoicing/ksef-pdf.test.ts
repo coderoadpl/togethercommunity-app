@@ -381,7 +381,7 @@ describe('KSeF invoice PDF', () => {
     const unverifiable: Invoice = { ...invoice, ksef: { ...issuedKsef, xmlSha256: 'not-a-hash' } };
     const streams = streamsOf(render(xml, false, unverifiable));
     expect(streams.flatMap(rectsOf)).toEqual([]);
-    expect(streams.flatMap(pageText).map(({ text }) => text).join(' ')).toContain('Zweryfikuj numer KSeF w systemie Ministerstwa Finansów.');
+    expect(streams.flatMap(pageText).map(({ text }) => text).join(' ')).toContain('Zweryfikuj numer KSeF w systemie Ministerstwa Finans\u00F3w.');
   });
 
   it('omits the verification code when the invoice holds no XML hash', () => {

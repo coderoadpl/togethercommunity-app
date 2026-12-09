@@ -326,14 +326,18 @@ const createPdf = (lines: TextLine[], rules: Array<{ y: number; width?: number }
   return Uint8Array.from(body, (character) => character.charCodeAt(0));
 };
 
-const verificationBlock = (top: number, code: VerificationCode | null, xmlSha256: string): { lines: TextLine[]; rects: FilledRect[] } => {
+const verificationNote = (code: VerificationCode | null, numbered: boolean): string => {
+  if (code !== null) return 'Wizualizacja faktury ustrukturyzowanej FA(3). Zeskanuj kod QR lub otwórz poniższy adres, aby zweryfikować fakturę w KSeF.';
+  if (numbered) return 'Wizualizacja faktury ustrukturyzowanej FA(3). Zweryfikuj numer KSeF w systemie Ministerstwa Finansów.';
+  return 'Wizualizacja faktury ustrukturyzowanej FA(3). Numer KSeF i kod weryfikacyjny pojawią się po przyjęciu faktury w systemie Ministerstwa Finansów.';
+};
+
+const verificationBlock = (top: number, code: VerificationCode | null, numbered: boolean, xmlSha256: string): { lines: TextLine[]; rects: FilledRect[] } => {
   const rects = code === null ? [] : qrRects(code.url, 45, top);
   const qrSize = Math.max(0, ...rects.map((rect) => top - rect.y));
   const textX = code === null ? 45 : 45 + qrSize + qrQuietZone;
   const textWidth = 550 - textX;
-  const note = code === null
-    ? 'Wizualizacja faktury ustrukturyzowanej FA(3). Zweryfikuj numer KSeF w systemie Ministerstwa Finansów.'
-    : 'Wizualizacja faktury ustrukturyzowanej FA(3). Zeskanuj kod QR lub otwórz poniższy adres, aby zweryfikować fakturę w KSeF.';
+  const note = verificationNote(code, numbered);
   const textLines: Array<{ text: string; size: number; step: number }> = [
     ...wrapSized(note, textWidth, 8).map((text) => ({ text, size: 8, step: 10 })),
     ...(code === null ? [] : wrapSized(code.url, textWidth, 7).map((text, index) => ({ text, size: 7, step: index === 0 ? 14 : 9 }))),
@@ -414,6 +418,7 @@ export const createKsefInvoicePdf = (): KsefInvoicePdf => ({
     const verification = preview === true ? { lines: [], rects: [] } : verificationBlock(
       footerTop - 132,
       verificationCode(ksef, value(seller, 'NIP'), value(xml, 'P_1')),
+      (ksef?.ksefNumber ?? null) !== null,
       ksef?.xmlSha256 ?? '',
     );
     const summaryLines: TextLine[] = [

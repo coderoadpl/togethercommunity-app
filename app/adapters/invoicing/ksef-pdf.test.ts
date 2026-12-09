@@ -372,7 +372,16 @@ describe('KSeF invoice PDF', () => {
     expect(streams.flatMap(rectsOf)).toEqual([]);
     expect(source).not.toContain('ksef.mf.gov.pl');
     expect(source).not.toContain('OFFLINE');
+    expect(source).not.toContain('Zweryfikuj numer KSeF');
     expect(streams.flatMap(pageText).map(({ text }) => text)).toContain('Oczekuje na przyj\u0119cie w KSeF');
+    expect(streams.flatMap(pageText).map(({ text }) => text).join(' ')).toContain('Numer KSeF i kod weryfikacyjny pojawi\u0105 si\u0119 po przyj\u0119ciu faktury');
+  });
+
+  it('points to the KSeF number when the verification address cannot be built', () => {
+    const unverifiable: Invoice = { ...invoice, ksef: { ...issuedKsef, xmlSha256: 'not-a-hash' } };
+    const streams = streamsOf(render(xml, false, unverifiable));
+    expect(streams.flatMap(rectsOf)).toEqual([]);
+    expect(streams.flatMap(pageText).map(({ text }) => text).join(' ')).toContain('Zweryfikuj numer KSeF w systemie Ministerstwa Finansów.');
   });
 
   it('omits the verification code when the invoice holds no XML hash', () => {
@@ -384,7 +393,7 @@ describe('KSeF invoice PDF', () => {
     const streams = streamsOf(render(xml, false, held));
     expect(streams.flatMap(rectsOf)).toEqual([]);
     expect(streams.join('\n')).not.toContain('ksef.mf.gov.pl');
-    expect(streams.join('\n')).toContain('Ministerstwa Finans\u00F3w');
+    expect(streams.flatMap(pageText).map(({ text }) => text).join(' ')).toContain('Ministerstwa Finans\u00F3w');
   });
 
   it('renders the exempt rate, summary, and legal basis', () => {

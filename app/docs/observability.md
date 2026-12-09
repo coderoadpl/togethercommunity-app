@@ -53,8 +53,9 @@ Only a check with a real result is measured. The smoke monitors hand the gate th
 checks their log reports as `ok` or `failed`. A `skipped` or `warning` check has
 no pass or fail result, so it neither clears nor pages and stays observe-only
 until it passes on that environment. A skipped reseed and an alias wait that had
-no commit to compare are not measured either. While the staging database
-fingerprint is unpinned, `database-fingerprint` is neither measured nor failing.
+no commit to compare are not measured either. When the missing pin is a staging
+run's only failure, `database-fingerprint` is neither measured nor failing;
+beside another failure it is a measured failure like any other.
 
 State travels between runs as one workflow artifact per monitor and environment,
 `alert-gate-<workflow>-<environment>`, holding a format version, whether the
@@ -273,9 +274,11 @@ to that commit.
 
 The resolved host must be one canonical https origin: `https://`, a lower-case
 host name, and nothing after it (no credentials, port, path, query or trailing
-slash). The commit must be empty or the full 40-character lower-case SHA. Any
-other value fails the run with an error before anything is smoked, so it never
-reaches the alert gate.
+slash). `SMOKE_TENANT` must be one lower-case label: letters, digits and inner
+hyphens, with no dot. The commit must be empty or the full 40-character
+lower-case SHA. Any other value fails the run with an error before anything is
+smoked, so it never reaches the alert gate. The wait keeps only a full commit id
+from the health response; anything else is treated as not matching.
 
 A manual dispatch may leave `expected_sha` empty, and the wait and the
 `health-attestation` match are then both skipped, so any commit the host serves

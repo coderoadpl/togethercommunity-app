@@ -81,8 +81,9 @@ export const wrapText = (text: string, width: number, glyphWidths: readonly numb
       if (printable[end - 1] === ' ') lastBreak = end;
     }
     if (end < printable.length && printable[end] !== ' ' && lastBreak > start) end = lastBreak;
-    const line = printable.slice(start, end);
-    if (line.trim() !== '') lines.push(line);
+    if (start === 0 && end === printable.length) return [printable];
+    const line = printable.slice(start, end).trim();
+    if (line !== '') lines.push(line);
     start = end;
     while (printable[start] === ' ') start += 1;
   }

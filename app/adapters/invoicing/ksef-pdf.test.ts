@@ -116,8 +116,8 @@ describe('KSeF invoice PDF', () => {
     const lines = pdfText(withRowNames([name, 'Following item']));
     const row = lines.filter(({ x, text }) => x === 75 && text !== 'Nazwa' && text !== 'Following item');
     expect(name).toHaveLength(100);
-    expect(row.map(({ text }) => text).join('')).toBe(name);
-    expect(row.map(({ text }) => text)).toEqual([`${fragment} `, `${fragment} `, fragment.slice(0, -1)]);
+    expect(row.map(({ text }) => text).join(' ')).toBe(name);
+    expect(row.map(({ text }) => text)).toEqual([fragment, fragment, fragment.slice(0, -1)]);
     expect(row.every(({ text }) => text.length <= 40)).toBe(true);
     expect(row.map(({ y }) => y)).toEqual([600, 588, 576]);
     expect(lines.filter(({ x, y }) => x !== 75 && y <= 600 && y >= 552).map(({ x, y }) => [x, y])).toEqual(
@@ -131,8 +131,10 @@ describe('KSeF invoice PDF', () => {
   it.each([
     { label: 'one boundary space', input: `${'i'.repeat(40)} ${'B'.repeat(45)}`, expected: ['i'.repeat(40), 'B'.repeat(34), 'B'.repeat(11)] },
     { label: 'several boundary spaces', input: `${'i'.repeat(40)}     ${'B'.repeat(45)}`, expected: ['i'.repeat(40), 'B'.repeat(34), 'B'.repeat(11)] },
+    { label: 'spaces straddling the boundary', input: `  ${'i'.repeat(35)}     Next  item `, expected: ['i'.repeat(35), 'Next  item'] },
     { label: 'trailing spaces past the boundary', input: `${'i'.repeat(40)}     `, expected: ['i'.repeat(40)] },
     { label: 'spaces on a fitting line', input: '  Short item  ', expected: ['  Short item  '] },
+    { label: 'a trailing space at the limit of a fitting line', input: `${'i'.repeat(39)} `, expected: [`${'i'.repeat(39)} `] },
     { label: 'leading spaces past the boundary', input: `${' '.repeat(70)}Short item`, expected: ['Short item'] },
     { label: 'a short spaces-only name', input: '   ', expected: [''] },
     { label: 'spaces-only text past the boundary', input: ' '.repeat(70), expected: [''] },

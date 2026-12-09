@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { renderFa3Invoice, type Invoice } from '#core/domain/index.js';
 
-import { createKsefInvoicePdf } from './ksef-pdf.js';
+import { createKsefInvoicePdf, wrapText } from './ksef-pdf.js';
 
 const invoice: Invoice = {
   id: 'invoice-1',
@@ -76,16 +76,33 @@ const xml = renderFa3Invoice({
   vat: { kind: 'rate', percent: 23 },
 });
 
-const withRowNames = (names: string[]): string => xml.replace(/<FaWiersz>[\s\S]*?<\/FaWiersz>/u, names.map((name, index) =>
-  `<FaWiersz><NrWierszaFa>${String(index + 1)}</NrWierszaFa><P_7>${name}</P_7><P_8A>unit</P_8A><P_8B>1</P_8B><P_9A>100.00</P_9A><P_11>100.00</P_11><P_12>23</P_12></FaWiersz>`,
-).join(''));
+const exemptXml = renderFa3Invoice({
+  invoiceNumber: 'FV/2026/000002',
+  issueDate: '2026-07-29',
+  generatedAt: '2026-07-29T09:00:00.000Z',
+  seller: { nip: '5555555555', name: 'Seller', addressLine: '1 Simple St' },
+  buyer: null,
+  productName: 'Course',
+  grossAmountCents: 12345,
+  discountCents: 0,
+  vat: { kind: 'exempt', basisKind: 'art_113_1', basis: 'art. 113 ust. 1 ustawy' },
+});
 
-const pdfText = (invoiceXml: string) => {
-  const source = new TextDecoder().decode(createKsefInvoicePdf().render({ invoice, xml: invoiceXml }));
-  return [...source.matchAll(/\nstream\n([\s\S]*?)\nendstream/gu)]
-    .flatMap(([, stream = ''], page) => [...stream.matchAll(/(\d+) (\d+) Td\n\(((?:\\.|[^\\)\n])*)\) Tj/gu)]
-      .map(([, x, y, text = '']) => ({ page, x: Number(x), y: Number(y), text: text.replace(/\\([\\()])/gu, '$1') })));
+const withRowNames = (names: string[], exempt = false): string => (exempt ? exemptXml : xml)
+  .replace(/<FaWiersz>[\s\S]*?<\/FaWiersz>/u, names.map((name, index) =>
+    `<FaWiersz><NrWierszaFa>${String(index + 1)}</NrWierszaFa><P_7>${name}</P_7><P_8A>unit</P_8A><P_8B>1</P_8B><P_9A>100.00</P_9A><P_11>100.00</P_11><P_12>${exempt ? 'zw' : '23'}</P_12></FaWiersz>`,
+  ).join(''));
+
+const pdfStreams = (invoiceXml: string, preview = false): string[] => {
+  const bytes = createKsefInvoicePdf().render(preview ? { xml: invoiceXml, preview } : { invoice, xml: invoiceXml });
+  return [...new TextDecoder().decode(bytes).matchAll(/\nstream\n([\s\S]*?)\nendstream/gu)].map(([, stream = '']) => stream);
 };
+
+const pageText = (stream: string) => [...stream.matchAll(/(\d+) (\d+) Td\n\(((?:\\.|[^\\)\n])*)\) Tj/gu)]
+  .map(([, x, y, text = '']) => ({ x: Number(x), y: Number(y), text: text.replace(/\\([\\()])/gu, '$1') }));
+
+const pdfText = (invoiceXml: string) => pdfStreams(invoiceXml)
+  .flatMap((stream, page) => pageText(stream).map((line) => ({ page, ...line })));
 
 describe('KSeF invoice PDF', () => {
   it('keeps the short invoice byte-identical to the original output', () => {
@@ -100,7 +117,7 @@ describe('KSeF invoice PDF', () => {
     const row = lines.filter(({ x, text }) => x === 75 && text !== 'Nazwa' && text !== 'Following item');
     expect(name).toHaveLength(100);
     expect(row.map(({ text }) => text).join('')).toBe(name);
-    expect(row.map(({ text }) => text.trim())).toEqual([fragment, fragment, fragment.slice(0, -1)]);
+    expect(row.map(({ text }) => text)).toEqual([`${fragment} `, `${fragment} `, fragment.slice(0, -1)]);
     expect(row.every(({ text }) => text.length <= 40)).toBe(true);
     expect(row.map(({ y }) => y)).toEqual([600, 588, 576]);
     expect(lines.filter(({ x, y }) => x !== 75 && y <= 600 && y >= 552).map(({ x, y }) => [x, y])).toEqual(
@@ -109,6 +126,26 @@ describe('KSeF invoice PDF', () => {
     expect(lines.find(({ text }) => text === 'Following item')?.y).toBe(552);
     expect(lines.find(({ text }) => text === 'Podsumowanie VAT')?.y).toBe(476);
     expect(lines.find(({ text }) => text === 'NUMER KSeF')?.y).toBe(341);
+  });
+
+  it.each([
+    { label: 'one boundary space', input: `${'i'.repeat(40)} ${'B'.repeat(45)}`, expected: ['i'.repeat(40), 'B'.repeat(34), 'B'.repeat(11)] },
+    { label: 'several boundary spaces', input: `${'i'.repeat(40)}     ${'B'.repeat(45)}`, expected: ['i'.repeat(40), 'B'.repeat(34), 'B'.repeat(11)] },
+    { label: 'trailing spaces past the boundary', input: `${'i'.repeat(40)}     `, expected: ['i'.repeat(40)] },
+    { label: 'spaces on a fitting line', input: '  Short item  ', expected: ['  Short item  '] },
+    { label: 'leading spaces past the boundary', input: `${' '.repeat(70)}Short item`, expected: ['Short item'] },
+    { label: 'a short spaces-only name', input: '   ', expected: [''] },
+    { label: 'spaces-only text past the boundary', input: ' '.repeat(70), expected: [''] },
+    { label: 'empty text', input: '', expected: [''] },
+  ])('renders exact row lines for $label', ({ input, expected }) => {
+    const lines = pdfText(withRowNames([input])).filter(({ x, text }) => x === 75 && text !== 'Nazwa');
+    expect(lines.map(({ text }) => text)).toEqual(expected);
+  });
+
+  it('keeps a glyph wider than the column and advances to the next glyph', () => {
+    const glyphWidths = Array<number>(95).fill(200);
+    expect(wrapText('W', 1, glyphWidths)).toEqual(['W']);
+    expect(wrapText('Wi', 1, glyphWidths)).toEqual(['W', 'i']);
   });
 
   it('splits a 60-character word without dropping characters after transliteration or PDF escaping', () => {
@@ -141,6 +178,48 @@ describe('KSeF invoice PDF', () => {
       expect(second?.y).toBe((first?.y ?? 0) - 12);
       expect(lines.find(({ x, text }) => x === 45 && text === String(index + 1))).toMatchObject({ page: first?.page, y: first?.y });
     });
+  });
+
+  const wideRowNames = (long: number, short: number) => [
+    ...Array.from({ length: long }, () => 'W'.repeat(60)),
+    ...Array.from({ length: short }, () => 'W'.repeat(30)),
+  ];
+
+  describe.each(['preview', 'issued'])('%s pagination', (mode) => {
+    it.each([
+      { label: 'a split VAT summary', names: wideRowNames(11, 0), exempt: false },
+      { label: 'a footer rule past the page edge', names: wideRowNames(7, 3), exempt: false },
+      { label: 'an exemption note past the page edge', names: wideRowNames(6, 4), exempt: true },
+    ])('moves the whole summary and footer to the next page for $label', ({ names, exempt }) => {
+      const preview = mode === 'preview';
+      const pages = pdfStreams(withRowNames(names, exempt), preview);
+      expect(pages).toHaveLength(2);
+      const [first = '', second = ''] = pages;
+      expect(first).not.toContain('Podsumowanie VAT');
+      const lines = pageText(second);
+      expect(lines).toContainEqual({ x: 330, y: 790, text: 'Podsumowanie VAT' });
+      expect(lines).toContainEqual({ x: 330, y: 750, text: exempt ? 'VAT: 0.00 PLN' : 'VAT 23%: 23.00 PLN' });
+      expect(lines).toContainEqual({ x: 330, y: 726, text: exempt ? 'Razem: 123.45 PLN' : 'Razem brutto: 123.00 PLN' });
+      if (exempt) {
+        expect(lines).toContainEqual({ x: 45, y: 685, text: 'Zwolnienie z VAT: art. 113 ust. 1 ustawy' });
+      }
+      expect(lines.at(-1)?.y).toBe(preview ? (exempt ? 685 : 726) : 548);
+      if (!preview) {
+        expect(lines.at(-1)?.text).toBe(`SHA-256 XML: ${'a'.repeat(64)}`);
+      }
+      expect(second.split('\n').filter((line) => line.endsWith(' l S'))).toEqual([
+        '45 700 m 550 700 l S',
+        ...(preview ? [] : ['45 610 m 550 610 l S']),
+      ]);
+    });
+  });
+
+  it('keeps a taxable preview summary in place when only the shorter footer fits', () => {
+    const pages = pdfStreams(withRowNames(wideRowNames(6, 4)), true);
+    expect(pages).toHaveLength(1);
+    const [page = ''] = pages;
+    expect(pageText(page)).toContainEqual({ x: 330, y: 144, text: 'Podsumowanie VAT' });
+    expect(page).toContain('45 54 m 550 54 l S');
   });
 
   it('keeps wide seller and buyer fields in their own columns and shifts the table by the taller column', () => {
@@ -204,17 +283,6 @@ describe('KSeF invoice PDF', () => {
   });
 
   it('renders the exempt rate, summary, and legal basis', () => {
-    const exemptXml = renderFa3Invoice({
-      invoiceNumber: 'FV/2026/000002',
-      issueDate: '2026-07-29',
-      generatedAt: '2026-07-29T09:00:00.000Z',
-      seller: { nip: '5555555555', name: 'Seller', addressLine: '1 Simple St' },
-      buyer: null,
-      productName: 'Course',
-      grossAmountCents: 12345,
-      discountCents: 0,
-      vat: { kind: 'exempt', basisKind: 'art_113_1', basis: 'art. 113 ust. 1 ustawy' },
-    });
     const source = Buffer.from(createKsefInvoicePdf().render({ invoice, xml: exemptXml })).toString('latin1');
     expect(source).toContain('(zw)');
     expect(source).toContain('Wartosc sprzedazy zwolnionej: 123.45 PLN');

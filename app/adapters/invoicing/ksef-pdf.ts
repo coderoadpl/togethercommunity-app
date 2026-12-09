@@ -66,23 +66,25 @@ const pageTop = 790;
 const pageStride = 745;
 const rowStep = 24;
 
-const wrapText = (text: string, width: number, glyphWidths: readonly number[], characterLimit = Infinity): string[] => {
+export const wrapText = (text: string, width: number, glyphWidths: readonly number[], characterLimit = Infinity): string[] => {
   const printable = ascii(text);
-  if (printable === '') return [''];
+  if (printable.trim() === '') return [''];
   const lines: string[] = [];
   for (let start = 0; start < printable.length;) {
     let end = start;
     let lastBreak = start;
     let advance = 0;
-    while (end < printable.length && end - start < characterLimit) {
+    while (end < printable.length && (end === start || end - start < characterLimit)) {
       advance += glyphWidths[printable.charCodeAt(end) - asciiSpace] ?? 0;
       if (end > start && advance > width * fontUnitsPerPoint) break;
       end += 1;
       if (printable[end - 1] === ' ') lastBreak = end;
     }
     if (end < printable.length && printable[end] !== ' ' && lastBreak > start) end = lastBreak;
-    lines.push(printable.slice(start, end));
+    const line = printable.slice(start, end);
+    if (line.trim() !== '') lines.push(line);
     start = end;
+    while (printable[start] === ' ') start += 1;
   }
   return lines;
 };
@@ -205,6 +207,8 @@ export const createKsefInvoicePdf = (): KsefInvoicePdf => ({
       { x: 440, y: 625 - partyExtra, text: 'VAT', bold: true },
       { x: 495, y: 625 - partyExtra, text: 'Wartosc', bold: true },
       ...rowLines,
+    ];
+    const summaryLines: TextLine[] = [
       { x: 330, y: summaryTop, text: 'Podsumowanie VAT', size: 11, bold: true },
       ...summaries.flatMap(([rate, suffix], index): TextLine[] => [
         { x: 330, y: summaryTop - 22 - index * 36, text: rate === 'zw' ? `Wartosc sprzedazy zwolnionej: ${value(xml, 'P_13_7')} PLN` : `Netto: ${value(xml, `P_13_${suffix}`)} PLN` },
@@ -229,6 +233,14 @@ export const createKsefInvoicePdf = (): KsefInvoicePdf => ({
       },
       { x: 45, y: footerTop - 154, text: `SHA-256 XML: ${input.invoice.ksef?.xmlSha256 ?? ''}`, size: 7 }]),
     ];
-    return createPdf(lines, [{ y: 750 }, { y: 642 - partyExtra }, { y: 612 - partyExtra }, { y: footerTop - 2 }, ...(preview === true ? [] : [{ y: footerTop - 92 }])], preview === true);
+    const footerRules = [{ y: footerTop - 2 }, ...(preview === true ? [] : [{ y: footerTop - 92 }])];
+    const summaryBottom = Math.min(...summaryLines.map(({ y }) => y), ...footerRules.map(({ y }) => y));
+    const summaryPage = pageFor(summaryTop);
+    const summaryShift = pageFor(summaryBottom) === summaryPage ? 0 : pageTop - (summaryPage + 1) * pageStride - summaryTop;
+    return createPdf(
+      [...lines, ...summaryLines.map((line) => ({ ...line, y: line.y + summaryShift }))],
+      [{ y: 750 }, { y: 642 - partyExtra }, { y: 612 - partyExtra }, ...footerRules.map(({ y }) => ({ y: y + summaryShift }))],
+      preview === true,
+    );
   },
 });

@@ -106,6 +106,22 @@ describe('checkout NIP lookup', () => {
     expect(city).toHaveValue('Draft City');
   });
 
+  it('keeps a field that was edited and restored while the lookup was pending', async () => {
+    const answer = deferred<Response>();
+    server.use(http.post('/api/public/checkout/billing-lookup', () => answer.promise));
+    await openBilling();
+    await userEvent.type(taxId(), nip);
+    const company = screen.getByLabelText(en.checkout.companyNameLabel);
+    await userEvent.type(company, 'Draft Company');
+    await userEvent.click(button());
+    fireEvent.change(company, { target: { value: 'Other Company' } });
+    fireEvent.change(company, { target: { value: 'Draft Company' } });
+    answer.resolve(HttpResponse.json({ ok: true, data: sample }));
+    expect(await screen.findByDisplayValue(sample.address)).toBeInTheDocument();
+    expect(company).toHaveValue('Draft Company');
+    expect(screen.getByLabelText(en.checkout.cityLabel)).toHaveValue(sample.city);
+  });
+
   it.each(['5260250274', '000-000-00-00'])('discards the pending response when the NIP field changes to %s', async (replacement) => {
     const answer = deferred<Awaited<ReturnType<typeof actions.lookupCheckoutBilling.mutationFn>>>();
     const request = vi.spyOn(actions.lookupCheckoutBilling, 'mutationFn').mockReturnValue(answer.promise);

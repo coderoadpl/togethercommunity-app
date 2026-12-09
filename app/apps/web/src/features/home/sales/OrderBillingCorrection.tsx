@@ -1,6 +1,6 @@
 import { Alert, Button, TextField } from '@mui/material';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { billingCorrectionSchema, lookupNipSchema, type BillingData } from '#core/domain/index.js';
 
@@ -8,7 +8,7 @@ import { actions } from '../../../api.js';
 import { BillingLookupButton } from '../../../components/ui/BillingLookupButton.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { localizePanelError, useTranslations } from '../../../i18n/index.js';
-import { mergeBillingLookup } from '../../../lib/merge-billing-lookup.js';
+import { mergeBillingLookup, type BillingLookupField } from '../../../lib/merge-billing-lookup.js';
 
 const fields = ['companyName', 'address', 'postalCode', 'city', 'country'] as const;
 
@@ -17,6 +17,7 @@ const BillingCorrectionDialog = ({ orderId, billing, title, close, onSaved }: { 
   const copy = t.billingCorrection;
   const queryClient = useQueryClient();
   const [draft, setDraft] = useState(billing);
+  const pendingLookup = useRef<{ nip: string | null; edited: Set<BillingLookupField> } | null>(null);
   const parsed = billingCorrectionSchema.safeParse(draft);
   const errors = parsed.success ? {} : parsed.error.flatten().fieldErrors;
   const fieldHelp = { companyName: copy.invalid, address: copy.invalid, postalCode: copy.polishPostalCode, city: copy.invalid, country: copy.polishAddress };
@@ -37,12 +38,23 @@ const BillingCorrectionDialog = ({ orderId, billing, title, close, onSaved }: { 
       body={<>
         <TextField fullWidth label={copy.nip} value={billing.nip ?? ''} slotProps={{ input: { readOnly: true } }} sx={{ mt: '0.5rem' }} />
         <BillingLookupButton disabled={save.isPending || !lookupNipSchema.safeParse(billing.nip).success}
-          lookup={(signal) => lookup({ orderId, signal })} onFound={(found) => setDraft((current) => mergeBillingLookup(current, draft, found))} />
+          lookup={(signal) => {
+            pendingLookup.current = { nip: draft.nip, edited: new Set() };
+            return lookup({ orderId, signal });
+          }}
+          onFound={(found) => {
+            const pending = pendingLookup.current;
+            pendingLookup.current = null;
+            if (pending !== null) setDraft((current) => mergeBillingLookup(current, pending, found));
+          }} />
         {fields.map((field) => (
           <TextField key={field} fullWidth required label={copy.fields[field]} value={draft[field]}
             disabled={save.isPending} error={errors[field] !== undefined}
             helperText={errors[field] === undefined ? undefined : fieldHelp[field]}
-            onChange={(event) => setDraft({ ...draft, [field]: event.target.value })} />
+            onChange={(event) => {
+              pendingLookup.current?.edited.add(field);
+              setDraft({ ...draft, [field]: event.target.value });
+            }} />
         ))}
         {save.isError ? <Alert severity="error">{localizePanelError(save.error, t)}</Alert> : null}
       </>} />

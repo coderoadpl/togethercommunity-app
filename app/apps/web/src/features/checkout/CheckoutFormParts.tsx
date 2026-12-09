@@ -28,7 +28,7 @@ import { actions } from '../../api.js';
 import { BillingLookupButton } from '../../components/ui/BillingLookupButton.js';
 import { localizeError, useTranslations } from '../../i18n/index.js';
 import { formatPrice } from '../../lib/format.js';
-import { mergeBillingLookup } from '../../lib/merge-billing-lookup.js';
+import { mergeBillingLookup, type BillingLookupField } from '../../lib/merge-billing-lookup.js';
 import { CheckoutDisclosureButton, FinePrint } from '../../theme.js';
 import { rowAction } from './checkout-keys.js';
 
@@ -86,9 +86,13 @@ export const useInvoiceFields = () => {
   const t = useTranslations();
   const [visible, setVisible] = useState(false);
   const [draft, setDraft] = useState({ nip: '', companyName: '', address: '', postalCode: '', city: '', country: 'PL' });
+  const pendingLookup = useRef<{ nip: string; edited: Set<BillingLookupField> } | null>(null);
   const fieldState = (field: keyof typeof draft) => ({
     value: draft[field],
-    setValue: (value: string) => setDraft((current) => ({ ...current, [field]: value })),
+    setValue: (value: string) => {
+      if (field !== 'nip') pendingLookup.current?.edited.add(field);
+      setDraft((current) => ({ ...current, [field]: value }));
+    },
   });
   const fields = {
     nip: { id: 'checkout-nip', label: t.checkout.nipLabel, ...fieldState('nip') },
@@ -102,8 +106,13 @@ export const useInvoiceFields = () => {
   const request: { invoiceRequested: boolean; billing?: BillingData } = visible
     ? { invoiceRequested: true, billing: { ...draft, nip: parsedNip.success ? parsedNip.data : draft.nip || null } }
     : { invoiceRequested: false };
-  const fillBilling = (billing: BillingLookupOutput) => setDraft((current) => mergeBillingLookup(current, draft, billing));
-  return { visible, toggle: () => setVisible((current) => !current), fields, request, lookupNip: parsedNip.success ? parsedNip.data : null, fillBilling };
+  const startLookup = () => { pendingLookup.current = { nip: draft.nip, edited: new Set() }; };
+  const fillBilling = (billing: BillingLookupOutput) => {
+    const pending = pendingLookup.current;
+    pendingLookup.current = null;
+    if (pending !== null) setDraft((current) => mergeBillingLookup(current, pending, billing));
+  };
+  return { visible, toggle: () => setVisible((current) => !current), fields, request, lookupNip: parsedNip.success ? parsedNip.data : null, startLookup, fillBilling };
 };
 
 export const InvoiceFields = ({ invoice }: { invoice: ReturnType<typeof useInvoiceFields> }) => {
@@ -152,7 +161,10 @@ export const InvoiceInputs = ({ invoice }: { invoice: ReturnType<typeof useInvoi
     <Stack useFlexGap spacing="0.75rem">
       <InvoiceInput field={fields.nip} required={false} inputProps={{ inputMode: 'numeric', pattern: '(?:[\\s\\-]*[0-9]){10}[\\s\\-]*' }} />
       <BillingLookupButton key={fields.nip.value} disabled={lookupNip === null}
-        lookup={(signal) => mutateAsync({ nip: lookupNip ?? '', signal })} onFound={invoice.fillBilling} />
+        lookup={(signal) => {
+          invoice.startLookup();
+          return mutateAsync({ nip: lookupNip ?? '', signal });
+        }} onFound={invoice.fillBilling} />
       <InvoiceInput field={fields.company} />
       <InvoiceInput field={fields.address} />
       <Box data-testid="checkout-invoice-locality" sx={{ display: 'grid', gap: '0.75rem', gridTemplateColumns: { xs: '1fr', sm: 'minmax(0, 1fr) minmax(0, 2fr)' } }}>

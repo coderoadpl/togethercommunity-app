@@ -771,7 +771,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const parsed = checkoutBillingLookupInputSchema.safeParse(await readJson(c.req.raw));
     if (!parsed.success) return respondPublic(err(validation('Invalid billing lookup request')));
     const limit = await claimPublicBillingLookup(c, deps);
-    const result = limit.ok ? await lookupCheckoutBilling({ ...parsed.data, clientAddress: limit.value }, deps.billingLookup) : limit;
+    const result = limit.ok ? await lookupCheckoutBilling({ ...parsed.data, tenantId: tenant.value.tenant.id, clientAddress: limit.value }, deps.billingLookup) : limit;
     if (result.ok) return respondPublic(result);
     const headers = publicHeaders();
     new Headers(retryAfterHeaders(result.error)).forEach((value, key) => headers.set(key, value));

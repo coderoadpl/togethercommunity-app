@@ -1,13 +1,19 @@
 const fields = ['companyName', 'address', 'postalCode', 'city', 'country'] as const;
 
-type LookupFields = Record<(typeof fields)[number], string>;
+export type BillingLookupField = (typeof fields)[number];
+type LookupFields = Record<BillingLookupField, string>;
 type BillingDraft = LookupFields & { nip: string | null };
 
-export const mergeBillingLookup = <T extends BillingDraft>(current: T, beforeLookup: T, found: LookupFields): T => {
-  if (current.nip !== beforeLookup.nip) return current;
+interface PendingBillingLookup {
+  nip: string | null;
+  edited: ReadonlySet<BillingLookupField>;
+}
+
+export const mergeBillingLookup = <T extends BillingDraft>(current: T, pending: PendingBillingLookup, found: LookupFields): T => {
+  if (current.nip !== pending.nip) return current;
   const next = { ...current };
   for (const field of fields) {
-    if (current[field] === beforeLookup[field] && found[field] !== '') next[field] = found[field];
+    if (!pending.edited.has(field) && found[field] !== '') next[field] = found[field];
   }
   return next;
 };

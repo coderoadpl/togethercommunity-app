@@ -4,7 +4,7 @@ import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
 import { createInMemorySignInClientRepository } from '#core/server/testing/sign-in-client-fakes.js';
 import { createAvatarImageProcessor } from '#adapters/storage/avatar-images.js';
-import type { EntityVersionRecord, SurveyRepository } from '#core/server/index.js';
+import type { EntityVersionRecord, SurveyRepository, VatRegister } from '#core/server/index.js';
 import { createPersonalisationSlots } from '#adapters/personalisation/slots.js';
 import { vercelPersonalisationMaxBytes } from './vercel-downloads.js';
 import { Hono } from 'hono';
@@ -103,6 +103,7 @@ import {
   MAGIC_LINK_LANGUAGE_HEADER,
   notFound,
   ok,
+  rateLimited,
   validation,
   type Survey,
   type Course,
@@ -3954,6 +3955,7 @@ describe('billing lookup routes', () => {
     ...issued, status: 'failed', providerInvoiceId: null, invoiceNumber: null, issuedAt: null, error: INVOICE_BILLING_DETAILS_INCOMPLETE,
   };
   const totalKey = 'vat-register:daily:platform:2026-03-29';
+  const third: Tenant = { ...globex, id: 't-third', slug: 'third', name: 'Third' };
 
   const setup = (localOrder = order, records: Invoice[] = []) => {
     const counts = new Map<string, number>();
@@ -3964,10 +3966,10 @@ describe('billing lookup routes', () => {
       counts.set(bucket, previous + 1);
       return true;
     });
-    const base = deps({ rateLimitBuckets: { claim, purgeExpired: async () => 0 } });
+    const base = deps({ tenants: [acme, globex, third], rateLimitBuckets: { claim, purgeExpired: async () => 0 } });
     let instant = Date.parse(now);
     const clock = { nowIso: () => new Date(instant).toISOString() };
-    const lookup = vi.fn(async () => ok(vatSubject));
+    const lookup = vi.fn<VatRegister['lookup']>(async () => ok(vatSubject));
     const findById = vi.fn(async (tenantId: string, id: string) => [localOrder, foreignOrder].find((item) => item.tenantId === tenantId && item.id === id) ?? null);
     const listInvoiceRecordsByOrder = vi.fn(async (tenantId: string, orderId: string) => records.filter((row) => row.tenantId === tenantId && row.orderId === orderId));
     const invoices: AppDeps['invoices'] = {
@@ -4030,7 +4032,8 @@ describe('billing lookup routes', () => {
     const h = setup();
     for (let minute = 0; minute < 2; minute += 1) {
       for (let address = 1; address <= 6; address += 1) {
-        for (let attempt = 0; attempt < 5; attempt += 1) expect((await h.post(acme.slug, `192.0.2.${address}`)).status).toBe(200);
+        const tenant = address <= 3 ? globex.slug : third.slug;
+        for (let attempt = 0; attempt < 5; attempt += 1) expect((await h.post(tenant, `192.0.2.${address}`)).status).toBe(200);
       }
       h.advanceMinute();
     }
@@ -4039,6 +4042,26 @@ describe('billing lookup routes', () => {
     await expectLimited(await h.staffLookup(), 35_880);
     expect(h.lookup).toHaveBeenCalledTimes(80);
     expect(h.counts.get(`${totalKey}:2026-03-28T23:00:00.000Z`)).toBe(80);
+  });
+
+  it('caps each workspace at thirty register lookups a day across staff and checkout', async () => {
+    const h = setup();
+    for (let attempt = 0; attempt < 30; attempt += 1) expect((await h.staffLookup()).status).toBe(200);
+    await expectLimited(await h.staffLookup(), 36_000);
+    await expectLimited(await h.post(acme.slug, '192.0.2.8'), 36_000);
+    expect((await h.post(globex.slug, '192.0.2.8')).status).toBe(200);
+    expect(h.lookup).toHaveBeenCalledTimes(31);
+    expect(h.counts.get(`vat-register:tenant:daily:${acme.id}:2026-03-29:2026-03-28T23:00:00.000Z`)).toBe(30);
+    expect(h.counts.get(`vat-register:tenant:daily:${globex.id}:2026-03-29:2026-03-28T23:00:00.000Z`)).toBe(1);
+    expect(h.counts.get(`${totalKey}:2026-03-28T23:00:00.000Z`)).toBe(31);
+  });
+
+  it('tells both routes when to retry after the register refuses with a rate limit', async () => {
+    const h = setup();
+    h.lookup.mockResolvedValue(err(rateLimited()));
+    await expectLimited(await h.post(), 36_000);
+    await expectLimited(await h.staffLookup(), 36_000);
+    expect(h.lookup).toHaveBeenCalledTimes(2);
   });
 
   it('rejects members and paid orders in another workspace before claiming any budget', async () => {
@@ -4053,14 +4076,17 @@ describe('billing lookup routes', () => {
     expect(h.counts.size).toBe(0);
   });
 
-  it('uses the saved NIP and charges only the shared daily budget for staff', async () => {
+  it('uses the saved NIP and charges only the workspace and shared daily budgets for staff', async () => {
     const h = setup(order, [retryableInvoice]);
     const found = await h.staffLookup();
     expect(found.status).toBe(200);
     expect(await found.json()).toEqual({ ok: true, data: billing });
     expect(h.listInvoiceRecordsByOrder).toHaveBeenCalledExactlyOnceWith(acme.id, order.id);
     expect(h.lookup).toHaveBeenCalledExactlyOnceWith(nip, '2026-03-29');
-    expect(h.claim).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ scope: 'vat-register:daily', key: 'platform:2026-03-29', limit: 80 }));
+    expect(h.claim.mock.calls).toEqual([
+      [expect.objectContaining({ scope: 'vat-register:tenant:daily', key: `${acme.id}:2026-03-29`, limit: 30 })],
+      [expect.objectContaining({ scope: 'vat-register:daily', key: 'platform:2026-03-29', limit: 80 })],
+    ]);
   });
 
   it.each([

@@ -1,4 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import pg from 'pg';
 import { expect, it } from 'vitest';
 import { memberTombstone } from '#core/domain/index.js';
 import { updateMarketingContact, upsertMarketingContact } from '#core/server/index.js';
@@ -9,6 +11,7 @@ import { lockEmailEventErasure } from './email-event-erasure.js';
 import { createBuyerTimelineRepository } from './buyer-timeline.js';
 import { emailOutbox, marketingContacts, members, orders } from './buyer-timeline-rollback-049.schema.js';
 import { buyerConversationEntries, buyerConversations, marketingDirectoryEvents, products, tenants } from './schema.js';
+import * as schema from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 import { createDirectoryFixture, directoryCtx, directoryValue } from './marketing-contact-test-fixture.js';
 
@@ -78,13 +81,19 @@ it('reads, writes and erases using the 0.49.0 (883a763a1) tables after both addi
   }
 }, 30_000);
 
-it('scrubs multiple batches without attachments or exceeding the database parameter limit', async () => {
+it('scrubs two batches without attachments and bounds the bind parameters per statement', async () => {
   const url = process.env['DATABASE_URL'];
   if (url === undefined) throw new Error('A base database is required');
   const fixture = await createTestDatabase('together_buyer_scrub_batch', url);
   const { db } = fixture;
+  const pool = new pg.Pool({ connectionString: fixture.url });
+  let idleError: Error | null = null;
+  pool.on('error', (error: Error) => { idleError ??= error; });
+  const statements: { query: string; parameterCount: number }[] = [];
   const conversations = 501;
-  const entries = 65_536;
+  const entriesPerConversation = 4;
+  const entries = conversations * entriesPerConversation;
+  const maxParametersPerStatement = conversations * 2;
   try {
     await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Workspace', createdAt });
     await db.insert(marketingContacts).values({ id: 'contact', tenantId, email, emailHmac: 'erased-hmac', source: 'erasure', createdAt, updatedAt: deletedAt });
@@ -100,15 +109,26 @@ it('scrubs multiple batches without attachments or exceeding the database parame
       select 'note-' || n, ${tenantId}, 'guest-' || ((n - 1) % ${conversations}::int + 1), 'note', 'internal', ${createdAt}, 'Private note', 'staff@example.test'
       from generate_series(1, ${entries}::int) as series(n)
     `);
-    const scrub = (apply: boolean) => scrubErasedBuyerConversations(db, tenantId, { apply, now: deletedAt });
+    const scrubDb = drizzle(pool, { schema, logger: {
+      logQuery(query, params) { statements.push({ query, parameterCount: params.length }); },
+    } });
+    const scrub = (apply: boolean) => scrubErasedBuyerConversations(scrubDb, tenantId, { apply, now: deletedAt });
     expect(await scrub(false)).toEqual({ conversations, entries, attachments: 0 });
+    const applyStart = statements.length;
     expect(await scrub(true).catch(() => 'apply failed')).toEqual({ conversations, entries, attachments: 0 });
+    expect(statements.slice(applyStart).filter(({ query }) => query.startsWith('update "buyer_conversations"'))).toHaveLength(2);
     expect(await scrub(false)).toEqual({ conversations: 0, entries: 0, attachments: 0 });
+    expect(Math.max(...statements.map(({ parameterCount }) => parameterCount))).toBeLessThanOrEqual(maxParametersPerStatement);
     const [remaining] = await db.select({ count: sql<number>`count(${buyerConversationEntries.bodyText})::int` })
       .from(buyerConversationEntries).where(eq(buyerConversationEntries.tenantId, tenantId));
     expect(remaining?.count).toBe(0);
   } finally {
-    await fixture.close();
+    try {
+      await pool.end();
+      if (idleError !== null) throw idleError;
+    } finally {
+      await fixture.close();
+    }
   }
 }, 30_000);
 

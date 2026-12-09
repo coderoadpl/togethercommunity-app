@@ -287,8 +287,16 @@ describe('remote smoke', () => {
     expect(result.failing).toEqual(['lesson-playback']);
   });
 
-  it.each(['ok', 'unavailable', undefined, null, 'unexpected'])('does not judge the KSeF validator (%s)', async (ksefValidator) => {
-    const result = await runRemoteSmoke(options, stubbedFetch({ health: healthPayload({ ksefValidator }) }));
+  it.each([
+    { ksefValidator: 'ok' },
+    { ksefValidator: 'unavailable' },
+    { ksefValidator: undefined },
+    { ksefValidator: null },
+    { ksefValidator: 'unexpected' },
+    { ksefValidator: {} },
+    { ksefValidator: 'unavailable', environment: 'preview', production: false },
+  ])('does not judge the KSeF validator: %j', async (overrides) => {
+    const result = await runRemoteSmoke(options, stubbedFetch({ health: healthPayload(overrides) }));
 
     expect(result.ok).toBe(true);
     expect(result.failing).toEqual([]);

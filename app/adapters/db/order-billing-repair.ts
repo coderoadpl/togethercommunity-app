@@ -1,11 +1,23 @@
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 
-import { nipSchema, type AppError, type checkoutBillingFromStripe, type Result } from '#core/domain/index.js';
+import {
+  orderBillingDataSchema, nipSchema, placeholderOrderBillingSchema, storedOrderBillingSchema,
+  type AppError, type checkoutBillingFromStripe, type Result, type StoredOrderBilling,
+} from '#core/domain/index.js';
 
 import type { Db } from './client.js';
 import { invoices, orders } from './schema.js';
 
 const COMPLETED_STATUSES = ['paid', 'partially_refunded', 'refunded'] as const;
+
+export const MAX_REPAIR_ENTRIES = 5000;
+
+export class RepairRefusal extends Error {
+  constructor(name: string, message: string) {
+    super(message);
+    this.name = name;
+  }
+}
 
 interface CheckoutBillingLookup {
   directCheckout: boolean;
@@ -16,7 +28,13 @@ interface CheckoutBillingReader {
   read(tenantId: string, mode: 'live' | 'test', checkoutSessionId: string): Promise<Result<CheckoutBillingLookup, AppError>>;
 }
 
-type Lookups = ReadonlyMap<string, Result<CheckoutBillingLookup, AppError>>;
+interface CheckoutRead {
+  checkoutSession: string;
+  mode: 'live' | 'test';
+  result: Result<CheckoutBillingLookup, AppError>;
+}
+
+type Lookups = ReadonlyMap<string, CheckoutRead>;
 
 interface OrderRow {
   id: string;
@@ -31,45 +49,44 @@ interface OrderRow {
   invoiced: boolean;
 }
 
-interface OrderChange {
-  id: string;
-  status: string;
-  previousBilling: Record<string, unknown> | null;
-  previousInvoiceRequested: boolean | null;
-  billingChanged: boolean;
-  billing: unknown;
+export interface OrderBillingImage {
+  billing: Record<string, unknown> | null;
   invoiceRequested: boolean | null;
 }
 
 export interface OrderBillingRestoreEntry {
   id: string;
-  status: string;
-  billing: Record<string, unknown> | null;
-  invoiceRequested: boolean | null;
+  before: OrderBillingImage;
+  after: OrderBillingImage;
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
+interface OrderChange extends OrderBillingRestoreEntry {
+  status: string;
+}
 
 type StoredBilling =
-  | { kind: 'none' }
-  | { kind: 'unreadable' }
-  | { kind: 'nip' | 'address' | 'bogus'; value: Record<string, unknown> };
+  | { kind: 'none' | 'unreadable' | 'invalidTaxId' }
+  | { kind: 'nip' | 'placeholder' | 'address'; value: StoredOrderBilling };
 
-const blank = (value: unknown) => value === null || value === undefined || (typeof value === 'string' && value.trim() === '');
+const isBlank = (value: string | null | undefined) => value === null || value === undefined || value.trim() === '';
 
 const classifyBilling = (raw: unknown): StoredBilling => {
   if (raw === null) return { kind: 'none' };
-  if (!isRecord(raw)) return { kind: 'unreadable' };
-  const { nip, address, postalCode, city } = raw;
-  if ([nip, address, postalCode, city].some((field) => !blank(field) && typeof field !== 'string')) return { kind: 'unreadable' };
-  if (!blank(nip)) return { kind: 'nip', value: raw };
-  return { kind: [address, postalCode, city].every(blank) ? 'bogus' : 'address', value: raw };
+  const stored = storedOrderBillingSchema.safeParse(raw);
+  if (!stored.success) return { kind: 'unreadable' };
+  const value = stored.data;
+  if (!isBlank(value.nip)) return nipSchema.safeParse(value.nip).success ? { kind: 'nip', value } : { kind: 'invalidTaxId' };
+  if (placeholderOrderBillingSchema.safeParse(raw).success) return { kind: 'placeholder', value };
+  return [value.address, value.postalCode, value.city].some((field) => !isBlank(field)) ? { kind: 'address', value } : { kind: 'unreadable' };
 };
 
-const needsProviderRead = (order: OrderRow): order is OrderRow & { checkoutSession: string } =>
-  order.provider === 'stripe' && order.checkoutSession !== null && order.salesLinkId !== null
-  && ['none', 'bogus', 'address'].includes(classifyBilling(order.billing).kind);
+const needsCheckoutContext = (order: OrderRow, stored: StoredBilling) =>
+  order.provider === 'stripe' && order.salesLinkId !== null && ['none', 'placeholder', 'address'].includes(stored.kind);
+
+const billingChangeBlocked = (order: Pick<OrderRow, 'invoiced' | 'billingCorrection'>) => order.invoiced || order.billingCorrection !== null;
+
+const invoicedOrderIds = async (db: Db, tenantId: string) => new Set((await db.selectDistinct({ orderId: invoices.orderId }).from(invoices)
+  .where(eq(invoices.tenantId, tenantId))).map((row) => row.orderId));
 
 const loadOrders = async (db: Db, tenantId: string, lock: boolean): Promise<OrderRow[]> => {
   const query = db.select({
@@ -78,14 +95,13 @@ const loadOrders = async (db: Db, tenantId: string, lock: boolean): Promise<Orde
   }).from(orders).where(and(
     eq(orders.tenantId, tenantId),
     inArray(orders.status, [...COMPLETED_STATUSES]),
-    or(isNull(orders.invoiceRequested), isNull(orders.billing), sql`nullif(${orders.billing}->>'nip', '') is null`),
+    or(isNull(orders.invoiceRequested), isNull(orders.billing), sql`nullif(btrim(${orders.billing}->>'nip'), '') is null`),
   )).orderBy(orders.id);
   const rows = await (lock ? query.for('update') : query);
-  const invoiced = new Set((await db.selectDistinct({ orderId: invoices.orderId }).from(invoices)
-    .where(eq(invoices.tenantId, tenantId))).map((row) => row.orderId));
-  return rows.map(({ providerObjectIds, ...row }) => ({
-    ...row, checkoutSession: providerObjectIds['checkoutSession'] ?? null, invoiced: invoiced.has(row.id),
-  }));
+  const invoiced = await invoicedOrderIds(db, tenantId);
+  return rows
+    .map(({ providerObjectIds, ...row }) => ({ ...row, checkoutSession: providerObjectIds['checkoutSession'] ?? null, invoiced: invoiced.has(row.id) }))
+    .sort((left, right) => Number(left.id > right.id) - Number(left.id < right.id));
 };
 
 const maskNip = (nip: string) => `${'*'.repeat(Math.max(nip.length - 3, 0))}${nip.slice(-3)}`;
@@ -95,69 +111,86 @@ interface ReportLists {
   bogusBillingCleared: string[];
   invoiceRequestedYes: string[];
   invoiceRequestedNo: string[];
-  skipped: { unverified: string[]; invoiced: string[]; directCheckoutAddressOnly: string[]; unreadable: string[] };
+  skipped: {
+    unverified: string[]; invoiced: string[]; directCheckoutAddressOnly: string[]; unreadable: string[]; invalidTaxId: string[]; invalidBilling: string[];
+  };
 }
 
 const emptyReport = (): ReportLists => ({
   taxIdRestored: [], bogusBillingCleared: [], invoiceRequestedYes: [], invoiceRequestedNo: [],
-  skipped: { unverified: [], invoiced: [], directCheckoutAddressOnly: [], unreadable: [] },
+  skipped: { unverified: [], invoiced: [], directCheckoutAddressOnly: [], unreadable: [], invalidTaxId: [], invalidBilling: [] },
 });
+
+const verifiedCheckout = (order: OrderRow, read: CheckoutRead | undefined) =>
+  order.checkoutSession !== null && read !== undefined && read.checkoutSession === order.checkoutSession && read.mode === order.mode && read.result.ok
+    ? read.result.value
+    : null;
+
+const fillBlank = (stored: string | undefined, provider: string) => isBlank(stored) && provider !== '' ? provider : stored;
 
 const planOrder = (order: OrderRow, lookups: Lookups, report: ReportLists): OrderChange | null => {
   const stored = classifyBilling(order.billing);
-  if (stored.kind === 'unreadable') {
-    report.skipped.unreadable.push(order.id);
+  if (stored.kind === 'unreadable' || stored.kind === 'invalidTaxId') {
+    report.skipped[stored.kind].push(order.id);
     return null;
   }
-  const lookup = needsProviderRead(order) ? lookups.get(order.id) : undefined;
-  const verified = !needsProviderRead(order) || lookup?.ok === true;
-  const checkout = lookup?.ok === true ? lookup.value : null;
-  const change = (billingChanged: boolean, billing: unknown, invoiceRequested: boolean | null): OrderChange => ({
-    id: order.id, status: order.status, previousBilling: stored.kind === 'none' ? null : stored.value, previousInvoiceRequested: order.invoiceRequested,
-    billingChanged, billing, invoiceRequested,
-  });
-
-  const providerNip = nipSchema.safeParse(checkout?.billing?.nip);
-  if (checkout?.directCheckout === true && providerNip.success && checkout.billing !== null
-    && order.billingCorrection === null && !order.invoiced) {
-    report.taxIdRestored.push({ orderId: order.id, nip: maskNip(providerNip.data) });
-    const billing = stored.kind === 'none' ? { ...checkout.billing, nip: providerNip.data } : { ...stored.value, nip: providerNip.data };
-    return change(true, billing, true);
-  }
-
-  if (stored.kind === 'bogus') {
-    if (order.invoiced) report.skipped.invoiced.push(order.id);
-    else if (!verified) report.skipped.unverified.push(order.id);
-    else {
-      report.bogusBillingCleared.push(order.id);
-      return change(true, null, false);
+  const storedValue = 'value' in stored ? stored.value : null;
+  let checkout: CheckoutBillingLookup | null = null;
+  if (needsCheckoutContext(order, stored)) {
+    checkout = verifiedCheckout(order, lookups.get(order.id));
+    if (checkout === null) {
+      report.skipped.unverified.push(order.id);
+      return null;
     }
-    return null;
+  }
+  const change = (billing: Record<string, unknown> | null, invoiceRequested: boolean | null): OrderChange => ({
+    id: order.id, status: order.status, before: { billing: storedValue, invoiceRequested: order.invoiceRequested }, after: { billing, invoiceRequested },
+  });
+  const directCheckout = checkout?.directCheckout === true;
+  const platformForm = order.provider === 'stripe' && order.checkoutSession !== null && (order.salesLinkId === null || checkout?.directCheckout === false);
+
+  const provided = checkout?.billing ?? null;
+  if (directCheckout && provided !== null && provided.nip !== null && !billingChangeBlocked(order)) {
+    const merged = stored.kind === 'placeholder' ? {
+      ...stored.value,
+      address: fillBlank(stored.value.address, provided.address),
+      postalCode: fillBlank(stored.value.postalCode, provided.postalCode),
+      city: fillBlank(stored.value.city, provided.city),
+    } : storedValue ?? provided;
+    const billing = orderBillingDataSchema.safeParse({ ...merged, nip: provided.nip });
+    if (!billing.success) {
+      report.skipped.invalidBilling.push(order.id);
+      return null;
+    }
+    report.taxIdRestored.push({ orderId: order.id, nip: maskNip(provided.nip) });
+    return change(billing.data, true);
+  }
+
+  if (stored.kind === 'placeholder') {
+    if (order.invoiced) {
+      report.skipped.invoiced.push(order.id);
+      return null;
+    }
+    report.bogusBillingCleared.push(order.id);
+    return change(null, platformForm ? false : order.invoiceRequested);
   }
 
   if (order.invoiceRequested !== null) return null;
-  if (stored.kind === 'nip') {
-    report.invoiceRequestedYes.push(order.id);
-    return change(false, order.billing, true);
-  }
-  if (!verified) {
-    report.skipped.unverified.push(order.id);
+  if (stored.kind === 'address' && directCheckout) {
+    report.skipped.directCheckoutAddressOnly.push(order.id);
     return null;
   }
-  if (stored.kind === 'address') {
-    if (checkout?.directCheckout === true) {
-      report.skipped.directCheckoutAddressOnly.push(order.id);
-      return null;
-    }
+  if (stored.kind === 'nip' || stored.kind === 'address') {
     report.invoiceRequestedYes.push(order.id);
-    return change(false, order.billing, true);
+    return change(storedValue, true);
   }
+  if (!platformForm) return null;
   if (order.invoiced) {
     report.skipped.invoiced.push(order.id);
     return null;
   }
   report.invoiceRequestedNo.push(order.id);
-  return change(false, order.billing, false);
+  return change(null, false);
 };
 
 const plan = (rows: readonly OrderRow[], lookups: Lookups) => {
@@ -177,15 +210,19 @@ const plan = (rows: readonly OrderRow[], lookups: Lookups) => {
         invoiced: ids(lists.skipped.invoiced),
         directCheckoutAddressOnly: ids(lists.skipped.directCheckoutAddressOnly),
         unreadable: ids(lists.skipped.unreadable),
+        invalidTaxId: ids(lists.skipped.invalidTaxId),
+        invalidBilling: ids(lists.skipped.invalidBilling),
       },
     },
   };
 };
 
 const readCheckouts = async (db: Db, tenantId: string, reader: CheckoutBillingReader): Promise<Lookups> => {
-  const lookups = new Map<string, Result<CheckoutBillingLookup, AppError>>();
+  const lookups = new Map<string, CheckoutRead>();
   for (const order of await loadOrders(db, tenantId, false)) {
-    if (needsProviderRead(order)) lookups.set(order.id, await reader.read(tenantId, order.mode, order.checkoutSession));
+    if (order.checkoutSession === null || !needsCheckoutContext(order, classifyBilling(order.billing))) continue;
+    const { checkoutSession, mode } = order;
+    lookups.set(order.id, { checkoutSession, mode, result: await reader.read(tenantId, mode, checkoutSession) });
   }
   return lookups;
 };
@@ -195,26 +232,29 @@ const canonical = (value: unknown): string => JSON.stringify(value, (_key, entry
     ? Object.fromEntries(Object.entries(entry).sort(([left], [right]) => left.localeCompare(right)))
     : entry);
 
+const sameImage = (left: { billing: unknown; invoiceRequested: boolean | null }, right: OrderBillingImage) =>
+  left.invoiceRequested === right.invoiceRequested && canonical(left.billing) === canonical(right.billing);
+
 const jsonb = (value: unknown) => value === null ? null : sql`${JSON.stringify(value)}::jsonb`;
 
-const expectOneRow = (rows: readonly unknown[], step: string) => {
-  if (rows.length !== 1) throw new Error(`Order update did not match exactly one row (${step})`);
+const expectOneRow = (rows: readonly unknown[]) => {
+  if (rows.length !== 1) throw new RepairRefusal('OrderUpdateMismatch', 'Order update did not match exactly one row');
 };
 
-// The paid-order billing trigger fires only when billing is in the SET list of a row whose old status is paid, so the
-// row is moved out of paid and back inside the same transaction instead of disabling the trigger for the table.
-const writeOrder = async (tx: Db, tenantId: string, change: Pick<OrderChange, 'id' | 'status' | 'billingChanged' | 'billing' | 'invoiceRequested'>) => {
+// The paid-order billing trigger rejects a billing change only while the old status is paid, so a paid order first
+// leaves paid and then takes its billing, flag and paid status in one statement instead of disabling the trigger.
+const writeOrder = async (tx: Db, tenantId: string, change: OrderChange) => {
   const order = and(eq(orders.tenantId, tenantId), eq(orders.id, change.id));
-  const passTrigger = change.billingChanged && change.status === 'paid';
-  if (passTrigger) {
-    expectOneRow(await tx.update(orders).set({ status: 'pending' }).where(and(order, eq(orders.status, 'paid'))).returning({ id: orders.id }), 'leave paid');
+  const billingChanged = canonical(change.before.billing) !== canonical(change.after.billing);
+  const values = billingChanged
+    ? { billing: jsonb(change.after.billing), invoiceRequested: change.after.invoiceRequested }
+    : { invoiceRequested: change.after.invoiceRequested };
+  if (billingChanged && change.status === 'paid') {
+    expectOneRow(await tx.update(orders).set({ status: 'pending' }).where(and(order, eq(orders.status, 'paid'))).returning({ id: orders.id }));
+    expectOneRow(await tx.update(orders).set({ ...values, status: 'paid' }).where(and(order, eq(orders.status, 'pending'))).returning({ id: orders.id }));
+    return;
   }
-  expectOneRow(await tx.update(orders)
-    .set(change.billingChanged ? { billing: jsonb(change.billing), invoiceRequested: change.invoiceRequested } : { invoiceRequested: change.invoiceRequested })
-    .where(order).returning({ id: orders.id }), 'billing');
-  if (passTrigger) {
-    expectOneRow(await tx.update(orders).set({ status: 'paid' }).where(and(order, eq(orders.status, 'pending'))).returning({ id: orders.id }), 'return to paid');
-  }
+  expectOneRow(await tx.update(orders).set(values).where(order).returning({ id: orders.id }));
 };
 
 export const previewOrderBillingRepair = async (db: Db, tenantId: string, reader: CheckoutBillingReader) => {
@@ -229,47 +269,58 @@ export const applyOrderBillingRepair = async (
   const lookups = await readCheckouts(db, tenantId, reader);
   const applied = await db.transaction(async (tx) => {
     const planned = plan(await loadOrders(tx, tenantId, true), lookups);
-    if (options.expectMax !== undefined && planned.changes.length > options.expectMax) {
-      throw new Error(`Refusing to apply: ${String(planned.changes.length)} orders would change, more than --expect-max ${String(options.expectMax)}`);
+    if (planned.changes.length > MAX_REPAIR_ENTRIES) {
+      throw new RepairRefusal('EntryLimitExceeded', `Refusing to apply: more than ${String(MAX_REPAIR_ENTRIES)} orders would change`);
     }
-    await options.saveRestorePoint(planned.changes.map((change) => ({
-      id: change.id, status: change.status, billing: change.previousBilling, invoiceRequested: change.previousInvoiceRequested,
-    })));
+    if (options.expectMax !== undefined && planned.changes.length > options.expectMax) {
+      throw new RepairRefusal(
+        'ExpectMaxExceeded',
+        `Refusing to apply: ${String(planned.changes.length)} orders would change, more than --expect-max ${String(options.expectMax)}`,
+      );
+    }
+    await options.saveRestorePoint(planned.changes.map(({ id, before, after }) => ({ id, before, after })));
     for (const change of planned.changes) await writeOrder(tx, tenantId, change);
     return planned.report;
   });
-  return { applied, after: plan(await loadOrders(db, tenantId, false), lookups).report };
+  return { applied };
 };
 
-export const restoreOrderBillingRepair = async (db: Db, tenantId: string, entries: readonly OrderBillingRestoreEntry[]) => {
-  const result = await db.transaction(async (tx) => {
+export const restoreOrderBillingRepair = async (db: Db, tenantId: string, entries: readonly OrderBillingRestoreEntry[]) =>
+  db.transaction(async (tx) => {
     const ids = entries.map((entry) => entry.id);
     const current = ids.length === 0 ? [] : await tx.select({
-      id: orders.id, status: orders.status, billing: orders.billing, invoiceRequested: orders.invoiceRequested,
-    }).from(orders).where(and(eq(orders.tenantId, tenantId), inArray(orders.id, ids))).for('update');
+      id: orders.id, status: orders.status, billing: orders.billing, billingCorrection: orders.billingCorrection, invoiceRequested: orders.invoiceRequested,
+    }).from(orders).where(and(eq(orders.tenantId, tenantId), inArray(orders.id, ids))).orderBy(orders.id).for('update');
+    const invoiced = await invoicedOrderIds(tx, tenantId);
     const byId = new Map(current.map((row) => [row.id, row]));
-    const restored: string[] = [];
-    const unchanged: string[] = [];
-    const missing: string[] = [];
+    const lists: Record<'restored' | 'unchanged' | 'invoicedSinceApply' | 'changedSinceApply' | 'missing', string[]> = {
+      restored: [], unchanged: [], invoicedSinceApply: [], changedSinceApply: [], missing: [],
+    };
     for (const entry of entries) {
       const row = byId.get(entry.id);
       if (row === undefined) {
-        missing.push(entry.id);
+        lists.missing.push(entry.id);
         continue;
       }
-      const billingChanged = canonical(row.billing) !== canonical(entry.billing);
-      if (!billingChanged && row.invoiceRequested === entry.invoiceRequested) {
-        unchanged.push(entry.id);
-        continue;
+      const now = { billing: row.billing, invoiceRequested: row.invoiceRequested };
+      if (sameImage(now, entry.before)) {
+        lists.unchanged.push(entry.id);
+      } else if (!sameImage(now, entry.after)) {
+        lists.changedSinceApply.push(entry.id);
+      } else if (canonical(entry.before.billing) !== canonical(entry.after.billing)
+        && billingChangeBlocked({ invoiced: invoiced.has(entry.id), billingCorrection: row.billingCorrection })) {
+        lists.invoicedSinceApply.push(entry.id);
+      } else {
+        await writeOrder(tx, tenantId, { id: entry.id, status: row.status, before: entry.after, after: entry.before });
+        lists.restored.push(entry.id);
       }
-      await writeOrder(tx, tenantId, { id: entry.id, status: row.status, billingChanged, billing: entry.billing, invoiceRequested: entry.invoiceRequested });
-      restored.push(entry.id);
     }
+    const report = (list: readonly string[]) => ({ count: list.length, orderIds: list });
     return {
-      restored: { count: restored.length, orderIds: restored },
-      unchanged: { count: unchanged.length, orderIds: unchanged },
-      missing: { count: missing.length, orderIds: missing },
+      restored: report(lists.restored),
+      unchanged: report(lists.unchanged),
+      invoicedSinceApply: report(lists.invoicedSinceApply),
+      changedSinceApply: report(lists.changedSinceApply),
+      missing: report(lists.missing),
     };
   });
-  return { ...result, after: plan(await loadOrders(db, tenantId, false), new Map()).report };
-};

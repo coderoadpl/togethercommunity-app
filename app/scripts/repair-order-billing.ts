@@ -1,25 +1,63 @@
 import { parseArgs } from 'node:util';
-import { z } from 'zod';
+import { z, ZodError } from 'zod';
 
 import { createEffectiveTenantSecretResolver } from '#adapters/crypto/effective-tenant-secret-resolver.js';
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
 import { createTenantSecretResolver } from '#adapters/crypto/tenant-secret-resolver.js';
 import { closeDb, createDb } from '#adapters/db/client.js';
-import { applyOrderBillingRepair, previewOrderBillingRepair, restoreOrderBillingRepair } from '#adapters/db/order-billing-repair.js';
+import { applyOrderBillingRepair, previewOrderBillingRepair, RepairRefusal, restoreOrderBillingRepair } from '#adapters/db/order-billing-repair.js';
 import { createEffectiveTenantConfigReader } from '#adapters/db/organizations.js';
 import { createTenantSecretRepository } from '#adapters/db/repositories.js';
 import { createStripeCheckoutBillingReader } from '#adapters/payment/stripe-checkout-billing.js';
 
 import { readOrderBillingRestoreFile, writeOrderBillingRestoreFile } from './order-billing-restore-file.js';
 
-const { values } = parseArgs({ options: {
-  tenant: { type: 'string' },
-  apply: { type: 'boolean', default: false },
-  'restore-file': { type: 'string' },
-  'expect-max': { type: 'string' },
-  restore: { type: 'string' },
-} });
-const options = z.object({
+type Stage = 'arguments' | 'environment' | 'restore-file' | 'database' | 'provider';
+
+class StageFailure extends Error {
+  readonly stage: Stage;
+  readonly step: string;
+  readonly failure: unknown;
+
+  constructor(stage: Stage, step: string, failure: unknown) {
+    super('Order billing repair failed');
+    this.name = 'StageFailure';
+    this.stage = stage;
+    this.step = step;
+    this.failure = failure;
+  }
+}
+
+const atStage = async <T>(stage: Stage, step: string, work: () => Promise<T> | T): Promise<T> => {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof StageFailure) throw error;
+    throw new StageFailure(stage, step, error);
+  }
+};
+
+const sqlStateSchema = z.object({ code: z.string().regex(/^(?=.*\d)[0-9A-Z]{5}$/) });
+
+const sqlState = (error: unknown): string | undefined => {
+  const own = sqlStateSchema.safeParse(error);
+  if (own.success) return own.data.code;
+  const cause = error instanceof Error ? sqlStateSchema.safeParse(error.cause) : null;
+  return cause?.success === true ? cause.data.code : undefined;
+};
+
+const describeFailure = ({ stage, step, failure }: StageFailure) => {
+  const code = sqlState(failure);
+  return JSON.stringify({ error: {
+    stage,
+    name: failure instanceof Error ? failure.name : 'UnknownFailure',
+    ...(code === undefined ? {} : { code }),
+    step,
+    ...(failure instanceof ZodError ? { issues: failure.issues.map(({ path, code: issue }) => ({ path, code: issue })) } : {}),
+  } });
+};
+
+const optionsSchema = z.object({
   tenant: z.string().min(1),
   apply: z.boolean(),
   'restore-file': z.string().min(1).optional(),
@@ -33,30 +71,62 @@ const options = z.object({
   if (!value.apply && value.restore === undefined && (value['restore-file'] !== undefined || value['expect-max'] !== undefined)) {
     context.addIssue({ code: 'custom', path: ['apply'], message: '--restore-file and --expect-max need --apply' });
   }
-}).parse(values);
-const environment = z.object({ DATABASE_URL: z.string().url(), SECRETS_MASTER_KEY: z.string().min(1) }).parse(process.env);
-const db = createDb('node-postgres', environment.DATABASE_URL);
-try {
-  const tenant = await db.query.tenants.findFirst({ columns: { id: true }, where: (table, { eq }) => eq(table.id, options.tenant) });
-  if (tenant === undefined) throw new Error('Tenant id was not found');
-  const secretCrypto = createSecretCrypto(environment.SECRETS_MASTER_KEY);
-  const reader = createStripeCheckoutBillingReader({
-    resolver: createEffectiveTenantSecretResolver(
-      createTenantSecretResolver(createTenantSecretRepository(db), secretCrypto), createEffectiveTenantConfigReader(db), secretCrypto,
-    ),
-  });
-  if (options.restore !== undefined) {
-    console.log(JSON.stringify({ tenantId: tenant.id, mode: 'restore', ...await restoreOrderBillingRepair(db, tenant.id, await readOrderBillingRestoreFile(options.restore, tenant.id)) }));
-  } else if (options.apply && options['restore-file'] !== undefined) {
-    const restoreFile = options['restore-file'];
-    const result = await applyOrderBillingRepair(db, tenant.id, reader, {
-      saveRestorePoint: (entries) => writeOrderBillingRestoreFile(restoreFile, tenant.id, new Date().toISOString(), entries),
-      ...(options['expect-max'] === undefined ? {} : { expectMax: options['expect-max'] }),
+});
+
+const environmentSchema = z.object({ DATABASE_URL: z.string().url(), SECRETS_MASTER_KEY: z.string().min(1) });
+
+const run = async () => {
+  const options = await atStage('arguments', 'parse', () => optionsSchema.parse(parseArgs({ options: {
+    tenant: { type: 'string' },
+    apply: { type: 'boolean', default: false },
+    'restore-file': { type: 'string' },
+    'expect-max': { type: 'string' },
+    restore: { type: 'string' },
+  } }).values));
+  const environment = await atStage('environment', 'parse', () => environmentSchema.parse(process.env));
+  const db = await atStage('database', 'connect', () => createDb('node-postgres', environment.DATABASE_URL));
+  try {
+    const tenant = await atStage('database', 'tenant', async () => {
+      const found = await db.query.tenants.findFirst({ columns: { id: true }, where: (table, { eq }) => eq(table.id, options.tenant) });
+      if (found === undefined) throw new RepairRefusal('TenantNotFound', 'Tenant id was not found');
+      return found;
     });
-    console.log(JSON.stringify({ tenantId: tenant.id, mode: 'apply', ...result }));
-  } else {
-    console.log(JSON.stringify({ tenantId: tenant.id, mode: 'dry-run', planned: await previewOrderBillingRepair(db, tenant.id, reader) }));
+    if (options.restore !== undefined) {
+      const restoreFile = options.restore;
+      const entries = await atStage('restore-file', 'read', () => readOrderBillingRestoreFile(restoreFile, tenant.id));
+      const restored = await atStage('database', 'restore', () => restoreOrderBillingRepair(db, tenant.id, entries));
+      console.log(JSON.stringify({ tenantId: tenant.id, mode: 'restore', ...restored }));
+      return;
+    }
+    const secretCrypto = createSecretCrypto(environment.SECRETS_MASTER_KEY);
+    const provider = createStripeCheckoutBillingReader({
+      resolver: createEffectiveTenantSecretResolver(
+        createTenantSecretResolver(createTenantSecretRepository(db), secretCrypto), createEffectiveTenantConfigReader(db), secretCrypto,
+      ),
+    });
+    const reader = {
+      read: (tenantId: string, mode: 'live' | 'test', checkoutSessionId: string) =>
+        atStage('provider', 'read', () => provider.read(tenantId, mode, checkoutSessionId)),
+    };
+    const restoreFile = options['restore-file'];
+    if (options.apply && restoreFile !== undefined) {
+      const result = await atStage('database', 'apply', () => applyOrderBillingRepair(db, tenant.id, reader, {
+        saveRestorePoint: (entries) => atStage('restore-file', 'write', () => writeOrderBillingRestoreFile(restoreFile, tenant.id, new Date().toISOString(), entries)),
+        ...(options['expect-max'] === undefined ? {} : { expectMax: options['expect-max'] }),
+      }));
+      console.log(JSON.stringify({ tenantId: tenant.id, mode: 'apply', ...result }));
+      return;
+    }
+    const planned = await atStage('database', 'dry-run', () => previewOrderBillingRepair(db, tenant.id, reader));
+    console.log(JSON.stringify({ tenantId: tenant.id, mode: 'dry-run', planned }));
+  } finally {
+    await atStage('database', 'close', () => closeDb(db));
   }
-} finally {
-  await closeDb(db);
+};
+
+try {
+  await run();
+} catch (error) {
+  console.error(describeFailure(error instanceof StageFailure ? error : new StageFailure('database', 'unexpected', error)));
+  process.exitCode = 1;
 }

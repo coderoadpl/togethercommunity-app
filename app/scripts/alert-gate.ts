@@ -2,7 +2,14 @@ import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+export const ALERT_GATE_STATE_VERSION = 2 as const;
+
+/**
+ * A state without `version` was recorded before clearances required a real
+ * pass; its first green run replaces `cleared` with the checks that passed in it.
+ */
 export interface AlertGateState {
+  version?: typeof ALERT_GATE_STATE_VERSION;
   green: boolean;
   paging: boolean;
   failing: string[];
@@ -32,7 +39,9 @@ export interface AlertGateDecision {
   next: AlertGateState;
 }
 
-const INITIAL_STATE: AlertGateState = { green: false, paging: false, failing: [], cleared: [] };
+const INITIAL_STATE: AlertGateState = {
+  version: ALERT_GATE_STATE_VERSION, green: false, paging: false, failing: [], cleared: [],
+};
 
 const unique = (names: readonly string[]): string[] => [...new Set(names)].sort();
 
@@ -46,8 +55,9 @@ export const decideAlert = (input: AlertGateInput): AlertGateDecision => {
   const failing = unique(input.failing);
   const measured = unique(input.checks);
   const passing = measured.filter((name) => !failing.includes(name));
-  const cleared = unique([...previous.cleared, ...passing]);
   const green = failing.length === 0;
+  const legacy = previous.version !== ALERT_GATE_STATE_VERSION;
+  const cleared = legacy && green ? passing : unique([...previous.cleared, ...passing]);
   const pageable = failing.filter(
     (name) => previous.cleared.includes(name) || !measured.includes(name),
   );
@@ -110,6 +120,7 @@ export const decideAlert = (input: AlertGateInput): AlertGateDecision => {
     failing,
     pageable,
     next: {
+      ...(legacy && !green ? {} : { version: ALERT_GATE_STATE_VERSION }),
       green: previous.green || green,
       paging: green ? false : decision.shouldPage || previous.paging,
       failing: green ? [] : pageable,
@@ -136,6 +147,7 @@ export const parseState = (source: string): AlertGateState | null => {
   }
   if (!isRecord(parsed)) return null;
   return {
+    ...(parsed['version'] === ALERT_GATE_STATE_VERSION ? { version: ALERT_GATE_STATE_VERSION } : {}),
     green: parsed['green'] === true,
     paging: parsed['paging'] === true,
     failing: stringArray(parsed['failing']),

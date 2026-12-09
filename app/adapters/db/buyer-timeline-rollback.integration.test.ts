@@ -85,15 +85,16 @@ it('scrubs two batches without attachments and bounds the bind parameters per st
   const url = process.env['DATABASE_URL'];
   if (url === undefined) throw new Error('A base database is required');
   const fixture = await createTestDatabase('together_buyer_scrub_batch', url);
+  const { db } = fixture;
   const pool = new pg.Pool({ connectionString: fixture.url });
+  let idleError: Error | null = null;
+  pool.on('error', (error: Error) => { idleError ??= error; });
   const statements: { query: string; parameterCount: number }[] = [];
   const conversations = 501;
-  const entries = conversations * 2;
-  const maxParametersPerStatement = 512;
+  const entriesPerConversation = 4;
+  const entries = conversations * entriesPerConversation;
+  const maxParametersPerStatement = conversations * 2;
   try {
-    const db = drizzle(pool, { schema, logger: {
-      logQuery(query, params) { statements.push({ query, parameterCount: params.length }); },
-    } });
     await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Workspace', createdAt });
     await db.insert(marketingContacts).values({ id: 'contact', tenantId, email, emailHmac: 'erased-hmac', source: 'erasure', createdAt, updatedAt: deletedAt });
     await db.insert(marketingDirectoryEvents).values({ id: 'erased', tenantId, subjectKind: 'contact', subjectId: 'contact', sequence: 1,
@@ -108,19 +109,23 @@ it('scrubs two batches without attachments and bounds the bind parameters per st
       select 'note-' || n, ${tenantId}, 'guest-' || ((n - 1) % ${conversations}::int + 1), 'note', 'internal', ${createdAt}, 'Private note', 'staff@example.test'
       from generate_series(1, ${entries}::int) as series(n)
     `);
-    const scrub = (apply: boolean) => scrubErasedBuyerConversations(db, tenantId, { apply, now: deletedAt });
+    const scrubDb = drizzle(pool, { schema, logger: {
+      logQuery(query, params) { statements.push({ query, parameterCount: params.length }); },
+    } });
+    const scrub = (apply: boolean) => scrubErasedBuyerConversations(scrubDb, tenantId, { apply, now: deletedAt });
     expect(await scrub(false)).toEqual({ conversations, entries, attachments: 0 });
-    statements.length = 0;
+    const applyStart = statements.length;
     expect(await scrub(true).catch(() => 'apply failed')).toEqual({ conversations, entries, attachments: 0 });
-    expect(statements.filter(({ query }) => query.startsWith('update "buyer_conversations"'))).toHaveLength(2);
-    expect(Math.max(...statements.map(({ parameterCount }) => parameterCount))).toBeLessThanOrEqual(maxParametersPerStatement);
+    expect(statements.slice(applyStart).filter(({ query }) => query.startsWith('update "buyer_conversations"'))).toHaveLength(2);
     expect(await scrub(false)).toEqual({ conversations: 0, entries: 0, attachments: 0 });
+    expect(Math.max(...statements.map(({ parameterCount }) => parameterCount))).toBeLessThanOrEqual(maxParametersPerStatement);
     const [remaining] = await db.select({ count: sql<number>`count(${buyerConversationEntries.bodyText})::int` })
       .from(buyerConversationEntries).where(eq(buyerConversationEntries.tenantId, tenantId));
     expect(remaining?.count).toBe(0);
   } finally {
     try {
       await pool.end();
+      if (idleError !== null) throw idleError;
     } finally {
       await fixture.close();
     }

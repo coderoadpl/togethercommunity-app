@@ -58,10 +58,23 @@ export const compileFa3Schema = async (embedded: Readonly<Record<string, string>
   }
 };
 
+const COMPILE_RETRY_MS = 30_000;
 let compiled: Promise<Awaited<ReturnType<typeof compileFa3Schema>> | null> | undefined;
+let retryCompileAt = 0;
+
+const getCompiledSchema = () => {
+  if (compiled !== undefined) return compiled;
+  if (performance.now() < retryCompileAt) return null;
+  compiled = compileFa3Schema(fa3Schemas).catch(() => {
+    retryCompileAt = performance.now() + COMPILE_RETRY_MS;
+    compiled = undefined;
+    return null;
+  });
+  return compiled;
+};
 
 const validate = async (xml: string): Promise<Result<void, AppError>> => {
-  const state = await (compiled ??= compileFa3Schema(fa3Schemas).catch(() => null));
+  const state = await getCompiledSchema();
   if (state === null) return unavailable();
   const { library, schema, options } = state;
   try {
@@ -76,7 +89,7 @@ const validate = async (xml: string): Promise<Result<void, AppError>> => {
   } catch (cause) {
     if (cause instanceof library.XmlParseError || cause instanceof library.XmlValidateError) {
       const details = cause.details.map(({ line, message }) => `-:${String(line)}: ${message.trim()}`).join('\n');
-      return invalid(details || '-: No document diagnostics');
+      if (details !== '') return invalid(details);
     }
     return unavailable();
   }
@@ -102,4 +115,7 @@ const probeValidator = async (): Promise<'ok' | 'unavailable'> => {
 let health: ReturnType<typeof probeValidator> | undefined;
 
 export const getFa3ValidatorHealth = (): ReturnType<typeof probeValidator> =>
-  (health ??= probeValidator().catch(() => 'unavailable'));
+  (health ??= probeValidator().catch(() => 'unavailable' as const).then((status) => {
+    if (status !== 'ok') health = undefined;
+    return status;
+  }));

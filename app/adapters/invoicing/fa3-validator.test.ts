@@ -6,7 +6,14 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { lineInvoicePositions, renderFa3Invoice } from '#core/domain/index.js';
 
+import { fa3Schemas } from './fa3-schemas.generated.js';
 import { compileFa3Schema, createFa3XsdValidator, getFa3ValidatorHealth } from './fa3-validator.js';
+
+const loadValidatorLibrary = async (compile = compileFa3Schema) => {
+  const { library, schema } = await compile(fa3Schemas);
+  schema.dispose();
+  return library;
+};
 
 const xml = renderFa3Invoice({
   invoiceNumber: 'FV/2026/000001',
@@ -132,6 +139,30 @@ describe('FA(3) XSD validator', () => {
     });
   });
 
+  it('fails closed when the parser returns no diagnostics', async () => {
+    const { XmlDocument, XmlParseError } = await loadValidatorLibrary();
+    const parse = vi.spyOn(XmlDocument, 'fromString').mockImplementationOnce(() => {
+      throw new XmlParseError('private diagnostic', []);
+    });
+    try {
+      await expect(createFa3XsdValidator().validate(xml)).resolves.toEqual(unavailableResult);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('fails closed when schema validation returns no diagnostics', async () => {
+    const { XmlValidateError, XsdValidator } = await loadValidatorLibrary();
+    const validate = vi.spyOn(XsdValidator.prototype, 'validate').mockImplementationOnce(() => {
+      throw new XmlValidateError('private diagnostic', []);
+    });
+    try {
+      await expect(createFa3XsdValidator().validate(xml)).resolves.toEqual(unavailableResult);
+    } finally {
+      validate.mockRestore();
+    }
+  });
+
   it('rejects a document type declaration without loading external entities', async () => {
     const withDtd = xml.replace(/<\?xml.*?\?>/u, '$&<!DOCTYPE Faktura SYSTEM "file:///outside.dtd">');
     expect(await createFa3XsdValidator().validate(withDtd)).toMatchObject({
@@ -156,17 +187,53 @@ describe('FA(3) XSD validator', () => {
     await expect(first).resolves.toBe('ok');
   });
 
-  it('fails closed and caches unavailable health when WASM cannot load', async () => {
+  it('fails closed when WASM cannot load', async () => {
     vi.resetModules();
     vi.doMock('libxml2-wasm', () => { throw new Error('private diagnostic'); });
     try {
       const offline = await import('./fa3-validator.js');
       await expect(offline.createFa3XsdValidator().validate(xml)).resolves.toEqual(unavailableResult);
-      const first = offline.getFa3ValidatorHealth();
-      expect(offline.getFa3ValidatorHealth()).toBe(first);
-      await expect(first).resolves.toBe('unavailable');
+      await expect(offline.getFa3ValidatorHealth()).resolves.toBe('unavailable');
     } finally {
       vi.doUnmock('libxml2-wasm');
+    }
+  });
+
+  it('shares each compile attempt, retries after the backoff and caches success', async () => {
+    vi.resetModules();
+    const fresh = await import('./fa3-validator.js');
+    const { XsdValidator } = await loadValidatorLibrary(fresh.compileFa3Schema);
+    const compile = vi.spyOn(XsdValidator, 'fromDoc').mockImplementationOnce(() => {
+      throw new Error('private diagnostic');
+    });
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1_000);
+    try {
+      const validator = fresh.createFa3XsdValidator();
+      const firstHealth = fresh.getFa3ValidatorHealth();
+      await expect(Promise.all([firstHealth, validator.validate(xml)]))
+        .resolves.toEqual(['unavailable', unavailableResult]);
+      expect(compile).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(30_999);
+      const backedOffHealth = fresh.getFa3ValidatorHealth();
+      expect(backedOffHealth).not.toBe(firstHealth);
+      await expect(Promise.all([backedOffHealth, validator.validate(xml)]))
+        .resolves.toEqual(['unavailable', unavailableResult]);
+      expect(compile).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(31_000);
+      const workingHealth = fresh.getFa3ValidatorHealth();
+      const valid = { ok: true, value: undefined };
+      await expect(Promise.all([workingHealth, validator.validate(xml)])).resolves.toEqual(['ok', valid]);
+      expect(compile).toHaveBeenCalledTimes(2);
+
+      now.mockReturnValue(61_000);
+      expect(fresh.getFa3ValidatorHealth()).toBe(workingHealth);
+      await expect(validator.validate(xml)).resolves.toEqual(valid);
+      expect(compile).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+      compile.mockRestore();
     }
   });
 });

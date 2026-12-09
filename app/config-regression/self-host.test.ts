@@ -210,5 +210,11 @@ describe('production self-host stack', () => {
     expect(probe).toContain("'SECURE_COOKIES=true'");
     expect(probe).toContain("'PAYMENT_PROVIDER=stripe'");
     expect(probe).toContain("'EMAIL_PROVIDER=smtp'");
+    const ready = probe.indexOf('await waitForReady(baseUrl, cloneApp, project)');
+    const readHealth = probe.indexOf('fetch(`${baseUrl}/api/health`,');
+    const checkValidator = probe.indexOf("health.data.data.ksefValidator === 'ok'");
+    expect(ready).toBeGreaterThanOrEqual(0);
+    expect(readHealth).toBeGreaterThan(ready);
+    expect(checkValidator).toBeGreaterThan(readHealth);
   });
 });

@@ -150,10 +150,12 @@ before this field answer without `instance`. `shop plan`, `shop apply` and
 ([shop-manifest.md](shop-manifest.md)).
 
 The same response reports `ksefValidator` as `ok` when the process can
-validate a built-in FA(3) document, or `unavailable` otherwise. The result is
-cached for the life of the process. It does not change the HTTP status,
-`status`, liveness, or readiness. Older releases omit it; remote smoke for a
-new release requires `ok`.
+validate a built-in FA(3) document, or `unavailable` otherwise. The first
+health call on a cold process loads the validator and compiles the schema set,
+so it is slower than later calls. Only `ok` is cached for the life of the
+process; a failed schema compilation is retried no sooner than 30 seconds later.
+The result does not change the HTTP status, `status`, liveness, or readiness.
+Older releases omit it; remote smoke for a new release requires `ok`.
 
 ## `GET /api/health/deep`
 
@@ -263,19 +265,24 @@ which need not know the reseed route at all.
 
 Checks, in order:
 
-1. `health-attestation` — `sha` matches `EXPECTED_SHA`, database up, schema current, and `ksefValidator` is `ok`.
-2. `health-deep` — `/api/health/deep` answers 200 with `ok: true`.
-3. `public-offer` — the anonymous offer for the tenant; on the smoke tenant it must list at least one published product.
-4. `public-page` — the tenant storefront returns HTML.
-5. `member-sign-in` — password sign-in of the synthetic member.
-6. `member-identity` — `/api/me` reports a membership on the tenant.
-7. `student-courses` — the member's course list; on the smoke tenant the seeded `Acme Course` must appear, and its structure must expose an accessible lesson.
-8. `lesson-playback` — the accessible lesson loads with HTTP 200 and a valid student lesson envelope, and resolves a playback URL that is not `unavailable`; on the smoke tenant the seeded lesson carries a Bunny Stream video, so a `bunny` playback URL must resolve.
-9. `studio-tenant-settings` — **skipped**. Tenant API key scopes cover marketing, transactional, enrollment, import, report, `subscriptions:read`, and `subscriptions:adopt` capabilities only; none of them grants `tenant:settings:read`. Shop management keys are a separate credential class: they live in their own table (`shop_management_keys`), pass their own authenticator (`core/server/usecases/shop-machine-auth.ts`) and are accepted only on the routes under `/api/m2m/shop`. For a direct-mode key their scopes map to capabilities in `capabilitiesByShopManagementScope` (`core/domain/shop-management-key.ts`; a propose-mode key uses `proposeModeCapabilitiesByShopManagementScope` in the same file), intersected with the capabilities of the issuing owner: `shop:catalog:read` grants `product:read` and `product:price:read`; `shop:catalog:write` grants `product:write`, `product:price:write` and `product:publish`; `shop:orders:read` grants `order:read` and `order:export`; `shop:fulfilment:write` grants `order:write`; `shop:settings:read` grants `tenant:settings:read`; `shop:settings:write` grants `tenant:settings:write`; `shop:integrations:read` grants `tenant:secret:read`; `shop:integrations:write` grants `tenant:secret:write`, held only for the integration operations on the allow-list in the same file; `shop:courses:read` grants `course:catalog:read`, in both modes, which the five course structure routes under `/api/m2m/shop` need, and which the twelve course proposal routes check beside `proposal:submit:courses`; `shop:courses:write` grants nothing in direct mode, because only a propose-mode key may hold it. `shop:coupons:read` grants `coupon:catalog:read` in both modes; `shop:coupons:write` grants only `proposal:submit:coupons` in propose mode and grants nothing in direct mode, where it cannot be held. A shop management key with `shop:settings:read` therefore holds `tenant:settings:read`, but only on `/api/m2m/shop` routes; the Studio settings read (`GET /api/tenant/settings`) is a session route that no key authenticates, so this check still cannot be driven by a key from a workflow. No `SMOKE_STUDIO_API_KEY` secret is needed today. `scripts/remote-smoke.ts` skips this check on every path, so re-enabling it needs a settings read that a key authenticates, such as a read scope in `capabilitiesByScope` (`core/domain/api-key.ts`) on a route that accepts that key, and a probe for it wired into that script; a scope or capability alone does not run the check.
+1. `health-attestation` — `sha` matches `EXPECTED_SHA`, database up, schema current.
+2. `ksef-validator` — the attestation reports `ksefValidator` as `ok`.
+3. `health-deep` — `/api/health/deep` answers 200 with `ok: true`.
+4. `public-offer` — the anonymous offer for the tenant; on the smoke tenant it must list at least one published product.
+5. `public-page` — the tenant storefront returns HTML.
+6. `member-sign-in` — password sign-in of the synthetic member.
+7. `member-identity` — `/api/me` reports a membership on the tenant.
+8. `student-courses` — the member's course list; on the smoke tenant the seeded `Acme Course` must appear, and its structure must expose an accessible lesson.
+9. `lesson-playback` — the accessible lesson loads with HTTP 200 and a valid student lesson envelope, and resolves a playback URL that is not `unavailable`; on the smoke tenant the seeded lesson carries a Bunny Stream video, so a `bunny` playback URL must resolve.
+10. `studio-tenant-settings` — **skipped**. Tenant API key scopes cover marketing, transactional, enrollment, import, report, `subscriptions:read`, and `subscriptions:adopt` capabilities only; none of them grants `tenant:settings:read`. Shop management keys are a separate credential class: they live in their own table (`shop_management_keys`), pass their own authenticator (`core/server/usecases/shop-machine-auth.ts`) and are accepted only on the routes under `/api/m2m/shop`. For a direct-mode key their scopes map to capabilities in `capabilitiesByShopManagementScope` (`core/domain/shop-management-key.ts`; a propose-mode key uses `proposeModeCapabilitiesByShopManagementScope` in the same file), intersected with the capabilities of the issuing owner: `shop:catalog:read` grants `product:read` and `product:price:read`; `shop:catalog:write` grants `product:write`, `product:price:write` and `product:publish`; `shop:orders:read` grants `order:read` and `order:export`; `shop:fulfilment:write` grants `order:write`; `shop:settings:read` grants `tenant:settings:read`; `shop:settings:write` grants `tenant:settings:write`; `shop:integrations:read` grants `tenant:secret:read`; `shop:integrations:write` grants `tenant:secret:write`, held only for the integration operations on the allow-list in the same file; `shop:courses:read` grants `course:catalog:read`, in both modes, which the five course structure routes under `/api/m2m/shop` need, and which the twelve course proposal routes check beside `proposal:submit:courses`; `shop:courses:write` grants nothing in direct mode, because only a propose-mode key may hold it. `shop:coupons:read` grants `coupon:catalog:read` in both modes; `shop:coupons:write` grants only `proposal:submit:coupons` in propose mode and grants nothing in direct mode, where it cannot be held. A shop management key with `shop:settings:read` therefore holds `tenant:settings:read`, but only on `/api/m2m/shop` routes; the Studio settings read (`GET /api/tenant/settings`) is a session route that no key authenticates, so this check still cannot be driven by a key from a workflow. No `SMOKE_STUDIO_API_KEY` secret is needed today. `scripts/remote-smoke.ts` skips this check on every path, so re-enabling it needs a settings read that a key authenticates, such as a read scope in `capabilitiesByScope` (`core/domain/api-key.ts`) on a route that accepts that key, and a probe for it wired into that script; a scope or capability alone does not run the check.
+
+In both production and staging smoke, `ksef-validator` starts observe-only
+like any new check. If `health-attestation` fails, `ksef-validator` is not
+reported at all: a run without a usable health reading cannot clear it to page.
 
 ### Member checks without credentials
 
-Checks 5–8 need the synthetic member. When **both** `SMOKE_MEMBER_EMAIL` and
+Checks 6–9 need the synthetic member. When **both** `SMOKE_MEMBER_EMAIL` and
 `SMOKE_MEMBER_PASSWORD` are absent the smoke reports all four as `skipped` with
 the reason `SMOKE_MEMBER_EMAIL and SMOKE_MEMBER_PASSWORD are not configured`,
 prints `smoke:remote: NOTICE member checks skipped — set SMOKE_MEMBER_EMAIL and
@@ -448,22 +455,23 @@ so re-run the push run. See [Promotion Guard](promotion.md#promotion-guard).
 
 Checks, in order:
 
-1. `health-attestation` — `/api/health` answers a parseable attestation with `ksefValidator` set to `ok`. If an
+1. `health-attestation` — `/api/health` answers a parseable attestation. If an
    expected commit was supplied, the attestation must report that commit when
    the smoke measures the deployment, even if the alias matched earlier.
 2. `staging-environment` — the database is `up`, `environment` is `staging`, `production` is `false`, the schema is current.
 3. `database-fingerprint` — `databaseFingerprint` differs from `PRODUCTION_DATABASE_FINGERPRINT` **and** equals `STAGING_DATABASE_FINGERPRINT`.
-4. `health-deep` — `/api/health/deep` answers 200 with `ok: true`.
-5. `public-offer` — the seeded tenant offer lists at least one published product.
-6. `public-page` — the seeded tenant storefront returns HTML.
-7. `member-sign-in` — password sign-in of the seeded smoke member.
-8. `member-identity` — `/api/me` reports a membership on the seeded tenant.
-9. `student-courses` — the seeded smoke member sees `Acme Course` and has an accessible lesson.
-10. `lesson-playback` — the seeded lesson loads with HTTP 200 and a valid student lesson envelope, and resolves a playable Bunny Stream URL.
-11. `studio-tenant-settings` — skipped for the same API-key scope reason as production smoke.
-12. `auth-mail-serverless` — requests a magic link for the seeded member and waits up to 90 seconds for its redacted platform send-log row to settle as `sent`. Skipped, not failed, when the workflow carries no operator secret.
+4. `ksef-validator` — the attestation reports `ksefValidator` as `ok`.
+5. `health-deep` — `/api/health/deep` answers 200 with `ok: true`.
+6. `public-offer` — the seeded tenant offer lists at least one published product.
+7. `public-page` — the seeded tenant storefront returns HTML.
+8. `member-sign-in` — password sign-in of the seeded smoke member.
+9. `member-identity` — `/api/me` reports a membership on the seeded tenant.
+10. `student-courses` — the seeded smoke member sees `Acme Course` and has an accessible lesson.
+11. `lesson-playback` — the seeded lesson loads with HTTP 200 and a valid student lesson envelope, and resolves a playable Bunny Stream URL.
+12. `studio-tenant-settings` — skipped for the same API-key scope reason as production smoke.
+13. `auth-mail-serverless` — requests a magic link for the seeded member and waits up to 90 seconds for its redacted platform send-log row to settle as `sent`. Skipped, not failed, when the workflow carries no operator secret.
 
-The evidence behind check 12 comes from `GET /api/internal/auth-send-log/latest`,
+The evidence behind `auth-mail-serverless` comes from `GET /api/internal/auth-send-log/latest`,
 an operator-secret-gated read that reports the latest send-log row of the
 **seeded smoke member** on the requested tenant — the recipient is fixed to that
 seed constant, so the route answers for no other address. It returns only

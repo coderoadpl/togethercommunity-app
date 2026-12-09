@@ -375,18 +375,18 @@ export const runRemoteSmoke = async (
 ): Promise<RemoteSmokeResult> => {
   const run = createRun({ ...options, headers: {} }, request);
 
-  await run.step('health-attestation', async () => {
-    const health = unwrap(
-      await envelopeOf(await run.get('/api/health'), envelopeSchema(healthOutputSchema), 'health'),
-      'health',
-    );
-    if (health.database !== 'up') throw new Error('health reported the database down');
-    assertSchemaCurrent(health);
-    assertKsefValidator(health);
-    if (options.expectedSha !== undefined && health.sha !== options.expectedSha) {
-      throw new Error(`expected SHA ${options.expectedSha}, received ${health.sha}`);
+  const health = await run.step('health-attestation', async () => {
+    const attestation = await readHealth(run.get);
+    if (attestation.database !== 'up') throw new Error('health reported the database down');
+    assertSchemaCurrent(attestation);
+    if (options.expectedSha !== undefined && attestation.sha !== options.expectedSha) {
+      throw new Error(`expected SHA ${options.expectedSha}, received ${attestation.sha}`);
     }
+    return attestation;
   });
+  if (health !== null) {
+    await run.step('ksef-validator', () => { assertKsefValidator(health); });
+  }
 
   await run.step('health-deep', () => probeDeepHealth(run.get));
   await runTenantSurfaceChecks(run, options, request);
@@ -573,7 +573,6 @@ export const runStagingSmoke = async (
 
   const health = await run.step('health-attestation', async () => {
     const attestation = await readHealth(run.get);
-    assertKsefValidator(attestation);
     if (options.expectedSha !== undefined && attestation.sha !== options.expectedSha) {
       throw new Error(`expected SHA ${options.expectedSha}, received ${attestation.sha}`);
     }
@@ -585,6 +584,7 @@ export const runStagingSmoke = async (
   } else {
     await run.step('staging-environment', () => { assertStagingIdentity(health); });
     await run.step('database-fingerprint', () => { assertStagingDatabase(health, options); });
+    await run.step('ksef-validator', () => { assertKsefValidator(health); });
   }
 
   await run.step('health-deep', () => probeDeepHealth(run.get), {

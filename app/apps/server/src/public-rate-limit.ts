@@ -180,6 +180,13 @@ const AUTH_LINK_PATHS = new Set<string>([
 
 const UNATTRIBUTED_IP_KEY = 'unattributed';
 
+export const claimPublicBillingLookup = (c: Context, deps: PublicRateLimitMiddlewareDeps) =>
+  claimRateLimitWindow({
+    scope: 'billing-lookup:ip',
+    key: trustedClientIp(c, deps.authTrustedProxyHeader) ?? UNATTRIBUTED_IP_KEY,
+    window: { limit: 5, windowMs: MINUTE_MS },
+  }, { buckets: deps.rateLimitBuckets, clock: deps.clock });
+
 const PARCEL_LOCKER_PATH_PATTERN = /^\/api\/public\/parcel-lockers\/[^/]+$/;
 
 export const claimCouponPreview = async (c: Context, tenantId: string, deps: PublicRateLimitMiddlewareDeps): Promise<boolean> => {

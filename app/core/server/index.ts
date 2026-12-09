@@ -82,6 +82,7 @@ export * from './usecases/platform-data-reset.js';
 export * from './usecases/smoke-tenant-reseed.js';
 export * from './usecases/sanitize-staging-secrets.js';
 export * from './usecases/invoices.js';
+export * from './usecases/billing-lookup.js';
 export * from './usecases/ksef-submissions.js';
 export * from './usecases/dispatch-ksef-job.js';
 export * from './usecases/public-rate-limit.js';

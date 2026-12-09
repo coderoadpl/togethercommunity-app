@@ -236,6 +236,7 @@ export const NON_DATA_PORTS: Readonly<Record<string, string>> = {
   TestDatabase: 'Test-only ephemeral database handle with no tenant data.',
   TokenGenerator: 'Token source with no persistence access.',
   TransactionalEmailSender: 'Transactional email delivery boundary.',
+  VatRegister: 'External public VAT register lookup, the same for every tenant, with no application persistence access.',
   VideoLibraryPort: 'External video-library boundary.',
 };
 

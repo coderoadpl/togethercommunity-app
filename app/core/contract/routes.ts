@@ -260,6 +260,7 @@ import {
   updatePostInputSchema,
   updateProductAccessItemsInputSchema,
   billingCorrectionSchema,
+  lookupNipSchema,
   billingDataSchema,
   orderBillingDataSchema,
 } from '#core/domain/index.js';
@@ -854,6 +855,15 @@ export const invoicePreviewPdfOutputSchema = z.object({
 export const invoiceOutputSchema = z.object({ invoice: invoiceSchema });
 export const orderBillingCorrectionInputSchema = billingCorrectionSchema;
 export const orderBillingCorrectionOutputSchema = z.null();
+export const checkoutBillingLookupInputSchema = z.object({ nip: lookupNipSchema }).strict();
+export const billingLookupOutputSchema = z.object({
+  companyName: z.string(),
+  address: z.string(),
+  postalCode: z.string(),
+  city: z.string(),
+  country: z.literal('PL'),
+}).strict();
+export type BillingLookupOutput = z.output<typeof billingLookupOutputSchema>;
 
 export const ordersExportQuerySchema = exportOrdersQuerySchema;
 
@@ -2122,6 +2132,7 @@ export const API_ROUTES = {
   publicParcelLocker: { method: 'GET', path: '/api/public/parcel-lockers/:code' },
   stripeTestRemove: { method: 'POST', path: '/api/integrations/stripe/test-mode/remove' },
   stripeTestSession: { method: 'POST', path: '/api/checkout/stripe-test-session' },
+  checkoutBillingLookup: { method: 'POST', path: '/api/public/checkout/billing-lookup' },
   checkoutSession: { method: 'POST', path: '/api/public/checkout/session' },
   couponCheckoutValidation: { method: 'POST', path: '/api/public/checkout/coupon' },
   termsConsent: { method: 'POST', path: '/api/public/terms-consent' },
@@ -2161,6 +2172,7 @@ export const API_ROUTES = {
   ordersReconciliation: { method: 'GET', path: '/api/orders/reconciliation' },
   paymentEventRejections: { method: 'GET', path: '/api/orders/rejected-payments' },
   order: { method: 'GET', path: '/api/orders/:orderId' },
+  orderBillingLookup: { method: 'POST', path: '/api/orders/:orderId/billing-details/lookup' },
   orderBillingCorrection: { method: 'POST', path: '/api/orders/:orderId/billing-details' },
   invoiceIssue: { method: 'POST', path: '/api/orders/:orderId/invoice' },
   invoiceSend: { method: 'POST', path: '/api/orders/:orderId/invoice/send' },
@@ -2578,6 +2590,7 @@ export const API_PATHS = {
   publicParcelLocker: API_ROUTES.publicParcelLocker.path,
   stripeTestRemove: API_ROUTES.stripeTestRemove.path,
   stripeTestSession: API_ROUTES.stripeTestSession.path,
+  checkoutBillingLookup: API_ROUTES.checkoutBillingLookup.path,
   checkoutSession: API_ROUTES.checkoutSession.path,
   couponCheckoutValidation: API_ROUTES.couponCheckoutValidation.path,
   termsConsent: API_ROUTES.termsConsent.path,
@@ -2613,6 +2626,7 @@ export const API_PATHS = {
   ordersReconciliation: API_ROUTES.ordersReconciliation.path,
   paymentEventRejections: API_ROUTES.paymentEventRejections.path,
   order: API_ROUTES.order.path,
+  orderBillingLookup: API_ROUTES.orderBillingLookup.path,
   orderBillingCorrection: API_ROUTES.orderBillingCorrection.path,
   invoiceIssue: API_ROUTES.invoiceIssue.path,
   invoiceSend: API_ROUTES.invoiceSend.path,

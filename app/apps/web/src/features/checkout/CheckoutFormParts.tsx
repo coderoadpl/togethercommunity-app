@@ -18,9 +18,13 @@ import {
   Typography,
 } from '@mui/material';
 
-import { CART_CURRENCY_MISMATCH_MESSAGE, FREE_ORDER_DELIVERY_UNAVAILABLE, PICKUP_POINT_REJECTION_MESSAGES, PICKUP_POINT_REJECTION_REASONS, pickupPointRejectionReason, type BillingData, type CouponCheckoutBreakdown } from '#core/domain/index.js';
+import { CART_CURRENCY_MISMATCH_MESSAGE, FREE_ORDER_DELIVERY_UNAVAILABLE, PICKUP_POINT_REJECTION_MESSAGES, PICKUP_POINT_REJECTION_REASONS, pickupPointRejectionReason, lookupNipSchema, type BillingData, type CouponCheckoutBreakdown } from '#core/domain/index.js';
 import { ApiError } from '#core/client/index.js';
 
+import type { BillingLookupOutput } from '#core/contract/index.js';
+
+import { actions } from '../../api.js';
+import { BillingLookupButton } from '../../components/ui/BillingLookupButton.js';
 import { localizeError, useTranslations } from '../../i18n/index.js';
 import { formatPrice } from '../../lib/format.js';
 import { CheckoutDisclosureButton, FinePrint } from '../../theme.js';
@@ -93,10 +97,18 @@ export const useInvoiceFields = () => {
     city: { id: 'checkout-city', label: t.checkout.cityLabel, value: city, setValue: setCity, autoComplete: 'address-level2' },
     country: { id: 'checkout-country', label: t.checkout.countryLabel, value: country, setValue: setCountry, autoComplete: 'country' },
   } satisfies Record<string, InvoiceField>;
+  const parsedNip = lookupNipSchema.safeParse(nip);
   const request: { invoiceRequested: boolean; billing?: BillingData } = visible
-    ? { invoiceRequested: true, billing: { nip: nip === '' ? null : nip, companyName, address: billingAddress, postalCode, city, country } }
+    ? { invoiceRequested: true, billing: { nip: nip === '' ? null : parsedNip.success ? parsedNip.data : nip, companyName, address: billingAddress, postalCode, city, country } }
     : { invoiceRequested: false };
-  return { visible, toggle: () => setVisible((current) => !current), fields, request };
+  const fillBilling = (billing: BillingLookupOutput) => {
+    setCompanyName(billing.companyName);
+    setBillingAddress(billing.address);
+    setPostalCode(billing.postalCode);
+    setCity(billing.city);
+    setCountry(billing.country);
+  };
+  return { visible, toggle: () => setVisible((current) => !current), fields, request, lookupNip: parsedNip.success ? parsedNip.data : null, fillBilling };
 };
 
 export const InvoiceFields = ({ invoice }: { invoice: ReturnType<typeof useInvoiceFields> }) => {
@@ -142,7 +154,9 @@ export const InvoiceInputs = ({ invoice }: { invoice: ReturnType<typeof useInvoi
   const { fields } = invoice;
   return (
     <Stack useFlexGap spacing="0.75rem">
-      <InvoiceInput field={fields.nip} required={false} inputProps={{ inputMode: 'numeric', pattern: '[0-9]{10}' }} />
+      <InvoiceInput field={fields.nip} required={false} inputProps={{ inputMode: 'numeric', pattern: '(?:[\\s\\-]*[0-9]){10}[\\s\\-]*' }} />
+      <BillingLookupButton key={invoice.lookupNip} disabled={invoice.lookupNip === null}
+        lookup={(signal) => actions.lookupCheckoutBilling(invoice.lookupNip ?? '', signal)} onFound={invoice.fillBilling} />
       <InvoiceInput field={fields.company} />
       <InvoiceInput field={fields.address} />
       <Box data-testid="checkout-invoice-locality" sx={{ display: 'grid', gap: '0.75rem', gridTemplateColumns: { xs: '1fr', sm: 'minmax(0, 1fr) minmax(0, 2fr)' } }}>

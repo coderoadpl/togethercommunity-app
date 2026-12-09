@@ -1874,6 +1874,14 @@ export const en: Messages = {
     showMore: 'Show more',
     showLess: 'Show less',
   },
+  billingLookup: {
+    action: 'Look up company by NIP',
+    loading: 'Looking up company details…',
+    found: 'Company details filled in. You can edit them.',
+    notFound: 'No company found. Enter the details manually.',
+    rateLimited: 'Lookup limit reached. Enter the details manually.',
+    unavailable: 'Company lookup is unavailable. Enter the details manually.',
+  },
   billingCorrection: {
     action: 'Complete invoice data',
     edit: 'Correct invoice data',

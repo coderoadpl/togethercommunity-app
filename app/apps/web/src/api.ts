@@ -384,6 +384,13 @@ const traceparent = (): string | undefined => {
 const apiClient = createApiClient({ baseUrl: '', traceparent });
 const authClient = createBetterAuthClientAdapter('');
 
+const billingLookup = async (result: ReturnType<ApiClient['lookupOrderBilling']>) => {
+  const response = await result;
+  if (response.ok) return { status: 'found', billing: response.value } as const;
+  const code = response.error.code;
+  return { status: code === 'not_found' ? 'notFound' : code === 'rate_limited' ? 'rateLimited' : 'unavailable' } as const;
+};
+
 /**
  * The one binding site. Core/client action factories are bound to their
  * transport (ApiClient, AuthClientPort) exactly once here; features import
@@ -423,6 +430,8 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   removeStripeTestMode: removeStripeTestModeMutation(apiClient),
   createCheckoutSession: createCheckoutSessionMutation(apiClient),
   validateCouponForCheckout: validateCouponForCheckoutMutation(apiClient),
+  lookupCheckoutBilling: (nip: string, signal: AbortSignal) => billingLookup(apiClient.lookupCheckoutBilling({ nip }, signal)),
+  lookupOrderBilling: (orderId: string, signal: AbortSignal) => billingLookup(apiClient.lookupOrderBilling(orderId, signal)),
   createCartCheckoutSession: createCartCheckoutSessionMutation(apiClient),
   validateCartCouponForCheckout: validateCartCouponForCheckoutMutation(apiClient),
   recordTermsConsent: recordTermsConsentMutation(apiClient),

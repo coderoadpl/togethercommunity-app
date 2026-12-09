@@ -40,8 +40,8 @@ describe('course structure and coupon reads', () => {
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(636);
-    expect(inventory.useCases).toHaveLength(485);
+    expect(inventory.routes).toHaveLength(638);
+    expect(inventory.useCases).toHaveLength(486);
     for (const row of [
       inventory.routes.find((entry) => entry.subject === 'POST /api/members'),
       inventory.useCases.find((entry) => entry.subject === 'create-member.ts#createMember'),
@@ -124,6 +124,8 @@ describe('permission inventory', () => {
       inventory.useCases.find((entry) => entry.subject === 'invoices.ts#sendInvoice'),
       inventory.routes.find((entry) => entry.subject === 'POST /api/orders/:orderId/billing-details'),
       inventory.useCases.find((entry) => entry.subject === 'invoices.ts#correctInvoiceBilling'),
+      inventory.routes.find((entry) => entry.subject === 'POST /api/orders/:orderId/billing-details/lookup'),
+      inventory.useCases.find((entry) => entry.subject === 'billing-lookup.ts#lookupOrderBilling'),
     ]) {
       expect(row).toMatchObject({ capability: 'invoice:write', before: ['owner', 'admin'], after: ['owner', 'admin'] });
     }

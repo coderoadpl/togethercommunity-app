@@ -436,6 +436,7 @@ import {
   reportPost,
   requestInvoice,
   correctInvoiceBilling,
+  lookupOrderBilling,
   downloadKsefInvoicePreview,
   previewKsefInvoice,
   sendInvoice,
@@ -3095,6 +3096,10 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       ),
     );
   });
+
+  app.post(API_PATHS.orderBillingLookup, async (c) =>
+    respond(await lookupOrderBilling(ctxOf(c), c.req.param('orderId'), deps), { cacheControl: 'no-store' }),
+  );
 
   app.post(API_PATHS.orderBillingCorrection, async (c) => {
     const parsed = orderBillingCorrectionInputSchema.safeParse(await readJson(c.req.raw));

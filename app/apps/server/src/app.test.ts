@@ -3933,6 +3933,77 @@ describe('KSeF HTTP surfaces', () => {
   });
 });
 
+describe('billing lookup routes', () => {
+  const nip = '0000000000';
+  const vatSubject = { name: 'Example Company', workingAddress: 'Example Street 12, 00-916 Warsaw' };
+  const billing = { companyName: 'Example Company', address: 'Example Street 12', postalCode: '00-916', city: 'Warsaw', country: 'PL' };
+
+  it('scopes anonymous checkout to a workspace and limits lookups by trusted client address', async () => {
+    const counts = new Map<string, number>();
+    const base = deps({ rateLimitBuckets: {
+      claim: async ({ scope, key, limit }) => {
+        const bucket = `${scope}:${key}`;
+        const count = (counts.get(bucket) ?? 0) + 1;
+        counts.set(bucket, count);
+        return count <= limit;
+      },
+      purgeExpired: async () => 0,
+    } });
+    const lookup = vi.fn(async () => ok(vatSubject));
+    const app = buildApp({ ...base, authTrustedProxyHeader: 'x-client-ip', billingLookup: {
+      register: { lookup }, buckets: base.rateLimitBuckets, clock: base.clock,
+    } });
+    const post = (tenant: string, address: string, input = nip) => app.request(API_PATHS.checkoutBillingLookup, {
+      method: 'POST', headers: { [TENANT_HEADER]: tenant, 'x-client-ip': address, 'content-type': 'application/json' }, body: JSON.stringify({ nip: input }),
+    });
+    expect((await post('unknown', '192.0.2.1')).status).toBe(404);
+    expect((await post(acme.slug, '192.0.2.1', '0000000001')).status).toBe(400);
+    expect(counts.size).toBe(0);
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const response = await post(acme.slug, '192.0.2.1');
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.has('access-control-allow-origin')).toBe(false);
+      expect(await response.json()).toEqual({ ok: true, data: billing });
+    }
+    expect((await post(globex.slug, '192.0.2.1')).status).toBe(429);
+    expect((await post(globex.slug, '192.0.2.2')).status).toBe(200);
+    expect(lookup).toHaveBeenCalledTimes(6);
+    expect(counts.get('vat-register:daily:platform')).toBe(6);
+  });
+
+  it('uses the saved NIP for a tenant-scoped staff order and shares the public daily bucket', async () => {
+    const base = deps();
+    const order = orderListItemSchema.parse({
+      id: 'order-1', tenantId: acme.id, memberId: 'member-1', productId: 'product-1', priceId: null,
+      kind: 'one_time', status: 'paid', mode: 'live', amountCents: 5000, currency: 'PLN', provider: 'stripe',
+      providerObjectIds: {}, couponId: null, discountCents: 0, billing: { ...billing, nip },
+      createdAt: '2026-03-29T12:00:00.000Z', memberEmail: 'buyer@example.test', memberName: null, productTitle: 'Example Product', couponCode: null,
+    });
+    const findById = vi.fn(async (tenantId: string, id: string) => tenantId === order.tenantId && id === order.id ? order : null);
+    const lookup = vi.fn(async () => ok(vatSubject));
+    const claim = vi.fn(base.rateLimitBuckets.claim);
+    const overrides = { orderDetails: { findById }, billingLookup: {
+      register: { lookup }, buckets: { ...base.rateLimitBuckets, claim }, clock: base.clock,
+    } };
+    const post = (app: ReturnType<typeof buildApp>, id = order.id) => app.request(API_PATHS.orderBillingLookup.replace(':orderId', id), {
+      method: 'POST', headers: { [TENANT_HEADER]: acme.slug, 'content-type': 'application/json' }, body: JSON.stringify({ nip: '5555555555' }),
+    });
+    expect((await post(scopedApp('member', { overrides }))).status).toBe(403);
+    expect(findById).not.toHaveBeenCalled();
+    const staff = scopedApp('staff', { overrides });
+    expect((await post(staff, 'other-order')).status).toBe(404);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(claim).not.toHaveBeenCalled();
+    const found = await post(staff);
+    expect(found.status).toBe(200);
+    expect(await found.json()).toEqual({ ok: true, data: billing });
+    expect(findById).toHaveBeenLastCalledWith(acme.id, order.id);
+    expect(lookup).toHaveBeenCalledExactlyOnceWith(nip, expect.any(String));
+    expect(claim).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ scope: 'vat-register:daily', key: 'platform', limit: 80 }));
+  });
+});
+
 describe('public rate limiting', () => {
   it.each([
     [API_PATHS.authResolve, 'methods'],

@@ -2,9 +2,10 @@ import { Alert, Button, TextField } from '@mui/material';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 
-import { billingCorrectionSchema, type BillingData } from '#core/domain/index.js';
+import { billingCorrectionSchema, lookupNipSchema, type BillingData } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
+import { BillingLookupButton } from '../../../components/ui/BillingLookupButton.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { localizePanelError, useTranslations } from '../../../i18n/index.js';
 
@@ -33,6 +34,8 @@ const BillingCorrectionDialog = ({ orderId, billing, title, close, onSaved }: { 
       onConfirm={() => { if (parsed.success) save.mutate({ orderId, billing: parsed.data }); }}
       body={<>
         <TextField fullWidth label={copy.nip} value={billing.nip ?? ''} slotProps={{ input: { readOnly: true } }} sx={{ mt: '0.5rem' }} />
+        <BillingLookupButton key={orderId} disabled={save.isPending || !lookupNipSchema.safeParse(billing.nip).success}
+          lookup={(signal) => actions.lookupOrderBilling(orderId, signal)} onFound={(found) => setDraft((current) => ({ ...current, ...found }))} />
         {fields.map((field) => (
           <TextField key={field} fullWidth required label={copy.fields[field]} value={draft[field]}
             disabled={save.isPending} error={errors[field] !== undefined}

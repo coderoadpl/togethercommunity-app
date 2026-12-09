@@ -3,6 +3,7 @@ import { expect, userEvent, waitFor, within } from 'storybook/test';
 
 import { CART_LINES_PARAM, HOSTED_CART_PATH, PICKUP_POINT_REJECTION_MESSAGES, stripeTermsUrlMissing } from '#core/domain/index.js';
 
+import { en } from '../../i18n/en.js';
 import checkout from '../fixtures/checkout.json';
 import account from '../fixtures/account.json';
 import { withPage } from '../page-decorators.js';
@@ -416,6 +417,27 @@ export const InvoiceOpen: Story = {
     await expect(invoiceRow.getBoundingClientRect().top).toBe(before);
   },
 };
+const invoiceLookupStory = (cart: boolean): Story => {
+  const base = cart ? cartFixtureFor('cart-invoice-lookup', stand, { shippingRates }) : deliveryFixture;
+  return {
+    parameters: { fixture: { ...base, calls: { ...base.calls,
+      'lookupCheckoutBilling:[{"nip":"0000000000"}]': { ok: true, value: {
+        companyName: 'Example Company', address: 'Example Street 12', postalCode: '00-916', city: 'Warsaw', country: 'PL',
+      } },
+    } } },
+    play: async ({ canvasElement }) => {
+      await chooseRate(canvasElement, /courier/u);
+      const canvas = within(canvasElement);
+      await userEvent.click(await canvas.findByRole('button', { name: en.checkout.invoiceReveal }));
+      await userEvent.type(await canvas.findByLabelText(en.checkout.nipLabel), '0000000000');
+      await userEvent.click(canvas.getByRole('button', { name: en.billingLookup.action }));
+      await canvas.findByDisplayValue('Example Street 12');
+    },
+  };
+};
+export const InvoiceLookupFilled: Story = invoiceLookupStory(false);
+export const CartInvoiceLookupFilled: Story = invoiceLookupStory(true);
+
 export const DiscountOpenEmpty: Story = {
   play: async ({ canvasElement }) => {
     await chooseRate(canvasElement, /courier/u);

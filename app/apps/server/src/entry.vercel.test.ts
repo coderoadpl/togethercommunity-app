@@ -52,11 +52,14 @@ describe('entry.vercel composition', () => {
     expect(harness.getRequestListener).toHaveBeenCalledWith(harness.app.fetch);
   });
 
-  it('passes keepAlive into dependency composition', async () => {
+  it('passes keepAlive into dependency composition for coalesced runs and background work', async () => {
     const entry = await importEntry();
 
     expect(harness.createDeps).toHaveBeenCalledOnce();
-    expect(harness.createDeps).toHaveBeenCalledWith({ marker: 'env', PERSONALISATION_MAX_BYTES: 4 * 1024 * 1024 }, { keepAlive: entry.keepAlive });
+    expect(harness.createDeps).toHaveBeenCalledWith(
+      { marker: 'env', PERSONALISATION_MAX_BYTES: 4 * 1024 * 1024 },
+      { keepAlive: entry.keepAlive, trackBackgroundWork: entry.keepAlive },
+    );
   });
 
   it('preserves a configured ceiling below the platform cap', async () => {

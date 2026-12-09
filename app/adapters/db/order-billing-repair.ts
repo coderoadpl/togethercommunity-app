@@ -319,17 +319,23 @@ export const restoreOrderBillingRepair = async (db: Db, tenantId: string, entrie
   db.transaction(async (tx) => {
     const ids = entries.map((entry) => entry.id);
     const current = ids.length === 0 ? [] : await tx.select({
-      id: orders.id, status: orders.status, billing: orders.billing, billingCorrection: orders.billingCorrection, invoiceRequested: orders.invoiceRequested,
+      id: orders.id, memberId: orders.memberId, status: orders.status, billing: orders.billing, billingCorrection: orders.billingCorrection,
+      invoiceRequested: orders.invoiceRequested,
     }).from(orders).where(and(eq(orders.tenantId, tenantId), inArray(orders.id, ids))).orderBy(orders.id).for('update');
     const invoiced = await invoicedOrderIds(tx, tenantId);
+    const erased = await erasedMemberIds(tx, tenantId);
     const byId = new Map(current.map((row) => [row.id, row]));
-    const lists: Record<'restored' | 'unchanged' | 'invoicedSinceApply' | 'changedSinceApply' | 'missing', string[]> = {
-      restored: [], unchanged: [], invoicedSinceApply: [], changedSinceApply: [], missing: [],
+    const lists: Record<'restored' | 'unchanged' | 'erasedMember' | 'invoicedSinceApply' | 'changedSinceApply' | 'missing', string[]> = {
+      restored: [], unchanged: [], erasedMember: [], invoicedSinceApply: [], changedSinceApply: [], missing: [],
     };
     for (const entry of entries) {
       const row = byId.get(entry.id);
       if (row === undefined) {
         lists.missing.push(entry.id);
+        continue;
+      }
+      if (erased.has(row.memberId)) {
+        lists.erasedMember.push(entry.id);
         continue;
       }
       const now = { billing: row.billing, invoiceRequested: row.invoiceRequested };
@@ -349,6 +355,7 @@ export const restoreOrderBillingRepair = async (db: Db, tenantId: string, entrie
     return {
       restored: report(lists.restored),
       unchanged: report(lists.unchanged),
+      erasedMember: report(lists.erasedMember),
       invoicedSinceApply: report(lists.invoicedSinceApply),
       changedSinceApply: report(lists.changedSinceApply),
       missing: report(lists.missing),

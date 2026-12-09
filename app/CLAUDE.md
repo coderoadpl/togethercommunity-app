@@ -406,8 +406,9 @@ restoring a NIP held by the order's own Stripe checkout session, clearing the
 billing stub the checkout once stored, backfilling an unknown
 `invoice_requested`, and undoing its own apply from the restore file it wrote
 (`--restore`), which writes back the recorded previous values only on orders
-whose current values still equal what the apply wrote. Its dry run and apply
-skip orders of erased members; it never changes billing on an order that has an invoice record,
+whose current values still equal what the apply wrote. It skips orders of
+erased members in every mode (dry run, apply and restore), never changes
+billing on an order that has an invoice record,
 works on one workspace per run from an operator's terminal, saves the previous
 values to a restore file before the first write and adds every change to the
 order change log. On production the owner takes a restore point and runs it.
@@ -415,7 +416,8 @@ Risk accepted by the owner: a stored snapshot changes after payment; an order
 that gains a NIP leaves the uninvoiced consumer sales summary, also for months
 already exported, so the accountant must be told which orders changed; a
 platform checkout form order without billing, or with a cleared stub, created
-before recording began is recorded as no request, including a checkout started
+before recording began is recorded as no request when the run is given that
+instant, including a checkout started
 through the API, which the live rule leaves unknown; and an `invoice_requested`
 value stored on a cleared stub, yes or no, is lost with the stub and becomes
 unknown, or no on such a form order. Any further writer of paid-order billing needs a new dated owner

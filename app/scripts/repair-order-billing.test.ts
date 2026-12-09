@@ -134,6 +134,7 @@ const markerCounts = async (db: TestDatabase['db']) => {
   return counts;
 };
 const ids = (orderIds: string[]) => ({ count: orderIds.length, orderIds });
+const noRestoreConflicts = { erasedMember: ids([]), invoicedSinceApply: ids([]), changedSinceApply: ids([]), missing: ids([]) };
 const expectNoPersonalData = (output: string) => {
   for (const text of personalText) expect(output).not.toContain(text);
 };
@@ -255,13 +256,13 @@ it('restores its own apply in one pass and replays the restore as a no-op', asyn
   await applyOrderBillingRepair(database.db, tenantId, fakeProvider().reader, { ...recordingOption, saveRestorePoint: saveTo(restoreFile) });
 
   const restored = await restoreOrderBillingRepair(database.db, tenantId, await readOrderBillingRestoreFile(restoreFile, tenantId));
-  expect(restored).toEqual({ restored: ids(changedIds), unchanged: ids([]), invoicedSinceApply: ids([]), changedSinceApply: ids([]), missing: ids([]) });
+  expect(restored).toEqual({ restored: ids(changedIds), unchanged: ids([]), ...noRestoreConflicts });
   expectNoPersonalData(JSON.stringify(restored));
   expect(await billingState(database.db)).toEqual(before);
   expect(await previewOrderBillingRepair(database.db, tenantId, fakeProvider().reader, recordingOption)).toEqual(expectedPlan);
 
   const again = await restoreOrderBillingRepair(database.db, tenantId, await readOrderBillingRestoreFile(restoreFile, tenantId));
-  expect(again).toEqual({ restored: ids([]), unchanged: ids(changedIds), invoicedSinceApply: ids([]), changedSinceApply: ids([]), missing: ids([]) });
+  expect(again).toEqual({ restored: ids([]), unchanged: ids(changedIds), ...noRestoreConflicts });
   await expect(readOrderBillingRestoreFile(restoreFile, anotherTenant)).rejects.toMatchObject({ name: 'RestoreFileTenantMismatch' });
 }, 60000);
 
@@ -317,6 +318,7 @@ it('restores what is still as applied and reports orders changed, invoiced or re
   expect(result).toEqual({
     restored: ids(['flag-invoiced-after', 'paid-then-refunded']),
     unchanged: ids([]),
+    erasedMember: ids([]),
     invoicedSinceApply: ids(['invoiced-after']),
     changedSinceApply: ids(['changed-after']),
     missing: ids(['missing-order']),
@@ -385,7 +387,10 @@ it('leaves orders of erased members untouched on the dry run and on apply and li
     { id: 'erased', tenantId, userId: 'erased-user', email: 'erased@example.test', createdAt: at, deletedAt: at },
     { id: 'recorded-erased', tenantId, userId: 'recorded-user', email: 'recorded@example.test', createdAt: at },
   ]);
-  await database.db.insert(erasedMemberImports).values({ tenantId, memberId: 'recorded-erased', emailHmac: 'hmac', erasedAt: at });
+  await database.db.insert(erasedMemberImports).values([
+    { tenantId, memberId: 'recorded-erased', emailHmac: 'hmac', erasedAt: at },
+    { tenantId: anotherTenant, memberId: 'buyer', emailHmac: 'hmac', erasedAt: at },
+  ]);
   await database.db.execute(`update members set deleted_at = '${at}' where tenant_id = '${anotherTenant}' and id = 'buyer'`);
   await database.db.insert(orders).values([
     { ...purchase, ...linked('erased-nip', 'cs_nip_paid'), memberId: 'erased', billing: placeholder },
@@ -408,12 +413,43 @@ it('leaves orders of erased members untouched on the dry run and on apply and li
   expect(await allOrders(database.db)).toEqual(before);
 
   const restoreFile = join(directory, 'erased.json');
-  expect(await applyOrderBillingRepair(database.db, tenantId, fakeProvider().reader, { ...recordingOption, saveRestorePoint: saveTo(restoreFile) }))
+  expect(await applyOrderBillingRepair(database.db, tenantId, provider.reader, { ...recordingOption, saveRestorePoint: saveTo(restoreFile) }))
     .toEqual({ applied: expected });
+  expect(provider.requests).toEqual([]);
   const after = new Map((await allOrders(database.db)).map((row) => [row.id, row]));
   for (const row of before.filter((order) => order.id !== 'kept-buyer')) expect(after.get(row.id)).toEqual(row);
   expect(after.get('kept-buyer')).toMatchObject({ billing: { ...address, nip: storedNip }, invoiceRequested: true });
   expect((await readOrderBillingRestoreFile(restoreFile, tenantId)).map((entry) => entry.id)).toEqual(['kept-buyer']);
+}, 60000);
+
+it('leaves orders of members erased after the apply untouched on restore and lists them', async () => {
+  const { database, directory } = await createWorkspace();
+  await database.db.insert(members).values([
+    { id: 'erased-later', tenantId, userId: 'later-user', email: 'later@example.test', createdAt: at },
+    { id: 'recorded-later', tenantId, userId: 'recorded-later-user', email: 'recorded-later@example.test', createdAt: at },
+  ]);
+  await database.db.insert(orders).values([
+    { ...purchase, id: 'stub-erased-later', memberId: 'erased-later', billing: placeholder },
+    { ...purchase, id: 'flag-recorded-later', memberId: 'recorded-later', billing: { ...address, nip: storedNip } },
+    { ...purchase, id: 'stub-kept', billing: placeholder },
+  ]);
+  const restoreFile = join(directory, 'erased-later.json');
+  await applyOrderBillingRepair(database.db, tenantId, fakeProvider().reader, { saveRestorePoint: saveTo(restoreFile) });
+  await database.db.execute(`update members set deleted_at = '${at}' where tenant_id = '${tenantId}' and id = 'erased-later'`);
+  await database.db.insert(erasedMemberImports).values([
+    { tenantId, memberId: 'recorded-later', emailHmac: 'hmac', erasedAt: at },
+    { tenantId: anotherTenant, memberId: 'buyer', emailHmac: 'hmac', erasedAt: at },
+  ]);
+
+  const result = await restoreOrderBillingRepair(database.db, tenantId, await readOrderBillingRestoreFile(restoreFile, tenantId));
+  expect(result).toEqual({
+    ...noRestoreConflicts, restored: ids(['stub-kept']), unchanged: ids([]), erasedMember: ids(['flag-recorded-later', 'stub-erased-later']),
+  });
+  expectNoPersonalData(JSON.stringify(result));
+  const rows = new Map((await allOrders(database.db)).map((row) => [row.id, row]));
+  expect(rows.get('stub-erased-later')).toMatchObject({ billing: null, invoiceRequested: null });
+  expect(rows.get('flag-recorded-later')).toMatchObject({ billing: { ...address, nip: storedNip }, invoiceRequested: true });
+  expect(rows.get('stub-kept')).toMatchObject({ billing: placeholder, invoiceRequested: null });
 }, 60000);
 
 it('refuses more entries than one restore file holds and rejects damaged, duplicate or old restore files', async () => {

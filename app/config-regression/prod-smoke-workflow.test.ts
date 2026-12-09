@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -86,6 +86,29 @@ const resolveTarget = (overrides: Record<string, string>) => executeStep('Resolv
   SMOKE_TENANT: SMOKE_TENANT_SLUG,
   ...overrides,
 });
+
+const waitForAlias = (servedLines: readonly string[]) => {
+  const stubs = mkdtempSync(join(tmpdir(), 'prod-smoke-stubs-'));
+  try {
+    const quoted = servedLines.map((line) => `'${line}'`).join(' ');
+    const commands = {
+      curl: '#!/bin/sh\nexit 0\n',
+      jq: `#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' ${quoted}\n`,
+      sleep: '#!/bin/sh\nexit 0\n',
+    };
+    for (const [command, content] of Object.entries(commands)) {
+      writeFileSync(join(stubs, command), content);
+      chmodSync(join(stubs, command), 0o755);
+    }
+    return executeStep('Wait for the deployment to serve the expected commit', {
+      PATH: `${stubs}:${process.env.PATH ?? ''}`,
+      BASE_URL: TENANT_HOST,
+      EXPECTED_SHA: DEPLOYED_SHA,
+    });
+  } finally {
+    rmSync(stubs, { recursive: true, force: true });
+  }
+};
 
 describe('prod-smoke workflow', () => {
   it('reseeds the smoke tenant with the operator secret before the checks', () => {
@@ -184,6 +207,30 @@ describe('prod-smoke workflow', () => {
     expect(result.written).toBe('');
     expect(result.log).toMatch(/^::error::/m);
     expect(result.log).not.toContain(value);
+  });
+
+  it.each([
+    { name: 'a dotted value', value: `${SMOKE_TENANT_SLUG}.staging` },
+    { name: 'a trailing hyphen', value: `${SMOKE_TENANT_SLUG}-` },
+    { name: 'a leading hyphen', value: `-${SMOKE_TENANT_SLUG}` },
+    { name: 'an empty value', value: '' },
+    { name: 'an upper-case value', value: SMOKE_TENANT_SLUG.toUpperCase() },
+    { name: 'a second line', value: `${SMOKE_TENANT_SLUG}\nproduction=true` },
+  ])('rejects a SMOKE_TENANT with $name before writing any output', ({ value }) => {
+    const result = resolveTarget({ SMOKE_TENANT: value });
+
+    expect(result.status).not.toBe(0);
+    expect(result.written).toBe('');
+    expect(result.log.trim())
+      .toBe('::error::SMOKE_TENANT is not one lower-case tenant label; nothing was smoked');
+  });
+
+  it.each([SMOKE_TENANT_SLUG, 'akademia-2'])('accepts the tenant label %s', (tenant) => {
+    const result = resolveTarget({ EVENT_NAME: 'deployment_status', SMOKE_TENANT: tenant });
+
+    expect(result.status, result.log).toBe(0);
+    expect(result.outputs['tenant_base_url']).toBe(`https://${tenant}.togethercommunity.app`);
+    expect(result.outputs['production']).toBe('true');
   });
 
   it('reads and records production alert state only for a run against the production smoke host', () => {
@@ -316,6 +363,20 @@ describe('prod-smoke workflow', () => {
       BASE_URL: TENANT_HOST,
       EXPECTED_SHA: '',
     })).toEqual({ checked: 'false', matched: 'true' });
+  });
+
+  it('leaves the alias wait only on a full commit id and shows anything else as empty', () => {
+    const forged = waitForAlias([DEPLOYED_SHA, 'matched=true']);
+
+    expect(forged.status, forged.log).toBe(0);
+    expect(forged.written).toBe('checked=true\nfailing=deployment-alias\nmatched=false\n');
+    expect(forged.log).toContain(`still serves "" instead of ${DEPLOYED_SHA}`);
+    expect(forged.log).not.toContain('matched=true');
+
+    const served = waitForAlias([DEPLOYED_SHA]);
+
+    expect(served.status, served.log).toBe(0);
+    expect(served.written).toBe('checked=true\nmatched=true\n');
   });
 });
 

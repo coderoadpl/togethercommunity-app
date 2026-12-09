@@ -52,6 +52,11 @@ jobs:
           DISPATCH_SHA: ${{ inputs.expected_sha }}
           DEPLOYMENT_SHA: ${{ github.event.deployment.sha }}
         run: |
+          tenant_pattern='^[abcdefghijklmnopqrstuvwxyz0123456789]([abcdefghijklmnopqrstuvwxyz0123456789-]*[abcdefghijklmnopqrstuvwxyz0123456789])?$'
+          if [[ ! "$SMOKE_TENANT" =~ $tenant_pattern ]]; then
+            echo "::error::SMOKE_TENANT is not one lower-case tenant label; nothing was smoked"
+            exit 1
+          fi
           tenant_base_url="https://$SMOKE_TENANT.togethercommunity.app"
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             base_url="${DISPATCH_BASE_URL:-$PROD_BASE_URL}"
@@ -62,10 +67,6 @@ jobs:
           fi
           origin_pattern='^https://[abcdefghijklmnopqrstuvwxyz0123456789.-]+$'
           sha_pattern='^[0123456789abcdef]{40}$'
-          if [[ ! "$tenant_base_url" =~ $origin_pattern ]]; then
-            echo "::error::SMOKE_TENANT does not form a canonical https origin; nothing was smoked"
-            exit 1
-          fi
           if [[ ! "$base_url" =~ $origin_pattern ]]; then
             echo "::error::the base_url input or PROD_BASE_URL is not one canonical https origin (lower-case host; no credentials, port, path, query or trailing slash); nothing was smoked"
             exit 1
@@ -99,8 +100,10 @@ jobs:
           fi
           echo "checked=true" >> "$GITHUB_OUTPUT"
           served=""
+          commit_pattern='^[0123456789abcdef]{40}$'
           for _ in $(seq 1 30); do
             served=$(curl -sS --max-time 15 "$BASE_URL/api/health" | jq -r '.data.sha // ""') || served=""
+            [[ "$served" =~ $commit_pattern ]] || served=""
             [ "$served" = "$EXPECTED_SHA" ] && break
             sleep 10
           done

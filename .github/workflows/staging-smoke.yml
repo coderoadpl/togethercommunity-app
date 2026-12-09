@@ -103,10 +103,12 @@ jobs:
           fi
           echo "checked=true" >> "$GITHUB_OUTPUT"
           served=""
+          commit_pattern='^[0123456789abcdef]{40}$'
           for _ in $(seq 1 "$ALIAS_POLL_ATTEMPTS"); do
             served=$(curl -sS --max-time 15 \
               -H "x-vercel-protection-bypass: $VERCEL_AUTOMATION_BYPASS_SECRET" \
               "$STAGING_BASE_URL/api/health" | jq -r '.data.sha // ""') || served=""
+            [[ "$served" =~ $commit_pattern ]] || served=""
             [ "$served" = "$EXPECTED_SHA" ] && break
             echo "waiting for $EXPECTED_SHA; the alias serves \"$served\""
             sleep "$ALIAS_POLL_SECONDS"

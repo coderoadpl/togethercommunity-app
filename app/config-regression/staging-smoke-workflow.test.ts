@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -336,6 +336,46 @@ describe('staging-smoke workflow', () => {
       EXPECTED_SHA: '',
       VERCEL_AUTOMATION_BYPASS_SECRET: '',
     })).toEqual({ checked: 'false', matched: 'true' });
+  });
+
+  it('leaves the alias wait only on a full commit id and records anything else as empty', () => {
+    const expected = '0123456789abcdef0123456789abcdef01234567';
+    const stubs = mkdtempSync(join(tmpdir(), 'staging-smoke-stubs-'));
+    try {
+      const commands = {
+        curl: '#!/bin/sh\nexit 0\n',
+        jq: `#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' '${expected}' 'matched=true'\n`,
+        sleep: '#!/bin/sh\nexit 0\n',
+      };
+      for (const [command, content] of Object.entries(commands)) {
+        writeFileSync(join(stubs, command), content);
+        chmodSync(join(stubs, command), 0o755);
+      }
+      const output = join(stubs, 'github-output');
+      writeFileSync(output, '');
+      const result = spawnSync('bash', [
+        '--noprofile', '--norc', '-eo', 'pipefail', '-c',
+        step('Wait for the staging alias to serve the expected commit').run ?? '',
+      ], {
+        cwd: stubs,
+        encoding: 'utf8',
+        timeout: 5_000,
+        env: {
+          PATH: `${stubs}:${process.env.PATH ?? ''}`,
+          GITHUB_OUTPUT: output,
+          ALIAS_POLL_ATTEMPTS: '2',
+          ALIAS_POLL_SECONDS: '0',
+          STAGING_BASE_URL: 'https://acme.staging.togethercommunity.app',
+          EXPECTED_SHA: expected,
+          VERCEL_AUTOMATION_BYPASS_SECRET: 'bypass',
+        },
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(output, 'utf8')).toBe('checked=true\nserved=\nmatched=false\n');
+    } finally {
+      rmSync(stubs, { recursive: true, force: true });
+    }
   });
 
   it('keeps an unpinned database fingerprint out of the measured and the failing checks', () => {

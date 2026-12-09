@@ -31,7 +31,11 @@ reconciliation must therefore finish before the next billing cycle.
 Direct checkout uses Stripe customer details to populate the member's email
 and display name and the order's validated billing fields. Raw customer details
 are not retained on the order. Staff test orders also belong to a member and
-follow the same member-erasure selection as live orders.
+follow the same member-erasure selection as live orders. The dry run and the
+apply of the operator-run
+[checkout billing repair](invoicing.md#repair-older-checkout-billing) skip
+every order of an erased member, so neither writes buyer data to such an order
+after erasure.
 
 `MemberErasurePort.pseudonymize` then runs. The implementation in
 `adapters/db/repositories.ts` performs one transaction that:

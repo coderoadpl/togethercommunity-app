@@ -184,7 +184,7 @@ This convention governs the following durable workflows:
 - Paid orders retain immutable billing snapshots, and invoices use projections
   plus events. No application path rewrites a snapshot; the one exception is
   the operator-run checkout billing repair recorded in `app/CLAUDE.md`
-  (Lifecycle data), which never touches an invoiced order. Direct KSeF submission freezes canonical XML and its hash before
+  (Lifecycle data), which never changes billing on an order that has an invoice record. Direct KSeF submission freezes canonical XML and its hash before
   asynchronous delivery and retains provider references for recovery.
 
 Scheduler runs are operational telemetry, not lifecycle projections. A run is

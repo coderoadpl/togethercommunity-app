@@ -541,7 +541,7 @@ import {
   SSE_HEADERS,
   SSE_LIFETIME_MS,
 } from './notifications-sse.js';
-import { plainInternalError, respond } from './respond.js';
+import { plainInternalError, respond, retryAfterHeaders } from './respond.js';
 import { secretEquals } from './secret-equals.js';
 import {
   assertSelfAuthenticatingRouteManifest,
@@ -3097,9 +3097,10 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     );
   });
 
-  app.post(API_PATHS.orderBillingLookup, async (c) =>
-    respond(await lookupOrderBilling(ctxOf(c), c.req.param('orderId'), deps), { cacheControl: 'no-store' }),
-  );
+  app.post(API_PATHS.orderBillingLookup, async (c) => {
+    const result = await lookupOrderBilling(ctxOf(c), c.req.param('orderId'), deps);
+    return respond(result, { cacheControl: 'no-store', headers: result.ok ? {} : retryAfterHeaders(result.error) });
+  });
 
   app.post(API_PATHS.orderBillingCorrection, async (c) => {
     const parsed = orderBillingCorrectionInputSchema.safeParse(await readJson(c.req.raw));

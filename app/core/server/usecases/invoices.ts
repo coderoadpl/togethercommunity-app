@@ -759,6 +759,19 @@ export const requestInvoice = async (
   return issue(tenant.value, order, deps);
 };
 
+export const checkInvoiceBillingCorrectionOrder = <T extends Pick<OrderListItem, 'status' | 'billing'>>(order: T | null) => {
+  if (order === null) return err(notFound('Order was not found'));
+  if (order.status !== 'paid' || order.billing?.nip == null) {
+    return err(validation('Billing corrections require a paid business order with a NIP'));
+  }
+  return ok({ order, nip: order.billing.nip });
+};
+
+export const checkInvoiceBillingCorrectionRecords = (records: readonly Invoice[]): Result<void, AppError> =>
+  records.length > 1 || !invoiceAllowsBillingCorrection(records[0])
+    ? err(appError('conflict', 'Billing details cannot be changed after an invoice has been created'))
+    : ok(undefined);
+
 const editableBillingFields = ['companyName', 'address', 'postalCode', 'city', 'country'] as const;
 
 const billingAuditState = (billing: BillingData | null, source: 'checkout' | 'staff') => ({
@@ -779,17 +792,14 @@ export const correctInvoiceBilling = async (
   if (!parsed.success) return err(validation('Invalid billing details', parsed.error.flatten()));
   const billing = parsed.data;
   return deps.invoices.withInvoiceOrderLock(tenant.value, orderId, async (locked) => {
-    const order = locked.order;
-    if (order === null) return err(notFound('Order was not found'));
-    if (order.status !== 'paid' || order.billing?.nip == null) {
-      return err(validation('Billing corrections require a paid business order with a NIP'));
-    }
-    if (billing.nip !== order.billing.nip) return err(validation('The NIP must match the one recorded at payment'));
+    const eligible = checkInvoiceBillingCorrectionOrder(locked.order);
+    if (!eligible.ok) return eligible;
+    const { order, nip } = eligible.value;
+    if (billing.nip !== nip) return err(validation('The NIP must match the one recorded at payment'));
     const records = await locked.listInvoiceRecords(tenant.value);
+    const allowed = checkInvoiceBillingCorrectionRecords(records);
+    if (!allowed.ok) return allowed;
     const invoice = records[0];
-    if (records.length > 1 || !invoiceAllowsBillingCorrection(invoice)) {
-      return err(appError('conflict', 'Billing details cannot be changed after an invoice has been created'));
-    }
     const before = effectiveInvoiceBilling(order);
     await locked.writeBillingCorrection(tenant.value, billing);
     await locked.invoices.appendEvent(tenant.value, eventFor(deps, tenant.value, orderId, invoice?.id ?? null, 'billing_corrected', null, {

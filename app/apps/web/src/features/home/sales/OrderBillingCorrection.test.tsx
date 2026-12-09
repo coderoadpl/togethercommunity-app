@@ -208,6 +208,23 @@ describe('order billing correction NIP lookup', () => {
     expect(save).toHaveBeenCalledExactlyOnceWith({ ...sample, nip: lookupDraft.nip, address: `${sample.address} unit 2` });
   });
 
+  it('keeps edits after clicking and leaves a populated field alone when the register returns it empty', async () => {
+    let answer: (response: Response) => void = () => undefined;
+    const pending = new Promise<Response>((resolve) => { answer = resolve; });
+    server.use(http.post('/api/orders/order-1/billing-details/lookup', () => pending));
+    await openCorrection();
+    const company = screen.getByRole('textbox', { name: en.billingCorrection.fields.companyName });
+    const postalCode = screen.getByRole('textbox', { name: en.billingCorrection.fields.postalCode });
+    await userEvent.type(postalCode, '00-001');
+    await userEvent.click(button());
+    await userEvent.clear(company);
+    await userEvent.type(company, 'Typed Company');
+    answer(HttpResponse.json({ ok: true, data: { ...sample, postalCode: '' } }));
+    expect(await screen.findByDisplayValue(sample.address)).toBeInTheDocument();
+    expect(company).toHaveValue('Typed Company');
+    expect(postalCode).toHaveValue('00-001');
+  });
+
   it('disables the lookup when the recorded NIP is invalid', async () => {
     await openCorrection('0000000001');
     expect(button()).toBeDisabled();

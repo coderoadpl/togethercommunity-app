@@ -10,7 +10,7 @@ import {
   BETTER_AUTH_SIGN_UP_PATH,
 } from '#adapters/auth/create-auth.js';
 import { API_PATHS, HTTP_STATUS_BY_ERROR_CODE, TENANT_HEADER } from '#core/contract/index.js';
-import { err, isProductionEnvironment, marketingSignupFormSlugSchema, type AppError } from '#core/domain/index.js';
+import { err, isProductionEnvironment, marketingSignupFormSlugSchema, ok, type AppError } from '#core/domain/index.js';
 import {
   claimRateLimitWindow,
   resolveTenant,
@@ -180,12 +180,17 @@ const AUTH_LINK_PATHS = new Set<string>([
 
 const UNATTRIBUTED_IP_KEY = 'unattributed';
 
-export const claimPublicBillingLookup = (c: Context, deps: PublicRateLimitMiddlewareDeps) =>
-  claimRateLimitWindow({
+const BILLING_LOOKUPS_PER_IP_PER_MINUTE = 5;
+
+export const claimPublicBillingLookup = async (c: Context, deps: PublicRateLimitMiddlewareDeps) => {
+  const clientAddress = trustedClientIp(c, deps.authTrustedProxyHeader) ?? UNATTRIBUTED_IP_KEY;
+  const claimed = await claimRateLimitWindow({
     scope: 'billing-lookup:ip',
-    key: trustedClientIp(c, deps.authTrustedProxyHeader) ?? UNATTRIBUTED_IP_KEY,
-    window: { limit: 5, windowMs: MINUTE_MS },
+    key: clientAddress,
+    window: { limit: BILLING_LOOKUPS_PER_IP_PER_MINUTE, windowMs: MINUTE_MS },
   }, { buckets: deps.rateLimitBuckets, clock: deps.clock });
+  return claimed.ok ? ok(clientAddress) : claimed;
+};
 
 const PARCEL_LOCKER_PATH_PATTERN = /^\/api\/public\/parcel-lockers\/[^/]+$/;
 

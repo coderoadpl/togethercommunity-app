@@ -3938,69 +3938,147 @@ describe('billing lookup routes', () => {
   const vatSubject = { name: 'Example Company', workingAddress: 'Example Street 12, 00-916 Warsaw' };
   const billing = { companyName: 'Example Company', address: 'Example Street 12', postalCode: '00-916', city: 'Warsaw', country: 'PL' };
 
-  it('scopes anonymous checkout to a workspace and limits lookups by trusted client address', async () => {
+  const now = '2026-03-29T12:00:00.000Z';
+  const order = orderListItemSchema.parse({
+    id: 'order-1', tenantId: acme.id, memberId: 'member-1', productId: 'product-1', priceId: null,
+    kind: 'one_time', status: 'paid', mode: 'live', amountCents: 5000, currency: 'PLN', provider: 'stripe',
+    providerObjectIds: {}, couponId: null, discountCents: 0, billing: { ...billing, nip },
+    createdAt: now, memberEmail: 'buyer@example.test', memberName: null, productTitle: 'Example Product', couponCode: null,
+  });
+  const foreignOrder = { ...order, tenantId: globex.id, id: 'order-2' };
+  const issued: Invoice = {
+    id: 'invoice-1', tenantId: order.tenantId, orderId: order.id, provider: 'ifirma', status: 'issued',
+    providerInvoiceId: 'provider-1', invoiceNumber: 'FV/1', pdfUrl: null, error: null, issuedAt: now, createdAt: now,
+  };
+  const retryableInvoice: Invoice = {
+    ...issued, status: 'failed', providerInvoiceId: null, invoiceNumber: null, issuedAt: null, error: INVOICE_BILLING_DETAILS_INCOMPLETE,
+  };
+  const totalKey = 'vat-register:daily:platform:2026-03-29';
+
+  const setup = (localOrder = order, records: Invoice[] = []) => {
     const counts = new Map<string, number>();
-    const base = deps({ rateLimitBuckets: {
-      claim: async ({ scope, key, limit }) => {
-        const bucket = `${scope}:${key}`;
-        const count = (counts.get(bucket) ?? 0) + 1;
-        counts.set(bucket, count);
-        return count <= limit;
-      },
-      purgeExpired: async () => 0,
-    } });
-    const lookup = vi.fn(async () => ok(vatSubject));
-    const app = buildApp({ ...base, authTrustedProxyHeader: 'x-client-ip', billingLookup: {
-      register: { lookup }, buckets: base.rateLimitBuckets, clock: base.clock,
-    } });
-    const post = (tenant: string, address: string, input = nip) => app.request(API_PATHS.checkoutBillingLookup, {
-      method: 'POST', headers: { [TENANT_HEADER]: tenant, 'x-client-ip': address, 'content-type': 'application/json' }, body: JSON.stringify({ nip: input }),
+    const claim = vi.fn<AppDeps['rateLimitBuckets']['claim']>(async ({ scope, key, limit, windowStartedAt }) => {
+      const bucket = `${scope}:${key}:${windowStartedAt}`;
+      const previous = counts.get(bucket) ?? 0;
+      if (previous >= limit) return false;
+      counts.set(bucket, previous + 1);
+      return true;
     });
-    expect((await post('unknown', '192.0.2.1')).status).toBe(404);
-    expect((await post(acme.slug, '192.0.2.1', '0000000001')).status).toBe(400);
-    expect(counts.size).toBe(0);
+    const base = deps({ rateLimitBuckets: { claim, purgeExpired: async () => 0 } });
+    let instant = Date.parse(now);
+    const clock = { nowIso: () => new Date(instant).toISOString() };
+    const lookup = vi.fn(async () => ok(vatSubject));
+    const findById = vi.fn(async (tenantId: string, id: string) => [localOrder, foreignOrder].find((item) => item.tenantId === tenantId && item.id === id) ?? null);
+    const listInvoiceRecordsByOrder = vi.fn(async (tenantId: string, orderId: string) => records.filter((row) => row.tenantId === tenantId && row.orderId === orderId));
+    const invoices: AppDeps['invoices'] = {
+      ...base.invoices,
+      listInvoiceRecordsByOrder,
+      withInvoiceOrderLock: async (tenantId, orderId, work) => work({
+        order: await findById(tenantId, orderId), invoices, numbers: { allocate: async () => ok({ p2: 'FV/1', sequence: 1 }) },
+        listInvoiceRecords: (tenant) => listInvoiceRecordsByOrder(tenant, orderId), writeBillingCorrection: async () => undefined,
+      }),
+    };
+    const overrides = { authTrustedProxyHeader: 'x-client-ip', clock, invoices, orderDetails: { findById },
+      billingLookup: { register: { lookup }, buckets: base.rateLimitBuckets, clock },
+    };
+    const app = buildApp({ ...base, ...overrides });
+    const staff = scopedApp('staff', { overrides });
+    const post = (tenant = acme.slug, address = '192.0.2.1', input = nip) => app.request(API_PATHS.checkoutBillingLookup, {
+      method: 'POST', headers: { [TENANT_HEADER]: tenant, 'x-client-ip': address, 'content-type': 'application/json', origin: 'https://other.example.test' }, body: JSON.stringify({ nip: input }),
+    });
+    const staffLookup = (id = localOrder.id, subject = staff) => subject.request(API_PATHS.orderBillingLookup.replace(':orderId', id), {
+      method: 'POST', headers: { [TENANT_HEADER]: acme.slug, 'content-type': 'application/json' }, body: JSON.stringify({ nip: '0000000001' }),
+    });
+    return { advanceMinute: () => { instant += 60_000; }, claim, counts, findById, listInvoiceRecordsByOrder, lookup, overrides, post, staff, staffLookup };
+  };
+
+  const expectLimited = async (response: Response, retryAfterSeconds: number) => {
+    expect(response.status).toBe(429);
+    expect(response.headers.get('retry-after')).toBe(String(retryAfterSeconds));
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'rate_limited', details: { retryAfterSeconds } } });
+  };
+
+  it('requires a workspace and applies the same per-minute address limit across workspaces', async () => {
+    const h = setup();
+    expect((await h.post('unknown')).status).toBe(404);
+    expect((await h.post(acme.slug, '192.0.2.1', '0000000001')).status).toBe(400);
+    expect(h.claim).not.toHaveBeenCalled();
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      const response = await post(acme.slug, '192.0.2.1');
+      const response = await h.post();
       expect(response.status).toBe(200);
       expect(response.headers.get('cache-control')).toBe('no-store');
       expect(response.headers.has('access-control-allow-origin')).toBe(false);
       expect(await response.json()).toEqual({ ok: true, data: billing });
     }
-    expect((await post(globex.slug, '192.0.2.1')).status).toBe(429);
-    expect((await post(globex.slug, '192.0.2.2')).status).toBe(200);
-    expect(lookup).toHaveBeenCalledTimes(6);
-    expect(counts.get('vat-register:daily:platform')).toBe(6);
+    await expectLimited(await h.post(globex.slug), 60);
+    expect((await h.post(globex.slug, '192.0.2.2')).status).toBe(200);
+    expect(h.lookup).toHaveBeenCalledTimes(6);
   });
 
-  it('uses the saved NIP for a tenant-scoped staff order and shares the public daily bucket', async () => {
-    const base = deps();
-    const order = orderListItemSchema.parse({
-      id: 'order-1', tenantId: acme.id, memberId: 'member-1', productId: 'product-1', priceId: null,
-      kind: 'one_time', status: 'paid', mode: 'live', amountCents: 5000, currency: 'PLN', provider: 'stripe',
-      providerObjectIds: {}, couponId: null, discountCents: 0, billing: { ...billing, nip },
-      createdAt: '2026-03-29T12:00:00.000Z', memberEmail: 'buyer@example.test', memberName: null, productTitle: 'Example Product', couponCode: null,
-    });
-    const findById = vi.fn(async (tenantId: string, id: string) => tenantId === order.tenantId && id === order.id ? order : null);
-    const lookup = vi.fn(async () => ok(vatSubject));
-    const claim = vi.fn(base.rateLimitBuckets.claim);
-    const overrides = { orderDetails: { findById }, billingLookup: {
-      register: { lookup }, buckets: { ...base.rateLimitBuckets, claim }, clock: base.clock,
-    } };
-    const post = (app: ReturnType<typeof buildApp>, id = order.id) => app.request(API_PATHS.orderBillingLookup.replace(':orderId', id), {
-      method: 'POST', headers: { [TENANT_HEADER]: acme.slug, 'content-type': 'application/json' }, body: JSON.stringify({ nip: '5555555555' }),
-    });
-    expect((await post(scopedApp('member', { overrides }))).status).toBe(403);
-    expect(findById).not.toHaveBeenCalled();
-    const staff = scopedApp('staff', { overrides });
-    expect((await post(staff, 'other-order')).status).toBe(404);
-    expect(lookup).not.toHaveBeenCalled();
-    expect(claim).not.toHaveBeenCalled();
-    const found = await post(staff);
+  it('refuses the eleventh checkout lookup from an address on the same day', async () => {
+    const h = setup();
+    for (let minute = 0; minute < 2; minute += 1) {
+      for (let attempt = 0; attempt < 5; attempt += 1) expect((await h.post()).status).toBe(200);
+      h.advanceMinute();
+    }
+    await expectLimited(await h.post(), 35_880);
+    expect((await h.post(acme.slug, '192.0.2.2')).status).toBe(200);
+    expect(h.lookup).toHaveBeenCalledTimes(11);
+  });
+
+  it('reserves twenty lookups for staff after checkout spends its share and caps the total at eighty', async () => {
+    const h = setup();
+    for (let minute = 0; minute < 2; minute += 1) {
+      for (let address = 1; address <= 6; address += 1) {
+        for (let attempt = 0; attempt < 5; attempt += 1) expect((await h.post(acme.slug, `192.0.2.${address}`)).status).toBe(200);
+      }
+      h.advanceMinute();
+    }
+    await expectLimited(await h.post(acme.slug, '192.0.2.7'), 35_880);
+    for (let attempt = 0; attempt < 20; attempt += 1) expect((await h.staffLookup()).status).toBe(200);
+    await expectLimited(await h.staffLookup(), 35_880);
+    expect(h.lookup).toHaveBeenCalledTimes(80);
+    expect(h.counts.get(`${totalKey}:2026-03-28T23:00:00.000Z`)).toBe(80);
+  });
+
+  it('rejects members and paid orders in another workspace before claiming any budget', async () => {
+    const h = setup();
+    expect((await h.staffLookup(order.id, scopedApp('member', { overrides: h.overrides }))).status).toBe(403);
+    expect(h.findById).not.toHaveBeenCalled();
+    expect((await h.staffLookup(foreignOrder.id)).status).toBe(404);
+    expect(h.findById).toHaveBeenCalledExactlyOnceWith(acme.id, foreignOrder.id);
+    expect(h.listInvoiceRecordsByOrder).not.toHaveBeenCalled();
+    expect(h.lookup).not.toHaveBeenCalled();
+    expect(h.claim).not.toHaveBeenCalled();
+    expect(h.counts.size).toBe(0);
+  });
+
+  it('uses the saved NIP and charges only the shared daily budget for staff', async () => {
+    const h = setup(order, [retryableInvoice]);
+    const found = await h.staffLookup();
     expect(found.status).toBe(200);
     expect(await found.json()).toEqual({ ok: true, data: billing });
-    expect(findById).toHaveBeenLastCalledWith(acme.id, order.id);
-    expect(lookup).toHaveBeenCalledExactlyOnceWith(nip, expect.any(String));
-    expect(claim).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ scope: 'vat-register:daily', key: 'platform', limit: 80 }));
+    expect(h.listInvoiceRecordsByOrder).toHaveBeenCalledExactlyOnceWith(acme.id, order.id);
+    expect(h.lookup).toHaveBeenCalledExactlyOnceWith(nip, '2026-03-29');
+    expect(h.claim).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ scope: 'vat-register:daily', key: 'platform:2026-03-29', limit: 80 }));
+  });
+
+  it.each([
+    { detail: { ...order, status: 'pending' as const }, records: [], status: 400 },
+    { detail: { ...order, billing: null }, records: [], status: 400 },
+    { detail: order, records: [issued], status: 409 },
+    { detail: order, records: [retryableInvoice, { ...retryableInvoice, id: 'invoice-2' }], status: 409 },
+  ])('returns the correction error for an ineligible order without spending budget (HTTP $status)', async ({ detail, records, status }) => {
+    const h = setup(detail, records);
+    const refused = await h.staffLookup();
+    const correction = await h.staff.request(API_PATHS.orderBillingCorrection.replace(':orderId', detail.id), {
+      method: 'POST', headers: { [TENANT_HEADER]: acme.slug, 'content-type': 'application/json' }, body: JSON.stringify({ ...billing, nip }),
+    });
+    expect(refused.status).toBe(status);
+    expect(correction.status).toBe(status);
+    expect(await refused.json()).toEqual(await correction.json());
+    expect(h.claim).not.toHaveBeenCalled();
+    expect(h.lookup).not.toHaveBeenCalled();
   });
 });
 

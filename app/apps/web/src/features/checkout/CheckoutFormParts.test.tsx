@@ -1,4 +1,4 @@
-import { act, screen } from '@testing-library/react';
+import { act, fireEvent, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
@@ -90,17 +90,32 @@ describe('checkout NIP lookup', () => {
     expect(company).toHaveValue('Draft Company Ltd');
   });
 
-  it('does not fill an answer for a NIP the buyer has replaced', async () => {
-    const answer = deferred<Awaited<ReturnType<typeof actions.lookupCheckoutBilling>>>();
-    const request = vi.spyOn(actions, 'lookupCheckoutBilling').mockReturnValue(answer.promise);
+  it('keeps edits after clicking and leaves a populated field alone when the register returns it empty', async () => {
+    const answer = deferred<Response>();
+    server.use(http.post('/api/public/checkout/billing-lookup', () => answer.promise));
+    await openBilling();
+    await userEvent.type(taxId(), nip);
+    const company = screen.getByLabelText(en.checkout.companyNameLabel);
+    const city = screen.getByLabelText(en.checkout.cityLabel);
+    await userEvent.type(city, 'Draft City');
+    await userEvent.click(button());
+    await userEvent.type(company, 'Typed Company');
+    answer.resolve(HttpResponse.json({ ok: true, data: { ...sample, city: '' } }));
+    expect(await screen.findByDisplayValue(sample.address)).toBeInTheDocument();
+    expect(company).toHaveValue('Typed Company');
+    expect(city).toHaveValue('Draft City');
+  });
+
+  it.each(['5260250274', '000-000-00-00'])('discards the pending response when the NIP field changes to %s', async (replacement) => {
+    const answer = deferred<Awaited<ReturnType<typeof actions.lookupCheckoutBilling.mutationFn>>>();
+    const request = vi.spyOn(actions.lookupCheckoutBilling, 'mutationFn').mockReturnValue(answer.promise);
     try {
       await openBilling();
       await userEvent.type(taxId(), nip);
       await userEvent.click(button());
-      await userEvent.clear(taxId());
-      await userEvent.type(taxId(), '5555555555');
-      expect(request.mock.calls[0]?.[1].aborted).toBe(true);
-      await act(async () => { answer.resolve({ status: 'found', billing: { ...sample, country: 'PL' } }); });
+      fireEvent.change(taxId(), { target: { value: replacement } });
+      expect(request.mock.calls[0]?.[0].signal.aborted).toBe(true);
+      await act(async () => { answer.resolve({ ...sample, country: 'PL' }); });
     } finally {
       request.mockRestore();
     }

@@ -1,3 +1,4 @@
+import { useMutation } from '@tanstack/react-query';
 import { z } from 'zod';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
@@ -27,6 +28,7 @@ import { actions } from '../../api.js';
 import { BillingLookupButton } from '../../components/ui/BillingLookupButton.js';
 import { localizeError, useTranslations } from '../../i18n/index.js';
 import { formatPrice } from '../../lib/format.js';
+import { mergeBillingLookup } from '../../lib/merge-billing-lookup.js';
 import { CheckoutDisclosureButton, FinePrint } from '../../theme.js';
 import { rowAction } from './checkout-keys.js';
 
@@ -83,31 +85,24 @@ export const checkoutSessionError = (error: unknown, t: Translations): string =>
 export const useInvoiceFields = () => {
   const t = useTranslations();
   const [visible, setVisible] = useState(false);
-  const [nip, setNip] = useState('');
-  const [companyName, setCompanyName] = useState('');
-  const [billingAddress, setBillingAddress] = useState('');
-  const [postalCode, setPostalCode] = useState('');
-  const [city, setCity] = useState('');
-  const [country, setCountry] = useState('PL');
+  const [draft, setDraft] = useState({ nip: '', companyName: '', address: '', postalCode: '', city: '', country: 'PL' });
+  const fieldState = (field: keyof typeof draft) => ({
+    value: draft[field],
+    setValue: (value: string) => setDraft((current) => ({ ...current, [field]: value })),
+  });
   const fields = {
-    nip: { id: 'checkout-nip', label: t.checkout.nipLabel, value: nip, setValue: setNip },
-    company: { id: 'checkout-company', label: t.checkout.companyNameLabel, value: companyName, setValue: setCompanyName, autoComplete: 'organization' },
-    address: { id: 'checkout-address', label: t.checkout.addressLabel, value: billingAddress, setValue: setBillingAddress, autoComplete: 'street-address' },
-    postalCode: { id: 'checkout-postal-code', label: t.checkout.postalCodeLabel, value: postalCode, setValue: setPostalCode, autoComplete: 'postal-code' },
-    city: { id: 'checkout-city', label: t.checkout.cityLabel, value: city, setValue: setCity, autoComplete: 'address-level2' },
-    country: { id: 'checkout-country', label: t.checkout.countryLabel, value: country, setValue: setCountry, autoComplete: 'country' },
+    nip: { id: 'checkout-nip', label: t.checkout.nipLabel, ...fieldState('nip') },
+    company: { id: 'checkout-company', label: t.checkout.companyNameLabel, ...fieldState('companyName'), autoComplete: 'organization' },
+    address: { id: 'checkout-address', label: t.checkout.addressLabel, ...fieldState('address'), autoComplete: 'street-address' },
+    postalCode: { id: 'checkout-postal-code', label: t.checkout.postalCodeLabel, ...fieldState('postalCode'), autoComplete: 'postal-code' },
+    city: { id: 'checkout-city', label: t.checkout.cityLabel, ...fieldState('city'), autoComplete: 'address-level2' },
+    country: { id: 'checkout-country', label: t.checkout.countryLabel, ...fieldState('country'), autoComplete: 'country' },
   } satisfies Record<string, InvoiceField>;
-  const parsedNip = lookupNipSchema.safeParse(nip);
+  const parsedNip = lookupNipSchema.safeParse(draft.nip);
   const request: { invoiceRequested: boolean; billing?: BillingData } = visible
-    ? { invoiceRequested: true, billing: { nip: nip === '' ? null : parsedNip.success ? parsedNip.data : nip, companyName, address: billingAddress, postalCode, city, country } }
+    ? { invoiceRequested: true, billing: { ...draft, nip: parsedNip.success ? parsedNip.data : draft.nip || null } }
     : { invoiceRequested: false };
-  const fillBilling = (billing: BillingLookupOutput) => {
-    setCompanyName(billing.companyName);
-    setBillingAddress(billing.address);
-    setPostalCode(billing.postalCode);
-    setCity(billing.city);
-    setCountry(billing.country);
-  };
+  const fillBilling = (billing: BillingLookupOutput) => setDraft((current) => mergeBillingLookup(current, draft, billing));
   return { visible, toggle: () => setVisible((current) => !current), fields, request, lookupNip: parsedNip.success ? parsedNip.data : null, fillBilling };
 };
 
@@ -151,12 +146,13 @@ const InvoiceInput = ({ field, required = true, inputProps }: {
 );
 
 export const InvoiceInputs = ({ invoice }: { invoice: ReturnType<typeof useInvoiceFields> }) => {
-  const { fields } = invoice;
+  const { fields, lookupNip } = invoice;
+  const { mutateAsync } = useMutation(actions.lookupCheckoutBilling);
   return (
     <Stack useFlexGap spacing="0.75rem">
       <InvoiceInput field={fields.nip} required={false} inputProps={{ inputMode: 'numeric', pattern: '(?:[\\s\\-]*[0-9]){10}[\\s\\-]*' }} />
-      <BillingLookupButton key={invoice.lookupNip} disabled={invoice.lookupNip === null}
-        lookup={(signal) => actions.lookupCheckoutBilling(invoice.lookupNip ?? '', signal)} onFound={invoice.fillBilling} />
+      <BillingLookupButton key={fields.nip.value} disabled={lookupNip === null}
+        lookup={(signal) => mutateAsync({ nip: lookupNip ?? '', signal })} onFound={invoice.fillBilling} />
       <InvoiceInput field={fields.company} />
       <InvoiceInput field={fields.address} />
       <Box data-testid="checkout-invoice-locality" sx={{ display: 'grid', gap: '0.75rem', gridTemplateColumns: { xs: '1fr', sm: 'minmax(0, 1fr) minmax(0, 2fr)' } }}>

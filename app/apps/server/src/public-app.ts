@@ -131,6 +131,7 @@ import {
   PUBLIC_REVALIDATED_CACHE_CONTROL,
   respond,
   respondNotModified,
+  retryAfterHeaders,
 } from './respond.js';
 import { registerTenantScopedCors } from './tenant-cors.js';
 
@@ -770,8 +771,11 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const parsed = checkoutBillingLookupInputSchema.safeParse(await readJson(c.req.raw));
     if (!parsed.success) return respondPublic(err(validation('Invalid billing lookup request')));
     const limit = await claimPublicBillingLookup(c, deps);
-    if (!limit.ok) return respondPublic(limit);
-    return respondPublic(await lookupCheckoutBilling(parsed.data, deps.billingLookup));
+    const result = limit.ok ? await lookupCheckoutBilling({ ...parsed.data, clientAddress: limit.value }, deps.billingLookup) : limit;
+    if (result.ok) return respondPublic(result);
+    const headers = publicHeaders();
+    new Headers(retryAfterHeaders(result.error)).forEach((value, key) => headers.set(key, value));
+    return respond(result, { cacheControl: 'no-store', headers });
   });
 
   app.post(API_PATHS.couponCheckoutValidation, async (c) => {

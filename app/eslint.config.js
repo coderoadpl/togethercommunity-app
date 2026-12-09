@@ -606,7 +606,7 @@ export default tseslint.config(
             },
             {
               from: ['adapter-invoicing'],
-              allow: ['libxml2-wasm', 'node:crypto', 'node:url', 'zod'],
+              allow: ['libxml2-wasm', 'node:crypto', 'node:url', 'qrcode', 'zod'],
             },
             { from: ['adapter-notifications'], allow: [] },
             { from: ['adapter-qr'], allow: ['qrcode'] },

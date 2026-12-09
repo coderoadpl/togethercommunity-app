@@ -170,6 +170,7 @@ describe('createApiClient', () => {
           schemaCurrent: true,
           schemaFingerprint: 'c087b16a6bb6',
           schemaFingerprintMatch: true,
+          ksefValidator: 'ok',
         },
       });
     };
@@ -191,6 +192,7 @@ describe('createApiClient', () => {
         schemaCurrent: true,
         schemaFingerprint: 'c087b16a6bb6',
         schemaFingerprintMatch: true,
+        ksefValidator: 'ok',
       },
     });
   });
@@ -201,7 +203,7 @@ describe('createApiClient', () => {
       data: {
         status: 'ok', version: '0.1.0', sha: 'cafe1234', database: 'up', environment: 'production', production: true,
         commit: 'cafe1234', databaseFingerprint: 'b1bfbb98b4f7', expectedMigrations: 82, appliedMigrations: 82,
-        schemaCurrent: true, schemaFingerprint: 'c087b16a6bb6', schemaFingerprintMatch: true, instance,
+        schemaCurrent: true, schemaFingerprint: 'c087b16a6bb6', schemaFingerprintMatch: true, ksefValidator: 'ok', instance,
       },
     });
     const instance = { baseDomain: 'togethercommunity.app', singleTenant: false, databaseIdentity: '0123456789abcdef' };
@@ -576,6 +578,7 @@ describe('createApiClient', () => {
           schemaCurrent: true,
           schemaFingerprint: 'c087b16a6bb6',
           schemaFingerprintMatch: true,
+          ksefValidator: 'ok',
         },
       });
     };
@@ -606,6 +609,7 @@ describe('createApiClient', () => {
           schemaCurrent: true,
           schemaFingerprint: 'c087b16a6bb6',
           schemaFingerprintMatch: true,
+          ksefValidator: 'ok',
         },
       });
     };

@@ -567,6 +567,7 @@ beforeEach(() => {
     schemaCurrent: true,
     schemaFingerprint: 'c087b16a6bb6',
     schemaFingerprintMatch: true,
+    ksefValidator: 'ok',
   }));
   h.configureStorage.mockReset();
   h.configureStorage.mockResolvedValue(ok({

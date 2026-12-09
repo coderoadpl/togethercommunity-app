@@ -40,7 +40,7 @@ const instanceHealth = (instance: FakeInstance) => {
   return {
     status: 'ok', version: '1.0.0', sha: 'fixture-sha', database: 'up', environment: instance.environment ?? instance.baseDomain, production: true,
     commit: 'fixture-commit', databaseFingerprint,
-    expectedMigrations: 1, appliedMigrations: 1, schemaCurrent: true, schemaFingerprint: null, schemaFingerprintMatch: null,
+    expectedMigrations: 1, appliedMigrations: 1, schemaCurrent: true, schemaFingerprint: null, schemaFingerprintMatch: null, ksefValidator: 'ok',
     ...instanceDescription(instance, databaseFingerprint),
   };
 };

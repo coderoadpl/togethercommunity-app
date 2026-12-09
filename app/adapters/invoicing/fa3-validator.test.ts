@@ -1,11 +1,19 @@
-import { promises } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { lineInvoicePositions, renderFa3Invoice } from '#core/domain/index.js';
 
-import { createFa3XsdValidator } from './fa3-validator.js';
+import { fa3Schemas } from './fa3-schemas.generated.js';
+import { compileFa3Schema, createFa3XsdValidator, getFa3ValidatorHealth } from './fa3-validator.js';
+
+const loadValidatorLibrary = async (compile = compileFa3Schema) => {
+  const { library, schema } = await compile(fa3Schemas);
+  schema.dispose();
+  return library;
+};
 
 const xml = renderFa3Invoice({
   invoiceNumber: 'FV/2026/000001',
@@ -13,8 +21,8 @@ const xml = renderFa3Invoice({
   generatedAt: '2026-07-27T10:00:00Z',
   seller: {
     nip: '5555555555',
-    name: 'Together sp. z o.o.',
-    addressLine: 'Prosta 1, 00-001 Warszawa',
+    name: 'Example Seller',
+    addressLine: '1 Simple St, 00-001',
   },
   buyer: null,
   productName: 'Course',
@@ -28,23 +36,19 @@ const unavailableResult = {
   error: { code: 'integration_unavailable', message: 'FA(3) XSD validator is unavailable' },
 };
 
-const withValidatorExecutable = async (script: string, run: (executable: string) => Promise<void>) => {
-  const dir = await promises.mkdtemp(`${process.env.TMPDIR ?? '/tmp'}/fa3-validator-`);
-  try {
-    const executable = `${dir}/validator`;
-    await promises.writeFile(executable, `#!/bin/sh\n${script}\n`, { mode: 0o700 });
-    await run(executable);
-  } finally {
-    await promises.rm(dir, { recursive: true, force: true });
-  }
-};
-
 describe('FA(3) XSD validator', () => {
-  it('accepts the canonical renderer output', async () => {
-    expect(await createFa3XsdValidator().validate(xml)).toEqual({
-      ok: true,
-      value: undefined,
-    });
+  it('accepts canonical renderer output on cold start with no PATH or schema files in the working directory', async () => {
+    const cwd = process.cwd();
+    const empty = mkdtempSync(join(tmpdir(), 'fa3-validator-'));
+    vi.stubEnv('PATH', '');
+    try {
+      process.chdir(empty);
+      expect(await createFa3XsdValidator().validate(xml)).toEqual({ ok: true, value: undefined });
+    } finally {
+      process.chdir(cwd);
+      vi.unstubAllEnvs();
+      rmSync(empty, { recursive: true, force: true });
+    }
   });
 
   it.each([
@@ -67,7 +71,7 @@ describe('FA(3) XSD validator', () => {
         invoiceNumber: 'FV/2026/000002',
         issueDate: '2026-07-29',
         generatedAt: '2026-07-29T10:00:00Z',
-        seller: { nip: '5555555555', name: 'Together', addressLine: 'Prosta 1' },
+        seller: { nip: '5555555555', name: 'Example Seller', addressLine: '1 Simple St' },
         buyer: null,
         productName: 'Course',
         grossAmountCents: 12345,
@@ -113,90 +117,124 @@ describe('FA(3) XSD validator', () => {
     expect(await createFa3XsdValidator().validate(quantityXml)).toEqual({ ok: true, value: undefined });
   });
 
-  it('rejects a structurally plausible schema violation', async () => {
-    const malformed = xml.replace('<P_12>23</P_12>', '<P_12>99</P_12>');
-
-    expect(await createFa3XsdValidator().validate(malformed)).toMatchObject({
+  it.each([
+    ['<P_12>23</P_12>', '<P_12>99</P_12>', 'P_12'],
+    ['<NIP>5555555555</NIP>', '<NIP>555</NIP>', 'NIP'],
+    ['<P_1>2026-07-27</P_1>', '<P_1>not-a-date</P_1>', 'P_1'],
+  ])('reports document diagnostics for an invalid %s', async (original, replacement, field) => {
+    expect(await createFa3XsdValidator().validate(xml.replace(original, replacement))).toMatchObject({
       ok: false,
-      error: { code: 'validation', details: expect.stringMatching(/^-:[^\n]*(?:\n-:[^\n]*)*$/) },
+      error: {
+        code: 'validation',
+        message: 'Generated FA(3) failed XSD validation',
+        details: expect.stringMatching(new RegExp('^-:\\d+: .*' + field, 'u')),
+      },
     });
   });
 
   it('reports malformed XML as a document validation error', async () => {
     expect(await createFa3XsdValidator().validate('<Faktura>')).toMatchObject({
       ok: false,
-      error: { code: 'validation' },
+      error: { code: 'validation', details: expect.stringMatching(/^-:1: .*Faktura/u) },
     });
   });
 
-  it('fails closed without leaking a missing schema path', async () => {
-    const schemaPath = fileURLToPath(new URL('./missing-schema-for-ksef-test.xsd', import.meta.url));
-    expect(await createFa3XsdValidator({ schemaPath }).validate(xml)).toEqual(unavailableResult);
-  });
-
-  it('returns only document diagnostics from stderr', async () => {
-    const diagnostic = '-:3: element P_12: Schemas validity error : sample';
-    await withValidatorExecutable(
-      `printf '%s\\n' '${diagnostic}' '/srv/private/schema.xsd:1: warning: sample' >&2\nexit 3`,
-      async (executable) => {
-        expect(await createFa3XsdValidator({ executable }).validate(xml)).toMatchObject({
-          ok: false,
-          error: { code: 'validation', details: diagnostic },
-        });
-      },
-    );
-  });
-
-  it.each([1, 4])('reports an unparsable document for exit %i', async (code) => {
-    const diagnostic = '-:1: parser error : Premature end of data in tag Faktura line 1';
-    await withValidatorExecutable(
-      `printf '%s\\n' '${diagnostic}' >&2\nexit ${code}`,
-      async (executable) => {
-        expect(await createFa3XsdValidator({ executable }).validate('<Faktura>')).toMatchObject({
-          ok: false,
-          error: { code: 'validation', details: diagnostic },
-        });
-      },
-    );
-  });
-
-  it.each([1, 3, 4])('fails closed for exit %i without a document diagnostic', async (code) => {
-    await withValidatorExecutable(
-      `printf '%s\\n' '/srv/private/schema.xsd:1: warning: sample' >&2\nexit ${code}`,
-      async (executable) => {
-        expect(await createFa3XsdValidator({ executable }).validate(xml)).toEqual(unavailableResult);
-      },
-    );
-  });
-
-  it.each([
-    { outcome: 'is killed', timeoutMs: 10_000, script: `: > "$0.started"\nprintf 'private diagnostic' >&2\nkill -TERM "$$"` },
-    { outcome: 'times out', timeoutMs: 200, script: `printf 'private diagnostic' >&2\nexec sleep 30` },
-  ])('fails closed without exposing stderr when the validator $outcome', async ({ outcome, timeoutMs, script }) => {
-    await withValidatorExecutable(script, async (executable) => {
-      const startedAt = performance.now();
-      const result = await createFa3XsdValidator({ executable, timeoutMs }).validate(xml);
-      const elapsedMs = performance.now() - startedAt;
-      expect(result).toEqual(unavailableResult);
-      if (outcome === 'is killed') {
-        expect((await promises.stat(`${executable}.started`)).isFile()).toBe(true);
-      } else {
-        expect(elapsedMs).toBeGreaterThanOrEqual(150);
-      }
+  it('fails closed when the parser returns no diagnostics', async () => {
+    const { XmlDocument, XmlParseError } = await loadValidatorLibrary();
+    const parse = vi.spyOn(XmlDocument, 'fromString').mockImplementationOnce(() => {
+      throw new XmlParseError('private diagnostic', []);
     });
+    try {
+      await expect(createFa3XsdValidator().validate(xml)).resolves.toEqual(unavailableResult);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
-  it('fails closed when the XSD validator executable name is empty', async () => {
-    await expect(createFa3XsdValidator({ executable: '' }).validate(xml)).resolves.toEqual(unavailableResult);
+  it('fails closed when schema validation returns no diagnostics', async () => {
+    const { XmlValidateError, XsdValidator } = await loadValidatorLibrary();
+    const validate = vi.spyOn(XsdValidator.prototype, 'validate').mockImplementationOnce(() => {
+      throw new XmlValidateError('private diagnostic', []);
+    });
+    try {
+      await expect(createFa3XsdValidator().validate(xml)).resolves.toEqual(unavailableResult);
+    } finally {
+      validate.mockRestore();
+    }
   });
 
-  it('fails closed when the XSD validator executable is unavailable', async () => {
-    expect(await createFa3XsdValidator({
-      executable: 'missing-xmllint-for-ksef-test',
-    }).validate(xml)).toMatchObject({
+  it('rejects a document type declaration without loading external entities', async () => {
+    const withDtd = xml.replace(/<\?xml.*?\?>/u, '$&<!DOCTYPE Faktura SYSTEM "file:///outside.dtd">');
+    expect(await createFa3XsdValidator().validate(withDtd)).toMatchObject({
       ok: false,
-      error: { code: 'integration_unavailable' },
+      error: { code: 'validation', details: expect.stringContaining('Document type declarations are not allowed') },
     });
+  });
+
+  it.each(['missing.xsd', 'https://schemas.invalid/outside.xsd', 'file:///outside.xsd'])(
+    'refuses a schema import outside the embedded set: %s',
+    async (location) => {
+      const schema = '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:import namespace="urn:outside" schemaLocation="' + location + '"/><xs:element name="probe" type="xs:string"/></xs:schema>';
+      await expect(compileFa3Schema({
+        'schemat_FA(3)_v1-0E.xsd': Buffer.from(schema).toString('base64'),
+      })).rejects.toThrow('FA(3) schema location is outside the embedded set');
+    },
+  );
+
+  it('caches a successful health probe', async () => {
+    const first = getFa3ValidatorHealth();
+    expect(getFa3ValidatorHealth()).toBe(first);
+    await expect(first).resolves.toBe('ok');
+  });
+
+  it('fails closed when WASM cannot load', async () => {
+    vi.resetModules();
+    vi.doMock('libxml2-wasm', () => { throw new Error('private diagnostic'); });
+    try {
+      const offline = await import('./fa3-validator.js');
+      await expect(offline.createFa3XsdValidator().validate(xml)).resolves.toEqual(unavailableResult);
+      await expect(offline.getFa3ValidatorHealth()).resolves.toBe('unavailable');
+    } finally {
+      vi.doUnmock('libxml2-wasm');
+    }
+  });
+
+  it('shares each compile attempt, retries after the backoff and caches success', async () => {
+    vi.resetModules();
+    const fresh = await import('./fa3-validator.js');
+    const { XsdValidator } = await loadValidatorLibrary(fresh.compileFa3Schema);
+    const compile = vi.spyOn(XsdValidator, 'fromDoc').mockImplementationOnce(() => {
+      throw new Error('private diagnostic');
+    });
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1_000);
+    try {
+      const validator = fresh.createFa3XsdValidator();
+      const firstHealth = fresh.getFa3ValidatorHealth();
+      await expect(Promise.all([firstHealth, validator.validate(xml)]))
+        .resolves.toEqual(['unavailable', unavailableResult]);
+      expect(compile).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(30_999);
+      const backedOffHealth = fresh.getFa3ValidatorHealth();
+      expect(backedOffHealth).not.toBe(firstHealth);
+      await expect(Promise.all([backedOffHealth, validator.validate(xml)]))
+        .resolves.toEqual(['unavailable', unavailableResult]);
+      expect(compile).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(31_000);
+      const workingHealth = fresh.getFa3ValidatorHealth();
+      const valid = { ok: true, value: undefined };
+      await expect(Promise.all([workingHealth, validator.validate(xml)])).resolves.toEqual(['ok', valid]);
+      expect(compile).toHaveBeenCalledTimes(2);
+
+      now.mockReturnValue(61_000);
+      expect(fresh.getFa3ValidatorHealth()).toBe(workingHealth);
+      await expect(validator.validate(xml)).resolves.toEqual(valid);
+      expect(compile).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+      compile.mockRestore();
+    }
   });
 });
 

@@ -4,10 +4,6 @@ import { fileURLToPath } from 'node:url';
 
 export const ALERT_GATE_STATE_VERSION = 2 as const;
 
-/**
- * A state without `version` was recorded before clearances required a real
- * pass; its first green run replaces `cleared` with the checks that passed in it.
- */
 export interface AlertGateState {
   version?: typeof ALERT_GATE_STATE_VERSION;
   green: boolean;

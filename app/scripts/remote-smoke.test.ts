@@ -297,6 +297,19 @@ describe('remote smoke', () => {
     expect(detailOf(result, 'ksef-validator')).toBe('health did not confirm a working KSeF FA(3) validator');
   });
 
+  it.each(['ok', 'unavailable'])('does not report the KSeF validator on preview (%s)', async (ksefValidator) => {
+    const result = await runRemoteSmoke(
+      options,
+      stubbedFetch({ health: healthPayload({ production: false, environment: 'preview', ksefValidator }) }),
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.failing).toEqual([]);
+    expect(result.checks.find((check) => check.name === 'health-attestation')?.status).toBe('ok');
+    expect(result.checks.map((check) => check.name)).not.toContain('ksef-validator');
+    expect(result.skipped).not.toContain('ksef-validator');
+  });
+
   it('fails when a different deployment SHA answers', async () => {
     const result = await runRemoteSmoke(
       options,

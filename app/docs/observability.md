@@ -266,7 +266,8 @@ which need not know the reseed route at all.
 Checks, in order:
 
 1. `health-attestation` — `sha` matches `EXPECTED_SHA`, database up, schema current.
-2. `ksef-validator` — the attestation reports `ksefValidator` as `ok`.
+2. `ksef-validator` — reported only when the attestation identifies the runtime
+   as production; `ksefValidator` must be `ok`.
 3. `health-deep` — `/api/health/deep` answers 200 with `ok: true`.
 4. `public-offer` — the anonymous offer for the tenant; on the smoke tenant it must list at least one published product.
 5. `public-page` — the tenant storefront returns HTML.
@@ -279,6 +280,8 @@ Checks, in order:
 In both production and staging smoke, `ksef-validator` starts observe-only
 like any new check. If `health-attestation` fails, `ksef-validator` is not
 reported at all: a run without a usable health reading cannot clear it to page.
+Production smoke also omits the check when the target does not attest production,
+so a run aimed at another deployment cannot clear it for production.
 
 ### Member checks without credentials
 

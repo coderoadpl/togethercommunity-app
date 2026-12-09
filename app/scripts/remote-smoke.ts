@@ -388,7 +388,7 @@ export const runRemoteSmoke = async (
     }
     return attestation;
   });
-  if (health !== null) {
+  if (health !== null && health.production === true) {
     await run.step('ksef-validator', () => { assertKsefValidator(health); });
   }
 

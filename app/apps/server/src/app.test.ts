@@ -3717,12 +3717,13 @@ describe('KSeF invoice preview', () => {
     expect(pdf.headers.get('cache-control')).toBe('private, no-store');
     expect(pdf.headers.get('content-type')).toBe('application/pdf');
     expect(pdf.headers.get('content-disposition')).toBe('attachment; filename="preview-2027-000000.pdf"');
-    const source = Buffer.from(await pdf.arrayBuffer()).toString('latin1');
+    const source = new TextDecoder('windows-1250').decode(await pdf.arrayBuffer());
     expect(source).toMatch(/^%PDF-/u);
-    expect(source).toContain('PODGLAD - NIE WYSLANO DO KSeF');
-    expect(source).toContain('Data sprzedazy: 2026-12-30');
+    expect(source).toContain('PODGL\u0104D - NIE WYS\u0141ANO DO KSeF');
+    expect(source).toContain('Data sprzeda\u017Cy: 2026-12-30');
     expect(source).not.toContain('SHA-256');
     expect(source).not.toContain('Wizualizacja');
+    expect(source).not.toContain('ksef.mf.gov.pl');
     expect(h.records).toEqual(held);
     h.noInvoiceEffects();
     expect(h.resolve).toHaveBeenCalledTimes(2);

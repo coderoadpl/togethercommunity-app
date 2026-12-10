@@ -7,6 +7,21 @@ import { describe, expect, it } from 'vitest';
 import { API_PATHS } from '#core/contract/index.js';
 import { HOSTED_CART_PATH, SERVER_FUNCTION_LIMIT_MS } from '#core/domain/index.js';
 
+import {
+  baseline,
+  cartPolicyComparisons,
+  checkoutForm,
+  extended,
+  formDocuments,
+  geowidget,
+  hostedCartFormDocuments,
+  hostedCartSuccessDocuments,
+  nearSuccessDocument,
+  securityHeaders,
+  signedInOrSignInDocuments,
+  successDocuments,
+} from './document-security-fixtures.js';
+
 const appRoot = join(import.meta.dirname, '..');
 const eslintSource = readFileSync(join(appRoot, 'eslint.config.js'), 'utf8');
 const require = createRequire(import.meta.url);
@@ -129,17 +144,6 @@ describe('Vercel platform entry boundary', () => {
   });
 
   describe('static content security policy', () => {
-    const geowidget = 'https://geowidget.inpost.pl';
-    const baseline = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https:; font-src 'self' data:; img-src 'self' data: https:; frame-src https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
-    const extended = baseline.replace("script-src 'self'", "script-src 'self' https://www.googletagmanager.com/gtag/ https://connect.facebook.net");
-    const checkoutForm = baseline
-      .replace("script-src 'self'", `script-src 'self' ${geowidget}`)
-      .replace("style-src 'self' 'unsafe-inline'", `style-src 'self' 'unsafe-inline' ${geowidget}`);
-    const securityHeaders = (policy: string) => [
-      { key: 'Content-Security-Policy', value: policy },
-      { key: 'X-Content-Type-Options', value: 'nosniff' },
-      { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
-    ];
     const notSuccess = [{ type: 'query', key: 'status', value: 'success' }];
     const queryMatchers = {
       anchored: (pattern: string, actual: string) => new RegExp(`^(?:${pattern})$`, 'u').test(actual),
@@ -158,33 +162,6 @@ describe('Vercel platform entry boundary', () => {
           && (has ?? []).every(present) && !(missing ?? []).some(present))
         .flatMap(({ headers }) => headers.filter(({ key }) => key === 'Content-Security-Policy').map(({ value }) => value));
     };
-    const cartLines = 'lines=00000000-0000-4000-8000-0000000000a1.2~00000000-0000-4000-8000-0000000000a2.1';
-    const successDocuments = [
-      '/checkout/reference?status=success',
-      '/checkout/reference?status=success&session_id=cs_live_one',
-      '/checkout/reference?checkout=together&status=success',
-      '/offer/workbook?status=success',
-      '/offer/workbook?checkout=together&status=success',
-      `${HOSTED_CART_PATH}?status=success&purchase_kind=one_time&session_id=cs_live_one`,
-      '/checkout/cart?status=success',
-    ];
-    const formDocuments = [
-      '/checkout/reference',
-      '/checkout/reference?status=cancelled',
-      '/checkout/reference?code=SPRING',
-      '/offer/workbook?checkout=together',
-      '/offer/workbook?status=cancelled',
-      '/offer/workbook?checkout=together&status=cancelled',
-      `${HOSTED_CART_PATH}?${cartLines}`,
-      `${HOSTED_CART_PATH}?status=cancelled&${cartLines}`,
-      HOSTED_CART_PATH,
-      '/checkout/cart',
-      `/checkout/cart?${cartLines}`,
-    ];
-    const signedInOrSignInDocuments = [
-      '/', '/index.html', '/login', '/login?status=cancelled', '/register', '/my', '/my/products', '/my?status=success',
-      '/my?checkout=together', '/panel', '/panel/settings', '/panel/orders?status=cancelled', '/studio?status=success',
-    ];
 
     it('lists every header entry with its exact conditions', () => {
       expect(vercel.headers).toEqual([
@@ -226,7 +203,7 @@ describe('Vercel platform entry boundary', () => {
     });
 
     it.each(Object.entries(queryMatchers))('gives every document at most one policy whichever entry wins (%s query matching)', (_label, matchQuery) => {
-      for (const path of [...successDocuments, ...formDocuments, ...signedInOrSignInDocuments, '/offer/workbook', '/checkout/reference?status=successful']) {
+      for (const path of [...successDocuments, ...formDocuments, ...signedInOrSignInDocuments, '/offer/workbook', nearSuccessDocument]) {
         expect(new Set(matchingPolicies(path, matchQuery)).size, path).toBeLessThanOrEqual(1);
       }
     });
@@ -246,24 +223,23 @@ describe('Vercel platform entry boundary', () => {
         return policies[0];
       };
       for (const path of successDocuments) expect(effectivePolicy(path), path).toBe(extended);
-      for (const path of [...formDocuments, '/checkout/reference?status=successful']) expect(effectivePolicy(path), path).toBe(checkoutForm);
+      for (const path of [...formDocuments, nearSuccessDocument]) expect(effectivePolicy(path), path).toBe(checkoutForm);
       for (const path of signedInOrSignInDocuments) expect(effectivePolicy(path), path).toBe(baseline);
       expect(effectivePolicy('/offer/workbook')).toBeUndefined();
     });
 
     it.each(Object.entries(queryMatchers))('gives the hosted cart documents the policy of the single-product checkout documents (%s query matching)', (_label, matchQuery) => {
-      for (const query of ['', 'status=cancelled', 'code=SPRING', 'status=successful', 'status=success', 'status=success&purchase_kind=one_time&session_id=cs_live_one']) {
-        const reference = matchingPolicies(`/checkout/reference${query === '' ? '' : `?${query}`}`, matchQuery);
-        expect(matchingPolicies(`${HOSTED_CART_PATH}?${cartLines}${query === '' ? '' : `&${query}`}`, matchQuery), query).toEqual(reference);
-        expect(matchingPolicies(`/checkout/cart${query === '' ? '' : `?${query}`}`, matchQuery), query).toEqual(reference);
+      for (const { query, carts, reference } of cartPolicyComparisons) {
+        const referencePolicies = matchingPolicies(reference, matchQuery);
+        for (const path of carts) expect(matchingPolicies(path, matchQuery), query).toEqual(referencePolicies);
       }
     });
 
     it('resolves the hosted cart form and success documents to the checkout form and success policies', () => {
-      for (const path of [`${HOSTED_CART_PATH}?${cartLines}`, `${HOSTED_CART_PATH}?${cartLines}&status=cancelled`, `${HOSTED_CART_PATH}?${cartLines}&status=successful`, HOSTED_CART_PATH]) {
+      for (const path of hostedCartFormDocuments) {
         expect(matchingPolicies(path, queryMatchers.anchored), path).toEqual([checkoutForm]);
       }
-      for (const path of [`${HOSTED_CART_PATH}?status=success`, `${HOSTED_CART_PATH}?${cartLines}&status=success&session_id=cs_live_one`]) {
+      for (const path of hostedCartSuccessDocuments) {
         expect(matchingPolicies(path, queryMatchers.anchored), path).toEqual([extended]);
       }
     });

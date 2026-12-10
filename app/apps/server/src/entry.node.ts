@@ -13,6 +13,7 @@ import {
   createPendingWork,
   createSignalHandler,
   drainable,
+  selectBackgroundTickers,
   shutdownGracefully,
   startBackgroundTickers,
   trackRequests,
@@ -114,7 +115,9 @@ const productionTickers: BackgroundTicker[] = [
     }),
   },
 ];
-const tickers = startBackgroundTickers(env.NODE_ENV === 'test' ? [] : productionTickers);
+const tickers = startBackgroundTickers(
+  selectBackgroundTickers(env.NODE_ENV, env.NODE_BACKGROUND_TICKERS_ENABLED, productionTickers),
+);
 
 // Same process serves the SPA build — one origin per tenant domain, no CORS.
 app.use('*', serveStatic({ root: env.WEB_DIST_DIR }));

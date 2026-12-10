@@ -22,6 +22,7 @@
     "dev:web": "vite --config apps/web/vite.config.ts",
     "build": "pnpm run build:web && pnpm run typecheck",
     "vercel-build": "tsx scripts/vercel-build.ts",
+    "caddy-routes:generate": "tsx scripts/generate-caddy-routes.ts",
     "build:web": "vite build --config apps/web/vite.config.ts",
     "sdk:build": "tsc -p packages/client-sdk/tsconfig.build.json",
     "test": "vitest run config-regression/gates.test.ts --maxWorkers=1 && vitest run adapters/db/seed.integration.test.ts --maxWorkers=1 && vitest run scripts/cli-parity.test.ts --maxWorkers=1 && vitest run apps/web/src/features/checkout/CheckoutPage.keys.test.tsx --maxWorkers=1 && vitest run --exclude config-regression/gates.test.ts --exclude adapters/db/seed.integration.test.ts --exclude scripts/cli-parity.test.ts --exclude apps/web/src/features/checkout/CheckoutPage.keys.test.tsx",

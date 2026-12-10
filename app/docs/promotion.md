@@ -78,7 +78,8 @@ while the owner fixes one part after the other.
 2. The owner creates a production deployment of that commit in the hosting
    provider's dashboard. Agents hold no hosting access.
 
-3. Once production serves the commit, smoke it explicitly:
+3. Once production serves the commit, smoke it explicitly with the full
+   40-character commit (the workflow rejects a shortened one):
 
    ```bash
    gh workflow run prod-smoke.yml --ref main -f expected_sha=<commit>

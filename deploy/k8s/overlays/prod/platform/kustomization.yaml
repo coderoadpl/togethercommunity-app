@@ -2,8 +2,12 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../../../base/together/namespace
+  - ../../../base/together/app-network
   - ../../../base/edge/namespace
+  - ../../../base/edge/caddy-network
   - edge-acme-contact-policy.yaml
+  - isolated-namespaces.yaml
+  - migration-network.yaml
 patches:
   - patch: |
       apiVersion: v1
@@ -12,23 +16,11 @@ patches:
         name: together-edge
         labels:
           pod-security.kubernetes.io/enforce: privileged
-  - patch: |
-      apiVersion: networking.k8s.io/v1
+  - target:
       kind: NetworkPolicy
-      metadata:
-        name: database-egress
-        namespace: together
-      spec:
-        egress:
-          - to:
-              - ipBlock:
-                  cidr: 0.0.0.0/0
-                  except:
-                    - 10.0.0.0/8
-                    - 172.16.0.0/12
-                    - 192.168.0.0/16
-                    - 100.64.0.0/10
-                    - 169.254.0.0/16
-            ports:
-              - protocol: TCP
-                port: ${DATABASE_PORT:=0}
+      name: database-egress|together-app-egress
+      namespace: together
+    patch: |
+      - op: replace
+        path: /spec/egress
+        value: []

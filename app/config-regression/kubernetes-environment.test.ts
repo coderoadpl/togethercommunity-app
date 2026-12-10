@@ -44,7 +44,7 @@ const kustomization = z.object({
 });
 const externalSecret = z.object({
   kind: z.literal('ExternalSecret'),
-  metadata: z.object({ name: z.string() }),
+  metadata: z.object({ name: z.string(), namespace: z.string() }),
   spec: z.object({
     target: z.object({
       name: z.string().optional(),
@@ -104,7 +104,7 @@ const podEnvironment = (): Map<string, string | undefined> => {
         }
       }
       const keys = template === undefined ? [...sources] : Object.keys(template);
-      return [target.name ?? metadata.name, new Map(keys.map((key) => [key, testValues.get(key)] as const))] as const;
+      return [`${metadata.namespace}/${target.name ?? metadata.name}`, new Map(keys.map((key) => [key, testValues.get(key)] as const))] as const;
     }));
 
   const base = appContainer(parse(read(k8s, 'base/together/app/deployment.yaml')));
@@ -121,7 +121,7 @@ const podEnvironment = (): Map<string, string | undefined> => {
 
   const bindings = new Map<string, string | undefined>();
   const resolve = (kind: 'Secret' | 'ConfigMap', ref: z.output<typeof reference>) => {
-    const source = (kind === 'Secret' ? secrets : configMaps).get(ref.name);
+    const source = kind === 'Secret' ? secrets.get(`together/${ref.name}`) : configMaps.get(ref.name);
     if (source === undefined && !ref.optional) throw new Error(`Missing ${kind} ${ref.name} referenced by the app container`);
     return source;
   };
@@ -172,6 +172,7 @@ describe('K3s application environment', () => {
     expect(needed.filter((key) => !bindings.get(key)), 'Required K3s variables with no non-empty test value').toEqual([]);
     expect(bindings.get('NODE_ENV')).toBe('production');
     expect(bindings.get('APP_ENV')).toBe('production');
+    expect(bindings.get('NODE_BACKGROUND_TICKERS_ENABLED')).toBe('false');
     expect(bindings.get('INTERNAL_PORT')).toBe('48732');
     const parsed = envSchema.safeParse(Object.fromEntries(bindings));
     expect(parsed.success ? [] : parsed.error.issues.map(({ path, message }) => `${path.join('.')}: ${message}`),

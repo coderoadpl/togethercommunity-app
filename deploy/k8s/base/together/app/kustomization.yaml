@@ -6,7 +6,6 @@ resources:
   - services.yaml
   - pod-disruption-budget.yaml
   - cron-jobs.yaml
-  - network-policies.yaml
 components:
   - ../../../components/runtime-contract
 configMapGenerator:

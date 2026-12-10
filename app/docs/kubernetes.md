@@ -61,6 +61,33 @@ argument. The image labels `org.opencontainers.image.version` and
 `rollback-production.yml` approves a previously published candidate. Both
 accept only `workflow_dispatch` (manual dispatch); neither starts automatically.
 
+## Production overlay ownership
+
+The owner-controlled signed bootstrap reconciles only the migration, app and
+standard edge workload overlays from the OCI artifact, in that order. Their
+namespaces are `together-migration`, `together` and `together-edge`,
+respectively. The platform overlay owns the namespaces and all NetworkPolicies,
+including the policies for app and Caddy. It starts with database and general
+app egress closed; the owner supplies narrowly scoped rules before activation.
+The signed workload reconcilers do not prune. The packaged Flux resources are
+not the signed bootstrap: their secret and workload reconciliations start
+suspended, and the existing per-resource prune protection remains in place for
+the app and edge namespaces, their default-deny policies, and Caddy data.
+
+The secrets overlay uses a 1Password ClusterSecretStore restricted to
+`together` and `together-migration`. The owner supplies
+`ONEPASSWORD_CLUSTER_VAULT_ID` through Flux and the operator authentication
+Secret in `together-secret-operator`. The app and cron secrets materialize in
+`together`; only the migration namespace receives `together-migrate-env`.
+If the database uses a private CA, provide the `together-database-ca`
+ConfigMap separately in both database-client namespaces. Flux supplies the
+prefixed `SECRETS_GENERATION` and `APP_ROLLOUT_GENERATION` annotation values
+so the overlays do not add a prefix themselves.
+
+The [wildcard edge overlay](../../deploy/k8s/overlays/prod/edge-wildcard/README.md)
+is for non-production rehearsal under the current signed bootstrap. It is not
+a production activation path.
+
 ## Commands
 
 Every container uses the working directory `/app` and runs as the unprivileged
@@ -299,7 +326,9 @@ CronJobs need only that one secret.
 By default, the Node server runs the three in-process tickers named in the
 last column outside test mode. The packaged K3s app sets
 `NODE_BACKGROUND_TICKERS_ENABLED=false`, so it relies on the CronJobs for this
-scheduled work. While the CronJobs are suspended, neither scheduler runs that
+scheduled work. The production overlay uses the `suspend-app-crons` component
+to set every CronJob to `suspend: true` before cutover. Flux substitution cannot
+remove that hold. While the CronJobs are suspended, neither scheduler runs that
 work in K3s. The tickers cannot replace the CronJobs: the HTTP calls also
 drain notification fan-out and purge rate-limit windows, and three endpoints
 have no ticker at all.
@@ -321,6 +350,9 @@ route answers gets the server's `404` instead of the web app document. The
 exceptions are `/offer/` requests with `checkout=together` or
 `status=success|cancelled`, which the web app renders, as on the hosted
 platform. Every other unmatched `GET` serves the web app document.
+
+Both production edge modes send JSON access logs to stdout without the request
+object, response headers, or user ID.
 
 ## Known limits
 

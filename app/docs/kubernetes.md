@@ -77,6 +77,10 @@ not the signed bootstrap: their secret and workload reconciliations start
 suspended. Per-resource prune protection covers all four platform namespaces,
 the app, edge, and migration default-deny policies, and Caddy data.
 
+The platform overlay sets Pod Security enforcement to `privileged` for
+`together-edge` so Caddy can bind node ports 80 and 443 using `hostPort`.
+Caddy itself still runs as non-root with all Linux capabilities dropped.
+
 The secrets overlay uses a 1Password ClusterSecretStore restricted to
 `together` and `together-migration`. The owner supplies
 `ONEPASSWORD_CLUSTER_VAULT_ID` through Flux and the operator authentication

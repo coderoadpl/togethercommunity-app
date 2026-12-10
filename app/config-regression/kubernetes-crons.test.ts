@@ -21,9 +21,6 @@ const cronRows = (table: string): Array<{ path: string; schedule: string }> =>
 const documentedCrons = (markdown: string) => cronRows(
   /<!-- scheduled-endpoints:start -->\n(?<table>[\s\S]*?)<!-- scheduled-endpoints:end -->/u.exec(markdown)?.groups?.['table'] ?? '',
 );
-const documentedK3sOnlyCrons = (markdown: string) => cronRows(
-  /^### K3s-only scheduled endpoints\n(?<table>[\s\S]*?)(?=^#{1,3} |$(?![\s\S]))/mu.exec(markdown)?.groups?.['table'] ?? '',
-);
 
 const cronImage = 'docker.io/curlimages/curl@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93';
 const cronContainer = z.object({ name: z.string(), image: z.literal(cronImage) });
@@ -117,8 +114,8 @@ describe('Kubernetes scheduled calls', () => {
     expect(byPath(documentedCrons(read('docs/kubernetes.md')))).toEqual(byPath(vercelCrons));
   });
 
-  it('runs one UTC CronJob per Vercel or documented K3s-only endpoint on the same schedule', () => {
-    const expected = byPath([...vercelCrons, ...documentedK3sOnlyCrons(read('docs/kubernetes.md'))]);
+  it('runs one UTC CronJob per Vercel endpoint on the same schedule', () => {
+    const expected = byPath(vercelCrons);
     const actual = byPath(cronJobCalls());
     expect(new Set(expected.map(({ path }) => path)).size, 'Declared cron paths must be unique').toBe(expected.length);
     expect(actual.map(({ path }) => path), 'CronJob endpoint paths').toEqual(expected.map(({ path }) => path));

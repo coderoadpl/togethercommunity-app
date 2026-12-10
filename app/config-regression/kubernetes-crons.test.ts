@@ -33,6 +33,8 @@ const cronJobSchema = z.object({
   spec: z.object({
     schedule: z.string(),
     timeZone: z.literal('Etc/UTC'),
+    startingDeadlineSeconds: z.number(),
+    successfulJobsHistoryLimit: z.number(),
     jobTemplate: z.object({ spec: z.object({ template: z.object({ spec: z.object({
       initContainers: z.tuple([cronContainer.extend({ name: z.literal('wait-for-app') })]),
       containers: z.array(cronContainer.extend({ command: z.array(z.string()), args: z.array(z.string()) })),
@@ -92,8 +94,10 @@ const normalizeSchedule = (schedule: string) => {
   };
 };
 
-const cronJobCalls = (yaml: string) => parseAllDocuments(yaml).map((document) => {
-  const { metadata, spec } = cronJobSchema.parse(document.toJSON());
+const cronJobs = () => parseAllDocuments(read('../deploy/k8s/base/together/app/cron-jobs.yaml'))
+  .map((document) => cronJobSchema.parse(document.toJSON()));
+
+const cronJobCalls = () => cronJobs().map(({ metadata, spec }) => {
   const calls = spec.jobTemplate.spec.template.spec.containers.filter(({ name }) => name === 'call');
   const [call] = calls;
   expect(calls, `${metadata.name} call containers`).toHaveLength(1);
@@ -115,7 +119,7 @@ describe('Kubernetes scheduled calls', () => {
 
   it('runs one UTC CronJob per Vercel or documented K3s-only endpoint on the same schedule', () => {
     const expected = byPath([...vercelCrons, ...documentedK3sOnlyCrons(read('docs/kubernetes.md'))]);
-    const actual = byPath(cronJobCalls(read('../deploy/k8s/base/together/app/cron-jobs.yaml')));
+    const actual = byPath(cronJobCalls());
     expect(new Set(expected.map(({ path }) => path)).size, 'Declared cron paths must be unique').toBe(expected.length);
     expect(actual.map(({ path }) => path), 'CronJob endpoint paths').toEqual(expected.map(({ path }) => path));
     const schedules = new Map(expected.map(({ path, schedule }) => [path, schedule]));
@@ -124,6 +128,11 @@ describe('Kubernetes scheduled calls', () => {
       if (expectedSchedule === undefined) throw new Error(`Unexpected CronJob: ${path}`);
       expect(normalizeSchedule(schedule), `${path}: ${schedule} must match ${expectedSchedule}`).toEqual(normalizeSchedule(expectedSchedule));
     }
+  });
+
+  it('limits late starts and retained successes for KSeF dispatch', () => {
+    const dispatch = cronJobs().find(({ metadata }) => metadata.name === 'together-dispatch-ksef');
+    expect(dispatch?.spec).toMatchObject({ startingDeadlineSeconds: 30, successfulJobsHistoryLimit: 1 });
   });
 
   it('compares expanded UTC schedules rather than cron spelling', () => {

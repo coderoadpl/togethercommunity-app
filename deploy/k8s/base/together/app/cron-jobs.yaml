@@ -128,8 +128,8 @@ spec:
   schedule: "* * * * *"
   timeZone: Etc/UTC
   concurrencyPolicy: Forbid
-  startingDeadlineSeconds: 300
-  successfulJobsHistoryLimit: 3
+  startingDeadlineSeconds: 30
+  successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 3
   suspend: false
   jobTemplate:

@@ -52,15 +52,41 @@ jobs:
           DISPATCH_SHA: ${{ inputs.expected_sha }}
           DEPLOYMENT_SHA: ${{ github.event.deployment.sha }}
         run: |
-          tenant_base_url="https://$SMOKE_TENANT.togethercommunity.app"
-          echo "tenant_base_url=$tenant_base_url" >> "$GITHUB_OUTPUT"
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            echo "base_url=${DISPATCH_BASE_URL:-$PROD_BASE_URL}" >> "$GITHUB_OUTPUT"
-            echo "expected_sha=$DISPATCH_SHA" >> "$GITHUB_OUTPUT"
-          else
-            echo "base_url=$tenant_base_url" >> "$GITHUB_OUTPUT"
-            echo "expected_sha=$DEPLOYMENT_SHA" >> "$GITHUB_OUTPUT"
+          tenant_pattern='^[abcdefghijklmnopqrstuvwxyz0123456789]([abcdefghijklmnopqrstuvwxyz0123456789-]{0,61}[abcdefghijklmnopqrstuvwxyz0123456789])?$'
+          if [[ ! "$SMOKE_TENANT" =~ $tenant_pattern ]] || [ "$SMOKE_TENANT" = "staging" ]; then
+            echo "::error::SMOKE_TENANT is not one lower-case tenant label; nothing was smoked"
+            exit 1
           fi
+          tenant_base_url="https://$SMOKE_TENANT.togethercommunity.app"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            base_url="${DISPATCH_BASE_URL:-$PROD_BASE_URL}"
+            expected_sha="$DISPATCH_SHA"
+          else
+            base_url="$tenant_base_url"
+            expected_sha="$DEPLOYMENT_SHA"
+          fi
+          origin_pattern='^https://[abcdefghijklmnopqrstuvwxyz0123456789.-]+$'
+          sha_pattern='^[0123456789abcdef]{40}$'
+          if [[ ! "$base_url" =~ $origin_pattern ]]; then
+            echo "::error::the base_url input or PROD_BASE_URL is not one canonical https origin (lower-case host; no credentials, port, path, query or trailing slash); nothing was smoked"
+            exit 1
+          fi
+          if [ -n "$expected_sha" ] && [[ ! "$expected_sha" =~ $sha_pattern ]]; then
+            echo "::error::the expected commit is not a full 40-character lower-case hex SHA; nothing was smoked"
+            exit 1
+          fi
+          if [ "$base_url" = "$tenant_base_url" ]; then
+            production=true
+          else
+            echo "::notice::$base_url is not the production smoke host $tenant_base_url; the run reports to its summary only and leaves the production alert state alone"
+            production=false
+          fi
+          {
+            echo "tenant_base_url=$tenant_base_url"
+            echo "expected_sha=$expected_sha"
+            echo "base_url=$base_url"
+            echo "production=$production"
+          } >> "$GITHUB_OUTPUT"
       - name: Wait for the deployment to serve the expected commit
         id: alias
         env:
@@ -68,12 +94,16 @@ jobs:
           EXPECTED_SHA: ${{ steps.target.outputs.expected_sha }}
         run: |
           if [ -z "$EXPECTED_SHA" ]; then
+            echo "checked=false" >> "$GITHUB_OUTPUT"
             echo "matched=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          echo "checked=true" >> "$GITHUB_OUTPUT"
           served=""
+          commit_pattern='^[0123456789abcdef]{40}$'
           for _ in $(seq 1 30); do
             served=$(curl -sS --max-time 15 "$BASE_URL/api/health" | jq -r '.data.sha // ""') || served=""
+            [[ "$served" =~ $commit_pattern ]] || served=""
             [ "$served" = "$EXPECTED_SHA" ] && break
             sleep 10
           done
@@ -105,6 +135,7 @@ jobs:
             echo "::notice::SMOKE_TENANT is $SMOKE_TENANT, so the acme reseed would wipe a tenant nothing here checks"
             exit 0
           fi
+          echo "attempted=true" >> "$GITHUB_OUTPUT"
           curl -sS --fail-with-body --max-time 60 -X POST \
             -H "x-scheduler-operator-secret: $OPERATOR_SECRET" \
             "$BASE_URL/api/internal/reseed-acme" > /dev/null
@@ -114,8 +145,9 @@ jobs:
         env:
           BASE_URL: ${{ steps.target.outputs.base_url }}
           EXPECTED_SHA: ${{ steps.target.outputs.expected_sha }}
-          SMOKE_MEMBER_EMAIL: ${{ secrets.SMOKE_MEMBER_EMAIL }}
-          SMOKE_MEMBER_PASSWORD: ${{ secrets.SMOKE_MEMBER_PASSWORD }}
+          SMOKE_MEMBER_CHECKS: ${{ steps.target.outputs.production == 'true' && 'run' || 'skip' }}
+          SMOKE_MEMBER_EMAIL: ${{ steps.target.outputs.production == 'true' && secrets.SMOKE_MEMBER_EMAIL || '' }}
+          SMOKE_MEMBER_PASSWORD: ${{ steps.target.outputs.production == 'true' && secrets.SMOKE_MEMBER_PASSWORD || '' }}
         run: |
           set -o pipefail
           if pnpm run smoke:remote 2>&1 | tee smoke.log; then
@@ -130,7 +162,8 @@ jobs:
         if: always()
         env:
           RESEED_OUTCOME: ${{ steps.reseed.outcome }}
-          ALIAS_MATCHED: ${{ steps.alias.outputs.matched }}
+          RESEED_ATTEMPTED: ${{ steps.reseed.outputs.attempted }}
+          ALIAS_CHECKED: ${{ steps.alias.outputs.checked }}
           ALIAS_FAILING: ${{ steps.alias.outputs.failing }}
           SMOKE_FAILING: ${{ steps.smoke.outputs.failing }}
         run: |
@@ -145,13 +178,13 @@ jobs:
           done
           echo "failing=$failing" >> "$GITHUB_OUTPUT"
           measured=""
-          case "$RESEED_OUTCOME" in
-            success | failure) measured="reseed" ;;
-          esac
-          if [ -n "$ALIAS_MATCHED" ]; then
+          if [ "$RESEED_ATTEMPTED" = "true" ]; then
+            measured="reseed"
+          fi
+          if [ "$ALIAS_CHECKED" = "true" ]; then
             measured="${measured:+$measured,}deployment-alias"
           fi
-          for name in $(sed -n 's/^  \[[^]]*\] \([^ ]*\) .*/\1/p' smoke.log 2>/dev/null); do
+          for name in $(sed -nE 's/^  \[(ok|failed)\] ([^ ]+) .*/\2/p' smoke.log 2>/dev/null); do
             measured="${measured:+$measured,}$name"
           done
           echo "checks=$measured" >> "$GITHUB_OUTPUT"
@@ -159,6 +192,7 @@ jobs:
         if: always()
         env:
           BASE_URL: ${{ steps.target.outputs.base_url }}
+          PRODUCTION: ${{ steps.target.outputs.production }}
           FAILING: ${{ steps.failures.outputs.failing }}
           RESEED_OUTCOME: ${{ steps.reseed.outcome }}
         run: |
@@ -167,6 +201,10 @@ jobs:
             echo ""
             echo "Target: \`$BASE_URL\`"
             echo ""
+            if [ "$PRODUCTION" != "true" ]; then
+              echo "> Not the production smoke host: no alert state is read or recorded and no SMS is sent."
+              echo ""
+            fi
             if [ "$RESEED_OUTCOME" = "failure" ]; then
               echo "- [failed] reseed — the smoke tenant was not reseeded before the checks"
             fi
@@ -181,7 +219,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Gate the alert on a state change
         id: alert
-        if: always() && steps.alias.outputs.matched != ''
+        if: always() && steps.alias.outputs.matched != '' && steps.target.outputs.production == 'true'
         uses: ./.github/actions/alert-gate
         with:
           monitor: prod-smoke.yml

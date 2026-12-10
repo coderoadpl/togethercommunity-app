@@ -5,9 +5,10 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { type AlertGateState, decideAlert, parseState } from './alert-gate.js';
+import { ALERT_GATE_STATE_VERSION, type AlertGateState, decideAlert, parseState } from './alert-gate.js';
 
 const state = (overrides: Partial<AlertGateState> = {}): AlertGateState => ({
+  version: ALERT_GATE_STATE_VERSION,
   green: true,
   paging: false,
   failing: [],
@@ -217,9 +218,111 @@ describe('alert gate', () => {
   it('reads a recorded state, rejects invalid JSON and tolerates damaged fields', () => {
     expect(parseState('{"green":true,"paging":false,"failing":["a"],"cleared":["a","b"]}'))
       .toEqual({ green: true, paging: false, failing: ['a'], cleared: ['a', 'b'] });
+    expect(parseState(`{"version":${String(ALERT_GATE_STATE_VERSION)},"green":true,"paging":false,"failing":[],"cleared":["a"]}`))
+      .toEqual({ version: ALERT_GATE_STATE_VERSION, green: true, paging: false, failing: [], cleared: ['a'] });
     expect(parseState('not json')).toBeNull();
     expect(parseState('{"green":"yes","cleared":[1,"a"]}'))
       .toEqual({ green: false, paging: false, failing: [], cleared: ['a'] });
+    expect(parseState('{"version":"2","green":true,"cleared":["a"]}'))
+      .toEqual({ green: true, paging: false, failing: [], cleared: ['a'] });
+  });
+});
+
+describe('alert gate state recorded before the version marker', () => {
+  const legacy = (overrides: Partial<AlertGateState> = {}): AlertGateState => ({
+    green: true,
+    paging: false,
+    failing: [],
+    cleared: ['health', 'deep-health', 'storage-presign'],
+    ...overrides,
+  });
+  const checks = ['health', 'deep-health', 'storage-presign'];
+
+  it('drops the recorded clearances on the first green run and writes the current version', () => {
+    const decision = decideAlert({
+      previous: legacy(),
+      previousConclusion: 'success',
+      failing: [],
+      checks: ['health', 'deep-health'],
+    });
+
+    expect(decision.shouldPage).toBe(false);
+    expect(decision.recovered).toBe(false);
+    expect(decision.next).toEqual({
+      version: ALERT_GATE_STATE_VERSION, green: true, paging: false, failing: [], cleared: ['deep-health', 'health'],
+    });
+  });
+
+  it('still pages for a recorded clearance on a red run and stays legacy until a green one', () => {
+    const decision = decideAlert({
+      previous: legacy(),
+      previousConclusion: 'success',
+      failing: ['storage-presign'],
+      checks,
+    });
+
+    expect(decision.shouldPage).toBe(true);
+    expect(decision.pageable).toEqual(['storage-presign']);
+    expect(decision.next).toEqual({
+      green: true, paging: true, failing: ['storage-presign'], cleared: ['deep-health', 'health', 'storage-presign'],
+    });
+
+    const recovered = decideAlert({
+      previous: decision.next,
+      previousConclusion: 'failure',
+      failing: [],
+      checks,
+    });
+    expect(recovered.recovered).toBe(true);
+    expect(recovered.next.version).toBe(ALERT_GATE_STATE_VERSION);
+    expect(recovered.next.cleared).toEqual(['deep-health', 'health', 'storage-presign']);
+  });
+
+  it('keeps the union of clearances once the state carries the current version', () => {
+    const decision = decideAlert({
+      previous: state({ cleared: ['health', 'deep-health', 'storage-presign'] }),
+      previousConclusion: 'success',
+      failing: [],
+      checks: ['health'],
+    });
+
+    expect(decision.next.version).toBe(ALERT_GATE_STATE_VERSION);
+    expect(decision.next.cleared).toEqual(['deep-health', 'health', 'storage-presign']);
+  });
+
+  it('observes a check dropped at the switch until it has passed once', () => {
+    const switched = decideAlert({
+      previous: legacy(),
+      previousConclusion: 'success',
+      failing: [],
+      checks: ['health', 'deep-health'],
+    });
+    const firstFailure = decideAlert({
+      previous: switched.next,
+      previousConclusion: 'success',
+      failing: ['storage-presign'],
+      checks,
+    });
+
+    expect(firstFailure.shouldPage).toBe(false);
+    expect(firstFailure.observeOnly).toBe(true);
+    expect(firstFailure.pageable).toEqual([]);
+
+    const passed = decideAlert({
+      previous: firstFailure.next,
+      previousConclusion: 'failure',
+      failing: [],
+      checks,
+    });
+    const laterFailure = decideAlert({
+      previous: passed.next,
+      previousConclusion: 'success',
+      failing: ['storage-presign'],
+      checks,
+    });
+
+    expect(laterFailure.shouldPage).toBe(true);
+    expect(laterFailure.pageable).toEqual(['storage-presign']);
   });
 });
 
@@ -305,7 +408,7 @@ describe('alert gate command', () => {
       should_page: 'false', recovered: 'false', observe_only: 'true', pageable: '',
       reason, state_written: 'true',
     });
-    expect(parseState(result.nextState ?? '')).toEqual({ green: false, paging: false, failing: [], cleared: ['health'] });
+    expect(parseState(result.nextState ?? '')).toEqual({ version: ALERT_GATE_STATE_VERSION, green: false, paging: false, failing: [], cleared: ['health'] });
     expect(result.stdout).toBe(`::notice::alert gate (prod-health.yml): ${reason}\n`);
   });
 
@@ -326,7 +429,7 @@ describe('alert gate command', () => {
       should_page: 'false', recovered: 'false', observe_only: 'true', pageable: '',
       reason, state_written: 'true',
     });
-    expect(parseState(result.nextState ?? '')).toEqual({ green: false, paging: false, failing: [], cleared: ['health'] });
+    expect(parseState(result.nextState ?? '')).toEqual({ version: ALERT_GATE_STATE_VERSION, green: false, paging: false, failing: [], cleared: ['health'] });
     expect(result.stdout).toBe(`::warning::alert gate (prod-health.yml): ${warning}\n`
       + `::notice::alert gate (prod-health.yml): ${reason}\n`);
     expect(result.summary).toContain(`- reason: ${reason}\n- ${warning}\n`);
@@ -351,7 +454,7 @@ describe('alert gate command', () => {
     expect(result.outputs).toMatchObject({
       should_page: 'false', recovered: 'false', observe_only: 'true', state_written: 'true',
     });
-    expect(parseState(result.nextState ?? '')).toEqual({ green: false, paging: false, failing: [], cleared: ['health'] });
+    expect(parseState(result.nextState ?? '')).toEqual({ version: ALERT_GATE_STATE_VERSION, green: false, paging: false, failing: [], cleared: ['health'] });
   });
 
   it('still reads the available state when no status is passed', () => {
@@ -359,6 +462,20 @@ describe('alert gate command', () => {
 
     expect(run(undefined, 'deep-health', 'success').outputs).toMatchObject({
       should_page: 'true', pageable: 'deep-health', state_written: 'true',
+    });
+  });
+
+  it('reads a state recorded before the version marker and writes the current version on a green run', () => {
+    writeFileSync(recordedStateFile, '{\n  "green": true,\n  "paging": false,\n  "failing": [],\n  "cleared": ["deep-health", "health", "reseed"]\n}\n');
+
+    const red = run('downloaded', 'reseed', 'success');
+    expect(red.outputs).toMatchObject({ should_page: 'true', pageable: 'reseed', state_written: 'true' });
+    expect(JSON.parse(red.nextState ?? '{}')).not.toHaveProperty('version');
+
+    const green = run('downloaded', '', 'failure');
+    expect(green.outputs).toMatchObject({ should_page: 'false', recovered: 'true', state_written: 'true' });
+    expect(parseState(green.nextState ?? '')).toEqual({
+      version: ALERT_GATE_STATE_VERSION, green: true, paging: false, failing: [], cleared: ['deep-health', 'health'],
     });
   });
 

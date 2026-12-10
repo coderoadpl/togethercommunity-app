@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -47,6 +49,30 @@ const step = (name: string) => {
   const found = job.steps.find((candidate) => candidate.name === name);
   if (found === undefined) throw new Error(`staging-smoke has no step named "${name}"`);
   return found;
+};
+
+const runStep = (name: string, env: Record<string, string>, files: Record<string, string> = {}) => {
+  const script = step(name).run;
+  if (script === undefined) throw new Error(`staging-smoke step "${name}" runs no script`);
+  const directory = mkdtempSync(join(tmpdir(), 'staging-smoke-workflow-'));
+  try {
+    for (const [file, content] of Object.entries(files)) writeFileSync(join(directory, file), content);
+    const output = join(directory, 'github-output');
+    writeFileSync(output, '');
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+      cwd: directory,
+      encoding: 'utf8',
+      timeout: 5_000,
+      env: { PATH: process.env.PATH ?? '', GITHUB_OUTPUT: output, ...env },
+    });
+    if (result.error !== undefined) throw result.error;
+    expect(result.status, result.stderr).toBe(0);
+    return Object.fromEntries(readFileSync(output, 'utf8').split('\n')
+      .filter((line) => line.includes('='))
+      .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 };
 
 const pollMinutes = Number(job.env['ALIAS_POLL_ATTEMPTS']) * Number(job.env['ALIAS_POLL_SECONDS'])
@@ -264,6 +290,109 @@ describe('staging-smoke workflow', () => {
       .toBe("steps.smoke.outputs.failed == 'true' && steps.smoke.outputs.unpinned != 'true'");
     expect(step('Summarize the staging smoke').run).toContain('STAGING_DATABASE_FINGERPRINT');
     expect(step('Collect the failing checks').run).toContain('[ "$UNPINNED" != "true" ]');
+  });
+
+  it('counts only passed and failed checks as measured, so a skipped one stays observe-only', () => {
+    const outputs = runStep('Collect the failing checks', {
+      ALIAS_MATCHED: 'true',
+      ALIAS_CHECKED: 'true',
+      SMOKE_FAILING: 'health-deep',
+      UNPINNED: '',
+    }, {
+      'staging-smoke.log': [
+        '  [ok] health-attestation (120ms)',
+        '  [failed] health-deep (40ms) — deep health returned HTTP 503',
+        '  [warning] storage-presign (15ms) — unsanitized secrets',
+        '  [skipped] auth-mail-serverless (0ms) — OPERATOR_SECRET is not configured',
+        'smoke:staging: FAIL failing=health-deep',
+        '',
+      ].join('\n'),
+    });
+
+    expect(outputs).toEqual({
+      failing: 'health-deep',
+      checks: 'deployment-alias,health-attestation,health-deep',
+    });
+  });
+
+  it('measures the alias only when it compared a commit', () => {
+    const collect = step('Collect the failing checks');
+
+    expect(collect.env?.['ALIAS_CHECKED']).toBe('${{ steps.alias.outputs.checked }}');
+    expect(runStep('Collect the failing checks', {
+      ALIAS_MATCHED: 'true',
+      ALIAS_CHECKED: 'false',
+      SMOKE_FAILING: '',
+      UNPINNED: '',
+    })).toEqual({ failing: '', checks: '' });
+    expect(runStep('Collect the failing checks', {
+      ALIAS_MATCHED: 'false',
+      ALIAS_CHECKED: 'true',
+      SMOKE_FAILING: '',
+      UNPINNED: '',
+    })).toEqual({ failing: 'deployment-alias', checks: 'deployment-alias' });
+    expect(runStep('Wait for the staging alias to serve the expected commit', {
+      STAGING_BASE_URL: 'https://acme.staging.togethercommunity.app',
+      EXPECTED_SHA: '',
+      VERCEL_AUTOMATION_BYPASS_SECRET: '',
+    })).toEqual({ checked: 'false', matched: 'true' });
+  });
+
+  it('leaves the alias wait only on a full commit id and records anything else as empty', () => {
+    const expected = '0123456789abcdef0123456789abcdef01234567';
+    const stubs = mkdtempSync(join(tmpdir(), 'staging-smoke-stubs-'));
+    try {
+      const commands = {
+        curl: '#!/bin/sh\nexit 0\n',
+        jq: `#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' '${expected}' 'matched=true'\n`,
+        sleep: '#!/bin/sh\nexit 0\n',
+      };
+      for (const [command, content] of Object.entries(commands)) {
+        writeFileSync(join(stubs, command), content);
+        chmodSync(join(stubs, command), 0o755);
+      }
+      const output = join(stubs, 'github-output');
+      writeFileSync(output, '');
+      const result = spawnSync('bash', [
+        '--noprofile', '--norc', '-eo', 'pipefail', '-c',
+        step('Wait for the staging alias to serve the expected commit').run ?? '',
+      ], {
+        cwd: stubs,
+        encoding: 'utf8',
+        timeout: 5_000,
+        env: {
+          PATH: `${stubs}:${process.env.PATH ?? ''}`,
+          GITHUB_OUTPUT: output,
+          ALIAS_POLL_ATTEMPTS: '2',
+          ALIAS_POLL_SECONDS: '0',
+          STAGING_BASE_URL: 'https://acme.staging.togethercommunity.app',
+          EXPECTED_SHA: expected,
+          VERCEL_AUTOMATION_BYPASS_SECRET: 'bypass',
+        },
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(output, 'utf8')).toBe('checked=true\nserved=\nmatched=false\n');
+    } finally {
+      rmSync(stubs, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps an unpinned database fingerprint out of the measured and the failing checks', () => {
+    expect(runStep('Collect the failing checks', {
+      ALIAS_MATCHED: 'true',
+      ALIAS_CHECKED: 'true',
+      SMOKE_FAILING: 'database-fingerprint',
+      UNPINNED: 'true',
+    }, {
+      'staging-smoke.log': [
+        '  [ok] health-attestation (120ms)',
+        '  [failed] database-fingerprint (1ms) — STAGING_DATABASE_FINGERPRINT is not set',
+        'smoke:staging: unpinned=true',
+        'smoke:staging: FAIL failing=database-fingerprint',
+        '',
+      ].join('\n'),
+    })).toEqual({ failing: '', checks: 'deployment-alias,health-attestation' });
   });
 
   it('pages the on-call number with the failing checks', () => {

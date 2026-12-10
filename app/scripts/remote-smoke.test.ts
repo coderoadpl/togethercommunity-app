@@ -8,6 +8,7 @@ import {
 import { BETTER_AUTH_MAGIC_LINK_PATH } from '#adapters/auth/create-auth.js';
 
 import {
+  checkLine,
   remoteSmokeOptionsFromEnv,
   runAuthMailServerlessCheck,
   runRemoteSmoke,
@@ -971,5 +972,30 @@ describe('remoteSmokeOptionsFromEnv', () => {
   it('reports a missing base URL', () => {
     expect(remoteSmokeOptionsFromEnv({ ...environment, BASE_URL: '' })).toBeNull();
     expect(remoteSmokeOptionsFromEnv({})).toBeNull();
+  });
+
+  it('skips the member checks when the workflow targets a host other than the smoke host', () => {
+    expect(remoteSmokeOptionsFromEnv({ ...environment, SMOKE_MEMBER_CHECKS: 'skip' })?.member)
+      .toEqual({ status: 'absent' });
+    expect(remoteSmokeOptionsFromEnv({ BASE_URL: environment.BASE_URL, SMOKE_MEMBER_CHECKS: 'skip' })?.member)
+      .toEqual({ status: 'absent' });
+    expect(remoteSmokeOptionsFromEnv({ ...environment, SMOKE_MEMBER_CHECKS: 'run' })?.member)
+      .toEqual({ status: 'configured', email: 'smoke@together.dev', password: 'smoke-password' });
+  });
+});
+
+describe('checkLine', () => {
+  it('prints one record per check, collapsing line breaks and runs of whitespace in the detail', () => {
+    expect(checkLine({
+      name: 'public-offer',
+      status: 'failed',
+      ms: 40,
+      detail: 'offer returned HTTP 500\n  [ok] other-check (1ms)\r\n\tsmoke:remote: FAIL failing=',
+    })).toBe('  [failed] public-offer (40ms) — offer returned HTTP 500 [ok] other-check (1ms) smoke:remote: FAIL failing=');
+  });
+
+  it('prints a check without a detail as its status, name and duration', () => {
+    expect(checkLine({ name: 'health-attestation', status: 'ok', ms: 120, detail: null }))
+      .toBe('  [ok] health-attestation (120ms)');
   });
 });

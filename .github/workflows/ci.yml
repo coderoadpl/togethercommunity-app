@@ -94,12 +94,6 @@ jobs:
           health-interval: 10s
           health-timeout: 5s
           health-retries: '5'
-      - name: Install system packages
-        timeout-minutes: 5
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/google-chrome.sources /etc/apt/sources.list.d/google-chrome.list /etc/apt/sources.list.d/microsoft-edge.sources /etc/apt/sources.list.d/microsoft-edge.list
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libxml2-utils
       - run: pnpm install --frozen-lockfile
         timeout-minutes: 10
       - name: Check branch ruleset drift after workflow changes

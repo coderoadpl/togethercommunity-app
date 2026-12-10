@@ -97,14 +97,18 @@ jobs:
           VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
         run: |
           if [ -z "$EXPECTED_SHA" ]; then
+            echo "checked=false" >> "$GITHUB_OUTPUT"
             echo "matched=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          echo "checked=true" >> "$GITHUB_OUTPUT"
           served=""
+          commit_pattern='^[0123456789abcdef]{40}$'
           for _ in $(seq 1 "$ALIAS_POLL_ATTEMPTS"); do
             served=$(curl -sS --max-time 15 \
               -H "x-vercel-protection-bypass: $VERCEL_AUTOMATION_BYPASS_SECRET" \
               "$STAGING_BASE_URL/api/health" | jq -r '.data.sha // ""') || served=""
+            [[ "$served" =~ $commit_pattern ]] || served=""
             [ "$served" = "$EXPECTED_SHA" ] && break
             echo "waiting for $EXPECTED_SHA; the alias serves \"$served\""
             sleep "$ALIAS_POLL_SECONDS"
@@ -197,6 +201,7 @@ jobs:
         if: always()
         env:
           ALIAS_MATCHED: ${{ steps.alias.outputs.matched }}
+          ALIAS_CHECKED: ${{ steps.alias.outputs.checked }}
           SMOKE_FAILING: ${{ steps.smoke.outputs.failing }}
           UNPINNED: ${{ steps.smoke.outputs.unpinned }}
         run: |
@@ -209,10 +214,13 @@ jobs:
           fi
           echo "failing=$failing" >> "$GITHUB_OUTPUT"
           measured=""
-          if [ -n "$ALIAS_MATCHED" ]; then
+          if [ "$ALIAS_CHECKED" = "true" ]; then
             measured="deployment-alias"
           fi
-          for name in $(sed -n 's/^  \[[^]]*\] \([^ ]*\) .*/\1/p' staging-smoke.log 2>/dev/null); do
+          for name in $(sed -nE 's/^  \[(ok|failed)\] ([^ ]+) .*/\2/p' staging-smoke.log 2>/dev/null); do
+            if [ "$UNPINNED" = "true" ] && [ "$name" = "database-fingerprint" ]; then
+              continue
+            fi
             measured="${measured:+$measured,}$name"
           done
           echo "checks=$measured" >> "$GITHUB_OUTPUT"

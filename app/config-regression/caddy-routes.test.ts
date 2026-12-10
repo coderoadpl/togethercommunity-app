@@ -35,7 +35,7 @@ const evaluateMatcher = (expression: string, request: URL, userAgent: string): b
     }
     const match = /^\{(path|query\.[a-zA-Z0-9_-]+|header\.user-agent)\}\.matches\(r'([^'\r\n]*)'\)/u.exec(rest);
     const [, placeholder, pattern] = match ?? [];
-    if (match === null || placeholder === undefined || pattern === undefined) throw invalid();
+    if (match === null || placeholder === undefined || pattern === undefined || /\(\?(?!:)|\\[1-9k]/u.test(pattern)) throw invalid();
     rest = rest.slice(match[0].length);
     const value = placeholder === 'path' ? decodeURIComponent(request.pathname)
       : placeholder === 'header.user-agent' ? userAgent
@@ -83,6 +83,9 @@ const parseRoutes = (output: string) => {
       if ((operation !== '>' && operation !== '?') || header === undefined || value === undefined) {
         throw new Error(`Unsupported Caddy response header: ${line}`);
       }
+      if (operation === '?' && directives.some((other) => other.matcher === headerMatcher && 'operation' in other && other.operation === '?')) {
+        throw new Error(`Caddy header block with more than one set-if-absent field: ${headerMatcher}`);
+      }
       directives.push({ matcher: headerMatcher, operation, header, value });
       continue;
     }
@@ -117,10 +120,19 @@ const routeRequest = (document: string, upstreamHeaders?: HeadersInit, userAgent
   const matched = new Set([...routes.expressions].filter(([, expression]) => evaluateMatcher(expression, request, userAgent)).map(([name]) => name));
   const headers = new Headers(upstreamHeaders);
   let rewrite: string | undefined;
+  const headerOwners = new Map<string, string>();
   for (const directive of routes.directives) {
     if (!matched.has(directive.matcher)) continue;
-    if ('destination' in directive) rewrite ??= directive.destination;
-    else if (directive.operation === '>' || !headers.has(directive.header)) headers.set(directive.header, directive.value);
+    if ('destination' in directive) {
+      rewrite ??= directive.destination;
+      continue;
+    }
+    const owner = headerOwners.get(directive.header);
+    if (owner !== undefined && owner !== directive.matcher) {
+      throw new Error(`${document} matches two Caddy header blocks for ${directive.header}: ${owner}, ${directive.matcher}`);
+    }
+    headerOwners.set(directive.header, directive.matcher);
+    if (directive.operation === '>' || !headers.has(directive.header)) headers.set(directive.header, directive.value);
   }
   return { headers, rewrite };
 };
@@ -187,6 +199,9 @@ describe('generated Caddy routes', () => {
     "{path}.matches(r'^/offer/$') && {method}.matches(r'GET')",
     "({path}.matches(r'^/$')",
     "{path}.matches(r'^/$') {header.user-agent}.matches(r'bot')",
+    "{path}.matches(r'^/((?!api/).*)$')",
+    "{path}.matches(r'^/(?<=a)b$')",
+    "{path}.matches(r'^/(a)\\1$')",
   ])('rejects unsupported matcher syntax even on an unevaluated branch: %s', (expression) => {
     expect(() => evaluateMatcher(expression, new URL('https://acme.example/'), '')).toThrow('Unsupported Caddy matcher syntax');
   });

@@ -1,5 +1,6 @@
 import {
   currencySchema,
+  effectiveInvoiceBilling,
   err,
   exportOrdersQuerySchema,
   listOrdersQuerySchema,
@@ -205,8 +206,9 @@ const ordersToCsv = (orders: OrderListItem[], refundedCents: ReadonlyMap<string,
       'refunded_amount',
       'invoice_requested',
     ].join(','),
-    ...orders.map((order) =>
-      [
+    ...orders.map((order) => {
+      const billing = effectiveInvoiceBilling(order);
+      return [
         order.createdAt,
         order.memberName ?? '',
         order.memberEmail,
@@ -217,12 +219,12 @@ const ordersToCsv = (orders: OrderListItem[], refundedCents: ReadonlyMap<string,
         order.status,
         order.couponCode ?? '',
         String(order.discountCents),
-        order.billing?.nip ?? '',
-        order.billing?.companyName ?? '',
-        order.billing?.address ?? '',
-        order.billing?.postalCode ?? '',
-        order.billing?.city ?? '',
-        order.billing?.country ?? '',
+        billing?.nip ?? '',
+        billing?.companyName ?? '',
+        billing?.address ?? '',
+        billing?.postalCode ?? '',
+        billing?.city ?? '',
+        billing?.country ?? '',
         ...Object.values(attributionColumns(order)),
         ...Object.values(shippingColumns(order)),
         order.clientReference ?? '',
@@ -232,8 +234,8 @@ const ordersToCsv = (orders: OrderListItem[], refundedCents: ReadonlyMap<string,
         order.invoiceRequested === true ? 'yes' : order.invoiceRequested === false ? 'no' : 'unknown',
       ]
         .map((value) => quoteCsv(neutralizeFormula(value)))
-        .join(','),
-    ),
+        .join(',');
+    }),
   ].join('\n');
 
 export const exportOrders = async (

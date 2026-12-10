@@ -25,6 +25,7 @@ export type ImpersonationRouteDecision = 'allow' | 'read-only' | 'private';
 
 const READ_METHODS: readonly string[] = ['GET', 'HEAD', 'OPTIONS'];
 const API_PREFIX = '/api/';
+const KSEF_PREVIEW_PATH = /^\/api\/orders\/[^/]+\/invoice\/preview(?:\/pdf)?$/u;
 
 /**
  * Direct messages stay invisible under impersonation — reads included, not only
@@ -38,6 +39,7 @@ export const impersonationRouteDecision = (route: {
   if (route.path === API_PATHS.messagesList || route.path.startsWith(`${API_PATHS.messagesList}/`)) {
     return 'private';
   }
+  if (KSEF_PREVIEW_PATH.test(route.path)) return 'read-only';
   if (route.path === API_PATHS.impersonationStop) return 'allow';
   if (route.path === BETTER_AUTH_SIGN_OUT_PATH) return 'allow';
   return READ_METHODS.includes(route.method) ? 'allow' : 'read-only';

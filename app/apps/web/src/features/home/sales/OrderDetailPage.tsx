@@ -4,9 +4,14 @@ import { Alert, AlertTitle, Box, Button, Chip, Link, Stack, Typography, useMedia
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  INVOICE_BILLING_DETAILS_INCOMPLETE,
   SALES_LINK_TIME_ZONE,
   SHIPX_STATUS_CANCELED,
   capabilitiesForPrincipal,
+  effectiveInvoiceBilling,
+  invoiceAllowsBillingCorrection,
+  invoiceAllowsKsefPreview,
+  needsInvoiceBillingDetails,
   isActiveStaffRefundStatus,
   orderFulfilmentDisplay,
   orderLabel,
@@ -20,7 +25,7 @@ import {
 
 import { actions } from '../../../api.js';
 import { PanelPage, SectionCard } from '../../../components/layout/index.js';
-import { localizeInvoiceError, localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
+import { errorCodeOf, localizeInvoiceError, localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDateTime, formatPrice } from '../../../lib/format.js';
 import { OrderDetailValue } from '../../../theme.js';
 import { usePanelContext } from '../panel-context.js';
@@ -31,6 +36,8 @@ import { OrderInvoiceRequestState } from './OrderInvoiceCells.js';
 import { OrderShipment } from './OrderShipment.js';
 import { OrderRefundJob, RefundStatusChip } from './OrderRefundJob.js';
 import { OrderCancelledChip } from './OrderCancelledChip.js';
+import { OrderBillingCorrection } from './OrderBillingCorrection.js';
+import { OrderKsefInvoicePreview } from './OrderKsefInvoicePreview.js';
 import { OrderDeliveryCorrection } from './OrderDeliveryCorrection.js';
 import { OrderFurgonetka } from './OrderFurgonetka.js';
 import { saveShipmentLabel } from './shipment-label-download.js';
@@ -54,9 +61,13 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
   const queryClient = useQueryClient();
   const canWriteInvoice = tenant.staffRole === 'owner' || tenant.staffRole === 'admin';
   const detail = useQuery(actions.order(orderId));
+  const canCheckKsef = canWriteInvoice && !impersonating && detail.data?.order.status === 'paid'
+    && detail.data.order.cancelReason == null && detail.data.order.hasMultipleInvoices !== true
+    && invoiceAllowsKsefPreview(detail.data.invoice);
+  const invoiceSettings = useQuery({ ...actions.tenantSettings, enabled: canCheckKsef });
   const issueInvoice = useMutation({
     ...actions.issueInvoice,
-    onSuccess: async () => {
+    onSettled: async () => {
       await queryClient.invalidateQueries(actions.ordersInvalidates());
     },
   });
@@ -153,6 +164,16 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
   }
 
   const order = { ...detail.data.order, label: shipxShipment?.status === SHIPX_STATUS_CANCELED ? null : queriedLabel ?? detailLabel };
+  const billing = effectiveInvoiceBilling(order);
+  const billingIncomplete = needsInvoiceBillingDetails(order);
+  const hasBillingCorrection = order.billingCorrection != null;
+  const canCorrectBilling = canWriteInvoice && !impersonating && order.status === 'paid'
+    && order.hasMultipleInvoices !== true && invoiceAllowsBillingCorrection(detail.data.invoice);
+  const showFailedInvoiceBillingHint = canCorrectBilling && billingIncomplete
+    && detail.data.invoice?.error === INVOICE_BILLING_DETAILS_INCOMPLETE;
+  const clearResolvedIssueError = () => {
+    if (errorCodeOf(issueInvoice.error) === 'validation') issueInvoice.reset();
+  };
   const fulfilmentDisplay = orderFulfilmentDisplay(order);
   const attributionRows = [
     [t.sales.utmSource, order.attribution?.utmSource],
@@ -288,15 +309,15 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                 </SectionCard>
               </Slot>
             )}
-            {order.billing == null ? null : (
+            {billing === null ? null : (
               <Slot order={9}>
                 <SectionCard title={t.sales.billingDetails}>
                   <Stack useFlexGap spacing="0.25rem">
-                    <Typography>{order.billing.companyName}</Typography>
-                    <Typography>{order.billing.nip ?? ''}</Typography>
-                    <Typography>{order.billing.address}</Typography>
+                    <Typography>{billing.companyName}</Typography>
+                    <Typography>{billing.nip ?? ''}</Typography>
+                    <Typography>{billing.address}</Typography>
                     <Typography>
-                      {order.billing.postalCode} {order.billing.city}, {order.billing.country}
+                      {billing.postalCode} {billing.city}, {billing.country}
                     </Typography>
                   </Stack>
                 </SectionCard>
@@ -380,13 +401,19 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                         {refreshInvoice.isPending ? t.sales.refreshingInvoice : t.sales.refreshInvoice}
                       </Button>
                     ) : null}
-                  {canWriteInvoice && detail.data.invoice?.ksef?.state === 'held' ? (
+                  {canCorrectBilling && (billingIncomplete || hasBillingCorrection) && billing !== null ? (
+                    <OrderBillingCorrection orderId={order.id} billing={billing} editing={hasBillingCorrection} onSaved={clearResolvedIssueError} />
+                  ) : null}
+                  {canCheckKsef && invoiceSettings.data?.settings.invoicingProvider === 'ksef' ? (
+                    <OrderKsefInvoicePreview orderId={order.id} />
+                  ) : null}
+                  {canWriteInvoice && !billingIncomplete && detail.data.invoice?.ksef?.state === 'held' ? (
                     <Button variant="contained" disabled={sendInvoice.isPending}
                       onClick={() => sendInvoice.mutate(order.id)}>
                       {t.sales.sendToKsef}
                     </Button>
                   ) : null}
-                  {canWriteInvoice && order.billing != null && (detail.data.invoice === null || detail.data.invoice.status === 'failed') ? (
+                  {canWriteInvoice && billing !== null && !(canCorrectBilling && billingIncomplete) && (detail.data.invoice === null || detail.data.invoice.status === 'failed') ? (
                     <Button
                       variant="contained"
                       disabled={issueInvoice.isPending}
@@ -397,7 +424,8 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                   ) : null}
                 </Stack>
                 {sendInvoice.isError ? <Alert severity="error">{localizeInvoiceError(sendInvoice.error, t)}</Alert> : null}
-                {issueInvoice.isError ? <Alert severity="error">{localizeInvoiceError(issueInvoice.error, t)}</Alert> : null}
+                {showFailedInvoiceBillingHint ? <Alert severity="error">{t.sales.invoiceBillingDetailsIncomplete}</Alert>
+                  : issueInvoice.isError ? <Alert severity="error">{localizeInvoiceError(issueInvoice.error, t)}</Alert> : null}
                 {refreshInvoice.isError ? <Alert severity="error">{localizePanelError(refreshInvoice.error, t)}</Alert> : null}
               </SectionCard>
             </Slot>

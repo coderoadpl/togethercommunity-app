@@ -1,13 +1,16 @@
 import { userEvent, within } from 'storybook/test';
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { invoicePreviewOutputSchema, orderDetailOutputSchema, tenantSettingsOutputSchema } from '#core/contract/index.js';
+import { renderFa3Invoice, summarizeFa3Invoice, validateFa3Structure, type Fa3InvoiceInput } from '#core/domain/index.js';
+import { en } from '../../i18n/en.js';
 import fixture from '../fixtures/panel-order-detail.json';
 import { withPage } from '../page-decorators.js';
 
-const meta = { title: 'Pages/PanelOrderDetail', id: 'panel-order-detail', render: () => <></>, decorators: [withPage], parameters: { fixture, locale: 'en', layout: 'fullscreen' } } satisfies Meta;
+const meta = { title: 'Pages/PanelOrderDetail', id: 'panel-order-detail', render: () => <></>, decorators: [withPage], parameters: { locale: 'en', layout: 'fullscreen' } } satisfies Meta;
 export default meta;
 type Story = StoryObj<typeof meta>;
-export const ShadcnDesktop: Story = { parameters: { __id: 'panel-order-detail--shadcn--desktop', viewport: { defaultViewport: 'desktop' } }, globals: { viewport: { value: 'desktop' } } };
-export const ShadcnMobile: Story = { parameters: { __id: 'panel-order-detail--shadcn--mobile', viewport: { defaultViewport: 'mobile' } }, globals: { viewport: { value: 'mobile' } } };
+export const ShadcnDesktop: Story = { parameters: { fixture, __id: 'panel-order-detail--shadcn--desktop', viewport: { defaultViewport: 'desktop' } }, globals: { viewport: { value: 'desktop' } } };
+export const ShadcnMobile: Story = { parameters: { fixture, __id: 'panel-order-detail--shadcn--mobile', viewport: { defaultViewport: 'mobile' } }, globals: { viewport: { value: 'mobile' } } };
 
 const copiesStory = (colorScheme: 'light' | 'dark', viewport: 'desktop' | 'mobile'): Story => ({
   parameters: { colorScheme, fixture: { ...fixture, calls: { ...fixture.calls,
@@ -85,3 +88,63 @@ export const DispatchLabelConfirmation: Story = {
     await userEvent.click(await within(canvasElement).findByTestId('order-ship'));
   },
 };
+
+const billingCorrectionStory = (viewport: 'desktop' | 'mobile'): Story => {
+  const recorded = fixture.calls['getOrder:["order-studio-active-js"]'].value;
+  return {
+    parameters: { fixture: { ...fixture, calls: { ...fixture.calls,
+      'getOrder:["order-studio-active-js"]': { ok: true, value: { ...recorded, order: { ...recorded.order,
+        billing: { nip: '5555555555', companyName: 'Example Company', address: '', postalCode: '', city: '', country: 'PL' },
+      } } },
+    } } },
+    globals: { viewport: { value: viewport } },
+    play: async ({ canvasElement }) => {
+      await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Complete invoice data' }));
+    },
+  };
+};
+
+export const BillingCorrectionDesktop: Story = billingCorrectionStory('desktop');
+export const BillingCorrectionMobile: Story = billingCorrectionStory('mobile');
+
+const previewInput = {
+  invoiceNumber: 'PREVIEW/2026/000000', issueDate: '2026-12-08', saleDate: '2026-12-06', generatedAt: '2026-12-08T10:00:00Z',
+  seller: { nip: '5555555555', name: 'Acme Demo Seller', addressLine: '2 Example Street, 00-001 Warsaw' },
+  buyer: { nip: '1111111111', name: 'Acme Demo Buyer', addressLine: '1 Example Street, 00-001 Warsaw' },
+  productName: 'Download', grossAmountCents: 12300, discountCents: 0, vat: { kind: 'rate', percent: 23 },
+} satisfies Fa3InvoiceInput;
+const previewXml = renderFa3Invoice(previewInput);
+const previewOrder = fixture.calls['getOrder:["order-studio-active-js"]'].value.order;
+const previewSettings = fixture.calls['getTenantSettings:[]'].value;
+const previewFixture = { ...fixture, calls: { ...fixture.calls,
+  'getOrder:["order-studio-active-js"]': { ok: true, value: orderDetailOutputSchema.parse({
+    order: {
+      id: previewOrder.id, tenantId: previewOrder.tenantId, memberId: 'example-buyer', productId: 'example-download', priceId: null,
+      kind: 'one_time', status: 'paid', amountCents: 12300, currency: 'PLN', provider: 'simulated', providerObjectIds: {},
+      couponId: null, couponCode: null, discountCents: 0, createdAt: '2026-12-06T09:00:00Z', paidAt: '2026-12-06T09:00:00Z',
+      memberEmail: 'buyer@example.test', memberName: previewInput.buyer.name, productTitle: 'Download',
+      billing: { companyName: previewInput.buyer.name, nip: previewInput.buyer.nip, address: '1 Example Street', postalCode: '00-001', city: 'Warsaw', country: 'PL' },
+      lines: [{ productId: 'example-download', name: 'Download', productType: 'digital_download', quantity: 1, netCents: 10000, vatCents: 2300, grossCents: 12300, vatRate: 23, vatExemptionBasis: null, issuedCount: null }],
+    },
+  }) },
+  'getTenantSettings:[]': { ok: true, value: tenantSettingsOutputSchema.parse({
+    ...previewSettings, settings: { ...previewSettings.settings, invoicingProvider: 'ksef' },
+  }) },
+  'previewKsefInvoice:["order-studio-active-js"]': { ok: true, value: invoicePreviewOutputSchema.parse({
+    summary: summarizeFa3Invoice(previewInput), xml: previewXml, structural: validateFa3Structure(previewXml), xsdValid: true, xsdErrors: [],
+  }) },
+} };
+
+const ksefInvoicePreviewStory = (viewport: 'desktop' | 'mobile'): Story => ({
+  parameters: { fixture: previewFixture },
+  globals: { viewport: { value: viewport } },
+  play: async ({ canvasElement }) => {
+    const { action, pass } = en.sales.invoicePreview;
+    await userEvent.click(await within(canvasElement).findByRole('button', { name: action }));
+    const dialog = within(await within(canvasElement.ownerDocument.body).findByRole('dialog', { name: action }));
+    await dialog.findByText(pass);
+  },
+});
+
+export const KsefInvoicePreviewDesktop: Story = ksefInvoicePreviewStory('desktop');
+export const KsefInvoicePreviewMobile: Story = ksefInvoicePreviewStory('mobile');

@@ -7,7 +7,7 @@ import {
   type RotateSignInClientSecretInput,
 } from '#core/contract/index.js';
 import { PURCHASE_SMOKE_ROUTES, purchaseSmokeContracts } from '#core/contract/index.js';
-import type { PurchaseSmokeStart } from '#core/domain/index.js';
+import type { BillingData, PurchaseSmokeStart } from '#core/domain/index.js';
 import type { EmailSendPersonContext, EntitlementCheckInput, Language, OrderChangeFeed, StripeMode } from '#core/domain/index.js';
 import {
   apiKeysApplicationCreateOutputSchema,
@@ -252,7 +252,10 @@ import {
   ordersReconciliationOutputSchema,
   paymentEventRejectionsOutputSchema,
   orderDetailOutputSchema,
+  orderBillingCorrectionOutputSchema,
   invoiceOutputSchema,
+  invoicePreviewOutputSchema,
+  invoicePreviewPdfOutputSchema,
   ordersExportOutputSchema,
   productPriceCreateOutputSchema,
   productPriceDeactivateOutputSchema,
@@ -1707,6 +1710,15 @@ export const createApiClient = (options: ApiClientOptions) => ({
       undefined,
       signal,
     ),
+  correctInvoiceBilling: (input: { orderId: string; billing: BillingData }, signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.orderBillingCorrection.method,
+      API_ROUTES.orderBillingCorrection.path.replace(':orderId', encodeURIComponent(input.orderId)),
+      orderBillingCorrectionOutputSchema,
+      input.billing,
+      signal,
+    ),
   issueInvoice: (orderId: string, signal?: AbortSignal) =>
     request(
       options,
@@ -1725,6 +1737,14 @@ export const createApiClient = (options: ApiClientOptions) => ({
       {},
       signal,
     ),
+  previewKsefInvoice: (orderId: string, signal?: AbortSignal) => request(
+    options, API_ROUTES.invoicePreview.method, API_ROUTES.invoicePreview.path.replace(':orderId', encodeURIComponent(orderId)),
+    invoicePreviewOutputSchema, undefined, signal,
+  ),
+  downloadKsefInvoicePreview: (orderId: string, signal?: AbortSignal) => request(
+    options, API_ROUTES.invoicePreviewPdf.method, API_ROUTES.invoicePreviewPdf.path.replace(':orderId', encodeURIComponent(orderId)),
+    invoicePreviewPdfOutputSchema, undefined, signal, { headers: {}, responseBinary: 'application/pdf' },
+  ),
   refreshInvoice: (invoiceId: string, signal?: AbortSignal) =>
     request(
       options,

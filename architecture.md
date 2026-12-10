@@ -182,7 +182,9 @@ This convention governs the following durable workflows:
   campaigns and deliveries keep durable state and events. Every marketing send
   rechecks current consent and suppression, so late withdrawals take effect.
 - Paid orders retain immutable billing snapshots, and invoices use projections
-  plus events. Direct KSeF submission freezes canonical XML and its hash before
+  plus events. No application path rewrites a snapshot; the one exception is
+  the operator-run checkout billing repair recorded in `app/CLAUDE.md`
+  (Lifecycle data), which never changes billing on an order that has an invoice record. Direct KSeF submission freezes canonical XML and its hash before
   asynchronous delivery and retains provider references for recovery.
 
 Scheduler runs are operational telemetry, not lifecycle projections. A run is
@@ -307,7 +309,7 @@ Architecture is enforced by configuration and executable probes:
 |---|---|
 | `pnpm run check` | `typecheck`, `typecheck:islands`, `lint`, `lock-lint`, `license-lint`, `migration-lint`, `tenant-scope-check`, `tenant-neutral-lint`, `depcruise`, `knip`, `doc-lint`, `language-lint`, and `test`. |
 | `pnpm run smoke` | A fresh isolated database, migrations and seed, real server boot, CLI contract, and representative runtime flows. |
-| `pnpm run quickstart:probe` | Repeatable seeding in an isolated database, then a clean clone of the selected commit, a production Docker Compose build and readiness probe, and browser registration, first-workspace creation, and setup-checklist verification within a 15-minute clone-to-panel budget. |
+| `pnpm run quickstart:probe` | Repeatable seeding in an isolated database, then a clean clone of the selected commit and a production Docker Compose build. The built image must pass readiness and report `ksefValidator: ok` from `/api/health` before browser registration, first-workspace creation, and setup-checklist verification within a 15-minute clone-to-panel budget. |
 | `pnpm run e2e:auth` | Registration, login, session, tenant resolution, and magic-link authentication. |
 | `pnpm run e2e:coupon` | The interactive checkout coupon flow in a real browser: reveal, invalid code, valid code, discounted breakdown. |
 | `pnpm run e2e:poc` | The creator and member proof-of-concept journeys at the CLI+HTTP level. |

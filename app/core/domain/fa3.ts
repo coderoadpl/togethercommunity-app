@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 import type { InvoiceVatTreatment } from './tenant.js';
 
 interface Fa3Party {
@@ -67,42 +69,96 @@ const vatSummarySuffix = (rate: 5 | 8 | 23): '1' | '2' | '3' => {
   return '3';
 };
 
-const buyerXml = (buyer: Fa3Buyer | null): string => {
-  const identifier = buyer?.nip == null
-    ? '<BrakID>1</BrakID>'
-    : `<NIP>${escaped(buyer.nip)}</NIP>`;
-  const name = buyer?.name || 'Klient detaliczny';
-  const address = buyer?.addressLine
+const fiscalAmountsSchema = z.object({ netCents: z.number(), vatCents: z.number(), grossCents: z.number() });
+const fiscalVatRates = [23, 8, 5, 'exempt'] as const;
+const fiscalVatRateSchema = z.union([z.literal(23), z.literal(8), z.literal(5), z.literal('exempt')]);
+const partySchema = z.object({ name: z.string(), nip: z.string(), addressLine: z.string() });
+
+export const fa3InvoiceSummarySchema = z.object({
+  invoiceNumber: z.string(),
+  issueDate: z.string(),
+  saleDate: z.string().nullable(),
+  seller: partySchema,
+  buyer: partySchema.extend({ nip: z.string().nullable(), addressLine: z.string().nullable(), country: z.string().nullable() }),
+  positions: z.array(fiscalAmountsSchema.extend({ name: z.string(), quantity: z.number(), unitNet: z.string(), vatRate: fiscalVatRateSchema })),
+  vatTotals: z.array(fiscalAmountsSchema.extend({ vatRate: fiscalVatRateSchema })),
+  totals: fiscalAmountsSchema,
+  exemption: z.object({ field: z.enum(['P_19A', 'P_19C']), basis: z.string() }).nullable(),
+  currency: z.literal('PLN'),
+});
+
+type Fa3InvoiceSummary = z.infer<typeof fa3InvoiceSummarySchema>;
+
+const buyerOnInvoice = (buyer: Fa3Buyer | null): Fa3InvoiceSummary['buyer'] => ({
+  nip: buyer?.nip ?? null,
+  name: buyer?.name || 'Klient detaliczny',
+  addressLine: buyer?.addressLine || null,
+  country: buyer?.addressLine ? buyer.country ?? 'PL' : null,
+});
+
+const buyerXml = (buyer: Fa3InvoiceSummary['buyer']): string => {
+  const identifier = buyer.nip === null ? '<BrakID>1</BrakID>' : `<NIP>${escaped(buyer.nip)}</NIP>`;
+  const address = buyer.addressLine
     ? `<Adres><KodKraju>${escaped(buyer.country ?? 'PL')}</KodKraju><AdresL1>${escaped(buyer.addressLine)}</AdresL1></Adres>`
     : '';
-  return `<Podmiot2><DaneIdentyfikacyjne>${identifier}<Nazwa>${escaped(name)}</Nazwa></DaneIdentyfikacyjne>${address}<JST>2</JST><GV>2</GV></Podmiot2>`;
+  return `<Podmiot2><DaneIdentyfikacyjne>${identifier}<Nazwa>${escaped(buyer.name)}</Nazwa></DaneIdentyfikacyjne>${address}<JST>2</JST><GV>2</GV></Podmiot2>`;
+};
+
+const positionsOnInvoice = (input: Fa3InvoiceInput): InvoicePosition[] => input.positions ?? [{
+  name: input.discountCents === 0 ? input.productName : `${input.productName} (rabat kuponowy: ${money(input.discountCents)} PLN)`,
+  grossCents: input.grossAmountCents,
+  netCents: input.vat.kind === 'exempt' ? input.grossAmountCents : Math.round(input.grossAmountCents * 100 / (100 + input.vat.percent)),
+  vatCents: input.vat.kind === 'exempt' ? 0 : input.grossAmountCents - Math.round(input.grossAmountCents * 100 / (100 + input.vat.percent)),
+  vat: input.vat,
+}];
+
+const sumAmounts = (positions: ReadonlyArray<z.infer<typeof fiscalAmountsSchema>>) => positions.reduce((sum, position) => ({
+  netCents: sum.netCents + position.netCents,
+  vatCents: sum.vatCents + position.vatCents,
+  grossCents: sum.grossCents + position.grossCents,
+}), { netCents: 0, vatCents: 0, grossCents: 0 });
+
+export const summarizeFa3Invoice = (input: Fa3InvoiceInput): Fa3InvoiceSummary => {
+  const invoicePositions = positionsOnInvoice(input);
+  const positions = invoicePositions.map(({ name, netCents, vatCents, grossCents, vat, quantity: units }) => {
+    const quantity = invoicePositionQuantity({ quantity: units });
+    return { name, netCents, vatCents, grossCents, quantity, unitNet: unitPrice(netCents, quantity), vatRate: vat.kind === 'exempt' ? vat.kind : vat.percent };
+  });
+  const vatTotals = fiscalVatRates.flatMap((vatRate) => {
+    const lines = positions.filter((position) => position.vatRate === vatRate);
+    return lines.length === 0 ? [] : [{ vatRate, ...sumAmounts(lines) }];
+  });
+  const exemptions = invoicePositions.flatMap(({ vat }) => vat.kind === 'exempt' ? [vat] : []);
+  const bases = [...new Set(exemptions.map(({ basis }) => basis))];
+  return {
+    invoiceNumber: input.invoiceNumber,
+    issueDate: input.issueDate,
+    saleDate: input.saleDate === undefined || input.saleDate === input.issueDate ? null : input.saleDate,
+    seller: input.seller,
+    buyer: buyerOnInvoice(input.buyer),
+    positions,
+    vatTotals,
+    totals: { ...sumAmounts(positions), grossCents: input.grossAmountCents },
+    exemption: bases.length === 0 ? null : {
+      field: exemptions.length === 1 && exemptions[0]?.basisKind !== 'other' ? 'P_19A' : 'P_19C',
+      basis: bases.join('; ').trim().replace(/\s+/gu, ' ').slice(0, 256),
+    },
+    currency: 'PLN',
+  };
 };
 
 export const renderFa3Invoice = (input: Fa3InvoiceInput): string => {
-  const positions: InvoicePosition[] = input.positions ?? [{
-    name: input.discountCents === 0 ? input.productName : `${input.productName} (rabat kuponowy: ${money(input.discountCents)} PLN)`,
-    grossCents: input.grossAmountCents,
-    netCents: input.vat.kind === 'exempt' ? input.grossAmountCents : Math.round(input.grossAmountCents * 100 / (100 + input.vat.percent)),
-    vatCents: input.vat.kind === 'exempt' ? 0 : input.grossAmountCents - Math.round(input.grossAmountCents * 100 / (100 + input.vat.percent)),
-    vat: input.vat,
-  }];
-  const summary = ([23, 8, 5, 'exempt'] as const).map((rate) => {
-    const lines = positions.filter((position) => rate === 'exempt' ? position.vat.kind === 'exempt' : position.vat.kind === 'rate' && position.vat.percent === rate);
-    if (lines.length === 0) return '';
-    const netCents = lines.reduce((sum, line) => sum + line.netCents, 0);
-    const vatCents = lines.reduce((sum, line) => sum + line.vatCents, 0);
-    return rate === 'exempt'
-      ? `<P_13_7>${money(netCents)}</P_13_7>`
-      : `<P_13_${vatSummarySuffix(rate)}>${money(netCents)}</P_13_${vatSummarySuffix(rate)}><P_14_${vatSummarySuffix(rate)}>${money(vatCents)}</P_14_${vatSummarySuffix(rate)}>`;
+  const summary = summarizeFa3Invoice(input);
+  const totals = summary.vatTotals.map(({ vatRate, netCents, vatCents }) => {
+    if (vatRate === 'exempt') return `<P_13_7>${money(netCents)}</P_13_7>`;
+    const suffix = vatSummarySuffix(vatRate);
+    return `<P_13_${suffix}>${money(netCents)}</P_13_${suffix}><P_14_${suffix}>${money(vatCents)}</P_14_${suffix}>`;
   }).join('');
-  const exemptPositions = positions.filter((position) => position.vat.kind === 'exempt');
-  const bases = [...new Set(exemptPositions.flatMap((position) => position.vat.kind === 'exempt' ? [position.vat.basis] : []))];
-  const exemptionKind = exemptPositions.length === 1 && exemptPositions[0]?.vat.kind === 'exempt' && exemptPositions[0].vat.basisKind !== 'other' ? 'P_19A' : 'P_19C';
-  const exemption = bases.length > 0
-    ? `<P_19>1</P_19><${exemptionKind}>${escaped(bases.join('; ').trim().replace(/\s+/gu, ' ').slice(0, 256))}</${exemptionKind}>`
-    : '<P_19N>1</P_19N>';
-  const rows = positions.map((position, index) => `<FaWiersz><NrWierszaFa>${String(index + 1)}</NrWierszaFa><P_7>${escaped(position.name)}</P_7><P_8A>szt.</P_8A><P_8B>${String(invoicePositionQuantity(position))}</P_8B><P_9A>${unitPrice(position.netCents, invoicePositionQuantity(position))}</P_9A><P_11>${money(position.netCents)}</P_11><P_12>${position.vat.kind === 'exempt' ? 'zw' : String(position.vat.percent)}</P_12></FaWiersz>`).join('');
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<Faktura xmlns="http://crd.gov.pl/wzor/2025/06/25/13775/"><Naglowek><KodFormularza kodSystemowy="FA (3)" wersjaSchemy="1-0E">FA</KodFormularza><WariantFormularza>3</WariantFormularza><DataWytworzeniaFa>${escaped(input.generatedAt)}</DataWytworzeniaFa><SystemInfo>Together</SystemInfo></Naglowek><Podmiot1><DaneIdentyfikacyjne><NIP>${escaped(input.seller.nip)}</NIP><Nazwa>${escaped(input.seller.name)}</Nazwa></DaneIdentyfikacyjne><Adres><KodKraju>PL</KodKraju><AdresL1>${escaped(input.seller.addressLine)}</AdresL1></Adres></Podmiot1>${buyerXml(input.buyer)}<Fa><KodWaluty>PLN</KodWaluty><P_1>${escaped(input.issueDate)}</P_1><P_2>${escaped(input.invoiceNumber)}</P_2>${input.saleDate === undefined ? '' : `<P_6>${escaped(input.saleDate)}</P_6>`}${summary}<P_15>${money(input.grossAmountCents)}</P_15><Adnotacje><P_16>2</P_16><P_17>2</P_17><P_18>2</P_18><P_18A>2</P_18A><Zwolnienie>${exemption}</Zwolnienie><NoweSrodkiTransportu><P_22N>1</P_22N></NoweSrodkiTransportu><P_23>2</P_23><PMarzy><P_PMarzyN>1</P_PMarzyN></PMarzy></Adnotacje><RodzajFaktury>VAT</RodzajFaktury>${rows}</Fa></Faktura>\n`;
+  const exemption = summary.exemption === null
+    ? '<P_19N>1</P_19N>'
+    : `<P_19>1</P_19><${summary.exemption.field}>${escaped(summary.exemption.basis)}</${summary.exemption.field}>`;
+  const rows = summary.positions.map((position, index) => `<FaWiersz><NrWierszaFa>${String(index + 1)}</NrWierszaFa><P_7>${escaped(position.name)}</P_7><P_8A>szt.</P_8A><P_8B>${String(position.quantity)}</P_8B><P_9A>${position.unitNet}</P_9A><P_11>${money(position.netCents)}</P_11><P_12>${position.vatRate === 'exempt' ? 'zw' : String(position.vatRate)}</P_12></FaWiersz>`).join('');
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<Faktura xmlns="http://crd.gov.pl/wzor/2025/06/25/13775/"><Naglowek><KodFormularza kodSystemowy="FA (3)" wersjaSchemy="1-0E">FA</KodFormularza><WariantFormularza>3</WariantFormularza><DataWytworzeniaFa>${escaped(input.generatedAt)}</DataWytworzeniaFa><SystemInfo>Together</SystemInfo></Naglowek><Podmiot1><DaneIdentyfikacyjne><NIP>${escaped(input.seller.nip)}</NIP><Nazwa>${escaped(input.seller.name)}</Nazwa></DaneIdentyfikacyjne><Adres><KodKraju>PL</KodKraju><AdresL1>${escaped(input.seller.addressLine)}</AdresL1></Adres></Podmiot1>${buyerXml(summary.buyer)}<Fa><KodWaluty>${summary.currency}</KodWaluty><P_1>${escaped(input.issueDate)}</P_1><P_2>${escaped(input.invoiceNumber)}</P_2>${summary.saleDate === null ? '' : `<P_6>${escaped(summary.saleDate)}</P_6>`}${totals}<P_15>${money(input.grossAmountCents)}</P_15><Adnotacje><P_16>2</P_16><P_17>2</P_17><P_18>2</P_18><P_18A>2</P_18A><Zwolnienie>${exemption}</Zwolnienie><NoweSrodkiTransportu><P_22N>1</P_22N></NoweSrodkiTransportu><P_23>2</P_23><PMarzy><P_PMarzyN>1</P_PMarzyN></PMarzy></Adnotacje><RodzajFaktury>VAT</RodzajFaktury>${rows}</Fa></Faktura>\n`;
 };
 
 const requiredFragments = [

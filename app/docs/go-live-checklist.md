@@ -312,7 +312,7 @@ The existing six limits are configurable
 `PUBLIC_RATE_LIMIT_AUTH_RESOLVES_PER_TENANT_PER_MINUTE`,
 `PUBLIC_RATE_LIMIT_DEEP_HEALTH_PER_IP_PER_MINUTE`), relax outside
 production so the end-to-end suites are unaffected, and switch off per bucket
-at `0`. Rejections answer `429` with `Retry-After`, and the hourly KSeF
+at `0`. Rejections answer `429` with `Retry-After`, and the KSeF
 dispatch run deletes expired windows.
 
 `marketing_throttle_buckets` remains a per-tenant SES sending budget rather

@@ -222,10 +222,9 @@ step before Stripe with what Together needs before payment:
    delivery options with the parcel locker picker under the locker option, the
    Polish mobile number for every InPost option (Stripe still asks for a phone
    during the rollback window), and the personalisation rows.
-4. Two collapsed rows: **I need an invoice** (the invoice data stays on the
-   page because Stripe's tax ID form does not guarantee an address for the
-   invoice) and **I have a discount code** (the coupon rules and the lowest
-   price in the last 30 days are shown before payment).
+4. Two collapsed rows: **I need an invoice** (Together collects the invoice data
+   on this page, not in Stripe) and **I have a discount code** (the coupon rules
+   and the lowest price in the last 30 days are shown before payment).
 5. The workspace purchase consents, the staff test-mode switch for staff, and
    the compact [product safety line](#product-safety-information-gpsr).
 6. The pay button with the total, `Go to payment · PLN 159.00`, sticky at the

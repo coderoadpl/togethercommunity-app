@@ -1663,12 +1663,21 @@ export interface InvoicingPort {
   }): Promise<Result<{ diagnostic: string }, AppError>>;
 }
 
+export interface LockedInvoiceOrder {
+  order: Pick<OrderListItem, 'status' | 'billing' | 'billingCorrection'> | null;
+  invoices: InvoiceRepository;
+  numbers: KsefNumberRepository;
+  listInvoiceRecords(tenantId: string): Promise<Invoice[]>;
+  writeBillingCorrection(tenantId: string, billing: BillingData): Promise<void>;
+}
+
 export interface InvoiceRepository {
-  withKsefInvoiceLock?(
+  listInvoiceRecordsByOrder?(tenantId: string, orderId: string): Promise<Invoice[]>;
+  withInvoiceOrderLock?<T>(
     tenantId: string,
     orderId: string,
-    work: (repositories: { invoices: InvoiceRepository; numbers: KsefNumberRepository }) => Promise<Result<Invoice, AppError>>,
-  ): Promise<Result<Invoice, AppError>>;
+    work: (locked: LockedInvoiceOrder) => Promise<Result<T, AppError>>,
+  ): Promise<Result<T, AppError>>;
   findById(tenantId: string, id: string): Promise<Invoice | null>;
   findByIdForMember?(tenantId: string, memberId: string, id: string): Promise<Invoice | null>;
   listForMember?(tenantId: string, memberId: string): Promise<Invoice[]>;
@@ -1930,7 +1939,7 @@ export interface Fa3Validator {
 }
 
 export interface KsefInvoicePdf {
-  render(input: { invoice: Invoice; xml: string }): Uint8Array;
+  render(input: { invoice: Invoice; xml: string; preview?: false } | { xml: string; preview: true }): Uint8Array;
 }
 
 export interface CouponRepository {
@@ -2169,7 +2178,7 @@ export interface OrderRepository {
   completeTestCheckout(tenantId: string, order: Order): Promise<Order | null>;
   create(tenantId: string, order: Order): Promise<void>;
   list(tenantId: string, query: OrderListQuery): Promise<{ orders: OrderListItem[]; total: number; sources?: string[] }>;
-  listForMember?(tenantId: string, memberId: string): Promise<Order[]>;
+  listForMember?(tenantId: string, memberId: string): Promise<Array<Order & Pick<OrderListItem, 'billingCorrection'>>>;
   listBillingForMember?(
     tenantId: string,
     memberId: string,

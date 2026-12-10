@@ -34,6 +34,8 @@ import { readStoredMarketingSesEvents } from '#core/domain/marketing-sns-erasure
 import { paymentEventRejectedOutboxId } from '#core/domain/payment-event-rejection.js';
 import { createInMemoryMarketingDelivery } from '#core/server/testing/marketing-delivery-fakes.js';
 import { createHtmlToText } from '#adapters/email/html-to-text.js';
+import { createFa3XsdValidator } from '#adapters/invoicing/fa3-validator.js';
+import { createKsefInvoicePdf } from '#adapters/invoicing/ksef-pdf.js';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createHmac } from 'node:crypto';
@@ -47,6 +49,7 @@ import {
   envelopeSchema,
   healthOutputSchema,
   imageAssetUploadOutputSchema,
+  invoicePreviewOutputSchema,
   LIST_LAYOUT_EXPECTED_USER_HEADER,
   myProductsOutputSchema,
   ordersListOutputSchema,
@@ -80,6 +83,7 @@ import { PUBLIC_ROUTE_MANIFEST, publicRouteManifestEntry } from './public-route-
 import { selectPublicRateLimitPolicies } from './public-rate-limit.js';
 import { selfAuthenticatingRouteManifestEntry } from './self-authenticating-route-manifest.js';
 import {
+  INVOICE_BILLING_DETAILS_INCOMPLETE,
   err,
   emailEventSchema,
   listLayoutSchema,
@@ -92,6 +96,7 @@ import {
   memberSchema,
   forbidden,
   impersonationCookieName,
+  integrationNotConfigured,
   integrationUnavailable,
   stripeTermsUrlMissing,
   internal,
@@ -106,6 +111,8 @@ import {
   type ImpersonationSession,
   type ImportAuditEvent,
   type TenantAuditEventInput,
+  type BillingData,
+  type Invoice,
   type Member,
   type Membership,
   type LessonAttachment,
@@ -136,6 +143,7 @@ import {
   type PaymentWebhookEvent,
   type SmokeTenantReseedPort,
   type StoredEntityVersion,
+  type LockedInvoiceOrder,
 } from '#core/server/index.js';
 import { authenticateMarketingApiKey } from './marketing-routes.js';
 import {
@@ -1103,6 +1111,7 @@ const deps = (input: {
       read: async () => input.accountSecurity ?? { hasPassword: false, twoFactorEnabled: false },
     },
     accountIdentities: { findById: async () => null },
+    ksefValidatorHealth: async () => 'ok',
     health: {
       pingDatabase: async () => input.databaseUp ?? true,
       migrationCounts: async () => input.migrationCounts ?? { expected: 82, applied: 82, current: true },
@@ -3422,6 +3431,426 @@ describe('marketing HTTP surfaces', () => {
   });
 });
 
+describe('invoice billing correction route', () => {
+  const billing = { nip: '5555555555', companyName: 'Example Company', address: 'Main Street 1', postalCode: '00-001', city: 'Warsaw', country: 'PL' };
+  const order: NonNullable<LockedInvoiceOrder['order']> = { status: 'paid', billing: { ...billing, address: '' } };
+  const failed: Invoice = {
+    id: 'failed', tenantId: acme.id, orderId: 'order', provider: 'ifirma', status: 'failed',
+    providerInvoiceId: null, invoiceNumber: null, pdfUrl: null, error: null, issuedAt: null, createdAt: '2026-12-01T10:00:00.000Z',
+  };
+  const held: Invoice & { ksef: NonNullable<Invoice['ksef']> } = {
+    ...failed, id: 'held', provider: 'ksef', status: 'requested',
+    ksef: {
+      environment: 'test', credentialMode: 'test', schemaSystemCode: 'FA (3)', schemaVersion: '1-0E',
+      contextNip: billing.nip, sellerName: 'Example Seller', sellerAddress: 'Main Street 2',
+      state: 'held', p2: null, invoiceType: 'VAT', issueDate: null, xmlArtifactKey: null, xmlByteSize: null, xmlSha256: null,
+      authConfigVersion: 1, sessionReference: null, invoiceReference: null, ksefNumber: null,
+      lastStatusCode: null, lastStatusDescription: null, lastStatusDetails: [], lastStatusExtensions: {},
+      lastPolledAt: null, acquisitionAt: null, invoicingAt: null, permanentStorageAt: null, upoArtifactKey: null,
+      upoSha256: null, upoRetrievedAt: null, originalSessionReference: null, originalKsefNumber: null,
+      lastTransportError: null, retryAt: null, attempt: 0, correlationChecks: 0, version: 0,
+    },
+  };
+  const setup = (scope: Parameters<typeof scopedApp>[0] | 'anonymous', stored: LockedInvoiceOrder['order'] = order, records: Invoice[] = []) => {
+    const base = deps();
+    const append = vi.fn(base.invoices.appendEvent);
+    const check = vi.fn((tenantId: string, orderId: string) => tenantId === acme.id && orderId === 'order');
+    let saved: BillingData | undefined;
+    const write = vi.fn(async (value: BillingData) => { saved = value; });
+    const issue = vi.fn(base.invoicing.issueInvoice);
+    const repository: AppDeps['invoices'] = {
+      ...base.invoices,
+      appendEvent: append,
+      withInvoiceOrderLock: async (tenantId, orderId, work) => work({
+        order: check(tenantId, orderId) && stored !== null ? { ...stored, billingCorrection: saved } : null,
+        invoices: repository,
+        numbers: { allocate: async () => { throw new Error('Unexpected invoice number allocation'); } },
+        listInvoiceRecords: async () => records,
+        writeBillingCorrection: async (_tenantId, value) => write(value),
+      }),
+    };
+    const app = scopedApp(scope === 'anonymous' ? 'none' : scope, { overrides: {
+      invoices: repository,
+      invoicing: { ...base.invoicing, issueInvoice: issue },
+      ...(scope === 'anonymous' ? { authPort: { ...base.authPort, getAuthenticatedUser: async () => null } } : {}),
+    } });
+    const host = 'acme.localhost:48730';
+    const origin = `http://${host}`;
+    const post = (body: unknown = billing, orderId = 'order', requestOrigin = origin) => app.request(origin + API_PATHS.orderBillingCorrection.replace(':orderId', orderId), {
+      method: 'POST', headers: { host, origin: requestOrigin, cookie: 'session=staff', 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    return { post, check, write, append, issue };
+  };
+
+  it.each(['owner', 'staff'] as const)('saves and audits a replacement without issuing as %s', async (scope) => {
+    const h = setup(scope);
+    const first = await h.post({ ...billing, address: ' Main Street 1 ' });
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual({ ok: true, data: null });
+    expect(h.write).toHaveBeenNthCalledWith(1, billing);
+    const replacement = { ...billing, city: 'Example City' };
+    expect((await h.post(replacement)).status).toBe(200);
+    expect(h.write).toHaveBeenNthCalledWith(2, replacement);
+    expect(h.append).toHaveBeenNthCalledWith(2, acme.id, expect.objectContaining({ orderId: 'order', type: 'billing_corrected',
+      meta: expect.objectContaining({ actorId: 'user-1', before: expect.objectContaining({ source: 'staff' }), changedFields: ['city'] }),
+    }));
+    expect(h.issue).not.toHaveBeenCalled();
+  });
+
+  it('permits the sole unnumbered held KSeF record', async () => {
+    const h = setup('owner', order, [held]);
+    expect((await h.post()).status).toBe(200);
+    expect(h.append).toHaveBeenCalledWith(acme.id, expect.objectContaining({ invoiceId: held.id }));
+  });
+
+  it('permits a sole failed iFirma record after the pre-provider billing check', async () => {
+    const h = setup('owner', order, [{ ...failed, error: INVOICE_BILLING_DETAILS_INCOMPLETE }]);
+    const response = await h.post();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, data: null });
+    expect(h.write).toHaveBeenCalledWith(billing);
+    expect(h.append).toHaveBeenCalledWith(acme.id, expect.objectContaining({ type: 'billing_corrected', invoiceId: failed.id }));
+    expect(h.issue).not.toHaveBeenCalled();
+  });
+
+  it.each([['anonymous', 401], ['none', 403], ['member', 403]] as const)('does not read orders without a permitted session (%s)', async (scope, status) => {
+    const h = setup(scope);
+    expect((await h.post()).status).toBe(status);
+    expect(h.check).not.toHaveBeenCalled();
+  });
+
+  it('blocks a cross-origin mutation before reading orders', async () => {
+    const h = setup('owner');
+    expect((await h.post(billing, 'order', 'https://other.example.test')).status).toBe(403);
+    expect(h.check).not.toHaveBeenCalled();
+  });
+
+  it('uses tenant-scoped lookup and cannot update an order invisible in the workspace', async () => {
+    const h = setup('owner');
+    const response = await h.post(billing, 'other-workspace-order');
+    expect(response.status).toBe(404);
+    expect(h.check).toHaveBeenCalledWith(acme.id, 'other-workspace-order');
+    expect(h.write).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['unpaid', { ...order, status: 'pending' }, billing],
+    ['refunded', { ...order, status: 'refunded' }, billing],
+    ['missing checkout billing', { ...order, billing: null }, billing],
+    ['consumer', { ...order, billing: { ...billing, nip: null } }, billing],
+    ['missing body NIP', order, { ...billing, nip: null }],
+    ['different NIP', order, { ...billing, nip: '5260250274' }],
+    ['incomplete address', order, { ...billing, postalCode: '' }],
+    ['invalid Polish postal code', order, { ...billing, postalCode: '00001' }],
+  ] as const)('rejects %s without writing or auditing', async (_label, stored, input) => {
+    const h = setup('owner', stored);
+    const response = await h.post(input);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(h.write).not.toHaveBeenCalled();
+    expect(h.append).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['failed', [failed]],
+    ['failed with validation', [{ ...failed, error: 'validation' }]],
+    ['failed with uncertain create', [{ ...failed, error: 'provider_create_uncertain' }]],
+    ['billing failure with a provider id', [{ ...failed, error: INVOICE_BILLING_DETAILS_INCOMPLETE, providerInvoiceId: 'provider-1' }]],
+    ['billing failure with an invoice number', [{ ...failed, error: INVOICE_BILLING_DETAILS_INCOMPLETE, invoiceNumber: 'FV/1' }]],
+    ['billing failure with another invoice record', [{ ...failed, error: INVOICE_BILLING_DETAILS_INCOMPLETE }, { ...failed, id: 'other' }]],
+    ['issued', [{ ...failed, status: 'issued' }]],
+    ['held with a number', [{ ...held, ksef: { ...held.ksef, ksefNumber: 'number' } }]],
+    ['held with another invoice record', [held, failed]],
+    ['frozen XML', [{ ...held, status: 'queued', ksef: { ...held.ksef, state: 'queued', p2: 'FV/1', issueDate: '2026-12-01', xmlArtifactKey: 'frozen.xml', xmlByteSize: 1, xmlSha256: 'a'.repeat(64) } }]],
+  ] as const)('rejects an invoice history containing %s', async (_label, records) => {
+    const h = setup('owner', order, [...records]);
+    const response = await h.post();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(h.write).not.toHaveBeenCalled();
+    expect(h.append).not.toHaveBeenCalled();
+  });
+});
+
+describe('KSeF invoice preview', () => {
+  const billing = { nip: '1111111111', companyName: 'Corrected Buyer', address: 'Example Street 1', postalCode: '00-001', city: 'Warsaw', country: 'PL' };
+  const order = orderListItemSchema.parse({
+    id: 'preview-order', tenantId: acme.id, memberId: 'member-1', productId: 'printed-material', priceId: null,
+    kind: 'one_time', status: 'paid', mode: 'test', amountCents: 20519, currency: 'PLN', provider: 'stripe',
+    providerObjectIds: {}, couponId: 'coupon-1', couponCode: 'SAVE', discountCents: 2281,
+    billing: { ...billing, companyName: 'Original Buyer', address: '' }, billingCorrection: billing,
+    createdAt: '2026-12-29T22:00:00.000Z', paidAt: '2026-12-29T23:30:00.000Z',
+    memberEmail: 'buyer@example.test', memberName: 'Buyer', productTitle: 'Printed material',
+    lines: [
+      { productId: 'printed-material', name: 'Printed material', productType: 'physical', quantity: 2, grossCents: 10500, netCents: 10000, vatCents: 500, vatRate: 5, vatExemptionBasis: null, issuedCount: 0 },
+      { productId: 'download', name: 'Download', productType: 'physical', quantity: 3, grossCents: 12300, netCents: 10000, vatCents: 2300, vatRate: 23, vatExemptionBasis: null, issuedCount: 0 },
+    ],
+  });
+  const year = 2027;
+  const placeholder = `PREVIEW/${String(year)}/000000`;
+  const fiscalNumber = `FV/${String(year)}/000001`;
+  const credentialMaterial = {
+    token: 'test-preview-credential-sentinel',
+    accessToken: 'test-preview-access-sentinel',
+    refreshToken: 'test-preview-refresh-sentinel',
+    certificate: 'test-preview-certificate-sentinel',
+    privateKey: 'test-preview-private-key-sentinel',
+  };
+  const setup = (
+    scope: Parameters<typeof scopedApp>[0] = 'staff',
+    detail = order,
+    settings = completeSettings,
+    options: { validator?: NonNullable<AppDeps['ksef']>['validator']; credentialsMissing?: boolean; ksefUnavailable?: boolean } = {},
+  ) => {
+    const base = deps();
+    const records: Invoice[] = [];
+    const configured = ksefDeps(vi.fn(async () => ok({ processed: false, invoiceId: null, processedCount: 0 })));
+    configured.environment = 'production';
+    const allocate = vi.fn(async () => ok({ p2: fiscalNumber, sequence: 1 }));
+    const resolve = vi.fn<NonNullable<AppDeps['ksef']>['credentials']['resolve']>(async (tenantId, mode = 'live') => options.credentialsMissing
+      ? err(integrationNotConfigured('KSeF credentials are missing'))
+      : ok({ tenantId, credentialSlot: mode, contextNip: '5555555555', ...credentialMaterial }));
+    const forbiddenCall = vi.fn((): never => { throw new Error('Unexpected provider or invoice persistence operation'); });
+    configured.client = {
+      validateCredentials: forbiddenCall, openSession: forbiddenCall, submitInvoice: forbiddenCall,
+      listSessionInvoices: forbiddenCall, getInvoiceStatus: forbiddenCall, downloadUpo: forbiddenCall,
+      verifyDuplicateOriginal: forbiddenCall, closeSession: forbiddenCall,
+    };
+    configured.artifacts = { findByKey: forbiddenCall, store: forbiddenCall };
+    configured.numbers = { allocate };
+    configured.credentials = { resolve };
+    configured.validator = options.validator ?? createFa3XsdValidator();
+    configured.pdf = createKsefInvoicePdf();
+    const findById = vi.fn(async (tenantId: string, id: string) => tenantId === detail.tenantId && id === detail.id ? detail : null);
+    const readRecords = vi.fn(async (tenantId: string, orderId: string) => records.filter((row) => row.tenantId === tenantId && row.orderId === orderId));
+    const create = vi.fn<AppDeps['invoices']['create']>(async (_tenantId, invoice) => { records.push(invoice); return true; });
+    const append = vi.fn(base.invoices.appendEvent);
+    const save = vi.fn<NonNullable<AppDeps['invoices']['createFrozenKsef']>>(async (_tenantId, invoice) => {
+      records.splice(0, records.length, invoice);
+      return true;
+    });
+    const lock = vi.fn();
+    const repository: AppDeps['invoices'] = {
+      ...base.invoices, create, appendEvent: append, createFrozenKsef: save,
+      claimRetry: forbiddenCall, update: forbiddenCall, checkpointKsef: forbiddenCall,
+      listInvoiceRecordsByOrder: readRecords,
+      findCurrentByOrder: async (tenantId, id) => (await readRecords(tenantId, id))[0] ?? null,
+      withInvoiceOrderLock: async (tenantId, orderId, work) => {
+        lock(tenantId, orderId);
+        return work({ order: await findById(tenantId, orderId), invoices: repository, numbers: { allocate }, listInvoiceRecords: readRecords.bind(null, tenantId, orderId), writeBillingCorrection: forbiddenCall });
+      },
+    };
+    const recordAudit = vi.fn(base.auditEvents.record);
+    const app = scopedApp(scope, { overrides: {
+      clock: { nowIso: () => '2026-12-31T23:30:00.000Z' }, orderDetails: { findById },
+      tenants: { ...base.tenants, findSettings: async () => settings },
+      invoices: repository, auditEvents: { ...base.auditEvents, record: recordAudit },
+      invoicing: { issueInvoice: forbiddenCall, getInvoiceStatus: forbiddenCall, downloadInvoice: forbiddenCall, testConnection: forbiddenCall },
+      payment: { test: forbiddenCall, createCheckoutSession: forbiddenCall, expireCheckoutSession: forbiddenCall, cancelSubscription: forbiddenCall, verifyWebhookEvent: forbiddenCall },
+      ...(options.ksefUnavailable ? {} : { ksef: configured }),
+    } });
+    const request = (path: string, method = 'GET', id = detail.id, extraHeaders: Record<string, string> = {}) =>
+      app.request(path.replace(':orderId', id), { method, headers: { [TENANT_HEADER]: 'acme', ...extraHeaders } });
+    const preview = async () => {
+      const response = await request(API_PATHS.invoicePreview);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('private, no-store');
+      const envelope = envelopeSchema(invoicePreviewOutputSchema).parse(await response.json());
+      if (!envelope.ok) throw new Error(envelope.error.message);
+      return envelope.data;
+    };
+    const noInvoiceEffects = () => {
+      for (const effect of [create, save, append, allocate, lock, recordAudit, forbiddenCall, configured.dispatch]) {
+        expect(effect).not.toHaveBeenCalled();
+      }
+    };
+    return { request, preview, records, create, save, allocate, findById, readRecords, resolve, noInvoiceEffects, lock };
+  };
+  const tag = (xml: string, name: string) => new RegExp(`<${name}>([^<]*)</${name}>`, 'u').exec(xml)?.[1];
+  const cents = (xml: string, name: string) => Math.round(Number(tag(xml, name)) * 100);
+
+  it('previews the held invoice without writes or provider calls, and matches queued issuance except for P_2', async () => {
+    const h = setup('staff', { ...order, mode: 'live' });
+    const before = await h.preview();
+    expect(h.records).toEqual([]);
+    h.noInvoiceEffects();
+    expect((await h.request(API_PATHS.invoiceIssue, 'POST')).status).toBe(200);
+    const held = structuredClone(h.records);
+    expect(held).toMatchObject([{ ksef: { state: 'held', p2: null, xmlArtifactKey: null } }]);
+    expect(h.create).toHaveBeenCalledOnce();
+    expect(h.lock).toHaveBeenCalledOnce();
+    h.create.mockClear();
+    h.lock.mockClear();
+    h.resolve.mockClear();
+    const { xml, summary, structural, xsdValid, xsdErrors } = await h.preview();
+    expect(xml).toBe(before.xml);
+    expect({ structural, xsdValid, xsdErrors }).toEqual({ structural: { ok: true, errors: [] }, xsdValid: true, xsdErrors: [] });
+    expect(summary).toMatchObject({
+      invoiceNumber: placeholder, issueDate: '2027-01-01', saleDate: '2026-12-30', currency: 'PLN', exemption: null,
+      buyer: { nip: billing.nip, name: billing.companyName, addressLine: `${billing.address}, ${billing.postalCode} ${billing.city}` },
+      seller: { nip: '5555555555', name: 'Acme Seller', addressLine: '10 Example Street' },
+    });
+    expect(xml).not.toContain('Original Buyer');
+    expect(xml).not.toContain('test-ksef-cron-secret');
+    expect(tag(xml, 'P_2')).toBe(summary.invoiceNumber);
+    expect(tag(xml, 'P_1')).toBe(summary.issueDate);
+    expect(tag(xml, 'P_6')).toBe(summary.saleDate);
+    expect(tag(xml, 'KodWaluty')).toBe(summary.currency);
+    expect(xml).toContain(`<Nazwa>${summary.buyer.name}</Nazwa>`);
+    expect(xml).toContain(`<Nazwa>${summary.seller.name}</Nazwa>`);
+    expect(summary.vatTotals).toEqual([[23, '1'], [5, '3']].map(([vatRate, suffix]) => ({
+      vatRate, netCents: cents(xml, `P_13_${suffix}`), vatCents: cents(xml, `P_14_${suffix}`),
+      grossCents: cents(xml, `P_13_${suffix}`) + cents(xml, `P_14_${suffix}`),
+    })));
+    expect(summary.totals).toEqual({ netCents: cents(xml, 'P_13_1') + cents(xml, 'P_13_3'), vatCents: cents(xml, 'P_14_1') + cents(xml, 'P_14_3'), grossCents: cents(xml, 'P_15') });
+    expect(summary.totals.grossCents).toBe(order.amountCents);
+    const xmlLines = [...xml.matchAll(/<FaWiersz>(.*?)<\/FaWiersz>/gu)].map(([row]) => ({
+      name: tag(row, 'P_7'), quantity: Number(tag(row, 'P_8B')), unitNet: tag(row, 'P_9A'), netCents: cents(row, 'P_11'), vatRate: Number(tag(row, 'P_12')),
+    }));
+    expect(summary.positions).toMatchObject(xmlLines);
+    expect(summary.positions.filter(({ vatRate }) => vatRate === 23).map(({ quantity }) => quantity)).toEqual([2, 1]);
+    expect(summary.positions.find(({ vatRate }) => vatRate === 5)).toMatchObject({ quantity: 2, grossCents: 9450 });
+    expect(summary.vatTotals.map(({ grossCents }) => grossCents)).toEqual([11069, 9450]);
+
+    const pdf = await h.request(API_PATHS.invoicePreviewPdf);
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers.get('cache-control')).toBe('private, no-store');
+    expect(pdf.headers.get('content-type')).toBe('application/pdf');
+    expect(pdf.headers.get('content-disposition')).toBe('attachment; filename="preview-2027-000000.pdf"');
+    const source = new TextDecoder('windows-1250').decode(await pdf.arrayBuffer());
+    expect(source).toMatch(/^%PDF-/u);
+    expect(source).toContain('PODGL\u0104D - NIE WYS\u0141ANO DO KSeF');
+    expect(source).toContain('Data sprzeda\u017Cy: 2026-12-30');
+    expect(source).not.toContain('SHA-256');
+    expect(source).not.toContain('Wizualizacja');
+    expect(source).not.toContain('ksef.mf.gov.pl');
+    expect(h.records).toEqual(held);
+    h.noInvoiceEffects();
+    expect(h.resolve).toHaveBeenCalledTimes(2);
+    expect(h.resolve).toHaveBeenCalledWith(acme.id, 'live');
+    expect(h.readRecords).toHaveBeenCalledWith(acme.id, order.id);
+
+    expect((await h.request(API_PATHS.invoiceSend, 'POST')).status).toBe(200);
+    expect(h.allocate).toHaveBeenCalledWith(acme.id, expect.objectContaining({ year, environment: 'production' }));
+    expect(h.save.mock.calls[0]?.[3].content).toBe(xml.replace(`<P_2>${placeholder}</P_2>`, `<P_2>${fiscalNumber}</P_2>`));
+    for (const route of [API_PATHS.invoicePreview, API_PATHS.invoicePreviewPdf]) expect((await h.request(route)).status).toBe(409);
+  });
+
+  it.each([['art_113_1', 'art. 113 ust. 1 ustawy', 'P_19A'], ['other', 'Example exemption basis', 'P_19C']] as const)(
+    'matches automatic issuance for %s and reports the XSD-validated XML exemption', async (invoiceExemptionBasisKind, basis, field) => {
+      const h = setup('owner', { ...order, paidAt: '2026-12-31T23:10:00.000Z', lines: [] }, {
+        ...completeSettings, ksefSubmissionMode: 'automatic', invoiceVatMode: 'exempt', invoiceExemptionBasisKind, invoiceExemptionBasis: basis,
+      });
+      const { xml, summary, structural, xsdValid } = await h.preview();
+      expect(xsdValid).toBe(true);
+      expect(structural.ok).toBe(true);
+      expect(summary.exemption).toEqual({ field, basis: tag(xml, field) });
+      expect(summary.exemption?.basis).toBe(basis);
+      expect(summary.saleDate).toBeNull();
+      expect(tag(xml, 'P_6')).toBeUndefined();
+      expect(summary.vatTotals).toEqual([{ vatRate: 'exempt', netCents: cents(xml, 'P_13_7'), vatCents: 0, grossCents: cents(xml, 'P_15') }]);
+      expect(summary.positions).toMatchObject([{ vatRate: 'exempt', vatCents: 0 }]);
+      expect(tag(xml, 'P_12')).toBe('zw');
+      h.noInvoiceEffects();
+      expect(h.resolve).toHaveBeenCalledWith(acme.id, 'test');
+      expect((await h.request(API_PATHS.invoiceIssue, 'POST')).status).toBe(200);
+      expect(h.save.mock.calls[0]?.[3].content).toBe(xml.replace(`<P_2>${placeholder}</P_2>`, `<P_2>${fiscalNumber}</P_2>`));
+    },
+  );
+
+  it('distinguishes a missing validator from an invalid FA(3) document', async () => {
+    const offline = setup('owner', order, completeSettings, { validator: { validate: async () => err(integrationUnavailable('FA(3) XSD validator is unavailable')) } });
+    expect(await offline.preview()).toMatchObject({ structural: { ok: true }, xsdValid: null, xsdErrors: ['FA(3) XSD validator is unavailable'] });
+    const invalid = setup('owner', order, { ...completeSettings, invoiceSellerName: '' });
+    expect(await invalid.preview()).toMatchObject({ structural: { ok: true }, xsdValid: false, xsdErrors: expect.arrayContaining([expect.stringContaining('Nazwa')]) });
+  });
+
+  it('only exposes fiscal data and validation status in the raw response', async () => {
+    const h = setup();
+    const response = await h.request(API_PATHS.invoicePreview);
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    const raw = z.object({ data: z.record(z.string(), z.unknown()) }).passthrough().parse(JSON.parse(body));
+    expect(Object.keys(raw).sort()).toEqual(['data', 'ok']);
+    expect(Object.keys(raw.data).sort()).toEqual(['structural', 'summary', 'xml', 'xsdErrors', 'xsdValid']);
+    const summary = z.record(z.string(), z.unknown()).parse(raw.data['summary']);
+    expect(Object.keys(summary).sort()).toEqual(['buyer', 'currency', 'exemption', 'invoiceNumber', 'issueDate', 'positions', 'saleDate', 'seller', 'totals', 'vatTotals']);
+    for (const [key, value] of Object.entries(credentialMaterial)) {
+      expect(body).not.toContain(`"${key}"`);
+      expect(body).not.toContain(value);
+    }
+    expect(h.resolve).toHaveBeenCalledOnce();
+  });
+
+  it.each([API_PATHS.invoicePreview, API_PATHS.invoicePreviewPdf])('restricts %s to staff in the order workspace', async (route) => {
+    const member = setup('member');
+    const denied = await member.request(route);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(member.findById).not.toHaveBeenCalled();
+    const foreign = setup('owner', { ...order, tenantId: 'another-workspace' });
+    const hidden = await foreign.request(route);
+    const issue = await foreign.request(API_PATHS.invoiceIssue, 'POST');
+    expect(hidden.status).toBe(404);
+    expect(issue.status).toBe(404);
+    expect(await hidden.json()).toEqual(await issue.json());
+    expect(foreign.findById).toHaveBeenCalledWith(acme.id, order.id);
+    expect(foreign.readRecords).not.toHaveBeenCalled();
+  });
+
+  it.each([API_PATHS.invoicePreview, API_PATHS.invoicePreviewPdf].flatMap((route) => [
+    { route, kind: 'an encoded NUL', id: 'order%00id' },
+    { route, kind: 'a 300-character ID', id: 'x'.repeat(300) },
+  ]))('returns not found on $route with $kind', async ({ route, id }) => {
+    const findById = vi.fn(async (_tenantId: string, orderId: string) => {
+      if (orderId.includes('\u0000')) throw new Error('Unsupported character in PostgreSQL text');
+      return null;
+    });
+    const app = scopedApp('staff', { overrides: { orderDetails: { findById } } });
+    const response = await app.request(route.replace(':orderId', id), { headers: { [TENANT_HEADER]: 'acme' } });
+    expect(response.status).toBe(404);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(findById).not.toHaveBeenCalled();
+  });
+
+  it.each([API_PATHS.invoicePreview, API_PATHS.invoicePreviewPdf])('returns the refusal codes on %s without effects', async (route) => {
+    const cases = [
+      [setup('owner', { ...order, status: 'pending' }), 400, 'validation'],
+      [setup('owner', { ...order, cancelReason: 'out_of_stock' }), 409, 'conflict'],
+      [setup('owner', { ...order, currency: 'EUR' }), 400, 'validation'],
+      [setup('owner', { ...order, billingCorrection: null }), 400, 'validation'],
+      [setup('owner', order, { ...completeSettings, invoicingProvider: null }), 412, 'integration_not_configured'],
+      [setup('owner', order, { ...completeSettings, invoicingProvider: 'ifirma' }), 400, 'validation'],
+      [setup('owner', { ...order, mode: 'live' }, { ...completeSettings, invoicingProvider: 'ifirma' }), 412, 'integration_not_configured'],
+      [setup('owner', order, completeSettings, { ksefUnavailable: true }), 412, 'integration_not_configured'],
+      [setup('owner', order, completeSettings, { credentialsMissing: true }), 412, 'integration_not_configured'],
+      [setup('owner', { ...order, lines: [] }, { ...completeSettings, invoiceVatMode: 'exempt', invoiceExemptionBasis: null }), 422, 'invoice_exemption_basis_missing'],
+      [setup('owner', { ...order, lines: [] }, { ...completeSettings, invoiceVatMode: null, invoiceVatRatePercent: null }), 400, 'validation'],
+      [setup('owner', order, { ...completeSettings, invoiceSellerName: null }), 400, 'validation'],
+    ] as const;
+    for (const [h, status, code] of cases) {
+      const response = await h.request(route);
+      expect(response.status).toBe(status);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code } });
+      h.noInvoiceEffects();
+    }
+  });
+
+  it('refuses a held invoice when another record exists', async () => {
+    const h = setup();
+    expect((await h.request(API_PATHS.invoiceIssue, 'POST')).status).toBe(200);
+    const held = h.records[0];
+    if (held === undefined) throw new Error('Expected a held invoice');
+    h.records.push({ ...held, id: 'prior-failure', status: 'failed' });
+    expect((await h.request(API_PATHS.invoicePreview)).status).toBe(409);
+    const pdf = await h.request(API_PATHS.invoicePreviewPdf);
+    expect(pdf.status).toBe(409);
+    expect(pdf.headers.get('cache-control')).toBe('private, no-store');
+    expect(h.save).not.toHaveBeenCalled();
+  });
+});
+
 describe('KSeF HTTP surfaces', () => {
   it.each([undefined, 'live', 'test'] as const)('tests the intended credential slot for mode %s', async (mode) => {
     const configured = ksefDeps(async () => ok({ processed: false, invoiceId: null, processedCount: 0 }));
@@ -3490,7 +3919,7 @@ describe('KSeF HTTP surfaces', () => {
     expect(dispatch).toHaveBeenCalledOnce();
   });
 
-  it('purges expired rate-limit windows on the same hourly run', async () => {
+  it('purges expired rate-limit windows on the same dispatch run', async () => {
     const purgeExpired = vi.fn(async () => 3);
     const app = ksefApp(
       async () => ok({ processed: false, invoiceId: null, processedCount: 0 }),
@@ -4535,12 +4964,19 @@ describe('health route', () => {
         schemaCurrent: true,
         schemaFingerprint: 'c087b16a6bb6',
         schemaFingerprintMatch: true,
+        ksefValidator: 'ok',
         instance: { baseDomain: 'localhost', singleTenant: false, databaseIdentity: '0123456789abcdef' },
       },
     });
 
     const down = await buildApp(deps({ databaseUp: false })).request(API_PATHS.health);
     expect(await down.json()).toMatchObject({ ok: true, data: { database: 'down' } });
+  });
+
+  it('reports an unavailable KSeF validator without flipping health status', async () => {
+    const response = await buildApp({ ...deps(), ksefValidatorHealth: async () => 'unavailable' }).request(API_PATHS.health);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ ok: true, data: { status: 'ok', ksefValidator: 'unavailable' } });
   });
 
   it('describes a single-tenant instance without a base domain', async () => {
@@ -10680,6 +11116,22 @@ describe('impersonation HTTP surface', () => {
 
   const cookieOf = (response: Response): string =>
     (response.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+
+  it('blocks both KSeF preview reads just like issuing and sending while impersonating', async () => {
+    const findById = vi.fn(async () => null);
+    const { app } = impersonatingApp({ orderDetails: { findById } });
+    const started = await app.request(API_PATHS.impersonationStart, {
+      method: 'POST', headers, body: JSON.stringify({ memberId: 'member-1' }),
+    });
+    expect(started.status).toBe(200);
+    const cookie = cookieOf(started);
+    for (const [path, method] of [[API_PATHS.invoiceIssue, 'POST'], [API_PATHS.invoiceSend, 'POST'], [API_PATHS.invoicePreview, 'GET'], [API_PATHS.invoicePreviewPdf, 'GET']] as const) {
+      const response = await app.request(path.replace(':orderId', 'preview-order'), { method, headers: { ...headers, cookie } });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'impersonation_read_only' } });
+    }
+    expect(findById).not.toHaveBeenCalled();
+  });
 
   it('returns only member settings while impersonating, never the staff projection', async () => {
     const base = deps();

@@ -7,6 +7,9 @@ const emptyTimeline = () => HttpResponse.json({ ok: true, data: { entries: [], n
 
 export const server = setupServer(
   http.get('*/api/orders/:orderId/timeline', emptyTimeline),
+  http.get('*/api/tenant/settings', () => HttpResponse.json({ ok: true, data: {
+    settings: { name: 'Workspace', billingPortalUrl: null, bunnyStreamLibraryId: null, invoicingProvider: null },
+  } })),
   http.get('*/api/marketing/contacts/:contactId/timeline', emptyTimeline),
   http.get('*/api/panel/list-layouts/:listId', () => HttpResponse.json({ ok: true, data: { layout: null } })),
   http.put('*/api/panel/list-layouts/:listId', async ({ request }) => HttpResponse.json({ ok: true, data: await request.json() })),
@@ -87,6 +90,7 @@ export const server = setupServer(
         schemaCurrent: true,
         schemaFingerprint: 'c087b16a6bb6',
         schemaFingerprintMatch: true,
+        ksefValidator: 'ok',
       },
     }),
   ),

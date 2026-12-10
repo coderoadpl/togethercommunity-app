@@ -6,8 +6,7 @@ import { randomInt } from 'node:crypto';
 import {
   adoptionRefusal,
   checkoutShippingFromStripe,
-  orderBillingDataSchema,
-  nipSchema,
+  checkoutBillingFromStripe,
   err,
   ok,
   orderLineQuantity,
@@ -245,6 +244,7 @@ export const stripeCheckoutSessionParams = (
     }),
     ...(input.directCheckout === undefined ? {} : {
       tax_id_collection: { enabled: true },
+      billing_address_collection: 'required' as const,
       ...(input.promotionCodeId === undefined ? { allow_promotion_codes: false } : {}),
     }),
     success_url: input.successUrl,
@@ -284,24 +284,6 @@ const idOrNull = (value: unknown): string | null => {
   return null;
 };
 
-const checkoutBilling = (details: Stripe.Checkout.Session.CustomerDetails | null) => {
-  if (details === null) return null;
-  const nip = details.tax_ids
-    ?.filter((item) => item.type === 'eu_vat' && item.value?.startsWith('PL'))
-    .map((item) => nipSchema.safeParse(item.value?.replace(/\D/g, '')))
-    .find((parsed) => parsed.success)?.data ?? null;
-  if (details.address == null && nip === null) return null;
-  const billing = orderBillingDataSchema.safeParse({
-    companyName: details.name ?? '',
-    address: [details.address?.line1, details.address?.line2].filter(Boolean).join(', '),
-    postalCode: details.address?.postal_code ?? '',
-    city: details.address?.city ?? '',
-    country: details.address?.country ?? (nip === null ? '' : 'PL'),
-    nip,
-  });
-  return billing.success ? billing.data : null;
-};
-
 const toCheckoutSessionEvent = (
   eventId: string,
   type: string,
@@ -314,7 +296,7 @@ const toCheckoutSessionEvent = (
     email: session.customer_details?.email ?? session.customer_email ?? null,
     customerName: session.customer_details?.name ?? null,
     customerCountry: session.customer_details?.address?.country ?? null,
-    billing: checkoutBilling(session.customer_details ?? null),
+    billing: checkoutBillingFromStripe(session.customer_details),
     termsAccepted: session.consent?.terms_of_service === 'accepted',
     paymentStatus: session.payment_status,
     subscriptionId: idOrNull(session.subscription),

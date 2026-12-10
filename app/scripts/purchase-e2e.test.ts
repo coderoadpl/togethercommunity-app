@@ -78,6 +78,7 @@ const health = (environment: string, production: boolean, databaseFingerprint = 
   schemaCurrent: true,
   schemaFingerprint: 'c087b16a6bb6',
   schemaFingerprintMatch: true,
+  ksefValidator: 'ok',
 });
 
 const meData = {

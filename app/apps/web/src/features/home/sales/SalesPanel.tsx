@@ -29,7 +29,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 
 import type { FulfilmentStatus, ListLayout, OrderExportFile, OrderExportFormat, OrderListItem } from '#core/domain/index.js';
-import { ORDER_SOURCE_FILTER_PREFIX, SALES_LINK_TIME_ZONE, orderFulfilmentDisplay } from '#core/domain/index.js';
+import { ORDER_SOURCE_FILTER_PREFIX, SALES_LINK_TIME_ZONE, needsInvoiceBillingDetails, orderFulfilmentDisplay } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { GridColumnsDialog } from '../../../components/ui/data-grid/GridColumnsDialog.js';
@@ -45,6 +45,8 @@ import { localizeInvoiceError, localizePanelError, useLanguage, useTranslations 
 import { formatDate, formatDateTime, formatPrice, formatTime } from '../../../lib/format.js';
 import { SalesCardAmount, SalesCardControl, SalesCardOrderLink, SalesDateLink, SalesDateTime, SalesGridMember, SalesOrderCard, SalesOrderCardList, STUDIO_GRID_CONTROL_CLASS, STUDIO_GRID_WRAP_CHIPS_CLASS, StudioGridCellStack, StudioGridChipRow, StudioGridEllipsis, StudioGridNoWrap, StudioGridSkeleton, StudioGridSkeletonFooter, StudioGridSkeletonHeader, StudioGridSkeletonRow, VisuallyHidden } from '../../../theme.js';
 import { usePanelContext } from '../panel-context.js';
+
+const canSendHeldInvoice = (order: OrderListItem): boolean => order.invoice?.ksef?.state === 'held' && !needsInvoiceBillingDetails(order);
 
 const ORDER_COLUMNS = ['date', 'member', 'product', 'kind', 'amount', 'coupon', 'source', 'status', 'fulfilment', 'invoice', 'invoiceRequested', 'billing'] as const;
 type OrderColumn = (typeof ORDER_COLUMNS)[number];
@@ -206,7 +208,7 @@ export const SalesPanel = () => {
   };
   const rows = orders.data?.orders ?? [];
   const selectedHeld = rows
-    .filter((order) => order.invoice?.ksef?.state === 'held' && selected.includes(order.id))
+    .filter((order) => canSendHeldInvoice(order) && selected.includes(order.id))
     .map((order) => order.id);
   const sending = sendInvoice.isPending || sendingSelected;
   const download = async (format: OrderExportFormat) => {
@@ -338,7 +340,7 @@ export const SalesPanel = () => {
         label={t.shipping.fulfilmentStatuses[state]} data-testid="sales-fulfilment-chip" />
     );
   };
-  const selectBox = (order: OrderListItem) => order.invoice?.ksef?.state === 'held' ? (
+  const selectBox = (order: OrderListItem) => canSendHeldInvoice(order) ? (
     <SalesCardControl data-testid="sales-ksef-control">
       <Checkbox checked={selected.includes(order.id)} disabled={sending || searchPending}
         slotProps={{ input: { 'aria-label': `${t.sales.sendSelectedToKsef}: ${order.id}` } }}
@@ -354,7 +356,7 @@ export const SalesPanel = () => {
       {captions?.request === true ? <OrderInvoiceRequestState order={order} variant="caption" /> : null}
       {captions?.billing === true ? <OrderBillingState order={order} caption /> : null}
       {order.invoice != null && order.mode === 'test' ? <Chip size="small" label={t.sales.testChip} /> : null}
-      {canWriteInvoice && order.invoice?.ksef?.state === 'held' ? (
+      {canWriteInvoice && canSendHeldInvoice(order) ? (
         <SalesCardControl data-testid="sales-ksef-control">
           <Button size="small" disabled={sending} onClick={() => sendInvoice.mutate(order.id)}>
             {t.sales.sendToKsef}

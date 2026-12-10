@@ -75,7 +75,7 @@ describe('MUST-ATOMIC port inventory', () => {
       const escaped = methodName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const occurrences = [
         ...interfaceBody(interfaceName).matchAll(
-          new RegExp(`\\b${escaped}(?:<[^;]+?>)?\\??\\s*\\(`, 'g'),
+          new RegExp(`\\b${escaped}\\??(?:<[^;]+?>)?\\s*\\(`, 'g'),
         ),
       ].length;
 

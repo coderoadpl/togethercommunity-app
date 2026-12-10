@@ -31,7 +31,11 @@ reconciliation must therefore finish before the next billing cycle.
 Direct checkout uses Stripe customer details to populate the member's email
 and display name and the order's validated billing fields. Raw customer details
 are not retained on the order. Staff test orders also belong to a member and
-follow the same member-erasure selection as live orders.
+follow the same member-erasure selection as live orders. The dry run, the apply
+and the restore of the operator-run
+[checkout billing repair](invoicing.md#repair-older-checkout-billing) skip
+every order of an erased member, so none of them writes buyer data to such an
+order after erasure.
 
 `MemberErasurePort.pseudonymize` then runs. The implementation in
 `adapters/db/repositories.ts` performs one transaction that:
@@ -64,7 +68,8 @@ follow the same member-erasure selection as live orders.
   member's `orders.shipping` with `deletedMemberDisplay()` and removes the
   delivery phone and staff delivery-correction audit; the delivery option,
   amounts, parcel locker, postal code, city and country stay with the order,
-  like the billing fields, and the copy collected by Stripe on the Checkout
+  like the billing fields (`orders.billing` and `orders.billing_correction`),
+  and the copy collected by Stripe on the Checkout
   Session is not erased; a stored address that is not an object is replaced by
   the erased name and street lines, and a missing or null address is left as
   it is;

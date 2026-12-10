@@ -1,5 +1,5 @@
 import { pathToFileURL } from 'node:url';
-import type { z } from 'zod';
+import { z } from 'zod';
 
 import { createAuthE2eClient } from '#adapters/auth/e2e-http.js';
 import {
@@ -350,7 +350,15 @@ const runTenantSurfaceChecks = async (
   run.skip('studio-tenant-settings', STUDIO_SETTINGS_SKIP_REASON);
 };
 
-type Health = z.output<typeof healthOutputSchema>;
+const smokeHealthSchema = healthOutputSchema.extend({
+  ksefValidator: z.unknown().optional(),
+});
+
+type Health = z.output<typeof smokeHealthSchema>;
+
+const assertKsefValidator = (health: Health): void => {
+  if (health.ksefValidator !== 'ok') throw new Error('health did not confirm a working KSeF FA(3) validator');
+};
 
 const assertSchemaCurrent = (health: Health): void => {
   if (health.schemaCurrent) return;
@@ -372,10 +380,7 @@ export const runRemoteSmoke = async (
   const run = createRun({ ...options, headers: {} }, request);
 
   await run.step('health-attestation', async () => {
-    const health = unwrap(
-      await envelopeOf(await run.get('/api/health'), envelopeSchema(healthOutputSchema), 'health'),
-      'health',
-    );
+    const health = await readHealth(run.get);
     if (health.database !== 'up') throw new Error('health reported the database down');
     assertSchemaCurrent(health);
     if (options.expectedSha !== undefined && health.sha !== options.expectedSha) {
@@ -420,7 +425,7 @@ const HEALTH_ATTESTATION_FAILED = 'the health attestation did not pass';
 
 const readHealth = async (get: Get): Promise<Health> =>
   unwrap(
-    await envelopeOf(await get('/api/health'), envelopeSchema(healthOutputSchema), 'health'),
+    await envelopeOf(await get('/api/health'), envelopeSchema(smokeHealthSchema), 'health'),
     'health',
   );
 
@@ -577,8 +582,14 @@ export const runStagingSmoke = async (
     run.skip('staging-environment', HEALTH_ATTESTATION_FAILED);
     run.skip('database-fingerprint', HEALTH_ATTESTATION_FAILED);
   } else {
-    await run.step('staging-environment', () => { assertStagingIdentity(health); });
+    const stagingIdentityPassed = await run.step('staging-environment', () => {
+      assertStagingIdentity(health);
+      return true;
+    });
     await run.step('database-fingerprint', () => { assertStagingDatabase(health, options); });
+    if (stagingIdentityPassed === true) {
+      await run.step('ksef-validator', () => { assertKsefValidator(health); });
+    }
   }
 
   await run.step('health-deep', () => probeDeepHealth(run.get), {

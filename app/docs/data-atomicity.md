@@ -131,12 +131,14 @@ at all.
 - Invoicing and KSeF: `InvoiceRepository.create`,
   `InvoiceRepository.claimRetry`, `InvoiceRepository.update`,
   `InvoiceRepository.createFrozenKsef`, `InvoiceRepository.checkpointKsef`,
-  `InvoiceRepository.withKsefInvoiceLock`, `KsefNumberRepository.allocate`, and
+  `InvoiceRepository.withInvoiceOrderLock`, `KsefNumberRepository.allocate`, and
   `KsefSubmissionJobRepository.claimDue` keep projections, events, immutable
-  artifacts, sequence allocation, and jobs consistent. `withKsefInvoiceLock` is an interactive transaction that
-  serializes on the tenant-scoped order row with `FOR UPDATE`, so number
-  allocation, held-row update, frozen artifact, lifecycle event, and dispatcher
-  job commit together and sends stay idempotent.
+  artifacts, sequence allocation, and jobs consistent. `withInvoiceOrderLock`
+  serializes on the tenant-scoped order row with `FOR UPDATE`. The billing
+  correction and its audit event commit together, before or after an invoice
+  claim, never during it. KSeF number allocation, held-row update, frozen
+  artifact, lifecycle event, and dispatcher job commit together. The iFirma
+  claim commits before the provider call.
 - Coupons: `CouponManagementRepository.create`,
   `CouponManagementRepository.archive`, and
   `CouponRedemptionRepository.createOrderAndClaim` keep coupon projections,

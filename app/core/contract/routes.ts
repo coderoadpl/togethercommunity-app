@@ -143,6 +143,7 @@ import {
   paidWithoutGrantRowSchema,
   paymentEventRejectionListQuerySchema,
   paymentEventRejectionSchema,
+  fa3InvoiceSummarySchema,
   invoiceSchema,
   importBatchResponseSchema,
   importAuditEventSchema,
@@ -258,6 +259,7 @@ import {
   updateLastViewedInputSchema,
   updatePostInputSchema,
   updateProductAccessItemsInputSchema,
+  billingCorrectionSchema,
   billingDataSchema,
   orderBillingDataSchema,
 } from '#core/domain/index.js';
@@ -297,6 +299,7 @@ export const healthOutputSchema = attestationSchema.extend({
   schemaCurrent: z.boolean(),
   schemaFingerprint: z.string().regex(/^[0-9a-f]{12}$/).nullable(),
   schemaFingerprintMatch: z.boolean().nullable(),
+  ksefValidator: z.enum(['ok', 'unavailable']).optional(),
   instance: instanceDescriptionSchema.optional(),
 });
 
@@ -837,7 +840,21 @@ export const orderDetailOutputSchema = z.object({
   staffRefunds: z.array(orderStaffRefundViewSchema).default([]),
   refundTotals: orderRefundTotalsSchema.nullable().default(null),
 });
+export const invoicePreviewOutputSchema = z.object({
+  summary: fa3InvoiceSummarySchema,
+  xml: z.string(),
+  structural: z.object({ ok: z.boolean(), errors: z.array(z.string()) }),
+  xsdValid: z.boolean().nullable(),
+  xsdErrors: z.array(z.string()),
+});
+export const invoicePreviewPdfOutputSchema = z.object({
+  filename: z.string().regex(/^preview-[0-9]{4}-000000\.pdf$/u),
+  contentType: z.literal('application/pdf'),
+  bytes: z.instanceof(Uint8Array),
+});
 export const invoiceOutputSchema = z.object({ invoice: invoiceSchema });
+export const orderBillingCorrectionInputSchema = billingCorrectionSchema;
+export const orderBillingCorrectionOutputSchema = z.null();
 
 export const ordersExportQuerySchema = exportOrdersQuerySchema;
 
@@ -2145,8 +2162,11 @@ export const API_ROUTES = {
   ordersReconciliation: { method: 'GET', path: '/api/orders/reconciliation' },
   paymentEventRejections: { method: 'GET', path: '/api/orders/rejected-payments' },
   order: { method: 'GET', path: '/api/orders/:orderId' },
+  orderBillingCorrection: { method: 'POST', path: '/api/orders/:orderId/billing-details' },
   invoiceIssue: { method: 'POST', path: '/api/orders/:orderId/invoice' },
   invoiceSend: { method: 'POST', path: '/api/orders/:orderId/invoice/send' },
+  invoicePreview: { method: 'GET', path: '/api/orders/:orderId/invoice/preview' },
+  invoicePreviewPdf: { method: 'GET', path: '/api/orders/:orderId/invoice/preview/pdf' },
   invoiceRefresh: { method: 'POST', path: '/api/invoices/:invoiceId/refresh' },
   invoiceDownload: { method: 'GET', path: '/api/invoices/:invoiceId/download' },
   invoiceUpoDownload: { method: 'GET', path: '/api/invoices/:invoiceId/upo' },
@@ -2594,8 +2614,11 @@ export const API_PATHS = {
   ordersReconciliation: API_ROUTES.ordersReconciliation.path,
   paymentEventRejections: API_ROUTES.paymentEventRejections.path,
   order: API_ROUTES.order.path,
+  orderBillingCorrection: API_ROUTES.orderBillingCorrection.path,
   invoiceIssue: API_ROUTES.invoiceIssue.path,
   invoiceSend: API_ROUTES.invoiceSend.path,
+  invoicePreview: API_ROUTES.invoicePreview.path,
+  invoicePreviewPdf: API_ROUTES.invoicePreviewPdf.path,
   invoiceRefresh: API_ROUTES.invoiceRefresh.path,
   invoiceDownload: API_ROUTES.invoiceDownload.path,
   invoiceUpoDownload: API_ROUTES.invoiceUpoDownload.path,

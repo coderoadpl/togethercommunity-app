@@ -5,6 +5,14 @@
 	auto_https disable_redirects
 	email {$ACME_EMAIL}
 	grace_period 10s
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request delete
+			}
+		}
+	}
 	on_demand_tls {
 		ask {$TOGETHER_ASK_URL}
 	}

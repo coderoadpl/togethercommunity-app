@@ -352,7 +352,8 @@ exceptions are `/offer/` requests with `checkout=together` or
 platform. Every other unmatched `GET` serves the web app document.
 
 Both production edge modes send JSON access logs to stdout without the request
-object, response headers, or user ID.
+object, response headers, or user ID. The default Caddy logger also removes the
+request object from runtime logs, including HTTP errors.
 
 ## Known limits
 

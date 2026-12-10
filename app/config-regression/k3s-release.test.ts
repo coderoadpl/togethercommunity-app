@@ -91,6 +91,12 @@ describe('K3s release artifacts', () => {
     }
   });
 
+  it.each(['edge', 'edge-wildcard'])('redacts requests from the default %s logger, including HTTP errors', (mode) => {
+    const caddyfile = read(deploy, `${overlayRoot}/${mode}/Caddyfile`);
+    const options = /^\{\n(?<body>[\s\S]*?)^\}/mu.exec(caddyfile)?.groups?.['body'];
+    expect(options).toMatch(/log default \{\s+format filter \{\s+wrap json\s+fields \{\s+request delete\s+\}\s+\}\s+\}/u);
+  });
+
   it('keeps network policy resources in platform and closes database and application egress', () => {
     for (const overlay of ['migrate', 'app', 'edge', 'edge-wildcard']) {
       expect(resources(join(deploy, overlayRoot, overlay)).map(({ kind }) => kind), overlay).not.toContain('NetworkPolicy');

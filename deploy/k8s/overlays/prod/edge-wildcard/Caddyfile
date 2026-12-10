@@ -33,6 +33,7 @@ togethercommunity.app, *.togethercommunity.app {
 			dns_challenge_override_domain {$TOGETHER_ACME_CHALLENGE_TARGET}
 		}
 	}
+	import together_request_log
 	import together_site
 }
 
@@ -40,9 +41,11 @@ https:// {
 	tls {
 		on_demand
 	}
+	import together_request_log
 	import together_site
 }
 
 http:// {
+	import together_request_log
 	redir https://{host}{uri} permanent
 }

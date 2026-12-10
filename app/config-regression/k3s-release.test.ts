@@ -216,14 +216,14 @@ describe('K3s release artifacts', () => {
           target: { group: 'batch', version: 'v1', kind: 'CronJob', namespace: 'together' },
           operations: [{ op: 'replace', path: '/spec/suspend', value: true }],
         }]);
-      for (const path of [
-        'k8s/base/together/namespace/namespace.yaml',
-        'k8s/base/edge/namespace/namespace.yaml',
-        'k8s/base/edge/caddy/persistent-volume-claim.yaml',
-      ]) {
-        const { metadata } = resourceMetadataSchema.parse(parse(read(output, path)));
-        expect(metadata.annotations?.[pruneAnnotation], path).toBe('disabled');
+      const namespaces = resources(join(output, overlayRoot, 'platform')).filter(({ kind }) => kind === 'Namespace');
+      for (const name of ['together', 'together-edge', 'together-migration', 'together-secret-operator']) {
+        const namespace = namespaces.find(({ metadata }) => metadata.name === name);
+        expect(namespace?.metadata.annotations?.[pruneAnnotation], name).toBe('disabled');
       }
+      const pvcPath = 'k8s/base/edge/caddy/persistent-volume-claim.yaml';
+      const pvc = resourceMetadataSchema.parse(manifest(output, pvcPath));
+      expect(pvc.metadata.annotations?.[pruneAnnotation], pvcPath).toBe('disabled');
       for (const base of ['together', 'edge']) {
         const path = `k8s/base/${base}/namespace/network-policies.yaml`;
         const policies = parseAllDocuments(read(output, path))

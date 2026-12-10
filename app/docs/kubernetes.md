@@ -71,8 +71,8 @@ including the policies for app and Caddy. It starts with database and general
 app egress closed; the owner supplies narrowly scoped rules before activation.
 The signed workload reconcilers do not prune. The packaged Flux resources are
 not the signed bootstrap: their secret and workload reconciliations start
-suspended, and the existing per-resource prune protection remains in place for
-the app and edge namespaces, their default-deny policies, and Caddy data.
+suspended. Per-resource prune protection covers all four platform namespaces,
+the app and edge default-deny policies, and Caddy data.
 
 The secrets overlay uses a 1Password ClusterSecretStore restricted to
 `together` and `together-migration`. The owner supplies

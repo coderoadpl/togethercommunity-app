@@ -125,7 +125,7 @@ metadata:
     app.kubernetes.io/part-of: together
     togethercommunity.app/job: dispatch-ksef
 spec:
-  schedule: "0 * * * *"
+  schedule: "* * * * *"
   timeZone: Etc/UTC
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 300

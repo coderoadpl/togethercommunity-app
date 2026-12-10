@@ -25,14 +25,17 @@ const documentedK3sOnlyCrons = (markdown: string) => cronRows(
   /^### K3s-only scheduled endpoints\n(?<table>[\s\S]*?)(?=^#{1,3} |$(?![\s\S]))/mu.exec(markdown)?.groups?.['table'] ?? '',
 );
 
+const cronImage = 'docker.io/curlimages/curl@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93';
+const cronContainer = z.object({ name: z.string(), image: z.literal(cronImage) });
 const cronJobSchema = z.object({
   kind: z.literal('CronJob'),
-  metadata: z.object({ name: z.string() }),
+  metadata: z.object({ name: z.string(), namespace: z.literal('together') }),
   spec: z.object({
     schedule: z.string(),
     timeZone: z.literal('Etc/UTC'),
     jobTemplate: z.object({ spec: z.object({ template: z.object({ spec: z.object({
-      containers: z.array(z.object({ name: z.string(), command: z.array(z.string()), args: z.array(z.string()) })),
+      initContainers: z.tuple([cronContainer.extend({ name: z.literal('wait-for-app') })]),
+      containers: z.array(cronContainer.extend({ command: z.array(z.string()), args: z.array(z.string()) })),
     }) }) }) }),
   }),
 });

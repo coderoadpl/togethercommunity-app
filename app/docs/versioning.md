@@ -17,17 +17,21 @@ promotion no pull request merge is outside it yet. Nothing is bumped by hand,
 no commit carries a version, and CI never writes a version back into the
 repository.
 
-Today `main` derives `0.13.0` (thirteen promotions) and the trunk derives
-`0.13.5` (five pull requests merged since promotion #96).
+For example, with MAJOR zero, the thirteenth promotion derives `0.13.0` and
+five pull request merges after it derive `0.13.5`.
 
 ## Derivation
 
-`app/scripts/derive-version.ts` reads the numbers with git plumbing only:
+`app/scripts/derive-version.ts` counts merges using Git. From `app/`, with Node
+24, run:
 
 ```bash
-pnpm exec tsx scripts/derive-version.ts          # 0.13.5
-pnpm exec tsx scripts/derive-version.ts --json   # version, major, minor, patch, sha, promotion, complete
+node scripts/derive-version.ts
+node scripts/derive-version.ts --json
 ```
+
+JSON mode returns the version, its three components, the commit SHA, whether
+HEAD is a promotion, and whether the history is complete.
 
 MINOR walks `git log --first-parent --merges` over the first `main` ref that
 exists out of `refs/versioning/main`, `refs/remotes/origin/main`,
@@ -35,8 +39,8 @@ exists out of `refs/versioning/main`, `refs/remotes/origin/main`,
 pre-filter with `--grep` and then match the merge subject exactly, so a
 `Merge branch …` commit never counts.
 
-The result is a function of the commit graph alone: the same commit always
-derives the same number, on any machine, in any checkout order.
+Given the same checkout commit and `main` history, the result is the same on
+any machine.
 
 ## Where the number surfaces
 
@@ -51,11 +55,14 @@ version source every surface reads, so nothing else has to be rewired:
   screen, and the build info in settings;
 - the CLI `--version` flag and `version` command.
 
-Tests, Docker images and local runs never execute `vercel-build`, so they keep
-the committed manifest value. That is the intended fallback, not a defect. A
-release image receives the derived version as the `APP_VERSION` build argument
-instead, because the Docker build context excludes `.git`; the
-[Kubernetes guide](kubernetes.md#image) shows the build command.
+The signed production workflow derives the version from a full checkout of the
+`main` commit being released. It stops before building or pushing if derivation
+is incomplete, the derived SHA differs from `GITHUB_SHA`, or the version fails
+the SemVer check. It passes the verified version as the `APP_VERSION` build
+argument because the Docker build context excludes `.git`. The
+[Kubernetes guide](kubernetes.md#image) shows how to derive and pass it in a
+local image build. Tests, local runs, and image builds without an explicit
+version keep the committed manifest value.
 
 ## The history the derivation needs
 
@@ -73,11 +80,12 @@ instead, because the Docker build context excludes `.git`; the
   manifest, unless the image build passes `APP_VERSION` derived outside the
   build context.
 
-When the history cannot be read, the version becomes the manifest value plus
-the `+unknown` build metadata marker, and the commit identity falls back to
-`VERCEL_GIT_COMMIT_SHA`. A footer reading `v0.1.0+unknown (abc1234)` means the
-build could not see enough history — it does not mean the application is at
-`0.1.0`.
+When history is incomplete, the derivation returns the manifest version with
+`+unknown` build metadata and reports `complete: false`. If Git cannot supply
+`HEAD`, the SHA falls back to `VERCEL_GIT_COMMIT_SHA` when available. The signed
+release workflow rejects an incomplete result; a Vercel footer reading
+`v0.1.0+unknown (abc1234)` means the build lacked history, not that the
+application is at `0.1.0`.
 
 ## Tags and changelog
 

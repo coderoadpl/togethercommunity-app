@@ -13,27 +13,30 @@ unchanged.
 
 ## Image
 
-Staging and production run separate builds, as they do on the hosted platform
-today: the staging image is built from the `staging` branch and the production
-image from the promotion merge commit on `main`. The production image therefore
-reports that merge commit's SHA and the version derived from it, which is what
-the release tag and the production smoke expect; it is not the image staging
-ran. The browser bundle embeds its configuration at build time, so the values
+The signed production workflow builds a new app image for the `main` commit
+identified by `GITHUB_SHA`; it does not reuse an image from `staging`. It checks
+out the full Git history and runs the same [version derivation](versioning.md)
+as the hosted build. Before building or pushing images it requires complete
+history, a matching derived SHA, and a valid version string.
+
+The browser bundle embeds its configuration at build time, so the values
 below are build arguments, not runtime settings. None of them is a secret;
 never pass a secret as a build argument, because build arguments are visible in
 the image history.
 
 | Build argument | Value | Effect |
 |---|---|---|
-| `APP_VERSION` | `pnpm exec tsx scripts/derive-version.ts` in a full clone | Stamped into the image's `package.json`, so `/api/health`, trace metadata and the browser stamp report it. Empty keeps the committed manifest version. |
+| `APP_VERSION` | Derived from full Git history before the build | Stamped into the image's `package.json`, so `/api/health`, trace metadata and the browser stamp report it. In local builds, empty keeps the committed manifest version. |
 | `APP_COMMIT_SHA` | `git rev-parse HEAD` | Embedded in the browser bundle and kept as the image's runtime default, so the server and the browser report the same commit. |
 | `APP_BASE_DOMAIN` | The multi-tenant base domain | Embedded in the browser bundle for tenant and sign-in routing, and kept as the runtime default. Empty builds a single-tenant bundle. |
 | `VITE_SENTRY_DSN` | The public browser DSN, or empty | Enables browser error reporting. It ships to every browser and is not a credential. |
 
+For a local build from a full clone, with Node 24:
+
 ```bash
 cd app
 docker buildx build --platform linux/amd64 --load \
-  --build-arg APP_VERSION="$(pnpm exec tsx scripts/derive-version.ts)" \
+  --build-arg APP_VERSION="$(node scripts/derive-version.ts)" \
   --build-arg APP_COMMIT_SHA="$(git rev-parse HEAD)" \
   --build-arg APP_BASE_DOMAIN=togethercommunity.app \
   --tag together:"$(git rev-parse --short HEAD)" .
@@ -72,7 +75,7 @@ app egress closed; the owner supplies narrowly scoped rules before activation.
 The signed workload reconcilers do not prune. The packaged Flux resources are
 not the signed bootstrap: their secret and workload reconciliations start
 suspended. Per-resource prune protection covers all four platform namespaces,
-the app and edge default-deny policies, and Caddy data.
+the app, edge, and migration default-deny policies, and Caddy data.
 
 The secrets overlay uses a 1Password ClusterSecretStore restricted to
 `together` and `together-migration`. The owner supplies

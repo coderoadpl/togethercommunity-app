@@ -61,6 +61,19 @@ const workflowTriggersSchema = z.object({
   on: z.union([z.string().transform((name) => [name]), z.array(z.string()), z.record(z.unknown()).transform(Object.keys)]),
 });
 
+const releaseWorkflowSchema = z.object({
+  jobs: z.object({ publish: z.object({
+    steps: z.array(z.object({
+      uses: z.string().optional(),
+      with: z.record(z.unknown()).optional(),
+      id: z.string().optional(),
+      name: z.string().optional(),
+      env: z.record(z.string()).optional(),
+      run: z.string().optional(),
+    })),
+  }) }),
+});
+
 const buildRelease = (output: string, mode: string) => execFileSync(process.execPath, [
   join(deploy, 'build-release.mjs'), output, appDigest, edgeDigest, commit, sequence, mode,
 ]);
@@ -69,6 +82,20 @@ describe('K3s release workflows', () => {
   it.each(['release-production.yml', 'rollback-production.yml'])('only permits manual dispatch of %s', (file) => {
     const source = read(repo, `.github/workflows/${file}`);
     expect(workflowTriggersSchema.parse(parse(source)).on, `${file} workflow triggers`).toEqual(['workflow_dispatch']);
+  });
+
+  it('passes a version derived from full Git history to the production app build', () => {
+    const { jobs: { publish: { steps } } } = releaseWorkflowSchema.parse(manifest(repo, '.github/workflows/release-production.yml'));
+    const checkout = steps.find((step) => step.uses?.startsWith('actions/checkout@'));
+    expect(checkout?.with).toMatchObject({ 'fetch-depth': 0, 'persist-credentials': false });
+
+    const derive = steps.find((step) => step.id === 'version');
+    const publish = steps.find((step) => step.name === 'Publish and sign by digest');
+    expect(derive?.run).toContain('node app/scripts/derive-version.ts --json');
+    expect(derive?.run).toContain('>> "$GITHUB_OUTPUT"');
+    expect(publish?.env?.['APP_VERSION']).toBe('${{ steps.version.outputs.version }}');
+    expect(publish?.run).toContain('--build-arg "APP_VERSION=$APP_VERSION"');
+    expect(publish?.run).not.toContain('app/package.json');
   });
 });
 
@@ -216,20 +243,18 @@ describe('K3s release artifacts', () => {
           target: { group: 'batch', version: 'v1', kind: 'CronJob', namespace: 'together' },
           operations: [{ op: 'replace', path: '/spec/suspend', value: true }],
         }]);
-      const namespaces = resources(join(output, overlayRoot, 'platform')).filter(({ kind }) => kind === 'Namespace');
+      const platform = resources(join(output, overlayRoot, 'platform'));
       for (const name of ['together', 'together-edge', 'together-migration', 'together-secret-operator']) {
-        const namespace = namespaces.find(({ metadata }) => metadata.name === name);
+        const namespace = platform.find(({ kind, metadata }) => kind === 'Namespace' && metadata.name === name);
         expect(namespace?.metadata.annotations?.[pruneAnnotation], name).toBe('disabled');
       }
       const pvcPath = 'k8s/base/edge/caddy/persistent-volume-claim.yaml';
       const pvc = resourceMetadataSchema.parse(manifest(output, pvcPath));
       expect(pvc.metadata.annotations?.[pruneAnnotation], pvcPath).toBe('disabled');
-      for (const base of ['together', 'edge']) {
-        const path = `k8s/base/${base}/namespace/network-policies.yaml`;
-        const policies = parseAllDocuments(read(output, path))
-          .map((document) => resourceMetadataSchema.parse(document.toJSON()));
-        const defaultDeny = policies.find(({ metadata }) => metadata.name === 'default-deny');
-        expect(defaultDeny?.metadata.annotations?.[pruneAnnotation], path).toBe('disabled');
+      for (const namespace of ['together', 'together-edge', 'together-migration']) {
+        const defaultDeny = platform.find(({ kind, metadata }) =>
+          kind === 'NetworkPolicy' && metadata.namespace === namespace && metadata.name === 'default-deny');
+        expect(defaultDeny?.metadata.annotations?.[pruneAnnotation], namespace).toBe('disabled');
       }
     } finally {
       rmSync(temp, { recursive: true, force: true });

@@ -391,6 +391,36 @@ Scheduler run records are operational telemetry, not lifecycle projections.
 A run row is finalized once from `running` to `completed` or `failed`; its
 per-tenant rows are written at finalization and are not mutated afterward.
 
+Checkout billing repair ([owner decision of 2026-12-09 for PR #621](https://github.com/coderoadpl/togethercommunity-app/pull/621#issuecomment-7562975915)):
+this scope decision is not approval of any commit, merge or deployment.
+A paid order's billing snapshot stays immutable for the application: no route,
+session, key, scheduled job or other script writes it, and the database trigger
+that rejects such a write stays enabled. One operator-run script,
+`scripts/repair-order-billing.ts`, may rewrite the stored `billing` and
+`invoice_requested` of the paid, partially refunded and refunded orders of one
+workspace, and only in the four ways described in
+[Repair older checkout billing](docs/invoicing.md#repair-older-checkout-billing):
+restoring a NIP held by the order's own Stripe checkout session, clearing the
+billing stub the checkout once stored, backfilling an unknown
+`invoice_requested`, and undoing its own apply from the restore file it wrote
+(`--restore`), which writes back the recorded previous values only on orders
+whose current values still equal what the apply wrote. It skips orders of
+erased members in every mode (dry run, apply and restore), never changes
+billing on an order that has an invoice record,
+works on one workspace per run from an operator's terminal, saves the previous
+values to a restore file before the first write and adds every change to the
+order change log. On production the owner takes a restore point and runs it.
+Risk accepted by the owner: a stored snapshot changes after payment; an order
+that gains a NIP leaves the uninvoiced consumer sales summary, also for months
+already exported, so the accountant must be told which orders changed; a
+platform checkout form order without billing, or with a cleared stub, created
+before recording began is recorded as no request when the run is given that
+instant, including a checkout started
+through the API, which the live rule leaves unknown; and an `invoice_requested`
+value stored on a cleared stub, yes or no, is lost with the stub and becomes
+unknown, or no on such a form order. Any further writer of paid-order billing needs a new dated owner
+decision here.
+
 ## Verify features through the CLI first
 
 The CLI is the default verification path because its envelopes and exit codes

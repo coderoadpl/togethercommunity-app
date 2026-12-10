@@ -24,7 +24,7 @@ const flush = startServerObservability();
 const env = loadEnv();
 const deps = createDeps({
   ...env, PERSONALISATION_MAX_BYTES: vercelPersonalisationMaxBytes(env.PERSONALISATION_MAX_BYTES),
-}, { keepAlive });
+}, { keepAlive, trackBackgroundWork: keepAlive });
 const app = buildApp(deps);
 const handler = getRequestListener(app.fetch);
 

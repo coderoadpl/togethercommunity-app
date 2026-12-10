@@ -273,7 +273,7 @@ call to the carrier, from that route or from checkout, draws on the
 platform-wide `parcel-locker:global` budget (1,200 per minute), of which the
 route may use at most its `parcel-locker:public` share (600 per minute), see
 [Parcel locker lookup](#parcel-locker-lookup). Expired windows
-are deleted by the hourly KSeF dispatch run.
+are deleted by the KSeF dispatch run, which is scheduled every minute.
 
 New passwords require at least 15 characters, with no character-class rules.
 The 15-character floor is required because MFA remains optional; it applies to

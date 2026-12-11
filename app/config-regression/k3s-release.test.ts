@@ -1,5 +1,5 @@
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -93,6 +93,41 @@ const buildRelease = (output: string, mode: string) => execFileSync(process.exec
   join(deploy, 'build-release.mjs'), output, appDigest, edgeDigest, commit, sequence, mode,
 ]);
 
+const caddyAdaptRun = () => {
+  const { jobs: { check: { steps } } } = ciWorkflowSchema.parse(manifest(repo, '.github/workflows/ci.yml'));
+  return steps.find((step) => step.name === 'Adapt the default Kubernetes Caddy configuration')?.run ?? '';
+};
+
+const mountedConfigMapName = 'edge-settings-292m9fb48b';
+const caddyDeployment = {
+  kind: 'Deployment',
+  metadata: { name: 'caddy', namespace: 'together-edge' },
+  spec: { template: { spec: {
+    containers: [{ name: 'caddy', volumeMounts: [{ name: 'caddyfile', mountPath: '/etc/caddy' }] }],
+    volumes: [{ name: 'caddyfile', configMap: { name: mountedConfigMapName } }],
+  } } },
+};
+const caddyConfigMap = (name: string, namespace: string, content: string) => ({
+  kind: 'ConfigMap',
+  metadata: { name, namespace },
+  data: { Caddyfile: `import ${content}.caddy`, [`${content}.caddy`]: ':8080' },
+});
+const decoyConfigMaps = [
+  caddyConfigMap('caddy-config-k46ccm6428', 'together-edge', 'unreferenced'),
+  caddyConfigMap(mountedConfigMapName, 'other-namespace', 'foreign'),
+];
+
+const runCaddyAdapt = (output: string, ...fixture: unknown[]) => spawnSync('bash', ['--noprofile', '--norc', '-c', [
+  'kubectl() { cat; }',
+  "docker() { printf '%s\\n' 'Docker invoked' >&2; }",
+  caddyAdaptRun(),
+].join('\n')], {
+  cwd: app,
+  env: { ...process.env, RUNNER_TEMP: output },
+  input: fixture.map((resource) => JSON.stringify(resource)).join('\n---\n'),
+  encoding: 'utf8',
+});
+
 describe('K3s release workflows', () => {
   it.each(['release-production.yml', 'rollback-production.yml'])('only permits manual dispatch of %s', (file) => {
     const source = read(repo, `.github/workflows/${file}`);
@@ -125,12 +160,39 @@ describe('K3s release workflows', () => {
   });
 
   it('adapts the rendered default edge ConfigMap with the official pinned Caddy image', () => {
-    const { jobs: { check: { steps } } } = ciWorkflowSchema.parse(manifest(repo, '.github/workflows/ci.yml'));
-    const run = steps.find((step) => step.name === 'Adapt the default Kubernetes Caddy configuration')?.run ?? '';
+    const run = caddyAdaptRun();
     expect(run).toContain(String.raw`caddy_image_pattern='^public\.ecr\.aws/docker/library/caddy:[0-9]+\.[0-9]+\.[0-9]+(-alpine)?@sha256:[a-f0-9]{64}$'`);
     expect(run).toMatch(/\[\[ ! "\$image" =~ \$caddy_image_pattern \]\]; then\n[^\n]*::error::[^\n]*\n\s*exit 1/u);
     expect(run).toContain('kubectl kustomize ../deploy/k8s/overlays/prod/edge | node');
     expect(run).not.toContain('*.caddy');
+  });
+
+  it('extracts the mounted ConfigMap and its imports from the Deployment namespace', () => {
+    const output = mkdtempSync(join(tmpdir(), 'caddy-adapt-'));
+    try {
+      const mounted = caddyConfigMap(mountedConfigMapName, 'together-edge', 'mounted');
+      const result = runCaddyAdapt(output, ...decoyConfigMaps, caddyDeployment, mounted);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).toContain('Docker invoked');
+      const directory = join(output, readdirSync(output)[0] ?? '');
+      expect(readdirSync(directory).sort()).toEqual(['Caddyfile', 'mounted.caddy']);
+      expect(read(directory, 'Caddyfile')).toBe('import mounted.caddy');
+      expect(read(directory, 'mounted.caddy')).toBe(':8080');
+    } finally {
+      rmSync(output, { recursive: true, force: true });
+    }
+  });
+
+  it('fails before adapting when only unreferenced or foreign-namespace ConfigMaps are present', () => {
+    const output = mkdtempSync(join(tmpdir(), 'caddy-adapt-'));
+    try {
+      const result = runCaddyAdapt(output, ...decoyConfigMaps, caddyDeployment);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(`Expected exactly one rendered ConfigMap together-edge/${mountedConfigMapName} mounted at /etc/caddy.`);
+      expect(result.stderr).not.toContain('Docker invoked');
+    } finally {
+      rmSync(output, { recursive: true, force: true });
+    }
   });
 
   it('requires default edge mode from the signed rollback artifact before reporting success', () => {

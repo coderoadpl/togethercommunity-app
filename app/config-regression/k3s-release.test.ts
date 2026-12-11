@@ -61,17 +61,30 @@ const workflowTriggersSchema = z.object({
   on: z.union([z.string().transform((name) => [name]), z.array(z.string()), z.record(z.unknown()).transform(Object.keys)]),
 });
 
+const workflowJobSchema = z.object({
+  steps: z.array(z.object({
+    uses: z.string().optional(),
+    with: z.record(z.unknown()).optional(),
+    id: z.string().optional(),
+    name: z.string().optional(),
+    env: z.record(z.string()).optional(),
+    run: z.string().optional(),
+  })),
+});
+
 const releaseWorkflowSchema = z.object({
-  jobs: z.object({ publish: z.object({
-    steps: z.array(z.object({
-      uses: z.string().optional(),
-      with: z.record(z.unknown()).optional(),
-      id: z.string().optional(),
-      name: z.string().optional(),
-      env: z.record(z.string()).optional(),
-      run: z.string().optional(),
-    })),
-  }) }),
+  on: z.object({ workflow_dispatch: z.object({ inputs: z.object({ edge_mode: z.object({
+    description: z.string(),
+    default: z.string(),
+    type: z.string(),
+    options: z.array(z.string()),
+  }) }) }) }),
+  jobs: z.object({ publish: workflowJobSchema }),
+});
+
+const rollbackWorkflowSchema = z.object({
+  name: z.string(),
+  jobs: z.object({ 'verify-rollback': workflowJobSchema }),
 });
 
 const buildRelease = (output: string, mode: string) => execFileSync(process.execPath, [
@@ -96,6 +109,33 @@ describe('K3s release workflows', () => {
     expect(publish?.env?.['APP_VERSION']).toBe('${{ steps.version.outputs.version }}');
     expect(publish?.run).toContain('--build-arg "APP_VERSION=$APP_VERSION"');
     expect(publish?.run).not.toContain('app/package.json');
+  });
+
+  it('defaults to the standard edge and describes wildcard as rehearsal only', () => {
+    const workflow = releaseWorkflowSchema.parse(manifest(repo, '.github/workflows/release-production.yml'));
+    const input = workflow.on.workflow_dispatch.inputs.edge_mode;
+    expect(input).toMatchObject({ default: 'default', type: 'choice', options: ['default', 'wildcard'] });
+    expect(input.description).toMatch(/wildcard.*DNS-01.*non-production rehearsal only/u);
+
+    const publish = workflow.jobs.publish.steps.find((step) => step.name === 'Publish and sign by digest');
+    expect(publish?.env?.['EDGE_MODE']).toBe('${{ inputs.edge_mode }}');
+    expect(publish?.run).toMatch(/if \[\[ "\$EDGE_MODE" == wildcard \]\]; then\n[^\n]*The delivery repository must reject it for production\./u);
+  });
+
+  it('requires default edge mode from the signed rollback artifact before reporting success', () => {
+    const workflow = rollbackWorkflowSchema.parse(manifest(repo, '.github/workflows/rollback-production.yml'));
+    expect(workflow.name).toBe('Verify signed rollback candidate');
+    const { steps } = workflow.jobs['verify-rollback'];
+    const run = steps.find((step) => step.name === 'Fetch and verify the prior release')?.run ?? '';
+    const guard = [
+      `if ! jq -se 'length == 1 and .[0].edgeMode == "default"' "$RUNNER_TEMP/rollback/release.json" >/dev/null; then`,
+      `  echo '::error::Rollback candidate must have edgeMode=default in its signed release.json.'`,
+      '  exit 1',
+      'fi',
+    ].join('\n');
+    expect(run).toContain(guard);
+    expect(run.slice(0, run.indexOf(guard))).toMatch(/cosign verify[\s\S]*pull artifact "oci:\/\/\$MANIFESTS@\$ROLLBACK"/u);
+    expect(run.slice(run.indexOf(guard) + guard.length)).toContain('Verified rollback candidate');
   });
 });
 

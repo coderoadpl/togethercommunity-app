@@ -41,6 +41,7 @@ import { useSuppressGlobalChrome } from '../../components/ui/app-chrome.js';
 import { actions } from '../../api.js';
 import { AppShell, BrandLoader, StatusView } from '../../components/layout/index.js';
 import { localizePanelError, useTranslations, type Messages } from '../../i18n/index.js';
+import { loginPathWithReturnTo, pathWithSearch } from '../../lib/auth-return.js';
 import { forgetLoginIdentifier } from '../../lib/login-identifier.js';
 import { publicAssetUrl } from '../../theme-public-asset.js';
 import { deterministicHue } from '../../lib/hue.js';
@@ -788,6 +789,7 @@ const PanelErrorShell = ({ message, onRetry }: { message: string; onRetry: () =>
 
 export const PanelLayout = () => {
   const navigate = useNavigate();
+  const loginTarget = useLocation({ select: (location) => loginPathWithReturnTo(pathWithSearch(location)) });
   const t = useTranslations();
   const me = useQuery(actions.me);
   const { resolvedScheme } = useColorScheme();
@@ -800,10 +802,10 @@ export const PanelLayout = () => {
   const memberOnly = tenant !== null && !tenant.staffRole;
 
   useEffect(() => {
-    if (unauthorized) void navigate({ to: '/login' });
+    if (unauthorized) void navigate({ href: loginTarget, replace: true });
     else if (noTenant) void navigate({ to: '/' });
     else if (memberOnly) void navigate({ to: '/my' });
-  }, [unauthorized, noTenant, memberOnly, navigate]);
+  }, [unauthorized, noTenant, memberOnly, loginTarget, navigate]);
 
   const branding = useTenantBranding();
   const theme = useMemo(

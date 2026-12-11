@@ -193,10 +193,13 @@ describe('Creator panel routing', () => {
       ),
     );
 
-    const { navigateSpy } = await renderPanelAt('/panel', { preventNavigation: true });
+    const { navigateSpy } = await renderPanelAt('/panel/settings?source=domains#domains', { preventNavigation: true });
 
     expect(await screen.findByRole('status', { name: en.tenant.openingWorkspace })).toBeInTheDocument();
-    await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith({ to: '/login' }));
+    await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith({
+      href: '/login?returnTo=%2Fpanel%2Fsettings%3Fsource%3Ddomains%23domains',
+      replace: true,
+    }));
     expect(screen.queryByRole('banner')).not.toBeInTheDocument();
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
   });

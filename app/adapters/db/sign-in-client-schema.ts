@@ -1,6 +1,9 @@
 import { sql } from 'drizzle-orm';
 import { check, foreignKey, index, integer, pgTable, text, timestamp, unique } from 'drizzle-orm/pg-core';
 
+import type { SignInClientHostProofMethod } from '#core/domain/sign-in-client.js';
+
+import { user } from './auth-schema.js';
 import { tenants } from './app-schema.js';
 
 const instant = (name: string) => timestamp(name, { withTimezone: true, mode: 'string' });
@@ -26,8 +29,12 @@ export const signInClients = pgTable('sign_in_clients', {
   createdAt: instant('created_at').notNull(),
   updatedAt: instant('updated_at').notNull(),
   secretRotatedAt: instant('secret_rotated_at'),
+  hostChallengeHash: text('host_challenge_hash'),
+  hostChallengeExpiresAt: instant('host_challenge_expires_at'),
   hostVerifiedAt: instant('host_verified_at'),
+  hostProofMethod: text('host_proof_method').$type<SignInClientHostProofMethod>(),
   activatedAt: instant('activated_at'),
+  activatedByUserId: text('activated_by_user_id').references(() => user.id, { onDelete: 'set null' }),
   retiredAt: instant('retired_at'),
 }, (table) => [
   foreignKey({
@@ -39,13 +46,20 @@ export const signInClients = pgTable('sign_in_clients', {
   index('sign_in_clients_tenant_created_idx').on(table.tenantId, table.createdAt, table.clientId),
   index('sign_in_clients_retired_idx').on(table.tenantId, table.retiredAt, table.clientId).where(sql`${table.state} = 'retired'`),
   check('sign_in_clients_version_check', sql`${table.credentialVersion} > 0`),
-  check('sign_in_clients_activation_check', sql`${table.hostVerifiedAt} IS NULL AND ${table.activatedAt} IS NULL`),
+  check('sign_in_clients_host_proof_method_check', sql`${table.hostProofMethod} IN ('dns_txt', 'operator_attested')`),
   check('sign_in_clients_lifecycle_check', sql`(
-    ${table.state} = 'pending_activation' AND ${table.retiredAt} IS NULL
+    ${table.state} IN ('pending_activation', 'active') AND ${table.retiredAt} IS NULL
     AND ${table.name} IS NOT NULL AND char_length(${table.name}) BETWEEN 1 AND 120
     AND cardinality(${table.redirectUris}) BETWEEN 1 AND 5 AND array_position(${table.redirectUris}, NULL) IS NULL
     AND ${table.secretHash} IS NOT NULL AND ${table.secretHash} ~ '^v1:[A-Za-z0-9_-]{43}$'
     AND ${table.secretExpiresAt} IS NOT NULL
+    AND ((
+      ${table.state} = 'pending_activation' AND ${table.activatedAt} IS NULL
+      AND (${table.hostVerifiedAt} IS NULL OR ${table.hostProofMethod} IS NOT NULL)
+    ) OR (
+      ${table.state} = 'active' AND ${table.hostVerifiedAt} IS NOT NULL
+      AND ${table.hostProofMethod} IS NOT NULL AND ${table.activatedAt} IS NOT NULL
+    ))
   ) OR (
     ${table.state} = 'retired' AND ${table.retiredAt} IS NOT NULL
     AND ${table.name} IS NULL AND cardinality(${table.redirectUris}) = 0
@@ -59,6 +73,8 @@ export const signInClientEvents = pgTable('sign_in_client_events', {
   clientId: text('client_id').notNull(),
   kind: text('kind').notNull(),
   actorKind: text('actor_kind').notNull(),
+  actorUserId: text('actor_user_id').references(() => user.id, { onDelete: 'set null' }),
+  detail: text('detail'),
   credentialVersion: integer('credential_version').notNull(),
   occurredAt: instant('occurred_at').notNull(),
 }, (table) => [
@@ -68,7 +84,8 @@ export const signInClientEvents = pgTable('sign_in_client_events', {
     foreignColumns: [signInClients.tenantId, signInClients.clientId],
   }).onDelete('cascade'),
   index('sign_in_client_events_client_time_idx').on(table.tenantId, table.clientId, table.occurredAt, table.id),
-  check('sign_in_client_events_kind_check', sql`${table.kind} IN ('created', 'secret_rotated', 'retired')`),
-  check('sign_in_client_events_actor_check', sql`${table.actorKind} = 'direct_owner'`),
+  check('sign_in_client_events_kind_check', sql`${table.kind} IN ('created', 'secret_rotated', 'retired', 'activation_requested', 'host_verified', 'host_attested', 'activation_rejected', 'activated')`),
+  check('sign_in_client_events_actor_check', sql`${table.actorKind} IN ('direct_owner', 'platform_owner')`),
+  check('sign_in_client_events_detail_check', sql`char_length(${table.detail}) <= 500`),
   check('sign_in_client_events_version_check', sql`${table.credentialVersion} > 0`),
 ]);

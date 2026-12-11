@@ -263,6 +263,13 @@ This scope decision is not approval of any commit, merge, or deployment. It does
 not authorize live credential issuance, host-control claims, activation, or use
 of the client credential for authentication.
 
+OIDC provider (dormant): the provider code, host-control activation and
+consent screens exist behind `OIDC_PROVIDER=disabled`, the default, which
+answers 404 on every OAuth route. Enabling it in any deployment, issuing live
+client credentials or activating a client needs the owner's separate dated
+decision recorded here; until then the scope above stands. Runbook:
+[OIDC provider](docs/oidc-provider.md).
+
 Staging purchase run (proposed): only the repository owner's personal approving
 review on PR #548 for the exact proposed head commit can approve this decision.
 That same head must pass the applicable repository merge gates. The review date

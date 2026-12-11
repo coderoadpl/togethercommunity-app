@@ -604,15 +604,18 @@ export const SCREENS: readonly ScreenSpec[] = [
       if (!desktop) return;
       await page.getByTestId('dashboard-aside').waitFor(visible);
       if (page.viewportSize()?.width === 1440) {
-        const firstRowCount = await page.getByTestId('dashboard-tiles').evaluate((grid) => {
+        const tiles = page.getByTestId('dashboard-tiles');
+        const firstRowCount = await tiles.evaluate((grid) => {
           const firstTop = grid.firstElementChild?.getBoundingClientRect().top;
           return [...grid.children].filter((tile) => tile.getBoundingClientRect().top === firstTop).length;
         });
-        const grid = await page.getByTestId('dashboard-grid').boundingBox();
+        const grid = await tiles.boundingBox();
         const recent = await page.getByTestId('dashboard-recent-members').boundingBox();
         assert(firstRowCount === 4, `Dashboard must have four tiles in the first row, found ${firstRowCount}`);
         assert(grid !== null && recent !== null && grid.x === recent.x && grid.width === recent.width,
-          'Dashboard recent members must span the grid width');
+          'Dashboard recent members must match the tiles grid width and alignment');
+        const gap = recent.y - (grid.y + grid.height);
+        assert(gap >= 0 && gap <= 48, `Dashboard recent members must start within 48px below the tiles grid, found ${gap}px`);
       }
       const manage = page.getByTestId('dashboard-member-row').first().getByRole('button', { name: en.members.manage });
       await manage.waitFor(visible);

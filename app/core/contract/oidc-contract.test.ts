@@ -47,9 +47,10 @@ it('pins the discovery, authorization, consent, token and userinfo paths and ver
 it('declares strict consent requests, decisions and responses', () => {
   expect(oauth2ConsentRequestIdSchema.parse('a'.repeat(43))).toHaveLength(43);
   expect(oauth2ConsentRequestIdSchema.safeParse(id).success).toBe(false);
-  const ui = { clientName: name, redirectHost, workspaceName: 'Example workspace', email: 'account@example.org', scopes: ['openid', 'email'] };
+  const ui = { clientName: name, redirectHost, workspaceName: 'Example workspace', email: 'account@example.org', scopes: ['openid', 'email'], restartTo: '/api/oauth2/authorize?client_id=client&state=state' };
   expect(oauth2ConsentRequestOutputSchema.parse(ui)).toEqual(ui);
   expect(oauth2ConsentRequestOutputSchema.safeParse({ ...ui, code: 'private' }).success).toBe(false);
+  expect(oauth2ConsentRequestOutputSchema.safeParse({ ...ui, restartTo: 'https://example.org/api/oauth2/authorize?state=state' }).success).toBe(false);
   expect(oauth2ConsentDecisionInputSchema.parse({ decision: 'deny' })).toEqual({ decision: 'deny' });
   expect(oauth2ConsentDecisionInputSchema.safeParse({ decision: 'allow', redirectTo: redirectUris[0] }).success).toBe(false);
   const redirect = { redirectTo: `${redirectUris[0]}?error=access_denied&state=state&iss=https%3A%2F%2Fexample.org%2Fapi%2Foauth2` };

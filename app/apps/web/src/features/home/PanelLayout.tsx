@@ -789,7 +789,11 @@ const PanelErrorShell = ({ message, onRetry }: { message: string; onRetry: () =>
 
 export const PanelLayout = () => {
   const navigate = useNavigate();
-  const loginTarget = useLocation({ select: (location) => loginPathWithReturnTo(pathWithSearch(location)) });
+  const loginTarget = useLocation({ select: (location) =>
+    location.pathname === '/panel' || location.pathname.startsWith('/panel/')
+      ? loginPathWithReturnTo(pathWithSearch(location))
+      : null,
+  });
   const t = useTranslations();
   const me = useQuery(actions.me);
   const { resolvedScheme } = useColorScheme();
@@ -802,8 +806,11 @@ export const PanelLayout = () => {
   const memberOnly = tenant !== null && !tenant.staffRole;
 
   useEffect(() => {
-    if (unauthorized) void navigate({ href: loginTarget, replace: true });
-    else if (noTenant) void navigate({ to: '/' });
+    if (unauthorized) {
+      if (loginTarget !== null) void navigate({ href: loginTarget, replace: true });
+      return;
+    }
+    if (noTenant) void navigate({ to: '/' });
     else if (memberOnly) void navigate({ to: '/my' });
   }, [unauthorized, noTenant, memberOnly, loginTarget, navigate]);
 

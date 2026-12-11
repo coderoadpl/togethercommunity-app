@@ -213,10 +213,11 @@ only for dependency-changing pull requests, promotions into `main` and pushes to
 `main`, while the advisory `dependency-audit` job reports on every run; `check`
 also runs the pull-request ruleset drift check after workflow changes.
 The `smoke` job runs `smoke` and `quickstart:probe`; the macOS `visual` job runs
-`visual`, which builds Storybook before comparing captures. The twelve e2e
-matrix suites are `auth`, `poc`, `subs`, `marketing`, `coupon`, `public-authz`,
-`member-activity`, `member-shell`, `impersonation`, `two-factor`, `image-assets`,
-and `custom-domain`. The `auth` job also runs `fixtures:check` and `visual:app`.
+`visual`, which builds Storybook before comparing captures. The fourteen e2e
+matrix suites are `auth`, `team-admins`, `poc`, `subs`, `marketing`, `coupon`,
+`public-authz`, `member-activity`, `member-shell`, `impersonation`, `two-factor`,
+`image-assets`, `custom-domain`, and `meta-capi`. The `auth` job also runs
+`fixtures:check` and `visual:app`.
 `e2e:storage`, `e2e:ksef`, and coverage scripts exist but are not run by this
 workflow. These gates run for pushes and pull requests targeting `main` and
 `staging`.

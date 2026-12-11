@@ -132,10 +132,18 @@ jobs:
             if (mounts.length !== 1 || typeof mounts[0].name !== "string" || !mounts[0].name) {
               throw new Error("Expected exactly one named /etc/caddy volume mount on the caddy container.");
             }
-            const volumes = pod?.volumes?.filter((volume) => volume.name === mounts[0].name) ?? [];
-            const configMapName = volumes[0]?.configMap?.name;
+            const [mount] = mounts;
+            if (Object.hasOwn(mount, "subPath") || Object.hasOwn(mount, "subPathExpr")) {
+              throw new Error("The /etc/caddy volume mount must not specify subPath or subPathExpr.");
+            }
+            const volumes = pod?.volumes?.filter((volume) => volume.name === mount.name) ?? [];
+            const configMap = volumes[0]?.configMap;
+            const configMapName = configMap?.name;
             if (volumes.length !== 1 || typeof configMapName !== "string" || !configMapName) {
-              throw new Error(`Expected volume ${mounts[0].name} mounted at /etc/caddy to reference a ConfigMap.`);
+              throw new Error(`Expected volume ${mount.name} mounted at /etc/caddy to reference a ConfigMap.`);
+            }
+            if (Object.hasOwn(configMap, "items")) {
+              throw new Error("The /etc/caddy ConfigMap volume must not specify configMap.items.");
             }
             const namespace = deployment.metadata.namespace ?? "default";
             const configMaps = resources.filter((resource) => resource?.kind === "ConfigMap"

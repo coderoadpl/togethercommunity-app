@@ -122,15 +122,34 @@ jobs:
             import { readFileSync, writeFileSync } from "node:fs";
             import { join } from "node:path";
             import { parseAllDocuments } from "yaml";
-            const configMaps = parseAllDocuments(readFileSync(0, "utf8"))
-              .map((document) => document.toJSON())
-              .filter((resource) => resource?.kind === "ConfigMap" && /^caddy-config(?:-|$)/.test(resource.metadata?.name));
-            if (configMaps.length !== 1 || typeof configMaps[0].data?.Caddyfile !== "string") {
-              throw new Error("Expected exactly one rendered caddy-config ConfigMap containing Caddyfile.");
+            const resources = parseAllDocuments(readFileSync(0, "utf8")).map((document) => document.toJSON());
+            const deployments = resources.filter((resource) => resource?.kind === "Deployment" && resource.metadata?.name === "caddy");
+            if (deployments.length !== 1) throw new Error("Expected exactly one rendered caddy Deployment.");
+            const [deployment] = deployments;
+            const pod = deployment.spec?.template?.spec;
+            const mounts = pod?.containers?.find((container) => container.name === "caddy")?.volumeMounts
+              ?.filter((mount) => mount.mountPath === "/etc/caddy") ?? [];
+            if (mounts.length !== 1 || typeof mounts[0].name !== "string" || !mounts[0].name) {
+              throw new Error("Expected exactly one named /etc/caddy volume mount on the caddy container.");
             }
-            for (const [name, content] of Object.entries(configMaps[0].data)) {
+            const volumes = pod?.volumes?.filter((volume) => volume.name === mounts[0].name) ?? [];
+            const configMapName = volumes[0]?.configMap?.name;
+            if (volumes.length !== 1 || typeof configMapName !== "string" || !configMapName) {
+              throw new Error(`Expected volume ${mounts[0].name} mounted at /etc/caddy to reference a ConfigMap.`);
+            }
+            const namespace = deployment.metadata.namespace ?? "default";
+            const configMaps = resources.filter((resource) => resource?.kind === "ConfigMap"
+              && resource.metadata?.name === configMapName && (resource.metadata.namespace ?? "default") === namespace);
+            if (configMaps.length !== 1) {
+              throw new Error(`Expected exactly one rendered ConfigMap ${namespace}/${configMapName} mounted at /etc/caddy.`);
+            }
+            const { data } = configMaps[0];
+            if (typeof data?.Caddyfile !== "string") {
+              throw new Error(`Missing Caddyfile in mounted ConfigMap ${namespace}/${configMapName}.`);
+            }
+            for (const [name, content] of Object.entries(data)) {
               if (!/^[A-Za-z0-9._-]+$/.test(name) || name === "." || name.startsWith("..") || typeof content !== "string") {
-                throw new Error(`Invalid file in caddy-config: ${name}`);
+                throw new Error(`Invalid file in mounted ConfigMap ${namespace}/${configMapName}: ${name}`);
               }
               writeFileSync(join(process.argv[1], name), content, { flag: "wx" });
             }

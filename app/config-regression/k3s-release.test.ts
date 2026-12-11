@@ -72,6 +72,8 @@ const workflowJobSchema = z.object({
   })),
 });
 
+const ciWorkflowSchema = z.object({ jobs: z.object({ check: workflowJobSchema }) });
+
 const releaseWorkflowSchema = z.object({
   on: z.object({ workflow_dispatch: z.object({ inputs: z.object({ edge_mode: z.object({
     description: z.string(),
@@ -122,6 +124,15 @@ describe('K3s release workflows', () => {
     expect(publish?.run).toMatch(/if \[\[ "\$EDGE_MODE" == wildcard \]\]; then\n[^\n]*The delivery repository must reject it for production\./u);
   });
 
+  it('adapts the rendered default edge ConfigMap with the official pinned Caddy image', () => {
+    const { jobs: { check: { steps } } } = ciWorkflowSchema.parse(manifest(repo, '.github/workflows/ci.yml'));
+    const run = steps.find((step) => step.name === 'Adapt the default Kubernetes Caddy configuration')?.run ?? '';
+    expect(run).toContain(String.raw`caddy_image_pattern='^public\.ecr\.aws/docker/library/caddy:[0-9]+\.[0-9]+\.[0-9]+(-alpine)?@sha256:[a-f0-9]{64}$'`);
+    expect(run).toMatch(/\[\[ ! "\$image" =~ \$caddy_image_pattern \]\]; then\n[^\n]*::error::[^\n]*\n\s*exit 1/u);
+    expect(run).toContain('kubectl kustomize ../deploy/k8s/overlays/prod/edge | node');
+    expect(run).not.toContain('*.caddy');
+  });
+
   it('requires default edge mode from the signed rollback artifact before reporting success', () => {
     const workflow = rollbackWorkflowSchema.parse(manifest(repo, '.github/workflows/rollback-production.yml'));
     expect(workflow.name).toBe('Verify signed rollback candidate');
@@ -134,7 +145,11 @@ describe('K3s release workflows', () => {
       'fi',
     ].join('\n');
     expect(run).toContain(guard);
-    expect(run.slice(0, run.indexOf(guard))).toMatch(/cosign verify[\s\S]*pull artifact "oci:\/\/\$MANIFESTS@\$ROLLBACK"/u);
+    const beforeGuard = run.slice(0, run.indexOf(guard));
+    const verifyLoop = /for artifact in "\$CURRENT" "\$ROLLBACK"; do\n[^\n]*cosign verify [^\n]*"\$MANIFESTS@\$artifact"[^\n]*\n\s*done/u;
+    const candidatePull = 'pull artifact "oci://$MANIFESTS@$ROLLBACK"';
+    expect(beforeGuard).toContain(candidatePull);
+    expect(beforeGuard.slice(0, beforeGuard.indexOf(candidatePull))).toMatch(verifyLoop);
     expect(run.slice(run.indexOf(guard) + guard.length)).toContain('Verified rollback candidate');
   });
 });

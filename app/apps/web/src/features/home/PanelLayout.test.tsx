@@ -10,6 +10,7 @@ import userEvent from '@testing-library/user-event';
 import { delay, http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { actions } from '../../api.js';
 import { en } from '../../i18n/en.js';
 import { refreshForNotificationKind } from '../../notifications-data.js';
 import { DashboardPanel } from './DashboardPanel.js';
@@ -89,15 +90,31 @@ const commonHandlers = () => {
   );
 };
 
+const mockUnauthorizedSession = () => {
+  server.use(
+    http.get('/api/public/offer', () =>
+      HttpResponse.json({ ok: false, error: { code: 'not_found', message: 'no public offer' } }, { status: 404 }),
+    ),
+    http.get('/api/me', () =>
+      HttpResponse.json(
+        { ok: false, error: { code: 'unauthorized', message: 'sign in' } },
+        { status: 401 },
+      ),
+    ),
+  );
+};
+
 interface RenderPanelOptions {
   preventNavigation?: boolean;
+  renderPanelOnLogin?: boolean;
 }
 
 const renderPanelAt = async (
   initialPath: string,
-  { preventNavigation = false }: RenderPanelOptions = {},
+  { preventNavigation = false, renderPanelOnLogin = false }: RenderPanelOptions = {},
 ) => {
   const rootRoute = createRootRoute();
+  const loginRoute = createRoute({ getParentRoute: () => rootRoute, path: '/login', component: PanelLayout });
   const layoutRoute = createRoute({ getParentRoute: () => rootRoute, path: '/panel', component: PanelLayout });
   const indexRoute = createRoute({ getParentRoute: () => layoutRoute, path: '/', component: DashboardPanel });
   const productsRoute = createRoute({ getParentRoute: () => layoutRoute, path: 'products', component: PanelProductsRoute });
@@ -119,6 +136,7 @@ const renderPanelAt = async (
   const proposalsRoute = createRoute({ getParentRoute: () => layoutRoute, path: 'proposals', component: ProposalsTestRoute });
   const router = createRouter({
     routeTree: rootRoute.addChildren([
+      ...(renderPanelOnLogin ? [loginRoute] : []),
       layoutRoute.addChildren([
         indexRoute,
         productsRoute,
@@ -183,25 +201,33 @@ describe('Creator panel routing', () => {
     expect(screen.queryByTestId('dashboard-tiles')).not.toBeInTheDocument();
   });
 
-  it('keeps the branded splash visible while redirecting an unauthorized visitor', async () => {
-    server.use(
-      http.get('/api/me', () =>
-        HttpResponse.json(
-          { ok: false, error: { code: 'unauthorized', message: 'sign in' } },
-          { status: 401 },
-        ),
-      ),
-    );
+  it.each(['panel', 'Panel'])('keeps the splash visible while redirecting an unauthorized /%s visitor', async (segment) => {
+    mockUnauthorizedSession();
 
-    const { navigateSpy } = await renderPanelAt('/panel/settings?source=domains#domains', { preventNavigation: true });
+    const { navigateSpy } = await renderPanelAt(`/${segment}/settings?source=domains#domains`, { preventNavigation: true });
 
     expect(await screen.findByRole('status', { name: en.tenant.openingWorkspace })).toBeInTheDocument();
     await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith({
-      href: '/login?returnTo=%2Fpanel%2Fsettings%3Fsource%3Ddomains%23domains',
+      href: `/login?returnTo=%2F${segment}%2Fsettings%3Fsource%3Ddomains%23domains`,
       replace: true,
     }));
     expect(screen.queryByRole('banner')).not.toBeInTheDocument();
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+  });
+
+  it('does not redirect again when the layout is still mounted at /login', async () => {
+    mockUnauthorizedSession();
+
+    const { navigateSpy, queryClient } = await renderPanelAt('/login?returnTo=%2Fpanel', {
+      preventNavigation: true,
+      renderPanelOnLogin: true,
+    });
+
+    expect(await screen.findByRole('status', { name: en.tenant.openingWorkspace })).toBeInTheDocument();
+    await waitFor(() => expect(queryClient.getQueryState(actions.me.queryKey)?.error).toMatchObject({
+      appError: { code: 'unauthorized' },
+    }));
+    expect(navigateSpy).not.toHaveBeenCalled();
   });
 
   it.each([

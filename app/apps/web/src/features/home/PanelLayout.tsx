@@ -790,7 +790,7 @@ const PanelErrorShell = ({ message, onRetry }: { message: string; onRetry: () =>
 export const PanelLayout = () => {
   const navigate = useNavigate();
   const loginTarget = useLocation({ select: (location) =>
-    location.pathname === '/panel' || location.pathname.startsWith('/panel/')
+    /^\/panel(?:\/|$)/i.test(location.pathname)
       ? loginPathWithReturnTo(pathWithSearch(location))
       : null,
   });

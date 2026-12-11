@@ -3,6 +3,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
+import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 import {
   CAPABILITIES,
   PRINCIPALS,
@@ -40,7 +41,7 @@ export const SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL = 'shop-management-key in pro
 
 export const APPLICATION_KEY_PRINCIPAL = 'application-key (scope intersect issuing owner)';
 
-type InventoryPrincipal = Principal | typeof SHOP_MANAGEMENT_KEY_PRINCIPAL | typeof SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL | typeof APPLICATION_KEY_PRINCIPAL;
+type InventoryPrincipal = Principal | 'oauth-client-credential' | 'oauth-access-token' | typeof SHOP_MANAGEMENT_KEY_PRINCIPAL | typeof SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL | typeof APPLICATION_KEY_PRINCIPAL;
 
 export interface PermissionModeRow {
   principal: InventoryPrincipal;
@@ -391,6 +392,8 @@ const beforeForRoute = (
   const route = { method, path };
   const publicEntry = publicRouteManifestEntry(route);
   if (publicEntry !== undefined) {
+    if (path === OAUTH2_ROUTES.token.path) return ['oauth-client-credential'];
+    if (path === OAUTH2_ROUTES.userinfo.path) return ['oauth-access-token'];
     if (path === '/api/public/meta-capi/consent') return token;
     if (path.startsWith('/api/webhooks/')) return webhook;
     if (path.startsWith('/u/') || path.startsWith('/marketing/confirm/')) return token;
@@ -671,8 +674,15 @@ const routeRows = (): PermissionRow[] =>
       if (keyModes !== undefined) {
         return keyModeRow(`${route.method} ${route.path}`, keyModes, 'Shop management key');
       }
-      const capability = capabilityForRoute(route.method, route.path);
       const before = beforeForRoute(route.method, route.path);
+      if (Object.values(OAUTH2_ROUTES).some((entry) => entry.method === route.method && entry.path === route.path)) {
+        const mechanism = selfAuthenticatingRouteManifestEntry(route)?.mechanism;
+        return {
+          subject: `${route.method} ${route.path}`, capability: 'auth:use', before,
+          after: mechanism === undefined ? effectiveAfter(before, 'auth:use') : before, derivable: mechanism === undefined, evidence: mechanism ?? 'public route manifest',
+        };
+      }
+      const capability = capabilityForRoute(route.method, route.path);
       const contactTimeline = route.path === '/api/marketing/contacts/:contactId/timeline';
       const reachable = contactTimeline ? staff.filter((actor) => effectiveAfter([actor], 'order:read').length > 0) : reachableForRoute(route.method, route.path);
       return {
@@ -687,9 +697,8 @@ const routeRows = (): PermissionRow[] =>
         derivable: capability !== null && route.path !== '/api/m2m/import/validate',
         evidence: contactTimeline ? 'staff session + marketing:contact:read and order:read' : route.path === '/api/m2m/import/validate'
           ? 'Tenant API key + either import scope'
-          : publicRouteManifestEntry(route) !== undefined
-          ? 'public route manifest'
-          : selfAuthenticatingRouteManifestEntry(route)?.mechanism ?? 'identity middleware + use-case guard',
+          : selfAuthenticatingRouteManifestEntry(route)?.mechanism
+            ?? (publicRouteManifestEntry(route) !== undefined ? 'public route manifest' : 'identity middleware + use-case guard'),
       };
     });
 
@@ -1270,6 +1279,8 @@ export const renderPermissionTable = (inventory: PermissionInventory): string =>
     'The `organization-owner` and `organization-admin` principals come from an organization membership read on each request, never from a workspace grant, and no workspace principal holds an `organization:*` capability. A non-member receives `not_found` for an organization ID. `GET /api/organizations` lists only the caller\'s own memberships and is classified under `tenant:list-own`; the operator organization routes are classified under `tenant:provision`, like operator workspace provisioning. `tenant:organization:unlink` is listed for `owner`, and the use-case and the repository additionally require that owner role to come from a direct workspace grant: an owner derived from the organization is refused. The same direct-grant requirement applies to `api-keys.ts#createTenantApiKey`, `tenant-team.ts#addTenantAdmin` and `tenant-team.ts#removeTenantAdmin`, whose results outlive the request; shop management keys stay open to a derived owner because the key issuer\'s grant is re-read on every request.',
     '',
     'The workspace `owner` and `admin` principals in the rows below include organization-derived roles. In a workspace linked to an active organization, an organization `owner` holds the workspace `owner` principal and an organization `admin` the workspace `admin` principal; `findStaffGrant` returns the higher of the direct and the derived role with its source (`direct` or `organization`, a tie keeps `direct`), read on every request. A suspended organization derives no workspace role, and `authorizeOrganization` refuses every `organization:*` capability outside the read allow-list in `core/domain/authorization.ts` while the organization is suspended. Staff notification recipients and the team list\'s members come from direct grants only.',
+    '',
+    'OIDC exchanges and userinfo are limited to their protocol credentials, not Together roles. Consent requires a verified workspace participant in their own cookie session.',
     '',
     'The `/api/sign-in-clients` routes require a verified owner in their own session with a direct workspace grant. Organization-derived grants, machine keys and impersonated views do not qualify. The `/api/platform/sign-in-clients` routes require a verified platform owner in their own recently authenticated session. Approval also checks workspace membership and blocks self-approval unless the client has a configured waiver.',
     '',

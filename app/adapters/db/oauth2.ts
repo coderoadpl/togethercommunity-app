@@ -2,13 +2,13 @@ import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, or } from 'drizzle-o
 
 import { err, ok } from '#core/domain/index.js';
 import type { OAuth2Scope } from '#core/domain/oauth2.js';
-import type { OAuth2Client, OAuth2Repository, OAuth2Request, OAuth2SessionBinding } from '#core/server/oauth2-ports.js';
-import type { Clock } from '#core/server/ports.js';
+import type { OAuth2Client, OAuth2Repository, OAuth2Request, OAuth2SessionBinding, OAuth2User } from '#core/server/oauth2-ports.js';
+import type { Clock, TenantAccessReader } from '#core/server/ports.js';
 
 import type { Db } from './client.js';
 import {
   oauthAccessTokens, oauthAuthorizationCodes, oauthAuthorizationRequests, oauthGrants, oauthSubjects,
-  session, signInClients, tenants,
+  session, signInClients, tenants, user,
 } from './schema.js';
 import { withoutBoundValues } from './without-bound-values.js';
 
@@ -112,7 +112,21 @@ const writeCode = async (
   });
 };
 
-export const createOAuth2Repository = (db: Db, clock: Clock): OAuth2Repository => ({
+type TenantAccess = (db: Db) => Pick<TenantAccessReader, 'findMember' | 'findStaffGrant'>;
+
+const eligibleUser = async (tx: Db, tenantAccess: TenantAccess, tenantId: string, userId: string): Promise<OAuth2User | null> => {
+  const [account] = await tx.select({ email: user.email, name: user.name, image: user.image })
+    .from(user).where(and(eq(user.id, userId), eq(user.emailVerified, true)));
+  if (account === undefined) return null;
+  const access = tenantAccess(tx);
+  const member = await access.findMember(tenantId, userId);
+  if (member !== null && (member.deletedAt !== null || member.bannedAt !== null)) return null;
+  if (member === null && (await access.findStaffGrant(userId, { tenantId }))?.tenant.status !== 'active') return null;
+  return account;
+};
+
+export const createOAuth2Repository = (db: Db, clock: Clock, tenantAccess: TenantAccess): OAuth2Repository => ({
+  findEligibleUser: (tenantId, userId) => oauth2Query(() => eligibleUser(db, tenantAccess, tenantId, userId)),
   findActiveClient: (id) => oauth2Query(async () => {
     const [row] = await selectClient(db, id);
     return readClient(row, clock.nowIso());
@@ -194,7 +208,9 @@ export const createOAuth2Repository = (db: Db, clock: Clock): OAuth2Repository =
     const subject = await readGrantedSubject(tx, tenantId, clientId, code.userId, code.scopes);
     if (subject === null) return err('invalid_grant');
     const { userId, sessionId, redirectUri, scopes, nonce, codeChallenge, authTime } = code;
-    const issued = await input.issue({ tenantId, clientId, userId, sessionId, redirectUri, scopes, nonce, codeChallenge, authTime: iso(authTime) }, subject);
+    const account = await eligibleUser(tx, tenantAccess, tenantId, userId);
+    if (account === null) return err('invalid_grant');
+    const issued = await input.issue({ tenantId, clientId, userId, sessionId, redirectUri, scopes, nonce, codeChallenge, authTime: iso(authTime) }, subject, account);
     if (issued === null) return err('invalid_grant');
     await tx.insert(oauthAccessTokens).values({
       tenantId, clientId, userId, authorizationCodeHash: code.codeHash, scopes,

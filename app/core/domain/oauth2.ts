@@ -5,7 +5,7 @@ import { signInClientIdSchema, signInClientRedirectUriSchema, signInClientSecret
 export const OAUTH2_SCOPES = ['openid', 'profile', 'email'] as const;
 export const OAUTH2_PROMPTS = ['none', 'login', 'consent'] as const;
 
-export const oauth2ScopeSchema = z.enum(OAUTH2_SCOPES);
+const oauth2ScopeSchema = z.enum(OAUTH2_SCOPES);
 export const oauth2ScopesSchema = z.array(oauth2ScopeSchema).min(1).max(OAUTH2_SCOPES.length)
   .refine((scopes) => scopes.includes('openid') && new Set(scopes).size === scopes.length);
 export const oauth2ScopeParamSchema = z.string().transform((scope) => [...new Set(scope.split(' '))]).pipe(oauth2ScopesSchema);
@@ -72,6 +72,4 @@ export const oauth2ErrorSchema = z.enum([
 
 export type OAuth2Scope = z.infer<typeof oauth2ScopeSchema>;
 export type OAuth2Prompt = z.infer<typeof oauth2PromptSchema>;
-export type OAuth2AuthorizeParams = z.infer<typeof oauth2AuthorizeParamsSchema>;
-export type OAuth2TokenParams = z.infer<typeof oauth2TokenParamsSchema>;
 export type OAuth2Error = z.infer<typeof oauth2ErrorSchema>;

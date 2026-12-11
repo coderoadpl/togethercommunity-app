@@ -26,6 +26,8 @@ The `organization-owner` and `organization-admin` principals come from an organi
 
 The workspace `owner` and `admin` principals in the rows below include organization-derived roles. In a workspace linked to an active organization, an organization `owner` holds the workspace `owner` principal and an organization `admin` the workspace `admin` principal; `findStaffGrant` returns the higher of the direct and the derived role with its source (`direct` or `organization`, a tie keeps `direct`), read on every request. A suspended organization derives no workspace role, and `authorizeOrganization` refuses every `organization:*` capability outside the read allow-list in `core/domain/authorization.ts` while the organization is suspended. Staff notification recipients and the team list's members come from direct grants only.
 
+OIDC exchanges and userinfo are limited to their protocol credentials, not Together roles. Consent requires a verified workspace participant in their own cookie session.
+
 The `/api/sign-in-clients` routes require a verified owner in their own session with a direct workspace grant. Organization-derived grants, machine keys and impersonated views do not qualify. The `/api/platform/sign-in-clients` routes require a verified platform owner in their own recently authenticated session. Approval also checks workspace membership and blocks self-approval unless the client has a configured waiver.
 
 `shop-management-key (scope intersect issuing owner)` is the principal of every `/api/m2m/shop` route except the two `/api/m2m/shop/purchase-smoke` routes. Owner sessions are refused there; the caller is a shop management key acting as the owner who issued it, with the capabilities of its scopes (`core/domain/shop-management-key.ts`) intersected with that owner's capabilities, re-read on every request.
@@ -52,7 +54,7 @@ The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. 
 
 `proposal:submit:coupons` is listed for `owner` only so that the intersection of a propose-mode shop management key with its issuing owner keeps it; no owner-session route uses it. The direct-mode rows of `POST /api/m2m/shop/coupons` and `POST /api/m2m/shop/coupons/:id/archive` list no capability, their capability cell reading `none (refused in this mode)`, and no principal: `shop:coupons:write` cannot be granted to a direct-mode key, which key creation and a database check refuse, and both routes refuse a direct-mode key before any handler runs. A propose-mode key reaches them only as a `coupon.create` or `coupon.archive` proposal, neither of which can be part of a group. Each operation runs in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner, and needs `coupon:write`, which the owner holds: `coupon.create` inserts the coupon and `coupon.archive` changes only the status of an active coupon to archived.
 
-Closed capability count: 160. Route rows: 671. Exported `Ctx` use-case rows: 496.
+Closed capability count: 160. Route rows: 679. Exported `Ctx` use-case rows: 496.
 
 ## Human-readable diff
 
@@ -63,6 +65,12 @@ no changes
 | Route | Required capability | BEFORE | AFTER | Machine-equivalent | Evidence |
 |---|---|---|---|---|---|
 | `POST /api/webhooks/furgonetka/:capability` | webhook:process | webhook | webhook | yes | public route manifest |
+| `GET /api/oauth2/.well-known/openid-configuration` | auth:use | public | public | yes | public route manifest |
+| `GET /api/oauth2/.well-known/jwks.json` | auth:use | public | public | yes | public route manifest |
+| `GET /api/oauth2/authorize` | auth:use | public | public | yes | public route manifest |
+| `POST /api/oauth2/token` | auth:use | oauth-client-credential | oauth-client-credential | review | OAuth client credential |
+| `GET /api/oauth2/userinfo` | auth:use | oauth-access-token | oauth-access-token | review | OAuth access token |
+| `POST /api/oauth2/userinfo` | auth:use | oauth-access-token | oauth-access-token | review | OAuth access token |
 | `GET /offer/:slug` | offer:read | public | public | yes | public route manifest |
 | `POST /api/public/sales-links/:slug/checkout` | checkout:start | public | public | yes | public route manifest |
 | `POST /api/public/meta-capi/consent` | marketing:consent:write | token | token | yes | public route manifest |
@@ -136,6 +144,8 @@ no changes
 | `POST /api/public/marketing/forms/:slug/submit` | marketing:consent:write | public | public | yes | public route manifest |
 | `POST /api/webhooks/stripe-organization/:organizationId` | webhook:process | webhook | webhook | yes | public route manifest |
 | `POST /api/webhooks/stripe/:tenantId` | webhook:process | webhook | webhook | yes | public route manifest |
+| `GET /api/oauth2/consent-requests/:id` | auth:use | authenticated | authenticated | review | OAuth consent cookie session |
+| `POST /api/oauth2/consent-requests/:id/decision` | auth:use | authenticated | authenticated | review | OAuth consent cookie session |
 | `POST /api/internal/tenants/provision` | tenant:provision | operator-secret | operator-secret | yes | Operator secret |
 | `GET /api/internal/tenants/:slug/readiness` | tenant:readiness | operator-secret | operator-secret | yes | Operator secret |
 | `POST /api/internal/erasure/backfill-addresses` | erasure:backfill | operator-secret | operator-secret | yes | Operator secret |
@@ -1247,12 +1257,12 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | api-key | `apps/server/src/furgonetka-routes.ts:19` | `if (sessionId === undefined \|\| c.req.header('cookie') === undefined \|\| c.req.header('authorization') !== undefined \|\| c.req.header(API_KEY_HEADER) !== undefined) return null;` |
 | api-key | `apps/server/src/internal-app.ts:44` | `API_KEY_HEADER,` |
 | api-key | `apps/server/src/internal-app.ts:232` | `authenticateApiKey,` |
-| api-key | `apps/server/src/internal-app.ts:1360` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
-| api-key | `apps/server/src/internal-app.ts:1362` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
-| api-key | `apps/server/src/internal-app.ts:1384` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| api-key | `apps/server/src/internal-app.ts:1398` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| staff-role | `apps/server/src/internal-app.ts:1940` | `(identity.staffRole \|\| identity.memberId)` |
-| member-scope | `apps/server/src/internal-app.ts:1940` | `(identity.staffRole \|\| identity.memberId)` |
+| api-key | `apps/server/src/internal-app.ts:1362` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
+| api-key | `apps/server/src/internal-app.ts:1364` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
+| api-key | `apps/server/src/internal-app.ts:1386` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| api-key | `apps/server/src/internal-app.ts:1400` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| staff-role | `apps/server/src/internal-app.ts:1942` | `(identity.staffRole \|\| identity.memberId)` |
+| member-scope | `apps/server/src/internal-app.ts:1942` | `(identity.staffRole \|\| identity.memberId)` |
 | api-key | `apps/server/src/marketing-routes.ts:8` | `API_KEY_HEADER,` |
 | api-key | `apps/server/src/marketing-routes.ts:46` | `authenticateApiKey,` |
 | api-key | `apps/server/src/marketing-routes.ts:95` | `const apiIdentity = (tenant: Tenant): Identity => ({` |
@@ -1261,7 +1271,7 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | api-key | `apps/server/src/marketing-routes.ts:120` | `const authenticated = await authenticateApiKey(resolved.value.tenant.id, key, deps);` |
 | api-key | `apps/server/src/marketing-routes.ts:126` | `identity: apiIdentity(resolved.value.tenant),` |
 | api-key | `apps/server/src/marketing-routes.ts:608` | `identity: apiIdentity({ id: settings.tenantId, slug: '', name: '', status: 'active', plan: 'self_hosted', contentVersion: 1 }),` |
-| staff-role | `apps/server/src/public-app.ts:689` | `const canTest = identity?.tenantId === tenant.value.tenant.id && identity.staffRole !== null;` |
+| staff-role | `apps/server/src/public-app.ts:692` | `const canTest = identity?.tenantId === tenant.value.tenant.id && identity.staffRole !== null;` |
 | api-key | `apps/server/src/shop-machine-auth.ts:4` | `import { API_KEY_HEADER, PURCHASE_SMOKE_ROUTES, changeProposalGroupIdSchema, PROPOSAL_GROUP_HEADER, TENANT_HEADER } from '#core/contract/index.js';` |
 | api-key | `apps/server/src/shop-machine-auth.ts:128` | `const key = headers.get(API_KEY_HEADER);` |
 | staff-role | `core/server/usecases/application-key-auth.ts:77` | `if (grant?.staffRole !== 'owner' \|\| grant.source !== 'direct' \|\| grant.tenant.id !== tenant.id) return err(invalidKey());` |

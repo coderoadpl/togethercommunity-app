@@ -1,6 +1,38 @@
 import type { Result } from '#core/domain/index.js';
 import type { OAuth2Prompt, OAuth2Scope } from '#core/domain/oauth2.js';
 
+export interface OAuth2Crypto {
+  generateRequestId(): string;
+  generateSubject(): string;
+  generateCode(): string;
+  hashCode(code: string): string;
+  generateAccessToken(): string;
+  hashAccessToken(token: string): string;
+  verifyClientSecret(secret: string, hash: string): boolean;
+  verifyPkceS256(verifier: string, challenge: string): boolean;
+}
+
+export interface OAuth2Signing {
+  jwks(): { keys: Array<{ kty: 'RSA'; kid: string; alg: 'RS256'; use: 'sig'; n: string; e: string }> };
+  signIdToken(input: {
+    issuer: string;
+    subject: string;
+    clientId: string;
+    issuedAt: number;
+    authTime: number;
+    nonce: string;
+    accessToken: string;
+    profile?: { name: string; picture?: string };
+    email?: string;
+  }): Promise<string>;
+}
+
+export interface OAuth2User {
+  email: string;
+  name: string;
+  image: string | null;
+}
+
 export interface OAuth2Client {
   id: string;
   tenantId: string;
@@ -65,6 +97,7 @@ interface OAuth2Access {
 }
 
 export interface OAuth2Repository {
+  findEligibleUser(tenantId: string, userId: string): Promise<OAuth2User | null>;
   findActiveClient(id: string): Promise<OAuth2Client | null>;
   createRequest(tenantId: string, input: OAuth2RequestFields & {
     binding: OAuth2SessionBinding | null;
@@ -84,7 +117,7 @@ export interface OAuth2Repository {
     redirectUri: string;
     verifyPkce: (challenge: string) => boolean;
     tokenHash: string;
-    issue: (code: OAuth2Code, subject: string) => Promise<T | null>;
+    issue: (code: OAuth2Code, subject: string, user: OAuth2User) => Promise<T | null>;
   }): Promise<Result<T, 'invalid_client' | 'invalid_grant'>>;
   findAccessToken(tokenHash: string): Promise<OAuth2Access | null>;
 }

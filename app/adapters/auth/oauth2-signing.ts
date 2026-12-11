@@ -3,6 +3,8 @@ import { randomBytes } from 'node:crypto';
 import { exportJWK, generateKeyPair, importJWK, SignJWT } from 'jose';
 import { z } from 'zod';
 
+import type { OAuth2Signing } from '#core/server/oauth2-ports.js';
+
 import { oidcAccessTokenHash } from './oauth2-crypto.js';
 
 const ALGORITHM = 'RS256';
@@ -33,24 +35,7 @@ const privateJwkSchema = publicJwkSchema.extend({
 const signingJwksSchema = z.array(privateJwkSchema).min(1).max(3)
   .refine((keys) => new Set(keys.map(({ kid }) => kid)).size === keys.length);
 
-type PublicJwk = z.infer<typeof publicJwkSchema>;
-
-type OidcIdTokenInput = {
-  issuer: string;
-  subject: string;
-  clientId: string;
-  issuedAt: number;
-  authTime: number;
-  nonce: string;
-  accessToken: string;
-  profile?: { name: string; picture?: string };
-  email?: string;
-};
-
-export type OidcSigning = {
-  jwks: () => { keys: PublicJwk[] };
-  signIdToken: (input: OidcIdTokenInput) => Promise<string>;
-};
+export type OidcSigning = OAuth2Signing;
 
 const importSigningKey = async (jwk: z.infer<typeof privateJwkSchema>) => {
   const publicJwk = publicJwkSchema.parse(jwk);

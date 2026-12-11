@@ -8,10 +8,10 @@ import { DELETED_MEMBER_DISPLAY, memberTombstone, signInClientHostsSchema } from
 import { createEmailHmac } from '../crypto/email-hmac.js';
 import { closeDb, createDb, type Db } from './client.js';
 import { createOAuth2Repository, sanitizeStagingOAuth2 } from './oauth2.js';
-import { createMemberErasureRepository } from './repositories.js';
+import { createMemberErasureRepository, createTenantAccessReader } from './repositories.js';
 import {
   members, oauthAccessTokens, oauthAuthorizationCodes, oauthAuthorizationRequests, oauthGrants, oauthSubjects, platformAuditEvents,
-  session, signInClientEvents, signInClientHostReservations, signInClients, tenantDomains, tenants, user,
+  session, signInClientEvents, signInClientHostReservations, signInClients, tenantAdmins, tenantDomains, tenants, user,
 } from './schema.js';
 import { createSignInClientRepository } from './sign-in-clients.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -98,7 +98,8 @@ const seedOAuth = async (tx: Db, identity?: Awaited<ReturnType<typeof seedIdenti
   const account = identity ?? await seedIdentity(tx);
   const { userId, sessionId } = account;
   let at = now;
-  const oauth = createOAuth2Repository(tx, { nowIso: () => at });
+  await tx.insert(tenantAdmins).values({ id: nextId(), tenantId, userId, role: 'owner' });
+  const oauth = createOAuth2Repository(tx, { nowIso: () => at }, createTenantAccessReader);
   const binding = { userId, sessionId };
   const draft = (id = crypto.generateRequestId()): Parameters<typeof oauth.createRequest>[1] => ({
     id, clientId: client.clientId, redirectUri: client.redirectUri, scopes: ['openid', 'email'], nonce: 'consent-nonce',
@@ -333,6 +334,7 @@ describe('Postgres OAuth persistence', () => {
     const other = retained ? await seedOAuth(tx, erased.account) : null;
     const addMember = async (f: typeof erased) => {
       const id = nextId();
+      await tx.delete(tenantAdmins).where(eq(tenantAdmins.tenantId, f.tenantId));
       await tx.insert(members).values({ id, tenantId: f.tenantId, userId: f.account.userId, email: f.account.email, createdAt: now });
       const decision = await f.consent();
       const access = f.exchange(decision.code.codeHash);

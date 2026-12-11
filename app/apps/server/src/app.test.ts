@@ -7107,6 +7107,8 @@ describe('public route manifest', () => {
       .map((route) => route.why));
 
     expect(mutatingSurfaces).toEqual(new Set([
+      'Rate-limited authorization request for a registered client',
+      'Confidential OAuth client exchanges a single-use authorization code',
       'Unsubscribe preference changes',
       'Double opt-in confirmation',
       'Amazon SNS delivery webhook',

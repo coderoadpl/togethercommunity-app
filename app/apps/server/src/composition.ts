@@ -1,4 +1,5 @@
-import { sanitizeStagingOAuth2 } from '#adapters/db/oauth2.js';
+import { OAUTH2_ISSUER_PATH } from '#core/contract/oauth2.js';
+import { createOAuth2Repository, sanitizeStagingOAuth2 } from '#adapters/db/oauth2.js';
 import { createPurchaseSmokeRepository } from '#adapters/db/purchase-smoke.js';
 import { createPurchaseSmokeTransaction } from '#adapters/db/purchase-smoke-transaction.js';
 import type { PurchaseSmokeRepository, PurchaseSmokeTransaction } from '#core/server/purchase-smoke-ports.js';
@@ -491,6 +492,7 @@ import { selectPublicRateLimitPolicies, wiresRealPickupPointDirectory, type Publ
 import { lookupBudgetSpentOnError } from './parcel-locker-budget.js';
 import { createRealtimeTransport } from './realtime-transport.js';
 import { secretFingerprintsOf, selectSecretFingerprintReadSecret } from './secret-fingerprints.js';
+import type { OAuth2RouteDeps } from './oauth2-routes.js';
 import { APP_VERSION } from './version.js';
 
 interface DevEndpoints {
@@ -554,6 +556,7 @@ interface SweepTick {
 
 export interface AppDeps extends SignInClientDeps {
   signInClientActivation: PlatformSignInClientDeps;
+  oauth2?: OAuth2RouteDeps;
   sessionAuthentication: SessionAuthenticationReader;
   purchaseSmoke: PurchaseSmokeRepository;
   purchaseSmokeTransaction: PurchaseSmokeTransaction;
@@ -1767,7 +1770,15 @@ export const createDeps = (
   const signInClients = createSignInClientRepository(db, baseDomain, [
     new URL(env.APP_BASE_URL).hostname, env.APP_CUSTOM_DOMAIN_TARGET,
   ]);
+  const oidcOrigin = platformHost === null ? new URL(env.APP_BASE_URL).origin : `https://${platformHost}`;
+  const oauth2: OAuth2RouteDeps | undefined = env.OIDC_PROVIDER !== 'enabled' || env.oidcSigning === undefined ? undefined : {
+    issuer: `${oidcOrigin}${OAUTH2_ISSUER_PATH}`,
+    repository: createOAuth2Repository(db, clock, createTenantAccessReader),
+    allowedHosts: env.SIGN_IN_CLIENT_HOSTS,
+    clock, crypto: createOAuth2Crypto(), signing: env.oidcSigning,
+  };
   const deps: AppDeps = {
+    ...(oauth2 === undefined ? {} : { oauth2 }),
     ...(options.trackBackgroundWork === undefined ? {} : { trackBackgroundWork: options.trackBackgroundWork }),
     renderQrPng,
     telemetryTenantDirectory: createTelemetryTenantDirectory(db),

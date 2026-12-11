@@ -529,6 +529,7 @@ import { shopProposalRoutes } from './shop-proposal-routes.js';
 import { shopCouponRoutes } from './shop-coupon-routes.js';
 import { shopCourseRoutes } from './shop-course-routes.js';
 import { registerChangeProposalRoutes } from './change-proposal-routes.js';
+import { registerConsentOAuth2Routes } from './oauth2-routes.js';
 import { registerSignInClientRoutes } from './sign-in-client-routes.js';
 import { registerPlatformSignInClientRoutes } from './platform-sign-in-client-routes.js';
 import { registerEntitlementCheckRoute, registerApplicationKeyRoutes } from './entitlement-routes.js';
@@ -892,6 +893,7 @@ const dispatchDueOrderRefunds = async (
 
 export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void => {
   const selfAuthenticatingRouteStart = app.routes.length;
+  registerConsentOAuth2Routes(app, deps);
   registerOperatorTenantRoutes(app, deps);
   registerOperatorErasureRoutes(app, deps);
   registerOperatorOrganizationRoutes(app, deps);

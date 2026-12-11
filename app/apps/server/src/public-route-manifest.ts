@@ -1,5 +1,7 @@
 import type { RouterRoute } from 'hono/types';
 
+import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
+
 import {
   BETTER_AUTH_API_PATH_PATTERN,
   BETTER_AUTH_EMAIL_VERIFICATION_PATH,
@@ -17,6 +19,11 @@ export type PublicRouteManifestEntry = {
 };
 
 export const PUBLIC_ROUTE_MANIFEST: readonly PublicRouteManifestEntry[] = [
+  { path: OAUTH2_ROUTES.discovery.path, methods: ['GET'], mutating: false, why: 'OpenID Connect discovery' },
+  { path: OAUTH2_ROUTES.jwks.path, methods: ['GET'], mutating: false, why: 'Public OIDC signing keys' },
+  { path: OAUTH2_ROUTES.authorize.path, methods: ['GET'], mutating: true, why: 'Rate-limited authorization request for a registered client' },
+  { path: OAUTH2_ROUTES.token.path, methods: ['POST'], mutating: true, why: 'Confidential OAuth client exchanges a single-use authorization code' },
+  { path: OAUTH2_ROUTES.userinfo.path, methods: ['GET', 'POST'], mutating: false, why: 'Scope-limited identity claims with an OAuth access token' },
   { path: API_PATHS.publicMetaCapiConsent, methods: ['POST'], mutating: true, why: 'Rate-limited JSON consent decision with an opaque checkout or order credential; no cross-origin writes' },
   { path: '/offer/:slug', methods: ['GET'], mutating: false, why: 'Sales-link metadata and checkout redirect without creating sessions for crawlers' },
   { path: API_PATHS.directSalesLinkCheckout, methods: ['POST'], mutating: true, why: 'Rate-limited direct sales-link checkout session creation' },

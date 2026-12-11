@@ -14,6 +14,7 @@ import type { AppDeps } from './composition.js';
 import type { AppVars } from './app-vars.js';
 import { isMarketingSignupSubmissionPath, requestBodyLimit } from './body-limits.js';
 import { trustedAuthRequest } from './auth-network.js';
+import { applyOAuth2ResponseHeaders, checkOAuth2Boundary, isOAuth2Path } from './oauth2-routes.js';
 import { impersonationGuard } from './impersonation-guard.js';
 import { registerInternalRoutes } from './internal-app.js';
 import { secretFingerprintsGuard } from './secret-fingerprints.js';
@@ -103,7 +104,12 @@ export const buildApp = (deps: AppDeps) => {
         frameAncestors: ["'none'"],
       },
       referrerPolicy: 'strict-origin-when-cross-origin',
-    })(c, next);
+    })(c, async () => {
+      const denied = isOAuth2Path(c.req.path) ? checkOAuth2Boundary(c, deps) : null;
+      if (denied === null) await next();
+      else c.res = denied;
+    });
+    if (isOAuth2Path(c.req.path)) applyOAuth2ResponseHeaders(c);
     if (c.get('noReferrer') === true) c.res.headers.set('referrer-policy', 'no-referrer');
     const redirectOrigin = c.get('signupRedirectOrigin');
     let policy = c.res.headers.get('content-security-policy');
@@ -161,10 +167,12 @@ export const buildApp = (deps: AppDeps) => {
   app.use(API_PATHS.secretFingerprints, secretFingerprintsGuard(deps));
   app.use(API_PATHS.operatorOrganizationCreate, operatorTenantSecretGuard(deps.operatorSecret));
   app.use(API_PATHS.operatorOrganizationLimits, operatorTenantSecretGuard(deps.operatorSecret));
-  app.use('*', impersonationGuard(deps));
+  const guardImpersonation = impersonationGuard(deps);
+  app.use('*', (c, next) => isOAuth2Path(c.req.path) ? next() : guardImpersonation(c, next));
   app.onError((error, c) => {
     if (error instanceof HTTPException) return error.getResponse();
-    recordException(isFurgonetkaPath(c.req.path) ? new Error('Furgonetka request failed') : error);
+    recordException(isOAuth2Path(c.req.path) ? new Error('OAuth request failed')
+      : isFurgonetkaPath(c.req.path) ? new Error('Furgonetka request failed') : error);
     return respond(err(internal()));
   });
 

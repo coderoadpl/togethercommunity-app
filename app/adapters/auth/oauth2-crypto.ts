@@ -2,6 +2,8 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 import { oauth2PkceValueSchema } from '#core/domain/oauth2.js';
 
+import { createSignInClientCrypto } from './sign-in-client-crypto.js';
+
 const sha256 = (value: string): Buffer => createHash('sha256').update(value, 'utf8').digest();
 const randomId = (bytes: number): string => randomBytes(bytes).toString('base64url');
 const domainSeparatedHash = (domain: string, value: string): string =>
@@ -13,7 +15,10 @@ const equal = (left: string, right: string): boolean => {
   return a.length === b.length && timingSafeEqual(a, b);
 };
 
+const signInClientSecretHash = createSignInClientCrypto().hash;
+
 export const createOAuth2Crypto = () => ({
+  verifyClientSecret: (secret: string, hash: string) => equal(signInClientSecretHash(secret), hash),
   generateRequestId: () => randomId(32),
   generateSubject: () => `u_${randomId(16)}`,
   generateCode: () => `tc_ac_${randomId(32)}`,

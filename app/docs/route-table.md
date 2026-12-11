@@ -1,7 +1,7 @@
 # Server route table
 
 Generated from the Hono route table by `pnpm exec tsx scripts/generate-route-table.mjs`.
-Self-authenticating routes enforce a session, API key, or operator secret before the shared tenant identity middleware.
+Self-authenticating routes enforce their own session or credential before the shared tenant identity middleware.
 Local-development-only routes are registered exclusively when the process runs locally (`NODE_ENV` other than `production` with `APP_ENV` unset or `development`); production, staging and preview never mount them.
 The [Buyer timeline reference](buyer-timeline.md#staff-api) documents the staff API and its response envelopes.
 Handlers that share a method, path, access and purpose — such as the two `GET /*` catch-alls — are listed once.
@@ -9,6 +9,12 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | Route | Access | Operation | Purpose |
 |---|---|---|---|
 | `POST /api/webhooks/furgonetka/:capability` | public | mutating | Capability-scoped Furgonetka tracking signal |
+| `GET /api/oauth2/.well-known/openid-configuration` | public | read | OpenID Connect discovery |
+| `GET /api/oauth2/.well-known/jwks.json` | public | read | Public OIDC signing keys |
+| `GET /api/oauth2/authorize` | public | mutating | Rate-limited authorization request for a registered client |
+| `POST /api/oauth2/token` | self-authenticating | mutating | Confidential OAuth client exchanges a single-use authorization code |
+| `GET /api/oauth2/userinfo` | self-authenticating | read | Scope-limited identity claims with an OAuth access token |
+| `POST /api/oauth2/userinfo` | self-authenticating | read | Scope-limited identity claims with an OAuth access token |
 | `GET /offer/:slug` | public | read | Sales-link metadata and checkout redirect without creating sessions for crawlers |
 | `POST /api/public/sales-links/:slug/checkout` | public | mutating | Rate-limited direct sales-link checkout session creation |
 | `POST /api/public/meta-capi/consent` | public | mutating | Rate-limited JSON consent decision with an opaque checkout or order credential; no cross-origin writes |
@@ -82,6 +88,8 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/public/marketing/forms/:slug/submit` | public | mutating | Rate-limited public signup recording contacts, consent evidence and confirmation mail requests |
 | `POST /api/webhooks/stripe-organization/:organizationId` | public | mutating | Stripe payment webhook |
 | `POST /api/webhooks/stripe/:tenantId` | public | mutating | Stripe payment webhook |
+| `GET /api/oauth2/consent-requests/:id` | self-authenticating | mutating | Bind a pending OAuth authorization request to the browser session |
+| `POST /api/oauth2/consent-requests/:id/decision` | self-authenticating | mutating | Record OAuth consent with recent authentication |
 | `POST /api/internal/tenants/provision` | self-authenticating | mutating | operator tenant provision |
 | `GET /api/internal/tenants/:slug/readiness` | self-authenticating | read | operator tenant readiness |
 | `POST /api/internal/erasure/backfill-addresses` | self-authenticating | mutating | operator erasure backfill |

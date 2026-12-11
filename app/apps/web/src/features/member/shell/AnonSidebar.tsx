@@ -1,6 +1,6 @@
 import { Box, List, ListItemIcon, ListItemText, Tooltip, Typography } from '@mui/material';
 import { useQuery } from '@tanstack/react-query';
-import { Link, useRouterState } from '@tanstack/react-router';
+import { createLink, Link, useRouterState } from '@tanstack/react-router';
 
 import { communitySpacePath } from '#core/contract/index.js';
 
@@ -10,9 +10,11 @@ import { useTranslations } from '../../../i18n/index.js';
 import { LockClosed } from '../tree-icons.js';
 import { LockedSpaceTooltipTitle } from '../SpaceCards.js';
 import { activeNavEntry, anonHomePath, lockedSpaceAnchor, type MemberNavEntry } from './member-nav.js';
-import { BrandLink, NavRow, type ShellLinkProps, type ShellVariant } from './shell-chrome.js';
+import { BrandLink, NavRow, type ShellVariant } from './shell-chrome.js';
 import { CourseOverviewIcon, SpaceIcon, StartIcon } from './shell-icons.js';
 import { LinkRow, SidebarError, SidebarLoading } from './sidebar-rows.js';
+
+const RouterNavRow = createLink(NavRow);
 
 const GroupHeading = ({ children }: { children: string }) => (
   <Typography variant="overline" component="p" sx={{ px: '0.6rem', pt: '0.75rem' }}>
@@ -49,17 +51,24 @@ const AnonNavigationList = ({ active }: { active: MemberNavEntry | null }) => {
               />
             ))}
             {lockedSpaces.map((space) => {
-              const linkProps: ShellLinkProps & { disabled?: boolean } = space.productIds[0] === undefined
-                ? { component: 'div', disabled: true }
-                : { component: Link, to: anonHomePath(), hash: lockedSpaceAnchor(space.id) };
+              const testId = `anon-sidebar-locked-${space.id}`;
+              const content = (
+                <>
+                  <ListItemIcon>
+                    <LockClosed />
+                  </ListItemIcon>
+                  <ListItemText primary={space.name} slotProps={{ primary: { noWrap: true } }} />
+                </>
+              );
               return (
                 <Tooltip key={space.id} title={<LockedSpaceTooltipTitle space={space} />}>
-                  <NavRow {...linkProps} data-testid={`anon-sidebar-locked-${space.id}`}>
-                    <ListItemIcon>
-                      <LockClosed />
-                    </ListItemIcon>
-                    <ListItemText primary={space.name} slotProps={{ primary: { noWrap: true } }} />
-                  </NavRow>
+                  {space.productIds[0] === undefined ? (
+                    <NavRow disabled data-testid={testId}>{content}</NavRow>
+                  ) : (
+                    <RouterNavRow to={anonHomePath()} hash={lockedSpaceAnchor(space.id)} data-testid={testId}>
+                      {content}
+                    </RouterNavRow>
+                  )}
                 </Tooltip>
               );
             })}

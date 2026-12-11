@@ -106,16 +106,35 @@ jobs:
           TOGETHER_UPSTREAM_KEEPALIVE: 60s
         run: |
           set -euo pipefail
-          base=../deploy/k8s/base/edge/caddy
-          image=$(node --input-type=module -e '
+          caddy_image_pattern='^public\.ecr\.aws/docker/library/caddy:[0-9]+\.[0-9]+\.[0-9]+(-alpine)?@sha256:[a-f0-9]{64}$'
+          if ! image=$(node --input-type=module -e '
             import { readFileSync } from "node:fs";
             import { parse } from "yaml";
             const deployment = parse(readFileSync(process.argv[1], "utf8"));
-            console.log(deployment.spec.template.spec.containers.find(({ name }) => name === "caddy").image);
-          ' "$base/deployment.yaml")
-          [[ "$image" =~ @sha256:[a-f0-9]{64}$ ]]
+            const image = deployment?.spec?.template?.spec?.containers?.find(({ name }) => name === "caddy")?.image;
+            if (typeof image === "string" && !/[\s\0]/.test(image)) process.stdout.write(image);
+          ' ../deploy/k8s/base/edge/caddy/deployment.yaml) || [[ ! "$image" =~ $caddy_image_pattern ]]; then
+            echo '::error::Expected the official Caddy image with a version tag and SHA-256 digest.'
+            exit 1
+          fi
           config=$(mktemp -d "$RUNNER_TEMP/caddy.XXXXXX")
-          cp "$base"/*.caddy ../deploy/k8s/overlays/prod/edge/Caddyfile "$config/"
+          kubectl kustomize ../deploy/k8s/overlays/prod/edge | node --input-type=module -e '
+            import { readFileSync, writeFileSync } from "node:fs";
+            import { join } from "node:path";
+            import { parseAllDocuments } from "yaml";
+            const configMaps = parseAllDocuments(readFileSync(0, "utf8"))
+              .map((document) => document.toJSON())
+              .filter((resource) => resource?.kind === "ConfigMap" && /^caddy-config(?:-|$)/.test(resource.metadata?.name));
+            if (configMaps.length !== 1 || typeof configMaps[0].data?.Caddyfile !== "string") {
+              throw new Error("Expected exactly one rendered caddy-config ConfigMap containing Caddyfile.");
+            }
+            for (const [name, content] of Object.entries(configMaps[0].data)) {
+              if (!/^[A-Za-z0-9._-]+$/.test(name) || name === "." || name.startsWith("..") || typeof content !== "string") {
+                throw new Error(`Invalid file in caddy-config: ${name}`);
+              }
+              writeFileSync(join(process.argv[1], name), content, { flag: "wx" });
+            }
+          ' "$config"
           docker run --rm --network none --volume "$config:/etc/caddy:ro" \
             --env ACME_EMAIL --env TOGETHER_APP_UPSTREAM --env TOGETHER_ASK_URL --env TOGETHER_UPSTREAM_KEEPALIVE \
             "$image" caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null

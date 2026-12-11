@@ -96,6 +96,29 @@ jobs:
           health-retries: '5'
       - run: pnpm install --frozen-lockfile
         timeout-minutes: 10
+      - name: Adapt the default Kubernetes Caddy configuration
+        timeout-minutes: 2
+        shell: bash
+        env:
+          ACME_EMAIL: caddy@example.invalid
+          TOGETHER_APP_UPSTREAM: localhost:48730
+          TOGETHER_ASK_URL: http://localhost:48732/internal/domain-check
+          TOGETHER_UPSTREAM_KEEPALIVE: 60s
+        run: |
+          set -euo pipefail
+          base=../deploy/k8s/base/edge/caddy
+          image=$(node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { parse } from "yaml";
+            const deployment = parse(readFileSync(process.argv[1], "utf8"));
+            console.log(deployment.spec.template.spec.containers.find(({ name }) => name === "caddy").image);
+          ' "$base/deployment.yaml")
+          [[ "$image" =~ @sha256:[a-f0-9]{64}$ ]]
+          config=$(mktemp -d "$RUNNER_TEMP/caddy.XXXXXX")
+          cp "$base"/*.caddy ../deploy/k8s/overlays/prod/edge/Caddyfile "$config/"
+          docker run --rm --network none --volume "$config:/etc/caddy:ro" \
+            --env ACME_EMAIL --env TOGETHER_APP_UPSTREAM --env TOGETHER_ASK_URL --env TOGETHER_UPSTREAM_KEEPALIVE \
+            "$image" caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
       - name: Check branch ruleset drift after workflow changes
         if: github.event_name == 'pull_request'
         shell: bash

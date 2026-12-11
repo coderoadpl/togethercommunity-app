@@ -195,6 +195,30 @@ describe('K3s release workflows', () => {
     }
   });
 
+  it('rejects a ConfigMap items projection that omits an imported Caddy file', () => {
+    const output = mkdtempSync(join(tmpdir(), 'caddy-adapt-'));
+    try {
+      const deployment = {
+        ...caddyDeployment,
+        spec: { template: { spec: {
+          ...caddyDeployment.spec.template.spec,
+          volumes: [{ name: 'caddyfile', configMap: {
+            name: mountedConfigMapName, items: [{ key: 'Caddyfile', path: 'Caddyfile' }],
+          } }],
+        } } },
+      };
+      const mounted = caddyConfigMap(mountedConfigMapName, 'together-edge', 'mounted');
+      const result = runCaddyAdapt(output, deployment, mounted);
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toContain('The /etc/caddy ConfigMap volume must not specify configMap.items.');
+      expect(result.stderr).not.toContain('Docker invoked');
+      const directory = join(output, readdirSync(output)[0] ?? '');
+      expect(readdirSync(directory)).toEqual([]);
+    } finally {
+      rmSync(output, { recursive: true, force: true });
+    }
+  });
+
   it('requires default edge mode from the signed rollback artifact before reporting success', () => {
     const workflow = rollbackWorkflowSchema.parse(manifest(repo, '.github/workflows/rollback-production.yml'));
     expect(workflow.name).toBe('Verify signed rollback candidate');

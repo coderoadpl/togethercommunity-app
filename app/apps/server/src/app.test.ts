@@ -792,6 +792,7 @@ const deps = (input: {
       databaseFingerprint: 'staging-fingerprint',
       productionDatabaseFingerprint: 'production-fingerprint',
       secrets: { listAll: async () => [], deleteById: async () => false },
+      sanitizeOAuth2: async () => undefined,
       secretCrypto: {
         encrypt: () => ({ ciphertext: 'cipher', iv: 'iv', authTag: 'tag' }),
         decrypt: () => ok('plaintext'),

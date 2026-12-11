@@ -1,17 +1,27 @@
-import { and, asc, eq, gt, not, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, isNotNull, not, or, sql } from 'drizzle-orm';
 
 import {
   err,
   ok,
   signInClientEventSchema,
+  signInClientHostSchema,
   signInClientPublicSchema,
+  type Result,
   type SignInClientDirectOwnerEventKind,
+  type SignInClientEvent,
+  type SignInClientHosts,
 } from '#core/domain/index.js';
-import type { SignInClientMutation, SignInClientRepository } from '#core/server/index.js';
+import type { Clock, SignInClientMutation, SignInClientRepository } from '#core/server/index.js';
+import type {
+  SignInClientActivationRefusal, SignInClientActivationRepository, SignInClientDnsChallenge,
+} from '#core/server/sign-in-client-activation-ports.js';
 
 import type { Db } from './client.js';
-import { signInClientEvents, signInClientHostReservations, signInClients, tenants } from './schema.js';
+import { retireOAuth2Client } from './oauth2.js';
+import { createTenantAccessReader } from './repositories.js';
+import { platformAuditEvents, signInClientEvents, signInClientHostReservations, signInClients, tenants } from './schema.js';
 import { signInClientHostExclusion } from './sign-in-client-host-exclusion.js';
+import { withoutBoundValues } from './without-bound-values.js';
 
 const publicColumns = {
   id: signInClients.clientId,
@@ -25,6 +35,7 @@ const publicColumns = {
   updatedAt: signInClients.updatedAt,
   secretRotatedAt: signInClients.secretRotatedAt,
   hostVerifiedAt: signInClients.hostVerifiedAt,
+  hostProofMethod: signInClients.hostProofMethod,
   activatedAt: signInClients.activatedAt,
   retiredAt: signInClients.retiredAt,
 };
@@ -34,14 +45,15 @@ type PublicRow = Pick<typeof signInClients.$inferSelect, Exclude<keyof typeof pu
 const iso = (value: string): string => new Date(value).toISOString();
 const nullableIso = (value: string | null): string | null => value === null ? null : iso(value);
 const transitionTime = (requestedAt: number, updatedAt: string): number => Math.max(requestedAt, Date.parse(updatedAt));
-const parsePublic = (row: PublicRow) => signInClientPublicSchema.parse({
+const parsePublic = ({ hostProofMethod, ...row }: PublicRow) => signInClientPublicSchema.parse({
   ...row,
+  ...(row.state !== 'retired' && hostProofMethod !== null ? { hostProofMethod } : {}),
   createdAt: iso(row.createdAt),
   updatedAt: iso(row.updatedAt),
   secretExpiresAt: nullableIso(row.secretExpiresAt),
   secretRotatedAt: nullableIso(row.secretRotatedAt),
-  hostVerifiedAt: nullableIso(row.hostVerifiedAt),
-  activatedAt: nullableIso(row.activatedAt),
+  hostVerifiedAt: row.state === 'retired' ? null : nullableIso(row.hostVerifiedAt),
+  activatedAt: row.state === 'retired' ? null : nullableIso(row.activatedAt),
   retiredAt: nullableIso(row.retiredAt),
 });
 
@@ -60,24 +72,19 @@ const appendEvent = async (
   }));
 };
 
-const withoutBoundValues = async <T>(query: () => Promise<T>): Promise<T> => {
-  try {
-    return await query();
-  } catch {
-    // Driver errors can embed the bound digest and return addresses, including in the cause.
-    throw new Error('Sign-in client registry database operation failed');
-  }
-};
+const registryQuery = <T>(query: () => Promise<T>): Promise<T> =>
+  withoutBoundValues('Sign-in client registry database operation failed', query);
 
 export const createSignInClientRepository = (
   db: Db,
   baseDomain: string,
   additionalPlatformHosts: readonly (string | undefined)[] = [],
-): SignInClientRepository => ({
+): SignInClientRepository & SignInClientActivationRepository => ({
+  ...createActivationRepository(db, baseDomain, additionalPlatformHosts),
   create: async (tenantId, input) => {
     const excluded = signInClientHostExclusion(db, input.redirectHost, { baseDomain, additionalPlatformHosts });
     if (excluded === true) return err('host_unavailable');
-    return withoutBoundValues(() => db.transaction(async (tx) => {
+    return registryQuery(() => db.transaction(async (tx) => {
       const [workspace] = await tx.select({ id: tenants.id, status: tenants.status })
         .from(tenants).where(eq(tenants.id, tenantId)).for('share');
       if (workspace?.status !== 'active') return err('workspace_unavailable');
@@ -102,11 +109,11 @@ export const createSignInClientRepository = (
       return ok(parsePublic(row));
     }, { isolationLevel: 'read committed' }));
   },
-  findById: async (tenantId, id) => withoutBoundValues(async () => {
+  findById: async (tenantId, id) => registryQuery(async () => {
     const [row] = await db.select(publicColumns).from(signInClients).where(scopedClient(tenantId, id));
     return row === undefined ? null : parsePublic(row);
   }),
-  list: async (tenantId, { cursor, limit }) => withoutBoundValues(async () => {
+  list: async (tenantId, { cursor, limit }) => registryQuery(async () => {
     const [boundary] = cursor === undefined ? [] : await db.select({ createdAt: signInClients.createdAt, id: signInClients.clientId })
       .from(signInClients).where(scopedClient(tenantId, cursor));
     if (cursor !== undefined && boundary === undefined) return { clients: [], nextCursor: null };
@@ -120,7 +127,7 @@ export const createSignInClientRepository = (
     const clients = rows.slice(0, limit).map(parsePublic);
     return { clients, nextCursor: rows.length > limit ? clients.at(-1)?.id ?? null : null };
   }),
-  rotate: async (tenantId, id, input) => withoutBoundValues(() => db.transaction(async (tx) => {
+  rotate: async (tenantId, id, input) => registryQuery(() => db.transaction(async (tx) => {
     const scope = scopedClient(tenantId, id);
     const [locked] = await tx.select({ state: signInClients.state, version: signInClients.credentialVersion, updatedAt: signInClients.updatedAt })
       .from(signInClients).where(scope).for('update');
@@ -141,7 +148,7 @@ export const createSignInClientRepository = (
     await appendEvent(tx, tenantId, id, 'secret_rotated', row.credentialVersion, { at, eventId: input.eventId });
     return ok(parsePublic(row));
   }, { isolationLevel: 'read committed' })),
-  disable: async (tenantId, id, input) => withoutBoundValues(() => db.transaction(async (tx) => {
+  disable: async (tenantId, id, input) => registryQuery(() => db.transaction(async (tx) => {
     const scope = scopedClient(tenantId, id);
     const [locked] = await tx.select(publicColumns).from(signInClients).where(scope).for('update');
     if (locked === undefined) return err('client_not_found');
@@ -151,9 +158,198 @@ export const createSignInClientRepository = (
     const [row] = await tx.update(signInClients).set({
       state: 'retired', name: null, redirectUris: [], secretHash: null, secretExpiresAt: null,
       credentialVersion: locked.credentialVersion + 1, retiredAt: at, updatedAt: at,
+      ...clearedHostProof, activatedAt: null, activatedByUserId: null,
     }).where(scope).returning(publicColumns);
     if (row === undefined) throw new Error('Locked sign-in client could not be retired');
+    await retireOAuth2Client(tx, tenantId, id, at);
     await appendEvent(tx, tenantId, id, 'retired', row.credentialVersion, { at, eventId: input.eventId });
     return ok(parsePublic(row));
   }, { isolationLevel: 'read committed' })),
 });
+
+const clearedHostProof = {
+  hostChallengeHash: null, hostChallengeExpiresAt: null, hostVerifiedAt: null, hostProofMethod: null,
+};
+
+const pendingClientColumns = {
+  ...publicColumns,
+  hostChallengeHash: signInClients.hostChallengeHash,
+  hostChallengeExpiresAt: signInClients.hostChallengeExpiresAt,
+};
+
+type PendingClient = PublicRow & Pick<typeof signInClients.$inferSelect, 'hostChallengeHash' | 'hostChallengeExpiresAt'>;
+type ActivationStamp = SignInClientMutation & { actorUserId: string };
+type PlatformStamp = ActivationStamp & { actorEmail: string; auditId: string; environment: string };
+type Workspace = { slug: string; status: 'active' | 'suspended' };
+
+const transactionOptions = { isolationLevel: 'read committed' } as const;
+
+const withPendingClient = (
+  db: Db, tenantId: string, id: string,
+  run: (tx: Db, row: PendingClient, workspace: Workspace) => ReturnType<SignInClientActivationRepository['requestActivation']>,
+): ReturnType<SignInClientActivationRepository['requestActivation']> => registryQuery(() => db.transaction(async (tx) => {
+  const [workspace] = await tx.select({ slug: tenants.slug, status: tenants.status })
+    .from(tenants).where(eq(tenants.id, tenantId)).for('share');
+  if (workspace === undefined) return err('client_not_found');
+  const [row] = await tx.select(pendingClientColumns).from(signInClients).where(scopedClient(tenantId, id)).for('update');
+  if (row === undefined) return err('client_not_found');
+  if (row.state !== 'pending_activation') return err('client_not_pending');
+  return run(tx, row, workspace);
+}, transactionOptions));
+
+const challengeOf = (row: PendingClient, at: string): SignInClientDnsChallenge | null => {
+  if (row.hostChallengeHash === null || row.hostChallengeExpiresAt === null
+    || Date.parse(row.hostChallengeExpiresAt) <= Date.parse(at)) return null;
+  return { redirectHost: row.redirectHost, challengeHash: row.hostChallengeHash, expiresAt: iso(row.hostChallengeExpiresAt) };
+};
+
+const verifyChallenge = async (
+  row: PendingClient, clock: Clock, checkDns: (challenge: SignInClientDnsChallenge) => Promise<boolean>,
+): Promise<Result<string, 'challenge_expired' | 'host_control_lost'>> => {
+  const challenge = challengeOf(row, clock.nowIso());
+  if (challenge === null) return err('challenge_expired');
+  const matched = await checkDns(challenge);
+  const at = clock.nowIso();
+  if (Date.parse(challenge.expiresAt) <= Date.parse(at)) return err('challenge_expired');
+  return matched ? ok(at) : err('host_control_lost');
+};
+
+type ActivationEvent =
+  | { kind: 'activation_requested' | 'host_verified'; actorKind: 'direct_owner' }
+  | { kind: 'activation_rejected' | 'activated'; actorKind: 'platform_owner' }
+  | { kind: 'host_attested'; actorKind: 'platform_owner'; detail: string };
+
+const updateActivation = async (
+  tx: Db, tenantId: string, locked: PendingClient, input: ActivationStamp, event: ActivationEvent,
+  update: (at: string) => Partial<typeof signInClients.$inferInsert>,
+) => {
+  const at = new Date(transitionTime(Date.parse(input.at), locked.updatedAt)).toISOString();
+  const [row] = await tx.update(signInClients).set({ ...update(at), updatedAt: at })
+    .where(scopedClient(tenantId, locked.id)).returning(publicColumns);
+  if (row === undefined) throw new Error('Locked sign-in client could not be updated');
+  const record: SignInClientEvent = signInClientEventSchema.parse({
+    ...event, id: input.eventId, tenantId, clientId: locked.id, occurredAt: at,
+    actorUserId: input.actorUserId, credentialVersion: row.credentialVersion,
+  });
+  await tx.insert(signInClientEvents).values(record);
+  return parsePublic(row);
+};
+
+type ActivationAuditAction = 'sign-in-client:activate' | 'sign-in-client:reject' | 'sign-in-client:attest-host';
+
+const auditActivation = async (
+  tx: Db, tenantId: string, id: string, input: PlatformStamp, action: ActivationAuditAction, at: string, waived = false,
+): Promise<void> => {
+  await tx.insert(platformAuditEvents).values({
+    id: input.auditId, action, actorUserId: input.actorUserId, actorEmail: input.actorEmail, environment: input.environment,
+    status: 'succeeded', detail: JSON.stringify({ tenantId, clientId: id, ...(waived ? { selfApprovalWaived: true } : {}) }),
+    durationMs: 0, createdAt: at,
+  });
+};
+
+const wasAttestedSinceAuthentication = async (
+  tx: Db, tenantId: string, row: PendingClient, actorUserId: string, authenticatedAt: string,
+): Promise<boolean> => {
+  if (row.hostVerifiedAt === null) return true;
+  if (Date.parse(authenticatedAt) > Date.parse(row.hostVerifiedAt)) return false;
+  const [attestation] = await tx.select({ id: signInClientEvents.id }).from(signInClientEvents).where(and(
+    eq(signInClientEvents.tenantId, tenantId), eq(signInClientEvents.clientId, row.id),
+    eq(signInClientEvents.kind, 'host_attested'), eq(signInClientEvents.occurredAt, row.hostVerifiedAt),
+    eq(signInClientEvents.actorUserId, actorUserId),
+  )).limit(1);
+  return attestation !== undefined;
+};
+
+const createActivationRepository = (
+  db: Db, baseDomain: string, additionalPlatformHosts: readonly (string | undefined)[],
+): SignInClientActivationRepository => {
+  const validateActivationHost = async (
+    tx: Db, workspace: Workspace, redirectHost: string, allowedHosts: SignInClientHosts,
+  ): Promise<SignInClientActivationRefusal | null> => {
+    if (workspace.status !== 'active') return 'workspace_unavailable';
+    if (allowedHosts.get(workspace.slug)?.has(redirectHost) !== true
+      || !signInClientHostSchema.safeParse(redirectHost).success) return 'host_unavailable';
+    const excluded = signInClientHostExclusion(tx, redirectHost, { baseDomain, additionalPlatformHosts });
+    if (excluded === true) return 'host_unavailable';
+    const [result] = await tx.select({ excluded }).from(tenants).where(eq(tenants.slug, workspace.slug));
+    return result?.excluded === false ? null : 'host_unavailable';
+  };
+
+  return {
+    findActivationTenant: (id) => registryQuery(async () => {
+      const [row] = await db.select({ tenantId: signInClients.tenantId }).from(signInClients).where(eq(signInClients.clientId, id));
+      return row?.tenantId ?? null;
+    }),
+    listPendingActivation: () => registryQuery(async () => {
+      const rows = await db.select({ client: publicColumns, workspaceSlug: tenants.slug }).from(signInClients)
+        .innerJoin(tenants, eq(tenants.id, signInClients.tenantId))
+        .where(and(eq(signInClients.state, 'pending_activation'), isNotNull(signInClients.hostVerifiedAt)))
+        .orderBy(asc(signInClients.hostVerifiedAt), asc(signInClients.clientId));
+      return rows.flatMap(({ client, workspaceSlug }) => {
+        const parsed = parsePublic(client);
+        if (parsed.state !== 'pending_activation' || parsed.hostProofMethod === undefined) return [];
+        const { id, redirectHost, name, redirectUris, hostProofMethod } = parsed;
+        return [{ id, workspaceSlug, redirectHost, name, redirectUris, hostProofMethod }];
+      });
+    }),
+    requestActivation: (tenantId, id, input) => withPendingClient(db, tenantId, id, async (tx, row, workspace) => {
+      const refusal = await validateActivationHost(tx, workspace, row.redirectHost, input.allowedHosts);
+      if (refusal !== null) return err(refusal);
+      return ok(await updateActivation(tx, tenantId, row, input, { kind: 'activation_requested', actorKind: 'direct_owner' }, (at) => ({
+        ...clearedHostProof, hostChallengeHash: input.challengeHash,
+        hostChallengeExpiresAt: new Date(Date.parse(at) + 72 * 60 * 60 * 1000).toISOString(),
+      })));
+    }),
+    checkActivation: (tenantId, id, input, checkDns) => withPendingClient(db, tenantId, id, async (tx, row, workspace) => {
+      if (workspace.status !== 'active') return err('workspace_unavailable');
+      const proof = await verifyChallenge(row, input.clock, checkDns);
+      if (!proof.ok) return proof;
+      return ok(await updateActivation(tx, tenantId, row, { ...input, at: proof.value }, {
+        kind: 'host_verified', actorKind: 'direct_owner',
+      }, (at) => ({ hostVerifiedAt: at, hostProofMethod: 'dns_txt' })));
+    }),
+    attestHost: (tenantId, id, input) => withPendingClient(db, tenantId, id, async (tx, row) => {
+      if (!input.attestationEnabled) return err('attestation_disabled');
+      const client = await updateActivation(tx, tenantId, row, input, {
+        kind: 'host_attested', actorKind: 'platform_owner', detail: input.reason,
+      }, (at) => ({ ...clearedHostProof, hostVerifiedAt: at, hostProofMethod: 'operator_attested' }));
+      await auditActivation(tx, tenantId, id, input, 'sign-in-client:attest-host', client.updatedAt);
+      return ok(client);
+    }),
+    approveActivation: (tenantId, id, input, checkDns) => withPendingClient(db, tenantId, id, async (tx, row, workspace) => {
+      const refusal = await validateActivationHost(tx, workspace, row.redirectHost, input.allowedHosts);
+      if (refusal !== null) return err(refusal);
+      const access = createTenantAccessReader(tx);
+      const staffGrant = await access.findStaffGrant(input.actorUserId, { tenantId });
+      const member = staffGrant === null ? await access.findMember(tenantId, input.actorUserId) : null;
+      const selfApproval = staffGrant !== null || (member !== null && member.deletedAt === null);
+      if (selfApproval && !input.selfApprovalAllowed) return err('self_approval_forbidden');
+      if (row.hostVerifiedAt === null || row.hostProofMethod === null) return err('host_not_verified');
+      let checkedAt: string;
+      if (row.hostProofMethod === 'dns_txt') {
+        const proof = await verifyChallenge(row, input.clock, checkDns);
+        if (!proof.ok) return proof;
+        checkedAt = proof.value;
+      } else {
+        if (!input.attestationEnabled) return err('attestation_disabled');
+        if (await wasAttestedSinceAuthentication(tx, tenantId, row, input.actorUserId, input.authenticatedAt)) {
+          return err('attestation_session_reused');
+        }
+        checkedAt = input.clock.nowIso();
+      }
+      const stamp = { ...input, at: checkedAt };
+      const client = await updateActivation(tx, tenantId, row, stamp, { kind: 'activated', actorKind: 'platform_owner' }, (at) => ({
+        state: 'active', activatedAt: at, activatedByUserId: input.actorUserId,
+      }));
+      await auditActivation(tx, tenantId, id, stamp, 'sign-in-client:activate', client.updatedAt, selfApproval);
+      return ok(client);
+    }),
+    rejectActivation: (tenantId, id, input) => withPendingClient(db, tenantId, id, async (tx, row) => {
+      const client = await updateActivation(tx, tenantId, row, input, {
+        kind: 'activation_rejected', actorKind: 'platform_owner',
+      }, () => clearedHostProof);
+      await auditActivation(tx, tenantId, id, input, 'sign-in-client:reject', client.updatedAt);
+      return ok(client);
+    }),
+  };
+};

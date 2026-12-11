@@ -1,0 +1,468 @@
+import { eq } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+import { createOAuth2Crypto } from '#adapters/auth/oauth2-crypto.js';
+import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
+import { DELETED_MEMBER_DISPLAY, memberTombstone, signInClientHostsSchema } from '#core/domain/index.js';
+
+import { createEmailHmac } from '../crypto/email-hmac.js';
+import { closeDb, createDb, type Db } from './client.js';
+import { createOAuth2Repository, sanitizeStagingOAuth2 } from './oauth2.js';
+import { createMemberErasureRepository } from './repositories.js';
+import {
+  members, oauthAccessTokens, oauthAuthorizationCodes, oauthAuthorizationRequests, oauthGrants, oauthSubjects, platformAuditEvents,
+  session, signInClientEvents, signInClientHostReservations, signInClients, tenantDomains, tenants, user,
+} from './schema.js';
+import { createSignInClientRepository } from './sign-in-clients.js';
+import { createTestDatabase } from './test-database-name.js';
+
+const now = '2026-12-11T12:00:00.000Z';
+const daysLater = '2026-12-15T12:00:00.000Z';
+const oneMinuteLater = '2026-12-11T12:01:00.000Z';
+const tenMinutesLater = '2026-12-11T12:10:00.000Z';
+const credentialExpiry = '2027-03-11T12:00:00.000Z';
+const platform = 'platform.example.test';
+const crypto = createOAuth2Crypto();
+const credentials = createSignInClientCrypto();
+const nextId = () => globalThis.crypto.randomUUID();
+const deferred = () => {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+};
+const stamp = (at = now) => ({ at, eventId: nextId() });
+let db: Db;
+let close: (() => Promise<void>) | undefined;
+
+beforeAll(async () => {
+  const databaseUrl = process.env['DATABASE_URL'];
+  if (databaseUrl === undefined) throw new Error('DATABASE_URL is required');
+  if (process.env['TOGETHER_TEST_DATABASE_TEMPLATE'] === undefined) {
+    db = createDb('node-postgres', databaseUrl);
+    close = () => closeDb(db);
+  } else {
+    const database = await createTestDatabase('together_oauth2', databaseUrl);
+    db = database.db;
+    close = database.close;
+  }
+});
+afterAll(async () => { await close?.(); });
+
+const withRollback = async (test: (tx: Db) => Promise<void>): Promise<void> => {
+  const rollback = new Error('Discard OAuth integration fixtures');
+  try {
+    await db.transaction(async (tx) => {
+      await test(tx);
+      throw rollback;
+    });
+  } catch (error) {
+    if (error !== rollback) throw error;
+  }
+};
+
+const seedIdentity = async (tx: Db) => {
+  const userId = nextId();
+  const sessionId = nextId();
+  const email = `${userId}@example.test`;
+  await tx.insert(user).values({ id: userId, name: 'OAuth integration user', email, emailVerified: true });
+  await tx.insert(session).values({ id: sessionId, userId, token: nextId(), updatedAt: new Date(now), expiresAt: new Date(credentialExpiry) });
+  return { userId, sessionId, email };
+};
+
+const seedWorkspace = async (tx: Db) => {
+  const tenantId = nextId();
+  const slug = `oauth-${tenantId}`;
+  await tx.insert(tenants).values({ id: tenantId, slug, name: 'OAuth integration workspace', createdAt: now });
+  return { tenantId, slug };
+};
+
+const seedClient = async (tx: Db, tenantId: string, slug: string, active = true) => {
+  const clientId = credentials.generateId();
+  const redirectHost = `${nextId()}.example.test`;
+  const redirectUri = `https://${redirectHost}/Return/a%2Fb`;
+  const registry = createSignInClientRepository(tx, platform);
+  expect(await registry.create(tenantId, {
+    ...stamp(), id: clientId, name: 'Integration client', redirectHost, redirectUris: [redirectUri],
+    secretHash: credentials.hash(credentials.generateSecret()), secretExpiresAt: credentialExpiry,
+  })).toMatchObject({ ok: true });
+  if (active) {
+    await tx.update(signInClients).set({ state: 'active', hostVerifiedAt: now, hostProofMethod: 'dns_txt', activatedAt: now })
+      .where(eq(signInClients.clientId, clientId));
+  }
+  return { registry, clientId, redirectUri, redirectHost, allowedHosts: signInClientHostsSchema.parse(`${slug}=${redirectHost}`) };
+};
+
+const seedOAuth = async (tx: Db, identity?: Awaited<ReturnType<typeof seedIdentity>>) => {
+  const { tenantId, slug } = await seedWorkspace(tx);
+  const client = await seedClient(tx, tenantId, slug);
+  const account = identity ?? await seedIdentity(tx);
+  const { userId, sessionId } = account;
+  let at = now;
+  const oauth = createOAuth2Repository(tx, { nowIso: () => at });
+  const binding = { userId, sessionId };
+  const draft = (id = crypto.generateRequestId()): Parameters<typeof oauth.createRequest>[1] => ({
+    id, clientId: client.clientId, redirectUri: client.redirectUri, scopes: ['openid', 'email'], nonce: 'consent-nonce',
+    state: 'consent-state', prompt: [], maxAge: null, codeChallenge: 's256-challenge', binding: null,
+  });
+  const allow = (codeHash = crypto.hashCode(crypto.generateCode()), newSubject = crypto.generateSubject()) => ({
+    kind: 'allow', code: { codeHash, authTime: now }, newSubject,
+  } as const);
+  const exchange = (codeHash: string, tokenHash = crypto.hashAccessToken(crypto.generateAccessToken())) => ({
+    credentialVersion: 1, codeHash, tokenHash, redirectUri: client.redirectUri,
+    verifyPkce: (challenge: string) => challenge === 's256-challenge',
+    issue: async (_code: unknown, subject: string) => Promise.resolve(subject),
+  });
+  const consent = async () => {
+    const request = draft();
+    await oauth.createRequest(tenantId, request);
+    await oauth.bindRequest(tenantId, request.id, binding);
+    const decision = allow();
+    expect(await oauth.decideRequest(tenantId, request.id, binding, decision)).not.toBeNull();
+    return decision;
+  };
+  const remove = async () => {
+    await tx.delete(tenants).where(eq(tenants.id, tenantId));
+    await tx.delete(signInClientHostReservations).where(eq(signInClientHostReservations.clientId, client.clientId));
+    await tx.delete(user).where(eq(user.id, userId));
+  };
+  return { ...client, tenantId, slug, account, binding, oauth, draft, allow, exchange, consent, remove, setTime: (time: string) => { at = time; } };
+};
+
+describe('Postgres OAuth persistence', () => {
+  it('scopes consent to a workspace and first session, and consumes the request on either decision', () => withRollback(async (tx) => {
+    const f = await seedOAuth(tx);
+    const { tenantId: otherTenant } = await seedWorkspace(tx);
+    const request = f.draft();
+    expect(await f.oauth.createRequest(otherTenant, request)).toBeNull();
+    expect(await f.oauth.createRequest(f.tenantId, { ...request, redirectUri: request.redirectUri.replace('%2F', '/') })).toBeNull();
+    expect(await f.oauth.createRequest(f.tenantId, request)).toMatchObject({ binding: null, expiresAt: tenMinutesLater });
+    expect(await f.oauth.findRequestTenant(request.id)).toBe(f.tenantId);
+    expect(await f.oauth.decideRequest(f.tenantId, request.id, f.binding, { kind: 'deny' })).toBeNull();
+    const other = await seedIdentity(tx);
+    expect(await f.oauth.bindRequest(f.tenantId, request.id, { ...f.binding, userId: other.userId })).toBeNull();
+    expect(await f.oauth.bindRequest(otherTenant, request.id, f.binding)).toBeNull();
+    expect(await f.oauth.bindRequest(f.tenantId, request.id, f.binding)).toMatchObject({ binding: f.binding });
+    expect(await f.oauth.bindRequest(f.tenantId, request.id, other)).toBeNull();
+    expect(await f.oauth.decideRequest(f.tenantId, request.id, other, { kind: 'deny' })).toBeNull();
+    expect(await f.oauth.decideRequest(f.tenantId, request.id, f.binding, { kind: 'deny' })).toMatchObject({ id: request.id });
+    expect(await f.oauth.decideRequest(f.tenantId, request.id, f.binding, f.allow())).toBeNull();
+    expect(await f.oauth.findRequestTenant(request.id)).toBeNull();
+  }));
+
+  it('purges at most 100 expired requests on insert and refuses an expired binding', () => withRollback(async (tx) => {
+    const f = await seedOAuth(tx);
+    const expired = Array.from({ length: 101 }, () => f.draft().id);
+    await tx.insert(oauthAuthorizationRequests).values(expired.map((id) => ({
+      ...f.draft(id), tenantId: f.tenantId, createdAt: now, expiresAt: oneMinuteLater,
+    })));
+    f.setTime(oneMinuteLater);
+    expect(await f.oauth.bindRequest(f.tenantId, expired[0] ?? '', f.binding)).toBeNull();
+    await f.oauth.createRequest(f.tenantId, f.draft());
+    const requests = await tx.select().from(oauthAuthorizationRequests).where(eq(oauthAuthorizationRequests.tenantId, f.tenantId));
+    expect(requests.filter(({ id }) => expired.includes(id))).toHaveLength(1);
+    expect(requests).toHaveLength(2);
+  }));
+
+  it('creates stable workspace subjects and skips consent only when the stored grant covers the scopes', () => withRollback(async (tx) => {
+    const f = await seedOAuth(tx);
+    const first = await f.consent();
+    await f.consent();
+    const [subject] = await tx.select().from(oauthSubjects).where(eq(oauthSubjects.tenantId, f.tenantId));
+    expect(subject?.subject).toBe(first.newSubject);
+    expect(subject?.subject).not.toBe(f.binding.userId);
+    const other = await seedWorkspace(tx);
+    const client = await seedClient(tx, other.tenantId, other.slug);
+    const request = { ...f.draft(), clientId: client.clientId, redirectUri: client.redirectUri, binding: f.binding };
+    await f.oauth.createRequest(other.tenantId, request);
+    const otherDecision = f.allow();
+    await f.oauth.decideRequest(other.tenantId, request.id, f.binding, otherDecision);
+    expect(otherDecision.newSubject).not.toBe(first.newSubject);
+    expect(await tx.query.oauthSubjects.findFirst({ where: eq(oauthSubjects.tenantId, other.tenantId) })).toMatchObject({ subject: otherDecision.newSubject });
+    const code = { ...f.draft(), ...f.binding, ...f.allow().code };
+    expect(await f.oauth.issueCodeForGrant(f.tenantId, f.clientId, { ...code, scopes: ['openid', 'profile'] })).toBe(false);
+    expect(await f.oauth.issueCodeForGrant(f.tenantId, f.clientId, code)).toBe(true);
+  }));
+
+  it('rejects mismatched callbacks, verifiers and clients before consuming a code, and enforces exact expiry', () => withRollback(async (tx) => {
+    const f = await seedOAuth(tx);
+    const peer = await seedClient(tx, f.tenantId, f.slug);
+    const { code } = await f.consent();
+    const attempt = f.exchange(code.codeHash);
+    const invalid = { ok: false, error: 'invalid_grant' };
+    expect(await f.oauth.exchangeCode(f.tenantId, peer.clientId, attempt)).toEqual(invalid);
+    expect(await f.oauth.exchangeCode(f.tenantId, f.clientId, { ...attempt, redirectUri: f.redirectUri.toLowerCase() })).toEqual(invalid);
+    expect(await f.oauth.exchangeCode(f.tenantId, f.clientId, { ...attempt, verifyPkce: () => false })).toEqual(invalid);
+    expect(await tx.query.oauthAuthorizationCodes.findFirst({ where: eq(oauthAuthorizationCodes.codeHash, code.codeHash) }))
+      .toMatchObject({ consumedAt: null });
+    f.setTime(oneMinuteLater);
+    expect(await f.oauth.exchangeCode(f.tenantId, f.clientId, attempt)).toEqual(invalid);
+    expect(await f.oauth.findAccessToken(attempt.tokenHash)).toBeNull();
+  }));
+
+  it('rolls back a failed token write with opaque errors and checks eligibility before issuing', () => withRollback(async (tx) => {
+    const f = await seedOAuth(tx);
+    const first = await f.consent();
+    const attempt = f.exchange(first.code.codeHash);
+    expect(await f.oauth.exchangeCode(f.tenantId, f.clientId, attempt)).toMatchObject({ ok: true });
+    const second = await f.consent();
+    const conflict = f.exchange(second.code.codeHash, attempt.tokenHash);
+    const failed = f.oauth.exchangeCode(f.tenantId, f.clientId, conflict);
+    await expect(failed).rejects.toThrow(/^OAuth database operation failed$/u);
+    await expect(failed).rejects.not.toHaveProperty('cause');
+    expect(await tx.query.oauthAuthorizationCodes.findFirst({ where: eq(oauthAuthorizationCodes.codeHash, second.code.codeHash) }))
+      .toMatchObject({ consumedAt: null });
+    const ineligible = f.exchange(second.code.codeHash);
+    expect(await f.oauth.exchangeCode(f.tenantId, f.clientId, { ...ineligible, issue: async () => null }))
+      .toEqual({ ok: false, error: 'invalid_grant' });
+    expect(await f.oauth.findAccessToken(ineligible.tokenHash)).toBeNull();
+  }));
+
+  it('serializes competing exchanges and replay revokes only the tokens derived from that code', async () => {
+    const f = await seedOAuth(db);
+    try {
+      const first = await f.consent();
+      const unrelated = await f.consent();
+      const other = f.exchange(unrelated.code.codeHash);
+      expect(await f.oauth.exchangeCode(f.tenantId, f.clientId, other)).toMatchObject({ ok: true });
+      const a = f.exchange(first.code.codeHash);
+      const b = f.exchange(first.code.codeHash);
+      const results = await Promise.all([
+        f.oauth.exchangeCode(f.tenantId, f.clientId, a), f.oauth.exchangeCode(f.tenantId, f.clientId, b),
+      ]);
+      expect(results).toEqual(expect.arrayContaining([{ ok: true, value: first.newSubject }, { ok: false, error: 'invalid_grant' }]));
+      expect(await f.oauth.findAccessToken(a.tokenHash)).toBeNull();
+      expect(await f.oauth.findAccessToken(b.tokenHash)).toBeNull();
+      expect(await f.oauth.findAccessToken(other.tokenHash)).toMatchObject({ clientId: f.clientId, subject: first.newSubject });
+      f.setTime(tenMinutesLater);
+      expect(await f.oauth.findAccessToken(other.tokenHash)).toBeNull();
+    } finally {
+      await f.remove();
+    }
+  });
+
+  it('rejects pre-rotation credentials at exchange without invalidating previously issued access', () => withRollback(async (tx) => {
+    const f = await seedOAuth(tx);
+    const earlier = await f.consent();
+    const issued = f.exchange(earlier.code.codeHash);
+    expect(await f.oauth.exchangeCode(f.tenantId, f.clientId, issued)).toMatchObject({ ok: true });
+    const { code } = await f.consent();
+    expect(await f.registry.rotate(f.tenantId, f.clientId, {
+      ...stamp(), expectedCredentialVersion: 1, secretHash: credentials.hash(credentials.generateSecret()), secretExpiresAt: credentialExpiry,
+    })).toMatchObject({ ok: true, value: { credentialVersion: 2 } });
+    const stale = f.exchange(code.codeHash);
+    expect(await f.oauth.exchangeCode(f.tenantId, f.clientId, stale)).toEqual({ ok: false, error: 'invalid_client' });
+    expect(await f.oauth.findAccessToken(issued.tokenHash)).not.toBeNull();
+    expect(await f.oauth.exchangeCode(f.tenantId, f.clientId, { ...stale, credentialVersion: 2 })).toMatchObject({ ok: true });
+  }));
+
+  it('serializes retirement with an in-flight exchange and leaves no usable token', async () => {
+    const f = await seedOAuth(db);
+    try {
+      const { code } = await f.consent();
+      const attempt = f.exchange(code.codeHash);
+      const issuing = deferred();
+      const release = deferred();
+      const exchanged = f.oauth.exchangeCode(f.tenantId, f.clientId, { ...attempt, issue: async (_code, subject) => {
+        issuing.resolve();
+        await release.promise;
+        return subject;
+      } });
+      await Promise.race([issuing.promise, exchanged.then(() => { throw new Error('Exchange did not reach token issuance'); })]);
+      const retired = f.registry.disable(f.tenantId, f.clientId, stamp(oneMinuteLater));
+      release.resolve();
+      expect(await Promise.all([exchanged, retired])).toMatchObject([{ ok: true }, { ok: true, value: { state: 'retired' } }]);
+      expect(await f.oauth.findAccessToken(attempt.tokenHash)).toBeNull();
+      expect(await db.query.oauthAuthorizationCodes.findFirst({ where: eq(oauthAuthorizationCodes.codeHash, code.codeHash) })).toBeUndefined();
+    } finally {
+      await f.remove();
+    }
+  });
+
+  it('scrubs retired clients while preserving their subjects and other clients', () => withRollback(async (tx) => {
+    const f = await seedOAuth(tx);
+    const other = await seedClient(tx, f.tenantId, f.slug);
+    const first = await f.consent();
+    const attempt = f.exchange(first.code.codeHash);
+    await f.oauth.exchangeCode(f.tenantId, f.clientId, attempt);
+    await f.oauth.createRequest(f.tenantId, f.draft());
+    const otherRequest = { ...f.draft(), clientId: other.clientId, redirectUri: other.redirectUri };
+    await f.oauth.createRequest(f.tenantId, otherRequest);
+    await tx.update(signInClients).set({ hostChallengeHash: 'challenge-digest', hostChallengeExpiresAt: daysLater, activatedByUserId: f.binding.userId })
+      .where(eq(signInClients.clientId, f.clientId));
+    const result = await f.registry.disable(f.tenantId, f.clientId, stamp(oneMinuteLater));
+    expect(result).toMatchObject({ ok: true, value: { state: 'retired', hostVerifiedAt: null, activatedAt: null } });
+    if (result.ok) expect(result.value).not.toHaveProperty('hostProofMethod');
+    const retired = await tx.query.signInClients.findFirst({ where: eq(signInClients.clientId, f.clientId) });
+    expect(retired).toMatchObject({ hostChallengeHash: null, hostChallengeExpiresAt: null, hostProofMethod: null, activatedByUserId: null });
+    expect(await tx.query.oauthAuthorizationRequests.findMany({ where: eq(oauthAuthorizationRequests.tenantId, f.tenantId) })).toMatchObject([{ id: otherRequest.id }]);
+    expect(await tx.query.oauthAuthorizationCodes.findMany({ where: eq(oauthAuthorizationCodes.clientId, f.clientId) })).toEqual([]);
+    expect(await tx.query.oauthGrants.findMany({ where: eq(oauthGrants.clientId, f.clientId) })).toEqual([]);
+    expect(await tx.query.oauthSubjects.findFirst({ where: eq(oauthSubjects.tenantId, f.tenantId) })).toBeDefined();
+    expect(await tx.query.oauthAccessTokens.findFirst({ where: eq(oauthAccessTokens.tokenHash, attempt.tokenHash) })).toMatchObject({ revokedAt: expect.any(String) });
+    expect(await f.oauth.findActiveClient(f.clientId)).toBeNull();
+    expect(await f.oauth.findAccessToken(attempt.tokenHash)).toBeNull();
+  }));
+
+  it('deletes copied OAuth artifacts and host challenges but keeps active clients, grants and subjects during staging sanitation', () => withRollback(async (tx) => {
+    const f = await seedOAuth(tx);
+    const decision = await f.consent();
+    const attempt = f.exchange(decision.code.codeHash);
+    await f.oauth.exchangeCode(f.tenantId, f.clientId, attempt);
+    const request = f.draft();
+    await f.oauth.createRequest(f.tenantId, request);
+    const pending = await seedClient(tx, f.tenantId, f.slug, false);
+    for (const id of [f.clientId, pending.clientId]) {
+      await tx.update(signInClients).set({
+        hostChallengeHash: 'challenge-digest', hostChallengeExpiresAt: daysLater, hostVerifiedAt: now, hostProofMethod: 'dns_txt',
+      }).where(eq(signInClients.clientId, id));
+    }
+    await sanitizeStagingOAuth2(tx);
+    expect(await tx.query.oauthAuthorizationRequests.findMany()).toEqual([]);
+    expect(await tx.query.oauthAuthorizationCodes.findMany()).toEqual([]);
+    expect(await tx.query.oauthAccessTokens.findMany()).toEqual([]);
+    expect(await tx.query.signInClients.findFirst({ where: eq(signInClients.clientId, f.clientId) }))
+      .toMatchObject({ state: 'active', hostChallengeHash: null, hostChallengeExpiresAt: null, hostProofMethod: 'dns_txt' });
+    expect(await tx.query.signInClients.findFirst({ where: eq(signInClients.clientId, pending.clientId) }))
+      .toMatchObject({ state: 'pending_activation', hostChallengeHash: null, hostChallengeExpiresAt: null, hostVerifiedAt: null, hostProofMethod: null });
+    expect(await tx.query.oauthGrants.findFirst({ where: eq(oauthGrants.clientId, f.clientId) })).toBeDefined();
+    expect(await tx.query.oauthSubjects.findFirst({ where: eq(oauthSubjects.tenantId, f.tenantId) })).toBeDefined();
+  }));
+
+  it.each([false, true])('erases workspace OAuth rows when another workspace retains the account: %s', (retained) => withRollback(async (tx) => {
+    const erased = await seedOAuth(tx);
+    const other = retained ? await seedOAuth(tx, erased.account) : null;
+    const addMember = async (f: typeof erased) => {
+      const id = nextId();
+      await tx.insert(members).values({ id, tenantId: f.tenantId, userId: f.account.userId, email: f.account.email, createdAt: now });
+      const decision = await f.consent();
+      const access = f.exchange(decision.code.codeHash);
+      await f.oauth.exchangeCode(f.tenantId, f.clientId, access);
+      await f.oauth.createRequest(f.tenantId, { ...f.draft(), binding: f.binding });
+      return id;
+    };
+    const memberId = await addMember(erased);
+    if (other !== null) await addMember(other);
+    const counts = async (f: typeof erased) => [
+      await tx.query.oauthAuthorizationRequests.findMany({ where: eq(oauthAuthorizationRequests.tenantId, f.tenantId) }),
+      await tx.query.oauthAuthorizationCodes.findMany({ where: eq(oauthAuthorizationCodes.clientId, f.clientId) }),
+      await tx.query.oauthAccessTokens.findMany({ where: eq(oauthAccessTokens.clientId, f.clientId) }),
+      await tx.query.oauthGrants.findMany({ where: eq(oauthGrants.clientId, f.clientId) }),
+      await tx.query.oauthSubjects.findMany({ where: eq(oauthSubjects.tenantId, f.tenantId) }),
+    ].map((rows) => rows.length);
+    expect(await counts(erased)).toEqual([1, 1, 1, 1, 1]);
+    const tombstone = memberTombstone(memberId);
+    const erasure = createMemberErasureRepository(tx, createEmailHmac(Buffer.alloc(32, 7).toString('base64')));
+    expect(await erasure.pseudonymize(erased.tenantId, {
+      memberId, deletedAt: oneMinuteLater, severedUserId: tombstone.userId, tombstoneEmail: tombstone.email,
+      postAuthorDisplay: DELETED_MEMBER_DISPLAY,
+    })).toMatchObject({ authUserErased: !retained });
+    expect(await counts(erased)).toEqual([0, 0, 0, 0, 0]);
+    if (other !== null) expect(await counts(other)).toEqual([1, 1, 1, 1, 1]);
+  }));
+});
+
+const seedActivation = async (tx: Db) => {
+  const { tenantId, slug } = await seedWorkspace(tx);
+  const creator = await seedIdentity(tx);
+  const operator = await seedIdentity(tx);
+  const client = await seedClient(tx, tenantId, slug, false);
+  const owner = (at = now) => ({ ...stamp(at), actorUserId: creator.userId, clock: { nowIso: () => at } });
+  const operation = (at = now) => ({ ...stamp(at), actorUserId: operator.userId, actorEmail: operator.email, auditId: nextId(), environment: 'staging' });
+  const approval = (at = oneMinuteLater) => ({
+    ...operation(at), allowedHosts: client.allowedHosts, attestationEnabled: true, selfApprovalAllowed: false,
+    authenticatedAt: now, clock: { nowIso: () => at },
+  });
+  const challenge = crypto.generateHostChallenge();
+  const challengeHash = crypto.hashHostChallenge(challenge);
+  const request = { ...owner(), allowedHosts: client.allowedHosts, challengeHash };
+  const checkDns = vi.fn(async ({ challengeHash: hash }: { challengeHash: string }) => Promise.resolve(crypto.verifyHostChallenge(challenge, hash)));
+  const readClient = () => tx.query.signInClients.findFirst({ where: eq(signInClients.clientId, client.clientId) });
+  return { ...client, tenantId, slug, operator, owner, operation, approval, request, checkDns, readClient };
+};
+
+describe('Postgres sign-in client activation', () => {
+  it('stores only the challenge digest, requires a valid proof and rechecks it inside approval', () => withRollback(async (tx) => {
+    const f = await seedActivation(tx);
+    expect(await f.registry.findActivationTenant(f.clientId)).toBe(f.tenantId);
+    const request = await f.registry.requestActivation(f.tenantId, f.clientId, f.request);
+    expect(request).toMatchObject({ ok: true, value: { state: 'pending_activation', hostVerifiedAt: null } });
+    if (request.ok) expect(request.value).not.toHaveProperty('hostProofMethod');
+    expect(JSON.stringify(request)).not.toContain(f.request.challengeHash);
+    expect(await f.readClient()).toMatchObject({ hostChallengeHash: f.request.challengeHash, hostChallengeExpiresAt: expect.any(String) });
+    expect((await f.registry.listPendingActivation()).find(({ id }) => id === f.clientId)).toBeUndefined();
+    expect(await f.registry.checkActivation(f.tenantId, f.clientId, f.owner(daysLater), f.checkDns))
+      .toEqual({ ok: false, error: 'challenge_expired' });
+    expect(f.checkDns).not.toHaveBeenCalled();
+    const expiredDuringLookup = { nowIso: vi.fn(() => now).mockReturnValueOnce(now).mockReturnValueOnce(daysLater) };
+    expect(await f.registry.checkActivation(f.tenantId, f.clientId, { ...f.owner(), clock: expiredDuringLookup }, f.checkDns))
+      .toEqual({ ok: false, error: 'challenge_expired' });
+    expect(await f.registry.checkActivation(f.tenantId, f.clientId, f.owner(), f.checkDns))
+      .toMatchObject({ ok: true, value: { state: 'pending_activation', hostProofMethod: 'dns_txt' } });
+    expect((await f.registry.listPendingActivation()).find(({ id }) => id === f.clientId))
+      .toEqual({ id: f.clientId, workspaceSlug: f.slug, redirectHost: f.redirectHost, name: 'Integration client', redirectUris: [f.redirectUri], hostProofMethod: 'dns_txt' });
+    f.checkDns.mockResolvedValueOnce(false);
+    expect(await f.registry.approveActivation(f.tenantId, f.clientId, f.approval(), f.checkDns))
+      .toEqual({ ok: false, error: 'host_control_lost' });
+    expect(await f.registry.approveActivation(f.tenantId, f.clientId, f.approval(daysLater), f.checkDns))
+      .toEqual({ ok: false, error: 'challenge_expired' });
+    expect(await f.registry.approveActivation(f.tenantId, f.clientId, f.approval(), f.checkDns))
+      .toMatchObject({ ok: true, value: { state: 'active', hostProofMethod: 'dns_txt', activatedAt: oneMinuteLater } });
+    expect(f.checkDns).toHaveBeenCalledTimes(4);
+    expect(await f.readClient()).toMatchObject({ activatedByUserId: f.operator.userId });
+    expect((await f.registry.listPendingActivation()).find(({ id }) => id === f.clientId)).toBeUndefined();
+    expect(await f.registry.rejectActivation(f.tenantId, f.clientId, f.operation())).toEqual({ ok: false, error: 'client_not_pending' });
+  }));
+
+  it('rechecks the workspace host pair and verified custom-domain exclusion', () => withRollback(async (tx) => {
+    const f = await seedActivation(tx);
+    const other = await seedWorkspace(tx);
+    expect(await f.registry.requestActivation(other.tenantId, f.clientId, f.request)).toEqual({ ok: false, error: 'client_not_found' });
+    expect(await f.registry.requestActivation(f.tenantId, f.clientId, { ...f.request, allowedHosts: new Map() }))
+      .toEqual({ ok: false, error: 'host_unavailable' });
+    await tx.insert(tenantDomains).values({ id: nextId(), domain: f.redirectHost, tenantId: other.tenantId, kind: 'custom', verified: true, createdAt: now });
+    expect(await f.registry.requestActivation(f.tenantId, f.clientId, f.request)).toEqual({ ok: false, error: 'host_unavailable' });
+    await tx.update(tenantDomains).set({ verified: false }).where(eq(tenantDomains.domain, f.redirectHost));
+    await f.registry.requestActivation(f.tenantId, f.clientId, f.request);
+    await f.registry.checkActivation(f.tenantId, f.clientId, f.owner(), f.checkDns);
+    expect(await f.registry.approveActivation(f.tenantId, f.clientId, { ...f.approval(), allowedHosts: new Map() }, f.checkDns))
+      .toEqual({ ok: false, error: 'host_unavailable' });
+    await tx.update(tenantDomains).set({ verified: true }).where(eq(tenantDomains.domain, f.redirectHost));
+    expect(await f.registry.approveActivation(f.tenantId, f.clientId, f.approval(), f.checkDns)).toEqual({ ok: false, error: 'host_unavailable' });
+    expect(f.checkDns).toHaveBeenCalledTimes(1);
+  }));
+
+  it('replaces stale proofs, audits decisions atomically and protects both approval separation rules', () => withRollback(async (tx) => {
+    const f = await seedActivation(tx);
+    const reason = 'The delegated host is controlled by the verified workspace operator.';
+    await f.registry.requestActivation(f.tenantId, f.clientId, f.request);
+    await f.registry.checkActivation(f.tenantId, f.clientId, f.owner(), f.checkDns);
+    const rejected = f.operation();
+    expect(await f.registry.rejectActivation(f.tenantId, f.clientId, rejected)).toMatchObject({ ok: true, value: { hostVerifiedAt: null } });
+    expect(await f.readClient()).toMatchObject({ hostChallengeHash: null, hostChallengeExpiresAt: null, hostProofMethod: null });
+    const attested = f.operation();
+    expect(await f.registry.attestHost(f.tenantId, f.clientId, { ...attested, attestationEnabled: false, reason })).toEqual({ ok: false, error: 'attestation_disabled' });
+    expect(await f.registry.attestHost(f.tenantId, f.clientId, { ...attested, attestationEnabled: true, reason }))
+      .toMatchObject({ ok: true, value: { hostProofMethod: 'operator_attested' } });
+    expect(await f.registry.approveActivation(f.tenantId, f.clientId, { ...f.approval(), attestationEnabled: false }, f.checkDns))
+      .toEqual({ ok: false, error: 'attestation_disabled' });
+    expect(await f.registry.approveActivation(f.tenantId, f.clientId, f.approval(), f.checkDns)).toEqual({ ok: false, error: 'attestation_session_reused' });
+    const approval = { ...f.approval(), authenticatedAt: '2026-12-11T12:00:30.000Z' };
+    await tx.insert(members).values({
+      id: nextId(), tenantId: f.tenantId, userId: f.operator.userId, email: f.operator.email, createdAt: now,
+    });
+    expect(await f.registry.approveActivation(f.tenantId, f.clientId, approval, f.checkDns)).toEqual({ ok: false, error: 'self_approval_forbidden' });
+    await expect(f.registry.approveActivation(f.tenantId, f.clientId, { ...approval, selfApprovalAllowed: true, auditId: rejected.auditId }, f.checkDns))
+      .rejects.toThrow('Sign-in client registry database operation failed');
+    expect(await f.readClient()).toMatchObject({ state: 'pending_activation', activatedAt: null });
+    expect(await tx.query.signInClientEvents.findFirst({ where: eq(signInClientEvents.id, approval.eventId) })).toBeUndefined();
+    expect(await f.registry.approveActivation(f.tenantId, f.clientId, { ...approval, selfApprovalAllowed: true }, f.checkDns))
+      .toMatchObject({ ok: true, value: { state: 'active', hostProofMethod: 'operator_attested' } });
+    expect(await tx.query.signInClientEvents.findFirst({ where: eq(signInClientEvents.id, attested.eventId) }))
+      .toMatchObject({ kind: 'host_attested', actorKind: 'platform_owner', actorUserId: f.operator.userId, detail: reason });
+    for (const [id, action] of [[rejected.auditId, 'reject'], [attested.auditId, 'attest-host'], [approval.auditId, 'activate']] as const) {
+      expect(await tx.query.platformAuditEvents.findFirst({ where: eq(platformAuditEvents.id, id) })).toMatchObject({ action: `sign-in-client:${action}`, status: 'succeeded' });
+    }
+    expect(await tx.query.platformAuditEvents.findFirst({ where: eq(platformAuditEvents.id, approval.auditId) }))
+      .toMatchObject({ detail: JSON.stringify({ tenantId: f.tenantId, clientId: f.clientId, selfApprovalWaived: true }) });
+  }));
+});

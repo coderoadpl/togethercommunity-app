@@ -1,3 +1,4 @@
+import { sanitizeStagingOAuth2 } from '#adapters/db/oauth2.js';
 import { createPurchaseSmokeRepository } from '#adapters/db/purchase-smoke.js';
 import { createPurchaseSmokeTransaction } from '#adapters/db/purchase-smoke-transaction.js';
 import type { PurchaseSmokeRepository, PurchaseSmokeTransaction } from '#core/server/purchase-smoke-ports.js';
@@ -1325,6 +1326,7 @@ export const createDeps = (
     ...reseedMarkers(env),
     secrets: createTenantSecretScan(db),
     sanitizeFurgonetka: () => sanitizeFurgonetkaConnections(db, secretCrypto, ids),
+    sanitizeOAuth2: () => sanitizeStagingOAuth2(db),
 
     secretCrypto,
     platformAudit: createPlatformAuditRepository(db),

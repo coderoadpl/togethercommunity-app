@@ -10,6 +10,7 @@ import { DEFAULT_PARCEL_TEMPLATE, lessonEditionSchema, orderProviderIdentifiers,
 import { eraseMarketingDeliveryPayloads } from './marketing-delivery-erasure.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
 import { eraseBuyerConversations } from './buyer-conversation-erasure.js';
+import { eraseWorkspaceOAuth2 } from './oauth2.js';
 import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
 
 import migrationJournal from '../../drizzle/meta/_journal.json' with { type: 'json' };
@@ -3183,6 +3184,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
           .where(and(eq(emailEvents.tenantId, tenantId), eq(emailEvents.id, event.id)));
       }
 
+      await eraseWorkspaceOAuth2(tx, tenantId, member.userId);
       const memberLinks = await tx
         .select({ value: sql<number>`count(*)::int` })
         .from(members)

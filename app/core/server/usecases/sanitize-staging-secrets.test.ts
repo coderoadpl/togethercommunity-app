@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   err,
@@ -40,6 +40,7 @@ const deps = (
       databaseFingerprint: 'staging-fingerprint',
       productionDatabaseFingerprint: 'production-fingerprint',
       ...markers,
+      sanitizeOAuth2: vi.fn(async () => undefined),
       secrets: {
         listAll: async () => [...remaining],
         deleteById: async (id) => {
@@ -97,6 +98,7 @@ describe('sanitizeStagingSecrets', () => {
       },
     });
     expect(harness.remaining.map((secret) => secret.id)).toEqual(['secret-readable']);
+    expect(harness.deps.sanitizeOAuth2).toHaveBeenCalledOnce();
   });
 
   it('records a platform audit event carrying the counts', async () => {
@@ -131,6 +133,7 @@ describe('sanitizeStagingSecrets', () => {
     });
     expect(harness.remaining).toHaveLength(1);
     expect(harness.recorded).toEqual([]);
+    expect(harness.deps.sanitizeOAuth2).not.toHaveBeenCalled();
   });
 
   it('refuses a non-production deployment pointed at the production database', async () => {
@@ -149,6 +152,7 @@ describe('sanitizeStagingSecrets', () => {
       },
     });
     expect(harness.remaining).toHaveLength(1);
+    expect(harness.deps.sanitizeOAuth2).not.toHaveBeenCalled();
   });
 
   it('keeps an unexpected failure opaque while auditing it', async () => {

@@ -1,17 +1,17 @@
-import { and, asc, eq, gt, notExists, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, not, or, sql } from 'drizzle-orm';
 
 import {
   err,
-  isSignInClientPlatformHost,
   ok,
   signInClientEventSchema,
   signInClientPublicSchema,
-  type SignInClientEvent,
+  type SignInClientDirectOwnerEventKind,
 } from '#core/domain/index.js';
 import type { SignInClientMutation, SignInClientRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
-import { signInClientEvents, signInClientHostReservations, signInClients, tenantDomains, tenants } from './schema.js';
+import { signInClientEvents, signInClientHostReservations, signInClients, tenants } from './schema.js';
+import { signInClientHostExclusion } from './sign-in-client-host-exclusion.js';
 
 const publicColumns = {
   id: signInClients.clientId,
@@ -51,7 +51,7 @@ const appendEvent = async (
   db: Db,
   tenantId: string,
   clientId: string,
-  kind: SignInClientEvent['kind'],
+  kind: SignInClientDirectOwnerEventKind,
   credentialVersion: number,
   stamp: SignInClientMutation,
 ): Promise<void> => {
@@ -75,23 +75,18 @@ export const createSignInClientRepository = (
   additionalPlatformHosts: readonly (string | undefined)[] = [],
 ): SignInClientRepository => ({
   create: async (tenantId, input) => {
-    if (isSignInClientPlatformHost(input.redirectHost, baseDomain)
-      || additionalPlatformHosts.some((host) => host?.toLowerCase().replace(/\.$/u, '') === input.redirectHost)) {
-      return err('host_unavailable');
-    }
+    const excluded = signInClientHostExclusion(db, input.redirectHost, { baseDomain, additionalPlatformHosts });
+    if (excluded === true) return err('host_unavailable');
     return withoutBoundValues(() => db.transaction(async (tx) => {
       const [workspace] = await tx.select({ id: tenants.id, status: tenants.status })
         .from(tenants).where(eq(tenants.id, tenantId)).for('share');
       if (workspace?.status !== 'active') return err('workspace_unavailable');
 
-      const verifiedDomain = tx.select({ hostname: tenantDomains.domain }).from(tenantDomains).where(and(
-        eq(tenantDomains.domain, input.redirectHost), eq(tenantDomains.kind, 'custom'), eq(tenantDomains.verified, true),
-      ));
       const reservation = tx.select({
         hostname: sql<string>`${input.redirectHost}`.as('hostname'),
         clientId: sql<string>`${input.id}`.as('client_id'),
         reservedAt: sql<string>`${input.at}::timestamptz`.as('reserved_at'),
-      }).from(tenants).where(and(eq(tenants.id, tenantId), notExists(verifiedDomain)));
+      }).from(tenants).where(and(eq(tenants.id, tenantId), not(excluded)));
       const [reserved] = await tx.insert(signInClientHostReservations).select(reservation)
         .onConflictDoNothing({ target: signInClientHostReservations.hostname })
         .returning({ hostname: signInClientHostReservations.hostname });

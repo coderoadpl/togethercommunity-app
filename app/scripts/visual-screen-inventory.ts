@@ -603,11 +603,28 @@ export const SCREENS: readonly ScreenSpec[] = [
       await page.getByTestId('dashboard-member-row').first().waitFor(visible);
       if (!desktop) return;
       await page.getByTestId('dashboard-aside').waitFor(visible);
+      if (page.viewportSize()?.width === 1440) {
+        const firstRowCount = await page.getByTestId('dashboard-tiles').evaluate((grid) => {
+          const firstTop = grid.firstElementChild?.getBoundingClientRect().top;
+          return [...grid.children].filter((tile) => tile.getBoundingClientRect().top === firstTop).length;
+        });
+        const grid = await page.getByTestId('dashboard-grid').boundingBox();
+        const recent = await page.getByTestId('dashboard-recent-members').boundingBox();
+        assert(firstRowCount === 4, `Dashboard must have four tiles in the first row, found ${firstRowCount}`);
+        assert(grid !== null && recent !== null && grid.x === recent.x && grid.width === recent.width,
+          'Dashboard recent members must span the grid width');
+      }
       const manage = page.getByTestId('dashboard-member-row').first().getByRole('button', { name: en.members.manage });
       await manage.waitFor(visible);
       const hit = await manage.evaluate((element) => {
-        const rect = element.getBoundingClientRect();
+        const scrollY = window.scrollY;
+        let rect = element.getBoundingClientRect();
+        if (rect.top + rect.height / 2 >= window.innerHeight) {
+          element.scrollIntoView({ block: 'center', behavior: 'instant' });
+          rect = element.getBoundingClientRect();
+        }
         const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        if (window.scrollY !== scrollY) window.scrollTo({ top: scrollY, behavior: 'instant' });
         return { clear: top !== null && (element === top || element.contains(top)), topTestId: top instanceof HTMLElement ? top.dataset['testid'] ?? null : null, topTag: top?.tagName ?? null };
       });
       assert(hit.clear, `Dashboard member manage action must not be covered: ${JSON.stringify(hit)}`);

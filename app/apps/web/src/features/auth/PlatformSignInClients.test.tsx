@@ -1,0 +1,65 @@
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
+import { expect, it } from 'vitest';
+
+import { en } from '../../i18n/en.js';
+import { renderWithProviders } from '../../test/render.js';
+import { server } from '../../test/server.js';
+import { PlatformSignInClients } from './PlatformSignInClients.js';
+
+const id = 'sc_aaaaaaaaaaaaaaaaaaaaaa';
+const host = 'return.example.com';
+const date = '2026-03-01T10:00:00.000Z';
+const client = {
+  id, name: 'External app', redirectHost: host, redirectUris: [`https://${host}/callback`],
+  state: 'pending_activation', credentialVersion: 1, createdAt: date, updatedAt: date,
+  hostVerifiedAt: null, secretRotatedAt: null, secretExpiresAt: date, retiredAt: null, activatedAt: null,
+};
+const pending = { id, name: client.name, redirectHost: host, redirectUris: client.redirectUris, hostProofMethod: 'dns_txt', workspaceSlug: 'workspace' };
+const platform = '/api/platform/sign-in-clients';
+const success = <T,>(data: T) => HttpResponse.json({ ok: true, data });
+
+it.each(['approve', 'reject'] as const)('shows return addresses and confirms %s before the mutation', async (kind) => {
+  let changed = false;
+  server.use(
+    http.get(`${platform}/pending`, () => success({ clients: changed ? [] : [pending] })),
+    http.post(`${platform}/${id}/${kind}`, () => {
+      changed = true;
+      return success({ client: kind === 'reject' ? client : { ...client, state: 'active', hostVerifiedAt: date, hostProofMethod: 'dns_txt', activatedAt: date } });
+    }),
+  );
+  renderWithProviders(<PlatformSignInClients />);
+  expect(await screen.findByText(client.redirectUris[0] ?? '')).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: en.oauth[kind] }));
+  expect(changed).toBe(false);
+  await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: en.oauth[kind] }));
+  expect(await screen.findByText(en.oauth.emptyPending)).toBeVisible();
+});
+
+it('accepts a client ID and a reason for attestation before the client appears in the queue', async () => {
+  const submissions: unknown[] = [];
+  server.use(
+    http.get(`${platform}/pending`, () => success({ clients: submissions.length === 0 ? [] : [{ ...pending, hostProofMethod: 'operator_attested' }] })),
+    http.post(`${platform}/${id}/attest-host`, async ({ request }) => {
+      submissions.push(await request.json());
+      return success({ client: { ...client, hostVerifiedAt: date, hostProofMethod: 'operator_attested' } });
+    }),
+  );
+  renderWithProviders(<PlatformSignInClients />);
+  await userEvent.click(await screen.findByRole('button', { name: en.oauth.attest }));
+  const submit = screen.getByRole('button', { name: en.oauth.attest });
+  expect(submit).toBeDisabled();
+  await userEvent.type(screen.getByRole('textbox', { name: en.oauth.clientId }), id);
+  await userEvent.type(screen.getByRole('textbox', { name: en.oauth.attestReason }), 'Verified control with the hosting provider');
+  await userEvent.click(submit);
+  expect(await screen.findByText(en.oauth.operatorProof)).toBeVisible();
+  expect(submissions).toEqual([{ reason: 'Verified control with the hosting provider' }]);
+});
+
+it('does not render operator controls when the server refuses access', async () => {
+  server.use(http.get(`${platform}/pending`, () => HttpResponse.json({ ok: false, error: { code: 'forbidden', message: 'Forbidden' } }, { status: 403 })));
+  renderWithProviders(<PlatformSignInClients />);
+  await waitFor(() => expect(screen.getByRole('alert')).toBeVisible());
+  expect(screen.queryByRole('button', { name: en.oauth.attest })).toBeNull();
+});

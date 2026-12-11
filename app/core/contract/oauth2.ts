@@ -1,14 +1,14 @@
 import { z } from 'zod';
 
-import { oauth2ErrorSchema, oauth2ScopeParamSchema, oauth2ScopesSchema } from '#core/domain/oauth2.js';
+import { OAUTH2_AUTHORIZE_PATH, OAUTH2_ISSUER_PATH, oauth2ErrorSchema, oauth2ScopeParamSchema, oauth2ScopesSchema } from '#core/domain/oauth2.js';
 import { signInClientHostSchema, signInClientNameSchema } from '#core/domain/sign-in-client.js';
 
-export const OAUTH2_ISSUER_PATH = '/api/oauth2';
+export { OAUTH2_ISSUER_PATH } from '#core/domain/oauth2.js';
 
 export const OAUTH2_ROUTES = {
   discovery: { method: 'GET', path: `${OAUTH2_ISSUER_PATH}/.well-known/openid-configuration` },
   jwks: { method: 'GET', path: `${OAUTH2_ISSUER_PATH}/.well-known/jwks.json` },
-  authorize: { method: 'GET', path: `${OAUTH2_ISSUER_PATH}/authorize` },
+  authorize: { method: 'GET', path: OAUTH2_AUTHORIZE_PATH },
   consentRequest: { method: 'GET', path: `${OAUTH2_ISSUER_PATH}/consent-requests/:id` },
   consentDecision: { method: 'POST', path: `${OAUTH2_ISSUER_PATH}/consent-requests/:id/decision` },
   token: { method: 'POST', path: `${OAUTH2_ISSUER_PATH}/token` },
@@ -17,13 +17,20 @@ export const OAUTH2_ROUTES = {
 } as const;
 
 export const oauth2ConsentRequestIdSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
+export const OAUTH2_CONSENT_PATH = '/oauth/consent';
+export const OAUTH2_ERROR_PATH = '/oauth/error';
+
 export const oauth2ConsentRequestOutputSchema = z.object({
   clientName: signInClientNameSchema,
   redirectHost: signInClientHostSchema,
   workspaceName: z.string().min(1),
   email: z.string().email(),
   scopes: oauth2ScopesSchema,
+  restartTo: z.string().startsWith(`${OAUTH2_ROUTES.authorize.path}?`),
 }).strict();
+
+export type OAuth2ConsentRequest = z.output<typeof oauth2ConsentRequestOutputSchema>;
+export type OAuth2ConsentDecision = z.input<typeof oauth2ConsentDecisionInputSchema>['decision'];
 
 export const oauth2ConsentDecisionInputSchema = z.object({ decision: z.enum(['allow', 'deny']) }).strict();
 export const oauth2ConsentDecisionOutputSchema = z.object({

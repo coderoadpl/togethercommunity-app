@@ -54,7 +54,7 @@ The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. 
 
 `proposal:submit:coupons` is listed for `owner` only so that the intersection of a propose-mode shop management key with its issuing owner keeps it; no owner-session route uses it. The direct-mode rows of `POST /api/m2m/shop/coupons` and `POST /api/m2m/shop/coupons/:id/archive` list no capability, their capability cell reading `none (refused in this mode)`, and no principal: `shop:coupons:write` cannot be granted to a direct-mode key, which key creation and a database check refuse, and both routes refuse a direct-mode key before any handler runs. A propose-mode key reaches them only as a `coupon.create` or `coupon.archive` proposal, neither of which can be part of a group. Each operation runs in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner, and needs `coupon:write`, which the owner holds: `coupon.create` inserts the coupon and `coupon.archive` changes only the status of an active coupon to archived.
 
-Closed capability count: 160. Route rows: 679. Exported `Ctx` use-case rows: 496.
+Closed capability count: 160. Route rows: 679. Exported `Ctx` use-case rows: 497.
 
 ## Human-readable diff
 
@@ -1112,6 +1112,7 @@ no changes
 | `organizations.ts#listOrganizationAuditEvents` | organization:audit:read | organization-owner, organization-admin | organization-owner, organization-admin | yes | core/server/usecases/organizations.ts organization authorization call |
 | `payment-event-rejections.ts#listPaymentEventRejections` | order:reconcile | owner, admin | owner, admin | yes | core/server/usecases/payment-event-rejections.ts authorization call |
 | `platform-data-reset.ts#resetPlatformData` | platform:data:reset | platform-owner | platform-owner | yes | core/server/usecases/platform-data-reset.ts authorization call |
+| `platform-sign-in-clients.ts#canManagePlatformSignInClients` | platform:sign-in-client:activate | platform-owner | platform-owner | yes | core/server/usecases/platform-sign-in-clients.ts authorization call |
 | `platform-sign-in-clients.ts#listPendingPlatformSignInClients` | platform:sign-in-client:activate | platform-owner | platform-owner | yes | core/server/usecases/platform-sign-in-clients.ts authorization call |
 | `platform-sign-in-clients.ts#attestPlatformSignInClientHost` | platform:sign-in-client:activate | platform-owner | platform-owner | yes | core/server/usecases/platform-sign-in-clients.ts authorization call |
 | `platform-sign-in-clients.ts#approvePlatformSignInClient` | platform:sign-in-client:activate | platform-owner | platform-owner | yes | core/server/usecases/platform-sign-in-clients.ts authorization call |

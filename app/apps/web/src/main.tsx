@@ -43,6 +43,7 @@ import {
   Outlet,
   RouterProvider,
 } from '@tanstack/react-router';
+import { OAUTH2_CONSENT_PATH, OAUTH2_ERROR_PATH } from '#core/contract/oauth2.js';
 import { MEMBER_ROUTE_PATHS } from '#core/contract/index.js';
 import { HOSTED_CART_PATH } from '#core/domain/index.js';
 
@@ -61,6 +62,10 @@ import { TenantGate } from './features/tenant-not-found/TenantNotFoundPage.js';
 import { CartCheckoutRoute, CheckoutRoute, SalesLinkOfferRoute } from './routes/checkout.js';
 import { HomeRoute } from './routes/home.js';
 import { LoginRoute, validateLoginSearch } from './routes/login.js';
+import { OAuthConsentRoute } from './routes/oauth.consent.js';
+import { OAuthErrorRoute } from './routes/oauth.error.js';
+import { PlatformSignInClients } from './routes/platform.sign-in-clients.js';
+import { PLATFORM_SIGN_IN_CLIENTS_PATH } from './lib/auth-return.js';
 import {
   ContactsPanel,
   ContactDetailPanel,
@@ -178,6 +183,9 @@ const loginRoute = createRoute({
   validateSearch: validateLoginSearch,
   component: LoginRoute,
 });
+const oauthConsentRoute = createRoute({ getParentRoute: () => rootRoute, path: OAUTH2_CONSENT_PATH, component: OAuthConsentRoute });
+const oauthErrorRoute = createRoute({ getParentRoute: () => rootRoute, path: OAUTH2_ERROR_PATH, component: OAuthErrorRoute });
+const platformSignInClientsRoute = createRoute({ getParentRoute: () => rootRoute, path: PLATFORM_SIGN_IN_CLIENTS_PATH, component: PlatformSignInClients });
 const salesLinkOfferRoute = createRoute({ getParentRoute: () => rootRoute, path: '/offer/$slug', component: SalesLinkOfferRoute });
 const cartCheckoutRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -566,6 +574,9 @@ const router = createRouter({
     indexRoute,
     publicSurveyRoute,
     loginRoute,
+    oauthConsentRoute,
+    oauthErrorRoute,
+    platformSignInClientsRoute,
     cartCheckoutRoute,
     checkoutRoute,
     salesLinkOfferRoute,

@@ -6,6 +6,7 @@ import {
   removePasskeyMutation,
   enableTwoFactorMutation,
   verifyTotpMutation,
+  verifyPasswordMutation,
   disableTwoFactorMutation,
   regenerateBackupCodesMutation,
 } from '#core/client/index.js';
@@ -85,6 +86,7 @@ export const fixtureAuth = {
   requestMagicLink: unavailableAuthPreview,
   resetPassword: unavailableAuthPreview,
   signOut: unavailableAuthPreview,
+  verifyPassword: unavailableAuthPreview,
   signInWithPasskey: unavailableAuthPreview,
   verifyBackupCode: unavailableAuthPreview,
   signInWithGoogle: unavailableAuthPreview,
@@ -126,6 +128,7 @@ export const fixtureAuthActions = {
   removePasskey: removePasskeyMutation(fixtureAuth),
   enableTwoFactor: enableTwoFactorMutation(fixtureAuth),
   verifyTotp: verifyTotpMutation(fixtureAuth),
+  verifyPassword: verifyPasswordMutation(fixtureAuth),
   disableTwoFactor: disableTwoFactorMutation(fixtureAuth),
   regenerateBackupCodes: regenerateBackupCodesMutation(fixtureAuth),
 };

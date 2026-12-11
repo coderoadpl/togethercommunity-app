@@ -10,7 +10,7 @@ import { activateOAuthFixtureClient, changeOAuthFixtureIdentity, expireOAuthFixt
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { session, tenantAdmins, tenants, user } from '#adapters/db/schema.js';
 import {
-  OAUTH2_ROUTES, oauth2ConsentDecisionOutputSchema, oauth2TokenOutputSchema,
+  OAUTH2_ROUTES, oauth2ConsentDecisionOutputSchema, oauth2ConsentRequestOutputSchema, oauth2TokenOutputSchema,
 } from '#core/contract/oauth2.js';
 import { API_PATHS } from '#core/contract/index.js';
 
@@ -248,7 +248,21 @@ it('enforces cookie origin, binds consent to one session, and consumes allow and
   assertPrivate(rejected);
   expect(rejected.headers.get('referrer-policy')).toBe('no-referrer');
   const details = await f.consent(request, 'GET');
-  expect(await details.json()).toEqual({ clientName: 'Relying party', redirectHost: f.host, workspaceName: 'OIDC workspace', email: f.email, scopes: ['openid', 'profile', 'email'] });
+  const payload = oauth2ConsentRequestOutputSchema.parse(await details.json());
+  expect(payload).toMatchObject({ clientName: 'Relying party', redirectHost: f.host, workspaceName: 'OIDC workspace', email: f.email, scopes: ['openid', 'profile', 'email'] });
+  const restart = new URL(payload.restartTo, origin);
+  expect(restart.origin).toBe(origin);
+  expect(restart.pathname).toBe(OAUTH2_ROUTES.authorize.path);
+  expect(Object.fromEntries(restart.searchParams)).toEqual({ client_id: f.id, redirect_uri: f.redirectUri,
+    response_type: 'code', scope: 'openid profile email', nonce: 'one-time nonce', state: 'signed in',
+    code_challenge_method: 'S256', code_challenge: challenge, prompt: 'consent' });
+  const next = await f.app.request(restart, { headers: { cookie: (await f.newSession()).cookie } });
+  expect(next.status).toBe(302);
+  const continuation = new URL(next.headers.get('location') ?? '', origin);
+  expect(continuation.pathname).toBe('/oauth/consent');
+  const nextId = continuation.searchParams.get('request');
+  expect(nextId).toMatch(/^[a-zA-Z0-9_-]{43}$/u);
+  expect(nextId).not.toBe(request);
   expect((await f.consent(request, 'POST', { cookie: (await f.newSession()).cookie })).status).toBe(404);
   const denied = await f.consent(request, 'POST', { decision: 'deny' });
   const { redirectTo } = oauth2ConsentDecisionOutputSchema.parse(await denied.json());

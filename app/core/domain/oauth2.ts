@@ -2,6 +2,9 @@ import { z } from 'zod';
 
 import { signInClientIdSchema, signInClientRedirectUriSchema, signInClientSecretSchema } from './sign-in-client.js';
 
+export const OAUTH2_ISSUER_PATH = '/api/oauth2';
+export const OAUTH2_AUTHORIZE_PATH = `${OAUTH2_ISSUER_PATH}/authorize`;
+
 export const OAUTH2_SCOPES = ['openid', 'profile', 'email'] as const;
 export const OAUTH2_PROMPTS = ['none', 'login', 'consent'] as const;
 

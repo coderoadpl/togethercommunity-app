@@ -1,5 +1,6 @@
+import { OAUTH2_AUTHORIZE_PATH } from '#core/domain/oauth2.js';
 import { err, ok } from '#core/domain/index.js';
-import type { OAuth2Crypto, OAuth2SessionBinding } from '#core/server/oauth2-ports.js';
+import type { OAuth2Crypto, OAuth2Request, OAuth2SessionBinding } from '#core/server/oauth2-ports.js';
 import type { AuthenticatedUser } from '#core/server/ports.js';
 
 import { callbackRedirect, findOAuth2Client, oauth2SessionIsFresh, type OAuth2Deps } from './shared.js';
@@ -17,11 +18,22 @@ const readConsent = async (id: string, user: AuthenticatedUser, deps: OAuth2Deps
   return ok({ request, client, account, binding });
 };
 
+const restartAuthorization = (request: OAuth2Request) => {
+  const query = new URLSearchParams({
+    client_id: request.clientId, redirect_uri: request.redirectUri, response_type: 'code',
+    scope: request.scopes.join(' '), nonce: request.nonce, state: request.state,
+    code_challenge_method: 'S256', code_challenge: request.codeChallenge,
+    prompt: request.prompt.includes('login') ? 'login consent' : 'consent',
+  });
+  if (request.maxAge !== null) query.set('max_age', String(request.maxAge));
+  return `${OAUTH2_AUTHORIZE_PATH}?${query.toString()}`;
+};
+
 export const getOAuth2Consent = async (id: string, user: AuthenticatedUser, deps: OAuth2Deps) => {
   const consent = await readConsent(id, user, deps);
   if (!consent.ok) return consent;
   const { client, request, account } = consent.value;
-  return ok({ clientName: client.name, redirectHost: client.redirectHost, workspaceName: client.workspaceName, email: account.email, scopes: request.scopes });
+  return ok({ clientName: client.name, redirectHost: client.redirectHost, workspaceName: client.workspaceName, email: account.email, scopes: request.scopes, restartTo: restartAuthorization(request) });
 };
 
 export const decideOAuth2Consent = async (input: {

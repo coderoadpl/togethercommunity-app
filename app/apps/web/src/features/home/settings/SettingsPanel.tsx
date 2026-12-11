@@ -47,6 +47,7 @@ import { ShipxSettingsCard } from './ShipxSettingsCard.js';
 import { TeamSettingsPanel } from './TeamSettingsPanel.js';
 import { InvoiceSettingsPanel } from './InvoiceSettingsPanel.js';
 import { BrandingSettingsPanel } from './BrandingSettingsPanel.js';
+import { SignInClientsPanel } from './SignInClientsPanel.js';
 import { SecurityPanel } from './SecurityPanel.js';
 import { TenantDomainsPanel } from './TenantDomainsPanel.js';
 
@@ -609,7 +610,7 @@ const EmailVerificationPanel = () => {
 };
 
 export const SettingsPanel = () => {
-  const { tenant } = usePanelContext();
+  const { tenant, emailVerified, impersonating } = usePanelContext();
   const t = useTranslations();
   const navigate = useNavigate();
   const hash = useRouterState({ select: (state) => state.location.hash });
@@ -704,6 +705,7 @@ export const SettingsPanel = () => {
             <EmailVerificationPanel />
           </Box>
           <SecurityPanel />
+          {canEdit && emailVerified && !impersonating ? <SignInClientsPanel tenantId={tenant.id} /> : null}
         </Stack>
       ) : null}
       {section === 'diagnostics' ? (

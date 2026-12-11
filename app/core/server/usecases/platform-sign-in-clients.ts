@@ -18,11 +18,14 @@ export interface PlatformSignInClientDeps extends SignInClientActivationDeps {
 
 type ReadAuthentication = () => Promise<string | null>;
 
-const platformOwnerContext = (ctx: Ctx, deps: PlatformSignInClientDeps): Ctx => ({
+const platformOwnerContext = (ctx: Ctx, deps: Pick<PlatformSignInClientDeps, 'ownerEmails'>): Ctx => ({
   ...ctx,
   capabilities: ctx.impersonation === undefined && ctx.machineActor === undefined && ctx.capabilities === undefined
     && isPlatformOwner(ctx.identity.email, deps.ownerEmails) ? capabilitiesForPrincipal('platform-owner') : [],
 });
+
+export const canManagePlatformSignInClients = (ctx: Ctx, deps: Pick<PlatformSignInClientDeps, 'ownerEmails' | 'providerEnabled'>): boolean =>
+  deps.providerEnabled && authorize(platformOwnerContext(ctx, deps), 'platform:sign-in-client:activate') === null;
 
 const freshAuthentication = async (
   read: ReadAuthentication, deps: PlatformSignInClientDeps,

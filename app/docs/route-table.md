@@ -339,6 +339,12 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/sign-in-clients` | authenticated | mutating | sign in client create |
 | `POST /api/sign-in-clients/:id/rotate-secret` | authenticated | mutating | sign in client rotate secret |
 | `POST /api/sign-in-clients/:id/disable` | authenticated | mutating | sign in client disable |
+| `POST /api/sign-in-clients/:id/activation-request` | authenticated | mutating | sign in client activation request |
+| `POST /api/sign-in-clients/:id/activation-check` | authenticated | mutating | sign in client activation check |
+| `GET /api/platform/sign-in-clients/pending` | authenticated | read | platform sign in clients pending |
+| `POST /api/platform/sign-in-clients/:id/attest-host` | authenticated | mutating | platform sign in client attest host |
+| `POST /api/platform/sign-in-clients/:id/approve` | authenticated | mutating | platform sign in client approve |
+| `POST /api/platform/sign-in-clients/:id/reject` | authenticated | mutating | platform sign in client reject |
 | `GET /api/orders/changes` | authenticated | read | order changes |
 | `GET /api/orders/:orderId/timeline` | authenticated | read | Staff session: buyer timeline (order:read) |
 | `GET /api/marketing/contacts/:contactId/timeline` | authenticated | read | Staff session: buyer timeline (order:read and marketing:contact:read) |

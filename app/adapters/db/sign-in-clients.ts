@@ -12,8 +12,12 @@ import {
   type SignInClientHosts,
 } from '#core/domain/index.js';
 import type { Clock, SignInClientMutation, SignInClientRepository } from '#core/server/index.js';
-import type {
-  SignInClientActivationRefusal, SignInClientActivationRepository, SignInClientDnsChallenge,
+import { isRecentSessionAuthentication } from '#core/server/session-authentication.js';
+import {
+  hostChallengeExpiresAt,
+  type SignInClientActivationRefusal,
+  type SignInClientActivationRepository,
+  type SignInClientDnsChallenge,
 } from '#core/server/sign-in-client-activation-ports.js';
 
 import type { Db } from './client.js';
@@ -297,7 +301,7 @@ const createActivationRepository = (
       if (refusal !== null) return err(refusal);
       return ok(await updateActivation(tx, tenantId, row, input, { kind: 'activation_requested', actorKind: 'direct_owner' }, (at) => ({
         ...clearedHostProof, hostChallengeHash: input.challengeHash,
-        hostChallengeExpiresAt: new Date(Date.parse(at) + 72 * 60 * 60 * 1000).toISOString(),
+        hostChallengeExpiresAt: hostChallengeExpiresAt(at),
       })));
     }),
     checkActivation: (tenantId, id, input, checkDns) => withPendingClient(db, tenantId, id, async (tx, row, workspace) => {
@@ -337,6 +341,7 @@ const createActivationRepository = (
         }
         checkedAt = input.clock.nowIso();
       }
+      if (!isRecentSessionAuthentication(input.authenticatedAt, checkedAt)) return err('reauthentication_required');
       const stamp = { ...input, at: checkedAt };
       const client = await updateActivation(tx, tenantId, row, stamp, { kind: 'activated', actorKind: 'platform_owner' }, (at) => ({
         state: 'active', activatedAt: at, activatedByUserId: input.actorUserId,

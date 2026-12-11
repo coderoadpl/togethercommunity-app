@@ -8,7 +8,7 @@ import {
   sensitiveSessionMiddleware,
 } from 'better-auth/api';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
-import { createCookieGetter, deleteSessionCookie, getCookies } from 'better-auth/cookies';
+import { createCookieGetter, deleteSessionCookie, getCookies, parseCookies } from 'better-auth/cookies';
 import { bearer, magicLink, oneTap, twoFactor } from 'better-auth/plugins';
 import { and, eq, inArray, or, relations, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -33,12 +33,14 @@ import {
 } from '#core/domain/index.js';
 import type { AuthPort, Clock, EmailOutboxRepository, IdGenerator, PlatformAuthSendLog, TransactionalEmailSender } from '#core/server/index.js';
 import { safeErrorMessage, safeLogMessage, serializeErrorChain } from '#core/server/log-safety.js';
+import { SESSION_AUTHENTICATION_MAX_AGE_SECONDS, type SessionAuthenticationReader } from '#core/server/session-authentication.js';
 import { authUserColumns, rateLimit } from '#adapters/db/auth-schema.js';
 import type { Db } from '#adapters/db/client.js';
 import type { MemberSignIn, MemberSignInBinding } from '#adapters/db/member-events.js';
 import { account, devMagicLinks, passkey as passkeyTable, session, twoFactor as twoFactorTable, user, verification } from '#adapters/db/schema.js';
 
 import { withoutBrowserSessionToken } from './browser-session-token.js';
+import { encodeSessionAuthentication, readSessionAuthentication, SESSION_AUTHENTICATION_COOKIE } from './session-authentication.js';
 import { twoFactorChallengeUrl } from './two-factor-challenge.js';
 
 const incarnation = Symbol('authenticated account incarnation');
@@ -219,6 +221,7 @@ export interface AuthSettings {
   dispatchEmail(): void;
   keepAlive?(task: Promise<unknown>): void;
   defaultTenantName: string;
+  trackRecentAuthentication?: boolean;
   /** Google OAuth credentials; the provider is wired only when both are present. */
   google: { clientId: string; clientSecret: string } | null;
   captureSignInBinding?(request: Request, userId: string): Promise<MemberSignInBinding | null>;
@@ -240,6 +243,8 @@ export interface AuthSettings {
 
 export const BETTER_AUTH_API_PATH_PATTERN = '/api/auth/*';
 
+export const BETTER_AUTH_PASSWORD_VERIFY_PATH = '/api/auth/verify-password';
+export const BETTER_AUTH_TWO_FACTOR_ENABLE_PATH = '/api/auth/two-factor/enable';
 export const BETTER_AUTH_TWO_FACTOR_TOTP_PATH = '/api/auth/two-factor/verify-totp';
 
 export const BETTER_AUTH_TWO_FACTOR_BACKUP_CODE_PATH = '/api/auth/two-factor/verify-backup-code';
@@ -378,7 +383,13 @@ const passkeyProofMiddleware = createAuthMiddleware(async (ctx) => {
   return { session };
 });
 
-const sensitivePasskeyManagement = () => ({
+const sessionFactorSchema = z.object({ twoFactorEnabled: z.boolean().nullable() });
+const completedPasskeySchema = z.object({ session: z.object({ id: z.string() }) });
+const completedTotpSchema = z.object({ token: z.string().min(1), user: z.object({ id: z.string() }) });
+const recentAuthCookie = (context: Pick<AuthContext, 'createAuthCookie'>) =>
+  context.createAuthCookie(SESSION_AUTHENTICATION_COOKIE, { maxAge: SESSION_AUTHENTICATION_MAX_AGE_SECONDS });
+
+const sensitivePasskeyManagement = (settings: AuthSettings) => ({
   id: 'sensitive-passkey-management',
   hooks: {
     after: [{
@@ -386,8 +397,14 @@ const sensitivePasskeyManagement = () => ({
       handler: createAuthMiddleware(async (ctx) => {
         if (!isSuccessfulPasswordVerification(ctx.context.returned)) return;
         const session = await getAuthoritativeSessionFromCtx(ctx);
-        const verifiedUserId = session?.user.id ?? null;
-        if (verifiedUserId === null) return;
+        if (!session) return;
+        const verifiedUserId = session.user.id;
+        if (settings.trackRecentAuthentication === true && !session.user.twoFactorEnabled) {
+          const recent = recentAuthCookie(ctx.context);
+          ctx.setCookie(recent.name, encodeSessionAuthentication({
+            sessionId: session.session.id, at: settings.clock.nowIso(), factor: 'password',
+          }, ctx.context.secret), recent.attributes);
+        }
         const cookie = ctx.context.createAuthCookie(PASSKEY_SENSITIVE_COOKIE, {
           maxAge: PASSKEY_SENSITIVE_PROOF_MAX_AGE_SECONDS,
         });
@@ -397,6 +414,27 @@ const sensitivePasskeyManagement = () => ({
           ctx.context.secret,
           cookie.attributes,
         );
+      }),
+    }, {
+      matcher: (ctx: { path?: string }) => settings.trackRecentAuthentication === true
+        && (ctx.path === '/passkey/verify-authentication' || ctx.path === '/two-factor/verify-totp'),
+      handler: createAuthMiddleware(async (ctx) => {
+        const factor = ctx.path === '/passkey/verify-authentication' ? 'passkey' : 'totp';
+        const issued = ctx.context.newSession;
+        const authenticated = issued ?? (factor === 'totp' ? await getAuthoritativeSessionFromCtx(ctx) : null);
+        if (!authenticated) return;
+        if (factor === 'passkey') {
+          const result = completedPasskeySchema.safeParse(ctx.context.returned);
+          if (!result.success || result.data.session.id !== authenticated.session.id) return;
+        } else {
+          const result = completedTotpSchema.safeParse(ctx.context.returned);
+          if (!result.success || authenticated.user.id !== result.data.user.id
+            || (!issued && authenticated.session.token !== result.data.token)) return;
+        }
+        const recent = recentAuthCookie(ctx.context);
+        ctx.setCookie(recent.name, encodeSessionAuthentication({
+          sessionId: authenticated.session.id, at: settings.clock.nowIso(), factor,
+        }, ctx.context.secret), recent.attributes);
       }),
     }],
   },
@@ -1273,7 +1311,7 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
         },
       }),
       twoFactorForEverySignIn(primaryBinding, warnFactorObservation),
-      sensitivePasskeyManagement(),
+      sensitivePasskeyManagement(settings),
       redirectTwoFactorNavigation(settings),
       passkeyWithSensitiveManagement(),
       {
@@ -1406,6 +1444,20 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
 };
 
 export type Auth = ReturnType<typeof createAuth>;
+
+export const createSessionAuthenticationReader = (auth: Auth, clock: Clock): SessionAuthenticationReader => ({
+  read: async (headers, expectedSessionId) => {
+    const current = await auth.api.getSession({ headers, query: { disableCookieCache: true, disableRefresh: true } });
+    if (!current || current.session.id !== expectedSessionId || !current.user.emailVerified) return null;
+    const factor = sessionFactorSchema.safeParse(current.user);
+    if (!factor.success) return null;
+    const context = await auth.$context;
+    const proof = parseCookies(headers.get('cookie') ?? '').get(recentAuthCookie(context).name);
+    return readSessionAuthentication({
+      id: current.session.id, createdAt: current.session.createdAt, twoFactorEnabled: factor.data.twoFactorEnabled === true,
+    }, proof, context.secret, clock.nowIso());
+  },
+});
 
 const nameFromEmail = (email: string): string => email.split('@')[0] ?? email;
 

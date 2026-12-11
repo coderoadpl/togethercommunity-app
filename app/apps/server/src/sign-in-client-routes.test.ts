@@ -219,15 +219,21 @@ describe('Dormant sign-in client HTTP management', () => {
     expect(await readRegistry()).toEqual(before);
   });
 
-  it('classifies only the exact three mutations in the session origin inventory and refuses foreign origins', async () => {
+  it('classifies the five mounted mutations in the session origin inventory and refuses foreign origins', async () => {
     const before = await readRegistry();
     const registered = app.routes.filter(({ path, method }) => path.startsWith(listPath) && method !== 'ALL');
     expect(registered.map(({ method, path }) => `${method} ${path}`).sort()).toEqual([
-      'GET /api/sign-in-clients', 'POST /api/sign-in-clients', 'POST /api/sign-in-clients/:id/disable',
+      'GET /api/sign-in-clients', 'POST /api/sign-in-clients',
+      'POST /api/sign-in-clients/:id/activation-check', 'POST /api/sign-in-clients/:id/activation-request',
+      'POST /api/sign-in-clients/:id/disable',
       'POST /api/sign-in-clients/:id/rotate-secret',
     ]);
     expect(registered.every((route) => publicRouteManifestEntry(route) === undefined)).toBe(true);
-    for (const [method, path, body] of operations().slice(1)) {
+    for (const [method, path, body] of [
+      ...operations().slice(1),
+      ['POST', listPath + '/' + pending.client.id + '/activation-check', undefined],
+      ['POST', listPath + '/' + pending.client.id + '/activation-request', undefined],
+    ] as const) {
       expect(requestOriginPolicy(method, path)).toBe('session');
       for (const metadata of [{ origin: 'https://untrusted.example.test' }, {}, { authorization: 'Bearer invalid.signature' }]) {
         const response = await request(app, method, path, { cookie: session('owner').cookie, ...metadata }, body);

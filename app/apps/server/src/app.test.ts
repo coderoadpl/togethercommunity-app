@@ -2,6 +2,7 @@ import { context, trace } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
+import { createOAuth2Crypto } from '#adapters/auth/oauth2-crypto.js';
 import { createInMemorySignInClientRepository } from '#core/server/testing/sign-in-client-fakes.js';
 import { createAvatarImageProcessor } from '#adapters/storage/avatar-images.js';
 import type { EntityVersionRecord, SurveyRepository } from '#core/server/index.js';
@@ -424,6 +425,22 @@ const deps = (input: {
     signInClients: createInMemorySignInClientRepository().repo,
     signInClientHosts: new Map(),
     signInClientCrypto: createSignInClientCrypto(),
+    signInClientActivation: {
+      providerEnabled: false,
+      signInClientActivation: {
+        findActivationTenant: async () => null,
+        listPendingActivation: async () => [],
+        requestActivation: async () => err('client_not_found'),
+        checkActivation: async () => err('client_not_found'),
+        attestHost: async () => err('client_not_found'),
+        approveActivation: async () => err('client_not_found'),
+        rejectActivation: async () => err('client_not_found'),
+      },
+      signInClientHosts: new Map(), hostControlResolver: { resolveTxt: async () => [] }, hostChallengeCrypto: createOAuth2Crypto(),
+      clock: { nowIso: () => '2026-12-11T12:00:00.000Z' }, ids: { nextId: () => 'activation-fixture-id' },
+      ownerEmails: [], environment: 'test', attestationEnabled: false, selfApprovalClientIds: new Set(),
+    },
+    sessionAuthentication: { read: async () => null },
     shopManagementKeys: {
       listByTenant: async () => [],
       create: async () => undefined,

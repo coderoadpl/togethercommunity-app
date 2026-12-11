@@ -1,0 +1,171 @@
+# OpenID Connect provider
+
+Together can sign users in to registered external applications. The provider
+ships disabled; the existing sign-in client registry does not enable it. A
+separate dated repository-owner decision under [PR #508](https://github.com/coderoadpl/togethercommunity-app/pull/508)
+is required before enabling each environment (staging first, then production).
+See the [registration and activation lifecycle](sign-in-clients.md).
+
+## Issuer and protocol
+
+The issuer is `<platform-origin>/api/oauth2`: use `https://start.<APP_BASE_DOMAIN>`
+as the platform origin on multi-tenant deployments, or the origin of
+`APP_BASE_URL` on single-tenant deployments. Use this canonical URL in the
+relying party's configuration. All `/api/oauth2/*` routes return `404` when the
+provider is disabled or on a noncanonical host, including tenant subdomains
+and custom domains. No edge rewrite changes are required.
+
+| Relative to the issuer | Use |
+| --- | --- |
+| `GET /.well-known/openid-configuration` | Discovery: read supported endpoints and algorithms. |
+| `GET /.well-known/jwks.json` | Public signing keys, cacheable for five minutes. |
+| `GET /authorize` | Browser start; uses Together's cookie session, not a bearer header. |
+| `GET /consent-requests/:id`, `POST /consent-requests/:id/decision` | Internal consent UI, bound to the browser session. |
+| `POST /token` | Form-encoded back-channel code exchange. |
+| `GET` or `POST /userinfo` | Back-channel identity read with the OAuth access token in the `Authorization: Bearer` header. |
+
+Only confidential web or backend-for-frontend (BFF) clients are supported.
+Use `response_type=code`, PKCE `S256`, `state`, `nonce`, and an exact registered
+HTTPS redirect URI. Use the same byte-for-byte redirect URI at token exchange.
+Authenticate the client with `client_secret_basic` (preferred) or
+`client_secret_post`, never both. Only users with a verified email and active
+access to the client's workspace may consent. A stale authentication triggers
+step-up; a change of browser session requires a fresh authorization request.
+The authorization response includes `iss`; verify it and `state` before
+exchange. Validate the ID token against discovery and JWKS, including the
+signature, issuer, client ID audience, expiry and nonce. The single-use code
+expires after 60 seconds; ID and access tokens expire after 10 minutes.
+
+| Scope | Claims disclosed in the ID token and UserInfo |
+| --- | --- |
+| `openid` (required) | `sub`, an opaque subject stable within the workspace, not a Together user ID. Erasing and re-creating an account yields a new subject. |
+| `profile` | `name` and optionally `picture` (absolute HTTPS only). |
+| `email` | `email` and `email_verified` (always `true`). |
+
+Use the `(iss, sub)` pair as the account key, not the email address. ID tokens
+also contain standard protocol claims (`iss`, `aud`, `iat`, `exp`, `auth_time`,
+`nonce` and `at_hash`). There are no workspace roles or entitlements, refresh
+tokens or `offline_access`, public/native OAuth clients, or provider-driven
+logout. The relying party manages its own sessions and logout. An OIDC token
+cannot log in to Together or authorize any other Together API.
+
+## Enable an environment
+
+1. Record the dated decision for the target environment. It must cover the
+   exact host pairs and permanent host reservations, proof method, who will
+   approve (or explicitly waived client IDs), disclosures, workspace-scoped
+   subjects and the 90-day client secret with no-overlap rotation. Provision
+   a separate signing key set for each environment.
+2. Apply migration `0196` with the provider disabled. Configure the canonical
+   HTTPS platform origin, secure cookies in production and the exact
+   [`SIGN_IN_CLIENT_HOSTS`](deployment-environments.md#runtime-and-build-configuration)
+   pairs. Configure `PLATFORM_OWNER_EMAILS` for the approvers. Leave
+   `OIDC_HOST_ATTESTATION=disabled` unless explicitly approved outside
+   production; production rejects `enabled`. Leave
+   `OIDC_SELF_APPROVAL_CLIENT_IDS` empty unless the decision names specific
+   client IDs for exemption. The production environment must boot with a
+   valid RSA signing key set and `SECURE_COOKIES=true` when enabled.
+3. Set `OIDC_SIGNING_KEYS` through the environment's write-only secret
+   management path; see the [Kubernetes wiring](kubernetes.md#oidc-signing-keys).
+   Set `OIDC_PROVIDER=enabled` and complete the app rollout. Confirm that
+   canonical discovery and JWKS return `200`, the advertised issuer is exact,
+   JWKS exposes only public fields and `/api/oauth2/*` still returns `404` on
+   noncanonical hosts. Verify the provisioned value by
+   [fingerprint](security.md#secret-fingerprints), not by reading it back.
+4. Register and activate one client per relying-party environment through the
+   [owner and operator lifecycle](sign-in-clients.md#activate-a-client).
+   Confirm the full browser-to-BFF sign-in before enabling the relying party
+   for users. Don't copy keys, client secrets, token bodies or callback queries
+   to logs while testing.
+
+## Generate and rotate signing keys
+
+Use a trusted operator machine with the checkout and dependencies installed.
+From `app/`, write the output only to a new file in a private directory outside
+any repository. Run the generator as the operator, not in CI. The script refuses
+to print to a terminal and emits a one-element JSON array containing a private
+RSA-3072 JWK. This example creates the output with owner-only permissions and
+refuses to overwrite an existing file:
+
+```sh
+(
+  umask 077
+  set -C
+  pnpm exec tsx scripts/oidc-generate-signing-key.ts > /path/to/private-directory/oidc-signing-keys.json
+)
+```
+
+Import the array through the write-only secret manager. Do not pipe the file
+through a viewer, put its contents into command arguments, or commit it. The
+first element signs with `RS256`; all configured keys are published as public
+JWKs. The array accepts one to three keys with distinct `kid` values. Handle
+any private copies under the environment's secret handling policy.
+
+For planned rotation, generate a fresh key, then deploy the following ordered
+arrays. Start each waiting period **after** the rollout is complete on every
+replica. Verify public `kid` values at JWKS, and the signing `kid` in a controlled
+exchange without logging the token.
+
+| Deploy | Effect | Wait before moving on |
+| --- | --- | --- |
+| `[old, new]` | Old key signs; both public keys are visible. | At least 15 minutes (JWKS cache: 5 minutes). |
+| `[new, old]` | New key signs; both public keys are visible. | At least 1 hour (ID token lifetime: 10 minutes). |
+| `[new]` | Only the new key signs and is published. | No further planned step. |
+
+If a signing key is compromised, deploy `[new]` immediately without overlap;
+if replacement is not ready, disable the provider while preparing it. Alert
+relying-party operators so they can refresh cached JWKS and respond to any
+sessions they issued. Removing a key or disabling the provider does not revoke
+previously issued relying-party sessions or force remote JWKS caches to refresh.
+
+## Testflock registration and secret rotation
+
+Use one confidential client record and its own secret for each testflock
+environment. Both the web and iOS flows use testflock's BFF for the HTTPS callback;
+Together never redirects to an iOS custom scheme or Universal Link.
+
+| Testflock environment | Exact redirect URI | Together issuer environment | Host proof |
+| --- | --- | --- | --- |
+| `test-1` (tailnet) | `https://test-1.gazelle-copperhead.ts.net/testflock/auth/oidc/callback` | Staging | Approved operator attestation |
+| `staging-1` | `https://testflock.51-91-58-195.sslip.io/auth/oidc/callback` | Staging | Approved operator attestation |
+| Production | `https://<testflock-production-host>/auth/oidc/callback` | Production | DNS TXT |
+
+The two nonproduction hosts cannot publish the required TXT record. Do not
+register `test-1.gazelle-copperhead.ts.net` before accepting that its permanent
+reservation prevents any other Together sign-in client on that shared host,
+regardless of path. Configure `TESTFLOCK_OIDC_ISSUER`, `TESTFLOCK_OIDC_CLIENT_ID`
+and `TESTFLOCK_OIDC_CLIENT_SECRET_FILE` separately for each testflock deployment.
+Request `openid profile email`.
+
+Rotate the client secret **before day 90** and coordinate the new file and
+relying-party rollout with the Together rotation. The old secret fails at once;
+in-flight exchanges using it may fail and may need to restart authorization.
+There is no overlap or restoration of the previous secret. Already issued
+access tokens remain valid until expiry if the client and user are otherwise
+still eligible. This is separate from the provider's overlapping signing-key
+rotation.
+
+## Suspend or roll back
+
+Prefer keeping the current binary and setting `OIDC_PROVIDER=disabled`
+(environment-wide), or removing the client's host pairs from
+`SIGN_IN_CLIENT_HOSTS` (one client). Complete the rollout and confirm the
+provider returns `404` or the affected client can no longer authorize,
+exchange codes or use UserInfo, respectively. Neither switch changes stored
+client state. To terminate a client permanently, use the current release's
+retirement operation; do not retire a client simply to suspend it.
+
+The frozen `4850db01e` binary can run its reseed against migration `0196`;
+OAuth rows cascade when a workspace is wiped. It can create, list, rotate and
+retire **unverified pending** records on the migrated schema. It cannot list a
+workspace with an active client: its response parser rejects the active state
+without a write. Migration `0196` accepts the frozen retirement update for
+verified pending and active records at the SQL level, but the frozen response
+parser rejects the returned metadata and the transaction rolls back for both.
+A disabled provider does not remove these incompatible records. Do not rely on
+that binary to retire them or use an ad hoc SQL retirement: it would not do the
+current release's OAuth cleanup. If a binary rollback is unavoidable, inventory
+active and host-verified pending records while the current binary is available.
+Keep the current binary with the feature disabled until an approved data plan
+resolves that compatibility limit. The migration is not reversed by toggling
+the flag or by rolling back the image.

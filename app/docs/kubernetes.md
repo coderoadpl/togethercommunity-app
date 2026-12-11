@@ -227,6 +227,7 @@ Required by the chosen configuration:
 - On-demand TLS admission: `INTERNAL_PORT=48732`
 - A pooled `DATABASE_URL`: `REALTIME_DATABASE_URL` with a direct connection for `LISTEN`
 - Google sign-in: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
+- Enabled OpenID Connect provider: `OIDC_SIGNING_KEYS` (see [wiring below](#oidc-signing-keys))
 - Trace export: `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_SERVICE_NAME`
 
 The packaged production overlay wires the SES settings. Supply the SMTP
@@ -246,6 +247,27 @@ variable, `TOGETHER_VISUAL_CLOCK`, `SNS_TEST_CERT_PEM_BASE64`, and the
 which would hand custom-domain provisioning back to the previous hosting
 provider. Without them custom domains run in the manual activation mode
 described in the [custom domains guide](custom-domains.md).
+
+### OIDC signing keys
+
+The [app Deployment](../../deploy/k8s/base/together/app/deployment.yaml) reads
+`OIDC_SIGNING_KEYS` via an optional `secretKeyRef` to key `OIDC_SIGNING_KEYS`
+in Secret `together-oidc-signing`, in the app namespace (`together` in
+production). The packaged secrets overlay does not provision this Secret.
+After separate dated approval, have the environment's owner-controlled secret
+reconciler materialize it from the write-only secret store. Do not put key
+material in the ConfigMap, `together-app-env`, a committed Secret manifest, the
+image, or the migration and cron workloads. A dormant deployment does not
+need the Secret. An enabled app refuses to start without valid keys.
+
+Set `OIDC_PROVIDER` and the non-secret `OIDC_HOST_ATTESTATION` and
+`OIDC_SELF_APPROVAL_CLIENT_IDS` settings in app runtime configuration, not as
+build arguments. They default to disabled, disabled and empty respectively.
+Environment variables in existing pods do not update when a Secret or
+ConfigMap changes. Use the supported app rollout after reconciling changes,
+check rollout completion before starting a rotation wait, and verify only the
+public JWKS and secret fingerprint, not the Secret contents. Follow the
+[OIDC runbook](oidc-provider.md) for enabling, rotation and suspension.
 
 ### Database TLS
 

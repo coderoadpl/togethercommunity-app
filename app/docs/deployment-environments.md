@@ -106,15 +106,18 @@ A successful reset reports through a snackbar. A failure keeps the confirmation
 dialog open and shows the refusal inline rather than as a toast, so the owner can
 correct the confirmation and retry without reopening the dialog.
 
-`SIGN_IN_CLIENT_HOSTS` is a comma-separated list of exact `workspace-id=host`
-pairs, for example `workspace-id=callback.example.test`. Use workspace IDs,
-not slugs, and lowercase ASCII DNS hosts without schemes, ports, or paths.
-Malformed entries prevent startup. An empty or unset setting blocks creating a
-sign-in client and rotating its secret. Removing a pair blocks rotation for that
-client; verified direct owners can still list and disable clients. Allowing a
-pair permits management only: no client can be activated by this setting.
-Approve pairs before adding them: a successful creation reserves its host
-permanently, even after disable or workspace deletion.
+`SIGN_IN_CLIENT_HOSTS` is a comma-separated list of exact workspace and host
+pairs. Registration and secret rotation use `workspace-id=host`; activation
+request, approval and OIDC use `workspace-slug=host`. For example, when the
+ID is `tenant-example` and the slug is `example`, configure
+`tenant-example=callback.example.test,example=callback.example.test`.
+Use lowercase ASCII DNS hosts without schemes, ports, or paths. Malformed
+entries prevent startup. Removing the ID pair blocks rotation; removing the
+slug pair suspends OIDC use without a database change. Verified direct owners
+can still list and retire clients. Adding these pairs does not verify control,
+approve a client, or enable the [OIDC provider](oidc-provider.md), which is
+disabled by default. Approve pairs before adding them: a successful creation
+reserves its host permanently, even after retirement or workspace deletion.
 
 ## Migration journal
 

@@ -3,7 +3,8 @@
 Together keeps the foundation boundaries while retaining stricter local defaults.
 ESLint enforces `boundaries/element-types`, default-deny
 `boundaries/external`, `@typescript-eslint/no-explicit-any`, and the cast and
-query constraints expressed through `no-restricted-syntax`.
+query constraints expressed through `no-restricted-syntax`. The `no-empty`
+rule also rejects empty `catch` blocks in TypeScript, including tests.
 
 The local `together/query-descriptors-only` rule accepts descriptors only from
 the native client seam or the bound web API. The

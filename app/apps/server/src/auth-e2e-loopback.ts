@@ -17,7 +17,7 @@ import {
 import { SHUTDOWN_DRAIN_TIMEOUT_MS, SHUTDOWN_RELEASE_TIMEOUT_MS } from './node-server-limits.js';
 
 export const startAuthE2eLoopback = async (): Promise<void> => {
-  const env = loadEnv();
+  const env = await loadEnv();
   const database = new URL(env.DATABASE_URL);
   const appUrl = new URL(env.APP_BASE_URL);
   if (env.NODE_ENV !== 'test' || env.APP_ENV !== undefined || env.INTERNAL_PORT !== undefined

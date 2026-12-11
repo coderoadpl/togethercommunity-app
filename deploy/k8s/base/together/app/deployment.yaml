@@ -125,6 +125,13 @@ spec:
                 name: together-site-config
             - secretRef:
                 name: together-app-env
+          env:
+            - name: OIDC_SIGNING_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: together-oidc-signing
+                  key: OIDC_SIGNING_KEYS
+                  optional: true
           ports:
             - name: http
               containerPort: 48730

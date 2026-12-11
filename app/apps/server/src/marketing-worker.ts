@@ -3,7 +3,7 @@ import { safeLogMessage } from '#core/server/log-safety.js';
 import { createDeps } from './composition.js';
 import { loadEnv } from './env.js';
 
-const env = loadEnv();
+const env = await loadEnv();
 const deps = createDeps(env);
 let stopped = false;
 process.once('SIGTERM', () => { stopped = true; });

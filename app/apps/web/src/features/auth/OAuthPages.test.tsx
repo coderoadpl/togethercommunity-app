@@ -79,19 +79,35 @@ it('retries the same choice after password proof for a non-MFA account', async (
   expect(posts).toEqual([{ decision: 'allow' }, { decision: 'allow' }]);
 });
 
-it('requires a second factor and offers a new authorization after session rotation', async () => {
+it.each([false, true])('restarts rather than retrying bound consent after passkey sign-in (TOTP challenge: %s)', async (twoFactorRedirect) => {
   serveConsent();
   serveAccount(true);
   let submissions = 0;
-  vi.spyOn(actions.signInWithPasskey, 'mutationFn').mockResolvedValue({ token: null, twoFactorRedirect: false });
-  server.use(http.post(`${endpoint}/decision`, () => ++submissions === 1 ? needsStepUp() : HttpResponse.json({}, { status: 404 })));
+  vi.spyOn(actions.signInWithPasskey, 'mutationFn').mockResolvedValue({ token: null, twoFactorRedirect });
+  const verify = vi.spyOn(actions.verifyTotp, 'mutationFn')
+    .mockRejectedValueOnce(new Error('Invalid code'))
+    .mockResolvedValue({ token: 'new-session-token', twoFactorRedirect: false });
+  server.use(http.post(`${endpoint}/decision`, () => { submissions += 1; return needsStepUp(); }));
   renderRoute(OAuthConsentPage, `${consent}?request=${id}`);
   await userEvent.click(await screen.findByRole('button', { name: en.oauth.allow }));
   expect(await screen.findByRole('textbox', { name: en.oauth.totp })).toBeVisible();
   expect(screen.queryByLabelText(en.oauth.password)).toBeNull();
   await userEvent.click(screen.getByRole('button', { name: en.auth.passkeyLink }));
+
+  if (twoFactorRedirect) {
+    await waitFor(() => expect(screen.queryByRole('button', { name: en.auth.passkeyLink })).not.toBeInTheDocument());
+    expect(screen.queryByRole('link', { name: en.oauth.restart })).not.toBeInTheDocument();
+    await userEvent.type(screen.getByRole('textbox', { name: en.oauth.totp }), '111111');
+    await userEvent.click(screen.getByRole('button', { name: en.oauth.verify }));
+    expect(await screen.findByRole('alert')).toBeVisible();
+    expect(screen.queryByRole('link', { name: en.oauth.restart })).not.toBeInTheDocument();
+    await userEvent.type(screen.getByRole('textbox', { name: en.oauth.totp }), '123456');
+    await userEvent.click(screen.getByRole('button', { name: en.oauth.verify }));
+  }
+
   expect(await screen.findByRole('link', { name: en.oauth.restart })).toHaveAttribute('href', restartTo);
-  expect(submissions).toBe(2);
+  expect(submissions).toBe(1);
+  expect(verify).toHaveBeenCalledTimes(twoFactorRedirect ? 2 : 0);
 });
 
 it('builds a safe returnTo for a signed-out browser and ignores query-supplied returnTo', async () => {

@@ -126,10 +126,10 @@ export const PlatformSignInClients = () => {
         onConfirm={() => run(decision)} onClose={() => { reset(); setDecision(null); }} />}
       {challenge === null ? null : <RecentAuthenticationDialog onClose={() => setChallenge(null)}
         onSignInAgain={() => window.location.assign(login)}
-        onVerified={(factor) => {
+        onVerified={(session) => {
           setChallenge(null);
           reset();
-          if (challenge.returnTo !== null && factor === 'same-session') setDecision(challenge.returnTo);
+          if (challenge.returnTo !== null && session === 'same-session') setDecision(challenge.returnTo);
           else void reload();
         }} />}
     </FocusCard>

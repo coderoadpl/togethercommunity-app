@@ -82,7 +82,11 @@ const ConsentRequest = ({ id }: { id: string }) => {
         onDecision={submit} onSwitch={switchAccount} />
       {stepUp === null ? null : <RecentAuthenticationDialog expectedEmail={request.data.email} onClose={() => setStepUp(null)}
         onSignInAgain={() => { setStepUp(null); switchAccount(); }}
-        onVerified={() => { setStepUp(null); submit(stepUp, true); }} />}
+        onVerified={(session) => {
+          setStepUp(null);
+          if (session === 'new-session') setRestart(true);
+          else submit(stepUp, true);
+        }} />}
     </>
   );
 };

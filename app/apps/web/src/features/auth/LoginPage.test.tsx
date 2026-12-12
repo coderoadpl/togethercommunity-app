@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import pkg from '../../../../../package.json' with { type: 'json' };
 
 import { ApiError } from '#core/client/index.js';
+import { OAUTH2_CONSENT_PATH } from '#core/contract/oauth2.js';
 import { MAGIC_LINK_TOKEN_EXPIRES_IN_SECONDS, type Language } from '#core/domain/index.js';
 
 import { actions } from '../../api.js';
@@ -130,6 +131,11 @@ const renderLoginPage = async (
     path: '/my/courses/$courseId/lessons/$lessonId',
     component: () => <div>Lesson target</div>,
   });
+  const consentRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: OAUTH2_CONSENT_PATH,
+    component: () => <div>OAuth consent target</div>,
+  });
   const router = createRouter({
     routeTree: rootRoute.addChildren([
       indexRoute,
@@ -138,6 +144,7 @@ const renderLoginPage = async (
       registerRoute,
       startRoute,
       lessonRoute,
+      consentRoute,
     ]),
     history: createMemoryHistory({ initialEntries: [initialEntry] }),
   });
@@ -571,6 +578,38 @@ describe('LoginPage', () => {
 
     const fallback = await renderLoginPage(false, '/login?verification=verified', undefined, ['password'], [], staffMe());
     await waitFor(() => expect(fallback.router.state.location.pathname).toBe('/start'));
+  });
+
+  it('continues a verified magic-link sign-in to consent on the tenantless issuer', async () => {
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'localhost');
+    const returnTo = `${OAUTH2_CONSENT_PATH}?request=${'a'.repeat(43)}`;
+    const params = new URLSearchParams({ returnTo, verification: 'verified' });
+    const { router } = await renderLoginPage(false, `/login?${params}`, 'start.localhost', ['magic-link'], [], tenantlessMe());
+
+    expect(await screen.findByText('OAuth consent target')).toBeInTheDocument();
+    expect(router.state.location.href).toBe(returnTo);
+  });
+
+  it.each(['', 'verification=verified&error=TOKEN_EXPIRED', 'verification=verified&twoFactor=required'])(
+    'does not use an existing session for consent before completed verification (%s)', async (search) => {
+      const params = new URLSearchParams(search);
+      params.set('returnTo', `${OAUTH2_CONSENT_PATH}?request=${'a'.repeat(43)}`);
+      const { router, queryClient } = await renderLoginPage(false, `/login?${params}`, undefined, ['magic-link'], [], memberMe());
+
+      await waitFor(() => expect(queryClient.getQueryState(actions.me.queryKey)?.status).toBe('success'));
+      expect(router.state.location.pathname).toBe('/login');
+    },
+  );
+
+  it('does not continue to consent after cancelling magic-link two-factor verification', async () => {
+    const returnTo = `${OAUTH2_CONSENT_PATH}?request=${'a'.repeat(43)}`;
+    const params = new URLSearchParams({ returnTo, verification: 'verified', twoFactor: 'required' });
+    const { router, queryClient } = await renderLoginPage(false, `/login?${params}`, undefined, ['magic-link'], [], memberMe());
+
+    await waitFor(() => expect(queryClient.getQueryState(actions.me.queryKey)?.status).toBe('success'));
+    await userEvent.click(await screen.findByTestId('two-factor-cancel'));
+    expect(await screen.findByLabelText(en.auth.emailLabel)).toBeVisible();
+    expect(router.state.location.pathname).toBe('/login');
   });
 
   it('post-verification landing on the platform host lands on the workspace picker', async () => {

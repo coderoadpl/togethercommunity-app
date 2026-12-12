@@ -652,7 +652,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
       body: raw?.body ?? (body === undefined ? null : JSON.stringify(body)),
       credentials: 'include',
       ...(redirectRefused === null ? {} : { redirect: 'error' as const }),
-      ...(raw?.oauth2Consent === true ? { referrerPolicy: 'no-referrer' as const, cache: 'no-store' as const } : {}),
+      ...(raw?.oauth2Consent === true ? { referrerPolicy: 'origin' as const, cache: 'no-store' as const } : {}),
       signal: signal ?? null,
     });
   } catch (cause) {

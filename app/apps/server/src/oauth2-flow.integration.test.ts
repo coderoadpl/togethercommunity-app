@@ -127,7 +127,7 @@ const provider = async (tx: Db, origin: string, setApp: (app: ReturnType<typeof 
     }).toString();
     return { state, nonce, verifier, response: request(url, { headers }) };
   };
-  const issueCode = async (metadata: Discovery) => {
+  const startConsent = async (metadata: Discovery) => {
     const { state, nonce, verifier, response } = begin(metadata, { prompt: 'consent' });
     const started = await response;
     expect(started.status).toBe(302);
@@ -140,10 +140,15 @@ const provider = async (tx: Db, origin: string, setApp: (app: ReturnType<typeof 
     expect(oauth2ConsentRequestOutputSchema.parse(await read.json())).toMatchObject({
       clientName, redirectHost: host, workspaceName, email: actor.email, scopes: scope.split(' '),
     });
-    const decision = await request(`${issuer}/consent-requests/${id}/decision`, {
-      method: 'POST', headers: { cookie: actor.cookie, origin, 'content-type': 'application/json' },
-      body: JSON.stringify({ decision: 'allow' }),
-    });
+    return { id, state, nonce, verifier };
+  };
+  const decideConsent = (id: string, requestOrigin: string) => request(`${issuer}/consent-requests/${id}/decision`, {
+    method: 'POST', headers: { cookie: actor.cookie, origin: requestOrigin, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
+    body: JSON.stringify({ decision: 'allow' }),
+  });
+  const issueCode = async (metadata: Discovery) => {
+    const { id, state, nonce, verifier } = await startConsent(metadata);
+    const decision = await decideConsent(id, origin);
     expect(decision.status).toBe(200);
     const redirect = new URL(oauth2ConsentDecisionOutputSchema.parse(await decision.json()).redirectTo);
     expect(callbackBase(redirect)).toBe(callback);
@@ -165,7 +170,7 @@ const provider = async (tx: Db, origin: string, setApp: (app: ReturnType<typeof 
   const userinfo = (metadata: Discovery, token: string) => request(metadata.userinfo_endpoint, { headers: { authorization: `Bearer ${token}` } });
   const retire = async () => expect(await deps.signInClients.disable(actor.tenantId, clientId, { at, eventId: randomUUID() }))
     .toMatchObject({ ok: true, value: { state: 'retired' } });
-  return { actor, begin, callback, clientId, configure, discover, exchange, issueCode, issuer, now, request, retire, userinfo };
+  return { actor, begin, callback, clientId, configure, decideConsent, discover, exchange, issueCode, issuer, now, request, retire, startConsent, userinfo };
 };
 
 const listen = (handle: Parameters<typeof serve>[0]['fetch']) =>
@@ -215,6 +220,19 @@ const redirectLocation = async (response: Promise<Response>, origin: string) => 
   expect(redirect.status).toBe(302);
   return new URL(z.string().parse(redirect.headers.get('location')), origin);
 };
+
+it('rejects a null consent POST origin but accepts the issuer origin', () => withProvider(async (f) => {
+  const metadata = await f.discover();
+  const { id } = await f.startConsent(metadata);
+  const rejected = await f.decideConsent(id, 'null');
+  expect(rejected.status).toBe(403);
+  expect(await rejected.json()).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+
+  const accepted = await f.decideConsent(id, new URL(metadata.issuer).origin);
+  expect(accepted.status).toBe(200);
+  const redirect = new URL(oauth2ConsentDecisionOutputSchema.parse(await accepted.json()).redirectTo);
+  expect(redirect.searchParams.has('code')).toBe(true);
+}));
 
 authMethods.forEach((method) => {
   it(`completes the discovered Testflock flow using ${method} and verifies the ID token with remote JWKS`, () => withProvider(async (f, servedJwks) => {

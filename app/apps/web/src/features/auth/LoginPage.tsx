@@ -229,8 +229,16 @@ export const LoginPage = ({ hostname = window.location.hostname }: { hostname?: 
     verification: postVerification ? 'verified' : null,
   });
   const returnPath = returnTo === null ? null : new URL(returnTo, window.location.origin).pathname;
+  const [twoFactorRequired, setTwoFactorRequired] = useState(
+    () => new URLSearchParams(window.location.search).get('twoFactor') === 'required',
+  );
+  const verifiedConsent = returnPath === OAUTH2_CONSENT_PATH && verificationOutcome === 'verified'
+    && search.twoFactor !== 'required' && !twoFactorRequired;
   const requiresExplicitSignIn = returnPath === OAUTH2_CONSENT_PATH || returnPath === PLATFORM_SIGN_IN_CLIENTS_PATH;
-  const me = useRedirectSignedInWithTenant(postLoginTarget, !requiresExplicitSignIn && !isFailedEmailVerification(verificationOutcome));
+  const me = useRedirectSignedInWithTenant(postLoginTarget, {
+    enabled: verifiedConsent || (!requiresExplicitSignIn && !isFailedEmailVerification(verificationOutcome)),
+    includeTenantless: verifiedConsent,
+  });
   const magicLinkExpired = search.error === 'INVALID_TOKEN' && !postVerification;
   const [email, setEmail] = useState(rememberedLoginIdentifier);
   const [identifierInvalid, setIdentifierInvalid] = useState(false);
@@ -241,9 +249,6 @@ export const LoginPage = ({ hostname = window.location.hostname }: { hostname?: 
   const [requestedMagicEmail, setRequestedMagicEmail] = useState('');
   const [magicLinkResent, setMagicLinkResent] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
-  const [twoFactorRequired, setTwoFactorRequired] = useState(
-    () => new URLSearchParams(window.location.search).get('twoFactor') === 'required',
-  );
   const [twoFactorCode, setTwoFactorCode] = useState('');
   const [twoFactorMode, setTwoFactorMode] = useState<TwoFactorMode>('app');
   const passwordRef = useRef<HTMLInputElement>(null);

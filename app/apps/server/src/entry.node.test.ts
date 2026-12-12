@@ -66,7 +66,7 @@ const harness = vi.hoisted(() => {
       return deps;
     }),
     dispatchKsef: vi.fn(async () => undefined),
-    loadEnv: vi.fn(() => env),
+    loadEnv: vi.fn<() => Promise<EntryEnv>>().mockResolvedValue(env),
     serve: vi.fn((options: { port: number; fetch(request: Request): unknown }) => ({
       port: options.port,
       keepAliveTimeout: 5_000,

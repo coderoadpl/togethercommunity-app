@@ -13,6 +13,7 @@ import {
   OAUTH2_ROUTES, oauth2ConsentDecisionOutputSchema, oauth2ConsentRequestOutputSchema, oauth2TokenOutputSchema,
 } from '#core/contract/oauth2.js';
 import { API_PATHS } from '#core/contract/index.js';
+import { impersonationCookieName } from '#core/domain/impersonation.js';
 
 import { buildApp } from './app.js';
 import { createDeps } from './composition.js';
@@ -88,6 +89,8 @@ const fixture = async (tx: Db) => {
   const dependencies = (overrides: { OIDC_PROVIDER?: Env['OIDC_PROVIDER']; SIGN_IN_CLIENT_HOSTS?: string } = {}) =>
     createDeps({ ...envSchema.parse({ ...env, ...overrides }), oidcSigning: signing }, { db: tx, clock });
   const deps = dependencies();
+  const { token: impersonationToken } = deps.impersonationTokens.issue(nextId());
+  const impersonationCookie = `${actor.cookie}; ${impersonationCookieName(deps.secureCookies)}=${impersonationToken}`;
   const id = deps.signInClientCrypto.generateId();
   const secret = deps.signInClientCrypto.generateSecret();
   expect(await deps.signInClients.create(tenantId, {
@@ -129,12 +132,12 @@ const fixture = async (tx: Db) => {
     expect(redirect.searchParams.get('state')).toBe('signed in');
     return z.string().parse(redirect.searchParams.get('code'));
   };
-  const exchange = (code: string, options?: { app?: typeof app; extra?: Record<string, string>; basic?: string | null; browser?: boolean; ip?: string }) => {
+  const exchange = (code: string, options?: { app?: typeof app; extra?: Record<string, string>; basic?: string | null; browser?: boolean; cookie?: string; ip?: string }) => {
     const basic = options?.basic === undefined ? Buffer.from(`${id}:${secret}`).toString('base64') : options.basic;
     return (options?.app ?? app).request(`${origin}${OAUTH2_ROUTES.token.path}`, { method: 'POST', headers: {
       [clientIpHeader]: options?.ip ?? sourceIp,
       'content-type': 'application/x-www-form-urlencoded', ...(basic === null ? {} : { authorization: `Basic ${basic}` }),
-      ...(options?.browser === true ? { 'sec-fetch-site': 'same-origin', cookie: actor.cookie } : {}),
+      ...(options?.browser === true ? { 'sec-fetch-site': 'same-origin', cookie: options.cookie ?? actor.cookie } : {}),
     }, body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri, code_verifier: verifier, ...options?.extra }) });
   };
   const userinfo = (accessToken: string, options?: { app?: typeof app; method?: 'GET' | 'POST'; query?: string; body?: URLSearchParams }) =>
@@ -144,7 +147,7 @@ const fixture = async (tx: Db) => {
   const setVerified = (emailVerified: boolean) => changeOAuthFixtureIdentity(tx, userId, { emailVerified });
   const clearMembership = () => removeOAuthFixtureMembership(tx, tenantId, userId);
   const advance = (ms: number) => { time += ms; };
-  return { app, deps, id, secret, actor, email, tenantId, redirectUri, host, userId, clock, advance, newSession, dependencies,
+  return { app, deps, id, secret, actor, impersonationCookie, email, tenantId, redirectUri, host, userId, clock, advance, newSession, dependencies,
     authorize, requestId, consent, issueCode, exchange, userinfo, setVerified, clearMembership };
 };
 
@@ -268,6 +271,9 @@ it('enforces cookie origin, binds consent to one session, and consumes allow and
   expect(nextId).toMatch(/^[a-zA-Z0-9_-]{43}$/u);
   expect(nextId).not.toBe(request);
   expect((await f.consent(request, 'POST', { cookie: (await f.newSession()).cookie })).status).toBe(404);
+  const impersonated = await f.consent(request, 'POST', { cookie: f.impersonationCookie });
+  expect(impersonated.status).toBe(401);
+  expect(await impersonated.json()).toEqual({ error: 'login_required' });
   const denied = await f.consent(request, 'POST', { decision: 'deny' });
   const { redirectTo } = oauth2ConsentDecisionOutputSchema.parse(await denied.json());
   expect(new URL(redirectTo).searchParams.get('error')).toBe('access_denied');
@@ -376,6 +382,35 @@ it('authenticates Basic form credentials and POST, preserves token JSON, signs s
   const postTokens = oauth2TokenOutputSchema.parse(await post.json());
   expect(await (await f.userinfo(postTokens.access_token, { method: 'POST' })).json())
     .toEqual({ sub: claims.sub, name: 'Account name', picture: 'https://images.example.test/avatar.png' });
+}));
+
+it('requires OAuth credentials and ignores impersonation cookies at token and userinfo', () => scenario(async (tx) => {
+  const f = await fixture(tx);
+  const code = await f.issueCode();
+  const sessionRead = vi.spyOn(f.deps.authPort, 'getAuthenticatedUser');
+  const browser = { browser: true, cookie: f.impersonationCookie };
+
+  const noClient = await f.exchange(code, { ...browser, basic: null });
+  expect(noClient.status).toBe(401);
+  expect(await noClient.json()).toEqual({ error: 'invalid_client' });
+  expect(noClient.headers.has('set-cookie')).toBe(false);
+  const exchanged = await f.exchange(code, browser);
+  expect(exchanged.status).toBe(200);
+  expect(exchanged.headers.has('set-cookie')).toBe(false);
+  const { access_token: accessToken } = oauth2TokenOutputSchema.parse(await exchanged.json());
+
+  const postUserinfo = (headers: Record<string, string>) => f.app.request(`${origin}${OAUTH2_ROUTES.userinfoPost.path}`, {
+    method: OAUTH2_ROUTES.userinfoPost.method,
+    headers: { cookie: f.impersonationCookie, ...headers },
+  });
+  const noBearer = await postUserinfo({});
+  expect(noBearer.status).toBe(401);
+  expect(await noBearer.json()).toEqual({ error: 'invalid_token' });
+  const information = await postUserinfo({ authorization: `Bearer ${accessToken}` });
+  expect(information.status).toBe(200);
+  expect(await information.json()).toMatchObject({ email: f.email, email_verified: true });
+  expect(information.headers.has('set-cookie')).toBe(false);
+  expect(sessionRead).not.toHaveBeenCalled();
 }));
 
 it('refuses mixed or missing client authentication, unsupported grants, expired secrets and removed host pairs', () => scenario(async (tx) => {

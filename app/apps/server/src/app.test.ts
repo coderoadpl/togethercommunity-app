@@ -61,6 +61,7 @@ import {
   studentLessonOutputSchema,
   TENANT_HEADER,
 } from '#core/contract/index.js';
+import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 import {
   BETTER_AUTH_EMAIL_VERIFICATION_PATH,
   BETTER_AUTH_MAGIC_LINK_PATH,
@@ -11364,7 +11365,7 @@ describe('impersonation HTTP surface', () => {
     expect(await asSubject.json()).toMatchObject({ error: { code: 'forbidden' } });
   });
 
-  it('runs the guard before the handler of every mutating route in the table', async () => {
+  it('runs the shared guard before every mutating route that relies on it', async () => {
     const { app } = impersonatingApp({
       devEndpoints: { simulatedPayments: true, exposeMagicLinks: true },
       platformReset: {
@@ -11380,10 +11381,15 @@ describe('impersonation HTTP surface', () => {
       headers,
       body: JSON.stringify({ memberId: 'member-1', reason: null }),
     });
+    expect(started.status).toBe(200);
     const impersonated = { ...headers, cookie: cookieOf(started) };
+    const oauth2CredentialRoutes = [OAUTH2_ROUTES.token, OAUTH2_ROUTES.userinfoPost];
+    const oauth2Consent = OAUTH2_ROUTES.consentDecision;
     const mutations = collectRuntimeRoutes().filter(
       (route) => !['GET', 'HEAD', 'OPTIONS'].includes(route.method)
-        && route.path !== API_PATHS.impersonationStop,
+        && route.path !== API_PATHS.impersonationStop
+        && !oauth2CredentialRoutes.some(({ method, path }) => route.method === method && route.path === path)
+        && !(route.method === oauth2Consent.method && route.path === oauth2Consent.path),
     );
 
     expect(mutations.length).toBeGreaterThan(100);

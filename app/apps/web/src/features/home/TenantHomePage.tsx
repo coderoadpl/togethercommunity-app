@@ -27,6 +27,7 @@ import { useToast } from '../../components/ui/Toast.js';
 import { localizeError, localizePanelError, useLanguage, useTranslations } from '../../i18n/index.js';
 import { hasConfiguredBaseDomain, isTenantHost, tenantUrl } from '../../lib/tenant.js';
 import { CardTitle, TenantListItemText } from '../../theme.js';
+import { PLATFORM_SIGN_IN_CLIENTS_PATH } from '../../lib/auth-return.js';
 import { PlatformDataReset } from './PlatformDataReset.js';
 
 /**
@@ -177,6 +178,7 @@ const PickTenant = ({
         {tenants.data?.dataResetEnvironment == null ? null : (
           <PlatformDataReset environment={tenants.data.dataResetEnvironment} />
         )}
+        {tenants.data?.canManageSignInClients === true ? <Button href={PLATFORM_SIGN_IN_CLIENTS_PATH}>{t.oauth.pendingTitle}</Button> : null}
         {tenants.data?.canCreateTenant ? (
           <Box component="form" onSubmit={submit} sx={{ mt: '1.5rem', display: 'grid', gap: '1rem' }}>
           <Typography variant="h2" component="h2">

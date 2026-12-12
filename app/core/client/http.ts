@@ -1,4 +1,14 @@
 import {
+  OAUTH2_ROUTES, oauth2ConsentDecisionOutputSchema, oauth2ConsentRequestOutputSchema,
+  oauth2ConsentDeniedOutputSchema, type OAuth2ConsentDecision,
+} from '#core/contract/oauth2.js';
+import {
+  PLATFORM_SIGN_IN_CLIENT_ROUTES, SIGN_IN_CLIENT_ACTIVATION_ROUTES,
+  platformSignInClientsPendingOutputSchema, platformSignInClientApproveOutputSchema,
+  platformSignInClientAttestHostOutputSchema, platformSignInClientRejectOutputSchema,
+  signInClientActivationRequestOutputSchema, signInClientActivationCheckOutputSchema,
+} from '#core/contract/index.js';
+import {
   signInClientCredentialSchema,
   signInClientDisableOutputSchema,
   signInClientPageSchema,
@@ -617,13 +627,14 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   outputSchema: S,
   body?: unknown,
   signal?: AbortSignal,
-  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; responseFilename?: string; responseBinary?: string | readonly string[]; emptyBinary?: boolean; protectedRead?: boolean },
+  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; responseFilename?: string; responseBinary?: string | readonly string[]; emptyBinary?: boolean; protectedRead?: boolean; oauth2Consent?: boolean },
 ): Promise<Branded<Result<z.output<S>, AppError>, M>> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const traceparent = options.traceparent?.();
   let redirectRefused = typeof options.refuseRedirects === 'object'
     ? `${options.refuseRedirects.label} request to ${path} refused a redirect`
     : options.refuseRedirects === true ? REDIRECT_REFUSED : null;
+  if (raw?.oauth2Consent === true) redirectRefused = REDIRECT_REFUSED;
   let response: Response;
   try {
     const headers: Record<string, string> = {
@@ -641,11 +652,12 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
       body: raw?.body ?? (body === undefined ? null : JSON.stringify(body)),
       credentials: 'include',
       ...(redirectRefused === null ? {} : { redirect: 'error' as const }),
+      ...(raw?.oauth2Consent === true ? { referrerPolicy: 'origin' as const, cache: 'no-store' as const } : {}),
       signal: signal ?? null,
     });
   } catch (cause) {
     if (redirectRefused !== null && isRedirectFailure(cause)) return err(internal(redirectRefused));
-    return err(failedAt('network', internal(raw?.redactErrors === true || raw?.redactResponseErrors === true
+    return err(failedAt('network', internal(raw?.oauth2Consent === true ? 'OAuth consent request failed' : raw?.redactErrors === true || raw?.redactResponseErrors === true
       ? 'Operator request failed' : `Network error calling ${path}: ${String(cause)}`)));
   }
 
@@ -677,7 +689,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
     return parsed.success ? ok(parsed.data) : err(internal('Invalid download response'));
   }
 
-  const diagnosticPath = raw?.redactResponseErrors === true ? 'organization Stripe request' : path;
+  const diagnosticPath = raw?.oauth2Consent === true ? 'OAuth consent' : raw?.redactResponseErrors === true ? 'organization Stripe request' : path;
   let payload: unknown;
   try {
     payload = await response.json();
@@ -685,6 +697,24 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
     return err(internal(`Non-JSON response from ${diagnosticPath} (HTTP ${response.status})`));
   }
 
+  if (raw?.oauth2Consent === true) {
+    if (!response.ok) {
+      if (response.status === 401) return err(unauthorized());
+      if (response.status === 404) return err(notFound());
+      if (response.status === 409 && typeof payload === 'object' && payload !== null
+        && 'error' in payload && payload.error === 'reauthentication_required') {
+        return err(appError('conflict', 'Recent authentication required', { reason: 'reauthentication_required' }));
+      }
+      const failure = oauth2ConsentDeniedOutputSchema.safeParse(payload);
+      if (response.status === 403 && failure.success) {
+        return err(failure.data.redirectTo === undefined ? forbidden()
+          : appError('forbidden', 'OAuth consent denied', { redirectTo: failure.data.redirectTo }));
+      }
+      return err(internal('OAuth consent request failed'));
+    }
+    const data = outputSchema.safeParse(payload);
+    return data.success ? ok(data.data) : err(internal('Invalid OAuth consent response'));
+  }
   const envelope = looseEnvelopeSchema.safeParse(payload);
   if (!envelope.success) {
     return err(internal(`Response from ${diagnosticPath} does not match the contract envelope`));
@@ -2905,6 +2935,40 @@ export const createApiClient = (options: ApiClientOptions) => ({
       undefined,
       signal,
     ),
+  getOAuth2ConsentRequest: (id: string, signal?: AbortSignal) => {
+    const route = OAUTH2_ROUTES.consentRequest;
+    return request(options, route.method, route.path.replace(':id', encodeURIComponent(id)),
+      oauth2ConsentRequestOutputSchema, undefined, signal, { headers: {}, oauth2Consent: true });
+  },
+  decideOAuth2Consent: ({ id, decision }: { id: string; decision: OAuth2ConsentDecision }) => {
+    const route = OAUTH2_ROUTES.consentDecision;
+    return request(options, route.method, route.path.replace(':id', encodeURIComponent(id)),
+      oauth2ConsentDecisionOutputSchema, { decision }, undefined, { headers: {}, oauth2Consent: true });
+  },
+  requestSignInClientActivation: (id: string) => {
+    const route = SIGN_IN_CLIENT_ACTIVATION_ROUTES.signInClientActivationRequest;
+    return request(options, route.method, route.path.replace(':id', encodeURIComponent(id)), signInClientActivationRequestOutputSchema, {});
+  },
+  checkSignInClientActivation: (id: string) => {
+    const route = SIGN_IN_CLIENT_ACTIVATION_ROUTES.signInClientActivationCheck;
+    return request(options, route.method, route.path.replace(':id', encodeURIComponent(id)), signInClientActivationCheckOutputSchema, {});
+  },
+  listPendingPlatformSignInClients: (signal?: AbortSignal) => {
+    const route = PLATFORM_SIGN_IN_CLIENT_ROUTES.platformSignInClientsPending;
+    return request(options, route.method, route.path, platformSignInClientsPendingOutputSchema, undefined, signal);
+  },
+  approvePlatformSignInClient: (id: string) => {
+    const route = PLATFORM_SIGN_IN_CLIENT_ROUTES.platformSignInClientApprove;
+    return request(options, route.method, route.path.replace(':id', encodeURIComponent(id)), platformSignInClientApproveOutputSchema, {});
+  },
+  rejectPlatformSignInClient: (id: string) => {
+    const route = PLATFORM_SIGN_IN_CLIENT_ROUTES.platformSignInClientReject;
+    return request(options, route.method, route.path.replace(':id', encodeURIComponent(id)), platformSignInClientRejectOutputSchema, {});
+  },
+  attestPlatformSignInClientHost: ({ id, reason }: { id: string; reason: string }) => {
+    const route = PLATFORM_SIGN_IN_CLIENT_ROUTES.platformSignInClientAttestHost;
+    return request(options, route.method, route.path.replace(':id', encodeURIComponent(id)), platformSignInClientAttestHostOutputSchema, { reason });
+  },
   listSignInClients: (input: ListSignInClientsInput = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     if (input.cursor !== undefined) params.set('cursor', input.cursor);

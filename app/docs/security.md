@@ -1624,26 +1624,66 @@ checkout, access to payment or order records, or deployment.
 ## Sign-in client secrets
 
 A sign-in client secret (`tc_sc_…`) belongs to one external application and
-one workspace. This registry does not accept it as a credential. A future
-issuer would use it to authenticate the registered application only; it would
-not grant a user session, workspace management, platform or operator access,
-or any shop, billing, or entitlement permission. The registry does not add
-a scope to any existing key or grant.
+one workspace. The registry does not accept it as a credential. The enabled
+OIDC token endpoint uses it only to authenticate an active confidential client.
+It grants no user session, workspace management, platform or operator access,
+or any shop, billing, or entitlement permission.
 
-Creation, listing, rotation, and terminal disable require a verified owner
-in their own session with a direct workspace grant. The exact deployment
-allow-list `SIGN_IN_CLIENT_HOSTS` governs creation and rotation only; it does
-not prove host control or activate a client. A return host stays reserved
-for the life of the deployment, including after disable and workspace deletion.
+Creation, listing, rotation, retirement and workspace activation steps require
+a verified owner in their own session with a direct workspace grant. The exact
+deployment allowlist `SIGN_IN_CLIENT_HOSTS` is required for creation, rotation,
+activation request and approval and for ongoing OIDC use. It does not prove
+host control or grant approval. A return host stays reserved for the life of
+the deployment, including after retirement and workspace deletion.
 
 The server generates 32 random bytes for each secret and stores only a
 versioned, domain-separated SHA-256 digest. Only the successful create and
 rotate responses contain the fresh value, with `Cache-Control: no-store`.
-A lost value is replaced by rotating, not recovered. The record stores a
-90-day expiry; rotation replaces the previous digest without overlap. Events
-hold no secret, digest, name, return address, or person identifier.
+A lost value is replaced by rotating, not recovered. The issuer enforces the
+90-day expiry and rotation replaces the previous digest without overlap.
+Activation events identify the acting user, but events do not store secrets
+or their digests.
 
-See [sign-in clients](sign-in-clients.md) for the lifecycle and limits.
+See [sign-in clients](sign-in-clients.md) for host verification, operator
+approval and terminal retirement.
+
+## OIDC provider tokens and signing keys
+
+The provider is disabled by default and serves only the canonical platform
+host when enabled. Authorization uses the browser's Together cookie session,
+requires PKCE `S256`, state and nonce, and trusts only a byte-exact registered
+redirect URI. No authorization error is sent to an unvalidated URI. The
+consent POST requires the issuer browser origin, the bound browser session,
+verified email, active workspace access, and authentication within 15 minutes
+(or the tighter `max_age`). Accounts with 2FA need a passkey or TOTP, not just
+a password. The consent SPA document has `frame-ancestors 'none'` and
+a `same-origin` referrer policy: it sends no referrer to other origins while
+preserving the issuer origin for same-origin step-up requests. The authorize
+redirect and consent API responses keep `Referrer-Policy: no-referrer`.
+The token endpoint allows 5 failed client authentications per
+`client_id` and trusted source IP per minute. It checks the failure count
+before verification and counts failures after verification. Concurrent
+requests can exceed the failure limit, but the limit of 30 requests per
+`client_id` and source IP per minute bounds that overshoot.
+
+Codes expire after 60 seconds and are single-use; replay revokes access tokens
+issued from that code. Opaque access tokens expire after 10 minutes and are
+accepted only as header bearers at `/api/oauth2/userinfo`. They confer no
+Together session, API-key, platform, operator, workspace, shop, billing or
+entitlement authority. UserInfo rechecks the client and the user's eligibility.
+Codes and access tokens are stored as separate domain-separated digests, not
+as plaintext. Keep authorization queries, callback queries and token bodies
+out of logs. Subjects are stable within one workspace and are not internal
+user IDs. Only the agreed `openid`, `profile` and `email` claims are exposed;
+no workspace roles or entitlements are exposed.
+
+`OIDC_SIGNING_KEYS` is a fingerprinted runtime secret, independent of
+`BETTER_AUTH_SECRET` and `SECRETS_MASTER_KEY`. The first RSA key signs ID tokens
+with `RS256`; JWKS publishes public fields only, including overlap keys during
+rotation. Invalid key configuration fails startup when the provider is enabled
+without including private material in the error. See the
+[operator runbook](oidc-provider.md#generate-and-rotate-signing-keys) for
+private generation, planned overlap and compromise response.
 
 ## Public newsletter signup
 
@@ -1751,8 +1791,9 @@ The fingerprinted variables are the secrets the server environment schema reads:
 `STAGING_OPERATOR_SECRET`, `SECRET_FINGERPRINT_READ_SECRET`, `DATABASE_URL`,
 `DATABASE_URL_UNPOOLED`,
 `REALTIME_DATABASE_URL`, `DOMAIN_PROVISIONER_TOKEN`, `SMTP_PASSWORD`,
-`GOOGLE_CLIENT_SECRET`, `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD` and
-`SMOKE_PURCHASE_STRIPE_TEST_KEY`, followed by `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which the AWS SDK
+`GOOGLE_CLIENT_SECRET`, `OIDC_SIGNING_KEYS`, `SMOKE_MEMBER_PASSWORD`,
+`SMOKE_CREATOR_PASSWORD` and `SMOKE_PURCHASE_STRIPE_TEST_KEY`, followed by
+`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which the AWS SDK
 reads for platform SES mail straight from the process environment, outside the
 schema. A test classifies every schema variable as fingerprinted or not, so a
 new variable fails it until someone decides; a second list pins the

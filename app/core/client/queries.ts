@@ -2233,6 +2233,12 @@ export const changePasswordMutation = (
     call: (input) => auth.changePassword(input),
   });
 
+export const verifyPasswordMutation = (auth: AuthClientPort) =>
+  defineMutation({
+    mutationKey: [...authScopes.all(), 'verify-password'],
+    call: (input: { password: string }) => auth.verifyPassword(input.password),
+  });
+
 export const signOutMutation = (auth: AuthClientPort): MutationDescriptor<void, void> =>
   defineMutation({
     mutationKey: [...authScopes.all(), 'sign-out'],

@@ -17,6 +17,15 @@ export const isSignInClientPlatformHost = (host: string, baseDomain: string): bo
   return host === apex || host.endsWith(`.${apex}`);
 };
 
+export interface SignInClientHostExclusions {
+  baseDomain?: string;
+  additionalPlatformHosts?: readonly (string | undefined)[];
+}
+
+export const isSignInClientHostExcluded = (host: string, exclusions: SignInClientHostExclusions): boolean =>
+  (exclusions.baseDomain !== undefined && isSignInClientPlatformHost(host, exclusions.baseDomain))
+  || exclusions.additionalPlatformHosts?.some((platformHost) => platformHost?.toLowerCase().replace(/\.$/u, '') === host) === true;
+
 const canonicalPathEscapes = (path: string): boolean => {
   if (/%(?![0-9A-F]{2})/u.test(path)) return false;
   for (const [escape] of path.matchAll(/%[0-9A-F]{2}/gu)) {
@@ -26,7 +35,7 @@ const canonicalPathEscapes = (path: string): boolean => {
   return true;
 };
 
-const redirectUriSchema = z.string().max(2048).refine((uri) => {
+export const signInClientRedirectUriSchema = z.string().max(2048).refine((uri) => {
   if (/[\s\p{Cc}\\*?#]/u.test(uri) || new TextEncoder().encode(uri).length > 2048) return false;
   const [, host, path] = /^https:\/\/([^/]+)(\/.*)$/u.exec(uri) ?? [];
   return host !== undefined && path !== undefined
@@ -35,7 +44,7 @@ const redirectUriSchema = z.string().max(2048).refine((uri) => {
     && URL.parse(uri)?.href === uri;
 }, 'Expected a canonical HTTPS return address');
 
-const redirectUrisSchema = z.array(redirectUriSchema).min(1).max(5).refine((uris) => {
+export const signInClientRedirectUrisSchema = z.array(signInClientRedirectUriSchema).min(1).max(5).refine((uris) => {
   const host = URL.parse(uris[0] ?? '')?.hostname;
   return new Set(uris).size === uris.length && uris.every((uri) => URL.parse(uri)?.hostname === host);
 }, 'Expected distinct return addresses on one host');
@@ -43,11 +52,14 @@ const redirectUrisSchema = z.array(redirectUriSchema).min(1).max(5).refine((uris
 export const signInClientIdSchema = z.string().regex(/^sc_[A-Za-z0-9_-]{22}$/u);
 export const signInClientSecretSchema = z.string().regex(/^tc_sc_[A-Za-z0-9_-]{43}$/u);
 
-const nameSchema = z.string().trim().min(1).max(120).refine((name) => !/\p{Cc}/u.test(name));
+export const signInClientNameSchema = z.string().trim().min(1).max(120).refine((name) => !/\p{Cc}/u.test(name));
+export const signInClientHostProofMethodSchema = z.enum(['dns_txt', 'operator_attested']);
+export const signInClientHostAttestationReasonSchema = z.string().max(500).trim().min(10);
+
 const credentialVersionSchema = z.number().int().min(1).max(2_147_483_647);
 const instant = z.string().datetime();
 
-export const createSignInClientInputSchema = z.object({ name: nameSchema, redirectUris: redirectUrisSchema }).strict();
+export const createSignInClientInputSchema = z.object({ name: signInClientNameSchema, redirectUris: signInClientRedirectUrisSchema }).strict();
 export const rotateSignInClientSecretInputSchema = z.object({ expectedCredentialVersion: credentialVersionSchema }).strict();
 export const listSignInClientsInputSchema = z.object({
   cursor: signInClientIdSchema.optional(),
@@ -61,17 +73,27 @@ const publicClient = z.object({
   createdAt: instant,
   updatedAt: instant,
   secretRotatedAt: instant.nullable(),
-  hostVerifiedAt: z.null(),
-  activatedAt: z.null(),
 }).strict();
 
+const registeredClient = publicClient.extend({
+  name: signInClientNameSchema,
+  redirectUris: signInClientRedirectUrisSchema,
+  secretExpiresAt: instant,
+  retiredAt: z.null(),
+});
+
 export const signInClientPublicSchema = z.discriminatedUnion('state', [
-  publicClient.extend({
+  registeredClient.extend({
     state: z.literal('pending_activation'),
-    name: nameSchema,
-    redirectUris: redirectUrisSchema,
-    secretExpiresAt: instant,
-    retiredAt: z.null(),
+    hostVerifiedAt: instant.nullable(),
+    hostProofMethod: signInClientHostProofMethodSchema.optional(),
+    activatedAt: z.null(),
+  }),
+  registeredClient.extend({
+    state: z.literal('active'),
+    hostVerifiedAt: instant,
+    hostProofMethod: signInClientHostProofMethodSchema,
+    activatedAt: instant,
   }),
   publicClient.extend({
     state: z.literal('retired'),
@@ -79,28 +101,56 @@ export const signInClientPublicSchema = z.discriminatedUnion('state', [
     redirectUris: z.tuple([]),
     secretExpiresAt: z.null(),
     retiredAt: instant,
+    hostVerifiedAt: z.null(),
+    activatedAt: z.null(),
   }),
-]).refine((client) => client.redirectUris.every((uri) => URL.parse(uri)?.hostname === client.redirectHost));
+]).refine((client) => client.redirectUris.every((uri) => URL.parse(uri)?.hostname === client.redirectHost))
+  .refine((client) => client.state !== 'pending_activation'
+    || (client.hostVerifiedAt === null) === (client.hostProofMethod === undefined));
 
 export const signInClientCredentialSchema = z.object({
   client: signInClientPublicSchema,
   secret: signInClientSecretSchema,
-}).strict().refine(({ client }) => client.state === 'pending_activation');
+}).strict().refine(({ client }) => client.state !== 'retired');
 
 export const signInClientPageSchema = z.object({
   clients: z.array(signInClientPublicSchema).max(100),
   nextCursor: signInClientIdSchema.nullable(),
 }).strict();
 
-export const signInClientEventSchema = z.object({
+const signInClientEventFields = z.object({
   id: z.string().min(1),
   tenantId: z.string().min(1),
   clientId: signInClientIdSchema,
-  kind: z.enum(['created', 'secret_rotated', 'retired']),
-  actorKind: z.literal('direct_owner'),
   credentialVersion: credentialVersionSchema,
   occurredAt: instant,
 }).strict();
+
+export const signInClientDirectOwnerEventKindSchema = z.enum([
+  'created', 'secret_rotated', 'retired', 'activation_requested', 'host_verified',
+]);
+
+const platformOwnerEvent = signInClientEventFields.extend({
+  actorKind: z.literal('platform_owner'),
+  actorUserId: z.string().min(1).nullable(),
+});
+
+export const signInClientEventSchema = z.discriminatedUnion('kind', [
+  signInClientEventFields.extend({
+    kind: signInClientDirectOwnerEventKindSchema,
+    actorKind: z.literal('direct_owner'),
+    actorUserId: z.string().min(1).nullable().optional(),
+    detail: z.null().optional(),
+  }),
+  platformOwnerEvent.extend({
+    kind: z.enum(['activation_rejected', 'activated']),
+    detail: z.null().optional(),
+  }),
+  platformOwnerEvent.extend({
+    kind: z.literal('host_attested'),
+    detail: signInClientHostAttestationReasonSchema,
+  }),
+]);
 
 const preapprovedPairSchema = z.tuple([
   z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u),
@@ -128,6 +178,8 @@ export type SignInClientHosts = ReadonlyMap<string, ReadonlySet<string>>;
 export type CreateSignInClientInput = z.input<typeof createSignInClientInputSchema>;
 export type RotateSignInClientSecretInput = z.infer<typeof rotateSignInClientSecretInputSchema>;
 export type ListSignInClientsInput = z.input<typeof listSignInClientsInputSchema>;
+export type SignInClientHostProofMethod = z.infer<typeof signInClientHostProofMethodSchema>;
+export type SignInClientDirectOwnerEventKind = z.infer<typeof signInClientDirectOwnerEventKindSchema>;
 export type SignInClientPublic = z.infer<typeof signInClientPublicSchema>;
 export type SignInClientCredential = z.infer<typeof signInClientCredentialSchema>;
 export type SignInClientPage = z.infer<typeof signInClientPageSchema>;

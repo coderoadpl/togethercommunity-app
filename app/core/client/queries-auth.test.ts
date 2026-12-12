@@ -14,6 +14,7 @@ const authWith = (overrides: Partial<AuthClientPort>): AuthClientPort => ({
   requestPasswordReset: vi.fn(),
   resetPassword: vi.fn(),
   changePassword: vi.fn(),
+  verifyPassword: vi.fn(),
   signOut: vi.fn(),
   registerPasskey: vi.fn(),
   listPasskeys: vi.fn(),

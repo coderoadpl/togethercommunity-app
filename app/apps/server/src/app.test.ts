@@ -2,6 +2,7 @@ import { context, trace } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
+import { createOAuth2Crypto } from '#adapters/auth/oauth2-crypto.js';
 import { createInMemorySignInClientRepository } from '#core/server/testing/sign-in-client-fakes.js';
 import { createAvatarImageProcessor } from '#adapters/storage/avatar-images.js';
 import type { EntityVersionRecord, SurveyRepository } from '#core/server/index.js';
@@ -53,13 +54,16 @@ import {
   LIST_LAYOUT_EXPECTED_USER_HEADER,
   myProductsOutputSchema,
   ordersListOutputSchema,
+  PLATFORM_SIGN_IN_CLIENT_ROUTES,
   salesLinkContracts,
   SHOP_ORDER_ROUTES,
   SCHEDULER_OPERATOR_SECRET_HEADER,
   SECRET_FINGERPRINT_READ_SECRET_HEADER,
+  SIGN_IN_CLIENT_ACTIVATION_ROUTES,
   studentLessonOutputSchema,
   TENANT_HEADER,
 } from '#core/contract/index.js';
+import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 import {
   BETTER_AUTH_EMAIL_VERIFICATION_PATH,
   BETTER_AUTH_MAGIC_LINK_PATH,
@@ -77,6 +81,7 @@ import { makeErasureBackfillFixture } from '#core/server/testing/erasure-backfil
 import { selectDevEndpoints, selectDomainProvisioner, selectPlatformReset } from './composition.js';
 import { buildApp } from './app.js';
 import { DEEP_HEALTH_CACHE_TTL_MS } from './deep-health-route.js';
+import type { Env } from './env.js';
 import { directSalesLinkCopyEn } from './direct-sales-link-copy.en.js';
 import { directSalesLinkCopyPl } from './direct-sales-link-copy.pl.js';
 import { PUBLIC_ROUTE_MANIFEST, publicRouteManifestEntry } from './public-route-manifest.js';
@@ -242,7 +247,16 @@ const readOnlyImportUsers = (repository: AppDeps['importUsers']): AppDeps['impor
   findProgressByPair: repository.findProgressByPair,
 });
 
+const activationRoutes = [
+  ...Object.values(SIGN_IN_CLIENT_ACTIVATION_ROUTES),
+  ...Object.values(PLATFORM_SIGN_IN_CLIENT_ROUTES),
+];
+const routeLabel = ({ method, path }: { method: string; path: string }) => `${method} ${path}`;
+const activationRouteLabels = new Set(activationRoutes.map(routeLabel));
+const dormantActivationError = { ok: false, error: { code: 'not_found', message: 'OAuth endpoint not found' } };
+
 const deps = (input: {
+  oidcProvider?: Env['OIDC_PROVIDER'];
   tenants?: Tenant[];
   domains?: TenantDomain[];
   products?: Product[];
@@ -424,6 +438,22 @@ const deps = (input: {
     signInClients: createInMemorySignInClientRepository().repo,
     signInClientHosts: new Map(),
     signInClientCrypto: createSignInClientCrypto(),
+    signInClientActivation: {
+      providerEnabled: input.oidcProvider === 'enabled',
+      signInClientActivation: {
+        findActivationTenant: async () => null,
+        listPendingActivation: async () => [],
+        requestActivation: async () => err('client_not_found'),
+        checkActivation: async () => err('client_not_found'),
+        attestHost: async () => err('client_not_found'),
+        approveActivation: async () => err('client_not_found'),
+        rejectActivation: async () => err('client_not_found'),
+      },
+      signInClientHosts: new Map(), hostControlResolver: { resolveTxt: async () => [] }, hostChallengeCrypto: createOAuth2Crypto(),
+      clock: { nowIso: () => '2026-12-11T12:00:00.000Z' }, ids: { nextId: () => 'activation-fixture-id' },
+      ownerEmails: [], environment: 'test', attestationEnabled: false, selfApprovalClientIds: new Set(),
+    },
+    sessionAuthentication: { read: async () => null },
     shopManagementKeys: {
       listByTenant: async () => [],
       create: async () => undefined,
@@ -792,6 +822,7 @@ const deps = (input: {
       databaseFingerprint: 'staging-fingerprint',
       productionDatabaseFingerprint: 'production-fingerprint',
       secrets: { listAll: async () => [], deleteById: async () => false },
+      sanitizeOAuth2: async () => undefined,
       secretCrypto: {
         encrypt: () => ({ ciphertext: 'cipher', iv: 'iv', authTag: 'tag' }),
         decrypt: () => ok('plaintext'),
@@ -7089,6 +7120,8 @@ describe('public route manifest', () => {
       .map((route) => route.why));
 
     expect(mutatingSurfaces).toEqual(new Set([
+      'Rate-limited authorization request for a registered client',
+      'Confidential OAuth client exchanges a single-use authorization code',
       'Unsubscribe preference changes',
       'Double opt-in confirmation',
       'Amazon SNS delivery webhook',
@@ -9029,9 +9062,9 @@ describe('anonymous public surface routes', () => {
       && publicRouteManifestEntry(route) === undefined
       && selfAuthenticatingRouteManifestEntry(route) === undefined);
 
-    it('answers unauthorized on every member API route without a session', async () => {
-      const app = buildApp({
-        ...deps({ authenticated: true }),
+    it('answers unauthorized on every member API route without a session except dormant activation', async () => {
+      const memberApp = (base: AppDeps) => buildApp({
+        ...base,
         platformReset: {
           environment: 'staging',
           ownerEmails: [],
@@ -9041,11 +9074,24 @@ describe('anonymous public surface routes', () => {
         },
       });
 
-      const verdicts = await Promise.all(memberRoutes.map(async (route) => {
-        const response = await app.request(route.path.replace(/:[^/]+/g, 'probe'), {
+      const app = memberApp(deps({ authenticated: true }));
+      const enabledApp = memberApp(deps({ authenticated: true, oidcProvider: 'enabled' }));
+      const withoutSession = (target: typeof app, route: { method: string; path: string }) =>
+        target.request(route.path.replace(/:[^/]+/g, 'probe'), {
           method: route.method,
           headers: { host: 'acme.localhost:48730' },
         });
+
+      expect(memberRoutes.map(routeLabel)).toEqual(expect.arrayContaining([...activationRouteLabels]));
+      for (const route of activationRoutes) {
+        const response = await withoutSession(app, route);
+        expect(response.status, routeLabel(route)).toBe(404);
+        expect(await response.json(), routeLabel(route)).toEqual(dormantActivationError);
+      }
+
+      const verdicts = await Promise.all(memberRoutes.map(async (route) => {
+        const target = activationRouteLabels.has(routeLabel(route)) ? enabledApp : app;
+        const response = await withoutSession(target, route);
         const body = errorCodeSchema.safeParse(await response.json());
         return `${route.method} ${route.path} ${response.status} ${body.success ? body.data.error.code : 'ok'}`;
       }));
@@ -11344,8 +11390,8 @@ describe('impersonation HTTP surface', () => {
     expect(await asSubject.json()).toMatchObject({ error: { code: 'forbidden' } });
   });
 
-  it('runs the guard before the handler of every mutating route in the table', async () => {
-    const { app } = impersonatingApp({
+  it('runs the shared guard before every mutating route that relies on it and hides dormant activation', async () => {
+    const overrides = {
       devEndpoints: { simulatedPayments: true, exposeMagicLinks: true },
       platformReset: {
         environment: 'staging',
@@ -11354,25 +11400,53 @@ describe('impersonation HTTP surface', () => {
         dataReset: { run: async () => ({ wiped: [] }) },
         audit: { record: async () => undefined },
       },
+    } satisfies Partial<AppDeps>;
+    const { app } = impersonatingApp(overrides);
+    const { app: enabledApp } = impersonatingApp({
+      ...overrides,
+      signInClientActivation: deps({ oidcProvider: 'enabled' }).signInClientActivation,
     });
-    const started = await app.request(API_PATHS.impersonationStart, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ memberId: 'member-1', reason: null }),
-    });
-    const impersonated = { ...headers, cookie: cookieOf(started) };
+    const impersonatedHeaders = async (target: typeof app) => {
+      const started = await target.request(API_PATHS.impersonationStart, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ memberId: 'member-1', reason: null }),
+      });
+      expect(started.status).toBe(200);
+      const cookie = cookieOf(started);
+      expect(cookie).toContain(impersonationCookieName(false));
+      return { ...headers, cookie };
+    };
+    const impersonated = await impersonatedHeaders(app);
+    const impersonatedWithProvider = await impersonatedHeaders(enabledApp);
+    const oauth2CredentialRoutes = [OAUTH2_ROUTES.token, OAUTH2_ROUTES.userinfoPost];
+    const oauth2Consent = OAUTH2_ROUTES.consentDecision;
     const mutations = collectRuntimeRoutes().filter(
       (route) => !['GET', 'HEAD', 'OPTIONS'].includes(route.method)
-        && route.path !== API_PATHS.impersonationStop,
+        && route.path !== API_PATHS.impersonationStop
+        && !oauth2CredentialRoutes.some(({ method, path }) => route.method === method && route.path === path)
+        && !(route.method === oauth2Consent.method && route.path === oauth2Consent.path),
     );
 
+    for (const route of activationRoutes) {
+      const path = route.path.replaceAll(/:[^/]+/g, 'x');
+      const response = await app.request(path, { method: route.method, headers: impersonated });
+      expect(response.status, `${route.method} ${path}`).toBe(404);
+      expect(await response.json(), `${route.method} ${path}`).toEqual(dormantActivationError);
+    }
+
     expect(mutations.length).toBeGreaterThan(100);
+    const activationMutations = activationRoutes.filter(({ method }) => !['GET', 'HEAD', 'OPTIONS'].includes(method));
+    expect(mutations.map(routeLabel)).toEqual(expect.arrayContaining(activationMutations.map(routeLabel)));
     for (const route of mutations) {
       const path = route.path.replaceAll(/:[^/]+/g, 'x').replaceAll('*', 'x');
+      const activation = activationRouteLabels.has(routeLabel(route));
+      const target = activation ? enabledApp : app;
+      const actorHeaders = activation ? impersonatedWithProvider : impersonated;
       const requestHeaders = [API_PATHS.operatorTenantProvision, API_PATHS.operatorErasureBackfill, API_PATHS.operatorOrganizationCreate, API_PATHS.operatorOrganizationLimits].some((operatorPath) => operatorPath === route.path)
-        ? { ...impersonated, [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' }
-        : impersonated;
-      const response = await app.request(path, { method: route.method, headers: requestHeaders });
+        ? { ...actorHeaders, [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' }
+        : actorHeaders;
+      const response = await target.request(path, { method: route.method, headers: requestHeaders });
       expect(response.status, `${route.method} ${path}`).toBe(403);
       expect(await response.json(), `${route.method} ${path}`).toMatchObject({
         error: { code: 'impersonation_read_only' },

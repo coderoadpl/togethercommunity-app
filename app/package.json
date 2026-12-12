@@ -140,6 +140,7 @@
     "drizzle-orm": "^0.45.2",
     "fflate": "0.8.3",
     "hono": "~4.13.16",
+    "jose": "^6.2.3",
     "libxml2-wasm": "0.7.2",
     "marked": "^18.0.7",
     "mongodb": "7.10.0",

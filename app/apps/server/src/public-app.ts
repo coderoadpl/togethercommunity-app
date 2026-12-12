@@ -1,3 +1,5 @@
+import { registerPublicOAuth2Routes } from './oauth2-routes.js';
+
 import { registerFurgonetkaWebhookReceiver } from './furgonetka-webhook-routes.js';
 import { SALES_LINK_VARIANT_PARAM, parseSalesLinkVariantParams, trimTrailing } from '#core/domain/index.js';
 import { createHash } from 'node:crypto';
@@ -313,6 +315,7 @@ const checkoutStripeTerms = (settings: TenantSettings | null, language: Language
 
 export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void => {
   registerFurgonetkaWebhookReceiver(app, deps.furgonetkaWebhook, deps.authTrustedProxyHeader);
+  registerPublicOAuth2Routes(app, deps);
   registerDirectSalesLinkRoutes(app, deps);
   registerPublicMetaCapiRoutes(app, deps);
   const attestation = { version: deps.appVersion, sha: deps.commitSha };

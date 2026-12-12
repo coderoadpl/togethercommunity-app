@@ -3,6 +3,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
+import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 import {
   CAPABILITIES,
   PRINCIPALS,
@@ -40,7 +41,7 @@ export const SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL = 'shop-management-key in pro
 
 export const APPLICATION_KEY_PRINCIPAL = 'application-key (scope intersect issuing owner)';
 
-type InventoryPrincipal = Principal | typeof SHOP_MANAGEMENT_KEY_PRINCIPAL | typeof SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL | typeof APPLICATION_KEY_PRINCIPAL;
+type InventoryPrincipal = Principal | 'oauth-client-credential' | 'oauth-access-token' | typeof SHOP_MANAGEMENT_KEY_PRINCIPAL | typeof SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL | typeof APPLICATION_KEY_PRINCIPAL;
 
 export interface PermissionModeRow {
   principal: InventoryPrincipal;
@@ -297,6 +298,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/tenant/domains/storage-cors/check') return 'integration:test';
   if (path.startsWith('/api/tenant/domains')) return 'tenant:settings:write';
   if (path === '/api/support/message') return 'support:request';
+  if (path.startsWith('/api/platform/sign-in-clients/')) return 'platform:sign-in-client:activate';
   if (path === '/api/platform/data-reset') return 'platform:data:reset';
   if (path.startsWith('/api/onboarding')) return method === 'GET' ? 'tenant:onboarding:read' : 'tenant:onboarding:write';
   if (path === '/api/checkout/stripe-test-session') return 'product:write';
@@ -390,6 +392,8 @@ const beforeForRoute = (
   const route = { method, path };
   const publicEntry = publicRouteManifestEntry(route);
   if (publicEntry !== undefined) {
+    if (path === OAUTH2_ROUTES.token.path) return ['oauth-client-credential'];
+    if (path === OAUTH2_ROUTES.userinfo.path) return ['oauth-access-token'];
     if (path === '/api/public/meta-capi/consent') return token;
     if (path.startsWith('/api/webhooks/')) return webhook;
     if (path.startsWith('/u/') || path.startsWith('/marketing/confirm/')) return token;
@@ -451,7 +455,7 @@ const beforeForRoute = (
   if (path === '/api/tenant/routing') return staff;
   if (path.startsWith('/api/tenant/redirects')) return method === 'GET' ? staff : owner;
   if (path === '/api/support/message') return tenantActors;
-  if (path === '/api/platform/data-reset') return platformOwner;
+  if (path === '/api/platform/data-reset' || path.startsWith('/api/platform/sign-in-clients/')) return platformOwner;
   if (path === '/api/api-keys/:id/import-audit') return owner;
   if (path === '/api/sign-in-clients' || path.startsWith('/api/sign-in-clients/')) return owner;
   if (path === '/api/api-keys/shop-management' || path.startsWith('/api/api-keys/shop-management/')) return owner;
@@ -485,7 +489,7 @@ const reachableForRoute = (
   if (selfAuthenticatingEntry !== undefined) return beforeForRoute(method, path);
   if (path === '/api/me' || path === '/api/tenants' || path === '/api/organizations') return allHumans;
   if (path.startsWith('/api/organizations/')) return ORGANIZATION_PRINCIPALS;
-  if (path === '/api/platform/data-reset') return platformOwner;
+  if (path === '/api/platform/data-reset' || path.startsWith('/api/platform/sign-in-clients/')) return platformOwner;
   return tenantActors;
 };
 
@@ -670,8 +674,15 @@ const routeRows = (): PermissionRow[] =>
       if (keyModes !== undefined) {
         return keyModeRow(`${route.method} ${route.path}`, keyModes, 'Shop management key');
       }
-      const capability = capabilityForRoute(route.method, route.path);
       const before = beforeForRoute(route.method, route.path);
+      if (Object.values(OAUTH2_ROUTES).some((entry) => entry.method === route.method && entry.path === route.path)) {
+        const mechanism = selfAuthenticatingRouteManifestEntry(route)?.mechanism;
+        return {
+          subject: `${route.method} ${route.path}`, capability: 'auth:use', before,
+          after: mechanism === undefined ? effectiveAfter(before, 'auth:use') : before, derivable: mechanism === undefined, evidence: mechanism ?? 'public route manifest',
+        };
+      }
+      const capability = capabilityForRoute(route.method, route.path);
       const contactTimeline = route.path === '/api/marketing/contacts/:contactId/timeline';
       const reachable = contactTimeline ? staff.filter((actor) => effectiveAfter([actor], 'order:read').length > 0) : reachableForRoute(route.method, route.path);
       return {
@@ -686,9 +697,8 @@ const routeRows = (): PermissionRow[] =>
         derivable: capability !== null && route.path !== '/api/m2m/import/validate',
         evidence: contactTimeline ? 'staff session + marketing:contact:read and order:read' : route.path === '/api/m2m/import/validate'
           ? 'Tenant API key + either import scope'
-          : publicRouteManifestEntry(route) !== undefined
-          ? 'public route manifest'
-          : selfAuthenticatingRouteManifestEntry(route)?.mechanism ?? 'identity middleware + use-case guard',
+          : selfAuthenticatingRouteManifestEntry(route)?.mechanism
+            ?? (publicRouteManifestEntry(route) !== undefined ? 'public route manifest' : 'identity middleware + use-case guard'),
       };
     });
 
@@ -1086,7 +1096,7 @@ const beforeForUseCase = (
   if (file === 'events.ts') return capability === 'event:write' ? staff : tenantActors;
   if (file === 'moderation.ts') return capability === 'community:report' ? tenantActors : staff;
   if (file === 'support.ts') return tenantActors;
-  if (file === 'platform-data-reset.ts') return platformOwner;
+  if (file === 'platform-data-reset.ts' || file === 'platform-sign-in-clients.ts') return platformOwner;
   if (file === 'spaces.ts') {
     return name === 'listSpacesForStaff' || capability === 'space:write' || capability === 'community:pin'
       ? staff
@@ -1270,7 +1280,9 @@ export const renderPermissionTable = (inventory: PermissionInventory): string =>
     '',
     'The workspace `owner` and `admin` principals in the rows below include organization-derived roles. In a workspace linked to an active organization, an organization `owner` holds the workspace `owner` principal and an organization `admin` the workspace `admin` principal; `findStaffGrant` returns the higher of the direct and the derived role with its source (`direct` or `organization`, a tie keeps `direct`), read on every request. A suspended organization derives no workspace role, and `authorizeOrganization` refuses every `organization:*` capability outside the read allow-list in `core/domain/authorization.ts` while the organization is suspended. Staff notification recipients and the team list\'s members come from direct grants only.',
     '',
-    'All four `/api/sign-in-clients` routes require a verified owner in their own session with a direct workspace grant. Organization-derived grants, machine keys and impersonated views do not qualify.',
+    'OIDC exchanges and userinfo are limited to their protocol credentials, not Together roles. Consent requires a verified workspace participant in their own cookie session.',
+    '',
+    'The `/api/sign-in-clients` routes require a verified owner in their own session with a direct workspace grant. Organization-derived grants, machine keys and impersonated views do not qualify. The `/api/platform/sign-in-clients` routes require a verified platform owner in their own recently authenticated session. Approval also checks workspace membership and blocks self-approval unless the client has a configured waiver.',
     '',
     `\`${SHOP_MANAGEMENT_KEY_PRINCIPAL}\` is the principal of every \`/api/m2m/shop\` route except the two \`/api/m2m/shop/purchase-smoke\` routes. Owner sessions are refused there; the caller is a shop management key acting as the owner who issued it, with the capabilities of its scopes (\`core/domain/shop-management-key.ts\`) intersected with that owner's capabilities, re-read on every request.`,
     '',

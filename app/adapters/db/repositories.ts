@@ -10,6 +10,7 @@ import { DEFAULT_PARCEL_TEMPLATE, lessonEditionSchema, orderProviderIdentifiers,
 import { eraseMarketingDeliveryPayloads } from './marketing-delivery-erasure.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
 import { eraseBuyerConversations } from './buyer-conversation-erasure.js';
+import { eraseWorkspaceOAuth2 } from './oauth2.js';
 import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
 
 import migrationJournal from '../../drizzle/meta/_journal.json' with { type: 'json' };
@@ -174,6 +175,7 @@ import type {
   ThreadSubscriptionRepository,
   UserDisplayReader,
   ApiKeyRateLimitRepository,
+  PublicRateLimitReader,
   PublicRateLimitRepository,
 } from '#core/server/index.js';
 
@@ -3183,6 +3185,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
           .where(and(eq(emailEvents.tenantId, tenantId), eq(emailEvents.id, event.id)));
       }
 
+      await eraseWorkspaceOAuth2(tx, tenantId, member.userId);
       const memberLinks = await tx
         .select({ value: sql<number>`count(*)::int` })
         .from(members)
@@ -4221,8 +4224,16 @@ export const createApiKeyRateLimitRepository = (db: Db): ApiKeyRateLimitReposito
   },
 });
 
-export const createPublicRateLimitRepository = (db: Db): PublicRateLimitRepository => ({
+export const createPublicRateLimitRepository = (db: Db): PublicRateLimitRepository & PublicRateLimitReader => ({
+  hasCapacity: async (input) => {
+    const [row] = await db.select({ count: rateLimitBuckets.count }).from(rateLimitBuckets).where(and(
+      eq(rateLimitBuckets.scope, input.scope), eq(rateLimitBuckets.key, input.key),
+      gte(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
+    ));
+    return (row?.count ?? 0) < input.limit;
+  },
   claim: async (input) => {
+    const startsNewWindow = gt(sql`${input.windowStartedAt}::timestamptz`, rateLimitBuckets.windowStartedAt);
     const [row] = await db.insert(rateLimitBuckets).values({
       scope: input.scope,
       key: input.key,
@@ -4232,12 +4243,12 @@ export const createPublicRateLimitRepository = (db: Db): PublicRateLimitReposito
     }).onConflictDoUpdate({
       target: [rateLimitBuckets.scope, rateLimitBuckets.key],
       set: {
-        windowStartedAt: input.windowStartedAt,
-        expiresAt: input.expiresAt,
-        count: sql`case when ${rateLimitBuckets.windowStartedAt} = ${input.windowStartedAt}::timestamptz then ${rateLimitBuckets.count} + 1 else 1 end`,
+        windowStartedAt: sql`case when ${startsNewWindow} then ${input.windowStartedAt}::timestamptz else ${rateLimitBuckets.windowStartedAt} end`,
+        expiresAt: sql`case when ${startsNewWindow} then ${input.expiresAt}::timestamptz else ${rateLimitBuckets.expiresAt} end`,
+        count: sql`case when ${startsNewWindow} then 1 else ${rateLimitBuckets.count} + 1 end`,
       },
       setWhere: or(
-        ne(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
+        startsNewWindow,
         sql`${rateLimitBuckets.count} + 1 <= ${input.limit}`,
       ) ?? sql`false`,
     }).returning({ count: rateLimitBuckets.count });

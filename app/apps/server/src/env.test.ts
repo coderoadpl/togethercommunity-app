@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { generateOidcSigningKey } from '#adapters/auth/oauth2-signing.js';
 import { databaseHostFingerprint } from '#adapters/crypto/database-fingerprint.js';
 import { isProductionEnvironment } from '#core/domain/index.js';
 
@@ -30,13 +31,13 @@ describe('SIGN_IN_CLIENT_HOSTS', () => {
       .toEqual(new Map([['workspace', new Set(['callback.example.test'])]]));
   });
 
-  it('exits at startup when the allow-list is malformed without echoing its value', () => {
+  it('exits at startup when the allow-list is malformed without echoing its value', async () => {
     const value = 'workspace=https://callback.example.test';
     vi.stubEnv('SIGN_IN_CLIENT_HOSTS', value);
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('startup refused'); });
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
-      expect(loadEnv).toThrow('startup refused');
+      await expect(loadEnv()).rejects.toThrow('startup refused');
       expect(exit).toHaveBeenCalledWith(1);
       expect(log.mock.calls[0]?.[1]).toHaveProperty('SIGN_IN_CLIENT_HOSTS');
       expect(JSON.stringify(log.mock.calls)).not.toContain(value);
@@ -64,6 +65,80 @@ const productionEnvironment = (overrides: Record<string, string | undefined> = {
   MARKETING_TICK_SECRET: 'production-marketing-tick-secret',
   CRON_SECRET: 'production-cron-secret',
   ...overrides,
+});
+
+describe('OIDC provider environment', () => {
+  it('defaults to a dormant provider with no keys, host attestation or self-approval waivers', () => {
+    const env = envSchema.parse(productionEnvironment({ OIDC_SIGNING_KEYS: '' }));
+    expect(env.OIDC_PROVIDER).toBe('disabled');
+    expect(env.OIDC_SIGNING_KEYS).toBeUndefined();
+    expect(env.OIDC_HOST_ATTESTATION).toBe('disabled');
+    expect(env.OIDC_SELF_APPROVAL_CLIENT_IDS.size).toBe(0);
+  });
+
+  it('accepts only exact client IDs in the self-approval waiver list', () => {
+    const first = `sc_${'A'.repeat(22)}`;
+    const second = `sc_${'b'.repeat(22)}`;
+    expect(envSchema.parse({ OIDC_SELF_APPROVAL_CLIENT_IDS: `${first}, ${second}, ${first}` }).OIDC_SELF_APPROVAL_CLIENT_IDS)
+      .toEqual(new Set([first, second]));
+    for (const value of ['*', 'sc_tooshort', `${first},`]) {
+      expect(envSchema.safeParse({ OIDC_SELF_APPROVAL_CLIENT_IDS: value }).success).toBe(false);
+    }
+  });
+
+  it('allows host attestation in staging but never in production, even while the provider is disabled', () => {
+    const flags = { OIDC_HOST_ATTESTATION: 'enabled' };
+    expect(envSchema.parse({ NODE_ENV: 'production', APP_ENV: 'staging', ...flags }).OIDC_HOST_ATTESTATION).toBe('enabled');
+    const invalid = envSchema.safeParse(productionEnvironment(flags));
+    expect(invalid.success ? {} : invalid.error.flatten().fieldErrors).toHaveProperty('OIDC_HOST_ATTESTATION');
+  });
+
+  it('rejects a missing key ring, insecure cookies and an insecure or invalid platform origin in production', () => {
+    const flags = { OIDC_PROVIDER: 'enabled', SECURE_COOKIES: 'false', APP_BASE_URL: 'http://localhost:48730' };
+    const invalid = envSchema.safeParse(productionEnvironment(flags));
+    expect(invalid.success ? {} : invalid.error.flatten().fieldErrors)
+      .toEqual(expect.objectContaining({ OIDC_SIGNING_KEYS: expect.any(Array), SECURE_COOKIES: expect.any(Array), APP_BASE_URL: expect.any(Array) }));
+    const invalidDomain = envSchema.safeParse(productionEnvironment({ ...flags, APP_BASE_DOMAIN: 'example.test/path' }));
+    expect(invalidDomain.success ? {} : invalidDomain.error.flatten().fieldErrors).toHaveProperty('APP_BASE_DOMAIN');
+  });
+
+  it('loads one signer at startup with the exact secret on an enabled production deployment', async () => {
+    const key = await generateOidcSigningKey();
+    const value = ` ${JSON.stringify([key])}\n`;
+    for (const [name, setting] of Object.entries(productionEnvironment({
+      OIDC_PROVIDER: 'enabled', OIDC_SIGNING_KEYS: value, APP_BASE_URL: 'http://localhost:48730', APP_BASE_DOMAIN: 'example.test',
+    }))) vi.stubEnv(name, setting);
+    try {
+      const env = await loadEnv();
+      expect(env.OIDC_SIGNING_KEYS).toBe(value);
+      expect(env.oidcSigning?.jwks().keys.map(({ kid }) => kid)).toEqual([key.kid]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 15_000);
+
+  it('aborts boot without logging any of the malformed private key, and ignores it when disabled', async () => {
+    const key = await generateOidcSigningKey();
+    const value = `[{"d":"${key.d}"`;
+    for (const [name, setting] of Object.entries(productionEnvironment({
+      OIDC_PROVIDER: 'enabled', OIDC_SIGNING_KEYS: value, APP_BASE_DOMAIN: undefined,
+    }))) vi.stubEnv(name, setting);
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('startup refused'); });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(loadEnv()).rejects.toThrow('startup refused');
+      expect(exit).toHaveBeenCalledWith(1);
+      expect(log.mock.calls).toEqual([['Invalid environment:', { OIDC_SIGNING_KEYS: ['Invalid RS256 signing key configuration'] }]]);
+      expect(JSON.stringify(log.mock.calls)).not.toContain(key.d);
+      vi.stubEnv('OIDC_PROVIDER', 'disabled');
+      expect((await loadEnv()).oidcSigning).toBeUndefined();
+      expect(log).toHaveBeenCalledTimes(1);
+    } finally {
+      log.mockRestore();
+      exit.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  }, 15_000);
 });
 
 describe('production posture detection', () => {

@@ -48,7 +48,8 @@ const NOT_FINGERPRINTED_ENV_NAMES = [
   'PUBLIC_RATE_LIMIT_SIGNUPS_PER_IP_PER_MINUTE', 'PUBLIC_RATE_LIMIT_SIGNUPS_PER_EMAIL_PER_10_MINUTES',
   'IMPORT_DAILY_MEMBER_RECORD_LIMIT', 'IMPORT_HOURLY_VALIDATION_RECORD_LIMIT', 'IMPORT_DAILY_RECORD_LIMIT',
   'M2M_TRANSACTIONAL_EMAIL_RATE_PER_MINUTE', 'M2M_TRANSACTIONAL_EMAIL_RATE_PER_DAY', 'NOTIFY_EMAIL',
-  'GOOGLE_CLIENT_ID', 'WEB_DIST_DIR', 'SIGN_IN_CLIENT_HOSTS',
+  'GOOGLE_CLIENT_ID', 'WEB_DIST_DIR', 'SIGN_IN_CLIENT_HOSTS', 'OIDC_PROVIDER', 'OIDC_HOST_ATTESTATION',
+  'OIDC_SELF_APPROVAL_CLIENT_IDS',
 ];
 
 const SECRET_LIKE_NAME = /SECRET|PASSWORD|_TOKEN$|_KEY$|DATABASE_URL|CREDENTIAL/;
@@ -100,6 +101,20 @@ describe('fingerprinted secret names', () => {
 });
 
 describe('secretFingerprintsOf', () => {
+  it('fingerprints the exact signing-key secret when provisioned, without returning it', () => {
+    const keyName = 'OIDC_SIGNING_KEYS';
+    const raw = ' synthetic-signing-key-secret\n';
+    const absent = secretFingerprintsOf(envSchema.parse(values), {}).find(({ name }) => name === keyName);
+    const fingerprints = secretFingerprintsOf(envSchema.parse({ ...values, [keyName]: raw }), {});
+    expect(absent).toEqual({ name: keyName, set: false, fingerprint: null });
+    expect(fingerprints.find(({ name }) => name === keyName)).toEqual({
+      name: keyName, set: true, fingerprint: secretFingerprint(keyName, raw),
+    });
+    expect(JSON.stringify(fingerprints)).not.toContain(raw.trim());
+    const reused = envSchema.parse({ ...values, [keyName]: raw, SECRET_FINGERPRINT_READ_SECRET: raw });
+    expect(selectSecretFingerprintReadSecret(reused, {}, operatorSecret)).toBeUndefined();
+  });
+
   it('fingerprints the exact value the server parsed and marks absent or empty values as not set', () => {
     const env = envSchema.parse({ ...values, CRON_SECRET: ` ${values.CRON_SECRET}\n` });
     const byName = new Map(secretFingerprintsOf(env, processEnv).map((entry) => [entry.name, entry]));

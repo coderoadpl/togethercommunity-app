@@ -109,9 +109,14 @@ export const parsePlatformOwnerEmails = (raw: string | undefined): readonly stri
 export const isPlatformOwner = (email: string, owners: readonly string[]): boolean =>
   owners.includes(normalizeEmail(email));
 
+export const PLATFORM_AUDIT_ACTIONS = [
+  'platform:data-reset', 'reseed-acme', 'sanitize-staging-secrets', 'erasure-backfill',
+  'sign-in-client:activate', 'sign-in-client:reject', 'sign-in-client:attest-host',
+] as const;
+
 export interface PlatformAuditEvent {
   id: string;
-  action: 'platform:data-reset' | 'reseed-acme' | 'sanitize-staging-secrets' | 'erasure-backfill';
+  action: (typeof PLATFORM_AUDIT_ACTIONS)[number];
   actorUserId: string;
   actorEmail: string;
   environment: string;

@@ -60,6 +60,20 @@ describe('DEMO_TENANT_WIPE_TABLES', () => {
     expect(DEMO_TENANT_WIPE_TABLES).not.toContain(schema.signInClientHostReservations);
   });
 
+  it('wipes OAuth rows before registry events and clients', () => {
+    const oidcTables = [
+      schema.oauthAccessTokens,
+      schema.oauthAuthorizationCodes,
+      schema.oauthAuthorizationRequests,
+      schema.oauthGrants,
+      schema.oauthSubjects,
+      schema.signInClientEvents,
+      schema.signInClients,
+    ];
+    expect(DEMO_TENANT_WIPE_TABLES.filter((table) => oidcTables.some((oidcTable) => table === oidcTable)))
+      .toEqual(oidcTables);
+  });
+
   it('lists every table before the tables it references', () => {
     const positionOf = new Map(
       DEMO_TENANT_WIPE_TABLES.map((table, index) => [getTableName(table), index]),

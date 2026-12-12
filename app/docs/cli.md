@@ -308,8 +308,8 @@ Create and rotate print the new secret once. With `--json` it is in `data.secret
 in the single output envelope. Keep that output out of logs and shell recordings.
 List includes the current version and prints a cursor when there is another page;
 pass it back with `list --cursor <id>`. Disable cannot be undone and the host
-cannot be registered again. The [registry](sign-in-clients.md) is dormant:
-none of these commands enables external sign-in.
+cannot be registered again. None of these commands activates a client; use the
+[workspace and operator flow](sign-in-clients.md#activate-a-client) for approval.
 
 ## CLI parity inventory
 

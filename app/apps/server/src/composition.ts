@@ -1,3 +1,5 @@
+import { OAUTH2_ISSUER_PATH } from '#core/contract/oauth2.js';
+import { createOAuth2Repository, sanitizeStagingOAuth2 } from '#adapters/db/oauth2.js';
 import { createPurchaseSmokeRepository } from '#adapters/db/purchase-smoke.js';
 import { createPurchaseSmokeTransaction } from '#adapters/db/purchase-smoke-transaction.js';
 import type { PurchaseSmokeRepository, PurchaseSmokeTransaction } from '#core/server/purchase-smoke-ports.js';
@@ -250,8 +252,11 @@ import {
   createThreadSubscriptionRepository,
   createUserDisplayReader,
 } from '#adapters/db/repositories.js';
-import { createAuth, createAuthPort, type Auth } from '#adapters/auth/create-auth.js';
+import { createAuth, createSessionAuthenticationReader, createAuthPort, type Auth } from '#adapters/auth/create-auth.js';
 import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
+import { createHostControlDns } from '#adapters/auth/host-control-dns.js';
+import { createOAuth2Crypto } from '#adapters/auth/oauth2-crypto.js';
+import type { SessionAuthenticationReader } from '#core/server/session-authentication.js';
 import { createSignInClientRepository } from '#adapters/db/sign-in-clients.js';
 import { createApiKeyCrypto } from '#adapters/auth/api-key-crypto.js';
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
@@ -362,6 +367,7 @@ import type {
   EntitlementSubjectReader,
   ShopManagementKeyRepository,
   SignInClientDeps,
+  PlatformSignInClientDeps,
   ImportRedirectRepository,
   ImportContentRepository,
   ImportUsersReader,
@@ -486,6 +492,7 @@ import { selectPublicRateLimitPolicies, wiresRealPickupPointDirectory, type Publ
 import { lookupBudgetSpentOnError } from './parcel-locker-budget.js';
 import { createRealtimeTransport } from './realtime-transport.js';
 import { secretFingerprintsOf, selectSecretFingerprintReadSecret } from './secret-fingerprints.js';
+import type { OAuth2RouteDeps } from './oauth2-routes.js';
 import { APP_VERSION } from './version.js';
 
 interface DevEndpoints {
@@ -548,6 +555,9 @@ interface SweepTick {
 }
 
 export interface AppDeps extends SignInClientDeps {
+  signInClientActivation: PlatformSignInClientDeps;
+  oauth2?: OAuth2RouteDeps;
+  sessionAuthentication: SessionAuthenticationReader;
   purchaseSmoke: PurchaseSmokeRepository;
   purchaseSmokeTransaction: PurchaseSmokeTransaction;
   metaCapi?: MetaCapiDispatchDeps;
@@ -1325,6 +1335,7 @@ export const createDeps = (
     ...reseedMarkers(env),
     secrets: createTenantSecretScan(db),
     sanitizeFurgonetka: () => sanitizeFurgonetkaConnections(db, secretCrypto, ids),
+    sanitizeOAuth2: () => sanitizeStagingOAuth2(db),
 
     secretCrypto,
     platformAudit: createPlatformAuditRepository(db),
@@ -1652,6 +1663,7 @@ export const createDeps = (
     singleTenantMode,
     secureCookies: env.SECURE_COOKIES,
     exposeMagicLinks: devEndpoints.exposeMagicLinks,
+    trackRecentAuthentication: env.OIDC_PROVIDER === 'enabled',
     emailOutbox,
     emailSender: transactionalEmail,
     authSendLog: createPlatformAuthSendLog(db),
@@ -1755,7 +1767,18 @@ export const createDeps = (
     furgonetkaWebhook: { repository: createFurgonetkaTrackingRepository(db), purchase, limiter: { buckets: publicRateLimitBuckets, clock } },
   };
 
+  const signInClients = createSignInClientRepository(db, baseDomain, [
+    new URL(env.APP_BASE_URL).hostname, env.APP_CUSTOM_DOMAIN_TARGET,
+  ]);
+  const oidcOrigin = platformHost === null ? new URL(env.APP_BASE_URL).origin : `https://${platformHost}`;
+  const oauth2: OAuth2RouteDeps | undefined = env.OIDC_PROVIDER !== 'enabled' || env.oidcSigning === undefined ? undefined : {
+    issuer: `${oidcOrigin}${OAUTH2_ISSUER_PATH}`,
+    repository: createOAuth2Repository(db, clock, createTenantAccessReader),
+    allowedHosts: env.SIGN_IN_CLIENT_HOSTS,
+    clock, crypto: createOAuth2Crypto(), signing: env.oidcSigning, rateLimitReader: publicRateLimitBuckets,
+  };
   const deps: AppDeps = {
+    ...(oauth2 === undefined ? {} : { oauth2 }),
     ...(options.trackBackgroundWork === undefined ? {} : { trackBackgroundWork: options.trackBackgroundWork }),
     renderQrPng,
     telemetryTenantDirectory: createTelemetryTenantDirectory(db),
@@ -1872,9 +1895,20 @@ export const createDeps = (
     importAuditEvents: createImportAuditEventRepository(db),
     shopManagementKeyEvents: createShopManagementKeyEventRepository(db),
     shopManagementKeys: createShopManagementKeyRepository(db),
-    signInClients: createSignInClientRepository(db, baseDomain, [
-      new URL(env.APP_BASE_URL).hostname, env.APP_CUSTOM_DOMAIN_TARGET,
-    ]),
+    signInClients,
+    signInClientActivation: {
+      providerEnabled: env.OIDC_PROVIDER === 'enabled',
+      signInClientActivation: signInClients,
+      signInClientHosts: env.SIGN_IN_CLIENT_HOSTS,
+      hostControlResolver: createHostControlDns(),
+      hostChallengeCrypto: createOAuth2Crypto(),
+      clock, ids,
+      ownerEmails: parsePlatformOwnerEmails(env.PLATFORM_OWNER_EMAILS),
+      environment: env.APP_ENV ?? env.NODE_ENV ?? 'development',
+      attestationEnabled: env.OIDC_HOST_ATTESTATION === 'enabled',
+      selfApprovalClientIds: env.OIDC_SELF_APPROVAL_CLIENT_IDS,
+    },
+    sessionAuthentication: createSessionAuthenticationReader(auth, clock),
     signInClientHosts: env.SIGN_IN_CLIENT_HOSTS,
     signInClientCrypto: createSignInClientCrypto(),
     purchaseSmoke: createPurchaseSmokeRepository(db),

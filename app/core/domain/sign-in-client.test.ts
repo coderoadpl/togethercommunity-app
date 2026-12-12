@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
-import { createSignInClientInputSchema, isSignInClientPlatformHost, signInClientHostSchema, signInClientHostsSchema } from './sign-in-client.js';
+import {
+  createSignInClientInputSchema,
+  isSignInClientHostExcluded,
+  isSignInClientPlatformHost,
+  signInClientCredentialSchema,
+  signInClientEventSchema,
+  signInClientHostSchema,
+  signInClientHostsSchema,
+  signInClientPublicSchema,
+} from './sign-in-client.js';
 
 const input = (redirectUris: string[]) => ({ name: 'Example application', redirectUris });
 const root = 'https://client.example.org/';
@@ -117,4 +126,72 @@ describe('sign-in client allow-list', () => {
       { code: 'custom', path: [], message: 'Expected distinct workspace=hostname pairs' },
     ]);
   });
+});
+
+it('excludes the configured platform tree and exact additional hosts', () => {
+  const exclusions = {
+    baseDomain: 'platform.example.org',
+    additionalPlatformHosts: ['APP.example.org.', 'custom-target.example.org', undefined],
+  };
+  for (const host of ['platform.example.org', 'child.platform.example.org', 'app.example.org', 'custom-target.example.org']) {
+    expect(isSignInClientHostExcluded(host, exclusions)).toBe(true);
+  }
+  for (const host of ['not-platform.example.org', 'child.app.example.org', 'custom-target.example.org.other.example.org']) {
+    expect(isSignInClientHostExcluded(host, exclusions)).toBe(false);
+  }
+});
+
+const at = '2026-12-11T08:00:00.000Z';
+const clientId = `sc_${'a'.repeat(22)}`;
+const publicClient = {
+  id: clientId, redirectHost: 'client.example.org', ...input([root]), credentialVersion: 1,
+  createdAt: at, updatedAt: at, secretRotatedAt: null, secretExpiresAt: at, retiredAt: null,
+};
+
+it('requires matching proof facts for pending and active clients', () => {
+  const pending = { ...publicClient, state: 'pending_activation', hostVerifiedAt: null, activatedAt: null };
+  expect(signInClientPublicSchema.parse(pending)).toEqual(pending);
+  const active = { ...pending, state: 'active', hostVerifiedAt: at, activatedAt: at };
+  for (const hostProofMethod of ['dns_txt', 'operator_attested']) {
+    expect(signInClientPublicSchema.parse({ ...active, hostProofMethod })).toMatchObject({ hostProofMethod, state: 'active' });
+    expect(signInClientPublicSchema.parse({ ...pending, hostVerifiedAt: at, hostProofMethod }))
+      .toMatchObject({ hostProofMethod, state: 'pending_activation' });
+  }
+  for (const client of [
+    { ...pending, hostVerifiedAt: at }, { ...pending, hostProofMethod: 'dns_txt' }, { ...pending, activatedAt: at }, active,
+    { ...active, hostProofMethod: 'dns_txt', activatedAt: null }, { ...active, hostProofMethod: 'dns_txt', hostVerifiedAt: null },
+    { ...active, hostProofMethod: 'dns_txt', redirectHost: 'different.example.org' },
+    { ...active, hostProofMethod: 'dns_txt', secretHash: 'unreleased' },
+  ]) {
+    expect(signInClientPublicSchema.safeParse(client).success).toBe(false);
+  }
+});
+
+it('permits a credential issued by rotation of an active client but not a retired client', () => {
+  const secret = `tc_sc_${'b'.repeat(43)}`;
+  const active = { ...publicClient, state: 'active', hostProofMethod: 'dns_txt', hostVerifiedAt: at, activatedAt: at };
+  expect(signInClientCredentialSchema.parse({ client: active, secret })).toEqual({ client: active, secret });
+  const retired = {
+    ...publicClient, state: 'retired', name: null, redirectUris: [], secretExpiresAt: null,
+    retiredAt: at, hostVerifiedAt: null, activatedAt: null,
+  };
+  expect(signInClientPublicSchema.parse(retired)).toEqual(retired);
+  expect(signInClientPublicSchema.safeParse({ ...retired, hostProofMethod: 'dns_txt' }).success).toBe(false);
+  expect(signInClientCredentialSchema.safeParse({ client: retired, secret }).success).toBe(false);
+});
+
+it('binds lifecycle events to their actor kinds and keeps attestation reason mandatory', () => {
+  const event = { id: 'event-1', tenantId: 'workspace-a', clientId, credentialVersion: 1, occurredAt: at };
+  for (const kind of ['created', 'secret_rotated', 'retired', 'activation_requested', 'host_verified']) {
+    expect(signInClientEventSchema.parse({ ...event, kind, actorKind: 'direct_owner' })).toMatchObject({ kind });
+    expect(signInClientEventSchema.safeParse({ ...event, kind, actorKind: 'platform_owner', actorUserId: 'operator' }).success).toBe(false);
+  }
+  for (const kind of ['activation_rejected', 'activated']) {
+    expect(signInClientEventSchema.parse({ ...event, kind, actorKind: 'platform_owner', actorUserId: null })).toMatchObject({ kind });
+    expect(signInClientEventSchema.safeParse({ ...event, kind, actorKind: 'direct_owner' }).success).toBe(false);
+  }
+  const attestation = { ...event, kind: 'host_attested', actorKind: 'platform_owner', actorUserId: 'operator' };
+  expect(signInClientEventSchema.parse({ ...attestation, detail: 'DNS is managed by the host' })).toMatchObject({ kind: 'host_attested' });
+  expect(signInClientEventSchema.safeParse({ ...attestation, detail: 'short' }).success).toBe(false);
+  expect(signInClientEventSchema.safeParse(attestation).success).toBe(false);
 });

@@ -1,22 +1,22 @@
 # Sign-in clients
 
-A sign-in client is a dormant registration for an external application. It
-belongs to one workspace. New clients are `pending_activation`; no operation
-can activate them. The registry issues no tokens and exposes no sign-in,
-discovery, consent, or signing endpoints. It does not check control of a
-return host. There is no operator management route or web screen.
+A sign-in client belongs to one workspace and registers one external
+application. New clients start in `pending_activation` and cannot authenticate.
+Only the [OIDC provider](oidc-provider.md), disabled by default, uses active
+clients. Creating a client or adding a host pair does not activate it.
 
 ## Register and list
 
-All four operations require a verified owner acting in their own session with
-a direct grant on the workspace. An organization-derived owner, machine key,
-or impersonated session cannot manage or list clients.
+Registration, listing, secret rotation, retirement and the workspace activation
+steps require a verified owner acting in their own session with a direct grant
+on the workspace. An organization-derived owner, machine key, or impersonated
+session cannot manage or list clients.
 
 The deployment must allow the exact `workspace-id=host` pair in
-[`SIGN_IN_CLIENT_HOSTS`](deployment-environments.md#runtime-and-build-configuration).
-An unset or empty list refuses creation and rotation, but never prevents an
-otherwise authorized owner from listing or disabling a client. Removing a
-pair stops credential rotation for that client; it does not change its state.
+[`SIGN_IN_CLIENT_HOSTS`](deployment-environments.md#runtime-and-build-configuration)
+for creation, rotation, activation and OIDC. Use the immutable workspace ID,
+not its slug. An unset or empty list blocks those operations but does not prevent an
+otherwise authorized owner from listing or retiring a client.
 
 Register 1–5 distinct absolute HTTPS return addresses on the same host.
 Use a lowercase ASCII DNS host, the implicit HTTPS port, and an explicit
@@ -26,13 +26,46 @@ are not accepted. The platform base domain and its subdomains, the configured
 application URL host, the configured custom-domain target, and any already
 verified custom workspace domain cannot be registered. There is no edit or
 transfer and the host cannot be assigned again, even after workspace deletion.
-
 Registry reservations and custom-domain verification are independent.
-Any future activation must re-check the host.
 
 The list returns metadata with a 50-item default and 100-item maximum page
 size, ordered by creation time then ID. Use the returned cursor to continue.
 The list never returns a secret or its digest.
+
+## Activate a client
+
+1. With the provider enabled in this environment, open **Sign-in clients** in
+   workspace settings and request activation. This verifies the host allowlist
+   and exclusions and returns a one-time display of the DNS challenge. Publish
+   the displayed `tc-host-proof=…` value as a TXT record at
+   `_together-sign-in.<redirect-host>`. The challenge expires after 72 hours;
+   if the displayed value is lost or expires, request a new one and replace
+   the record.
+2. Select **Check** once DNS resolves. A match records `dns_txt` proof but the
+   client stays pending. Leave the record in place until approval; the operator
+   step checks it again. In an explicitly approved nonproduction environment
+   where TXT cannot be published, a platform owner can instead record
+   `operator_attested` proof with a 10–500 character reason. Use the client's
+   ID in the attestation form; the pending list shows only verified records.
+   Never include a credential in the reason.
+3. A verified platform owner uses `/platform/sign-in-clients` on the platform
+   origin to review the full registered host, redirect addresses and proof.
+   These actions require the owner's own recently authenticated session (at
+   most 15 minutes). Accounts with 2FA must use a passkey or TOTP for step-up,
+   not a password alone. A platform owner who belongs to the workspace cannot
+   approve unless the dated decision explicitly waives that client ID via
+   `OIDC_SELF_APPROVAL_CLIENT_IDS`. If that approver also attested the host,
+   authentication newer than the attestation is required. Any waiver used is
+   recorded in the platform audit event.
+4. **Approve** rechecks the host allowlist and exclusions and verifies the TXT
+   record (or checks that attestation is still allowed). It moves the client
+   to `active`. **Reject** leaves the client pending and clears the proof and
+   challenge. A missing record or expired challenge must be resolved before
+   approval. Active clients cannot return to pending.
+
+Removing the approved host pairs suspends use and rotation without changing
+client state. Setting `OIDC_PROVIDER=disabled` suspends OIDC across the
+environment without otherwise disabling the registry.
 
 ## Rotate or retire
 
@@ -40,15 +73,17 @@ Creation and rotation return the new secret once and mark the response
 `Cache-Control: no-store`. Store the secret outside the CLI session profile.
 If the answer is lost, list the current credential version and rotate; the
 old value cannot be retrieved. Rotation requires the expected version and
-replaces the stored digest and expiry atomically, without overlap. The record
-stores an expiry 90 days after issuance; there is no issuer to enforce it here.
+replaces the stored digest and 90-day expiry atomically, without overlap.
+The issuer rejects expired client secrets at authorize and token exchange.
 
-Disable is terminal. It clears the name, return addresses, digest, and expiry
-and increments the credential version. Repeating disable returns the same
-retired metadata. There is no purge or host reuse. Each successful state
-change records its kind, credential version, time, and actor kind; it does
-not identify which direct owner acted. Workspace deletion removes the client
-and its events but not the reservation (host, opaque client ID, timestamp).
+Disable (retire) is terminal. It clears the name, return addresses, secret
+metadata and activation proof, increments the credential version, removes the
+client's OAuth requests, codes and grants, and revokes its access tokens.
+Repeating disable returns the same retired metadata. There is no purge or host
+reuse. Registry events record changes without storing credentials; activation
+events also identify the acting user, and platform actions are audited.
+Workspace deletion removes the client and its events but not the reservation
+(host, opaque client ID, timestamp).
 
 See the [CLI commands](cli.md#sign-in-clients) and the
 [credential boundary](security.md#sign-in-client-secrets).

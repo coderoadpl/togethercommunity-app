@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import type { Decorator } from '@storybook/react-vite';
 import { Box, CssBaseline, ThemeProvider } from '@mui/material';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterContextProvider, RouterProvider } from '@tanstack/react-router';
 import { z } from 'zod';
 import { MEMBER_ROUTE_PATHS } from '#core/contract/index.js';
 import { createThemeForMode } from '../theme.js';
@@ -193,14 +193,9 @@ export const withQueryClient: Decorator = (Story, context) => <QueryPreview key=
 export const idleOperation = { pending: false, success: false, error: null, run: () => undefined };
 export const previewFailure = new Error('Preview operation failed');
 
-const surveyPreviewRouter = (content: ReactNode) => {
-  const root = createRootRoute({ component: () => <>{content}</> });
-  const route = createRoute({ getParentRoute: () => root, path: '/' });
-  return createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ['/'] }) });
-};
 const SurveyPreview = ({ children, parameters }: { children: ReactNode; parameters: z.infer<typeof parametersSchema> }) => {
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } }));
-  const [router] = useState(() => surveyPreviewRouter(children));
-  return <Preview parameters={parameters}><QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider></Preview>;
+  const [router] = useState(() => createRouter({ routeTree: createRootRoute(), history: createMemoryHistory({ initialEntries: ['/'] }) }));
+  return <Preview parameters={parameters}><QueryClientProvider client={client}><RouterContextProvider router={router}>{children}</RouterContextProvider></QueryClientProvider></Preview>;
 };
 export const withSurveyPreview: Decorator = (Story, context) => <SurveyPreview key={context.id} parameters={parametersSchema.parse(context.parameters)}><Story /></SurveyPreview>;

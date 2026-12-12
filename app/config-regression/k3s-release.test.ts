@@ -100,6 +100,11 @@ describe('K3s release workflows', () => {
 });
 
 describe('K3s release artifacts', () => {
+  it('strips file capabilities from the edge Caddy binary for drop-ALL containers', () => {
+    const lines = read(deploy, 'edge.Dockerfile').trim().split('\n');
+    expect(lines.at(-1)).toBe('RUN setcap -r /usr/bin/caddy');
+  });
+
   it('ships the Caddy routes generated from the Vercel deployment rules', () => {
     const directory = 'k8s/base/edge/caddy';
     const vercel: unknown = JSON.parse(read(app, 'vercel.json'));

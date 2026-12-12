@@ -15,7 +15,7 @@ interface PanelPageProps {
   /** Primary action, top-right; wraps under the title on narrow viewports. */
   action?: ReactNode;
   backTo?: ReactNode;
-  width?: 'panel' | 'detail';
+  width?: 'panel' | 'detail' | 'wide';
   state?: PageState;
   children?: ReactNode;
   'data-testid'?: string;

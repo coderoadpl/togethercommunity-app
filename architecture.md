@@ -310,7 +310,8 @@ Architecture is enforced by configuration and executable probes:
 | `pnpm run check` | `typecheck`, `typecheck:islands`, `lint`, `lock-lint`, `license-lint`, `migration-lint`, `tenant-scope-check`, `tenant-neutral-lint`, `depcruise`, `knip`, `doc-lint`, `language-lint`, and `test`. |
 | `pnpm run smoke` | A fresh isolated database, migrations and seed, real server boot, CLI contract, and representative runtime flows. |
 | `pnpm run quickstart:probe` | Repeatable seeding in an isolated database, then a clean clone of the selected commit and a production Docker Compose build. The built image must pass readiness and report `ksefValidator: ok` from `/api/health` before browser registration, first-workspace creation, and setup-checklist verification within a 15-minute clone-to-panel budget. |
-| `pnpm run e2e:auth` | Registration, login, session, tenant resolution, and magic-link authentication. |
+| `pnpm run e2e:auth` | Registration, login, session, tenant resolution, and magic-link authentication, including password sign-in returning to the original Studio settings URL. |
+| `pnpm run e2e:custom-domain` | Custom-domain authentication and administration, including navigation to the canonical origin after removing the active domain. |
 | `pnpm run e2e:coupon` | The interactive checkout coupon flow in a real browser: reveal, invalid code, valid code, discounted breakdown. |
 | `pnpm run e2e:poc` | The creator and member proof-of-concept journeys at the CLI+HTTP level. |
 | `pnpm run e2e:subs` | Subscription, payment, ledger, grant, replay, and expiry lifecycle. |
@@ -325,13 +326,13 @@ promotions into `main`, and pushes to `main`, while the advisory `dependency-aud
 job reports findings on every run. The `smoke` job runs `smoke` and
 `quickstart:probe`; the macOS `visual` job runs `visual`, which builds Storybook
 before comparing captures.
-The twelve e2e matrix suites are `auth`, `poc`, `subs`, `marketing`, `coupon`,
-`public-authz`, `member-activity`, `member-shell`, `impersonation`, `two-factor`,
-`image-assets`, and `custom-domain`. The `auth` job also runs `fixtures:check`
-and `visual:app`. `e2e:storage`, `e2e:ksef`, and coverage scripts are available
-but are not run by this workflow. These gates run on pushes and pull requests
-to `staging` and `main`. Third-party GitHub Actions are pinned to full commit
-SHAs.
+The fourteen e2e matrix suites are `auth`, `team-admins`, `poc`, `subs`,
+`marketing`, `coupon`, `public-authz`, `member-activity`, `member-shell`,
+`impersonation`, `two-factor`, `image-assets`, `custom-domain`, and `meta-capi`.
+The `auth` job also runs `fixtures:check` and `visual:app`. `e2e:storage`,
+`e2e:ksef`, and coverage scripts are available but are not run by this
+workflow. These gates run on pushes and pull requests to `staging` and `main`.
+Third-party GitHub Actions are pinned to full commit SHAs.
 
 Gates are deterministic. Rerun-to-green is prohibited; a flake is a P1 defect.
 Visual has zero retries.

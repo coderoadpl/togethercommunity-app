@@ -82,7 +82,11 @@ observe, so a low unit number on those files is **not** an untested path:
   (including `unauthorized = 3`). This exercises `apps/server`, `apps/cli`,
   `core/client/http.ts`, and the DB repositories end to end.
 - **`pnpm run e2e:auth`** (`scripts/auth-e2e.ts`): passkey / TOTP / password
-  reset / magic-link auth flows against `adapters/auth/*`.
+  reset / magic-link auth flows against `adapters/auth/*`, and password sign-in
+  returning a Studio owner to domain settings with the original query and fragment.
+- **`pnpm run e2e:custom-domain`** (`scripts/custom-domain-e2e.ts`): custom-host
+  authentication and administration, including removal of the active domain
+  and return to the same settings URL on the canonical origin.
 - **`pnpm run e2e:poc`** (`scripts/poc-e2e.ts`): creator and member flows across
   products, courses, grants, and entitlements; workspace isolation for staff
   sessions, member sessions, and shop keys; shop key scope and revocation;

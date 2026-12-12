@@ -95,147 +95,152 @@ export const DashboardPanel = ({ aside }: { aside?: ReactNode }) => {
         .map((entry) => formatPrice(entry.amountCents, entry.currency, language))
         .join(' + ');
 
-  const body = (
-    <>
+  return (
+    <PanelPage title={t.dashboard.heading} width="wide">
       <Box
-        data-testid="dashboard-tiles"
+        data-testid="dashboard-grid"
         sx={{
           display: 'grid',
-          gap: '0.9rem',
-          gridAutoRows: '1fr',
-          gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' },
+          gap: '1.5rem',
+          alignItems: 'start',
+          gridTemplateColumns: 'minmax(0, 1fr)',
+          '&:has(> aside:not(:empty))': {
+            gridTemplateColumns: { lg: 'minmax(0, 1fr) clamp(16rem, 27%, 22rem)' },
+          },
         }}
       >
-        <DashboardTile
-          iconPath={PRODUCTS_ICON_PATH}
-          label={t.sections.products}
-          value={products.data.products.length}
-          detail={t.dashboard.publishedDraft({ published, draft })}
-          to="/panel/products"
-          testId="dashboard-tile-products"
-        />
-        <DashboardTile
-          iconPath={COURSES_ICON_PATH}
-          label={t.sections.courses}
-          value={courses.data.courses.length}
-          to="/panel/courses"
-          testId="dashboard-tile-courses"
-        />
-        <DashboardTile
-          iconPath={MEMBERS_ICON_PATH}
-          label={t.sections.members}
-          value={activeMembers.length}
-          detail={removedMembers === 0 ? undefined : t.dashboard.membersRemoved({ count: removedMembers })}
-          to="/panel/members"
-          testId="dashboard-tile-members"
-        />
-        <DashboardTile
-          iconPath={SALES_ICON_PATH}
-          label={t.dashboard.activeGrants}
-          value={activeGrants}
-          to="/panel/members"
-          testId="dashboard-tile-grants"
-        />
-        <DashboardTile
-          iconPath={SALES_ICON_PATH}
-          label={t.dashboard.revenue30Days}
-          value={revenue}
-          to="/panel/sales"
-          testId="dashboard-tile-revenue"
-        />
-        <DashboardTile
-          iconPath={SALES_ICON_PATH}
-          label={t.dashboard.activeSubscriptions}
-          value={sales.data.summary.activeSubscriptions}
-          to="/panel/sales"
-          testId="dashboard-tile-subscriptions"
-        />
-        <DashboardTile
-          iconPath={SALES_ICON_PATH}
-          label={t.dashboard.orders30Days}
-          value={sales.data.summary.ordersLast30Days}
-          to="/panel/sales"
-          testId="dashboard-tile-orders"
-        />
-      </Box>
+        <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', rowGap: '1.5rem' }}>
+          <Box
+            data-testid="dashboard-tiles"
+            sx={{
+              display: 'grid',
+              gap: '0.9rem',
+              gridAutoRows: '1fr',
+              gridTemplateColumns: {
+                xs: 'minmax(0, 1fr)',
+                sm: 'repeat(2, minmax(0, 1fr))',
+                lg: 'repeat(3, minmax(0, 1fr))',
+              },
+              '@media (min-width: 1360px)': { gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' },
+            }}
+          >
+            <DashboardTile
+              iconPath={PRODUCTS_ICON_PATH}
+              label={t.sections.products}
+              value={products.data.products.length}
+              detail={t.dashboard.publishedDraft({ published, draft })}
+              to="/panel/products"
+              testId="dashboard-tile-products"
+            />
+            <DashboardTile
+              iconPath={COURSES_ICON_PATH}
+              label={t.sections.courses}
+              value={courses.data.courses.length}
+              to="/panel/courses"
+              testId="dashboard-tile-courses"
+            />
+            <DashboardTile
+              iconPath={MEMBERS_ICON_PATH}
+              label={t.sections.members}
+              value={activeMembers.length}
+              detail={removedMembers === 0 ? undefined : t.dashboard.membersRemoved({ count: removedMembers })}
+              to="/panel/members"
+              testId="dashboard-tile-members"
+            />
+            <DashboardTile
+              iconPath={SALES_ICON_PATH}
+              label={t.dashboard.activeGrants}
+              value={activeGrants}
+              to="/panel/members"
+              testId="dashboard-tile-grants"
+            />
+            <DashboardTile
+              iconPath={SALES_ICON_PATH}
+              label={t.dashboard.revenue30Days}
+              value={revenue}
+              to="/panel/sales"
+              testId="dashboard-tile-revenue"
+            />
+            <DashboardTile
+              iconPath={SALES_ICON_PATH}
+              label={t.dashboard.activeSubscriptions}
+              value={sales.data.summary.activeSubscriptions}
+              to="/panel/sales"
+              testId="dashboard-tile-subscriptions"
+            />
+            <DashboardTile
+              iconPath={SALES_ICON_PATH}
+              label={t.dashboard.orders30Days}
+              value={sales.data.summary.ordersLast30Days}
+              to="/panel/sales"
+              testId="dashboard-tile-orders"
+            />
+          </Box>
 
-      <Paper elevation={1} sx={{ p: '1.25rem' }} data-testid="dashboard-recent-members">
-        <Stack
-          direction="row"
-          useFlexGap
-          sx={{ flexWrap: 'wrap', alignItems: 'baseline', columnGap: '1rem', rowGap: '0.5rem' }}
-        >
-          <Typography variant="h2" component="h2">
-            {t.dashboard.recentMembers}
-          </Typography>
-          <Box sx={{ flex: 1 }} />
-          <Button variant="text" onClick={() => void navigate({ to: '/panel/members' })}>
-            {t.dashboard.viewAllMembers}
-          </Button>
-        </Stack>
-        {recentMembers.length === 0 ? (
-          <StatusView state={{ kind: 'empty', title: t.members.empty }} surface={false} />
-        ) : (
-          <DividedList disablePadding>
-            {recentMembers.map((member) => (
-              <ListItem
-                key={member.id}
-                data-testid="dashboard-member-row"
-                disableGutters
-                secondaryAction={
-                  <Button
-                    size="small"
-                    variant="text"
-                    onClick={() =>
-                      void navigate({ to: '/panel/members/$memberId', params: { memberId: member.id } })
+          <Paper elevation={1} sx={{ p: '1.25rem' }} data-testid="dashboard-recent-members">
+            <Stack
+              direction="row"
+              useFlexGap
+              sx={{ flexWrap: 'wrap', alignItems: 'baseline', columnGap: '1rem', rowGap: '0.5rem' }}
+            >
+              <Typography variant="h2" component="h2">
+                {t.dashboard.recentMembers}
+              </Typography>
+              <Box sx={{ flex: 1 }} />
+              <Button variant="text" onClick={() => void navigate({ to: '/panel/members' })}>
+                {t.dashboard.viewAllMembers}
+              </Button>
+            </Stack>
+            {recentMembers.length === 0 ? (
+              <StatusView state={{ kind: 'empty', title: t.members.empty }} surface={false} />
+            ) : (
+              <DividedList disablePadding>
+                {recentMembers.map((member) => (
+                  <ListItem
+                    key={member.id}
+                    data-testid="dashboard-member-row"
+                    disableGutters
+                    secondaryAction={
+                      <Button
+                        size="small"
+                        variant="text"
+                        onClick={() =>
+                          void navigate({ to: '/panel/members/$memberId', params: { memberId: member.id } })
+                        }
+                      >
+                        {t.members.manage}
+                      </Button>
                     }
                   >
-                    {t.members.manage}
-                  </Button>
-                }
-              >
-                <ListItemText
-                  primary={member.displayName ?? member.email}
-                  slotProps={{ secondary: { component: 'div' } }}
-                  secondary={
-                    <Box sx={{ display: 'grid', gap: '0.1rem' }}>
-                      {member.displayName === null ? null : <span>{member.email}</span>}
-                      <EntryDate component="time" dateTime={member.createdAt}>
-                        {formatDate(member.createdAt, language)}
-                      </EntryDate>
-                    </Box>
-                  }
-                />
-              </ListItem>
-            ))}
-          </DividedList>
-        )}
-      </Paper>
-    </>
-  );
+                    <ListItemText
+                      primary={member.displayName ?? member.email}
+                      slotProps={{ secondary: { component: 'div' } }}
+                      secondary={
+                        <Box sx={{ display: 'grid', gap: '0.1rem' }}>
+                          {member.displayName === null ? null : <span>{member.email}</span>}
+                          <EntryDate component="time" dateTime={member.createdAt}>
+                            {formatDate(member.createdAt, language)}
+                          </EntryDate>
+                        </Box>
+                      }
+                    />
+                  </ListItem>
+                ))}
+              </DividedList>
+            )}
+          </Paper>
+        </Box>
 
-  return (
-    <PanelPage title={t.dashboard.heading}>
-      {aside === undefined ? body : (
-        <Box
-          data-testid="dashboard-grid"
-          sx={{
-            display: 'grid',
-            gap: '1.5rem',
-            alignItems: 'start',
-            gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 1fr) minmax(16rem, 22rem)' },
-          }}
-        >
-          <Stack useFlexGap sx={{ rowGap: '1.5rem', minWidth: 0 }}>{body}</Stack>
+        {aside === undefined ? null : (
           <Box
             component="aside"
             data-testid="dashboard-aside"
-            sx={{ display: { xs: 'none', lg: 'block' }, minWidth: 0, position: 'sticky', top: '5rem' }}
+            sx={{ display: { xs: 'none', lg: 'block' }, minWidth: 0, '&:empty': { display: 'none' } }}
           >
             {aside}
           </Box>
-        </Box>
-      )}
+        )}
+      </Box>
     </PanelPage>
   );
 };

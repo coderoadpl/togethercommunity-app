@@ -70,7 +70,7 @@ const bootServer = async (port: number): Promise<ChildProcess> => {
       const response = await fetch(`http://localhost:${port}${API_PATHS.health}`);
       if (response.ok) return child;
     } catch {
-      // booting
+      // Connection refusals are expected until the server starts listening.
     }
     await delay(250);
   }

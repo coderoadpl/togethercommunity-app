@@ -167,6 +167,60 @@ describe('Postgres OAuth persistence', () => {
     expect(requests).toHaveLength(2);
   }));
 
+  it('purges old codes and their expired tokens while preserving live tokens and replay revocation', () => withRollback(async (tx) => {
+    const f = await seedOAuth(tx);
+    const issue = async () => {
+      const { code } = await f.consent();
+      const issued = f.exchange(code.codeHash);
+      expect(await f.oauth.exchangeCode(f.tenantId, f.clientId, issued)).toMatchObject({ ok: true });
+      return issued;
+    };
+    const expired = await issue();
+    const oldWithLiveToken = await issue();
+    await tx.update(oauthAccessTokens).set({ expiresAt: '2026-12-11T12:15:00.000Z' })
+      .where(eq(oauthAccessTokens.tokenHash, oldWithLiveToken.tokenHash));
+    f.setTime('2026-12-11T12:09:00.000Z');
+    const retained = await issue();
+    f.setTime('2026-12-11T12:12:00.000Z');
+    expect(await f.oauth.createRequest(f.tenantId, f.draft())).not.toBeNull();
+
+    const codes = await tx.select({ codeHash: oauthAuthorizationCodes.codeHash }).from(oauthAuthorizationCodes)
+      .where(eq(oauthAuthorizationCodes.tenantId, f.tenantId));
+    expect(new Set(codes.map(({ codeHash }) => codeHash))).toEqual(new Set([oldWithLiveToken.codeHash, retained.codeHash]));
+    expect(await tx.query.oauthAccessTokens.findFirst({ where: eq(oauthAccessTokens.tokenHash, expired.tokenHash) })).toBeUndefined();
+    expect(await f.oauth.findAccessToken(oldWithLiveToken.tokenHash)).not.toBeNull();
+    expect(await f.oauth.findAccessToken(retained.tokenHash)).not.toBeNull();
+    expect(await f.oauth.exchangeCode(f.tenantId, f.clientId, f.exchange(retained.codeHash))).toEqual({ ok: false, error: 'invalid_grant' });
+    expect(await f.oauth.findAccessToken(retained.tokenHash)).toBeNull();
+    expect(await f.oauth.findAccessToken(oldWithLiveToken.tokenHash)).not.toBeNull();
+  }));
+
+  it('bounds expired code and token cleanup to 100 rows total per request insert', () => withRollback(async (tx) => {
+    const f = await seedOAuth(tx);
+    const codes = Array.from({ length: 60 }, () => f.allow().code.codeHash);
+    const scope = { tenantId: f.tenantId, clientId: f.clientId, ...f.binding, scopes: ['openid'] as const, createdAt: now };
+    await tx.insert(oauthAuthorizationCodes).values(codes.map((codeHash) => ({
+      ...scope, scopes: [...scope.scopes], codeHash, redirectUri: f.redirectUri, nonce: 'nonce', codeChallenge,
+      authTime: now, expiresAt: oneMinuteLater, consumedAt: now,
+    })));
+    await tx.insert(oauthAccessTokens).values(codes.map((authorizationCodeHash) => ({
+      ...scope, scopes: [...scope.scopes], authorizationCodeHash, tokenHash: crypto.hashAccessToken(crypto.generateAccessToken()),
+      expiresAt: tenMinutesLater,
+    })));
+    const counts = async () => {
+      const codes = await tx.select({ codeHash: oauthAuthorizationCodes.codeHash }).from(oauthAuthorizationCodes)
+        .where(eq(oauthAuthorizationCodes.tenantId, f.tenantId));
+      const tokens = await tx.select({ tokenHash: oauthAccessTokens.tokenHash }).from(oauthAccessTokens)
+        .where(eq(oauthAccessTokens.tenantId, f.tenantId));
+      return [codes.length, tokens.length];
+    };
+    f.setTime('2026-12-11T12:12:00.000Z');
+    expect(await f.oauth.createRequest(f.tenantId, f.draft())).not.toBeNull();
+    expect(await counts()).toEqual([20, 0]);
+    expect(await f.oauth.createRequest(f.tenantId, f.draft())).not.toBeNull();
+    expect(await counts()).toEqual([0, 0]);
+  }));
+
   it('creates stable workspace subjects and skips consent only when the stored grant covers the scopes', () => withRollback(async (tx) => {
     const f = await seedOAuth(tx);
     const first = await f.consent();

@@ -60,6 +60,8 @@ export const en: Messages = {
     allow: 'Allow',
     deny: 'Deny',
     errorTitle: 'Sign-in could not continue',
+    consentDeniedDescription: 'This account cannot sign in to the requesting app.',
+    continueToClient: 'Return to the requesting app',
     actionFailed: 'Your choice was not completed. Try again.',
     restartTitle: 'Start the sign-in request again',
     restartDescription: 'The previous request can no longer be used. Start a new request to review the permissions again.',

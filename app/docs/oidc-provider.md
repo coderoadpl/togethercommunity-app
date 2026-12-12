@@ -40,7 +40,9 @@ The token endpoint allows 5 failed client authentications per
 `client_id` and trusted source IP per minute. It checks the failure count
 before verification and counts failures after verification. Concurrent
 requests can exceed the failure limit, but the limit of 30 requests per
-`client_id` and source IP per minute bounds that overshoot.
+`client_id` and source IP per minute bounds that overshoot. A throttled token
+request returns HTTP 429 with the OAuth error `temporarily_unavailable`,
+`Retry-After`, and `Cache-Control: no-store`.
 
 | Scope | Claims disclosed in the ID token and UserInfo |
 | --- | --- |

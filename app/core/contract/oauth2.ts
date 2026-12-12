@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { OAUTH2_AUTHORIZE_PATH, OAUTH2_ISSUER_PATH, oauth2ErrorSchema, oauth2ScopeParamSchema, oauth2ScopesSchema } from '#core/domain/oauth2.js';
+import { OAUTH2_ACCESS_TOKEN_LIFETIME_SECONDS, OAUTH2_AUTHORIZE_PATH, OAUTH2_ISSUER_PATH, oauth2ErrorSchema, oauth2ScopeParamSchema, oauth2ScopesSchema } from '#core/domain/oauth2.js';
 import { signInClientHostSchema, signInClientNameSchema } from '#core/domain/sign-in-client.js';
 
 export { OAUTH2_ISSUER_PATH } from '#core/domain/oauth2.js';
@@ -43,7 +43,7 @@ export const oauth2ConsentDecisionOutputSchema = z.object({
 export const oauth2TokenOutputSchema = z.object({
   access_token: z.string().regex(/^tc_at_[A-Za-z0-9_-]{43}$/u),
   token_type: z.literal('Bearer'),
-  expires_in: z.literal(600),
+  expires_in: z.literal(OAUTH2_ACCESS_TOKEN_LIFETIME_SECONDS),
   id_token: z.string().min(1),
   scope: z.string().refine((scope) => oauth2ScopeParamSchema.safeParse(scope).success),
 }).strict();
@@ -60,3 +60,8 @@ export const oauth2ErrorOutputSchema = z.object({
   error: oauth2ErrorSchema,
   error_description: z.string().optional(),
 }).strict();
+
+export const oauth2ConsentDeniedOutputSchema = oauth2ErrorOutputSchema.extend({
+  error: z.literal('access_denied'),
+  redirectTo: oauth2ConsentDecisionOutputSchema.shape.redirectTo.optional(),
+});

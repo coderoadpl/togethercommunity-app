@@ -4,7 +4,7 @@ import { getCookie } from 'hono/cookie';
 import {
   OAUTH2_ISSUER_PATH, OAUTH2_ROUTES, oauth2ConsentDecisionInputSchema, oauth2ConsentRequestIdSchema,
 } from '#core/contract/oauth2.js';
-import { err, impersonationCookieName, notFound } from '#core/domain/index.js';
+import { err, impersonationCookieName, notFound, type AppError } from '#core/domain/index.js';
 import type { OAuth2Error } from '#core/domain/oauth2.js';
 import type { OAuth2Crypto, OAuth2Signing } from '#core/server/oauth2-ports.js';
 import type { AuthPort, Clock, PublicRateLimitReader, PublicRateLimitRepository } from '#core/server/ports.js';
@@ -21,6 +21,7 @@ import type { AppVars } from './app-vars.js';
 import { trustedClientIp } from './auth-network.js';
 import { oauth2TokenForm } from './oauth2-token-request.js';
 import { respond, retryAfterHeaders } from './respond.js';
+import { recordAppError } from './telemetry.js';
 
 export type OAuth2RouteDeps = OAuth2Deps & {
   crypto: OAuth2Crypto;
@@ -59,8 +60,8 @@ export const applyOAuth2ResponseHeaders = (c: Context<AppVars>): void => {
   }
 };
 
-export const checkOAuth2Boundary = (c: Context<AppVars>, deps: Pick<RouteDeps, 'oauth2'>): Response | null => {
-  if (deps.oauth2 === undefined || !isOAuth2IssuerHost(c.req.raw, deps.oauth2.issuer)) {
+export const checkOAuth2Boundary = (c: Context<AppVars>, deps: Pick<RouteDeps, 'oauth2'>, dormantActivation: boolean): Response | null => {
+  if (dormantActivation || deps.oauth2 === undefined || !isOAuth2IssuerHost(c.req.raw, deps.oauth2.issuer)) {
     return respond(err(notFound('OAuth endpoint not found')));
   }
   if (c.req.path === OAUTH2_ROUTES.authorize.path && c.req.raw.method !== 'GET') {
@@ -70,6 +71,12 @@ export const checkOAuth2Boundary = (c: Context<AppVars>, deps: Pick<RouteDeps, '
 };
 
 const jsonError = (c: Context<AppVars>, error: OAuth2Error, status: 400 | 401 | 403 = 400) => c.json({ error }, status);
+const tokenThrottle = (error: AppError) => {
+  recordAppError(error);
+  return Response.json({ error: 'temporarily_unavailable', error_description: error.message }, {
+    status: 429, headers: retryAfterHeaders(error),
+  });
+};
 const metadata = { 'cache-control': 'public, max-age=300', 'access-control-allow-origin': '*' };
 const minute = 60_000;
 
@@ -103,15 +110,15 @@ const token = async (c: Context<AppVars>, deps: RouteDeps, oauth2: OAuth2RouteDe
   const input = parsed.value;
   const key = `${input.clientId}:${clientIp(c, deps)}`;
   const rate = await rateLimit('oauth2-token:client-ip', key, 30, deps);
-  if (!rate.ok) return respond(rate, { headers: retryAfterHeaders(rate.error) });
+  if (!rate.ok) return tokenThrottle(rate.error);
   const failureBucket = { scope: 'oauth2-token:client-failure', key, window: { limit: 5, windowMs: minute } };
   const available = await checkRateLimitWindow(failureBucket, { buckets: oauth2.rateLimitReader, clock: deps.clock });
-  if (!available.ok) return respond(available, { headers: retryAfterHeaders(available.error) });
+  if (!available.ok) return tokenThrottle(available.error);
   const result = await exchangeOAuth2Token(input, oauth2);
   if (result.ok) return c.json(result.value);
   if (result.error === 'invalid_client') {
     const failures = await claimRateLimitWindow(failureBucket, limiter(deps));
-    return failures.ok ? invalidClient() : respond(failures, { headers: retryAfterHeaders(failures.error) });
+    return failures.ok ? invalidClient() : tokenThrottle(failures.error);
   }
   return jsonError(c, result.error);
 };
@@ -147,10 +154,10 @@ export const registerPublicOAuth2Routes = (app: Hono<AppVars>, deps: RouteDeps):
   app.post(OAUTH2_ROUTES.userinfoPost.path, withProvider(deps, userinfo));
 };
 
-const consentError = (c: Context<AppVars>, error: 'not_found' | 'access_denied' | 'reauthentication_required') => {
-  if (error === 'not_found') return respond(err(notFound('OAuth consent request not found')));
-  if (error === 'reauthentication_required') return c.json({ error }, 409);
-  return jsonError(c, error, 403);
+const consentError = (c: Context<AppVars>, failure: { error: 'not_found' | 'reauthentication_required' } | { error: 'access_denied'; redirectTo: string }) => {
+  if (failure.error === 'not_found') return respond(err(notFound('OAuth consent request not found')));
+  if (failure.error === 'reauthentication_required') return c.json(failure, 409);
+  return c.json(failure, 403);
 };
 
 export const registerConsentOAuth2Routes = (app: Hono<AppVars>, deps: RouteDeps): void => {
@@ -159,7 +166,7 @@ export const registerConsentOAuth2Routes = (app: Hono<AppVars>, deps: RouteDeps)
     const user = await oauth2Session(c, deps, headers);
     if (user === null) return c.json({ error: 'login_required' }, 401);
     const id = oauth2ConsentRequestIdSchema.safeParse(c.req.param('id'));
-    if (!id.success) return consentError(c, 'not_found');
+    if (!id.success) return consentError(c, { error: 'not_found' });
     if (method === 'read') {
       const outcome = await getOAuth2Consent(id.data, user, oauth2);
       return outcome.ok ? c.json(outcome.value) : consentError(c, outcome.error);

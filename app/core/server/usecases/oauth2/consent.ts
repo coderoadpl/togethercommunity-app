@@ -8,13 +8,18 @@ import { callbackRedirect, findOAuth2Client, oauth2SessionIsFresh, type OAuth2De
 const readConsent = async (id: string, user: AuthenticatedUser, deps: OAuth2Deps) => {
   const binding: OAuth2SessionBinding = { sessionId: user.sessionId, userId: user.userId };
   const tenantId = await deps.repository.findRequestTenant(id);
-  if (tenantId === null) return err('not_found' as const);
+  if (tenantId === null) return err({ error: 'not_found' } as const);
   const request = await deps.repository.bindRequest(tenantId, id, binding);
-  if (request === null) return err('not_found' as const);
+  if (request === null) return err({ error: 'not_found' } as const);
   const client = await findOAuth2Client(request.clientId, deps);
-  if (client === null || client.tenantId !== tenantId) return err('not_found' as const);
+  if (client === null || client.tenantId !== tenantId) return err({ error: 'not_found' } as const);
   const account = user.emailVerified ? await deps.repository.findEligibleUser(tenantId, user.userId) : null;
-  if (account === null) return err('access_denied' as const);
+  if (account === null) {
+    const denied = await deps.repository.decideRequest(tenantId, id, binding, { kind: 'deny' });
+    if (denied === null) return err({ error: 'not_found' } as const);
+    const redirectTo = callbackRedirect(denied.redirectUri, denied.state, deps.issuer, { error: 'access_denied' });
+    return err({ error: 'access_denied', redirectTo } as const);
+  }
   return ok({ request, client, account, binding });
 };
 
@@ -46,12 +51,12 @@ export const decideOAuth2Consent = async (input: {
   const renewed = request.prompt.includes('login') || request.maxAge === 0;
   const maxAge = request.maxAge === 0 ? null : request.maxAge;
   if (authTime === null || !oauth2SessionIsFresh(authTime, deps.clock.nowIso(), maxAge, renewed ? request.createdAt : undefined)) {
-    return err('reauthentication_required' as const);
+    return err({ error: 'reauthentication_required' } as const);
   }
   const code = input.decision === 'allow' ? deps.crypto.generateCode() : null;
   const decided = await deps.repository.decideRequest(request.tenantId, input.id, binding, code === null ? { kind: 'deny' } : {
     kind: 'allow', code: { codeHash: deps.crypto.hashCode(code), authTime }, newSubject: deps.crypto.generateSubject(),
   });
-  if (decided === null) return err('not_found' as const);
+  if (decided === null) return err({ error: 'not_found' } as const);
   return ok({ redirectTo: callbackRedirect(decided.redirectUri, decided.state, deps.issuer, code === null ? { error: 'access_denied' } : { code }) });
 };

@@ -1,7 +1,7 @@
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, or } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, lte, notExists, or } from 'drizzle-orm';
 
 import { err, ok } from '#core/domain/index.js';
-import type { OAuth2Scope } from '#core/domain/oauth2.js';
+import { OAUTH2_ACCESS_TOKEN_LIFETIME_SECONDS, type OAuth2Scope } from '#core/domain/oauth2.js';
 import type { OAuth2Client, OAuth2Repository, OAuth2Request, OAuth2SessionBinding, OAuth2User } from '#core/server/oauth2-ports.js';
 import type { Clock, TenantAccessReader } from '#core/server/ports.js';
 
@@ -13,6 +13,8 @@ import {
 import { withoutBoundValues } from './without-bound-values.js';
 
 const MINUTE = 60 * 1000;
+const accessTokenLifetimeMs = OAUTH2_ACCESS_TOKEN_LIFETIME_SECONDS * 1000;
+const purgeBatchSize = 100;
 const expiresAfter = (at: string, minutes: number): string => new Date(Date.parse(at) + minutes * MINUTE).toISOString();
 const iso = (value: string): string => new Date(value).toISOString();
 const oauth2Query = <T>(query: () => Promise<T>): Promise<T> => withoutBoundValues('OAuth database operation failed', query);
@@ -69,9 +71,35 @@ const lockClientForRequest = async (tx: Db, tenantId: string, id: string) => {
 const purgeExpiredRequests = async (tx: Db, at: string): Promise<void> => {
   const expired = tx.select({ id: oauthAuthorizationRequests.id }).from(oauthAuthorizationRequests)
     .where(lte(oauthAuthorizationRequests.expiresAt, at))
-    .orderBy(asc(oauthAuthorizationRequests.expiresAt), asc(oauthAuthorizationRequests.id)).limit(100)
+    .orderBy(asc(oauthAuthorizationRequests.expiresAt), asc(oauthAuthorizationRequests.id)).limit(purgeBatchSize)
     .for('update', { skipLocked: true });
   await tx.delete(oauthAuthorizationRequests).where(inArray(oauthAuthorizationRequests.id, expired));
+};
+
+const purgeExpiredCodes = async (tx: Db, at: string): Promise<void> => {
+  const cutoff = new Date(Date.parse(at) - accessTokenLifetimeMs).toISOString();
+  const tokensForCode = (onlyLive: boolean) => tx.select({ tokenHash: oauthAccessTokens.tokenHash }).from(oauthAccessTokens)
+    .where(and(eq(oauthAccessTokens.authorizationCodeHash, oauthAuthorizationCodes.codeHash),
+      onlyLive ? gt(oauthAccessTokens.expiresAt, at) : undefined));
+  const candidates = await tx.select({ codeHash: oauthAuthorizationCodes.codeHash }).from(oauthAuthorizationCodes)
+    .where(and(lt(oauthAuthorizationCodes.expiresAt, cutoff), notExists(tokensForCode(true))))
+    .orderBy(asc(oauthAuthorizationCodes.expiresAt), asc(oauthAuthorizationCodes.codeHash)).limit(purgeBatchSize)
+    .for('update', { skipLocked: true });
+  if (candidates.length === 0) return;
+
+  const hashes = candidates.map(({ codeHash }) => codeHash);
+  const expiredTokens = tx.select({ tokenHash: oauthAccessTokens.tokenHash }).from(oauthAccessTokens)
+    .where(and(inArray(oauthAccessTokens.authorizationCodeHash, hashes), lte(oauthAccessTokens.expiresAt, at)))
+    .limit(purgeBatchSize);
+  const deletedTokens = await tx.delete(oauthAccessTokens).where(inArray(oauthAccessTokens.tokenHash, expiredTokens))
+    .returning({ tokenHash: oauthAccessTokens.tokenHash });
+  const remaining = purgeBatchSize - deletedTokens.length;
+  if (remaining === 0) return;
+
+  const expiredCodes = tx.select({ codeHash: oauthAuthorizationCodes.codeHash }).from(oauthAuthorizationCodes)
+    .where(and(inArray(oauthAuthorizationCodes.codeHash, hashes), notExists(tokensForCode(false))))
+    .orderBy(asc(oauthAuthorizationCodes.expiresAt), asc(oauthAuthorizationCodes.codeHash)).limit(remaining);
+  await tx.delete(oauthAuthorizationCodes).where(inArray(oauthAuthorizationCodes.codeHash, expiredCodes));
 };
 
 const lockSessionExpiry = async (tx: Db, binding: OAuth2SessionBinding, at: string): Promise<Date | null> => {
@@ -141,6 +169,7 @@ export const createOAuth2Repository = (db: Db, clock: Clock, tenantAccess: Tenan
     if (client === null || !client.redirectUris.includes(input.redirectUri)) return null;
     if (binding !== null && !await lockSession(tx, binding, at)) return null;
     await purgeExpiredRequests(tx, at);
+    await purgeExpiredCodes(tx, at);
     const [inserted] = await tx.insert(oauthAuthorizationRequests).values({
       ...input, tenantId, ...binding, createdAt: at, expiresAt: expiresAfter(at, 10),
     }).returning();
@@ -226,7 +255,7 @@ export const createOAuth2Repository = (db: Db, clock: Clock, tenantAccess: Tenan
     if (issued === null) return err('invalid_grant');
     await tx.insert(oauthAccessTokens).values({
       tenantId, clientId, userId, authorizationCodeHash: code.codeHash, scopes,
-      tokenHash: input.tokenHash, createdAt: at, expiresAt: expiresAfter(at, 10),
+      tokenHash: input.tokenHash, createdAt: at, expiresAt: new Date(Date.parse(at) + accessTokenLifetimeMs).toISOString(),
     });
     return ok(issued);
   }, transactionOptions)),

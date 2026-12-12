@@ -20,6 +20,7 @@ export interface MyTenantsResult {
   memberTenants: MemberTenantListing[];
   canCreateTenant: boolean;
   dataResetEnvironment: string | null;
+  oidcProviderEnabled?: true;
   canManageSignInClients?: true;
 }
 
@@ -76,6 +77,7 @@ export const listMyTenants = async (
     memberTenants,
     canCreateTenant: await canCreateTenant(ctx, deps),
     dataResetEnvironment: dataResetEnvironment(ctx, deps.platformReset),
+    ...(deps.signInClientActivation?.providerEnabled === true ? { oidcProviderEnabled: true as const } : {}),
     ...(deps.signInClientActivation !== undefined && canManagePlatformSignInClients(ctx, deps.signInClientActivation)
       ? { canManageSignInClients: true as const } : {}),
   });

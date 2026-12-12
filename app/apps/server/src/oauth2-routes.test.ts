@@ -12,7 +12,7 @@ import { session, tenantAdmins, tenants, user } from '#adapters/db/schema.js';
 import {
   OAUTH2_ROUTES, oauth2ConsentDecisionOutputSchema, oauth2ConsentRequestOutputSchema, oauth2TokenOutputSchema,
 } from '#core/contract/oauth2.js';
-import { API_PATHS } from '#core/contract/index.js';
+import { API_PATHS, PLATFORM_SIGN_IN_CLIENT_ROUTES, SIGN_IN_CLIENT_ACTIVATION_ROUTES, SIGN_IN_CLIENT_ROUTES } from '#core/contract/index.js';
 import { impersonationCookieName } from '#core/domain/impersonation.js';
 
 import { buildApp } from './app.js';
@@ -147,7 +147,7 @@ const fixture = async (tx: Db) => {
   const setVerified = (emailVerified: boolean) => changeOAuthFixtureIdentity(tx, userId, { emailVerified });
   const clearMembership = () => removeOAuthFixtureMembership(tx, tenantId, userId);
   const advance = (ms: number) => { time += ms; };
-  return { app, deps, id, secret, actor, impersonationCookie, email, tenantId, redirectUri, host, userId, clock, advance, newSession, dependencies,
+  return { app, deps, id, secret, actor, impersonationCookie, email, tenantId, slug, redirectUri, host, userId, clock, advance, newSession, dependencies,
     authorize, requestId, consent, issueCode, exchange, userinfo, setVerified, clearMembership };
 };
 
@@ -170,6 +170,49 @@ it('mounts the complete surface but gates every route before authentication, lim
   expect(sessionRead).not.toHaveBeenCalled();
   expect(claim).not.toHaveBeenCalled();
   expect(await tx.query.oauthAuthorizationRequests.findMany({ where: (columns, { eq }) => eq(columns.tenantId, f.tenantId) })).toEqual([]);
+}));
+
+it('short-circuits dormant lifecycle routes before parsing, identity and DNS without closing the registry', () => scenario(async (tx) => {
+  const f = await fixture(tx);
+  const deps = f.dependencies({ OIDC_PROVIDER: 'disabled' });
+  const host = `${f.slug}.platform.example.test`;
+  const base = `https://${host}`;
+  expect(await deps.tenantAccess.findMember(f.tenantId, f.userId)).toBeNull();
+  const auth = vi.spyOn(deps.authPort, 'getAuthenticatedUser');
+  const ensureUser = vi.spyOn(deps.authPort, 'ensureUser');
+  const memberLookup = vi.spyOn(deps.tenantAccess, 'findMember');
+  const createMember = vi.spyOn(deps.members, 'create');
+  const memberByEmail = vi.spyOn(deps.members, 'findByEmail');
+  const updateMember = vi.spyOn(deps.members, 'updateEmail');
+  const dns = vi.spyOn(deps.signInClientActivation.hostControlResolver, 'resolveTxt');
+  const app = buildApp(deps);
+  const oauthDisabled = await app.request(`${origin}${OAUTH2_ROUTES.discovery.path}`);
+  const notFound = await oauthDisabled.json();
+  const routes = [...Object.values(SIGN_IN_CLIENT_ACTIVATION_ROUTES), ...Object.values(PLATFORM_SIGN_IN_CLIENT_ROUTES)];
+  for (const { method, path } of routes) {
+    const target = path.startsWith('/api/platform/') ? origin : base;
+    const host = new URL(target).host;
+    const url = `${target}${path.replace(':id', f.id)}`;
+    for (const cookie of [undefined, f.actor.cookie, f.impersonationCookie]) {
+      const response = await app.request(url, { method, headers: {
+        origin: target, host, 'content-type': 'application/json', ...(cookie === undefined ? {} : { cookie }),
+      }, ...(method === 'POST' ? { body: JSON.stringify(path.endsWith('/attest-host') ? { reason: 'Hosting provider verified control' } : {}) } : {}) });
+      expect(response.status, `${method} ${path}`).toBe(404);
+      expect(await response.json()).toEqual(notFound);
+    }
+    if (method === 'POST') {
+      const invalid = await app.request(url, { method, headers: { origin: target, host, cookie: f.actor.cookie, 'content-type': 'application/json' }, body: '{' });
+      expect(invalid.status).toBe(404);
+      const untrustedOrigin = await app.request(url, { method, headers: { origin: 'https://other.example.test', host }, body: '{}' });
+      expect(untrustedOrigin.status).toBe(404);
+    } else {
+      expect((await app.request(url, { method: 'HEAD', headers: { host, cookie: f.actor.cookie } })).status).toBe(404);
+    }
+  }
+  for (const port of [auth, ensureUser, memberLookup, memberByEmail, createMember, updateMember, dns]) expect(port).not.toHaveBeenCalled();
+  const registry = await app.request(`${base}${SIGN_IN_CLIENT_ROUTES.signInClients.path}`, { headers: { host, cookie: f.actor.cookie } });
+  expect(registry.status).toBe(200);
+  expect(auth).toHaveBeenCalled();
 }));
 
 it('publishes the v1 discovery profile and public-only JWKS at the canonical host', () => scenario(async (tx) => {
@@ -331,6 +374,7 @@ it('checks verified email and workspace eligibility at authorize, consent, token
   const initialTokens = oauth2TokenOutputSchema.parse(await (await f.exchange(initialCode)).json());
   const nextCode = await f.issueCode();
   const pending = await f.requestId({ params: { prompt: 'consent' } });
+  const membershipPending = await f.requestId({ params: { prompt: 'consent' } });
   await f.setVerified(false);
   const denied = await f.authorize({ cookie: f.actor.cookie });
   expect(new URL(denied.headers.get('location') ?? '').searchParams.get('error')).toBe('access_denied');
@@ -340,10 +384,37 @@ it('checks verified email and workspace eligibility at authorize, consent, token
   await f.setVerified(true);
   const membershipCode = await f.issueCode();
   await f.clearMembership();
-  expect((await f.consent(pending, 'GET')).status).toBe(403);
+  expect((await f.consent(membershipPending, 'GET')).status).toBe(403);
   expect(new URL((await f.authorize({ cookie: f.actor.cookie })).headers.get('location') ?? '').searchParams.get('error')).toBe('access_denied');
   expect(await (await f.exchange(membershipCode)).json()).toEqual({ error: 'invalid_grant' });
   expect((await f.userinfo(initialTokens.access_token)).status).toBe(401);
+}));
+
+it.each([
+  ['GET', 'unverified'], ['POST', 'unverified'], ['GET', 'outside the workspace'], ['POST', 'outside the workspace'],
+] as const)('returns a one-time denial callback on %s for an account %s', (method, eligibility) => scenario(async (tx) => {
+  const f = await fixture(tx);
+  const response = await f.authorize();
+  const login = new URL(response.headers.get('location') ?? '', origin);
+  expect(login.pathname).toBe('/login');
+  const continuation = new URL(z.string().parse(login.searchParams.get('returnTo')), origin);
+  const request = z.string().parse(continuation.searchParams.get('request'));
+  if (eligibility === 'unverified') await f.setVerified(false);
+  else await f.clearMembership();
+  const stale = await f.newSession(20 * 60_000);
+  const denied = await f.consent(request, method, { cookie: stale.cookie });
+  expect(denied.status).toBe(403);
+  assertPrivate(denied);
+  expect(denied.headers.get('location')).toBeNull();
+  const { redirectTo } = z.object({ error: z.literal('access_denied'), redirectTo: z.string() }).strict().parse(await denied.json());
+  const callback = new URL(redirectTo);
+  expect(callback.origin + callback.pathname).toBe(f.redirectUri);
+  expect(Object.fromEntries(callback.searchParams)).toEqual({ error: 'access_denied', error_description: 'Authorization was denied.', state: 'signed in', iss: issuer });
+  const reread = await f.consent(request, 'GET', { cookie: stale.cookie });
+  expect(reread.status).toBe(404);
+  expect(await reread.json()).toMatchObject({ ok: false, error: { code: 'not_found' } });
+  expect(await tx.query.oauthAuthorizationCodes.findMany({ where: (columns, { eq }) => eq(columns.tenantId, f.tenantId) })).toEqual([]);
+  expect(await tx.query.oauthGrants.findMany({ where: (columns, { eq }) => eq(columns.tenantId, f.tenantId) })).toEqual([]);
 }));
 
 it('authenticates Basic form credentials and POST, preserves token JSON, signs scoped claims and confines token authority', () => scenario(async (tx) => {
@@ -477,6 +548,25 @@ const deferred = () => {
 
 const wrongBasic = (id: string) => Buffer.from(`${id}:tc_sc_${'a'.repeat(43)}`).toString('base64');
 
+const assertTokenThrottle = async (response: Response, now: string) => {
+  const retryAfter = 60 - (Math.floor(Date.parse(now) / 1000) % 60);
+  expect(response.status).toBe(429);
+  expect(response.headers.get('retry-after')).toBe(String(retryAfter));
+  assertPrivate(response);
+  expect(await response.json()).toEqual({ error: 'temporarily_unavailable', error_description: 'Too many requests' });
+};
+
+it('returns the token throttle error when a failure bucket fills after its precheck', () => scenario(async (tx) => {
+  const f = await fixture(tx);
+  const oauth2 = f.deps.oauth2;
+  if (oauth2 === undefined) throw new Error('Missing fixture provider');
+  const precheck = vi.spyOn(oauth2.rateLimitReader, 'hasCapacity').mockResolvedValue(true);
+  vi.spyOn(f.deps.rateLimitBuckets, 'claim').mockImplementation(async ({ scope }) => scope !== 'oauth2-token:client-failure');
+  vi.spyOn(oauth2.crypto, 'verifyClientSecret').mockReturnValue(false);
+  await assertTokenThrottle(await f.exchange('unissued'), f.clock.nowIso());
+  expect(precheck).toHaveBeenCalledOnce();
+}));
+
 it('rejects both valid and invalid credentials from a source with five recorded failures before verification', () => scenario(async (tx) => {
   const f = await fixture(tx);
   const oauth2 = f.deps.oauth2;
@@ -489,8 +579,7 @@ it('rejects both valid and invalid credentials from a source with five recorded 
 
   for (const options of [undefined, bad]) {
     const limited = await f.exchange(code, options);
-    expect(limited.status).toBe(429);
-    expect(limited.headers.get('retry-after')).toMatch(/^[1-9]\d*$/u);
+    await assertTokenThrottle(limited, f.clock.nowIso());
   }
   expect(verify).toHaveBeenCalledTimes(5);
   expect((await f.exchange(code, { ip: '203.0.113.8' })).status).toBe(200);
@@ -543,7 +632,7 @@ it('rate-limits authorization by IP and token work by client and IP', () => scen
   const f = await fixture(tx);
   const code = await f.issueCode();
   for (let count = 0; count < 30; count++) expect((await f.exchange('unissued')).status).toBe(400);
-  expect((await f.exchange(code)).status).toBe(429);
+  await assertTokenThrottle(await f.exchange(code), f.clock.nowIso());
   for (let count = 0; count < 59; count++) expect((await f.authorize({ params: { scope: 'offline_access' } })).status).toBe(302);
   expect((await f.authorize()).status).toBe(429);
 }));

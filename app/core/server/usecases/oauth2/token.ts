@@ -1,3 +1,4 @@
+import { OAUTH2_ACCESS_TOKEN_LIFETIME_SECONDS } from '#core/domain/oauth2.js';
 import { err } from '#core/domain/index.js';
 import { signInClientSecretSchema } from '#core/domain/sign-in-client.js';
 import type { OAuth2Crypto, OAuth2Signing } from '#core/server/oauth2-ports.js';
@@ -34,7 +35,7 @@ export const exchangeOAuth2Token = async (input: OAuth2TokenInput, deps: OAuth2D
         issuedAt: Math.floor(Date.parse(deps.clock.nowIso()) / 1000), authTime: Math.floor(Date.parse(code.authTime) / 1000),
         ...(profile === undefined ? {} : { profile }), ...(email === undefined ? {} : { email }),
       });
-      return { access_token: accessToken, token_type: 'Bearer' as const, expires_in: 600 as const, id_token: idToken, scope: code.scopes.join(' ') };
+      return { access_token: accessToken, token_type: 'Bearer' as const, expires_in: OAUTH2_ACCESS_TOKEN_LIFETIME_SECONDS, id_token: idToken, scope: code.scopes.join(' ') };
     },
   });
 };

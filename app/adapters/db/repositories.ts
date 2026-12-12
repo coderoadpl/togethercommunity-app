@@ -4228,11 +4228,12 @@ export const createPublicRateLimitRepository = (db: Db): PublicRateLimitReposito
   hasCapacity: async (input) => {
     const [row] = await db.select({ count: rateLimitBuckets.count }).from(rateLimitBuckets).where(and(
       eq(rateLimitBuckets.scope, input.scope), eq(rateLimitBuckets.key, input.key),
-      eq(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
+      gte(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
     ));
     return (row?.count ?? 0) < input.limit;
   },
   claim: async (input) => {
+    const startsNewWindow = gt(sql`${input.windowStartedAt}::timestamptz`, rateLimitBuckets.windowStartedAt);
     const [row] = await db.insert(rateLimitBuckets).values({
       scope: input.scope,
       key: input.key,
@@ -4242,12 +4243,12 @@ export const createPublicRateLimitRepository = (db: Db): PublicRateLimitReposito
     }).onConflictDoUpdate({
       target: [rateLimitBuckets.scope, rateLimitBuckets.key],
       set: {
-        windowStartedAt: input.windowStartedAt,
-        expiresAt: input.expiresAt,
-        count: sql`case when ${rateLimitBuckets.windowStartedAt} = ${input.windowStartedAt}::timestamptz then ${rateLimitBuckets.count} + 1 else 1 end`,
+        windowStartedAt: sql`case when ${startsNewWindow} then ${input.windowStartedAt}::timestamptz else ${rateLimitBuckets.windowStartedAt} end`,
+        expiresAt: sql`case when ${startsNewWindow} then ${input.expiresAt}::timestamptz else ${rateLimitBuckets.expiresAt} end`,
+        count: sql`case when ${startsNewWindow} then 1 else ${rateLimitBuckets.count} + 1 end`,
       },
       setWhere: or(
-        ne(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
+        startsNewWindow,
         sql`${rateLimitBuckets.count} + 1 <= ${input.limit}`,
       ) ?? sql`false`,
     }).returning({ count: rateLimitBuckets.count });

@@ -609,6 +609,11 @@ const EmailVerificationPanel = () => {
   );
 };
 
+const ProviderSignInClients = ({ tenantId }: { tenantId: string }) => {
+  const tenants = useQuery(actions.tenants);
+  return tenants.data?.oidcProviderEnabled === true ? <SignInClientsPanel tenantId={tenantId} /> : null;
+};
+
 export const SettingsPanel = () => {
   const { tenant, emailVerified, impersonating } = usePanelContext();
   const t = useTranslations();
@@ -705,7 +710,7 @@ export const SettingsPanel = () => {
             <EmailVerificationPanel />
           </Box>
           <SecurityPanel />
-          {canEdit && emailVerified && !impersonating ? <SignInClientsPanel tenantId={tenant.id} /> : null}
+          {canEdit && emailVerified && !impersonating ? <ProviderSignInClients tenantId={tenant.id} /> : null}
         </Stack>
       ) : null}
       {section === 'diagnostics' ? (

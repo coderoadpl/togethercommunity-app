@@ -42,6 +42,25 @@ export const PendingSignInClientsList = ({ clients, onDecision }: { clients: Pen
 
 export const PlatformSignInClients = () => {
   const t = useTranslations();
+  const tenants = useQuery({ ...actions.tenants, retry: false });
+  if (tenants.data?.oidcProviderEnabled === true) return <PlatformActivationControls />;
+  return (
+    <FocusCard width="wide" eyebrow={t.oauth.operatorEyebrow}>
+      <Stack spacing={2}>
+        <CardTitle variant="h1">{t.oauth.pendingTitle}</CardTitle>
+        {tenants.isPending ? <Typography role="status">{t.common.loading}</Typography> : tenants.isError
+          ? errorCodeOf(tenants.error) === 'unauthorized'
+            ? <Button href={loginPathWithReturnTo(PLATFORM_SIGN_IN_CLIENTS_PATH)}>{t.oauth.signInAgain}</Button>
+            : <Alert severity="error">{localizeError(tenants.error, t)}</Alert>
+          : <Alert severity="info">{t.oauth.providerDisabled}</Alert>}
+        <Button href="/">{t.oauth.backToWorkspaces}</Button>
+      </Stack>
+    </FocusCard>
+  );
+};
+
+const PlatformActivationControls = () => {
+  const t = useTranslations();
   const cache = useQueryClient();
   const [decision, setDecision] = useState<Decision | null>(null);
   const [challenge, setChallenge] = useState<{ returnTo: Decision | null } | null>(null);

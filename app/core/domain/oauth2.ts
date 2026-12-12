@@ -5,6 +5,8 @@ import { signInClientIdSchema, signInClientRedirectUriSchema, signInClientSecret
 export const OAUTH2_ISSUER_PATH = '/api/oauth2';
 export const OAUTH2_AUTHORIZE_PATH = `${OAUTH2_ISSUER_PATH}/authorize`;
 
+export const OAUTH2_ACCESS_TOKEN_LIFETIME_SECONDS = 600;
+
 export const OAUTH2_SCOPES = ['openid', 'profile', 'email'] as const;
 export const OAUTH2_PROMPTS = ['none', 'login', 'consent'] as const;
 
@@ -71,7 +73,7 @@ export const oauth2TokenParamsSchema = z.object({
 
 export const oauth2ErrorSchema = z.enum([
   'invalid_request', 'invalid_client', 'invalid_grant', 'invalid_scope', 'unsupported_response_type',
-  'unsupported_grant_type', 'request_not_supported', 'access_denied', 'login_required', 'consent_required', 'invalid_token',
+  'unsupported_grant_type', 'request_not_supported', 'access_denied', 'login_required', 'consent_required', 'invalid_token', 'temporarily_unavailable',
 ]);
 
 export type OAuth2Scope = z.infer<typeof oauth2ScopeSchema>;

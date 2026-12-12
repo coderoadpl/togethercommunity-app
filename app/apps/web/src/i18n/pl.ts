@@ -66,6 +66,8 @@ export const pl: Messages = {
     allow: 'Zezwól',
     deny: 'Odmów',
     errorTitle: 'Nie udało się dokończyć logowania',
+    consentDeniedDescription: 'Nie możesz zalogować się do tej aplikacji za pomocą tego konta.',
+    continueToClient: 'Wróć do aplikacji',
     actionFailed: 'Nie udało się wykonać tej czynności. Spróbuj ponownie.',
     restartTitle: 'Rozpocznij logowanie od nowa',
     restartDescription: 'Poprzedniego żądania nie można już użyć. Rozpocznij nowe, aby ponownie sprawdzić zakres zgody.',

@@ -110,6 +110,34 @@ it.each([false, true])('restarts rather than retrying bound consent after passke
   expect(verify).toHaveBeenCalledTimes(twoFactorRedirect ? 2 : 0);
 });
 
+it.each([['unverified', 'GET'], ['outside the workspace', 'GET'], ['unverified', 'POST'], ['outside the workspace', 'POST']] as const)(
+  'shows a manual callback for an account %s on %s', async (_eligibility, method) => {
+    const redirectTo = 'https://sign-in.example.com/callback?error=access_denied&state=state&iss=https%3A%2F%2Fissuer.example.com';
+    const denial = () => HttpResponse.json({ error: 'access_denied', redirectTo }, { status: 403 });
+    if (method === 'GET') server.use(http.get(endpoint, denial));
+    else {
+      serveConsent();
+      server.use(http.post(`${endpoint}/decision`, denial));
+    }
+    const currentUrl = window.location.href;
+    renderRoute(OAuthConsentPage, `${consent}?request=${id}`);
+    if (method === 'POST') await userEvent.click(await screen.findByRole('button', { name: en.oauth.allow }));
+    const link = await screen.findByRole('link', { name: en.oauth.continueToClient });
+    expect(link).toHaveAttribute('href', redirectTo);
+    expect(link).toHaveAttribute('rel', 'noreferrer');
+    expect(screen.getByRole('alert')).toHaveTextContent('access_denied');
+    expect(screen.getByText(en.oauth.consentDeniedDescription)).toBeVisible();
+    expect(window.location.href).toBe(currentUrl);
+  },
+);
+
+it('keeps a local denial without a callback target', async () => {
+  server.use(http.get(endpoint, () => HttpResponse.json({ error: 'access_denied' }, { status: 403 })));
+  renderRoute(OAuthConsentPage, `${consent}?request=${id}`);
+  expect(await screen.findByRole('alert')).toHaveTextContent('access_denied');
+  expect(screen.queryByRole('link', { name: en.oauth.continueToClient })).toBeNull();
+});
+
 it('builds a safe returnTo for a signed-out browser and ignores query-supplied returnTo', async () => {
   server.use(http.get(endpoint, () => HttpResponse.json({ error: 'login_required' }, { status: 401 })));
   renderRoute(OAuthConsentPage, `${consent}?request=${id}&returnTo=//attacker.example`);

@@ -232,12 +232,12 @@ export const LoginPage = ({ hostname = window.location.hostname }: { hostname?: 
   const [twoFactorRequired, setTwoFactorRequired] = useState(
     () => new URLSearchParams(window.location.search).get('twoFactor') === 'required',
   );
-  const verifiedConsent = returnPath === OAUTH2_CONSENT_PATH && verificationOutcome === 'verified'
-    && search.twoFactor !== 'required' && !twoFactorRequired;
   const requiresExplicitSignIn = returnPath === OAUTH2_CONSENT_PATH || returnPath === PLATFORM_SIGN_IN_CLIENTS_PATH;
+  const verifiedExplicitSignIn = requiresExplicitSignIn && verificationOutcome === 'verified'
+    && search.twoFactor !== 'required' && !twoFactorRequired;
   const me = useRedirectSignedInWithTenant(postLoginTarget, {
-    enabled: verifiedConsent || (!requiresExplicitSignIn && !isFailedEmailVerification(verificationOutcome)),
-    includeTenantless: verifiedConsent,
+    enabled: verifiedExplicitSignIn || (!requiresExplicitSignIn && !isFailedEmailVerification(verificationOutcome)),
+    includeTenantless: verifiedExplicitSignIn,
   });
   const magicLinkExpired = search.error === 'INVALID_TOKEN' && !postVerification;
   const [email, setEmail] = useState(rememberedLoginIdentifier);

@@ -1,6 +1,6 @@
 import {
   OAUTH2_ROUTES, oauth2ConsentDecisionOutputSchema, oauth2ConsentRequestOutputSchema,
-  oauth2ErrorOutputSchema, type OAuth2ConsentDecision,
+  oauth2ConsentDeniedOutputSchema, type OAuth2ConsentDecision,
 } from '#core/contract/oauth2.js';
 import {
   PLATFORM_SIGN_IN_CLIENT_ROUTES, SIGN_IN_CLIENT_ACTIVATION_ROUTES,
@@ -705,8 +705,11 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
         && 'error' in payload && payload.error === 'reauthentication_required') {
         return err(appError('conflict', 'Recent authentication required', { reason: 'reauthentication_required' }));
       }
-      const failure = oauth2ErrorOutputSchema.safeParse(payload);
-      if (response.status === 403 && failure.success && failure.data.error === 'access_denied') return err(forbidden());
+      const failure = oauth2ConsentDeniedOutputSchema.safeParse(payload);
+      if (response.status === 403 && failure.success) {
+        return err(failure.data.redirectTo === undefined ? forbidden()
+          : appError('forbidden', 'OAuth consent denied', { redirectTo: failure.data.redirectTo }));
+      }
       return err(internal('OAuth consent request failed'));
     }
     const data = outputSchema.safeParse(payload);

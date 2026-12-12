@@ -73,6 +73,8 @@ export interface Messages {
     allow: string;
     deny: string;
     errorTitle: string;
+    consentDeniedDescription: string;
+    continueToClient: string;
     actionFailed: string;
     restartTitle: string;
     restartDescription: string;

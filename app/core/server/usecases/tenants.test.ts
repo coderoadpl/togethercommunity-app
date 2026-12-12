@@ -137,7 +137,7 @@ describe('listMyTenants', () => {
   it('offers sign-in client approvals only to verified platform owners when the provider is enabled', async () => {
     const signInClientActivation = { ownerEmails: [identity.email], providerEnabled: true };
     await expect(listMyTenants({ identity }, { ...deps(true, 'closed'), signInClientActivation }))
-      .resolves.toMatchObject({ ok: true, value: { canManageSignInClients: true } });
+      .resolves.toMatchObject({ ok: true, value: { canManageSignInClients: true, oidcProviderEnabled: true } });
     for (const [ctx, enabled] of [
       [{ identity }, false],
       [{ identity: { ...identity, email: 'other@example.test' } }, true],
@@ -146,7 +146,11 @@ describe('listMyTenants', () => {
     ] as const) {
       const result = await listMyTenants(ctx, { ...deps(true, 'closed'), signInClientActivation: { ...signInClientActivation, providerEnabled: enabled } });
       expect(result.ok).toBe(true);
-      if (result.ok) expect(result.value).not.toHaveProperty('canManageSignInClients');
+      if (result.ok) {
+        expect(result.value).not.toHaveProperty('canManageSignInClients');
+        if (enabled) expect(result.value.oidcProviderEnabled).toBe(true);
+        else expect(result.value).not.toHaveProperty('oidcProviderEnabled');
+      }
     }
   });
 

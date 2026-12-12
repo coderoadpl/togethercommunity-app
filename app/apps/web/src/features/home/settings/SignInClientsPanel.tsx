@@ -21,6 +21,7 @@ export const SignInClientActivationView = ({ client, challenge, busy = false, on
   const t = useTranslations();
   const { language } = useLanguage();
   const needsProof = client.state === 'pending_activation' && client.hostVerifiedAt === null;
+  const canReplaceProof = client.state === 'pending_activation' && client.hostProofMethod === 'dns_txt';
   const status = client.state === 'pending_activation' && !needsProof ? 'awaitingApproval' : client.state;
   return (
     <Stack spacing={1.5} data-testid="sign-in-client-activation" sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
@@ -30,21 +31,21 @@ export const SignInClientActivationView = ({ client, challenge, busy = false, on
       </Stack>
       <Typography variant="body2" dir="ltr">{client.redirectHost}</Typography>
       {client.state !== 'pending_activation' ? null : <Typography variant="body2">{t.oauth.clientId}: <code>{client.id}</code></Typography>}
-      {needsProof ? (
-        <>
-          {challenge === null ? null : <Alert severity="info">
-            <Typography>{t.oauth.txtInstruction}</Typography>
-            <Box component="dl" sx={{ mb: 0, '& dd': { m: 0, mb: 0.5 } }}>
-              <dt>{t.oauth.txtName}</dt><dd><code>{challenge.txtName}</code></dd>
-              <dt>{t.oauth.txtValue}</dt><dd><code>{challenge.txtValue}</code></dd>
-              <dt>{t.oauth.txtExpiry}</dt><dd><time dateTime={challenge.expiresAt}>{new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(challenge.expiresAt))}</time></dd>
-            </Box>
-          </Alert>}
-          <Stack direction="row" useFlexGap spacing={1} sx={{ flexWrap: 'wrap' }}>
-            <Button disabled={busy} variant="outlined" onClick={onRequest}>{challenge === null ? t.oauth.requestActivation : t.oauth.replaceChallenge}</Button>
-            <Button disabled={busy} variant="outlined" onClick={onCheck}>{t.oauth.checkDns}</Button>
-          </Stack>
-        </>
+      {needsProof && challenge !== null ? (
+        <Alert severity="info">
+          <Typography>{t.oauth.txtInstruction}</Typography>
+          <Box component="dl" sx={{ mb: 0, '& dd': { m: 0, mb: 0.5 } }}>
+            <dt>{t.oauth.txtName}</dt><dd><code>{challenge.txtName}</code></dd>
+            <dt>{t.oauth.txtValue}</dt><dd><code>{challenge.txtValue}</code></dd>
+            <dt>{t.oauth.txtExpiry}</dt><dd><time dateTime={challenge.expiresAt}>{new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(challenge.expiresAt))}</time></dd>
+          </Box>
+        </Alert>
+      ) : null}
+      {needsProof || canReplaceProof ? (
+        <Stack direction="row" useFlexGap spacing={1} sx={{ flexWrap: 'wrap' }}>
+          <Button disabled={busy} variant="outlined" onClick={onRequest}>{challenge === null && !canReplaceProof ? t.oauth.requestActivation : t.oauth.replaceChallenge}</Button>
+          {needsProof ? <Button disabled={busy} variant="outlined" onClick={onCheck}>{t.oauth.checkDns}</Button> : null}
+        </Stack>
       ) : null}
     </Stack>
   );
@@ -66,7 +67,11 @@ const ActivationItem = ({ client, tenantId }: { client: SignInClientPublic; tena
       <SignInClientActivationView client={client} challenge={challenge} busy={request.isPending || check.isPending}
         onRequest={() => {
           check.reset();
-          request.mutate(client.id, { onSuccess: (value) => { setChallenge(value); request.reset(); } });
+          request.mutate(client.id, { onSuccess: (value) => {
+            setChallenge(value);
+            request.reset();
+            void cache.invalidateQueries(actions.signInClients.workspaceInvalidates(tenantId));
+          } });
         }}
         onCheck={() => {
           request.reset();

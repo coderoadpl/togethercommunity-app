@@ -414,6 +414,7 @@ export const tenantListOutputSchema = z.object({
   canCreateTenant: z.boolean(),
   /** Non-null only for a platform owner on a disposable deployment. */
   dataResetEnvironment: z.string().min(1).nullable().default(null),
+  oidcProviderEnabled: z.literal(true).optional(),
   canManageSignInClients: z.literal(true).optional(),
 });
 

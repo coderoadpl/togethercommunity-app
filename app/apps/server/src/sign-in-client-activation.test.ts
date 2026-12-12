@@ -213,11 +213,15 @@ it('returns a one-time challenge, re-resolves TXT at approval and audits an exac
 it('keeps the mounted lifecycle dormant and gates attestation, rejection and fresh re-approval independently', () => scenario(async (tx) => {
   const f = await fixture(tx);
   const disabled = buildApp(f.setup({ OIDC_PROVIDER: 'disabled', OIDC_HOST_ATTESTATION: 'enabled' }));
+  const discovery = await disabled.request(`${base}/api/oauth2/.well-known/openid-configuration`);
+  expect(discovery.status).toBe(404);
+  const notFound = await discovery.json();
   for (const path of [activationRequest, activationCheck, pending, approve, reject, attest]) {
     const body = path === attest ? { reason: 'Staging DNS cannot host TXT records' } : undefined;
-    await reasonIs(await f.call(path, f.owner.token, { app: disabled, body }), 404, 'provider_disabled');
+    const response = await f.call(path, f.owner.token, { app: disabled, body });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual(notFound);
   }
-  expect((await disabled.request(`${base}/api/oauth2/.well-known/openid-configuration`)).status).toBe(404);
   expect(f.resolveTxt).not.toHaveBeenCalled();
   const body = { reason: 'Staging DNS cannot host TXT records' };
   await reasonIs(await f.call(attest, f.operator.token, { body }), 403, 'attestation_disabled');
@@ -254,6 +258,14 @@ it('rechecks the host exclusion at request and approval and never resolves expir
   f.advance(72 * 60 * 60 * 1000);
   await reasonIs(await f.call(activationCheck, f.owner.token), 409, 'challenge_expired');
   expect(f.resolveTxt).toHaveBeenCalledTimes(1);
+  await deleteFixtureDomain(tx, f.tenantId, domain.id);
+  expect(await f.readClient()).toMatchObject({ state: 'pending_activation', hostProofMethod: 'dns_txt' });
+  const replacement = await output(await f.call(activationRequest, f.owner.token), signInClientActivationRequestOutputSchema);
+  expect(replacement.txtValue).not.toBe(challenge.txtValue);
+  expect(await f.readClient()).toMatchObject({ state: 'pending_activation', pendingHostVerifiedAt: null, hostVerifiedAt: null, hostProofMethod: null });
+  await reasonIs(await f.call(activationCheck, f.owner.token), 409, 'host_control_lost');
+  f.resolveTxt.mockResolvedValue([replacement.txtValue]);
+  expect((await f.call(activationCheck, f.owner.token)).status).toBe(200);
 }));
 
 it('accepts fresh password evidence for its own session only and requires TOTP once MFA is enabled', () => scenario(async (tx) => {

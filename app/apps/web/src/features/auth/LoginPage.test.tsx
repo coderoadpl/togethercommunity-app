@@ -14,7 +14,7 @@ import { actions } from '../../api.js';
 import { en } from '../../i18n/en.js';
 import { LanguageProvider } from '../../i18n/index.js';
 import { pl } from '../../i18n/pl.js';
-import { validateLoginSearch } from '../../lib/auth-return.js';
+import { PLATFORM_SIGN_IN_CLIENTS_PATH, validateLoginSearch } from '../../lib/auth-return.js';
 import { renderWithProviders } from '../../test/render.js';
 import { anonymousMe, memberMe, server, staffMe, tenantlessMe } from '../../test/server.js';
 import { denySiteData } from '../../test/site-data.js';
@@ -136,6 +136,11 @@ const renderLoginPage = async (
     path: OAUTH2_CONSENT_PATH,
     component: () => <div>OAuth consent target</div>,
   });
+  const platformSignInClientsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: PLATFORM_SIGN_IN_CLIENTS_PATH,
+    component: () => <div>Platform approval target</div>,
+  });
   const router = createRouter({
     routeTree: rootRoute.addChildren([
       indexRoute,
@@ -145,6 +150,7 @@ const renderLoginPage = async (
       startRoute,
       lessonRoute,
       consentRoute,
+      platformSignInClientsRoute,
     ]),
     history: createMemoryHistory({ initialEntries: [initialEntry] }),
   });
@@ -588,6 +594,20 @@ describe('LoginPage', () => {
 
     expect(await screen.findByText('OAuth consent target')).toBeInTheDocument();
     expect(router.state.location.href).toBe(returnTo);
+  });
+
+  it.each([['verification=verified', true], ['', false], ['verification=verified&error=TOKEN_EXPIRED', false],
+    ['verification=verified&twoFactor=required', false]] as const)('continues a tenantless platform owner only after completed verification (%s)', async (search, allowed) => {
+    vi.stubEnv('VITE_APP_BASE_DOMAIN', 'localhost');
+    const params = new URLSearchParams(search);
+    params.set('returnTo', PLATFORM_SIGN_IN_CLIENTS_PATH);
+    server.use(http.get('*/api/tenants', () => HttpResponse.json({ ok: true, data: {
+      tenants: [], canCreateTenant: false, canManageSignInClients: true, oidcProviderEnabled: true,
+    } })));
+    const { router, queryClient } = await renderLoginPage(false, `/login?${params}`, 'start.localhost', ['magic-link'], [], tenantlessMe());
+    if (allowed) expect(await screen.findByText('Platform approval target')).toBeInTheDocument();
+    else await waitFor(() => expect(queryClient.getQueryState(actions.me.queryKey)?.status).toBe('success'));
+    expect(router.state.location.pathname).toBe(allowed ? PLATFORM_SIGN_IN_CLIENTS_PATH : '/login');
   });
 
   it.each(['', 'verification=verified&error=TOKEN_EXPIRED', 'verification=verified&twoFactor=required'])(

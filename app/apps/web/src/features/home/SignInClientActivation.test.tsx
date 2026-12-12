@@ -39,3 +39,37 @@ it('shows the one-time TXT proof and refreshes the status when DNS is verified',
   expect(await screen.findByText(en.oauth.activationStatus.awaitingApproval)).toBeVisible();
   expect(screen.queryByText(txtValue)).toBeNull();
 });
+
+it('replaces an expired DNS proof and reloads the pending status', async () => {
+  let replaced = false;
+  const txtValue = `tc-host-proof=${'c'.repeat(43)}`;
+  server.use(
+    http.get('/api/sign-in-clients', () => success({
+      clients: [replaced ? client : { ...client, hostVerifiedAt: date, hostProofMethod: 'dns_txt' }], nextCursor: null,
+    })),
+    http.post(`${endpoint}/activation-request`, () => {
+      replaced = true;
+      return success({ txtName: `_together-sign-in.${host}`, txtValue, expiresAt: '2026-12-15T10:00:00.000Z' });
+    }),
+  );
+  renderWithProviders(<SignInClientsPanel tenantId="workspace" />);
+  await userEvent.click(screen.getByRole('button', { name: en.oauth.manageClients }));
+  expect(await screen.findByText(en.oauth.activationStatus.awaitingApproval)).toBeVisible();
+  expect(screen.queryByRole('button', { name: en.oauth.checkDns })).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: en.oauth.replaceChallenge }));
+  expect(await screen.findByText(en.oauth.activationStatus.pending_activation)).toBeVisible();
+  expect(screen.getByText(txtValue)).toBeVisible();
+  expect(screen.getByRole('button', { name: en.oauth.checkDns })).toBeVisible();
+});
+
+it.each([
+  [{ ...client, hostVerifiedAt: date, hostProofMethod: 'operator_attested' }, 'awaitingApproval'],
+  [{ ...client, state: 'active', hostVerifiedAt: date, hostProofMethod: 'dns_txt', activatedAt: date }, 'active'],
+] as const)('does not replace proof for a client with status %j', async (current, status) => {
+  server.use(http.get('/api/sign-in-clients', () => success({ clients: [current], nextCursor: null })));
+  renderWithProviders(<SignInClientsPanel tenantId="workspace" />);
+  await userEvent.click(screen.getByRole('button', { name: en.oauth.manageClients }));
+  expect(await screen.findByText(en.oauth.activationStatus[status])).toBeVisible();
+  expect(screen.queryByRole('button', { name: en.oauth.replaceChallenge })).toBeNull();
+  expect(screen.queryByRole('button', { name: en.oauth.requestActivation })).toBeNull();
+});

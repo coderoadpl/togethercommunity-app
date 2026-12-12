@@ -35,6 +35,13 @@ export const Activation: Story = {
   </Paper></Box>,
 };
 
+export const ReplaceDnsChallenge: Story = {
+  render: () => <Box sx={{ maxWidth: '46rem', mx: 'auto', p: 2 }}><Paper variant="outlined" sx={{ p: 3 }}>
+    <SignInClientActivationView client={{ ...client, hostVerifiedAt: '2026-02-14T10:00:00.000Z', hostProofMethod: 'dns_txt' }}
+      challenge={null} onCheck={() => undefined} onRequest={() => undefined} />
+  </Paper></Box>,
+};
+
 export const ApprovalQueue: Story = {
   render: () => <Box sx={{ maxWidth: '46rem', mx: 'auto', p: 2 }}><Paper variant="outlined" sx={{ p: 3 }}>
     <PendingSignInClientsList clients={[{ id: client.id, name: client.name, redirectHost: client.redirectHost,

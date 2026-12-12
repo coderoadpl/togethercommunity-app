@@ -3,14 +3,14 @@ import { Button, Stack, Typography } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
 
-import { OAUTH2_CONSENT_PATH, oauth2ConsentRequestIdSchema, type OAuth2ConsentDecision } from '#core/contract/oauth2.js';
+import { OAUTH2_CONSENT_PATH, oauth2ConsentDecisionOutputSchema, oauth2ConsentRequestIdSchema, type OAuth2ConsentDecision } from '#core/contract/oauth2.js';
 
 import { actions } from '../../api.js';
 import { FocusCard } from '../../components/layout/FocusCard.js';
 import { OAuthConsentView, OAuthErrorView } from './OAuthConsentView.js';
 import { RecentAuthenticationDialog } from './RecentAuthenticationDialog.js';
 import { requiresRecentAuthentication } from '../../lib/reauthentication-error.js';
-import { errorCodeOf, useTranslations } from '../../i18n/index.js';
+import { errorCodeOf, errorDetailsOf, useTranslations } from '../../i18n/index.js';
 import { loginPathWithReturnTo, safeReturnTo } from '../../lib/auth-return.js';
 import { CardTitle } from '../../theme.js';
 
@@ -19,6 +19,12 @@ export const OAuthConsentPage = () => {
   const ids = new URLSearchParams(search).getAll('request');
   const id = oauth2ConsentRequestIdSchema.safeParse(ids.length === 1 ? ids[0] : null);
   return <><meta name="referrer" content="same-origin" />{id.success ? <ConsentRequest key={id.data} id={id.data} /> : <OAuthErrorView code="invalid_request" />}</>;
+};
+
+const denialRedirect = (error: unknown) => {
+  if (errorCodeOf(error) !== 'forbidden') return null;
+  const result = oauth2ConsentDecisionOutputSchema.safeParse(errorDetailsOf(error));
+  return result.success ? result.data.redirectTo : null;
 };
 
 const ConsentRequest = ({ id }: { id: string }) => {
@@ -62,8 +68,10 @@ const ConsentRequest = ({ id }: { id: string }) => {
     if (errorCodeOf(request.error) === 'unauthorized') {
       return <FocusCard eyebrow={t.oauth.eyebrow}><Button href={login}>{t.oauth.signInAgain}</Button></FocusCard>;
     }
-    return <OAuthErrorView code={errorCodeOf(request.error) === 'forbidden' ? 'access_denied' : 'invalid_request'} />;
+    return <OAuthErrorView code={errorCodeOf(request.error) === 'forbidden' ? 'access_denied' : 'invalid_request'} redirectTo={denialRedirect(request.error)} />;
   }
+  const redirectTo = denialRedirect(decide.error);
+  if (redirectTo !== null) return <OAuthErrorView code="access_denied" redirectTo={redirectTo} />;
   if (restart) {
     return (
       <FocusCard eyebrow={t.oauth.eyebrow} data-testid="oauth-restart">

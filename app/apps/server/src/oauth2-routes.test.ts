@@ -202,7 +202,7 @@ it('publishes the v1 discovery profile and public-only JWKS at the canonical hos
 
 it('trusts only an exact registered callback and returns fixed authorization errors with state and issuer', () => scenario(async (tx) => {
   const f = await fixture(tx);
-  for (const redirectUri of [f.redirectUri.replace('%2F', '%2f'), `${f.redirectUri}/`, `https://${f.host}/other`]) {
+  for (const redirectUri of [f.redirectUri.replaceAll('%2F', '%2f'), `${f.redirectUri}/`, `https://${f.host}/other`]) {
     expect((await f.authorize({ params: { redirect_uri: redirectUri } })).headers.get('location')).toBe('/oauth/error?code=invalid_request');
   }
   const removed = buildApp(f.dependencies({ SIGN_IN_CLIENT_HOSTS: '' }));
@@ -411,7 +411,7 @@ it('refuses mixed or missing client authentication, unsupported grants, expired 
 it('rejects mismatched PKCE and callbacks, consumes codes once, and rejects the replayed token at userinfo', () => scenario(async (tx) => {
   const f = await fixture(tx);
   const code = await f.issueCode();
-  for (const extra of [{ code_verifier: 'y'.repeat(43) }, { redirect_uri: f.redirectUri.replace('%2F', '%2f') }]) {
+  for (const extra of [{ code_verifier: 'y'.repeat(43) }, { redirect_uri: f.redirectUri.replaceAll('%2F', '%2f') }]) {
     const invalid = await f.issueCode();
     expect(await (await f.exchange(invalid, { extra })).json()).toEqual({ error: 'invalid_grant' });
     expect(await (await f.exchange(invalid)).json()).toEqual({ error: 'invalid_grant' });

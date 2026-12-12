@@ -138,7 +138,7 @@ describe('Postgres OAuth persistence', () => {
     const { tenantId: otherTenant } = await seedWorkspace(tx);
     const request = f.draft();
     expect(await f.oauth.createRequest(otherTenant, request)).toBeNull();
-    expect(await f.oauth.createRequest(f.tenantId, { ...request, redirectUri: request.redirectUri.replace('%2F', '/') })).toBeNull();
+    expect(await f.oauth.createRequest(f.tenantId, { ...request, redirectUri: request.redirectUri.replaceAll('%2F', '/') })).toBeNull();
     expect(await f.oauth.createRequest(f.tenantId, request)).toMatchObject({ binding: null, expiresAt: tenMinutesLater });
     expect(await f.oauth.findRequestTenant(request.id)).toBe(f.tenantId);
     expect(await f.oauth.decideRequest(f.tenantId, request.id, f.binding, { kind: 'deny' })).toBeNull();

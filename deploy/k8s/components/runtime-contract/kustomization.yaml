@@ -1,0 +1,41 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - target:
+      kind: Deployment
+      name: together-app
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: together-app
+        annotations:
+          togethercommunity.app/contract-shutdown-worst-case-seconds: "75"
+          togethercommunity.app/contract-server-keep-alive-seconds: "125"
+          togethercommunity.app/contract-server-headers-seconds: "126"
+      spec:
+        template:
+          spec:
+            terminationGracePeriodSeconds: 95
+            containers:
+              - name: app
+                lifecycle:
+                  preStop:
+                    sleep:
+                      seconds: 5
+  - target:
+      kind: Deployment
+      name: caddy
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: caddy
+      spec:
+        template:
+          spec:
+            containers:
+              - name: caddy
+                env:
+                  - name: TOGETHER_UPSTREAM_KEEPALIVE
+                    value: 60s

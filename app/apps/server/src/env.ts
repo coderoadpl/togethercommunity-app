@@ -44,6 +44,7 @@ export const envSchema = z
     PLATFORM_EGRESS_ECHO_URL: optionalNonEmptyString.pipe(z.string().url().regex(/^https:\/\//u).optional()),
     TELEMETRY_FREE_PLAN_HIDES_STATS: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
     NODE_ENV: z.string().optional(),
+    NODE_BACKGROUND_TICKERS_ENABLED: z.enum(['true', 'false']).default('true'),
     APP_ENV: z.string().optional(),
     PORT: z.coerce.number().int().positive().default(48730),
     INTERNAL_PORT: z.coerce.number().int().positive().optional(),

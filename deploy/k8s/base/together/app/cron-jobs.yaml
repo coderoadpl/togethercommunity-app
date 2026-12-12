@@ -1,0 +1,701 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: together-marketing-tick
+  namespace: together
+  labels:
+    app.kubernetes.io/name: together-cron
+    app.kubernetes.io/part-of: together
+    togethercommunity.app/job: marketing-tick
+spec:
+  schedule: "* * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 30
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  suspend: false
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: together-cron
+        app.kubernetes.io/part-of: together
+        togethercommunity.app/job: marketing-tick
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 150
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: together-cron
+            app.kubernetes.io/part-of: together
+            togethercommunity.app/job: marketing-tick
+        spec:
+          serviceAccountName: together-cron
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 100
+            runAsGroup: 101
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            - name: wait-for-app
+              image: docker.io/curlimages/curl@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+              command: ["curl"]
+              args:
+                - --fail
+                - --silent
+                - --show-error
+                - --output
+                - /dev/null
+                - --connect-timeout
+                - "2"
+                - --max-time
+                - "5"
+                - --retry
+                - "10"
+                - --retry-connrefused
+                - --retry-delay
+                - "1"
+                - --retry-max-time
+                - "20"
+                - http://together-app.together.svc.cluster.local:48730/api/health/live
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                  ephemeral-storage: 8Mi
+                limits:
+                  cpu: 100m
+                  memory: 32Mi
+                  ephemeral-storage: 16Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+          containers:
+            - name: call
+              image: docker.io/curlimages/curl@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+              command: ["curl"]
+              args:
+                - --fail-with-body
+                - --silent
+                - --show-error
+                - --connect-timeout
+                - "5"
+                - --max-time
+                - "90"
+                - --variable
+                - "%CRON_SECRET"
+                - --expand-header
+                - "Authorization: Bearer {{CRON_SECRET}}"
+                - http://together-app.together.svc.cluster.local:48730/api/internal/marketing/tick
+              env:
+                - name: CRON_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: together-cron
+                      key: CRON_SECRET
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                  ephemeral-storage: 8Mi
+                limits:
+                  cpu: 100m
+                  memory: 32Mi
+                  ephemeral-storage: 16Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: together-dispatch-ksef
+  namespace: together
+  labels:
+    app.kubernetes.io/name: together-cron
+    app.kubernetes.io/part-of: together
+    togethercommunity.app/job: dispatch-ksef
+spec:
+  schedule: "* * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 30
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  suspend: false
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: together-cron
+        app.kubernetes.io/part-of: together
+        togethercommunity.app/job: dispatch-ksef
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 150
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: together-cron
+            app.kubernetes.io/part-of: together
+            togethercommunity.app/job: dispatch-ksef
+        spec:
+          serviceAccountName: together-cron
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 100
+            runAsGroup: 101
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            - name: wait-for-app
+              image: docker.io/curlimages/curl@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+              command: ["curl"]
+              args:
+                - --fail
+                - --silent
+                - --show-error
+                - --output
+                - /dev/null
+                - --connect-timeout
+                - "2"
+                - --max-time
+                - "5"
+                - --retry
+                - "10"
+                - --retry-connrefused
+                - --retry-delay
+                - "1"
+                - --retry-max-time
+                - "20"
+                - http://together-app.together.svc.cluster.local:48730/api/health/live
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                  ephemeral-storage: 8Mi
+                limits:
+                  cpu: 100m
+                  memory: 32Mi
+                  ephemeral-storage: 16Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+          containers:
+            - name: call
+              image: docker.io/curlimages/curl@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+              command: ["curl"]
+              args:
+                - --fail-with-body
+                - --silent
+                - --show-error
+                - --connect-timeout
+                - "5"
+                - --max-time
+                - "90"
+                - --variable
+                - "%CRON_SECRET"
+                - --expand-header
+                - "Authorization: Bearer {{CRON_SECRET}}"
+                - http://together-app.together.svc.cluster.local:48730/api/internal/dispatch-ksef
+              env:
+                - name: CRON_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: together-cron
+                      key: CRON_SECRET
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                  ephemeral-storage: 8Mi
+                limits:
+                  cpu: 100m
+                  memory: 32Mi
+                  ephemeral-storage: 16Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: together-domain-check
+  namespace: together
+  labels:
+    app.kubernetes.io/name: together-cron
+    app.kubernetes.io/part-of: together
+    togethercommunity.app/job: domain-check
+spec:
+  schedule: "*/15 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 120
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  suspend: false
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: together-cron
+        app.kubernetes.io/part-of: together
+        togethercommunity.app/job: domain-check
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 150
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: together-cron
+            app.kubernetes.io/part-of: together
+            togethercommunity.app/job: domain-check
+        spec:
+          serviceAccountName: together-cron
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 100
+            runAsGroup: 101
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            - name: wait-for-app
+              image: docker.io/curlimages/curl@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+              command: ["curl"]
+              args:
+                - --fail
+                - --silent
+                - --show-error
+                - --output
+                - /dev/null
+                - --connect-timeout
+                - "2"
+                - --max-time
+                - "5"
+                - --retry
+                - "10"
+                - --retry-connrefused
+                - --retry-delay
+                - "1"
+                - --retry-max-time
+                - "20"
+                - http://together-app.together.svc.cluster.local:48730/api/health/live
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                  ephemeral-storage: 8Mi
+                limits:
+                  cpu: 100m
+                  memory: 32Mi
+                  ephemeral-storage: 16Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+          containers:
+            - name: call
+              image: docker.io/curlimages/curl@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+              command: ["curl"]
+              args:
+                - --fail-with-body
+                - --silent
+                - --show-error
+                - --connect-timeout
+                - "5"
+                - --max-time
+                - "90"
+                - --variable
+                - "%CRON_SECRET"
+                - --expand-header
+                - "Authorization: Bearer {{CRON_SECRET}}"
+                - http://together-app.together.svc.cluster.local:48730/api/internal/domain-check
+              env:
+                - name: CRON_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: together-cron
+                      key: CRON_SECRET
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                  ephemeral-storage: 8Mi
+                limits:
+                  cpu: 100m
+                  memory: 32Mi
+                  ephemeral-storage: 16Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: together-dispatch-email
+  namespace: together
+  labels:
+    app.kubernetes.io/name: together-cron
+    app.kubernetes.io/part-of: together
+    togethercommunity.app/job: dispatch-email
+spec:
+  schedule: "* * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 30
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  suspend: false
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: together-cron
+        app.kubernetes.io/part-of: together
+        togethercommunity.app/job: dispatch-email
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 150
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: together-cron
+            app.kubernetes.io/part-of: together
+            togethercommunity.app/job: dispatch-email
+        spec:
+          serviceAccountName: together-cron
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 100
+            runAsGroup: 101
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            - name: wait-for-app
+              image: docker.io/curlimages/curl@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+              command: ["curl"]
+              args:
+                - --fail
+                - --silent
+                - --show-error
+                - --output
+                - /dev/null
+                - --connect-timeout
+                - "2"
+                - --max-time
+                - "5"
+                - --retry
+                - "10"
+                - --retry-connrefused
+                - --retry-delay
+                - "1"
+                - --retry-max-time
+                - "20"
+                - http://together-app.together.svc.cluster.local:48730/api/health/live
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                  ephemeral-storage: 8Mi
+                limits:
+                  cpu: 100m
+                  memory: 32Mi
+                  ephemeral-storage: 16Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+          containers:
+            - name: call
+              image: docker.io/curlimages/curl@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+              command: ["curl"]
+              args:
+                - --fail-with-body
+                - --silent
+                - --show-error
+                - --connect-timeout
+                - "5"
+                - --max-time
+                - "90"
+                - --variable
+                - "%CRON_SECRET"
+                - --expand-header
+                - "Authorization: Bearer {{CRON_SECRET}}"
+                - http://together-app.together.svc.cluster.local:48730/api/internal/dispatch-email
+              env:
+                - name: CRON_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: together-cron
+                      key: CRON_SECRET
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                  ephemeral-storage: 8Mi
+                limits:
+                  cpu: 100m
+                  memory: 32Mi
+                  ephemeral-storage: 16Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: together-dispatch-auto-invoices
+  namespace: together
+  labels:
+    app.kubernetes.io/name: together-cron
+    app.kubernetes.io/part-of: together
+    togethercommunity.app/job: dispatch-auto-invoices
+spec:
+  schedule: "0 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  suspend: false
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: together-cron
+        app.kubernetes.io/part-of: together
+        togethercommunity.app/job: dispatch-auto-invoices
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 150
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: together-cron
+            app.kubernetes.io/part-of: together
+            togethercommunity.app/job: dispatch-auto-invoices
+        spec:
+          serviceAccountName: together-cron
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 100
+            runAsGroup: 101
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            - name: wait-for-app
+              image: docker.io/curlimages/curl@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+              command: ["curl"]
+              args:
+                - --fail
+                - --silent
+                - --show-error
+                - --output
+                - /dev/null
+                - --connect-timeout
+                - "2"
+                - --max-time
+                - "5"
+                - --retry
+                - "10"
+                - --retry-connrefused
+                - --retry-delay
+                - "1"
+                - --retry-max-time
+                - "20"
+                - http://together-app.together.svc.cluster.local:48730/api/health/live
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                  ephemeral-storage: 8Mi
+                limits:
+                  cpu: 100m
+                  memory: 32Mi
+                  ephemeral-storage: 16Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+          containers:
+            - name: call
+              image: docker.io/curlimages/curl@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+              command: ["curl"]
+              args:
+                - --fail-with-body
+                - --silent
+                - --show-error
+                - --connect-timeout
+                - "5"
+                - --max-time
+                - "90"
+                - --variable
+                - "%CRON_SECRET"
+                - --expand-header
+                - "Authorization: Bearer {{CRON_SECRET}}"
+                - http://together-app.together.svc.cluster.local:48730/api/internal/dispatch-auto-invoices
+              env:
+                - name: CRON_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: together-cron
+                      key: CRON_SECRET
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                  ephemeral-storage: 8Mi
+                limits:
+                  cpu: 100m
+                  memory: 32Mi
+                  ephemeral-storage: 16Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: together-marketing-imports-tick
+  namespace: together
+  labels:
+    app.kubernetes.io/name: together-cron
+    app.kubernetes.io/part-of: together
+    togethercommunity.app/job: marketing-imports-tick
+spec:
+  schedule: "* * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 30
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  suspend: false
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: together-cron
+        app.kubernetes.io/part-of: together
+        togethercommunity.app/job: marketing-imports-tick
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 150
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: together-cron
+            app.kubernetes.io/part-of: together
+            togethercommunity.app/job: marketing-imports-tick
+        spec:
+          serviceAccountName: together-cron
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 100
+            runAsGroup: 101
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            - name: wait-for-app
+              image: docker.io/curlimages/curl@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+              command: ["curl"]
+              args:
+                - --fail
+                - --silent
+                - --show-error
+                - --output
+                - /dev/null
+                - --connect-timeout
+                - "2"
+                - --max-time
+                - "5"
+                - --retry
+                - "10"
+                - --retry-connrefused
+                - --retry-delay
+                - "1"
+                - --retry-max-time
+                - "20"
+                - http://together-app.together.svc.cluster.local:48730/api/health/live
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                  ephemeral-storage: 8Mi
+                limits:
+                  cpu: 100m
+                  memory: 32Mi
+                  ephemeral-storage: 16Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+          containers:
+            - name: call
+              image: docker.io/curlimages/curl@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+              command: ["curl"]
+              args:
+                - --fail-with-body
+                - --silent
+                - --show-error
+                - --connect-timeout
+                - "5"
+                - --max-time
+                - "90"
+                - --variable
+                - "%CRON_SECRET"
+                - --expand-header
+                - "Authorization: Bearer {{CRON_SECRET}}"
+                - http://together-app.together.svc.cluster.local:48730/api/internal/marketing/imports/tick
+              env:
+                - name: CRON_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: together-cron
+                      key: CRON_SECRET
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                  ephemeral-storage: 8Mi
+                limits:
+                  cpu: 100m
+                  memory: 32Mi
+                  ephemeral-storage: 16Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]

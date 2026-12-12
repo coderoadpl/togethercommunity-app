@@ -1,0 +1,73 @@
+name: Approve signed rollback candidate
+run-name: Rollback ${{ inputs.delivery_context }} ${{ inputs.current_digest }} ${{ inputs.rollback_digest }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      delivery_context:
+        description: SHA-256 of the owner delivery base SHA (lowercase, without newline)
+        required: true
+        type: string
+      current_digest:
+        description: Digest currently pinned in the owner delivery repository
+        required: true
+        type: string
+      rollback_digest:
+        description: Digest of the previously published manifest artifact
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: k3s-production-release
+  cancel-in-progress: false
+
+jobs:
+  verify-rollback:
+    if: github.repository == 'coderoadpl/togethercommunity-app' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: k3s-production-rollback
+    timeout-minutes: 10
+    permissions:
+      packages: read
+    env:
+      MANIFESTS: ghcr.io/coderoadpl/togethercommunity-app-manifests
+      ISSUER: https://token.actions.githubusercontent.com
+      SIGNER: https://github.com/coderoadpl/togethercommunity-app/.github/workflows/release-production.yml@refs/heads/main
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v2.6.1
+      - name: Fetch and verify the prior release
+        env:
+          DELIVERY_CONTEXT: ${{ inputs.delivery_context }}
+          CURRENT: ${{ inputs.current_digest }}
+          ROLLBACK: ${{ inputs.rollback_digest }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          digest='^sha256:[a-f0-9]{64}$'
+          [[ "$DELIVERY_CONTEXT" =~ ^[a-f0-9]{64}$ && "$CURRENT" =~ $digest && "$ROLLBACK" =~ $digest && "$CURRENT" != "$ROLLBACK" ]]
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          unset GHCR_TOKEN
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+            'https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_linux_amd64.tar.gz' \
+            -o "$RUNNER_TEMP/flux.tgz"
+          printf '%s  %s\n' 967365ff84aabc97871827ff33713ef0c09f62dd83c18759e3a5e39adcea9285 "$RUNNER_TEMP/flux.tgz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/flux.tgz" -C "$RUNNER_TEMP" flux
+          for artifact in "$CURRENT" "$ROLLBACK"; do
+            cosign verify --certificate-identity "$SIGNER" --certificate-oidc-issuer "$ISSUER" "$MANIFESTS@$artifact" >/dev/null
+          done
+          mkdir "$RUNNER_TEMP/current" "$RUNNER_TEMP/rollback"
+          "$RUNNER_TEMP/flux" pull artifact "oci://$MANIFESTS@$CURRENT" --output "$RUNNER_TEMP/current"
+          "$RUNNER_TEMP/flux" pull artifact "oci://$MANIFESTS@$ROLLBACK" --output "$RUNNER_TEMP/rollback"
+          filter='.sequence | select(type == "string" and test("^[1-9][0-9]{0,8}$"))'
+          current=$(jq -er "$filter" "$RUNNER_TEMP/current/release.json")
+          rollback=$(jq -er "$filter" "$RUNNER_TEMP/rollback/release.json")
+          (( rollback < current ))
+          {
+            printf '### Verified rollback candidate: release %s\n\n' "$rollback"
+            printf -- "- Current: \`%s@%s\`\n- Candidate: \`%s@%s\`\n" "$MANIFESTS" "$CURRENT" "$MANIFESTS" "$ROLLBACK"
+            printf '\nNo deployment was made. Before updating the owner pin, verify the live digest still equals the current digest above and follow the database rollback runbook.\n'
+          } >> "$GITHUB_STEP_SUMMARY"

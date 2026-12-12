@@ -1,0 +1,108 @@
+name: Publish signed production release
+
+on:
+  workflow_dispatch:
+    inputs:
+      edge_mode:
+        description: Optional wildcard DNS-01 mode; requires the separate DNS cutover approval
+        required: true
+        default: default
+        type: choice
+        options:
+          - default
+          - wildcard
+
+permissions: {}
+
+concurrency:
+  group: k3s-production-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'coderoadpl/togethercommunity-app' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: k3s-release-signing
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    env:
+      APP_IMAGE: ghcr.io/coderoadpl/togethercommunity-app
+      EDGE_IMAGE: ghcr.io/coderoadpl/togethercommunity-app-edge
+      MANIFESTS: ghcr.io/coderoadpl/togethercommunity-app-manifests
+      ISSUER: https://token.actions.githubusercontent.com
+      SIGNER: https://github.com/coderoadpl/togethercommunity-app/.github/workflows/release-production.yml@refs/heads/main
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.2'
+      - name: Derive release version
+        id: version
+        run: |
+          set -euo pipefail
+          derived=$(node app/scripts/derive-version.ts --json)
+          version=$(jq -er --arg sha "$GITHUB_SHA" '
+            if .complete != true then error("Release version requires complete Git history")
+            elif .sha != $sha then error("Derived commit does not match GITHUB_SHA")
+            else .version | if type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+([+-][A-Za-z0-9.-]+)?$")
+              then . else error("Invalid derived release version") end
+            end
+          ' <<< "$derived")
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v2.6.1
+      - name: Install pinned Flux CLI
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+            'https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_linux_amd64.tar.gz' \
+            -o "$RUNNER_TEMP/flux.tgz"
+          printf '%s  %s\n' 967365ff84aabc97871827ff33713ef0c09f62dd83c18759e3a5e39adcea9285 "$RUNNER_TEMP/flux.tgz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/flux.tgz" -C "$RUNNER_TEMP" flux
+          printf '%s\n' "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Publish and sign by digest
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+          GHCR_TOKEN: ${{ github.token }}
+          EDGE_MODE: ${{ inputs.edge_mode }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          unset GHCR_TOKEN
+          tag="release-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}-${GITHUB_SHA}"
+          docker buildx build --file app/Dockerfile --platform linux/amd64 --push \
+            --metadata-file "$RUNNER_TEMP/app.json" --tag "$APP_IMAGE:$tag" \
+            --build-arg "APP_VERSION=$APP_VERSION" --build-arg "APP_COMMIT_SHA=$GITHUB_SHA" \
+            --build-arg APP_BASE_DOMAIN=togethercommunity.app app
+          docker buildx build --file deploy/edge.Dockerfile --platform linux/amd64 --push \
+            --metadata-file "$RUNNER_TEMP/edge.json" --tag "$EDGE_IMAGE:$tag" deploy
+          digest_filter='.["containerimage.digest"] | select(type == "string" and test("^sha256:[a-f0-9]{64}$"))'
+          app=$(jq -er "$digest_filter" "$RUNNER_TEMP/app.json")
+          edge=$(jq -er "$digest_filter" "$RUNNER_TEMP/edge.json")
+          release="$RUNNER_TEMP/together-release"
+          node deploy/build-release.mjs "$release" "$app" "$edge" "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" "$EDGE_MODE"
+          kubectl kustomize "$release/flux" >/dev/null
+          kubectl kustomize "$release/k8s/overlays/prod" >/dev/null
+          cosign sign --yes "$APP_IMAGE@$app"
+          cosign sign --yes "$EDGE_IMAGE@$edge"
+          flux push artifact "oci://$MANIFESTS:$tag" --path="$release" \
+            --source="https://github.com/$GITHUB_REPOSITORY" --revision="main@sha1:$GITHUB_SHA" \
+            --output=json > "$RUNNER_TEMP/manifests.json"
+          manifests=$(jq -er '.digest | select(type == "string" and test("^sha256:[a-f0-9]{64}$"))' "$RUNNER_TEMP/manifests.json")
+          cosign sign --yes "$MANIFESTS@$manifests"
+          for artifact in "$APP_IMAGE@$app" "$EDGE_IMAGE@$edge" "$MANIFESTS@$manifests"; do
+            cosign verify --certificate-identity "$SIGNER" --certificate-oidc-issuer "$ISSUER" "$artifact" >/dev/null
+          done
+          {
+            printf '### Signed release %s\n\n' "$GITHUB_RUN_NUMBER"
+            printf -- "- Commit: \`%s\`\n- App: \`%s@%s\`\n- Edge: \`%s@%s\`\n- Flux source: \`%s@%s\`\n" "$GITHUB_SHA" "$APP_IMAGE" "$app" "$EDGE_IMAGE" "$edge" "$MANIFESTS" "$manifests"
+            printf '\nNo deployment was made. Promotion is a digest update reviewed in the owner-only delivery repository.\n'
+          } >> "$GITHUB_STEP_SUMMARY"

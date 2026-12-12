@@ -10,7 +10,7 @@ import {
   PULL_REQUEST_SUBJECT,
   gitLines,
   gitOutput,
-} from './merge-history.js';
+} from './merge-history.ts';
 
 const MAIN_REF_CANDIDATES = [
   'refs/versioning/main',

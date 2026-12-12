@@ -1,0 +1,125 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: together-platform
+  namespace: flux-system
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 5m
+  sourceRef:
+    kind: OCIRepository
+    name: together-release
+  path: ./k8s/overlays/prod/platform
+  prune: true
+  wait: true
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: together-secrets
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: together-platform
+  interval: 10m
+  retryInterval: 1m
+  timeout: 5m
+  sourceRef:
+    kind: OCIRepository
+    name: together-release
+  path: ./k8s/overlays/prod/secrets
+  prune: true
+  wait: true
+  suspend: true
+  postBuild:
+    substitute:
+      SECRETS_GENERATION: "generation-${SECRETS_GENERATION:=0}"
+    substituteFrom:
+      - kind: ConfigMap
+        name: together-release
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: together-migrate
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: together-secrets
+  interval: 10m
+  retryInterval: 1m
+  timeout: 15m
+  sourceRef:
+    kind: OCIRepository
+    name: together-release
+  path: ./k8s/overlays/prod/migrate
+  prune: true
+  wait: true
+  suspend: true
+  force: true
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: together-app
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: together-migrate
+  interval: 10m
+  retryInterval: 1m
+  timeout: 20m
+  sourceRef:
+    kind: OCIRepository
+    name: together-release
+  path: ./k8s/overlays/prod/app
+  prune: true
+  wait: true
+  suspend: true
+  postBuild:
+    substitute:
+      APP_ROLLOUT_GENERATION: "generation-${APP_ROLLOUT_GENERATION:=0}"
+    substituteFrom:
+      - kind: ConfigMap
+        name: together-release
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: together-edge
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: together-app
+  interval: 10m
+  retryInterval: 1m
+  timeout: 5m
+  sourceRef:
+    kind: OCIRepository
+    name: together-release
+  path: ./k8s/overlays/prod/edge
+  prune: true
+  wait: true
+  suspend: true
+  postBuild:
+    substituteFrom:
+      - kind: ConfigMap
+        name: together-release
+  patches:
+    - target:
+        kind: Deployment
+        name: caddy
+      patch: |
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: caddy
+        spec:
+          template:
+            spec:
+              containers:
+                - name: caddy
+                  env:
+                    - name: ACME_EMAIL
+                      value: ${ACME_EMAIL}

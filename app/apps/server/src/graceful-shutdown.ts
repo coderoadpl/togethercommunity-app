@@ -2,6 +2,7 @@ import type { HttpBindings, ServerType } from '@hono/node-server';
 
 import { safeErrorMessage } from '#core/server/log-safety.js';
 
+import type { Env } from './env.js';
 import { SERVER_HEADERS_TIMEOUT_MS, SERVER_KEEP_ALIVE_TIMEOUT_MS } from './node-server-limits.js';
 
 export interface BackgroundTicker {
@@ -12,6 +13,12 @@ export interface BackgroundTicker {
 export interface BackgroundTickers {
   stop(): Promise<void>;
 }
+
+export const selectBackgroundTickers = (
+  nodeEnv: Env['NODE_ENV'],
+  enabled: Env['NODE_BACKGROUND_TICKERS_ENABLED'],
+  tickers: readonly BackgroundTicker[],
+): readonly BackgroundTicker[] => nodeEnv === 'test' || enabled === 'false' ? [] : tickers;
 
 export const startBackgroundTickers = (tickers: readonly BackgroundTicker[]): BackgroundTickers => {
   const inFlight = new Set<Promise<void>>();

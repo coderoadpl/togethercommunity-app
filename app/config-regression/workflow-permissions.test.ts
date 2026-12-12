@@ -45,9 +45,19 @@ const cases = [
     jobs: { 'promotion-guard': { contents: 'read', 'pull-requests': 'write', actions: 'read' } },
   },
   {
+    file: 'release-production.yml',
+    defaults: {},
+    jobs: { publish: { contents: 'read', packages: 'write', 'id-token': 'write' } },
+  },
+  {
     file: 'release-sdk.yml',
     defaults: { contents: 'read' },
     jobs: { publish: { contents: 'read', 'id-token': 'write' } },
+  },
+  {
+    file: 'rollback-production.yml',
+    defaults: {},
+    jobs: { 'verify-rollback': { packages: 'read' } },
   },
   {
     file: 'rulesets-drift.yml',

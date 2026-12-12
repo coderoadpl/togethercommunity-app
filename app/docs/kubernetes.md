@@ -4,7 +4,8 @@ This is the contract between the application image and a Kubernetes
 deployment: what to build, which commands to run, which ports and probes to
 wire, which environment variables the processes read, and which scheduled
 calls replace the platform crons in [`vercel.json`](../vercel.json). The
-manifests themselves live outside this repository. The
+[packaged manifests](../../deploy/k8s) live here; the production delivery
+repository pins the signed release separately. The
 [self-host guide](self-host.md) covers the single-machine Compose stack. It
 runs the same Node entry, so the shutdown sequence and the not-found answers
 described here apply there too; its Compose file and environment are otherwise
@@ -12,27 +13,30 @@ unchanged.
 
 ## Image
 
-Staging and production run separate builds, as they do on the hosted platform
-today: the staging image is built from the `staging` branch and the production
-image from the promotion merge commit on `main`. The production image therefore
-reports that merge commit's SHA and the version derived from it, which is what
-the release tag and the production smoke expect; it is not the image staging
-ran. The browser bundle embeds its configuration at build time, so the values
+The signed production workflow builds a new app image for the `main` commit
+identified by `GITHUB_SHA`; it does not reuse an image from `staging`. It checks
+out the full Git history and runs the same [version derivation](versioning.md)
+as the hosted build. Before building or pushing images it requires complete
+history, a matching derived SHA, and a valid version string.
+
+The browser bundle embeds its configuration at build time, so the values
 below are build arguments, not runtime settings. None of them is a secret;
 never pass a secret as a build argument, because build arguments are visible in
 the image history.
 
 | Build argument | Value | Effect |
 |---|---|---|
-| `APP_VERSION` | `pnpm exec tsx scripts/derive-version.ts` in a full clone | Stamped into the image's `package.json`, so `/api/health`, trace metadata and the browser stamp report it. Empty keeps the committed manifest version. |
+| `APP_VERSION` | Derived from full Git history before the build | Stamped into the image's `package.json`, so `/api/health`, trace metadata and the browser stamp report it. In local builds, empty keeps the committed manifest version. |
 | `APP_COMMIT_SHA` | `git rev-parse HEAD` | Embedded in the browser bundle and kept as the image's runtime default, so the server and the browser report the same commit. |
 | `APP_BASE_DOMAIN` | The multi-tenant base domain | Embedded in the browser bundle for tenant and sign-in routing, and kept as the runtime default. Empty builds a single-tenant bundle. |
 | `VITE_SENTRY_DSN` | The public browser DSN, or empty | Enables browser error reporting. It ships to every browser and is not a credential. |
 
+For a local build from a full clone, with Node 24:
+
 ```bash
 cd app
 docker buildx build --platform linux/amd64 --load \
-  --build-arg APP_VERSION="$(pnpm exec tsx scripts/derive-version.ts)" \
+  --build-arg APP_VERSION="$(node scripts/derive-version.ts)" \
   --build-arg APP_COMMIT_SHA="$(git rev-parse HEAD)" \
   --build-arg APP_BASE_DOMAIN=togethercommunity.app \
   --tag together:"$(git rev-parse --short HEAD)" .
@@ -53,6 +57,43 @@ already carries it, and a different runtime value would make the server and the
 browser disagree. `APP_BASE_DOMAIN` in the pod environment must equal the build
 argument. The image labels `org.opencontainers.image.version` and
 `org.opencontainers.image.revision` repeat the two identity values.
+
+## Release workflows
+
+`release-production.yml` publishes the signed release, and
+`rollback-production.yml` approves a previously published candidate. Both
+accept only `workflow_dispatch` (manual dispatch); neither starts automatically.
+
+## Production overlay ownership
+
+The owner-controlled signed bootstrap reconciles only the migration, app and
+standard edge workload overlays from the OCI artifact, in that order. Their
+namespaces are `together-migration`, `together` and `together-edge`,
+respectively. The platform overlay owns the namespaces and all NetworkPolicies,
+including the policies for app and Caddy. It starts with database and general
+app egress closed; the owner supplies narrowly scoped rules before activation.
+The signed workload reconcilers do not prune. The packaged Flux resources are
+not the signed bootstrap: their secret and workload reconciliations start
+suspended. Per-resource prune protection covers all four platform namespaces,
+the app, edge, and migration default-deny policies, and Caddy data.
+
+The platform overlay sets Pod Security enforcement to `privileged` for
+`together-edge` so Caddy can bind node ports 80 and 443 using `hostPort`.
+Caddy itself still runs as non-root with all Linux capabilities dropped.
+
+The secrets overlay uses a 1Password ClusterSecretStore restricted to
+`together` and `together-migration`. The owner supplies
+`ONEPASSWORD_CLUSTER_VAULT_ID` through Flux and the operator authentication
+Secret in `together-secret-operator`. The app and cron secrets materialize in
+`together`; only the migration namespace receives `together-migrate-env`.
+If the database uses a private CA, provide the `together-database-ca`
+ConfigMap separately in both database-client namespaces. Flux supplies the
+prefixed `SECRETS_GENERATION` and `APP_ROLLOUT_GENERATION` annotation values
+so the overlays do not add a prefix themselves.
+
+The [wildcard edge overlay](../../deploy/k8s/overlays/prod/edge-wildcard/README.md)
+is for non-production rehearsal under the current signed bootstrap. It is not
+a production activation path.
 
 ## Commands
 
@@ -188,9 +229,13 @@ Required by the chosen configuration:
 - Google sign-in: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
 - Trace export: `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_SERVICE_NAME`
 
-Optional: `DATABASE_POOL_MAX`, `OPERATOR_SECRET`, `PLATFORM_OWNER_EMAILS`,
+The packaged production overlay wires the SES settings. Supply the SMTP
+settings in a separate overlay if using SMTP instead.
+
+Optional: `DATABASE_POOL_MAX`, `OPERATOR_SECRET`, `SECRET_FINGERPRINT_READ_SECRET`, `PLATFORM_OWNER_EMAILS`,
 `PRODUCTION_DATABASE_FINGERPRINT`, `APP_CUSTOM_DOMAIN_TARGET`,
-`DOMAIN_PROVISIONER_APEX_A_RECORD`, `TENANT_CREATION`, `SHOP_MANAGEMENT_KEYS`, `PLATFORM_EGRESS_IP`,
+`DOMAIN_PROVISIONER_APEX_A_RECORD`, `TENANT_CREATION`, `SHOP_MANAGEMENT_KEYS`,
+`SIGN_IN_CLIENT_HOSTS` (see [deployment environments](deployment-environments.md)), `PLATFORM_EGRESS_IP`,
 `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD`, `PERSONALISATION_MAX_BYTES`
 and the tuning variables in [`.env.example`](../.env.example).
 
@@ -285,15 +330,24 @@ Production refuses to boot without `CRON_SECRET`, and
 `/api/internal/marketing/imports/tick` accepts no other credential, so the
 CronJobs need only that one secret.
 
-Every server process also runs the three in-process tickers named in the last
-column. They and the CronJobs claim work through the same database claims, so
-running both at once is harmless: a row claimed by one caller is invisible to
-the other until its lease expires. The tickers cannot replace the CronJobs,
-because the HTTP calls also drain notification fan-out and purge rate-limit
-windows, and three of the endpoints have no ticker at all. No switch to turn
-the tickers off is needed or provided.
+By default, the Node server runs the three in-process tickers named in the
+last column outside test mode. The packaged K3s app sets
+`NODE_BACKGROUND_TICKERS_ENABLED=false`, so it relies on the CronJobs for this
+scheduled work. The production overlay uses the `suspend-app-crons` component
+to set every CronJob to `suspend: true` before cutover. Flux substitution cannot
+remove that hold. While the CronJobs are suspended, neither scheduler runs that
+work in K3s. The tickers cannot replace the CronJobs: the HTTP calls also
+drain notification fan-out and purge rate-limit windows, and three endpoints
+have no ticker at all.
 
 ## Routing
+
+Run `pnpm run caddy-routes:generate` from `app/` after changing `vercel.json`.
+The generated Caddy rules supply static response headers and keep the offer
+SPA rewrites from taking precedence over crawler requests. The Node upstream
+serves static files, handles application routes, and supplies the general SPA
+fallback. There are no Vercel edge redirects; a new one needs an explicit
+translation before the generator will accept it.
 
 The server owns the paths the hosted platform forwards to its function:
 `/api/`, `/u/`, `/marketing/`, `/legal/`, `/courses/`, `/link/` and `/offer/`
@@ -303,6 +357,10 @@ route answers gets the server's `404` instead of the web app document. The
 exceptions are `/offer/` requests with `checkout=together` or
 `status=success|cancelled`, which the web app renders, as on the hosted
 platform. Every other unmatched `GET` serves the web app document.
+
+Both production edge modes send JSON access logs to stdout without the request
+object, response headers, or user ID. The default Caddy logger also removes the
+request object from runtime logs, including HTTP errors.
 
 ## Known limits
 

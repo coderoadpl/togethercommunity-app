@@ -34,7 +34,7 @@ const serveAccount = (twoFactorEnabled: boolean) => server.use(http.get('/api/me
 
 afterEach(() => vi.restoreAllMocks());
 
-it('renders the full destination, disclosures and signed-in identity as text with no referrer', async () => {
+it('renders the full destination, disclosures and signed-in identity as text without a cross-origin referrer', async () => {
   serveConsent();
   renderRoute(OAuthConsentPage, `${consent}?request=${id}`);
   const heading = await screen.findByRole('heading', { name: en.oauth.requestTitle({ name: data.clientName }) });
@@ -43,7 +43,7 @@ it('renders the full destination, disclosures and signed-in identity as text wit
     expect(screen.getByText(text)).toBeVisible();
   }
   expect(screen.getByRole('button', { name: en.oauth.switchAccount })).toBeVisible();
-  expect(document.head.querySelector('meta[name="referrer"]')).toHaveAttribute('content', 'no-referrer');
+  expect(document.head.querySelector('meta[name="referrer"]')).toHaveAttribute('content', 'same-origin');
 });
 
 it('omits profile and email disclosures not requested and only posts the choice', async () => {
@@ -128,5 +128,5 @@ it.each([
   expect(await screen.findByRole('alert')).toHaveTextContent(expected);
   expect(screen.queryByText('private-data')).toBeNull();
   expect(screen.queryByRole('link')).toBeNull();
-  await waitFor(() => expect(document.head.querySelector('meta[name="referrer"]')).toHaveAttribute('content', 'no-referrer'));
+  await waitFor(() => expect(document.head.querySelector('meta[name="referrer"]')).toHaveAttribute('content', 'same-origin'));
 });

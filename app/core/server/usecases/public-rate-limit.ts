@@ -1,6 +1,6 @@
 import { appError, err, internal, ok, type AppError, type Result } from '#core/domain/index.js';
 
-import type { Clock, PublicRateLimitReader, PublicRateLimitRepository } from '../ports.js';
+import type { Clock, PublicRateLimitRepository, PublicRateLimitReservationRepository } from '../ports.js';
 
 export interface RateLimitWindow {
   limit: number;
@@ -21,31 +21,35 @@ const retryAfterSeconds = (now: string, startedAt: string, windowMs: number): nu
 type WindowInput = { scope: string; key: string; window: RateLimitWindow };
 type BucketInput = Parameters<PublicRateLimitRepository['claim']>[0];
 
-const withRateLimitWindow = async (
-  input: WindowInput, clock: Clock, allows: (bucket: BucketInput) => Promise<boolean>,
-): Promise<Result<void, AppError>> => {
-  if (input.window.limit <= 0 || input.window.windowMs <= 0) return ok(undefined);
-  const now = clock.nowIso();
+const claimWindow = async (input: WindowInput, deps: PublicRateLimitDeps): Promise<Result<BucketInput | null, AppError>> => {
+  if (input.window.limit <= 0 || input.window.windowMs <= 0) return ok(null);
+  const now = deps.clock.nowIso();
   const startedAt = windowStart(now, input.window.windowMs);
-  const allowed = await allows({
+  const bucket = {
     scope: input.scope,
     key: input.key,
     windowStartedAt: startedAt,
     expiresAt: new Date(Date.parse(startedAt) + input.window.windowMs).toISOString(),
     limit: input.window.limit,
-  });
-  return allowed
-    ? ok(undefined)
+  };
+  return await deps.buckets.claim(bucket)
+    ? ok(bucket)
     : err(appError('rate_limited', 'Too many requests', {
         retryAfterSeconds: retryAfterSeconds(now, startedAt, input.window.windowMs),
       }));
 };
 
-export const checkRateLimitWindow = (input: WindowInput, deps: { buckets: PublicRateLimitReader; clock: Clock }) =>
-  withRateLimitWindow(input, deps.clock, (bucket) => deps.buckets.hasCapacity(bucket));
+export const claimRateLimitWindow = async (input: WindowInput, deps: PublicRateLimitDeps) => {
+  const claim = await claimWindow(input, deps);
+  return claim.ok ? ok(undefined) : claim;
+};
 
-export const claimRateLimitWindow = (input: WindowInput, deps: PublicRateLimitDeps) =>
-  withRateLimitWindow(input, deps.clock, (bucket) => deps.buckets.claim(bucket));
+export const reserveRateLimitWindow = async (input: WindowInput, deps: { buckets: PublicRateLimitReservationRepository; clock: Clock }) => {
+  const claim = await claimWindow(input, deps);
+  if (!claim.ok) return claim;
+  const bucket = claim.value;
+  return ok(() => bucket === null ? Promise.resolve() : deps.buckets.release(bucket));
+};
 
 export const purgeExpiredRateLimitWindows = async (
   deps: PublicRateLimitDeps,

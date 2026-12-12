@@ -20,6 +20,8 @@ import { envSchema, type Env } from './env.js';
 import { assertRequestOriginCoverage, requestOriginPolicy } from './request-origin-policy.js';
 
 const origin = 'https://start.platform.example.test';
+const sourceIp = '203.0.113.7';
+const clientIpHeader = 'x-test-client-ip';
 const issuer = `${origin}/api/oauth2`;
 const authSecret = 'oidc-synthetic-auth-secret-at-least-32-characters';
 const verifier = 'x'.repeat(43);
@@ -80,7 +82,7 @@ const fixture = async (tx: Db) => {
   const actor = await newSession();
   const env = {
     NODE_ENV: 'test', DATABASE_URL: databaseUrl, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: origin,
-    APP_BASE_DOMAIN: 'platform.example.test', BETTER_AUTH_SECRET: authSecret, SECURE_COOKIES: 'true',
+    APP_BASE_DOMAIN: 'platform.example.test', BETTER_AUTH_SECRET: authSecret, SECURE_COOKIES: 'true', AUTH_TRUSTED_PROXY_HEADER: clientIpHeader,
     OIDC_PROVIDER: 'enabled', OIDC_SIGNING_KEYS: 'preloaded-test-keys', SIGN_IN_CLIENT_HOSTS: `${tenantId}=${host}`,
   };
   const dependencies = (overrides: { OIDC_PROVIDER?: Env['OIDC_PROVIDER']; SIGN_IN_CLIENT_HOSTS?: string } = {}) =>
@@ -98,6 +100,7 @@ const fixture = async (tx: Db) => {
     const params = new URLSearchParams({ client_id: id, redirect_uri: redirectUri, response_type: 'code', scope: 'openid profile email',
       code_challenge_method: 'S256', code_challenge: challenge, nonce: 'one-time nonce', state: 'signed in', ...options?.params });
     return (options?.app ?? app).request(`${origin}${OAUTH2_ROUTES.authorize.path}?${params.toString()}`, { headers: {
+      [clientIpHeader]: sourceIp,
       ...(options?.cookie === undefined ? {} : { cookie: options.cookie }),
       ...(options?.bearer === undefined ? {} : { authorization: `Bearer ${options.bearer}` }),
     } });
@@ -112,7 +115,7 @@ const fixture = async (tx: Db) => {
   const consent = (request: string, method: 'GET' | 'POST', options?: { cookie?: string; origin?: string; decision?: 'allow' | 'deny'; bearer?: string }) => {
     const path = (method === 'GET' ? OAUTH2_ROUTES.consentRequest.path : OAUTH2_ROUTES.consentDecision.path).replace(':id', request);
     return app.request(`${origin}${path}`, { method, headers: {
-      'content-type': 'application/json', origin: options?.origin ?? origin, cookie: options?.cookie ?? actor.cookie,
+      [clientIpHeader]: sourceIp, 'content-type': 'application/json', origin: options?.origin ?? origin, cookie: options?.cookie ?? actor.cookie,
       ...(options?.bearer === undefined ? {} : { authorization: `Bearer ${options.bearer}` }),
     }, ...(method === 'GET' ? {} : { body: JSON.stringify({ decision: options?.decision ?? 'allow' }) }) });
   };
@@ -126,9 +129,10 @@ const fixture = async (tx: Db) => {
     expect(redirect.searchParams.get('state')).toBe('signed in');
     return z.string().parse(redirect.searchParams.get('code'));
   };
-  const exchange = (code: string, options?: { app?: typeof app; extra?: Record<string, string>; basic?: string | null; browser?: boolean }) => {
+  const exchange = (code: string, options?: { app?: typeof app; extra?: Record<string, string>; basic?: string | null; browser?: boolean; ip?: string }) => {
     const basic = options?.basic === undefined ? Buffer.from(`${id}:${secret}`).toString('base64') : options.basic;
     return (options?.app ?? app).request(`${origin}${OAUTH2_ROUTES.token.path}`, { method: 'POST', headers: {
+      [clientIpHeader]: options?.ip ?? sourceIp,
       'content-type': 'application/x-www-form-urlencoded', ...(basic === null ? {} : { authorization: `Basic ${basic}` }),
       ...(options?.browser === true ? { 'sec-fetch-site': 'same-origin', cookie: actor.cookie } : {}),
     }, body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri, code_verifier: verifier, ...options?.extra }) });
@@ -420,9 +424,9 @@ it('rejects mismatched PKCE and callbacks, consumes codes once, and rejects the 
   expect(recalled.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
 }));
 
-it('rejects non-base64url S256 challenges with an authorization error', () => scenario(async (tx) => {
+it('rejects malformed or noncanonical S256 challenges with an authorization error', () => scenario(async (tx) => {
   const f = await fixture(tx);
-  for (const code_challenge of [`${challenge}A`, `${challenge.slice(1)}~`]) {
+  for (const code_challenge of [`${challenge}A`, `${challenge.slice(1)}~`, 'a'.repeat(43)]) {
     const response = await f.authorize({ params: { code_challenge } });
     const location = new URL(response.headers.get('location') ?? '');
     expect(response.status).toBe(302);
@@ -430,31 +434,70 @@ it('rejects non-base64url S256 challenges with an authorization error', () => sc
   }
 }));
 
-it('checks the client-failure budget before verification and charges only invalid client results', () => scenario(async (tx) => {
+const deferred = () => {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+};
+
+const wrongBasic = (id: string) => Buffer.from(`${id}:tc_sc_${'a'.repeat(43)}`).toString('base64');
+
+it('limits client authentication failures to the source IP', () => scenario(async (tx) => {
   const f = await fixture(tx);
   const code = await f.issueCode();
-  const oauth2 = f.deps.oauth2;
-  if (oauth2 === undefined) throw new Error('Missing fixture provider');
-  const findClient = vi.spyOn(oauth2.repository, 'findActiveClient');
-  const verifyClient = vi.spyOn(oauth2.crypto, 'verifyClientSecret');
-  const now = Date.parse(f.clock.nowIso());
-  const windowStartedAt = Math.floor(now / 60_000) * 60_000;
-  const bucket = { scope: 'oauth2-token:client-failure', key: f.id, windowStartedAt: new Date(windowStartedAt).toISOString(),
-    expiresAt: new Date(windowStartedAt + 60_000).toISOString(), limit: 5 };
-  for (let count = 0; count < 4; count++) expect(await f.deps.rateLimitBuckets.claim(bucket)).toBe(true);
-  expect((await f.exchange('unissued')).status).toBe(400);
-  const bad = Buffer.from(`${f.id}:tc_sc_${'a'.repeat(43)}`).toString('base64');
-  expect((await f.exchange(code, { basic: bad })).status).toBe(401);
-  expect(findClient).toHaveBeenCalledTimes(2);
-  expect(verifyClient).toHaveBeenCalledTimes(2);
+  for (let count = 0; count < 5; count++) {
+    expect((await f.exchange(code, { basic: wrongBasic(f.id) })).status).toBe(401);
+  }
   const limited = await f.exchange(code);
   expect(limited.status).toBe(429);
   expect(limited.headers.get('retry-after')).not.toBeNull();
-  expect(findClient).toHaveBeenCalledTimes(2);
-  expect(verifyClient).toHaveBeenCalledTimes(2);
+  expect((await f.exchange(code, { ip: '203.0.113.8' })).status).toBe(200);
   f.advance(60_000);
   expect((await f.exchange('unissued')).status).toBe(400);
-  expect(findClient).toHaveBeenCalledTimes(3);
+}));
+
+it('admits only one concurrent verification when one failure slot remains', () => scenario(async (tx) => {
+  const f = await fixture(tx);
+  const oauth2 = f.deps.oauth2;
+  if (oauth2 === undefined) throw new Error('Missing fixture provider');
+  const attempt = () => Promise.resolve(f.exchange('unissued', { basic: wrongBasic(f.id) }));
+  for (let count = 0; count < 4; count++) expect((await attempt()).status).toBe(401);
+
+  const started = deferred();
+  const resume = deferred();
+  const findActiveClient = oauth2.repository.findActiveClient;
+  vi.spyOn(oauth2.repository, 'findActiveClient').mockImplementationOnce(async (id) => {
+    started.resolve();
+    await resume.promise;
+    return findActiveClient(id);
+  });
+  const verify = vi.spyOn(oauth2.crypto, 'verifyClientSecret');
+  const first = attempt();
+  try {
+    await Promise.race([started.promise, first.then(() => { throw new Error('First request did not reach verification'); })]);
+    expect((await attempt()).status).toBe(429);
+    expect(verify).not.toHaveBeenCalled();
+  } finally {
+    resume.resolve();
+    await first;
+  }
+  expect((await first).status).toBe(401);
+  expect(verify).toHaveBeenCalledTimes(1);
+}));
+
+it('returns the last reserved slot after success, an invalid grant or an unexpected error', () => scenario(async (tx) => {
+  const f = await fixture(tx);
+  const oauth2 = f.deps.oauth2;
+  if (oauth2 === undefined) throw new Error('Missing fixture provider');
+  const code = await f.issueCode();
+  const fail = () => f.exchange('unissued', { basic: wrongBasic(f.id) });
+  for (let count = 0; count < 4; count++) expect((await fail()).status).toBe(401);
+  expect((await f.exchange(code)).status).toBe(200);
+  expect((await f.exchange('unissued')).status).toBe(400);
+  vi.spyOn(oauth2.crypto, 'verifyClientSecret').mockImplementationOnce(() => { throw new Error('Unavailable verifier'); });
+  expect((await f.exchange('unissued')).status).toBe(500);
+  expect((await fail()).status).toBe(401);
+  expect((await fail()).status).toBe(429);
 }));
 
 it('rate-limits authorization by IP and token work by client and IP', () => scenario(async (tx) => {

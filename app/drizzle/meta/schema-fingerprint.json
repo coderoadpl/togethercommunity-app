@@ -1,6 +1,6 @@
 {
-  "hash": "d19770a9d82586365db0949fb63053bc3aeb9fda4b7416787979c501ce4d8f8e",
-  "shortId": "d19770a9d825",
+  "hash": "ff9f90ee0ace122df653a4b83ce4b7a733ac00999f424d11fe845a3d3212ceb6",
+  "shortId": "ff9f90ee0ace",
   "schema": {
     "constraints": [
       {
@@ -54,7 +54,7 @@
         "table": "buyer_conversations"
       },
       {
-        "definition": "CHECK ((((state = ANY (ARRAY['pending_activation'::text, 'active'::text])) AND (retired_at IS NULL) AND (name IS NOT NULL) AND ((char_length(name) >= 1) AND (char_length(name) <= 120)) AND ((cardinality(redirect_uris) >= 1) AND (cardinality(redirect_uris) <= 5)) AND (array_position(redirect_uris, NULL::text) IS NULL) AND (secret_hash IS NOT NULL) AND (secret_hash ~ '^v1:[A-Za-z0-9_-]{43}$'::text) AND (secret_expires_at IS NOT NULL) AND (((state = 'pending_activation'::text) AND (activated_at IS NULL) AND ((host_verified_at IS NULL) OR (host_proof_method IS NOT NULL))) OR ((state = 'active'::text) AND (host_verified_at IS NOT NULL) AND (host_proof_method IS NOT NULL) AND (activated_at IS NOT NULL)))) OR ((state = 'retired'::text) AND (retired_at IS NOT NULL) AND (name IS NULL) AND (cardinality(redirect_uris) = 0) AND (secret_hash IS NULL) AND (secret_expires_at IS NULL))))",
+        "definition": "CHECK ((((state = ANY (ARRAY['pending_activation'::text, 'active'::text])) AND (retired_at IS NULL) AND (name IS NOT NULL) AND ((char_length(name) >= 1) AND (char_length(name) <= 120)) AND ((cardinality(redirect_uris) >= 1) AND (cardinality(redirect_uris) <= 5)) AND (array_position(redirect_uris, NULL::text) IS NULL) AND (secret_hash IS NOT NULL) AND (secret_hash ~ '^v1:[A-Za-z0-9_-]{43}$'::text) AND (secret_expires_at IS NOT NULL) AND (((state = 'pending_activation'::text) AND (activated_at IS NULL) AND (host_verified_at IS NULL) AND ((pending_host_verified_at IS NULL) = (host_proof_method IS NULL))) OR ((state = 'active'::text) AND (host_verified_at IS NOT NULL) AND (pending_host_verified_at IS NULL) AND (host_proof_method IS NOT NULL) AND (activated_at IS NOT NULL)))) OR ((state = 'retired'::text) AND (retired_at IS NOT NULL) AND (name IS NULL) AND (cardinality(redirect_uris) = 0) AND (secret_hash IS NULL) AND (secret_expires_at IS NULL))))",
         "name": "sign_in_clients_lifecycle_check",
         "table": "sign_in_clients"
       },
@@ -12171,6 +12171,14 @@
             "name": "name",
             "notNull": false,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "pending_host_verified_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
           },
           {
             "default": null,

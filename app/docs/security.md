@@ -1657,7 +1657,11 @@ consent POST requires the issuer browser origin, the bound browser session,
 verified email, active workspace access, and authentication within 15 minutes
 (or the tighter `max_age`). Accounts with 2FA need a passkey or TOTP, not just
 a password. The consent SPA document has `frame-ancestors 'none'` and
-`Referrer-Policy: no-referrer`.
+a `same-origin` referrer policy: it sends no referrer to other origins while
+preserving the issuer origin for same-origin step-up requests. The authorize
+redirect and consent API responses keep `Referrer-Policy: no-referrer`.
+Token exchange limits client authentication failures per client ID and
+trusted source IP.
 
 Codes expire after 60 seconds and are single-use; replay revokes access tokens
 issued from that code. Opaque access tokens expire after 10 minutes and are

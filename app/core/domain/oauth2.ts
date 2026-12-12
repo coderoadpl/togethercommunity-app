@@ -21,7 +21,7 @@ const oauth2MaxAgeParamSchema = z.string().regex(/^[0-9]+$/u).transform(Number)
 const printableAscii = (max: number) => z.string().min(1).max(max).regex(/^[ -~]+$/u);
 
 export const oauth2PkceValueSchema = z.string().min(43).max(128).regex(/^[A-Za-z0-9._~-]+$/u);
-const oauth2S256ChallengeSchema = z.string().length(43).regex(/^[A-Za-z0-9_-]+$/u);
+const oauth2S256ChallengeSchema = z.string().regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u);
 export const oauth2NonceSchema = printableAscii(255);
 export const oauth2StateSchema = printableAscii(512);
 

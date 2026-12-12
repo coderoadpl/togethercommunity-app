@@ -56,7 +56,7 @@ const seedOAuthRows = async (tenantId: string, clientId: string, host: string) =
   const client = { tenantId, clientId, userId, scopes: ['openid'] satisfies OAuth2Scope[] };
   const grant = { ...client, grantedAt: now, updatedAt: now };
   const authorization = {
-    ...client, sessionId, redirectUri: `https://${host}/return`, nonce: 'nonce', codeChallenge: 'challenge',
+    ...client, sessionId, redirectUri: `https://${host}/return`, nonce: 'nonce', codeChallenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
     createdAt: now, expiresAt,
   };
   const request = { ...authorization, id: `request-${tenantId}`, state: 'state', prompt: [] };

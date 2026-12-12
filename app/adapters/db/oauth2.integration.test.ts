@@ -22,6 +22,8 @@ const oneMinuteLater = '2026-12-11T12:01:00.000Z';
 const tenMinutesLater = '2026-12-11T12:10:00.000Z';
 const credentialExpiry = '2027-03-11T12:00:00.000Z';
 const platform = 'platform.example.test';
+const verifier = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
+const codeChallenge = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
 const crypto = createOAuth2Crypto();
 const credentials = createSignInClientCrypto();
 const nextId = () => globalThis.crypto.randomUUID();
@@ -104,14 +106,14 @@ const seedOAuth = async (tx: Db, identity?: Awaited<ReturnType<typeof seedIdenti
   const binding = { userId, sessionId };
   const draft = (id = crypto.generateRequestId()): Parameters<typeof oauth.createRequest>[1] => ({
     id, clientId: client.clientId, redirectUri: client.redirectUri, scopes: ['openid', 'email'], nonce: 'consent-nonce',
-    state: 'consent-state', prompt: [], maxAge: null, codeChallenge: 's256-challenge', binding: null,
+    state: 'consent-state', prompt: [], maxAge: null, codeChallenge, binding: null,
   });
   const allow = (codeHash = crypto.hashCode(crypto.generateCode()), newSubject = crypto.generateSubject()) => ({
     kind: 'allow', code: { codeHash, authTime: now }, newSubject,
   } as const);
   const exchange = (codeHash: string, tokenHash = crypto.hashAccessToken(crypto.generateAccessToken())) => ({
     credentialVersion: 1, codeHash, tokenHash, redirectUri: client.redirectUri,
-    verifyPkce: (challenge: string) => challenge === 's256-challenge',
+    verifyPkce: (challenge: string) => crypto.verifyPkceS256(verifier, challenge),
     issue: async (_code: unknown, subject: string) => Promise.resolve(subject),
   });
   const consent = async () => {

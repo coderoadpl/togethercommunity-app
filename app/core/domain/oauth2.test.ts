@@ -15,13 +15,14 @@ const clientId = `sc_${'a'.repeat(22)}`;
 const clientSecret = `tc_sc_${'b'.repeat(43)}`;
 const redirectUri = 'https://client.example.org/Callback/a%2Fb';
 const pkce = 'a'.repeat(43);
+const challenge = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pkce))).toString('base64url');
 const authorize = {
   client_id: clientId,
   redirect_uri: redirectUri,
   response_type: 'code',
   scope: 'openid profile email openid',
   code_challenge_method: 'S256',
-  code_challenge: pkce,
+  code_challenge: challenge,
   nonce: 'raw nonce',
   state: ' state + % ',
 };
@@ -48,7 +49,7 @@ describe('authorization parameters', () => {
     { response_type: 'token' }, { response_type: 'code id_token' }, { response_mode: 'fragment' },
     { scope: 'profile email' }, { scope: 'openid offline_access' }, { scope: 'openid\tprofile' },
     { code_challenge_method: 'plain' }, { code_challenge_method: undefined }, { code_challenge: 'short' },
-    { code_challenge: 'a'.repeat(44) }, { code_challenge: `${'a'.repeat(42)}.` }, { code_challenge: `${'a'.repeat(42)}~` },
+    { code_challenge: pkce }, { code_challenge: 'a'.repeat(44) }, { code_challenge: `${'a'.repeat(42)}.` }, { code_challenge: `${'a'.repeat(42)}~` },
     { nonce: undefined }, { state: undefined }, { prompt: 'none login' }, { prompt: 'select_account' },
     { max_age: '2592001' }, { max_age: '1.0' }, { max_age: '1e2' }, { max_age: '-1' }, { max_age: '' },
     { request: '' }, { request_uri: '' }, { claims: '' }, { registration: '' },

@@ -11,7 +11,7 @@ import { eraseMarketingDeliveryPayloads } from './marketing-delivery-erasure.js'
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
 import { eraseBuyerConversations } from './buyer-conversation-erasure.js';
 import { eraseWorkspaceOAuth2 } from './oauth2.js';
-import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, lt, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
 
 import migrationJournal from '../../drizzle/meta/_journal.json' with { type: 'json' };
 import committedFingerprint from '../../drizzle/meta/schema-fingerprint.json' with { type: 'json' };
@@ -175,8 +175,7 @@ import type {
   ThreadSubscriptionRepository,
   UserDisplayReader,
   ApiKeyRateLimitRepository,
-  PublicRateLimitReader,
-  PublicRateLimitRepository,
+  PublicRateLimitReservationRepository,
 } from '#core/server/index.js';
 
 import { oweKeyFileDeletions } from './key-download-files.js';
@@ -4224,14 +4223,7 @@ export const createApiKeyRateLimitRepository = (db: Db): ApiKeyRateLimitReposito
   },
 });
 
-export const createPublicRateLimitRepository = (db: Db): PublicRateLimitRepository & PublicRateLimitReader => ({
-  hasCapacity: async (input) => {
-    const [row] = await db.select({ count: rateLimitBuckets.count }).from(rateLimitBuckets).where(and(
-      eq(rateLimitBuckets.scope, input.scope), eq(rateLimitBuckets.key, input.key),
-      eq(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
-    ));
-    return (row?.count ?? 0) < input.limit;
-  },
+export const createPublicRateLimitRepository = (db: Db): PublicRateLimitReservationRepository => ({
   claim: async (input) => {
     const [row] = await db.insert(rateLimitBuckets).values({
       scope: input.scope,
@@ -4247,11 +4239,17 @@ export const createPublicRateLimitRepository = (db: Db): PublicRateLimitReposito
         count: sql`case when ${rateLimitBuckets.windowStartedAt} = ${input.windowStartedAt}::timestamptz then ${rateLimitBuckets.count} + 1 else 1 end`,
       },
       setWhere: or(
-        ne(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
-        sql`${rateLimitBuckets.count} + 1 <= ${input.limit}`,
+        lt(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
+        and(eq(rateLimitBuckets.windowStartedAt, input.windowStartedAt), sql`${rateLimitBuckets.count} < ${input.limit}`),
       ) ?? sql`false`,
     }).returning({ count: rateLimitBuckets.count });
     return row !== undefined;
+  },
+  release: async (input) => {
+    await db.update(rateLimitBuckets).set({ count: sql`greatest(0, ${rateLimitBuckets.count} - 1)` }).where(and(
+      eq(rateLimitBuckets.scope, input.scope), eq(rateLimitBuckets.key, input.key),
+      eq(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
+    ));
   },
   purgeExpired: async (before) => {
     const purged = await db

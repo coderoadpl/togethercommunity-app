@@ -18,7 +18,7 @@ export const OAuthConsentPage = () => {
   const search = useLocation({ select: (location) => location.searchStr });
   const ids = new URLSearchParams(search).getAll('request');
   const id = oauth2ConsentRequestIdSchema.safeParse(ids.length === 1 ? ids[0] : null);
-  return <><meta name="referrer" content="no-referrer" />{id.success ? <ConsentRequest key={id.data} id={id.data} /> : <OAuthErrorView code="invalid_request" />}</>;
+  return <><meta name="referrer" content="same-origin" />{id.success ? <ConsentRequest key={id.data} id={id.data} /> : <OAuthErrorView code="invalid_request" />}</>;
 };
 
 const ConsentRequest = ({ id }: { id: string }) => {

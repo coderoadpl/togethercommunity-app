@@ -1812,6 +1812,25 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     expect(await buckets.purgeExpired('1998-07-14T11:00:00.000Z')).toBe(1);
   });
 
+  it('reserves the last public rate-limit slot once and releases only within its window', async () => {
+    const buckets = createPublicRateLimitRepository(db);
+    const window = {
+      scope: 'oauth2-token:client-failure',
+      key: 'client:203.0.113.7',
+      windowStartedAt: NOW,
+      expiresAt: '1998-07-14T10:01:00.000Z',
+      limit: 1,
+    };
+    expect((await Promise.all([buckets.claim(window), buckets.claim(window)])).sort()).toEqual([false, true]);
+    await buckets.release(window);
+    expect(await buckets.claim(window)).toBe(true);
+    const later = { ...window, windowStartedAt: window.expiresAt, expiresAt: '1998-07-14T10:02:00.000Z' };
+    expect(await buckets.claim(later)).toBe(true);
+    await buckets.release(window);
+    expect(await buckets.claim(window)).toBe(false);
+    expect(await buckets.claim(later)).toBe(false);
+  });
+
   it('appends and tenant-scopes import audit events', async () => {
     const apiKeys = createTenantApiKeyRepository(db);
     await apiKeys.create(ACME, {

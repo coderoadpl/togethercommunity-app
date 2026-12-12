@@ -1374,8 +1374,8 @@ export interface PublicRateLimitRepository {
   purgeExpired(before: string): Promise<number>;
 }
 
-export interface PublicRateLimitReservationRepository extends PublicRateLimitRepository {
-  release(input: Pick<Parameters<PublicRateLimitRepository['claim']>[0], 'scope' | 'key' | 'windowStartedAt'>): Promise<void>;
+export interface PublicRateLimitReader {
+  hasCapacity(input: Omit<Parameters<PublicRateLimitRepository['claim']>[0], 'expiresAt'>): Promise<boolean>;
 }
 
 export interface TenantSecretRepository {

@@ -442,62 +442,66 @@ const deferred = () => {
 
 const wrongBasic = (id: string) => Buffer.from(`${id}:tc_sc_${'a'.repeat(43)}`).toString('base64');
 
-it('limits client authentication failures to the source IP', () => scenario(async (tx) => {
+it('rejects both valid and invalid credentials from a source with five recorded failures before verification', () => scenario(async (tx) => {
   const f = await fixture(tx);
+  const oauth2 = f.deps.oauth2;
+  if (oauth2 === undefined) throw new Error('Missing fixture provider');
   const code = await f.issueCode();
-  for (let count = 0; count < 5; count++) {
-    expect((await f.exchange(code, { basic: wrongBasic(f.id) })).status).toBe(401);
+  const verify = vi.spyOn(oauth2.crypto, 'verifyClientSecret');
+  const bad = { basic: wrongBasic(f.id) };
+  for (let count = 0; count < 5; count++) expect((await f.exchange(code, bad)).status).toBe(401);
+  expect(verify).toHaveBeenCalledTimes(5);
+
+  for (const options of [undefined, bad]) {
+    const limited = await f.exchange(code, options);
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get('retry-after')).toMatch(/^[1-9]\d*$/u);
   }
-  const limited = await f.exchange(code);
-  expect(limited.status).toBe(429);
-  expect(limited.headers.get('retry-after')).not.toBeNull();
+  expect(verify).toHaveBeenCalledTimes(5);
   expect((await f.exchange(code, { ip: '203.0.113.8' })).status).toBe(200);
   f.advance(60_000);
   expect((await f.exchange('unissued')).status).toBe(400);
 }));
 
-it('admits only one concurrent verification when one failure slot remains', () => scenario(async (tx) => {
+it('admits six concurrent valid exchanges from one source IP', () => scenario(async (tx) => {
   const f = await fixture(tx);
   const oauth2 = f.deps.oauth2;
   if (oauth2 === undefined) throw new Error('Missing fixture provider');
-  const attempt = () => Promise.resolve(f.exchange('unissued', { basic: wrongBasic(f.id) }));
-  for (let count = 0; count < 4; count++) expect((await attempt()).status).toBe(401);
+  const codes: string[] = [];
+  for (let count = 0; count < 6; count++) codes.push(await f.issueCode());
 
-  const started = deferred();
   const resume = deferred();
-  const findActiveClient = oauth2.repository.findActiveClient;
-  vi.spyOn(oauth2.repository, 'findActiveClient').mockImplementationOnce(async (id) => {
-    started.resolve();
-    await resume.promise;
-    return findActiveClient(id);
+  const exchangeCode = oauth2.repository.exchangeCode;
+  let admitted = deferred();
+  let savepointQueue = resume.promise;
+  vi.spyOn(oauth2.repository, 'exchangeCode').mockImplementation((...args) => {
+    admitted.resolve();
+    const result = savepointQueue.then(() => exchangeCode(...args));
+    savepointQueue = result.then(() => undefined, () => undefined);
+    return result;
   });
-  const verify = vi.spyOn(oauth2.crypto, 'verifyClientSecret');
-  const first = attempt();
+
+  const exchanges: Promise<Response>[] = [];
   try {
-    await Promise.race([started.promise, first.then(() => { throw new Error('First request did not reach verification'); })]);
-    expect((await attempt()).status).toBe(429);
-    expect(verify).not.toHaveBeenCalled();
+    for (const code of codes) {
+      admitted = deferred();
+      const exchange = Promise.resolve(f.exchange(code));
+      exchanges.push(exchange);
+      await Promise.race([admitted.promise, exchange]);
+    }
   } finally {
     resume.resolve();
-    await first;
   }
-  expect((await first).status).toBe(401);
-  expect(verify).toHaveBeenCalledTimes(1);
+  expect((await Promise.all(exchanges)).map((response) => response.status)).toEqual([200, 200, 200, 200, 200, 200]);
 }));
 
-it('returns the last reserved slot after success, an invalid grant or an unexpected error', () => scenario(async (tx) => {
+it('does not claim a failure slot after a successful exchange or an invalid grant', () => scenario(async (tx) => {
   const f = await fixture(tx);
-  const oauth2 = f.deps.oauth2;
-  if (oauth2 === undefined) throw new Error('Missing fixture provider');
   const code = await f.issueCode();
-  const fail = () => f.exchange('unissued', { basic: wrongBasic(f.id) });
-  for (let count = 0; count < 4; count++) expect((await fail()).status).toBe(401);
+  const claim = vi.spyOn(f.deps.rateLimitBuckets, 'claim');
   expect((await f.exchange(code)).status).toBe(200);
   expect((await f.exchange('unissued')).status).toBe(400);
-  vi.spyOn(oauth2.crypto, 'verifyClientSecret').mockImplementationOnce(() => { throw new Error('Unavailable verifier'); });
-  expect((await f.exchange('unissued')).status).toBe(500);
-  expect((await fail()).status).toBe(401);
-  expect((await fail()).status).toBe(429);
+  expect(claim.mock.calls.map(([bucket]) => bucket.scope)).toEqual(['oauth2-token:client-ip', 'oauth2-token:client-ip']);
 }));
 
 it('rate-limits authorization by IP and token work by client and IP', () => scenario(async (tx) => {

@@ -36,6 +36,12 @@ exchange. Validate the ID token against discovery and JWKS, including the
 signature, issuer, client ID audience, expiry and nonce. The single-use code
 expires after 60 seconds; ID and access tokens expire after 10 minutes.
 
+The token endpoint allows 5 failed client authentications per
+`client_id` and trusted source IP per minute. It checks the failure count
+before verification and counts failures after verification. Concurrent
+requests can exceed the failure limit, but the limit of 30 requests per
+`client_id` and source IP per minute bounds that overshoot.
+
 | Scope | Claims disclosed in the ID token and UserInfo |
 | --- | --- |
 | `openid` (required) | `sub`, an opaque subject stable within the workspace, not a Together user ID. Erasing and re-creating an account yields a new subject. |

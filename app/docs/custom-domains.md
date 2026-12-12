@@ -58,9 +58,9 @@ Existing queued messages and registered SES subscriptions are not rewritten.
    added, the owner gets a single warning notification.
    The address also appears in the [storage CORS configuration](storage.md);
    Settings keeps a reminder beside it until the bucket accepts its preflight.
-6. **Remove** detaches the domain at the provider and deletes the row. If the
-   request came from the domain being removed, the response carries the
-   platform URL to continue on.
+6. **Remove** detaches the domain at the provider and deletes the row. If you
+   are on the removed domain, Studio opens the workspace's new canonical
+   address, keeping the path, query and fragment; you may need to sign in again.
 
 The Studio always shows the routing record as a `CNAME`, which DNS forbids at a
 zone apex. A bare `example.com` therefore needs either the `ALIAS`/`ANAME`

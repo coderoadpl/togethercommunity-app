@@ -897,7 +897,7 @@ describe('removeTenantDomain', () => {
     expect(events.map((event) => event.kind)).toEqual(['domain_removed']);
   });
 
-  it('returns the platform URL when the request arrived on the removed domain', async () => {
+  it('returns the platform origin and legacy URL after removing the last verified domain', async () => {
     const { deps } = harness({
       rows: [tenantDomainFixture({ id: 'd-1', tenantId: 't-acme', domain: 'course.acme.example', verified: true })],
     });
@@ -910,7 +910,36 @@ describe('removeTenantDomain', () => {
 
     expect(result).toMatchObject({
       ok: true,
-      value: { redirectTo: 'https://acme.together.example/panel/settings' },
+      value: {
+        routing: { canonicalOrigin: 'https://acme.together.example' },
+        redirectTo: 'https://acme.together.example/panel/settings',
+      },
+    });
+  });
+
+  it('uses the remaining verified domain as canonical but keeps the legacy platform URL', async () => {
+    const { deps } = harness({
+      rows: [
+        tenantDomainFixture({ id: 'd-1', tenantId: 't-acme', domain: 'course.acme.example', verified: true }),
+        tenantDomainFixture({
+          id: 'd-2', tenantId: 't-acme', domain: 'pending.acme.example', createdAt: '2026-08-01T00:00:00.000Z',
+        }),
+        tenantDomainFixture({ id: 'd-3', tenantId: 't-acme', domain: 'school.acme.example', verified: true }),
+      ],
+    });
+
+    const result = await removeTenantDomain(
+      ctx,
+      { domain: 'course.acme.example', requestHost: 'course.acme.example' },
+      deps,
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        routing: { canonicalOrigin: 'https://school.acme.example' },
+        redirectTo: 'https://acme.together.example/panel/settings',
+      },
     });
   });
 

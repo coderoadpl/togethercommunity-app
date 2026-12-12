@@ -29,7 +29,9 @@ import { useToastError, useToastOutcome } from '../../../components/ui/Toast.js'
 import { errorCodeOf, localizePanelError, serverMessageOf, useLanguage, useTranslations } from '../../../i18n/index.js';
 import type { Messages } from '../../../i18n/index.js';
 import { formatDateTime } from '../../../lib/format.js';
+import { navigateFresh } from '../../../lib/navigation.js';
 import { Eyebrow, QuietActionLink } from '../../../theme.js';
+import { resolveRemovedDomainRedirect } from './removed-domain-redirect.js';
 
 const CUSTOM_DOMAIN_DOCS_URL =
   'https://github.com/coderoadpl/togethercommunity-app/blob/main/app/docs/custom-domains.md';
@@ -158,7 +160,12 @@ export const TenantDomainsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const checkStorageCors = useMutation({ ...actions.checkTenantDomainStorageCors, onSettled: invalidate });
   const removeDomain = useMutation({
     ...actions.removeTenantDomain,
-    onSuccess: async (result) => {
+    onSuccess: async (result, { domain }) => {
+      const target = resolveRemovedDomainRedirect(window.location, domain, result.routing.canonicalOrigin);
+      if (target !== null) {
+        navigateFresh(target, { replace: true });
+        return;
+      }
       setRemovingDomain(null);
       setRemovedRedirectTo(result.redirectTo);
       await invalidate();

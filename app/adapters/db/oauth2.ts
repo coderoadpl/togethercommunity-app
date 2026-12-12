@@ -118,6 +118,8 @@ const purgeExpiredCredentials = async (tx: Db, at: string): Promise<void> => {
 };
 
 const lockSessionExpiry = async (tx: Db, binding: OAuth2SessionBinding, at: string): Promise<Date | null> => {
+  // Account erasure locks the user before deleting dependent OAuth rows or sessions.
+  await tx.select({ id: user.id }).from(user).where(eq(user.id, binding.userId)).for('key share');
   const [row] = await tx.select({ expiresAt: session.expiresAt }).from(session).where(and(
     eq(session.id, binding.sessionId), eq(session.userId, binding.userId), gt(session.expiresAt, new Date(at)),
   )).for('share');
@@ -232,7 +234,7 @@ export const createOAuth2Repository = (db: Db, clock: Clock, tenantAccess: Tenan
     await purgeExpiredCredentials(tx, at);
     await writeCode(tx, code, { sessionId: code.sessionId, userId: code.userId }, {
       tenantId, clientId, codeHash: code.codeHash, authTime: code.authTime,
-    }, at);
+    }, clock.nowIso());
     return true;
   }, transactionOptions)),
   exchangeCode: (tenantId, clientId, input) => oauth2Query(() => db.transaction(async (tx) => {

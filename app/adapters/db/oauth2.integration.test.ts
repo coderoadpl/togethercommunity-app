@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createOAuth2Crypto } from '#adapters/auth/oauth2-crypto.js';
@@ -61,6 +61,15 @@ const withRollback = async (test: (tx: Db) => Promise<void>): Promise<void> => {
   } catch (error) {
     if (error !== rollback) throw error;
   }
+};
+
+const waitForLockWaiter = async (observer: Db, blockerPid: number): Promise<void> => {
+  for (let attempt = 0; attempt < 1000; attempt += 1) {
+    const [waiter] = await observer.select({ pid: sql<number>`pid` }).from(sql`pg_locks`)
+      .where(sql`not granted and ${blockerPid} = any(pg_blocking_pids(pid))`).limit(1);
+    if (waiter !== undefined) return;
+  }
+  throw new Error('No OAuth transaction was observed waiting for the user lock');
 };
 
 const seedIdentity = async (tx: Db) => {
@@ -225,6 +234,63 @@ describe('Postgres OAuth persistence', () => {
     expect(await f.oauth.findAccessToken(live.tokenHash)).not.toBeNull();
   }));
 
+  it.each(['grant issuance', 'bound request creation'] as const)('locks the user before session and purge rows during %s', async (operation) => {
+    const f = await seedOAuth(db);
+    try {
+      const other = await seedOAuth(db, f.account);
+      try {
+        await f.consent();
+        const { code: expired } = await other.consent();
+        const codeRow = eq(oauthAuthorizationCodes.codeHash, expired.codeHash);
+        const sessionRow = eq(session.id, f.binding.sessionId);
+        const request = { ...f.draft(), binding: f.binding };
+        const grant = { ...request, ...f.binding, ...f.allow().code };
+        f.setTime('2026-12-11T12:12:00.000Z');
+
+        let pending: Promise<PromiseSettledResult<unknown>[]> | undefined;
+        try {
+          await db.transaction(async (holder) => {
+            const [locked] = await holder.select({ pid: sql<number>`pg_backend_pid()` }).from(user)
+              .where(eq(user.id, f.binding.userId)).for('update');
+            if (locked === undefined) throw new Error('Missing user lock fixture');
+            const result = operation === 'grant issuance' ? f.oauth.issueCodeForGrant(f.tenantId, f.clientId, grant)
+              : f.oauth.createRequest(f.tenantId, request);
+            pending = Promise.allSettled([result]);
+            await withRollback(async (observer) => {
+              await waitForLockWaiter(observer, locked.pid);
+              expect(await observer.select({ codeHash: oauthAuthorizationCodes.codeHash }).from(oauthAuthorizationCodes)
+                .where(codeRow).for('update', { noWait: true })).toEqual([{ codeHash: expired.codeHash }]);
+              expect(await observer.select({ id: session.id }).from(session)
+                .where(sessionRow).for('update', { noWait: true })).toEqual([{ id: f.binding.sessionId }]);
+            });
+          });
+        } finally {
+          await pending;
+        }
+        expect(await pending).toMatchObject([{ status: 'fulfilled', value: operation === 'grant issuance' ? true : { id: request.id } }]);
+        expect(await db.query.oauthAuthorizationCodes.findFirst({ where: codeRow })).toBeUndefined();
+      } finally {
+        await other.remove();
+      }
+    } finally {
+      await f.remove();
+    }
+  });
+
+  it('starts the grant-based code lifetime at the write, not before cleanup', () => withRollback(async (tx) => {
+    const f = await seedOAuth(tx);
+    await f.consent();
+    const writtenAt = '2026-12-11T12:02:00.000Z';
+    const expiresAt = '2026-12-11T12:03:00.000Z';
+    const nowIso = vi.fn(() => writtenAt).mockReturnValueOnce(now);
+    const oauth = createOAuth2Repository(tx, { nowIso }, createTenantAccessReader);
+    const grant = { ...f.draft(), ...f.binding, ...f.allow().code };
+    expect(await oauth.issueCodeForGrant(f.tenantId, f.clientId, grant)).toBe(true);
+    const stored = await tx.query.oauthAuthorizationCodes.findFirst({ where: eq(oauthAuthorizationCodes.codeHash, grant.codeHash) });
+    expect(timestamp(stored?.createdAt)).toBe(Date.parse(writtenAt));
+    expect(timestamp(stored?.expiresAt)).toBe(Date.parse(expiresAt));
+  }));
+
   it('shares a 100-row cleanup limit across codes, linked tokens and orphan tokens', () => withRollback(async (tx) => {
     const f = await seedOAuth(tx);
     const codes = Array.from({ length: 60 }, () => f.allow().code.codeHash);
@@ -253,6 +319,24 @@ describe('Postgres OAuth persistence', () => {
     expect(await counts()).toEqual([20, 10]);
     expect(await f.oauth.createRequest(f.tenantId, f.draft())).not.toBeNull();
     expect(await counts()).toEqual([0, 0]);
+  }));
+
+  it('limits orphan token cleanup to the budget left after deleting unlinked codes', () => withRollback(async (tx) => {
+    const f = await seedOAuth(tx);
+    const scope = { tenantId: f.tenantId, clientId: f.clientId, userId: f.binding.userId, scopes: ['openid' as const], createdAt: now };
+    await tx.insert(oauthAuthorizationCodes).values(Array.from({ length: 20 }, () => ({
+      ...scope, sessionId: f.binding.sessionId, codeHash: f.allow().code.codeHash,
+      redirectUri: f.redirectUri, nonce: 'nonce', codeChallenge, authTime: now, expiresAt: oneMinuteLater,
+    })));
+    await tx.insert(oauthAccessTokens).values(Array.from({ length: 90 }, () => ({
+      ...scope, authorizationCodeHash: f.allow().code.codeHash,
+      tokenHash: crypto.hashAccessToken(crypto.generateAccessToken()), expiresAt: tenMinutesLater,
+    })));
+
+    f.setTime('2026-12-11T12:12:00.000Z');
+    expect(await f.oauth.createRequest(f.tenantId, f.draft())).not.toBeNull();
+    expect(await tx.query.oauthAuthorizationCodes.findMany({ where: eq(oauthAuthorizationCodes.tenantId, f.tenantId) })).toHaveLength(0);
+    expect(await tx.query.oauthAccessTokens.findMany({ where: eq(oauthAccessTokens.tenantId, f.tenantId) })).toHaveLength(10);
   }));
 
   it('creates stable workspace subjects and skips consent only when the stored grant covers the scopes', () => withRollback(async (tx) => {

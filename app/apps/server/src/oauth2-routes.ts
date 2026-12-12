@@ -154,7 +154,7 @@ export const registerPublicOAuth2Routes = (app: Hono<AppVars>, deps: RouteDeps):
   app.post(OAUTH2_ROUTES.userinfoPost.path, withProvider(deps, userinfo));
 };
 
-const consentError = (c: Context<AppVars>, failure: { error: 'not_found' | 'reauthentication_required' } | { error: 'access_denied'; redirectTo: string }) => {
+const consentError = (c: Context<AppVars>, failure: { error: 'not_found' | 'reauthentication_required' } | { error: 'access_denied'; redirectTo?: string }) => {
   if (failure.error === 'not_found') return respond(err(notFound('OAuth consent request not found')));
   if (failure.error === 'reauthentication_required') return c.json(failure, 409);
   return c.json(failure, 403);

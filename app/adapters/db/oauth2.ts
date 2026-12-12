@@ -76,7 +76,7 @@ const purgeExpiredRequests = async (tx: Db, at: string): Promise<void> => {
   await tx.delete(oauthAuthorizationRequests).where(inArray(oauthAuthorizationRequests.id, expired));
 };
 
-const purgeExpiredCodes = async (tx: Db, at: string): Promise<void> => {
+const purgeExpiredCodes = async (tx: Db, at: string): Promise<number> => {
   const cutoff = new Date(Date.parse(at) - accessTokenLifetimeMs).toISOString();
   const tokensForCode = (onlyLive: boolean) => tx.select({ tokenHash: oauthAccessTokens.tokenHash }).from(oauthAccessTokens)
     .where(and(eq(oauthAccessTokens.authorizationCodeHash, oauthAuthorizationCodes.codeHash),
@@ -85,7 +85,7 @@ const purgeExpiredCodes = async (tx: Db, at: string): Promise<void> => {
     .where(and(lt(oauthAuthorizationCodes.expiresAt, cutoff), notExists(tokensForCode(true))))
     .orderBy(asc(oauthAuthorizationCodes.expiresAt), asc(oauthAuthorizationCodes.codeHash)).limit(purgeBatchSize)
     .for('update', { skipLocked: true });
-  if (candidates.length === 0) return;
+  if (candidates.length === 0) return 0;
 
   const hashes = candidates.map(({ codeHash }) => codeHash);
   const expiredTokens = tx.select({ tokenHash: oauthAccessTokens.tokenHash }).from(oauthAccessTokens)
@@ -94,12 +94,27 @@ const purgeExpiredCodes = async (tx: Db, at: string): Promise<void> => {
   const deletedTokens = await tx.delete(oauthAccessTokens).where(inArray(oauthAccessTokens.tokenHash, expiredTokens))
     .returning({ tokenHash: oauthAccessTokens.tokenHash });
   const remaining = purgeBatchSize - deletedTokens.length;
-  if (remaining === 0) return;
+  if (remaining === 0) return deletedTokens.length;
 
   const expiredCodes = tx.select({ codeHash: oauthAuthorizationCodes.codeHash }).from(oauthAuthorizationCodes)
     .where(and(inArray(oauthAuthorizationCodes.codeHash, hashes), notExists(tokensForCode(false))))
     .orderBy(asc(oauthAuthorizationCodes.expiresAt), asc(oauthAuthorizationCodes.codeHash)).limit(remaining);
-  await tx.delete(oauthAuthorizationCodes).where(inArray(oauthAuthorizationCodes.codeHash, expiredCodes));
+  const deletedCodes = await tx.delete(oauthAuthorizationCodes).where(inArray(oauthAuthorizationCodes.codeHash, expiredCodes))
+    .returning({ codeHash: oauthAuthorizationCodes.codeHash });
+  return deletedTokens.length + deletedCodes.length;
+};
+
+const purgeExpiredCredentials = async (tx: Db, at: string): Promise<void> => {
+  const remaining = purgeBatchSize - await purgeExpiredCodes(tx, at);
+  if (remaining === 0) return;
+
+  const linkedCode = tx.select({ codeHash: oauthAuthorizationCodes.codeHash }).from(oauthAuthorizationCodes)
+    .where(eq(oauthAuthorizationCodes.codeHash, oauthAccessTokens.authorizationCodeHash));
+  const expiredOrphanTokens = tx.select({ tokenHash: oauthAccessTokens.tokenHash }).from(oauthAccessTokens)
+    .where(and(lte(oauthAccessTokens.expiresAt, at), notExists(linkedCode)))
+    .orderBy(asc(oauthAccessTokens.expiresAt), asc(oauthAccessTokens.tokenHash)).limit(remaining)
+    .for('update', { skipLocked: true });
+  await tx.delete(oauthAccessTokens).where(inArray(oauthAccessTokens.tokenHash, expiredOrphanTokens));
 };
 
 const lockSessionExpiry = async (tx: Db, binding: OAuth2SessionBinding, at: string): Promise<Date | null> => {
@@ -169,7 +184,7 @@ export const createOAuth2Repository = (db: Db, clock: Clock, tenantAccess: Tenan
     if (client === null || !client.redirectUris.includes(input.redirectUri)) return null;
     if (binding !== null && !await lockSession(tx, binding, at)) return null;
     await purgeExpiredRequests(tx, at);
-    await purgeExpiredCodes(tx, at);
+    await purgeExpiredCredentials(tx, at);
     const [inserted] = await tx.insert(oauthAuthorizationRequests).values({
       ...input, tenantId, ...binding, createdAt: at, expiresAt: expiresAfter(at, 10),
     }).returning();
@@ -214,9 +229,10 @@ export const createOAuth2Repository = (db: Db, clock: Clock, tenantAccess: Tenan
     const client = readClient(row, at);
     if (client === null || !client.redirectUris.includes(code.redirectUri) || !await lockSession(tx, code, at)
       || await readGrantedSubject(tx, tenantId, clientId, code.userId, code.scopes) === null) return false;
+    await purgeExpiredCredentials(tx, at);
     await writeCode(tx, code, { sessionId: code.sessionId, userId: code.userId }, {
       tenantId, clientId, codeHash: code.codeHash, authTime: code.authTime,
-    }, clock.nowIso());
+    }, at);
     return true;
   }, transactionOptions)),
   exchangeCode: (tenantId, clientId, input) => oauth2Query(() => db.transaction(async (tx) => {

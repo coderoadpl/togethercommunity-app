@@ -14,11 +14,13 @@ import { errorCodeOf, errorDetailsOf, useTranslations } from '../../i18n/index.j
 import { loginPathWithReturnTo, safeReturnTo } from '../../lib/auth-return.js';
 import { CardTitle } from '../../theme.js';
 
-export const OAuthConsentPage = () => {
+const navigateTo = (url: string) => window.location.assign(url);
+
+export const OAuthConsentPage = ({ navigate = navigateTo }: { navigate?: (url: string) => void } = {}) => {
   const search = useLocation({ select: (location) => location.searchStr });
   const ids = new URLSearchParams(search).getAll('request');
   const id = oauth2ConsentRequestIdSchema.safeParse(ids.length === 1 ? ids[0] : null);
-  return <><meta name="referrer" content="same-origin" />{id.success ? <ConsentRequest key={id.data} id={id.data} /> : <OAuthErrorView code="invalid_request" />}</>;
+  return <><meta name="referrer" content="same-origin" />{id.success ? <ConsentRequest key={id.data} id={id.data} navigate={navigate} /> : <OAuthErrorView code="invalid_request" />}</>;
 };
 
 const denialRedirect = (error: unknown) => {
@@ -27,7 +29,7 @@ const denialRedirect = (error: unknown) => {
   return result.success ? result.data.redirectTo : null;
 };
 
-const ConsentRequest = ({ id }: { id: string }) => {
+const ConsentRequest = ({ id, navigate }: { id: string; navigate: (url: string) => void }) => {
   const t = useTranslations();
   const cache = useQueryClient();
   const request = useQuery({ ...actions.signInClients.consent(id), retry: false, gcTime: 0, refetchOnWindowFocus: false });
@@ -39,12 +41,18 @@ const ConsentRequest = ({ id }: { id: string }) => {
   const login = loginPathWithReturnTo(`${OAUTH2_CONSENT_PATH}?${new URLSearchParams({ request: id }).toString()}`);
   const restartTo = safeReturnTo(request.data?.restartTo ?? null);
 
-  const submit = (decision: OAuth2ConsentDecision, retried = false) => {
+  const leave = (redirectTo: string) => {
+    setLeaving(true);
+    navigate(redirectTo);
+  };
+  const submit = (decision: OAuth2ConsentDecision, { retried = false, returnToClient = false } = {}) => {
     decide.mutate({ id, decision }, {
-      onSuccess: ({ redirectTo }) => { setLeaving(true); window.location.assign(redirectTo); },
+      onSuccess: ({ redirectTo }) => leave(redirectTo),
       onError: (error) => {
-        if (requiresRecentAuthentication(error)) {
-          if (retried) setRestart(true);
+        const redirectTo = denialRedirect(error);
+        if (returnToClient && redirectTo !== null) leave(redirectTo);
+        else if (requiresRecentAuthentication(error)) {
+          if (retried || returnToClient) setRestart(true);
           else setStepUp(decision);
         } else if (['not_found', 'unauthorized'].includes(errorCodeOf(error) ?? '')) {
           setRestart(true);
@@ -56,22 +64,13 @@ const ConsentRequest = ({ id }: { id: string }) => {
     if (restartTo === null) return;
     signOut.mutate(undefined, {
       onSuccess: () => {
-        setLeaving(true);
         cache.clear();
-        window.location.assign(restartTo);
+        leave(restartTo);
       },
     });
   };
 
   if (request.isPending) return <FocusCard eyebrow={t.oauth.eyebrow}><Typography role="status">{t.common.loading}</Typography></FocusCard>;
-  if (request.isError) {
-    if (errorCodeOf(request.error) === 'unauthorized') {
-      return <FocusCard eyebrow={t.oauth.eyebrow}><Button href={login}>{t.oauth.signInAgain}</Button></FocusCard>;
-    }
-    return <OAuthErrorView code={errorCodeOf(request.error) === 'forbidden' ? 'access_denied' : 'invalid_request'} redirectTo={denialRedirect(request.error)} />;
-  }
-  const redirectTo = denialRedirect(decide.error);
-  if (redirectTo !== null) return <OAuthErrorView code="access_denied" redirectTo={redirectTo} />;
   if (restart) {
     return (
       <FocusCard eyebrow={t.oauth.eyebrow} data-testid="oauth-restart">
@@ -83,6 +82,22 @@ const ConsentRequest = ({ id }: { id: string }) => {
       </FocusCard>
     );
   }
+  if (request.isError) {
+    if (errorCodeOf(request.error) === 'unauthorized') {
+      return <FocusCard eyebrow={t.oauth.eyebrow}><Button href={login}>{t.oauth.signInAgain}</Button></FocusCard>;
+    }
+    if (errorCodeOf(request.error) === 'forbidden') {
+      const redirectTo = denialRedirect(request.error);
+      if (redirectTo !== null) return <OAuthErrorView code="access_denied" redirectTo={redirectTo} />;
+      return <OAuthErrorView code="access_denied" returnAction={{
+        onClick: () => submit('deny', { returnToClient: true }),
+        disabled: decide.isPending || leaving, failed: decide.isError && !leaving,
+      }} />;
+    }
+    return <OAuthErrorView code="invalid_request" />;
+  }
+  const redirectTo = denialRedirect(decide.error);
+  if (redirectTo !== null) return <OAuthErrorView code="access_denied" redirectTo={redirectTo} />;
   return (
     <>
       <OAuthConsentView request={request.data} busy={decide.isPending || signOut.isPending || leaving || stepUp !== null}
@@ -93,7 +108,7 @@ const ConsentRequest = ({ id }: { id: string }) => {
         onVerified={(session) => {
           setStepUp(null);
           if (session === 'new-session') setRestart(true);
-          else submit(stepUp, true);
+          else submit(stepUp, { retried: true });
         }} />}
     </>
   );

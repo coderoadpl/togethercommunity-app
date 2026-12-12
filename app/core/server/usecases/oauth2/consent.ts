@@ -14,12 +14,6 @@ const readConsent = async (id: string, user: AuthenticatedUser, deps: OAuth2Deps
   const client = await findOAuth2Client(request.clientId, deps);
   if (client === null || client.tenantId !== tenantId) return err({ error: 'not_found' } as const);
   const account = user.emailVerified ? await deps.repository.findEligibleUser(tenantId, user.userId) : null;
-  if (account === null) {
-    const denied = await deps.repository.decideRequest(tenantId, id, binding, { kind: 'deny' });
-    if (denied === null) return err({ error: 'not_found' } as const);
-    const redirectTo = callbackRedirect(denied.redirectUri, denied.state, deps.issuer, { error: 'access_denied' });
-    return err({ error: 'access_denied', redirectTo } as const);
-  }
   return ok({ request, client, account, binding });
 };
 
@@ -38,6 +32,7 @@ export const getOAuth2Consent = async (id: string, user: AuthenticatedUser, deps
   const consent = await readConsent(id, user, deps);
   if (!consent.ok) return consent;
   const { client, request, account } = consent.value;
+  if (account === null) return err({ error: 'access_denied' } as const);
   return ok({ clientName: client.name, redirectHost: client.redirectHost, workspaceName: client.workspaceName, email: account.email, scopes: request.scopes, restartTo: restartAuthorization(request) });
 };
 
@@ -46,7 +41,13 @@ export const decideOAuth2Consent = async (input: {
 }, deps: OAuth2Deps & { crypto: Pick<OAuth2Crypto, 'generateCode' | 'hashCode' | 'generateSubject'> }) => {
   const consent = await readConsent(input.id, input.user, deps);
   if (!consent.ok) return consent;
-  const { request, binding } = consent.value;
+  const { request, account, binding } = consent.value;
+  if (account === null) {
+    const denied = await deps.repository.decideRequest(request.tenantId, input.id, binding, { kind: 'deny' });
+    if (denied === null) return err({ error: 'not_found' } as const);
+    const redirectTo = callbackRedirect(denied.redirectUri, denied.state, deps.issuer, { error: 'access_denied' });
+    return err({ error: 'access_denied', redirectTo } as const);
+  }
   const authTime = await input.readAuthentication();
   const renewed = request.prompt.includes('login') || request.maxAge === 0;
   const maxAge = request.maxAge === 0 ? null : request.maxAge;

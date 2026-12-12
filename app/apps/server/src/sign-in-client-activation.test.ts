@@ -244,6 +244,25 @@ it('keeps the mounted lifecycle dormant and gates attestation, rejection and fre
   expect(f.resolveTxt).not.toHaveBeenCalled();
 }));
 
+it('preserves operator attestation and its queue entry when an owner requests a replacement challenge', () => scenario(async (tx) => {
+  const f = await fixture(tx);
+  expect((await f.call(activationRequest, f.owner.token)).status).toBe(200);
+  const app = buildApp(f.setup({ OIDC_HOST_ATTESTATION: 'enabled' }));
+  const body = { reason: 'Staging DNS cannot host TXT records' };
+  expect((await f.call(attest, f.operator.token, { app, body })).status).toBe(200);
+  const attested = await f.readClient();
+  const events = await f.readEvents();
+  expect(attested).toMatchObject({ state: 'pending_activation', hostProofMethod: 'operator_attested', pendingHostVerifiedAt: expect.any(String) });
+
+  await reasonIs(await f.call(activationRequest, f.owner.token, { app }), 409, 'client_not_pending');
+  expect(await f.readClient()).toEqual(attested);
+  expect(await f.readEvents()).toEqual(events);
+  const queued = await output(await f.call(pending, f.operator.token, { app }), platformSignInClientsPendingOutputSchema);
+  expect(queued.clients).toContainEqual({
+    id: f.id, workspaceSlug: f.slug, redirectHost: f.host, name: 'External application', redirectUris: [f.redirectUri], hostProofMethod: 'operator_attested',
+  });
+}));
+
 it('rechecks the host exclusion at request and approval and never resolves expired challenges', () => scenario(async (tx) => {
   const f = await fixture(tx);
   const domain = { id: nextId(), tenantId: f.tenantId, domain: f.host, kind: 'custom' as const, verified: true, createdAt: new Date().toISOString() };

@@ -38,27 +38,44 @@ const fixture = () => {
 };
 
 describe('OAuth consent denial', () => {
-  it.each([[true, 'read'], [false, 'read'], [true, 'decide'], [false, 'decide']] as const)(
-    'consumes a bound denial (verified: %s, operation: %s) without freshness or code issuance', async (emailVerified, operation) => {
+  it.each([[true, 'allow'], [false, 'allow'], [true, 'deny'], [false, 'deny']] as const)(
+    'keeps repeat reads pending and consumes only the decision (verified: %s, choice: %s)', async (emailVerified, decision) => {
       const { deps, repository, crypto, readAuthentication } = fixture();
       const user = { ...authUser, emailVerified };
-      const outcome = await (operation === 'read' ? getOAuth2Consent(request.id, user, deps)
-        : decideOAuth2Consent({ id: request.id, user, decision: 'allow', readAuthentication }, deps));
-      expect(outcome).toEqual({ ok: false, error: { error: 'access_denied', redirectTo: `${redirectUri}?${new URLSearchParams({
+      const submit = () => decideOAuth2Consent({ id: request.id, user, decision, readAuthentication }, deps);
+      repository.decideRequest.mockImplementationOnce(async () => {
+        repository.findRequestTenant.mockResolvedValue(null);
+        return request;
+      });
+      const denial = { ok: false, error: { error: 'access_denied' } };
+      expect(await getOAuth2Consent(request.id, user, deps)).toEqual(denial);
+      expect(await getOAuth2Consent(request.id, user, deps)).toEqual(denial);
+      expect(repository.decideRequest).not.toHaveBeenCalled();
+      expect(await submit()).toEqual({ ok: false, error: { error: 'access_denied', redirectTo: `${redirectUri}?${new URLSearchParams({
         error: 'access_denied', error_description: 'Authorization was denied.', state: request.state, iss: issuer,
       }).toString()}` } });
+      expect(await submit()).toEqual({ ok: false, error: { error: 'not_found' } });
       expect(repository.decideRequest).toHaveBeenCalledExactlyOnceWith(request.tenantId, request.id, binding, { kind: 'deny' });
-      expect(repository.findEligibleUser).toHaveBeenCalledTimes(emailVerified ? 1 : 0);
+      expect(repository.findEligibleUser).toHaveBeenCalledTimes(emailVerified ? 3 : 0);
       expect(readAuthentication).not.toHaveBeenCalled();
       expect(crypto.generateCode).not.toHaveBeenCalled();
       expect(crypto.generateSubject).not.toHaveBeenCalled();
     },
   );
 
-  it.each(['findRequestTenant', 'bindRequest', 'findActiveClient', 'decideRequest'] as const)('does not disclose a callback when %s misses', async (lookup) => {
+  it.each(['findRequestTenant', 'bindRequest', 'findActiveClient'] as const)('does not disclose a callback when %s misses', async (lookup) => {
     const { deps, repository } = fixture();
     repository[lookup].mockResolvedValue(null);
     expect(await getOAuth2Consent(request.id, authUser, deps)).toEqual({ ok: false, error: { error: 'not_found' } });
-    expect(repository.decideRequest).toHaveBeenCalledTimes(lookup === 'decideRequest' ? 1 : 0);
+    expect(repository.decideRequest).not.toHaveBeenCalled();
+  });
+
+  it('does not disclose a callback when the bound decision cannot be finalized', async () => {
+    const { deps, repository, readAuthentication } = fixture();
+    repository.decideRequest.mockResolvedValue(null);
+    expect(await decideOAuth2Consent({ id: request.id, user: authUser, decision: 'deny', readAuthentication }, deps))
+      .toEqual({ ok: false, error: { error: 'not_found' } });
+    expect(repository.decideRequest).toHaveBeenCalledExactlyOnceWith(request.tenantId, request.id, binding, { kind: 'deny' });
+    expect(readAuthentication).not.toHaveBeenCalled();
   });
 });

@@ -29,8 +29,12 @@ Use `response_type=code`, PKCE `S256`, `state`, `nonce`, and an exact registered
 HTTPS redirect URI. Use the same byte-for-byte redirect URI at token exchange.
 Authenticate the client with `client_secret_basic` (preferred) or
 `client_secret_post`, never both. Only users with a verified email and active
-access to the client's workspace may consent. A stale authentication triggers
-step-up; a change of browser session requires a fresh authorization request.
+access to the client's workspace may consent. For an ineligible account, reading
+consent returns `access_denied` without finalizing the request or returning a
+callback URL. The return button submits a denial, which finalizes the request
+and returns the client callback without step-up. A stale authentication for an
+eligible account triggers step-up; a change of browser session requires a fresh
+authorization request.
 The authorization response includes `iss`; verify it and `state` before
 exchange. Validate the ID token against discovery and JWKS, including the
 signature, issuer, client ID audience, expiry and nonce. The single-use code

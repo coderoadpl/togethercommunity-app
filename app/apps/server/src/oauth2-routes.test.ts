@@ -391,8 +391,8 @@ it('checks verified email and workspace eligibility at authorize, consent, token
 }));
 
 it.each([
-  ['GET', 'unverified'], ['POST', 'unverified'], ['GET', 'outside the workspace'], ['POST', 'outside the workspace'],
-] as const)('returns a one-time denial callback on %s for an account %s', (method, eligibility) => scenario(async (tx) => {
+  ['allow', 'unverified'], ['deny', 'unverified'], ['allow', 'outside the workspace'], ['deny', 'outside the workspace'],
+] as const)('keeps denial reads repeatable and finalizes %s once for an account %s', (decision, eligibility) => scenario(async (tx) => {
   const f = await fixture(tx);
   const response = await f.authorize();
   const login = new URL(response.headers.get('location') ?? '', origin);
@@ -402,7 +402,14 @@ it.each([
   if (eligibility === 'unverified') await f.setVerified(false);
   else await f.clearMembership();
   const stale = await f.newSession(20 * 60_000);
-  const denied = await f.consent(request, method, { cookie: stale.cookie });
+  for (let read = 0; read < 2; read += 1) {
+    const details = await f.consent(request, 'GET', { cookie: stale.cookie });
+    expect(details.status).toBe(403);
+    assertPrivate(details);
+    expect(details.headers.get('location')).toBeNull();
+    expect(await details.json()).toEqual({ error: 'access_denied' });
+  }
+  const denied = await f.consent(request, 'POST', { cookie: stale.cookie, decision });
   expect(denied.status).toBe(403);
   assertPrivate(denied);
   expect(denied.headers.get('location')).toBeNull();
@@ -413,6 +420,7 @@ it.each([
   const reread = await f.consent(request, 'GET', { cookie: stale.cookie });
   expect(reread.status).toBe(404);
   expect(await reread.json()).toMatchObject({ ok: false, error: { code: 'not_found' } });
+  expect((await f.consent(request, 'POST', { cookie: stale.cookie, decision })).status).toBe(404);
   expect(await tx.query.oauthAuthorizationCodes.findMany({ where: (columns, { eq }) => eq(columns.tenantId, f.tenantId) })).toEqual([]);
   expect(await tx.query.oauthGrants.findMany({ where: (columns, { eq }) => eq(columns.tenantId, f.tenantId) })).toEqual([]);
 }));

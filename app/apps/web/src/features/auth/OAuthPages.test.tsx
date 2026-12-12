@@ -20,7 +20,7 @@ const data = {
   workspaceName: 'Workspace Name', email: 'account@example.com', scopes: ['openid', 'profile', 'email'], restartTo,
 };
 
-const renderRoute = (component: typeof OAuthConsentPage, url: string) => {
+const renderRoute = (component: () => React.JSX.Element, url: string) => {
   const routeTree = createRootRoute({ component });
   const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: [url] }) });
   return renderWithProviders(<RouterProvider router={router} />);
@@ -110,32 +110,62 @@ it.each([false, true])('restarts rather than retrying bound consent after passke
   expect(verify).toHaveBeenCalledTimes(twoFactorRedirect ? 2 : 0);
 });
 
-it.each([['unverified', 'GET'], ['outside the workspace', 'GET'], ['unverified', 'POST'], ['outside the workspace', 'POST']] as const)(
-  'shows a manual callback for an account %s on %s', async (_eligibility, method) => {
-    const redirectTo = 'https://sign-in.example.com/callback?error=access_denied&state=state&iss=https%3A%2F%2Fissuer.example.com';
-    const denial = () => HttpResponse.json({ error: 'access_denied', redirectTo }, { status: 403 });
-    if (method === 'GET') server.use(http.get(endpoint, denial));
-    else {
-      serveConsent();
-      server.use(http.post(`${endpoint}/decision`, denial));
-    }
-    const currentUrl = window.location.href;
-    renderRoute(OAuthConsentPage, `${consent}?request=${id}`);
-    if (method === 'POST') await userEvent.click(await screen.findByRole('button', { name: en.oauth.allow }));
-    const link = await screen.findByRole('link', { name: en.oauth.continueToClient });
-    expect(link).toHaveAttribute('href', redirectTo);
-    expect(link).toHaveAttribute('rel', 'noreferrer');
-    expect(screen.getByRole('alert')).toHaveTextContent('access_denied');
-    expect(screen.getByText(en.oauth.consentDeniedDescription)).toBeVisible();
-    expect(window.location.href).toBe(currentUrl);
-  },
-);
+const denialCallback = 'https://sign-in.example.com/callback?error=access_denied&state=state&iss=https%3A%2F%2Fissuer.example.com';
+const denyRead = () => server.use(http.get(endpoint, () => HttpResponse.json({ error: 'access_denied' }, { status: 403 })));
+const denyDecision = () => HttpResponse.json({ error: 'access_denied', redirectTo: denialCallback }, { status: 403 });
 
-it('keeps a local denial without a callback target', async () => {
-  server.use(http.get(endpoint, () => HttpResponse.json({ error: 'access_denied' }, { status: 403 })));
-  renderRoute(OAuthConsentPage, `${consent}?request=${id}`);
-  expect(await screen.findByRole('alert')).toHaveTextContent('access_denied');
-  expect(screen.queryByRole('link', { name: en.oauth.continueToClient })).toBeNull();
+it.each(['allow', 'deny', 'read'] as const)('shows a manual callback without navigating when %s returns a callback', async (operation) => {
+  if (operation === 'read') server.use(http.get(endpoint, denyDecision));
+  else {
+    serveConsent();
+    server.use(http.post(`${endpoint}/decision`, denyDecision));
+  }
+  const navigate = vi.fn<(url: string) => void>();
+  renderRoute(() => <OAuthConsentPage navigate={navigate} />, `${consent}?request=${id}`);
+  if (operation !== 'read') await userEvent.click(await screen.findByRole('button', { name: en.oauth[operation] }));
+  const link = await screen.findByRole('link', { name: en.oauth.continueToClient });
+  expect(link).toHaveAttribute('href', denialCallback);
+  expect(link).toHaveAttribute('rel', 'noreferrer');
+  expect(screen.getByRole('alert')).toHaveTextContent('access_denied');
+  expect(screen.getByText(en.oauth.consentDeniedDescription)).toBeVisible();
+  expect(navigate).not.toHaveBeenCalled();
+});
+
+it('returns through an explicit deny decision after a read without a callback', async () => {
+  denyRead();
+  const navigate = vi.fn<(url: string) => void>();
+  const choices: unknown[] = [];
+  let finish: () => void = () => undefined;
+  const response = new Promise<ReturnType<typeof denyDecision>>((resolve) => { finish = () => resolve(denyDecision()); });
+  server.use(http.post(`${endpoint}/decision`, async ({ request }) => {
+    choices.push(await request.json());
+    return response;
+  }));
+  renderRoute(() => <OAuthConsentPage navigate={navigate} />, `${consent}?request=${id}`);
+  try {
+    const button = await screen.findByRole('button', { name: en.oauth.continueToClient });
+    expect(screen.getByRole('alert')).toHaveTextContent('access_denied');
+    expect(screen.queryByRole('link', { name: en.oauth.continueToClient })).toBeNull();
+    expect(choices).toEqual([]);
+    expect(navigate).not.toHaveBeenCalled();
+    await userEvent.click(button);
+    await waitFor(() => expect(choices).toEqual([{ decision: 'deny' }]));
+    expect(button).toBeDisabled();
+    expect(navigate).not.toHaveBeenCalled();
+  } finally {
+    finish();
+  }
+  await waitFor(() => expect(navigate).toHaveBeenCalledExactlyOnceWith(denialCallback));
+});
+
+it.each([401, 404])('shows restart instead of navigating when the denial decision returns %s', async (status) => {
+  denyRead();
+  server.use(http.post(`${endpoint}/decision`, () => HttpResponse.json({ error: 'unavailable' }, { status })));
+  const navigate = vi.fn<(url: string) => void>();
+  renderRoute(() => <OAuthConsentPage navigate={navigate} />, `${consent}?request=${id}`);
+  await userEvent.click(await screen.findByRole('button', { name: en.oauth.continueToClient }));
+  expect(await screen.findByRole('heading', { name: en.oauth.restartTitle })).toBeVisible();
+  expect(navigate).not.toHaveBeenCalled();
 });
 
 it('builds a safe returnTo for a signed-out browser and ignores query-supplied returnTo', async () => {

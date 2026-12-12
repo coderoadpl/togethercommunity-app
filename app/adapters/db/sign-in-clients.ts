@@ -298,6 +298,7 @@ const createActivationRepository = (
       });
     }),
     requestActivation: (tenantId, id, input) => withPendingClient(db, tenantId, id, async (tx, row, workspace) => {
+      if (row.hostProofMethod === 'operator_attested') return err('client_not_pending');
       const refusal = await validateActivationHost(tx, workspace, row.redirectHost, input.allowedHosts);
       if (refusal !== null) return err(refusal);
       return ok(await updateActivation(tx, tenantId, row, input, { kind: 'activation_requested', actorKind: 'direct_owner' }, (at) => ({

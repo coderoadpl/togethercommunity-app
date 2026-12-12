@@ -801,15 +801,13 @@ describe('SettingsPanel build information', () => {
 
 describe('SettingsPanel security', () => {
   it.each([false, true])('shows sign-in client activation settings only when enabled (%s)', async (enabled) => {
-    const tenantListing = vi.fn(() => HttpResponse.json({ ok: true, data: {
-      tenants: [], canCreateTenant: false, ...(enabled ? { oidcProviderEnabled: true } : {}),
-    } }));
-    server.use(http.get('/api/tenants', tenantListing));
-    renderPanel();
+    const data = { tenants: [], canCreateTenant: false, ...(enabled ? { oidcProviderEnabled: true } : {}) };
+    server.use(http.get('/api/tenants', () => HttpResponse.json({ ok: true, data })));
+    const { queryClient } = renderPanel();
     await openSettingsSection(en.settingsNavigation.security);
     if (enabled) expect(await screen.findByRole('button', { name: en.oauth.manageClients })).toBeVisible();
     else {
-      await waitFor(() => expect(tenantListing).toHaveBeenCalled());
+      await waitFor(() => expect(queryClient.getQueryData(actions.tenants.queryKey)).toMatchObject(data));
       expect(screen.queryByRole('button', { name: en.oauth.manageClients })).toBeNull();
     }
   });

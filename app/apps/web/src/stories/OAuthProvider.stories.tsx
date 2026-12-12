@@ -26,6 +26,10 @@ export const Consent: Story = {
 
 export const AuthorizationError: Story = { render: () => <OAuthErrorView code="invalid_client" /> };
 
+export const ConsentDenied: Story = {
+  render: () => <OAuthErrorView code="access_denied" returnAction={{ onClick: () => undefined }} />,
+};
+
 export const Activation: Story = {
   render: () => <Box sx={{ maxWidth: '46rem', mx: 'auto', p: 2 }}><Paper variant="outlined" sx={{ p: 3 }}>
     <SignInClientActivationView client={client} challenge={{

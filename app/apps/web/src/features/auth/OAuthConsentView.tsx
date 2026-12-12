@@ -51,16 +51,23 @@ export const OAuthConsentView = ({ request, busy = false, failed = false, onDeci
   );
 };
 
-export const OAuthErrorView = ({ code, redirectTo = null }: { code: OAuth2Error; redirectTo?: string | null }) => {
+export const OAuthErrorView = ({ code, redirectTo = null, returnAction }: {
+  code: OAuth2Error;
+  redirectTo?: string | null;
+  returnAction?: { onClick: () => void; disabled?: boolean; failed?: boolean };
+}) => {
   const t = useTranslations();
   return (
     <FocusCard eyebrow={t.oauth.eyebrow} data-testid="oauth-error">
       <CardTitle variant="h1">{t.oauth.errorTitle}</CardTitle>
       <Typography component="p" role="alert" sx={{ mt: 2, overflowWrap: 'anywhere' }}><code>{code}</code></Typography>
-      {code !== 'access_denied' || redirectTo === null ? null : (
+      {code !== 'access_denied' || (redirectTo === null && returnAction === undefined) ? null : (
         <Stack spacing={2} sx={{ alignItems: 'flex-start' }}>
           <Typography>{t.oauth.consentDeniedDescription}</Typography>
-          <Button variant="contained" href={redirectTo} rel="noreferrer">{t.oauth.continueToClient}</Button>
+          {returnAction?.failed ? <Alert severity="error">{t.oauth.actionFailed}</Alert> : null}
+          {redirectTo === null
+            ? <Button variant="contained" disabled={returnAction?.disabled} onClick={returnAction?.onClick}>{t.oauth.continueToClient}</Button>
+            : <Button variant="contained" href={redirectTo} rel="noreferrer">{t.oauth.continueToClient}</Button>}
         </Stack>
       )}
     </FocusCard>

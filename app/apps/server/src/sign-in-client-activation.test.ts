@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -6,14 +6,17 @@ import { z } from 'zod';
 import {
   BETTER_AUTH_PASSWORD_VERIFY_PATH, BETTER_AUTH_SIGN_UP_PATH, BETTER_AUTH_TWO_FACTOR_ENABLE_PATH, BETTER_AUTH_TWO_FACTOR_TOTP_PATH,
 } from '#adapters/auth/create-auth.js';
+import { generateOidcSigningKey, loadOidcSigningKeys } from '#adapters/auth/oauth2-signing.js';
 import { totpCode } from '#adapters/auth/totp-test-helper.js';
 import { closeDb, createDb, type Db } from '#adapters/db/client.js';
 import { session, tenantAdmins, tenantDomains, tenants, user } from '#adapters/db/schema.js';
 import { deleteFixtureDomain, verifyFixtureEmail } from '#adapters/db/oidc-activation-test-fixtures.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import {
-  PLATFORM_SIGN_IN_CLIENT_ROUTES, SIGN_IN_CLIENT_ACTIVATION_ROUTES, platformSignInClientsPendingOutputSchema, signInClientActivationRequestOutputSchema,
+  PLATFORM_SIGN_IN_CLIENT_ROUTES, SIGN_IN_CLIENT_ACTIVATION_ROUTES, SIGN_IN_CLIENT_ROUTES, platformSignInClientsPendingOutputSchema,
+  signInClientActivationRequestOutputSchema, signInClientCredentialSchema,
 } from '#core/contract/index.js';
+import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 
 import { buildApp } from './app.js';
 import { createDeps } from './composition.js';
@@ -56,7 +59,7 @@ const scenario = async (test: (tx: Db) => Promise<void>) => {
   }
 };
 
-const fixture = async (tx: Db) => {
+const fixture = async (tx: Db, signing?: Env['oidcSigning']) => {
   const initialTime = Date.now();
   let time = initialTime;
   const clock = { nowIso: () => new Date(time).toISOString() };
@@ -89,27 +92,21 @@ const fixture = async (tx: Db) => {
   const env = {
     NODE_ENV: 'test', DATABASE_URL: databaseUrl, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: base,
     APP_BASE_DOMAIN: 'localhost', BETTER_AUTH_SECRET: authSecret,
-    SIGN_IN_CLIENT_HOSTS: `${slug}=${host}`, OIDC_PROVIDER: 'enabled', OIDC_SIGNING_KEYS: 'lifecycle-only-fixture',
+    SIGN_IN_CLIENT_HOSTS: `${tenantId}=${host}`, OIDC_PROVIDER: 'enabled', OIDC_SIGNING_KEYS: 'lifecycle-only-fixture',
     PLATFORM_OWNER_EMAILS: [operator.email, owner.email, stale.email, unverified.email].join(','),
   };
   const setup = (overrides: Partial<Pick<Env, 'OIDC_PROVIDER' | 'OIDC_HOST_ATTESTATION' | 'PLATFORM_OWNER_EMAILS'>> & {
     SIGN_IN_CLIENT_HOSTS?: string; OIDC_SELF_APPROVAL_CLIENT_IDS?: string;
   } = {}) => {
-    const deps = createDeps(envSchema.parse({ ...env, ...overrides }), { db: tx, clock });
+    const deps = createDeps({ ...envSchema.parse({ ...env, ...overrides }), ...(signing === undefined ? {} : { oidcSigning: signing }) }, { db: tx, clock });
     deps.signInClientActivation.hostControlResolver = { resolveTxt };
     return deps;
   };
   const deps = setup();
-  const id = deps.signInClientCrypto.generateId();
-  expect(await deps.signInClients.create(tenantId, {
-    id, redirectHost: host, redirectUris: [redirectUri], name: 'External application',
-    secretHash: deps.signInClientCrypto.hash(deps.signInClientCrypto.generateSecret()),
-    secretExpiresAt: new Date(initialTime + 86_400_000).toISOString(), at: clock.nowIso(), eventId: nextId(),
-  })).toMatchObject({ ok: true });
   const app = buildApp(deps);
-  const call = (path: string, token: string, options: { app?: typeof app; body?: unknown; origin?: string; cookie?: string } = {}) => {
+  const callPath = (path: string, token: string, options: { app?: typeof app; body?: unknown; origin?: string; cookie?: string } = {}) => {
     const target = path.startsWith('/api/platform/') ? base : workspaceOrigin;
-    return (options.app ?? app).request(`${target}${path.replace(':id', id)}`, {
+    return (options.app ?? app).request(`${target}${path}`, {
       method: path === PLATFORM_SIGN_IN_CLIENT_ROUTES.platformSignInClientsPending.path ? 'GET' : 'POST',
       headers: { host: new URL(target).host, origin: options.origin ?? target,
         ...(options.cookie !== undefined ? { cookie: options.cookie } : options.origin === undefined
@@ -118,11 +115,18 @@ const fixture = async (tx: Db) => {
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
     });
   };
+  const registered = await callPath(SIGN_IN_CLIENT_ROUTES.signInClientCreate.path, owner.token, {
+    body: { name: 'External application', redirectUris: [redirectUri] },
+    origin: workspaceOrigin,
+  });
+  expect(registered.status).toBe(201);
+  const { client: { id } } = await output(registered, signInClientCredentialSchema);
+  const call = (path: string, token: string, options?: Parameters<typeof callPath>[2]) => callPath(path.replace(':id', id), token, options);
   const advance = (ms: number) => { time += ms; };
   const readClient = () => tx.query.signInClients.findFirst({ where: (table, { eq }) => eq(table.clientId, id) });
   const readEvents = () => tx.query.signInClientEvents.findMany({ where: (table, { eq }) => eq(table.clientId, id) });
   const readAudits = () => tx.query.platformAuditEvents.findMany({ where: (table, { eq }) => eq(table.actorUserId, owner.id) });
-  return { id, tenantId, slug, host, redirectUri, owner, operator, stale, unverified, setup, resolveTxt, call, advance, startSession, clock, readClient, readEvents, readAudits };
+  return { id, tenantId, slug, host, app, issuer: deps.oauth2?.issuer, redirectUri, owner, operator, stale, unverified, setup, resolveTxt, call, advance, startSession, clock, readClient, readEvents, readAudits };
 };
 
 const activationRequest = SIGN_IN_CLIENT_ACTIVATION_ROUTES.signInClientActivationRequest.path;
@@ -139,6 +143,32 @@ const reasonIs = async (response: Response, status: number, reason: string): Pro
   expect(response.status).toBe(status);
   expect(await response.json()).toMatchObject({ ok: false, error: { details: { reason } } });
 };
+
+it('uses one immutable workspace ID pair to register, activate, authorize and suspend', () => scenario(async (tx) => {
+  const signing = await loadOidcSigningKeys(JSON.stringify([await generateOidcSigningKey()]));
+  const f = await fixture(tx, signing);
+  expect(f.tenantId).not.toBe(f.slug);
+  const issued = await f.call(activationRequest, f.owner.token);
+  expect(issued.status).toBe(200);
+  const challenge = await output(issued, signInClientActivationRequestOutputSchema);
+  f.resolveTxt.mockResolvedValue([challenge.txtValue]);
+  expect((await f.call(activationCheck, f.owner.token)).status).toBe(200);
+  expect((await f.call(approve, f.operator.token)).status).toBe(200);
+
+  const origin = new URL(z.string().parse(f.issuer)).origin;
+  const url = new URL(OAUTH2_ROUTES.authorize.path, origin);
+  url.search = new URLSearchParams({ client_id: f.id, redirect_uri: f.redirectUri, response_type: 'code', scope: 'openid',
+    code_challenge_method: 'S256', code_challenge: createHash('sha256').update('a'.repeat(43)).digest('base64url'),
+    nonce: 'one-time nonce', state: 'test state' }).toString();
+  const sessionHeaders = { headers: { cookie: signedSession(f.owner.token) } };
+  const authorized = await f.app.request(url, sessionHeaders);
+  expect(authorized.status).toBe(302);
+  expect(new URL(z.string().parse(authorized.headers.get('location')), origin).pathname).toBe('/oauth/consent');
+  const suspended = await buildApp(f.setup({ SIGN_IN_CLIENT_HOSTS: '' })).request(url, sessionHeaders);
+  expect(suspended.status).toBe(302);
+  expect(suspended.headers.get('location')).toBe('/oauth/error?code=invalid_client');
+  expect(await f.readClient()).toMatchObject({ state: 'active' });
+}));
 
 it('returns a one-time challenge, re-resolves TXT at approval and audits an exact-client waiver', () => scenario(async (tx) => {
   const f = await fixture(tx);

@@ -48,6 +48,7 @@ describe('authorization parameters', () => {
     { response_type: 'token' }, { response_type: 'code id_token' }, { response_mode: 'fragment' },
     { scope: 'profile email' }, { scope: 'openid offline_access' }, { scope: 'openid\tprofile' },
     { code_challenge_method: 'plain' }, { code_challenge_method: undefined }, { code_challenge: 'short' },
+    { code_challenge: 'a'.repeat(44) }, { code_challenge: `${'a'.repeat(42)}.` }, { code_challenge: `${'a'.repeat(42)}~` },
     { nonce: undefined }, { state: undefined }, { prompt: 'none login' }, { prompt: 'select_account' },
     { max_age: '2592001' }, { max_age: '1.0' }, { max_age: '1e2' }, { max_age: '-1' }, { max_age: '' },
     { request: '' }, { request_uri: '' }, { claims: '' }, { registration: '' },
@@ -80,14 +81,14 @@ it('accepts only nonempty printable ASCII nonce and state within their limits', 
   }
 });
 
-it('accepts authorization-code forms with header authentication or post credentials only', () => {
-  expect(oauth2TokenParamsSchema.parse(token)).toEqual(token);
+it('validates authorization-code forms and ignores unknown token parameters', () => {
+  expect(oauth2TokenParamsSchema.parse({ ...token, unknown: 'ignored' })).toEqual(token);
+  expect(oauth2TokenParamsSchema.parse({ ...token, client_id: clientId })).toMatchObject({ client_id: clientId });
   expect(oauth2TokenParamsSchema.parse({ ...token, client_id: clientId, client_secret: clientSecret }))
     .toMatchObject({ client_id: clientId, client_secret: clientSecret });
   for (const patch of [
     { grant_type: 'refresh_token' }, { grant_type: 'client_credentials' }, { code_verifier: 'short' },
-    { code: '' }, { redirect_uri: '' }, { refresh_token: 'unexpected' }, { client_secret: 'malformed' },
-    { client_id: clientId }, { client_secret: clientSecret },
+    { code: '' }, { redirect_uri: '' }, { client_secret: 'malformed' }, { client_secret: clientSecret },
   ]) {
     expect(oauth2TokenParamsSchema.safeParse({ ...token, ...patch }).success).toBe(false);
   }

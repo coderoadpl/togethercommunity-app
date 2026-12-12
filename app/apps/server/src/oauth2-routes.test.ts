@@ -81,7 +81,7 @@ const fixture = async (tx: Db) => {
   const env = {
     NODE_ENV: 'test', DATABASE_URL: databaseUrl, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: origin,
     APP_BASE_DOMAIN: 'platform.example.test', BETTER_AUTH_SECRET: authSecret, SECURE_COOKIES: 'true',
-    OIDC_PROVIDER: 'enabled', OIDC_SIGNING_KEYS: 'preloaded-test-keys', SIGN_IN_CLIENT_HOSTS: `${slug}=${host}`,
+    OIDC_PROVIDER: 'enabled', OIDC_SIGNING_KEYS: 'preloaded-test-keys', SIGN_IN_CLIENT_HOSTS: `${tenantId}=${host}`,
   };
   const dependencies = (overrides: { OIDC_PROVIDER?: Env['OIDC_PROVIDER']; SIGN_IN_CLIENT_HOSTS?: string } = {}) =>
     createDeps({ ...envSchema.parse({ ...env, ...overrides }), oidcSigning: signing }, { db: tx, clock });
@@ -341,7 +341,7 @@ it('authenticates Basic form credentials and POST, preserves token JSON, signs s
   const code = await f.issueCode('openid email');
   const basic = Buffer.from(`%73${f.id.slice(1)}:%74${f.secret.slice(1)}`).toString('base64');
   const authHandler = vi.spyOn(f.deps.auth, 'handler');
-  const response = await f.exchange(code, { basic, browser: true });
+  const response = await f.exchange(code, { basic, browser: true, extra: { client_id: f.id, extension: 'ignored' } });
   expect(authHandler).not.toHaveBeenCalled();
   assertPrivate(response);
   expect(response.status).toBe(200);
@@ -379,6 +379,15 @@ it('refuses mixed or missing client authentication, unsupported grants, expired 
   const code = await f.issueCode();
   const mixed = await f.exchange(code, { extra: { client_id: f.id, client_secret: f.secret } });
   expect(await mixed.json()).toEqual({ error: 'invalid_request' });
+  const mismatch = await f.exchange(code, { extra: { client_id: f.deps.signInClientCrypto.generateId() } });
+  expect(await mismatch.json()).toEqual({ error: 'invalid_request' });
+  const duplicate = await f.app.request(`${origin}${OAUTH2_ROUTES.token.path}`, {
+    method: 'POST', body: new URLSearchParams([
+      ['grant_type', 'authorization_code'], ['code', code], ['redirect_uri', f.redirectUri], ['code_verifier', verifier],
+      ['client_id', f.id], ['client_secret', f.secret], ['extension', 'one'], ['extension', 'two'],
+    ]),
+  });
+  expect(await duplicate.json()).toEqual({ error: 'invalid_request' });
   expect((await f.exchange(code, { basic: null })).status).toBe(401);
   const unsupported = await f.exchange(code, { extra: { grant_type: 'refresh_token' } });
   expect(await unsupported.json()).toEqual({ error: 'unsupported_grant_type' });
@@ -399,7 +408,9 @@ it('rejects mismatched PKCE and callbacks, consumes codes once, and rejects the 
   const f = await fixture(tx);
   const code = await f.issueCode();
   for (const extra of [{ code_verifier: 'y'.repeat(43) }, { redirect_uri: f.redirectUri.replace('%2F', '%2f') }]) {
-    expect(await (await f.exchange(code, { extra })).json()).toEqual({ error: 'invalid_grant' });
+    const invalid = await f.issueCode();
+    expect(await (await f.exchange(invalid, { extra })).json()).toEqual({ error: 'invalid_grant' });
+    expect(await (await f.exchange(invalid)).json()).toEqual({ error: 'invalid_grant' });
   }
   const fresh = oauth2TokenOutputSchema.parse(await (await f.exchange(code)).json());
   expect((await f.userinfo(fresh.access_token)).status).toBe(200);
@@ -409,15 +420,47 @@ it('rejects mismatched PKCE and callbacks, consumes codes once, and rejects the 
   expect(recalled.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
 }));
 
-it('rate-limits authorization by IP and token work by client/IP and failed authentications', () => scenario(async (tx) => {
+it('rejects non-base64url S256 challenges with an authorization error', () => scenario(async (tx) => {
+  const f = await fixture(tx);
+  for (const code_challenge of [`${challenge}A`, `${challenge.slice(1)}~`]) {
+    const response = await f.authorize({ params: { code_challenge } });
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(response.status).toBe(302);
+    expect(location.searchParams.get('error')).toBe('invalid_request');
+  }
+}));
+
+it('checks the client-failure budget before verification and charges only invalid client results', () => scenario(async (tx) => {
   const f = await fixture(tx);
   const code = await f.issueCode();
+  const oauth2 = f.deps.oauth2;
+  if (oauth2 === undefined) throw new Error('Missing fixture provider');
+  const findClient = vi.spyOn(oauth2.repository, 'findActiveClient');
+  const verifyClient = vi.spyOn(oauth2.crypto, 'verifyClientSecret');
+  const now = Date.parse(f.clock.nowIso());
+  const windowStartedAt = Math.floor(now / 60_000) * 60_000;
+  const bucket = { scope: 'oauth2-token:client-failure', key: f.id, windowStartedAt: new Date(windowStartedAt).toISOString(),
+    expiresAt: new Date(windowStartedAt + 60_000).toISOString(), limit: 5 };
+  for (let count = 0; count < 4; count++) expect(await f.deps.rateLimitBuckets.claim(bucket)).toBe(true);
+  expect((await f.exchange('unissued')).status).toBe(400);
   const bad = Buffer.from(`${f.id}:tc_sc_${'a'.repeat(43)}`).toString('base64');
-  for (let count = 0; count < 5; count++) expect((await f.exchange(code, { basic: bad })).status).toBe(401);
-  const authLimited = await f.exchange(code, { basic: bad });
-  expect(authLimited.status).toBe(429);
-  expect(authLimited.headers.get('retry-after')).not.toBeNull();
-  for (let count = 0; count < 24; count++) expect((await f.exchange('unissued')).status).toBe(400);
+  expect((await f.exchange(code, { basic: bad })).status).toBe(401);
+  expect(findClient).toHaveBeenCalledTimes(2);
+  expect(verifyClient).toHaveBeenCalledTimes(2);
+  const limited = await f.exchange(code);
+  expect(limited.status).toBe(429);
+  expect(limited.headers.get('retry-after')).not.toBeNull();
+  expect(findClient).toHaveBeenCalledTimes(2);
+  expect(verifyClient).toHaveBeenCalledTimes(2);
+  f.advance(60_000);
+  expect((await f.exchange('unissued')).status).toBe(400);
+  expect(findClient).toHaveBeenCalledTimes(3);
+}));
+
+it('rate-limits authorization by IP and token work by client and IP', () => scenario(async (tx) => {
+  const f = await fixture(tx);
+  const code = await f.issueCode();
+  for (let count = 0; count < 30; count++) expect((await f.exchange('unissued')).status).toBe(400);
   expect((await f.exchange(code)).status).toBe(429);
   for (let count = 0; count < 59; count++) expect((await f.authorize({ params: { scope: 'offline_access' } })).status).toBe(302);
   expect((await f.authorize()).status).toBe(429);

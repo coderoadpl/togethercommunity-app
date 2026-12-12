@@ -89,7 +89,7 @@ const provider = async (tx: Db, origin: string, setApp: (app: ReturnType<typeof 
     const env = envSchema.parse({
       NODE_ENV: 'test', DATABASE_URL: databaseUrl, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: origin,
       BETTER_AUTH_SECRET: authSecret, SECURE_COOKIES: 'true', OIDC_PROVIDER: 'enabled', OIDC_SIGNING_KEYS: 'preloaded-test-keys',
-      SIGN_IN_CLIENT_HOSTS: `${actor.slug}=${host}`, ...overrides,
+      SIGN_IN_CLIENT_HOSTS: `${actor.tenantId}=${host}`, ...overrides,
     });
     const deps = createDeps({ ...env, oidcSigning: signing }, { db: tx, clock: { nowIso: () => at } });
     setApp(buildApp(deps));
@@ -245,12 +245,14 @@ it('rejects a code replay and revokes the access token obtained from that code',
   await expectError(await f.userinfo(metadata, tokens.access_token), 401, 'invalid_token');
 }));
 
-it('rejects an incorrect verifier and a non-exact callback without consuming the code', () => withProvider(async (f) => {
+it('consumes an otherwise valid code on a verifier or callback mismatch', () => withProvider(async (f) => {
   const metadata = await f.discover();
   const code = await f.issueCode(metadata);
   await expectError(await f.exchange(metadata, code, 'client_secret_basic', { code_verifier: opaqueValue() }), 400, 'invalid_grant');
-  await expectError(await f.exchange(metadata, code, 'client_secret_basic', { redirect_uri: `${f.callback}/` }), 400, 'invalid_grant');
-  await readTokens(await f.exchange(metadata, code));
+  await expectError(await f.exchange(metadata, code), 400, 'invalid_grant');
+  const other = await f.issueCode(metadata);
+  await expectError(await f.exchange(metadata, other, 'client_secret_basic', { redirect_uri: `${f.callback}/` }), 400, 'invalid_grant');
+  await expectError(await f.exchange(metadata, other), 400, 'invalid_grant');
 }));
 
 it('keeps an unregistered callback on the issuer and rejects offline_access with state and issuer', () => withProvider(async (f) => {

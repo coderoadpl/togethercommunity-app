@@ -1,6 +1,7 @@
 ALTER TABLE "sign_in_clients"
   ADD COLUMN "host_challenge_hash" text,
   ADD COLUMN "host_challenge_expires_at" timestamp with time zone,
+  ADD COLUMN "pending_host_verified_at" timestamp with time zone,
   ADD COLUMN "host_proof_method" text,
   ADD COLUMN "activated_by_user_id" text REFERENCES "user"("id") ON DELETE SET NULL,
   ADD CONSTRAINT "sign_in_clients_host_proof_method_check" CHECK ("host_proof_method" IN ('dns_txt', 'operator_attested')),
@@ -14,10 +15,10 @@ ALTER TABLE "sign_in_clients" ADD CONSTRAINT "sign_in_clients_lifecycle_check" C
   AND "secret_hash" IS NOT NULL AND "secret_hash" ~ '^v1:[A-Za-z0-9_-]{43}$'
   AND "secret_expires_at" IS NOT NULL
   AND ((
-    "state" = 'pending_activation' AND "activated_at" IS NULL
-    AND ("host_verified_at" IS NULL OR "host_proof_method" IS NOT NULL)
+    "state" = 'pending_activation' AND "activated_at" IS NULL AND "host_verified_at" IS NULL
+    AND (("pending_host_verified_at" IS NULL) = ("host_proof_method" IS NULL))
   ) OR (
-    "state" = 'active' AND "host_verified_at" IS NOT NULL
+    "state" = 'active' AND "host_verified_at" IS NOT NULL AND "pending_host_verified_at" IS NULL
     AND "host_proof_method" IS NOT NULL AND "activated_at" IS NOT NULL
   ))
 ) OR (

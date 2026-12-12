@@ -19,14 +19,16 @@ const basicCredentials = (authorization: string): { id: string; secret: string }
 export const oauth2TokenForm = (form: URLSearchParams, authorization: string | undefined) => {
   const parsed = oauth2UniqueParamsSchema.safeParse([...form]);
   if (!parsed.success) return err('invalid_request' as const);
-  const { grant_type: grant, code, redirect_uri: redirectUri, code_verifier: verifier, client_id: id, client_secret: secret, ...extra } = parsed.data;
+  const { grant_type: grant, code, redirect_uri: redirectUri, code_verifier: verifier, client_id: id, client_secret: secret } = parsed.data;
   if (grant === undefined) return err('invalid_request' as const);
   if (grant !== 'authorization_code') return err('unsupported_grant_type' as const);
-  if (Object.keys(extra).length > 0) return err('invalid_request' as const);
-  if (authorization !== undefined && (id !== undefined || secret !== undefined)) return err('invalid_request' as const);
+  if (authorization !== undefined && secret !== undefined) return err('invalid_request' as const);
   const credentials = authorization !== undefined ? (() => {
     try { return basicCredentials(authorization); } catch { return null; }
   })() : { id, secret };
+  if (authorization !== undefined && credentials !== null && id !== undefined && id !== credentials.id) {
+    return err('invalid_request' as const);
+  }
   if (credentials === null || !signInClientIdSchema.safeParse(credentials.id).success || credentials.id === undefined || credentials.secret === undefined) {
     return err('invalid_client' as const);
   }

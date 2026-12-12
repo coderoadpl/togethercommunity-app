@@ -175,6 +175,7 @@ import type {
   ThreadSubscriptionRepository,
   UserDisplayReader,
   ApiKeyRateLimitRepository,
+  PublicRateLimitReader,
   PublicRateLimitRepository,
 } from '#core/server/index.js';
 
@@ -4223,7 +4224,14 @@ export const createApiKeyRateLimitRepository = (db: Db): ApiKeyRateLimitReposito
   },
 });
 
-export const createPublicRateLimitRepository = (db: Db): PublicRateLimitRepository => ({
+export const createPublicRateLimitRepository = (db: Db): PublicRateLimitRepository & PublicRateLimitReader => ({
+  hasCapacity: async (input) => {
+    const [row] = await db.select({ count: rateLimitBuckets.count }).from(rateLimitBuckets).where(and(
+      eq(rateLimitBuckets.scope, input.scope), eq(rateLimitBuckets.key, input.key),
+      eq(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
+    ));
+    return (row?.count ?? 0) < input.limit;
+  },
   claim: async (input) => {
     const [row] = await db.insert(rateLimitBuckets).values({
       scope: input.scope,

@@ -36,7 +36,6 @@ export interface OAuth2User {
 export interface OAuth2Client {
   id: string;
   tenantId: string;
-  workspaceSlug: string;
   workspaceName: string;
   name: string;
   redirectHost: string;
@@ -82,12 +81,11 @@ interface OAuth2Code extends OAuth2Authorization {
   tenantId: string;
   clientId: string;
   userId: string;
-  sessionId: string | null;
+  sessionId: string;
   authTime: string;
 }
 
 interface OAuth2Access {
-  workspaceSlug: string;
   redirectHost: string;
   tenantId: string;
   clientId: string;

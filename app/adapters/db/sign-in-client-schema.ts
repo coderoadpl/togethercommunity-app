@@ -32,6 +32,7 @@ export const signInClients = pgTable('sign_in_clients', {
   hostChallengeHash: text('host_challenge_hash'),
   hostChallengeExpiresAt: instant('host_challenge_expires_at'),
   hostVerifiedAt: instant('host_verified_at'),
+  pendingHostVerifiedAt: instant('pending_host_verified_at'),
   hostProofMethod: text('host_proof_method').$type<SignInClientHostProofMethod>(),
   activatedAt: instant('activated_at'),
   activatedByUserId: text('activated_by_user_id').references(() => user.id, { onDelete: 'set null' }),
@@ -54,10 +55,10 @@ export const signInClients = pgTable('sign_in_clients', {
     AND ${table.secretHash} IS NOT NULL AND ${table.secretHash} ~ '^v1:[A-Za-z0-9_-]{43}$'
     AND ${table.secretExpiresAt} IS NOT NULL
     AND ((
-      ${table.state} = 'pending_activation' AND ${table.activatedAt} IS NULL
-      AND (${table.hostVerifiedAt} IS NULL OR ${table.hostProofMethod} IS NOT NULL)
+      ${table.state} = 'pending_activation' AND ${table.activatedAt} IS NULL AND ${table.hostVerifiedAt} IS NULL
+      AND ((${table.pendingHostVerifiedAt} IS NULL) = (${table.hostProofMethod} IS NULL))
     ) OR (
-      ${table.state} = 'active' AND ${table.hostVerifiedAt} IS NOT NULL
+      ${table.state} = 'active' AND ${table.hostVerifiedAt} IS NOT NULL AND ${table.pendingHostVerifiedAt} IS NULL
       AND ${table.hostProofMethod} IS NOT NULL AND ${table.activatedAt} IS NOT NULL
     ))
   ) OR (

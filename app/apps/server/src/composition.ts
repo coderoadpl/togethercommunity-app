@@ -1775,7 +1775,7 @@ export const createDeps = (
     issuer: `${oidcOrigin}${OAUTH2_ISSUER_PATH}`,
     repository: createOAuth2Repository(db, clock, createTenantAccessReader),
     allowedHosts: env.SIGN_IN_CLIENT_HOSTS,
-    clock, crypto: createOAuth2Crypto(), signing: env.oidcSigning,
+    clock, crypto: createOAuth2Crypto(), signing: env.oidcSigning, rateLimitReader: publicRateLimitBuckets,
   };
   const deps: AppDeps = {
     ...(oauth2 === undefined ? {} : { oauth2 }),

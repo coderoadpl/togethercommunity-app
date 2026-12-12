@@ -30,6 +30,7 @@ const deferred = () => {
   const promise = new Promise<void>((done) => { resolve = done; });
   return { promise, resolve };
 };
+const timestamp = (value?: string | null) => Date.parse(value ?? '');
 const stamp = (at = now) => ({ at, eventId: nextId() });
 let db: Db;
 let close: (() => Promise<void>) | undefined;
@@ -76,7 +77,7 @@ const seedWorkspace = async (tx: Db) => {
   return { tenantId, slug };
 };
 
-const seedClient = async (tx: Db, tenantId: string, slug: string, active = true) => {
+const seedClient = async (tx: Db, tenantId: string, active = true) => {
   const clientId = credentials.generateId();
   const redirectHost = `${nextId()}.example.test`;
   const redirectUri = `https://${redirectHost}/Return/a%2Fb`;
@@ -89,12 +90,12 @@ const seedClient = async (tx: Db, tenantId: string, slug: string, active = true)
     await tx.update(signInClients).set({ state: 'active', hostVerifiedAt: now, hostProofMethod: 'dns_txt', activatedAt: now })
       .where(eq(signInClients.clientId, clientId));
   }
-  return { registry, clientId, redirectUri, redirectHost, allowedHosts: signInClientHostsSchema.parse(`${slug}=${redirectHost}`) };
+  return { registry, clientId, redirectUri, redirectHost, allowedHosts: signInClientHostsSchema.parse(`${tenantId}=${redirectHost}`) };
 };
 
 const seedOAuth = async (tx: Db, identity?: Awaited<ReturnType<typeof seedIdentity>>) => {
   const { tenantId, slug } = await seedWorkspace(tx);
-  const client = await seedClient(tx, tenantId, slug);
+  const client = await seedClient(tx, tenantId);
   const account = identity ?? await seedIdentity(tx);
   const { userId, sessionId } = account;
   let at = now;
@@ -172,7 +173,7 @@ describe('Postgres OAuth persistence', () => {
     expect(subject?.subject).toBe(first.newSubject);
     expect(subject?.subject).not.toBe(f.binding.userId);
     const other = await seedWorkspace(tx);
-    const client = await seedClient(tx, other.tenantId, other.slug);
+    const client = await seedClient(tx, other.tenantId);
     const request = { ...f.draft(), clientId: client.clientId, redirectUri: client.redirectUri, binding: f.binding };
     await f.oauth.createRequest(other.tenantId, request);
     const otherDecision = f.allow();
@@ -184,19 +185,53 @@ describe('Postgres OAuth persistence', () => {
     expect(await f.oauth.issueCodeForGrant(f.tenantId, f.clientId, code)).toBe(true);
   }));
 
-  it('rejects mismatched callbacks, verifiers and clients before consuming a code, and enforces exact expiry', () => withRollback(async (tx) => {
+  it('consumes unused codes on a callback or PKCE mismatch but not on a different client', () => withRollback(async (tx) => {
     const f = await seedOAuth(tx);
-    const peer = await seedClient(tx, f.tenantId, f.slug);
+    const peer = await seedClient(tx, f.tenantId);
+    const invalid = { ok: false, error: 'invalid_grant' };
+    for (const mismatch of [{ redirectUri: f.redirectUri.toLowerCase() }, { verifyPkce: () => false }]) {
+      const { code } = await f.consent();
+      const attempt = f.exchange(code.codeHash);
+      const row = () => tx.query.oauthAuthorizationCodes.findFirst({ where: eq(oauthAuthorizationCodes.codeHash, code.codeHash) });
+      expect(await f.oauth.exchangeCode(f.tenantId, peer.clientId, attempt)).toEqual(invalid);
+      expect(await row()).toMatchObject({ consumedAt: null });
+      expect(await f.oauth.exchangeCode(f.tenantId, f.clientId, { ...attempt, ...mismatch })).toEqual(invalid);
+      expect(timestamp((await row())?.consumedAt)).toBe(Date.parse(now));
+    }
+  }));
+
+  it('keeps consumed code records available for revocation after the issuance window closes', () => withRollback(async (tx) => {
+    const f = await seedOAuth(tx);
     const { code } = await f.consent();
     const attempt = f.exchange(code.codeHash);
-    const invalid = { ok: false, error: 'invalid_grant' };
-    expect(await f.oauth.exchangeCode(f.tenantId, peer.clientId, attempt)).toEqual(invalid);
-    expect(await f.oauth.exchangeCode(f.tenantId, f.clientId, { ...attempt, redirectUri: f.redirectUri.toLowerCase() })).toEqual(invalid);
-    expect(await f.oauth.exchangeCode(f.tenantId, f.clientId, { ...attempt, verifyPkce: () => false })).toEqual(invalid);
-    expect(await tx.query.oauthAuthorizationCodes.findFirst({ where: eq(oauthAuthorizationCodes.codeHash, code.codeHash) }))
-      .toMatchObject({ consumedAt: null });
+    expect(await f.oauth.exchangeCode(f.tenantId, f.clientId, attempt)).toMatchObject({ ok: true });
+    const unused = await f.consent();
     f.setTime(oneMinuteLater);
-    expect(await f.oauth.exchangeCode(f.tenantId, f.clientId, attempt)).toEqual(invalid);
+    expect(await f.oauth.exchangeCode(f.tenantId, f.clientId, f.exchange(unused.code.codeHash)))
+      .toEqual({ ok: false, error: 'invalid_grant' });
+    await f.oauth.createRequest(f.tenantId, f.draft());
+    const consumed = await tx.query.oauthAuthorizationCodes.findFirst({ where: eq(oauthAuthorizationCodes.codeHash, code.codeHash) });
+    expect(timestamp(consumed?.consumedAt)).toBe(Date.parse(now));
+    expect(timestamp(consumed?.expiresAt)).toBe(Date.parse(oneMinuteLater));
+    const verifyPkce = vi.fn(() => false);
+    expect(await f.oauth.exchangeCode(f.tenantId, f.clientId, { ...attempt, redirectUri: 'different', verifyPkce }))
+      .toEqual({ ok: false, error: 'invalid_grant' });
+    expect(verifyPkce).not.toHaveBeenCalled();
+    const revoked = await tx.query.oauthAccessTokens.findFirst({ where: eq(oauthAccessTokens.tokenHash, attempt.tokenHash) });
+    expect(timestamp(revoked?.revokedAt)).toBe(Date.parse(oneMinuteLater));
+    expect(timestamp(revoked?.expiresAt)).toBe(Date.parse(tenMinutesLater));
+  }));
+
+  it.each(['deleted', 'expired'] as const)('rejects token issuance when the bound session is %s', (state) => withRollback(async (tx) => {
+    const f = await seedOAuth(tx);
+    const { code } = await f.consent();
+    const where = eq(session.id, f.binding.sessionId);
+    if (state === 'deleted') await tx.delete(session).where(where);
+    else await tx.update(session).set({ expiresAt: new Date(now) }).where(where);
+    const issue = vi.fn(async () => 'not issued');
+    const attempt = { ...f.exchange(code.codeHash), issue };
+    expect(await f.oauth.exchangeCode(f.tenantId, f.clientId, attempt)).toEqual({ ok: false, error: 'invalid_grant' });
+    expect(issue).not.toHaveBeenCalled();
     expect(await f.oauth.findAccessToken(attempt.tokenHash)).toBeNull();
   }));
 
@@ -281,7 +316,7 @@ describe('Postgres OAuth persistence', () => {
 
   it('scrubs retired clients while preserving their subjects and other clients', () => withRollback(async (tx) => {
     const f = await seedOAuth(tx);
-    const other = await seedClient(tx, f.tenantId, f.slug);
+    const other = await seedClient(tx, f.tenantId);
     const first = await f.consent();
     const attempt = f.exchange(first.code.codeHash);
     await f.oauth.exchangeCode(f.tenantId, f.clientId, attempt);
@@ -311,12 +346,11 @@ describe('Postgres OAuth persistence', () => {
     await f.oauth.exchangeCode(f.tenantId, f.clientId, attempt);
     const request = f.draft();
     await f.oauth.createRequest(f.tenantId, request);
-    const pending = await seedClient(tx, f.tenantId, f.slug, false);
-    for (const id of [f.clientId, pending.clientId]) {
-      await tx.update(signInClients).set({
-        hostChallengeHash: 'challenge-digest', hostChallengeExpiresAt: daysLater, hostVerifiedAt: now, hostProofMethod: 'dns_txt',
-      }).where(eq(signInClients.clientId, id));
-    }
+    const pending = await seedClient(tx, f.tenantId, false);
+    const challenge = { hostChallengeHash: 'challenge-digest', hostChallengeExpiresAt: daysLater };
+    await tx.update(signInClients).set(challenge).where(eq(signInClients.clientId, f.clientId));
+    await tx.update(signInClients).set({ ...challenge, pendingHostVerifiedAt: now, hostProofMethod: 'dns_txt' })
+      .where(eq(signInClients.clientId, pending.clientId));
     await sanitizeStagingOAuth2(tx);
     expect(await tx.query.oauthAuthorizationRequests.findMany()).toEqual([]);
     expect(await tx.query.oauthAuthorizationCodes.findMany()).toEqual([]);
@@ -324,7 +358,7 @@ describe('Postgres OAuth persistence', () => {
     expect(await tx.query.signInClients.findFirst({ where: eq(signInClients.clientId, f.clientId) }))
       .toMatchObject({ state: 'active', hostChallengeHash: null, hostChallengeExpiresAt: null, hostProofMethod: 'dns_txt' });
     expect(await tx.query.signInClients.findFirst({ where: eq(signInClients.clientId, pending.clientId) }))
-      .toMatchObject({ state: 'pending_activation', hostChallengeHash: null, hostChallengeExpiresAt: null, hostVerifiedAt: null, hostProofMethod: null });
+      .toMatchObject({ state: 'pending_activation', hostChallengeHash: null, hostChallengeExpiresAt: null, pendingHostVerifiedAt: null, hostProofMethod: null });
     expect(await tx.query.oauthGrants.findFirst({ where: eq(oauthGrants.clientId, f.clientId) })).toBeDefined();
     expect(await tx.query.oauthSubjects.findFirst({ where: eq(oauthSubjects.tenantId, f.tenantId) })).toBeDefined();
   }));
@@ -367,7 +401,7 @@ const seedActivation = async (tx: Db) => {
   const { tenantId, slug } = await seedWorkspace(tx);
   const creator = await seedIdentity(tx);
   const operator = await seedIdentity(tx);
-  const client = await seedClient(tx, tenantId, slug, false);
+  const client = await seedClient(tx, tenantId, false);
   const owner = (at = now) => ({ ...stamp(at), actorUserId: creator.userId, clock: { nowIso: () => at } });
   const operation = (at = now) => ({ ...stamp(at), actorUserId: operator.userId, actorEmail: operator.email, auditId: nextId(), environment: 'staging' });
   const approval = (at = oneMinuteLater) => ({

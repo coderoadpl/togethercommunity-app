@@ -339,7 +339,8 @@ describe('sign-in client database checks', () => {
     { name: 'retired without a retirement timestamp', patch: { state: 'retired', name: null, redirectUris: [], secretHash: null, secretExpiresAt: null }, check: 'lifecycle' },
     { name: 'active without activation data', patch: { state: 'active' }, check: 'lifecycle' },
     { name: 'active without a verified host', patch: { state: 'active', activatedAt: now, hostProofMethod: 'dns_txt' }, check: 'lifecycle' },
-    { name: 'pending with verification but no proof method', patch: { hostVerifiedAt: now }, check: 'lifecycle' },
+    { name: 'pending with verification but no proof method', patch: { pendingHostVerifiedAt: now }, check: 'lifecycle' },
+    { name: 'pending with the active verification timestamp', patch: { hostVerifiedAt: now }, check: 'lifecycle' },
     { name: 'pending with activation timestamp', patch: { activatedAt: now }, check: 'lifecycle' },
     { name: 'zero credential version', patch: { credentialVersion: 0 }, check: 'version' },
   ];

@@ -70,6 +70,7 @@ export const TENANT_SCOPE_EXCEPTIONS: Readonly<Record<string, string>> = {
   'MarketingJobRepository.listRunnableCampaigns': 'A platform worker discovers runnable campaigns with their tenant IDs.',
   'MarketingJobRepository.listSesIdentityRefreshTenantIds': 'A platform worker discovers tenants due for identity refresh.',
   'MarketingJobRepository.listSesTenantIds': 'A platform worker discovers tenants due for SES polling.',
+  'PublicRateLimitReader.hasCapacity': 'Public rate-limit checks use the same bucket keys as claims.',
   'PublicRateLimitRepository.claim': 'Public routes are throttled before a tenant is known; the bucket key carries the tenant when one is resolved.',
   'PublicRateLimitRepository.purgeExpired': 'A platform worker removes expired rate-limit windows across all tenants.',
   'SchedulerRunRepository.failStale': 'A platform worker closes stale runs across all tenants.',

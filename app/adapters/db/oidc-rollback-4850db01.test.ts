@@ -11,7 +11,7 @@ import {
 import { reseedMarkers } from './reseed-guard.js';
 import {
   oauthAccessTokens, oauthAuthorizationCodes, oauthAuthorizationRequests, oauthGrants, oauthSubjects,
-  session, signInClients, tenants, user,
+  session, signInClientEvents, signInClients, tenants, user,
 } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
@@ -78,11 +78,11 @@ const readOAuthTenants = async () => (await Promise.all([
 ])).map((rows) => rows.map(({ tenantId }) => tenantId).toSorted());
 
 const hostProof = {
-  hostVerifiedAt: now, hostProofMethod: 'dns_txt', hostChallengeHash: 'challenge-digest', hostChallengeExpiresAt: expiresAt,
+  hostProofMethod: 'dns_txt', hostChallengeHash: 'challenge-digest', hostChallengeExpiresAt: expiresAt,
 } satisfies Partial<typeof signInClients.$inferInsert>;
 
 const activate = (clientId: string) => database.db.update(signInClients).set({
-  ...hostProof, state: 'active', activatedAt: now, activatedByUserId: userId,
+  ...hostProof, state: 'active', hostVerifiedAt: now, activatedAt: now, activatedByUserId: userId,
 }).where(eq(signInClients.clientId, clientId));
 
 const readRegistry = () => Promise.all([
@@ -155,12 +155,30 @@ describe('OIDC schema with the 4850db01 registry and reseed', () => {
     expect(await readRegistry()).toEqual(before);
   });
 
-  it.each(['pending_activation', 'active'] as const)('accepts the old retirement write for a verified %s client but the frozen parser rolls it back', async (state) => {
+  it('commits frozen retirement of a verified pending client with tolerated proof columns', async () => {
+    const id = await seedClient(unaffected, targetHost);
+    const match = eq(signInClients.clientId, id);
+    await database.db.update(signInClients).set({ ...hostProof, pendingHostVerifiedAt: now }).where(match);
+
+    expect(await registry().disable(unaffected, id, mutation())).toMatchObject({ ok: true, value: { state: 'retired' } });
+    const row = await database.db.query.signInClients.findFirst({ where: match });
+    expect(row).toMatchObject({
+      hostProofMethod: hostProof.hostProofMethod, hostChallengeHash: hostProof.hostChallengeHash,
+      hostVerifiedAt: null, state: 'retired', name: null,
+      redirectUris: [], secretHash: null, secretExpiresAt: null, credentialVersion: 2,
+    });
+    expect(Date.parse(row?.pendingHostVerifiedAt ?? '')).toBe(Date.parse(now));
+    expect(Date.parse(row?.hostChallengeExpiresAt ?? '')).toBe(Date.parse(expiresAt));
+    expect(await database.db.query.signInClientEvents.findMany({ where: eq(signInClientEvents.clientId, id) })).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: 'retired', credentialVersion: 2 })]),
+    );
+  });
+
+  it('accepts the old retirement write for an active client but the frozen parser rolls it back', async () => {
     await seedIdentity();
     const id = await seedClient(unaffected, targetHost);
     const match = eq(signInClients.clientId, id);
-    if (state === 'active') await activate(id);
-    else await database.db.update(signInClients).set(hostProof).where(match);
+    await activate(id);
     const before = await readRegistry();
 
     await expect(registry().disable(unaffected, id, mutation())).rejects.toThrow(registryError);
@@ -172,10 +190,8 @@ describe('OIDC schema with the 4850db01 registry and reseed', () => {
     }).where(match).returning();
     expect(retired).toMatchObject({ state: 'retired', hostProofMethod: 'dns_txt', hostChallengeHash: hostProof.hostChallengeHash });
     expect(retired?.hostVerifiedAt).not.toBeNull();
-    if (state === 'active') {
-      expect(retired).toMatchObject({ activatedByUserId: userId });
-      expect(retired?.activatedAt).not.toBeNull();
-    }
+    expect(retired).toMatchObject({ activatedByUserId: userId });
+    expect(Date.parse(retired?.activatedAt ?? '')).toBe(Date.parse(now));
   });
 
   it('cascades all OAuth rows when the user is erased', async () => {

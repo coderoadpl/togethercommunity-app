@@ -11,8 +11,8 @@ export interface OAuth2Deps {
   clock: Clock;
 }
 
-export const allowsOAuth2Host = (client: { workspaceSlug: string; redirectHost: string }, deps: OAuth2Deps): boolean =>
-  deps.allowedHosts.get(client.workspaceSlug)?.has(client.redirectHost) === true;
+export const allowsOAuth2Host = (client: { tenantId: string; redirectHost: string }, deps: OAuth2Deps): boolean =>
+  deps.allowedHosts.get(client.tenantId)?.has(client.redirectHost) === true;
 
 export const findOAuth2Client = async (id: string, deps: OAuth2Deps): Promise<OAuth2Client | null> => {
   const client = await deps.repository.findActiveClient(id);

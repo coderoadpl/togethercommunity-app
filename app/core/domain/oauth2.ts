@@ -21,6 +21,7 @@ const oauth2MaxAgeParamSchema = z.string().regex(/^[0-9]+$/u).transform(Number)
 const printableAscii = (max: number) => z.string().min(1).max(max).regex(/^[ -~]+$/u);
 
 export const oauth2PkceValueSchema = z.string().min(43).max(128).regex(/^[A-Za-z0-9._~-]+$/u);
+const oauth2S256ChallengeSchema = z.string().length(43).regex(/^[A-Za-z0-9_-]+$/u);
 export const oauth2NonceSchema = printableAscii(255);
 export const oauth2StateSchema = printableAscii(512);
 
@@ -46,7 +47,7 @@ export const oauth2AuthorizeParamsSchema = oauth2AuthorizeClientParamsSchema.ext
   response_mode: z.literal('query').optional(),
   scope: oauth2ScopeParamSchema,
   code_challenge_method: z.literal('S256'),
-  code_challenge: oauth2PkceValueSchema,
+  code_challenge: oauth2S256ChallengeSchema,
   nonce: oauth2NonceSchema,
   state: oauth2StateSchema,
   prompt: oauth2PromptParamSchema.optional(),
@@ -64,8 +65,8 @@ export const oauth2TokenParamsSchema = z.object({
   code_verifier: oauth2PkceValueSchema,
   client_id: signInClientIdSchema.optional(),
   client_secret: signInClientSecretSchema.optional(),
-}).strict().refine(({ client_id, client_secret }) => (client_id === undefined) === (client_secret === undefined), {
-  message: 'Client credentials must be supplied together',
+}).refine(({ client_id, client_secret }) => client_secret === undefined || client_id !== undefined, {
+  message: 'Body client secret requires a client ID',
 });
 
 export const oauth2ErrorSchema = z.enum([

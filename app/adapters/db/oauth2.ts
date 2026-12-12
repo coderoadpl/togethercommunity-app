@@ -19,7 +19,7 @@ const oauth2Query = <T>(query: () => Promise<T>): Promise<T> => withoutBoundValu
 const transactionOptions = { isolationLevel: 'read committed' } as const;
 
 const activeClientColumns = {
-  id: signInClients.clientId, tenantId: signInClients.tenantId, workspaceSlug: tenants.slug, workspaceName: tenants.name,
+  id: signInClients.clientId, tenantId: signInClients.tenantId, workspaceName: tenants.name,
   name: signInClients.name, redirectHost: signInClients.redirectHost, redirectUris: signInClients.redirectUris,
   secretHash: signInClients.secretHash, secretExpiresAt: signInClients.secretExpiresAt,
   credentialVersion: signInClients.credentialVersion,
@@ -74,12 +74,15 @@ const purgeExpiredRequests = async (tx: Db, at: string): Promise<void> => {
   await tx.delete(oauthAuthorizationRequests).where(inArray(oauthAuthorizationRequests.id, expired));
 };
 
-const lockSession = async (tx: Db, binding: OAuth2SessionBinding, at: string): Promise<boolean> => {
-  const [row] = await tx.select({ id: session.id }).from(session).where(and(
+const lockSessionExpiry = async (tx: Db, binding: OAuth2SessionBinding, at: string): Promise<Date | null> => {
+  const [row] = await tx.select({ expiresAt: session.expiresAt }).from(session).where(and(
     eq(session.id, binding.sessionId), eq(session.userId, binding.userId), gt(session.expiresAt, new Date(at)),
   )).for('share');
-  return row !== undefined;
+  return row?.expiresAt ?? null;
 };
+
+const lockSession = async (tx: Db, binding: OAuth2SessionBinding, at: string): Promise<boolean> =>
+  await lockSessionExpiry(tx, binding, at) !== null;
 
 const grantScope = (tenantId: string, clientId: string, userId: string) => and(
   eq(oauthGrants.tenantId, tenantId), eq(oauthGrants.clientId, clientId), eq(oauthGrants.userId, userId),
@@ -192,11 +195,17 @@ export const createOAuth2Repository = (db: Db, clock: Clock, tenantAccess: Tenan
     if (row?.credentialVersion !== input.credentialVersion || readClient(row, clock.nowIso()) === null) return err('invalid_client');
     const scope = and(eq(oauthAuthorizationCodes.tenantId, tenantId), eq(oauthAuthorizationCodes.clientId, clientId),
       eq(oauthAuthorizationCodes.codeHash, input.codeHash));
+    const [binding] = await tx.select({
+      sessionId: oauthAuthorizationCodes.sessionId, userId: oauthAuthorizationCodes.userId, consumedAt: oauthAuthorizationCodes.consumedAt,
+    }).from(oauthAuthorizationCodes).where(scope);
+    if (binding === undefined) return err('invalid_grant');
+    // Session deletion locks the session before clearing the code's foreign key.
+    const sessionExpiry = binding.consumedAt !== null || binding.sessionId === null ? null
+      : await lockSessionExpiry(tx, { userId: binding.userId, sessionId: binding.sessionId }, clock.nowIso());
     const [code] = await tx.select().from(oauthAuthorizationCodes).where(scope).for('update');
     const at = clock.nowIso();
     if (readClient(row, at) === null) return err('invalid_client');
-    if (code === undefined || Date.parse(code.expiresAt) <= Date.parse(at) || code.redirectUri !== input.redirectUri
-      || !input.verifyPkce(code.codeChallenge)) return err('invalid_grant');
+    if (code === undefined) return err('invalid_grant');
     if (code.consumedAt !== null) {
       await tx.update(oauthAccessTokens).set({ revokedAt: at }).where(and(
         eq(oauthAccessTokens.tenantId, tenantId), eq(oauthAccessTokens.clientId, clientId),
@@ -204,7 +213,10 @@ export const createOAuth2Repository = (db: Db, clock: Clock, tenantAccess: Tenan
       ));
       return err('invalid_grant');
     }
+    if (Date.parse(code.expiresAt) <= Date.parse(at)) return err('invalid_grant');
     await tx.update(oauthAuthorizationCodes).set({ consumedAt: at }).where(scope);
+    if (code.sessionId === null || code.sessionId !== binding.sessionId || sessionExpiry === null || sessionExpiry.getTime() <= Date.parse(at)
+      || code.redirectUri !== input.redirectUri || !input.verifyPkce(code.codeChallenge)) return err('invalid_grant');
     const subject = await readGrantedSubject(tx, tenantId, clientId, code.userId, code.scopes);
     if (subject === null) return err('invalid_grant');
     const { userId, sessionId, redirectUri, scopes, nonce, codeChallenge, authTime } = code;
@@ -221,7 +233,7 @@ export const createOAuth2Repository = (db: Db, clock: Clock, tenantAccess: Tenan
   findAccessToken: (tokenHash) => oauth2Query(async () => {
     const [row] = await db.select({
       tenantId: oauthAccessTokens.tenantId, clientId: oauthAccessTokens.clientId, userId: oauthAccessTokens.userId,
-      scopes: oauthAccessTokens.scopes, subject: oauthSubjects.subject, workspaceSlug: tenants.slug, redirectHost: signInClients.redirectHost,
+      scopes: oauthAccessTokens.scopes, subject: oauthSubjects.subject, redirectHost: signInClients.redirectHost,
     }).from(oauthAccessTokens)
       .innerJoin(signInClients, and(eq(oauthAccessTokens.tenantId, signInClients.tenantId), eq(oauthAccessTokens.clientId, signInClients.clientId)))
       .innerJoin(tenants, eq(oauthAccessTokens.tenantId, tenants.id))
@@ -250,7 +262,7 @@ export const eraseWorkspaceOAuth2 = (tx: Db, tenantId: string, userId: string): 
 });
 
 export const sanitizeStagingOAuth2 = (db: Db): Promise<void> => oauth2Query(() => db.transaction(async (tx) => {
-  await tx.update(signInClients).set({ hostVerifiedAt: null, hostProofMethod: null })
+  await tx.update(signInClients).set({ pendingHostVerifiedAt: null, hostProofMethod: null })
     .where(and(eq(signInClients.state, 'pending_activation'), eq(signInClients.hostProofMethod, 'dns_txt')));
   await tx.update(signInClients).set({ hostChallengeHash: null, hostChallengeExpiresAt: null })
     .where(or(isNotNull(signInClients.hostChallengeHash), isNotNull(signInClients.hostChallengeExpiresAt)));

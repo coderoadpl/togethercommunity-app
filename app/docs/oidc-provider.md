@@ -59,7 +59,8 @@ cannot log in to Together or authorize any other Together API.
 2. Apply migration `0196` with the provider disabled. Configure the canonical
    HTTPS platform origin, secure cookies in production and the exact
    [`SIGN_IN_CLIENT_HOSTS`](deployment-environments.md#runtime-and-build-configuration)
-   pairs. Configure `PLATFORM_OWNER_EMAILS` for the approvers. Leave
+   pairs as `workspace-id=host`, using the immutable ID rather than the slug.
+   Configure `PLATFORM_OWNER_EMAILS` for the approvers. Leave
    `OIDC_HOST_ATTESTATION=disabled` unless explicitly approved outside
    production; production rejects `enabled`. Leave
    `OIDC_SELF_APPROVAL_CLIENT_IDS` empty unless the decision names specific
@@ -148,7 +149,7 @@ rotation.
 ## Suspend or roll back
 
 Prefer keeping the current binary and setting `OIDC_PROVIDER=disabled`
-(environment-wide), or removing the client's host pairs from
+(environment-wide), or removing the client's `workspace-id=host` pair from
 `SIGN_IN_CLIENT_HOSTS` (one client). Complete the rollout and confirm the
 provider returns `404` or the affected client can no longer authorize,
 exchange codes or use UserInfo, respectively. Neither switch changes stored
@@ -157,15 +158,13 @@ retirement operation; do not retire a client simply to suspend it.
 
 The frozen `4850db01e` binary can run its reseed against migration `0196`;
 OAuth rows cascade when a workspace is wiped. It can create, list, rotate and
-retire **unverified pending** records on the migrated schema. It cannot list a
-workspace with an active client: its response parser rejects the active state
-without a write. Migration `0196` accepts the frozen retirement update for
-verified pending and active records at the SQL level, but the frozen response
-parser rejects the returned metadata and the transaction rolls back for both.
-A disabled provider does not remove these incompatible records. Do not rely on
-that binary to retire them or use an ad hoc SQL retirement: it would not do the
-current release's OAuth cleanup. If a binary rollback is unavoidable, inventory
-active and host-verified pending records while the current binary is available.
-Keep the current binary with the feature disabled until an approved data plan
-resolves that compatibility limit. The migration is not reversed by toggling
-the flag or by rolling back the image.
+retire pending clients, including those with verified hosts. The old binary
+ignores the new pending-proof columns, which are tolerated on retired rows.
+It cannot list a workspace with an active client: its response parser rejects
+the active state. For an active client, the schema accepts the old retirement
+write, but the old parser rejects the returned metadata and the transaction
+rolls back. If a binary rollback is unavoidable, inventory active clients
+while the current binary is available. Keep that binary with the provider
+disabled until an approved plan resolves the active-client limit; ad hoc SQL
+retirement would not do the current release's OAuth cleanup. Toggling the flag
+or rolling back the image does not reverse the migration.

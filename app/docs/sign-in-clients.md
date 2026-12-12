@@ -14,9 +14,8 @@ session cannot manage or list clients.
 
 The deployment must allow the exact `workspace-id=host` pair in
 [`SIGN_IN_CLIENT_HOSTS`](deployment-environments.md#runtime-and-build-configuration)
-for creation and rotation. Activation and OIDC also check the corresponding
-`workspace-slug=host` pair; configure both forms if the ID and slug differ.
-An unset or empty list blocks creation and rotation but does not prevent an
+for creation, rotation, activation and OIDC. Use the immutable workspace ID,
+not its slug. An unset or empty list blocks those operations but does not prevent an
 otherwise authorized owner from listing or retiring a client.
 
 Register 1–5 distinct absolute HTTPS return addresses on the same host.

@@ -38,6 +38,14 @@ const eslintFixtures = {
     rel: join(coreDomainDir, 'assertion.ts'),
     content: 'export const forbidden = 1 as number;\n',
   },
+  emptyTsCatch: {
+    rel: join(coreDomainDir, 'empty-catch.ts'),
+    content: 'try { throw new Error(); } catch {\n}\n',
+  },
+  emptyTsxCatch: {
+    rel: join(webDir, 'empty-catch.test.tsx'),
+    content: 'try { throw new Error(); } catch {\n}\n',
+  },
   coreImportsAdapter: {
     rel: join(coreDomainDir, 'adapter.ts'),
     content: "import '../../../adapters/db/client.js';\n",
@@ -234,6 +242,7 @@ const depcruiseFixtures = [
 
 interface EslintMessage {
   ruleId: string | null;
+  severity: number;
   message: string;
 }
 
@@ -406,6 +415,10 @@ afterAll(() => {
 describe('ESLint gate', () => {
   it('rejects type assertions', () => {
     expect(findMessage('assertion', 'no-restricted-syntax')).toBeDefined();
+  });
+
+  it.each(['emptyTsCatch', 'emptyTsxCatch'] as const)('rejects an empty catch in %s', (fixture) => {
+    expect(findMessage(fixture, 'no-empty')?.severity).toBe(2);
   });
 
   it('rejects core imports from adapters', () => {

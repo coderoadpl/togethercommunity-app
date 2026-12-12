@@ -5,6 +5,14 @@ import { DEFAULT_LANGUAGE, languageSchema, type Language } from '#core/domain/in
 
 import { createThemeForMode, MEMBER_BACKGROUND, type ResolvedColorScheme } from './theme.js';
 
+const tryStorageWrite = (write: () => void): void => {
+  try {
+    write();
+  } catch {
+    // Blocked site data and some private modes must not break in-memory preferences.
+  }
+};
+
 /**
  * The one module allowed to touch localStorage (see eslint boundary). Every
  * persisted UI preference goes through this helper so the storage surface stays
@@ -31,13 +39,7 @@ const persistedPreference = <T extends string>(
       return undefined;
     }
   },
-  save: (value: T): void => {
-    try {
-      localStorage.setItem(key, value);
-    } catch {
-      // private mode etc. — the choice just won't persist
-    }
-  },
+  save: (value: T): void => tryStorageWrite(() => localStorage.setItem(key, value)),
 });
 
 export const persistedJsonPreference = <T,>(
@@ -55,15 +57,11 @@ export const persistedJsonPreference = <T,>(
       return fallback;
     }
   },
-  save: (value: T): void => {
-    try {
-      const serialized = JSON.stringify(value);
-      if (serialized !== undefined) localStorage.setItem(key, serialized);
-    } catch {}
-  },
-  clear: (): void => {
-    try { localStorage.removeItem(key); } catch {}
-  },
+  save: (value: T): void => tryStorageWrite(() => {
+    const serialized = JSON.stringify(value);
+    if (serialized !== undefined) localStorage.setItem(key, serialized);
+  }),
+  clear: (): void => tryStorageWrite(() => localStorage.removeItem(key)),
 });
 
 export const LIST_LAYOUT_STORAGE_PREFIX = 'together-list-layout:';
@@ -77,24 +75,20 @@ export const onListLayoutCopiesCleared = (listener: () => void) => {
 
 export const clearListLayoutCopies = (): void => {
   listLayoutCopyListeners.forEach((listener) => listener());
-  try {
+  tryStorageWrite(() => {
     for (let index = localStorage.length - 1; index >= 0; index -= 1) {
       const key = localStorage.key(index);
       if (key?.startsWith(LIST_LAYOUT_STORAGE_PREFIX)) localStorage.removeItem(key);
     }
-  } catch {}
+  });
 };
 
 export const sessionFlag = (key: string) => ({
   load: (): boolean => {
     try { return window.sessionStorage.getItem(key) === '1'; } catch { return false; }
   },
-  save: (): void => {
-    try { window.sessionStorage.setItem(key, '1'); } catch {}
-  },
-  clear: (): void => {
-    try { window.sessionStorage.removeItem(key); } catch {}
-  },
+  save: (): void => tryStorageWrite(() => window.sessionStorage.setItem(key, '1')),
+  clear: (): void => tryStorageWrite(() => window.sessionStorage.removeItem(key)),
 });
 
 const isLanguage = (value: string | null): value is Language =>

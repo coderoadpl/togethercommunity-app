@@ -26,7 +26,8 @@ import { SectionCard, StatusView } from '../../../components/layout/index.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { CopyField } from '../../../components/ui/CopyField.js';
 import { useToastError, useToastOutcome } from '../../../components/ui/Toast.js';
-import { errorCodeOf, localizePanelError, serverMessageOf, useLanguage, useTranslations } from '../../../i18n/index.js';
+import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
+import { localizeDomainError, localizeDomainReason } from '../../../i18n/errors.js';
 import type { Messages } from '../../../i18n/index.js';
 import { formatDateTime } from '../../../lib/format.js';
 import { navigateFresh } from '../../../lib/navigation.js';
@@ -54,19 +55,6 @@ const DOMAIN_STATUS_COLOR: Record<TenantDomainStatus, 'success' | 'warning' | 'i
   'pending-dns': 'warning',
   'provider-verification': 'info',
   error: 'error',
-};
-
-/**
- * A provider refusal and a rejected domain both carry the one sentence that says
- * which domain cannot be connected and why, which the generic copy would drop.
- */
-const domainErrorMessage = (error: unknown, t: Messages): string => {
-  const code = errorCodeOf(error);
-  if (code === 'conflict') return t.tenantDomains.conflict;
-  if (code === 'integration_unavailable' || code === 'validation') {
-    return serverMessageOf(error) ?? localizePanelError(error, t);
-  }
-  return localizePanelError(error, t);
 };
 
 const DnsRecordRow = ({ record }: { record: TenantRouting['customDomains'][number]['records'][number] }) => {
@@ -179,11 +167,11 @@ export const TenantDomainsPanel = ({ canEdit }: { canEdit: boolean }) => {
   useToastOutcome(
     addDomain.isSuccess,
     t.common.saved,
-    addDomain.error === null ? null : domainErrorMessage(addDomain.error, t),
+    addDomain.error === null ? null : localizeDomainError(addDomain.error, t),
   );
-  useToastError(checkDomain.error === null ? null : domainErrorMessage(checkDomain.error, t));
-  useToastError(checkStorageCors.error === null ? null : domainErrorMessage(checkStorageCors.error, t));
-  useToastError(removeDomain.error === null ? null : domainErrorMessage(removeDomain.error, t));
+  useToastError(checkDomain.error === null ? null : localizeDomainError(checkDomain.error, t));
+  useToastError(checkStorageCors.error === null ? null : localizeDomainError(checkStorageCors.error, t));
+  useToastError(removeDomain.error === null ? null : localizeDomainError(removeDomain.error, t));
 
   if (routing.isError) {
     return (
@@ -306,7 +294,7 @@ export const TenantDomainsPanel = ({ canEdit }: { canEdit: boolean }) => {
                 </Button>
               </Stack>
               {entry.lastError === null ? null : (
-                <Typography variant="caption" color="error">{entry.lastError}</Typography>
+                <Typography variant="caption" color="error">{localizeDomainReason(entry.lastError, t)}</Typography>
               )}
               {entry.verified && entry.storageCorsStatus === 'blocked' ? (
                 <Typography variant="caption" data-testid={`tenant-domain-cors-hint-${entry.domain}`}>

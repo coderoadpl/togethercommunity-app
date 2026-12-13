@@ -1067,8 +1067,9 @@ const deps = (input: {
         `http://localhost/community/${spaceId}${rootPostId === undefined ? '' : `/posts/${rootPostId}`}`,
     },
     tenantDomains: tenantDomainRepositoryStub({
-      findByDomain: async (domain) => domains.find((candidate) => candidate.domain === domain) ?? null,
-      listVerifiedDomains: async () => domains,
+      findByDomain: async (domain) => domains.find((candidate) => candidate.domain === domain && candidate.verified) ?? null,
+      findAnyByDomain: async (domain) => domains.find((candidate) => candidate.domain === domain) ?? null,
+      listVerifiedDomains: async () => domains.filter((candidate) => candidate.verified),
       listByTenant: async (tenantId) => domains.filter((candidate) => candidate.tenantId === tenantId),
     }),
     tenants: {
@@ -4043,6 +4044,7 @@ describe('public rate limiting', () => {
     });
     const lookups = [
       vi.spyOn(configured.tenantDomains, 'findByDomain'),
+      vi.spyOn(configured.tenantDomains, 'findAnyByDomain'),
       vi.spyOn(configured.tenants, 'findById'),
       vi.spyOn(configured.tenants, 'findBySlug'),
       vi.spyOn(configured.tenants, 'findSole'),
@@ -4083,6 +4085,7 @@ describe('public rate limiting', () => {
     const configured = deps();
     const lookups = [
       vi.spyOn(configured.tenantDomains, 'findByDomain'),
+      vi.spyOn(configured.tenantDomains, 'findAnyByDomain'),
       vi.spyOn(configured.tenants, 'findById'),
       vi.spyOn(configured.tenants, 'findBySlug'),
       vi.spyOn(configured.tenants, 'findSole'),
@@ -8226,7 +8229,6 @@ describe('public payment-config route', () => {
   it.each([
     { host: 'checkout.example.test', kind: 'custom', verified: true, cookieScope: 'parent' },
     { host: 'CHECKOUT.EXAMPLE.TEST.:48730', domain: 'checkout.example.test', kind: 'custom', verified: true, cookieScope: 'parent' },
-    { host: 'checkout.example.test', kind: 'custom', verified: false, cookieScope: 'host' },
     { host: 'acme.localhost', kind: 'subdomain', verified: true, cookieScope: 'host' },
     { host: 'localhost', kind: 'custom', verified: true, cookieScope: 'host' },
     { host: 'acme.localhost', kind: 'custom', verified: true, cookieScope: 'host' },
@@ -8242,6 +8244,22 @@ describe('public payment-config route', () => {
     const response = await app.request(API_PATHS.publicPaymentConfig, { headers: { host, [TENANT_HEADER]: 'acme' } });
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ ok: true, data: { analytics: { cookieScope } } });
+  });
+
+  it.each([false, true])('rejects a pending manual custom host before public config resolution (single workspace: %s)', async (singleTenantMode) => {
+    const host = 'checkout.example.test';
+    const base = deps({
+      tenants: [acme],
+      domains: [tenantDomainFixture({ id: 'analytics-domain', tenantId: acme.id, domain: host })],
+    });
+    const findSettings = vi.spyOn(base.tenants, 'findSettings');
+    const app = buildApp({ ...base, singleTenantMode });
+    const response = await app.request(API_PATHS.publicPaymentConfig, {
+      headers: singleTenantMode ? { host } : { host, [TENANT_HEADER]: acme.slug },
+    });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'tenant_not_found' } });
+    expect(findSettings).not.toHaveBeenCalled();
   });
 
   it('exposes the simulated-payments flag for a resolved tenant', async () => {

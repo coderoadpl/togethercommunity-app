@@ -463,6 +463,9 @@ export type TenantDomain = {
   providerVerified: boolean;
   verification: DnsRecord[];
   records: DomainDnsRecord[];
+  ownershipToken: string | null;
+  ownershipVerifiedAt: string | null;
+  routingVerifiedAt: string | null;
   createdAt: string;
   verifiedAt: string | null;
   lastCheckedAt: string | null;

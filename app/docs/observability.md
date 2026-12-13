@@ -43,22 +43,18 @@ monitor that stopped working.
 
 ### Backup jobs in the cluster (owner decision 2026-12-13)
 
-The `backup`, `monitor`, `integrity` and `retention-check` jobs run
-`app/scripts/backup-runner.ts` in the cluster, where they cannot use
-`.github/actions/alert-gate` because it runs only inside GitHub Actions. On every
-handled failed run, each job logs the failure and attempts one SMS directly
-through SNS. These jobs keep no page state between runs, so a repeating failure
-pages on every scheduled run until fixed, and they send no `RECOVERED` SMS.
-A run killed in a way that bypasses the signal handlers sends nothing from the
-runner, which is why the freshness monitor outside the cluster stays on.
-This exception covers only these jobs; every other monitor still pages only
-through the gate. The owner recorded it in
-[the decision of 2026-12-13 for PR #636](https://github.com/coderoadpl/togethercommunity-app/pull/636#issuecomment-7676500807).
+The owner approved one more exception in
+[the decision of 2026-12-13 for PR #636](https://github.com/coderoadpl/togethercommunity-app/pull/636#issuecomment-7676500807):
+database backup jobs that run in the cluster may attempt one SMS directly
+through SNS on every handled failed run, because `.github/actions/alert-gate`
+runs only inside GitHub Actions. These jobs are not in the repository yet; the
+change that adds them describes their behaviour here. The exception covers only
+these jobs; every other monitor still pages only through the gate.
 
-The jobs send that SMS with their own identity, which may only publish SMS
+The jobs must send that SMS with their own identity, which may only publish SMS
 through SNS. The alert credentials of the GitHub monitors, listed under
 [Repository secrets the owner must add](#repository-secrets-the-owner-must-add),
-are never stored in the cluster.
+must never be stored in the cluster.
 
 ### How it is implemented
 

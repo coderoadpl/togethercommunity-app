@@ -345,15 +345,21 @@ patterns across every tracked file. An exception needs a line in
   linking together with upstream source availability
   (sharp.pixelplumbing.com) — recorded in THIRD-PARTY-LICENSES.md.
   Accepted exception ([owner decision of 2026-12-13 for PR #637](https://github.com/coderoadpl/togethercommunity-app/pull/637#issuecomment-7676507481)):
-  the database backup image built from `deploy/backup.Dockerfile` may ship the
-  Debian system libraries that the programs in the image load as unmodified,
-  separately packaged shared libraries, including GNU Readline
-  (GPL-3.0-or-later), the GNU C Library (LGPL-2.1-or-later) and the GCC runtime
-  libraries (GPL-3.0-or-later with the GCC Runtime Library Exception). Each
-  library stays unmodified, the image carries its copyright notice, licence
-  text and exact source version, and no code from these libraries is copied
-  into the application. Any other copyleft dependency needs a new dated
-  decision.
+  the database backup image built from `deploy/backup.Dockerfile` may ship
+  these Debian system libraries, which the programs in the image load as
+  unmodified, separately packaged shared libraries: GNU Readline `libreadline8`
+  (GPL-3.0-or-later), the GNU C Library `libc6` (LGPL-2.1-or-later), the GCC
+  runtime libraries `libgcc-s1` and `libstdc++6` (GPL-3.0-or-later WITH
+  GCC-exception-3.1), GnuTLS `libgnutls30` (LGPL-2.1-or-later), Libtasn1
+  `libtasn1-6` (LGPL-2.1-or-later), Nettle `libnettle8` and `libhogweed6`
+  (LGPL-3.0-or-later OR GPL-2.0-or-later), GMP `libgmp10` (LGPL-3.0-or-later OR
+  GPL-2.0-or-later), Libidn2 `libidn2-0` (LGPL-3.0-or-later OR
+  GPL-2.0-or-later), libunistring `libunistring2` (LGPL-3.0-or-later OR
+  GPL-2.0-or-later) and keyutils `libkeyutils1` (LGPL-2.0-or-later). The list
+  is closed. Each library stays unmodified, the image carries its copyright
+  notice, licence text and exact source version, and no code from these
+  libraries is copied into the application. Any other copyleft dependency,
+  including any AGPL library, needs a new dated decision.
 - Clean-room discipline for AGPL inspiration sources (inventory in the owner's
   private materials): reading agents produce behavioral specs in their own
   words; implementing agents work from specs only and never open those sources.

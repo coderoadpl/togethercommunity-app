@@ -84,53 +84,67 @@ it('keeps distinct versions and deduplicates identical installations of the same
 });
 
 const sourceRepository = 'https://example.com/source';
+const recipient = '@aws-sdk/credential-provider-http';
+const donor = '@aws-sdk/client-s3';
+const recipientPath = `node_modules/${recipient}`;
+const donorPath = `node_modules/${donor}`;
 
-it('takes license and notice files from the first eligible bundled donor in name@version order', () => {
+it('uses the named donor’s licenses but keeps each package’s own notice and produces identical bytes', () => {
   const { output, install, build } = sandbox();
-  install('node_modules/recipient', 'recipient', '1.0.0', 'MIT', { LICENSE: ' \n' }, ` git+${sourceRepository}.git `);
-  install('node_modules/donor', 'donor', '2.0.0', 'MIT', { LICENSE: 'Later license' }, sourceRepository);
-  install('node_modules/parent/node_modules/donor', 'donor', '1.0.0', 'MIT', {
-    LICENSE: 'First license', NOTICE: 'First attribution',
+  install(recipientPath, recipient, '1.0.0', 'MIT', { LICENSE: ' \n', NOTICE: 'Recipient attribution' }, ` git+${sourceRepository}.git `);
+  install(donorPath, donor, '2.0.0', 'MIT', {
+    COPYING: 'Donor copying terms', LICENSE: 'Donor license', NOTICE: 'Donor attribution',
   }, { url: `${sourceRepository}.git` });
-  install('node_modules/earlier', 'earlier', '1.0.0', 'MIT', { LICENSE: 'Not bundled' }, sourceRepository);
+  install('node_modules/@aws-sdk/alternate', '@aws-sdk/alternate', '1.0.0', 'MIT', { LICENSE: 'Unlisted license' }, sourceRepository);
   const inputs: Array<[string, number]> = [
-    ['node_modules/recipient/index.js', 1],
-    ['node_modules/donor/index.js', 1],
-    ['node_modules/parent/node_modules/donor/index.js', 1],
-    ['node_modules/earlier/index.js', 0],
+    [`${recipientPath}/index.js`, 1], [`${donorPath}/index.js`, 1], ['node_modules/@aws-sdk/alternate/index.js', 1],
   ];
   build(inputs);
   const text = readFileSync(output);
-  expect(text.toString('utf8')).toContain([
-    'recipient@1.0.0', 'License: MIT', `License text: from donor@1.0.0 (same source repository ${sourceRepository})`,
-    '', 'LICENSE:', 'First license', '', 'NOTICE:', 'First attribution', '',
+  const entries = text.toString('utf8');
+  const donorStart = entries.indexOf(`${donor}@2.0.0\n`);
+  const recipientStart = entries.indexOf(`${recipient}@1.0.0\n`);
+  expect(entries.slice(donorStart, recipientStart)).toContain('NOTICE:\nDonor attribution\n');
+  expect(entries.slice(recipientStart)).toBe([
+    `${recipient}@1.0.0`, 'License: MIT', `License text: from ${donor}@2.0.0 (same source repository ${sourceRepository})`,
+    '', 'COPYING:', 'Donor copying terms', '', 'LICENSE:', 'Donor license', '', 'NOTICE:', 'Recipient attribution', '',
   ].join('\n'));
   build(inputs.reverse());
   expect(readFileSync(output)).toEqual(text);
 });
 
-it.each([
-  { reason: 'different repository', license: 'MIT', donorSource: 'https://example.com/other', recipientSource: sourceRepository },
-  { reason: 'different declared license', license: 'Apache-2.0', donorSource: sourceRepository, recipientSource: sourceRepository },
-  { reason: 'missing repository fields', license: 'MIT', donorSource: undefined, recipientSource: undefined },
-])('rejects a donor with $reason', ({ license, donorSource, recipientSource }) => {
+it('rejects an unmapped package even when a same-license package from the same repository is bundled', () => {
   const { output, install, build } = sandbox();
-  install('node_modules/donor', 'donor', '1.0.0', license, { LICENSE: 'Donor license' }, donorSource);
-  install('node_modules/recipient', 'recipient', '1.0.0', 'MIT', {}, recipientSource);
-  expect(() => build([['node_modules/donor/index.js', 1], ['node_modules/recipient/index.js', 1]]))
-    .toThrow('Missing bundled license file for: recipient@1.0.0 (MIT)');
+  install(donorPath, donor, '2.0.0', 'MIT', { LICENSE: 'Donor license' }, sourceRepository);
+  install('node_modules/unmapped', 'unmapped', '1.0.0', 'MIT', {}, sourceRepository);
+  expect(() => build([[`${donorPath}/index.js`, 1], ['node_modules/unmapped/index.js', 1]]))
+    .toThrow('Missing bundled license file for: unmapped@1.0.0 (MIT)');
   expect(existsSync(output)).toBe(false);
 });
 
-it('prefers the package’s own license and notice files to an earlier donor', () => {
+it.each([
+  { reason: 'zero bundle bytes', bytes: 0, license: 'MIT', donorSource: sourceRepository, text: 'Donor license' },
+  { reason: 'only blank license text', bytes: 1, license: 'MIT', donorSource: sourceRepository, text: ' \n' },
+  { reason: 'a different repository', bytes: 1, license: 'MIT', donorSource: 'https://example.com/other', text: 'Donor license' },
+  { reason: 'a different declared license', bytes: 1, license: 'Apache-2.0', donorSource: sourceRepository, text: 'Donor license' },
+  { reason: 'missing repository metadata', bytes: 1, license: 'MIT', donorSource: undefined, text: 'Donor license' },
+])('rejects the named donor with $reason', ({ bytes, license, donorSource, text }) => {
   const { output, install, build } = sandbox();
-  install('node_modules/donor', 'donor', '1.0.0', 'MIT', { LICENSE: 'Donor license' }, sourceRepository);
-  install('node_modules/recipient', 'recipient', '1.0.0', 'MIT', {
+  install(donorPath, donor, '2.0.0', license, { LICENSE: text, NOTICE: 'Donor attribution' }, donorSource);
+  install(recipientPath, recipient, '1.0.0', 'MIT', {}, sourceRepository);
+  expect(() => build([[`${donorPath}/index.js`, bytes], [`${recipientPath}/index.js`, 1]]))
+    .toThrow(`Invalid bundled license donor for ${recipient}@1.0.0: ${donor}`);
+  expect(existsSync(output)).toBe(false);
+});
+
+it('uses a mapped package’s own license and notice files even without the named donor', () => {
+  const { output, install, build } = sandbox();
+  install(recipientPath, recipient, '1.0.0', 'MIT', {
     LICENSE: 'Own license', NOTICE: 'Own attribution',
   }, sourceRepository);
-  build([['node_modules/donor/index.js', 1], ['node_modules/recipient/index.js', 1]]);
+  build([[`${recipientPath}/index.js`, 1]]);
   const text = readFileSync(output, 'utf8');
-  expect(text).toContain('recipient@1.0.0\nLicense: MIT\n\nLICENSE:\nOwn license\n\nNOTICE:\nOwn attribution\n');
+  expect(text).toContain(`${recipient}@1.0.0\nLicense: MIT\n\nLICENSE:\nOwn license\n\nNOTICE:\nOwn attribution\n`);
   expect(text).not.toContain('License text: from');
 });
 

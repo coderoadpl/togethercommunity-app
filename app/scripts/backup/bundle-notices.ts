@@ -17,6 +17,11 @@ const packageSchema = z.object({
 const packagePath = /^((?:.*\/)?node_modules\/(?:@[^/]+\/)?[^/@]+)\//u;
 const licenseFile = /^(?:licen[cs]e|copying)(?:[.-].+)?$/iu;
 const noticeFile = /^notice(?:[.-].+)?$/iu;
+const licenseDonors = new Map([
+  ['@aws-sdk/credential-provider-http', '@aws-sdk/client-s3'],
+  ['@aws-sdk/credential-provider-login', '@aws-sdk/client-s3'],
+  ['@aws-sdk/nested-clients', '@aws-sdk/client-s3'],
+]);
 
 function bundledPackagePaths(root: string, metafile: z.infer<typeof metafileSchema>) {
   const paths = new Set<string>();
@@ -40,10 +45,12 @@ function readPackageNotices(directory: string) {
   const readFiles = (pattern: RegExp) => filenames.filter((file) => pattern.test(file))
     .map((file) => ({ file, text: readFileSync(join(directory, file), 'utf8') }));
   const licenses = readFiles(licenseFile);
-  const texts = licenses.some(({ text }) => text.trim().length > 0)
-    ? [...licenses, ...readFiles(noticeFile)].map(({ file, text }) => `${file}:\n${text}${text.endsWith('\n') ? '' : '\n'}`).join('\n')
-    : undefined;
-  return { identifier, license, source, texts };
+  const licenseTexts = licenses.some(({ text }) => text.trim().length > 0) ? licenses : undefined;
+  return { name, identifier, license, source, licenseTexts, noticeTexts: readFiles(noticeFile) };
+}
+
+function formatTexts(files: ReadonlyArray<{ file: string; text: string }>): string {
+  return files.map(({ file, text }) => `${file}:\n${text}${text.endsWith('\n') ? '' : '\n'}`).join('\n');
 }
 
 export function writeBackupBundleNotices(root: string): void {
@@ -56,19 +63,23 @@ export function writeBackupBundleNotices(root: string): void {
     });
   const missing = new Set<string>();
   const notices = new Set<string>();
-  for (const { identifier, license, source, texts } of packages) {
+  for (const { name, identifier, license, source, licenseTexts, noticeTexts } of packages) {
     const header = `${identifier}\nLicense: ${license}\n`;
-    if (texts !== undefined) {
-      notices.add(`${header}\n${texts}`);
+    if (licenseTexts !== undefined) {
+      notices.add(`${header}\n${formatTexts([...licenseTexts, ...noticeTexts])}`);
       continue;
     }
-    const donor = source === undefined ? undefined : packages.find((candidate) =>
-      candidate.license === license && candidate.source === source && candidate.texts !== undefined);
-    if (donor?.texts === undefined) {
+    const donorName = licenseDonors.get(name);
+    if (donorName === undefined) {
       missing.add(`${identifier} (${license})`);
       continue;
     }
-    notices.add(`${header}License text: from ${donor.identifier} (same source repository ${source})\n\n${donor.texts}`);
+    const donor = source === undefined ? undefined : packages.find((candidate) =>
+      candidate.name === donorName && candidate.license === license && candidate.source === source && candidate.licenseTexts !== undefined);
+    if (donor?.licenseTexts === undefined) {
+      throw new Error(`Invalid bundled license donor for ${identifier}: ${donorName} must be bundled, have non-empty license text, and match the declared license and source repository`);
+    }
+    notices.add(`${header}License text: from ${donor.identifier} (same source repository ${source})\n\n${formatTexts([...donor.licenseTexts, ...noticeTexts])}`);
   }
   if (missing.size > 0) throw new Error(`Missing bundled license file for: ${[...missing].sort().join(', ')}`);
   writeFileSync(join(dist, 'THIRD-PARTY-NOTICES.txt'), ['Bundled npm package notices\n', ...[...notices].sort()].join('\n'));

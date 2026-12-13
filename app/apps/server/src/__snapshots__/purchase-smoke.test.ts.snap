@@ -2,6 +2,7 @@
 
 exports[`enumerates the mounted application surface and authorizes exactly the two classified routes 1`] = `
 [
+  "GET | /.well-known/together-domain-check |  | session |  |  | deny",
   "ALL | /* | middleware:security-headers | session |  |  | deny",
   "ALL | /* | middleware:marketing-signup-cors | session |  |  | deny",
   "ALL | /* | middleware:telemetry | session |  |  | deny",

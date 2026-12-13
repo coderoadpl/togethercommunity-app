@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import { AGE_HEADER, BackupFailure, isSourceKind, optional, parseMode, required, settingsFrom, SHA256_HEX } from './contracts.js';
 import type { Effects, Env, LocalEffects, Mode, ObjectBody, Reader, Settings, Writer } from './contracts.js';
-import { backupName, checkRetention, checksumFile, newestBackup, objectText, readManifest, requireFresh, rowCountsSchema, utcStamp } from './inventory.js';
+import { backupName, checkRetention, checksumFile, newestBackup, objectText, readManifest, requireFresh, retentionStartDate, rowCountsSchema, utcStamp } from './inventory.js';
 import { DEFAULT_BACKUP_ROLE, majorVersion, parseProbe, postgresEnvironment, readOnlyFailures, validateRecipient } from './source.js';
 
 const PROBE_SQL = `SELECT pg_is_in_recovery(), current_setting('transaction_read_only'), current_user,
@@ -138,9 +138,11 @@ async function runReader(mode: Exclude<Mode, 'backup'>, env: Env, settings: Sett
       await verifyIntegrity(effects.reader(settings), settings, effects, pin);
       break;
     }
-    case 'retention-check':
-      await checkRetention(effects.reader(settings), settings, effects.now());
+    case 'retention-check': {
+      const start = retentionStartDate(optional(env, 'BACKUP_RETENTION_START_DATE'));
+      await checkRetention(effects.reader(settings), settings, effects.now(), start);
       break;
+    }
   }
 }
 

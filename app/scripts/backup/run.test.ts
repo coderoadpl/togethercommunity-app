@@ -363,6 +363,30 @@ describe('retention-check', () => {
     }
   });
 
+  it('accepts a prefix that started today when the expected day is complete', async () => {
+    const h = harness({ reader: fakeReader(history(1)) });
+    expect(await h.job('retention-check', { ...env, BACKUP_RETENTION_START_DATE: '2026-03-02' })).toBe(0);
+  });
+
+  it.each([
+    ['empty prefix', '2026-03-03', []],
+    ['gap after start', '2026-02-28', [...history(1), ...triplet(asKey('2026-02-28'))]],
+    ['no backup today', '2026-03-01', triplet(asKey('2026-03-01'))],
+    ['blank start date', ' \t', history(1)],
+    ['start date outside the window', '2024-02-29', history(34)],
+  ])('does not waive required backups for %s', async (_title, date, objects) => {
+    const h = harness({ reader: fakeReader(objects) });
+    expect(await h.job('retention-check', { ...env, BACKUP_RETENTION_START_DATE: date })).toBe(1);
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('missing daily backup in the 35-day retention window'));
+  });
+
+  it.each(['2026-02-29', '2026-04-31', '2026-3-02', '2026-03-02T00:00:00Z'])('rejects invalid UTC start date %s before listing', async (date) => {
+    const h = harness();
+    expect(await h.job('retention-check', { ...env, BACKUP_RETENTION_START_DATE: date })).toBe(1);
+    expect(h.effects.reader).not.toHaveBeenCalled();
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('invalid BACKUP_RETENTION_START_DATE'));
+  });
+
   it.each([
     ['missing day', history(34)],
     ['incomplete triplet', history(35).slice(0, -1)],

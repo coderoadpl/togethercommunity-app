@@ -138,16 +138,23 @@ export function checksumFile(name: string, plainHex: string, encryptedHex: strin
   return `${plainHex}  ${name}.dump\n${encryptedHex}  ${name}.dump.age\n`;
 }
 
-export async function checkRetention(reader: Reader, settings: Settings, now: Date): Promise<void> {
+export function retentionStartDate(value: string | undefined): string | undefined {
+  const result = z.string().date().optional().safeParse(value);
+  if (!result.success) throw new BackupFailure('invalid BACKUP_RETENTION_START_DATE');
+  return result.data;
+}
+
+export async function checkRetention(reader: Reader, settings: Settings, now: Date, startDate: string | undefined): Promise<void> {
   const sets = await inventory(reader, settings.prefix, true);
   const today = Date.parse(`${utcStamp(now).slice(0, 10)}T00:00:00Z`);
-  const expectedDays = new Set(Array.from({ length: 35 }, (_, offset) => utcStamp(new Date(today - offset * DAY)).slice(0, 10)));
+  const expectedDays = new Set(Array.from({ length: 35 }, (_, offset) => utcStamp(new Date(today - offset * DAY)).slice(0, 10))
+    .filter((day) => startDate === undefined || day >= startDate));
   for (const set of sets) {
     const day = Date.parse(`${set.day}T00:00:00Z`);
     if (day > today || day < today - 36 * DAY) throw new BackupFailure('backup object is outside the retention window');
     if (!complete(set)) throw new BackupFailure('incomplete or empty backup in retention inventory');
     expectedDays.delete(set.day);
   }
-  if (expectedDays.size > 0) throw new BackupFailure('missing daily backup in the 35-day retention window');
+  if (sets.length === 0 || expectedDays.size > 0) throw new BackupFailure('missing daily backup in the 35-day retention window');
   for (const set of sets) await readManifestJson(reader, set, settings);
 }

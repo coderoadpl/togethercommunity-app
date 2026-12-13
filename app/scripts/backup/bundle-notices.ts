@@ -24,14 +24,15 @@ const licenseDonors = new Map([
 ]);
 
 function bundledPackagePaths(root: string, metafile: z.infer<typeof metafileSchema>) {
+  const runner = metafile.outputs['dist/backup/runner.cjs'];
+  if (runner === undefined) throw new Error('Missing backup runner output in build metadata');
   const paths = new Set<string>();
-  for (const { inputs } of Object.values(metafile.outputs)) {
-    for (const [file, { bytesInOutput }] of Object.entries(inputs)) {
-      if (bytesInOutput === 0) continue;
-      const directory = packagePath.exec(file)?.[1];
-      if (directory !== undefined) paths.add(resolve(root, directory));
-    }
+  for (const [file, { bytesInOutput }] of Object.entries(runner.inputs)) {
+    if (bytesInOutput === 0) continue;
+    const directory = packagePath.exec(file)?.[1];
+    if (directory !== undefined) paths.add(resolve(root, directory));
   }
+  if (paths.size === 0) throw new Error('Empty bundled backup package inventory');
   return paths;
 }
 

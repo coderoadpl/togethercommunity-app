@@ -148,6 +148,26 @@ it('uses a mapped package’s own license and notice files even without the name
   expect(text).not.toContain('License text: from');
 });
 
+it.each([{}, { 'dist/other.cjs': { inputs: { 'node_modules/other/index.js': { bytesInOutput: 1 } } } }])(
+  'rejects build metadata without the runner output before writing notices', (outputs) => {
+    const { root, output } = sandbox();
+    writeFileSync(join(root, 'dist/backup/runner-meta.json'), JSON.stringify({ outputs }));
+    expect(() => writeBackupBundleNotices(root)).toThrow('Missing backup runner output in build metadata');
+    expect(existsSync(output)).toBe(false);
+  },
+);
+
+it.each<{ inputs: Array<[string, number]> }>([
+  { inputs: [] },
+  { inputs: [['scripts/backup-runner.ts', 30], ['node_modules/omitted/index.js', 0]] },
+])(
+  'rejects an empty bundled package inventory before writing notices: %j', ({ inputs }) => {
+    const { output, build } = sandbox();
+    expect(() => build(inputs)).toThrow('Empty bundled backup package inventory');
+    expect(existsSync(output)).toBe(false);
+  },
+);
+
 it('fails without writing notices for absent or empty license texts', () => {
   const { output, install, build } = sandbox();
   install('node_modules/absent', 'absent', '1.0.0', 'Apache-2.0', { NOTICE: 'Copyright notice' });

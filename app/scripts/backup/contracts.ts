@@ -35,12 +35,23 @@ export type LocalEffects = {
   run: (command: 'psql' | 'pg_dump' | 'age', args: string[], env?: Env) => Promise<string>;
   withWorkspace: <T>(run: (work: Workspace) => Promise<T>) => Promise<T>;
 };
+export type ManifestOrigin = { pod?: string; job?: string } | 'legacy' | 'unknown';
+
+type LogEvent = {
+  level: 'info' | 'warn' | 'error';
+  mode: Mode | 'invalid';
+  event: string;
+  reason?: string;
+  origin?: ManifestOrigin;
+  backupKeys?: string[];
+};
+
 export type Effects = LocalEffects & {
   now: () => Date;
   writer: (settings: Settings) => Writer;
   reader: (settings: Settings) => Reader;
   alert: (message: string) => Promise<void>;
-  log: (event: { level: 'info' | 'error'; mode: Mode | 'invalid'; event: string; reason?: string }) => void;
+  log: (event: LogEvent) => void;
 };
 
 export function optional(env: Env, name: string): string | undefined {

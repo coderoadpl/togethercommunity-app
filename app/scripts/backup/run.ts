@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
 import { AGE_HEADER, BackupFailure, isSourceKind, optional, parseMode, required, settingsFrom, SHA256_HEX } from './contracts.js';
-import type { Effects, Env, LocalEffects, Mode, ObjectBody, Reader, Settings, Writer } from './contracts.js';
-import { backupName, checkRetention, checksumFile, newestBackup, objectText, readManifest, requireFresh, retentionStartDate, rowCountsSchema, utcStamp } from './inventory.js';
+import type { Effects, Env, LocalEffects, ManifestOrigin, Mode, ObjectBody, Reader, Settings, Writer } from './contracts.js';
+import { backupName, checkRetention, checksumFile, completeBackups, isFutureBackup, manifestOrigin, newestBackup, objectText, readManifest, requireFresh, retentionStartDate, rowCountsSchema, utcStamp } from './inventory.js';
 import { DEFAULT_BACKUP_ROLE, majorVersion, parseProbe, postgresEnvironment, readOnlyFailures, validateRecipient } from './source.js';
 
 const PROBE_SQL = `SELECT pg_is_in_recovery(), current_setting('transaction_read_only'), current_user,
@@ -23,7 +23,7 @@ const countQuery = (tables: string[]) => `SELECT json_build_object(
 const sourceMetadata = z.object({ serverVersion: z.string().min(1), database: z.string().min(1), rowCounts: rowCountsSchema });
 
 type WriterEffects = Pick<Effects, 'now' | 'run' | 'withWorkspace' | 'writer' | 'log'>;
-type ReaderEffects = Pick<Effects, 'now' | 'withWorkspace' | 'reader'>;
+type ReaderEffects = Pick<Effects, 'now' | 'withWorkspace' | 'log'>;
 
 function recipientPin(env: Env): string {
   const pin = required(env, 'BACKUP_AGE_RECIPIENT_SHA256');
@@ -106,9 +106,34 @@ async function writeBackup(effects: WriterEffects, env: Env, settings: Settings)
   });
 }
 
+async function selectIntegrityBackup(reader: Reader, settings: Settings, effects: Pick<ReaderEffects, 'now' | 'log'>) {
+  const backups = await completeBackups(reader, settings);
+  const now = effects.now();
+  const future: string[] = [];
+  const withoutPin: string[] = [];
+  try {
+    for (const set of backups) {
+      if (isFutureBackup(set, now)) {
+        future.push(set.base);
+        continue;
+      }
+      const manifest = await readManifest(reader, set, settings);
+      if (manifest.recipientSha256 !== undefined) return { set, manifest };
+      withoutPin.push(set.base);
+    }
+    throw new BackupFailure('no complete backup with recipientSha256 within the allowed clock skew');
+  } finally {
+    if (future.length) {
+      effects.log({ level: 'warn', mode: 'integrity', event: 'future-backups-skipped', backupKeys: future });
+    }
+    if (withoutPin.length) {
+      effects.log({ level: 'warn', mode: 'integrity', event: 'backups-without-recipient-pin-skipped', backupKeys: withoutPin });
+    }
+  }
+}
+
 async function verifyIntegrity(reader: Reader, settings: Settings, effects: ReaderEffects, pin: string): Promise<void> {
-  const latest = await newestBackup(reader, settings, true);
-  const manifest = await readManifest(reader, latest, settings);
+  const { set: latest, manifest } = await selectIntegrityBackup(reader, settings, effects);
   if (manifest.recipientSha256 !== pin) throw new BackupFailure('backup manifest does not match BACKUP_AGE_RECIPIENT_SHA256');
   if (settings.coreTables.some((table) => (manifest.rowCounts[table] ?? 0) <= 0)) {
     throw new BackupFailure('backup manifest has an empty core table');
@@ -128,30 +153,9 @@ async function verifyIntegrity(reader: Reader, settings: Settings, effects: Read
   });
 }
 
-async function runReader(mode: Exclude<Mode, 'backup'>, env: Env, settings: Settings, effects: ReaderEffects): Promise<void> {
-  switch (mode) {
-    case 'monitor': {
-      const reader = effects.reader(settings);
-      const latest = await newestBackup(reader, settings, false);
-      await readManifest(reader, latest, settings);
-      requireFresh(latest, effects.now());
-      break;
-    }
-    case 'integrity': {
-      const pin = recipientPin(env);
-      await verifyIntegrity(effects.reader(settings), settings, effects, pin);
-      break;
-    }
-    case 'retention-check': {
-      const start = retentionStartDate(optional(env, 'BACKUP_RETENTION_START_DATE'));
-      await checkRetention(effects.reader(settings), settings, effects.now(), start);
-      break;
-    }
-  }
-}
-
 export async function runBackupJob(args: readonly string[], env: Env, effects: Effects, signal: AbortSignal): Promise<number> {
   let mode: Mode | 'invalid' = 'invalid';
+  let origin: ManifestOrigin | undefined;
   try {
     mode = parseMode(args);
     if (mode !== 'backup') {
@@ -160,15 +164,35 @@ export async function runBackupJob(args: readonly string[], env: Env, effects: E
     }
     signal.throwIfAborted();
     const settings = settingsFrom(env);
-    if (mode === 'backup') await writeBackup(effects, env, settings);
-    else await runReader(mode, env, settings, effects);
+    switch (mode) {
+      case 'backup':
+        await writeBackup(effects, env, settings);
+        break;
+      case 'monitor': {
+        const reader = effects.reader(settings);
+        const latest = await newestBackup(reader, settings);
+        origin = manifestOrigin(await readManifest(reader, latest, settings));
+        requireFresh(latest, effects.now());
+        break;
+      }
+      case 'integrity': {
+        const pin = recipientPin(env);
+        await verifyIntegrity(effects.reader(settings), settings, effects, pin);
+        break;
+      }
+      case 'retention-check': {
+        const start = retentionStartDate(optional(env, 'BACKUP_RETENTION_START_DATE'));
+        await checkRetention(effects.reader(settings), settings, effects.now(), start);
+        break;
+      }
+    }
     signal.throwIfAborted();
-    effects.log({ level: 'info', mode, event: 'healthy' });
+    effects.log({ level: 'info', mode, event: 'healthy', ...(origin !== undefined ? { origin } : {}) });
     return 0;
   } catch (error) {
     const failure: unknown = signal.aborted ? signal.reason : error;
     const reason = failure instanceof BackupFailure ? failure.message : 'unexpected backup failure';
-    effects.log({ level: 'error', mode, event: 'failed', reason });
+    effects.log({ level: 'error', mode, event: 'failed', reason, ...(origin !== undefined ? { origin } : {}) });
     try {
       await effects.alert(`Together database backup (${mode}) failed: ${reason}`);
     } catch {

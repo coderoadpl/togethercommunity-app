@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { BackupFailure, isSourceKind, METADATA_LIMIT, SHA256_HEX } from './contracts.js';
-import type { ListedObject, Reader, Settings } from './contracts.js';
+import type { ListedObject, ManifestOrigin, Reader, Settings } from './contracts.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const MAX_BACKUP_AGE = 36 * 60 * 60 * 1000;
@@ -14,6 +14,8 @@ export const rowCountsSchema = z.record(z.number().int().nonnegative().safe());
 export const utcStamp = (date: Date) => date.toISOString().replace(/\.\d{3}Z$/u, 'Z');
 
 const rehearsalMarker = z.object({ rehearsal: z.literal(true).optional() });
+const resourceName = z.string().max(253).regex(/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/u);
+const kubernetesOrigin = z.object({ pod: z.unknown(), job: z.unknown() });
 
 const manifestSchema = z.object({
   timestamp: z.string().regex(/^\d{8}T\d{6}Z$/u),
@@ -29,6 +31,8 @@ const manifestSchema = z.object({
   sha256Encrypted: z.string().regex(SHA256_HEX),
   recipientSha256: z.string().regex(SHA256_HEX).optional(),
   rowCounts: rowCountsSchema,
+  origin: z.unknown(),
+  runUrl: z.unknown(),
 });
 
 type BackupSet = {
@@ -78,18 +82,29 @@ function complete(set: BackupSet): boolean {
   return SUFFIXES.every((suffix) => (set.objects[suffix]?.size ?? 0) > 0);
 }
 
-export async function newestBackup(reader: Reader, settings: Settings, completeOnly: boolean): Promise<BackupSet> {
+async function newestFirst(reader: Reader, settings: Settings): Promise<BackupSet[]> {
   const sets = await inventory(reader, settings.prefix, false);
-  const newest = sets.filter((set) => completeOnly ? complete(set) : set.objects['.dump.age'] !== undefined)
-    .sort((a, b) => b.runTime - a.runTime)[0];
-  if (!newest) throw new BackupFailure(completeOnly ? 'no complete backup' : 'no encrypted backup');
+  return sets.sort((a, b) => b.runTime - a.runTime);
+}
+
+export async function completeBackups(reader: Reader, settings: Settings): Promise<BackupSet[]> {
+  return (await newestFirst(reader, settings)).filter(complete);
+}
+
+export async function newestBackup(reader: Reader, settings: Settings): Promise<BackupSet> {
+  const newest = (await newestFirst(reader, settings)).find((set) => set.objects['.dump.age'] !== undefined);
+  if (!newest) throw new BackupFailure('no encrypted backup');
   if (!complete(newest)) throw new BackupFailure('newest backup is incomplete or empty');
   return newest;
 }
 
+export function isFutureBackup(set: BackupSet, now: Date): boolean {
+  return set.runTime - now.getTime() > MAX_CLOCK_SKEW;
+}
+
 export function requireFresh(set: BackupSet, now: Date): void {
   const age = now.getTime() - set.runTime;
-  if (age < -MAX_CLOCK_SKEW) throw new BackupFailure('newest backup is more than five minutes in the future');
+  if (isFutureBackup(set, now)) throw new BackupFailure('newest backup is more than five minutes in the future');
   if (!Number.isFinite(age) || age >= MAX_BACKUP_AGE) throw new BackupFailure('newest backup is not younger than 36 hours');
 }
 
@@ -132,6 +147,16 @@ export async function readManifest(reader: Reader, set: BackupSet, settings: Set
     throw new BackupFailure('backup manifest is missing core tables');
   }
   return manifest;
+}
+
+export function manifestOrigin(manifest: z.infer<typeof manifestSchema>): ManifestOrigin {
+  const parsed = kubernetesOrigin.safeParse(manifest.origin);
+  if (parsed.success) {
+    const pod = resourceName.safeParse(parsed.data.pod);
+    const job = resourceName.safeParse(parsed.data.job);
+    if (pod.success || job.success) return { pod: pod.data, job: job.data };
+  }
+  return typeof manifest.runUrl === 'string' && manifest.runUrl.length > 0 ? 'legacy' : 'unknown';
 }
 
 export function checksumFile(name: string, plainHex: string, encryptedHex: string): string {

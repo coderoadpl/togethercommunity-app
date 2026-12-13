@@ -74,7 +74,8 @@ removes stored backups.
 The image stores Debian package copyright notices under
 `/usr/share/licenses/<package>`. Use `/usr/share/licenses/PACKAGES.tsv` for the
 exact source package versions and `/usr/share/licenses/NOTICE` for source
-archive locations.
+archive locations; bundled npm package notices are in
+`/usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt`.
 
 - `backup` requires PostgreSQL TLS with `sslmode=verify-full` and uses the
   image's CA bundle unless `sslrootcert` is supplied in the database URL. It
@@ -117,6 +118,10 @@ archive locations.
   attempts to send an alert. `retention-check` uses the older-set rules for
   that set only once a newer complete set exists. The recipient digest is
   optional. Allow the checker to read manifests as well as list objects.
+- When `monitor`, `integrity`, or `retention-check` reads a manifest, recorded
+  row counts must be keyed by table names of at most 63 characters made of
+  lowercase letters, digits and underscores, starting with a letter or
+  underscore; any other key fails the read.
 - `ALERT_AWS_REGION` is trimmed. If it is unset or blank, SMS uses the default
   `eu-central-1`. If a supplied value has an invalid format, every mode logs one
   warning at startup without the supplied value and uses the default for any

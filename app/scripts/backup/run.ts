@@ -22,7 +22,7 @@ const countQuery = (tables: string[]) => `SELECT json_build_object(
 
 const sourceMetadata = z.object({ serverVersion: z.string().min(1), database: z.string().min(1), rowCounts: rowCountsSchema });
 
-type WriterEffects = Pick<Effects, 'now' | 'run' | 'withWorkspace' | 'writer'>;
+type WriterEffects = Pick<Effects, 'now' | 'run' | 'withWorkspace' | 'writer' | 'log'>;
 type ReaderEffects = Pick<Effects, 'now' | 'withWorkspace'>;
 
 function parseSourceMetadata(text: string) {
@@ -70,6 +70,7 @@ async function writeBackup(effects: WriterEffects, env: Env, settings: Settings)
     if (!dump.bytes) throw new BackupFailure('PostgreSQL dump is empty');
     await effects.run('age', ['--recipient', recipient, '--output', encrypted, plain]);
     work.remove(plain);
+    effects.log({ level: 'info', mode: 'backup', event: 'plaintext-removed' });
     const ciphertext = await work.inspect(encrypted);
     if (!ciphertext.header.equals(AGE_HEADER)) throw new BackupFailure('encrypted backup has no age v1 header');
 
@@ -83,6 +84,7 @@ async function writeBackup(effects: WriterEffects, env: Env, settings: Settings)
     await upload(writer, `${base}.dump.age`, { path: encrypted, size: ciphertext.bytes }, Buffer.from(ciphertext.hex, 'hex').toString('base64'));
     await uploadText(writer, `${base}.sha256`, checksumFile(name, dump.hex, ciphertext.hex));
     await uploadText(writer, `${base}.manifest.json`, `${JSON.stringify(manifest)}\n`);
+    effects.log({ level: 'info', mode: 'backup', event: 's3-checksum-sha256-confirmed' });
     if (settings.coreTables.some((table) => !Object.hasOwn(metadata.rowCounts, table))) {
       throw new BackupFailure('uploaded backup is missing core tables');
     }

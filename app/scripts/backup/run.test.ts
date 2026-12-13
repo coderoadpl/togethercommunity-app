@@ -67,7 +67,8 @@ function harness({ reader = fakeReader(), probe = 't|on|backup_reader|f|170005',
   workspaces.push(root);
   const events = new EventEmitter();
   const signal = watchTermination(events);
-  const local = localEffects(signal, root);
+  const onDiscard = vi.fn(() => expect(readdirSync(root)).toEqual([]));
+  const local = localEffects(signal, root, onDiscard);
   const run = vi.fn<LocalEffects['run']>(async (command, args) => {
     switch (command) {
       case 'psql':
@@ -98,7 +99,7 @@ function harness({ reader = fakeReader(), probe = 't|on|backup_reader|f|170005',
     ...effects,
     now: mode === 'backup' ? () => new Date('2026-03-02T02:37:00Z') : effects.now,
   }, signal);
-  return { job, effects, root, events, put };
+  return { job, effects, root, events, put, onDiscard };
 }
 
 describe('backup', () => {
@@ -120,6 +121,10 @@ describe('backup', () => {
     expect(body && 'text' in body && JSON.parse(body.text)).toMatchObject({ ...manifest, origin: { pod: 'fake-pod', job: 'fake-job' } });
     expect(h.effects.reader).not.toHaveBeenCalled();
     expect(h.effects.alert).not.toHaveBeenCalled();
+    expect(h.onDiscard).toHaveBeenCalledTimes(1);
+    expect(h.effects.log.mock.calls.map(([event]) => event.event)).toEqual([
+      'plaintext-removed', 's3-checksum-sha256-confirmed', 'healthy',
+    ]);
     expect(readdirSync(h.root)).toEqual([]);
   });
 
@@ -179,6 +184,7 @@ describe('backup', () => {
     });
     expect(await h.job('backup', writerEnv)).toBe(1);
     expect(readdirSync(h.root)).toEqual([]);
+    expect(h.onDiscard).toHaveBeenCalledTimes(1);
     expect(h.put).not.toHaveBeenCalled();
     expect(h.effects.alert).toHaveBeenCalledTimes(1);
     expect(JSON.stringify([...h.effects.log.mock.calls, ...h.effects.alert.mock.calls])).not.toContain(dbUrl);

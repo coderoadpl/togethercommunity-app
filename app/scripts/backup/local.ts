@@ -19,12 +19,13 @@ export function watchTermination(events: NodeJS.EventEmitter): AbortSignal {
   return controller.signal;
 }
 
-export function localEffects(signal: AbortSignal, root = '/work'): LocalEffects & { discardWorkspaces: () => void } {
+export function localEffects(signal: AbortSignal, root = '/work', onDiscard?: () => void): LocalEffects & { discardWorkspaces: () => void } {
   const workspaces = new Set<string>();
   const remove = (path: string) => rmSync(path, { force: true });
   const discard = (directory: string) => {
     rmSync(directory, { force: true, recursive: true });
     workspaces.delete(directory);
+    onDiscard?.();
   };
   return {
     discardWorkspaces() {

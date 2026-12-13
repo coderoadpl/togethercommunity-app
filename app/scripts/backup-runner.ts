@@ -5,7 +5,9 @@ import { runBackupJob } from './backup/run.js';
 
 process.umask(0o077);
 const signal = watchTermination(process);
-const local = localEffects(signal);
+const local = localEffects(signal, '/work', () => {
+  process.stdout.write(`${JSON.stringify({ level: 'info', event: 'workspace-removed' })}\n`);
+});
 const clients = new Set<ReturnType<typeof s3Client>>();
 const client = (settings: Settings) => {
   const s3 = s3Client(settings);

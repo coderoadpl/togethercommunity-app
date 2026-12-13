@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { z } from 'zod';
 
-import { AGE_HEADER, alertRegionFrom, BackupFailure, isSourceKind, modeForArgs, optional, parseMode, required, settingsFrom, SHA256_HEX } from './contracts.js';
+import { AGE_HEADER, alertRegionFrom, BackupFailure, isSourceKind, optional, parseMode, required, settingsFrom, SHA256_HEX } from './contracts.js';
 import type { Effects, Env, LocalEffects, Mode, ObjectBody, Reader, ResultDetails, Settings, Writer } from './contracts.js';
 import { backupAgeHours, backupName, checkRetention, checksumFile, completeBackups, isFutureBackup, manifestOrigin, newestBackup, objectText, readManifest, readManifestJson, requireFresh, retentionStartDate, rowCountsSchema, utcStamp, validateManifest } from './inventory.js';
 import { DEFAULT_BACKUP_ROLE, majorVersion, parseProbe, postgresEnvironment, readOnlyFailures, validateRecipient } from './source.js';
@@ -156,15 +156,24 @@ async function verifyIntegrity(
   });
 }
 
+export function alertSkipCause(mode: Mode | 'invalid', env: Env): 'invalid-mode' | 'outside-cluster' | undefined {
+  if (mode === 'invalid') return 'invalid-mode';
+  if (!env['KUBERNETES_SERVICE_HOST']) return 'outside-cluster';
+  return undefined;
+}
+
 export async function runBackupJob(args: readonly string[], env: Env, effects: Effects, signal: AbortSignal): Promise<number> {
   let mode: Mode | 'invalid' = 'invalid';
   let details: ResultDetails = {};
   try {
-    const alertRegion = alertRegionFrom(env);
-    if (alertRegion.malformed) {
-      effects.log({ level: 'warn', mode: modeForArgs(args), event: 'invalid-alert-region', region: alertRegion.region });
+    try {
+      mode = parseMode(args);
+    } finally {
+      const alertRegion = alertRegionFrom(env);
+      if (alertRegion.malformed) {
+        effects.log({ level: 'warn', mode, event: 'invalid-alert-region', region: alertRegion.region });
+      }
     }
-    mode = parseMode(args);
     if (mode !== 'backup') {
       if (Object.hasOwn(env, 'BACKUP_DATABASE_URL')) throw new BackupFailure('reader must not receive BACKUP_DATABASE_URL');
       if (Object.hasOwn(env, 'BACKUP_AGE_RECIPIENT')) throw new BackupFailure('reader must not receive BACKUP_AGE_RECIPIENT');
@@ -209,10 +218,15 @@ export async function runBackupJob(args: readonly string[], env: Env, effects: E
     const failure: unknown = signal.aborted ? signal.reason : error;
     const reason = failure instanceof BackupFailure ? failure.message : 'unexpected backup failure';
     effects.log({ level: 'error', mode, event: 'failed', reason, ...details });
-    try {
-      await effects.alert(`Together database backup (${mode}) failed: ${reason}`);
-    } catch {
-      effects.log({ level: 'error', mode, event: 'alert-failed' });
+    const cause = alertSkipCause(mode, env);
+    if (cause) {
+      effects.log({ level: 'error', mode, event: 'alert-skipped', cause });
+    } else {
+      try {
+        await effects.alert(`Together database backup (${mode}) failed: ${reason}`);
+      } catch {
+        effects.log({ level: 'error', mode, event: 'alert-failed' });
+      }
     }
     return 1;
   }

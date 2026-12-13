@@ -123,10 +123,11 @@ retrieval instructions; bundled npm package notices are in
   `CORE_TABLES`. Older complete sets must record at least one table. All
   recorded counts must be non-negative safe integers; the check does not
   compare them with the dump. A missing core table fails `backup` only after
-  it stores the encrypted dump, checksum file and manifest; the runner then
-  attempts to send an alert. `retention-check` uses the older-set rules for
-  that set only once a newer complete set exists. The recipient digest is
-  optional. Allow the checker to read manifests as well as list objects.
+  it stores the encrypted dump, checksum file and manifest; an identified
+  cluster run then attempts to send an alert. `retention-check` uses the
+  older-set rules for that set only once a newer complete set exists. The
+  recipient digest is optional. Allow the checker to read manifests as well as
+  list objects.
 - In every manifest that `monitor`, `integrity`, or `retention-check`
   validates, row-count keys must be table names of at most 63 characters made
   of lowercase letters, digits and underscores, starting with a lowercase
@@ -147,15 +148,25 @@ retrieval instructions; bundled npm package notices are in
   `BACKUP_S3_ENDPOINT` or `ALERT_SNS_ENDPOINT`. Set none of these in production.
   Production readers reject rehearsal manifests.
 
+On a handled failure, the runner attempts one SMS only when its argument
+parsed to one of the four modes and `KUBERNETES_SERVICE_HOST` is present and
+non-empty, as injected by the kubelet into a cluster pod. The SNS request is
+attempted once, without SDK retries, even if the response is lost. A run outside
+a cluster pod or with an unknown mode sends no SMS itself: it logs
+`alert-skipped` with cause `outside-cluster` or `invalid-mode` (invalid mode
+takes precedence) and exits with code 1. A healthy run sends nothing and logs
+no alert skip.
+
 A kill that bypasses the runner's handlers, such as an out-of-memory kill,
 forced eviction, or enforced job deadline, sends no SMS from the runner. This
 repository ships no check of backup age scheduled outside the cluster. Such a
 check must run on its own schedule with read-only object storage access and
-route paging through `.github/actions/alert-gate` under the current doctrine,
-so it can still alert when a backup is missed or the cluster is unreachable.
-The proposed exception covers only the four cluster jobs, not an external
-sender. Running this runner's `monitor` mode outside the cluster would still
-attempt SMS directly and does not provide a doctrine-compliant alert path.
+page through its scheduler's alert gate, like every other monitor (through
+`.github/actions/alert-gate` in GitHub Actions), so it can still alert when a
+backup is missed or the cluster is unreachable. The proposed exception covers
+only the four cluster jobs, not an external sender. Running this runner's
+`monitor` mode outside the cluster sends no SMS itself and only reports failure
+through its exit code and structured logs.
 
 The cluster jobs' alert settings hold a separate identity that may only publish
 SMS through SNS. Never store the access keys of the GitHub smoke monitors in
@@ -181,6 +192,7 @@ set.
 | `CORE_TABLES` | All | Optional; `tenants,members,products` | — |
 | `AWS_ACCESS_KEY_ID` | All | Required | — |
 | `AWS_SECRET_ACCESS_KEY` | All | Required | — |
+| `KUBERNETES_SERVICE_HOST` | All, after failure | Kubelet-injected; non-empty to attempt SMS | — |
 | `ALERT_AWS_REGION` | All | Optional; `eu-central-1` | — |
 | `ALERT_SMS_PHONE` | All, when sending an alert | Required to send an alert | — |
 | `ALERT_AWS_ACCESS_KEY_ID` | All, when sending an alert | Required to send an alert | — |

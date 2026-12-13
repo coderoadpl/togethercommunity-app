@@ -49,6 +49,7 @@ type LogEvent = ResultDetails & {
   mode: Mode | 'invalid';
   event: string;
   reason?: string;
+  cause?: 'invalid-mode' | 'outside-cluster';
   backupKeys?: string[];
   region?: string;
 };

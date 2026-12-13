@@ -108,7 +108,7 @@ export async function publishAlert(
     },
     ...(endpoint ? { endpoint } : {}),
     ignoreConfiguredEndpointUrls: true,
-    maxAttempts: 3,
+    maxAttempts: 1,
     retryMode: 'standard',
   });
   const deadline = new AbortController();

@@ -60,9 +60,12 @@ argument. The image labels `org.opencontainers.image.version` and
 
 ## Release workflows
 
-`release-production.yml` publishes the signed release, and
-`rollback-production.yml` approves a previously published candidate. Both
-accept only `workflow_dispatch` (manual dispatch); neither starts automatically.
+`release-production.yml` publishes signed releases. Its `edge_mode` input uses
+`default` for production candidates; `wildcard` packages the DNS-01 overlay for
+non-production rehearsal only, and the delivery repository must reject that
+artifact for production. `rollback-production.yml` verifies an older signed
+candidate with `edgeMode: default` in `release.json`; it does not deploy it.
+Both workflows accept only `workflow_dispatch` (manual dispatch).
 
 ## Production overlay ownership
 

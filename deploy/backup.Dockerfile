@@ -26,7 +26,7 @@ COPY --from=builder /build/age/age /usr/local/bin/age
 RUN set -eu; \
     mkdir -p /runtime/usr/local/bin /runtime/work /runtime/etc; \
     cp /usr/local/bin/node /usr/local/bin/age /usr/lib/postgresql/17/bin/psql /usr/lib/postgresql/17/bin/pg_dump /runtime/usr/local/bin/; \
-    LC_ALL=C ldd /runtime/usr/local/bin/node /runtime/usr/local/bin/pg_dump /runtime/usr/local/bin/psql > /tmp/backup-libraries; \
+    for binary in node pg_dump psql; do LC_ALL=C ldd "/runtime/usr/local/bin/$binary"; done > /tmp/backup-libraries; \
     if grep -F 'not found' /tmp/backup-libraries; then exit 1; fi; \
     awk '$3 ~ /^\// { print $3 } $1 ~ /^\// { print $1 }' /tmp/backup-libraries | sort -u > /tmp/backup-library-paths; \
     xargs -r cp -L --parents -t /runtime < /tmp/backup-library-paths; \

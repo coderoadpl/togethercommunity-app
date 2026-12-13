@@ -112,6 +112,7 @@ describe('K3s release artifacts', () => {
     expect(runtime).toContain('ENV HOME=/work TMPDIR=/work ');
     expect(runtime).toContain('COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt');
     expect(stages[2]).not.toContain('ca-certificates.crt');
+    expect(stages[2]).toContain('for binary in node pg_dump psql; do LC_ALL=C ldd "/runtime/usr/local/bin/$binary"; done');
     expect(runtime).toContain('USER 65532:65532');
     expect(runtime).toContain('ENTRYPOINT ["/usr/local/bin/node", "/opt/backup/runner.cjs"]');
     expect(runtime).not.toMatch(/^RUN |node_modules/mu);

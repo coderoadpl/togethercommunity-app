@@ -61,12 +61,34 @@ argument. The image labels `org.opencontainers.image.version` and
 ## Database backup runner
 
 `deploy/backup.Dockerfile` packages the PostgreSQL 17 and age backup runner.
-Reference `ghcr.io/coderoadpl/togethercommunity-app-backup` by its signed digest.
-Run it with exactly one argument: `backup`, `monitor`, `integrity`, or
-`retention-check`. It runs as UID/GID `65532` with a read-only root filesystem
-and a writable volume mounted at `/work`. Only `backup` receives the database
-connection and age public recipient; the other modes use read-only object
-storage credentials. No mode decrypts a backup or deletes objects from storage.
+Reference the published backup image by its signed digest. Run it with exactly
+one argument: `backup`, `monitor`, `integrity`, or `retention-check`. It runs as
+UID/GID `65532` with a read-only root filesystem and a writable volume at `/work`.
+Only `backup` receives the database connection and age public recipient; the
+other modes use read-only object storage credentials. No mode decrypts or
+removes stored backups.
+
+- `backup` requires PostgreSQL TLS with `sslmode=verify-full` and uses the
+  image's CA bundle unless `sslrootcert` is supplied in the database URL. It
+  creates new objects only; an existing key fails the job.
+- `backup` and `integrity` take `BACKUP_AGE_RECIPIENT_SHA256` from a ConfigMap,
+  separate from the Secret carrying the recipient. Use the lowercase SHA-256
+  hex digest of the exact recipient string without an added newline. `integrity`
+  verifies it against the manifest's `recipientSha256` field.
+- `monitor` uses the timestamp in the object key, which must match the manifest,
+  rather than the time S3 last modified the object.
+- `retention-check` checks the latest 35 UTC days. For a new prefix, set
+  `BACKUP_RETENTION_START_DATE` (`YYYY-MM-DD`) to exempt earlier days within
+  that window. An empty prefix still fails. Allow the checker to read manifests
+  as well as list objects.
+- Only `BACKUP_REHEARSAL=true` enables endpoint overrides via
+  `BACKUP_S3_ENDPOINT` or `ALERT_SNS_ENDPOINT`. Set none of these in production.
+  Production readers reject rehearsal manifests.
+
+A kill that bypasses the runner's handlers, such as an out-of-memory kill,
+forced eviction, or enforced job deadline, sends no SMS from the runner. Run
+the freshness monitor outside the cluster so it can still alert when a backup
+is missed or the cluster is unreachable.
 
 ## Release workflows
 

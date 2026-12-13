@@ -58,6 +58,16 @@ browser disagree. `APP_BASE_DOMAIN` in the pod environment must equal the build
 argument. The image labels `org.opencontainers.image.version` and
 `org.opencontainers.image.revision` repeat the two identity values.
 
+## Database backup runner
+
+`deploy/backup.Dockerfile` packages the PostgreSQL 17 and age backup runner.
+Reference `ghcr.io/coderoadpl/togethercommunity-app-backup` by its signed digest.
+Run it with exactly one argument: `backup`, `monitor`, `integrity`, or
+`retention-check`. It runs as UID/GID `65532` with a read-only root filesystem
+and a writable volume mounted at `/work`. Only `backup` receives the database
+connection and age public recipient; the other modes use read-only object
+storage credentials. No mode decrypts a backup or deletes objects from storage.
+
 ## Release workflows
 
 `release-production.yml` publishes the signed release, and

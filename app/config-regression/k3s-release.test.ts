@@ -100,6 +100,21 @@ describe('K3s release workflows', () => {
 });
 
 describe('K3s release artifacts', () => {
+  it('packages only the backup runtime in the unprivileged final stage', () => {
+    const source = read(deploy, 'backup.Dockerfile');
+    const stages = source.split(/^FROM /mu).slice(1);
+    expect(stages.slice(0, -1)).toHaveLength(3);
+    for (const stage of stages.slice(0, -1)) {
+      expect(stage.split('\n')[0]).toMatch(/@sha256:[a-f0-9]{64} AS /u);
+    }
+    const runtime = stages.at(-1);
+    expect(runtime).toMatch(/^scratch\n/u);
+    expect(runtime).toContain('ENV HOME=/work TMPDIR=/work ');
+    expect(runtime).toContain('USER 65532:65532');
+    expect(runtime).toContain('ENTRYPOINT ["/usr/local/bin/node", "/opt/backup/runner.cjs"]');
+    expect(runtime).not.toMatch(/^RUN |node_modules/mu);
+  });
+
   it('ships the Caddy routes generated from the Vercel deployment rules', () => {
     const directory = 'k8s/base/edge/caddy';
     const vercel: unknown = JSON.parse(read(app, 'vercel.json'));

@@ -93,7 +93,7 @@ it('returns exactly the output cap but kills a child before it can exit after an
   stub('psql', `
 const bytes = Number(process.argv[2]);
 process.stdout.write(Buffer.alloc(bytes, 120), () => {
-  if (bytes > ${METADATA_LIMIT}) setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(survived)}, ''), 2_000);
+  if (bytes > ${METADATA_LIMIT}) setTimeout(() => require('node:fs').writeFileSync('survived-overflow', ''), 2_000);
 });`);
   expect(await local.run('psql', [String(METADATA_LIMIT)])).toHaveLength(METADATA_LIMIT);
   await expect(local.run('psql', [String(METADATA_LIMIT + 1)])).rejects.toThrow('psql failed');

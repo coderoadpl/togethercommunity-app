@@ -26,17 +26,21 @@ const env = {
   BACKUP_S3_BUCKET: 'fake-backup-bucket', BACKUP_AWS_REGION: 'zz-test-1', AWS_ACCESS_KEY_ID: 'fake-access-id',
   AWS_SECRET_ACCESS_KEY: 'fake-access-secret',
 };
-const writerEnv = { ...env, BACKUP_DATABASE_URL: dbUrl, BACKUP_AGE_RECIPIENT: 'age1fakepublicrecipient' };
+const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+const recipient = 'age1fakepublicrecipient';
+const recipientSha256 = hash(recipient);
+const integrityEnv = { ...env, BACKUP_AGE_RECIPIENT_SHA256: recipientSha256 };
+const writerEnv = { ...integrityEnv, BACKUP_DATABASE_URL: dbUrl, BACKUP_AGE_RECIPIENT: recipient };
 const core = { tenants: 1, members: 2, products: 3 };
 const cipher = Buffer.from('age-encryption.org/v1\nmock encrypted bytes');
-const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const dumpHex = hash('mock plain bytes');
 const cipherHex = hash(cipher);
 const manifest = {
   timestamp: '20260302T023700Z', source: 'read-replica', role: 'backup_reader', database: 'example', dumpFile: `${name}.dump`,
-  serverVersion: '17.5', pgMajor: 17, dumpBytes: 16, encryptedBytes: cipher.length, sha256Dump: dumpHex, sha256Encrypted: cipherHex, rowCounts: core,
+  serverVersion: '17.5', pgMajor: 17, dumpBytes: 16, encryptedBytes: cipher.length, sha256Dump: dumpHex, sha256Encrypted: cipherHex,
+  rowCounts: core, recipientSha256,
 };
-const legacyManifest = { ...manifest, runUrl: 'https://origin.example.invalid/job' };
+const legacyManifest = { ...manifest, recipientSha256: undefined, runUrl: 'https://origin.example.invalid/job' };
 const checksums = checksumFile(name, dumpHex, cipherHex);
 const workspaces: string[] = [];
 
@@ -54,7 +58,7 @@ const history = (days: number) => Array.from({ length: days }, (_, offset) =>
 function fakeReader(list: ListedObject[] = triplet(base), content: Record<string, Buffer | string> = {}) {
   const manifests = Object.fromEntries(list.filter(({ key }) => key.endsWith('.manifest.json')).map(({ key }) => {
     const run = basename(key, '.manifest.json');
-    return [key, JSON.stringify({ ...legacyManifest, timestamp: run.slice('backup--'.length), dumpFile: `${run}.dump` })];
+    return [key, JSON.stringify({ ...manifest, timestamp: run.slice('backup--'.length), dumpFile: `${run}.dump` })];
   }));
   const blobs: Record<string, string | Buffer> = {
     [`${base}.dump.age`]: cipher, [`${base}.sha256`]: checksums, ...manifests, ...content,
@@ -105,7 +109,7 @@ function harness({ reader = fakeReader(), probe = 't|on|backup_reader|f|170005',
     log: vi.fn<Effects['log']>(),
     alert: vi.fn<Effects['alert']>().mockResolvedValue(undefined),
   } satisfies Effects;
-  const job = (mode: string, config: Env = env) => runBackupJob([mode], config, {
+  const job = (mode: string, config: Env = mode === 'integrity' ? integrityEnv : env) => runBackupJob([mode], config, {
     ...effects,
     now: mode === 'backup' ? () => new Date('2026-03-02T02:37:00Z') : effects.now,
   }, signal);
@@ -169,6 +173,17 @@ describe('backup', () => {
     expect(await h.job('backup', { ...writerEnv, [key]: value })).toBe(1);
     expect(h.effects.run).not.toHaveBeenCalled();
     expect(h.effects.alert).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [undefined, 'missing'], [' ', 'missing'], ['A'.repeat(64), 'invalid'],
+    ['a'.repeat(64), 'age recipient does not match'], [hash(`${recipient}\n`), 'age recipient does not match'],
+  ])('does not connect with a missing, invalid or mismatched recipient pin (%j)', async (pin, reason) => {
+    const h = harness();
+    expect(await h.job('backup', { ...writerEnv, BACKUP_AGE_RECIPIENT_SHA256: pin })).toBe(1);
+    expect(h.effects.run).not.toHaveBeenCalled();
+    expect(h.effects.writer).not.toHaveBeenCalled();
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`${reason} BACKUP_AGE_RECIPIENT_SHA256`));
   });
 
   it('uploads all three objects before alerting on a missing core table', async () => {
@@ -243,7 +258,7 @@ describe('backup', () => {
 
 describe('monitor', () => {
   it('passes a fresh triplet and reads its legacy manifest without fetching the dump', async () => {
-    const r = fakeReader();
+    const r = fakeReader(triplet(base), { [`${base}.manifest.json`]: JSON.stringify(legacyManifest) });
     const h = harness({ reader: r });
     expect(await h.job('monitor')).toBe(0);
     expect(r.get).toHaveBeenCalledExactlyOnceWith(`${base}.manifest.json`);
@@ -305,6 +320,23 @@ describe('integrity', () => {
     expect(h.effects.run).not.toHaveBeenCalled();
     expect(h.effects.writer).not.toHaveBeenCalled();
     expect(readdirSync(h.root)).toEqual([]);
+  });
+
+  it('requires a valid pin before creating the storage reader', async () => {
+    for (const [config, reason] of [[env, 'missing'], [{ ...env, BACKUP_AGE_RECIPIENT_SHA256: 'not-a-pin' }, 'invalid']] as const) {
+      const h = harness();
+      expect(await h.job('integrity', config)).toBe(1);
+      expect(h.effects.reader).not.toHaveBeenCalled();
+      expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`${reason} BACKUP_AGE_RECIPIENT_SHA256`));
+    }
+  });
+
+  it.each([undefined, 'a'.repeat(64)])('refuses a missing or mismatched manifest pin (%j)', async (pin) => {
+    const r = fakeReader(triplet(base), { [`${base}.manifest.json`]: JSON.stringify({ ...manifest, recipientSha256: pin }) });
+    const h = harness({ reader: r });
+    expect(await h.job('integrity')).toBe(1);
+    expect(r.get).toHaveBeenCalledExactlyOnceWith(`${base}.manifest.json`);
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('backup manifest does not match BACKUP_AGE_RECIPIENT_SHA256'));
   });
 
   it.each([
@@ -404,7 +436,8 @@ it.each(['monitor', 'integrity', 'retention-check'])('only accepts rehearsal man
   const production = harness({ reader: r });
   expect(await production.job(mode)).toBe(1);
   expect(production.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('rehearsal backup requires BACKUP_REHEARSAL=true'));
-  expect(await harness({ reader: r }).job(mode, { ...env, BACKUP_REHEARSAL: 'true' })).toBe(0);
+  const config = mode === 'integrity' ? integrityEnv : env;
+  expect(await harness({ reader: r }).job(mode, { ...config, BACKUP_REHEARSAL: 'true' })).toBe(0);
 });
 
 it.each(['monitor', 'integrity', 'retention-check'])('rejects even empty writer-only variables before %s starts', async (mode) => {

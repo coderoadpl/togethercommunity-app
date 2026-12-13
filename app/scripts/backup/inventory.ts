@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { BackupFailure, METADATA_LIMIT, isSourceKind } from './contracts.js';
+import { BackupFailure, isSourceKind, METADATA_LIMIT, SHA256_HEX } from './contracts.js';
 import type { ListedObject, Reader, Settings } from './contracts.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -9,7 +9,6 @@ const MAX_CLOCK_SKEW = 5 * 60 * 1000;
 const SUFFIXES = ['.dump.age', '.sha256', '.manifest.json'] as const;
 type Suffix = typeof SUFFIXES[number];
 const KEY_FORMAT = /^(neon|ovh)\/(\d{4}-\d{2}-\d{2})\/(backup--(\d{8}T\d{6}Z))(\.dump\.age|\.sha256|\.manifest\.json)$/u;
-const SHA256 = /^[a-f0-9]{64}$/u;
 
 export const rowCountsSchema = z.record(z.number().int().nonnegative().safe());
 export const utcStamp = (date: Date) => date.toISOString().replace(/\.\d{3}Z$/u, 'Z');
@@ -26,8 +25,9 @@ const manifestSchema = z.object({
   pgMajor: z.number().int().positive(),
   dumpBytes: z.number().int().positive().safe(),
   encryptedBytes: z.number().int().positive().safe(),
-  sha256Dump: z.string().regex(SHA256),
-  sha256Encrypted: z.string().regex(SHA256),
+  sha256Dump: z.string().regex(SHA256_HEX),
+  sha256Encrypted: z.string().regex(SHA256_HEX),
+  recipientSha256: z.string().regex(SHA256_HEX).optional(),
   rowCounts: rowCountsSchema,
 });
 

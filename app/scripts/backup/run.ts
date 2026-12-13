@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { z } from 'zod';
 
-import { AGE_HEADER, BackupFailure, isSourceKind, optional, parseMode, required, settingsFrom } from './contracts.js';
+import { AGE_HEADER, BackupFailure, isSourceKind, optional, parseMode, required, settingsFrom, SHA256_HEX } from './contracts.js';
 import type { Effects, Env, LocalEffects, Mode, ObjectBody, Reader, Settings, Writer } from './contracts.js';
 import { backupName, checkRetention, checksumFile, newestBackup, objectText, readManifest, requireFresh, rowCountsSchema, utcStamp } from './inventory.js';
 import { DEFAULT_BACKUP_ROLE, majorVersion, parseProbe, postgresEnvironment, readOnlyFailures, validateRecipient } from './source.js';
@@ -23,7 +23,13 @@ const countQuery = (tables: string[]) => `SELECT json_build_object(
 const sourceMetadata = z.object({ serverVersion: z.string().min(1), database: z.string().min(1), rowCounts: rowCountsSchema });
 
 type WriterEffects = Pick<Effects, 'now' | 'run' | 'withWorkspace' | 'writer' | 'log'>;
-type ReaderEffects = Pick<Effects, 'now' | 'withWorkspace'>;
+type ReaderEffects = Pick<Effects, 'now' | 'withWorkspace' | 'reader'>;
+
+function recipientPin(env: Env): string {
+  const pin = required(env, 'BACKUP_AGE_RECIPIENT_SHA256');
+  if (!SHA256_HEX.test(pin)) throw new BackupFailure('invalid BACKUP_AGE_RECIPIENT_SHA256');
+  return pin;
+}
 
 function parseSourceMetadata(text: string) {
   try {
@@ -49,6 +55,10 @@ async function writeBackup(effects: WriterEffects, env: Env, settings: Settings)
   const kind = optional(env, 'BACKUP_SOURCE_KIND') ?? 'read-replica';
   if (!isSourceKind(kind)) throw new BackupFailure('invalid BACKUP_SOURCE_KIND');
   const recipient = validateRecipient(required(env, 'BACKUP_AGE_RECIPIENT'));
+  const recipientSha256 = recipientPin(env);
+  if (createHash('sha256').update(recipient).digest('hex') !== recipientSha256) {
+    throw new BackupFailure('age recipient does not match BACKUP_AGE_RECIPIENT_SHA256');
+  }
   const role = optional(env, 'BACKUP_DB_ROLE') ?? DEFAULT_BACKUP_ROLE;
   const pgEnv = postgresEnvironment(required(env, 'BACKUP_DATABASE_URL'), role, kind);
   const stamp = utcStamp(effects.now());
@@ -76,7 +86,7 @@ async function writeBackup(effects: WriterEffects, env: Env, settings: Settings)
 
     const manifest = {
       timestamp: name.slice('backup--'.length), source: kind, role, dumpFile, pgMajor,
-      dumpBytes: dump.bytes, encryptedBytes: ciphertext.bytes, sha256Dump: dump.hex, sha256Encrypted: ciphertext.hex,
+      dumpBytes: dump.bytes, encryptedBytes: ciphertext.bytes, sha256Dump: dump.hex, sha256Encrypted: ciphertext.hex, recipientSha256,
       ...metadata,
       origin: { pod: optional(env, 'POD_NAME'), job: optional(env, 'JOB_NAME') },
       ...(settings.rehearsal ? { rehearsal: true } : {}),
@@ -92,9 +102,10 @@ async function writeBackup(effects: WriterEffects, env: Env, settings: Settings)
   });
 }
 
-async function verifyIntegrity(reader: Reader, settings: Settings, effects: ReaderEffects): Promise<void> {
+async function verifyIntegrity(reader: Reader, settings: Settings, effects: ReaderEffects, pin: string): Promise<void> {
   const latest = await newestBackup(reader, settings, true);
   const manifest = await readManifest(reader, latest, settings);
+  if (manifest.recipientSha256 !== pin) throw new BackupFailure('backup manifest does not match BACKUP_AGE_RECIPIENT_SHA256');
   if (settings.coreTables.some((table) => (manifest.rowCounts[table] ?? 0) <= 0)) {
     throw new BackupFailure('backup manifest has an empty core table');
   }
@@ -113,19 +124,22 @@ async function verifyIntegrity(reader: Reader, settings: Settings, effects: Read
   });
 }
 
-async function runReader(mode: Exclude<Mode, 'backup'>, reader: Reader, settings: Settings, effects: ReaderEffects): Promise<void> {
+async function runReader(mode: Exclude<Mode, 'backup'>, env: Env, settings: Settings, effects: ReaderEffects): Promise<void> {
   switch (mode) {
     case 'monitor': {
+      const reader = effects.reader(settings);
       const latest = await newestBackup(reader, settings, false);
       await readManifest(reader, latest, settings);
       requireFresh(latest, effects.now());
       break;
     }
-    case 'integrity':
-      await verifyIntegrity(reader, settings, effects);
+    case 'integrity': {
+      const pin = recipientPin(env);
+      await verifyIntegrity(effects.reader(settings), settings, effects, pin);
       break;
+    }
     case 'retention-check':
-      await checkRetention(reader, settings, effects.now());
+      await checkRetention(effects.reader(settings), settings, effects.now());
       break;
   }
 }
@@ -141,7 +155,7 @@ export async function runBackupJob(args: readonly string[], env: Env, effects: E
     signal.throwIfAborted();
     const settings = settingsFrom(env);
     if (mode === 'backup') await writeBackup(effects, env, settings);
-    else await runReader(mode, effects.reader(settings), settings, { now: effects.now, withWorkspace: effects.withWorkspace });
+    else await runReader(mode, env, settings, effects);
     signal.throwIfAborted();
     effects.log({ level: 'info', mode, event: 'healthy' });
     return 0;

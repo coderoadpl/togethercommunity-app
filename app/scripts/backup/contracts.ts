@@ -107,3 +107,4 @@ export function settingsFrom(env: Env): Settings {
 
 export const AGE_HEADER = Buffer.from('age-encryption.org/v1\n');
 export const METADATA_LIMIT = 64 * 1024;
+export const SHA256_HEX = /^[a-f0-9]{64}$/u;

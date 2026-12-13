@@ -36,7 +36,7 @@ const itemCopy = (
   }
 };
 
-const SetupGroup = ({ heading, items }: { heading: string; items: TenantSetupItem[] }) => {
+const SetupGroup = ({ heading, items, stackItems }: { heading: string; items: TenantSetupItem[]; stackItems: boolean }) => {
   const t = useTranslations();
   const navigate = useNavigate();
 
@@ -66,9 +66,9 @@ const SetupGroup = ({ heading, items }: { heading: string; items: TenantSetupIte
                 }}
                 sx={{
                   display: 'flex',
-                  alignItems: 'flex-start',
-                  gap: '0.75rem',
-                  flexDirection: { xs: 'column', sm: 'row' },
+                  alignItems: stackItems ? 'stretch' : 'flex-start',
+                  gap: stackItems ? '0.5rem' : '0.75rem',
+                  flexDirection: stackItems ? 'column' : { xs: 'column', sm: 'row' },
                 }}
               >
                 <ListItemText primary={copy.label} secondary={copy.impact} sx={{ flex: 1, minWidth: 0, m: 0 }} />
@@ -77,7 +77,7 @@ const SetupGroup = ({ heading, items }: { heading: string; items: TenantSetupIte
                   color={item.configured ? 'success' : 'warning'}
                   variant="outlined"
                   label={item.configured ? t.tenantSetup.itemConfigured : t.tenantSetup.itemMissing}
-                  sx={{ flexShrink: 0, alignSelf: 'flex-start', mt: { xs: '0.35rem', sm: '0.15rem' } }}
+                  sx={{ flexShrink: 0, alignSelf: 'flex-start', mt: stackItems ? 0 : { xs: '0.35rem', sm: '0.15rem' } }}
                 />
               </ListItemButton>
             </ListItem>
@@ -88,7 +88,7 @@ const SetupGroup = ({ heading, items }: { heading: string; items: TenantSetupIte
   );
 };
 
-export const TenantSetupChecklist = () => {
+export const TenantSetupChecklist = ({ stackItems = false }: { stackItems?: boolean }) => {
   const t = useTranslations();
   const [expanded, setExpanded] = useState(false);
   const setup = useQuery(actions.tenantSetupReadiness);
@@ -136,8 +136,8 @@ export const TenantSetupChecklist = () => {
       ) : null}
       {itemsVisible ? (
         <>
-          <SetupGroup heading={t.tenantSetup.requiredHeading} items={byTier('required')} />
-          <SetupGroup heading={t.tenantSetup.optionalHeading} items={byTier('optional')} />
+          <SetupGroup heading={t.tenantSetup.requiredHeading} items={byTier('required')} stackItems={stackItems} />
+          <SetupGroup heading={t.tenantSetup.optionalHeading} items={byTier('optional')} stackItems={stackItems} />
         </>
       ) : null}
     </ChecklistSection>

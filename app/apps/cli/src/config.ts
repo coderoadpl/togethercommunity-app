@@ -181,7 +181,9 @@ export const isTogetherRepo = (cwd: string): boolean => {
       const marker: unknown = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
       const parsed = packageMarkerSchema.safeParse(marker);
       if (parsed.success && parsed.data.name === 'together') return true;
-    } catch {}
+    } catch {
+      // A missing, unreadable, or malformed manifest does not rule out a valid ancestor marker.
+    }
     if (directory === root) return false;
     directory = dirname(directory);
   }

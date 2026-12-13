@@ -214,6 +214,16 @@ describe('origin selection', () => {
     expect(config.isTogetherRepo(outsideRepo)).toBe(false);
   });
 
+  it('looks past a malformed child package marker', () => {
+    const childManifest = join(repoChild, 'package.json');
+    writeFileSync(childManifest, '{');
+    try {
+      expect(config.isTogetherRepo(repoChild)).toBe(true);
+    } finally {
+      rmSync(childManifest);
+    }
+  });
+
   it('uses the API URL flag over env, repo detection, and stored origin', () => {
     expect(
       config.resolveCliConfig({

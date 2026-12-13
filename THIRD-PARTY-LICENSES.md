@@ -326,6 +326,7 @@ invoices can be checked locally.
 - [@jridgewell/resolve-uri@3.1.2](https://github.com/jridgewell/resolve-uri#readme) - MIT
 - [@jridgewell/sourcemap-codec@1.5.5](https://github.com/jridgewell/sourcemaps/tree/main/packages/sourcemap-codec) - MIT
 - [@jridgewell/trace-mapping@0.3.31](https://github.com/jridgewell/sourcemaps/tree/main/packages/trace-mapping) - MIT
+- [@leichtgewicht/ip-codec@2.0.5](https://github.com/martinheidegger/ip-codec#readme) - MIT
 - [@levischuck/tiny-cbor@0.2.11](https://github.com/levischuck/tiny-cbor#readme) - MIT
 - [@mongodb-js/saslprep@1.6.3](https://github.com/mongodb-js/devtools-shared/tree/main/packages/saslprep) - MIT
 - [@mswjs/interceptors@0.41.9](https://github.com/mswjs/interceptors#readme) - MIT
@@ -500,15 +501,15 @@ invoices can be checked locally.
 - [@storybook/react-vite@10.5.4](https://github.com/storybookjs/storybook/tree/next/code/frameworks/react-vite) - MIT
 - [@storybook/react@10.5.4](https://github.com/storybookjs/storybook/tree/next/code/renderers/react) - MIT
 - [@tanstack/eslint-plugin-query@5.101.4](https://tanstack.com/query) - MIT
-- [@tanstack/history@1.162.0](https://tanstack.com/router) - MIT
+- [@tanstack/history@1.162.5](https://tanstack.com/router) - MIT
 - [@tanstack/query-core@5.101.4](https://tanstack.com/query) - MIT
 - [@tanstack/query-devtools@5.101.4](https://tanstack.com/query) - MIT
 - [@tanstack/react-query-devtools@5.101.4](https://tanstack.com/query) - MIT
 - [@tanstack/react-query@5.101.4](https://tanstack.com/query) - MIT
-- [@tanstack/react-router@1.170.18](https://tanstack.com/router) - MIT
-- [@tanstack/react-store@0.9.3](https://tanstack.com/store) - MIT
-- [@tanstack/router-core@1.171.15](https://tanstack.com/router) - MIT
-- [@tanstack/store@0.9.3](https://tanstack.com/store) - MIT
+- [@tanstack/react-router@1.170.46](https://tanstack.com/router) - MIT
+- [@tanstack/react-store@0.11.4](https://tanstack.com/store) - MIT
+- [@tanstack/router-core@1.171.39](https://tanstack.com/router) - MIT
+- [@tanstack/store@0.11.3](https://tanstack.com/store) - MIT
 - [@testing-library/dom@10.4.1](https://github.com/testing-library/dom-testing-library#readme) - MIT
 - [@testing-library/jest-dom@6.9.1](https://github.com/testing-library/jest-dom#readme) - MIT
 - [@testing-library/react@16.3.2](https://github.com/testing-library/react-testing-library#readme) - MIT
@@ -552,6 +553,7 @@ invoices can be checked locally.
 - [@types/babel__traverse@7.28.0](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/babel__traverse) - MIT
 - [@types/chai@5.2.3](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/chai) - MIT
 - [@types/deep-eql@4.0.2](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/deep-eql) - MIT
+- [@types/dns-packet@5.6.5](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/dns-packet) - MIT
 - [@types/doctrine@0.0.9](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/doctrine) - MIT
 - [@types/estree@1.0.9](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/estree) - MIT
 - [@types/json-schema@7.0.15](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/json-schema) - MIT
@@ -718,6 +720,7 @@ invoices can be checked locally.
 - [dequal@2.0.3](https://github.com/lukeed/dequal#readme) - MIT
 - [detect-libc@2.1.2](https://github.com/lovell/detect-libc#readme) - Apache-2.0
 - [dijkstrajs@1.0.3](https://github.com/tcort/dijkstrajs) - MIT
+- [dns-packet@5.6.1](https://github.com/mafintosh/dns-packet) - MIT
 - [doctrine@2.1.0](https://github.com/eslint/doctrine) - Apache-2.0
 - [doctrine@3.0.0](https://github.com/eslint/doctrine) - Apache-2.0
 - [dom-accessibility-api@0.5.16](https://github.com/eps1lon/dom-accessibility-api#readme) - MIT
@@ -1158,8 +1161,8 @@ invoices can be checked locally.
 - [until-async@3.0.2](https://github.com/kettanaito/until-async) - MIT
 - [update-browserslist-db@1.2.3](https://github.com/browserslist/update-db#readme) - MIT
 - [uri-js@4.4.1](https://github.com/garycourt/uri-js) - BSD-2-Clause
-- [use-sync-external-store@1.6.0](https://github.com/facebook/react#readme) - MIT
-- [use-sync-external-store@1.7.0](https://github.com/facebook/react#readme) - MIT
+- [use-sync-external-store@1.6.0](https://github.com/react/react#readme) - MIT
+- [use-sync-external-store@1.7.0](https://github.com/react/react#readme) - MIT
 - [vite@7.3.7](https://vite.dev) - MIT
 - [vitest@4.1.12](https://vitest.dev) - MIT
 - [w3c-keyname@2.2.8](https://github.com/marijnh/w3c-keyname#readme) - MIT

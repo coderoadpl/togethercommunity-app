@@ -122,6 +122,7 @@ import { registerDirectSalesLinkRoutes } from './direct-sales-link-routes.js';
 import { registerPublicParcelLockerRoutes } from './parcel-locker-routes.js';
 import { directSalesLinkCopy } from './direct-sales-link-page.js';
 import { registerDeepHealthRoute } from './deep-health-route.js';
+import { registerDomainRoutingCheck } from './domain-routing-check-route.js';
 import { registerManifestRoute } from './manifest.js';
 import { registerPublicMarketingRoutes } from './marketing-routes.js';
 import {
@@ -312,6 +313,7 @@ const checkoutStripeTerms = (settings: TenantSettings | null, language: Language
 };
 
 export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void => {
+  registerDomainRoutingCheck(app, deps.domainProvisioner.provider === 'dns' ? deps.domainRoutingCheckSecret : undefined, deps.authTrustedProxyHeader);
   registerFurgonetkaWebhookReceiver(app, deps.furgonetkaWebhook, deps.authTrustedProxyHeader);
   registerDirectSalesLinkRoutes(app, deps);
   registerPublicMetaCapiRoutes(app, deps);

@@ -414,6 +414,26 @@ const runIdentifierFirstPath = async (webBaseUrl: string): Promise<void> => {
   }
 };
 
+const runStudioSettingsReturnTo = async (webBaseUrl: string): Promise<void> => {
+  const returnTo = '/panel/settings?source=domains#domains';
+  const loginUrl = `${webBaseUrl}/login?${new URLSearchParams({ returnTo })}`;
+  const settingsUrl = webBaseUrl + returnTo;
+  const browser = await launchBrowser();
+  try {
+    const context = await browser.newContext({ extraHTTPHeaders: nextClientHeaders() });
+    await restrictBrowserToLocalRequests(context);
+    const page = await context.newPage();
+    await page.goto(settingsUrl, { waitUntil: 'domcontentloaded' });
+    await page.waitForURL(loginUrl, { timeout: 15000 });
+    await signInWithPassword(page, 'creator@together.dev', DEMO_SEED_PASSWORD);
+    await page.waitForURL(settingsUrl, { timeout: 15000 });
+    await page.locator('#domains').getByTestId('tenant-canonical-address').waitFor({ state: 'visible', timeout: 15000 });
+    console.log('auth-e2e: password sign-in returns the Studio owner to domain settings OK');
+  } finally {
+    await browser.close();
+  }
+};
+
 const runMagicLinkReturnToPath = async (webBaseUrl: string): Promise<void> => {
   const protectedLessonPath = '/my/courses/course-acme/lessons/lesson-acme-intro';
   const protectedLessonUrl = `${protectedLessonPath}#installation-notes`;
@@ -981,12 +1001,13 @@ try {
   });
   if (loopbackProof) console.log(loopbackReadyLine);
   if (!entitlementProofOnly) {
+    const studioBaseUrl = `http://studio.localhost:${port}`;
+    await runStudioSettingsReturnTo(studioBaseUrl);
     await runPasswordResetPath(createAuthE2eTransport(connectUrl, webBaseUrl), webBaseUrl);
     await runTotpPath(createAuthE2eTransport(connectUrl, webBaseUrl));
     await runEmptySecureSessionCookiePath(createAuthE2eTransport(connectUrl, webBaseUrl));
     await runIdentifierFirstPath(webBaseUrl);
     await runMagicLinkReturnToPath(webBaseUrl);
-    const studioBaseUrl = `http://studio.localhost:${port}`;
     await runWelcomePurchases({ connectUrl, webBaseUrl: studioBaseUrl, canonicalOrigin: studioBaseUrl, launchBrowser });
     await runAttributionPurchase(studioBaseUrl, launchBrowser);
     await runSignedOutDownloadReturn(studioBaseUrl, launchBrowser);

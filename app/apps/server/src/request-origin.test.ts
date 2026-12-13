@@ -46,6 +46,7 @@ const deps = (overrides: Partial<Deps> = {}): Deps => ({
   },
   tenantDomains: tenantDomainRepositoryStub({
     findByDomain: async (host) => domains.find((domain) => domain.domain === host) ?? null,
+    findAnyByDomain: async (host) => domains.find((domain) => domain.domain === host) ?? null,
     listByTenant: async (tenantId) => domains.filter((domain) => domain.tenantId === tenantId),
   }),
   authPort: {

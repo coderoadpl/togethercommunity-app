@@ -48,31 +48,45 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           REPOSITORY_ID: ${{ github.repository_id }}
           EXPECTED_SHA: ${{ steps.health.outputs.expected_sha }}
+          MONITOR: prod-smoke.yml
+          ENVIRONMENT: production
         run: |
           marker="prod-smoke-cluster-pass-$EXPECTED_SHA"
-          for attempt in 1 2 3; do
-            if artifacts=$(timeout 20s gh api "repos/$REPOSITORY/actions/artifacts?name=$marker&per_page=100") &&
-              accepted=$(jq -er --arg name "$marker" --arg repository_id "$REPOSITORY_ID" '
-                if (.artifacts | type) != "array" then error("invalid artifacts response") else
-                  any(.artifacts[]; .name == $name and .expired == false and
-                    .workflow_run.head_branch == "main" and
-                    .workflow_run.head_repository_id == ($repository_id | tonumber)) | tostring
-                end' <<< "$artifacts"); then
-              if [ "$accepted" = "true" ]; then
-                echo "due=false" >> "$GITHUB_OUTPUT"
-              else
-                echo "due=true" >> "$GITHUB_OUTPUT"
+          state_name="alert-gate-${MONITOR%.yml}-$ENVIRONMENT"
+          lookup_artifacts() {
+            for attempt in 1 2 3; do
+              if artifacts=$(timeout 20s gh api "repos/$REPOSITORY/actions/artifacts?name=$1&per_page=100") &&
+                jq -e '(.artifacts | type) == "array"' <<< "$artifacts" > /dev/null; then
+                printf '%s' "$artifacts"
+                return 0
               fi
-              exit 0
+              if [ "$attempt" -lt 3 ]; then sleep 2; fi
+            done
+            return 1
+          }
+          if passes=$(lookup_artifacts "$marker") && states=$(lookup_artifacts "$state_name") &&
+            accepted=$(jq -ner --argjson passes "$passes" --argjson states "$states" \
+              --arg name "$marker" --arg state_name "$state_name" --arg repository_id "$REPOSITORY_ID" '
+              [$passes.artifacts[] | select(.name == $name and .expired == false and
+                .workflow_run.head_branch == "main" and
+                .workflow_run.head_repository_id == ($repository_id | tonumber)) |
+                .created_at | fromdateiso8601] | max as $pass |
+              [$states.artifacts[] | select(.name == $state_name and .expired == false) |
+                .created_at | fromdateiso8601] | max as $state |
+              ($pass != null and $state != null and $pass >= $state) | tostring'); then
+            if [ "$accepted" = "true" ]; then
+              echo "due=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "due=true" >> "$GITHUB_OUTPUT"
             fi
-            if [ "$attempt" -lt 3 ]; then sleep 2; fi
-          done
-          echo "::notice::cluster pass lookup unavailable after three attempts; measuring again"
+            exit 0
+          fi
+          echo "::notice::cluster pass or alert state lookup unavailable; measuring again"
           echo "due=true" >> "$GITHUB_OUTPUT"
   smoke:
     needs: probe
     if: >-
-      always() &&
+      !cancelled() &&
       (github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'schedule' && needs.probe.result == 'success' && needs.probe.outputs.due == 'true') ||
        (github.event_name == 'deployment_status' && vars.PROD_SMOKE_DELIVERY != 'cluster' &&
@@ -115,7 +129,7 @@ jobs:
           fi
           tenant_base_url="https://$SMOKE_TENANT.togethercommunity.app"
           delivery=hosting
-          if [ "$ACTIVE_DELIVERY" = "cluster" ]; then delivery=cluster; fi
+          if [ "${ACTIVE_DELIVERY,,}" = "cluster" ]; then delivery=cluster; fi
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             base_url="${DISPATCH_BASE_URL:-$PROD_BASE_URL}"
             expected_sha="$DISPATCH_SHA"
@@ -177,6 +191,7 @@ jobs:
       - name: Wait for the deployment to serve the expected commit
         id: alias
         env:
+          EVENT_NAME: ${{ github.event_name }}
           BASE_URL: ${{ steps.target.outputs.base_url }}
           EXPECTED_SHA: ${{ steps.target.outputs.expected_sha }}
         run: |
@@ -195,6 +210,11 @@ jobs:
             sleep 10
           done
           if [ "$served" != "$EXPECTED_SHA" ]; then
+            if [ "$EVENT_NAME" = "schedule" ] && [[ "$served" =~ $commit_pattern ]]; then
+              echo "::notice::scheduled measurement superseded: $BASE_URL now serves $served instead of $EXPECTED_SHA; the next tick decides"
+              echo "superseded=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             echo "$BASE_URL still serves \"$served\" instead of $EXPECTED_SHA"
             echo "failing=deployment-alias" >> "$GITHUB_OUTPUT"
             echo "matched=false" >> "$GITHUB_OUTPUT"
@@ -288,6 +308,7 @@ jobs:
           FAILING: ${{ steps.failures.outputs.failing }}
           RESEED_OUTCOME: ${{ steps.reseed.outcome }}
           DELIVERY: ${{ steps.target.outputs.delivery }}
+          SUPERSEDED: ${{ steps.alias.outputs.superseded }}
           EXPECTED_SHA: ${{ steps.target.outputs.expected_sha }}
         run: |
           {
@@ -298,6 +319,10 @@ jobs:
             echo "Expected commit: \`$EXPECTED_SHA\`"
             echo "Commit equality does not attest an image digest."
             echo ""
+            if [ "$SUPERSEDED" = "true" ]; then
+              echo "> Scheduled measurement superseded by a different served commit; no alert state, SMS or pass marker. The next tick decides."
+              echo ""
+            fi
             if [ "$PRODUCTION" != "true" ]; then
               echo "> Diagnostic target or workflow ref: no production credentials, alert state, SMS or pass marker."
               echo ""
@@ -352,6 +377,7 @@ jobs:
           name: prod-smoke-cluster-pass-${{ steps.target.outputs.expected_sha }}
           path: app/smoke.log
           retention-days: 90
+          overwrite: true
       - name: Fail the run on a failing smoke
         if: steps.failures.outputs.failing != ''
         env:

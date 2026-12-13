@@ -64,7 +64,9 @@ const executeStep = (name: string, env: Record<string, string>, files: Record<st
   try {
     for (const [file, content] of Object.entries(files)) writeFileSync(join(directory, file), content);
     const output = join(directory, 'github-output');
+    const summary = join(directory, 'github-summary');
     writeFileSync(output, '');
+    writeFileSync(summary, '');
     const args = step(name).shell === 'bash'
       ? ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script]
       : ['-e', '-c', script];
@@ -72,13 +74,14 @@ const executeStep = (name: string, env: Record<string, string>, files: Record<st
       cwd: directory,
       encoding: 'utf8',
       timeout: 5_000,
-      env: { PATH: process.env.PATH ?? '', GITHUB_OUTPUT: output, ...env },
+      env: { PATH: process.env.PATH ?? '', GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, ...env },
     });
     if (result.error !== undefined) throw result.error;
     const written = readFileSync(output, 'utf8');
     return {
       status: result.status,
       log: `${result.stdout}${result.stderr}`,
+      summary: readFileSync(summary, 'utf8'),
       written,
       outputs: Object.fromEntries(written.split('\n')
         .filter((line) => line.includes('='))
@@ -110,12 +113,12 @@ const resolveTarget = (overrides: Record<string, string>) => executeStep('Resolv
   ...overrides,
 });
 
-const waitForAlias = (servedLines: readonly string[]) => {
+const waitForAlias = (servedLines: readonly string[], event = 'workflow_dispatch', curlExit = 0) => {
   const stubs = mkdtempSync(join(tmpdir(), 'prod-smoke-stubs-'));
   try {
     const quoted = servedLines.map((line) => `'${line}'`).join(' ');
     const commands = {
-      curl: '#!/bin/sh\nexit 0\n',
+      curl: '#!/bin/sh\nexit "$CURL_EXIT"\n',
       jq: `#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' ${quoted}\n`,
       sleep: '#!/bin/sh\nexit 0\n',
     };
@@ -127,15 +130,27 @@ const waitForAlias = (servedLines: readonly string[]) => {
       PATH: `${stubs}:${process.env.PATH ?? ''}`,
       BASE_URL: TENANT_HOST,
       EXPECTED_SHA: DEPLOYED_SHA,
+      EVENT_NAME: event,
+      CURL_EXIT: String(curlExit),
     });
   } finally {
     rmSync(stubs, { recursive: true, force: true });
   }
 };
 
+const STATE_NAME = 'alert-gate-prod-smoke-production';
+const STATE_TIME = '2026-01-02T03:04:05Z';
+const PASS_TIME = '2026-01-02T03:04:06Z';
+const clusterState = (overrides: Record<string, unknown> = {}) => ({
+  name: STATE_NAME, expired: false, created_at: STATE_TIME, ...overrides,
+});
+
 const probeMarker = (
   artifacts: readonly Record<string, unknown>[],
-  { sha = DEPLOYED_SHA, failures = 0, malformed = false, historySize = 0 } = {},
+  {
+    sha = DEPLOYED_SHA, failures = 0, malformed = false, historySize = 0,
+    states = [clusterState()], stateFailures = 0, malformedState = false,
+  } = {},
 ) => {
   const stubs = mkdtempSync(join(tmpdir(), 'prod-smoke-marker-'));
   try {
@@ -143,9 +158,15 @@ const probeMarker = (
     writeFileSync(calls, '');
     writeFileSync(join(stubs, 'gh'), `#!/bin/bash
 printf '%s\\n' "$*" >> "$CALLS"
-count=$(wc -l < "$CALLS")
-if [ "$count" -le "$FAILURES" ]; then exit 1; fi
-printf '%s' "$ARTIFACTS"
+if [[ "$*" == *"name=$STATE_NAME&"* ]]; then
+  count=$(grep -cF "name=$STATE_NAME&" "$CALLS")
+  if [ "$count" -le "$STATE_FAILURES" ]; then exit 1; fi
+  printf '%s' "$STATES"
+else
+  count=$(grep -cvF "name=$STATE_NAME&" "$CALLS")
+  if [ "$count" -le "$FAILURES" ]; then exit 1; fi
+  printf '%s' "$ARTIFACTS"
+fi
 `, { mode: 0o755 });
     writeFileSync(join(stubs, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
     const result = executeStep('Check for a recorded cluster pass of this commit', {
@@ -155,6 +176,11 @@ printf '%s' "$ARTIFACTS"
       EXPECTED_SHA: sha,
       FAILURES: String(failures),
       ARTIFACTS: malformed ? '{}' : JSON.stringify({ artifacts, total_count: historySize }),
+      STATES: malformedState ? '{}' : JSON.stringify({ artifacts: states, total_count: historySize }),
+      STATE_NAME,
+      STATE_FAILURES: String(stateFailures),
+      MONITOR: 'prod-smoke.yml',
+      ENVIRONMENT: 'production',
       CALLS: calls,
     });
     return { ...result, calls: readFileSync(calls, 'utf8').trim().split('\n') };
@@ -181,6 +207,7 @@ const probeHealth = (health: string, tenant = SMOKE_TENANT_SLUG, curlExit = 0) =
 const clusterPass = (overrides: Record<string, unknown> = {}) => ({
   name: `prod-smoke-cluster-pass-${DEPLOYED_SHA}`,
   expired: false,
+  created_at: PASS_TIME,
   workflow_run: { head_branch: 'main', head_repository_id: 123 },
   ...overrides,
 });
@@ -188,6 +215,7 @@ const clusterPass = (overrides: Record<string, unknown> = {}) => ({
 const evaluate = (expression: string, context: Record<string, unknown>): unknown =>
   runInNewContext(expression.replace(/^\$\{\{\s*|\s*\}\}$/g, ''), {
     always: () => true,
+    cancelled: () => false,
     success: () => true,
     format: (template: string, ...values: unknown[]) => template.replace(/\{(\d+)\}/g,
       (_match, index: string) => String(values[Number(index)])),
@@ -246,7 +274,7 @@ describe('prod-smoke workflow', () => {
       'github-token': '${{ github.token }}',
     });
     expect(workflow.jobs.probe.steps.every((candidate) => candidate.uses === undefined)).toBe(true);
-    expect(JSON.stringify(workflow.jobs.probe)).not.toMatch(/secrets\.|alert-gate|alert-sms|upload-artifact/);
+    expect(JSON.stringify(workflow.jobs.probe)).not.toMatch(/secrets\.|alert-sms|upload-artifact|\/zip/);
     expect(enabledJobs('schedule', 'cluster', '', '', 'false', 'success').smoke).toBe(false);
   });
 
@@ -267,6 +295,7 @@ describe('prod-smoke workflow', () => {
       expect(result.outputs).toEqual({ due: 'true' });
       expect(result.calls).toEqual([
         `api repos/owner/repo/actions/artifacts?name=prod-smoke-cluster-pass-${DEPLOYED_SHA}&per_page=100`,
+        `api repos/owner/repo/actions/artifacts?name=${STATE_NAME}&per_page=100`,
       ]);
     }
     const rollback = '0'.repeat(40);
@@ -285,6 +314,75 @@ describe('prod-smoke workflow', () => {
     const malformed = probeMarker([], { malformed: true });
     expect(malformed.outputs).toEqual({ due: 'true' });
     expect(malformed.calls).toHaveLength(3);
+  });
+
+  it('requires a pass at or after the newest unexpired alert state, including rollback and failed repeats', () => {
+    const laterState = clusterState({ created_at: '2026-01-02T03:04:07Z' });
+    const firstPass = clusterPass();
+    expect(probeMarker([firstPass]).outputs).toEqual({ due: 'false' });
+    expect(probeMarker([firstPass], { states: [laterState] }).outputs).toEqual({ due: 'true' });
+    const changedCommit = 'a'.repeat(40);
+    expect(probeMarker([clusterPass({ name: `prod-smoke-cluster-pass-${changedCommit}` })], {
+      sha: changedCommit, states: [laterState],
+    }).outputs).toEqual({ due: 'true' });
+    expect(probeMarker([firstPass], { states: [clusterState({ created_at: PASS_TIME })] }).outputs)
+      .toEqual({ due: 'false' });
+    expect(probeMarker([firstPass, clusterPass({ created_at: '2026-01-02T03:04:08Z' })], {
+      states: [laterState, clusterState()],
+    }).outputs).toEqual({ due: 'false' });
+    expect(probeMarker([firstPass], { states: [clusterState(), laterState] }).outputs).toEqual({ due: 'true' });
+    expect(probeMarker([firstPass], { states: [laterState, clusterState()] }).outputs).toEqual({ due: 'true' });
+    expect(step('Check for a recorded cluster pass of this commit').run).toContain('fromdateiso8601');
+  });
+
+  it('measures when alert state is missing, expired, malformed or unavailable with independent bounded retries', () => {
+    for (const states of [[], [clusterState({ expired: true })], [clusterState({ name: 'other' })],
+      [clusterState({ created_at: 'invalid' })]]) {
+      expect(probeMarker([clusterPass()], { states }).outputs).toEqual({ due: 'true' });
+    }
+    expect(probeMarker([clusterPass({ created_at: 'invalid' })]).outputs).toEqual({ due: 'true' });
+    for (const historySize of [0, 13_000]) {
+      const unavailable = probeMarker([clusterPass()], { stateFailures: 3, historySize });
+      expect(unavailable).toMatchObject({ status: 0, outputs: { due: 'true' } });
+      expect(unavailable.calls).toHaveLength(4);
+      expect(unavailable.calls.filter((call) => call.includes(`name=${STATE_NAME}&`))).toHaveLength(3);
+      const recovered = probeMarker([clusterPass()], { failures: 2, stateFailures: 2, historySize });
+      expect(recovered.outputs).toEqual({ due: 'false' });
+      expect(recovered.calls).toHaveLength(6);
+    }
+    const malformed = probeMarker([clusterPass()], { malformedState: true });
+    expect(malformed.outputs).toEqual({ due: 'true' });
+    expect(malformed.calls).toHaveLength(4);
+  });
+
+  it('derives the exact alert state name with the gate action formula and matching inputs', () => {
+    const gate = step('Gate the alert on a state change');
+    const probe = step('Check for a recorded cluster pass of this commit');
+    expect(probe.env?.['MONITOR']).toBe(gate.with?.['monitor']);
+    expect(probe.env?.['ENVIRONMENT']).toBe(gate.with?.['environment']);
+    expect(`alert-gate-${String(gate.with?.['monitor']).replace(/\.yml$/, '')}-${gate.with?.['environment']}`)
+      .toBe(STATE_NAME);
+    const action = readFileSync(join(import.meta.dirname, '..', '..', '.github', 'actions', 'alert-gate', 'action.yml'), 'utf8');
+    expect(action).toContain('artifact="alert-gate-${MONITOR%.yml}-$ENVIRONMENT"');
+    expect(probe.run).toContain('state_name="alert-gate-${MONITOR%.yml}-$ENVIRONMENT"');
+  });
+
+  it('respects cancellation while allowing a skipped probe for dispatch and provider events', () => {
+    expect(workflow.jobs.smoke.if).toMatch(/^!cancelled\(\) &&/);
+    for (const event of ['workflow_dispatch', 'deployment_status', 'schedule']) {
+      const context = {
+        github: { event_name: event, event: { deployment_status: { state: 'success', environment: 'Production' } } },
+        vars: { PROD_SMOKE_DELIVERY: event === 'schedule' ? 'cluster' : 'hosting' },
+        needs: { probe: { result: event === 'schedule' ? 'success' : 'skipped', outputs: { due: 'true' } } },
+      };
+      expect(evaluate(workflow.jobs.smoke.if, context)).toBe(true);
+      expect(evaluate(workflow.jobs.smoke.if, { ...context, cancelled: () => true })).toBe(false);
+      expect(evaluate(workflow.jobs.smoke.concurrency.group, context)).toBe('prod-smoke');
+    }
+  });
+
+  it('shows cluster delivery for repository variables differing only in letter case', () => {
+    expect(resolveTarget({ ACTIVE_DELIVERY: 'ClUsTeR' }).outputs['delivery']).toBe('cluster');
   });
 
   it('proves scheduled checkout ancestry with one comparison before checkout or production secrets', () => {
@@ -380,6 +478,7 @@ describe('prod-smoke workflow', () => {
     }
     expect(marker.uses).toBe('actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a');
     expect(marker.with?.['retention-days']).toBe(90);
+    expect(marker.with?.['overwrite']).toBe(true);
     expect(String(marker.with?.['name']).replace('${{ steps.target.outputs.expected_sha }}', DEPLOYED_SHA))
       .toBe(clusterPass().name);
     expect(workflow.jobs.smoke.steps.filter((candidate) => String(candidate.with?.['name']).startsWith('prod-smoke-cluster-pass-')))
@@ -675,6 +774,54 @@ describe('prod-smoke workflow', () => {
       BASE_URL: TENANT_HOST,
       EXPECTED_SHA: '',
     })).toEqual({ checked: 'false', matched: 'true' });
+  });
+
+  it('ends a superseded scheduled measurement green without gate, SMS, state or marker', () => {
+    const alias = waitForAlias(['a'.repeat(40)], 'schedule');
+    expect(alias).toMatchObject({ status: 0, outputs: { checked: 'true', superseded: 'true' } });
+    expect(alias.outputs).not.toHaveProperty('matched');
+    expect(alias.outputs).not.toHaveProperty('failing');
+    expect(alias.log).toContain('::notice::scheduled measurement superseded');
+    expect(step('Wait for the deployment to serve the expected commit').env?.['EVENT_NAME'])
+      .toBe('${{ github.event_name }}');
+    const failures = runStep('Collect the failing checks', {
+      RESEED_OUTCOME: 'skipped', RESEED_ATTEMPTED: '', ALIAS_CHECKED: alias.outputs['checked'] ?? '',
+      ALIAS_FAILING: alias.outputs['failing'] ?? '', SMOKE_FAILING: '',
+    });
+    expect(failures['failing']).toBe('');
+    const context = {
+      github: { ref: 'refs/heads/main' }, vars: { PROD_SMOKE_DELIVERY: 'cluster' },
+      steps: {
+        alias: { outputs: { matched: '', ...alias.outputs } },
+        target: { outputs: { production: 'true' } }, failures: { outputs: failures },
+        smoke: { outcome: 'skipped', outputs: { failed: '' } },
+        alert: { outputs: { should_page: '', recovered: '', state_written: '' } },
+      },
+    };
+    for (const name of ['Reseed the smoke tenant', 'Smoke the deployment', 'Gate the alert on a state change',
+      'Send an SMS alert', 'Send a recovery SMS', 'Record the cluster pass', 'Fail the run on a failing smoke']) {
+      expect(evaluate(step(name).if ?? '', context), name).toBe(false);
+    }
+    expect(step('Summarize the smoke checks').env?.['SUPERSEDED']).toBe('${{ steps.alias.outputs.superseded }}');
+    const summary = executeStep('Summarize the smoke checks', {
+      BASE_URL: TENANT_HOST, PRODUCTION: 'true', FAILING: '', RESEED_OUTCOME: 'skipped',
+      DELIVERY: 'cluster', EXPECTED_SHA: DEPLOYED_SHA, SUPERSEDED: alias.outputs['superseded'] ?? '',
+    });
+    expect(summary.status).toBe(0);
+    expect(summary.summary).toContain('Scheduled measurement superseded');
+    expect(summary.summary).toContain('no alert state, SMS or pass marker');
+  });
+
+  it('keeps schedule outages and invalid commits, and strict dispatch/provider mismatches, as alias failures', () => {
+    for (const result of [waitForAlias([], 'schedule', 7), waitForAlias(['invalid'], 'schedule'),
+      waitForAlias([], 'schedule'), waitForAlias([DEPLOYED_SHA.toUpperCase()], 'schedule'),
+      waitForAlias(['a'.repeat(40)], 'workflow_dispatch'), waitForAlias(['a'.repeat(40)], 'deployment_status')]) {
+      expect(result).toMatchObject({ status: 0, outputs: {
+        checked: 'true', failing: 'deployment-alias', matched: 'false',
+      } });
+      expect(result.outputs).not.toHaveProperty('superseded');
+    }
+    expect(waitForAlias([DEPLOYED_SHA], 'schedule').outputs).toEqual({ checked: 'true', matched: 'true' });
   });
 
   it('leaves the alias wait only on a full commit id and shows anything else as empty', () => {

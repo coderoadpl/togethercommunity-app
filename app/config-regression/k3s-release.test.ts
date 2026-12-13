@@ -1,5 +1,5 @@
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -61,23 +61,72 @@ const workflowTriggersSchema = z.object({
   on: z.union([z.string().transform((name) => [name]), z.array(z.string()), z.record(z.unknown()).transform(Object.keys)]),
 });
 
+const workflowJobSchema = z.object({
+  steps: z.array(z.object({
+    uses: z.string().optional(),
+    with: z.record(z.unknown()).optional(),
+    id: z.string().optional(),
+    name: z.string().optional(),
+    env: z.record(z.string()).optional(),
+    run: z.string().optional(),
+  })),
+});
+
+const ciWorkflowSchema = z.object({ jobs: z.object({ check: workflowJobSchema }) });
+
 const releaseWorkflowSchema = z.object({
-  jobs: z.object({ publish: z.object({
-    env: z.record(z.string()),
-    steps: z.array(z.object({
-      uses: z.string().optional(),
-      with: z.record(z.unknown()).optional(),
-      id: z.string().optional(),
-      name: z.string().optional(),
-      env: z.record(z.string()).optional(),
-      run: z.string().optional(),
-    })),
-  }) }),
+  on: z.object({ workflow_dispatch: z.object({ inputs: z.object({ edge_mode: z.object({
+    description: z.string(),
+    default: z.string(),
+    type: z.string(),
+    options: z.array(z.string()),
+  }) }) }) }),
+  jobs: z.object({ publish: workflowJobSchema.extend({ env: z.record(z.string()) }) }),
+});
+
+const rollbackWorkflowSchema = z.object({
+  name: z.string(),
+  jobs: z.object({ 'verify-rollback': workflowJobSchema }),
 });
 
 const buildRelease = (output: string, mode: string) => execFileSync(process.execPath, [
   join(deploy, 'build-release.mjs'), output, appDigest, edgeDigest, commit, sequence, mode,
 ]);
+
+const caddyAdaptRun = () => {
+  const { jobs: { check: { steps } } } = ciWorkflowSchema.parse(manifest(repo, '.github/workflows/ci.yml'));
+  return steps.find((step) => step.name === 'Adapt the default Kubernetes Caddy configuration')?.run ?? '';
+};
+
+const mountedConfigMapName = 'edge-settings-292m9fb48b';
+const caddyDeployment = {
+  kind: 'Deployment',
+  metadata: { name: 'caddy', namespace: 'together-edge' },
+  spec: { template: { spec: {
+    containers: [{ name: 'caddy', volumeMounts: [{ name: 'caddyfile', mountPath: '/etc/caddy' }] }],
+    volumes: [{ name: 'caddyfile', configMap: { name: mountedConfigMapName } }],
+  } } },
+};
+const caddyConfigMap = (name: string, namespace: string, content: string) => ({
+  kind: 'ConfigMap',
+  metadata: { name, namespace },
+  data: { Caddyfile: `import ${content}.caddy`, [`${content}.caddy`]: ':8080' },
+});
+const decoyConfigMaps = [
+  caddyConfigMap('caddy-config-k46ccm6428', 'together-edge', 'unreferenced'),
+  caddyConfigMap(mountedConfigMapName, 'other-namespace', 'foreign'),
+];
+
+const runCaddyAdapt = (output: string, ...fixture: unknown[]) => spawnSync('bash', ['--noprofile', '--norc', '-c', [
+  'kubectl() { cat; }',
+  "docker() { printf '%s\\n' 'Docker invoked' >&2; }",
+  caddyAdaptRun(),
+].join('\n')], {
+  cwd: app,
+  env: { ...process.env, RUNNER_TEMP: output },
+  input: fixture.map((resource) => JSON.stringify(resource)).join('\n---\n'),
+  encoding: 'utf8',
+});
 
 describe('K3s release workflows', () => {
   it.each(['release-production.yml', 'rollback-production.yml'])('only permits manual dispatch of %s', (file) => {
@@ -109,6 +158,97 @@ describe('K3s release workflows', () => {
     expect(step?.run).toMatch(/for artifact in [^\n]+"\$BACKUP_IMAGE@\$backup"[^\n]*; do/u);
     expect(step?.run).toContain('cosign verify --certificate-identity "$SIGNER" --certificate-oidc-issuer "$ISSUER" "$artifact"');
     expect(step?.run).toContain('"$BACKUP_IMAGE" "$backup"');
+  });
+
+  it('defaults to the standard edge and describes wildcard as rehearsal only', () => {
+    const workflow = releaseWorkflowSchema.parse(manifest(repo, '.github/workflows/release-production.yml'));
+    const input = workflow.on.workflow_dispatch.inputs.edge_mode;
+    expect(input).toMatchObject({ default: 'default', type: 'choice', options: ['default', 'wildcard'] });
+    expect(input.description).toMatch(/wildcard.*DNS-01.*non-production rehearsal only/u);
+
+    const publish = workflow.jobs.publish.steps.find((step) => step.name === 'Publish and sign by digest');
+    expect(publish?.env?.['EDGE_MODE']).toBe('${{ inputs.edge_mode }}');
+    expect(publish?.run).toMatch(/if \[\[ "\$EDGE_MODE" == wildcard \]\]; then\n[^\n]*The delivery repository must reject it for production\./u);
+  });
+
+  it('adapts the rendered default edge ConfigMap with the official pinned Caddy image', () => {
+    const run = caddyAdaptRun();
+    expect(run).toContain(String.raw`caddy_image_pattern='^public\.ecr\.aws/docker/library/caddy:[0-9]+\.[0-9]+\.[0-9]+(-alpine)?@sha256:[a-f0-9]{64}$'`);
+    expect(run).toMatch(/\[\[ ! "\$image" =~ \$caddy_image_pattern \]\]; then\n[^\n]*::error::[^\n]*\n\s*exit 1/u);
+    expect(run).toContain('kubectl kustomize ../deploy/k8s/overlays/prod/edge | node');
+    expect(run).not.toContain('*.caddy');
+  });
+
+  it('extracts the mounted ConfigMap and its imports from the Deployment namespace', () => {
+    const output = mkdtempSync(join(tmpdir(), 'caddy-adapt-'));
+    try {
+      const mounted = caddyConfigMap(mountedConfigMapName, 'together-edge', 'mounted');
+      const result = runCaddyAdapt(output, ...decoyConfigMaps, caddyDeployment, mounted);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).toContain('Docker invoked');
+      const directory = join(output, readdirSync(output)[0] ?? '');
+      expect(readdirSync(directory).sort()).toEqual(['Caddyfile', 'mounted.caddy']);
+      expect(read(directory, 'Caddyfile')).toBe('import mounted.caddy');
+      expect(read(directory, 'mounted.caddy')).toBe(':8080');
+    } finally {
+      rmSync(output, { recursive: true, force: true });
+    }
+  });
+
+  it('fails before adapting when only unreferenced or foreign-namespace ConfigMaps are present', () => {
+    const output = mkdtempSync(join(tmpdir(), 'caddy-adapt-'));
+    try {
+      const result = runCaddyAdapt(output, ...decoyConfigMaps, caddyDeployment);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(`Expected exactly one rendered ConfigMap together-edge/${mountedConfigMapName} mounted at /etc/caddy.`);
+      expect(result.stderr).not.toContain('Docker invoked');
+    } finally {
+      rmSync(output, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a ConfigMap items projection that omits an imported Caddy file', () => {
+    const output = mkdtempSync(join(tmpdir(), 'caddy-adapt-'));
+    try {
+      const deployment = {
+        ...caddyDeployment,
+        spec: { template: { spec: {
+          ...caddyDeployment.spec.template.spec,
+          volumes: [{ name: 'caddyfile', configMap: {
+            name: mountedConfigMapName, items: [{ key: 'Caddyfile', path: 'Caddyfile' }],
+          } }],
+        } } },
+      };
+      const mounted = caddyConfigMap(mountedConfigMapName, 'together-edge', 'mounted');
+      const result = runCaddyAdapt(output, deployment, mounted);
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toContain('The /etc/caddy ConfigMap volume must not specify configMap.items.');
+      expect(result.stderr).not.toContain('Docker invoked');
+      const directory = join(output, readdirSync(output)[0] ?? '');
+      expect(readdirSync(directory)).toEqual([]);
+    } finally {
+      rmSync(output, { recursive: true, force: true });
+    }
+  });
+
+  it('requires default edge mode from the signed rollback artifact before reporting success', () => {
+    const workflow = rollbackWorkflowSchema.parse(manifest(repo, '.github/workflows/rollback-production.yml'));
+    expect(workflow.name).toBe('Verify signed rollback candidate');
+    const { steps } = workflow.jobs['verify-rollback'];
+    const run = steps.find((step) => step.name === 'Fetch and verify the prior release')?.run ?? '';
+    const guard = [
+      `if ! jq -se 'length == 1 and .[0].edgeMode == "default"' "$RUNNER_TEMP/rollback/release.json" >/dev/null; then`,
+      `  echo '::error::Rollback candidate must have edgeMode=default in its signed release.json.'`,
+      '  exit 1',
+      'fi',
+    ].join('\n');
+    expect(run).toContain(guard);
+    const beforeGuard = run.slice(0, run.indexOf(guard));
+    const verifyLoop = /for artifact in "\$CURRENT" "\$ROLLBACK"; do\n[^\n]*cosign verify [^\n]*"\$MANIFESTS@\$artifact"[^\n]*\n\s*done/u;
+    const candidatePull = 'pull artifact "oci://$MANIFESTS@$ROLLBACK"';
+    expect(beforeGuard).toContain(candidatePull);
+    expect(beforeGuard.slice(0, beforeGuard.indexOf(candidatePull))).toMatch(verifyLoop);
+    expect(run.slice(run.indexOf(guard) + guard.length)).toContain('Verified rollback candidate');
   });
 });
 

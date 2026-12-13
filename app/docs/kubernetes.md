@@ -60,17 +60,23 @@ argument. The image labels `org.opencontainers.image.version` and
 
 ## Database backup runner
 
-`deploy/backup.Dockerfile` packages the PostgreSQL 17 and age backup runner.
-Reference the published backup image by its signed digest. Run it with exactly
-one argument: `backup`, `monitor`, `integrity`, or `retention-check`. It runs as
-UID/GID `65532` with a read-only root filesystem and a writable volume at `/work`.
+Build the PostgreSQL 17 and age backup image from `deploy/backup.Dockerfile`
+with `app/` as the build context. No release workflow publishes or signs it yet;
+reference the image you built by digest in the deployment. Run it with exactly
+one argument: `backup`, `monitor`, `integrity`, or `retention-check`. The image
+sets UID/GID `65532:65532`. In the pod spec, set the container's
+`readOnlyRootFilesystem` to `true` and mount a writable `emptyDir` at `/work`,
+so any plaintext dump left by a forcibly terminated run is removed with the pod.
 Only `backup` receives the database connection and age public recipient; the
 other modes use read-only object storage credentials. No mode decrypts or
 removes stored backups.
 
 - `backup` requires PostgreSQL TLS with `sslmode=verify-full` and uses the
   image's CA bundle unless `sslrootcert` is supplied in the database URL. It
-  creates new objects only; an existing key fails the job.
+  creates new objects only; an existing key fails the job. The manifest's row
+  counts describe the source just before the dump: the query finishes before
+  `pg_dump` opens its own session, so intervening changes can make the counts
+  differ from the dump.
 - `backup` and `integrity` take `BACKUP_AGE_RECIPIENT_SHA256` from a ConfigMap,
   separate from the Secret carrying the recipient. Use the lowercase SHA-256
   hex digest of the exact recipient string without an added newline.
@@ -79,8 +85,10 @@ removes stored backups.
   bases of skipped future sets and newer sets without that field. The job fails
   without trying an older set if none qualifies, if the selected set is at least
   36 hours old by its key timestamp, or if its digest differs from the configured
-  digest. Once a set is selected, the result includes its key base (`backupKey`)
-  and age in whole hours (`ageHours`), on both success and failure.
+  digest. It requires positive manifest counts for every configured core table
+  without comparing them with the dump. Once a set is selected, the result
+  includes its key base (`backupKey`) and age in whole hours (`ageHours`), on
+  both success and failure.
 - `monitor` checks the newest set with an encrypted dump and accepts manifests
   without `recipientSha256`. It uses the timestamp in the object key, which
   must match the manifest, rather than the time S3 last modified the object. It
@@ -97,9 +105,13 @@ removes stored backups.
   even on the current UTC day. Each complete set must have a valid PostgreSQL 17
   manifest whose timestamp, dump file name and encrypted size match the stored
   artefacts. Only the newest complete set must include the configured
-  `CORE_TABLES`. Older complete sets must record at least one table and valid
-  counts for all tables they record. The recipient digest is optional. Allow
-  the checker to read manifests as well as list objects.
+  `CORE_TABLES`. Older complete sets must record at least one table. All
+  recorded counts must be non-negative safe integers; the check does not
+  compare them with the dump. A missing core table fails `backup` only after
+  it stores the encrypted dump, checksum file and manifest; the runner then
+  attempts to send an alert. `retention-check` uses the older-set rules for
+  that set only once a newer complete set exists. The recipient digest is
+  optional. Allow the checker to read manifests as well as list objects.
 - `ALERT_AWS_REGION` is trimmed. If it is unset or blank, SMS uses the default
   `eu-central-1`. If a supplied value has an invalid format, every mode logs one
   warning at startup without the supplied value and uses the default for any
@@ -114,6 +126,36 @@ A kill that bypasses the runner's handlers, such as an out-of-memory kill,
 forced eviction, or enforced job deadline, sends no SMS from the runner. Run
 the freshness monitor outside the cluster so it can still alert when a backup
 is missed or the cluster is unreachable.
+
+These settings apply only to the backup runner. All means all four modes. A
+dash in the last column means no mode rejects the variable just because it is
+set.
+
+| Setting | Read by | Requirement or default | Refused by |
+|---|---|---|---|
+| `BACKUP_DATABASE_URL` | `backup` | Required | `monitor`, `integrity`, `retention-check` (even if empty) |
+| `BACKUP_DB_ROLE` | `backup` | Optional; `backup_reader` | — |
+| `BACKUP_SOURCE_KIND` | `backup` | Optional; `read-replica` | — |
+| `BACKUP_AGE_RECIPIENT` | `backup` | Required | `monitor`, `integrity`, `retention-check` (even if empty) |
+| `BACKUP_AGE_RECIPIENT_SHA256` | `backup`, `integrity` | Required | — |
+| `BACKUP_S3_BUCKET` | All | Required | — |
+| `BACKUP_AWS_REGION` | All | Required | — |
+| `BACKUP_S3_PREFIX` | All | Optional; `neon` | — |
+| `CORE_TABLES` | All | Optional; `tenants,members,products` | — |
+| `AWS_ACCESS_KEY_ID` | All | Required | — |
+| `AWS_SECRET_ACCESS_KEY` | All | Required | — |
+| `ALERT_AWS_REGION` | All | Optional; `eu-central-1` | — |
+| `ALERT_SMS_PHONE` | All, when sending an alert | Required to send an alert | — |
+| `ALERT_AWS_ACCESS_KEY_ID` | All, when sending an alert | Required to send an alert | — |
+| `ALERT_AWS_SECRET_ACCESS_KEY` | All, when sending an alert | Required to send an alert | — |
+| `BACKUP_REHEARSAL` | All | Optional; off unless exactly `true` | — |
+| `BACKUP_S3_ENDPOINT` | All | Optional; no override | All if non-blank without `BACKUP_REHEARSAL=true` |
+| `ALERT_SNS_ENDPOINT` | All; used when sending an alert | Optional; no override | All if non-blank without `BACKUP_REHEARSAL=true` |
+| Names starting with `AWS_ENDPOINT_URL` | All; presence only | Leave unset | All (even if empty) |
+| `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS` | All; presence only | Leave unset | All (even if empty) |
+| `BACKUP_RETENTION_START_DATE` | `retention-check` | Optional; no days exempted | — |
+| `POD_NAME` | `backup` | Optional; omitted from manifest | — |
+| `JOB_NAME` | `backup` | Optional; omitted from manifest | — |
 
 ## Release workflows
 

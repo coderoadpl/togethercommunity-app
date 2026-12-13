@@ -110,6 +110,7 @@ describe('K3s release artifacts', () => {
     const runtime = stages.at(-1);
     expect(runtime).toMatch(/^scratch\n/u);
     expect(runtime).toContain('ENV HOME=/work TMPDIR=/work ');
+    expect(stages[0]).toContain('RUN test -s /etc/ssl/certs/ca-certificates.crt');
     expect(runtime).toContain('COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt');
     expect(stages[2]).not.toContain('ca-certificates.crt');
     expect(stages[2]).toContain('for binary in node pg_dump psql; do LC_ALL=C ldd "/runtime/usr/local/bin/$binary"; done');

@@ -5,7 +5,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .pnpmfile.cjs ./
 RUN corepack enable && corepack prepare --activate && pnpm install --frozen-lockfile
 COPY scripts/backup-runner.ts ./scripts/backup-runner.ts
 COPY scripts/backup/ ./scripts/backup/
-RUN pnpm run build:backup
+RUN test -s /etc/ssl/certs/ca-certificates.crt && pnpm run build:backup
 ARG TARGETARCH
 RUN set -eu; \
     case "$TARGETARCH" in \

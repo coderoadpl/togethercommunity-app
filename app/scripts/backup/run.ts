@@ -50,7 +50,7 @@ async function writeBackup(effects: WriterEffects, env: Env, settings: Settings)
   if (!isSourceKind(kind)) throw new BackupFailure('invalid BACKUP_SOURCE_KIND');
   const recipient = validateRecipient(required(env, 'BACKUP_AGE_RECIPIENT'));
   const role = env['BACKUP_DB_ROLE'] ?? DEFAULT_BACKUP_ROLE;
-  const pgEnv = postgresEnvironment(required(env, 'BACKUP_DATABASE_URL'), role);
+  const pgEnv = postgresEnvironment(required(env, 'BACKUP_DATABASE_URL'), role, kind);
   const stamp = utcStamp(effects.now());
   const name = backupName(stamp);
   const base = `${settings.prefix}/${stamp.slice(0, 10)}/${name}`;

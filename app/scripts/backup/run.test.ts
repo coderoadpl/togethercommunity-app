@@ -17,7 +17,7 @@ const asKey = (day: string) => `neon/${day}/backup--${day.replace(/-/gu, '')}T02
 const base = asKey('2026-03-02');
 const name = 'backup--20260302T023700Z';
 const suffixes = ['.dump.age', '.sha256', '.manifest.json'];
-const dbUrl = 'postgresql://backup_reader:fake%3Apass@db.example.invalid/example?sslmode=require';
+const dbUrl = 'postgresql://backup_reader:fake%3Apass@db.example.invalid/example';
 const env = {
   BACKUP_S3_BUCKET: 'fake-backup-bucket', BACKUP_AWS_REGION: 'test-region', AWS_ACCESS_KEY_ID: 'fake-access-id',
   AWS_SECRET_ACCESS_KEY: 'fake-access-secret',
@@ -113,6 +113,9 @@ describe('backup', () => {
     expect(args).toEqual(expect.arrayContaining(['--format=custom', '--no-owner', '--no-privileges', '--schema=public', '--schema=drizzle']));
     expect(args?.join(' ')).not.toContain('fake');
     expect(pgEnv).toMatchObject({ PGHOST: 'db.example.invalid', PGDATABASE: 'example', PGPASSWORD: 'fake:pass' });
+    for (const [, , connection] of h.effects.run.mock.calls.slice(0, 3)) {
+      expect(connection).toMatchObject({ PGSSLMODE: 'verify-full', PGTARGETSESSIONATTRS: 'standby' });
+    }
     expect(h.effects.run.mock.calls[3]?.[2]).toBeUndefined();
     expect(h.put.mock.calls.map(([key]) => key)).toEqual(suffixes.map((suffix) => base + suffix));
     expect(h.put.mock.calls[0]?.[2]).toBe(Buffer.from(cipherHex, 'hex').toString('base64'));
@@ -131,6 +134,9 @@ describe('backup', () => {
   it('allows single-node-read-only and records that source', async () => {
     const h = harness({ probe: 'f|on|backup_reader|f|170005' });
     expect(await h.job('backup', { ...writerEnv, BACKUP_SOURCE_KIND: 'single-node-read-only' })).toBe(0);
+    for (const [, , connection] of h.effects.run.mock.calls.slice(0, 3)) {
+      expect(connection).toMatchObject({ PGSSLMODE: 'verify-full', PGTARGETSESSIONATTRS: 'read-only' });
+    }
     const body = h.put.mock.calls[2]?.[1];
     expect(body && 'text' in body && JSON.parse(body.text)).toMatchObject({ source: 'single-node-read-only' });
   });

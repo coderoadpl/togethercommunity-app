@@ -1,19 +1,18 @@
 import { BackupFailure } from './contracts.js';
 import type { Env, SourceKind } from './contracts.js';
 
-const SSL_MODES = new Set(['require', 'verify-ca', 'verify-full']);
 const PG_OPTIONS = new Map([
-  ['sslmode', 'PGSSLMODE'], ['sslrootcert', 'PGSSLROOTCERT'], ['sslcrl', 'PGSSLCRL'],
-  ['sslcrldir', 'PGSSLCRLDIR'], ['ssl_min_protocol_version', 'PGSSLMINPROTOCOLVERSION'],
-  ['ssl_max_protocol_version', 'PGSSLMAXPROTOCOLVERSION'], ['channel_binding', 'PGCHANNELBINDING'],
-  ['connect_timeout', 'PGCONNECT_TIMEOUT'], ['application_name', 'PGAPPNAME'],
-  ['target_session_attrs', 'PGTARGETSESSIONATTRS'], ['options', 'PGOPTIONS'],
-  ['client_encoding', 'PGCLIENTENCODING'], ['sslnegotiation', 'PGSSLNEGOTIATION'],
+  ['sslmode', { variable: 'PGSSLMODE' }], ['sslrootcert', { variable: 'PGSSLROOTCERT' }],
+  ['sslcrl', { variable: 'PGSSLCRL' }], ['sslcrldir', { variable: 'PGSSLCRLDIR' }],
+  ['connect_timeout', { variable: 'PGCONNECT_TIMEOUT' }], ['application_name', { variable: 'PGAPPNAME' }],
+  ['channel_binding', { variable: 'PGCHANNELBINDING', allowed: ['require'] }],
+  ['sslnegotiation', { variable: 'PGSSLNEGOTIATION', allowed: ['direct', 'postgres'] }],
+  ['ssl_min_protocol_version', { variable: 'PGSSLMINPROTOCOLVERSION', allowed: ['TLSv1.2', 'TLSv1.3'] }],
 ]);
 
 export const DEFAULT_BACKUP_ROLE = 'backup_reader';
 
-export function normalizeSourceUrl(raw: string, expectedRole: string): string {
+function sourceUrl(raw: string, expectedRole: string): URL {
   const value = raw.trim();
   if (!value) throw new BackupFailure('BACKUP_DATABASE_URL is empty');
   let url: URL;
@@ -29,12 +28,7 @@ export function normalizeSourceUrl(raw: string, expectedRole: string): string {
   const user = decodeConnectionField(url.username);
   if (!user || user !== expectedRole) throw new BackupFailure('BACKUP_DATABASE_URL does not use the expected read-only role');
 
-  const sslModes = url.searchParams.getAll('sslmode');
-  if (sslModes.length === 0) url.searchParams.set('sslmode', 'require');
-  else if (sslModes.length !== 1 || !SSL_MODES.has(sslModes[0] ?? '')) {
-    throw new BackupFailure('BACKUP_DATABASE_URL must not weaken TLS');
-  }
-  return url.toString();
+  return url;
 }
 
 function decodeConnectionField(value: string): string {
@@ -47,8 +41,8 @@ function decodeConnectionField(value: string): string {
   throw new BackupFailure('invalid URL encoding in BACKUP_DATABASE_URL');
 }
 
-export function postgresEnvironment(raw: string, expectedRole: string): Env {
-  const url = new URL(normalizeSourceUrl(raw, expectedRole));
+export function postgresEnvironment(raw: string, expectedRole: string, kind: SourceKind): Env {
+  const url = sourceUrl(raw, expectedRole);
   const host = decodeConnectionField(url.hostname.replace(/^\[|\]$/gu, ''));
   if (host.startsWith('/') || host.startsWith('@') || host.includes(',')) {
     throw new BackupFailure('BACKUP_DATABASE_URL must use a single TCP host');
@@ -62,15 +56,19 @@ export function postgresEnvironment(raw: string, expectedRole: string): Env {
     PGPASSFILE: '/dev/null',
     PGGSSENCMODE: 'disable',
     PGCONNECT_TIMEOUT: '15',
+    PGSSLMODE: 'verify-full',
+    PGSSLROOTCERT: '/etc/ssl/certs/ca-certificates.crt',
+    PGTARGETSESSIONATTRS: kind === 'read-replica' ? 'standby' : 'read-only',
   };
   const seen = new Set<string>();
   for (const [name, value] of url.searchParams) {
-    const variable = PG_OPTIONS.get(name);
-    if (variable === undefined || seen.has(name) || !value || value.includes('\0')) {
+    const option = PG_OPTIONS.get(name);
+    if (name === 'sslmode' && value !== 'verify-full') throw new BackupFailure('BACKUP_DATABASE_URL requires sslmode=verify-full');
+    if (!option || seen.has(name) || !value.trim() || value.includes('\0') || (option.allowed && !option.allowed.includes(value))) {
       throw new BackupFailure('unsupported or duplicate BACKUP_DATABASE_URL option');
     }
     seen.add(name);
-    env[variable] = value;
+    env[option.variable] = value;
   }
   return env;
 }

@@ -1,58 +1,60 @@
 import { describe, expect, it } from 'vitest';
 
-import { majorVersion, normalizeSourceUrl, parseProbe, postgresEnvironment, readOnlyFailures, validateRecipient } from './source.js';
+import { majorVersion, parseProbe, postgresEnvironment, readOnlyFailures, validateRecipient } from './source.js';
 
 const role = 'backup_reader';
 const uri = `postgresql://${role}:fake%3Avalue@db.example.invalid/example`;
-
-describe('normalizeSourceUrl', () => {
-  it('adds sslmode=require when the URL has none', () => {
-    expect(normalizeSourceUrl(uri, role)).toBe(`${uri}?sslmode=require`);
-  });
-
-  it('keeps an existing query string and a percent-encoded password', () => {
-    expect(normalizeSourceUrl(`${uri}?connect_timeout=8`, role)).toBe(`${uri}?connect_timeout=8&sslmode=require`);
-  });
-
-  it.each(['verify-ca', 'verify-full'])('keeps the stronger TLS mode %s', (mode) => {
-    expect(normalizeSourceUrl(`${uri}?sslmode=${mode}`, role)).toBe(`${uri}?sslmode=${mode}`);
-  });
-
-  it.each(['disable', 'allow', 'prefer', 'require&sslmode=disable'])('rejects unusable SSL options %s', (mode) => {
-    expect(() => normalizeSourceUrl(`${uri}?sslmode=${mode}`, role)).toThrow('must not weaken TLS');
-  });
-
-  it('requires the expected database role', () => {
-    expect(() => normalizeSourceUrl(uri, 'other_role')).toThrow('expected read-only role');
-  });
-
-  it('rejects a URL without credentials', () => {
-    expect(() => normalizeSourceUrl('postgres://db.example.invalid/example', role)).toThrow('expected read-only role');
-  });
-
-  it('rejects a non-Postgres scheme', () => {
-    expect(() => normalizeSourceUrl('https://db.example.invalid/example', role)).toThrow('must be a postgres:// url');
-  });
-
-  it.each(['', 'not a URL'])('rejects an empty or unparseable value (%s)', (value) => {
-    expect(() => normalizeSourceUrl(value, role)).toThrow('BACKUP_DATABASE_URL');
-  });
-});
+const replicaEnvironment = (url: string) => postgresEnvironment(url, role, 'read-replica');
 
 describe('postgresEnvironment', () => {
-  it('decodes discrete libpq variables, including TLS and channel binding', () => {
-    expect(postgresEnvironment(`${uri}?sslmode=verify-full&sslrootcert=system&channel_binding=require`, role)).toMatchObject({
+  it('requires full TLS verification with the bundled CA by default', () => {
+    expect(replicaEnvironment(uri)).toEqual({
       PGHOST: 'db.example.invalid', PGPORT: '5432', PGUSER: role, PGDATABASE: 'example', PGPASSWORD: 'fake:value',
-      PGSSLMODE: 'verify-full', PGSSLROOTCERT: 'system', PGCHANNELBINDING: 'require', PGGSSENCMODE: 'disable', PGPASSFILE: '/dev/null',
+      PGSSLMODE: 'verify-full', PGSSLROOTCERT: '/etc/ssl/certs/ca-certificates.crt', PGTARGETSESSIONATTRS: 'standby',
+      PGGSSENCMODE: 'disable', PGPASSFILE: '/dev/null', PGCONNECT_TIMEOUT: '15',
     });
   });
 
-  it.each(['user=other', 'host=other', 'sslkey=elsewhere', 'connect_timeout=3&connect_timeout=0'])('rejects %s instead of silently applying or ignoring it', (query) => {
-    expect(() => postgresEnvironment(`${uri}?${query}`, role)).toThrow('unsupported or duplicate');
+  it.each(['disable', 'allow', 'prefer', 'require', 'verify-ca', ''])('rejects a weaker TLS mode (%s)', (mode) => {
+    expect(() => replicaEnvironment(`${uri}?sslmode=${mode}`)).toThrow('requires sslmode=verify-full');
+  });
+
+  it('requires the expected database role', () => {
+    expect(() => postgresEnvironment(uri, 'other_role', 'read-replica')).toThrow('expected read-only role');
+    expect(() => replicaEnvironment('postgres://db.example.invalid/example')).toThrow('expected read-only role');
+  });
+
+  it('rejects a non-Postgres scheme', () => {
+    expect(() => replicaEnvironment('https://db.example.invalid/example')).toThrow('must be a postgres:// url');
+  });
+
+  it.each(['', 'not a URL'])('rejects an empty or unparseable value (%s)', (value) => {
+    expect(() => replicaEnvironment(value)).toThrow('BACKUP_DATABASE_URL');
+  });
+
+  it('honors explicit connection options without relaxing TLS or the session guard', () => {
+    const query = 'sslmode=verify-full&sslrootcert=/certs/example.crt&sslcrl=/certs/example.crl&sslcrldir=/certs'
+      + '&channel_binding=require&connect_timeout=8&application_name=backup-test&sslnegotiation=direct&ssl_min_protocol_version=TLSv1.3';
+    expect(postgresEnvironment(`${uri}?${query}`, role, 'single-node-read-only')).toMatchObject({
+      PGSSLMODE: 'verify-full', PGSSLROOTCERT: '/certs/example.crt', PGSSLCRL: '/certs/example.crl', PGSSLCRLDIR: '/certs',
+      PGCHANNELBINDING: 'require', PGCONNECT_TIMEOUT: '8', PGAPPNAME: 'backup-test', PGSSLNEGOTIATION: 'direct',
+      PGSSLMINPROTOCOLVERSION: 'TLSv1.3', PGTARGETSESSIONATTRS: 'read-only',
+    });
+    expect(replicaEnvironment(`${uri}?sslnegotiation=postgres&ssl_min_protocol_version=TLSv1.2`)).toMatchObject({
+      PGSSLNEGOTIATION: 'postgres', PGSSLMINPROTOCOLVERSION: 'TLSv1.2',
+    });
+  });
+
+  it.each([
+    'user=other', 'host=other', 'sslkey=elsewhere', 'connect_timeout=3&connect_timeout=0', 'sslmode=verify-full&sslmode=verify-full',
+    'options=-c', 'client_encoding=UTF8', 'ssl_max_protocol_version=TLSv1.3', 'target_session_attrs=any',
+    'channel_binding=disable', 'channel_binding=prefer', 'sslnegotiation=other', 'ssl_min_protocol_version=TLSv1.1',
+  ])('rejects unsupported or duplicate option %s', (query) => {
+    expect(() => replicaEnvironment(`${uri}?${query}`)).toThrow('unsupported or duplicate');
   });
 
   it.each(['%2Fwork', '%40socket', 'one.example.invalid,two.example.invalid'])('requires one TCP host (%s)', (host) => {
-    expect(() => postgresEnvironment(`postgresql://${role}:fake@${host}/example`, role)).toThrow('single TCP host');
+    expect(() => replicaEnvironment(`postgresql://${role}:fake@${host}/example`)).toThrow('single TCP host');
   });
 });
 

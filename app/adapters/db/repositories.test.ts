@@ -1548,6 +1548,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     await repo.insert(ACME, {
       id: 'domain-future-records', tenantId: ACME, domain, kind: 'custom',
       verified: true, provider: 'vercel', providerVerified: true, verification: [], records: [],
+      ownershipToken: null, ownershipVerifiedAt: null, routingVerifiedAt: null,
       createdAt: NOW, verifiedAt: NOW, lastCheckedAt: null, lastError: null,
     });
     try {
@@ -1570,6 +1571,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     await repo.insert(ACME, {
       id: 'domain-records', tenantId: ACME, domain: routing.name, kind: 'custom',
       verified: false, provider: 'vercel', providerVerified: false, verification: [], records: [routing],
+      ownershipToken: null, ownershipVerifiedAt: null, routingVerifiedAt: null,
       createdAt: '2026-09-01T00:00:00.000Z', verifiedAt: null, lastCheckedAt: null, lastError: null,
     });
     await Promise.all([
@@ -1596,6 +1598,9 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
       providerVerified: false,
       verification: [{ type: 'TXT' as const, name: `_vercel.${input.domain}`, value: 'vc-1' }],
       records: [{ type: 'TXT' as const, name: `_vercel.${input.domain}`, value: 'vc-1', purpose: 'ownership' as const }],
+      ownershipToken: null,
+      ownershipVerifiedAt: null,
+      routingVerifiedAt: null,
       createdAt: '2026-09-01T00:00:00.000Z',
       verifiedAt: null,
       lastError: null,

@@ -24,7 +24,7 @@ export const domainDnsRecordStatusSchema = domainDnsRecordSchema.extend({
 export type DomainDnsRecord = z.infer<typeof domainDnsRecordSchema>;
 export type DnsRecord = z.infer<typeof dnsRecordSchema>;
 
-export type TenantDomainProvider = 'manual' | 'vercel';
+export type TenantDomainProvider = 'manual' | 'vercel' | 'dns';
 
 export type TenantDomainEventKind =
   | 'domain_added'

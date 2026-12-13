@@ -40,59 +40,10 @@ RUN set -eu; \
 
 COPY --from=builder /build/ca-certificates.tsv /tmp/backup-ca-certificates.tsv
 COPY backup-image-libraries.tsv /tmp/backup-library-allowlist.tsv
-RUN set -eu; \
-    export LC_ALL=C; \
-    query_package_owners() { \
-      dpkg-query -S -- "$1" 2>/dev/null || return 1; \
-    }; \
-    package_owners() { \
-      resolved=$(readlink -f -- "$1") || return 1; \
-      case "$resolved" in \
-        /usr/lib/*|/usr/lib64/*) alternate=${resolved#/usr} ;; \
-        /lib/*|/lib64/*) alternate=/usr$resolved ;; \
-        *) alternate= ;; \
-      esac; \
-      for path in "$resolved" "$alternate"; do \
-        [ -n "$path" ] || continue; \
-        owners=$(query_package_owners "$path") || continue; \
-        owners=$(printf '%s\n' "$owners" | awk -F ': ' -v path="$path" '$2 == path && $1 !~ /^diversion / { gsub(/, /, "\n", $1); print $1 }') || return 1; \
-        if [ -n "$owners" ]; then printf '%s\n' "$owners"; return $?; fi; \
-      done; \
-      return 1; \
-    }; \
-    while IFS= read -r path; do \
-      if ! owners=$(package_owners "$path"); then \
-        printf 'No Debian package owns %s\n' "$path" >&2; exit 1; \
-      fi; \
-      printf '%s\n' "$owners"; \
-    done < /tmp/backup-library-paths > /tmp/backup-library-packages; \
-    while IFS= read -r package; do \
-      name=${package%%:*}; \
-      if ! awk -F '\t' -v package="$name" '$1 == package { found = 1 } END { exit !found }' /tmp/backup-library-allowlist.tsv; then \
-        printf 'Unapproved backup library package: %s\n' "$name" >&2; exit 1; \
-      fi; \
-    done < /tmp/backup-library-packages; \
-    { cat /tmp/backup-library-paths; printf '%s\n' /usr/lib/postgresql/17/bin/psql /usr/lib/postgresql/17/bin/pg_dump /usr/share/common-licenses; } > /tmp/backup-debian-paths; \
-    while IFS= read -r path; do \
-      if ! owners=$(package_owners "$path"); then \
-        printf 'No Debian package owns %s\n' "$path" >&2; exit 1; \
-      fi; \
-      printf '%s\n' "$owners"; \
-    done < /tmp/backup-debian-paths > /tmp/backup-package-owners; \
-    sort -u /tmp/backup-package-owners > /tmp/backup-packages; \
-    mkdir -p /runtime/usr/share/licenses; \
-    cp -a /usr/share/common-licenses /runtime/usr/share/common-licenses; \
-    while IFS= read -r package; do \
-      name=${package%%:*}; \
-      copyright=/usr/share/doc/$name/copyright; \
-      if [ ! -s "$copyright" ]; then \
-        printf 'Missing Debian copyright for %s\n' "$package" >&2; exit 1; \
-      fi; \
-      cp -L -- "$copyright" "/runtime/usr/share/licenses/$name"; \
-      dpkg-query -W -f='${Package}\t${Version}\t${source:Package}\t${source:Version}\n' "$package"; \
-    done < /tmp/backup-packages > /tmp/backup-package-rows; \
-    sort -u /tmp/backup-package-rows /tmp/backup-ca-certificates.tsv > /runtime/usr/share/licenses/PACKAGES.tsv; \
-    awk -F '\t' 'function encode(value) { gsub(/%/, "%25", value); gsub(/:/, "%3A", value); gsub(/\+/, "%2B", value); gsub(/~/, "%7E", value); return value } { if ($4 ~ /\.pgdg/) { version = $4; sub(/^[0-9]+:/, "", version); url = "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/" $3 "/" $3 "_" encode(version) ".dsc" } else { url = "https://snapshot.debian.org/package/" encode($3) "/" encode($4) "/" } print $1 "\t" $3 "\t" $4 "\t" url }' \
+COPY scripts/backup/library-guard.sh /tmp/backup-library-guard.sh
+RUN sh /tmp/backup-library-guard.sh /runtime /tmp/backup-library-allowlist.tsv /tmp
+RUN LC_ALL=C \
+    awk -F '\t' 'function encode(value) { gsub(/%/, "%25", value); gsub(/:/, "%3A", value); gsub(/\+/, "%2B", value); gsub(/~/, "%7E", value); return value } { if ($4 ~ /\.pgdg/) { version = $4; sub(/^[0-9]+:/, "", version); pool = ($3 ~ /^lib/) ? substr($3, 1, 4) : substr($3, 1, 1); url = "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/" pool "/" encode($3) "/" encode($3) "_" encode(version) ".dsc" } else { url = "https://snapshot.debian.org/package/" encode($3) "/" encode($4) "/" } print $1 "\t" $3 "\t" $4 "\t" url }' \
       /runtime/usr/share/licenses/PACKAGES.tsv > /runtime/usr/share/licenses/SOURCES.tsv
 
 FROM scratch
@@ -108,6 +59,7 @@ COPY --chmod=0444 backup-image-NOTICE.txt /usr/share/licenses/NOTICE
 COPY --from=runtime-files /usr/share/doc/postgresql-client-17/copyright /usr/share/licenses/postgresql
 COPY --from=node /usr/local/LICENSE /usr/share/licenses/node
 COPY --from=builder /build/age/LICENSE /usr/share/licenses/age
+COPY --chmod=0444 backup-image-age-NOTICES.txt /usr/share/licenses/age-go-modules
 COPY --from=builder /build/dist/backup/runner.cjs /opt/backup/runner.cjs
 COPY --from=builder --chmod=0444 /build/dist/backup/THIRD-PARTY-NOTICES.txt /usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt
 WORKDIR /work

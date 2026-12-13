@@ -5,8 +5,11 @@ psql and pg_dump, their shared libraries, and a CA certificate bundle.
 
 Each included Debian package has a copyright notice at
 /usr/share/licenses/<package>. The standard license texts these notices refer
-to are in /usr/share/common-licenses. The Node.js and age notices are also in
-/usr/share/licenses. Bundled npm package licenses and attribution notices are
+to are in /usr/share/common-licenses. Node.js and age licences are in
+/usr/share/licenses/node and /usr/share/licenses/age. The Go standard library
+and age's non-test module licence texts and copyright notices are in
+/usr/share/licenses/age-go-modules, with their exact versions and source URLs.
+Bundled npm package licenses and attribution notices are
 in /usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt. A bundled package with
 missing or blank license text can take it only from its named donor on a
 reviewed list. The donor must also be bundled and share the same source
@@ -21,7 +24,7 @@ archive packages the address opens https://snapshot.debian.org/package/ at
 that source package and version; download the .dsc and all source files linked
 under Source files. Snapshot preserves old versions after mirrors replace them.
 For .pgdg versions the address points to the exact .dsc in the PostgreSQL APT
-source archive at https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/;
+source archive at https://apt-archive.postgresql.org/pub/repos/apt/pool/main/;
 download it and every source file it lists from the same directory. Distributors
 must keep these exact sources obtainable for as long as the image is offered.
 

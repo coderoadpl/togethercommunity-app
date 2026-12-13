@@ -27,7 +27,8 @@
   "ignoreBinaries": [
     "awk",
     "mkfifo",
-    "openssl"
+    "openssl",
+    "sh"
   ],
   "ignoreDependencies": [
     "chromatic"

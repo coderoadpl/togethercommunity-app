@@ -77,6 +77,19 @@ await Promise.all(
   }),
 );
 
+const backupLibraries = z.array(z.tuple([
+  z.string().regex(/^[a-z0-9][a-z0-9+.-]+$/u),
+  z.enum(['copyleft', 'permissive']),
+])).min(1).parse(readFileSync(join(rootDir, 'backup-image-libraries.tsv'), 'utf8').trim().split('\n').map((line) => line.split('\t')))
+  .map(([name]) => `\`${name}\``);
+const backupLibraryWords = `holds the conditions. The shared libraries come from ${backupLibraries.slice(0, -1).join(', ')} and ${backupLibraries.at(-1) ?? ''}.`.split(' ');
+const backupLibraryLines: string[] = [];
+for (const word of backupLibraryWords) {
+  const previous = backupLibraryLines.at(-1);
+  if (previous === undefined || previous.length + word.length + 1 > 78) backupLibraryLines.push(word);
+  else backupLibraryLines[backupLibraryLines.length - 1] = `${previous} ${word}`;
+}
+
 const header = `# Third-party licenses
 
 This list covers every production and development dependency recorded in
@@ -170,12 +183,7 @@ policy is the backup image exception below.
 the database backup image built from \`deploy/backup.Dockerfile\` may ship
 unmodified, separately packaged Debian shared libraries under GPL and LGPL
 terms. The Licensing rule of \`app/CLAUDE.md\` narrows that to a closed list and
-holds the conditions. The shared libraries come from \`libc6\`, \`libcom-err2\`,
-\`libffi8\`, \`libgcc-s1\`, \`libgmp10\`, \`libgnutls30\`, \`libgssapi-krb5-2\`,
-\`libhogweed6\`, \`libidn2-0\`, \`libk5crypto3\`, \`libkeyutils1\`, \`libkrb5-3\`,
-\`libkrb5support0\`, \`libldap-2.5-0\`, \`liblz4-1\`, \`libnettle8\`, \`libp11-kit0\`,
-\`libpq5\`, \`libreadline8\`, \`libsasl2-2\`, \`libssl3\`, \`libstdc++6\`, \`libtasn1-6\`,
-\`libtinfo6\`, \`libunistring2\`, \`libzstd1\` and \`zlib1g\`. \`libzstd1\` is dual licensed
+${backupLibraryLines.join('\n')} \`libzstd1\` is dual licensed
 (BSD-3-Clause OR GPL-2.0-only); this image uses its BSD option and preserves
 its MIT component notices. \`base-files\` contributes only licence texts;
 \`ca-certificates\` contributes only the certificate bundle (Mozilla certificate
@@ -185,7 +193,9 @@ licence texts in \`/usr/share/common-licenses\`. Exact binary and source version
 are in \`/usr/share/licenses/PACKAGES.tsv\`; exact-version source download
 directions are in \`/usr/share/licenses/SOURCES.tsv\` and
 \`/usr/share/licenses/NOTICE\`. Node.js and age notices are in
-\`/usr/share/licenses/node\` and \`/usr/share/licenses/age\`; bundled npm licence
+\`/usr/share/licenses/node\` and \`/usr/share/licenses/age\`; Go standard library
+and age non-test module licence texts and copyright notices, with exact versions
+and source URLs, are in \`/usr/share/licenses/age-go-modules\`. Bundled npm licence
 texts and attribution notices are in
 \`/usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt\`.
 

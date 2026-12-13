@@ -106,7 +106,9 @@ licence texts in `/usr/share/common-licenses`. Exact binary and source versions
 are in `/usr/share/licenses/PACKAGES.tsv`; exact-version source download
 directions are in `/usr/share/licenses/SOURCES.tsv` and
 `/usr/share/licenses/NOTICE`. Node.js and age notices are in
-`/usr/share/licenses/node` and `/usr/share/licenses/age`; bundled npm licence
+`/usr/share/licenses/node` and `/usr/share/licenses/age`; Go standard library
+and age non-test module licence texts and copyright notices, with exact versions
+and source URLs, are in `/usr/share/licenses/age-go-modules`. Bundled npm licence
 texts and attribution notices are in
 `/usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt`.
 

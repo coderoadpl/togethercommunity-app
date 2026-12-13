@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -11,6 +11,50 @@ import { DOMAIN_ROUTING_CHECK_PATH } from '../core/domain/domain-routing-challen
 import { generateCaddyRoutes } from '../scripts/generate-caddy-routes.js';
 
 const app = join(import.meta.dirname, '..');
+
+function runLibraryGuard(owners: Record<string, string>, options: { allowlist?: string; copyright?: string } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'backup-library-guard-'));
+  try {
+    const runtime = join(root, 'runtime');
+    const bin = join(root, 'bin');
+    const share = join(root, 'share');
+    mkdirSync(join(runtime, 'usr/lib'), { recursive: true });
+    mkdirSync(bin);
+    mkdirSync(join(share, 'common-licenses'), { recursive: true });
+    writeFileSync(join(share, 'common-licenses/BSD'), 'Standard license text\n');
+    for (const [name, text] of [['base-files', 'Base copyright'], ['libapproved', options.copyright ?? 'Library copyright']] as const) {
+      mkdirSync(join(share, 'doc', name), { recursive: true });
+      writeFileSync(join(share, 'doc', name, 'copyright'), text);
+    }
+    const libraries = ['/usr/lib/libexample.so.1', '/usr/lib/libextra.so'];
+    for (const library of libraries) writeFileSync(join(runtime, library), 'Synthetic shared object');
+    writeFileSync(join(root, 'backup-library-paths'), `${libraries[0] ?? ''}\n`);
+    writeFileSync(join(root, 'backup-ca-certificates.tsv'), 'ca-certificates\t1\tca-certificates\t1\n');
+    writeFileSync(join(root, 'allowlist.tsv'), options.allowlist ?? 'libapproved\tpermissive\n');
+    writeFileSync(join(root, 'owners.tsv'), Object.entries({
+      '/usr/lib/postgresql/17/bin/psql': 'base-files',
+      '/usr/lib/postgresql/17/bin/pg_dump': 'base-files',
+      '/usr/share/common-licenses': 'base-files',
+      ...owners,
+    }).map(([path, owner]) => `${path}\t${owner}`).join('\n'));
+    writeFileSync(join(bin, 'dpkg-query'), [
+      '#!/bin/sh', 'set -eu', '[ "$LC_ALL" = C ]',
+      'if [ "$1" = -S ]; then',
+      String.raw`  awk -F '\t' -v path="$3" '$1 == path { print $2 ": " path; found = 1 } END { exit !found }' "$OWNER_MAP"`,
+      'else', String.raw`  printf '%s\t1\t%s\t1\n' "$3" "$3"`, 'fi', '',
+    ].join('\n'));
+    writeFileSync(join(bin, 'readlink'), '#!/bin/sh\nset -eu\nprintf \'%s\\n\' "$3"\n');
+    for (const binary of ['dpkg-query', 'readlink']) chmodSync(join(bin, binary), 0o755);
+    const result = spawnSync('sh', [join(app, 'scripts/backup/library-guard.sh'), runtime, join(root, 'allowlist.tsv'), root, share], {
+      env: { ...process.env, PATH: `${bin}:${process.env['PATH'] ?? ''}`, OWNER_MAP: join(root, 'owners.tsv'), LC_ALL: 'POSIX' },
+      encoding: 'utf8',
+    });
+    const inventory = join(runtime, 'usr/share/licenses/PACKAGES.tsv');
+    return { ...result, inventory: existsSync(inventory) ? readFileSync(inventory, 'utf8') : undefined };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
 const repo = join(app, '..');
 const deploy = join(repo, 'deploy');
 const appDigest = `sha256:${'a'.repeat(64)}`;
@@ -273,19 +317,14 @@ describe('K3s release artifacts', () => {
   it('requires owners and copyright notices for the copied system libraries and client tools', () => {
     const source = read(deploy, 'backup.Dockerfile');
     const runtimeFiles = source.split(/^FROM /mu).find((stage) => stage.includes(' AS runtime-files\n'));
-    const notices = runtimeFiles?.split(/^RUN /mu).find((step) => step.includes('/runtime/usr/share/licenses/PACKAGES.tsv'));
-    expect(notices).toContain('export LC_ALL=C');
-    expect(notices).toContain('cat /tmp/backup-library-paths');
-    expect(notices).toContain('/usr/lib/postgresql/17/bin/psql /usr/lib/postgresql/17/bin/pg_dump');
-    expect(notices).toContain('resolved=$(readlink -f -- "$1") || return 1');
-    expect(notices).toContain('for path in "$resolved" "$alternate"');
-    expect(notices).toContain('dpkg-query -S -- "$1" 2>/dev/null || return 1');
-    expect(notices).toMatch(/owners=\$\([^\n]*awk[^\n]*\) \|\| return 1/u);
-    expect(notices).toMatch(/if ! owners=\$\(package_owners "\$path"\); then[^\n]*\n[^\n]*exit 1/u);
-    expect(notices).toMatch(/if \[ ! -s "\$copyright" \]; then[^\n]*\n[^\n]*exit 1/u);
-    expect(notices).toContain('cp -L -- "$copyright" "/runtime/usr/share/licenses/$name"');
-    expect(notices).toContain("dpkg-query -W -f='${Package}\\t${Version}\\t${source:Package}\\t${source:Version}\\n'");
-    expect(notices).toContain('sort -u /tmp/backup-package-rows /tmp/backup-ca-certificates.tsv > /runtime/usr/share/licenses/PACKAGES.tsv');
+    expect(runtimeFiles).toContain('COPY scripts/backup/library-guard.sh /tmp/backup-library-guard.sh');
+    expect(runtimeFiles).toContain('RUN sh /tmp/backup-library-guard.sh /runtime /tmp/backup-library-allowlist.tsv /tmp');
+    expect(runtimeFiles).not.toContain('package_owners()');
+    const result = runLibraryGuard({ '/usr/lib/libexample.so.1': 'libapproved', '/usr/lib/libextra.so': 'libapproved' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.inventory?.trim().split('\n')).toEqual([
+      'base-files\t1\tbase-files\t1', 'ca-certificates\t1\tca-certificates\t1', 'libapproved\t1\tlibapproved\t1',
+    ]);
   });
 
   it('keeps the backup library allowlist aligned with the closed copyleft exception', () => {
@@ -301,18 +340,49 @@ describe('K3s release artifacts', () => {
     expect(entries.filter(([, license]) => license === 'copyleft').map(([name]) => name).sort()).toEqual(documented);
   });
 
-  it('rejects shared library package owners outside the backup allowlist', () => {
-    const source = read(deploy, 'backup.Dockerfile');
-    expect(source).toContain('COPY backup-image-libraries.tsv /tmp/backup-library-allowlist.tsv');
-    expect(source).toContain('done < /tmp/backup-library-paths > /tmp/backup-library-packages');
-    expect(source).toContain('done < /tmp/backup-library-packages;');
-    expect(source).toMatch(/if ! awk[^\n]+; then[^\n]*\n[^\n]*exit 1/u);
-    const program = /if ! awk -F '[^']+' -v package="\$name" '(?<program>[^']+)' \/tmp\/backup-library-allowlist.tsv;/u.exec(source)?.groups?.['program'];
-    if (program === undefined) throw new Error('Missing backup library allowlist guard');
-    for (const [name, status] of [['libc6', 0], ['libunapproved-test', 1]] as const) {
-      const result = spawnSync('awk', ['-F', '\t', '-v', `package=${name}`, program, join(app, 'backup-image-libraries.tsv')]);
-      expect(result.status, result.stderr.toString()).toBe(status);
-    }
+  it.each(['libunlisted', 'libapproved, libunlisted', 'libapproved-extra', 'prefix-libapproved'])(
+    'rejects unapproved ownership: %s', (owner) => {
+      const result = runLibraryGuard({ '/usr/lib/libexample.so.1': owner, '/usr/lib/libextra.so': 'libapproved' });
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toContain('Unapproved backup library package:');
+    },
+  );
+
+  it('rejects a shared object without a Debian owner', () => {
+    const result = runLibraryGuard({ '/usr/lib/libextra.so': 'libapproved' });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('No Debian package owns /usr/lib/libexample.so.1');
+  });
+
+  it('accepts an architecture-qualified owner found only through the alternate usr path', () => {
+    const result = runLibraryGuard({ '/lib/libexample.so.1': 'libapproved:amd64', '/usr/lib/libextra.so': 'libapproved:amd64' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.inventory).toContain('libapproved:amd64\t1\tlibapproved:amd64\t1');
+  });
+
+  it('checks a shared object in the runtime tree even when it is absent from the ldd list', () => {
+    const result = runLibraryGuard({ '/usr/lib/libexample.so.1': 'libapproved', '/usr/lib/libextra.so': 'libunlisted' });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Unapproved backup library package: libunlisted');
+  });
+
+  it('rejects an empty library allowlist', () => {
+    const result = runLibraryGuard({}, { allowlist: '' });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Empty backup library allowlist');
+  });
+
+  it('rejects an empty package copyright file', () => {
+    const result = runLibraryGuard({ '/usr/lib/libexample.so.1': 'libapproved', '/usr/lib/libextra.so': 'libapproved' }, { copyright: '' });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Missing Debian copyright for libapproved');
+  });
+
+  it('never copies additional shared object paths in the final stage', () => {
+    const finalStage = read(deploy, 'backup.Dockerfile').split('FROM scratch\n')[1] ?? '';
+    const copies = finalStage.split('\n').filter((line) => line.startsWith('COPY '));
+    expect(copies.length).toBeGreaterThan(0);
+    expect(copies.some((line) => line.includes('.so'))).toBe(false);
   });
 
   it('writes exact source download addresses from the installed package versions', () => {
@@ -324,6 +394,7 @@ describe('K3s release artifacts', () => {
       input: [
         'libexample\t2:1.0+dfsg1~1+b1\texample\t2:1.0+dfsg1~1',
         'postgresql-client-17\t17.1-1.pgdg12+1\tpostgresql-17\t17.1-1.pgdg12+1',
+        'libexample\t2:1.0-1.pgdg12+1\tlibexample\t2:1.0-1.pgdg12+1',
       ].join('\n'),
       encoding: 'utf8',
     });
@@ -331,6 +402,7 @@ describe('K3s release artifacts', () => {
     expect(result.stdout.trim().split('\n')).toEqual([
       'libexample\texample\t2:1.0+dfsg1~1\thttps://snapshot.debian.org/package/example/2%3A1.0%2Bdfsg1%7E1/',
       'postgresql-client-17\tpostgresql-17\t17.1-1.pgdg12+1\thttps://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-17/postgresql-17_17.1-1.pgdg12%2B1.dsc',
+      'libexample\tlibexample\t2:1.0-1.pgdg12+1\thttps://apt-archive.postgresql.org/pub/repos/apt/pool/main/libe/libexample/libexample_1.0-1.pgdg12%2B1.dsc',
     ]);
     expect(read(app, 'backup-image-NOTICE.txt')).toContain('/usr/share/licenses/SOURCES.tsv');
   });
@@ -349,6 +421,29 @@ describe('K3s release artifacts', () => {
     expect(notice).toContain('/usr/share/licenses/PACKAGES.tsv');
     expect(notice).toContain('https://snapshot.debian.org/');
     expect(notice).toContain('GNU Readline (GPL-3.0-or-later)');
+  });
+
+  it('ships pinned Go standard library and non-test module notices for age', () => {
+    const entries = z.array(z.tuple([z.string().min(1), z.string().regex(/^(?:go|v)\d+\.\d+\.\d+$/u)])).min(1)
+      .parse(read(app, 'backup-image-age-modules.tsv').trim().split('\n').map((line) => line.split('\t')));
+    expect(new Set(entries.map(([name]) => name)).size).toBe(entries.length);
+    const notices = read(app, 'backup-image-age-NOTICES.txt');
+    const sections = notices.split('======================================================================');
+    expect(sections).toHaveLength(entries.length + 1);
+    for (const [name, version] of entries) {
+      const identifier = `${name}@${version}`;
+      expect(sections[0]).toContain(identifier);
+      const text = sections.find((section) => section.trimStart().startsWith(`${identifier}\n`));
+      expect(text).toContain('Copyright');
+      expect(text).toContain('Redistributions in binary form must reproduce the above');
+      expect(text).toContain('THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS');
+    }
+    const ageVersion = /age\/releases\/download\/(?<version>v[^/]+)\//u.exec(read(deploy, 'backup.Dockerfile'))?.groups?.['version'];
+    expect(ageVersion).toBeDefined();
+    expect(notices).toContain(`age ${ageVersion ?? ''} —`);
+    expect(read(deploy, 'backup.Dockerfile').split('FROM scratch\n')[1])
+      .toContain('COPY --chmod=0444 backup-image-age-NOTICES.txt /usr/share/licenses/age-go-modules');
+    expect(read(app, 'backup-image-NOTICE.txt')).toContain('/usr/share/licenses/age-go-modules');
   });
 
   it('ships the Caddy routes generated from the Vercel deployment rules', () => {

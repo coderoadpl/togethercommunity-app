@@ -160,19 +160,9 @@ sharp and loaded by it at runtime through dynamic linking. The LGPL-3.0
 obligations are satisfied by that dynamic linking together with upstream
 source availability, documented at
 [sharp.pixelplumbing.com](https://sharp.pixelplumbing.com/). libvips is the one
-copyleft entry among the npm dependencies; the full machine-checked exception
+copyleft entry in the dependency policy; the full machine-checked exception
 registry — fonts, datasets, permissive MIT variants and these prebuilds — lives
-in \`app/scripts/license-lint.ts\`. The other copyleft entry in the dependency
-policy is the backup image exception below.
-
-**Backup image / system libraries.** Under the
-[owner decision of 2026-12-13 for PR #637](https://github.com/coderoadpl/togethercommunity-app/pull/637#issuecomment-7676507481),
-the database backup image built from \`deploy/backup.Dockerfile\` may ship
-unmodified, separately packaged Debian shared libraries under GPL and LGPL
-terms. The Licensing rule of \`app/CLAUDE.md\` narrows that to a closed list and
-holds the conditions. The image is not in the repository yet; the change that
-adds it records here what the image ships and where its notices and source
-versions are.
+in \`app/scripts/license-lint.ts\`.
 
 **\`app/adapters/invoicing/xsd/\`** holds the official FA(3) schemas published by
 the Polish Ministry of Finance (podatki.gov.pl, KSeF FA(3) schema). They are

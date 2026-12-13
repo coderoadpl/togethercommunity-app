@@ -35,37 +35,27 @@ identically by `prod-health.yml`, `prod-smoke.yml`, `staging-smoke.yml` and
    silent until it has been green on that environment once. Adding a probe can
    therefore never page the owner about the probe itself.
 
-Within this rule set, the one exception is a failure outside the monitor's own
-check inventory — the run could not measure its checks at all (`unreachable`).
-It pages as soon as the monitor is armed, because "never green" cannot be
-distinguished from "never ran" and silence would be the wrong default for a
-monitor that stopped working.
+The one exception is a failure outside the monitor's own check inventory — the
+run could not measure its checks at all (`unreachable`). It pages as soon as the
+monitor is armed, because "never green" cannot be distinguished from "never ran"
+and silence would be the wrong default for a monitor that stopped working.
 
-### Backup jobs in the cluster (owner decision 2026-12-13)
+### Backup jobs in the cluster (proposed)
 
-The owner approved one more exception in
-[the decision of 2026-12-13 for PR #636](https://github.com/coderoadpl/togethercommunity-app/pull/636#issuecomment-7676500807):
-the four database backup jobs that run `app/scripts/backup-runner.ts` in the
-cluster (backup, monitor, integrity, retention-check) may attempt one SMS
-directly through SNS on every handled failed run, because
-`.github/actions/alert-gate` runs only inside GitHub Actions. These jobs are not
-in the repository yet; the change that adds them describes their behaviour here.
-The exception covers only these four jobs; every other monitor still pages only
-through the gate.
+[The backup jobs record](decisions/2026-12-13-backup-jobs.md) proposes one more
+exception: the four database backup jobs that run
+`app/scripts/backup-runner.ts` in the cluster (backup, monitor, integrity,
+retention-check) would attempt one SMS directly through SNS on every handled
+failed run, because `.github/actions/alert-gate` runs only inside GitHub
+Actions. The record holds the full scope and the conditions.
 
-The exception accepts that these jobs do not start observe-only and keep no page
-state between runs: a failure that repeats pages on every scheduled run until it
-is fixed, and no `RECOVERED` SMS follows.
-
-This repository adds two conditions that the decision does not state. A run that
-is killed or never starts sends nothing, so a check of backup age that runs
-outside the cluster, on its own schedule, must alert on a missing or stale
-backup for as long as these jobs are the backup path. The jobs must also send
-that SMS with their own identity, which may only publish SMS through SNS. The
-access keys of the GitHub monitors, `ALERT_AWS_ACCESS_KEY_ID` and
-`ALERT_AWS_SECRET_ACCESS_KEY` under
-[Repository secrets the owner must add](#repository-secrets-the-owner-must-add),
-must never be stored in the cluster.
+Only the repository owner's personal approving review on PR #640 for the exact
+proposed head commit can approve the proposal. That same head must pass the
+applicable repository merge gates. Approval does not carry over to another
+head. Record the approved SHA, review link and date in `app/CLAUDE.md`
+(Alerting) before a change that adds such a job merges. The proposal does not
+change the rules above: until that record exists, they apply without exception
+and no such job may be added. These jobs are not in the repository yet.
 
 ### How it is implemented
 

@@ -1,9 +1,10 @@
-import { publishAlert, s3Client, s3Reader, s3Writer } from './backup/cloud.js';
+import { disableSharedAwsConfig, publishAlert, s3Client, s3Reader, s3Writer } from './backup/cloud.js';
 import type { Settings } from './backup/contracts.js';
 import { localEffects, watchTermination } from './backup/local.js';
 import { runBackupJob } from './backup/run.js';
 
 process.umask(0o077);
+disableSharedAwsConfig(process.env);
 const signal = watchTermination(process);
 const local = localEffects(signal, '/work', () => {
   process.stdout.write(`${JSON.stringify({ level: 'info', event: 'workspace-removed' })}\n`);

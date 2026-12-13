@@ -12,6 +12,8 @@ const SHA256 = /^[a-f0-9]{64}$/u;
 export const rowCountsSchema = z.record(z.number().int().nonnegative().safe());
 export const utcStamp = (date: Date) => date.toISOString().replace(/\.\d{3}Z$/u, 'Z');
 
+const rehearsalMarker = z.object({ rehearsal: z.literal(true).optional() });
+
 const manifestSchema = z.object({
   timestamp: z.string().regex(/^\d{8}T\d{6}Z$/u),
   source: z.custom(isSourceKind),
@@ -101,7 +103,7 @@ export async function objectText(reader: Reader, key: string): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-export async function readManifest(reader: Reader, set: BackupSet, settings: Settings) {
+async function readManifestJson(reader: Reader, set: BackupSet, settings: Settings): Promise<unknown> {
   const text = await objectText(reader, `${set.base}.manifest.json`);
   let raw: unknown;
   try {
@@ -109,7 +111,14 @@ export async function readManifest(reader: Reader, set: BackupSet, settings: Set
   } catch {
     throw new BackupFailure('invalid backup manifest JSON');
   }
-  const parsed = manifestSchema.safeParse(raw);
+  const marker = rehearsalMarker.safeParse(raw);
+  if (!marker.success) throw new BackupFailure('invalid backup manifest fields');
+  if (marker.data.rehearsal && !settings.rehearsal) throw new BackupFailure('rehearsal backup requires BACKUP_REHEARSAL=true');
+  return raw;
+}
+
+export async function readManifest(reader: Reader, set: BackupSet, settings: Settings) {
+  const parsed = manifestSchema.safeParse(await readManifestJson(reader, set, settings));
   if (!parsed.success) throw new BackupFailure('invalid backup manifest fields');
   const manifest = parsed.data;
   if (manifest.timestamp !== set.timestamp || manifest.dumpFile !== `${set.name}.dump`
@@ -137,4 +146,5 @@ export async function checkRetention(reader: Reader, settings: Settings, now: Da
     expectedDays.delete(set.day);
   }
   if (expectedDays.size > 0) throw new BackupFailure('missing daily backup in the 35-day retention window');
+  for (const set of sets) await readManifestJson(reader, set, settings);
 }

@@ -4,14 +4,20 @@ import { Readable, addAbortSignal } from 'node:stream';
 import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { PublishCommand, SNSClient, type SNSClientConfig } from '@aws-sdk/client-sns';
 
-import { BackupFailure, required } from './contracts.js';
+import { alertRegion, BackupFailure, rehearsalEndpoint, required } from './contracts.js';
 import type { Env, Reader, Settings, Writer } from './contracts.js';
+
+export function disableSharedAwsConfig(env: NodeJS.ProcessEnv): void {
+  env['AWS_CONFIG_FILE'] = '/dev/null';
+  env['AWS_SHARED_CREDENTIALS_FILE'] = '/dev/null';
+}
 
 export function s3Client(settings: Settings): S3Client {
   return new S3Client({
     region: settings.region,
     credentials: { accessKeyId: settings.accessKeyId, secretAccessKey: settings.secretAccessKey },
     ...(settings.endpoint ? { endpoint: settings.endpoint, forcePathStyle: true } : {}),
+    ignoreConfiguredEndpointUrls: true,
     maxAttempts: 1,
   });
 }
@@ -81,23 +87,32 @@ export async function publishAlert(
   env: Env, message: string, createClient: (config: SNSClientConfig) => Pick<SNSClient, 'send' | 'destroy'> = (config) => new SNSClient(config),
 ): Promise<void> {
   const phone = required(env, 'ALERT_SMS_PHONE');
-  const endpoint = env['ALERT_SNS_ENDPOINT'];
+  const endpoint = rehearsalEndpoint(env, 'ALERT_SNS_ENDPOINT');
   const client = createClient({
-    region: env['ALERT_AWS_REGION'] ?? 'eu-central-1',
+    region: alertRegion(env),
     credentials: {
       accessKeyId: required(env, 'ALERT_AWS_ACCESS_KEY_ID'),
       secretAccessKey: required(env, 'ALERT_AWS_SECRET_ACCESS_KEY'),
     },
     ...(endpoint ? { endpoint } : {}),
-    maxAttempts: 1,
+    ignoreConfiguredEndpointUrls: true,
+    maxAttempts: 3,
+    retryMode: 'standard',
+  });
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(new BackupFailure('SNS alert timed out')), 10_000);
+  const timedOut = new Promise<never>((_, reject) => {
+    deadline.signal.addEventListener('abort', () => reject(deadline.signal.reason), { once: true });
   });
   try {
-    await client.send(new PublishCommand({
+    const publish = client.send(new PublishCommand({
       PhoneNumber: phone,
       Message: message,
       MessageAttributes: { 'AWS.SNS.SMS.SMSType': { DataType: 'String', StringValue: 'Transactional' } },
-    }), { abortSignal: AbortSignal.timeout(10_000) });
+    }), { abortSignal: deadline.signal });
+    await Promise.race([publish, timedOut]);
   } finally {
+    clearTimeout(timer);
     client.destroy();
   }
 }

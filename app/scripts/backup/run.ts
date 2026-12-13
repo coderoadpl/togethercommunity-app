@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { z } from 'zod';
 
-import { AGE_HEADER, BackupFailure, isSourceKind, parseMode, required, settingsFrom } from './contracts.js';
+import { AGE_HEADER, BackupFailure, isSourceKind, optional, parseMode, required, settingsFrom } from './contracts.js';
 import type { Effects, Env, LocalEffects, Mode, ObjectBody, Reader, Settings, Writer } from './contracts.js';
 import { backupName, checkRetention, checksumFile, newestBackup, objectText, readManifest, requireFresh, rowCountsSchema, utcStamp } from './inventory.js';
 import { DEFAULT_BACKUP_ROLE, majorVersion, parseProbe, postgresEnvironment, readOnlyFailures, validateRecipient } from './source.js';
@@ -46,10 +46,10 @@ async function uploadText(writer: Writer, key: string, text: string): Promise<vo
 }
 
 async function writeBackup(effects: WriterEffects, env: Env, settings: Settings): Promise<void> {
-  const kind = env['BACKUP_SOURCE_KIND'] ?? 'read-replica';
+  const kind = optional(env, 'BACKUP_SOURCE_KIND') ?? 'read-replica';
   if (!isSourceKind(kind)) throw new BackupFailure('invalid BACKUP_SOURCE_KIND');
   const recipient = validateRecipient(required(env, 'BACKUP_AGE_RECIPIENT'));
-  const role = env['BACKUP_DB_ROLE'] ?? DEFAULT_BACKUP_ROLE;
+  const role = optional(env, 'BACKUP_DB_ROLE') ?? DEFAULT_BACKUP_ROLE;
   const pgEnv = postgresEnvironment(required(env, 'BACKUP_DATABASE_URL'), role, kind);
   const stamp = utcStamp(effects.now());
   const name = backupName(stamp);
@@ -78,7 +78,8 @@ async function writeBackup(effects: WriterEffects, env: Env, settings: Settings)
       timestamp: name.slice('backup--'.length), source: kind, role, dumpFile, pgMajor,
       dumpBytes: dump.bytes, encryptedBytes: ciphertext.bytes, sha256Dump: dump.hex, sha256Encrypted: ciphertext.hex,
       ...metadata,
-      origin: { pod: env['POD_NAME'], job: env['JOB_NAME'] },
+      origin: { pod: optional(env, 'POD_NAME'), job: optional(env, 'JOB_NAME') },
+      ...(settings.rehearsal ? { rehearsal: true } : {}),
     };
     const writer = effects.writer(settings);
     await upload(writer, `${base}.dump.age`, { path: encrypted, size: ciphertext.bytes }, Buffer.from(ciphertext.hex, 'hex').toString('base64'));

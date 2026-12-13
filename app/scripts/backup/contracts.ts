@@ -13,6 +13,7 @@ export type Settings = {
   accessKeyId: string;
   secretAccessKey: string;
   endpoint: string | undefined;
+  rehearsal: boolean;
 };
 
 export type ListedObject = { key: string; size: number; modified: Date };
@@ -42,10 +43,39 @@ export type Effects = LocalEffects & {
   log: (event: { level: 'info' | 'error'; mode: Mode | 'invalid'; event: string; reason?: string }) => void;
 };
 
-export function required(env: Env, name: string): string {
+export function optional(env: Env, name: string): string | undefined {
   const value = env[name];
-  if (!value?.trim()) throw new BackupFailure(`missing ${name}`);
+  return value?.trim() ? value : undefined;
+}
+
+export function required(env: Env, name: string): string {
+  const value = optional(env, name);
+  if (value === undefined) throw new BackupFailure(`missing ${name}`);
   return value;
+}
+
+export function awsRegion(name: string, value: string): string {
+  if (!/^[a-z]{2,4}(?:-[a-z]+)+-[1-9]\d*$/u.test(value)) throw new BackupFailure(`invalid ${name}`);
+  return value;
+}
+
+export function alertRegion(env: Env): string {
+  return awsRegion('ALERT_AWS_REGION', optional(env, 'ALERT_AWS_REGION') ?? 'eu-central-1');
+}
+
+const ENDPOINT_OVERRIDES = ['BACKUP_S3_ENDPOINT', 'ALERT_SNS_ENDPOINT'] as const;
+
+export function rehearsalEndpoint(env: Env, name: typeof ENDPOINT_OVERRIDES[number]): string | undefined {
+  return env['BACKUP_REHEARSAL'] === 'true' ? optional(env, name) : undefined;
+}
+
+function validateEndpointOverrides(env: Env): void {
+  if (Object.keys(env).some((name) => name.startsWith('AWS_ENDPOINT_URL') || name === 'AWS_IGNORE_CONFIGURED_ENDPOINT_URLS')) {
+    throw new BackupFailure('AWS SDK endpoint environment variables are not allowed');
+  }
+  for (const name of ENDPOINT_OVERRIDES) {
+    if (optional(env, name) && !rehearsalEndpoint(env, name)) throw new BackupFailure(`${name} requires BACKUP_REHEARSAL=true`);
+  }
 }
 
 export function parseMode(args: readonly string[]): Mode {
@@ -59,16 +89,19 @@ export function isSourceKind(value: unknown): value is SourceKind {
 }
 
 export function settingsFrom(env: Env): Settings {
-  const prefix = env['BACKUP_S3_PREFIX'] ?? 'neon';
+  validateEndpointOverrides(env);
+  alertRegion(env);
+  const prefix = optional(env, 'BACKUP_S3_PREFIX') ?? 'neon';
   if (prefix !== 'neon' && prefix !== 'ovh') throw new BackupFailure('invalid BACKUP_S3_PREFIX');
-  const coreTables = (env['CORE_TABLES'] ?? 'tenants,members,products').split(',');
+  const coreTables = (optional(env, 'CORE_TABLES') ?? 'tenants,members,products').split(',');
   if (coreTables.some((name) => !/^[a-z_][a-z0-9_]{0,62}$/u.test(name)) || new Set(coreTables).size !== coreTables.length) {
     throw new BackupFailure('invalid CORE_TABLES');
   }
   return {
-    bucket: required(env, 'BACKUP_S3_BUCKET'), region: required(env, 'BACKUP_AWS_REGION'), prefix, coreTables,
+    bucket: required(env, 'BACKUP_S3_BUCKET'),
+    region: awsRegion('BACKUP_AWS_REGION', required(env, 'BACKUP_AWS_REGION')), prefix, coreTables,
     accessKeyId: required(env, 'AWS_ACCESS_KEY_ID'), secretAccessKey: required(env, 'AWS_SECRET_ACCESS_KEY'),
-    endpoint: env['BACKUP_S3_ENDPOINT'],
+    endpoint: rehearsalEndpoint(env, 'BACKUP_S3_ENDPOINT'), rehearsal: env['BACKUP_REHEARSAL'] === 'true',
   };
 }
 

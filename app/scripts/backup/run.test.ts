@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -19,7 +19,7 @@ const name = 'backup--20260302T023700Z';
 const suffixes = ['.dump.age', '.sha256', '.manifest.json'];
 const dbUrl = 'postgresql://backup_reader:fake%3Apass@db.example.invalid/example';
 const env = {
-  BACKUP_S3_BUCKET: 'fake-backup-bucket', BACKUP_AWS_REGION: 'test-region', AWS_ACCESS_KEY_ID: 'fake-access-id',
+  BACKUP_S3_BUCKET: 'fake-backup-bucket', BACKUP_AWS_REGION: 'zz-test-1', AWS_ACCESS_KEY_ID: 'fake-access-id',
   AWS_SECRET_ACCESS_KEY: 'fake-access-secret',
 };
 const writerEnv = { ...env, BACKUP_DATABASE_URL: dbUrl, BACKUP_AGE_RECIPIENT: 'age1fakepublicrecipient' };
@@ -44,10 +44,16 @@ function triplet(key: string, modified = new Date('2026-03-02T02:37:00Z')): List
   return suffixes.map((suffix) => ({ key: key + suffix, size: suffix === '.dump.age' ? cipher.length : 100, modified }));
 }
 
+const history = (days: number) => Array.from({ length: days }, (_, offset) =>
+  new Date(now.getTime() - offset * 86_400_000).toISOString().slice(0, 10)).flatMap((day) => triplet(asKey(day)));
+
 function fakeReader(list: ListedObject[] = triplet(base), content: Record<string, Buffer | string> = {}) {
+  const manifests = Object.fromEntries(list.filter(({ key }) => key.endsWith('.manifest.json')).map(({ key }) => {
+    const run = basename(key, '.manifest.json');
+    return [key, JSON.stringify({ ...legacyManifest, timestamp: run.slice('backup--'.length), dumpFile: `${run}.dump` })];
+  }));
   const blobs: Record<string, string | Buffer> = {
-    [`${base}.dump.age`]: cipher, [`${base}.manifest.json`]: JSON.stringify(legacyManifest), [`${base}.sha256`]: checksums,
-    ...content,
+    [`${base}.dump.age`]: cipher, [`${base}.sha256`]: checksums, ...manifests, ...content,
   };
   return {
     list: vi.fn(async function* () { yield* list; }),
@@ -259,14 +265,12 @@ describe('integrity', () => {
 });
 
 describe('retention-check', () => {
-  const history = (days: number) => Array.from({ length: days }, (_, offset) =>
-    new Date(now.getTime() - offset * 86_400_000).toISOString().slice(0, 10)).flatMap((day) => triplet(asKey(day)));
-
-  it('requires 35 UTC days and tolerates two additional complete days without fetching objects', async () => {
+  it('requires 35 UTC days and tolerates two additional complete days, fetching only manifests', async () => {
     for (const length of [35, 37]) {
-      const r = fakeReader(history(length));
+      const objects = history(length);
+      const r = fakeReader(objects);
       expect(await harness({ reader: r }).job('retention-check')).toBe(0);
-      expect(r.get).not.toHaveBeenCalled();
+      expect(r.get.mock.calls.flat()).toEqual(objects.map(({ key }) => key).filter((key) => key.endsWith('.manifest.json')));
     }
   });
 
@@ -283,6 +287,67 @@ describe('retention-check', () => {
     expect(h.effects.writer).not.toHaveBeenCalled();
     expect(h.effects.alert).toHaveBeenCalledTimes(1);
   });
+});
+
+it.each(['', ' \t\n'])('uses defaults for blank optional variables (%j)', async (blank) => {
+  const h = harness();
+  expect(await h.job('backup', {
+    ...writerEnv, BACKUP_SOURCE_KIND: blank, BACKUP_DB_ROLE: blank, BACKUP_S3_PREFIX: blank, CORE_TABLES: blank,
+    BACKUP_S3_ENDPOINT: blank, ALERT_SNS_ENDPOINT: blank, ALERT_AWS_REGION: blank, POD_NAME: blank, JOB_NAME: blank,
+  })).toBe(0);
+  expect(h.effects.writer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prefix: 'neon', endpoint: undefined, rehearsal: false }));
+  const body = h.put.mock.calls[2]?.[1];
+  expect(body && 'text' in body && JSON.parse(body.text)).toMatchObject({ source: 'read-replica', role: 'backup_reader', origin: {} });
+});
+
+it.each([
+  ['BACKUP_AWS_REGION', 'invalid region', 'invalid BACKUP_AWS_REGION'],
+  ['BACKUP_AWS_REGION', ' \t', 'missing BACKUP_AWS_REGION'],
+  ['ALERT_AWS_REGION', 'invalid region', 'invalid ALERT_AWS_REGION'],
+])('rejects %s=%j before making a connection', async (key, value, reason) => {
+  const h = harness();
+  expect(await h.job('backup', { ...writerEnv, [key]: value })).toBe(1);
+  expect(h.effects.run).not.toHaveBeenCalled();
+  expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason));
+});
+
+it.each(['backup', 'monitor', 'integrity', 'retention-check'])('refuses SDK endpoint variables in %s even in rehearsal', async (mode) => {
+  for (const variable of ['AWS_ENDPOINT_URL', 'AWS_ENDPOINT_URL_S3', 'AWS_ENDPOINT_URL_OTHER', 'AWS_IGNORE_CONFIGURED_ENDPOINT_URLS']) {
+    const h = harness();
+    const valid = mode === 'backup' ? writerEnv : env;
+    expect(await h.job(mode, { ...valid, BACKUP_REHEARSAL: 'true', [variable]: '' })).toBe(1);
+    expect(h.effects.reader).not.toHaveBeenCalled();
+    expect(h.effects.run).not.toHaveBeenCalled();
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('AWS SDK endpoint environment variables are not allowed'));
+  }
+});
+
+it.each(['BACKUP_S3_ENDPOINT', 'ALERT_SNS_ENDPOINT'])('requires literal rehearsal opt-in for %s', async (variable) => {
+  for (const flag of [undefined, 'TRUE', 'true ']) {
+    const h = harness();
+    expect(await h.job('backup', { ...writerEnv, BACKUP_REHEARSAL: flag, [variable]: 'https://storage.example.invalid' })).toBe(1);
+    expect(h.effects.run).not.toHaveBeenCalled();
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`${variable} requires BACKUP_REHEARSAL=true`));
+  }
+});
+
+it('uses the explicit S3 endpoint and marks the manifest in rehearsal', async () => {
+  const h = harness();
+  const endpoint = 'https://storage.example.invalid';
+  expect(await h.job('backup', { ...writerEnv, BACKUP_REHEARSAL: 'true', BACKUP_S3_ENDPOINT: endpoint })).toBe(0);
+  expect(h.effects.writer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ endpoint, rehearsal: true }));
+  const body = h.put.mock.calls[2]?.[1];
+  expect(body && 'text' in body && JSON.parse(body.text)).toMatchObject({ rehearsal: true });
+});
+
+it.each(['monitor', 'integrity', 'retention-check'])('only accepts rehearsal manifests in rehearsal %s', async (mode) => {
+  const r = fakeReader(mode === 'retention-check' ? history(35) : triplet(base), {
+    [`${base}.manifest.json`]: JSON.stringify({ ...manifest, rehearsal: true }),
+  });
+  const production = harness({ reader: r });
+  expect(await production.job(mode)).toBe(1);
+  expect(production.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('rehearsal backup requires BACKUP_REHEARSAL=true'));
+  expect(await harness({ reader: r }).job(mode, { ...env, BACKUP_REHEARSAL: 'true' })).toBe(0);
 });
 
 it.each(['monitor', 'integrity', 'retention-check'])('rejects even empty writer-only variables before %s starts', async (mode) => {

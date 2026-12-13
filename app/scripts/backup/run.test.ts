@@ -38,8 +38,22 @@ const manifest = {
   serverVersion: '17.5', pgMajor: 17, dumpBytes: 16, encryptedBytes: cipher.length, sha256Dump: dumpHex, sha256Encrypted: cipherHex,
   rowCounts: core, recipientSha256,
 };
-const legacyManifest = { ...manifest, recipientSha256: undefined, runUrl: 'https://origin.example.invalid/job?value=fake-secret' };
 const checksums = `${dumpHex}  ${name}.dump\n${cipherHex}  ${name}.dump.age\n`;
+
+function earlierBackupAt(key: string) {
+  const run = basename(key);
+  return {
+    [`${key}.dump.age`]: cipher,
+    [`${key}.sha256`]: `${dumpHex}  ${run}.dump\n${cipherHex}  ${run}.dump.age\n`,
+    [`${key}.manifest.json`]: JSON.stringify({
+      timestamp: run.slice('backup--'.length), source: 'read-replica', role: 'fake_reader', database: 'example',
+      dumpFile: `${run}.dump`, serverVersion: '17.5', pgMajor: 17, dumpBytes: 16, encryptedBytes: cipher.length,
+      sha256Dump: dumpHex, sha256Encrypted: cipherHex, rowCounts: { tenants: 1, members: 2, products: 3 },
+      runUrl: 'https://origin.example.invalid/example/sample/actions/runs/42',
+    }, null, 2) + '\n',
+  };
+}
+
 const hexToS3Checksum = (hex: string) => Buffer.from(hex, 'hex').toString('base64');
 const workspaces: string[] = [];
 
@@ -280,7 +294,7 @@ describe('backup', () => {
 
 describe('monitor', () => {
   it('passes a fresh triplet and reads its legacy manifest without fetching the dump', async () => {
-    const r = fakeReader(triplet(base), { [`${base}.manifest.json`]: JSON.stringify(legacyManifest) });
+    const r = fakeReader(triplet(base), earlierBackupAt(base));
     const h = harness({ reader: r });
     expect(await h.job('monitor')).toBe(0);
     expect(r.get).toHaveBeenCalledExactlyOnceWith(`${base}.manifest.json`);
@@ -366,10 +380,7 @@ describe('integrity', () => {
 
   it.each(['013700', '033700'])('selects the pinned set when the legacy set ran at %s UTC', async (time) => {
     const legacy = asKey('2026-03-02', time);
-    const legacyName = basename(legacy);
-    const r = fakeReader([...triplet(base), ...triplet(legacy)], {
-      [`${legacy}.manifest.json`]: JSON.stringify({ ...legacyManifest, timestamp: legacyName.slice('backup--'.length), dumpFile: `${legacyName}.dump` }),
-    });
+    const r = fakeReader([...triplet(base), ...triplet(legacy)], earlierBackupAt(legacy));
     const h = harness({ reader: r });
     expect(await h.job('integrity')).toBe(0);
     const checked = [`${base}.manifest.json`, `${base}.sha256`, `${base}.dump.age`];
@@ -380,7 +391,7 @@ describe('integrity', () => {
   });
 
   it('refuses a prefix with no pinned set', async () => {
-    const r = fakeReader(triplet(base), { [`${base}.manifest.json`]: JSON.stringify(legacyManifest) });
+    const r = fakeReader(triplet(base), earlierBackupAt(base));
     const h = harness({ reader: r });
     expect(await h.job('integrity')).toBe(1);
     expect(r.get).toHaveBeenCalledExactlyOnceWith(`${base}.manifest.json`);
@@ -468,9 +479,7 @@ describe('retention-check', () => {
 
   it('warns about an incomplete set when a valid complete set covers the same UTC day', async () => {
     const incomplete = asKey('2026-03-02', '013700');
-    const r = fakeReader([...triplet(incomplete).slice(0, 2), ...history(35)], {
-      [`${base}.manifest.json`]: JSON.stringify(legacyManifest),
-    });
+    const r = fakeReader([...triplet(incomplete).slice(0, 2), ...history(35)], earlierBackupAt(base));
     const h = harness({ reader: r });
     expect(await h.job('retention-check')).toBe(0);
     expect(r.get).not.toHaveBeenCalledWith(`${incomplete}.manifest.json`);

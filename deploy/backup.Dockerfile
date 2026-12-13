@@ -94,6 +94,7 @@ COPY --from=runtime-files /usr/share/doc/postgresql-client-17/copyright /usr/sha
 COPY --from=node /usr/local/LICENSE /usr/share/licenses/node
 COPY --from=builder /build/age/LICENSE /usr/share/licenses/age
 COPY --from=builder /build/dist/backup/runner.cjs /opt/backup/runner.cjs
+COPY --from=builder --chmod=0444 /build/dist/backup/THIRD-PARTY-NOTICES.txt /usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt
 WORKDIR /work
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/node", "/opt/backup/runner.cjs"]

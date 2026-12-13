@@ -151,7 +151,9 @@ describe('K3s release artifacts', () => {
     expect(finalStage).toContain('COPY --from=node /usr/local/LICENSE /usr/share/licenses/node');
     expect(finalStage).toContain('COPY --from=builder /build/age/LICENSE /usr/share/licenses/age');
     expect(finalStage).toContain('COPY --from=builder /usr/share/doc/ca-certificates/copyright /usr/share/licenses/ca-certificates');
+    expect(finalStage).toContain('COPY --from=builder --chmod=0444 /build/dist/backup/THIRD-PARTY-NOTICES.txt /usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt');
     const notice = read(app, 'backup-image-NOTICE.txt');
+    expect(notice).toContain('/usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt');
     expect(notice).toContain('/usr/share/licenses/PACKAGES.tsv');
     expect(notice).toContain('https://snapshot.debian.org/');
     expect(notice).toContain('GNU Readline (GPL-3.0-or-later)');

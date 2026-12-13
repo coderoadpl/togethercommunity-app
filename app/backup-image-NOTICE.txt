@@ -6,7 +6,8 @@ psql and pg_dump, their shared libraries, and a CA certificate bundle.
 Each included Debian package has a copyright notice at
 /usr/share/licenses/<package>. The standard license texts these notices refer
 to are in /usr/share/common-licenses. The Node.js and age notices are also in
-/usr/share/licenses.
+/usr/share/licenses. Bundled npm package licenses and attribution notices are
+in /usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt.
 
 /usr/share/licenses/PACKAGES.tsv lists the binary package, binary version,
 source package, and exact source version in that order. Corresponding source

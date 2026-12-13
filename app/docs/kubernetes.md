@@ -118,10 +118,16 @@ archive locations; bundled npm package notices are in
   attempts to send an alert. `retention-check` uses the older-set rules for
   that set only once a newer complete set exists. The recipient digest is
   optional. Allow the checker to read manifests as well as list objects.
-- When `monitor`, `integrity`, or `retention-check` reads a manifest, recorded
-  row counts must be keyed by table names of at most 63 characters made of
-  lowercase letters, digits and underscores, starting with a letter or
-  underscore; any other key fails the read.
+- In every manifest that `monitor`, `integrity`, or `retention-check`
+  validates, row-count keys must be table names of at most 63 characters made
+  of lowercase letters, digits and underscores, starting with a lowercase
+  letter or underscore. An invalid key fails the run. `monitor` validates
+  only the newest set with an encrypted dump, and fails before reading its
+  manifest if that set is incomplete. `integrity` validates only the newest
+  complete set within the allowed clock skew that records `recipientSha256`;
+  it skips manifests without that field after checking their JSON and rehearsal
+  marker, without validating their row-count keys. `retention-check` validates
+  complete sets and skips manifest validation for incomplete sets.
 - `ALERT_AWS_REGION` is trimmed. If it is unset or blank, SMS uses the default
   `eu-central-1`. If a supplied value has an invalid format, every mode logs one
   warning at startup without the supplied value and uses the default for any

@@ -99,6 +99,13 @@ SMS closes every incident.
 Every SMS goes through `.github/actions/alert-gate`; a monitor that decides for
 itself when to page is a bug — see `app/docs/observability.md`.
 
+Exception ([owner decision of 2026-12-13 for PR #636](https://github.com/coderoadpl/togethercommunity-app/pull/636#issuecomment-7676500807)): the database backup jobs that run
+`app/scripts/backup-runner.ts` in the cluster cannot use the gate, which runs
+only inside GitHub Actions. Each attempts one SMS directly through SNS on every
+handled failed run, keeps no page state between runs and sends no `RECOVERED`
+SMS. The exception covers these jobs only; every other monitor still pages only
+through the gate.
+
 ## Tenant neutrality (owner decision 2026-09-06 — HARD RULE)
 
 This is a public multi-tenant platform. It must not contain references to any
@@ -337,6 +344,16 @@ patterns across every tracked file. An exception needs a line in
   through dynamic linking; the LGPL obligations are satisfied by that dynamic
   linking together with upstream source availability
   (sharp.pixelplumbing.com) — recorded in THIRD-PARTY-LICENSES.md.
+  Accepted exception ([owner decision of 2026-12-13 for PR #637](https://github.com/coderoadpl/togethercommunity-app/pull/637#issuecomment-7676507481)):
+  the database backup image built from `deploy/backup.Dockerfile` may ship the
+  Debian system libraries that the programs in the image load as unmodified,
+  separately packaged shared libraries, including GNU Readline
+  (GPL-3.0-or-later), the GNU C Library (LGPL-2.1-or-later) and the GCC runtime
+  libraries (GPL-3.0-or-later with the GCC Runtime Library Exception). Each
+  library stays unmodified, the image carries its copyright notice, licence
+  text and exact source version, and no code from these libraries is copied
+  into the application. Any other copyleft dependency needs a new dated
+  decision.
 - Clean-room discipline for AGPL inspiration sources (inventory in the owner's
   private materials): reading agents produce behavioral specs in their own
   words; implementing agents work from specs only and never open those sources.

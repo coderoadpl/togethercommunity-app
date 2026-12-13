@@ -45,22 +45,25 @@ monitor that stopped working.
 
 The owner approved one more exception in
 [the decision of 2026-12-13 for PR #636](https://github.com/coderoadpl/togethercommunity-app/pull/636#issuecomment-7676500807):
-database backup jobs that run in the cluster may attempt one SMS directly
-through SNS on every handled failed run, because `.github/actions/alert-gate`
-runs only inside GitHub Actions. These jobs are not in the repository yet; the
-change that adds them describes their behaviour here. The exception covers only
-these jobs; every other monitor still pages only through the gate.
+the four database backup jobs that run `app/scripts/backup-runner.ts` in the
+cluster (backup, monitor, integrity, retention-check) may attempt one SMS
+directly through SNS on every handled failed run, because
+`.github/actions/alert-gate` runs only inside GitHub Actions. These jobs are not
+in the repository yet; the change that adds them describes their behaviour here.
+The exception covers only these four jobs; every other monitor still pages only
+through the gate.
 
 The exception accepts that these jobs do not start observe-only and keep no page
 state between runs: a failure that repeats pages on every scheduled run until it
-is fixed, and no `RECOVERED` SMS follows. It does not accept silence. A run that
+is fixed, and no `RECOVERED` SMS follows.
+
+This repository adds two conditions that the decision does not state. A run that
 is killed or never starts sends nothing, so a check of backup age that runs
 outside the cluster, on its own schedule, must alert on a missing or stale
-backup for as long as these jobs are the backup path.
-
-The jobs must send that SMS with their own identity, which may only publish SMS
-through SNS. The access keys of the GitHub monitors, `ALERT_AWS_ACCESS_KEY_ID`
-and `ALERT_AWS_SECRET_ACCESS_KEY` under
+backup for as long as these jobs are the backup path. The jobs must also send
+that SMS with their own identity, which may only publish SMS through SNS. The
+access keys of the GitHub monitors, `ALERT_AWS_ACCESS_KEY_ID` and
+`ALERT_AWS_SECRET_ACCESS_KEY` under
 [Repository secrets the owner must add](#repository-secrets-the-owner-must-add),
 must never be stored in the cluster.
 

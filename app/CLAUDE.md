@@ -99,16 +99,19 @@ SMS closes every incident.
 Every SMS goes through `.github/actions/alert-gate`; a monitor that decides for
 itself when to page is a bug — see `app/docs/observability.md`.
 
-Exception ([owner decision of 2026-12-13 for PR #636](https://github.com/coderoadpl/togethercommunity-app/pull/636#issuecomment-7676500807)): the database backup jobs that run
-`app/scripts/backup-runner.ts` in the cluster cannot use the gate, which runs
+Exception ([owner decision of 2026-12-13 for PR #636](https://github.com/coderoadpl/togethercommunity-app/pull/636#issuecomment-7676500807)): the four database backup jobs
+that PR #636 adds, which run `app/scripts/backup-runner.ts` in the cluster
+(backup, monitor, integrity, retention-check), cannot use the gate, which runs
 only inside GitHub Actions. Each attempts one SMS directly through SNS on every
 handled failed run. They do not start observe-only, keep no page state between
 runs and send no `RECOVERED` SMS, so a failure that repeats pages on every
-scheduled run until it is fixed. A run that is killed or never starts sends
-nothing: these jobs may be the backup path only while a check of backup age
-that runs outside the cluster, on its own schedule, alerts on a missing or
-stale backup. The exception covers these jobs only; every other monitor still
-pages only through the gate.
+scheduled run until it is fixed. The exception covers these four jobs only;
+every other monitor still pages only through the gate.
+
+This repository adds a condition that the decision does not state. A run that
+is killed or never starts sends nothing, so these jobs may be the backup path
+only while a check of backup age that runs outside the cluster, on its own
+schedule, alerts on a missing or stale backup.
 
 ## Tenant neutrality (owner decision 2026-09-06 — HARD RULE)
 
@@ -349,9 +352,14 @@ patterns across every tracked file. An exception needs a line in
   linking together with upstream source availability
   (sharp.pixelplumbing.com) — recorded in THIRD-PARTY-LICENSES.md.
   Accepted exception ([owner decision of 2026-12-13 for PR #637](https://github.com/coderoadpl/togethercommunity-app/pull/637#issuecomment-7676507481)):
-  the database backup image built from `deploy/backup.Dockerfile` may ship
-  these Debian system libraries, which the programs in the image load as
-  unmodified, separately packaged shared libraries: GNU Readline `libreadline8`
+  the database backup image built from `deploy/backup.Dockerfile`, added with
+  the cluster backup jobs, may ship Debian system libraries that the programs
+  in the image load as unmodified, separately packaged shared libraries. Each
+  library stays unmodified, the image carries its copyright notice, licence
+  text and exact source version, and no code from these libraries is copied
+  into the application. The decision names GNU Readline, the GNU C Library and
+  the GCC runtime libraries as examples. This repository narrows it to a
+  closed list, which the decision does not state: GNU Readline `libreadline8`
   (GPL-3.0-or-later), the GNU C Library `libc6` (LGPL-2.1-or-later), the GCC
   runtime libraries `libgcc-s1` and `libstdc++6` (GPL-3.0-or-later WITH
   GCC-exception-3.1), GnuTLS `libgnutls30` (LGPL-2.1-or-later), Libtasn1
@@ -359,12 +367,12 @@ patterns across every tracked file. An exception needs a line in
   (LGPL-3.0-or-later OR GPL-2.0-or-later), GMP `libgmp10` (LGPL-3.0-or-later OR
   GPL-2.0-or-later), Libidn2 `libidn2-0` (LGPL-3.0-or-later OR
   GPL-2.0-or-later), libunistring `libunistring2` (LGPL-3.0-or-later OR
-  GPL-2.0-or-later) and keyutils `libkeyutils1` (LGPL-2.0-or-later). The list
-  is closed. Each library stays unmodified, the image carries its copyright
-  notice, licence text and exact source version, the notices in the image say
-  where the corresponding source of that exact version can be obtained, and no
-  code from these libraries is copied into the application. Any other copyleft
-  dependency, including any AGPL library, needs a new dated decision.
+  GPL-2.0-or-later) and keyutils `libkeyutils1` (LGPL-2.0-or-later). This
+  repository also requires that the notices in the image give clear directions
+  to where the corresponding source of each exact version can be obtained, and
+  that the source stays obtainable there for as long as the image is offered.
+  Any other copyleft dependency, including any AGPL library, needs a new dated
+  decision.
 - Clean-room discipline for AGPL inspiration sources (inventory in the owner's
   private materials): reading agents produce behavioral specs in their own
   words; implementing agents work from specs only and never open those sources.

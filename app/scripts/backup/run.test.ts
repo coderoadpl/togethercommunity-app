@@ -416,6 +416,27 @@ describe('integrity', () => {
     });
   });
 
+  it('rejects a pinned set that reaches 36 hours while reading its manifest', async () => {
+    let clock = new Date('2026-03-03T14:36:59Z');
+    const r = fakeReader();
+    const h = harness({ reader: {
+      ...r,
+      get: async (key) => {
+        const body = await r.get(key);
+        if (key === `${base}.manifest.json`) clock = new Date('2026-03-03T14:37:00Z');
+        return body;
+      },
+    } });
+    h.effects.now = () => clock;
+    const reason = 'newest backup is not younger than 36 hours';
+    expect(await h.job('integrity')).toBe(1);
+    expect(r.get).toHaveBeenCalledExactlyOnceWith(`${base}.manifest.json`);
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason));
+    expect(h.effects.log).toHaveBeenLastCalledWith({
+      level: 'error', mode: 'integrity', event: 'failed', backupKey: base, ageHours: 36, reason,
+    });
+  });
+
   it('skips a newer set without a pin even when its recorded table list differs', async () => {
     const legacy = asKey('2026-03-02', '033700');
     const r = fakeReader([...triplet(legacy), ...triplet(base)], earlierBackupAt(legacy, { tenants: 1 }));

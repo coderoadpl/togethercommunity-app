@@ -117,7 +117,7 @@ async function selectIntegrityBackup(reader: Reader, settings: Settings, effects
         continue;
       }
       const raw = await readManifestJson(reader, set, settings);
-      if (Object.hasOwn(raw, 'recipientSha256')) return { set, raw, now };
+      if (Object.hasOwn(raw, 'recipientSha256')) return { set, raw };
       withoutPin.push(set.base);
     }
     throw new BackupFailure('no complete backup with recipientSha256 within the allowed clock skew');
@@ -132,8 +132,8 @@ async function selectIntegrityBackup(reader: Reader, settings: Settings, effects
 }
 
 async function verifyIntegrity(
-  reader: Reader, { set: latest, raw, now }: Awaited<ReturnType<typeof selectIntegrityBackup>>,
-  settings: Settings, withWorkspace: Effects['withWorkspace'], pin: string,
+  reader: Reader, { set: latest, raw }: Awaited<ReturnType<typeof selectIntegrityBackup>>,
+  settings: Settings, withWorkspace: Effects['withWorkspace'], pin: string, now: Date,
 ): Promise<void> {
   const manifest = validateManifest(raw, latest, settings.coreTables);
   requireFresh(latest, now);
@@ -184,8 +184,9 @@ export async function runBackupJob(args: readonly string[], env: Env, effects: E
         const pin = recipientPin(env);
         const reader = effects.reader(settings);
         const selected = await selectIntegrityBackup(reader, settings, effects);
-        details = { backupKey: selected.set.base, ageHours: backupAgeHours(selected.set, selected.now) };
-        await verifyIntegrity(reader, selected, settings, effects.withWorkspace, pin);
+        const now = effects.now();
+        details = { backupKey: selected.set.base, ageHours: backupAgeHours(selected.set, now) };
+        await verifyIntegrity(reader, selected, settings, effects.withWorkspace, pin, now);
         break;
       }
       case 'retention-check': {

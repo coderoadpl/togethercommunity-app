@@ -75,11 +75,15 @@ async function writeBackup(effects: WriterEffects, env: Env, settings: Settings)
     const dumpFile = `${name}.dump`;
     const plain = work.path(dumpFile);
     const encrypted = work.path(`${dumpFile}.age`);
-    await effects.run('pg_dump', ['--format=custom', '--no-owner', '--no-privileges', '--schema=public', '--schema=drizzle', '--no-password', '--file', plain], pgEnv);
-    const dump = await work.inspect(plain);
-    if (!dump.bytes) throw new BackupFailure('PostgreSQL dump is empty');
-    await effects.run('age', ['--recipient', recipient, '--output', encrypted, plain]);
-    work.remove(plain);
+    let dump;
+    try {
+      await effects.run('pg_dump', ['--format=custom', '--no-owner', '--no-privileges', '--schema=public', '--schema=drizzle', '--no-password', '--file', plain], pgEnv);
+      dump = await work.inspect(plain);
+      if (!dump.bytes) throw new BackupFailure('PostgreSQL dump is empty');
+      await effects.run('age', ['--encrypt', '--recipient', recipient, '--output', encrypted, plain]);
+    } finally {
+      work.remove(plain);
+    }
     effects.log({ level: 'info', mode: 'backup', event: 'plaintext-removed' });
     const ciphertext = await work.inspect(encrypted);
     if (!ciphertext.header.equals(AGE_HEADER)) throw new BackupFailure('encrypted backup has no age v1 header');

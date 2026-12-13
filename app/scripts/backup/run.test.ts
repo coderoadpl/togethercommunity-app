@@ -11,7 +11,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { s3Reader, s3Writer } from './cloud.js';
 import { settingsFrom } from './contracts.js';
 import type { Effects, Env, ListedObject, LocalEffects, ObjectBody, Reader } from './contracts.js';
-import { checksumFile } from './inventory.js';
 import { localEffects, watchTermination } from './local.js';
 import { runBackupJob } from './run.js';
 
@@ -40,7 +39,8 @@ const manifest = {
   rowCounts: core, recipientSha256,
 };
 const legacyManifest = { ...manifest, recipientSha256: undefined, runUrl: 'https://origin.example.invalid/job' };
-const checksums = checksumFile(name, dumpHex, cipherHex);
+const checksums = `${dumpHex}  ${name}.dump\n${cipherHex}  ${name}.dump.age\n`;
+const hexToS3Checksum = (hex: string) => Buffer.from(hex, 'hex').toString('base64');
 const workspaces: string[] = [];
 
 afterEach(() => {
@@ -90,7 +90,7 @@ function harness({ reader = fakeReader(), probe = 't|on|backup_reader|f|170005',
         writeFileSync(args.at(-1) ?? '', 'mock plain bytes');
         break;
       case 'age':
-        writeFileSync(args[3] ?? '', cipher);
+        writeFileSync(args.at(-2) ?? '', cipher);
         break;
     }
     return '';
@@ -129,12 +129,18 @@ describe('backup', () => {
     for (const [, , connection] of h.effects.run.mock.calls.slice(0, 3)) {
       expect(connection).toMatchObject({ PGSSLMODE: 'verify-full', PGTARGETSESSIONATTRS: 'standby' });
     }
-    expect(h.effects.run.mock.calls[3]?.[2]).toBeUndefined();
+    const uploadBody = h.put.mock.calls[0]?.[1];
+    if (!uploadBody || !('path' in uploadBody)) throw new Error('test expected an encrypted file upload');
+    expect(h.effects.run.mock.calls[3]).toEqual([
+      'age', ['--encrypt', '--recipient', recipient, '--output', uploadBody.path, args?.at(-1)],
+    ]);
     expect(h.put.mock.calls.map(([key]) => key)).toEqual(suffixes.map((suffix) => base + suffix));
-    expect(h.put.mock.calls[0]?.[2]).toBe(Buffer.from(cipherHex, 'hex').toString('base64'));
-    expect(h.put.mock.calls[1]?.[1]).toEqual({ text: checksums });
-    const body = h.put.mock.calls[2]?.[1];
-    expect(body && 'text' in body && JSON.parse(body.text)).toMatchObject({ ...manifest, origin: { pod: 'fake-pod', job: 'fake-job' } });
+    expect(h.put.mock.calls[0]?.[2]).toBe(hexToS3Checksum(cipherHex));
+    expect(h.put.mock.calls[1]?.slice(1)).toEqual([{ text: checksums }, hexToS3Checksum(hash(checksums))]);
+    const [, body, checksum] = h.put.mock.calls[2] ?? [];
+    if (!body || !('text' in body)) throw new Error('test expected a manifest upload');
+    expect(JSON.parse(body.text)).toMatchObject({ ...manifest, origin: { pod: 'fake-pod', job: 'fake-job' } });
+    expect(checksum).toBe(hexToS3Checksum(hash(body.text)));
     expect(h.effects.reader).not.toHaveBeenCalled();
     expect(h.effects.alert).not.toHaveBeenCalled();
     expect(h.onDiscard).toHaveBeenCalledTimes(1);
@@ -235,6 +241,21 @@ describe('backup', () => {
     expect(h.put).toHaveBeenCalledTimes(index);
     expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('did not confirm the uploaded SHA-256'));
     expect(readdirSync(h.root)).toEqual([]);
+  });
+
+  it('removes plaintext and partial ciphertext when age fails', async () => {
+    const h = harness();
+    const run = h.effects.run.getMockImplementation();
+    h.effects.run.mockImplementation(async (command, args, pgEnv) => {
+      if (command !== 'age') return await run?.(command, args, pgEnv) ?? '';
+      expect(readdirSync(dirname(args.at(-1) ?? ''))).toEqual([`${name}.dump`]);
+      writeFileSync(args.at(-2) ?? '', 'partial ciphertext');
+      throw new Error('test encryption failure');
+    });
+    expect(await h.job('backup', writerEnv)).toBe(1);
+    expect(readdirSync(h.root)).toEqual([]);
+    expect(h.put).not.toHaveBeenCalled();
+    expect(h.effects.alert).toHaveBeenCalledTimes(1);
   });
 
   it.each(['error', 'SIGTERM', 'SIGINT', 'uncaughtException'])('removes partial plaintext after %s', async (failure) => {

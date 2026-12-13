@@ -19,7 +19,9 @@ export function watchTermination(events: NodeJS.EventEmitter): AbortSignal {
   return controller.signal;
 }
 
-export function localEffects(signal: AbortSignal, root = '/work', onDiscard?: () => void): LocalEffects & { discardWorkspaces: () => void } {
+export function localEffects(
+  signal: AbortSignal, root = '/work', onDiscard?: () => void, binDirectory = '/usr/local/bin',
+): LocalEffects & { discardWorkspaces: () => void } {
   const workspaces = new Set<string>();
   const remove = (path: string) => rmSync(path, { force: true });
   const discard = (directory: string) => {
@@ -34,7 +36,7 @@ export function localEffects(signal: AbortSignal, root = '/work', onDiscard?: ()
     run(command, args, pgEnv) {
       signal.throwIfAborted();
       return new Promise((resolve, reject) => {
-        const child = spawn(`/usr/local/bin/${command}`, args, {
+        const child = spawn(join(binDirectory, command), args, {
           cwd: root,
           env: { HOME: root, TMPDIR: root, LANG: 'C.UTF-8', ...pgEnv },
           stdio: ['ignore', 'pipe', 'ignore'],

@@ -22,10 +22,6 @@ inputs:
     description: Branch to read the run history of. Empty reads every branch.
     required: false
     default: ''
-  state-run-history:
-    description: Read the previous conclusion from the run that recorded alert state, ignoring non-measuring ticks.
-    required: false
-    default: 'false'
 outputs:
   should_page:
     description: Whether this run may send an SMS.
@@ -42,6 +38,9 @@ outputs:
   reason:
     description: One line explaining the decision.
     value: ${{ steps.decide.outputs.reason }}
+  state_written:
+    description: Whether this run recorded the next alert state.
+    value: ${{ steps.decide.outputs.state_written }}
 runs:
   using: composite
   steps:
@@ -57,7 +56,6 @@ runs:
         MONITOR: ${{ inputs.monitor }}
         ENVIRONMENT: ${{ inputs.environment }}
         BRANCH: ${{ inputs.branch }}
-        STATE_RUN_HISTORY: ${{ inputs.state-run-history }}
       run: |
         artifact="alert-gate-${MONITOR%.yml}-$ENVIRONMENT"
         echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
@@ -67,20 +65,16 @@ runs:
 
         query="status=completed&per_page=1&exclude_pull_requests=true"
         if [ -n "$BRANCH" ]; then query="$query&branch=$BRANCH"; fi
-        conclusion=""
-        if [ "$STATE_RUN_HISTORY" != "true" ]; then
-          conclusion=$(gh api "repos/$REPOSITORY/actions/workflows/$MONITOR/runs?$query" \
-            --jq '.workflow_runs[0].conclusion // ""') || conclusion=""
-        fi
+        conclusion=$(gh api "repos/$REPOSITORY/actions/workflows/$MONITOR/runs?$query" \
+          --jq '.workflow_runs[0].conclusion // ""') || conclusion=""
+        echo "conclusion=$conclusion" >> "$GITHUB_OUTPUT"
 
         state_read=unreadable
-        id=""
-        state_run_id=""
         archive="$directory/previous.zip"
         state_file="$directory/previous/state.json"
         if artifact_info=$(gh api "repos/$REPOSITORY/actions/artifacts?name=$artifact&per_page=100" \
-          --jq '[.artifacts[] | select(.expired == false)][0] | select(.id != null and .id != "") | [.id, (.digest | if type == "string" and length > 0 then . else "-" end), (.workflow_run.id // "")] | @tsv'); then
-          IFS=$'\t' read -r id digest state_run_id <<< "$artifact_info"
+          --jq '[.artifacts[] | select(.expired == false)][0] | select(.id != null and .id != "") | [.id, (.digest | if type == "string" then . else "" end)] | @tsv'); then
+          IFS=$'\t' read -r id digest <<< "$artifact_info"
           digest="${digest,,}"
           if [ -z "$id" ]; then
             state_read=absent
@@ -98,17 +92,6 @@ runs:
             fi
           fi
         fi
-        if [ "$STATE_RUN_HISTORY" = "true" ] && [ -n "$id" ]; then
-          if [[ "$state_run_id" =~ ^[0-9]+$ ]] &&
-            conclusion=$(gh api "repos/$REPOSITORY/actions/runs/$state_run_id" \
-              --jq 'select(.status == "completed") | .conclusion // ""') && [ -n "$conclusion" ]; then
-            :
-          else
-            conclusion=""
-            state_read=unreadable
-          fi
-        fi
-        echo "conclusion=$conclusion" >> "$GITHUB_OUTPUT"
         echo "state_read=$state_read" >> "$GITHUB_OUTPUT"
         echo "state_file=$state_file" >> "$GITHUB_OUTPUT"
     - name: Decide whether this run may page

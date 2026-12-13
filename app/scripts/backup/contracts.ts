@@ -96,10 +96,16 @@ function validateEndpointOverrides(env: Env): void {
   }
 }
 
-export function parseMode(args: readonly string[]): Mode {
+export function modeForArgs(args: readonly string[]): Mode | 'invalid' {
   const [mode] = args;
   if (args.length === 1 && (mode === 'backup' || mode === 'monitor' || mode === 'integrity' || mode === 'retention-check')) return mode;
-  throw new BackupFailure('expected exactly one backup mode');
+  return 'invalid';
+}
+
+export function parseMode(args: readonly string[]): Mode {
+  const mode = modeForArgs(args);
+  if (mode === 'invalid') throw new BackupFailure('expected exactly one backup mode');
+  return mode;
 }
 
 export function isSourceKind(value: unknown): value is SourceKind {

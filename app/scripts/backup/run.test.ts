@@ -712,6 +712,17 @@ it('logs the alert fallback and publishes once in the default region after a bac
   expect(h.effects.alert).toHaveBeenCalledTimes(1);
 });
 
+it('warns about the alert region before reporting an invalid mode', async () => {
+  const h = harness();
+  expect(await h.job('unknown-mode', { ...env, ALERT_AWS_REGION: malformedAlertRegion })).toBe(1);
+  expect(h.effects.log.mock.calls.flat()).toEqual([
+    { level: 'warn', mode: 'invalid', event: 'invalid-alert-region', region: 'eu-central-1' },
+    { level: 'error', mode: 'invalid', event: 'failed', reason: 'expected exactly one backup mode' },
+  ]);
+  expect(h.effects.log).toHaveBeenCalledBefore(h.effects.alert);
+  expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('expected exactly one backup mode'));
+});
+
 it.each(['backup', 'monitor', 'integrity', 'retention-check'])('refuses SDK endpoint variables in %s even in rehearsal', async (mode) => {
   for (const variable of ['AWS_ENDPOINT_URL', 'AWS_ENDPOINT_URL_S3', 'AWS_ENDPOINT_URL_OTHER', 'AWS_IGNORE_CONFIGURED_ENDPOINT_URLS']) {
     const h = harness();

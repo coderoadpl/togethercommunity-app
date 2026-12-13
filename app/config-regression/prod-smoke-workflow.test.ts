@@ -138,6 +138,43 @@ const waitForAlias = (servedLines: readonly string[], event = 'workflow_dispatch
   }
 };
 
+const waitForAliasHealth = (health: string, event = 'schedule', curlExit = 0, httpStatus = 200) => {
+  const jq = spawnSync('/usr/bin/jq', ['--version'], { encoding: 'utf8' });
+  if (jq.error !== undefined || jq.status !== 0) throw new Error('Alias response tests require the real /usr/bin/jq binary');
+  const stubs = mkdtempSync(join(tmpdir(), 'prod-smoke-alias-health-'));
+  try {
+    const calls = join(stubs, 'calls');
+    const sleeps = join(stubs, 'sleeps');
+    writeFileSync(calls, '');
+    writeFileSync(sleeps, '');
+    writeFileSync(join(stubs, 'curl'), `#!/bin/sh
+printf 'curl\\n' >> "$CALLS"
+printf '%s' "$HEALTH"
+case "$*" in *--write-out*) printf '\\n%s' "$HTTP_STATUS" ;; esac
+exit "$CURL_EXIT"
+`, { mode: 0o755 });
+    writeFileSync(join(stubs, 'sleep'), '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$SLEEPS"\n', { mode: 0o755 });
+    const result = executeStep('Wait for the deployment to serve the expected commit', {
+      PATH: `${stubs}:/usr/bin:${process.env.PATH ?? ''}`,
+      BASE_URL: TENANT_HOST,
+      EXPECTED_SHA: DEPLOYED_SHA,
+      EVENT_NAME: event,
+      HEALTH: health,
+      CURL_EXIT: String(curlExit),
+      HTTP_STATUS: String(httpStatus),
+      CALLS: calls,
+      SLEEPS: sleeps,
+    });
+    return {
+      ...result,
+      requests: readFileSync(calls, 'utf8').split('\n').filter(Boolean),
+      sleeps: readFileSync(sleeps, 'utf8').split('\n').filter(Boolean).map(Number),
+    };
+  } finally {
+    rmSync(stubs, { recursive: true, force: true });
+  }
+};
+
 const STATE_NAME = 'alert-gate-prod-smoke-production';
 const STATE_TIME = '2026-01-02T03:04:05Z';
 const PASS_TIME = '2026-01-02T03:04:06Z';
@@ -774,6 +811,29 @@ describe('prod-smoke workflow', () => {
       BASE_URL: TENANT_HOST,
       EXPECTED_SHA: '',
     })).toEqual({ checked: 'false', matched: 'true' });
+  });
+
+  it('bounds scheduled alias requests and sleeps to 300 seconds including request time', () => {
+    const result = waitForAliasHealth('', 'schedule', 28);
+    expect(result).toMatchObject({ status: 0, outputs: {
+      checked: 'true', failing: 'deployment-alias', matched: 'false',
+    } });
+    expect(result.requests).toHaveLength(12);
+    const script = step('Wait for the deployment to serve the expected commit').run ?? '';
+    const maxTime = z.coerce.number().positive().parse(script.match(/--max-time (\d+)/)?.[1]);
+    const sleep = z.coerce.number().positive().parse(script.match(/\bsleep (\d+)/)?.[1]);
+    expect(result.sleeps).toEqual(Array.from({ length: result.requests.length }, () => sleep));
+    expect(result.requests.length * (maxTime + sleep)).toBeLessThanOrEqual(300);
+    expect((result.requests.length + 1) * (maxTime + sleep)).toBeGreaterThan(300);
+  });
+
+  it.each(['workflow_dispatch', 'deployment_status'])('keeps 30 unsuccessful alias requests for %s', (event) => {
+    const result = waitForAliasHealth('', event, 28);
+    expect(result).toMatchObject({ status: 0, outputs: {
+      checked: 'true', failing: 'deployment-alias', matched: 'false',
+    } });
+    expect(result.requests).toHaveLength(30);
+    expect(result.sleeps).toHaveLength(30);
   });
 
   it('ends a superseded scheduled measurement green without gate, SMS, state or marker', () => {

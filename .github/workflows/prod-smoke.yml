@@ -203,7 +203,9 @@ jobs:
           echo "checked=true" >> "$GITHUB_OUTPUT"
           served=""
           commit_pattern='^[0123456789abcdef]{40}$'
-          for _ in $(seq 1 30); do
+          attempts=30
+          if [ "$EVENT_NAME" = "schedule" ]; then attempts=12; fi
+          for _ in $(seq 1 "$attempts"); do
             served=$(curl -sS --max-time 15 "$BASE_URL/api/health" | jq -r '.data.sha // ""') || served=""
             [[ "$served" =~ $commit_pattern ]] || served=""
             [ "$served" = "$EXPECTED_SHA" ] && break

@@ -81,22 +81,34 @@ sharp and loaded by it at runtime through dynamic linking. The LGPL-3.0
 obligations are satisfied by that dynamic linking together with upstream
 source availability, documented at
 [sharp.pixelplumbing.com](https://sharp.pixelplumbing.com/). libvips is the one
-copyleft entry in the dependency policy; the full machine-checked exception
+copyleft entry among the npm dependencies; the full machine-checked exception
 registry — fonts, datasets, permissive MIT variants and these prebuilds — lives
-in `app/scripts/license-lint.ts`.
+in `app/scripts/license-lint.ts`. The other copyleft entry in the dependency
+policy is the backup image exception below.
 
-**Backup image / system libraries.** The image built from
-`deploy/backup.Dockerfile` includes unmodified, separately packaged Debian
-shared libraries that `node`, `psql` and `pg_dump` load at runtime. They
-include LGPL libraries such as glibc, the GCC runtime libraries (GPL with the
-runtime library exception), and GNU Readline (GPL-3.0-or-later), which only
-`psql` loads. The image ships each system package's copyright notice in
-`/usr/share/licenses/<package>` and lists all system packages with exact
-versions in `/usr/share/licenses/PACKAGES.tsv`.
-[The image notice](app/backup-image-NOTICE.txt) gives the source archive
-locations; bundled npm package notices are in
-`/usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt`. These system packages
-are shipped in the image, not installed by npm.
+**Backup image / system libraries.** Under the
+[owner decision of 2026-12-13 for PR #637](https://github.com/coderoadpl/togethercommunity-app/pull/637#issuecomment-7676507481),
+the database backup image built from `deploy/backup.Dockerfile` may ship
+unmodified, separately packaged Debian shared libraries under GPL and LGPL
+terms. The Licensing rule of `app/CLAUDE.md` narrows that to a closed list and
+holds the conditions. The shared libraries come from `libc6`, `libcom-err2`,
+`libffi8`, `libgcc-s1`, `libgmp10`, `libgnutls30`, `libgssapi-krb5-2`,
+`libhogweed6`, `libidn2-0`, `libk5crypto3`, `libkeyutils1`, `libkrb5-3`,
+`libkrb5support0`, `libldap-2.5-0`, `liblz4-1`, `libnettle8`, `libp11-kit0`,
+`libpq5`, `libreadline8`, `libsasl2-2`, `libssl3`, `libstdc++6`, `libtasn1-6`,
+`libtinfo6`, `libunistring2`, `libzstd1` and `zlib1g`. `libzstd1` is dual licensed
+(BSD-3-Clause OR GPL-2.0-only); this image uses its BSD option and preserves
+its MIT component notices. `base-files` contributes only licence texts;
+`ca-certificates` contributes only the certificate bundle (Mozilla certificate
+data, MPL-2.0). `postgresql-client-17` supplies `psql` and `pg_dump`. Package
+copyright notices are in `/usr/share/licenses/<package>` and referenced standard
+licence texts in `/usr/share/common-licenses`. Exact binary and source versions
+are in `/usr/share/licenses/PACKAGES.tsv`; exact-version source download
+directions are in `/usr/share/licenses/SOURCES.tsv` and
+`/usr/share/licenses/NOTICE`. Node.js and age notices are in
+`/usr/share/licenses/node` and `/usr/share/licenses/age`; bundled npm licence
+texts and attribution notices are in
+`/usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt`.
 
 **`app/adapters/invoicing/xsd/`** holds the official FA(3) schemas published by
 the Polish Ministry of Finance (podatki.gov.pl, KSeF FA(3) schema). They are
@@ -110,12 +122,9 @@ invoices can be checked locally.
 - [@asamuzakjp/dom-selector@7.1.1](https://github.com/asamuzaK/domSelector#readme) - MIT
 - [@asamuzakjp/generational-cache@1.0.1](https://github.com/asamuzaK/generationalCache) - MIT
 - [@asamuzakjp/nwsapi@2.3.9](http://javascript.nwbox.com/nwsapi/) - MIT
-- [@aws-sdk/checksums@3.1002.9](https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/checksums) - Apache-2.0
-- [@aws-sdk/client-s3@3.1095.0](https://github.com/aws/aws-sdk-js-v3/tree/main/clients/client-s3) - Apache-2.0
 - [@aws-sdk/client-ses@3.1095.0](https://github.com/aws/aws-sdk-js-v3/tree/main/clients/client-ses) - Apache-2.0
 - [@aws-sdk/client-sns@3.1095.0](https://github.com/aws/aws-sdk-js-v3/tree/main/clients/client-sns) - Apache-2.0
 - [@aws-sdk/core@3.977.1](https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/core) - Apache-2.0
-- [@aws-sdk/core@3.981.4](https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/core) - Apache-2.0
 - [@aws-sdk/credential-provider-env@3.972.61](https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-env) - Apache-2.0
 - [@aws-sdk/credential-provider-http@3.972.63](https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-http) - Apache-2.0
 - [@aws-sdk/credential-provider-ini@3.973.6](https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-ini) - Apache-2.0
@@ -124,15 +133,11 @@ invoices can be checked locally.
 - [@aws-sdk/credential-provider-process@3.972.61](https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-process) - Apache-2.0
 - [@aws-sdk/credential-provider-sso@3.973.5](https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-sso) - Apache-2.0
 - [@aws-sdk/credential-provider-web-identity@3.972.67](https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/credential-provider-web-identity) - Apache-2.0
-- [@aws-sdk/middleware-sdk-s3@3.972.94](https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/middleware-sdk-s3) - Apache-2.0
 - [@aws-sdk/nested-clients@3.997.35](https://github.com/aws/aws-sdk-js-v3/tree/main/packages/nested-clients) - Apache-2.0
 - [@aws-sdk/signature-v4-multi-region@3.996.42](https://github.com/aws/aws-sdk-js-v3/tree/main/packages/signature-v4-multi-region) - Apache-2.0
-- [@aws-sdk/signature-v4-multi-region@3.996.53](https://github.com/aws/aws-sdk-js-v3/tree/main/packages/signature-v4-multi-region) - Apache-2.0
 - [@aws-sdk/token-providers@3.1095.0](https://github.com/aws/aws-sdk-js-v3/tree/main/packages/token-providers) - Apache-2.0
 - [@aws-sdk/types@3.974.2](https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/types) - Apache-2.0
-- [@aws-sdk/types@3.975.2](https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/types) - Apache-2.0
 - [@aws-sdk/xml-builder@3.972.37](https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/xml-builder) - Apache-2.0
-- [@aws-sdk/xml-builder@3.972.45](https://github.com/aws/aws-sdk-js-v3/tree/main/packages-internal/xml-builder) - Apache-2.0
 - [@aws/lambda-invoke-store@0.3.0](https://github.com/awslabs/aws-lambda-invoke-store) - Apache-2.0
 - [@babel/code-frame@7.29.7](https://babel.dev/docs/en/next/babel-code-frame) - MIT
 - [@babel/compat-data@7.29.7](https://github.com/babel/babel#readme) - MIT
@@ -507,14 +512,11 @@ invoices can be checked locally.
 - [@simplewebauthn/browser@13.3.0](https://github.com/MasterKale/SimpleWebAuthn/tree/master/packages/browser#readme) - MIT
 - [@simplewebauthn/server@13.3.2](https://github.com/MasterKale/SimpleWebAuthn/tree/master/packages/server#readme) - MIT
 - [@smithy/core@3.30.0](https://github.com/smithy-lang/smithy-typescript/tree/main/packages/core) - Apache-2.0
-- [@smithy/core@3.42.0](https://github.com/smithy-lang/smithy-typescript/tree/main/packages/core) - Apache-2.0
 - [@smithy/credential-provider-imds@4.4.14](https://github.com/smithy-lang/smithy-typescript/tree/main/packages/credential-provider-imds) - Apache-2.0
 - [@smithy/fetch-http-handler@5.6.11](https://github.com/smithy-lang/smithy-typescript/tree/main/packages/fetch-http-handler) - Apache-2.0
 - [@smithy/node-http-handler@4.9.11](https://github.com/smithy-lang/smithy-typescript/tree/main/packages/node-http-handler) - Apache-2.0
 - [@smithy/signature-v4@5.6.10](https://github.com/smithy-lang/smithy-typescript/tree/main/packages/signature-v4) - Apache-2.0
-- [@smithy/signature-v4@5.7.6](https://github.com/smithy-lang/smithy-typescript/tree/main/packages/signature-v4) - Apache-2.0
 - [@smithy/types@4.16.1](https://github.com/smithy-lang/smithy-typescript/tree/main/packages/types) - Apache-2.0
-- [@smithy/types@4.21.0](https://github.com/smithy-lang/smithy-typescript/tree/main/packages/types) - Apache-2.0
 - [@standard-schema/spec@1.1.0](https://standardschema.dev) - MIT
 - [@storybook/builder-vite@10.5.4](https://github.com/storybookjs/storybook/tree/next/code/builders/builder-vite/#readme) - MIT
 - [@storybook/csf-plugin@10.5.4](https://github.com/storybookjs/storybook/tree/next/code/lib/csf-plugin) - MIT

@@ -43,19 +43,31 @@ monitor that stopped working.
 
 ### Backup jobs in the cluster (owner decision 2026-12-13)
 
-The `backup`, `monitor`, `integrity` and `retention-check` jobs run
-`app/scripts/backup-runner.ts` in the cluster, where they cannot use
-`.github/actions/alert-gate` because it runs only inside GitHub Actions. On every
-handled failed run, each job logs the failure and attempts one SMS directly
-through SNS. These jobs keep no page state between runs, so a repeating failure
-pages on every scheduled run until fixed, and they send no `RECOVERED` SMS.
-A run killed in a way that bypasses the signal handlers sends nothing from the
-runner, which is why the freshness monitor outside the cluster stays on.
-This exception covers only these jobs; every other monitor still pages only
-through the gate. The owner recorded it in
-[the decision of 2026-12-13 for PR #636](https://github.com/coderoadpl/togethercommunity-app/pull/636#issuecomment-7676500807).
-See [Database backup runner](kubernetes.md#database-backup-runner) for the
-settings.
+The owner approved one more exception in
+[the decision of 2026-12-13 for PR #636](https://github.com/coderoadpl/togethercommunity-app/pull/636#issuecomment-7676500807):
+the four database backup jobs that run `app/scripts/backup-runner.ts` in the
+cluster (backup, monitor, integrity, retention-check) may attempt one SMS
+directly through SNS on every handled failed run, because
+`.github/actions/alert-gate` runs only inside GitHub Actions. This branch ships
+the backup, monitor, integrity and retention-check runner modes; a handled
+failed run attempts one SMS. Their settings are documented in
+[Database backup runner](kubernetes.md#database-backup-runner).
+The exception covers only these four jobs; every other monitor still pages only
+through the gate.
+
+The exception accepts that these jobs do not start observe-only and keep no page
+state between runs: a failure that repeats pages on every scheduled run until it
+is fixed, and no `RECOVERED` SMS follows.
+
+This repository adds two conditions that the decision does not state. A run that
+is killed or never starts sends nothing, so a check of backup age that runs
+outside the cluster, on its own schedule, must alert on a missing or stale
+backup for as long as these jobs are the backup path. The jobs must also send
+that SMS with their own identity, which may only publish SMS through SNS. The
+access keys of the GitHub monitors, `ALERT_AWS_ACCESS_KEY_ID` and
+`ALERT_AWS_SECRET_ACCESS_KEY` under
+[Repository secrets the owner must add](#repository-secrets-the-owner-must-add),
+must never be stored in the cluster.
 
 ### How it is implemented
 

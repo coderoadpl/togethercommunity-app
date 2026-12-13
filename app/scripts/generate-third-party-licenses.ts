@@ -160,22 +160,34 @@ sharp and loaded by it at runtime through dynamic linking. The LGPL-3.0
 obligations are satisfied by that dynamic linking together with upstream
 source availability, documented at
 [sharp.pixelplumbing.com](https://sharp.pixelplumbing.com/). libvips is the one
-copyleft entry in the dependency policy; the full machine-checked exception
+copyleft entry among the npm dependencies; the full machine-checked exception
 registry — fonts, datasets, permissive MIT variants and these prebuilds — lives
-in \`app/scripts/license-lint.ts\`.
+in \`app/scripts/license-lint.ts\`. The other copyleft entry in the dependency
+policy is the backup image exception below.
 
-**Backup image / system libraries.** The image built from
-\`deploy/backup.Dockerfile\` includes unmodified, separately packaged Debian
-shared libraries that \`node\`, \`psql\` and \`pg_dump\` load at runtime. They
-include LGPL libraries such as glibc, the GCC runtime libraries (GPL with the
-runtime library exception), and GNU Readline (GPL-3.0-or-later), which only
-\`psql\` loads. The image ships each system package's copyright notice in
-\`/usr/share/licenses/<package>\` and lists all system packages with exact
-versions in \`/usr/share/licenses/PACKAGES.tsv\`.
-[The image notice](app/backup-image-NOTICE.txt) gives the source archive
-locations; bundled npm package notices are in
-\`/usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt\`. These system packages
-are shipped in the image, not installed by npm.
+**Backup image / system libraries.** Under the
+[owner decision of 2026-12-13 for PR #637](https://github.com/coderoadpl/togethercommunity-app/pull/637#issuecomment-7676507481),
+the database backup image built from \`deploy/backup.Dockerfile\` may ship
+unmodified, separately packaged Debian shared libraries under GPL and LGPL
+terms. The Licensing rule of \`app/CLAUDE.md\` narrows that to a closed list and
+holds the conditions. The shared libraries come from \`libc6\`, \`libcom-err2\`,
+\`libffi8\`, \`libgcc-s1\`, \`libgmp10\`, \`libgnutls30\`, \`libgssapi-krb5-2\`,
+\`libhogweed6\`, \`libidn2-0\`, \`libk5crypto3\`, \`libkeyutils1\`, \`libkrb5-3\`,
+\`libkrb5support0\`, \`libldap-2.5-0\`, \`liblz4-1\`, \`libnettle8\`, \`libp11-kit0\`,
+\`libpq5\`, \`libreadline8\`, \`libsasl2-2\`, \`libssl3\`, \`libstdc++6\`, \`libtasn1-6\`,
+\`libtinfo6\`, \`libunistring2\`, \`libzstd1\` and \`zlib1g\`. \`libzstd1\` is dual licensed
+(BSD-3-Clause OR GPL-2.0-only); this image uses its BSD option and preserves
+its MIT component notices. \`base-files\` contributes only licence texts;
+\`ca-certificates\` contributes only the certificate bundle (Mozilla certificate
+data, MPL-2.0). \`postgresql-client-17\` supplies \`psql\` and \`pg_dump\`. Package
+copyright notices are in \`/usr/share/licenses/<package>\` and referenced standard
+licence texts in \`/usr/share/common-licenses\`. Exact binary and source versions
+are in \`/usr/share/licenses/PACKAGES.tsv\`; exact-version source download
+directions are in \`/usr/share/licenses/SOURCES.tsv\` and
+\`/usr/share/licenses/NOTICE\`. Node.js and age notices are in
+\`/usr/share/licenses/node\` and \`/usr/share/licenses/age\`; bundled npm licence
+texts and attribution notices are in
+\`/usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt\`.
 
 **\`app/adapters/invoicing/xsd/\`** holds the official FA(3) schemas published by
 the Polish Ministry of Finance (podatki.gov.pl, KSeF FA(3) schema). They are

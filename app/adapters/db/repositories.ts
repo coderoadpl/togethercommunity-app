@@ -4566,6 +4566,13 @@ const mergedRecordsSql = (records: TenantDomain['records']) => sql`(
   ) retained
 )`;
 
+const domainWriteCondition = (expected: Parameters<TenantDomainRepository['patch']>[3]) =>
+  expected === undefined ? ne(tenantDomains.provider, 'dns') : and(
+    eq(tenantDomains.provider, expected.provider),
+    eq(tenantDomains.ownershipToken, expected.ownershipToken),
+    eq(tenantDomains.verified, false),
+  );
+
 export const createTenantDomainRepository = (db: Db): TenantDomainRepository => ({
   findByDomain: async (domain) => {
     const rows = await db
@@ -4600,25 +4607,26 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
       .returning();
     return rows[0] === undefined ? null : toTenantDomain(rows[0]);
   },
-  patch: async (tenantId, id, patch) => {
+  patch: async (tenantId, id, { records, ...patch }, expected) => {
     const rows = await db
       .update(tenantDomains)
       .set({
         ...patch,
-        ...(patch.records === undefined ? {} : { records: mergedRecordsSql(patch.records) }),
+        ...(records === undefined || expected !== undefined ? {} : { records: mergedRecordsSql(records) }),
       })
-      .where(and(eq(tenantDomains.tenantId, tenantId), eq(tenantDomains.id, id)))
+      .where(and(eq(tenantDomains.tenantId, tenantId), eq(tenantDomains.id, id), domainWriteCondition(expected)))
       .returning();
     return rows[0] === undefined ? null : toTenantDomain(rows[0]);
   },
-  markVerified: async (tenantId, id, patch) => {
+  markVerified: async (tenantId, id, { records, ...patch }, expected) => {
     const rows = await db
       .update(tenantDomains)
-      .set({ ...patch, verified: true, records: mergedRecordsSql(patch.records) })
+      .set({ ...patch, verified: true, ...(expected === undefined ? { records: mergedRecordsSql(records) } : {}) })
       .where(and(
         eq(tenantDomains.tenantId, tenantId),
         eq(tenantDomains.id, id),
         eq(tenantDomains.verified, false),
+        domainWriteCondition(expected),
       ))
       .returning();
     return rows[0] === undefined ? null : toTenantDomain(rows[0]);
@@ -4630,14 +4638,18 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
       .returning({ id: tenantDomains.id });
     return rows.length > 0;
   },
-  listOldestPendingPerTenant: async (limit) => {
+  listOldestPendingPerTenant: async (limit, providers) => {
     const ranked = db
       .select({
         id: tenantDomains.id,
         rank: sql<number>`row_number() over (partition by ${tenantDomains.tenantId} order by ${tenantDomains.lastCheckedAt} asc nulls first, ${tenantDomains.createdAt} asc)`.as('rank'),
       })
       .from(tenantDomains)
-      .where(and(eq(tenantDomains.kind, 'custom'), eq(tenantDomains.verified, false)))
+      .where(and(
+        eq(tenantDomains.kind, 'custom'),
+        eq(tenantDomains.verified, false),
+        providers === undefined ? undefined : inArray(tenantDomains.provider, providers),
+      ))
       .as('ranked');
     const rows = await db
       .select({ domain: tenantDomains })

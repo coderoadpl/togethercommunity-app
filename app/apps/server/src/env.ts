@@ -1,6 +1,8 @@
 import { z } from 'zod';
 
-import { isProductionEnvironment, shopManagementKeysSwitchSchema, signInClientHostsSchema } from '#core/domain/index.js';
+import { publicDomainIpv4 } from '#adapters/domains/dns-public-address.js';
+import { canonicalPublicDnsHost, isProductionEnvironment, shopManagementKeysSwitchSchema, signInClientHostsSchema } from '#core/domain/index.js';
+import { DOMAIN_ROUTING_MIN_SECRET_BYTES } from '#core/domain/domain-routing-challenge.js';
 import { isLocalHostname } from '#core/domain/network.js';
 import { MARKETING_RETENTION_DAYS } from '#core/server/index.js';
 
@@ -18,6 +20,20 @@ const optionalIpv4Address = z.preprocess(
   (value) => value === '' ? undefined : value,
   z.string().ip({ version: 'v4' }).optional(),
 );
+
+const optionalDnsProvisioner = z.preprocess(
+  (value) => value === '' ? undefined : value,
+  z.literal('dns').optional(),
+);
+
+const optionalDomainCheckSecret = optionalNonEmptyString.refine(
+  (value) => value === undefined || (value.trim() !== '' && Buffer.byteLength(value, 'utf8') >= DOMAIN_ROUTING_MIN_SECRET_BYTES),
+  'DOMAIN_CHECK_SECRET must be at least 32 UTF-8 bytes',
+);
+
+const VERCEL_PROVISIONING_SETTINGS = [
+  'DOMAIN_PROVISIONER_TOKEN', 'DOMAIN_PROVISIONER_PROJECT_ID', 'DOMAIN_PROVISIONER_TEAM_ID', 'DOMAIN_PROVISIONER_GIT_BRANCH',
+] as const;
 
 export const DEV_EMAIL_DISPATCH_SECRET = 'dev-email-dispatch-secret';
 
@@ -71,6 +87,8 @@ export const envSchema = z
     APP_BASE_URL: z.string().url().default('http://localhost:48730'),
     /** DNS target creators point a custom domain at; defaults to the platform host. */
     APP_CUSTOM_DOMAIN_TARGET: optionalNonEmptyString,
+    DOMAIN_PROVISIONER: optionalDnsProvisioner,
+    DOMAIN_CHECK_SECRET: optionalDomainCheckSecret,
     DOMAIN_PROVISIONER_APEX_A_RECORD: optionalIpv4Address,
     APP_COMMIT_SHA: optionalNonEmptyString,
     /**
@@ -188,7 +206,26 @@ export const envSchema = z
     WEB_DIST_DIR: z.string().default('dist/web'),
   })
   .superRefine((env, ctx) => {
-    if (
+    if (env.DOMAIN_PROVISIONER === 'dns') {
+      for (const setting of VERCEL_PROVISIONING_SETTINGS) {
+        if (env[setting] !== undefined) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: [setting], message: `${setting} is incompatible with DNS provisioning` });
+        }
+      }
+      if (canonicalPublicDnsHost(env.APP_CUSTOM_DOMAIN_TARGET ?? '') === null) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['APP_CUSTOM_DOMAIN_TARGET'], message: 'DNS provisioning requires a public DNS target hostname' });
+      }
+      if (env.DOMAIN_PROVISIONER_APEX_A_RECORD !== undefined && !publicDomainIpv4(env.DOMAIN_PROVISIONER_APEX_A_RECORD)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['DOMAIN_PROVISIONER_APEX_A_RECORD'], message: 'DNS provisioning requires a public apex IPv4 address if one is configured' });
+      }
+      const secret = env.DOMAIN_CHECK_SECRET;
+      if (secret === undefined) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['DOMAIN_CHECK_SECRET'], message: 'DNS provisioning requires DOMAIN_CHECK_SECRET' });
+      } else if ([env.CRON_SECRET, env.EMAIL_DISPATCH_SECRET, env.OPERATOR_SECRET, env.PROD_OPERATOR_SECRET,
+        env.STAGING_OPERATOR_SECRET, env.SECRET_FINGERPRINT_READ_SECRET].includes(secret)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['DOMAIN_CHECK_SECRET'], message: 'DOMAIN_CHECK_SECRET must be dedicated to the DNS routing check' });
+      }
+    } else if (
       (env.DOMAIN_PROVISIONER_TOKEN === undefined)
       !== (env.DOMAIN_PROVISIONER_PROJECT_ID === undefined)
     ) {

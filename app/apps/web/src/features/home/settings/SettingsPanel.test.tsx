@@ -20,6 +20,7 @@ import {
   TENANT_OG_TITLE_MAX_LENGTH,
   type ShipxSettingsView,
   type StoredShippingRate,
+  type TenantRouting,
 } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
@@ -158,7 +159,7 @@ const customDomainEntry = (input: {
   storageCorsStatus: input.storageCorsStatus ?? 'unknown',
 });
 
-const initialRouting = (storageCorsStatus: 'ok' | 'blocked' | 'unknown' = 'unknown') => ({
+const initialRouting = (storageCorsStatus: 'ok' | 'blocked' | 'unknown' = 'unknown'): TenantRouting => ({
   tenantHost: 'academy.together.example',
   storageCorsOrigins: [
     'https://academy.together.example',
@@ -230,7 +231,8 @@ const installSettingsBackend = (
         ...routingState,
         customDomains: routingState.customDomains.map((entry) =>
           entry.domain === body.domain
-            ? { ...entry, verified: true, status: 'active' as const }
+            ? { ...entry, verified: true, status: 'active' as const, lastError: null,
+                records: entry.records.map((record) => ({ ...record, status: 'verified' as const })) }
             : entry),
       };
       return HttpResponse.json({ ok: true, data: { routing: routingState } });
@@ -422,6 +424,31 @@ describe('SettingsPanel information architecture', () => {
     expect(pending).toHaveTextContent(en.tenantDomains.statusPendingDns);
     expect(screen.getByTestId('dns-record-value-CNAME-new.acme.example'))
       .toHaveTextContent('cname.vercel-dns.com');
+  });
+
+  it('renders independent DNS proof states and checks a pending domain without changing the API shape', async () => {
+    const host = 'shop.example.net';
+    const txt = `_together.${host}`;
+    const warning = 'The HTTP routing check did not reach this platform. Check your DNS and redirect settings.';
+    const { domainCalls } = renderPanel(EMPTY_SETTINGS, true, [], [], null, { routing: {
+      ...initialRouting(), customDomainTarget: 'edge.example.org', customDomains: [{
+        ...customDomainEntry({ domain: host, status: 'pending-dns' }), lastError: warning,
+        records: [
+          { type: 'CNAME', name: host, value: 'edge.example.org', purpose: 'routing', status: 'pending' },
+          { type: 'TXT', name: txt, value: 'example-ownership-token', purpose: 'ownership', status: 'verified' },
+        ],
+      }],
+    } });
+    const check = await screen.findByTestId(`tenant-domain-check-${host}`);
+    expect(screen.getByTestId(`tenant-domain-status-${host}`)).toHaveTextContent(en.tenantDomains.statusPendingDns);
+    expect(screen.getByTestId(`dns-record-TXT-${txt}`)).toHaveTextContent(en.tenantDomains.recordVerified);
+    expect(screen.getByTestId(`dns-record-CNAME-${host}`)).toHaveTextContent(en.tenantDomains.recordPending);
+    expect(screen.getByTestId(`dns-record-value-TXT-${txt}`)).toHaveTextContent('example-ownership-token');
+    expect(screen.getByText(warning)).toBeInTheDocument();
+    await userEvent.click(check);
+    await waitFor(() => expect(screen.getByTestId(`tenant-domain-status-${host}`)).toHaveTextContent(en.tenantDomains.statusActive));
+    expect(domainCalls).toEqual([`check:${host}`]);
+    expect(screen.queryByText(warning)).not.toBeInTheDocument();
   });
 
   it('copies the workspace address', async () => {

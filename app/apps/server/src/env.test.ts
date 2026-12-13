@@ -700,6 +700,50 @@ describe('custom-domain provisioner configuration', () => {
   });
 });
 
+describe('opt-in DNS provisioning', () => {
+  const key = 'synthetic-dns-key-'.repeat(2);
+  const dns = { DOMAIN_PROVISIONER: 'dns', DOMAIN_CHECK_SECRET: key, APP_CUSTOM_DOMAIN_TARGET: 'EDGE.EXAMPLE.ORG.' };
+
+  it('selects DNS with an explicit target and dedicated key, with no apex record required', () => {
+    const env = envSchema.parse(dns);
+    expect(selectDomainProvisioner(env).provider).toBe('dns');
+    expect(env.DOMAIN_PROVISIONER_APEX_A_RECORD).toBeUndefined();
+  });
+
+  it.each(['manual', 'vercel', 'DNS', ' dns'])('does not accept an explicit selector of %s', (value) => {
+    expect(envSchema.safeParse({ DOMAIN_PROVISIONER: value }).success).toBe(false);
+  });
+
+  it.each(['DOMAIN_PROVISIONER_TOKEN', 'DOMAIN_PROVISIONER_PROJECT_ID', 'DOMAIN_PROVISIONER_TEAM_ID', 'DOMAIN_PROVISIONER_GIT_BRANCH'])('rejects DNS mode with %s set', (keyName) => {
+    expect(envSchema.safeParse({ ...dns, [keyName]: 'synthetic-setting' }).success).toBe(false);
+  });
+
+  it.each([undefined, '', 'https://edge.example.org', 'edge.example.org:80', 'edge.example.org/path', '192.0.2.1', 'edge.home.arpa'])('rejects an absent or non-host target %s', (target) => {
+    expect(envSchema.safeParse({ ...dns, APP_CUSTOM_DOMAIN_TARGET: target }).success).toBe(false);
+  });
+
+  it.each([undefined, '', ' '.repeat(32), 'a'.repeat(31), 'é'.repeat(15)])('rejects an absent or short signer key', (value) => {
+    expect(envSchema.safeParse({ ...dns, DOMAIN_CHECK_SECRET: value }).success).toBe(false);
+  });
+
+  it('measures secret length in UTF-8 bytes and rejects sharing it with unrelated credentials', () => {
+    expect(envSchema.safeParse({ ...dns, DOMAIN_CHECK_SECRET: 'é'.repeat(16) }).success).toBe(true);
+    for (const other of ['CRON_SECRET', 'OPERATOR_SECRET', 'SECRET_FINGERPRINT_READ_SECRET']) {
+      expect(envSchema.safeParse({ ...dns, [other]: key }).success).toBe(false);
+    }
+  });
+
+  it.each(['192.0.2.1', '198.51.100.1', '203.0.113.1', '192.0.0.1', '192.88.99.1', '2001:db8::1', 'edge.example.org'])('rejects a nonpublic or non-IPv4 apex address %s in DNS mode', (address) => {
+    expect(envSchema.safeParse({ ...dns, DOMAIN_PROVISIONER_APEX_A_RECORD: address }).success).toBe(false);
+  });
+
+  it('keeps auto-detection for Vercel even when a DNS key is set and the selector is blank', () => {
+    const env = envSchema.parse({ ...dns, DOMAIN_PROVISIONER: '', DOMAIN_PROVISIONER_TOKEN: 'synthetic-credential',
+      DOMAIN_PROVISIONER_PROJECT_ID: 'synthetic-project' });
+    expect(selectDomainProvisioner(env).provider).toBe('vercel');
+  });
+});
+
 describe('development sink policy', () => {
   it.each([
     { NODE_ENV: 'production' as const, APP_ENV: 'development' as const },

@@ -65,6 +65,12 @@ const identity: Identity = {
 
 const ctx = { identity };
 
+const deferred = () => {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((settle) => { resolve = settle; });
+  return { promise, resolve };
+};
+
 const TXT_RECORD: DnsRecord = {
   type: 'TXT',
   name: '_vercel.course.acme.example',
@@ -1317,5 +1323,128 @@ describe('retained DNS checklist', () => {
         { ...ownership, purpose: 'ownership', status: 'pending' },
       ] }] },
     });
+  });
+});
+
+describe('DNS proof transitions and provider isolation', () => {
+  const domain = 'shop.example.net';
+  const ownershipToken = 'example-ownership-token';
+  const txt: DnsRecord = { type: 'TXT', name: `_together.${domain}`, value: ownershipToken };
+  const records = [
+    { type: 'CNAME', name: domain, value: 'edge.example.org', purpose: 'routing' },
+    { ...txt, purpose: 'ownership' },
+  ] as const;
+  const pendingMessage = 'Publish the TXT record shown below.';
+  const date = '2026-09-04T10:00:00.000Z';
+  const dnsRow = (overrides: Partial<TenantDomain> = {}) => tenantDomainFixture({
+    id: 'domain-one', tenantId: 't-acme', domain, provider: 'dns', ownershipToken, verification: [txt], records: [...records], ...overrides,
+  });
+  const proof = (ownership = false, routing = false): DomainProvisionState => ({
+    records: [], verified: ownership && routing, misconfigured: !routing, verification: ownership ? [] : [txt],
+    dnsProof: { ownership, routing, pendingMessage: routing ? null : pendingMessage },
+  });
+  const dns = () => ({
+    provider: 'dns' as const,
+    add: vi.fn<DomainProvisioner['add']>(async () => ok({ verified: false, verification: [txt], records: [...records], ownershipToken })),
+    status: vi.fn<DomainProvisioner['status']>(async () => ok(proof())),
+    verify: vi.fn<DomainProvisioner['verify']>(async () => ok(proof())),
+    remove: vi.fn<DomainProvisioner['remove']>(async () => ok(undefined)),
+  });
+
+  it('keeps the original instructions, records current TXT progress, then clears it when TXT is absent again', async () => {
+    const provisioner = dns();
+    const { deps, rows } = harness({ provisioner });
+    await addTenantDomain(ctx, { domain }, deps);
+    deps.customDomainTarget = 'different.example.org';
+    provisioner.verify.mockResolvedValueOnce(ok(proof(true)));
+    expect(await checkTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true, value: { customDomains: [{
+      status: 'pending-dns', lastError: pendingMessage,
+      records: [{ ...records[0], status: 'pending' }, { ...records[1], status: 'verified' }],
+    }] } });
+    expect(rows[0]).toMatchObject({ records, ownershipVerifiedAt: date, routingVerifiedAt: null, providerVerified: false, verification: [] });
+    await checkTenantDomain(ctx, { domain }, deps);
+    expect(rows[0]).toMatchObject({ records, ownershipVerifiedAt: null, routingVerifiedAt: null, verified: false, verification: [txt] });
+    expect(provisioner.verify).toHaveBeenCalledWith(domain, { ownershipToken, signal: expect.any(AbortSignal) });
+    expect(provisioner.status).not.toHaveBeenCalled();
+  });
+
+  it('rejects the platform DNS target before asking the provisioner to discover its zone', async () => {
+    const provisioner = dns();
+    const { deps } = harness({ provisioner });
+    deps.customDomainTarget = 'edge.example.org';
+    expect(await addTenantDomain(ctx, { domain: 'https://EDGE.EXAMPLE.ORG.' }, deps)).toMatchObject({ ok: false });
+    expect(provisioner.add).not.toHaveBeenCalled();
+  });
+
+  it('does not trust an impossible routing-only projection even when its stored timestamp is present', async () => {
+    const { deps } = harness({ rows: [dnsRow({ routingVerifiedAt: date })] });
+    expect(await getTenantRouting(ctx, deps)).toMatchObject({ ok: true, value: { customDomains: [{ verified: false,
+      records: [{ status: 'pending' }, { status: 'pending' }],
+    }] } });
+  });
+
+  it('commits proof timestamps and shared audit, notice and CORS effects only once for overlapping successes', async () => {
+    const provisioner = dns();
+    const ready = deferred();
+    const release = deferred();
+    provisioner.verify.mockImplementationOnce(async () => {
+      ready.resolve();
+      await release.promise;
+      return ok(proof(true, true));
+    }).mockResolvedValue(ok(proof(true, true)));
+    const { deps, rows, events, notifications, storageCorsProbes } = harness({ rows: [dnsRow()], provisioner, storageConfiguration });
+    const slow = checkTenantDomain(ctx, { domain }, deps);
+    await ready.promise;
+    try {
+      expect(await checkTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true });
+    } finally {
+      release.resolve();
+    }
+    expect(await slow).toMatchObject({ ok: true, value: { customDomains: [{ verified: true, lastError: null }] } });
+    expect(rows[0]).toMatchObject({ ownershipVerifiedAt: date, routingVerifiedAt: date, verifiedAt: date, lastCheckedAt: date });
+    expect(events.map((event) => event.kind)).toEqual(['domain_verified']);
+    expect(notifications.map((notice) => notice.kind)).toEqual(['tenant-domain-verified']);
+    expect(storageCorsProbes).toEqual([[`https://${domain}`]]);
+    await checkTenantDomain(ctx, { domain }, deps);
+    expect(provisioner.verify).toHaveBeenCalledTimes(2);
+    expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true, value: { checked: 0 } });
+  });
+
+  it('stamps the check time on deadline without changing the last complete observation', async () => {
+    const provisioner = dns();
+    const controller = new AbortController();
+    provisioner.verify.mockImplementationOnce(async () => { controller.abort(); return ok(proof()); });
+    const { deps, rows } = harness({ rows: [dnsRow({ lastError: 'Previous observation', ownershipVerifiedAt: date })], provisioner });
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(controller.signal);
+    try {
+      expect(await checkTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: false });
+    } finally {
+      timeout.mockRestore();
+    }
+    expect(rows[0]).toMatchObject({ lastCheckedAt: date, lastError: 'Previous observation', ownershipVerifiedAt: date });
+  });
+
+  it('keeps the older-provider check local and rejects a pending row from the wrong provider', async () => {
+    const provisioner = dns();
+    const legacy = tenantDomainFixture({ id: 'legacy', tenantId: 't-acme', domain, provider: 'vercel' });
+    const { deps, rows } = harness({ rows: [legacy], provisioner });
+    expect(await checkTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: false, error: { message: expect.stringContaining('Remove and add') } });
+    expect(provisioner.verify).not.toHaveBeenCalled();
+    expect(await removeTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true });
+    expect(provisioner.remove).not.toHaveBeenCalled();
+    rows.push(dnsRow());
+    const old = new FakeProvisioner();
+    deps.provisioner = old;
+    expect(await checkTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: false, error: { message: expect.stringContaining('DNS verification is not enabled') } });
+    expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true, value: { checked: 0 } });
+    expect(await removeTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true });
+    expect(old.calls).toEqual([]);
+  });
+
+  it('sends one threshold warning for a pending DNS row that never earns a proof', async () => {
+    const { deps, notifications } = harness({ rows: [dnsRow()], provisioner: dns() });
+    expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true, value: { checked: 1, verified: 0, failed: 0, alerted: 1 } });
+    expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true, value: { checked: 1, alerted: 0 } });
+    expect(notifications.map((notice) => notice.kind)).toEqual(['tenant-domain-error']);
   });
 });

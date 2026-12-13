@@ -167,12 +167,9 @@ const isHostname = (value: string): boolean => {
   return labels.every(isLabel);
 };
 
-export const normalizeCustomDomain = (
-  input: string,
-  baseDomain: string | null,
-  apexARecord?: string,
-): Result<string, AppError> => {
-  const lowercased = input.trim().toLowerCase();
+const normalizeDomainInput = (input: string, strictAscii = false): Result<string, AppError> => {
+  const trimmed = input.trim();
+  const lowercased = strictAscii ? trimmed.replace(/[A-Z]/g, (char) => char.toLowerCase()) : trimmed.toLowerCase();
   if (lowercased.length === 0) return err(validation('Enter a domain'));
   const withoutPath = stripScheme(lowercased).split('/')[0] ?? '';
   const domain = stripTrailingDots(stripPort(withoutPath));
@@ -186,15 +183,55 @@ export const normalizeCustomDomain = (
   if (!isHostname(domain)) {
     return err(validation('Enter a domain such as courses.example.com'));
   }
-  if (isProvisionerApex(domain) && apexARecord === undefined) {
-    return err(validation('Apex domains are not supported by this deployment. Use a subdomain such as courses.example.org.'));
-  }
+  return ok(domain);
+};
+
+const underDomain = (host: string, suffix: string): boolean =>
+  host === suffix || host.endsWith(`.${suffix}`);
+
+const excludePlatformDomain = (domain: string, baseDomain: string | null): Result<string, AppError> => {
   const normalizedBase = stripTrailingDots(baseDomain?.trim().toLowerCase() ?? '');
-  if (
-    normalizedBase.length > 0
-    && (domain === normalizedBase || domain.endsWith(`.${normalizedBase}`))
-  ) {
+  if (normalizedBase.length > 0 && underDomain(domain, normalizedBase)) {
     return err(validation(`${normalizedBase} addresses are handed out by the platform`));
   }
   return ok(domain);
+};
+
+export const normalizeCustomDomain = (
+  input: string,
+  baseDomain: string | null,
+  apexARecord?: string,
+): Result<string, AppError> => {
+  const normalized = normalizeDomainInput(input);
+  if (!normalized.ok) return normalized;
+  if (isProvisionerApex(normalized.value) && apexARecord === undefined) {
+    return err(validation('Apex domains are not supported by this deployment. Use a subdomain such as courses.example.org.'));
+  }
+  return excludePlatformDomain(normalized.value, baseDomain);
+};
+
+const OWNERSHIP_PREFIX = '_together.';
+const SPECIAL_USE_SUFFIXES = ['localhost', 'local', 'internal', 'home.arpa', 'test', 'invalid', 'example', 'onion', 'alt'];
+
+export const domainOwnershipName = (domain: string): string => `${OWNERSHIP_PREFIX}${domain}`;
+
+export const canonicalPublicDnsHost = (input: string): string | null => {
+  if (hasNonPrintableAscii(input)) return null;
+  const domain = stripTrailingDots(input.toLowerCase());
+  if (domain.length > MAX_DOMAIN_LENGTH || !isHostname(domain)) return null;
+  if (SPECIAL_USE_SUFFIXES.some((suffix) => underDomain(domain, suffix))) return null;
+  const lastLabel = domain.split('.').at(-1) ?? '';
+  if (/^0x[0-9a-f]*$/.test(lastLabel)) return null;
+  return domain;
+};
+
+export const normalizeDnsCustomDomain = (input: string, baseDomain: string | null): Result<string, AppError> => {
+  const normalized = normalizeDomainInput(input, true);
+  if (!normalized.ok) return normalized;
+  const domain = canonicalPublicDnsHost(normalized.value);
+  if (domain === null) return err(validation('Enter a public DNS name such as courses.example.org'));
+  if (domainOwnershipName(domain).length > MAX_DOMAIN_LENGTH) {
+    return err(validation('This domain is too long for its ownership TXT record'));
+  }
+  return excludePlatformDomain(domain, baseDomain);
 };

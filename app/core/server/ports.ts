@@ -2523,6 +2523,11 @@ export interface DevSinkPurge {
   purge(): Promise<{ magicLinks: number; emails: number }>;
 }
 
+interface DnsPendingDomain {
+  provider: 'dns';
+  ownershipToken: string;
+}
+
 export interface TenantDomainRepository {
   findByDomain(domain: string): Promise<TenantDomain | null>;
   findAnyByDomain(domain: string): Promise<TenantDomain | null>;
@@ -2539,7 +2544,10 @@ export interface TenantDomainRepository {
       verifiedAt?: string | null;
       lastCheckedAt?: string | null;
       lastError?: string | null;
+      ownershipVerifiedAt?: string | null;
+      routingVerifiedAt?: string | null;
     },
+    expected?: DnsPendingDomain,
   ): Promise<TenantDomain | null>;
   /**
    * Flips an unverified row and returns it, or `null` when another check won the
@@ -2555,11 +2563,14 @@ export interface TenantDomainRepository {
       verifiedAt: string;
       lastCheckedAt: string;
       lastError: null;
+      ownershipVerifiedAt?: string;
+      routingVerifiedAt?: string;
     },
+    expected?: DnsPendingDomain,
   ): Promise<TenantDomain | null>;
   remove(tenantId: string, id: string): Promise<boolean>;
   /** One row per tenant per pass keeps a tenant with three pending domains from starving the rest. */
-  listOldestPendingPerTenant(limit: number): Promise<TenantDomain[]>;
+  listOldestPendingPerTenant(limit: number, providers?: TenantDomainProvider[]): Promise<TenantDomain[]>;
 }
 
 export interface TenantDomainEventInput {
@@ -2585,6 +2596,7 @@ export interface DomainProvisionState {
   verified: boolean;
   misconfigured: boolean;
   verification: DnsRecord[];
+  dnsProof?: { ownership: boolean; routing: boolean; pendingMessage: string | null };
 }
 
 /**
@@ -2593,6 +2605,7 @@ export interface DomainProvisionState {
  */
 interface DomainProvisionerCall {
   signal?: AbortSignal | undefined;
+  ownershipToken?: string;
 }
 
 /** A manual implementation is always available, so no deployment needs a platform account. */
@@ -2601,7 +2614,7 @@ export interface DomainProvisioner {
   add(
     domain: string,
     options?: DomainProvisionerCall & { gitBranch?: string },
-  ): Promise<Result<{ verification: DnsRecord[]; records: DomainDnsRecord[]; verified: boolean }, AppError>>;
+  ): Promise<Result<{ verification: DnsRecord[]; records: DomainDnsRecord[]; verified: boolean; ownershipToken?: string }, AppError>>;
   status(
     domain: string,
     options?: DomainProvisionerCall,

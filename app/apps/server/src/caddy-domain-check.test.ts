@@ -51,6 +51,15 @@ describe('Caddy domain check', () => {
     expect((await app.request('/internal/domain-check?domain=shop.example.net')).status).toBe(404);
   });
 
+  it('does not admit an unverified DNS row even if it carries a routing timestamp', async () => {
+    const domain = tenantDomainFixture({
+      id: 'routing-only', tenantId: tenant.id, domain: 'shop.example.net', provider: 'dns',
+      ownershipToken: 'example-ownership-token', routingVerifiedAt: proofTime,
+    });
+    const app = buildCaddyDomainCheckApp(createInMemoryTenantDomainRepository([domain]), tenants, singleTenantConfig);
+    expect((await app.request('/internal/domain-check?domain=shop.example.net')).status).toBe(404);
+  });
+
   it('does not expose the ask response on other paths', async () => {
     const app = buildCaddyDomainCheckApp(createInMemoryTenantDomainRepository(), tenants, singleTenantConfig);
     expect((await app.request('/.well-known/together-domain-check?domain=community.example.com')).status).toBe(404);

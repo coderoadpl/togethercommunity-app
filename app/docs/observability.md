@@ -278,7 +278,10 @@ repository Actions variable `PROD_SMOKE_DELIVERY`:
   request and two exact-name artifacts requests, each with at most three
   attempts of 20 seconds and two-second delays: at most six artifacts requests,
   regardless of workflow history size. If either lookup still fails after
-  retries, the commit is due rather than silencing smoke.
+  retries, the commit is due rather than silencing smoke. Once due, a scheduled
+  measurement waits at most five minutes (300 seconds) for the expected commit,
+  including request time: 12 attempts with a 15-second request timeout and a
+  10-second sleep each.
 
 A marker is uploaded only after a canonical production measurement on `main`
 with active cluster delivery, all measured checks green, and the alert gate's
@@ -320,7 +323,7 @@ full lower-case 40-hex `expected_sha`. Delivery always follows
 the checks target that one host — every tenant host serves `/api/health`, so the
 commit attestation holds on the tenant's own host and the smoke never signs a
 member of one tenant in on another's. It waits until that host reports the
-deployment's commit (up to five minutes), reseeds the smoke tenant, then runs
+deployment's commit, reseeds the smoke tenant, then runs
 `pnpm run smoke:remote` (`app/scripts/remote-smoke.ts`) with `EXPECTED_SHA` set
 to that commit.
 

@@ -4,7 +4,7 @@ import { Readable, addAbortSignal } from 'node:stream';
 import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { PublishCommand, SNSClient, type SNSClientConfig } from '@aws-sdk/client-sns';
 
-import { alertRegion, BackupFailure, rehearsalEndpoint, required } from './contracts.js';
+import { AWS_REGION, BackupFailure, optional, rehearsalEndpoint, required } from './contracts.js';
 import type { Env, Reader, Settings, Writer } from './contracts.js';
 
 export function disableSharedAwsConfig(env: NodeJS.ProcessEnv): void {
@@ -93,13 +93,20 @@ export function s3Reader(settings: Settings, client: Pick<S3Client, 'send'>, sig
   };
 }
 
+const DEFAULT_ALERT_REGION = 'eu-central-1';
+type AlertWarning = { level: 'warn'; event: 'invalid-alert-region'; region: string };
+
 export async function publishAlert(
-  env: Env, message: string, createClient: (config: SNSClientConfig) => Pick<SNSClient, 'send' | 'destroy'> = (config) => new SNSClient(config),
+  env: Env, message: string, log: (event: AlertWarning) => void,
+  createClient: (config: SNSClientConfig) => Pick<SNSClient, 'send' | 'destroy'> = (config) => new SNSClient(config),
 ): Promise<void> {
+  const configuredRegion = optional(env, 'ALERT_AWS_REGION');
+  const region = configuredRegion && AWS_REGION.test(configuredRegion) ? configuredRegion : DEFAULT_ALERT_REGION;
+  if (configuredRegion && region !== configuredRegion) log({ level: 'warn', event: 'invalid-alert-region', region });
   const phone = required(env, 'ALERT_SMS_PHONE');
   const endpoint = rehearsalEndpoint(env, 'ALERT_SNS_ENDPOINT');
   const client = createClient({
-    region: alertRegion(env),
+    region,
     credentials: {
       accessKeyId: required(env, 'ALERT_AWS_ACCESS_KEY_ID'),
       secretAccessKey: required(env, 'ALERT_AWS_SECRET_ACCESS_KEY'),

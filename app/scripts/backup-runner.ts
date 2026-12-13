@@ -25,16 +25,18 @@ process.once('exit', () => {
   }
 });
 
+const log = (event: { level: 'info' | 'warn' | 'error' }): void => {
+  const stream = event.level === 'info' ? process.stdout : process.stderr;
+  stream.write(`${JSON.stringify(event)}\n`);
+};
+
 void runBackupJob(process.argv.slice(2), process.env, {
   ...local,
   now: () => new Date(),
   writer: (settings) => s3Writer(settings, client(settings), signal),
   reader: (settings) => s3Reader(settings, client(settings), signal),
-  alert: (message) => publishAlert(process.env, message),
-  log(event) {
-    const stream = event.level === 'error' ? process.stderr : process.stdout;
-    stream.write(`${JSON.stringify(event)}\n`);
-  },
+  alert: (message) => publishAlert(process.env, message, log),
+  log,
 }, signal).then((code) => {
   process.exitCode = code;
 }).finally(() => {

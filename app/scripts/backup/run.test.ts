@@ -8,7 +8,7 @@ import { text } from 'node:stream/consumers';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { s3Reader, s3Writer } from './cloud.js';
+import { publishAlert, s3Reader, s3Writer } from './cloud.js';
 import { settingsFrom } from './contracts.js';
 import type { Effects, Env, ListedObject, LocalEffects, ObjectBody, Reader } from './contracts.js';
 import { localEffects, watchTermination } from './local.js';
@@ -535,12 +535,39 @@ it.each(['', ' \t\n'])('uses defaults for blank optional variables (%j)', async 
 it.each([
   ['BACKUP_AWS_REGION', 'invalid region', 'invalid BACKUP_AWS_REGION'],
   ['BACKUP_AWS_REGION', ' \t', 'missing BACKUP_AWS_REGION'],
-  ['ALERT_AWS_REGION', 'invalid region', 'invalid ALERT_AWS_REGION'],
 ])('rejects %s=%j before making a connection', async (key, value, reason) => {
   const h = harness();
   expect(await h.job('backup', { ...writerEnv, [key]: value })).toBe(1);
   expect(h.effects.run).not.toHaveBeenCalled();
   expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason));
+});
+
+it.each([
+  ['backup', writerEnv], ['monitor', env], ['integrity', integrityEnv], ['retention-check', env],
+] as const)('lets a healthy %s job run with an invalid alert region', async (mode, config) => {
+  const h = harness({ reader: fakeReader(history(35)) });
+  expect(await h.job(mode, { ...config, ALERT_AWS_REGION: 'fake invalid region' })).toBe(0);
+  expect(h.effects.alert).not.toHaveBeenCalled();
+  if (mode === 'backup') expect(h.put).toHaveBeenCalledTimes(3);
+});
+
+it('logs the alert fallback and publishes once in the default region after a backup failure', async () => {
+  const h = harness({ probe: 'f|on|backup_reader|f|170005' });
+  const config = {
+    ...writerEnv, ALERT_AWS_REGION: 'fake invalid region', ALERT_SMS_PHONE: 'fake-phone-for-mock',
+    ALERT_AWS_ACCESS_KEY_ID: 'fake-alert-id', ALERT_AWS_SECRET_ACCESS_KEY: 'fake-alert-secret',
+  };
+  const log = vi.fn();
+  const send = vi.fn().mockResolvedValue({});
+  const factory = vi.fn(() => ({ send, destroy: vi.fn() }));
+  h.effects.alert.mockImplementation((message) => publishAlert(config, message, log, factory));
+  expect(await h.job('backup', config)).toBe(1);
+  expect(factory).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ region: 'eu-central-1' }));
+  expect(log).toHaveBeenCalledExactlyOnceWith({ level: 'warn', event: 'invalid-alert-region', region: 'eu-central-1' });
+  expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input: expect.objectContaining({
+    Message: expect.stringContaining('pg_is_in_recovery() is false'),
+  }) }), { abortSignal: expect.any(AbortSignal) });
+  expect(h.effects.alert).toHaveBeenCalledTimes(1);
 });
 
 it.each(['backup', 'monitor', 'integrity', 'retention-check'])('refuses SDK endpoint variables in %s even in rehearsal', async (mode) => {

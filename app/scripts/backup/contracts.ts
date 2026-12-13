@@ -56,24 +56,16 @@ export type Effects = LocalEffects & {
 };
 
 export function optional(env: Env, name: string): string | undefined {
-  const value = env[name];
-  return value?.trim() ? value : undefined;
+  return env[name]?.trim() || undefined;
 }
 
 export function required(env: Env, name: string): string {
-  const value = optional(env, name);
-  if (value === undefined) throw new BackupFailure(`missing ${name}`);
+  const value = env[name];
+  if (!value?.trim()) throw new BackupFailure(`missing ${name}`);
   return value;
 }
 
-function awsRegion(name: string, value: string): string {
-  if (!/^[a-z]{2,4}(?:-[a-z]+)+-[1-9]\d*$/u.test(value)) throw new BackupFailure(`invalid ${name}`);
-  return value;
-}
-
-export function alertRegion(env: Env): string {
-  return awsRegion('ALERT_AWS_REGION', optional(env, 'ALERT_AWS_REGION') ?? 'eu-central-1');
-}
+export const AWS_REGION = /^[a-z]{2,4}(?:-[a-z]+)+-[1-9]\d*$/u;
 
 const ENDPOINT_OVERRIDES = ['BACKUP_S3_ENDPOINT', 'ALERT_SNS_ENDPOINT'] as const;
 
@@ -102,16 +94,17 @@ export function isSourceKind(value: unknown): value is SourceKind {
 
 export function settingsFrom(env: Env): Settings {
   validateEndpointOverrides(env);
-  alertRegion(env);
   const prefix = optional(env, 'BACKUP_S3_PREFIX') ?? 'neon';
   if (prefix !== 'neon' && prefix !== 'ovh') throw new BackupFailure('invalid BACKUP_S3_PREFIX');
   const coreTables = (optional(env, 'CORE_TABLES') ?? 'tenants,members,products').split(',');
   if (coreTables.some((name) => !/^[a-z_][a-z0-9_]{0,62}$/u.test(name)) || new Set(coreTables).size !== coreTables.length) {
     throw new BackupFailure('invalid CORE_TABLES');
   }
+  const bucket = required(env, 'BACKUP_S3_BUCKET');
+  const region = required(env, 'BACKUP_AWS_REGION');
+  if (!AWS_REGION.test(region)) throw new BackupFailure('invalid BACKUP_AWS_REGION');
   return {
-    bucket: required(env, 'BACKUP_S3_BUCKET'),
-    region: awsRegion('BACKUP_AWS_REGION', required(env, 'BACKUP_AWS_REGION')), prefix, coreTables,
+    bucket, region, prefix, coreTables,
     accessKeyId: required(env, 'AWS_ACCESS_KEY_ID'), secretAccessKey: required(env, 'AWS_SECRET_ACCESS_KEY'),
     endpoint: rehearsalEndpoint(env, 'BACKUP_S3_ENDPOINT'), rehearsal: env['BACKUP_REHEARSAL'] === 'true',
   };

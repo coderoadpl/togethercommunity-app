@@ -515,9 +515,14 @@ using the tenant header, and the public web page. It does not mutate deployed
 data. In default hosting mode, `prod-smoke` invokes `smoke:remote` after a
 successful Production deployment status, using the deployment SHA. With
 `PROD_SMOKE_DELIVERY=cluster`, provider events skip; ten-minute polling reads the
-canonical served SHA and runs until that commit has a successful cluster smoke.
+canonical served SHA and runs until an unexpired cluster pass marker records
+all-green measured checks and a written alert state. Marker lookup is bounded;
+lookup failure or marker expiry makes the commit due again. Scheduled checks
+verify the served commit belongs to `main` and check out that commit.
 Publication and rollback approval alone start nothing. Manual dispatch requires
-`expected_sha` as a full lower-case SHA and offers `delivery=hosting|cluster`.
+`expected_sha` as a full lower-case SHA; delivery follows the repository variable.
+Only a canonical-origin dispatch on `main` uses production credentials and the
+alert gate, and only active cluster delivery can record a cluster pass.
 Schedule delay, same-SHA re-release detection and image-digest attestation limits
 are recorded in [the smoke trigger contract](observability.md#post-deploy-remote-smoke).
 The workflow may

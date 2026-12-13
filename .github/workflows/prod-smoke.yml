@@ -5,13 +5,6 @@ on:
     - cron: '*/10 * * * *'
   workflow_dispatch:
     inputs:
-      delivery:
-        description: Delivery path under test
-        type: choice
-        default: hosting
-        options:
-          - hosting
-          - cluster
       base_url:
         description: Deployment to smoke; defaults to the production host resolved from repository variables
         type: string
@@ -23,9 +16,6 @@ on:
 permissions:
   contents: read
   actions: read
-concurrency:
-  group: prod-smoke
-  cancel-in-progress: false
 jobs:
   probe:
     if: github.event_name == 'schedule' && vars.PROD_SMOKE_DELIVERY == 'cluster'
@@ -33,10 +23,11 @@ jobs:
     timeout-minutes: 5
     outputs:
       expected_sha: ${{ steps.health.outputs.expected_sha }}
-      due: ${{ steps.history.outputs.due }}
+      due: ${{ steps.marker.outputs.due }}
     steps:
       - name: Read the canonical served commit
         id: health
+        shell: bash
         env:
           SMOKE_TENANT: ${{ vars.SMOKE_TENANT || 'acme' }}
         run: |
@@ -45,39 +36,41 @@ jobs:
             echo "::error::SMOKE_TENANT is not one lower-case tenant label; nothing was smoked"
             exit 1
           fi
-          served=$(curl -fsS --max-time 15 "https://$SMOKE_TENANT.togethercommunity.app/api/health" | jq -r '.data.sha // ""')
-          if [[ ! "$served" =~ ^[0123456789abcdef]{40}$ ]]; then
-            echo "::error::health did not return a full lower-case commit SHA; nothing was smoked"
-            exit 1
-          fi
+          served=$(curl -fsS --max-time 15 "https://$SMOKE_TENANT.togethercommunity.app/api/health" |
+            jq -er '.data.sha | select(type == "string" and length == 40 and test("^[0123456789abcdef]{40}$"))')
+          [[ "$served" =~ ^[0123456789abcdef]{40}$ ]]
           echo "expected_sha=$served" >> "$GITHUB_OUTPUT"
-      - name: Check for a successful cluster smoke of this commit
-        id: history
+      - name: Check for a recorded cluster pass of this commit
+        id: marker
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
+          REPOSITORY_ID: ${{ github.repository_id }}
           EXPECTED_SHA: ${{ steps.health.outputs.expected_sha }}
         run: |
-          page=1
-          while :; do
-            runs=$(gh api "repos/$REPOSITORY/actions/workflows/prod-smoke.yml/runs?per_page=100&page=$page&exclude_pull_requests=true")
-            jq -e '.workflow_runs | type == "array"' <<< "$runs" > /dev/null
-            while read -r run_id; do
-              jobs=$(gh api --paginate "repos/$REPOSITORY/actions/runs/$run_id/jobs?per_page=100")
-              jq -e '.jobs | type == "array"' <<< "$jobs" > /dev/null
-              if jq -e --arg name "Production smoke cluster $EXPECTED_SHA" \
-                '.jobs[] | select(.name == $name and .conclusion == "success")' <<< "$jobs" > /dev/null; then
+          marker="prod-smoke-cluster-pass-$EXPECTED_SHA"
+          for attempt in 1 2 3; do
+            if artifacts=$(timeout 20s gh api "repos/$REPOSITORY/actions/artifacts?name=$marker&per_page=100") &&
+              accepted=$(jq -er --arg name "$marker" --arg repository_id "$REPOSITORY_ID" '
+                if (.artifacts | type) != "array" then error("invalid artifacts response") else
+                  any(.artifacts[]; .name == $name and .expired == false and
+                    .workflow_run.head_branch == "main" and
+                    .workflow_run.head_repository_id == ($repository_id | tonumber)) | tostring
+                end' <<< "$artifacts"); then
+              if [ "$accepted" = "true" ]; then
                 echo "due=false" >> "$GITHUB_OUTPUT"
-                exit 0
+              else
+                echo "due=true" >> "$GITHUB_OUTPUT"
               fi
-            done < <(jq -r '.workflow_runs[] | select(.status == "completed" and .conclusion == "success") | .id' <<< "$runs")
-            [ "$(jq '.workflow_runs | length' <<< "$runs")" -eq 100 ] || break
-            page=$((page + 1))
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then sleep 2; fi
           done
+          echo "::notice::cluster pass lookup unavailable after three attempts; measuring again"
           echo "due=true" >> "$GITHUB_OUTPUT"
   smoke:
     needs: probe
-    name: ${{ format('{0} {1} {2}', (github.event_name != 'workflow_dispatch' || (inputs.base_url || vars.PROD_BASE_URL || format('https://{0}.togethercommunity.app', vars.SMOKE_TENANT || 'acme')) == format('https://{0}.togethercommunity.app', vars.SMOKE_TENANT || 'acme')) && 'Production smoke' || 'Diagnostic smoke', github.event_name == 'schedule' && 'cluster' || inputs.delivery || 'hosting', needs.probe.outputs.expected_sha || inputs.expected_sha || github.event.deployment.sha) }}
     if: >-
       always() &&
       (github.event_name == 'workflow_dispatch' ||
@@ -85,6 +78,15 @@ jobs:
        (github.event_name == 'deployment_status' && vars.PROD_SMOKE_DELIVERY != 'cluster' &&
         github.event.deployment_status.state == 'success' &&
         github.event.deployment_status.environment == 'Production'))
+    concurrency:
+      group: >-
+        ${{ (github.event_name == 'workflow_dispatch' ||
+             (github.event_name == 'schedule' && needs.probe.result == 'success' && needs.probe.outputs.due == 'true') ||
+             (github.event_name == 'deployment_status' && vars.PROD_SMOKE_DELIVERY != 'cluster' &&
+              github.event.deployment_status.state == 'success' &&
+              github.event.deployment_status.environment == 'Production')) &&
+            'prod-smoke' || format('prod-smoke-skipped-{0}-{1}', github.run_id, github.run_attempt) }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -103,7 +105,8 @@ jobs:
           DISPATCH_SHA: ${{ inputs.expected_sha }}
           DEPLOYMENT_SHA: ${{ github.event.deployment.sha }}
           SERVED_SHA: ${{ needs.probe.outputs.expected_sha }}
-          DELIVERY: ${{ inputs.delivery }}
+          ACTIVE_DELIVERY: ${{ vars.PROD_SMOKE_DELIVERY }}
+          WORKFLOW_REF: ${{ github.ref }}
         run: |
           tenant_pattern='^[abcdefghijklmnopqrstuvwxyz0123456789]([abcdefghijklmnopqrstuvwxyz0123456789-]{0,61}[abcdefghijklmnopqrstuvwxyz0123456789])?$'
           if [[ ! "$SMOKE_TENANT" =~ $tenant_pattern ]] || [ "$SMOKE_TENANT" = "staging" ]; then
@@ -111,18 +114,17 @@ jobs:
             exit 1
           fi
           tenant_base_url="https://$SMOKE_TENANT.togethercommunity.app"
+          delivery=hosting
+          if [ "$ACTIVE_DELIVERY" = "cluster" ]; then delivery=cluster; fi
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             base_url="${DISPATCH_BASE_URL:-$PROD_BASE_URL}"
             expected_sha="$DISPATCH_SHA"
-            delivery="${DELIVERY:-hosting}"
           elif [ "$EVENT_NAME" = "schedule" ]; then
             base_url="$tenant_base_url"
             expected_sha="$SERVED_SHA"
-            delivery=cluster
           else
             base_url="$tenant_base_url"
             expected_sha="$DEPLOYMENT_SHA"
-            delivery=hosting
           fi
           origin_pattern='^https://[abcdefghijklmnopqrstuvwxyz0123456789.-]+$'
           sha_pattern='^[0123456789abcdef]{40}$'
@@ -130,18 +132,15 @@ jobs:
             echo "::error::the base_url input or PROD_BASE_URL is not one canonical https origin (lower-case host; no credentials, port, path, query or trailing slash); nothing was smoked"
             exit 1
           fi
-          if [[ ! "$delivery" =~ ^(hosting|cluster)$ ]]; then
-            echo "::error::delivery must be hosting or cluster; nothing was smoked"
-            exit 1
-          fi
           if { [ "$EVENT_NAME" = "workflow_dispatch" ] || [ -n "$expected_sha" ]; } && [[ ! "$expected_sha" =~ $sha_pattern ]]; then
             echo "::error::the expected commit is not a full 40-character lower-case hex SHA; nothing was smoked"
             exit 1
           fi
-          if [ "$base_url" = "$tenant_base_url" ]; then
+          if [ "$base_url" = "$tenant_base_url" ] &&
+            { [ "$EVENT_NAME" != "workflow_dispatch" ] || [ "$WORKFLOW_REF" = "refs/heads/main" ]; }; then
             production=true
           else
-            echo "::notice::$base_url is not the production smoke host $tenant_base_url; the run reports to its summary only and leaves the production alert state alone"
+            echo "::notice::diagnostic target or workflow ref; no production credentials, alert state or pass marker"
             production=false
           fi
           {
@@ -151,8 +150,20 @@ jobs:
             echo "production=$production"
             echo "delivery=$delivery"
           } >> "$GITHUB_OUTPUT"
+      - name: Verify the served commit belongs to main
+        if: github.event_name == 'schedule'
+        working-directory: .
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EXPECTED_SHA: ${{ steps.target.outputs.expected_sha }}
+        run: |
+          comparison=$(gh api "repos/$REPOSITORY/compare/$EXPECTED_SHA...main")
+          jq -e '.status == "identical" or .status == "ahead"' <<< "$comparison" > /dev/null
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
+          ref: ${{ github.event_name == 'schedule' && steps.target.outputs.expected_sha || github.event.deployment.sha || github.sha }}
           persist-credentials: false
       - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
         with:
@@ -197,8 +208,13 @@ jobs:
         env:
           BASE_URL: ${{ steps.target.outputs.base_url }}
           TENANT_BASE_URL: ${{ steps.target.outputs.tenant_base_url }}
+          PRODUCTION: ${{ steps.target.outputs.production }}
           OPERATOR_SECRET: ${{ steps.target.outputs.production == 'true' && (secrets.OPERATOR_SECRET_PRODUCTION || secrets.PROD_OPERATOR_SECRET) || '' }}
         run: |
+          if [ "$PRODUCTION" != "true" ]; then
+            echo "::notice::diagnostic measurement; production reseed is skipped"
+            exit 0
+          fi
           if [ -z "$OPERATOR_SECRET" ]; then
             echo "::notice::OPERATOR_SECRET_PRODUCTION is absent; smoking the tenant as it stands"
             exit 0
@@ -283,7 +299,7 @@ jobs:
             echo "Commit equality does not attest an image digest."
             echo ""
             if [ "$PRODUCTION" != "true" ]; then
-              echo "> Not the production smoke host: no alert state is read or recorded and no SMS is sent."
+              echo "> Diagnostic target or workflow ref: no production credentials, alert state, SMS or pass marker."
               echo ""
             fi
             if [ "$RESEED_OUTCOME" = "failure" ]; then
@@ -304,7 +320,6 @@ jobs:
         uses: ./.github/actions/alert-gate
         with:
           monitor: prod-smoke.yml
-          state-run-history: 'true'
           environment: production
           failing: ${{ steps.failures.outputs.failing }}
           checks: ${{ steps.failures.outputs.checks }}
@@ -325,6 +340,18 @@ jobs:
           aws-access-key-id: ${{ secrets.ALERT_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.ALERT_AWS_SECRET_ACCESS_KEY }}
           phone-number: ${{ secrets.ALERT_SMS_PHONE }}
+      - name: Record the cluster pass
+        if: >-
+          success() && steps.target.outputs.production == 'true' &&
+          vars.PROD_SMOKE_DELIVERY == 'cluster' && github.ref == 'refs/heads/main' &&
+          steps.alias.outputs.matched == 'true' && steps.smoke.outcome == 'success' &&
+          steps.smoke.outputs.failed == 'false' && steps.failures.outputs.failing == '' &&
+          steps.failures.outputs.checks != '' && steps.alert.outputs.state_written == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: prod-smoke-cluster-pass-${{ steps.target.outputs.expected_sha }}
+          path: app/smoke.log
+          retention-days: 90
       - name: Fail the run on a failing smoke
         if: steps.failures.outputs.failing != ''
         env:

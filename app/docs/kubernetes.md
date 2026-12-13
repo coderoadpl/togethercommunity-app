@@ -67,11 +67,17 @@ Neither deploys the artifact or starts a production smoke.
 
 With repository variable `PROD_SMOKE_DELIVERY=cluster`, `prod-smoke.yml` polls the
 canonical tenant origin's public health commit every ten minutes. It measures
-served commits without a prior successful cluster smoke, including an unseen
-older rollback SHA, and retries failures. Provider deployment events then skip;
-unset or `hosting` preserves the provider trigger. Manual dispatch with
-`delivery=cluster` and a full lower-case `expected_sha` repeats an already-passed
-commit. Schedule delays are measured in minutes, a same-SHA re-release is not
+served commits without an unexpired cluster pass marker, including an unseen
+older rollback SHA, and retries failures or green alert-state holds. Before
+scheduled checkout, one comparison proves the served commit belongs to `main`;
+the checks then use that commit. The marker requires all measured checks green,
+alert state written, active cluster delivery and a canonical measurement on
+`main`. Expiry or a failed bounded marker lookup makes the commit due again.
+Provider deployment events then skip; unset or `hosting` preserves the provider
+trigger. Manual dispatch on `main` at the canonical origin with a full lower-case
+`expected_sha` repeats an already-passed commit in the active delivery mode.
+Off-main or noncanonical dispatches are diagnostic, without production
+credentials, alert gate or pass marker. Schedule delays are measured in minutes, a same-SHA re-release is not
 detected automatically, and health cannot attest an image digest. See
 [the trigger and alert-state contract](observability.md#post-deploy-remote-smoke).
 

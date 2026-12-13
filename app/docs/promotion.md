@@ -30,10 +30,14 @@ Production is promoted through a pull request from `staging` to `main`.
 6. Confirm a measuring `prod-smoke` job passes for the commit actually deployed,
    not merely a green polling tick. Default hosting mode follows successful
    Production deployment events. With `PROD_SMOKE_DELIVERY=cluster`, ten-minute
-   polling follows the canonical served SHA and retries until its first cluster
-   pass. Release publication and rollback approval do not start a smoke. Use a
-   manual dispatch with `delivery=cluster` and the selected full `expected_sha`
-   to repeat an already-passed SHA; see [trigger limits](observability.md#post-deploy-remote-smoke).
+   polling checks out the verified canonical served commit and retries until
+   an unexpired marker records green measured checks and written alert state.
+   Expiry or a failed bounded marker lookup makes it due again. Release
+   publication and rollback approval do not start a smoke. To repeat a passed
+   SHA, dispatch on `main` against the canonical origin with the selected full
+   `expected_sha`; delivery follows the repository variable. Other refs or
+   origins are diagnostic, without production credentials, alert gate or marker.
+   See [trigger limits](observability.md#post-deploy-remote-smoke).
    When nothing ran for a hosting-mode merge commit, follow
    [the recovery below](#recovery-the-merge-commit-is-on-main-but-nothing-ran).
    Then clear the freeze:

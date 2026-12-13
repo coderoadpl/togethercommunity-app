@@ -50,9 +50,13 @@ weaken Together's target production wall.
    `prod-smoke` workflow also invokes `smoke:remote` after successful
    Production deployment statuses with the deployment SHA in default hosting
    mode. With `PROD_SMOKE_DELIVERY=cluster`, ten-minute polling instead measures
-   the canonical served SHA until that commit has a successful cluster smoke.
-   Manual dispatch requires a full expected SHA and can repeat a same-SHA
-   release. Publication or rollback approval alone starts no smoke; see
+   the verified served commit until it has an unexpired cluster pass marker:
+   all measured checks green and alert state written on `main`. Expiry or a
+   failed marker lookup makes it due again. Manual dispatch requires a full
+   expected SHA and can repeat a same-SHA release in the active delivery mode.
+   Only canonical-origin dispatches on `main` use production credentials or
+   the alert gate; all others are diagnostic and create no pass marker.
+   Publication or rollback approval alone starts no smoke; see
    [trigger semantics and limits](observability.md#post-deploy-remote-smoke).
    The `staging-smoke` workflow invokes
    `smoke:staging` on staging pushes, a daily schedule, and manual dispatch.

@@ -263,29 +263,44 @@ decides whether that failure pages.
 `.github/workflows/prod-smoke.yml` selects its automatic trigger with the
 repository Actions variable `PROD_SMOKE_DELIVERY`:
 
-- Unset or `hosting`: only a `deployment_status` event with state `success`
-  and environment `Production` starts the smoke; scheduled ticks do nothing.
+- Unset or `hosting`: a `deployment_status` event with state `success` and
+  environment `Production` starts the automatic smoke. Scheduled ticks still
+  start workflow runs, but both jobs are skipped.
 - `cluster`: all provider deployment events are skipped. Every ten minutes a
   probe reads the canonical tenant origin's public `/api/health` commit and
-  searches this workflow's completed successful runs for a successful job named
-  `Production smoke cluster <sha>`. Only a SHA without such a pass is due.
-  A new commit, an unseen older rollback commit, and a previously failing commit
-  are smoked once they are actually served; failures retry on later ticks until
-  a run succeeds. A rollback to a SHA that already passed does not run again.
+  looks up the exact artifact name `prod-smoke-cluster-pass-<sha>`. A pass is
+  accepted only if it is unexpired and its workflow run has `head_branch=main`
+  and `head_repository_id` equal to this repository's ID. Without that marker,
+  the served commit is due, including a new commit or unseen older rollback.
+  The lookup uses one artifacts request, at most three attempts of 20 seconds
+  each with two-second delays, regardless of workflow history size. A lookup
+  still failing after retries makes the commit due, rather than silencing smoke.
+
+A marker is uploaded only after a canonical production measurement on `main`
+with active cluster delivery, all measured checks green, and the alert gate's
+`state_written=true`. It uses the public-repository maximum retention of 90 days.
+A green measurement whose gate holds and does not write state leaves the commit
+due: the next tick measures again, so a pending `RECOVERED` can still be sent.
+A retained pass suppresses automatic repeats even after a later failed manual
+repeat; use another real measurement to close that incident. After marker expiry
+or deletion the same commit is measured once more.
 
 Publishing a release or approving a rollback does not deploy it and starts zero
 smoke runs. Polling observes the public route, not release publication. The first
 cluster tick can smoke the current commit without any new release. GitHub's
 schedule can be delayed by minutes or skipped under load. A re-release of the
-same commit is not detected; use the manual override to measure it again.
-History is limited to retained Actions runs; a deleted run is no longer evidence
-of a pass. History or health-read errors fail the probe without running the smoke
-or altering alert state. History lookup can take longer as retained runs grow.
-The health endpoint proves neither the image digest nor every replica's identity.
+same commit with a retained pass is not detected; use the manual override.
+Health-read errors, including any SHA other than exactly 40 lower-case hex
+characters without whitespace or newlines, fail the probe without altering alert
+state. Before scheduled checkout, one comparison must prove `main` is identical
+to or ahead of the served commit; otherwise the smoke fails before production
+credentials. Scheduled checks use that verified served commit, not the current
+`main` head. Provider checks use the deployment commit. The health endpoint
+proves neither the image digest nor every replica's identity.
 
-`workflow_dispatch` remains a manual override in either mode, with `delivery`
-(`hosting` or `cluster`) and a required full lower-case 40-hex `expected_sha`.
-It accepts no release digest. A provider or scheduled run smokes the tenant host
+`workflow_dispatch` remains a manual override in either mode, with a required
+full lower-case 40-hex `expected_sha`. Delivery always follows
+`PROD_SMOKE_DELIVERY`; there is no delivery override input or release digest. A provider or scheduled run smokes the tenant host
 `https://<SMOKE_TENANT>.togethercommunity.app`; a manual dispatch smokes its
 `base_url` input, or `PROD_BASE_URL` when the input is empty. Both the wait and
 the checks target that one host — every tenant host serves `/api/health`, so the
@@ -300,25 +315,39 @@ host name, and nothing after it (no credentials, port, path, query or trailing
 slash). `SMOKE_TENANT` must be one lower-case label of at most 63 characters:
 letters, digits and inner hyphens, with no dot, and never `staging`, the label
 of the staging platform host. A dispatch requires a full 40-character lower-case
-SHA and a valid delivery choice. Invalid inputs fail before checkout or any
-credential-bearing step, and never reach the alert gate. The wait keeps only a
-full commit id from the health response; anything else is treated as not matching.
+SHA. Invalid inputs fail before checkout or any credential-bearing step, and
+never reach the alert gate. The wait keeps only a full commit id from the health
+response; anything else is treated as not matching.
 
 A scheduled tick that finds nothing due skips the entire smoke job, including
 reseed, credentials and alert actions. It cannot recover, reset, hide or page an
-earlier failure. Production smoke opts into `state-run-history` on the shared
-alert gate: the previous conclusion comes from the run that recorded the latest
-alert-state artifact, not a more recent successful polling tick. Other monitors
-keep their existing history selection. If that measuring run cannot be read,
-the gate keeps the recorded state and sends nothing.
+earlier failure. The shared alert-gate history and state-change policy are
+unchanged. Only smoke jobs whose condition is true use the `prod-smoke`
+concurrency group with `cancel-in-progress: false`; non-measuring jobs get a
+unique group per run and attempt, and probes have no concurrency group. Thus
+skipped events cannot replace a pending measurement. Measuring jobs still share
+GitHub's single pending slot, not an unlimited FIFO: check that an intended
+manual repeat actually ran. Before switching delivery modes, drain queued and
+running smokes; enable cluster mode only after public routing and sole-writer
+acceptance, and restore hosting mode only after the approved routing rollback.
 
-Only a run against the tenant smoke host reads and records the production alert
-state and may send an SMS. Every other target, including a `PROD_BASE_URL` that
-differs from it, is summary-only: the run still fails on a failing check and its
-job summary says that no alert state was read or recorded, but the alert gate
-does not run, so it can neither arm, clear nor page a production check. The
-operator secret is never sent to such a target and the smoke step gets no member
-credentials, so its reseed and its member checks are skipped.
+Only a run against the tenant smoke host reads and records production alert
+state and may send an SMS; a dispatch must also run on `refs/heads/main`.
+Every other dispatch, including one off `main` or with a different `PROD_BASE_URL`,
+is diagnostic: it still fails on a failing check and reports to its summary,
+but reads no production credentials, runs no alert gate and creates no pass
+marker. It cannot arm, clear or page a production check. Its reseed and member
+checks are skipped, with a diagnostic notice rather than a missing-secret notice.
+
+While a served commit keeps failing, nominal ten-minute polling can perform six
+fixture resets and six member password sign-ins per hour (144 each per day).
+That rate alone does not trip the configured production defaults: password
+sign-in is limited to 60 requests per IP per minute and 10 per normalized email
+per ten minutes in `apps/server/src/public-rate-limit.ts`, plus 20 per 60 seconds
+in `adapters/auth/create-auth.ts`. `scripts/remote-smoke.ts` makes one password
+sign-in attempt per measurement, with no retry or email-link request. No back-off
+is needed for those defaults. Lower environment overrides, additional manual
+runs or other traffic sharing the member/IP can still exhaust a budget.
 
 The wait comes first so the reseed always reaches the build under test — on the
 deployment the alias would otherwise still be answering from the previous one,
@@ -350,7 +379,8 @@ the reason `SMOKE_MEMBER_EMAIL and SMOKE_MEMBER_PASSWORD are not configured`,
 prints `smoke:remote: NOTICE member checks skipped — set SMOKE_MEMBER_EMAIL and
 SMOKE_MEMBER_PASSWORD`, and exits 0. The public surface is still smoked, the run
 stays green and no SMS is sent. A run against any target other than the tenant
-smoke host skips the four checks the same way, whatever secrets are set.
+smoke host, or a dispatch off `main`, skips the four checks the same way,
+whatever secrets are set.
 
 When only **one** of the two is set the smoke fails `member-sign-in` with the
 name of the missing variable: a half-configured secret pair is a
@@ -408,7 +438,7 @@ synthetic demo tenant instead of the deployment that matters.
 | `SMOKE_TENANT` | prod-health, prod-smoke, main-watchdog | `acme` — the tenant slug the production smoke variables build their default host from. |
 | `PROD_HEALTH_HOST` | prod-health, main-watchdog | `<SMOKE_TENANT>.togethercommunity.app` — the host `/api/health` and `/api/health/deep` are probed on. |
 | `MAIN_WATCHDOG_ACKNOWLEDGED_SHA` | main-watchdog | Empty — nothing is acknowledged. The owner sets it to the full commit at the head of `main` when that commit can get no `ci` push run (see [Main watchdog](#main-watchdog)). |
-| `PROD_SMOKE_DELIVERY` | prod-smoke | Unset or `hosting`: successful Production provider events; `cluster`: ten-minute served-SHA polling instead. Manual dispatch overrides either mode. |
+| `PROD_SMOKE_DELIVERY` | prod-smoke | Unset or `hosting`: successful Production provider events; `cluster`: ten-minute served-SHA polling instead. Manual dispatch repeats a measurement in the active delivery mode; only canonical targets on `main` count as production. |
 | `PROD_BASE_URL` | prod-smoke | `https://<SMOKE_TENANT>.togethercommunity.app` — the deployment smoked by a dispatch that leaves `base_url` empty; `deployment_status` runs always smoke the tenant smoke host. It must be a canonical https origin, and any value other than the tenant smoke host makes such a dispatch summary-only. |
 | `STAGING_HOST` | staging-links | `acme.staging.togethercommunity.app` — the seeded tenant host published as the deployment's environment URL and pinned on the promotion pull request. |
 | `VERCEL_DEPLOYMENTS_URL` | staging-links | `https://vercel.com/dashboard` — the deployments list linked from the same places. |

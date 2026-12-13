@@ -654,8 +654,12 @@ launch record.
 In default hosting mode, `prod-smoke` runs it after each successful Production
 deployment status with the deployment SHA. With `PROD_SMOKE_DELIVERY=cluster`,
 it skips provider events and polls the canonical served SHA every ten minutes,
-smoking commits without a previous successful cluster smoke. Manual dispatch
-requires a full expected SHA and can repeat a same-SHA release. Publication or
+smoking verified served commits without an unexpired cluster pass marker.
+A pass requires all measured checks green and alert state written on `main`;
+expiry or a failed lookup makes it due again. Manual dispatch requires a full
+expected SHA and repeats a same-SHA release in the active delivery mode. Only a
+canonical-origin dispatch on `main` uses production credentials and the alert
+gate; other dispatches are diagnostic and create no marker. Publication or
 rollback approval alone starts no smoke. See [trigger limits](observability.md#post-deploy-remote-smoke);
 the `staging-smoke` workflow runs the same script as `smoke:staging` on
 `staging` pushes, daily, and on manual dispatch. Those runs are post-deployment

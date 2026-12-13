@@ -31,6 +31,7 @@ jobs:
     env:
       APP_IMAGE: ghcr.io/coderoadpl/togethercommunity-app
       EDGE_IMAGE: ghcr.io/coderoadpl/togethercommunity-app-edge
+      BACKUP_IMAGE: ghcr.io/coderoadpl/togethercommunity-app-backup
       MANIFESTS: ghcr.io/coderoadpl/togethercommunity-app-manifests
       ISSUER: https://token.actions.githubusercontent.com
       SIGNER: https://github.com/coderoadpl/togethercommunity-app/.github/workflows/release-production.yml@refs/heads/main
@@ -84,25 +85,31 @@ jobs:
             --build-arg APP_BASE_DOMAIN=togethercommunity.app app
           docker buildx build --file deploy/edge.Dockerfile --platform linux/amd64 --push \
             --metadata-file "$RUNNER_TEMP/edge.json" --tag "$EDGE_IMAGE:$tag" deploy
+          docker buildx build --file deploy/backup.Dockerfile --platform linux/amd64 --push \
+            --metadata-file "$RUNNER_TEMP/backup.json" --tag "$BACKUP_IMAGE:$tag" \
+            --build-arg "APP_VERSION=$APP_VERSION" --build-arg "APP_COMMIT_SHA=$GITHUB_SHA" app
           digest_filter='.["containerimage.digest"] | select(type == "string" and test("^sha256:[a-f0-9]{64}$"))'
           app=$(jq -er "$digest_filter" "$RUNNER_TEMP/app.json")
           edge=$(jq -er "$digest_filter" "$RUNNER_TEMP/edge.json")
+          backup=$(jq -er "$digest_filter" "$RUNNER_TEMP/backup.json")
           release="$RUNNER_TEMP/together-release"
           node deploy/build-release.mjs "$release" "$app" "$edge" "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" "$EDGE_MODE"
           kubectl kustomize "$release/flux" >/dev/null
           kubectl kustomize "$release/k8s/overlays/prod" >/dev/null
           cosign sign --yes "$APP_IMAGE@$app"
           cosign sign --yes "$EDGE_IMAGE@$edge"
+          cosign sign --yes "$BACKUP_IMAGE@$backup"
           flux push artifact "oci://$MANIFESTS:$tag" --path="$release" \
             --source="https://github.com/$GITHUB_REPOSITORY" --revision="main@sha1:$GITHUB_SHA" \
             --output=json > "$RUNNER_TEMP/manifests.json"
           manifests=$(jq -er '.digest | select(type == "string" and test("^sha256:[a-f0-9]{64}$"))' "$RUNNER_TEMP/manifests.json")
           cosign sign --yes "$MANIFESTS@$manifests"
-          for artifact in "$APP_IMAGE@$app" "$EDGE_IMAGE@$edge" "$MANIFESTS@$manifests"; do
+          for artifact in "$APP_IMAGE@$app" "$EDGE_IMAGE@$edge" "$BACKUP_IMAGE@$backup" "$MANIFESTS@$manifests"; do
             cosign verify --certificate-identity "$SIGNER" --certificate-oidc-issuer "$ISSUER" "$artifact" >/dev/null
           done
           {
             printf '### Signed release %s\n\n' "$GITHUB_RUN_NUMBER"
             printf -- "- Commit: \`%s\`\n- App: \`%s@%s\`\n- Edge: \`%s@%s\`\n- Flux source: \`%s@%s\`\n" "$GITHUB_SHA" "$APP_IMAGE" "$app" "$EDGE_IMAGE" "$edge" "$MANIFESTS" "$manifests"
+            printf -- "- Backup: \`%s@%s\`\n" "$BACKUP_IMAGE" "$backup"
             printf '\nNo deployment was made. Promotion is a digest update reviewed in the owner-only delivery repository.\n'
           } >> "$GITHUB_STEP_SUMMARY"

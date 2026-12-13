@@ -61,8 +61,11 @@ argument. The image labels `org.opencontainers.image.version` and
 ## Database backup runner
 
 Build the PostgreSQL 17 and age backup image from `deploy/backup.Dockerfile`
-with `app/` as the build context. No release workflow publishes or signs it yet;
-reference the image you built by digest in the deployment. Run it with exactly
+with `app/` as the build context. The production release workflow builds the
+`linux/amd64` image, publishes it to `ghcr.io/coderoadpl/togethercommunity-app-backup`,
+and uses Cosign to sign it by digest and verify the signature against the
+GitHub Actions OIDC issuer and the release workflow identity on `main`;
+reference the published image by its signed digest in the deployment. Run it with exactly
 one argument: `backup`, `monitor`, `integrity`, or `retention-check`. The image
 sets UID/GID `65532:65532`. In the pod spec, set the container's
 `readOnlyRootFilesystem` to `true` and mount a writable `emptyDir` at `/work`,

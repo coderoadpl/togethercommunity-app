@@ -63,6 +63,7 @@ const workflowTriggersSchema = z.object({
 
 const releaseWorkflowSchema = z.object({
   jobs: z.object({ publish: z.object({
+    env: z.record(z.string()),
     steps: z.array(z.object({
       uses: z.string().optional(),
       with: z.record(z.unknown()).optional(),
@@ -96,6 +97,18 @@ describe('K3s release workflows', () => {
     expect(publish?.env?.['APP_VERSION']).toBe('${{ steps.version.outputs.version }}');
     expect(publish?.run).toContain('--build-arg "APP_VERSION=$APP_VERSION"');
     expect(publish?.run).not.toContain('app/package.json');
+  });
+
+  it('builds the backup image and signs and verifies it by digest with the release identity', () => {
+    const { jobs: { publish } } = releaseWorkflowSchema.parse(manifest(repo, '.github/workflows/release-production.yml'));
+    expect(publish.env['BACKUP_IMAGE']).toBe('ghcr.io/coderoadpl/togethercommunity-app-backup');
+    const step = publish.steps.find(({ name }) => name === 'Publish and sign by digest');
+    expect(step?.run).toContain('docker buildx build --file deploy/backup.Dockerfile --platform linux/amd64 --push');
+    expect(step?.run).toContain('backup=$(jq -er "$digest_filter" "$RUNNER_TEMP/backup.json")');
+    expect(step?.run).toContain('cosign sign --yes "$BACKUP_IMAGE@$backup"');
+    expect(step?.run).toMatch(/for artifact in [^\n]+"\$BACKUP_IMAGE@\$backup"[^\n]*; do/u);
+    expect(step?.run).toContain('cosign verify --certificate-identity "$SIGNER" --certificate-oidc-issuer "$ISSUER" "$artifact"');
+    expect(step?.run).toContain('"$BACKUP_IMAGE" "$backup"');
   });
 });
 

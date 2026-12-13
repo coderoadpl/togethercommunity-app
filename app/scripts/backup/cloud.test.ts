@@ -1,6 +1,6 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
-
-import { SNSClient } from '@aws-sdk/client-sns';
 import { describe, expect, it, vi } from 'vitest';
 
 import { disableSharedAwsConfig, publishAlert, s3Client, s3Reader, s3Writer } from './cloud.js';
@@ -111,13 +111,24 @@ describe('SNS alert', () => {
   });
 
   it('attempts a publish three times on a retryable SNS response', async () => {
-    const handle = vi.fn(async () => ({ response: {
-      statusCode: 503, headers: {}, body: Readable.from(['<ErrorResponse><Error><Code>ServiceUnavailable</Code><Message>test</Message></Error></ErrorResponse>']),
-    } }));
-    await expect(publishAlert(alertEnv, 'backup failed', (config) => new SNSClient({
-      ...config, requestHandler: { handle, destroy: vi.fn() },
-    }))).rejects.toMatchObject({ $metadata: { attempts: 3 } });
-    expect(handle).toHaveBeenCalledTimes(3);
+    const received = vi.fn();
+    const stub = createServer((request, response) => {
+      received(request.method);
+      request.resume();
+      response.writeHead(503, { 'content-type': 'text/xml' });
+      response.end('<ErrorResponse><Error><Code>ServiceUnavailable</Code><Message>test</Message></Error></ErrorResponse>');
+    });
+    stub.listen(0, '127.0.0.1');
+    try {
+      await once(stub, 'listening');
+      const address = stub.address();
+      if (!address || typeof address === 'string') throw new Error('test expected a TCP endpoint');
+      await expect(publishAlert({ ...alertEnv, ALERT_SNS_ENDPOINT: `http://127.0.0.1:${address.port}` }, 'backup failed'))
+        .rejects.toMatchObject({ $metadata: { attempts: 3 } });
+      expect(received.mock.calls).toEqual([['POST'], ['POST'], ['POST']]);
+    } finally {
+      await new Promise<void>((resolve) => { stub.close(() => resolve()); });
+    }
   });
 
   it('aborts the entire publish after ten seconds even if the SDK has not settled', async () => {

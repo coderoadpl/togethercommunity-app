@@ -6,7 +6,6 @@ import { basename, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { text } from 'node:stream/consumers';
 
-import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3ServiceException } from '@aws-sdk/client-s3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { s3Reader, s3Writer } from './cloud.js';
@@ -196,8 +195,10 @@ describe('backup', () => {
   it('lets just one of two interleaved jobs create the three backup objects', async () => {
     const stored = new Map<string, string>();
     let releaseFirst: (() => void) | undefined;
-    const send = vi.fn().mockImplementation(async (command: PutObjectCommand) => {
-      const { Key, Body, IfNoneMatch, ChecksumSHA256 } = command.input;
+    const send = vi.fn().mockImplementation(async ({ input }: {
+      input: { Key?: string; Body: unknown; IfNoneMatch?: string; ChecksumSHA256: string };
+    }) => {
+      const { Key, Body, IfNoneMatch, ChecksumSHA256 } = input;
       expect(IfNoneMatch).toBe('*');
       if (Key === undefined) throw new Error('test expected an object key');
       const content = Body instanceof Readable ? await text(Body) : String(Body);
@@ -206,7 +207,7 @@ describe('backup', () => {
         else await new Promise<void>((resolve) => { releaseFirst = resolve; });
       }
       if (stored.has(Key)) {
-        throw new S3ServiceException({ name: 'PreconditionFailed', $fault: 'client', $metadata: { httpStatusCode: 412 } });
+        throw Object.assign(new Error('test precondition failure'), { $metadata: { httpStatusCode: 412 } });
       }
       stored.set(Key, content);
       return { ChecksumSHA256 };
@@ -286,8 +287,8 @@ describe('monitor', () => {
     const old = asKey('2026-02-28');
     const list = [...triplet(old), ...(hasFreshSet ? triplet(base) : [])];
     const data = fakeReader(list);
-    const send = vi.fn().mockImplementation(async (command: GetObjectCommand | ListObjectsV2Command) => {
-      if (command instanceof GetObjectCommand) return { Body: await data.get(command.input.Key ?? '') };
+    const send = vi.fn().mockImplementation(async (command: { constructor: { name: string }; input: { Key?: string } }) => {
+      if (command.constructor.name === 'GetObjectCommand') return { Body: await data.get(command.input.Key ?? '') };
       return { Contents: list.map(({ key, size }) => ({ Key: key, Size: size, LastModified: key.startsWith(old) ? now : new Date(0) })) };
     });
     const signal = new AbortController().signal;

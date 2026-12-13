@@ -84,6 +84,15 @@ describe('K3s release workflows', () => {
     expect(workflowTriggersSchema.parse(parse(source)).on, `${file} workflow triggers`).toEqual(['workflow_dispatch']);
   });
 
+  it.each(['release-production.yml', 'rollback-production.yml'])('never dispatches smoke from publication or approval in %s', (file) => {
+    const source = read(repo, `.github/workflows/${file}`);
+    expect(source).not.toMatch(/prod-smoke|workflow_dispatch.*prod|repository_dispatch|workflow_call/);
+    const smoke = read(repo, '.github/workflows/prod-smoke.yml');
+    expect(workflowTriggersSchema.parse(parse(smoke)).on).not.toContain('workflow_run');
+    expect(smoke).not.toContain('release-production');
+    expect(smoke).not.toContain('rollback-production');
+  });
+
   it('passes a version derived from full Git history to the production app build', () => {
     const { jobs: { publish: { steps } } } = releaseWorkflowSchema.parse(manifest(repo, '.github/workflows/release-production.yml'));
     const checkout = steps.find((step) => step.uses?.startsWith('actions/checkout@'));

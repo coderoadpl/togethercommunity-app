@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
 
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
@@ -10,19 +11,31 @@ import { z } from 'zod';
 import { API_PATHS, SCHEDULER_OPERATOR_SECRET_HEADER, SECRET_FINGERPRINT_READ_SECRET_HEADER } from '#core/contract/index.js';
 import { SMOKE_TENANT_SLUG } from '#core/domain/index.js';
 
+const stepSchema = z.object({
+  name: z.string().optional(),
+  if: z.string().optional(),
+  uses: z.string().optional(),
+  'continue-on-error': z.boolean().optional(),
+  env: z.record(z.string()).optional(),
+  run: z.string().optional(),
+  with: z.record(z.union([z.string(), z.number(), z.boolean()])).optional(),
+});
 const workflowSchema = z.object({
+  on: z.object({
+    deployment_status: z.null(),
+    schedule: z.array(z.object({ cron: z.string() })),
+    workflow_dispatch: z.object({ inputs: z.record(z.unknown()) }),
+  }),
+  permissions: z.record(z.string()),
+  concurrency: z.object({ group: z.string(), 'cancel-in-progress': z.boolean() }),
   jobs: z.object({
+    probe: z.object({ if: z.string(), steps: z.array(stepSchema) }),
     smoke: z.object({
+      if: z.string(),
+      needs: z.string(),
+      name: z.string(),
       env: z.record(z.string()),
-      steps: z.array(z.object({
-        name: z.string().optional(),
-        if: z.string().optional(),
-        uses: z.string().optional(),
-        'continue-on-error': z.boolean().optional(),
-        env: z.record(z.string()).optional(),
-        run: z.string().optional(),
-        with: z.record(z.union([z.string(), z.number(), z.boolean()])).optional(),
-      })),
+      steps: z.array(stepSchema),
     }),
   }),
 });
@@ -34,7 +47,8 @@ const source = readFileSync(
 const workflow = workflowSchema.parse(parse(source));
 
 const step = (name: string) => {
-  const found = workflow.jobs.smoke.steps.find((candidate) => candidate.name === name);
+  const found = [...workflow.jobs.probe.steps, ...workflow.jobs.smoke.steps]
+    .find((candidate) => candidate.name === name);
   if (found === undefined) throw new Error(`prod-smoke has no step named "${name}"`);
   return found;
 };
@@ -80,7 +94,7 @@ const TENANT_HOST = `https://${SMOKE_TENANT_SLUG}.togethercommunity.app`;
 const resolveTarget = (overrides: Record<string, string>) => executeStep('Resolve the deployment under test', {
   EVENT_NAME: 'workflow_dispatch',
   DISPATCH_BASE_URL: '',
-  DISPATCH_SHA: '',
+  DISPATCH_SHA: DEPLOYED_SHA,
   DEPLOYMENT_SHA: DEPLOYED_SHA,
   PROD_BASE_URL: TENANT_HOST,
   SMOKE_TENANT: SMOKE_TENANT_SLUG,
@@ -110,7 +124,160 @@ const waitForAlias = (servedLines: readonly string[]) => {
   }
 };
 
+const probeHistory = (
+  runs: readonly Record<string, unknown>[], jobs: Record<string, unknown> = {}, sha = DEPLOYED_SHA,
+  nextRuns: readonly Record<string, unknown>[] = [], historyFails = false,
+) => {
+  const stubs = mkdtempSync(join(tmpdir(), 'prod-smoke-history-'));
+  try {
+    writeFileSync(join(stubs, 'gh'), `#!/bin/bash
+if [ "$HISTORY_FAILS" = 'true' ]; then exit 1; fi
+if [[ "$*" == *'/workflows/prod-smoke.yml/runs?'* ]]; then
+  if [[ "$*" == *'page=2&'* ]]; then printf '%s' "$NEXT_RUNS"; else printf '%s' "$RUNS"; fi
+else
+  printf '%s' "$JOBS"
+fi
+`, { mode: 0o755 });
+    return executeStep('Check for a successful cluster smoke of this commit', {
+      PATH: `${stubs}:${process.env.PATH ?? ''}`,
+      REPOSITORY: 'owner/repo',
+      EXPECTED_SHA: sha,
+      RUNS: JSON.stringify({ workflow_runs: runs }),
+      NEXT_RUNS: JSON.stringify({ workflow_runs: nextRuns }),
+      HISTORY_FAILS: String(historyFails),
+      JOBS: JSON.stringify({ jobs: [], ...jobs }),
+    });
+  } finally {
+    rmSync(stubs, { recursive: true, force: true });
+  }
+};
+
+const probeHealth = (health: string, tenant = SMOKE_TENANT_SLUG, curlExit = 0) => {
+  const stubs = mkdtempSync(join(tmpdir(), 'prod-smoke-health-'));
+  try {
+    writeFileSync(join(stubs, 'curl'), '#!/bin/sh\nprintf \'%s\' "$HEALTH"\nexit "$CURL_EXIT"\n', { mode: 0o755 });
+    return executeStep('Read the canonical served commit', {
+      PATH: `${stubs}:${process.env.PATH ?? ''}`,
+      SMOKE_TENANT: tenant,
+      HEALTH: health,
+      CURL_EXIT: String(curlExit),
+    });
+  } finally {
+    rmSync(stubs, { recursive: true, force: true });
+  }
+};
+
+const completedRun = (conclusion: string, id = 1) => ({ id, status: 'completed', conclusion });
+const clusterJob = (sha = DEPLOYED_SHA, conclusion = 'success') => ({
+  name: `Production smoke cluster ${sha}`, conclusion,
+});
+
+const enabledJobs = (event: string, delivery = '', state = 'success', environment = 'Production', due = '', result = 'skipped') => {
+  const context = {
+    github: { event_name: event, event: { deployment_status: { state, environment } } },
+    vars: { PROD_SMOKE_DELIVERY: delivery },
+    needs: { probe: { result, outputs: { due } } },
+    always: () => true,
+  };
+  const probe: unknown = runInNewContext(workflow.jobs.probe.if, context);
+  const smoke: unknown = runInNewContext(workflow.jobs.smoke.if, context);
+  return { probe, smoke };
+};
+
 describe('prod-smoke workflow', () => {
+  it.each(['', 'hosting'])('preserves successful Production provider events in delivery=%j', (delivery) => {
+    expect(enabledJobs('deployment_status', delivery)).toEqual({ probe: false, smoke: true });
+    expect(enabledJobs('deployment_status', delivery, 'failure')).toEqual({ probe: false, smoke: false });
+    expect(enabledJobs('deployment_status', delivery, 'success', 'Preview')).toEqual({ probe: false, smoke: false });
+    expect(enabledJobs('schedule', delivery)).toEqual({ probe: false, smoke: false });
+  });
+
+  it('skips all provider events in cluster mode and measures only due successful probes', () => {
+    expect(enabledJobs('deployment_status', 'cluster')).toEqual({ probe: false, smoke: false });
+    expect(enabledJobs('schedule', 'cluster', '', '', 'false', 'success')).toEqual({ probe: true, smoke: false });
+    expect(enabledJobs('schedule', 'cluster', '', '', 'true', 'success')).toEqual({ probe: true, smoke: true });
+    expect(enabledJobs('schedule', 'cluster', '', '', 'true', 'failure')).toEqual({ probe: true, smoke: false });
+    expect(enabledJobs('workflow_dispatch', 'cluster')).toEqual({ probe: false, smoke: true });
+    expect(workflow.jobs.smoke.needs).toBe('probe');
+  });
+
+  it('has only provider, ten-minute polling and manual triggers without new privileges or secrets', () => {
+    expect(Object.keys(workflow.on)).toEqual(['deployment_status', 'schedule', 'workflow_dispatch']);
+    expect(workflow.on.schedule).toEqual([{ cron: '*/10 * * * *' }]);
+    expect(Object.keys(workflow.on.workflow_dispatch.inputs)).toEqual(['delivery', 'base_url', 'expected_sha']);
+    expect(workflow.permissions).toEqual({ contents: 'read', actions: 'read' });
+    expect(workflow.concurrency).toEqual({ group: 'prod-smoke', 'cancel-in-progress': false });
+    expect([...new Set([...source.matchAll(/secrets\.([A-Z_]+)/g)].map((match) => match[1]))].sort()).toEqual([
+      'ALERT_AWS_ACCESS_KEY_ID', 'ALERT_AWS_SECRET_ACCESS_KEY', 'ALERT_SMS_PHONE',
+      'OPERATOR_SECRET_PRODUCTION', 'PROD_OPERATOR_SECRET', 'SMOKE_MEMBER_EMAIL', 'SMOKE_MEMBER_PASSWORD',
+    ]);
+  });
+
+  it('ignores a tick without smoke in every alert history and writes no alert state in its probe', () => {
+    expect(step('Gate the alert on a state change').with?.['state-run-history']).toBe('true');
+    expect(workflow.jobs.probe.steps.every((candidate) => candidate.uses === undefined)).toBe(true);
+    expect(JSON.stringify(workflow.jobs.probe)).not.toMatch(/secrets\.|alert-gate|alert-sms|upload-artifact/);
+    expect(enabledJobs('schedule', 'cluster', '', '', 'false', 'success').smoke).toBe(false);
+  });
+
+  it('deduplicates only a completed successful cluster smoke of the exact served SHA', () => {
+    expect(probeHistory([completedRun('success')], { jobs: [clusterJob()] }).outputs).toEqual({ due: 'false' });
+    for (const jobs of [[], [clusterJob(DEPLOYED_SHA, 'skipped')], [clusterJob('a'.repeat(40))], [
+      { name: `Production smoke hosting ${DEPLOYED_SHA}`, conclusion: 'success' },
+    ], [{ name: `Diagnostic smoke cluster ${DEPLOYED_SHA}`, conclusion: 'success' }]]) {
+      expect(probeHistory([completedRun('success')], { jobs }).outputs).toEqual({ due: 'true' });
+    }
+  });
+
+  it.each(['failure', 'cancelled'])('retries a previously %s smoke rather than treating it as passed', (conclusion) => {
+    expect(probeHistory([completedRun(conclusion)], { jobs: [clusterJob()] }).outputs).toEqual({ due: 'true' });
+  });
+
+  it('measures a new commit and an unseen older rollback commit, not the current workflow head', () => {
+    expect(probeHistory([]).outputs).toEqual({ due: 'true' });
+    const rollback = '0'.repeat(40);
+    expect(probeHistory([completedRun('success')], { jobs: [clusterJob()] }, rollback).outputs).toEqual({ due: 'true' });
+    expect(resolveTarget({ EVENT_NAME: 'schedule', SERVED_SHA: rollback }).outputs)
+      .toMatchObject({ expected_sha: rollback, base_url: TENANT_HOST, delivery: 'cluster' });
+    expect(workflow.jobs.smoke.name).toContain('needs.probe.outputs.expected_sha');
+    expect(workflow.jobs.smoke.name).toContain('vars.PROD_BASE_URL');
+  });
+
+  it('walks beyond the first history page instead of assuming the newest run measured smoke', () => {
+    const runs = Array.from({ length: 100 }, (_, index) => completedRun('failure', index + 1));
+    expect(probeHistory(runs).outputs).toEqual({ due: 'true' });
+    expect(probeHistory(runs, { jobs: [clusterJob()] }, DEPLOYED_SHA, [completedRun('success', 101)]).outputs)
+      .toEqual({ due: 'false' });
+  });
+
+  it('fails closed on unavailable or malformed history without declaring a smoke due', () => {
+    expect(probeHistory([], {}, DEPLOYED_SHA, [], true)).toMatchObject({ status: 1, written: '' });
+    expect(probeHistory([completedRun('success')], { jobs: null })).toMatchObject({ status: 1, written: '' });
+  });
+
+  it('reads only a full served SHA at the canonical origin before its history credential step', () => {
+    expect(probeHealth(JSON.stringify({ data: { sha: DEPLOYED_SHA } })).outputs)
+      .toEqual({ expected_sha: DEPLOYED_SHA });
+    for (const health of ['{}', '{', JSON.stringify({ data: { sha: 'abc' } }),
+      JSON.stringify({ data: { sha: `${DEPLOYED_SHA}\\ndue=false` } })]) {
+      const result = probeHealth(health);
+      expect(result.status).not.toBe(0);
+      expect(result.written).toBe('');
+    }
+    expect(probeHealth('{}', 'staging')).toMatchObject({ status: 1, written: '' });
+    expect(probeHealth('{}', SMOKE_TENANT_SLUG, 22)).toMatchObject({ status: 22, written: '' });
+    expect(workflow.jobs.probe.steps[0]?.env).not.toHaveProperty('GH_TOKEN');
+    expect(step('Read the canonical served commit').run).not.toContain('PROD_BASE_URL');
+  });
+
+  it('validates dispatch identity before checkout or any credential-bearing step', () => {
+    expect(workflow.jobs.smoke.steps[0]?.name).toBe('Resolve the deployment under test');
+    expect(workflow.jobs.smoke.steps[0]?.env).not.toHaveProperty('GH_TOKEN');
+    expect(resolveTarget({ DISPATCH_SHA: '' })).toMatchObject({ status: 1, written: '' });
+    expect(resolveTarget({ DELIVERY: 'forged' })).toMatchObject({ status: 1, written: '' });
+    expect(resolveTarget({ DELIVERY: 'cluster' }).outputs).toMatchObject({ expected_sha: DEPLOYED_SHA, delivery: 'cluster' });
+  });
+
   it('reseeds the smoke tenant with the operator secret before the checks', () => {
     const steps = workflow.jobs.smoke.steps.map((candidate) => candidate.name);
     const reseed = step('Reseed the smoke tenant');
@@ -118,7 +285,7 @@ describe('prod-smoke workflow', () => {
     expect(steps.indexOf('Reseed the smoke tenant'))
       .toBeLessThan(steps.indexOf('Smoke the deployment'));
     expect(reseed.env?.['OPERATOR_SECRET'])
-      .toBe('${{ secrets.OPERATOR_SECRET_PRODUCTION || secrets.PROD_OPERATOR_SECRET }}');
+      .toBe("${{ steps.target.outputs.production == 'true' && (secrets.OPERATOR_SECRET_PRODUCTION || secrets.PROD_OPERATOR_SECRET) || '' }}");
     expect(reseed.run).toContain(API_PATHS.smokeTenantReseed);
     expect(reseed.run).toContain(SCHEDULER_OPERATOR_SECRET_HEADER);
   });
@@ -166,7 +333,7 @@ describe('prod-smoke workflow', () => {
     const outputs = runStep('Resolve the deployment under test', {
       EVENT_NAME: event,
       DISPATCH_BASE_URL: dispatched,
-      DISPATCH_SHA: '',
+      DISPATCH_SHA: DEPLOYED_SHA,
       DEPLOYMENT_SHA: DEPLOYED_SHA,
       PROD_BASE_URL: prodBaseUrl,
       SMOKE_TENANT: SMOKE_TENANT_SLUG,
@@ -182,6 +349,7 @@ describe('prod-smoke workflow', () => {
       expected_sha: DEPLOYED_SHA,
       base_url: TENANT_HOST,
       production: 'true',
+      delivery: 'hosting',
     });
     expect(resolveTarget({ EVENT_NAME: 'deployment_status' }).outputs['expected_sha']).toBe(DEPLOYED_SHA);
   });

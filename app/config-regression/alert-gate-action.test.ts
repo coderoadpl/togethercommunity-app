@@ -66,7 +66,7 @@ const recordedArtifact = {
 };
 const mismatchedDigest = `sha256:${'0'.repeat(64)}`;
 
-type ArtifactFixture = { id: number; expired: boolean; digest?: string };
+type ArtifactFixture = { id: number; expired: boolean; digest?: string; workflow_run?: { id: number } };
 
 type StateReadCase = {
   readCase: string;
@@ -78,11 +78,16 @@ type StateReadCase = {
   downloadFails?: boolean;
   checksumFails?: boolean;
   unzipExit?: number;
+  stateRunHistory?: boolean;
+  stateConclusion?: string;
 };
 
 const ghStub = `#!/bin/bash
 case "$2" in
-  */runs"?"*) printf '%s\\n' success ;;
+  */runs"?"*)
+    if [ "$STATE_RUN_HISTORY" = 'true' ]; then exit 3; fi
+    printf '%s\\n' success ;;
+  */runs/77) printf '%s\\n' "$STATE_CONCLUSION" ;;
   */artifacts"?"*)
     if [ "$LIST_FAILS" = 'true' ]; then exit 1; fi
     if [ "$3" != '--jq' ]; then exit 2; fi
@@ -104,7 +109,7 @@ exit "$UNZIP_EXIT"
 
 function readRecordedState({
   artifacts = [recordedArtifact], listFails = false, downloadFails = false,
-  checksumFails = false, unzipExit = 0,
+  checksumFails = false, unzipExit = 0, stateRunHistory = false, stateConclusion = 'failure',
 }: StateReadCase) {
   const script = action.runs.steps.find((step) => step.id === 'previous')?.run;
   if (script === undefined) throw new Error('Alert gate read step is missing');
@@ -131,6 +136,8 @@ function readRecordedState({
         MONITOR: 'prod-health.yml',
         ENVIRONMENT: 'production',
         BRANCH: '',
+        STATE_RUN_HISTORY: String(stateRunHistory),
+        STATE_CONCLUSION: stateConclusion,
         RUNNER_TEMP: directory,
         GITHUB_OUTPUT: output,
         ARCHIVE_BYTES: archiveBytes,
@@ -225,6 +232,31 @@ describe('alert-gate composite action', () => {
     expect(result.unzipCalls).toBe(expected === 'downloaded' || unzipExit !== undefined ? 'unzip\n' : '');
     expect(result.extractedStateFiles).toHaveLength(extracted ? 1 : 0);
     if (extracted) expect(outputs).toContain(`state_file=${result.extractedStateFiles[0]}`);
+  });
+
+  it('keeps the previous measuring failure visible across successful no-op ticks', () => {
+    const result = readRecordedState({
+      readCase: 'state-run', expected: 'downloaded', extracted: true,
+      stateRunHistory: true,
+      artifacts: [{ ...recordedArtifact, workflow_run: { id: 77 } }],
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.outputs).toMatch(/^conclusion=failure$/m);
+    expect(result.outputs).toMatch(/^state_read=downloaded$/m);
+    expect(action.inputs['state-run-history']?.default).toBe('false');
+  });
+
+  it.each([
+    { artifacts: [{ ...recordedArtifact }], stateConclusion: 'failure' },
+    { artifacts: [{ ...recordedArtifact, workflow_run: { id: 77 } }], stateConclusion: '' },
+  ])('holds alert state when measuring-run history is unavailable: %j', (scenario) => {
+    const result = readRecordedState({
+      readCase: 'missing-state-run', expected: 'unreadable', extracted: true,
+      stateRunHistory: true, ...scenario,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.outputs).toMatch(/^state_read=unreadable$/m);
+    expect(result.outputs).toMatch(/^conclusion=$/m);
   });
 
   it('passes the state read outcome to the decision and uploads only a written state', () => {

@@ -99,6 +99,13 @@ SMS closes every incident.
 Every SMS goes through `.github/actions/alert-gate`; a monitor that decides for
 itself when to page is a bug — see `app/docs/observability.md`.
 
+Exception (owner decision 2026-12-13): the database backup jobs that run
+`app/scripts/backup-runner.ts` in the cluster cannot use the gate, which runs
+only inside GitHub Actions. Each attempts one SMS directly through SNS on every
+handled failed run, keeps no page state between runs and sends no `RECOVERED`
+SMS. The exception covers these jobs only; every other monitor still pages only
+through the gate.
+
 ## Tenant neutrality (owner decision 2026-09-06 — HARD RULE)
 
 This is a public multi-tenant platform. It must not contain references to any

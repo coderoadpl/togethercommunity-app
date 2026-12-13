@@ -270,20 +270,34 @@ repository Actions variable `PROD_SMOKE_DELIVERY`:
   probe reads the canonical tenant origin's public `/api/health` commit and
   looks up the exact artifact name `prod-smoke-cluster-pass-<sha>`. A pass is
   accepted only if it is unexpired and its workflow run has `head_branch=main`
-  and `head_repository_id` equal to this repository's ID. Without that marker,
-  the served commit is due, including a new commit or unseen older rollback.
-  The lookup uses one artifacts request, at most three attempts of 20 seconds
-  each with two-second delays, regardless of workflow history size. A lookup
-  still failing after retries makes the commit due, rather than silencing smoke.
+  and `head_repository_id` equal to this repository's ID. It must also have a
+  `created_at` timestamp at or after the newest unexpired
+  `alert-gate-prod-smoke-production` artifact. Without both that marker and
+  that state artifact, the served commit is due, including a previously passed
+  rollback target after a newer recorded failure. The probe makes one health
+  request and two exact-name artifacts requests, each with at most three
+  attempts of 20 seconds and two-second delays: at most six artifacts requests,
+  regardless of workflow history size. If either lookup still fails after
+  retries, the commit is due rather than silencing smoke.
 
 A marker is uploaded only after a canonical production measurement on `main`
 with active cluster delivery, all measured checks green, and the alert gate's
 `state_written=true`. It uses the public-repository maximum retention of 90 days.
-A green measurement whose gate holds and does not write state leaves the commit
-due: the next tick measures again, so a pending `RECOVERED` can still be sent.
-A retained pass suppresses automatic repeats even after a later failed manual
-repeat; use another real measurement to close that incident. After marker expiry
-or deletion the same commit is measured once more.
+A green measurement whose gate holds and does not write state creates no new
+marker. It remains due if no retained marker is current with the newest state,
+so the next tick can measure again and send a pending `RECOVERED`. A retained
+pass never suppresses a newer recorded alert state: a later failed production
+repeat or another commit's recorded failure makes the old pass due again,
+including after rollback. Only a new real measurement can close that incident.
+After marker expiry or deletion, or loss of all unexpired state artifacts, the
+same commit is measured once more.
+
+A served commit whose tree predates the alert gate's `state_written` output
+cannot record a pass marker. It is measured on every tick until a newer commit
+is served: with configured reseed and member credentials, one fixture reset and
+one member password sign-in each time, six of each per hour. This is expected
+after rollback to such a commit, even when its measurements pass. Older trees
+must also remain compatible with the current smoke dependencies and checks.
 
 Publishing a release or approving a rollback does not deploy it and starts zero
 smoke runs. Polling observes the public route, not release publication. The first
@@ -317,7 +331,12 @@ letters, digits and inner hyphens, with no dot, and never `staging`, the label
 of the staging platform host. A dispatch requires a full 40-character lower-case
 SHA. Invalid inputs fail before checkout or any credential-bearing step, and
 never reach the alert gate. The wait keeps only a full commit id from the health
-response; anything else is treated as not matching.
+response; anything else is treated as not matching. On schedule only, if the
+wait ends serving a different valid full lower-case commit, the measurement is
+superseded: a notice and summary explain it, the run ends green, and no alert
+gate, SMS, state or pass marker is produced. The next tick decides for the commit
+then served. An unreachable endpoint, empty or invalid value remains a
+`deployment-alias` failure; provider and dispatch mismatches remain strict.
 
 A scheduled tick that finds nothing due skips the entire smoke job, including
 reseed, credentials and alert actions. It cannot recover, reset, hide or page an

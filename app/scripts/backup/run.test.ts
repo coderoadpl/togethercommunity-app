@@ -448,7 +448,7 @@ describe('retention-check', () => {
   });
 
   it.each([
-    ['empty prefix', '2026-03-03', []],
+    ['empty prefix', '2026-03-02', []],
     ['gap after start', '2026-02-28', [...history(1), ...triplet(asKey('2026-02-28'))]],
     ['no backup today', '2026-03-01', triplet(asKey('2026-03-01'))],
     ['blank start date', ' \t', history(1)],
@@ -457,6 +457,47 @@ describe('retention-check', () => {
     const h = harness({ reader: fakeReader(objects) });
     expect(await h.job('retention-check', { ...env, BACKUP_RETENTION_START_DATE: date })).toBe(1);
     expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('missing daily backup in the 35-day retention window'));
+  });
+
+  it('refuses a future start date before opening storage even if yesterday has a complete set', async () => {
+    const h = harness({ reader: fakeReader(triplet(asKey('2026-03-01'))) });
+    expect(await h.job('retention-check', { ...env, BACKUP_RETENTION_START_DATE: '2026-03-03' })).toBe(1);
+    expect(h.effects.reader).not.toHaveBeenCalled();
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('BACKUP_RETENTION_START_DATE is later than the current UTC day'));
+  });
+
+  it('warns about an incomplete set when a valid complete set covers the same UTC day', async () => {
+    const incomplete = asKey('2026-03-02', '013700');
+    const r = fakeReader([...triplet(incomplete).slice(0, 2), ...history(35)], {
+      [`${base}.manifest.json`]: JSON.stringify(legacyManifest),
+    });
+    const h = harness({ reader: r });
+    expect(await h.job('retention-check')).toBe(0);
+    expect(r.get).not.toHaveBeenCalledWith(`${incomplete}.manifest.json`);
+    expect(h.effects.log.mock.calls.flat()).toEqual([
+      { level: 'warn', mode: 'retention-check', event: 'incomplete-backups-skipped', backupKeys: [incomplete] },
+      { level: 'info', mode: 'retention-check', event: 'healthy', incompleteSets: 1 },
+    ]);
+    expect(h.effects.alert).not.toHaveBeenCalled();
+  });
+
+  it('alerts when a UTC day only has an incomplete set', async () => {
+    const h = harness({ reader: fakeReader(history(35).filter(({ key }) => key !== `${base}.manifest.json`)) });
+    expect(await h.job('retention-check')).toBe(1);
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('without a complete set on the same UTC day'));
+  });
+
+  it.each([
+    ['empty fields', '{}', 'invalid backup manifest fields'],
+    ['a manifest from another day', JSON.stringify(manifest), 'does not match the PostgreSQL 17 artefacts'],
+  ])('alerts for %s in the middle of the window even with another complete set on that day', async (_title, body, reason) => {
+    const middle = '2026-02-13';
+    const invalid = asKey(middle);
+    const r = fakeReader([...triplet(asKey(middle, '010000')), ...history(35)], { [`${invalid}.manifest.json`]: body });
+    const h = harness({ reader: r });
+    expect(await h.job('retention-check')).toBe(1);
+    expect(r.get).toHaveBeenCalledWith(`${invalid}.manifest.json`);
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason));
   });
 
   it.each(['2026-02-29', '2026-04-31', '2026-3-02', '2026-03-02T00:00:00Z'])('rejects invalid UTC start date %s before listing', async (date) => {
@@ -468,7 +509,6 @@ describe('retention-check', () => {
 
   it.each([
     ['missing day', history(34)],
-    ['incomplete triplet', history(35).slice(0, -1)],
     ['expired object', history(38)],
     ['future day', [...history(35), ...triplet(asKey('2026-03-03'))]],
     ['unknown suffix', [...history(35), { key: `${base}.dump`, size: 10 }]],

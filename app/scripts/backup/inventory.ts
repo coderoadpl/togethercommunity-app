@@ -163,23 +163,36 @@ export function checksumFile(name: string, plainHex: string, encryptedHex: strin
   return `${plainHex}  ${name}.dump\n${encryptedHex}  ${name}.dump.age\n`;
 }
 
-export function retentionStartDate(value: string | undefined): string | undefined {
+export function retentionStartDate(value: string | undefined, now: Date): string | undefined {
   const result = z.string().date().optional().safeParse(value);
   if (!result.success) throw new BackupFailure('invalid BACKUP_RETENTION_START_DATE');
+  if (result.data !== undefined && result.data > utcStamp(now).slice(0, 10)) {
+    throw new BackupFailure('BACKUP_RETENTION_START_DATE is later than the current UTC day');
+  }
   return result.data;
 }
 
-export async function checkRetention(reader: Reader, settings: Settings, now: Date, startDate: string | undefined): Promise<void> {
+export async function checkRetention(reader: Reader, settings: Settings, now: Date, startDate: string | undefined): Promise<string[]> {
   const sets = await inventory(reader, settings.prefix, true);
   const today = Date.parse(`${utcStamp(now).slice(0, 10)}T00:00:00Z`);
   const expectedDays = new Set(Array.from({ length: 35 }, (_, offset) => utcStamp(new Date(today - offset * DAY)).slice(0, 10))
     .filter((day) => startDate === undefined || day >= startDate));
+  const completeDays = new Set<string>();
+  const incomplete: BackupSet[] = [];
   for (const set of sets) {
     const day = Date.parse(`${set.day}T00:00:00Z`);
     if (day > today || day < today - 36 * DAY) throw new BackupFailure('backup object is outside the retention window');
-    if (!complete(set)) throw new BackupFailure('incomplete or empty backup in retention inventory');
+    if (!complete(set)) {
+      incomplete.push(set);
+      continue;
+    }
+    await readManifest(reader, set, settings);
+    completeDays.add(set.day);
     expectedDays.delete(set.day);
   }
-  if (sets.length === 0 || expectedDays.size > 0) throw new BackupFailure('missing daily backup in the 35-day retention window');
-  for (const set of sets) await readManifestJson(reader, set, settings);
+  if (incomplete.some((set) => !completeDays.has(set.day))) {
+    throw new BackupFailure('incomplete or empty backup in retention inventory without a complete set on the same UTC day');
+  }
+  if (expectedDays.size > 0) throw new BackupFailure('missing daily backup in the 35-day retention window');
+  return incomplete.map((set) => set.base);
 }

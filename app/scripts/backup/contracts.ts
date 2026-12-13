@@ -44,6 +44,7 @@ type LogEvent = {
   reason?: string;
   origin?: ManifestOrigin;
   backupKeys?: string[];
+  incompleteSets?: number;
 };
 
 export type Effects = LocalEffects & {

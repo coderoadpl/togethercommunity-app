@@ -155,7 +155,7 @@ async function verifyIntegrity(reader: Reader, settings: Settings, effects: Read
 
 export async function runBackupJob(args: readonly string[], env: Env, effects: Effects, signal: AbortSignal): Promise<number> {
   let mode: Mode | 'invalid' = 'invalid';
-  let origin: ManifestOrigin | undefined;
+  let details: { origin?: ManifestOrigin; incompleteSets?: number } = {};
   try {
     mode = parseMode(args);
     if (mode !== 'backup') {
@@ -171,7 +171,7 @@ export async function runBackupJob(args: readonly string[], env: Env, effects: E
       case 'monitor': {
         const reader = effects.reader(settings);
         const latest = await newestBackup(reader, settings);
-        origin = manifestOrigin(await readManifest(reader, latest, settings));
+        details = { origin: manifestOrigin(await readManifest(reader, latest, settings)) };
         requireFresh(latest, effects.now());
         break;
       }
@@ -181,18 +181,23 @@ export async function runBackupJob(args: readonly string[], env: Env, effects: E
         break;
       }
       case 'retention-check': {
-        const start = retentionStartDate(optional(env, 'BACKUP_RETENTION_START_DATE'));
-        await checkRetention(effects.reader(settings), settings, effects.now(), start);
+        const now = effects.now();
+        const start = retentionStartDate(optional(env, 'BACKUP_RETENTION_START_DATE'), now);
+        const incomplete = await checkRetention(effects.reader(settings), settings, now, start);
+        details = { incompleteSets: incomplete.length };
+        if (incomplete.length) {
+          effects.log({ level: 'warn', mode, event: 'incomplete-backups-skipped', backupKeys: incomplete });
+        }
         break;
       }
     }
     signal.throwIfAborted();
-    effects.log({ level: 'info', mode, event: 'healthy', ...(origin !== undefined ? { origin } : {}) });
+    effects.log({ level: 'info', mode, event: 'healthy', ...details });
     return 0;
   } catch (error) {
     const failure: unknown = signal.aborted ? signal.reason : error;
     const reason = failure instanceof BackupFailure ? failure.message : 'unexpected backup failure';
-    effects.log({ level: 'error', mode, event: 'failed', reason, ...(origin !== undefined ? { origin } : {}) });
+    effects.log({ level: 'error', mode, event: 'failed', reason, ...details });
     try {
       await effects.alert(`Together database backup (${mode}) failed: ${reason}`);
     } catch {

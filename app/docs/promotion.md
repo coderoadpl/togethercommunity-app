@@ -27,8 +27,14 @@ Production is promoted through a pull request from `staging` to `main`.
 
 5. The owner approves the pull request on GitHub. Merge it after that approval.
 
-6. Confirm `prod-smoke` passes after the merge; when nothing ran for the merge
-   commit, follow
+6. Confirm a measuring `prod-smoke` job passes for the commit actually deployed,
+   not merely a green polling tick. Default hosting mode follows successful
+   Production deployment events. With `PROD_SMOKE_DELIVERY=cluster`, ten-minute
+   polling follows the canonical served SHA and retries until its first cluster
+   pass. Release publication and rollback approval do not start a smoke. Use a
+   manual dispatch with `delivery=cluster` and the selected full `expected_sha`
+   to repeat an already-passed SHA; see [trigger limits](observability.md#post-deploy-remote-smoke).
+   When nothing ran for a hosting-mode merge commit, follow
    [the recovery below](#recovery-the-merge-commit-is-on-main-but-nothing-ran).
    Then clear the freeze:
 

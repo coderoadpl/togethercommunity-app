@@ -512,10 +512,15 @@ pnpm run smoke:remote
 
 The command checks the health/database/SHA attestation, the public offer API
 using the tenant header, and the public web page. It does not mutate deployed
-data. The `prod-smoke` workflow invokes `smoke:remote` after a successful
-Production deployment status and on manual dispatch. Deployment-status runs
-use the deployment SHA; manual dispatch permits an empty expected SHA, which
-skips the match and is not sufficient promotion evidence. The workflow may
+data. In default hosting mode, `prod-smoke` invokes `smoke:remote` after a
+successful Production deployment status, using the deployment SHA. With
+`PROD_SMOKE_DELIVERY=cluster`, provider events skip; ten-minute polling reads the
+canonical served SHA and runs until that commit has a successful cluster smoke.
+Publication and rollback approval alone start nothing. Manual dispatch requires
+`expected_sha` as a full lower-case SHA and offers `delivery=hosting|cluster`.
+Schedule delay, same-SHA re-release detection and image-digest attestation limits
+are recorded in [the smoke trigger contract](observability.md#post-deploy-remote-smoke).
+The workflow may
 reseed the demo tenant before the probe when its operator-secret and host
 checks pass, so the workflow as a whole is not read-only.
 

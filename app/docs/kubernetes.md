@@ -63,6 +63,17 @@ argument. The image labels `org.opencontainers.image.version` and
 `release-production.yml` publishes the signed release, and
 `rollback-production.yml` approves a previously published candidate. Both
 accept only `workflow_dispatch` (manual dispatch); neither starts automatically.
+Neither deploys the artifact or starts a production smoke.
+
+With repository variable `PROD_SMOKE_DELIVERY=cluster`, `prod-smoke.yml` polls the
+canonical tenant origin's public health commit every ten minutes. It measures
+served commits without a prior successful cluster smoke, including an unseen
+older rollback SHA, and retries failures. Provider deployment events then skip;
+unset or `hosting` preserves the provider trigger. Manual dispatch with
+`delivery=cluster` and a full lower-case `expected_sha` repeats an already-passed
+commit. Schedule delays are measured in minutes, a same-SHA re-release is not
+detected automatically, and health cannot attest an image digest. See
+[the trigger and alert-state contract](observability.md#post-deploy-remote-smoke).
 
 ## Production overlay ownership
 

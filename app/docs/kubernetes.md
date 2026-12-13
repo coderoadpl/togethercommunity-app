@@ -140,9 +140,12 @@ retrieval instructions; bundled npm package notices are in
   Production readers reject rehearsal manifests.
 
 A kill that bypasses the runner's handlers, such as an out-of-memory kill,
-forced eviction, or enforced job deadline, sends no SMS from the runner. Keep
-a check of backup age that runs outside the cluster on its own schedule so it
-can still alert when a backup is missed or the cluster is unreachable.
+forced eviction, or enforced job deadline, sends no SMS from the runner. This
+repository ships no check of backup age scheduled outside the cluster. Provide
+one by running this image's `monitor` mode with read-only object storage
+credentials and a separate SMS-only identity from a scheduler outside the
+cluster, so it can still alert when a backup is missed or the cluster is
+unreachable.
 
 The cluster jobs' alert settings hold a separate identity that may only publish
 SMS through SNS. Never store the access keys of the GitHub monitors in the

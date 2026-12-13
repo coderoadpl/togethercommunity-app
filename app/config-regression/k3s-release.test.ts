@@ -100,6 +100,11 @@ describe('K3s release workflows', () => {
 });
 
 describe('K3s release artifacts', () => {
+  it('strips file capabilities from the edge Caddy binary for drop-ALL containers', () => {
+    const lines = read(deploy, 'edge.Dockerfile').trim().split('\n');
+    expect(lines.at(-1)).toBe('RUN setcap -r /usr/bin/caddy');
+  });
+
   it('packages only the backup runtime in the unprivileged final stage', () => {
     const source = read(deploy, 'backup.Dockerfile');
     const stages = source.split(/^FROM /mu).slice(1);

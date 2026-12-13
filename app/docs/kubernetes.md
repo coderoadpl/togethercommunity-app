@@ -111,7 +111,13 @@ retrieval instructions; bundled npm package notices are in
   minutes in the future. The result includes the validated manifest's origin:
   pod or job names when available, `legacy` for older manifests with a run URL
   (without logging the URL), or `unknown`.
-- `retention-check` requires a complete set for each of the latest 35 UTC days.
+- `retention-check` requires a complete set for each of the latest 35 UTC days,
+  including today, so run it after today's backup. It also fails if any object's
+  key is dated more than 36 UTC days before the current UTC day. The coverage
+  window spans today through 34 days ago; the upper age limit tolerates two
+  extra UTC days (35 and 36 days ago), not indefinite retention. The runner
+  never deletes objects. Configure expiry with a lifecycle rule in the storage
+  itself and account for its deletion lag so objects do not exceed that limit.
   For a new prefix, set `BACKUP_RETENTION_START_DATE` (`YYYY-MM-DD`) to exempt
   earlier days within that window. A start date after the current UTC day or an
   empty prefix fails. An incomplete set is logged and counted as a warning when
@@ -169,7 +175,7 @@ only the four cluster jobs, not an external sender. Running this runner's
 through its exit code and structured logs.
 
 The cluster jobs' alert settings hold a separate identity that may only publish
-SMS through SNS. Never store the access keys of the GitHub smoke monitors in
+SMS through SNS. Never store the access keys of the GitHub monitors in
 the cluster, even though the setting names `ALERT_AWS_ACCESS_KEY_ID` and
 `ALERT_AWS_SECRET_ACCESS_KEY` are the same. Those monitors do not check backup
 age. Provision the cluster identity separately from both those monitors and the

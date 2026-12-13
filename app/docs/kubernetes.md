@@ -73,14 +73,32 @@ removes stored backups.
   creates new objects only; an existing key fails the job.
 - `backup` and `integrity` take `BACKUP_AGE_RECIPIENT_SHA256` from a ConfigMap,
   separate from the Secret carrying the recipient. Use the lowercase SHA-256
-  hex digest of the exact recipient string without an added newline. `integrity`
-  verifies it against the manifest's `recipientSha256` field.
-- `monitor` uses the timestamp in the object key, which must match the manifest,
-  rather than the time S3 last modified the object.
-- `retention-check` checks the latest 35 UTC days. For a new prefix, set
-  `BACKUP_RETENTION_START_DATE` (`YYYY-MM-DD`) to exempt earlier days within
-  that window. An empty prefix still fails. Allow the checker to read manifests
-  as well as list objects.
+  hex digest of the exact recipient string without an added newline.
+- `integrity` checks the newest complete set that carries `recipientSha256` and
+  is no more than five minutes ahead of the runner's clock. It logs the key
+  bases of skipped future sets and newer sets without that field. If no set
+  qualifies or the selected digest differs from the configured digest, the job
+  fails without trying an older set.
+- `monitor` checks the newest set with an encrypted dump and accepts manifests
+  without `recipientSha256`. It uses the timestamp in the object key, which
+  must match the manifest, rather than the time S3 last modified the object. It
+  fails if the set is incomplete, at least 36 hours old, or more than five
+  minutes in the future. The result includes the validated manifest's origin:
+  pod or job names when available, `legacy` for older manifests with a run URL
+  (without logging the URL), or `unknown`.
+- `retention-check` requires a complete set for each of the latest 35 UTC days.
+  For a new prefix, set `BACKUP_RETENTION_START_DATE` (`YYYY-MM-DD`) to exempt
+  earlier days within that window. A start date after the current UTC day or an
+  empty prefix fails. An incomplete set is logged and counted as a warning when
+  that UTC day also has a complete, valid set; a day with only incomplete sets
+  fails. As with `monitor`, each complete set must have a valid PostgreSQL 17
+  manifest whose timestamp, dump file name and encrypted size match the stored
+  artefacts and whose row counts include the configured core tables. The
+  recipient digest is optional. Allow the checker to read manifests as well as
+  list objects.
+- `ALERT_AWS_REGION` is trimmed and used only when sending an SMS. A missing or
+  blank value uses `eu-central-1`. An invalid region format does not stop any
+  mode; if an SMS is needed, the runner logs a warning and uses `eu-central-1`.
 - Only `BACKUP_REHEARSAL=true` enables endpoint overrides via
   `BACKUP_S3_ENDPOINT` or `ALERT_SNS_ENDPOINT`. Set none of these in production.
   Production readers reject rehearsal manifests.

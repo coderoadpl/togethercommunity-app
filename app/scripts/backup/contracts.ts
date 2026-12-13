@@ -71,6 +71,7 @@ export function required(env: Env, name: string): string {
   return value;
 }
 
+export const BACKUP_TABLE_NAME = /^[a-z_][a-z0-9_]{0,62}$/u;
 const AWS_REGION = /^[a-z]{2,4}(?:-[a-z]+)+-[1-9]\d*$/u;
 const DEFAULT_ALERT_REGION = 'eu-central-1';
 
@@ -95,10 +96,16 @@ function validateEndpointOverrides(env: Env): void {
   }
 }
 
-export function parseMode(args: readonly string[]): Mode {
+export function modeForArgs(args: readonly string[]): Mode | 'invalid' {
   const [mode] = args;
   if (args.length === 1 && (mode === 'backup' || mode === 'monitor' || mode === 'integrity' || mode === 'retention-check')) return mode;
-  throw new BackupFailure('expected exactly one backup mode');
+  return 'invalid';
+}
+
+export function parseMode(args: readonly string[]): Mode {
+  const mode = modeForArgs(args);
+  if (mode === 'invalid') throw new BackupFailure('expected exactly one backup mode');
+  return mode;
 }
 
 export function isSourceKind(value: unknown): value is SourceKind {
@@ -110,7 +117,7 @@ export function settingsFrom(env: Env): Settings {
   const prefix = optional(env, 'BACKUP_S3_PREFIX') ?? 'neon';
   if (prefix !== 'neon' && prefix !== 'ovh') throw new BackupFailure('invalid BACKUP_S3_PREFIX');
   const coreTables = (optional(env, 'CORE_TABLES') ?? 'tenants,members,products').split(',');
-  if (coreTables.some((name) => !/^[a-z_][a-z0-9_]{0,62}$/u.test(name)) || new Set(coreTables).size !== coreTables.length) {
+  if (coreTables.some((name) => !BACKUP_TABLE_NAME.test(name)) || new Set(coreTables).size !== coreTables.length) {
     throw new BackupFailure('invalid CORE_TABLES');
   }
   const bucket = required(env, 'BACKUP_S3_BUCKET');

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { z } from 'zod';
 
-import { AGE_HEADER, alertRegionFrom, BackupFailure, isSourceKind, optional, parseMode, required, settingsFrom, SHA256_HEX } from './contracts.js';
+import { AGE_HEADER, alertRegionFrom, BackupFailure, isSourceKind, modeForArgs, optional, parseMode, required, settingsFrom, SHA256_HEX } from './contracts.js';
 import type { Effects, Env, LocalEffects, Mode, ObjectBody, Reader, ResultDetails, Settings, Writer } from './contracts.js';
 import { backupAgeHours, backupName, checkRetention, checksumFile, completeBackups, isFutureBackup, manifestOrigin, newestBackup, objectText, readManifest, readManifestJson, requireFresh, retentionStartDate, rowCountsSchema, utcStamp, validateManifest } from './inventory.js';
 import { DEFAULT_BACKUP_ROLE, majorVersion, parseProbe, postgresEnvironment, readOnlyFailures, validateRecipient } from './source.js';
@@ -117,7 +117,7 @@ async function selectIntegrityBackup(reader: Reader, settings: Settings, effects
         continue;
       }
       const raw = await readManifestJson(reader, set, settings);
-      if (Object.hasOwn(raw, 'recipientSha256')) return { set, raw, now };
+      if (Object.hasOwn(raw, 'recipientSha256')) return { set, raw };
       withoutPin.push(set.base);
     }
     throw new BackupFailure('no complete backup with recipientSha256 within the allowed clock skew');
@@ -132,8 +132,8 @@ async function selectIntegrityBackup(reader: Reader, settings: Settings, effects
 }
 
 async function verifyIntegrity(
-  reader: Reader, { set: latest, raw, now }: Awaited<ReturnType<typeof selectIntegrityBackup>>,
-  settings: Settings, withWorkspace: Effects['withWorkspace'], pin: string,
+  reader: Reader, { set: latest, raw }: Awaited<ReturnType<typeof selectIntegrityBackup>>,
+  settings: Settings, withWorkspace: Effects['withWorkspace'], pin: string, now: Date,
 ): Promise<void> {
   const manifest = validateManifest(raw, latest, settings.coreTables);
   requireFresh(latest, now);
@@ -160,9 +160,11 @@ export async function runBackupJob(args: readonly string[], env: Env, effects: E
   let mode: Mode | 'invalid' = 'invalid';
   let details: ResultDetails = {};
   try {
-    mode = parseMode(args);
     const alertRegion = alertRegionFrom(env);
-    if (alertRegion.malformed) effects.log({ level: 'warn', mode, event: 'invalid-alert-region', region: alertRegion.region });
+    if (alertRegion.malformed) {
+      effects.log({ level: 'warn', mode: modeForArgs(args), event: 'invalid-alert-region', region: alertRegion.region });
+    }
+    mode = parseMode(args);
     if (mode !== 'backup') {
       if (Object.hasOwn(env, 'BACKUP_DATABASE_URL')) throw new BackupFailure('reader must not receive BACKUP_DATABASE_URL');
       if (Object.hasOwn(env, 'BACKUP_AGE_RECIPIENT')) throw new BackupFailure('reader must not receive BACKUP_AGE_RECIPIENT');
@@ -184,8 +186,9 @@ export async function runBackupJob(args: readonly string[], env: Env, effects: E
         const pin = recipientPin(env);
         const reader = effects.reader(settings);
         const selected = await selectIntegrityBackup(reader, settings, effects);
-        details = { backupKey: selected.set.base, ageHours: backupAgeHours(selected.set, selected.now) };
-        await verifyIntegrity(reader, selected, settings, effects.withWorkspace, pin);
+        const now = effects.now();
+        details = { backupKey: selected.set.base, ageHours: backupAgeHours(selected.set, now) };
+        await verifyIntegrity(reader, selected, settings, effects.withWorkspace, pin, now);
         break;
       }
       case 'retention-check': {

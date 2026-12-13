@@ -1,0 +1,26 @@
+Backup image notices
+
+This image contains a Node.js backup runner, age, the PostgreSQL client tools
+psql and pg_dump, their shared libraries, and a CA certificate bundle.
+
+Each included Debian package has a copyright notice at
+/usr/share/licenses/<package>. The standard license texts these notices refer
+to are in /usr/share/common-licenses. The Node.js and age notices are also in
+/usr/share/licenses. Bundled npm package licenses and attribution notices are
+in /usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt. A bundled package with
+missing or blank license text can take it only from its named donor on a
+reviewed list. The donor must also be bundled and share the same source
+repository and declared license. The entry names the donor and keeps the
+receiving package's own notices.
+
+/usr/share/licenses/PACKAGES.tsv lists the binary package, binary version,
+source package, and exact source version in that order. Corresponding source
+for Debian archive packages is available from https://snapshot.debian.org/
+under each listed source package name and version. For packages with a .pgdg
+version, use the PostgreSQL APT source archive instead:
+https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/
+Open the directory matching the listed source package name. Look for the .dsc
+and the source files it lists for the exact source version.
+
+psql loads GNU Readline (GPL-3.0-or-later) as an unmodified, separately
+packaged shared library.

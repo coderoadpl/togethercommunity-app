@@ -416,6 +416,27 @@ describe('integrity', () => {
     });
   });
 
+  it('rejects a pinned set that reaches 36 hours while reading its manifest', async () => {
+    let clock = new Date('2026-03-03T14:36:59Z');
+    const r = fakeReader();
+    const h = harness({ reader: {
+      ...r,
+      get: async (key) => {
+        const body = await r.get(key);
+        if (key === `${base}.manifest.json`) clock = new Date('2026-03-03T14:37:00Z');
+        return body;
+      },
+    } });
+    h.effects.now = () => clock;
+    const reason = 'newest backup is not younger than 36 hours';
+    expect(await h.job('integrity')).toBe(1);
+    expect(r.get).toHaveBeenCalledExactlyOnceWith(`${base}.manifest.json`);
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason));
+    expect(h.effects.log).toHaveBeenLastCalledWith({
+      level: 'error', mode: 'integrity', event: 'failed', backupKey: base, ageHours: 36, reason,
+    });
+  });
+
   it('skips a newer set without a pin even when its recorded table list differs', async () => {
     const legacy = asKey('2026-03-02', '033700');
     const r = fakeReader([...triplet(legacy), ...triplet(base)], earlierBackupAt(legacy, { tenants: 1 }));
@@ -552,6 +573,7 @@ describe('retention-check', () => {
   it.each<[string, Record<string, number>, string]>([
     ['no row counts', {}, 'backup manifest records no row counts'],
     ['an invalid row count', { tenants: -1 }, 'invalid backup manifest fields'],
+    ['only a count for an empty table name', { '': 1 }, 'invalid backup manifest fields'],
   ])('fails when an older complete set has %s', async (_title, rowCounts, reason) => {
     const older = asKey('2026-03-01');
     const r = fakeReader([...triplet(base), ...triplet(older)], earlierBackupAt(older, rowCounts));
@@ -688,6 +710,17 @@ it('logs the alert fallback and publishes once in the default region after a bac
     Message: expect.stringContaining('pg_is_in_recovery() is false'),
   }) }), { abortSignal: expect.any(AbortSignal) });
   expect(h.effects.alert).toHaveBeenCalledTimes(1);
+});
+
+it('warns about the alert region before reporting an invalid mode', async () => {
+  const h = harness();
+  expect(await h.job('unknown-mode', { ...env, ALERT_AWS_REGION: malformedAlertRegion })).toBe(1);
+  expect(h.effects.log.mock.calls.flat()).toEqual([
+    { level: 'warn', mode: 'invalid', event: 'invalid-alert-region', region: 'eu-central-1' },
+    { level: 'error', mode: 'invalid', event: 'failed', reason: 'expected exactly one backup mode' },
+  ]);
+  expect(h.effects.log).toHaveBeenCalledBefore(h.effects.alert);
+  expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('expected exactly one backup mode'));
 });
 
 it.each(['backup', 'monitor', 'integrity', 'retention-check'])('refuses SDK endpoint variables in %s even in rehearsal', async (mode) => {

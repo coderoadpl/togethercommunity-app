@@ -120,12 +120,47 @@ describe('K3s release artifacts', () => {
     expect(runtime).toMatch(/^scratch\n/u);
     expect(runtime).toContain('ENV HOME=/work TMPDIR=/work ');
     expect(stages[0]).toContain('RUN test -s /etc/ssl/certs/ca-certificates.crt');
+    expect(stages[0]).toMatch(/RUN test -s \/usr\/share\/doc\/ca-certificates\/copyright &&[^\n]*\n[^\n]*> \/build\/ca-certificates\.tsv/u);
     expect(runtime).toContain('COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt');
     expect(stages[2]).not.toContain('ca-certificates.crt');
-    expect(stages[2]).toContain('for binary in node pg_dump psql; do LC_ALL=C ldd "/runtime/usr/local/bin/$binary"; done');
+    expect(stages[2]).toContain('for binary in node pg_dump psql; do ldd "/runtime/usr/local/bin/$binary"; done');
     expect(runtime).toContain('USER 65532:65532');
     expect(runtime).toContain('ENTRYPOINT ["/usr/local/bin/node", "/opt/backup/runner.cjs"]');
     expect(runtime).not.toMatch(/^RUN |node_modules/mu);
+  });
+
+  it('requires owners and copyright notices for the copied system libraries and client tools', () => {
+    const source = read(deploy, 'backup.Dockerfile');
+    const runtimeFiles = source.split(/^FROM /mu).find((stage) => stage.includes(' AS runtime-files\n'));
+    const notices = runtimeFiles?.split(/^RUN /mu).find((step) => step.includes('/runtime/usr/share/licenses/PACKAGES.tsv'));
+    expect(notices).toContain('export LC_ALL=C');
+    expect(notices).toContain('cat /tmp/backup-library-paths');
+    expect(notices).toContain('/usr/lib/postgresql/17/bin/psql /usr/lib/postgresql/17/bin/pg_dump');
+    expect(notices).toContain('resolved=$(readlink -f -- "$1") || return 1');
+    expect(notices).toContain('for path in "$resolved" "$alternate"');
+    expect(notices).toContain('dpkg-query -S -- "$1" 2>/dev/null || return 1');
+    expect(notices).toMatch(/owners=\$\([^\n]*awk[^\n]*\) \|\| return 1/u);
+    expect(notices).toMatch(/if ! owners=\$\(package_owners "\$path"\); then[^\n]*\n[^\n]*exit 1/u);
+    expect(notices).toMatch(/if \[ ! -s "\$copyright" \]; then[^\n]*\n[^\n]*exit 1/u);
+    expect(notices).toContain('cp -L -- "$copyright" "/runtime/usr/share/licenses/$name"');
+    expect(notices).toContain("dpkg-query -W -f='${Package}\\t${Version}\\t${source:Package}\\t${source:Version}\\n'");
+    expect(notices).toContain('sort -u /tmp/backup-package-rows /tmp/backup-ca-certificates.tsv > /runtime/usr/share/licenses/PACKAGES.tsv');
+  });
+
+  it('ships the Debian package manifest, source directions, and earlier license notices in the backup image', () => {
+    const finalStage = read(deploy, 'backup.Dockerfile').split('FROM scratch\n')[1];
+    expect(finalStage).toContain('COPY --from=runtime-files /runtime/ /');
+    expect(finalStage).toContain('COPY --chmod=0444 backup-image-NOTICE.txt /usr/share/licenses/NOTICE');
+    expect(finalStage).toContain('COPY --from=runtime-files /usr/share/doc/postgresql-client-17/copyright /usr/share/licenses/postgresql');
+    expect(finalStage).toContain('COPY --from=node /usr/local/LICENSE /usr/share/licenses/node');
+    expect(finalStage).toContain('COPY --from=builder /build/age/LICENSE /usr/share/licenses/age');
+    expect(finalStage).toContain('COPY --from=builder /usr/share/doc/ca-certificates/copyright /usr/share/licenses/ca-certificates');
+    expect(finalStage).toContain('COPY --from=builder --chmod=0444 /build/dist/backup/THIRD-PARTY-NOTICES.txt /usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt');
+    const notice = read(app, 'backup-image-NOTICE.txt');
+    expect(notice).toContain('/usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt');
+    expect(notice).toContain('/usr/share/licenses/PACKAGES.tsv');
+    expect(notice).toContain('https://snapshot.debian.org/');
+    expect(notice).toContain('GNU Readline (GPL-3.0-or-later)');
   });
 
   it('ships the Caddy routes generated from the Vercel deployment rules', () => {

@@ -71,6 +71,12 @@ Only `backup` receives the database connection and age public recipient; the
 other modes use read-only object storage credentials. No mode decrypts or
 removes stored backups.
 
+The image stores Debian package copyright notices under
+`/usr/share/licenses/<package>`. Use `/usr/share/licenses/PACKAGES.tsv` for the
+exact source package versions and `/usr/share/licenses/NOTICE` for source
+archive locations; bundled npm package notices are in
+`/usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt`.
+
 - `backup` requires PostgreSQL TLS with `sslmode=verify-full` and uses the
   image's CA bundle unless `sslrootcert` is supplied in the database URL. It
   creates new objects only; an existing key fails the job. The manifest's row
@@ -112,6 +118,16 @@ removes stored backups.
   attempts to send an alert. `retention-check` uses the older-set rules for
   that set only once a newer complete set exists. The recipient digest is
   optional. Allow the checker to read manifests as well as list objects.
+- In every manifest that `monitor`, `integrity`, or `retention-check`
+  validates, row-count keys must be table names of at most 63 characters made
+  of lowercase letters, digits and underscores, starting with a lowercase
+  letter or underscore. An invalid key fails the run. `monitor` validates
+  only the newest set with an encrypted dump, and fails before reading its
+  manifest if that set is incomplete. `integrity` validates only the newest
+  complete set within the allowed clock skew that records `recipientSha256`;
+  it skips manifests without that field after checking their JSON and rehearsal
+  marker, without validating their row-count keys. `retention-check` validates
+  complete sets and skips manifest validation for incomplete sets.
 - `ALERT_AWS_REGION` is trimmed. If it is unset or blank, SMS uses the default
   `eu-central-1`. If a supplied value has an invalid format, every mode logs one
   warning at startup without the supplied value and uses the default for any

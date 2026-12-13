@@ -52,8 +52,10 @@ pages on every scheduled run until fixed, and they send no `RECOVERED` SMS.
 A run killed in a way that bypasses the signal handlers sends nothing from the
 runner, which is why the freshness monitor outside the cluster stays on.
 This exception covers only these jobs; every other monitor still pages only
-through the gate. See [Database backup runner](kubernetes.md#database-backup-runner)
-for the settings.
+through the gate. The owner recorded it in
+[the decision of 2026-12-13 for PR #636](https://github.com/coderoadpl/togethercommunity-app/pull/636#issuecomment-7676500807).
+See [Database backup runner](kubernetes.md#database-backup-runner) for the
+settings.
 
 ### How it is implemented
 

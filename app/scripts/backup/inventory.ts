@@ -154,7 +154,9 @@ export function manifestOrigin(manifest: z.infer<typeof manifestSchema>): Manife
   if (parsed.success) {
     const pod = resourceName.safeParse(parsed.data.pod);
     const job = resourceName.safeParse(parsed.data.job);
-    if (pod.success || job.success) return { pod: pod.data, job: job.data };
+    if (pod.success || job.success) {
+      return { ...(pod.success ? { pod: pod.data } : {}), ...(job.success ? { job: job.data } : {}) };
+    }
   }
   return typeof manifest.runUrl === 'string' && manifest.runUrl.length > 0 ? 'legacy' : 'unknown';
 }

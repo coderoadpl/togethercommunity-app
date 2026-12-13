@@ -3,8 +3,9 @@ import { z } from 'zod';
 import { BackupFailure, isSourceKind, METADATA_LIMIT, SHA256_HEX } from './contracts.js';
 import type { ListedObject, ManifestOrigin, Reader, Settings } from './contracts.js';
 
-const DAY = 24 * 60 * 60 * 1000;
-const MAX_BACKUP_AGE = 36 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+const MAX_BACKUP_AGE = 36 * HOUR;
 const MAX_CLOCK_SKEW = 5 * 60 * 1000;
 const SUFFIXES = ['.dump.age', '.sha256', '.manifest.json'] as const;
 type Suffix = typeof SUFFIXES[number];
@@ -102,6 +103,10 @@ export function isFutureBackup(set: BackupSet, now: Date): boolean {
   return set.runTime - now.getTime() > MAX_CLOCK_SKEW;
 }
 
+export function backupAgeHours(set: BackupSet, now: Date): number {
+  return Math.floor(Math.max(0, now.getTime() - set.runTime) / HOUR);
+}
+
 export function requireFresh(set: BackupSet, now: Date): void {
   const age = now.getTime() - set.runTime;
   if (isFutureBackup(set, now)) throw new BackupFailure('newest backup is more than five minutes in the future');
@@ -121,7 +126,7 @@ export async function objectText(reader: Reader, key: string): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-async function readManifestJson(reader: Reader, set: BackupSet, settings: Settings): Promise<unknown> {
+export async function readManifestJson(reader: Reader, set: BackupSet, settings: Settings): Promise<object> {
   const text = await objectText(reader, `${set.base}.manifest.json`);
   let raw: unknown;
   try {
@@ -129,6 +134,7 @@ async function readManifestJson(reader: Reader, set: BackupSet, settings: Settin
   } catch {
     throw new BackupFailure('invalid backup manifest JSON');
   }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new BackupFailure('invalid backup manifest fields');
   const marker = rehearsalMarker.safeParse(raw);
   if (!marker.success) throw new BackupFailure('invalid backup manifest fields');
   if (marker.data.rehearsal && !settings.rehearsal) throw new BackupFailure('rehearsal backup requires BACKUP_REHEARSAL=true');
@@ -136,14 +142,18 @@ async function readManifestJson(reader: Reader, set: BackupSet, settings: Settin
 }
 
 export async function readManifest(reader: Reader, set: BackupSet, settings: Settings) {
-  const parsed = manifestSchema.safeParse(await readManifestJson(reader, set, settings));
+  return validateManifest(await readManifestJson(reader, set, settings), set, settings.coreTables);
+}
+
+export function validateManifest(raw: object, set: BackupSet, coreTables: readonly string[]) {
+  const parsed = manifestSchema.safeParse(raw);
   if (!parsed.success) throw new BackupFailure('invalid backup manifest fields');
   const manifest = parsed.data;
   if (manifest.timestamp !== set.timestamp || manifest.dumpFile !== `${set.name}.dump`
     || manifest.encryptedBytes !== set.objects['.dump.age']?.size || manifest.pgMajor !== 17) {
     throw new BackupFailure('backup manifest does not match the PostgreSQL 17 artefacts');
   }
-  if (settings.coreTables.some((table) => !Object.hasOwn(manifest.rowCounts, table))) {
+  if (coreTables.some((table) => !Object.hasOwn(manifest.rowCounts, table))) {
     throw new BackupFailure('backup manifest is missing core tables');
   }
   return manifest;

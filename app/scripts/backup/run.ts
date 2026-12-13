@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
 import { AGE_HEADER, BackupFailure, isSourceKind, optional, parseMode, required, settingsFrom, SHA256_HEX } from './contracts.js';
-import type { Effects, Env, LocalEffects, ManifestOrigin, Mode, ObjectBody, Reader, Settings, Writer } from './contracts.js';
-import { backupName, checkRetention, checksumFile, completeBackups, isFutureBackup, manifestOrigin, newestBackup, objectText, readManifest, requireFresh, retentionStartDate, rowCountsSchema, utcStamp } from './inventory.js';
+import type { Effects, Env, LocalEffects, Mode, ObjectBody, Reader, ResultDetails, Settings, Writer } from './contracts.js';
+import { backupAgeHours, backupName, checkRetention, checksumFile, completeBackups, isFutureBackup, manifestOrigin, newestBackup, objectText, readManifest, readManifestJson, requireFresh, retentionStartDate, rowCountsSchema, utcStamp, validateManifest } from './inventory.js';
 import { DEFAULT_BACKUP_ROLE, majorVersion, parseProbe, postgresEnvironment, readOnlyFailures, validateRecipient } from './source.js';
 
 const PROBE_SQL = `SELECT pg_is_in_recovery(), current_setting('transaction_read_only'), current_user,
@@ -23,7 +23,6 @@ const countQuery = (tables: string[]) => `SELECT json_build_object(
 const sourceMetadata = z.object({ serverVersion: z.string().min(1), database: z.string().min(1), rowCounts: rowCountsSchema });
 
 type WriterEffects = Pick<Effects, 'now' | 'run' | 'withWorkspace' | 'writer' | 'log'>;
-type ReaderEffects = Pick<Effects, 'now' | 'withWorkspace' | 'log'>;
 
 function recipientPin(env: Env): string {
   const pin = required(env, 'BACKUP_AGE_RECIPIENT_SHA256');
@@ -106,7 +105,7 @@ async function writeBackup(effects: WriterEffects, env: Env, settings: Settings)
   });
 }
 
-async function selectIntegrityBackup(reader: Reader, settings: Settings, effects: Pick<ReaderEffects, 'now' | 'log'>) {
+async function selectIntegrityBackup(reader: Reader, settings: Settings, effects: Pick<Effects, 'now' | 'log'>) {
   const backups = await completeBackups(reader, settings);
   const now = effects.now();
   const future: string[] = [];
@@ -117,8 +116,8 @@ async function selectIntegrityBackup(reader: Reader, settings: Settings, effects
         future.push(set.base);
         continue;
       }
-      const manifest = await readManifest(reader, set, settings);
-      if (manifest.recipientSha256 !== undefined) return { set, manifest };
+      const raw = await readManifestJson(reader, set, settings);
+      if (Object.hasOwn(raw, 'recipientSha256')) return { set, raw, now };
       withoutPin.push(set.base);
     }
     throw new BackupFailure('no complete backup with recipientSha256 within the allowed clock skew');
@@ -132,8 +131,12 @@ async function selectIntegrityBackup(reader: Reader, settings: Settings, effects
   }
 }
 
-async function verifyIntegrity(reader: Reader, settings: Settings, effects: ReaderEffects, pin: string): Promise<void> {
-  const { set: latest, manifest } = await selectIntegrityBackup(reader, settings, effects);
+async function verifyIntegrity(
+  reader: Reader, { set: latest, raw, now }: Awaited<ReturnType<typeof selectIntegrityBackup>>,
+  settings: Settings, withWorkspace: Effects['withWorkspace'], pin: string,
+): Promise<void> {
+  const manifest = validateManifest(raw, latest, settings.coreTables);
+  requireFresh(latest, now);
   if (manifest.recipientSha256 !== pin) throw new BackupFailure('backup manifest does not match BACKUP_AGE_RECIPIENT_SHA256');
   if (settings.coreTables.some((table) => (manifest.rowCounts[table] ?? 0) <= 0)) {
     throw new BackupFailure('backup manifest has an empty core table');
@@ -142,7 +145,7 @@ async function verifyIntegrity(reader: Reader, settings: Settings, effects: Read
   if (checksums !== checksumFile(latest.name, manifest.sha256Dump, manifest.sha256Encrypted)) {
     throw new BackupFailure('backup checksum file does not match the manifest');
   }
-  await effects.withWorkspace(async (work) => {
+  await withWorkspace(async (work) => {
     const path = work.path(`${latest.name}.dump.age`);
     await work.download(await reader.get(`${latest.base}.dump.age`), path);
     const ciphertext = await work.inspect(path);
@@ -155,7 +158,7 @@ async function verifyIntegrity(reader: Reader, settings: Settings, effects: Read
 
 export async function runBackupJob(args: readonly string[], env: Env, effects: Effects, signal: AbortSignal): Promise<number> {
   let mode: Mode | 'invalid' = 'invalid';
-  let details: { origin?: ManifestOrigin; incompleteSets?: number } = {};
+  let details: ResultDetails = {};
   try {
     mode = parseMode(args);
     if (mode !== 'backup') {
@@ -177,7 +180,10 @@ export async function runBackupJob(args: readonly string[], env: Env, effects: E
       }
       case 'integrity': {
         const pin = recipientPin(env);
-        await verifyIntegrity(effects.reader(settings), settings, effects, pin);
+        const reader = effects.reader(settings);
+        const selected = await selectIntegrityBackup(reader, settings, effects);
+        details = { backupKey: selected.set.base, ageHours: backupAgeHours(selected.set, selected.now) };
+        await verifyIntegrity(reader, selected, settings, effects.withWorkspace, pin);
         break;
       }
       case 'retention-check': {

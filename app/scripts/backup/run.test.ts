@@ -40,7 +40,7 @@ const manifest = {
 };
 const checksums = `${dumpHex}  ${name}.dump\n${cipherHex}  ${name}.dump.age\n`;
 
-function earlierBackupAt(key: string) {
+function earlierBackupAt(key: string, rowCounts: Record<string, number> = { tenants: 1, members: 2, products: 3 }) {
   const run = basename(key);
   return {
     [`${key}.dump.age`]: cipher,
@@ -48,7 +48,7 @@ function earlierBackupAt(key: string) {
     [`${key}.manifest.json`]: JSON.stringify({
       timestamp: run.slice('backup--'.length), source: 'read-replica', role: 'fake_reader', database: 'example',
       dumpFile: `${run}.dump`, serverVersion: '17.5', pgMajor: 17, dumpBytes: 16, encryptedBytes: cipher.length,
-      sha256Dump: dumpHex, sha256Encrypted: cipherHex, rowCounts: { tenants: 1, members: 2, products: 3 },
+      sha256Dump: dumpHex, sha256Encrypted: cipherHex, rowCounts,
       runUrl: 'https://origin.example.invalid/example/sample/actions/runs/42',
     }, null, 2) + '\n',
   };
@@ -87,8 +87,8 @@ function fakeReader(list: ListedObject[] = triplet(base), content: Record<string
   } satisfies Reader;
 }
 
-function harness({ reader = fakeReader(), probe = 't|on|backup_reader|f|170005', rowCounts = core }: {
-  reader?: Reader; probe?: string; rowCounts?: Record<string, number>;
+function harness({ reader = fakeReader(), probe = 't|on|backup_reader|f|170005', rowCounts = core, clock = now }: {
+  reader?: Reader; probe?: string; rowCounts?: Record<string, number>; clock?: Date;
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'backup-test-'));
   workspaces.push(root);
@@ -115,7 +115,7 @@ function harness({ reader = fakeReader(), probe = 't|on|backup_reader|f|170005',
   });
   const effects = {
     ...local,
-    now: () => now,
+    now: () => clock,
     run,
     writer: vi.fn<Effects['writer']>(() => ({ put })),
     reader: vi.fn(() => reader),
@@ -390,6 +390,59 @@ describe('integrity', () => {
     else expect(h.effects.log).not.toHaveBeenCalledWith(skipped);
   });
 
+  it('fails when the only pinned set is three days old even with newer complete sets', async () => {
+    const earlier = asKey('2026-03-05', '010000');
+    const latest = asKey('2026-03-05', '020000');
+    const r = fakeReader([...triplet(base), ...triplet(earlier), ...triplet(latest)], {
+      ...earlierBackupAt(earlier), ...earlierBackupAt(latest),
+    });
+    const h = harness({ reader: r, clock: new Date('2026-03-05T02:37:00Z') });
+    expect(await h.job('integrity')).toBe(1);
+    expect(r.get.mock.calls.flat()).toEqual([`${latest}.manifest.json`, `${earlier}.manifest.json`, `${base}.manifest.json`]);
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('not younger than 36 hours'));
+    expect(h.effects.log).toHaveBeenLastCalledWith({
+      level: 'error', mode: 'integrity', event: 'failed', backupKey: base, ageHours: 72,
+      reason: 'newest backup is not younger than 36 hours',
+    });
+  });
+
+  it('checks a pinned set one second inside the 36-hour limit', async () => {
+    const h = harness({ clock: new Date('2026-03-03T14:36:59Z') });
+    expect(await h.job('integrity')).toBe(0);
+    expect(h.effects.alert).not.toHaveBeenCalled();
+    expect(h.effects.log).toHaveBeenCalledExactlyOnceWith({
+      level: 'info', mode: 'integrity', event: 'healthy', backupKey: base, ageHours: 35,
+    });
+  });
+
+  it('skips a newer set without a pin even when its recorded table list differs', async () => {
+    const legacy = asKey('2026-03-02', '033700');
+    const r = fakeReader([...triplet(legacy), ...triplet(base)], earlierBackupAt(legacy, { tenants: 1 }));
+    const h = harness({ reader: r });
+    expect(await h.job('integrity')).toBe(0);
+    expect(r.get.mock.calls.flat()).toEqual([`${legacy}.manifest.json`, `${base}.manifest.json`, `${base}.sha256`, `${base}.dump.age`]);
+    expect(h.effects.log).toHaveBeenCalledWith({
+      level: 'warn', mode: 'integrity', event: 'backups-without-recipient-pin-skipped', backupKeys: [legacy],
+    });
+  });
+
+  it.each([
+    ['invalid JSON', '{', 'invalid backup manifest JSON'],
+    ['a JSON array', '[]', 'invalid backup manifest fields'],
+    ['a JSON null', 'null', 'invalid backup manifest fields'],
+    ['a JSON string', '"example"', 'invalid backup manifest fields'],
+    ['a pinned invalid object', JSON.stringify({ recipientSha256 }), 'invalid backup manifest fields'],
+    ['an object with a null pin', JSON.stringify({ recipientSha256: null }), 'invalid backup manifest fields'],
+    ['an unpinned rehearsal object', '{"rehearsal":true}', 'rehearsal backup requires BACKUP_REHEARSAL=true'],
+  ])('stops at a newer manifest containing %s', async (_title, body, reason) => {
+    const latest = asKey('2026-03-02', '033700');
+    const r = fakeReader([...triplet(latest), ...triplet(base)], { [`${latest}.manifest.json`]: body });
+    const h = harness({ reader: r });
+    expect(await h.job('integrity')).toBe(1);
+    expect(r.get).toHaveBeenCalledExactlyOnceWith(`${latest}.manifest.json`);
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason));
+  });
+
   it('refuses a prefix with no pinned set', async () => {
     const r = fakeReader(triplet(base), earlierBackupAt(base));
     const h = harness({ reader: r });
@@ -408,7 +461,11 @@ describe('integrity', () => {
     const h = harness({ reader: r });
     expect(await h.job('integrity')).toBe(1);
     expect(r.get).toHaveBeenCalledExactlyOnceWith(`${base}.manifest.json`);
-    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('backup manifest does not match BACKUP_AGE_RECIPIENT_SHA256'));
+    const reason = 'backup manifest does not match BACKUP_AGE_RECIPIENT_SHA256';
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason));
+    expect(h.effects.log).toHaveBeenCalledExactlyOnceWith({
+      level: 'error', mode: 'integrity', event: 'failed', backupKey: base, ageHours: 4, reason,
+    });
   });
 
   it('skips complete sets beyond the clock skew in integrity but rejects the newest in monitor', async () => {

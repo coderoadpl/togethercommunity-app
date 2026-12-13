@@ -76,9 +76,11 @@ removes stored backups.
   hex digest of the exact recipient string without an added newline.
 - `integrity` checks the newest complete set that carries `recipientSha256` and
   is no more than five minutes ahead of the runner's clock. It logs the key
-  bases of skipped future sets and newer sets without that field. If no set
-  qualifies or the selected digest differs from the configured digest, the job
-  fails without trying an older set.
+  bases of skipped future sets and newer sets without that field. The job fails
+  without trying an older set if none qualifies, if the selected set is at least
+  36 hours old by its key timestamp, or if its digest differs from the configured
+  digest. Once a set is selected, the result includes its key base (`backupKey`)
+  and age in whole hours (`ageHours`), on both success and failure.
 - `monitor` checks the newest set with an encrypted dump and accepts manifests
   without `recipientSha256`. It uses the timestamp in the object key, which
   must match the manifest, rather than the time S3 last modified the object. It

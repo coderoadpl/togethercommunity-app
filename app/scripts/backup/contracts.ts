@@ -37,14 +37,19 @@ export type LocalEffects = {
 };
 export type ManifestOrigin = { pod?: string; job?: string } | 'legacy' | 'unknown';
 
-type LogEvent = {
+export type ResultDetails = {
+  origin?: ManifestOrigin;
+  incompleteSets?: number;
+  backupKey?: string;
+  ageHours?: number;
+};
+
+type LogEvent = ResultDetails & {
   level: 'info' | 'warn' | 'error';
   mode: Mode | 'invalid';
   event: string;
   reason?: string;
-  origin?: ManifestOrigin;
   backupKeys?: string[];
-  incompleteSets?: number;
 };
 
 export type Effects = LocalEffects & {

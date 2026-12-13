@@ -140,7 +140,7 @@ describe('K3s release artifacts', () => {
     const http = /^http:\/\/ \{\n(?<body>[\s\S]*?)^\}/mu.exec(caddyfile)?.groups?.['body'];
     expect(http).toBe([
       '\timport together_request_log',
-      `\t@domainCheck expression \`{path} == '${DOMAIN_ROUTING_CHECK_PATH}'\``,
+      `\t@domainCheck expression \`{http.request.uri}.matches(r'^${DOMAIN_ROUTING_CHECK_PATH.replaceAll('.', '[.]')}([?].*)?$')\``,
       '\t@nonAcme not path /.well-known/acme-challenge/*',
       '\troute {',
       '\t\thandle @domainCheck {',

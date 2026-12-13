@@ -400,9 +400,9 @@ exceptions are `/offer/` requests with `checkout=together` or
 `status=success|cancelled`, which the web app renders, as on the hosted
 platform. Every other unmatched `GET` serves the web app document.
 
-On public HTTP, both production edge modes proxy only the exact
-`/.well-known/together-domain-check` path to port `48730`, preserving the
-original Host, path and query. The `/.well-known/acme-challenge/*` prefix
+On public HTTP, both production edge modes proxy only the exact, unencoded
+`/.well-known/together-domain-check` path, with or without a query, to port
+`48730`, preserving the original Host, path and query. The `/.well-known/acme-challenge/*` prefix
 is reserved for Caddy, and the remaining HTTP paths redirect to HTTPS.
 The private certificate admission endpoint remains on `48732`.
 

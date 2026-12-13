@@ -54,9 +54,10 @@ export const createDnsDomainProvisioner = (options: DnsProvisionerOptions): Doma
       if (!normalized.ok) return normalized;
       const host = normalized.value;
       const apex = await dns.apex(host, call?.signal);
-      if (apex === null || call?.signal?.aborted) {
-        return err(unavailable(DNS_DOMAIN_REASONS.delegationRequired));
+      if (apex === 'unavailable' || call?.signal?.aborted) {
+        return err(unavailable(DNS_DOMAIN_REASONS.unavailable));
       }
+      if (apex === null) return err(unavailable(DNS_DOMAIN_REASONS.delegationRequired));
       if (apex && options.apexAddress === undefined) {
         return err(validation(DNS_DOMAIN_REASONS.apexUnsupported));
       }

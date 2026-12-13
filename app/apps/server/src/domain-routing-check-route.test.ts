@@ -79,11 +79,25 @@ describe('public domain routing challenge', () => {
     expect((await app.request(probe, { headers: { host } })).status).toBe(200);
   });
 
+  it('counts unattributable trusted addresses in the same shared bucket', async () => {
+    const app = harness(secret, 'x-verified-client-ip', () => 10_000);
+    for (let index = 0; index < 120; index += 1) {
+      expect((await app.request(probe, { headers: { host, 'x-verified-client-ip': '::ffff:c000:201' } })).status).toBe(200);
+    }
+    for (const headers of [{ host }, { host, 'x-verified-client-ip': 'invalid' }]) {
+      const response = await app.request(probe, { headers });
+      expect(response.status).toBe(429);
+      expect(response.headers.get('retry-after')).toBe('50');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+    }
+    expect((await app.request(probe, { headers: { host, 'x-verified-client-ip': '192.0.2.1' } })).status).toBe(200);
+  });
+
   it.each([
     ['2001:db8:1:2::1', '2001:0db8:0001:0002:ffff::2', 429],
     ['2001:db8:1:2::1', '2001:db8:1:3::1', 200],
     ['::ffff:192.0.2.1', '192.0.2.1', 429],
-    ['::ffff:c000:201', '192.0.2.1', 429],
+    ['::FFFF:c000:201', '192.0.2.1', 429],
     ['192.0.2.1', '192.0.2.2', 200],
   ] as const)('buckets %s and %s with second status %s', async (first, second, status) => {
     const app = harness(secret, 'x-verified-client-ip', () => 10_000);

@@ -87,8 +87,9 @@ The app needs access to its recursive resolver, to public authoritative DNS
 servers over UDP/TCP 53, and to the public edge over TCP 80, including from
 inside the Compose network. Verify that your firewall and NAT allow those paths
 without allowing private challenge destinations. A custom proxy must preserve
-Host, path and query for the exact `/.well-known/together-domain-check` path on
-port 80 without redirecting it. Leave `/.well-known/acme-challenge/*` to the
+Host, path and query for only the exact, unencoded
+`/.well-known/together-domain-check` path, with or without a query, on port 80
+without redirecting it. Leave `/.well-known/acme-challenge/*` to the
 certificate server. Other public HTTP requests still redirect to HTTPS, and
 local Compose setup keeps its usual HTTP behavior.
 

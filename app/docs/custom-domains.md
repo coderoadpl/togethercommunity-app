@@ -49,8 +49,9 @@ Existing queued messages and registered SES subscriptions are not rewritten.
    authoritative DNS server; the second sends a fresh challenge by plain
    HTTP on port 80. The domain becomes **Active** only when both proofs pass
    in the same attempt. Do not redirect, rewrite, or cache
-   `/.well-known/together-domain-check`; its original Host and query must
-   reach the deployment on the first HTTP hop. The main site can still
+   `/.well-known/together-domain-check`; the edge forwards only this exact,
+   unencoded path, with or without a query, preserving the original Host and
+   query on the first HTTP hop. The main site can still
    redirect to HTTPS. If the scheduler is enabled, it checks pending domains
    every 15 minutes; DNS propagation and a check backlog can delay activation.
 4. Open the domain over HTTPS and confirm that the edge serves a valid
@@ -283,7 +284,7 @@ four hosting-provider settings (`DOMAIN_PROVISIONER_TOKEN`,
 | `DOMAIN_PROVISIONER` | Set to `dns` to opt in on a prepared self-hosted edge. When unset, the Vercel pair selects Vercel or, if absent, manual mode. |
 | `APP_CUSTOM_DOMAIN_TARGET` | DNS mode requires an explicit public DNS hostname for the `CNAME` instructions. In other modes the platform host is the default. |
 | `DOMAIN_PROVISIONER_APEX_A_RECORD` | Optional IPv4 address for `A` instructions. DNS mode requires a public address and uses actual DNS zones to identify apexes; legacy modes use the two-label rule. Without an apex address, connect a subdomain. |
-| `DOMAIN_CHECK_SECRET` | Required in DNS mode only. Generate a dedicated key from 32 random bytes, for example with `openssl rand -hex 32`, and use the same value on all web replicas. Do not reuse the cron secret. |
+| `DOMAIN_CHECK_SECRET` | Required in DNS mode only. Generate a dedicated key from 32 random bytes, for example with `openssl rand -hex 32`, and use the same value on all web replicas. It must differ from `CRON_SECRET`, `EMAIL_DISPATCH_SECRET`, `MARKETING_TICK_SECRET`, `OPERATOR_SECRET`, `PROD_OPERATOR_SECRET`, `STAGING_OPERATOR_SECRET` and `SECRET_FINGERPRINT_READ_SECRET`. |
 | `DOMAIN_PROVISIONER_TOKEN` | Part of the Vercel configuration; leave unset in DNS mode. See the warning below. |
 | `DOMAIN_PROVISIONER_PROJECT_ID` | The project the domains attach to. Required together with the token. |
 | `DOMAIN_PROVISIONER_TEAM_ID` | Set when the project lives in a team. |

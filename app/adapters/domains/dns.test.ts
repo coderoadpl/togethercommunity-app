@@ -59,6 +59,27 @@ describe('DNS domain provisioner', () => {
     });
   });
 
+  it('reports a temporary add failure without asking for delegation when DNS is unavailable', async () => {
+    const { provisioner, ownership, routingAddress, http } = harness({ apex: async () => 'unavailable' });
+    expect(await provisioner.add(host)).toMatchObject({
+      ok: false, error: { code: 'unavailable', message: 'DNS could not be checked. Try again shortly.' },
+    });
+    expect(ownership).not.toHaveBeenCalled();
+    expect(routingAddress).not.toHaveBeenCalled();
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('reports a temporary add failure when the caller aborts even after an apex result', async () => {
+    const controller = new AbortController();
+    const { provisioner } = harness({ apex: async () => {
+      controller.abort();
+      return false;
+    } });
+    expect(await provisioner.add(host, { signal: controller.signal })).toMatchObject({
+      ok: false, error: { code: 'unavailable', message: 'DNS could not be checked. Try again shortly.' },
+    });
+  });
+
   it.each([
     ['missing', 'Publish the TXT record shown below.'],
     ['unavailable', 'DNS could not be checked. Try again shortly.'],

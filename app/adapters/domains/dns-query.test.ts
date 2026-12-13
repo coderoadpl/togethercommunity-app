@@ -32,7 +32,7 @@ const noData = () => Promise.reject(Object.assign(new Error('synthetic no record
 
 type Exchange = DomainDnsTransports['exchange'];
 const harness = (options?: {
-  recursive?: (query: packet.DecodedPacket) => Buffer;
+  recursive?: (query: packet.DecodedPacket) => Buffer | Promise<Buffer>;
   direct?: (query: packet.DecodedPacket, peer: Parameters<Exchange>[0], mode: Parameters<Exchange>[1]) => Buffer | Promise<Buffer>;
   resolver?: Partial<ReturnType<DomainDnsTransports['resolver']>>;
 }) => {
@@ -139,9 +139,45 @@ describe('authoritative domain DNS queries', () => {
       if (query.questions?.[0]?.name === 'shop.example.net') throw new Error('synthetic resolver failure');
       return reply(query, { answers: [soa('example.net.')] });
     } });
-    expect(await test.queries.apex(host)).toBeNull();
+    expect(await test.queries.apex(host)).toBe('unavailable');
     expect(test.exchange).toHaveBeenCalledOnce();
     expect(test.resolver.resolveNs).not.toHaveBeenCalled();
+  });
+
+  it('reports temporary unavailability when none of the recursive peers answers', async () => {
+    const test = harness({ recursive: negative, resolver: { getServers: () => [resolverPeer, `${resolverPeer}:5353`] } });
+    expect(await test.queries.apex(host)).toBe('unavailable');
+    expect(test.exchange).toHaveBeenCalledTimes(2);
+    expect(test.resolver.resolveNs).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 3])('completes a walk without a zone after valid negative replies with rcode %s', async (rcode) => {
+    const test = harness({ recursive: (query) => reply(query, { flags: rcode }) });
+    expect(await test.queries.apex(host)).toBeNull();
+    expect(test.exchange.mock.calls.map(([, , wire]) => packet.decode(wire).questions?.[0]?.name))
+      .toEqual(['shop.example.net', 'example.net']);
+    expect(test.resolver.resolveNs).not.toHaveBeenCalled();
+  });
+
+  it.each(['caller', 'budget'] as const)('reports temporary unavailability when the apex %s aborts', async (source) => {
+    const controller = new AbortController();
+    let markStarted: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const test = harness({ recursive: () => new Promise<Buffer>(() => { markStarted(); }) });
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    if (source === 'budget') timeout.mockReturnValueOnce(controller.signal);
+    try {
+      const result = test.queries.apex(host, source === 'caller' ? controller.signal : undefined);
+      await started;
+      expect(timeout).toHaveBeenCalledWith(4_000);
+      controller.abort();
+      expect(await result).toBe('unavailable');
+      expect(test.resolver.cancel).toHaveBeenCalledOnce();
+      expect(test.exchange).toHaveBeenCalledOnce();
+      expect(test.exchange.mock.calls[0]?.[3].aborted).toBe(true);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it.each([0, 3])('walks to the parent after a valid negative reply with rcode %s', async (rcode) => {
@@ -170,7 +206,7 @@ describe('authoritative domain DNS queries', () => {
     expect(test.exchange).toHaveBeenCalledTimes(9);
     expect(test.resolver.resolveNs).not.toHaveBeenCalled();
     const exact = harness({ recursive: (query) => reply(query, { answers: [soa(host)] }), direct: negative });
-    expect(await exact.queries.apex(host)).toBeNull();
+    expect(await exact.queries.apex(host)).toBe('unavailable');
   });
 
   it('does not publish CNAME instructions when no usable NS could be discovered for the parent zone', async () => {

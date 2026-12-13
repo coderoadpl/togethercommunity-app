@@ -25,7 +25,7 @@ export interface DomainDnsTransports {
 }
 
 export interface DomainDnsQueries {
-  apex(host: string, signal?: AbortSignal): Promise<boolean | null>;
+  apex(host: string, signal?: AbortSignal): Promise<boolean | null | 'unavailable'>;
   ownership(name: string, token: string, signal?: AbortSignal): Promise<'match' | 'missing' | 'unavailable'>;
   routingAddress(host: string, signal?: AbortSignal): Promise<{ kind: 'address'; address: string } | { kind: 'unsafe' | 'unavailable' }>;
 }
@@ -232,7 +232,7 @@ const discoverZone = async (
   resolver: DnsResolver,
   transport: WireExchange,
   signal: AbortSignal,
-): Promise<string | null> => {
+): Promise<{ kind: 'zone'; name: string } | { kind: 'missing' | 'unavailable' }> => {
   const labels = name.slice(0, -1).split('.');
   const peers = resolver.getServers().map(recursivePeer).filter((peer) => peer !== null);
   for (let offset = 0; offset <= MAX_ZONE_PARENTS && labels.length - offset >= 2 && !signal.aborted; offset += 1) {
@@ -248,17 +248,17 @@ const discoverZone = async (
         .filter((rr) => rr.type === 'SOA' && internetClass(rr))
         .map((rr) => absolute(rr.name))
         .filter((owner) => owner.slice(0, -1).includes('.') && within(candidate, owner));
-      if (!result.negative && soaOwners(answers).includes(candidate)) return candidate;
+      if (!result.negative && soaOwners(answers).includes(candidate)) return { kind: 'zone', name: candidate };
       const closest = [
         ...soaOwners(result.reply.authorities ?? []),
         ...(result.negative ? [] : soaOwners(answers)),
       ].sort((a, b) => b.length - a.length)[0];
-      if (closest !== undefined) return closest;
+      if (closest !== undefined) return { kind: 'zone', name: closest };
       break;
     }
-    if (!answered) return null;
+    if (!answered) return { kind: 'unavailable' };
   }
-  return null;
+  return { kind: signal.aborted ? 'unavailable' : 'missing' };
 };
 
 const noRecord = z.object({ code: z.enum(['ENODATA', 'ENOTFOUND']) });
@@ -353,21 +353,21 @@ export const createDomainDnsQueries = (transports: DomainDnsTransports = nodeTra
   };
 
   return {
-    apex: (host, caller) => run<boolean | null>(AUTHORITY_BUDGET_MS, caller, null, async (resolver, signal) => {
+    apex: (host, caller) => run<Awaited<ReturnType<DomainDnsQueries['apex']>>>(AUTHORITY_BUDGET_MS, caller, 'unavailable', async (resolver, signal) => {
       const name = absolute(host);
       const zone = await discoverZone(name, resolver, transports.exchange, signal);
-      if (zone === null) return null;
-      if (zone !== name) return (await authorityPeers(zone, resolver, signal)).length > 0 ? false : null;
-      const confirmed = await observeAuthority(zone, name, 'SOA', resolver, transports.exchange, signal,
+      if (zone.kind !== 'zone') return zone.kind === 'unavailable' ? 'unavailable' : null;
+      if (zone.name !== name) return (await authorityPeers(zone.name, resolver, signal)).length > 0 ? false : null;
+      const confirmed = await observeAuthority(zone.name, name, 'SOA', resolver, transports.exchange, signal,
         (answers, negative) => !negative && answers.some((rr) => rr.type === 'SOA'), (found) => found);
-      return confirmed === true ? true : null;
+      return confirmed === null ? 'unavailable' : confirmed ? true : null;
     }),
     ownership: (host, token, caller) => run<'match' | 'missing' | 'unavailable'>(AUTHORITY_BUDGET_MS, caller, 'unavailable', async (resolver, signal) => {
       const name = absolute(host);
       const zone = await discoverZone(name, resolver, transports.exchange, signal);
-      if (zone === null) return 'unavailable';
+      if (zone.kind !== 'zone') return 'unavailable';
       const expected = Buffer.from(token, 'utf8');
-      const found = await observeAuthority(zone, name, 'TXT', resolver, transports.exchange, signal, (answers, negative) =>
+      const found = await observeAuthority(zone.name, name, 'TXT', resolver, transports.exchange, signal, (answers, negative) =>
         !negative && answers.some((rr) => rr.type === 'TXT' &&
           Buffer.concat((Array.isArray(rr.data) ? rr.data : [rr.data]).map((chunk) =>
             typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk)).equals(expected)), (matched) => matched);

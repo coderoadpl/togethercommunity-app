@@ -183,7 +183,7 @@ describe('production self-host stack', () => {
   it('proxies the exact HTTP domain check before local traffic and leaves ACME to Caddy', () => {
     const http = /^http:\/\/ \{\n(?<body>[\s\S]*?)^\}/mu.exec(read('Caddyfile'))?.groups?.['body'];
     expect(http).toBe([
-      `\t@domainCheck expression \`{path} == '${DOMAIN_ROUTING_CHECK_PATH}'\``,
+      `\t@domainCheck expression \`{http.request.uri}.matches(r'^${DOMAIN_ROUTING_CHECK_PATH.replaceAll('.', '[.]')}([?].*)?$')\``,
       '\t@nonAcme not path /.well-known/acme-challenge/*',
       '\t@local host localhost 127.0.0.1',
       '\troute {',

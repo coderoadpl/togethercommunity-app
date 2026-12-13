@@ -5,8 +5,7 @@ import { z } from 'zod';
 const normalizeAddress = (address: string | undefined): string | null => {
   if (address === undefined) return null;
   const normalized = address.startsWith('::ffff:') ? address.slice('::ffff:'.length) : address;
-  if (z.string().ip().safeParse(normalized).success) return normalized;
-  return z.string().ip({ version: 'v6' }).safeParse(address).success ? address : null;
+  return z.string().ip().safeParse(normalized).success ? normalized : null;
 };
 
 export const createAuthAttributionFailureReporter = (

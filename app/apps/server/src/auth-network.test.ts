@@ -13,12 +13,6 @@ describe('trusted auth client address', () => {
     expect(headers.get('x-forwarded-for')).toBe('203.0.113.5');
   });
 
-  it.each(['::ffff:c000:201', '::FFFF:c000:201'])('preserves valid hexadecimal mapped IPv6 %s for the limiter', (address) => {
-    expect(trustedAuthHeaders(new Headers(), null, address).get('x-forwarded-for')).toBe(address);
-    expect(trustedAuthHeaders(new Headers({ 'x-verified-client-ip': address }), 'x-verified-client-ip', undefined)
-      .get('x-forwarded-for')).toBe(address);
-  });
-
   it('uses only the configured proxy header when one is configured', () => {
     const headers = trustedAuthHeaders(
       new Headers({

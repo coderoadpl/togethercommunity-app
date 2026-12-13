@@ -26,7 +26,6 @@ COPY --from=builder /build/age/age /usr/local/bin/age
 RUN set -eu; \
     mkdir -p /runtime/usr/local/bin /runtime/work /runtime/etc; \
     cp /usr/local/bin/node /usr/local/bin/age /usr/lib/postgresql/17/bin/psql /usr/lib/postgresql/17/bin/pg_dump /runtime/usr/local/bin/; \
-    cp -L --parents /etc/ssl/certs/ca-certificates.crt /runtime; \
     LC_ALL=C ldd /runtime/usr/local/bin/node /runtime/usr/local/bin/pg_dump /runtime/usr/local/bin/psql > /tmp/backup-libraries; \
     if grep -F 'not found' /tmp/backup-libraries; then exit 1; fi; \
     awk '$3 ~ /^\// { print $3 } $1 ~ /^\// { print $1 }' /tmp/backup-libraries | sort -u > /tmp/backup-library-paths; \
@@ -43,6 +42,7 @@ LABEL org.opencontainers.image.version="$APP_VERSION" \
       org.opencontainers.image.revision="$APP_COMMIT_SHA"
 ENV HOME=/work TMPDIR=/work NODE_ENV=production NODE_NO_WARNINGS=1
 COPY --from=runtime-files /runtime/ /
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=runtime-files /usr/share/doc/postgresql-client-17/copyright /usr/share/licenses/postgresql
 COPY --from=node /usr/local/LICENSE /usr/share/licenses/node
 COPY --from=builder /build/age/LICENSE /usr/share/licenses/age

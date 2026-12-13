@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { BackupFailure, isSourceKind, METADATA_LIMIT, SHA256_HEX } from './contracts.js';
+import { BACKUP_TABLE_NAME, BackupFailure, isSourceKind, METADATA_LIMIT, SHA256_HEX } from './contracts.js';
 import type { ListedObject, ManifestOrigin, Reader, Settings } from './contracts.js';
 
 const HOUR = 60 * 60 * 1000;
@@ -11,7 +11,7 @@ const SUFFIXES = ['.dump.age', '.sha256', '.manifest.json'] as const;
 type Suffix = typeof SUFFIXES[number];
 const KEY_FORMAT = /^(neon|ovh)\/(\d{4}-\d{2}-\d{2})\/(backup--(\d{8}T\d{6}Z))(\.dump\.age|\.sha256|\.manifest\.json)$/u;
 
-export const rowCountsSchema = z.record(z.number().int().nonnegative().safe());
+export const rowCountsSchema = z.record(z.string().regex(BACKUP_TABLE_NAME), z.number().int().nonnegative().safe());
 export const utcStamp = (date: Date) => date.toISOString().replace(/\.\d{3}Z$/u, 'Z');
 
 const rehearsalMarker = z.object({ rehearsal: z.literal(true).optional() });

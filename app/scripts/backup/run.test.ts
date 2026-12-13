@@ -552,6 +552,7 @@ describe('retention-check', () => {
   it.each<[string, Record<string, number>, string]>([
     ['no row counts', {}, 'backup manifest records no row counts'],
     ['an invalid row count', { tenants: -1 }, 'invalid backup manifest fields'],
+    ['only a count for an empty table name', { '': 1 }, 'invalid backup manifest fields'],
   ])('fails when an older complete set has %s', async (_title, rowCounts, reason) => {
     const older = asKey('2026-03-01');
     const r = fakeReader([...triplet(base), ...triplet(older)], earlierBackupAt(older, rowCounts));

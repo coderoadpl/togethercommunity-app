@@ -6,7 +6,8 @@ RUN corepack enable && corepack prepare --activate && pnpm install --frozen-lock
 COPY scripts/backup-runner.ts ./scripts/backup-runner.ts
 COPY scripts/backup/ ./scripts/backup/
 RUN test -s /etc/ssl/certs/ca-certificates.crt && pnpm run build:backup
-RUN LC_ALL=C dpkg-query -W -f='${Package}\t${Version}\t${source:Package}\t${source:Version}\n' ca-certificates > /build/ca-certificates.tsv
+RUN test -s /usr/share/doc/ca-certificates/copyright && \
+    LC_ALL=C dpkg-query -W -f='${Package}\t${Version}\t${source:Package}\t${source:Version}\n' ca-certificates > /build/ca-certificates.tsv
 ARG TARGETARCH
 RUN set -eu; \
     case "$TARGETARCH" in \
@@ -40,19 +41,21 @@ RUN set -eu; \
 COPY --from=builder /build/ca-certificates.tsv /tmp/backup-ca-certificates.tsv
 RUN set -eu; \
     export LC_ALL=C; \
+    query_package_owners() { \
+      dpkg-query -S -- "$1" 2>/dev/null || return 1; \
+    }; \
     package_owners() { \
       resolved=$(readlink -f -- "$1") || return 1; \
-      for candidate in "$resolved" "$1"; do \
-        case "$candidate" in \
-          /usr/lib/*|/usr/lib64/*) alternate=${candidate#/usr} ;; \
-          /lib/*|/lib64/*) alternate=/usr$candidate ;; \
-          *) alternate=$candidate ;; \
-        esac; \
-        for path in "$candidate" "$alternate"; do \
-          owners=$(dpkg-query -S -- "$path" 2>/dev/null) || continue; \
-          owners=$(printf '%s\n' "$owners" | awk -F ': ' -v path="$path" '$2 == path && $1 !~ /^diversion / { gsub(/, /, "\n", $1); print $1 }'); \
-          if [ -n "$owners" ]; then printf '%s\n' "$owners"; return 0; fi; \
-        done; \
+      case "$resolved" in \
+        /usr/lib/*|/usr/lib64/*) alternate=${resolved#/usr} ;; \
+        /lib/*|/lib64/*) alternate=/usr$resolved ;; \
+        *) alternate= ;; \
+      esac; \
+      for path in "$resolved" "$alternate"; do \
+        [ -n "$path" ] || continue; \
+        owners=$(query_package_owners "$path") || continue; \
+        owners=$(printf '%s\n' "$owners" | awk -F ': ' -v path="$path" '$2 == path && $1 !~ /^diversion / { gsub(/, /, "\n", $1); print $1 }') || return 1; \
+        if [ -n "$owners" ]; then printf '%s\n' "$owners"; return $?; fi; \
       done; \
       return 1; \
     }; \
@@ -86,7 +89,7 @@ ENV HOME=/work TMPDIR=/work NODE_ENV=production NODE_NO_WARNINGS=1
 COPY --from=runtime-files /runtime/ /
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=builder /usr/share/doc/ca-certificates/copyright /usr/share/licenses/ca-certificates
-COPY backup-image-NOTICE.txt /usr/share/licenses/NOTICE
+COPY --chmod=0444 backup-image-NOTICE.txt /usr/share/licenses/NOTICE
 COPY --from=runtime-files /usr/share/doc/postgresql-client-17/copyright /usr/share/licenses/postgresql
 COPY --from=node /usr/local/LICENSE /usr/share/licenses/node
 COPY --from=builder /build/age/LICENSE /usr/share/licenses/age

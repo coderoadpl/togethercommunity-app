@@ -73,8 +73,9 @@ removes stored backups.
 
 The image stores Debian package copyright notices under
 `/usr/share/licenses/<package>`. Use `/usr/share/licenses/PACKAGES.tsv` for the
-exact source package versions and `/usr/share/licenses/NOTICE` for source
-archive locations; bundled npm package notices are in
+exact source package versions, `/usr/share/licenses/SOURCES.tsv` for the
+exact-version source download addresses, and `/usr/share/licenses/NOTICE` for
+retrieval instructions; bundled npm package notices are in
 `/usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt`.
 
 - `backup` requires PostgreSQL TLS with `sslmode=verify-full` and uses the
@@ -139,9 +140,15 @@ archive locations; bundled npm package notices are in
   Production readers reject rehearsal manifests.
 
 A kill that bypasses the runner's handlers, such as an out-of-memory kill,
-forced eviction, or enforced job deadline, sends no SMS from the runner. Run
-the freshness monitor outside the cluster so it can still alert when a backup
-is missed or the cluster is unreachable.
+forced eviction, or enforced job deadline, sends no SMS from the runner. Keep
+a check of backup age that runs outside the cluster on its own schedule so it
+can still alert when a backup is missed or the cluster is unreachable.
+
+The cluster jobs' alert settings hold a separate identity that may only publish
+SMS through SNS. Never store the access keys of the GitHub monitors in the
+cluster, even though the setting names `ALERT_AWS_ACCESS_KEY_ID` and
+`ALERT_AWS_SECRET_ACCESS_KEY` are the same. Provision the cluster identity
+separately from both those monitors and the object storage identities.
 
 These settings apply only to the backup runner. All means all four modes. A
 dash in the last column means no mode rejects the variable just because it is

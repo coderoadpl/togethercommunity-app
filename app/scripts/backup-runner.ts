@@ -35,7 +35,7 @@ void runBackupJob(process.argv.slice(2), process.env, {
   now: () => new Date(),
   writer: (settings) => s3Writer(settings, client(settings), signal),
   reader: (settings) => s3Reader(settings, client(settings), signal),
-  alert: (message) => publishAlert(process.env, message, log),
+  alert: (message) => publishAlert(process.env, message),
   log,
 }, signal).then((code) => {
   process.exitCode = code;

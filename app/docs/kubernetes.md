@@ -98,9 +98,12 @@ removes stored backups.
   artefacts and whose row counts include the configured core tables. The
   recipient digest is optional. Allow the checker to read manifests as well as
   list objects.
-- `ALERT_AWS_REGION` is trimmed and used only when sending an SMS. A missing or
-  blank value uses `eu-central-1`. An invalid region format does not stop any
-  mode; if an SMS is needed, the runner logs a warning and uses `eu-central-1`.
+- `ALERT_AWS_REGION` is trimmed. If it is unset or blank, SMS uses the default
+  `eu-central-1`. If a supplied value has an invalid format, every mode logs one
+  warning at startup without the supplied value and uses the default for any
+  SMS. Fallback delivery requires the deployment to allow the default region.
+  A well-formed name is used as supplied; the runner cannot tell if it names the
+  wrong region for the deployment.
 - Only `BACKUP_REHEARSAL=true` enables endpoint overrides via
   `BACKUP_S3_ENDPOINT` or `ALERT_SNS_ENDPOINT`. Set none of these in production.
   Production readers reject rehearsal manifests.

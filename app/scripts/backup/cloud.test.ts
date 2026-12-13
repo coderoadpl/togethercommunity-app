@@ -83,9 +83,7 @@ describe('SNS alert', () => {
     const send = vi.fn().mockResolvedValue({});
     const destroy = vi.fn();
     const factory = vi.fn(() => ({ send, destroy }));
-    const log = vi.fn();
-    await publishAlert({ ...alertEnv, ALERT_AWS_REGION: '  \t' }, 'backup failed', log, factory);
-    expect(log).not.toHaveBeenCalled();
+    await publishAlert({ ...alertEnv, ALERT_AWS_REGION: '  \t' }, 'backup failed', factory);
     expect(factory).toHaveBeenCalledExactlyOnceWith({
       region: 'eu-central-1', credentials: { accessKeyId: 'fake-sns-id', secretAccessKey: 'fake-sns-secret' },
       endpoint: alertEnv.ALERT_SNS_ENDPOINT, ignoreConfiguredEndpointUrls: true, maxAttempts: 3, retryMode: 'standard',
@@ -101,23 +99,21 @@ describe('SNS alert', () => {
   it('trims an alert region before publishing', async () => {
     const send = vi.fn().mockResolvedValue({});
     const factory = vi.fn(() => ({ send, destroy: vi.fn() }));
-    const log = vi.fn();
-    await publishAlert({ ...alertEnv, ALERT_AWS_REGION: '  zz-test-1\t' }, 'backup failed', log, factory);
+    await publishAlert({ ...alertEnv, ALERT_AWS_REGION: '  zz-test-1\t' }, 'backup failed', factory);
     expect(factory).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ region: 'zz-test-1' }));
     expect(send).toHaveBeenCalledTimes(1);
-    expect(log).not.toHaveBeenCalled();
   });
 
   it('never sends a failure alert to a forbidden endpoint', async () => {
     const factory = vi.fn(() => ({ send: vi.fn().mockResolvedValue({}), destroy: vi.fn() }));
-    await publishAlert({ ...alertEnv, BACKUP_REHEARSAL: 'false' }, 'backup failed', vi.fn(), factory);
+    await publishAlert({ ...alertEnv, BACKUP_REHEARSAL: 'false' }, 'backup failed', factory);
     expect(factory.mock.calls).toEqual([[expect.not.objectContaining({ endpoint: expect.anything() })]]);
   });
 
   it('propagates a final SDK failure instead of publishing a second alert', async () => {
     const send = vi.fn().mockRejectedValue(new Error('mock SNS error'));
     const destroy = vi.fn();
-    await expect(publishAlert(alertEnv, 'backup failed', vi.fn(), () => ({ send, destroy }))).rejects.toThrow('mock SNS error');
+    await expect(publishAlert(alertEnv, 'backup failed', () => ({ send, destroy }))).rejects.toThrow('mock SNS error');
     expect(send).toHaveBeenCalledTimes(1);
     expect(destroy).toHaveBeenCalledTimes(1);
   });
@@ -135,7 +131,7 @@ describe('SNS alert', () => {
       await once(stub, 'listening');
       const address = stub.address();
       if (!address || typeof address === 'string') throw new Error('test expected a TCP endpoint');
-      await expect(publishAlert({ ...alertEnv, ALERT_SNS_ENDPOINT: `http://127.0.0.1:${address.port}` }, 'backup failed', vi.fn()))
+      await expect(publishAlert({ ...alertEnv, ALERT_SNS_ENDPOINT: `http://127.0.0.1:${address.port}` }, 'backup failed'))
         .rejects.toMatchObject({ $metadata: { attempts: 3 } });
       expect(received.mock.calls).toEqual([['POST'], ['POST'], ['POST']]);
     } finally {
@@ -148,7 +144,7 @@ describe('SNS alert', () => {
     try {
       const send = vi.fn().mockImplementation(() => new Promise<never>(() => undefined));
       const destroy = vi.fn();
-      const result = expect(publishAlert(alertEnv, 'backup failed', vi.fn(), () => ({ send, destroy }))).rejects.toThrow('SNS alert timed out');
+      const result = expect(publishAlert(alertEnv, 'backup failed', () => ({ send, destroy }))).rejects.toThrow('SNS alert timed out');
       const { abortSignal } = send.mock.calls[0]?.[1] ?? {};
       await vi.advanceTimersByTimeAsync(9_999);
       expect(abortSignal?.aborted).toBe(false);

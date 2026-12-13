@@ -27,6 +27,7 @@ const env = {
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const recipient = 'age1fakepublicrecipient';
 const recipientSha256 = hash(recipient);
+const malformedAlertRegion = 'fake invalid region';
 const integrityEnv = { ...env, BACKUP_AGE_RECIPIENT_SHA256: recipientSha256 };
 const writerEnv = { ...integrityEnv, BACKUP_DATABASE_URL: dbUrl, BACKUP_AGE_RECIPIENT: recipient };
 const core = { tenants: 1, members: 2, products: 3 };
@@ -594,6 +595,7 @@ it.each(['', ' \t\n'])('uses defaults for blank optional variables (%j)', async 
     BACKUP_S3_ENDPOINT: blank, ALERT_SNS_ENDPOINT: blank, ALERT_AWS_REGION: blank, POD_NAME: blank, JOB_NAME: blank,
   })).toBe(0);
   expect(h.effects.writer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prefix: 'neon', endpoint: undefined, rehearsal: false }));
+  expect(h.effects.log).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'invalid-alert-region' }));
   const body = h.put.mock.calls[2]?.[1];
   expect(body && 'text' in body && JSON.parse(body.text)).toMatchObject({ source: 'read-replica', role: 'backup_reader', origin: {} });
 });
@@ -612,7 +614,11 @@ it.each([
   ['backup', writerEnv], ['monitor', env], ['integrity', integrityEnv], ['retention-check', env],
 ] as const)('lets a healthy %s job run with an invalid alert region', async (mode, config) => {
   const h = harness({ reader: fakeReader(history(35)) });
-  expect(await h.job(mode, { ...config, ALERT_AWS_REGION: 'fake invalid region' })).toBe(0);
+  expect(await h.job(mode, { ...config, ALERT_AWS_REGION: ` ${malformedAlertRegion}\t` })).toBe(0);
+  const logs = h.effects.log.mock.calls.flat();
+  expect(logs[0]).toEqual({ level: 'warn', mode, event: 'invalid-alert-region', region: 'eu-central-1' });
+  expect(logs.filter(({ event }) => event === 'invalid-alert-region')).toHaveLength(1);
+  expect(JSON.stringify(logs)).not.toContain(malformedAlertRegion);
   expect(h.effects.alert).not.toHaveBeenCalled();
   if (mode === 'backup') expect(h.put).toHaveBeenCalledTimes(3);
 });
@@ -620,16 +626,20 @@ it.each([
 it('logs the alert fallback and publishes once in the default region after a backup failure', async () => {
   const h = harness({ probe: 'f|on|backup_reader|f|170005' });
   const config = {
-    ...writerEnv, ALERT_AWS_REGION: 'fake invalid region', ALERT_SMS_PHONE: 'fake-phone-for-mock',
+    ...writerEnv, ALERT_AWS_REGION: malformedAlertRegion, ALERT_SMS_PHONE: 'fake-phone-for-mock',
     ALERT_AWS_ACCESS_KEY_ID: 'fake-alert-id', ALERT_AWS_SECRET_ACCESS_KEY: 'fake-alert-secret',
   };
-  const log = vi.fn();
   const send = vi.fn().mockResolvedValue({});
   const factory = vi.fn(() => ({ send, destroy: vi.fn() }));
-  h.effects.alert.mockImplementation((message) => publishAlert(config, message, log, factory));
+  h.effects.alert.mockImplementation((message) => publishAlert(config, message, factory));
   expect(await h.job('backup', config)).toBe(1);
   expect(factory).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ region: 'eu-central-1' }));
-  expect(log).toHaveBeenCalledExactlyOnceWith({ level: 'warn', event: 'invalid-alert-region', region: 'eu-central-1' });
+  const logs = h.effects.log.mock.calls.flat();
+  expect(logs).toEqual([
+    { level: 'warn', mode: 'backup', event: 'invalid-alert-region', region: 'eu-central-1' },
+    { level: 'error', mode: 'backup', event: 'failed', reason: expect.stringContaining('pg_is_in_recovery() is false') },
+  ]);
+  expect(JSON.stringify(logs)).not.toContain(malformedAlertRegion);
   expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input: expect.objectContaining({
     Message: expect.stringContaining('pg_is_in_recovery() is false'),
   }) }), { abortSignal: expect.any(AbortSignal) });

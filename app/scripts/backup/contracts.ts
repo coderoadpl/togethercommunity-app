@@ -50,6 +50,7 @@ type LogEvent = ResultDetails & {
   event: string;
   reason?: string;
   backupKeys?: string[];
+  region?: string;
 };
 
 export type Effects = LocalEffects & {
@@ -70,7 +71,14 @@ export function required(env: Env, name: string): string {
   return value;
 }
 
-export const AWS_REGION = /^[a-z]{2,4}(?:-[a-z]+)+-[1-9]\d*$/u;
+const AWS_REGION = /^[a-z]{2,4}(?:-[a-z]+)+-[1-9]\d*$/u;
+const DEFAULT_ALERT_REGION = 'eu-central-1';
+
+export function alertRegionFrom(env: Env) {
+  const configured = optional(env, 'ALERT_AWS_REGION');
+  if (configured !== undefined && !AWS_REGION.test(configured)) return { region: DEFAULT_ALERT_REGION, malformed: true };
+  return { region: configured ?? DEFAULT_ALERT_REGION, malformed: false };
+}
 
 const ENDPOINT_OVERRIDES = ['BACKUP_S3_ENDPOINT', 'ALERT_SNS_ENDPOINT'] as const;
 

@@ -60,6 +60,14 @@ argument. The image labels `org.opencontainers.image.version` and
 
 ## Database backup runner
 
+The alerting and library exceptions in
+[the backup jobs record](decisions/2026-12-13-backup-jobs.md) are proposed,
+not approved. The current doctrine applies without exception until the required
+approved SHA, review link and date are recorded in `app/CLAUDE.md`. This branch
+contains a runner and an image recipe, not scheduled cluster jobs. The runner's
+direct SMS path and the recipe's copyleft libraries do not authorize adding
+those jobs or this image before that record exists.
+
 Build the PostgreSQL 17 and age backup image from `deploy/backup.Dockerfile`
 with `app/` as the build context. No release workflow publishes or signs it yet;
 reference the image you built by digest in the deployment. Run it with exactly
@@ -141,11 +149,13 @@ retrieval instructions; bundled npm package notices are in
 
 A kill that bypasses the runner's handlers, such as an out-of-memory kill,
 forced eviction, or enforced job deadline, sends no SMS from the runner. This
-repository ships no check of backup age scheduled outside the cluster. Provide
-one by running this image's `monitor` mode with read-only object storage
-credentials and a separate SMS-only identity from a scheduler outside the
-cluster, so it can still alert when a backup is missed or the cluster is
-unreachable.
+repository ships no check of backup age scheduled outside the cluster. Such a
+check must run on its own schedule with read-only object storage access and
+route paging through `.github/actions/alert-gate` under the current doctrine,
+so it can still alert when a backup is missed or the cluster is unreachable.
+The proposed exception covers only the four cluster jobs, not an external
+sender. Running this runner's `monitor` mode outside the cluster would still
+attempt SMS directly and does not provide a doctrine-compliant alert path.
 
 The cluster jobs' alert settings hold a separate identity that may only publish
 SMS through SNS. Never store the access keys of the GitHub smoke monitors in

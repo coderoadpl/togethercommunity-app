@@ -81,21 +81,32 @@ sharp and loaded by it at runtime through dynamic linking. The LGPL-3.0
 obligations are satisfied by that dynamic linking together with upstream
 source availability, documented at
 [sharp.pixelplumbing.com](https://sharp.pixelplumbing.com/). libvips is the one
-copyleft entry among the npm dependencies; the full machine-checked exception
+copyleft entry in the dependency policy; the full machine-checked exception
 registry — fonts, datasets, permissive MIT variants and these prebuilds — lives
-in `app/scripts/license-lint.ts`. The other copyleft entry in the dependency
-policy is the backup image exception below.
+in `app/scripts/license-lint.ts`.
 
-**Backup image / system libraries.** Under the
-[owner decision of 2026-12-13 for PR #637](https://github.com/coderoadpl/togethercommunity-app/pull/637#issuecomment-7676507481),
-the database backup image built from `deploy/backup.Dockerfile` may ship
-unmodified, separately packaged Debian shared libraries under GPL and LGPL
-terms. The Licensing rule of `app/CLAUDE.md` narrows that to a closed list and
-holds the conditions. The shared libraries come from `libc6`, `libcom-err2`,
-`libffi8`, `libgcc-s1`, `libgmp10`, `libgnutls30`, `libgssapi-krb5-2`,
-`libhogweed6`, `libidn2-0`, `libk5crypto3`, `libkeyutils1`, `libkrb5-3`,
-`libkrb5support0`, `libldap-2.5-0`, `liblz4-1`, `libnettle8`, `libp11-kit0`,
-`libpq5`, `libreadline8`, `libsasl2-2`, `libssl3`, `libstdc++6`, `libtasn1-6`,
+**Backup image / system libraries (proposed).**
+[The backup jobs record](app/docs/decisions/2026-12-13-backup-jobs.md) proposes
+an exception for the closed list of Debian system libraries under GPL and LGPL
+terms that it names, loaded as unmodified, separately packaged shared libraries.
+Only the repository owner's personal approving review on PR #640 for the exact
+proposed head commit can approve it; that same head must pass the applicable
+repository merge gates. Before a change that adds this image merges, the
+approved SHA, review link and date must be recorded in `app/CLAUDE.md`.
+Approval does not carry over to another head. Until that record exists, the
+licensing rule applies without exception and no such image may be added.
+The record holds the full scope and conditions, including copyright notices,
+licence texts, exact source versions, source availability for as long as the
+image is offered, and no library code copied into the application. Any other
+copyleft dependency, including any AGPL library, needs a new dated decision.
+
+The image recipe on this branch specifies the following runtime inventory;
+this is not an approval or an expansion of the proposed exception.
+The shared libraries come from `libc6`, `libcom-err2`, `libffi8`, `libgcc-s1`,
+`libgmp10`, `libgnutls30`, `libgssapi-krb5-2`, `libhogweed6`, `libidn2-0`,
+`libk5crypto3`, `libkeyutils1`, `libkrb5-3`, `libkrb5support0`,
+`libldap-2.5-0`, `liblz4-1`, `libnettle8`, `libp11-kit0`, `libpq5`,
+`libreadline8`, `libsasl2-2`, `libssl3`, `libstdc++6`, `libtasn1-6`,
 `libtinfo6`, `libunistring2`, `libzstd1` and `zlib1g`. `libzstd1` is dual licensed
 (BSD-3-Clause OR GPL-2.0-only); this image uses its BSD option and preserves
 its MIT component notices. `base-files` contributes only licence texts;

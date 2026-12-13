@@ -99,19 +99,21 @@ SMS closes every incident.
 Every SMS goes through `.github/actions/alert-gate`; a monitor that decides for
 itself when to page is a bug — see `app/docs/observability.md`.
 
-Exception ([owner decision of 2026-12-13 for PR #636](https://github.com/coderoadpl/togethercommunity-app/pull/636#issuecomment-7676500807)): the four database backup jobs
-that PR #636 adds, which run `app/scripts/backup-runner.ts` in the cluster
-(backup, monitor, integrity, retention-check), cannot use the gate, which runs
-only inside GitHub Actions. Each attempts one SMS directly through SNS on every
-handled failed run. They do not start observe-only, keep no page state between
-runs and send no `RECOVERED` SMS, so a failure that repeats pages on every
-scheduled run until it is fixed. The exception covers these four jobs only;
-every other monitor still pages only through the gate.
+Backup jobs in the cluster (proposed):
+`app/docs/decisions/2026-12-13-backup-jobs.md` proposes that the four database
+backup jobs that run `app/scripts/backup-runner.ts` in the cluster (backup,
+monitor, integrity, retention-check) each attempt one SMS directly through SNS
+on every handled failed run, outside the gate, with no observe-only start, no
+page state between runs and no `RECOVERED` SMS. Only the repository owner's
+personal approving review on PR #640 for the exact proposed head commit can
+approve this proposal. That same head must pass the applicable repository merge
+gates. The review date is the decision date; before a change that adds such a
+job merges, record the approved SHA, review link and date here. Approval does
+not carry over to another head. An AI PASS, green checks or a merge without
+that review do not constitute owner approval.
 
-This repository adds a condition that the decision does not state. A run that
-is killed or never starts sends nothing, so these jobs may be the backup path
-only while a check of backup age that runs outside the cluster, on its own
-schedule, alerts on a missing or stale backup.
+This proposal does not change the rules above: until that record is here, they
+apply without exception and no such job may be added.
 
 ## Tenant neutrality (owner decision 2026-09-06 — HARD RULE)
 
@@ -351,28 +353,18 @@ patterns across every tracked file. An exception needs a line in
   through dynamic linking; the LGPL obligations are satisfied by that dynamic
   linking together with upstream source availability
   (sharp.pixelplumbing.com) — recorded in THIRD-PARTY-LICENSES.md.
-  Accepted exception ([owner decision of 2026-12-13 for PR #637](https://github.com/coderoadpl/togethercommunity-app/pull/637#issuecomment-7676507481)):
-  the database backup image built from `deploy/backup.Dockerfile`, added with
-  the cluster backup jobs, may ship Debian system libraries that the programs
-  in the image load as unmodified, separately packaged shared libraries. Each
-  library stays unmodified, the image carries its copyright notice, licence
-  text and exact source version, and no code from these libraries is copied
-  into the application. The decision names GNU Readline, the GNU C Library and
-  the GCC runtime libraries as examples. This repository narrows it to a
-  closed list, which the decision does not state: GNU Readline `libreadline8`
-  (GPL-3.0-or-later), the GNU C Library `libc6` (LGPL-2.1-or-later), the GCC
-  runtime libraries `libgcc-s1` and `libstdc++6` (GPL-3.0-or-later WITH
-  GCC-exception-3.1), GnuTLS `libgnutls30` (LGPL-2.1-or-later), Libtasn1
-  `libtasn1-6` (LGPL-2.1-or-later), Nettle `libnettle8` and `libhogweed6`
-  (LGPL-3.0-or-later OR GPL-2.0-or-later), GMP `libgmp10` (LGPL-3.0-or-later OR
-  GPL-2.0-or-later), Libidn2 `libidn2-0` (LGPL-3.0-or-later OR
-  GPL-2.0-or-later), libunistring `libunistring2` (LGPL-3.0-or-later OR
-  GPL-2.0-or-later) and keyutils `libkeyutils1` (LGPL-2.0-or-later). This
-  repository also requires that the notices in the image give clear directions
-  to where the corresponding source of each exact version can be obtained, and
-  that the source stays obtainable there for as long as the image is offered.
-  Any other copyleft dependency, including any AGPL library, needs a new dated
-  decision.
+  Backup image (proposed): `app/docs/decisions/2026-12-13-backup-jobs.md`
+  proposes that the database backup image built from
+  `deploy/backup.Dockerfile` may ship a closed list of Debian system libraries
+  under GPL and LGPL terms, which the programs in the image load as unmodified,
+  separately packaged shared libraries. Only the repository owner's personal
+  approving review on PR #640 for the exact proposed head commit can approve
+  this proposal. That same head must pass the applicable repository merge
+  gates. The review date is the decision date; before a change that adds this
+  image merges, record the approved SHA, review link and date here. Approval
+  does not carry over to another head. An AI PASS, green checks or a merge
+  without that review do not constitute owner approval. This proposal does not
+  change the rule above: until that record is here, no such image may be added.
 - Clean-room discipline for AGPL inspiration sources (inventory in the owner's
   private materials): reading agents produce behavioral specs in their own
   words; implementing agents work from specs only and never open those sources.

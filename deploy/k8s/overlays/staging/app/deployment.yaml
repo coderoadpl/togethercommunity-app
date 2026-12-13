@@ -1,0 +1,86 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: together-app
+  namespace: together
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+    rollingUpdate: null
+  template:
+    spec:
+      initContainers:
+        - name: schema-gate
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: together-staging-app-env
+                  key: DATABASE_URL
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+              ephemeral-storage: 16Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+              ephemeral-storage: 64Mi
+      containers:
+        - name: app
+          envFrom:
+            - configMapRef:
+                name: together-app-config
+            - configMapRef:
+                name: together-site-config
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: together-staging-app-env
+                  key: DATABASE_URL
+            - name: BETTER_AUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: together-staging-app-env
+                  key: BETTER_AUTH_SECRET
+            - name: SECRETS_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: together-staging-app-env
+                  key: SECRETS_MASTER_KEY
+            - name: EMAIL_DISPATCH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: together-staging-app-env
+                  key: EMAIL_DISPATCH_SECRET
+            - name: MARKETING_TICK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: together-staging-app-env
+                  key: MARKETING_TICK_SECRET
+            - name: CRON_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: together-staging-app-env
+                  key: CRON_SECRET
+            - name: SMOKE_MEMBER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: together-staging-app-env
+                  key: SMOKE_MEMBER_PASSWORD
+            - name: SMOKE_CREATOR_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: together-staging-app-env
+                  key: SMOKE_CREATOR_PASSWORD
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+              ephemeral-storage: 128Mi
+            limits:
+              cpu: 400m
+              memory: 384Mi
+              ephemeral-storage: 512Mi

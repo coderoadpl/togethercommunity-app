@@ -114,6 +114,9 @@ const resolveTarget = (overrides: Record<string, string>) => executeStep('Resolv
 });
 
 const waitForAlias = (servedLines: readonly string[], event = 'workflow_dispatch', curlExit = 0) => {
+  if (event === 'schedule') {
+    return waitForAliasHealth(JSON.stringify({ data: { sha: servedLines.join('\n') } }), event, curlExit);
+  }
   const stubs = mkdtempSync(join(tmpdir(), 'prod-smoke-stubs-'));
   try {
     const quoted = servedLines.map((line) => `'${line}'`).join(' ');
@@ -834,6 +837,39 @@ describe('prod-smoke workflow', () => {
     } });
     expect(result.requests).toHaveLength(30);
     expect(result.sleeps).toHaveLength(30);
+  });
+
+  it.each([
+    { name: 'an HTTP error', sha: 'a'.repeat(40), httpStatus: 503, curlExit: 0 },
+    { name: 'a redirect', sha: 'a'.repeat(40), httpStatus: 302, curlExit: 0 },
+    { name: 'a failed request with a valid body', sha: 'a'.repeat(40), httpStatus: 200, curlExit: 28 },
+    { name: 'a trailing line feed', sha: `${'a'.repeat(40)}\n`, httpStatus: 200, curlExit: 0 },
+    { name: 'leading whitespace', sha: ` ${'a'.repeat(40)}`, httpStatus: 200, curlExit: 0 },
+    { name: 'trailing whitespace', sha: `${'a'.repeat(40)} `, httpStatus: 200, curlExit: 0 },
+    { name: 'a number', sha: 123, httpStatus: 200, curlExit: 0 },
+    { name: 'an object', sha: { value: 'a'.repeat(40) }, httpStatus: 200, curlExit: 0 },
+    { name: 'an expected commit with an HTTP error', sha: DEPLOYED_SHA, httpStatus: 500, curlExit: 0 },
+  ])('treats scheduled health with $name as an alias failure using real jq', ({ sha, httpStatus, curlExit }) => {
+    const result = waitForAliasHealth(JSON.stringify({ data: { sha } }), 'schedule', curlExit, httpStatus);
+    expect(result.status, result.log).toBe(0);
+    expect(result.outputs).toEqual({ checked: 'true', failing: 'deployment-alias', matched: 'false' });
+    expect(result.requests).toHaveLength(12);
+    expect(result.log).toContain(`still serves "" instead of ${DEPLOYED_SHA}`);
+  });
+
+  it.each([200, 201, 299])('accepts a clean different scheduled commit with HTTP %s using real jq', (httpStatus) => {
+    const result = waitForAliasHealth(JSON.stringify({ data: { sha: 'a'.repeat(40) } }), 'schedule', 0, httpStatus);
+    expect(result.status, result.log).toBe(0);
+    expect(result.outputs).toEqual({ checked: 'true', superseded: 'true' });
+    expect(result.requests).toHaveLength(12);
+  });
+
+  it('matches the expected scheduled commit from a successful read using real jq', () => {
+    const result = waitForAliasHealth(JSON.stringify({ data: { sha: DEPLOYED_SHA } }));
+    expect(result.status, result.log).toBe(0);
+    expect(result.outputs).toEqual({ checked: 'true', matched: 'true' });
+    expect(result.requests).toHaveLength(1);
+    expect(result.sleeps).toEqual([]);
   });
 
   it('ends a superseded scheduled measurement green without gate, SMS, state or marker', () => {

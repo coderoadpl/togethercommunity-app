@@ -206,7 +206,18 @@ jobs:
           attempts=30
           if [ "$EVENT_NAME" = "schedule" ]; then attempts=12; fi
           for _ in $(seq 1 "$attempts"); do
-            served=$(curl -sS --max-time 15 "$BASE_URL/api/health" | jq -r '.data.sha // ""') || served=""
+            if [ "$EVENT_NAME" = "schedule" ]; then
+              served=""
+              if response=$(curl -sS --max-time 15 --write-out '\n%{http_code}' "$BASE_URL/api/health"); then
+                http_status="${response##*$'\n'}"
+                if [[ "$http_status" =~ ^2[0123456789]{2}$ ]]; then
+                  served=$(jq -er '.data.sha | select(type == "string" and length == 40 and test("^[0123456789abcdef]{40}$"))' \
+                    <<< "${response%$'\n'*}") || served=""
+                fi
+              fi
+            else
+              served=$(curl -sS --max-time 15 "$BASE_URL/api/health" | jq -r '.data.sha // ""') || served=""
+            fi
             [[ "$served" =~ $commit_pattern ]] || served=""
             [ "$served" = "$EXPECTED_SHA" ] && break
             sleep 10

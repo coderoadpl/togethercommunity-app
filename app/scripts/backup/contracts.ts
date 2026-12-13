@@ -1,0 +1,76 @@
+import type { Readable } from 'node:stream';
+
+export class BackupFailure extends Error {}
+
+export type Mode = 'backup' | 'monitor' | 'integrity' | 'retention-check';
+export type SourceKind = 'read-replica' | 'single-node-read-only';
+export type Env = Readonly<Record<string, string | undefined>>;
+export type Settings = {
+  bucket: string;
+  region: string;
+  prefix: 'neon' | 'ovh';
+  coreTables: string[];
+  accessKeyId: string;
+  secretAccessKey: string;
+  endpoint: string | undefined;
+};
+
+export type ListedObject = { key: string; size: number; modified: Date };
+export type ObjectBody = { text: string } | { path: string; size: number };
+export type Writer = { put: (key: string, body: ObjectBody, checksum: string) => Promise<string | undefined> };
+export type Reader = {
+  list: () => AsyncIterable<ListedObject>;
+  get: (key: string) => Promise<Readable>;
+};
+
+type Inspection = { hex: string; bytes: number; header: Buffer };
+type Workspace = {
+  path: (name: string) => string;
+  inspect: (path: string) => Promise<Inspection>;
+  remove: (path: string) => void;
+  download: (body: Readable, path: string) => Promise<void>;
+};
+export type LocalEffects = {
+  run: (command: 'psql' | 'pg_dump' | 'age', args: string[], env?: Env) => Promise<string>;
+  withWorkspace: <T>(run: (work: Workspace) => Promise<T>) => Promise<T>;
+};
+export type Effects = LocalEffects & {
+  now: () => Date;
+  writer: (settings: Settings) => Writer;
+  reader: (settings: Settings) => Reader;
+  alert: (message: string) => Promise<void>;
+  log: (event: { level: 'info' | 'error'; mode: Mode | 'invalid'; event: string; reason?: string }) => void;
+};
+
+export function required(env: Env, name: string): string {
+  const value = env[name];
+  if (!value?.trim()) throw new BackupFailure(`missing ${name}`);
+  return value;
+}
+
+export function parseMode(args: readonly string[]): Mode {
+  const [mode] = args;
+  if (args.length === 1 && (mode === 'backup' || mode === 'monitor' || mode === 'integrity' || mode === 'retention-check')) return mode;
+  throw new BackupFailure('expected exactly one backup mode');
+}
+
+export function isSourceKind(value: unknown): value is SourceKind {
+  return value === 'read-replica' || value === 'single-node-read-only';
+}
+
+export function settingsFrom(env: Env): Settings {
+  const prefix = env['BACKUP_S3_PREFIX'] ?? 'neon';
+  if (prefix !== 'neon' && prefix !== 'ovh') throw new BackupFailure('invalid BACKUP_S3_PREFIX');
+  const coreTables = (env['CORE_TABLES'] ?? 'tenants,members,products').split(',');
+  if (coreTables.some((name) => !/^[a-z_][a-z0-9_]{0,62}$/u.test(name)) || new Set(coreTables).size !== coreTables.length) {
+    throw new BackupFailure('invalid CORE_TABLES');
+  }
+  return {
+    bucket: required(env, 'BACKUP_S3_BUCKET'), region: required(env, 'BACKUP_AWS_REGION'), prefix, coreTables,
+    accessKeyId: required(env, 'AWS_ACCESS_KEY_ID'), secretAccessKey: required(env, 'AWS_SECRET_ACCESS_KEY'),
+    endpoint: env['BACKUP_S3_ENDPOINT'],
+  };
+}
+
+export const AGE_HEADER = Buffer.from('age-encryption.org/v1\n');
+export const METADATA_LIMIT = 64 * 1024;

@@ -1,0 +1,301 @@
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { Readable } from 'node:stream';
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import type { Effects, Env, ListedObject, LocalEffects, ObjectBody, Reader } from './contracts.js';
+import { checksumFile } from './inventory.js';
+import { localEffects, watchTermination } from './local.js';
+import { runBackupJob } from './run.js';
+
+const now = new Date('2026-03-02T07:00:00Z');
+const asKey = (day: string) => `neon/${day}/backup--${day.replace(/-/gu, '')}T023700Z`;
+const base = asKey('2026-03-02');
+const name = 'backup--20260302T023700Z';
+const suffixes = ['.dump.age', '.sha256', '.manifest.json'];
+const dbUrl = 'postgresql://backup_reader:fake%3Apass@db.example.invalid/example?sslmode=require';
+const env = {
+  BACKUP_S3_BUCKET: 'fake-backup-bucket', BACKUP_AWS_REGION: 'test-region', AWS_ACCESS_KEY_ID: 'fake-access-id',
+  AWS_SECRET_ACCESS_KEY: 'fake-access-secret',
+};
+const writerEnv = { ...env, BACKUP_DATABASE_URL: dbUrl, BACKUP_AGE_RECIPIENT: 'age1fakepublicrecipient' };
+const core = { tenants: 1, members: 2, products: 3 };
+const cipher = Buffer.from('age-encryption.org/v1\nmock encrypted bytes');
+const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+const dumpHex = hash('mock plain bytes');
+const cipherHex = hash(cipher);
+const manifest = {
+  timestamp: '20260302T023700Z', source: 'read-replica', role: 'backup_reader', database: 'example', dumpFile: `${name}.dump`,
+  serverVersion: '17.5', pgMajor: 17, dumpBytes: 16, encryptedBytes: cipher.length, sha256Dump: dumpHex, sha256Encrypted: cipherHex, rowCounts: core,
+};
+const legacyManifest = { ...manifest, runUrl: 'https://origin.example.invalid/job' };
+const checksums = checksumFile(name, dumpHex, cipherHex);
+const workspaces: string[] = [];
+
+afterEach(() => {
+  for (const dir of workspaces.splice(0)) rmSync(dir, { force: true, recursive: true });
+});
+
+function triplet(key: string, modified = new Date('2026-03-02T02:37:00Z')): ListedObject[] {
+  return suffixes.map((suffix) => ({ key: key + suffix, size: suffix === '.dump.age' ? cipher.length : 100, modified }));
+}
+
+function fakeReader(list: ListedObject[] = triplet(base), content: Record<string, Buffer | string> = {}) {
+  const blobs: Record<string, string | Buffer> = {
+    [`${base}.dump.age`]: cipher, [`${base}.manifest.json`]: JSON.stringify(legacyManifest), [`${base}.sha256`]: checksums,
+    ...content,
+  };
+  return {
+    list: vi.fn(async function* () { yield* list; }),
+    get: vi.fn(async (key: string) => {
+      const blob = blobs[key];
+      if (blob === undefined) throw new Error('test requested a missing object');
+      const data = Buffer.from(blob);
+      return Readable.from([data.subarray(0, 7), data.subarray(7)]);
+    }),
+  } satisfies Reader;
+}
+
+function harness({ reader = fakeReader(), probe = 't|on|backup_reader|f|170005', rowCounts = core }: {
+  reader?: Reader; probe?: string; rowCounts?: Record<string, number>;
+} = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'backup-test-'));
+  workspaces.push(root);
+  const events = new EventEmitter();
+  const signal = watchTermination(events);
+  const local = localEffects(signal, root);
+  const run = vi.fn<LocalEffects['run']>(async (command, args) => {
+    switch (command) {
+      case 'psql':
+        return args.at(-1)?.includes('pg_is_in_recovery') ? probe : JSON.stringify({ serverVersion: '17.5', database: 'example', rowCounts });
+      case 'pg_dump':
+        writeFileSync(args.at(-1) ?? '', 'mock plain bytes');
+        break;
+      case 'age':
+        writeFileSync(args[3] ?? '', cipher);
+        break;
+    }
+    return '';
+  });
+  const put = vi.fn(async (_key: string, body: ObjectBody, checksum: string) => {
+    if ('path' in body) expect(readdirSync(dirname(body.path))).toEqual([`${name}.dump.age`]);
+    return checksum;
+  });
+  const effects = {
+    ...local,
+    now: () => now,
+    run,
+    writer: vi.fn(() => ({ put })),
+    reader: vi.fn(() => reader),
+    log: vi.fn<Effects['log']>(),
+    alert: vi.fn<Effects['alert']>().mockResolvedValue(undefined),
+  } satisfies Effects;
+  const job = (mode: string, config: Env = env) => runBackupJob([mode], config, {
+    ...effects,
+    now: mode === 'backup' ? () => new Date('2026-03-02T02:37:00Z') : effects.now,
+  }, signal);
+  return { job, effects, root, events, put };
+}
+
+describe('backup', () => {
+  it('probes first, encrypts, removes plaintext before any upload, and writes the compatible artefacts', async () => {
+    const h = harness();
+    expect(await h.job('backup', { ...writerEnv, POD_NAME: 'fake-pod', JOB_NAME: 'fake-job' })).toBe(0);
+    expect(h.effects.run.mock.calls.map(([command]) => command)).toEqual(['psql', 'psql', 'pg_dump', 'age']);
+    expect(h.effects.run.mock.calls[0]?.[1].at(-1)).toMatch(/pg_is_in_recovery.*transaction_read_only.*current_user[\s\S]*rolsuper[\s\S]*server_version_num/u);
+    expect(h.effects.run.mock.calls[1]?.[1].at(-1)).toContain('{tenants,members,products}');
+    const [, args, pgEnv] = h.effects.run.mock.calls[2] ?? [];
+    expect(args).toEqual(expect.arrayContaining(['--format=custom', '--no-owner', '--no-privileges', '--schema=public', '--schema=drizzle']));
+    expect(args?.join(' ')).not.toContain('fake');
+    expect(pgEnv).toMatchObject({ PGHOST: 'db.example.invalid', PGDATABASE: 'example', PGPASSWORD: 'fake:pass' });
+    expect(h.effects.run.mock.calls[3]?.[2]).toBeUndefined();
+    expect(h.put.mock.calls.map(([key]) => key)).toEqual(suffixes.map((suffix) => base + suffix));
+    expect(h.put.mock.calls[0]?.[2]).toBe(Buffer.from(cipherHex, 'hex').toString('base64'));
+    expect(h.put.mock.calls[1]?.[1]).toEqual({ text: checksums });
+    const body = h.put.mock.calls[2]?.[1];
+    expect(body && 'text' in body && JSON.parse(body.text)).toMatchObject({ ...manifest, origin: { pod: 'fake-pod', job: 'fake-job' } });
+    expect(h.effects.reader).not.toHaveBeenCalled();
+    expect(h.effects.alert).not.toHaveBeenCalled();
+    expect(readdirSync(h.root)).toEqual([]);
+  });
+
+  it('allows single-node-read-only and records that source', async () => {
+    const h = harness({ probe: 'f|on|backup_reader|f|170005' });
+    expect(await h.job('backup', { ...writerEnv, BACKUP_SOURCE_KIND: 'single-node-read-only' })).toBe(0);
+    const body = h.put.mock.calls[2]?.[1];
+    expect(body && 'text' in body && JSON.parse(body.text)).toMatchObject({ source: 'single-node-read-only' });
+  });
+
+  it.each([
+    ['read-replica', 'f|on|backup_reader|f|170005', 'pg_is_in_recovery() is false'],
+    ['single-node-read-only', 'f|off|backup_reader|f|170005', 'transaction_read_only is off'],
+    ['single-node-read-only', 'f|on|other|f|170005', 'current_user does not match'],
+    ['single-node-read-only', 'f|on|backup_reader|t|170005', 'superuser'],
+    ['read-replica', 't|on|backup_reader|f|160005', 'not PostgreSQL 17'],
+  ])('stops %s before dumping for failed probe %s', async (kind, probe, reason) => {
+    const h = harness({ probe });
+    expect(await h.job('backup', { ...writerEnv, BACKUP_SOURCE_KIND: kind })).toBe(1);
+    expect(h.effects.run).toHaveBeenCalledTimes(1);
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason));
+  });
+
+  it.each([['BACKUP_SOURCE_KIND', 'primary'], ['BACKUP_AGE_RECIPIENT', 'AGE-SECRET-KEY-']])('refuses invalid %s before making a connection', async (key, value) => {
+    const h = harness();
+    expect(await h.job('backup', { ...writerEnv, [key]: value })).toBe(1);
+    expect(h.effects.run).not.toHaveBeenCalled();
+    expect(h.effects.alert).toHaveBeenCalledTimes(1);
+  });
+
+  it('uploads all three objects before alerting on a missing core table', async () => {
+    const h = harness({ rowCounts: { members: 2, tenants: 1 } });
+    expect(await h.job('backup', writerEnv)).toBe(1);
+    expect(h.put).toHaveBeenCalledTimes(3);
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('missing core tables'));
+  });
+
+  it.each([1, 2, 3])('fails if upload %i does not receive a matching SHA-256', async (index) => {
+    const h = harness();
+    let n = 0;
+    h.put.mockImplementation(async (_key, _body, sum) => ++n === index ? 'wrong' : sum);
+    expect(await h.job('backup', writerEnv)).toBe(1);
+    expect(h.put).toHaveBeenCalledTimes(index);
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('did not confirm the uploaded SHA-256'));
+    expect(readdirSync(h.root)).toEqual([]);
+  });
+
+  it.each(['error', 'SIGTERM', 'SIGINT', 'uncaughtException'])('removes partial plaintext after %s', async (failure) => {
+    const h = harness();
+    h.effects.run.mockImplementationOnce(async () => 't|on|backup_reader|f|170005');
+    h.effects.run.mockImplementationOnce(async () => JSON.stringify({ serverVersion: '17.5', database: 'example', rowCounts: core }));
+    h.effects.run.mockImplementationOnce(async (_command, args) => {
+      writeFileSync(args.at(-1) ?? '', 'partial plaintext');
+      if (failure === 'error') throw new Error(dbUrl);
+      h.events.emit(failure, new Error(dbUrl));
+      return '';
+    });
+    expect(await h.job('backup', writerEnv)).toBe(1);
+    expect(readdirSync(h.root)).toEqual([]);
+    expect(h.put).not.toHaveBeenCalled();
+    expect(h.effects.alert).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify([...h.effects.log.mock.calls, ...h.effects.alert.mock.calls])).not.toContain(dbUrl);
+    if (failure.startsWith('SIG')) expect(h.effects.alert).toHaveBeenCalledWith(expect.stringContaining(failure));
+  });
+});
+
+describe('monitor', () => {
+  it('passes a fresh triplet and reads its legacy manifest without fetching the dump', async () => {
+    const r = fakeReader();
+    const h = harness({ reader: r });
+    expect(await h.job('monitor')).toBe(0);
+    expect(r.get).toHaveBeenCalledExactlyOnceWith(`${base}.manifest.json`);
+    expect(h.effects.writer).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['absent', []],
+    ['incomplete', [...triplet(asKey('2026-03-01'), new Date('2026-03-01T02:37:00Z')), ...triplet(base).slice(0, 2)]],
+    ['empty', triplet(base).map((obj) => ({ ...obj, size: 0 }))],
+    ['stale at 36 hours', triplet(base, new Date(now.getTime() - 36 * 3600_000))],
+    ['future', triplet(base, new Date(now.getTime() + 1))],
+  ])('alerts when the newest dump is %s', async (_title, objects) => {
+    const h = harness({ reader: fakeReader(objects) });
+    expect(await h.job('monitor')).toBe(1);
+    expect(h.effects.alert).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['invalid JSON', '{'],
+    ['invalid fields', JSON.stringify({ ...manifest, sha256Encrypted: 'bad' })],
+    ['mismatched object', JSON.stringify({ ...manifest, timestamp: '20260101T000000Z' })],
+    ['wrong size', JSON.stringify({ ...manifest, encryptedBytes: 1 })],
+    ['missing table', JSON.stringify({ ...manifest, rowCounts: { tenants: 1, products: 1 } })],
+    ['oversized body', ' '.repeat(64 * 1024 + 1)],
+  ])('rejects a manifest with %s', async (_title, text) => {
+    const h = harness({ reader: fakeReader(triplet(base), { [`${base}.manifest.json`]: text }) });
+    expect(await h.job('monitor')).toBe(1);
+    expect(h.effects.alert).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('integrity', () => {
+  it('checks the newest complete triplet, then removes the downloaded file', async () => {
+    const r = fakeReader([...triplet(base), ...triplet(asKey('2026-03-03'), new Date('2026-03-03T02:37:00Z')).slice(0, 1)]);
+    const h = harness({ reader: r });
+    expect(await h.job('integrity')).toBe(0);
+    expect(r.get.mock.calls.flat()).toEqual([`${base}.manifest.json`, `${base}.sha256`, `${base}.dump.age`]);
+    expect(h.effects.run).not.toHaveBeenCalled();
+    expect(h.effects.writer).not.toHaveBeenCalled();
+    expect(readdirSync(h.root)).toEqual([]);
+  });
+
+  it.each([
+    ['wrong pgMajor', '.manifest.json', JSON.stringify({ ...manifest, pgMajor: 16 })],
+    ['zero count', '.manifest.json', JSON.stringify({ ...manifest, rowCounts: { ...core, tenants: 0 } })],
+    ['wrong checksum line', '.sha256', checksums.replace(dumpHex, 'a'.repeat(64))],
+    ['wrong ciphertext SHA', '.dump.age', Buffer.concat([cipher.subarray(0, -1), Buffer.from('!')])],
+    ['missing age header', '.dump.age', Buffer.alloc(cipher.length, 0x41)],
+  ])('alerts and cleans up for %s', async (_title, suffix, value) => {
+    const h = harness({ reader: fakeReader(triplet(base), { [`${base}${suffix}`]: value }) });
+    expect(await h.job('integrity')).toBe(1);
+    expect(h.effects.alert).toHaveBeenCalledTimes(1);
+    expect(readdirSync(h.root)).toEqual([]);
+  });
+});
+
+describe('retention-check', () => {
+  const history = (days: number) => Array.from({ length: days }, (_, offset) =>
+    new Date(now.getTime() - offset * 86_400_000).toISOString().slice(0, 10)).flatMap((day) => triplet(asKey(day)));
+
+  it('requires 35 UTC days and tolerates two additional complete days without fetching objects', async () => {
+    for (const length of [35, 37]) {
+      const r = fakeReader(history(length));
+      expect(await harness({ reader: r }).job('retention-check')).toBe(0);
+      expect(r.get).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    ['missing day', history(34)],
+    ['incomplete triplet', history(35).slice(0, -1)],
+    ['expired object', history(38)],
+    ['future day', [...history(35), ...triplet(asKey('2026-03-03'))]],
+    ['unknown suffix', [...history(35), { key: `${base}.dump`, modified: now, size: 10 }]],
+    ['invalid date', [...history(35), ...triplet(asKey('2026-02-31'))]],
+  ])('alerts for %s', async (_title, objects) => {
+    const h = harness({ reader: fakeReader(objects) });
+    expect(await h.job('retention-check')).toBe(1);
+    expect(h.effects.writer).not.toHaveBeenCalled();
+    expect(h.effects.alert).toHaveBeenCalledTimes(1);
+  });
+});
+
+it.each(['monitor', 'integrity', 'retention-check'])('rejects even empty writer-only variables before %s starts', async (mode) => {
+  for (const variable of ['BACKUP_DATABASE_URL', 'BACKUP_AGE_RECIPIENT']) {
+    const h = harness();
+    expect(await h.job(mode, { ...env, [variable]: '' })).toBe(1);
+    expect(h.effects.reader).not.toHaveBeenCalled();
+    expect(h.effects.run).not.toHaveBeenCalled();
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`must not receive ${variable}`));
+  }
+});
+
+it('logs the failure and the failed alert separately without leaking credentials', async () => {
+  const h = harness({ reader: fakeReader([]) });
+  h.effects.alert.mockRejectedValueOnce(new Error(`${dbUrl} ${env.AWS_SECRET_ACCESS_KEY}`));
+  expect(await h.job('monitor')).toBe(1);
+  expect(h.effects.log.mock.calls.flat()).toEqual([
+    { level: 'error', mode: 'monitor', event: 'failed', reason: 'no encrypted backup' },
+    { level: 'error', mode: 'monitor', event: 'alert-failed' },
+  ]);
+  expect(h.effects.alert).toHaveBeenCalledTimes(1);
+});
+
+it.each([{ args: [] }, { args: ['unknown-mode'] }, { args: ['monitor', 'backup'] }])('requires exactly one recognized argument ($args)', async ({ args }) => {
+  const h = harness();
+  expect(await runBackupJob(args, env, h.effects, new AbortController().signal)).toBe(1);
+  expect(h.effects.alert).toHaveBeenCalledTimes(1);
+});

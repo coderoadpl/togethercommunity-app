@@ -1,0 +1,140 @@
+import { z } from 'zod';
+
+import { BackupFailure, METADATA_LIMIT, isSourceKind } from './contracts.js';
+import type { ListedObject, Reader, Settings } from './contracts.js';
+
+const DAY = 24 * 60 * 60 * 1000;
+const SUFFIXES = ['.dump.age', '.sha256', '.manifest.json'] as const;
+type Suffix = typeof SUFFIXES[number];
+const KEY_FORMAT = /^(neon|ovh)\/(\d{4}-\d{2}-\d{2})\/(backup--(\d{8}T\d{6}Z))(\.dump\.age|\.sha256|\.manifest\.json)$/u;
+const SHA256 = /^[a-f0-9]{64}$/u;
+
+export const rowCountsSchema = z.record(z.number().int().nonnegative().safe());
+export const utcStamp = (date: Date) => date.toISOString().replace(/\.\d{3}Z$/u, 'Z');
+
+const manifestSchema = z.object({
+  timestamp: z.string().regex(/^\d{8}T\d{6}Z$/u),
+  source: z.custom(isSourceKind),
+  role: z.string().min(1),
+  database: z.string().min(1),
+  dumpFile: z.string(),
+  serverVersion: z.string().min(1),
+  pgMajor: z.number().int().positive(),
+  dumpBytes: z.number().int().positive().safe(),
+  encryptedBytes: z.number().int().positive().safe(),
+  sha256Dump: z.string().regex(SHA256),
+  sha256Encrypted: z.string().regex(SHA256),
+  rowCounts: rowCountsSchema,
+});
+
+type BackupSet = {
+  base: string;
+  day: string;
+  name: string;
+  timestamp: string;
+  objects: Partial<Record<Suffix, ListedObject>>;
+};
+
+export function backupName(timestamp: string): string {
+  return `backup--${timestamp.replace(/[:-]/gu, '')}`;
+}
+
+function parseKey(key: string, prefix: Settings['prefix']) {
+  const match = KEY_FORMAT.exec(key);
+  if (!match) return undefined;
+  const [, actualPrefix, day, name, compact, extension] = match;
+  const suffix = SUFFIXES.find((candidate) => candidate === extension);
+  if (actualPrefix !== prefix || !day || !name || !compact || !suffix || day.replace(/-/gu, '') !== compact.slice(0, 8)) return undefined;
+  const timestamp = `${day}T${compact.slice(9, 11)}:${compact.slice(11, 13)}:${compact.slice(13, 15)}Z`;
+  const parsed = new Date(timestamp);
+  if (!Number.isFinite(parsed.getTime()) || utcStamp(parsed) !== timestamp) return undefined;
+  return { base: `${prefix}/${day}/${name}`, day, name, timestamp: compact, suffix };
+}
+
+async function inventory(reader: Reader, prefix: Settings['prefix'], strict: boolean): Promise<BackupSet[]> {
+  const sets = new Map<string, BackupSet>();
+  for await (const object of reader.list()) {
+    const parsed = parseKey(object.key, prefix);
+    if (!parsed) {
+      if (strict || object.key.endsWith('.dump.age')) throw new BackupFailure('unexpected backup object name');
+      continue;
+    }
+    let set = sets.get(parsed.base);
+    if (!set) {
+      set = { ...parsed, objects: {} };
+      sets.set(parsed.base, set);
+    }
+    set.objects[parsed.suffix] = object;
+  }
+  return [...sets.values()];
+}
+
+function complete(set: BackupSet): boolean {
+  return SUFFIXES.every((suffix) => (set.objects[suffix]?.size ?? 0) > 0);
+}
+
+export async function newestBackup(reader: Reader, settings: Settings, completeOnly: boolean): Promise<BackupSet> {
+  const sets = await inventory(reader, settings.prefix, false);
+  const newest = sets.filter((set) => completeOnly ? complete(set) : set.objects['.dump.age'] !== undefined)
+    .sort((a, b) => (b.objects['.dump.age']?.modified.getTime() ?? 0) - (a.objects['.dump.age']?.modified.getTime() ?? 0)
+      || b.timestamp.localeCompare(a.timestamp))[0];
+  if (!newest) throw new BackupFailure(completeOnly ? 'no complete backup' : 'no encrypted backup');
+  if (!complete(newest)) throw new BackupFailure('newest backup is incomplete or empty');
+  return newest;
+}
+
+export function requireFresh(set: BackupSet, now: Date): void {
+  const age = now.getTime() - (set.objects['.dump.age']?.modified.getTime() ?? Number.NaN);
+  if (!Number.isFinite(age) || age < 0 || age >= 36 * 60 * 60 * 1000) throw new BackupFailure('newest backup is not younger than 36 hours');
+}
+
+export async function objectText(reader: Reader, key: string): Promise<string> {
+  const body = await reader.get(key);
+  let bytes = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of body) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    bytes += buffer.length;
+    if (bytes > METADATA_LIMIT) throw new BackupFailure('backup metadata is too large');
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+export async function readManifest(reader: Reader, set: BackupSet, settings: Settings) {
+  const text = await objectText(reader, `${set.base}.manifest.json`);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new BackupFailure('invalid backup manifest JSON');
+  }
+  const parsed = manifestSchema.safeParse(raw);
+  if (!parsed.success) throw new BackupFailure('invalid backup manifest fields');
+  const manifest = parsed.data;
+  if (manifest.timestamp !== set.timestamp || manifest.dumpFile !== `${set.name}.dump`
+    || manifest.encryptedBytes !== set.objects['.dump.age']?.size || manifest.pgMajor !== 17) {
+    throw new BackupFailure('backup manifest does not match the PostgreSQL 17 artefacts');
+  }
+  if (settings.coreTables.some((table) => !Object.hasOwn(manifest.rowCounts, table))) {
+    throw new BackupFailure('backup manifest is missing core tables');
+  }
+  return manifest;
+}
+
+export function checksumFile(name: string, plainHex: string, encryptedHex: string): string {
+  return `${plainHex}  ${name}.dump\n${encryptedHex}  ${name}.dump.age\n`;
+}
+
+export async function checkRetention(reader: Reader, settings: Settings, now: Date): Promise<void> {
+  const sets = await inventory(reader, settings.prefix, true);
+  const today = Date.parse(`${utcStamp(now).slice(0, 10)}T00:00:00Z`);
+  const expectedDays = new Set(Array.from({ length: 35 }, (_, offset) => utcStamp(new Date(today - offset * DAY)).slice(0, 10)));
+  for (const set of sets) {
+    const day = Date.parse(`${set.day}T00:00:00Z`);
+    if (day > today || day < today - 36 * DAY) throw new BackupFailure('backup object is outside the retention window');
+    if (!complete(set)) throw new BackupFailure('incomplete or empty backup in retention inventory');
+    expectedDays.delete(set.day);
+  }
+  if (expectedDays.size > 0) throw new BackupFailure('missing daily backup in the 35-day retention window');
+}

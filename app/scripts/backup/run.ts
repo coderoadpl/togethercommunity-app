@@ -1,0 +1,156 @@
+import { createHash } from 'node:crypto';
+
+import { z } from 'zod';
+
+import { AGE_HEADER, BackupFailure, isSourceKind, parseMode, required, settingsFrom } from './contracts.js';
+import type { Effects, Env, LocalEffects, Mode, ObjectBody, Reader, Settings, Writer } from './contracts.js';
+import { backupName, checkRetention, checksumFile, newestBackup, objectText, readManifest, requireFresh, rowCountsSchema, utcStamp } from './inventory.js';
+import { DEFAULT_BACKUP_ROLE, majorVersion, parseProbe, postgresEnvironment, readOnlyFailures, validateRecipient } from './source.js';
+
+const PROBE_SQL = `SELECT pg_is_in_recovery(), current_setting('transaction_read_only'), current_user,
+  EXISTS (SELECT 1 FROM pg_roles WHERE rolname = current_user AND rolsuper), current_setting('server_version_num')`;
+
+const countQuery = (tables: string[]) => `SELECT json_build_object(
+  'serverVersion', current_setting('server_version'), 'database', current_database(),
+  'rowCounts', coalesce(json_object_agg(name, row_count), '{}'::json))::text
+  FROM (
+    SELECT name, (xpath('/row/row_count/text()',
+      query_to_xml(format('select count(*) as row_count from public.%I', name), false, true, '')))[1]::text::bigint AS row_count
+    FROM unnest('{${tables.join(',')}}'::text[]) AS name
+    WHERE to_regclass('public.' || quote_ident(name)) IS NOT NULL
+  ) counted`;
+
+const sourceMetadata = z.object({ serverVersion: z.string().min(1), database: z.string().min(1), rowCounts: rowCountsSchema });
+
+type WriterEffects = Pick<Effects, 'now' | 'run' | 'withWorkspace' | 'writer'>;
+type ReaderEffects = Pick<Effects, 'now' | 'withWorkspace'>;
+
+function parseSourceMetadata(text: string) {
+  try {
+    return sourceMetadata.parse(JSON.parse(text));
+  } catch {
+    throw new BackupFailure('invalid PostgreSQL database metadata or row counts');
+  }
+}
+
+async function psql(effects: LocalEffects, pgEnv: Env, sql: string): Promise<string> {
+  return effects.run('psql', ['-X', '-w', '-Atq', '-F', '|', '-v', 'ON_ERROR_STOP=1', '-c', sql], pgEnv);
+}
+
+async function upload(writer: Writer, key: string, body: ObjectBody, digest: string): Promise<void> {
+  if (await writer.put(key, body, digest) !== digest) throw new BackupFailure('S3 did not confirm the uploaded SHA-256');
+}
+
+async function uploadText(writer: Writer, key: string, text: string): Promise<void> {
+  await upload(writer, key, { text }, createHash('sha256').update(text).digest('base64'));
+}
+
+async function writeBackup(effects: WriterEffects, env: Env, settings: Settings): Promise<void> {
+  const kind = env['BACKUP_SOURCE_KIND'] ?? 'read-replica';
+  if (!isSourceKind(kind)) throw new BackupFailure('invalid BACKUP_SOURCE_KIND');
+  const recipient = validateRecipient(required(env, 'BACKUP_AGE_RECIPIENT'));
+  const role = env['BACKUP_DB_ROLE'] ?? DEFAULT_BACKUP_ROLE;
+  const pgEnv = postgresEnvironment(required(env, 'BACKUP_DATABASE_URL'), role);
+  const stamp = utcStamp(effects.now());
+  const name = backupName(stamp);
+  const base = `${settings.prefix}/${stamp.slice(0, 10)}/${name}`;
+  const probe = parseProbe(await psql(effects, pgEnv, PROBE_SQL));
+  const guardFailures = readOnlyFailures(probe, role, kind);
+  if (guardFailures.length) throw new BackupFailure(guardFailures.join('; '));
+  const pgMajor = majorVersion(probe.serverVersionNum);
+  if (pgMajor !== 17) throw new BackupFailure('backup source is not PostgreSQL 17');
+  const metadata = parseSourceMetadata(await psql(effects, pgEnv, countQuery(settings.coreTables)));
+
+  await effects.withWorkspace(async (work) => {
+    const dumpFile = `${name}.dump`;
+    const plain = work.path(dumpFile);
+    const encrypted = work.path(`${dumpFile}.age`);
+    await effects.run('pg_dump', ['--format=custom', '--no-owner', '--no-privileges', '--schema=public', '--schema=drizzle', '--no-password', '--file', plain], pgEnv);
+    const dump = await work.inspect(plain);
+    if (!dump.bytes) throw new BackupFailure('PostgreSQL dump is empty');
+    await effects.run('age', ['--recipient', recipient, '--output', encrypted, plain]);
+    work.remove(plain);
+    const ciphertext = await work.inspect(encrypted);
+    if (!ciphertext.header.equals(AGE_HEADER)) throw new BackupFailure('encrypted backup has no age v1 header');
+
+    const manifest = {
+      timestamp: name.slice('backup--'.length), source: kind, role, dumpFile, pgMajor,
+      dumpBytes: dump.bytes, encryptedBytes: ciphertext.bytes, sha256Dump: dump.hex, sha256Encrypted: ciphertext.hex,
+      ...metadata,
+      origin: { pod: env['POD_NAME'], job: env['JOB_NAME'] },
+    };
+    const writer = effects.writer(settings);
+    await upload(writer, `${base}.dump.age`, { path: encrypted, size: ciphertext.bytes }, Buffer.from(ciphertext.hex, 'hex').toString('base64'));
+    await uploadText(writer, `${base}.sha256`, checksumFile(name, dump.hex, ciphertext.hex));
+    await uploadText(writer, `${base}.manifest.json`, `${JSON.stringify(manifest)}\n`);
+    if (settings.coreTables.some((table) => !Object.hasOwn(metadata.rowCounts, table))) {
+      throw new BackupFailure('uploaded backup is missing core tables');
+    }
+  });
+}
+
+async function verifyIntegrity(reader: Reader, settings: Settings, effects: ReaderEffects): Promise<void> {
+  const latest = await newestBackup(reader, settings, true);
+  const manifest = await readManifest(reader, latest, settings);
+  if (settings.coreTables.some((table) => (manifest.rowCounts[table] ?? 0) <= 0)) {
+    throw new BackupFailure('backup manifest has an empty core table');
+  }
+  const checksums = await objectText(reader, `${latest.base}.sha256`);
+  if (checksums !== checksumFile(latest.name, manifest.sha256Dump, manifest.sha256Encrypted)) {
+    throw new BackupFailure('backup checksum file does not match the manifest');
+  }
+  await effects.withWorkspace(async (work) => {
+    const path = work.path(`${latest.name}.dump.age`);
+    await work.download(await reader.get(`${latest.base}.dump.age`), path);
+    const ciphertext = await work.inspect(path);
+    if (!ciphertext.header.equals(AGE_HEADER)) throw new BackupFailure('encrypted backup has no age v1 header');
+    if (ciphertext.hex !== manifest.sha256Encrypted || ciphertext.bytes !== manifest.encryptedBytes) {
+      throw new BackupFailure('encrypted backup SHA-256 or size does not match the manifest');
+    }
+  });
+}
+
+async function runReader(mode: Exclude<Mode, 'backup'>, reader: Reader, settings: Settings, effects: ReaderEffects): Promise<void> {
+  switch (mode) {
+    case 'monitor': {
+      const latest = await newestBackup(reader, settings, false);
+      requireFresh(latest, effects.now());
+      await readManifest(reader, latest, settings);
+      break;
+    }
+    case 'integrity':
+      await verifyIntegrity(reader, settings, effects);
+      break;
+    case 'retention-check':
+      await checkRetention(reader, settings, effects.now());
+      break;
+  }
+}
+
+export async function runBackupJob(args: readonly string[], env: Env, effects: Effects, signal: AbortSignal): Promise<number> {
+  let mode: Mode | 'invalid' = 'invalid';
+  try {
+    mode = parseMode(args);
+    if (mode !== 'backup') {
+      if (Object.hasOwn(env, 'BACKUP_DATABASE_URL')) throw new BackupFailure('reader must not receive BACKUP_DATABASE_URL');
+      if (Object.hasOwn(env, 'BACKUP_AGE_RECIPIENT')) throw new BackupFailure('reader must not receive BACKUP_AGE_RECIPIENT');
+    }
+    signal.throwIfAborted();
+    const settings = settingsFrom(env);
+    if (mode === 'backup') await writeBackup(effects, env, settings);
+    else await runReader(mode, effects.reader(settings), settings, { now: effects.now, withWorkspace: effects.withWorkspace });
+    signal.throwIfAborted();
+    effects.log({ level: 'info', mode, event: 'healthy' });
+    return 0;
+  } catch (error) {
+    const failure: unknown = signal.aborted ? signal.reason : error;
+    const reason = failure instanceof BackupFailure ? failure.message : 'unexpected backup failure';
+    effects.log({ level: 'error', mode, event: 'failed', reason });
+    try {
+      await effects.alert(`Together database backup (${mode}) failed: ${reason}`);
+    } catch {
+      effects.log({ level: 'error', mode, event: 'alert-failed' });
+    }
+    return 1;
+  }
+}

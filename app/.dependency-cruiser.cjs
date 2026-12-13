@@ -164,7 +164,13 @@ module.exports = {
       name: 'smtp-sdk-only-in-adapters-email',
       severity: 'error',
       from: { pathNot: '^adapters/email' },
-      to: { path: 'node_modules/(nodemailer|@aws-sdk)(/|$)' },
+      to: { path: 'node_modules/nodemailer(/|$)' },
+    },
+    {
+      name: 'aws-sdk-only-in-adapters-email-and-backup-cloud',
+      severity: 'error',
+      from: { pathNot: '^(adapters/email/|scripts/backup/cloud\\.ts$)' },
+      to: { path: 'node_modules/@aws-sdk(/|$)' },
     },
     {
       name: 'core-domain-external-allowlist',
@@ -439,8 +445,14 @@ module.exports = {
     {
       name: 'scripts-external-allowlist',
       severity: 'error',
-      from: { path: '^scripts', pathNot: '\\.test\\.tsx?$' },
+      from: { path: '^scripts', pathNot: '(\\.test\\.tsx?$|^scripts/backup/cloud\\.ts$)' },
       to: { path: external, pathNot: scriptsExternal },
+    },
+    {
+      name: 'backup-cloud-external-allowlist',
+      severity: 'error',
+      from: { path: '^scripts/backup/cloud\\.ts$' },
+      to: { path: external, pathNot: 'node_modules/@aws-sdk/(client-s3|client-sns)(/|$)' },
     },
     {
       name: 'scripts-test-external-allowlist',

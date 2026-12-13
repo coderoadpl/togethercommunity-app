@@ -288,6 +288,53 @@ describe('K3s release artifacts', () => {
     expect(notices).toContain('sort -u /tmp/backup-package-rows /tmp/backup-ca-certificates.tsv > /runtime/usr/share/licenses/PACKAGES.tsv');
   });
 
+  it('keeps the backup library allowlist aligned with the closed copyleft exception', () => {
+    const entries = z.array(z.tuple([
+      z.string().regex(/^[a-z0-9][a-z0-9+.-]+$/u),
+      z.enum(['copyleft', 'permissive']),
+    ])).parse(read(app, 'backup-image-libraries.tsv').trim().split('\n').map((line) => line.split('\t')));
+    expect(new Set(entries.map(([name]) => name)).size).toBe(entries.length);
+    const doctrine = read(app, 'CLAUDE.md').split('the database backup image built from')[1]?.split('- Clean-room discipline')[0];
+    expect(doctrine).toBeDefined();
+    const documented = [...(doctrine ?? '').matchAll(/`(lib[^`]+)`/gu)].map((match) => match[1]).sort();
+    expect(documented).toHaveLength(12);
+    expect(entries.filter(([, license]) => license === 'copyleft').map(([name]) => name).sort()).toEqual(documented);
+  });
+
+  it('rejects shared library package owners outside the backup allowlist', () => {
+    const source = read(deploy, 'backup.Dockerfile');
+    expect(source).toContain('COPY backup-image-libraries.tsv /tmp/backup-library-allowlist.tsv');
+    expect(source).toContain('done < /tmp/backup-library-paths > /tmp/backup-library-packages');
+    expect(source).toContain('done < /tmp/backup-library-packages;');
+    expect(source).toMatch(/if ! awk[^\n]+; then[^\n]*\n[^\n]*exit 1/u);
+    const program = /if ! awk -F '[^']+' -v package="\$name" '(?<program>[^']+)' \/tmp\/backup-library-allowlist.tsv;/u.exec(source)?.groups?.['program'];
+    if (program === undefined) throw new Error('Missing backup library allowlist guard');
+    for (const [name, status] of [['libc6', 0], ['libunapproved-test', 1]] as const) {
+      const result = spawnSync('awk', ['-F', '\t', '-v', `package=${name}`, program, join(app, 'backup-image-libraries.tsv')]);
+      expect(result.status, result.stderr.toString()).toBe(status);
+    }
+  });
+
+  it('writes exact source download addresses from the installed package versions', () => {
+    const source = read(deploy, 'backup.Dockerfile');
+    expect(source).toContain('/runtime/usr/share/licenses/PACKAGES.tsv > /runtime/usr/share/licenses/SOURCES.tsv');
+    const program = /awk -F '[^']+' '(?<program>function encode[^']+)'/u.exec(source)?.groups?.['program'];
+    if (program === undefined) throw new Error('Missing backup source directions generator');
+    const result = spawnSync('awk', ['-F', '\t', program], {
+      input: [
+        'libexample\t2:1.0+dfsg1~1+b1\texample\t2:1.0+dfsg1~1',
+        'postgresql-client-17\t17.1-1.pgdg12+1\tpostgresql-17\t17.1-1.pgdg12+1',
+      ].join('\n'),
+      encoding: 'utf8',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split('\n')).toEqual([
+      'libexample\texample\t2:1.0+dfsg1~1\thttps://snapshot.debian.org/package/example/2%3A1.0%2Bdfsg1%7E1/',
+      'postgresql-client-17\tpostgresql-17\t17.1-1.pgdg12+1\thttps://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-17/postgresql-17_17.1-1.pgdg12%2B1.dsc',
+    ]);
+    expect(read(app, 'backup-image-NOTICE.txt')).toContain('/usr/share/licenses/SOURCES.tsv');
+  });
+
   it('ships the Debian package manifest, source directions, and earlier license notices in the backup image', () => {
     const finalStage = read(deploy, 'backup.Dockerfile').split('FROM scratch\n')[1];
     expect(finalStage).toContain('COPY --from=runtime-files /runtime/ /');

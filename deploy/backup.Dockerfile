@@ -39,6 +39,7 @@ RUN set -eu; \
     for binary in node psql pg_dump age; do chroot /runtime "/usr/local/bin/$binary" --version; done
 
 COPY --from=builder /build/ca-certificates.tsv /tmp/backup-ca-certificates.tsv
+COPY backup-image-libraries.tsv /tmp/backup-library-allowlist.tsv
 RUN set -eu; \
     export LC_ALL=C; \
     query_package_owners() { \
@@ -59,6 +60,18 @@ RUN set -eu; \
       done; \
       return 1; \
     }; \
+    while IFS= read -r path; do \
+      if ! owners=$(package_owners "$path"); then \
+        printf 'No Debian package owns %s\n' "$path" >&2; exit 1; \
+      fi; \
+      printf '%s\n' "$owners"; \
+    done < /tmp/backup-library-paths > /tmp/backup-library-packages; \
+    while IFS= read -r package; do \
+      name=${package%%:*}; \
+      if ! awk -F '\t' -v package="$name" '$1 == package { found = 1 } END { exit !found }' /tmp/backup-library-allowlist.tsv; then \
+        printf 'Unapproved backup library package: %s\n' "$name" >&2; exit 1; \
+      fi; \
+    done < /tmp/backup-library-packages; \
     { cat /tmp/backup-library-paths; printf '%s\n' /usr/lib/postgresql/17/bin/psql /usr/lib/postgresql/17/bin/pg_dump /usr/share/common-licenses; } > /tmp/backup-debian-paths; \
     while IFS= read -r path; do \
       if ! owners=$(package_owners "$path"); then \
@@ -78,7 +91,9 @@ RUN set -eu; \
       cp -L -- "$copyright" "/runtime/usr/share/licenses/$name"; \
       dpkg-query -W -f='${Package}\t${Version}\t${source:Package}\t${source:Version}\n' "$package"; \
     done < /tmp/backup-packages > /tmp/backup-package-rows; \
-    sort -u /tmp/backup-package-rows /tmp/backup-ca-certificates.tsv > /runtime/usr/share/licenses/PACKAGES.tsv
+    sort -u /tmp/backup-package-rows /tmp/backup-ca-certificates.tsv > /runtime/usr/share/licenses/PACKAGES.tsv; \
+    awk -F '\t' 'function encode(value) { gsub(/%/, "%25", value); gsub(/:/, "%3A", value); gsub(/\+/, "%2B", value); gsub(/~/, "%7E", value); return value } { if ($4 ~ /\.pgdg/) { version = $4; sub(/^[0-9]+:/, "", version); url = "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/" $3 "/" $3 "_" encode(version) ".dsc" } else { url = "https://snapshot.debian.org/package/" encode($3) "/" encode($4) "/" } print $1 "\t" $3 "\t" $4 "\t" url }' \
+      /runtime/usr/share/licenses/PACKAGES.tsv > /runtime/usr/share/licenses/SOURCES.tsv
 
 FROM scratch
 ARG APP_VERSION=

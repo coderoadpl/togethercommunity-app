@@ -4618,8 +4618,8 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
       .returning();
     return rows[0] === undefined ? null : toTenantDomain(rows[0]);
   },
-  markVerified: async (tenantId, id, { records, ...patch }, expected) => {
-    const rows = await db
+  markVerified: async (tenantId, id, { records, ...patch }, event, expected) => db.transaction(async (tx) => {
+    const rows = await tx
       .update(tenantDomains)
       .set({ ...patch, verified: true, ...(expected === undefined ? { records: mergedRecordsSql(records) } : {}) })
       .where(and(
@@ -4629,8 +4629,13 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
         domainWriteCondition(expected),
       ))
       .returning();
-    return rows[0] === undefined ? null : toTenantDomain(rows[0]);
-  },
+    const row = rows[0];
+    if (row === undefined) return null;
+    await tx.insert(tenantDomainEvents).values({
+      ...event, tenantId, domain: row.domain, kind: 'domain_verified', detail: null, at: patch.verifiedAt,
+    });
+    return toTenantDomain(row);
+  }),
   remove: async (tenantId, id) => {
     const rows = await db
       .delete(tenantDomains)

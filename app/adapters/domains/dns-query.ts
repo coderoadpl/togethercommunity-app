@@ -35,6 +35,7 @@ const WIRE_BUDGET_MS = 750;
 const ROUTING_DNS_BUDGET_MS = 2_000;
 const DNS_PORT = 53;
 const MAX_AUTHORITY_ADDRESSES = 4;
+const MAX_AUTHORITY_NAMES = 8;
 const MAX_ZONE_PARENTS = 8;
 const DNS_HEADER_BYTES = 12;
 const TCP_FRAME_BYTES = 2;
@@ -236,9 +237,11 @@ const discoverZone = async (
   const peers = resolver.getServers().map(recursivePeer).filter((peer) => peer !== null);
   for (let offset = 0; offset <= MAX_ZONE_PARENTS && labels.length - offset >= 2 && !signal.aborted; offset += 1) {
     const candidate = absolute(labels.slice(offset).join('.'));
+    let answered = false;
     for (const peer of peers) {
       const result = await queryPeer(transport, peer, candidate, 'SOA', true, signal);
       if (result === null) continue;
+      answered = true;
       const answers = result.reply.answers ?? [];
       if (answers.some(isAlias)) break;
       const soaOwners = (records: packet.Answer[]) => records
@@ -253,6 +256,7 @@ const discoverZone = async (
       if (closest !== undefined) return closest;
       break;
     }
+    if (!answered) return null;
   }
   return null;
 };
@@ -274,7 +278,7 @@ const resolveAddresses = async (resolver: DnsResolver, absoluteName: string) => 
 
 const authorityPeers = async (zone: string, resolver: DnsResolver, signal: AbortSignal): Promise<WirePeer[]> => {
   const names = [...new Set((await resolver.resolveNs(zone)).map(canonicalPublicDnsHost)
-    .filter((name) => name !== null).filter(safeDomainLookupName).map(absolute))].sort();
+    .filter((name) => name !== null).filter(safeDomainLookupName).map(absolute))].sort().slice(0, MAX_AUTHORITY_NAMES);
   const grouped: string[][] = [];
   const primaryAddresses = new Set<string>();
   for (let offset = 0; offset < names.length && primaryAddresses.size < MAX_AUTHORITY_ADDRESSES && !signal.aborted; offset += MAX_AUTHORITY_ADDRESSES) {

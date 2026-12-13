@@ -733,6 +733,17 @@ describe('opt-in DNS provisioning', () => {
     }
   });
 
+  it.each([true, false])('requires a distinct marketing tick key: equality %s', (same) => {
+    const result = envSchema.safeParse({ ...dns, MARKETING_TICK_SECRET: same ? key : 'synthetic-marketing-key'.repeat(2) });
+    expect(result.success).toBe(!same);
+    if (!result.success) {
+      expect(result.error.issues).toContainEqual(expect.objectContaining({
+        path: ['DOMAIN_CHECK_SECRET'], message: 'DOMAIN_CHECK_SECRET and MARKETING_TICK_SECRET must be different',
+      }));
+      expect(result.error.message).not.toContain(key);
+    }
+  });
+
   it.each(['192.0.2.1', '198.51.100.1', '203.0.113.1', '192.0.0.1', '192.88.99.1', '2001:db8::1', 'edge.example.org'])('rejects a nonpublic or non-IPv4 apex address %s in DNS mode', (address) => {
     expect(envSchema.safeParse({ ...dns, DOMAIN_PROVISIONER_APEX_A_RECORD: address }).success).toBe(false);
   });

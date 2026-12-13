@@ -134,6 +134,36 @@ describe('authoritative domain DNS queries', () => {
     expect(alias.exchange.mock.calls.map(([, , wire]) => packet.decode(wire).questions?.[0]?.name)).toEqual(['shop.example.net', 'example.net']);
   });
 
+  it('does not walk to a healthy parent when every resolver fails for the candidate', async () => {
+    const test = harness({ recursive: (query) => {
+      if (query.questions?.[0]?.name === 'shop.example.net') throw new Error('synthetic resolver failure');
+      return reply(query, { answers: [soa('example.net.')] });
+    } });
+    expect(await test.queries.apex(host)).toBeNull();
+    expect(test.exchange).toHaveBeenCalledOnce();
+    expect(test.resolver.resolveNs).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 3])('walks to the parent after a valid negative reply with rcode %s', async (rcode) => {
+    const test = harness({ recursive: (query) => reply(query, query.questions?.[0]?.name === 'shop.example.net'
+      ? { flags: rcode } : { answers: [soa('example.net.')] }) });
+    expect(await test.queries.apex(host)).toBe(false);
+    expect(test.exchange.mock.calls.map(([, , wire]) => packet.decode(wire).questions?.[0]?.name))
+      .toEqual(['shop.example.net', 'example.net']);
+  });
+
+  it('bounds name-server address lookups when all listed names lack addresses', async () => {
+    const resolve4 = vi.fn(noData);
+    const resolve6 = vi.fn(noData);
+    const test = harness({ resolver: {
+      resolveNs: async () => Array.from({ length: 100 }, (_, index) => `ns${index}.example.org`),
+      resolve4, resolve6,
+    } });
+    expect(await test.queries.ownership(proof, token)).toBe('unavailable');
+    expect(resolve4).toHaveBeenCalledTimes(8);
+    expect(resolve6).toHaveBeenCalledTimes(8);
+  });
+
   it('limits parent search and refuses to guess an apex without direct confirmation', async () => {
     const test = harness({ recursive: (query) => reply(query, { authorities: [soa('net.')] }) });
     expect(await test.queries.apex(`${'x.'.repeat(12)}example.net`)).toBeNull();

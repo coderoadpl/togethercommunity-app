@@ -37,6 +37,7 @@ import type {
   TenantSecret,
 } from '#core/domain/index.js';
 
+import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
 import type { Db } from './client.js';
 import {
   createAccountAvatarRepository,
@@ -1582,9 +1583,39 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     const active = await repo.markVerified(ACME, 'domain-records', {
       records: [routing], verification: [], providerVerified: true, verifiedAt: '2026-09-02T00:00:00.000Z',
       lastCheckedAt: '2026-09-02T00:00:00.000Z', lastError: null,
-    });
+    }, { id: 'evt-records-verified', actorUserId: null });
     expect(active?.records).toEqual([routing, ownership]);
     expect((await repo.findByDomain(routing.name))?.providerVerified).toBe(true);
+  });
+
+  it.each(['dns', 'vercel'] as const)('rolls back %s activation on event failure and records only the concurrent winner on retry', async (provider) => {
+    const repo = createTenantDomainRepository(db);
+    const row = tenantDomainFixture({
+      id: `atomic-${provider}`, tenantId: ACME, domain: `atomic-${provider}.example.net`, provider,
+      ...(provider === 'dns' ? { ownershipToken: 'example-token' } : {}),
+    });
+    await repo.insert(ACME, row);
+    await createTenantDomainEventRepository(db).append(ACME, {
+      id: `occupied-event-${provider}`, tenantId: ACME, domain: row.domain, kind: 'domain_added',
+      actorUserId: null, detail: null, at: NOW,
+    });
+    const patch = {
+      records: [], verification: [], providerVerified: true, verifiedAt: NOW, lastCheckedAt: NOW, lastError: null,
+      ...(provider === 'dns' ? { ownershipVerifiedAt: NOW, routingVerifiedAt: NOW } : {}),
+    } satisfies Parameters<typeof repo.markVerified>[2];
+    const expected = provider === 'dns' ? { provider, ownershipToken: 'example-token' } : undefined;
+    await expect(repo.markVerified(ACME, row.id, patch, { id: `occupied-event-${provider}`, actorUserId: null }, expected)).rejects.toThrow();
+    expect(await repo.findAnyByDomain(row.domain)).toMatchObject({ verified: false, verifiedAt: null, ownershipVerifiedAt: null });
+    const results = await Promise.all(['winner-one', 'winner-two'].map((id) =>
+      repo.markVerified(ACME, row.id, patch, { id: `${id}-${provider}`, actorUserId: null }, expected)));
+    expect(results.filter((result) => result !== null)).toHaveLength(1);
+    expect(await repo.findByDomain(row.domain)).toMatchObject({ verified: true, verifiedAt: NOW });
+    const events = await db.select().from(tenantDomainEvents).where(and(
+      eq(tenantDomainEvents.kind, 'domain_verified'), eq(tenantDomainEvents.domain, row.domain),
+    ));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ tenantId: ACME, domain: row.domain, actorUserId: null, detail: null });
+    expect(new Date(events[0]?.at ?? '').toISOString()).toBe(NOW);
   });
 
   it('inserts, patches, removes and leases custom domains one per tenant', async () => {
@@ -1633,7 +1664,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
       verification: [],
       records: [],
       providerVerified: true,
-    });
+    }, { id: 'evt-verified', actorUserId: null });
     expect(patched).toMatchObject({
       verified: true,
       verification: [],
@@ -1649,7 +1680,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
       verification: [],
       records: [],
       providerVerified: true,
-    })).toBeNull();
+    }, { id: 'evt-loser', actorUserId: null })).toBeNull();
     expect(await repo.patch(GLOBEX, 'dom-1', { lastError: 'foreign tenant' })).toBeNull();
     expect(await repo.findByDomain('a.acme.test')).toMatchObject({ id: 'dom-1' });
 
@@ -1664,8 +1695,12 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     });
     const trail = await db
       .select({ id: tenantDomainEvents.id, tenantId: tenantDomainEvents.tenantId, kind: tenantDomainEvents.kind })
-      .from(tenantDomainEvents);
-    expect(trail).toEqual([{ id: 'evt-1', tenantId: ACME, kind: 'domain_verified' }]);
+      .from(tenantDomainEvents).where(eq(tenantDomainEvents.domain, 'a.acme.test'));
+    expect(trail).toHaveLength(2);
+    expect(trail).toEqual(expect.arrayContaining([
+      { id: 'evt-1', tenantId: ACME, kind: 'domain_verified' },
+      { id: 'evt-verified', tenantId: ACME, kind: 'domain_verified' },
+    ]));
 
     expect(await repo.remove(GLOBEX, 'dom-1')).toBe(false);
     expect(await repo.remove(ACME, 'dom-1')).toBe(true);

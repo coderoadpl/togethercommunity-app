@@ -12,7 +12,19 @@ const NO_STORE = { 'Cache-Control': 'no-store' };
 const clientBucket = (ip: string | null): string => {
   if (ip === null) return '';
   if (!ip.includes(':')) return ip;
-  return URL.parse(`http://[${ip}]/`)?.hostname ?? '';
+  const host = URL.parse(`http://[${ip}]/`)?.hostname;
+  if (host === undefined) return '';
+  const [left = '', right] = host.slice(1, -1).split('::');
+  const start = left.split(':').filter(Boolean);
+  const end = right?.split(':').filter(Boolean) ?? [];
+  const groups = [...start, ...Array<string>(8 - start.length - end.length).fill('0'), ...end]
+    .map((group) => Number.parseInt(group, 16));
+  if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 65_535) {
+    const high = groups[6] ?? 0;
+    const low = groups[7] ?? 0;
+    return [high >> 8, high & 255, low >> 8, low & 255].join('.');
+  }
+  return `${groups.slice(0, 4).map((group) => group.toString(16)).join(':')}::/64`;
 };
 
 const createMinuteLimiter = (now: () => number) => {

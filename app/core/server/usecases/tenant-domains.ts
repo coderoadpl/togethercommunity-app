@@ -22,6 +22,8 @@ import {
   type TenantRouting,
 } from '#core/domain/index.js';
 
+import { DNS_DOMAIN_REASONS } from '#core/domain/dns-domain-reasons.js';
+
 import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
 import type {
@@ -395,14 +397,7 @@ export const addTenantDomain = async (
   return ok(await readRouting(tenant.value, ctx.identity.tenantSlug, deps));
 };
 
-const afterDomainVerified = async (row: TenantDomain, deps: TenantDomainDeps, actorUserId: string | null): Promise<void> => {
-  await appendEvent(deps, {
-    tenantId: row.tenantId,
-    domain: row.domain,
-    kind: 'domain_verified',
-    actorUserId,
-    detail: null,
-  });
+const afterDomainVerified = async (row: TenantDomain, deps: TenantDomainDeps): Promise<void> => {
   await notifyOwners(deps, {
     tenantId: row.tenantId,
     domainId: row.id,
@@ -472,9 +467,9 @@ const refreshLegacyDomain = async (
     const flipped = await deps.tenantDomains.markVerified(row.tenantId, row.id, {
       ...progress,
       verifiedAt: now,
-    });
+    }, { id: deps.ids.nextId(), actorUserId });
     if (flipped !== null) {
-      await afterDomainVerified(flipped, deps, actorUserId);
+      await afterDomainVerified(flipped, deps);
       return ok(flipped);
     }
   }
@@ -496,7 +491,7 @@ const refreshDnsDomain = async (
   actorUserId: string | null,
   deadline: AbortSignal,
 ): Promise<Result<TenantDomain, AppError>> => {
-  if (row.ownershipToken === null) return err(validation('This domain is missing its ownership record. Remove and add it again.'));
+  if (row.ownershipToken === null) return err(validation(DNS_DOMAIN_REASONS.missingOwnershipRecord));
   const expected = { provider: 'dns' as const, ownershipToken: row.ownershipToken };
   const observed = await deps.provisioner.verify(row.domain, { ownershipToken: row.ownershipToken, signal: deadline });
   const now = deps.clock.nowIso();
@@ -506,7 +501,7 @@ const refreshDnsDomain = async (
       const persisted = await dnsWriteResult(row, deps, null);
       if (!persisted.ok || persisted.value.verified) return persisted;
     }
-    return err(appError('unavailable', 'DNS could not be checked. Try again shortly.'));
+    return err(appError('unavailable', DNS_DOMAIN_REASONS.unavailable));
   }
   const proof = observed.ok ? observed.value.dnsProof : undefined;
   const ownership = proof?.ownership === true;
@@ -520,8 +515,8 @@ const refreshDnsDomain = async (
       verifiedAt: now,
       lastCheckedAt: now,
       lastError: null,
-    }, expected);
-    if (flipped !== null) await afterDomainVerified(flipped, deps, actorUserId);
+    }, { id: deps.ids.nextId(), actorUserId }, expected);
+    if (flipped !== null) await afterDomainVerified(flipped, deps);
     return dnsWriteResult(row, deps, flipped);
   }
   const patched = await deps.tenantDomains.patch(row.tenantId, row.id, {
@@ -531,7 +526,7 @@ const refreshDnsDomain = async (
     ownershipVerifiedAt: ownership ? now : null,
     routingVerifiedAt: null,
     lastCheckedAt: now,
-    lastError: proof?.pendingMessage ?? 'DNS could not be checked. Try again shortly.',
+    lastError: proof?.pendingMessage ?? DNS_DOMAIN_REASONS.unavailable,
   }, expected);
   return dnsWriteResult(row, deps, patched);
 };
@@ -547,8 +542,8 @@ const refreshTenantDomain = async (
   if (row.verified && (dnsRow || dnsSelected)) return ok(row);
   if (dnsRow !== dnsSelected) {
     return err(validation(dnsSelected
-      ? 'Remove and add this pending domain again to use DNS verification.'
-      : 'DNS verification is not enabled. Remove and add this pending domain again to use the current provider.'));
+      ? DNS_DOMAIN_REASONS.readdForDns
+      : DNS_DOMAIN_REASONS.dnsDisabled));
   }
   return dnsRow ? refreshDnsDomain(row, deps, actorUserId, deadline)
     : refreshLegacyDomain(row, deps, actorUserId, deadline);

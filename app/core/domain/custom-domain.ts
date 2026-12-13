@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DNS_DOMAIN_REASONS } from './dns-domain-reasons.js';
 
 import { err, ok, type Result } from './result.js';
 import { validation, type AppError } from './errors.js';
@@ -170,18 +171,18 @@ const isHostname = (value: string): boolean => {
 const normalizeDomainInput = (input: string, strictAscii = false): Result<string, AppError> => {
   const trimmed = input.trim();
   const lowercased = strictAscii ? trimmed.replace(/[A-Z]/g, (char) => char.toLowerCase()) : trimmed.toLowerCase();
-  if (lowercased.length === 0) return err(validation('Enter a domain'));
+  if (lowercased.length === 0) return err(validation(DNS_DOMAIN_REASONS.enterDomain));
   const withoutPath = stripScheme(lowercased).split('/')[0] ?? '';
   const domain = stripTrailingDots(stripPort(withoutPath));
-  if (domain.length === 0) return err(validation('Enter a domain'));
+  if (domain.length === 0) return err(validation(DNS_DOMAIN_REASONS.enterDomain));
   if (domain.length > MAX_DOMAIN_LENGTH) {
-    return err(validation(`A domain cannot be longer than ${String(MAX_DOMAIN_LENGTH)} characters`));
+    return err(validation(DNS_DOMAIN_REASONS.domainTooLong));
   }
   if (hasNonPrintableAscii(domain)) {
-    return err(validation('Enter the punycode (xn--) form of an international domain'));
+    return err(validation(DNS_DOMAIN_REASONS.punycodeRequired));
   }
   if (!isHostname(domain)) {
-    return err(validation('Enter a domain such as courses.example.com'));
+    return err(validation(DNS_DOMAIN_REASONS.domainExample));
   }
   return ok(domain);
 };
@@ -205,7 +206,7 @@ export const normalizeCustomDomain = (
   const normalized = normalizeDomainInput(input);
   if (!normalized.ok) return normalized;
   if (isProvisionerApex(normalized.value) && apexARecord === undefined) {
-    return err(validation('Apex domains are not supported by this deployment. Use a subdomain such as courses.example.org.'));
+    return err(validation(DNS_DOMAIN_REASONS.apexUnsupported));
   }
   return excludePlatformDomain(normalized.value, baseDomain);
 };
@@ -229,9 +230,9 @@ export const normalizeDnsCustomDomain = (input: string, baseDomain: string | nul
   const normalized = normalizeDomainInput(input, true);
   if (!normalized.ok) return normalized;
   const domain = canonicalPublicDnsHost(normalized.value);
-  if (domain === null) return err(validation('Enter a public DNS name such as courses.example.org'));
+  if (domain === null) return err(validation(DNS_DOMAIN_REASONS.publicNameRequired));
   if (domainOwnershipName(domain).length > MAX_DOMAIN_LENGTH) {
-    return err(validation('This domain is too long for its ownership TXT record'));
+    return err(validation(DNS_DOMAIN_REASONS.ownershipNameTooLong));
   }
   return excludePlatformDomain(domain, baseDomain);
 };

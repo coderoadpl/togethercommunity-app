@@ -272,7 +272,11 @@ WHERE tenant_id = '…' ORDER BY at DESC LIMIT 50;
 
 ## Platform operator setup
 
-Set these on the deployment that terminates TLS:
+Set these only on the application process. The TLS edge routes the check request
+without holding the signing key or any DNS-mode setting. DNS mode requires all
+four hosting-provider settings (`DOMAIN_PROVISIONER_TOKEN`,
+`DOMAIN_PROVISIONER_PROJECT_ID`, `DOMAIN_PROVISIONER_TEAM_ID` and
+`DOMAIN_PROVISIONER_GIT_BRANCH`) to be unset:
 
 | Key | Purpose |
 |---|---|

@@ -60,6 +60,18 @@ describe('Caddy domain check', () => {
     expect((await app.request('/internal/domain-check?domain=shop.example.net')).status).toBe(404);
   });
 
+  it.each([null, proofTime])('rejects an unverified repository result with routing timestamp %s', async (routingVerifiedAt) => {
+    const domain = tenantDomainFixture({
+      id: 'defensive-row', tenantId: tenant.id, domain: 'shop.example.net', provider: 'dns',
+      ownershipToken: 'example-ownership-token', routingVerifiedAt,
+    });
+    const repository = { ...createInMemoryTenantDomainRepository(), findByDomain: async () => domain };
+    const app = buildCaddyDomainCheckApp(repository, tenants, singleTenantConfig);
+    expect((await app.request('/internal/domain-check?domain=shop.example.net')).status).toBe(404);
+    const unknown = buildCaddyDomainCheckApp(createInMemoryTenantDomainRepository(), tenants, singleTenantConfig);
+    expect((await unknown.request('/internal/domain-check?domain=shop.example.net')).status).toBe(404);
+  });
+
   it('does not expose the ask response on other paths', async () => {
     const app = buildCaddyDomainCheckApp(createInMemoryTenantDomainRepository(), tenants, singleTenantConfig);
     expect((await app.request('/.well-known/together-domain-check?domain=community.example.com')).status).toBe(404);

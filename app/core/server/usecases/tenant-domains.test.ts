@@ -248,7 +248,7 @@ const harness = (input: {
     test: async () => ok({ code: 'storage.available', message: 'Storage is available.' }),
   };
   const deps: TenantDomainDeps = {
-    tenantDomains: input.tenantDomains ?? createInMemoryTenantDomainRepository(rows),
+    tenantDomains: input.tenantDomains ?? createInMemoryTenantDomainRepository(rows, events),
     domainEvents: {
       append: async (_tenantId, event) => {
         events.push(event);
@@ -1381,6 +1381,23 @@ describe('DNS proof transitions and provider isolation', () => {
     expect(await getTenantRouting(ctx, deps)).toMatchObject({ ok: true, value: { customDomains: [{ verified: false,
       records: [{ status: 'pending' }, { status: 'pending' }],
     }] } });
+  });
+
+  it.each(['dns', 'vercel'] as const)('leaves %s pending after a failed event insert and retries with one activation event', async (provider) => {
+    const dnsProvisioner = dns();
+    dnsProvisioner.verify.mockResolvedValue(ok(proof(true, true)));
+    const provisioner = provider === 'dns' ? dnsProvisioner : new FakeProvisioner({ status: proof(true, true) });
+    const row = provider === 'dns' ? dnsRow() : tenantDomainFixture({ id: 'legacy', tenantId: 't-acme', domain, provider });
+    const { deps, rows, events, notifications } = harness({ rows: [row], provisioner });
+    const insert = vi.spyOn(events, 'push').mockImplementationOnce(() => { throw new Error('synthetic event failure'); });
+    await expect(checkTenantDomain(ctx, { domain }, deps)).rejects.toThrow('synthetic event failure');
+    expect(rows[0]).toMatchObject({ verified: false, verifiedAt: null });
+    expect(events).toHaveLength(0);
+    expect(notifications).toHaveLength(0);
+    insert.mockRestore();
+    expect(await checkTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true, value: { customDomains: [{ verified: true }] } });
+    expect(events.map((event) => event.kind)).toEqual(['domain_verified']);
+    expect(notifications).toHaveLength(1);
   });
 
   it('commits proof timestamps and shared audit, notice and CORS effects only once for overlapping successes', async () => {

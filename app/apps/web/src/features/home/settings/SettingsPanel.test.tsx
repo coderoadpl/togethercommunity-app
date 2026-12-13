@@ -426,11 +426,11 @@ describe('SettingsPanel information architecture', () => {
       .toHaveTextContent('cname.vercel-dns.com');
   });
 
-  it('renders independent DNS proof states and checks a pending domain without changing the API shape', async () => {
+  it.each([{ language: 'en' as const, t: en }, { language: 'pl' as const, t: pl }])('renders independent DNS proof states and localized status in $language', async ({ language, t }) => {
     const host = 'shop.example.net';
     const txt = `_together.${host}`;
-    const warning = 'The HTTP routing check did not reach this platform. Check your DNS and redirect settings.';
-    const { domainCalls } = renderPanel(EMPTY_SETTINGS, true, [], [], null, { routing: {
+    const warning = en.tenantDomains.dnsReasons.httpNotVerified;
+    const { domainCalls } = renderPanel(EMPTY_SETTINGS, true, [], [], null, { language, routing: {
       ...initialRouting(), customDomainTarget: 'edge.example.org', customDomains: [{
         ...customDomainEntry({ domain: host, status: 'pending-dns' }), lastError: warning,
         records: [
@@ -440,15 +440,35 @@ describe('SettingsPanel information architecture', () => {
       }],
     } });
     const check = await screen.findByTestId(`tenant-domain-check-${host}`);
-    expect(screen.getByTestId(`tenant-domain-status-${host}`)).toHaveTextContent(en.tenantDomains.statusPendingDns);
-    expect(screen.getByTestId(`dns-record-TXT-${txt}`)).toHaveTextContent(en.tenantDomains.recordVerified);
-    expect(screen.getByTestId(`dns-record-CNAME-${host}`)).toHaveTextContent(en.tenantDomains.recordPending);
+    expect(screen.getByTestId(`tenant-domain-status-${host}`)).toHaveTextContent(t.tenantDomains.statusPendingDns);
+    expect(screen.getByTestId(`dns-record-TXT-${txt}`)).toHaveTextContent(t.tenantDomains.recordVerified);
+    expect(screen.getByTestId(`dns-record-CNAME-${host}`)).toHaveTextContent(t.tenantDomains.recordPending);
     expect(screen.getByTestId(`dns-record-value-TXT-${txt}`)).toHaveTextContent('example-ownership-token');
-    expect(screen.getByText(warning)).toBeInTheDocument();
+    expect(screen.getByText(t.tenantDomains.dnsReasons.httpNotVerified)).toBeInTheDocument();
     await userEvent.click(check);
-    await waitFor(() => expect(screen.getByTestId(`tenant-domain-status-${host}`)).toHaveTextContent(en.tenantDomains.statusActive));
+    await waitFor(() => expect(screen.getByTestId(`tenant-domain-status-${host}`)).toHaveTextContent(t.tenantDomains.statusActive));
     expect(domainCalls).toEqual([`check:${host}`]);
-    expect(screen.queryByText(warning)).not.toBeInTheDocument();
+    expect(screen.queryByText(t.tenantDomains.dnsReasons.httpNotVerified)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { language: 'en' as const, t: en, action: 'add' },
+    { language: 'pl' as const, t: pl, action: 'add' },
+    { language: 'en' as const, t: en, action: 'check' },
+    { language: 'pl' as const, t: pl, action: 'check' },
+  ])('shows the public delegation instruction for $action in $language', async ({ language, t, action }) => {
+    renderPanel(EMPTY_SETTINGS, true, [], [], null, { language });
+    await screen.findByTestId('tenant-domain-input');
+    server.use(http.post(action === 'add' ? '/api/tenant/domains' : '/api/tenant/domains/check', () => HttpResponse.json({
+      ok: false, error: { code: 'unavailable', message: en.tenantDomains.dnsReasons.delegationRequired },
+    }, { status: 503 })));
+    if (action === 'add') {
+      await userEvent.type(screen.getByTestId('tenant-domain-input'), 'shop.example.net');
+      await userEvent.click(screen.getByTestId('tenant-domain-add'));
+    } else {
+      await userEvent.click(screen.getByTestId('tenant-domain-check-new.acme.example'));
+    }
+    expect(await findToast('error')).toHaveTextContent(t.tenantDomains.dnsReasons.delegationRequired);
   });
 
   it('copies the workspace address', async () => {

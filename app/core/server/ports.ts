@@ -2566,6 +2566,7 @@ export interface TenantDomainRepository {
       ownershipVerifiedAt?: string;
       routingVerifiedAt?: string;
     },
+    event: Pick<TenantDomainEventInput, 'id' | 'actorUserId'>,
     expected?: DnsPendingDomain,
   ): Promise<TenantDomain | null>;
   remove(tenantId: string, id: string): Promise<boolean>;

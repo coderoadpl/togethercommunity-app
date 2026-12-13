@@ -79,10 +79,24 @@ describe('public domain routing challenge', () => {
     expect((await app.request(probe, { headers: { host } })).status).toBe(200);
   });
 
+  it.each([
+    ['2001:db8:1:2::1', '2001:0db8:0001:0002:ffff::2', 429],
+    ['2001:db8:1:2::1', '2001:db8:1:3::1', 200],
+    ['::ffff:192.0.2.1', '192.0.2.1', 429],
+    ['::ffff:c000:201', '192.0.2.1', 429],
+    ['192.0.2.1', '192.0.2.2', 200],
+  ] as const)('buckets %s and %s with second status %s', async (first, second, status) => {
+    const app = harness(secret, 'x-verified-client-ip', () => 10_000);
+    for (let index = 0; index < 120; index += 1) {
+      expect((await app.request(probe, { headers: { host, 'x-verified-client-ip': first } })).status).toBe(200);
+    }
+    expect((await app.request(probe, { headers: { host, 'x-verified-client-ip': second } })).status).toBe(status);
+  });
+
   it('enforces the global window even when every trusted IP is distinct', async () => {
     const app = harness(secret, 'x-verified-client-ip', () => 10_000);
     const responses = await Promise.all(Array.from({ length: 1_201 }, (_, index) => app.request(probe, {
-      headers: { host, 'x-verified-client-ip': `2001:db8::${(index + 1).toString(16)}` },
+      headers: { host, 'x-verified-client-ip': `2001:db8:0:${(index + 1).toString(16)}::1` },
     })));
     expect(responses.filter(({ status }) => status === 200)).toHaveLength(1_200);
     expect(responses.find(({ status }) => status === 429)?.headers.get('retry-after')).toBe('50');

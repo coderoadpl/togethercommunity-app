@@ -1,3 +1,4 @@
+import type { DNS_DOMAIN_REASONS } from '#core/domain/dns-domain-reasons.js';
 import type { furgonetkaEn } from './furgonetka.en.js';
 import type { FurgonetkaTrackingObservation } from '#core/domain/furgonetka-fulfilment.js';
 
@@ -3640,6 +3641,7 @@ export interface Messages {
     removeConfirm: string;
   };
   tenantDomains: {
+    dnsReasons: Record<keyof typeof DNS_DOMAIN_REASONS, string>;
     heading: string;
     intro: string;
     canonicalAddress: string;

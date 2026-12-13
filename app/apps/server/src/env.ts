@@ -85,16 +85,16 @@ export const envSchema = z
     DATABASE_URL_UNPOOLED: optionalNonEmptyString,
     APP_BASE_DOMAIN: optionalNonEmptyString,
     APP_BASE_URL: z.string().url().default('http://localhost:48730'),
-    /** DNS target creators point a custom domain at; defaults to the platform host. */
+    /** DNS mode needs an explicit target; only other modes can fall back to the platform host. */
     APP_CUSTOM_DOMAIN_TARGET: optionalNonEmptyString,
     DOMAIN_PROVISIONER: optionalDnsProvisioner,
     DOMAIN_CHECK_SECRET: optionalDomainCheckSecret,
     DOMAIN_PROVISIONER_APEX_A_RECORD: optionalIpv4Address,
     APP_COMMIT_SHA: optionalNonEmptyString,
     /**
-     * Token and project together hand custom-domain provisioning to the provider; unset keeps
-     * manual mode. Never name these `VERCEL_*`: the platform injects its own variables under that
-     * prefix, so a system-provided project id would read as half-configured provisioning.
+     * Without the DNS selector, token and project select provider mode; missing both keeps manual mode.
+     * DNS mode requires token, project, team and branch unset. Never name these `VERCEL_*`: the platform
+     * injects its own variables under that prefix, which would look like half-configured provisioning.
      */
     DOMAIN_PROVISIONER_TOKEN: optionalNonEmptyString,
     DOMAIN_PROVISIONER_PROJECT_ID: optionalNonEmptyString,
@@ -217,6 +217,9 @@ export const envSchema = z
       }
       if (env.DOMAIN_PROVISIONER_APEX_A_RECORD !== undefined && !publicDomainIpv4(env.DOMAIN_PROVISIONER_APEX_A_RECORD)) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['DOMAIN_PROVISIONER_APEX_A_RECORD'], message: 'DNS provisioning requires a public apex IPv4 address if one is configured' });
+      }
+      if (env.DOMAIN_CHECK_SECRET !== undefined && env.DOMAIN_CHECK_SECRET === env.MARKETING_TICK_SECRET) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['DOMAIN_CHECK_SECRET'], message: 'DOMAIN_CHECK_SECRET and MARKETING_TICK_SECRET must be different' });
       }
       const secret = env.DOMAIN_CHECK_SECRET;
       if (secret === undefined) {

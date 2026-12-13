@@ -1,6 +1,6 @@
 import { mergeDomainRecords, type TenantDomain } from '#core/domain/index.js';
 
-import type { TenantDomainRepository } from '../ports.js';
+import type { TenantDomainEventInput, TenantDomainRepository } from '../ports.js';
 
 export const tenantDomainFixture = (
   overrides: Partial<TenantDomain> & Pick<TenantDomain, 'id' | 'tenantId' | 'domain'>,
@@ -27,6 +27,7 @@ const canWriteDomain = (row: TenantDomain, expected: Parameters<TenantDomainRepo
 
 export const createInMemoryTenantDomainRepository = (
   rows: TenantDomain[] = [],
+  events: TenantDomainEventInput[] = [],
 ): TenantDomainRepository => ({
   findByDomain: async (domain) => rows.find((row) => row.domain === domain && row.verified) ?? null,
   findAnyByDomain: async (domain) => rows.find((row) => row.domain === domain) ?? null,
@@ -49,13 +50,14 @@ export const createInMemoryTenantDomainRepository = (
     rows[index] = next;
     return next;
   },
-  markVerified: async (tenantId, id, { records, ...patch }, expected) => {
+  markVerified: async (tenantId, id, { records, ...patch }, event, expected) => {
     const index = rows.findIndex(
       (row) => row.tenantId === tenantId && row.id === id && !row.verified,
     );
     const existing = rows[index];
     if (existing === undefined || !canWriteDomain(existing, expected)) return null;
     const next = { ...existing, ...patch, records: expected === undefined ? mergeDomainRecords(existing.records, records) : existing.records, verified: true };
+    events.push({ ...event, tenantId, domain: existing.domain, kind: 'domain_verified', detail: null, at: patch.verifiedAt });
     rows[index] = next;
     return next;
   },

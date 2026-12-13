@@ -85,6 +85,15 @@ copyleft entry in the dependency policy; the full machine-checked exception
 registry — fonts, datasets, permissive MIT variants and these prebuilds — lives
 in `app/scripts/license-lint.ts`.
 
+**Backup image / system libraries.** The image built from
+`deploy/backup.Dockerfile` includes the PostgreSQL client tools and unmodified,
+separately packaged shared libraries, including glibc (LGPL) and GNU Readline
+(GPL-3.0-or-later), which `psql` loads at runtime. The image ships each
+system package's copyright notice in `/usr/share/licenses/<package>` and an
+exact source inventory in `/usr/share/licenses/PACKAGES.tsv`.
+[The image notice](app/backup-image-NOTICE.txt) gives the source archive
+locations. These packages are shipped in the image, not installed by npm.
+
 **`app/adapters/invoicing/xsd/`** holds the official FA(3) schemas published by
 the Polish Ministry of Finance (podatki.gov.pl, KSeF FA(3) schema). They are
 public administrative documents, redistributed unmodified for validation so

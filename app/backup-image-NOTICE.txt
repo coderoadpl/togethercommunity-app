@@ -12,9 +12,10 @@ to are in /usr/share/common-licenses. The Node.js and age notices are also in
 source package, and exact source version in that order. Corresponding source
 for Debian archive packages is available from https://snapshot.debian.org/
 under each listed source package name and version. For packages with a .pgdg
-version, use the PostgreSQL APT archive instead:
-https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-17/.
-Look for the .dsc and the source files it lists for the exact source version.
+version, use the PostgreSQL APT source archive instead:
+https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/
+Open the directory matching the listed source package name. Look for the .dsc
+and the source files it lists for the exact source version.
 
 psql loads GNU Readline (GPL-3.0-or-later) as an unmodified, separately
 packaged shared library.

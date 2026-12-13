@@ -71,6 +71,11 @@ Only `backup` receives the database connection and age public recipient; the
 other modes use read-only object storage credentials. No mode decrypts or
 removes stored backups.
 
+The image stores Debian package copyright notices under
+`/usr/share/licenses/<package>`. Use `/usr/share/licenses/PACKAGES.tsv` for the
+exact source package versions and `/usr/share/licenses/NOTICE` for source
+archive locations.
+
 - `backup` requires PostgreSQL TLS with `sslmode=verify-full` and uses the
   image's CA bundle unless `sslrootcert` is supplied in the database URL. It
   creates new objects only; an existing key fails the job. The manifest's row

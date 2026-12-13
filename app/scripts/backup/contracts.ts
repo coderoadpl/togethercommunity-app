@@ -97,7 +97,7 @@ function validateEndpointOverrides(env: Env): void {
   }
 }
 
-export function modeForArgs(args: readonly string[]): Mode | 'invalid' {
+function modeForArgs(args: readonly string[]): Mode | 'invalid' {
   const [mode] = args;
   if (args.length === 1 && (mode === 'backup' || mode === 'monitor' || mode === 'integrity' || mode === 'retention-check')) return mode;
   return 'invalid';

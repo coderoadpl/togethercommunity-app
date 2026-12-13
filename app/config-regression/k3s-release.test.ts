@@ -333,6 +333,8 @@ describe('K3s release artifacts', () => {
       z.enum(['copyleft', 'permissive']),
     ])).parse(read(app, 'backup-image-libraries.tsv').trim().split('\n').map((line) => line.split('\t')));
     expect(new Set(entries.map(([name]) => name)).size).toBe(entries.length);
+    const rendered = read(repo, 'THIRD-PARTY-LICENSES.md').split(/The shared libraries come\s+from/u)[1]?.split(/`\.\s/u)[0];
+    expect([...`${rendered ?? ''}\``.matchAll(/`([^`]+)`/gu)].map((match) => match[1])).toEqual(entries.map(([name]) => name));
     const doctrine = read(app, 'CLAUDE.md').split('the database backup image built from')[1]?.split('- Clean-room discipline')[0];
     expect(doctrine).toBeDefined();
     const documented = [...(doctrine ?? '').matchAll(/`(lib[^`]+)`/gu)].map((match) => match[1]).sort();
@@ -380,9 +382,18 @@ describe('K3s release artifacts', () => {
 
   it('never copies additional shared object paths in the final stage', () => {
     const finalStage = read(deploy, 'backup.Dockerfile').split('FROM scratch\n')[1] ?? '';
-    const copies = finalStage.split('\n').filter((line) => line.startsWith('COPY '));
-    expect(copies.length).toBeGreaterThan(0);
-    expect(copies.some((line) => line.includes('.so'))).toBe(false);
+    expect(finalStage.split('\n').filter((line) => /^\s*(?:COPY|ADD)\b/iu.test(line))).toEqual([
+      'COPY --from=runtime-files /runtime/ /',
+      'COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt',
+      'COPY --from=builder /usr/share/doc/ca-certificates/copyright /usr/share/licenses/ca-certificates',
+      'COPY --chmod=0444 backup-image-NOTICE.txt /usr/share/licenses/NOTICE',
+      'COPY --from=runtime-files /usr/share/doc/postgresql-client-17/copyright /usr/share/licenses/postgresql',
+      'COPY --from=node /usr/local/LICENSE /usr/share/licenses/node',
+      'COPY --from=builder /build/age/LICENSE /usr/share/licenses/age',
+      'COPY --chmod=0444 backup-image-age-NOTICES.txt /usr/share/licenses/age-go-modules',
+      'COPY --from=builder /build/dist/backup/runner.cjs /opt/backup/runner.cjs',
+      'COPY --from=builder --chmod=0444 /build/dist/backup/THIRD-PARTY-NOTICES.txt /usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt',
+    ]);
   });
 
   it('writes exact source download addresses from the installed package versions', () => {

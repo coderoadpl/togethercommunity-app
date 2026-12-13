@@ -148,10 +148,11 @@ cluster, so it can still alert when a backup is missed or the cluster is
 unreachable.
 
 The cluster jobs' alert settings hold a separate identity that may only publish
-SMS through SNS. Never store the access keys of the GitHub monitors in the
-cluster, even though the setting names `ALERT_AWS_ACCESS_KEY_ID` and
-`ALERT_AWS_SECRET_ACCESS_KEY` are the same. Provision the cluster identity
-separately from both those monitors and the object storage identities.
+SMS through SNS. Never store the access keys of the GitHub smoke monitors in
+the cluster, even though the setting names `ALERT_AWS_ACCESS_KEY_ID` and
+`ALERT_AWS_SECRET_ACCESS_KEY` are the same. Those monitors do not check backup
+age. Provision the cluster identity separately from both those monitors and the
+object storage identities.
 
 These settings apply only to the backup runner. All means all four modes. A
 dash in the last column means no mode rejects the variable just because it is

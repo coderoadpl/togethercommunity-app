@@ -157,19 +157,19 @@ retrieval instructions; bundled npm package notices are in
 On a handled failure, the runner attempts one SMS only when its argument
 parsed to one of the four modes and `KUBERNETES_SERVICE_HOST` is present and
 non-empty, as injected by the kubelet into a cluster pod. The SNS request is
-attempted once, without SDK retries, even if the response is lost. A run outside
-a cluster pod or with an unknown mode sends no SMS itself: it logs
-`alert-skipped` with cause `outside-cluster` or `invalid-mode` (invalid mode
-takes precedence) and exits with code 1. A healthy run sends nothing and logs
-no alert skip.
+attempted once, without SDK retries, even if the response is lost. A failed run
+outside a cluster pod, or any run with an unknown mode, sends no SMS itself: it
+logs `alert-skipped` with cause `outside-cluster` or `invalid-mode` (invalid
+mode takes precedence) and exits with code 1. A healthy run sends nothing and
+logs no alert skip.
 
 A kill that bypasses the runner's handlers, such as an out-of-memory kill,
 forced eviction, or enforced job deadline, sends no SMS from the runner. This
 repository ships no check of backup age scheduled outside the cluster. Such a
 check must run on its own schedule with read-only object storage access and
-page through its scheduler's alert gate, like every other monitor (through
-`.github/actions/alert-gate` in GitHub Actions), so it can still alert when a
-backup is missed or the cluster is unreachable. The proposed exception covers
+page only through `.github/actions/alert-gate`, like every other monitor, so it
+can still alert when a backup is missed or the cluster is unreachable. The
+proposed exception covers
 only the four cluster jobs, not an external sender. Running this runner's
 `monitor` mode outside the cluster sends no SMS itself and only reports failure
 through its exit code and structured logs.

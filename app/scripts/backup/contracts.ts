@@ -16,7 +16,7 @@ export type Settings = {
   rehearsal: boolean;
 };
 
-export type ListedObject = { key: string; size: number; modified: Date };
+export type ListedObject = { key: string; size: number };
 export type ObjectBody = { text: string } | { path: string; size: number };
 export type Writer = { put: (key: string, body: ObjectBody, checksum: string) => Promise<string | undefined> };
 export type Reader = {

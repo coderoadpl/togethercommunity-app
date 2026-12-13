@@ -4,6 +4,8 @@ import { BackupFailure, METADATA_LIMIT, isSourceKind } from './contracts.js';
 import type { ListedObject, Reader, Settings } from './contracts.js';
 
 const DAY = 24 * 60 * 60 * 1000;
+const MAX_BACKUP_AGE = 36 * 60 * 60 * 1000;
+const MAX_CLOCK_SKEW = 5 * 60 * 1000;
 const SUFFIXES = ['.dump.age', '.sha256', '.manifest.json'] as const;
 type Suffix = typeof SUFFIXES[number];
 const KEY_FORMAT = /^(neon|ovh)\/(\d{4}-\d{2}-\d{2})\/(backup--(\d{8}T\d{6}Z))(\.dump\.age|\.sha256|\.manifest\.json)$/u;
@@ -34,6 +36,7 @@ type BackupSet = {
   day: string;
   name: string;
   timestamp: string;
+  runTime: number;
   objects: Partial<Record<Suffix, ListedObject>>;
 };
 
@@ -50,7 +53,7 @@ function parseKey(key: string, prefix: Settings['prefix']) {
   const timestamp = `${day}T${compact.slice(9, 11)}:${compact.slice(11, 13)}:${compact.slice(13, 15)}Z`;
   const parsed = new Date(timestamp);
   if (!Number.isFinite(parsed.getTime()) || utcStamp(parsed) !== timestamp) return undefined;
-  return { base: `${prefix}/${day}/${name}`, day, name, timestamp: compact, suffix };
+  return { base: `${prefix}/${day}/${name}`, day, name, timestamp: compact, runTime: parsed.getTime(), suffix };
 }
 
 async function inventory(reader: Reader, prefix: Settings['prefix'], strict: boolean): Promise<BackupSet[]> {
@@ -78,16 +81,16 @@ function complete(set: BackupSet): boolean {
 export async function newestBackup(reader: Reader, settings: Settings, completeOnly: boolean): Promise<BackupSet> {
   const sets = await inventory(reader, settings.prefix, false);
   const newest = sets.filter((set) => completeOnly ? complete(set) : set.objects['.dump.age'] !== undefined)
-    .sort((a, b) => (b.objects['.dump.age']?.modified.getTime() ?? 0) - (a.objects['.dump.age']?.modified.getTime() ?? 0)
-      || b.timestamp.localeCompare(a.timestamp))[0];
+    .sort((a, b) => b.runTime - a.runTime)[0];
   if (!newest) throw new BackupFailure(completeOnly ? 'no complete backup' : 'no encrypted backup');
   if (!complete(newest)) throw new BackupFailure('newest backup is incomplete or empty');
   return newest;
 }
 
 export function requireFresh(set: BackupSet, now: Date): void {
-  const age = now.getTime() - (set.objects['.dump.age']?.modified.getTime() ?? Number.NaN);
-  if (!Number.isFinite(age) || age < 0 || age >= 36 * 60 * 60 * 1000) throw new BackupFailure('newest backup is not younger than 36 hours');
+  const age = now.getTime() - set.runTime;
+  if (age < -MAX_CLOCK_SKEW) throw new BackupFailure('newest backup is more than five minutes in the future');
+  if (!Number.isFinite(age) || age >= MAX_BACKUP_AGE) throw new BackupFailure('newest backup is not younger than 36 hours');
 }
 
 export async function objectText(reader: Reader, key: string): Promise<string> {

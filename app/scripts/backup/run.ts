@@ -117,8 +117,8 @@ async function runReader(mode: Exclude<Mode, 'backup'>, reader: Reader, settings
   switch (mode) {
     case 'monitor': {
       const latest = await newestBackup(reader, settings, false);
-      requireFresh(latest, effects.now());
       await readManifest(reader, latest, settings);
+      requireFresh(latest, effects.now());
       break;
     }
     case 'integrity':

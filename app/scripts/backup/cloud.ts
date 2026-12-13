@@ -66,11 +66,10 @@ export function s3Reader(settings: Settings, client: Pick<S3Client, 'send'>, sig
           Bucket: settings.bucket, Prefix: `${settings.prefix}/`, ContinuationToken: token,
         }), { abortSignal: signal }));
         for (const object of page.Contents ?? []) {
-          if (!object.Key || object.Size === undefined || !Number.isSafeInteger(object.Size) || object.Size < 0
-              || !object.LastModified || !Number.isFinite(object.LastModified.getTime())) {
+          if (!object.Key || object.Size === undefined || !Number.isSafeInteger(object.Size) || object.Size < 0) {
             throw new BackupFailure('S3 returned invalid backup object metadata');
           }
-          yield { key: object.Key, size: object.Size, modified: object.LastModified };
+          yield { key: object.Key, size: object.Size };
         }
         token = page.IsTruncated ? page.NextContinuationToken : undefined;
         if (page.IsTruncated && (!token || tokens.has(token))) throw new BackupFailure('S3 listing did not paginate correctly');

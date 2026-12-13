@@ -6,17 +6,18 @@ import { basename, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { text } from 'node:stream/consumers';
 
-import { PutObjectCommand, S3ServiceException } from '@aws-sdk/client-s3';
+import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3ServiceException } from '@aws-sdk/client-s3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { s3Writer } from './cloud.js';
+import { s3Reader, s3Writer } from './cloud.js';
+import { settingsFrom } from './contracts.js';
 import type { Effects, Env, ListedObject, LocalEffects, ObjectBody, Reader } from './contracts.js';
 import { checksumFile } from './inventory.js';
 import { localEffects, watchTermination } from './local.js';
 import { runBackupJob } from './run.js';
 
 const now = new Date('2026-03-02T07:00:00Z');
-const asKey = (day: string) => `neon/${day}/backup--${day.replace(/-/gu, '')}T023700Z`;
+const asKey = (day: string, time = '023700') => `neon/${day}/backup--${day.replace(/-/gu, '')}T${time}Z`;
 const base = asKey('2026-03-02');
 const name = 'backup--20260302T023700Z';
 const suffixes = ['.dump.age', '.sha256', '.manifest.json'];
@@ -43,8 +44,8 @@ afterEach(() => {
   for (const dir of workspaces.splice(0)) rmSync(dir, { force: true, recursive: true });
 });
 
-function triplet(key: string, modified = new Date('2026-03-02T02:37:00Z')): ListedObject[] {
-  return suffixes.map((suffix) => ({ key: key + suffix, size: suffix === '.dump.age' ? cipher.length : 100, modified }));
+function triplet(key: string): ListedObject[] {
+  return suffixes.map((suffix) => ({ key: key + suffix, size: suffix === '.dump.age' ? cipher.length : 100 }));
 }
 
 const history = (days: number) => Array.from({ length: days }, (_, offset) =>
@@ -251,14 +252,34 @@ describe('monitor', () => {
 
   it.each([
     ['absent', []],
-    ['incomplete', [...triplet(asKey('2026-03-01'), new Date('2026-03-01T02:37:00Z')), ...triplet(base).slice(0, 2)]],
+    ['incomplete', [...triplet(asKey('2026-03-01')), ...triplet(base).slice(0, 2)]],
     ['empty', triplet(base).map((obj) => ({ ...obj, size: 0 }))],
-    ['stale at 36 hours', triplet(base, new Date(now.getTime() - 36 * 3600_000))],
-    ['future', triplet(base, new Date(now.getTime() + 1))],
+    ['stale at 36 hours', triplet(asKey('2026-02-28', '190000'))],
+    ['more than five minutes in the future', triplet(asKey('2026-03-02', '070501'))],
   ])('alerts when the newest dump is %s', async (_title, objects) => {
     const h = harness({ reader: fakeReader(objects) });
     expect(await h.job('monitor')).toBe(1);
     expect(h.effects.alert).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts a run up to five minutes in the future', async () => {
+    const h = harness({ reader: fakeReader(triplet(asKey('2026-03-02', '070500'))) });
+    expect(await h.job('monitor')).toBe(0);
+  });
+
+  it.each([false, true])('uses timestamps in the keys even after an old set is copied (fresh set present: %s)', async (hasFreshSet) => {
+    const old = asKey('2026-02-28');
+    const list = [...triplet(old), ...(hasFreshSet ? triplet(base) : [])];
+    const data = fakeReader(list);
+    const send = vi.fn().mockImplementation(async (command: GetObjectCommand | ListObjectsV2Command) => {
+      if (command instanceof GetObjectCommand) return { Body: await data.get(command.input.Key ?? '') };
+      return { Contents: list.map(({ key, size }) => ({ Key: key, Size: size, LastModified: key.startsWith(old) ? now : new Date(0) })) };
+    });
+    const signal = new AbortController().signal;
+    const h = harness({ reader: s3Reader(settingsFrom(env), { send }, signal) });
+    expect(await h.job('monitor')).toBe(hasFreshSet ? 0 : 1);
+    expect(data.get).toHaveBeenCalledExactlyOnceWith(`${hasFreshSet ? base : old}.manifest.json`);
+    if (!hasFreshSet) expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('not younger than 36 hours'));
   });
 
   it.each([
@@ -277,7 +298,7 @@ describe('monitor', () => {
 
 describe('integrity', () => {
   it('checks the newest complete triplet, then removes the downloaded file', async () => {
-    const r = fakeReader([...triplet(base), ...triplet(asKey('2026-03-03'), new Date('2026-03-03T02:37:00Z')).slice(0, 1)]);
+    const r = fakeReader([...triplet(base), ...triplet(asKey('2026-03-03')).slice(0, 1)]);
     const h = harness({ reader: r });
     expect(await h.job('integrity')).toBe(0);
     expect(r.get.mock.calls.flat()).toEqual([`${base}.manifest.json`, `${base}.sha256`, `${base}.dump.age`]);
@@ -315,7 +336,7 @@ describe('retention-check', () => {
     ['incomplete triplet', history(35).slice(0, -1)],
     ['expired object', history(38)],
     ['future day', [...history(35), ...triplet(asKey('2026-03-03'))]],
-    ['unknown suffix', [...history(35), { key: `${base}.dump`, modified: now, size: 10 }]],
+    ['unknown suffix', [...history(35), { key: `${base}.dump`, size: 10 }]],
     ['invalid date', [...history(35), ...triplet(asKey('2026-02-31'))]],
   ])('alerts for %s', async (_title, objects) => {
     const h = harness({ reader: fakeReader(objects) });

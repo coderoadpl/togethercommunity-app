@@ -31,7 +31,7 @@ describe('S3 permissions by interface', () => {
     });
     const reader = s3Reader(settings, { send }, signal);
     expect(Object.keys(reader).sort()).toEqual(['get', 'list']);
-    expect(await collect(reader.list())).toEqual([{ key, size: 4, modified }]);
+    expect(await collect(reader.list())).toEqual([{ key, size: 4 }]);
     const body = await reader.get(key);
     expect(await collect(body)).toEqual(['test']);
     expect(send.mock.calls.map(([command]) => [command.constructor.name, command.input])).toEqual([

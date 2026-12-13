@@ -102,9 +102,13 @@ itself when to page is a bug — see `app/docs/observability.md`.
 Exception ([owner decision of 2026-12-13 for PR #636](https://github.com/coderoadpl/togethercommunity-app/pull/636#issuecomment-7676500807)): the database backup jobs that run
 `app/scripts/backup-runner.ts` in the cluster cannot use the gate, which runs
 only inside GitHub Actions. Each attempts one SMS directly through SNS on every
-handled failed run, keeps no page state between runs and sends no `RECOVERED`
-SMS. The exception covers these jobs only; every other monitor still pages only
-through the gate.
+handled failed run. They do not start observe-only, keep no page state between
+runs and send no `RECOVERED` SMS, so a failure that repeats pages on every
+scheduled run until it is fixed. A run that is killed or never starts sends
+nothing: these jobs may be the backup path only while a check of backup age
+that runs outside the cluster, on its own schedule, alerts on a missing or
+stale backup. The exception covers these jobs only; every other monitor still
+pages only through the gate.
 
 ## Tenant neutrality (owner decision 2026-09-06 — HARD RULE)
 
@@ -357,9 +361,10 @@ patterns across every tracked file. An exception needs a line in
   GPL-2.0-or-later), libunistring `libunistring2` (LGPL-3.0-or-later OR
   GPL-2.0-or-later) and keyutils `libkeyutils1` (LGPL-2.0-or-later). The list
   is closed. Each library stays unmodified, the image carries its copyright
-  notice, licence text and exact source version, and no code from these
-  libraries is copied into the application. Any other copyleft dependency,
-  including any AGPL library, needs a new dated decision.
+  notice, licence text and exact source version, the notices in the image say
+  where the corresponding source of that exact version can be obtained, and no
+  code from these libraries is copied into the application. Any other copyleft
+  dependency, including any AGPL library, needs a new dated decision.
 - Clean-room discipline for AGPL inspiration sources (inventory in the owner's
   private materials): reading agents produce behavioral specs in their own
   words; implementing agents work from specs only and never open those sources.

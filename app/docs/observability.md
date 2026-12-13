@@ -51,8 +51,16 @@ runs only inside GitHub Actions. These jobs are not in the repository yet; the
 change that adds them describes their behaviour here. The exception covers only
 these jobs; every other monitor still pages only through the gate.
 
+The exception accepts that these jobs do not start observe-only and keep no page
+state between runs: a failure that repeats pages on every scheduled run until it
+is fixed, and no `RECOVERED` SMS follows. It does not accept silence. A run that
+is killed or never starts sends nothing, so a check of backup age that runs
+outside the cluster, on its own schedule, must alert on a missing or stale
+backup for as long as these jobs are the backup path.
+
 The jobs must send that SMS with their own identity, which may only publish SMS
-through SNS. The alert credentials of the GitHub monitors, listed under
+through SNS. The access keys of the GitHub monitors, `ALERT_AWS_ACCESS_KEY_ID`
+and `ALERT_AWS_SECRET_ACCESS_KEY` under
 [Repository secrets the owner must add](#repository-secrets-the-owner-must-add),
 must never be stored in the cluster.
 

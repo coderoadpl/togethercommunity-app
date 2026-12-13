@@ -272,6 +272,7 @@ import { createKsefClient } from '#adapters/invoicing/ksef.js';
 import { createKsefInvoicePdf } from '#adapters/invoicing/ksef-pdf.js';
 import { createFa3XsdValidator, getFa3ValidatorHealth } from '#adapters/invoicing/fa3-validator.js';
 import { createBunnyVideoLibrary } from '#adapters/video/bunny.js';
+import { createDnsDomainProvisioner } from '#adapters/domains/dns.js';
 import { createManualDomainProvisioner } from '#adapters/domains/manual.js';
 import { createVercelDomainProvisioner } from '#adapters/domains/vercel.js';
 import { createBunnyTokenSigner } from '#adapters/crypto/bunny-token-signer.js';
@@ -459,6 +460,7 @@ import { campaignTick, CONSENT_EVIDENCE_PURGE_BATCH_SIZE, CONSENT_EVIDENCE_PURGE
 import { safeLogMessage } from '#core/server/log-safety.js';
 import {
   DEMO_SEED_PASSWORD,
+  canonicalPublicDnsHost,
   isProductionEnvironment,
   err,
   ok,
@@ -729,6 +731,7 @@ export interface AppDeps extends SignInClientDeps {
   emailDispatchCronSecret: string;
   autoInvoiceDispatchSecret: string;
   domainCheckSecret: string;
+  domainRoutingCheckSecret?: string | undefined;
   operatorSecret: string;
   secretFingerprintReadSecret: string | undefined;
   secretFingerprints: readonly SecretFingerprint[];
@@ -932,13 +935,22 @@ export const selectDevSinkPurge = (
 export const selectDomainProvisioner = (
   env: Pick<
     Env,
+    | 'DOMAIN_PROVISIONER'
+    | 'DOMAIN_CHECK_SECRET'
+    | 'APP_CUSTOM_DOMAIN_TARGET'
+    | 'DOMAIN_PROVISIONER_APEX_A_RECORD'
     | 'DOMAIN_PROVISIONER_TOKEN'
     | 'DOMAIN_PROVISIONER_PROJECT_ID'
     | 'DOMAIN_PROVISIONER_TEAM_ID'
     | 'DOMAIN_PROVISIONER_GIT_BRANCH'
   >,
-): DomainProvisioner =>
-  env.DOMAIN_PROVISIONER_TOKEN === undefined || env.DOMAIN_PROVISIONER_PROJECT_ID === undefined
+): DomainProvisioner => {
+  if (env.DOMAIN_PROVISIONER === 'dns') {
+    const target = canonicalPublicDnsHost(env.APP_CUSTOM_DOMAIN_TARGET ?? '');
+    if (target === null || env.DOMAIN_CHECK_SECRET === undefined) throw new Error('DNS provisioning requires a target and routing check key');
+    return createDnsDomainProvisioner({ target, apexAddress: env.DOMAIN_PROVISIONER_APEX_A_RECORD, secret: env.DOMAIN_CHECK_SECRET });
+  }
+  return env.DOMAIN_PROVISIONER_TOKEN === undefined || env.DOMAIN_PROVISIONER_PROJECT_ID === undefined
     ? createManualDomainProvisioner()
     : createVercelDomainProvisioner({
         token: env.DOMAIN_PROVISIONER_TOKEN,
@@ -946,6 +958,7 @@ export const selectDomainProvisioner = (
         teamId: env.DOMAIN_PROVISIONER_TEAM_ID,
         gitBranch: env.DOMAIN_PROVISIONER_GIT_BRANCH,
       });
+};
 
 export const selectTenantRouting = (
   env: Pick<Env, 'APP_BASE_DOMAIN' | 'APP_BASE_URL' | 'NODE_ENV' | 'APP_ENV' | 'TENANT_CREATION'>,
@@ -1136,8 +1149,9 @@ export const createDeps = (
   const storageCorsCache = createStorageCorsCache(db);
   const tenantDomainEvents = createTenantDomainEventRepository(db);
   const domainProvisioner = selectDomainProvisioner(env);
-  const customDomainTarget =
-    env.APP_CUSTOM_DOMAIN_TARGET ?? platformHost ?? new URL(env.APP_BASE_URL).hostname;
+  const configuredDomainTarget = domainProvisioner.provider === 'dns'
+    ? canonicalPublicDnsHost(env.APP_CUSTOM_DOMAIN_TARGET ?? '') : env.APP_CUSTOM_DOMAIN_TARGET;
+  const customDomainTarget = configuredDomainTarget ?? platformHost ?? new URL(env.APP_BASE_URL).hostname;
   const notificationRepository = createNotificationRepository(db);
   const publicRateLimitBuckets = createPublicRateLimitRepository(db);
   const publicRateLimitPolicies = selectPublicRateLimitPolicies(env);
@@ -1964,6 +1978,8 @@ export const createDeps = (
     emailDispatchCronSecret: env.CRON_SECRET ?? env.EMAIL_DISPATCH_SECRET,
     autoInvoiceDispatchSecret: env.CRON_SECRET ?? env.EMAIL_DISPATCH_SECRET,
     domainCheckSecret: env.CRON_SECRET ?? env.EMAIL_DISPATCH_SECRET,
+    ...(domainProvisioner.provider === 'dns' && env.DOMAIN_CHECK_SECRET !== undefined
+      ? { domainRoutingCheckSecret: env.DOMAIN_CHECK_SECRET } : {}),
     operatorSecret: selectOperatorSecret(env),
     secretFingerprintReadSecret: selectSecretFingerprintReadSecret(env, process.env, selectOperatorSecret(env)),
     secretFingerprints: secretFingerprintsOf(env, process.env),

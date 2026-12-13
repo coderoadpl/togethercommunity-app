@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DNS_DOMAIN_REASONS } from './dns-domain-reasons.js';
 
 import { err, ok, type Result } from './result.js';
 import { validation, type AppError } from './errors.js';
@@ -24,7 +25,7 @@ export const domainDnsRecordStatusSchema = domainDnsRecordSchema.extend({
 export type DomainDnsRecord = z.infer<typeof domainDnsRecordSchema>;
 export type DnsRecord = z.infer<typeof dnsRecordSchema>;
 
-export type TenantDomainProvider = 'manual' | 'vercel';
+export type TenantDomainProvider = 'manual' | 'vercel' | 'dns';
 
 export type TenantDomainEventKind =
   | 'domain_added'
@@ -167,34 +168,71 @@ const isHostname = (value: string): boolean => {
   return labels.every(isLabel);
 };
 
+const normalizeDomainInput = (input: string, strictAscii = false): Result<string, AppError> => {
+  const trimmed = input.trim();
+  const lowercased = strictAscii ? trimmed.replace(/[A-Z]/g, (char) => char.toLowerCase()) : trimmed.toLowerCase();
+  if (lowercased.length === 0) return err(validation(DNS_DOMAIN_REASONS.enterDomain));
+  const withoutPath = stripScheme(lowercased).split('/')[0] ?? '';
+  const domain = stripTrailingDots(stripPort(withoutPath));
+  if (domain.length === 0) return err(validation(DNS_DOMAIN_REASONS.enterDomain));
+  if (domain.length > MAX_DOMAIN_LENGTH) {
+    return err(validation(DNS_DOMAIN_REASONS.domainTooLong));
+  }
+  if (hasNonPrintableAscii(domain)) {
+    return err(validation(DNS_DOMAIN_REASONS.punycodeRequired));
+  }
+  if (!isHostname(domain)) {
+    return err(validation(DNS_DOMAIN_REASONS.domainExample));
+  }
+  return ok(domain);
+};
+
+const underDomain = (host: string, suffix: string): boolean =>
+  host === suffix || host.endsWith(`.${suffix}`);
+
+const excludePlatformDomain = (domain: string, baseDomain: string | null): Result<string, AppError> => {
+  const normalizedBase = stripTrailingDots(baseDomain?.trim().toLowerCase() ?? '');
+  if (normalizedBase.length > 0 && underDomain(domain, normalizedBase)) {
+    return err(validation(`${normalizedBase} addresses are handed out by the platform`));
+  }
+  return ok(domain);
+};
+
 export const normalizeCustomDomain = (
   input: string,
   baseDomain: string | null,
   apexARecord?: string,
 ): Result<string, AppError> => {
-  const lowercased = input.trim().toLowerCase();
-  if (lowercased.length === 0) return err(validation('Enter a domain'));
-  const withoutPath = stripScheme(lowercased).split('/')[0] ?? '';
-  const domain = stripTrailingDots(stripPort(withoutPath));
-  if (domain.length === 0) return err(validation('Enter a domain'));
-  if (domain.length > MAX_DOMAIN_LENGTH) {
-    return err(validation(`A domain cannot be longer than ${String(MAX_DOMAIN_LENGTH)} characters`));
+  const normalized = normalizeDomainInput(input);
+  if (!normalized.ok) return normalized;
+  if (isProvisionerApex(normalized.value) && apexARecord === undefined) {
+    return err(validation(DNS_DOMAIN_REASONS.apexUnsupported));
   }
-  if (hasNonPrintableAscii(domain)) {
-    return err(validation('Enter the punycode (xn--) form of an international domain'));
+  return excludePlatformDomain(normalized.value, baseDomain);
+};
+
+const OWNERSHIP_PREFIX = '_together.';
+const SPECIAL_USE_SUFFIXES = ['localhost', 'local', 'internal', 'home.arpa', 'test', 'invalid', 'example', 'onion', 'alt'];
+
+export const domainOwnershipName = (domain: string): string => `${OWNERSHIP_PREFIX}${domain}`;
+
+export const canonicalPublicDnsHost = (input: string): string | null => {
+  if (hasNonPrintableAscii(input)) return null;
+  const domain = stripTrailingDots(input.toLowerCase());
+  if (domain.length > MAX_DOMAIN_LENGTH || !isHostname(domain)) return null;
+  if (SPECIAL_USE_SUFFIXES.some((suffix) => underDomain(domain, suffix))) return null;
+  const lastLabel = domain.split('.').at(-1) ?? '';
+  if (/^0x[0-9a-f]*$/.test(lastLabel)) return null;
+  return domain;
+};
+
+export const normalizeDnsCustomDomain = (input: string, baseDomain: string | null): Result<string, AppError> => {
+  const normalized = normalizeDomainInput(input, true);
+  if (!normalized.ok) return normalized;
+  const domain = canonicalPublicDnsHost(normalized.value);
+  if (domain === null) return err(validation(DNS_DOMAIN_REASONS.publicNameRequired));
+  if (domainOwnershipName(domain).length > MAX_DOMAIN_LENGTH) {
+    return err(validation(DNS_DOMAIN_REASONS.ownershipNameTooLong));
   }
-  if (!isHostname(domain)) {
-    return err(validation('Enter a domain such as courses.example.com'));
-  }
-  if (isProvisionerApex(domain) && apexARecord === undefined) {
-    return err(validation('Apex domains are not supported by this deployment. Use a subdomain such as courses.example.org.'));
-  }
-  const normalizedBase = stripTrailingDots(baseDomain?.trim().toLowerCase() ?? '');
-  if (
-    normalizedBase.length > 0
-    && (domain === normalizedBase || domain.endsWith(`.${normalizedBase}`))
-  ) {
-    return err(validation(`${normalizedBase} addresses are handed out by the platform`));
-  }
-  return ok(domain);
+  return excludePlatformDomain(domain, baseDomain);
 };

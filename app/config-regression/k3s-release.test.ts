@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { parse, parseAllDocuments } from 'yaml';
 import { z } from 'zod';
 
+import { DOMAIN_ROUTING_CHECK_PATH } from '../core/domain/domain-routing-challenge.js';
 import { generateCaddyRoutes } from '../scripts/generate-caddy-routes.js';
 
 const app = join(import.meta.dirname, '..');
@@ -18,6 +19,7 @@ const commit = 'c'.repeat(40);
 const sequence = '42';
 const releaseConfig = [{ kind: 'ConfigMap', name: 'together-release' }];
 const overlayRoot = 'k8s/overlays/prod';
+const domainRuntime = `${overlayRoot}/domain-check-runtime`;
 
 const fluxSchema = z.object({
   metadata: z.object({ name: z.string() }),
@@ -56,6 +58,8 @@ const resources = (directory: string): z.output<typeof resourceMetadataSchema>[]
     const path = join(directory, entry);
     return statSync(path).isDirectory() ? resources(path) : documents(path);
   });
+
+const domainRuntimeResources = (root: string) => resources(join(root, domainRuntime));
 
 const workflowTriggersSchema = z.object({
   on: z.union([z.string().transform((name) => [name]), z.array(z.string()), z.record(z.unknown()).transform(Object.keys)]),
@@ -138,6 +142,29 @@ describe('K3s release artifacts', () => {
     expect(options).toMatch(/log default \{\s+format filter \{\s+wrap json\s+fields \{\s+request delete\s+\}\s+\}\s+\}/u);
   });
 
+  it.each(['edge', 'edge-wildcard'])('only proxies the exact domain check over public HTTP in %s', (mode) => {
+    const caddyfile = read(deploy, `${overlayRoot}/${mode}/Caddyfile`);
+    expect(caddyfile).toMatch(/^\s*ask \{\$TOGETHER_ASK_URL\}$/mu);
+    expect(caddyfile).toMatch(/^\s*strict_sni_host on$/mu);
+    const http = /^http:\/\/ \{\n(?<body>[\s\S]*?)^\}/mu.exec(caddyfile)?.groups?.['body'];
+    expect(http).toBe([
+      '\timport together_request_log',
+      `\t@domainCheck expression \`{http.request.uri}.matches(r'^${DOMAIN_ROUTING_CHECK_PATH.replaceAll('.', '[.]')}([?].*)?$')\``,
+      '\t@nonAcme not path /.well-known/acme-challenge/*',
+      '\troute {',
+      '\t\thandle @domainCheck {',
+      '\t\t\treverse_proxy {$TOGETHER_APP_UPSTREAM} {',
+      '\t\t\t\timport together_upstream',
+      '\t\t\t}',
+      '\t\t}',
+      '\t\thandle @nonAcme {',
+      '\t\t\tredir https://{host}{uri} permanent',
+      '\t\t}',
+      '\t}',
+      '',
+    ].join('\n'));
+  });
+
   it('keeps network policy resources in platform and closes database and application egress', () => {
     for (const overlay of ['migrate', 'app', 'edge', 'edge-wildcard']) {
       expect(resources(join(deploy, overlayRoot, overlay)).map(({ kind }) => kind), overlay).not.toContain('NetworkPolicy');
@@ -203,6 +230,34 @@ describe('K3s release artifacts', () => {
       .toEqual([['together-edge', { target: { name: 'together-edge-desec' }, secretStoreRef: { kind: 'ClusterSecretStore', name: 'together-edge-onepassword' } }]]);
   });
 
+  it('limits optional domain-check egress to web pods and public IPv4 HTTP and DNS', () => {
+    const optional = domainRuntimeResources(deploy);
+    expect(optional.map(({ kind, metadata }) => [kind, metadata.namespace, metadata.name])).toEqual([
+      ['ExternalSecret', 'together', 'together-domain-check-env'],
+      ['NetworkPolicy', 'together', 'together-domain-check-egress'],
+    ]);
+    const secret = optional.find(({ kind }) => kind === 'ExternalSecret');
+    expect(secret?.metadata.annotations?.['togethercommunity.app/secrets-generation']).toBe('${SECRETS_GENERATION}');
+    expect(secret?.spec).toEqual({
+      refreshInterval: '1h',
+      secretStoreRef: { kind: 'ClusterSecretStore', name: 'onepassword' },
+      target: { name: 'together-domain-check-env', creationPolicy: 'Owner', deletionPolicy: 'Retain' },
+      data: [{ secretKey: 'DOMAIN_CHECK_SECRET', remoteRef: { key: 'together-app-env/DOMAIN_CHECK_SECRET' } }],
+    });
+    expect(optional.find(({ kind }) => kind === 'NetworkPolicy')?.spec).toEqual({
+      podSelector: { matchLabels: { 'app.kubernetes.io/name': 'together-app' } },
+      policyTypes: ['Egress'],
+      egress: [{
+        to: [{ ipBlock: { cidr: '0.0.0.0/0', except: [
+          '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16',
+          '172.16.0.0/12', '192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24', '192.168.0.0/16',
+          '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/4', '240.0.0.0/4',
+        ] } }],
+        ports: [{ protocol: 'TCP', port: 80 }, { protocol: 'UDP', port: 53 }, { protocol: 'TCP', port: 53 }],
+      }],
+    });
+  });
+
   it.each(['default', 'wildcard'])('packages %s release inputs for Flux', (mode) => {
     const temp = mkdtempSync(join(tmpdir(), 'together-release-'));
     try {
@@ -229,6 +284,7 @@ describe('K3s release artifacts', () => {
       ]);
       expect(resourcesSchema.parse(kustomization(output, overlayRoot)).resources)
         .toEqual(['platform', 'secrets', 'migrate', 'app', edgeOverlay]);
+      expect(domainRuntimeResources(output)).toEqual(domainRuntimeResources(deploy));
       for (const [overlay, digest] of [['app', appDigest], ['migrate', appDigest], ['edge', edgeDigest], ['edge-wildcard', edgeDigest]]) {
         expect(imageSchema.parse(parse(read(output, `${overlayRoot}/${overlay}/kustomization.yaml`))).images)
           .toEqual([{ digest }]);

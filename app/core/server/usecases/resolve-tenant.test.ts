@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import type { Tenant, TenantDomain } from '#core/domain/index.js';
 
-import type { TenantDomainRepository, TenantRepository } from '../ports.js';
-import { tenantDomainFixture, tenantDomainRepositoryStub } from '../testing/tenant-domain-fakes.js';
+import type { TenantRepository } from '../ports.js';
+import { createInMemoryTenantDomainRepository, tenantDomainFixture, tenantDomainRepositoryStub } from '../testing/tenant-domain-fakes.js';
 import { authLinkBaseUrl, resolveTenant } from './resolve-tenant.js';
 
 const acme: Tenant = {
@@ -22,13 +22,6 @@ const globex: Tenant = {
   plan: 'hosted',
   contentVersion: 5,
 };
-
-const fakeDomains = (domains: TenantDomain[]): TenantDomainRepository =>
-  tenantDomainRepositoryStub({
-    findByDomain: async (domain) => domains.find((candidate) => candidate.domain === domain) ?? null,
-    listVerifiedDomains: async () => domains,
-    listByTenant: async (tenantId) => domains.filter((candidate) => candidate.tenantId === tenantId),
-  });
 
 const fakeTenants = (tenantList: Tenant[]): TenantRepository => ({
   findById: async (tenantId) => tenantList.find((tenant) => tenant.id === tenantId) ?? null,
@@ -56,18 +49,29 @@ const fakeTenants = (tenantList: Tenant[]): TenantRepository => ({
   }),
 });
 
+const proofTime = '2026-09-10T00:00:00.000Z';
+
+const dnsProofs = {
+  ownershipToken: 'example-ownership-token',
+  ownershipVerifiedAt: proofTime,
+  routingVerifiedAt: proofTime,
+  verifiedAt: proofTime,
+};
+
 describe('resolveTenant', () => {
-  it('prefers a verified custom domain', async () => {
+  it.each(['manual', 'vercel', 'dns'] as const)('prefers a verified %s custom domain', async (provider) => {
     const domain: TenantDomain = tenantDomainFixture({
       id: 'domain-acme',
       tenantId: 't-acme',
       domain: 'offer.example.com',
       kind: 'custom',
       verified: true,
+      provider,
+      ...(provider === 'dns' ? dnsProofs : {}),
     });
 
     const result = await resolveTenant('offer.example.com:48730', 'globex', {
-      tenantDomains: fakeDomains([domain]),
+      tenantDomains: createInMemoryTenantDomainRepository([domain]),
       tenants: fakeTenants([acme, globex]),
       baseDomain: 'localhost',
       platformHost: 'start.localhost',
@@ -80,6 +84,64 @@ describe('resolveTenant', () => {
     });
   });
 
+  it.each([
+    { proof: 'neither proof', ownershipVerifiedAt: null, routingVerifiedAt: null },
+    { proof: 'only ownership', ownershipVerifiedAt: proofTime, routingVerifiedAt: null },
+    { proof: 'only routing', ownershipVerifiedAt: null, routingVerifiedAt: proofTime },
+  ])('refuses a pending DNS host with $proof despite a tenant header', async ({ ownershipVerifiedAt, routingVerifiedAt }) => {
+    const domain = tenantDomainFixture({
+      id: 'domain-acme', tenantId: acme.id, domain: 'shop.example.net', provider: 'dns',
+      ownershipToken: dnsProofs.ownershipToken, ownershipVerifiedAt, routingVerifiedAt,
+    });
+    await expect(resolveTenant(domain.domain, globex.slug, {
+      tenantDomains: createInMemoryTenantDomainRepository([domain]),
+      tenants: fakeTenants([acme, globex]),
+      baseDomain: 'localhost',
+      platformHost: null,
+      singleTenantMode: false,
+    })).resolves.toMatchObject({ ok: false, error: { code: 'tenant_not_found' } });
+  });
+
+  it('does not use single-workspace fallback for a pending manual domain', async () => {
+    const domain = tenantDomainFixture({ id: 'domain-acme', tenantId: acme.id, domain: 'shop.example.net' });
+    const deps = {
+      tenantDomains: createInMemoryTenantDomainRepository([domain]),
+      tenants: fakeTenants([acme]),
+      baseDomain: 'localhost',
+      platformHost: null,
+      singleTenantMode: true,
+    };
+    await expect(resolveTenant(domain.domain, null, deps))
+      .resolves.toMatchObject({ ok: false, error: { code: 'tenant_not_found' } });
+    await expect(resolveTenant('other.example.net', null, deps))
+      .resolves.toEqual({ ok: true, value: { tenant: acme, source: 'single-tenant' } });
+  });
+
+  it('resolves an unverified subdomain row by the actual slug', async () => {
+    const domain = tenantDomainFixture({
+      id: 'domain-globex', tenantId: globex.id, domain: 'acme.localhost', kind: 'subdomain',
+    });
+    await expect(resolveTenant(domain.domain, globex.slug, {
+      tenantDomains: createInMemoryTenantDomainRepository([domain]),
+      tenants: fakeTenants([acme, globex]),
+      baseDomain: 'localhost',
+      platformHost: null,
+      singleTenantMode: false,
+    })).resolves.toEqual({ ok: true, value: { tenant: acme, source: 'subdomain' } });
+  });
+
+  it('uses only an independent tenant selector after domain removal', async () => {
+    const domain = tenantDomainFixture({
+      id: 'domain-acme', tenantId: acme.id, domain: 'shop.example.net', provider: 'dns', verified: true, ...dnsProofs,
+    });
+    const tenantDomains = createInMemoryTenantDomainRepository([domain]);
+    const deps = { tenantDomains, tenants: fakeTenants([acme, globex]), baseDomain: 'localhost', platformHost: null, singleTenantMode: false };
+    expect(await tenantDomains.remove(acme.id, domain.id)).toBe(true);
+    await expect(resolveTenant(domain.domain, null, deps)).resolves.toEqual({ ok: true, value: null });
+    await expect(resolveTenant(domain.domain, globex.slug, deps))
+      .resolves.toEqual({ ok: true, value: { tenant: globex, source: 'tenant-header' } });
+  });
+
   it('matches a fully qualified host that carries the root dot', async () => {
     const domain: TenantDomain = tenantDomainFixture({
       id: 'domain-acme',
@@ -90,7 +152,7 @@ describe('resolveTenant', () => {
     });
 
     const result = await resolveTenant('Offer.Example.com.:48730', null, {
-      tenantDomains: fakeDomains([domain]),
+      tenantDomains: createInMemoryTenantDomainRepository([domain]),
       tenants: fakeTenants([acme]),
       baseDomain: 'localhost',
       platformHost: 'start.localhost',
@@ -113,7 +175,7 @@ describe('resolveTenant', () => {
     });
 
     const result = await resolveTenant('offer.example.com:48730', null, {
-      tenantDomains: fakeDomains([domain]),
+      tenantDomains: createInMemoryTenantDomainRepository([domain]),
       tenants: fakeTenants([acme]),
       baseDomain: 'localhost',
       platformHost: 'start.localhost',
@@ -125,7 +187,7 @@ describe('resolveTenant', () => {
 
   it('resolves subdomain and tenant header slugs', async () => {
     const deps = {
-      tenantDomains: fakeDomains([]),
+      tenantDomains: createInMemoryTenantDomainRepository([]),
       tenants: fakeTenants([acme, globex]),
       baseDomain: 'localhost',
       platformHost: 'start.localhost',
@@ -144,7 +206,7 @@ describe('resolveTenant', () => {
 
   it('returns a tenant_not_found error for unknown slug tenants', async () => {
     const result = await resolveTenant('missing.localhost', null, {
-      tenantDomains: fakeDomains([]),
+      tenantDomains: createInMemoryTenantDomainRepository([]),
       tenants: fakeTenants([acme]),
       baseDomain: 'localhost',
       platformHost: 'start.localhost',
@@ -159,7 +221,7 @@ describe('resolveTenant', () => {
 
   it('resolves the sole tenant on localhost in single-tenant mode', async () => {
     const result = await resolveTenant('localhost:48730', null, {
-      tenantDomains: fakeDomains([]),
+      tenantDomains: createInMemoryTenantDomainRepository([]),
       tenants: fakeTenants([acme]),
       baseDomain: 'localhost',
       platformHost: null,
@@ -174,7 +236,7 @@ describe('resolveTenant', () => {
 
   it('does not guess a tenant when single-tenant mode has multiple tenants', async () => {
     const result = await resolveTenant('localhost:48730', null, {
-      tenantDomains: fakeDomains([]),
+      tenantDomains: createInMemoryTenantDomainRepository([]),
       tenants: fakeTenants([acme, globex]),
       baseDomain: 'localhost',
       platformHost: null,
@@ -189,7 +251,7 @@ describe('resolveTenant', () => {
     ['tenant header', 'localhost', 'missing'],
   ])('rejects an unknown %s instead of using the sole tenant', async (_source, host, header) => {
     const result = await resolveTenant(host, header, {
-      tenantDomains: fakeDomains([]),
+      tenantDomains: createInMemoryTenantDomainRepository([]),
       tenants: fakeTenants([acme]),
       baseDomain: 'localhost',
       platformHost: null,
@@ -205,7 +267,7 @@ describe('resolveTenant', () => {
   it('refuses suspended tenants during resolution', async () => {
     const suspended: Tenant = { ...acme, status: 'suspended' };
     const result = await resolveTenant('acme.localhost', null, {
-      tenantDomains: fakeDomains([]),
+      tenantDomains: createInMemoryTenantDomainRepository([]),
       tenants: fakeTenants([suspended]),
       baseDomain: 'localhost',
       platformHost: 'start.localhost',
@@ -221,7 +283,7 @@ describe('resolveTenant', () => {
   it('refuses a suspended tenant resolved through a custom domain', async () => {
     const suspended: Tenant = { ...acme, status: 'suspended' };
     const result = await resolveTenant('learn.example.com', null, {
-      tenantDomains: fakeDomains([tenantDomainFixture({
+      tenantDomains: createInMemoryTenantDomainRepository([tenantDomainFixture({
         id: 'domain-acme',
         tenantId: acme.id,
         domain: 'learn.example.com',
@@ -242,7 +304,7 @@ describe('resolveTenant', () => {
 
   it('returns the no-tenant platform result on the derived start host', async () => {
     const result = await resolveTenant('START.TOGETHERCOMMUNITY.APP:443', 'acme', {
-      tenantDomains: fakeDomains([tenantDomainFixture({
+      tenantDomains: createInMemoryTenantDomainRepository([tenantDomainFixture({
         id: 'domain-acme',
         tenantId: acme.id,
         domain: 'start.togethercommunity.app',
@@ -260,7 +322,7 @@ describe('resolveTenant', () => {
 
   it('keeps tenant subdomain resolution unchanged beside the platform host', async () => {
     const result = await resolveTenant('acme.togethercommunity.app', null, {
-      tenantDomains: fakeDomains([]),
+      tenantDomains: createInMemoryTenantDomainRepository([]),
       tenants: fakeTenants([acme]),
       baseDomain: 'togethercommunity.app',
       platformHost: 'start.togethercommunity.app',
@@ -275,7 +337,7 @@ describe('resolveTenant', () => {
 
   it('keeps the staging base host as a no-tenant platform surface', async () => {
     const result = await resolveTenant('staging.togethercommunity.app', null, {
-      tenantDomains: fakeDomains([]),
+      tenantDomains: createInMemoryTenantDomainRepository([]),
       tenants: fakeTenants([acme]),
       baseDomain: 'staging.togethercommunity.app',
       platformHost: 'start.staging.togethercommunity.app',

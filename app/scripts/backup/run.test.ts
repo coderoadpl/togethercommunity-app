@@ -4,9 +4,12 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
+import { text } from 'node:stream/consumers';
 
+import { PutObjectCommand, S3ServiceException } from '@aws-sdk/client-s3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { s3Writer } from './cloud.js';
 import type { Effects, Env, ListedObject, LocalEffects, ObjectBody, Reader } from './contracts.js';
 import { checksumFile } from './inventory.js';
 import { localEffects, watchTermination } from './local.js';
@@ -96,7 +99,7 @@ function harness({ reader = fakeReader(), probe = 't|on|backup_reader|f|170005',
     ...local,
     now: () => now,
     run,
-    writer: vi.fn(() => ({ put })),
+    writer: vi.fn<Effects['writer']>(() => ({ put })),
     reader: vi.fn(() => reader),
     log: vi.fn<Effects['log']>(),
     alert: vi.fn<Effects['alert']>().mockResolvedValue(undefined),
@@ -172,6 +175,39 @@ describe('backup', () => {
     expect(await h.job('backup', writerEnv)).toBe(1);
     expect(h.put).toHaveBeenCalledTimes(3);
     expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('missing core tables'));
+  });
+
+  it('lets just one of two interleaved jobs create the three backup objects', async () => {
+    const stored = new Map<string, string>();
+    let releaseFirst: (() => void) | undefined;
+    const send = vi.fn().mockImplementation(async (command: PutObjectCommand) => {
+      const { Key, Body, IfNoneMatch, ChecksumSHA256 } = command.input;
+      expect(IfNoneMatch).toBe('*');
+      if (Key === undefined) throw new Error('test expected an object key');
+      const content = Body instanceof Readable ? await text(Body) : String(Body);
+      if (Key === `${base}.dump.age`) {
+        if (releaseFirst) releaseFirst();
+        else await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      }
+      if (stored.has(Key)) {
+        throw new S3ServiceException({ name: 'PreconditionFailed', $fault: 'client', $metadata: { httpStatusCode: 412 } });
+      }
+      stored.set(Key, content);
+      return { ChecksumSHA256 };
+    });
+    const jobs = [harness(), harness()];
+    const signal = new AbortController().signal;
+    for (const h of jobs) h.effects.writer.mockImplementation((settings) => s3Writer(settings, { send }, signal));
+    const results = await Promise.all(jobs.map((h, index) => h.job('backup', { ...writerEnv, POD_NAME: `fake-pod-${index}` })));
+    expect(results.toSorted()).toEqual([0, 1]);
+    expect(send.mock.calls.map(([command]) => command.input.Key)).toEqual([
+      `${base}.dump.age`, `${base}.dump.age`, `${base}.sha256`, `${base}.manifest.json`,
+    ]);
+    expect(stored.get(`${base}.dump.age`)).toBe(cipher.toString());
+    expect(stored.get(`${base}.sha256`)).toBe(checksums);
+    expect(JSON.parse(stored.get(`${base}.manifest.json`) ?? '')).toMatchObject({ origin: { pod: `fake-pod-${results.indexOf(0)}` } });
+    expect(jobs[results.indexOf(1)]?.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('S3 backup object already exists'));
+    expect(jobs[results.indexOf(0)]?.effects.alert).not.toHaveBeenCalled();
   });
 
   it.each([1, 2, 3])('fails if upload %i does not receive a matching SHA-256', async (index) => {

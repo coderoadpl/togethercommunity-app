@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { Readable, addAbortSignal } from 'node:stream';
 
-import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client, S3ServiceException } from '@aws-sdk/client-s3';
 import { PublishCommand, SNSClient, type SNSClientConfig } from '@aws-sdk/client-sns';
 
 import { alertRegion, BackupFailure, rehearsalEndpoint, required } from './contracts.js';
@@ -36,13 +36,18 @@ export function s3Writer(settings: Settings, client: Pick<S3Client, 'send'>, sig
       signal.throwIfAborted();
       const upload = 'path' in body ? addAbortSignal(signal, createReadStream(body.path)) : body.text;
       try {
-        const result = await s3Request('upload', () => client.send(new PutObjectCommand({
-          Bucket: settings.bucket, Key: key,
+        const result = await client.send(new PutObjectCommand({
+          Bucket: settings.bucket, Key: key, IfNoneMatch: '*',
           Body: upload,
           ContentLength: 'text' in body ? Buffer.byteLength(body.text) : body.size,
           ChecksumAlgorithm: 'SHA256', ChecksumSHA256: checksum,
-        }), { abortSignal: signal }));
+        }), { abortSignal: signal });
         return result.ChecksumSHA256;
+      } catch (error) {
+        if (error instanceof S3ServiceException && (error.$metadata.httpStatusCode === 412 || error.name === 'PreconditionFailed')) {
+          throw new BackupFailure('S3 backup object already exists');
+        }
+        throw new BackupFailure('S3 upload failed');
       } finally {
         if (typeof upload !== 'string') upload.destroy();
       }

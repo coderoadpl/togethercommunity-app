@@ -54,7 +54,8 @@ describe('S3 permissions by interface', () => {
     expect(Object.keys(writer)).toEqual(['put']);
     expect(await writer.put(key, { text: 'sample' }, 'sha256-base64')).toBe('echoed');
     expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input: {
-      Bucket: settings.bucket, Key: key, Body: 'sample', ContentLength: 6, ChecksumAlgorithm: 'SHA256', ChecksumSHA256: 'sha256-base64',
+      Bucket: settings.bucket, Key: key, IfNoneMatch: '*', Body: 'sample', ContentLength: 6,
+      ChecksumAlgorithm: 'SHA256', ChecksumSHA256: 'sha256-base64',
     } }), { abortSignal: signal });
     expect(send.mock.calls[0]?.[0].constructor.name).toBe('PutObjectCommand');
   });

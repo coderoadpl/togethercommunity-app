@@ -71,15 +71,33 @@ process.stdout.write(JSON.stringify([JSON.parse(psql), JSON.parse(age)]) + '\\n'
   ]);
 });
 
-it('returns exactly the output cap but aborts a child that emits a byte more', async () => {
-  const { local, stub } = sandbox();
+it('disables both shared AWS files when the runner entrypoint starts', async () => {
+  const entrypoint = new URL('../backup-runner.ts', import.meta.url).href;
+  const parent = `
+await import(${JSON.stringify(entrypoint)});
+process.stdout.write(JSON.stringify([process.env.AWS_CONFIG_FILE, process.env.AWS_SHARED_CREDENTIALS_FILE]) + '\\n');`;
+  await expect(exec(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', parent], {
+    cwd: resolve(import.meta.dirname, '../..'),
+    env: { AWS_CONFIG_FILE: '/test/example-config', AWS_SHARED_CREDENTIALS_FILE: '/test/example-credentials' },
+    timeout: 5_000,
+  })).rejects.toMatchObject({
+    code: 1,
+    stdout: '["/dev/null","/dev/null"]\n',
+    stderr: expect.stringContaining('expected exactly one backup mode'),
+  });
+});
+
+it('returns exactly the output cap but kills a child before it can exit after an overflow', async () => {
+  const { local, stub, work } = sandbox();
+  const survived = 'survived-overflow';
   stub('psql', `
 const bytes = Number(process.argv[2]);
 process.stdout.write(Buffer.alloc(bytes, 120), () => {
-  if (bytes > ${METADATA_LIMIT}) setTimeout(() => process.exit(0), 2_000);
+  if (bytes > ${METADATA_LIMIT}) setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(survived)}, ''), 2_000);
 });`);
   expect(await local.run('psql', [String(METADATA_LIMIT)])).toHaveLength(METADATA_LIMIT);
   await expect(local.run('psql', [String(METADATA_LIMIT + 1)])).rejects.toThrow('psql failed');
+  expect(existsSync(join(work, survived))).toBe(false);
 });
 
 it('kills an active child when the runner aborts, even if the child ignores SIGTERM', async () => {

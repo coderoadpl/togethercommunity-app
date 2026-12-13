@@ -134,7 +134,7 @@ describe('SNS alert', () => {
   it('aborts the entire publish after ten seconds even if the SDK has not settled', async () => {
     vi.useFakeTimers();
     try {
-      const send = vi.fn((_command: unknown, _options: { abortSignal: AbortSignal }) => new Promise<never>(() => undefined));
+      const send = vi.fn().mockImplementation(() => new Promise<never>(() => undefined));
       const destroy = vi.fn();
       const result = expect(publishAlert(alertEnv, 'backup failed', () => ({ send, destroy }))).rejects.toThrow('SNS alert timed out');
       const { abortSignal } = send.mock.calls[0]?.[1] ?? {};

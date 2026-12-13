@@ -54,7 +54,7 @@ export function required(env: Env, name: string): string {
   return value;
 }
 
-export function awsRegion(name: string, value: string): string {
+function awsRegion(name: string, value: string): string {
   if (!/^[a-z]{2,4}(?:-[a-z]+)+-[1-9]\d*$/u.test(value)) throw new BackupFailure(`invalid ${name}`);
   return value;
 }

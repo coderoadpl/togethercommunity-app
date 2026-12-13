@@ -93,11 +93,13 @@ removes stored backups.
   earlier days within that window. A start date after the current UTC day or an
   empty prefix fails. An incomplete set is logged and counted as a warning when
   that UTC day also has a complete, valid set; a day with only incomplete sets
-  fails. As with `monitor`, each complete set must have a valid PostgreSQL 17
+  fails. Sets dated more than five minutes ahead of the runner's clock fail,
+  even on the current UTC day. Each complete set must have a valid PostgreSQL 17
   manifest whose timestamp, dump file name and encrypted size match the stored
-  artefacts and whose row counts include the configured core tables. The
-  recipient digest is optional. Allow the checker to read manifests as well as
-  list objects.
+  artefacts. Only the newest complete set must include the configured
+  `CORE_TABLES`. Older complete sets must record at least one table and valid
+  counts for all tables they record. The recipient digest is optional. Allow
+  the checker to read manifests as well as list objects.
 - `ALERT_AWS_REGION` is trimmed. If it is unset or blank, SMS uses the default
   `eu-central-1`. If a supplied value has an invalid format, every mode logs one
   warning at startup without the supplied value and uses the default for any

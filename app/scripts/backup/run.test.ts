@@ -516,6 +516,50 @@ describe('retention-check', () => {
     expect(await h.job('retention-check', { ...env, BACKUP_RETENTION_START_DATE: '2026-03-02' })).toBe(0);
   });
 
+  it('counts a set exactly five minutes ahead on the current UTC day', async () => {
+    const h = harness({ reader: fakeReader(triplet(asKey('2026-03-02', '070500'))) });
+    expect(await h.job('retention-check', { ...env, BACKUP_RETENTION_START_DATE: '2026-03-02' })).toBe(0);
+    expect(h.effects.alert).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('rejects a set five minutes and one second ahead on the same UTC day (complete: %s)', async (complete) => {
+    const future = triplet(asKey('2026-03-02', '070501'));
+    const h = harness({ reader: fakeReader([...triplet(base), ...(complete ? future : future.slice(0, 2))]) });
+    expect(await h.job('retention-check', { ...env, BACKUP_RETENTION_START_DATE: '2026-03-02' })).toBe(1);
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('more than five minutes in the future'));
+  });
+
+  it('requires the extended table list only from the newest complete set', async () => {
+    const incomplete = asKey('2026-03-02', '033700');
+    const r = fakeReader([...triplet(asKey('2026-03-01')), ...triplet(incomplete).slice(0, 2), ...triplet(base)], {
+      [`${base}.manifest.json`]: JSON.stringify({ ...manifest, rowCounts: { ...core, example_extra: 4 } }),
+    });
+    const h = harness({ reader: r });
+    expect(await h.job('retention-check', {
+      ...env, BACKUP_RETENTION_START_DATE: '2026-03-01', CORE_TABLES: 'tenants,members,products,example_extra',
+    })).toBe(0);
+    expect(h.effects.alert).not.toHaveBeenCalled();
+  });
+
+  it('fails when the newest complete set is missing a configured table', async () => {
+    const latest = asKey('2026-03-02', '033700');
+    const r = fakeReader([...triplet(base), ...triplet(latest)], earlierBackupAt(latest, { tenants: 1, members: 2 }));
+    const h = harness({ reader: r });
+    expect(await h.job('retention-check', { ...env, BACKUP_RETENTION_START_DATE: '2026-03-02' })).toBe(1);
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('backup manifest is missing core tables'));
+  });
+
+  it.each<[string, Record<string, number>, string]>([
+    ['no row counts', {}, 'backup manifest records no row counts'],
+    ['an invalid row count', { tenants: -1 }, 'invalid backup manifest fields'],
+  ])('fails when an older complete set has %s', async (_title, rowCounts, reason) => {
+    const older = asKey('2026-03-01');
+    const r = fakeReader([...triplet(base), ...triplet(older)], earlierBackupAt(older, rowCounts));
+    const h = harness({ reader: r });
+    expect(await h.job('retention-check', { ...env, BACKUP_RETENTION_START_DATE: '2026-03-01' })).toBe(1);
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason));
+  });
+
   it.each([
     ['empty prefix', '2026-03-02', []],
     ['gap after start', '2026-02-28', [...history(1), ...triplet(asKey('2026-02-28'))]],

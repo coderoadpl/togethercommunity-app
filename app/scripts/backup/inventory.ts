@@ -141,11 +141,11 @@ export async function readManifestJson(reader: Reader, set: BackupSet, settings:
   return raw;
 }
 
-export async function readManifest(reader: Reader, set: BackupSet, settings: Settings) {
-  return validateManifest(await readManifestJson(reader, set, settings), set, settings.coreTables);
+export async function readManifest(reader: Reader, set: BackupSet, settings: Settings, coreTables: readonly string[] | null = settings.coreTables) {
+  return validateManifest(await readManifestJson(reader, set, settings), set, coreTables);
 }
 
-export function validateManifest(raw: object, set: BackupSet, coreTables: readonly string[]) {
+export function validateManifest(raw: object, set: BackupSet, coreTables: readonly string[] | null) {
   const parsed = manifestSchema.safeParse(raw);
   if (!parsed.success) throw new BackupFailure('invalid backup manifest fields');
   const manifest = parsed.data;
@@ -153,8 +153,11 @@ export function validateManifest(raw: object, set: BackupSet, coreTables: readon
     || manifest.encryptedBytes !== set.objects['.dump.age']?.size || manifest.pgMajor !== 17) {
     throw new BackupFailure('backup manifest does not match the PostgreSQL 17 artefacts');
   }
-  if (coreTables.some((table) => !Object.hasOwn(manifest.rowCounts, table))) {
+  if (coreTables?.some((table) => !Object.hasOwn(manifest.rowCounts, table))) {
     throw new BackupFailure('backup manifest is missing core tables');
+  }
+  if (coreTables === null && Object.keys(manifest.rowCounts).length === 0) {
+    throw new BackupFailure('backup manifest records no row counts');
   }
   return manifest;
 }
@@ -186,6 +189,8 @@ export function retentionStartDate(value: string | undefined, now: Date): string
 
 export async function checkRetention(reader: Reader, settings: Settings, now: Date, startDate: string | undefined): Promise<string[]> {
   const sets = await inventory(reader, settings.prefix, true);
+  const newestComplete = sets.reduce<BackupSet | undefined>((latest, set) =>
+    complete(set) && (!latest || set.runTime > latest.runTime) ? set : latest, undefined);
   const today = Date.parse(`${utcStamp(now).slice(0, 10)}T00:00:00Z`);
   const expectedDays = new Set(Array.from({ length: 35 }, (_, offset) => utcStamp(new Date(today - offset * DAY)).slice(0, 10))
     .filter((day) => startDate === undefined || day >= startDate));
@@ -194,11 +199,12 @@ export async function checkRetention(reader: Reader, settings: Settings, now: Da
   for (const set of sets) {
     const day = Date.parse(`${set.day}T00:00:00Z`);
     if (day > today || day < today - 36 * DAY) throw new BackupFailure('backup object is outside the retention window');
+    if (isFutureBackup(set, now)) throw new BackupFailure('backup is more than five minutes in the future');
     if (!complete(set)) {
       incomplete.push(set);
       continue;
     }
-    await readManifest(reader, set, settings);
+    await readManifest(reader, set, settings, set === newestComplete ? settings.coreTables : null);
     completeDays.add(set.day);
     expectedDays.delete(set.day);
   }

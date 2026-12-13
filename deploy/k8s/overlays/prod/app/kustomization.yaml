@@ -36,6 +36,16 @@ patches:
                     value: ${APP_BASE_DOMAIN}
                   - name: APP_CUSTOM_DOMAIN_TARGET
                     value: ${APP_CUSTOM_DOMAIN_TARGET}
+                  - name: DOMAIN_PROVISIONER
+                    value: "${DOMAIN_PROVISIONER:=}"
+                  - name: DOMAIN_PROVISIONER_APEX_A_RECORD
+                    value: "${DOMAIN_PROVISIONER_APEX_A_RECORD:=}"
+                  - name: DOMAIN_CHECK_SECRET
+                    valueFrom:
+                      secretKeyRef:
+                        name: together-domain-check-env
+                        key: DOMAIN_CHECK_SECRET
+                        optional: true
                   - name: TENANT_CREATION
                     value: ${TENANT_CREATION}
                   - name: EMAIL_PROVIDER

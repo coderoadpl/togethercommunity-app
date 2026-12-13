@@ -8,8 +8,8 @@ calls replace the platform crons in [`vercel.json`](../vercel.json). The
 repository pins the signed release separately. The
 [self-host guide](self-host.md) covers the single-machine Compose stack. It
 runs the same Node entry, so the shutdown sequence and the not-found answers
-described here apply there too; its Compose file and environment are otherwise
-unchanged.
+described here apply there too. Its guide covers the separate Compose runtime
+configuration.
 
 ## Image
 
@@ -69,7 +69,7 @@ accept only `workflow_dispatch` (manual dispatch); neither starts automatically.
 The owner-controlled signed bootstrap reconciles only the migration, app and
 standard edge workload overlays from the OCI artifact, in that order. Their
 namespaces are `together-migration`, `together` and `together-edge`,
-respectively. The platform overlay owns the namespaces and all NetworkPolicies,
+respectively. The platform overlay owns the namespaces and default NetworkPolicies,
 including the policies for app and Caddy. It starts with database and general
 app egress closed; the owner supplies narrowly scoped rules before activation.
 The signed workload reconcilers do not prune. The packaged Flux resources are
@@ -94,6 +94,47 @@ so the overlays do not add a prefix themselves.
 The [wildcard edge overlay](../../deploy/k8s/overlays/prod/edge-wildcard/README.md)
 is for non-production rehearsal under the current signed bootstrap. It is not
 a production activation path.
+
+### Opt in to custom-domain DNS verification
+
+The signed release ships the [domain-check runtime overlay](../../deploy/k8s/overlays/prod/domain-check-runtime/)
+without referencing it from the production umbrella or a default reconciler.
+Use the owner-controlled deployment path to opt in:
+
+1. Deploy the HTTP routing change before enabling DNS mode. Rehearse the
+   standard and wildcard edge configurations in their intended environments.
+   Verify the exact check path reaches the app on port 80 without redirecting,
+   the ACME challenge prefix stays with Caddy, and ordinary HTTP still redirects.
+2. Generate `DOMAIN_CHECK_SECRET` with `openssl rand -hex 32` and set that field
+   on the existing `together-app-env` item in the secret store. Reconcile the
+   opt-in overlay with the same `SECRETS_GENERATION` convention as the main
+   secrets overlay. Wait for the `together-domain-check-env` Secret to sync.
+   The signer key is optional at the app's Secret reference, but DNS mode
+   refuses to boot without it. It is not part of the shared app Secret,
+   CronJob credentials or migration credentials.
+3. The opt-in policy adds web-pod egress to public IPv4 on TCP 80 and UDP/TCP
+   53. It does not replace cluster DNS, database or HTTPS policies. Add any
+   site-reserved CIDRs as exceptions in the owner overlay; NetworkPolicy
+   allowances are additive, so no other policy should reopen those paths.
+   From a web pod, confirm recursive DNS, authoritative DNS over UDP and TCP,
+   and the public edge on port 80 (including CNI/NAT hairpin routing). Confirm
+   that probe traffic to private destinations is denied.
+4. Supply `DOMAIN_PROVISIONER=dns` and the public `APP_CUSTOM_DOMAIN_TARGET`
+   through app substitution. Set `DOMAIN_PROVISIONER_APEX_A_RECORD` to the
+   public edge IPv4 only to offer apex attachments. Roll web replicas with the
+   same signing key. Coordinate secret rotation with an app rollout; a mix of
+   old and new keys can temporarily fail pending checks, but does not demote
+   a verified row.
+5. Rehearse a pending attachment from the [workspace guide](custom-domains.md#dns-mode-on-a-self-hosted-edge)
+   through both proofs and its first successful HTTPS request. Activate only
+   one 15-minute scheduler through the existing cutover procedure; the signed
+   overlay keeps CronJobs suspended.
+
+To stop DNS checks without undoing stored verification, unset
+`DOMAIN_PROVISIONER`, roll the app, and withdraw the optional egress and
+signer wiring through the same deployment path. Existing DNS-mode rows stay
+verified, but a build older than DNS mode may not manage those attachments;
+account for them before downgrading.
 
 ## Commands
 
@@ -225,6 +266,7 @@ Required by the chosen configuration:
 - SMTP mail: `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`
 - SES mail: `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`
 - On-demand TLS admission: `INTERNAL_PORT=48732`
+- DNS verification: `DOMAIN_PROVISIONER=dns`, `APP_CUSTOM_DOMAIN_TARGET`, `DOMAIN_CHECK_SECRET`
 - A pooled `DATABASE_URL`: `REALTIME_DATABASE_URL` with a direct connection for `LISTEN`
 - Google sign-in: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
 - Trace export: `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_SERVICE_NAME`
@@ -244,8 +286,8 @@ variable, `TOGETHER_VISUAL_CLOCK`, `SNS_TEST_CERT_PEM_BASE64`, and the
 `DOMAIN_PROVISIONER_TOKEN`, `DOMAIN_PROVISIONER_PROJECT_ID`,
 `DOMAIN_PROVISIONER_TEAM_ID` and `DOMAIN_PROVISIONER_GIT_BRANCH` quartet,
 which would hand custom-domain provisioning back to the previous hosting
-provider. Without them custom domains run in the manual activation mode
-described in the [custom domains guide](custom-domains.md).
+provider. By default, the DNS selector is also unset and custom domains use
+[manual activation](custom-domains.md#manual-mode).
 
 ### Database TLS
 
@@ -357,6 +399,12 @@ route answers gets the server's `404` instead of the web app document. The
 exceptions are `/offer/` requests with `checkout=together` or
 `status=success|cancelled`, which the web app renders, as on the hosted
 platform. Every other unmatched `GET` serves the web app document.
+
+On public HTTP, both production edge modes proxy only the exact
+`/.well-known/together-domain-check` path to port `48730`, preserving the
+original Host, path and query. The `/.well-known/acme-challenge/*` prefix
+is reserved for Caddy, and the remaining HTTP paths redirect to HTTPS.
+The private certificate admission endpoint remains on `48732`.
 
 Both production edge modes send JSON access logs to stdout without the request
 object, response headers, or user ID. The default Caddy logger also removes the

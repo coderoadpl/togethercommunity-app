@@ -29,7 +29,47 @@ carry a resolved request origin retain it; tenant-header and single-tenant auth
 fallbacks use the canonical origin.
 Existing queued messages and registered SES subscriptions are not rewritten.
 
-## How it works
+## DNS mode on a self-hosted edge
+
+1. In **Settings → Addresses**, add your hostname, for example
+   `shop.example.net`. Enter an international name in punycode (`xn--…`).
+   If you use Cloudflare, leave the address record **DNS only** (grey cloud)
+   while connecting the domain.
+2. Publish both records shown in Studio: `TXT` at `_together.shop.example.net`
+   with the displayed value, and `CNAME` at `shop.example.net` pointing to the
+   configured edge hostname, for example `edge.example.org`. If the name is
+   the apex of its DNS zone, Studio shows an `A` record with the operator's
+   public IPv4 address instead. Where the DNS provider supports flattening, an
+   `ALIAS` or `ANAME` at the apex pointing to the same edge is an alternative;
+   a normal apex `CNAME` is not. If the deployment has no apex address
+   configured, connect a subdomain instead. Remove stale `AAAA` records or
+   correct them before checking. The check connects over IPv4 and will reject
+   an unsafe address in either family.
+3. Press **Check now**. The first check reads `TXT` directly from an
+   authoritative DNS server; the second sends a fresh challenge by plain
+   HTTP on port 80. The domain becomes **Active** only when both proofs pass
+   in the same attempt. Do not redirect, rewrite, or cache
+   `/.well-known/together-domain-check`; its original Host and query must
+   reach the deployment on the first HTTP hop. The main site can still
+   redirect to HTTPS. If the scheduler is enabled, it checks pending domains
+   every 15 minutes; DNS propagation and a check backlog can delay activation.
+4. Open the domain over HTTPS and confirm that the edge serves a valid
+   certificate before switching Cloudflare to **Proxied** (orange cloud) with
+   **Full (strict)** TLS. After a CDN change, retest the HTTP transport and
+   HTTPS from outside the edge; **Check now** on an active DNS domain returns
+   its stored status and does not run the proofs again.
+
+The `TXT` value is public, unique to this attachment, and changes if the
+owner removes and adds the domain again. A check confirms control over TXT
+publication and that HTTP can reach this installation, even through a proxy;
+HTTPS issuance and later reachability are separate. Studio keeps the records
+it showed when the domain was added, even if the configured target changes.
+Verification persists until removal; DNS drift neither expires nor automatically
+unverifies the domain. Removal deletes the attachment, not cached certificates.
+Already verified manual and Vercel domains stay verified when DNS mode is enabled;
+remove and re-add any pending legacy domain you want to check in DNS mode.
+
+## Vercel mode
 
 1. The owner types a domain and presses **Add domain**. The platform
    normalises it (lowercase, no scheme, no port, no trailing dot), refuses
@@ -40,9 +80,9 @@ Existing queued messages and registered SES subscriptions are not rewritten.
    as *pending* together with the DNS records the provider asks for. A new row
    is never stored as verified, even when the provider already holds the name:
    only a check that also sees DNS pointing at the deployment flips it.
-3. The Studio shows the exact records. There is always a `CNAME` for routing,
-   and — when the provider needs proof of ownership, typically because the
-   domain is already registered with another account there — an extra `TXT`
+3. The Studio shows the routing record (`CNAME` or, for a two-label apex, the
+   configured `A` record) and — when the provider needs proof of ownership,
+   typically because the domain is registered with another account there — a `TXT`
    record on `_vercel.<domain>`. Every record stays in the checklist with its
    type, copyable name and value, and a **Pending** or **Verified ✓** status.
    Ownership records become verified when the provider stops requiring them or
@@ -51,8 +91,8 @@ Existing queued messages and registered SES subscriptions are not rewritten.
    Active domains collapse the checklist under **DNS records (N) ✓**; expanding
    it shows the same records, all verified.
 4. Once the records are published, **Check now** re-reads the provider
-   state immediately. A scheduled job repeats the same check every 15 minutes
-   for every pending domain, so a domain also goes live on its own.
+   state immediately. When configured, the scheduled job also checks pending
+   domains every 15 minutes.
 5. When the domain resolves, the row flips to *Active*, and the owner gets an
    in-app notification. If a domain is still unresolved 24 hours after it was
    added, the owner gets a single warning notification.
@@ -62,30 +102,21 @@ Existing queued messages and registered SES subscriptions are not rewritten.
    are on the removed domain, Studio opens the workspace's new canonical
    address, keeping the path, query and fragment; you may need to sign in again.
 
-The Studio always shows the routing record as a `CNAME`, which DNS forbids at a
-zone apex. A bare `example.com` therefore needs either the `ALIAS`/`ANAME`
-flattening its registrar offers, pointed at the same value, or an `A` record with
-the address the platform operator provides. A subdomain such as
-`kurs.example.com` takes the `CNAME` as shown.
-
 ## Status chips
 
 | Chip | Meaning |
 |---|---|
-| Waiting for DNS | The records are published in the Studio; DNS does not point at the deployment yet. |
-| Provider verification | The provider returned an ownership record that must be published before it will serve the domain. |
-| Active | The domain resolves and serves the workspace. |
-| Error | The last check failed; the provider message is shown under the domain. |
+| Waiting for DNS | The domain is pending. In DNS mode, the last check message identifies the missing proof; in manual mode, operator approval is still needed. |
+| Provider verification | Vercel returned an ownership record that must be published before it will serve the domain. |
+| Active | The app admits the custom hostname. DNS, HTTPS and the workspace must still be operational for visitors to reach it. |
+| Error | The last legacy-provider check failed; the provider message is shown under the domain. |
 
-The domain row stores the full DNS record set in `records` (JSONB), including
-`purpose` (`ownership` or `routing`). Current ownership requirements remain in
-`verification`, unchanged even when the provider confirms ownership. The separate
-`provider_verified` flag records that confirmation so ownership records can show
-verified without changing the domain status chip. Record statuses are derived on
-read and exposed as `routing.customDomains[].records[].status` in the API. Existing ownership
-requirements are retained by the migration; records already discarded before
-this migration cannot be recovered. Existing rows receive their routing record
-on read and persist it on their next check.
+An ownership record can show **Verified** while a domain is still pending.
+In DNS mode, this means the last proof attempt found the expected TXT value,
+but the HTTP proof still needs to pass. In Vercel mode it means the provider
+confirmed ownership or stopped requesting that record. Routing records are
+marked verified only when the domain becomes active. These statuses are
+exposed as `routing.customDomains[].records[].status` in the API.
 
 `together domain show` prints each domain and its records with statuses.
 `together --json domain show` returns the same records in the standard
@@ -221,8 +252,8 @@ writes it again.
 
 - three custom domains per workspace;
 - ten add attempts and sixty checks per workspace per hour;
-- domains must be at least two labels (`courses.example.com`), 253 characters
-  or fewer, with no label longer than 63 characters;
+- domains must have at least two labels and no label longer than 63 characters;
+  the total is limited to 253 characters, including the `_together.` prefix in DNS mode;
 - IP addresses and names ending in an all-numeric label are refused;
 - a pending domain holds the name against every other workspace until it is
   removed, so a workspace that adds a domain it does not own blocks the real
@@ -245,9 +276,11 @@ Set these on the deployment that terminates TLS:
 
 | Key | Purpose |
 |---|---|
-| `APP_CUSTOM_DOMAIN_TARGET` | The `CNAME` value shown to creators. Defaults to the platform host. |
-| `DOMAIN_PROVISIONER_APEX_A_RECORD` | Optional IPv4 `A` record shown for two-label apex domains. Without it, apex domains are rejected and creators must connect a subdomain. |
-| `DOMAIN_PROVISIONER_TOKEN` | Enables provider mode. See the warning below. |
+| `DOMAIN_PROVISIONER` | Set to `dns` to opt in on a prepared self-hosted edge. When unset, the Vercel pair selects Vercel or, if absent, manual mode. |
+| `APP_CUSTOM_DOMAIN_TARGET` | DNS mode requires an explicit public DNS hostname for the `CNAME` instructions. In other modes the platform host is the default. |
+| `DOMAIN_PROVISIONER_APEX_A_RECORD` | Optional IPv4 address for `A` instructions. DNS mode requires a public address and uses actual DNS zones to identify apexes; legacy modes use the two-label rule. Without an apex address, connect a subdomain. |
+| `DOMAIN_CHECK_SECRET` | Required in DNS mode only. Generate a dedicated key from 32 random bytes, for example with `openssl rand -hex 32`, and use the same value on all web replicas. Do not reuse the cron secret. |
+| `DOMAIN_PROVISIONER_TOKEN` | Part of the Vercel configuration; leave unset in DNS mode. See the warning below. |
 | `DOMAIN_PROVISIONER_PROJECT_ID` | The project the domains attach to. Required together with the token. |
 | `DOMAIN_PROVISIONER_TEAM_ID` | Set when the project lives in a team. |
 | `DOMAIN_PROVISIONER_GIT_BRANCH` | Routes attached domains at a branch deployment. Set to `staging` on the staging environment; leave unset in production so domains serve the production deployment. |
@@ -268,20 +301,18 @@ and rotate it whenever anyone with runtime access leaves.
 
 ### Manual mode
 
-With no `DOMAIN_PROVISIONER_TOKEN` the platform runs the manual provisioner: adding a
-domain records the row and shows the `CNAME` to `APP_CUSTOM_DOMAIN_TARGET`, and
-nothing else contacts an external API. The domain stays *Waiting for DNS* until an
-operator flips it:
+With neither DNS nor Vercel selected, adding a domain stores the row and shows
+routing instructions without calling an external provider. In manual mode, a
+pending custom domain does not route to the workspace even on a single-workspace
+installation. After confirming control of the name and that it points to this
+installation, an operator can approve a manual row:
 
 ```sql
 UPDATE tenant_domains SET verified = true, verified_at = now()
-WHERE domain = 'kurs.example.com';
+WHERE domain = 'shop.example.net' AND kind = 'custom' AND provider = 'manual' AND verified = false;
 ```
 
-The scheduled check does nothing in this mode: no provider can report DNS, so a
-pass could only mistake a missing operator flip for a misconfigured domain and
-alert the workspace about correct records. It also never demotes a verified row,
-so an operator decision survives every later pass. This is the mode self-hosted installs behind their
-own proxy run on permanently; the bundled Caddy configuration asks
-`/internal/domain-check` whether a host is allowed before issuing a
-certificate.
+Do not use SQL to approve a DNS-mode attachment. Scheduled checks do no work
+in manual mode. For unrelated custom hostnames, the bundled Caddy configuration
+requires a verified row at the private `/internal/domain-check` endpoint before
+issuing a certificate.

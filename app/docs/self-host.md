@@ -10,7 +10,7 @@ cd together/app
 cp .env.self-host.example .env
 ```
 
-Fill every empty value in `.env`. Generate URL-safe secrets with
+Fill the required values in `.env`. Generate URL-safe secrets with
 `openssl rand -hex 32`; use `openssl rand -base64 32` for
 `SECRETS_MASTER_KEY`. `POSTGRES_PASSWORD` must remain URL-safe. Keep
 `APP_BASE_DOMAIN` empty for single-tenant mode. The included Caddy proxy
@@ -43,18 +43,17 @@ the development mail sink sends nothing externally.
 For a public domain, set `APP_BASE_URL=https://community.example.com` and keep
 ports 80/443 reachable. Point DNS at this host.
 Caddy obtains certificates on demand only after the hostname is a verified
-tenant domain, matches the host in `APP_BASE_URL`, or is a one-level subdomain
-of `APP_BASE_DOMAIN`; its approval endpoint is available solely inside the
+tenant domain, matches the host in `APP_BASE_URL`, or is an existing workspace's
+one-level subdomain of `APP_BASE_DOMAIN`; its approval endpoint is solely inside the
 Compose network. Set `APP_BASE_DOMAIN` only when running subdomain-based
-multi-tenancy. TLS for unrelated custom tenant domains remains unavailable
-until the domain-management package provides a verification flow.
+multi-tenancy. In manual mode, a pending custom domain does not route to
+that workspace even on a single-workspace installation.
 
 `strict_sni_host on` makes Caddy reject a TLS request whose `Host` header does
-not match the certificate name it served, so only admitted hostnames reach the
-app. A static host matcher is not used in front of `reverse_proxy` because
-on-demand TLS admits tenant custom domains that the Caddyfile cannot enumerate;
-the approval endpoint stays the single admission gate. A different proxy must
-provide the equivalent host allow-list.
+not match the certificate name it served. A static host matcher is not used
+in front of `reverse_proxy` because on-demand TLS admits tenant custom domains
+that the Caddyfile cannot enumerate. A different proxy must provide the
+equivalent certificate admission and keep the private endpoint unexposed.
 
 Persistent data lives in the `postgres_data`, `caddy_data`, and `caddy_config`
 volumes. Back up PostgreSQL before upgrades. To upgrade, check out the intended
@@ -73,6 +72,30 @@ Images are pulled from the AWS public mirror of Docker official images and from 
 ECR Public allows one unauthenticated pull per second, so the quickstart probe,
 Caddyfile test, and browser suites pull images one at a time with retries for
 throttling and transient network failures.
+
+## Enable self-service custom domains
+
+Manual activation is the default. To enable the [DNS verification flow](custom-domains.md#dns-mode-on-a-self-hosted-edge),
+deploy the updated Caddy configuration before selecting `DOMAIN_PROVISIONER=dns`.
+In `.env`, set `APP_CUSTOM_DOMAIN_TARGET` to a public edge hostname such as
+`edge.example.org`, set a dedicated `DOMAIN_CHECK_SECRET` generated with
+`openssl rand -hex 32`, and leave all four Vercel provisioning settings unset.
+Set `DOMAIN_PROVISIONER_APEX_A_RECORD` to your public edge IPv4 only if you
+want to offer apex attachments. Keep the same signing key on every web replica.
+
+The app needs access to its recursive resolver, to public authoritative DNS
+servers over UDP/TCP 53, and to the public edge over TCP 80, including from
+inside the Compose network. Verify that your firewall and NAT allow those paths
+without allowing private challenge destinations. A custom proxy must preserve
+Host, path and query for the exact `/.well-known/together-domain-check` path on
+port 80 without redirecting it. Leave `/.well-known/acme-challenge/*` to the
+certificate server. Other public HTTP requests still redirect to HTTPS, and
+local Compose setup keeps its usual HTTP behavior.
+
+Owners can press **Check now** as soon as their records are published. To run
+automatic checks, configure one scheduler to call `/api/internal/domain-check`
+every 15 minutes using `CRON_SECRET`; Compose does not schedule this endpoint
+itself. The check processes pending domains, not already active ones.
 
 ## Clone-to-panel budget
 

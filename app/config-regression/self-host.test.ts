@@ -7,6 +7,7 @@ import { parse } from 'yaml';
 import { z } from 'zod';
 
 import { SHUTDOWN_WORST_CASE_MS } from '../apps/server/src/node-server-limits.js';
+import { DOMAIN_ROUTING_CHECK_PATH } from '../core/domain/domain-routing-challenge.js';
 import { pinnedImageOrPull } from '../scripts/docker-pull.js';
 
 const appRoot = join(import.meta.dirname, '..');
@@ -177,6 +178,33 @@ describe('production self-host stack', () => {
       return Number(withoutProtocol.split(':').at(-1));
     });
     expect(targets).not.toContain(48732);
+  });
+
+  it('proxies the exact HTTP domain check before local traffic and leaves ACME to Caddy', () => {
+    const http = /^http:\/\/ \{\n(?<body>[\s\S]*?)^\}/mu.exec(read('Caddyfile'))?.groups?.['body'];
+    expect(http).toBe([
+      `\t@domainCheck expression \`{path} == '${DOMAIN_ROUTING_CHECK_PATH}'\``,
+      '\t@nonAcme not path /.well-known/acme-challenge/*',
+      '\t@local host localhost 127.0.0.1',
+      '\troute {',
+      '\t\thandle @domainCheck {',
+      '\t\t\treverse_proxy app:48730 {',
+      '\t\t\t\theader_up X-Forwarded-For {remote_host}',
+      '\t\t\t}',
+      '\t\t}',
+      '\t\thandle @nonAcme {',
+      '\t\t\thandle @local {',
+      '\t\t\t\treverse_proxy app:48730 {',
+      '\t\t\t\t\theader_up X-Forwarded-For {remote_host}',
+      '\t\t\t\t}',
+      '\t\t\t}',
+      '\t\t\thandle {',
+      '\t\t\t\tredir https://{host}{uri} permanent',
+      '\t\t\t}',
+      '\t\t}',
+      '\t}',
+      '',
+    ].join('\n'));
   });
 
   it.skipIf(!dockerAvailable)('adapts the Caddyfile with the image the stack ships', async () => {

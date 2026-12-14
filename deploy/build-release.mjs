@@ -10,7 +10,8 @@ if (![7, 8].includes(process.argv.length) || !isDigest(app) || !isDigest(edge) |
 const output = resolve(target);
 if (existsSync(output)) throw new Error('Output must be new');
 const source = dirname(fileURLToPath(import.meta.url));
-for (const name of ['flux', 'k8s']) cpSync(join(source, name), join(output, name), { recursive: true });
+const stagingOverlay = join(source, 'k8s', 'overlays', 'staging');
+for (const name of ['flux', 'k8s']) cpSync(join(source, name), join(output, name), { recursive: true, filter: (path) => path !== stagingOverlay });
 const replaceOnce = (file, token, value) => {
   const path = join(output, file);
   const parts = readFileSync(path, 'utf8').split(token);

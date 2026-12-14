@@ -657,6 +657,8 @@ describe('K3s release artifacts', () => {
       const output = join(temp, 'release');
       buildRelease(output, mode);
       expect(JSON.parse(read(output, 'release.json'))).toEqual({ commit, sequence, appDigest, edgeDigest, edgeMode: mode });
+      expect(existsSync(join(deploy, 'k8s/overlays/staging'))).toBe(true);
+      expect(existsSync(join(output, 'k8s/overlays/staging'))).toBe(false);
 
       const flux = parseAllDocuments(read(output, 'flux/kustomizations.yaml'))
         .map((document) => fluxSchema.parse(document.toJSON()));

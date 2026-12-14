@@ -26,6 +26,8 @@
   ],
   "ignoreBinaries": [
     "awk",
+    "jq",
+    "kubectl",
     "mkfifo",
     "openssl",
     "sh"

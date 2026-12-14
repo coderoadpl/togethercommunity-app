@@ -1,0 +1,33 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: together
+resources:
+  - ../../../base/together/migrate
+images:
+  - name: ghcr.io/coderoadpl/togethercommunity-app
+    newName: ghcr.io/coderoadpl/togethercommunity-app-staging
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+patches:
+  - patch: |
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        name: together-migrate
+        namespace: together
+      spec:
+        template:
+          spec:
+            containers:
+              - name: migrate
+                envFrom:
+                  - secretRef:
+                      name: together-staging-migrate-env
+                resources:
+                  requests:
+                    cpu: 100m
+                    memory: 128Mi
+                    ephemeral-storage: 64Mi
+                  limits:
+                    cpu: 200m
+                    memory: 256Mi
+                    ephemeral-storage: 256Mi

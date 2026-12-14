@@ -8,7 +8,6 @@ import { RefundStatusChip } from './OrderRefundJob.js';
 import { ChevronIcon } from './refund-icons.js';
 import { hasOrderFilters, ORDER_FILTER_KEYS, ORDER_FILTER_VALIDATORS, normalizeOrdersSearchText, orderListFilters, validateOrdersSearch, type OrderFilterKey, type OrderFilters, type OrderSort } from './order-filters.js';
 import { lazy, Suspense, useState, type MouseEvent } from 'react';
-import { OrderDetailPage } from './OrderDetailPage.js';
 import { OrderNumber } from './OrderNumber.js';
 import { useHeldInvoiceScan } from './use-held-invoice-scan.js';
 import type { OrderView } from './order-filters.js';
@@ -19,6 +18,7 @@ import {
   Chip,
   Checkbox,
   Dialog,
+  DialogActions,
   DialogContent,
   DialogTitle,
   FormControl,
@@ -124,6 +124,8 @@ const LazyOrdersGrid = (props: StudioDataGridProps<OrderListItem>) => {
   );
 };
 
+const LazyOrderDetailPage = lazy(async () => ({ default: (await import('./OrderDetailPage.js')).OrderDetailPage }));
+
 export const SalesPanel = () => {
   const t = useTranslations();
   const { language } = useLanguage();
@@ -136,6 +138,7 @@ export const SalesPanel = () => {
   const docked = useMediaQuery('(min-width:1208px)', { noSsr: true });
   const [inspectorId, setInspectorId] = useState<string | null>(null);
   const [inspectorLoading, setInspectorLoading] = useState(false);
+  const [inspectorError, setInspectorError] = useState<string | null>(null);
   const compact = docked && inspectorId !== null;
   const [exportAnchor, setExportAnchor] = useState<HTMLElement | null>(null);
   const [consumerOpen, setConsumerOpen] = useState(false);
@@ -203,7 +206,7 @@ export const SalesPanel = () => {
   };
   const setFilters = (next: OrderFilters) => {
     const clean = validGridFilters(next, schema);
-    writeUrl(clean, search);
+    writeUrl(clean, search, urlSearch.view);
     saved.change({ ...layout, filters: clean });
     resetPage();
   };
@@ -247,15 +250,17 @@ export const SalesPanel = () => {
     const nextPosition = inspectorPosition + direction;
     if (inspectorIndex < 0 || nextPosition < 0 || nextPosition >= (orderPage?.total ?? 0)) return;
     const nextPage = Math.floor(nextPosition / pageSize);
-    if (nextPage === page) { setInspectorId(rows[inspectorIndex + direction]?.id ?? null); return; }
-    if (heldView) { setPage(nextPage); setInspectorId(scan.rows[nextPosition]?.id ?? null); return; }
+    if (nextPage === page) { setInspectorError(null); setInspectorId(rows[inspectorIndex + direction]?.id ?? null); return; }
+    if (heldView) { setInspectorError(null); setSelected([]); setPage(nextPage); setInspectorId(scan.rows[nextPosition]?.id ?? null); return; }
     setInspectorLoading(true);
+    setInspectorError(null);
     try {
       const next = await queryClient.fetchQuery(actions.orders({ ...listFilters, page: nextPage + 1, pageSize }));
+      setSelected([]);
       setPage(nextPage);
       setInspectorId(next.orders[nextPosition % pageSize]?.id ?? null);
     } catch (error) {
-      setExportError(localizePanelError(error, t));
+      setInspectorError(localizePanelError(error, t));
     } finally { setInspectorLoading(false); }
   };
   const finishQueueAction = () => {
@@ -499,20 +504,21 @@ export const SalesPanel = () => {
       <Button variant="outlined" aria-haspopup="menu" aria-expanded={exportAnchor !== null} onClick={(event) => setExportAnchor(event.currentTarget)}>{t.sales.exportMenu}</Button>
     </Stack>}>
       <Menu anchorEl={exportAnchor} open={exportAnchor !== null} onClose={() => setExportAnchor(null)}>
-        <MenuItem disabled={exporting !== null || searchPending || listFilters.mode === 'test'} onClick={() => { setExportAnchor(null); void download('csv'); }} data-testid="sales-export-csv">
-          <Stack><Typography>{exporting === 'csv' ? t.sales.exporting : t.sales.exportCsv}</Typography><Typography variant="caption">{t.sales.exportFilterScope}</Typography></Stack>
+        <MenuItem disabled={exporting !== null || searchPending || listFilters.mode === 'test' || heldView} onClick={() => { setExportAnchor(null); void download('csv'); }} data-testid="sales-export-csv">
+          <Stack><Typography>{exporting === 'csv' ? t.sales.exporting : t.sales.exportCsv}</Typography><Typography variant="caption">{heldView ? t.sales.exportHeldUnavailable : t.sales.exportFilterScope}</Typography></Stack>
         </MenuItem>
-        <MenuItem disabled={exporting !== null || searchPending || listFilters.mode === 'test'} onClick={() => { setExportAnchor(null); void download('json'); }} data-testid="sales-export-json">
-          <Stack><Typography>{t.sales.exportJson}</Typography><Typography variant="caption">{t.sales.exportFilterScope}</Typography></Stack>
+        <MenuItem disabled={exporting !== null || searchPending || listFilters.mode === 'test' || heldView} onClick={() => { setExportAnchor(null); void download('json'); }} data-testid="sales-export-json">
+          <Stack><Typography>{exporting === 'json' ? t.sales.exporting : t.sales.exportJson}</Typography><Typography variant="caption">{heldView ? t.sales.exportHeldUnavailable : t.sales.exportFilterScope}</Typography></Stack>
         </MenuItem>
         <MenuItem disabled={packing || fulfilment === null} onClick={() => { if (fulfilment !== null) { setExportAnchor(null); void downloadPackingList(fulfilment); } }} data-testid="sales-packing-list">
-          <Stack><Typography>{packing ? t.shipping.packingListDownloading : t.shipping.packingListDownload}</Typography><Typography variant="caption" sx={{ maxWidth: '24rem' }}>{t.sales.packingScope}</Typography><Typography variant="caption">{t.shipping.packingListFilterHint}</Typography>{listFilters.mode === undefined ? <Typography variant="caption" data-testid="sales-packing-list-live-only">{t.shipping.packingListLiveOnly}</Typography> : null}</Stack>
+          <Stack><Typography>{packing ? t.shipping.packingListDownloading : t.shipping.packingListDownload}</Typography><Typography variant="caption" sx={{ maxWidth: '24rem' }}>{t.shipping.packingListFilterHint}</Typography>{listFilters.mode === undefined ? <Typography variant="caption" data-testid="sales-packing-list-live-only">{t.shipping.packingListLiveOnly}</Typography> : null}</Stack>
         </MenuItem>
         <MenuItem disabled={listFilters.mode === 'test'} onClick={() => { setExportAnchor(null); setConsumerOpen(true); }}>{t.sales.consumerSalesMenu}</MenuItem>
       </Menu>
       <Dialog open={consumerOpen} onClose={() => setConsumerOpen(false)} maxWidth="md" fullWidth>
         <DialogTitle>{t.sales.consumerSalesMenu}</DialogTitle>
-        <DialogContent>{consumerOpen ? <ConsumerSalesCard /> : null}<Button onClick={() => setConsumerOpen(false)}>{t.common.close}</Button></DialogContent>
+        <DialogContent>{consumerOpen ? <ConsumerSalesCard /> : null}</DialogContent>
+        <DialogActions><Button onClick={() => setConsumerOpen(false)}>{t.common.close}</Button></DialogActions>
       </Dialog>
       {products.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(products.error, t), retry: { label: t.common.retry, onRetry: () => void products.refetch() } }} /> : null}
       {coupons.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(coupons.error, t), retry: { label: t.common.retry, onRetry: () => void coupons.refetch() } }} /> : null}
@@ -559,8 +565,9 @@ export const SalesPanel = () => {
               page={page}
               rowsPerPage={pageSize}
               rowsPerPageOptions={GRID_PAGE_SIZE_OPTIONS}
-              onPageChange={(_event, nextPage) => setPage(nextPage)}
+              onPageChange={(_event, nextPage) => { setSelected([]); setPage(nextPage); }}
               onRowsPerPageChange={(event) => {
+                setSelected([]);
                 setPageSize(Number.parseInt(event.target.value, 10));
                 setPage(0);
               }}
@@ -596,7 +603,7 @@ export const SalesPanel = () => {
         />
         {heldView ? <Stack spacing={1} sx={{ mb: 1 }}>
           <Chip size="small" variant="outlined" label={t.sales.heldScanDerived} sx={{ alignSelf: 'flex-start' }} />
-          {scan.isError ? <Alert severity="warning" action={<Button onClick={() => void scan.refetch()}>{t.common.retry}</Button>}>{t.sales.heldScanIncomplete}</Alert> : null}
+          {scan.isError && !listError ? <Alert severity="warning" action={<Button onClick={() => void scan.refetch()}>{t.common.retry}</Button>}>{t.sales.heldScanIncomplete}</Alert> : null}
           {scan.truncated ? <Alert severity="info">{t.sales.heldScanCap}</Alert> : null}
           {scan.isFetching ? <Typography role="status">{t.sales.heldScanLoading}</Typography> : null}
         </Stack> : null}
@@ -618,13 +625,18 @@ export const SalesPanel = () => {
                   </Stack>
                   <Stack direction="row" spacing={1} sx={{ justifyContent: 'space-between', minWidth: 0 }}>
                     <Typography variant="caption" noWrap title={order.id} sx={{ minWidth: 0 }}>{order.id.length > 16 ? `${order.id.slice(0, 8)}…${order.id.slice(-6)}` : order.id}</Typography>
-                    <Typography variant="caption" noWrap sx={{ minWidth: 0 }}>{order.status !== 'paid' ? statusLabels[order.status] : order.invoice?.ksef?.state === 'held' ? t.sales.waitingForKsef : orderFulfilmentDisplay(order) == null ? statusLabels[order.status] : t.shipping.fulfilmentStatuses[orderFulfilmentDisplay(order) ?? 'to_pack']}</Typography>
+                    <Typography variant="caption" noWrap sx={{ minWidth: 0 }}>{(() => {
+                      if (order.status !== 'paid') return statusLabels[order.status];
+                      if (order.invoice?.ksef?.state === 'held') return t.sales.waitingForKsef;
+                      const displayFulfilment = orderFulfilmentDisplay(order);
+                      return displayFulfilment == null ? statusLabels[order.status] : t.shipping.fulfilmentStatuses[displayFulfilment];
+                    })()}</Typography>
                   </Stack>
                 </SalesDateLink>
               </Stack>
             </SalesOrderCard>)}
             </SalesOrderCardList>
-            <TablePagination component="div" count={orderPage?.total ?? 0} page={page} rowsPerPage={pageSize} rowsPerPageOptions={GRID_PAGE_SIZE_OPTIONS} onPageChange={(_event, next) => setPage(next)} onRowsPerPageChange={(event) => { setPageSize(Number(event.target.value)); setPage(0); }} labelRowsPerPage={t.pagination.rowsPerPage} labelDisplayedRows={({ from, to, count }) => t.pagination.displayedRows({ from, to, count })} sx={{ '& .MuiTablePagination-toolbar': { flexWrap: 'wrap' }, '& .MuiTablePagination-spacer': { display: 'none' } }} />
+            <TablePagination component="div" count={orderPage?.total ?? 0} page={page} rowsPerPage={pageSize} rowsPerPageOptions={GRID_PAGE_SIZE_OPTIONS} onPageChange={(_event, next) => { setSelected([]); setPage(next); }} onRowsPerPageChange={(event) => { setSelected([]); setPageSize(Number(event.target.value)); setPage(0); }} labelRowsPerPage={t.pagination.rowsPerPage} labelDisplayedRows={({ from, to, count }) => t.pagination.displayedRows({ from, to, count })} sx={{ '& .MuiTablePagination-toolbar': { flexWrap: 'wrap' }, '& .MuiTablePagination-spacer': { display: 'none' } }} />
           </Box>
         ) : phone ? (
           <SalesOrderCardList data-testid="sales-cards">
@@ -668,6 +680,7 @@ export const SalesPanel = () => {
             rowCount={orderPage?.total ?? 0}
             paginationModel={{ page, pageSize }}
             onPaginationModelChange={(model) => {
+              setSelected([]);
               if (model.pageSize !== pageSize) { setPageSize(model.pageSize); setPage(0); } else setPage(model.page);
             }}
             loading={listLoading}
@@ -678,13 +691,18 @@ export const SalesPanel = () => {
       </ListSection>
       </Box>
       {compact && inspectorId !== null ? <Paper variant="outlined" component="aside" aria-label={t.sales.inspector} data-testid="order-inspector" sx={{ minWidth: 0, position: 'sticky', top: '1rem', maxHeight: 'calc(100dvh - 5rem)', overflowY: 'auto', overflowX: 'hidden' }}>
-        <Stack direction="row" spacing={0.5} useFlexGap sx={{ p: 1, flexWrap: 'wrap', position: 'sticky', top: 0, zIndex: 1 }}>
-          <Button size="small" disabled={inspectorIndex < 0 || inspectorPosition <= 0 || listLoading || inspectorLoading} onClick={() => void moveInspector(-1)}>{t.sales.previousOrder}</Button>
-          <Button size="small" disabled={inspectorIndex < 0 || inspectorPosition >= (orderPage?.total ?? 0) - 1 || listLoading || inspectorLoading} onClick={() => void moveInspector(1)}>{t.sales.nextOrder}</Button>
-          <Button size="small" component={Link} to={`/panel/sales/${encodeURIComponent(inspectorId)}`}>{t.sales.openFullPage}</Button>
-          <Button size="small" onClick={() => setInspectorId(null)}>{t.common.close}</Button>
-        </Stack>
-        <OrderDetailPage key={inspectorId} orderId={inspectorId} inspector onQueueActionComplete={finishQueueAction} />
+        <Paper square elevation={0} sx={{ position: 'sticky', top: 0, zIndex: 1 }}>
+          <Stack direction="row" spacing={0.5} useFlexGap sx={{ p: 1, flexWrap: 'wrap' }}>
+            <Button size="small" disabled={inspectorIndex < 0 || inspectorPosition <= 0 || listLoading || inspectorLoading} onClick={() => void moveInspector(-1)}>{t.sales.previousOrder}</Button>
+            <Button size="small" disabled={inspectorIndex < 0 || inspectorPosition >= (orderPage?.total ?? 0) - 1 || listLoading || inspectorLoading} onClick={() => void moveInspector(1)}>{t.sales.nextOrder}</Button>
+            <Button size="small" component={Link} to={`/panel/sales/${encodeURIComponent(inspectorId)}`}>{t.sales.openFullPage}</Button>
+            <Button size="small" onClick={() => { setInspectorError(null); setInspectorId(null); }}>{t.common.close}</Button>
+          </Stack>
+        </Paper>
+        {inspectorError === null ? null : <Alert severity="error" sx={{ mx: 1, mb: 1 }}>{inspectorError}</Alert>}
+        <Suspense fallback={<Skeleton variant="rounded" height={320} sx={{ m: 2 }} />}>
+          <LazyOrderDetailPage key={inspectorId} orderId={inspectorId} inspector onQueueActionComplete={finishQueueAction} />
+        </Suspense>
       </Paper> : null}
       </Box>
       {canWriteInvoice && (selected.length > 0 || batch !== null) ? <Paper variant="outlined" data-testid="sales-bulk-bar" sx={{ position: 'sticky', bottom: 0, zIndex: 2, p: 1.5 }}>

@@ -57,7 +57,7 @@ export const ConsumerSalesCard = () => {
         setExportError(null);
         setSubmittedMonth(month);
       }}>
-        <TextField type="month" label={t.sales.consumerSalesMonth} value={month} onChange={(event) => setMonth(event.target.value)} slotProps={{ inputLabel: { shrink: true } }} />
+        <TextField type="month" label={t.sales.consumerSalesMonth} placeholder="YYYY-MM" value={month} onChange={(event) => setMonth(event.target.value)} slotProps={{ inputLabel: { shrink: true } }} />
         <Button type="submit" disabled={draftRange === null || summary.isFetching}>{t.sales.consumerSalesLoad}</Button>
         <Button disabled={range === null || month !== submittedMonth || summary.isPending || summary.isError || downloading} onClick={() => void download()}>{t.sales.consumerSalesDownload}</Button>
       </Stack>

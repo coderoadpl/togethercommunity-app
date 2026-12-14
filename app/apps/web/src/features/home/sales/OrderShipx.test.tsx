@@ -102,15 +102,18 @@ describe('OrderShipx', () => {
     expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, false, 'dispatch_order');
   });
 
-  it('offers refresh instead of another purchase while a shipment is processing', async () => {
+  it('offers both status refresh and payment retry without re-choosing parcel size while a shipment awaits payment', async () => {
     const onCreate = vi.fn();
     const onRefresh = vi.fn();
     renderWithProviders(<OrderShipx {...props} onCreate={onCreate} onRefresh={onRefresh} view={{ ...ready, shipment: shipment({ status: 'offer_selected', trackingNumber: null, boughtAt: null }) }} />);
-    expect(screen.queryByTestId('order-shipx-create')).not.toBeInTheDocument();
     expect(screen.queryByTestId('order-shipx-parcel-template')).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: en.sales.refreshInvoice }));
+    await userEvent.click(screen.getByRole('button', { name: en.sales.refreshShipmentStatus }));
     expect(onRefresh).toHaveBeenCalledOnce();
-    expect(onCreate).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: en.sales.continueShipment }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.queryByTestId('order-shipx-parcel-template')).not.toBeInTheDocument();
+    await userEvent.click(dialog.getByRole('button', { name: en.shipx.createConfirm }));
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, false, undefined);
   });
 
   it('keeps the sandbox confirmation with or without the one-step opt-in', async () => {
@@ -232,18 +235,18 @@ describe('OrderShipx', () => {
     expect(onDiscard).toHaveBeenCalledTimes(1);
   });
 
-  it('tells staff to refresh while InPost has not confirmed the payment', () => {
+  it('tells staff to refresh or continue while InPost has not confirmed the payment', () => {
     renderWithProviders(<OrderShipx {...props} view={{ ...ready, shipment: shipment({ status: 'offer_selected', trackingNumber: null, boughtAt: null }) }} />);
     expect(screen.getByTestId('order-shipx-pending')).toHaveTextContent(/Refresh the order/);
-    expect(screen.queryByRole('button', { name: 'Create InPost shipment' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: en.sales.continueShipment })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Discard the attempt and create again' })).toBeNull();
   });
 
-  it('keeps an unpaid shipment that already carries a tracking number away from the label', () => {
+  it('keeps an unpaid shipment that already carries a tracking number away from the label while allowing retry', () => {
     renderWithProviders(<OrderShipx {...props} view={{ ...ready, shipment: shipment({ status: 'offer_selected', boughtAt: null }) }} />);
     expect(screen.getByTestId('order-shipx-pending')).toHaveTextContent(/Refresh the order/);
     expect(screen.queryByRole('button', { name: 'Print label' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Create InPost shipment' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: en.sales.continueShipment })).toBeVisible();
   });
 
   it('offers the label and no payment hint once the shipment is bought', () => {

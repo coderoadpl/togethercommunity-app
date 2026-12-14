@@ -1615,7 +1615,6 @@ export interface Messages {
     exportMenu: string;
     invoiceActionConfirm: string;
     exportFilterScope: string;
-    packingScope: string;
     consumerSalesMenu: string;
     consumerSalesMonth: string;
     consumerSalesLoad: string;
@@ -1640,6 +1639,8 @@ export interface Messages {
     noShipment: string;
     shipmentInProgress: string;
     continueShipment: string;
+    refreshShipmentStatus: string;
+    exportHeldUnavailable: string;
     confirmShipmentPurchase: (values: { price: string }) => string;
     discardLocalShipment: string;
     source: string;

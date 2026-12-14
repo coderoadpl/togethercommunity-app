@@ -56,7 +56,7 @@ export const OrderShipx = ({ order, view, canCreate, pending, discarding, downlo
     order.shipment?.carrier === 'inpost' && order.shipment.trackingNumber.trim() === (shipment?.trackingNumber ?? order.label?.trackingNumber)?.trim()
   ));
   const shipped = order.fulfilmentStatus === 'shipped';
-  const showCreate = !shipped && canCreate && view?.available === true && view.service !== null && !labelReady && !labelCanceled && shipment?.shipxShipmentId == null;
+  const showCreate = !shipped && canCreate && view?.available === true && view.service !== null && !labelReady && !labelCanceled;
   if (!showCreate && confirming !== null) setConfirming(null);
   if (view === undefined || view.service === null) return null;
   const unconfirmed = shipment !== null && shipxAttemptUnconfirmed(shipment);
@@ -124,7 +124,7 @@ export const OrderShipx = ({ order, view, canCreate, pending, discarding, downlo
       <Stack direction={{ xs: 'column', sm: 'row' }} useFlexGap spacing="0.75rem">
         {showCreate ? (
           <Button variant="contained" disabled={busy} onClick={() => { setMarkShipped(false); setSendingMethodOverride(undefined); setConfirming('create'); }} data-testid="order-shipx-create">
-            {pending ? t.shipx.creating : unconfirmed ? t.sales.continueShipment : t.shipx.create}
+            {pending ? t.shipx.creating : unconfirmed || awaitingPayment ? t.sales.continueShipment : t.shipx.create}
           </Button>
         ) : null}
         {showCreate && discardable ? (
@@ -132,7 +132,7 @@ export const OrderShipx = ({ order, view, canCreate, pending, discarding, downlo
             {t.shipx.discardAttempt}
           </Button>
         ) : null}
-        {awaitingPayment && onRefresh !== undefined ? <Button variant="outlined" disabled={refreshing} onClick={onRefresh}>{t.sales.refreshInvoice}</Button> : null}
+        {awaitingPayment && onRefresh !== undefined ? <Button variant="outlined" disabled={refreshing} onClick={onRefresh}>{t.sales.refreshShipmentStatus}</Button> : null}
         {canPrint ? (
           <Button variant="outlined" disabled={downloading} onClick={onDownloadLabel} data-testid="order-shipx-label">
             {downloading ? t.shipx.downloadingLabel : t.shipx.printLabel}

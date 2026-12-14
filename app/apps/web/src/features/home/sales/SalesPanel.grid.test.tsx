@@ -747,4 +747,45 @@ describe('order inspector', () => {
     expect(screen.queryByTestId('order-inspector')).not.toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: /Buyer 1 · Workshop ·/u })).toBeVisible();
   });
+
+  it('clears KSeF selection when changing pages', async () => {
+    const user = userEvent.setup();
+    const heldRows = rows.map((row) => ({ ...row, invoice: heldInvoice(row.id) }));
+    server.use(
+      http.get('/api/panel/list-layouts/orders', () => HttpResponse.json({ ok: true, data: { layout: null } })),
+      http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: [] } })),
+      http.get('/api/coupons/options', () => HttpResponse.json({ ok: true, data: { coupons: [] } })),
+      http.get('/api/orders/reconciliation', () => HttpResponse.json({ ok: true, data: { rows: [], checkedThrough: '2026-12-01T10:00:00Z' } })),
+      http.get('/api/orders', ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get('page') ?? 1);
+        return HttpResponse.json({ ok: true, data: { orders: heldRows.slice((page - 1) * 25, page * 25), total: heldRows.length, page, pageSize: 25 } });
+      }),
+    );
+    await render();
+    await screen.findAllByTestId('sales-row');
+    await user.click(screen.getByRole('checkbox', { name: `${en.sales.sendSelectedToKsef}: order-1` }));
+    expect(screen.getByTestId('sales-bulk-bar')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Go to next page' }));
+    await waitFor(() => expect(screen.queryByTestId('sales-bulk-bar')).not.toBeInTheDocument());
+  });
+
+  it('keeps the held-invoice view when changing filters and disables CSV/JSON exports there', async () => {
+    const user = userEvent.setup();
+    const heldRow = order('held-1', { invoice: heldInvoice('held-1') });
+    serve(null, [heldRow], 1);
+    const { router } = await render({ path: '/panel/sales?view=held' });
+    await screen.findAllByTestId('sales-row');
+    await user.click(screen.getByRole('button', { name: en.sales.exportMenu }));
+    expect(screen.getByTestId('sales-export-csv')).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByTestId('sales-export-json')).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getAllByText(en.sales.exportHeldUnavailable).length).toBeGreaterThan(0);
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: en.dataGrid.addFilter }));
+    const popover = await screen.findByRole('dialog', { name: en.dataGrid.addFilter });
+    within(popover).getByRole('combobox', { name: en.sales.mode }).focus();
+    await user.keyboard('{ArrowDown}');
+    await user.click(await screen.findByRole('option', { name: en.integrations.stripeLiveMode }));
+    await waitFor(() => expect(router.state.location.href).toContain('view=held'));
+    expect(router.state.location.href).toContain('mode=live');
+  });
 });

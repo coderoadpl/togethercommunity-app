@@ -45,7 +45,7 @@ and silence would be the wrong default for a monitor that stopped working.
 [The backup jobs record](decisions/2026-12-13-backup-jobs.md) holds one more
 exception: the four database backup jobs that run
 `app/scripts/backup-runner.ts` in the cluster (backup, monitor, integrity,
-retention-check) may attempt one SMS directly through SNS on every handled
+retention-check) each attempt one SMS directly through SNS on every handled
 failed run, because `.github/actions/alert-gate` runs only inside GitHub
 Actions. The record holds the full scope and the conditions.
 

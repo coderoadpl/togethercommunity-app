@@ -4,8 +4,11 @@
 them on 2026-12-14 with a personal approving review on PR #640 for the exact
 head commit `43cd0b770d0916823da1e5d1340c19712ae3711b`:
 [the approving review](https://github.com/coderoadpl/togethercommunity-app/pull/640#pullrequestreview-6332729372).
-That head passed the repository merge gates before it merged. The review date
-is the decision date. One review approves both exceptions.**
+The [required checks of PR #640](https://github.com/coderoadpl/togethercommunity-app/pull/640/checks)
+(`staging-freeze`, `ai-review`, `dispatch-ci`) and its `check` job passed on
+that head on 2026-12-13, and PR #640 merged into staging with that head as
+`4415918a4b9f866bac167e788796b0a08cec8f5a`. The review date is the decision
+date. One review approves both exceptions.**
 
 The approved SHA, review link and date are recorded in `app/CLAUDE.md`
 (Alerting, and Licensing & IP policy). The approval covers the scope and the
@@ -104,10 +107,11 @@ Scope of the extension:
 
 How this repository reads that review, which the owner did not write:
 
-- The state of the review is an approval of the exact head, which is the act
-  this record required for the two exceptions. The sentence "This is not
-  approval of any commit, merge or deployment" belongs to the text of the
-  further decision, as it does in the owner's two comments of 2026-12-13. It
-  limits what that text approves; it does not take back the approving state.
+- The review has the approving state and was submitted on the exact head.
+  That is the act this record required to approve the two exceptions. The
+  sentence "This is not approval of any commit, merge or deployment" is read
+  as in the owner's two comments of 2026-12-13 and the other dated decisions
+  in `app/CLAUDE.md`: the review approves the two exceptions and the extension
+  as decisions, and it approves no commit, merge or deployment.
 - The extension was not part of the approved head. It is recorded here on the
   owner's written word in that review.

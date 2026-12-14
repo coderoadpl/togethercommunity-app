@@ -18,7 +18,7 @@ smoke remain unchanged. Do not point `STAGING_HOST` at these hosts yet.
   separate migration Secret. It is not included in the workload bundle.
 - Default-deny networking with explicit allowances for cluster DNS and
   same-namespace database clients. All Services are ClusterIP. One Ingress
-  publishes only the public app port; the internal operator port stays
+  publishes only the app port; the internal domain-check port stays
   cluster-only. The existing fleet ingress policy still allows traffic from this namespace and
   `kube-system`; the overlay does not revoke those allowances. Verify effective
   connectivity before relying on these policies as an isolation boundary.
@@ -88,14 +88,14 @@ unsuspend CronJobs here. Mail points to an intentionally unavailable
 loopback SMTP endpoint and has no external egress; mail smoke cannot pass yet.
 
 There is no automatic fixture seeding. The only seed path is the smoke-tenant
-reseed on the internal operator port, which needs `OPERATOR_SECRET`, seeds only
-the synthetic `acme` workspace and uses the configured non-demo smoke
-passwords. Reach it through a loopback port-forward to
-`svc/together-app-internal`, never through the Ingress.
+reseed route, `POST /api/internal/reseed-acme`, which requires
+`OPERATOR_SECRET` in the scheduler operator header, seeds only the synthetic
+`acme` workspace and uses the configured non-demo smoke passwords. Call it
+through a loopback port-forward to `svc/together-app`.
 
 ## Public hosts and TLS
 
-The Ingress serves exactly three hosts, all on the public app port:
+The Ingress serves exactly three hosts, all on the app port:
 
 - `together.51-91-58-195.sslip.io`, the base host;
 - `acme.together.51-91-58-195.sslip.io`, the seeded tenant;

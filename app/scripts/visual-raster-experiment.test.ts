@@ -21,8 +21,8 @@ describe('visual raster experiment', () => {
     expect(validateGpuState('control', software).valid).toBe(false);
     expect(validateGpuState('control', { ...gpu, driverBugWorkarounds: [] }).valid).toBe(false);
     expect(validateGpuState('control', { ...gpu, auxAttributes: { ...gpu.auxAttributes, glRenderer: 'SwiftShader' } }).valid).toBe(false);
-    expect(validateGpuState('ganesh', gpu).valid).toBe(false);
-    expect(validateGpuState('ganesh', { ...gpu, auxAttributes: { skiaBackendType: 'GaneshMetal' } }).valid).toBe(true);
+    expect(validateGpuState('no-gpu', gpu).valid).toBe(false);
+    expect(validateGpuState('no-gpu', { ...software, driverBugWorkarounds: [], auxAttributes: { glRenderer: 'SwiftShader' } }).valid).toBe(true);
     expect(validateGpuState('control', { ...gpu, auxAttributes: {} }).valid).toBe(false);
     expect(validateGpuState('software', { ...gpu, featureStatus: null }).valid).toBe(false);
   });

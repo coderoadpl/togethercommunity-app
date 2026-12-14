@@ -19,7 +19,7 @@ const GOLDEN = 'b0cc1c13446560fe086f7f4262dfe76fc64fa13dda8ea769a276aee5ac8047fb
 const ALTERNATIVE = '19520d63d3df70ee94fd3dfe805c9aea138e1d5967da10c77501441a751aca74';
 type GpuState = Awaited<ReturnType<typeof readRasterizationFacts>>;
 interface Cell {
-  name: 'control' | 'ganesh' | 'software';
+  name: 'control' | 'software' | 'no-gpu';
   flags: string[];
   budgetMs: number;
 }
@@ -57,17 +57,18 @@ interface CellResult {
 
 export const validateGpuState = (cell: Cell['name'], gpu: GpuState): { valid: boolean; reasons: string[] } => {
   const reasons: string[] = [];
-  try { assertRasterPinActive(gpu); } catch (error) { reasons.push(String(error)); }
+  if (cell !== 'no-gpu') {
+    try { assertRasterPinActive(gpu); } catch (error) { reasons.push(String(error)); }
+  }
   const rasterization = gpu.featureStatus?.['rasterization'];
-  if (cell !== 'software' && rasterization !== 'enabled') reasons.push(`GPU rasterization is not enabled: ${String(rasterization)}`);
+  if (cell === 'control' && rasterization !== 'enabled') reasons.push(`GPU rasterization is not enabled: ${String(rasterization)}`);
   const backend = gpu.auxAttributes?.['skiaBackendType'];
   if (cell === 'control' && (typeof backend !== 'string' || !backend.startsWith('Graphite'))) reasons.push(`The control backend is not Graphite: ${String(backend)}`);
-  if (cell === 'ganesh' && (typeof backend !== 'string' || backend.startsWith('Graphite'))) reasons.push(`Graphite was not disabled: ${String(backend)}`);
-  if (cell === 'software' && (typeof rasterization !== 'string' || !/^(disabled|unavailable)/u.test(rasterization))) {
+  if (cell !== 'control' && (typeof rasterization !== 'string' || !/^(disabled|unavailable)/u.test(rasterization))) {
     reasons.push(`GPU rasterization was not disabled: ${String(rasterization)}`);
   }
   const device = JSON.stringify({ devices: gpu.devices, auxAttributes: gpu.auxAttributes });
-  if (cell !== 'software' && /swiftshader|llvmpipe|softpipe|software rasterizer/iu.test(device)) reasons.push('The device is a software renderer');
+  if (cell === 'control' && /swiftshader|llvmpipe|softpipe|software rasterizer/iu.test(device)) reasons.push('The device is a software renderer');
   return { valid: reasons.length === 0, reasons };
 };
 
@@ -133,9 +134,9 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
   const startedAt = performance.now();
   const totalBudgetMs = dryRun ? 100_000 : TOTAL_BUDGET_MS;
   const cells: Cell[] = [
-    { name: 'control', flags: [], budgetMs: dryRun ? 30_000 : 180_000 },
-    { name: 'ganesh', flags: ['--disable-features=SkiaGraphite'], budgetMs: dryRun ? 30_000 : 250_000 },
-    { name: 'software', flags: ['--disable-gpu-rasterization'], budgetMs: dryRun ? 30_000 : 250_000 },
+    { name: 'control', flags: [], budgetMs: dryRun ? 30_000 : 120_000 },
+    { name: 'software', flags: ['--disable-gpu-rasterization'], budgetMs: dryRun ? 30_000 : 270_000 },
+    { name: 'no-gpu', flags: ['--disable-gpu'], budgetMs: dryRun ? 30_000 : 270_000 },
   ];
   const output = resolve('out/visual');
   rmSync(output, { recursive: true, force: true });
@@ -205,9 +206,11 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
             launch.error = String(error);
             launch.valid = false;
             launch.reasons.push(String(error));
-            throw error;
+            if (performance.now() < deadline) throw error;
+            result.launches.pop();
+            break;
           } finally {
-            appendFlushed(join(output, 'launches.jsonl'), { cell: cell.name, ...launch });
+            if (result.launches.includes(launch)) appendFlushed(join(output, 'launches.jsonl'), { cell: cell.name, ...launch });
           }
           entryIndex = 0;
         }

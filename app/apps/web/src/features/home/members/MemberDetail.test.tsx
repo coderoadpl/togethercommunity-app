@@ -287,6 +287,7 @@ describe('MemberDetail', () => {
     );
     renderMemberDetail();
 
+    await userEvent.click(await screen.findByRole('tab', { name: en.members.timelineHeading }));
     const rows = await screen.findAllByTestId('member-timeline-row');
     expect(rows[0]).toHaveTextContent(
       en.members.timelineEmail({ subject: en.marketing.sourceKindLabels.authMagicLink }),
@@ -310,10 +311,13 @@ describe('MemberDetail', () => {
     expect(screen.getByTestId('member-subscription-row')).toHaveTextContent(
       en.members.subscriptionStatuses.active,
     );
+    expect(await screen.findAllByTestId('grant-row')).toHaveLength(2);
+    await userEvent.click(screen.getByRole('tab', { name: en.members.timelineHeading }));
     expect(await screen.findByTestId('member-timeline-row')).toHaveTextContent(
       en.members.timelineEventLabels.purchase,
     );
     expect(screen.getByTestId('member-timeline-row')).toHaveTextContent('Full Course');
+    await userEvent.click(screen.getByRole('tab', { name: en.members.progressTab }));
     const learningRow = await screen.findByTestId('learning-summary-row');
     expect(learningRow).toHaveTextContent('JavaScript Foundations');
     expect(learningRow).toHaveTextContent(en.members.lessonsProgress({ completed: 1, total: 4 }));
@@ -321,7 +325,7 @@ describe('MemberDetail', () => {
     expect(learningRow).toHaveTextContent('Variables');
     expect(learningRow.querySelector('time'))
       .toHaveAttribute('datetime', '1998-07-09T10:00:00.000Z');
-    expect(await screen.findAllByTestId('grant-row')).toHaveLength(2);
+    expect(screen.queryByTestId('grant-row')).not.toBeInTheDocument();
   });
 
   it('keeps grant and renew controls available for an active member', async () => {
@@ -351,7 +355,7 @@ describe('MemberDetail', () => {
     setup();
     renderMemberDetail();
 
-    expect(await screen.findAllByText('Full Course')).toHaveLength(3);
+    expect(await screen.findAllByTestId('grant-row')).toHaveLength(2);
     expect(screen.getAllByTestId('grant-row')).toHaveLength(2);
     const [activeGrant, expiredGrant] = screen.getAllByTestId('grant-row');
     expect(activeGrant).toHaveTextContent(en.members.active);
@@ -424,6 +428,7 @@ describe('MemberDetail', () => {
     const { grantBodies } = setup();
     renderMemberDetail();
 
+    await userEvent.click(await screen.findByRole('button', { name: en.members.grantProduct }));
     await userEvent.click(await screen.findByRole('combobox', { name: en.members.productLabel }));
     await userEvent.click(await screen.findByRole('option', { name: 'New Workshop' }));
     await userEvent.click(screen.getByRole('button', { name: en.members.grant }));
@@ -449,7 +454,8 @@ describe('MemberDetail', () => {
     const { banBodies } = setup();
     renderMemberDetail();
 
-    await userEvent.click(await screen.findByRole('button', { name: en.members.ban }));
+    await userEvent.click(await screen.findByRole('button', { name: en.members.colActions }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: en.members.ban }));
     const dialog = await screen.findByRole('dialog', { name: en.members.ban });
     await userEvent.type(
       within(dialog).getByRole('textbox', { name: en.members.banReasonLabel }),

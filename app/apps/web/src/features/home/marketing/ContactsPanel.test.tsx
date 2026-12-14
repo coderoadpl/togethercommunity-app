@@ -15,6 +15,65 @@ const fixture = directoryTestFixtures['panel-marketing-contacts'];
 
 const page = marketingDirectoryContracts.listMarketingContacts.output.parse(fixtureValue(fixture, 'listMarketingContacts'));
 describe('marketing contacts', () => {
+  it('orders suppression import before contact import', async () => {
+    installDirectoryFixture(fixture);
+    await renderDirectory(ContactsPanel, '/panel/marketing/contacts');
+    await userEvent.click(screen.getByRole('button', { name: en.directory.importMenu }));
+    const items = screen.getAllByRole('menuitem');
+    expect(items.map((item) => item.textContent)).toEqual([`1. ${en.directory.suppressionImport}`, `2. ${en.directory.importTitle}`]);
+    expect(items[0]).toHaveAttribute('href', '/panel/marketing/contacts/import?kind=suppressions');
+    expect(items[1]).toHaveAttribute('href', '/panel/marketing/contacts/import');
+  });
+
+  it('creates a contact without inventing consent or list membership', async () => {
+    installDirectoryFixture(fixture);
+    const received: unknown[] = [];
+    server.use(http.post('/api/marketing/contacts', async ({ request }) => {
+      received.push(marketingDirectoryContracts.upsertMarketingContact.input.parse(await request.json()));
+      return HttpResponse.json({ ok: true, data: { contact: page.contacts[0], outcome: 'created' } });
+    }));
+    await renderDirectory(ContactsPanel, '/panel/marketing/contacts');
+    await userEvent.click(screen.getByRole('button', { name: en.directory.addContact }));
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByText(en.directory.addContactConsentHint)).toBeInTheDocument();
+    await userEvent.type(dialog.getByRole('textbox', { name: en.directory.email }), 'new@example.org');
+    await userEvent.type(dialog.getByRole('textbox', { name: en.directory.name }), 'New Contact');
+    await userEvent.type(dialog.getByRole('textbox', { name: en.directory.tags }), 'news | launch | news');
+    await userEvent.click(dialog.getByRole('button', { name: en.common.save }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(received).toEqual([{ email: 'new@example.org', displayName: 'New Contact', tags: ['news', 'launch'], source: 'studio' }]);
+  });
+
+  it('retries failed list assignment without upserting the saved contact twice', async () => {
+    installDirectoryFixture(fixture);
+    let contactRequests = 0;
+    const assignments: unknown[] = [];
+    server.use(
+      http.post('/api/marketing/contacts', () => {
+        contactRequests += 1;
+        return HttpResponse.json({ ok: true, data: { contact: page.contacts[0], outcome: 'created' } });
+      }),
+      http.post('/api/marketing/lists/:id/add', async ({ request }) => {
+        assignments.push(marketingDirectoryContracts.addMarketingListContacts.input.parse(await request.json()));
+        if (assignments.length === 1) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Unavailable' } }, { status: 500 });
+        return HttpResponse.json({ ok: true, data: { changed: 1 } });
+      }),
+    );
+    await renderDirectory(ContactsPanel, '/panel/marketing/contacts');
+    await userEvent.click(screen.getByRole('button', { name: en.directory.addContact }));
+    const dialog = within(screen.getByRole('dialog'));
+    await userEvent.type(dialog.getByRole('textbox', { name: en.directory.email }), 'new@example.org');
+    await userEvent.click(dialog.getByRole('combobox', { name: en.directory.list }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Newsletter (newsletter)' }));
+    await userEvent.click(dialog.getByRole('button', { name: en.common.save }));
+    expect(await dialog.findByText(en.directory.contactSavedListFailed)).toBeInTheDocument();
+    expect(dialog.getByRole('textbox', { name: en.directory.email })).toBeDisabled();
+    await userEvent.click(dialog.getByRole('button', { name: en.common.save }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(contactRequests).toBe(1);
+    expect(assignments).toEqual([{ listId: 'list-newsletter', contactIds: [page.contacts[0]?.id] }, { listId: 'list-newsletter', contactIds: [page.contacts[0]?.id] }]);
+  });
+
   it('distinguishes an empty directory from filters with no matches', async () => {
     installDirectoryFixture(fixture);
     server.use(http.get('/api/marketing/contacts', () => HttpResponse.json({ ok: true, data: { contacts: [], nextCursor: null } })));

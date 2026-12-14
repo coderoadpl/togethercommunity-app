@@ -13,6 +13,7 @@ import { formatDateTime } from '../../../lib/format.js';
 import { PanelBackLink } from '../PanelBackLink.js';
 import { useUnsavedChanges } from '../use-unsaved-changes.js';
 import { MarketingSummaryRow } from './MarketingSummaryRow.js';
+import { LegalScopeNotice } from './LegalScopeNotice.js';
 
 const versionExcerpt = (content: string): string => {
   const compact = content.replace(/\s+/g, ' ').trim();
@@ -180,6 +181,7 @@ export const DocumentsPanel = () => {
   const navigate = useNavigate();
   return (
     <PanelPage title={t.marketing.documentsTitle} description={t.marketing.documentsDescription} action={<Button component={Link} to="/panel/marketing/documents/new" variant="contained">+ {t.common.add}</Button>}>
+      <LegalScopeNotice />
       <ListSection isEmpty={documents.isSuccess && documents.data.documents.length === 0} empty={<StatusView state={{ kind: 'empty', title: t.marketing.documentsEmpty, action: <Button component={Link} to="/panel/marketing/documents/new">+ {t.common.add}</Button> }} />}>
         {documents.isPending ? <StatusView state={{ kind: 'loading', label: t.marketing.documentsLoading }} /> : documents.isError ? <StatusView state={{ kind: 'error', message: localizePanelError(documents.error, t), retry: { label: t.common.retry, onRetry: () => void documents.refetch() } }} /> : (
           <Stack spacing="1rem">

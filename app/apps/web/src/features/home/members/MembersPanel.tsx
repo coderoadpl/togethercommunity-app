@@ -3,6 +3,11 @@ import {
   Alert,
   Button,
   Chip,
+  Checkbox,
+  IconButton,
+  Menu,
+  MenuItem,
+  Paper,
   Stack,
   Table,
   TableBody,
@@ -13,7 +18,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 
 import { ApiError } from '#core/client/index.js';
 import type { MemberExportFormat, MemberWithProductIds } from '#core/domain/index.js';
@@ -28,7 +33,7 @@ import { formatDate } from '../../../lib/format.js';
 import { EntryDate } from '../../../theme.js';
 import { AddMemberDialog } from './AddMemberDialog.js';
 import { ErasureRequestsSection } from './ErasureRequestsSection.js';
-import { TenantAuditLogSection } from './TenantAuditLogSection.js';
+import { GrantAccessDrawer, useGrantSearch } from './GrantAccessDrawer.js';
 
 const errorMessage = (error: unknown, t: Messages): string =>
   error instanceof ApiError ? localizeErrorCodeForPanel(error.appError.code, t) : t.members.exportFailed;
@@ -53,6 +58,11 @@ export const MembersPanel = () => {
   const members = useQuery(actions.members);
   const queryClient = useQueryClient();
   const [adding, setAdding] = useState(false);
+  const grantSearch = useGrantSearch();
+  const [selected, setSelected] = useState<string[]>([]);
+  const [grantTargets, setGrantTargets] = useState<string[] | undefined>();
+  const [menu, setMenu] = useState<{ anchor: HTMLElement; member: MemberWithProductIds } | null>(null);
+  const openGrant = (targets?: string[]) => { setGrantTargets(targets); grantSearch.setOpen(true); };
   const [exporting, setExporting] = useState<MemberExportFormat | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -118,6 +128,7 @@ export const MembersPanel = () => {
       title={t.members.heading}
       action={
         <Stack direction="row" useFlexGap spacing="0.75rem" sx={{ flexWrap: 'wrap' }}>
+          <Button variant="outlined" onClick={() => openGrant()}>{t.members.grantProduct}</Button>
           <Button
             variant="outlined"
             data-testid="export-csv"
@@ -196,8 +207,9 @@ export const MembersPanel = () => {
               <Table size="small" aria-label={t.members.heading}>
               <TableHead>
                 <TableRow>
-                  <TableCell>{t.members.colEmail}</TableCell>
+                  <TableCell padding="checkbox"><Checkbox slotProps={{ input: { 'aria-label': t.members.selectPage } }} checked={paged.pageItems.some((member) => member.deletedAt === null) && paged.pageItems.filter((member) => member.deletedAt === null).every((member) => selected.includes(member.id))} onChange={(_event, checked) => setSelected((ids) => checked ? [...new Set([...ids, ...paged.pageItems.filter((member) => member.deletedAt === null).map((member) => member.id)])] : ids.filter((id) => !paged.pageItems.some((member) => member.id === id)))} /></TableCell>
                   <TableCell>{t.members.colName}</TableCell>
+                  <TableCell>{t.members.colStatus}</TableCell>
                   <TableCell align="right">{t.members.colProducts}</TableCell>
                   <TableCell>{t.members.colCreated}</TableCell>
                   <TableCell align="right">{t.members.colActions}</TableCell>
@@ -206,38 +218,25 @@ export const MembersPanel = () => {
               <TableBody>
                 {paged.pageItems.map((member) => (
                   <TableRow key={member.id} data-testid="member-row">
-                    <TableCell>{member.email}</TableCell>
+                    <TableCell padding="checkbox"><Checkbox slotProps={{ input: { 'aria-label': t.members.selectMember({ email: member.email }) } }} checked={selected.includes(member.id)} disabled={member.deletedAt !== null} onChange={(_event, checked) => setSelected((ids) => checked ? [...ids, member.id] : ids.filter((id) => id !== member.id))} /></TableCell>
+                    <TableCell><Button component={Link} to={`/panel/members/${encodeURIComponent(member.id)}`}><Stack sx={{ alignItems: 'flex-start' }}><span>{member.displayName ?? member.email}</span>{member.displayName !== null ? <Typography component="span" variant="caption">{member.email}</Typography> : null}</Stack></Button></TableCell>
                     <TableCell>
                       {member.deletedAt !== null ? (
                         <Chip size="small" variant="outlined" label={t.members.deletedBadge} data-testid="member-deleted-badge" />
                       ) : member.bannedAt !== null ? (
                         <Chip size="small" color="warning" label={t.members.bannedBadge} data-testid="member-banned-badge" />
                       ) : (
-                        member.displayName ?? '—'
+                        <Chip size="small" variant="outlined" color={member.activeProductIds.length > 0 ? 'success' : 'default'} label={member.activeProductIds.length > 0 ? t.members.active : t.members.expired} />
                       )}
                     </TableCell>
-                    <TableCell align="right">{member.productIds.length}</TableCell>
+                    <TableCell align="right">{member.activeProductIds.length}</TableCell>
                     <TableCell>
                       <EntryDate component="time" dateTime={member.createdAt}>
                         {formatDate(member.createdAt, language)}
                       </EntryDate>
                     </TableCell>
                     <TableCell align="right">
-                      <Stack direction="row" useFlexGap spacing="0.4rem" sx={{ justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-                        <Button size="small" onClick={() => openMember(member.id)}>
-                          {t.members.manage}
-                        </Button>
-                        {member.deletedAt === null ? (
-                          <Button
-                            size="small"
-                            color="error"
-                            disabled={removeMember.isPending}
-                            onClick={() => setRemoving(member)}
-                          >
-                            {t.members.remove}
-                          </Button>
-                        ) : null}
-                      </Stack>
+                      <IconButton aria-label={t.members.rowActions({ email: member.email })} onClick={(event) => setMenu({ anchor: event.currentTarget, member })}>⋯</IconButton>
                     </TableCell>
                   </TableRow>
                 ))}
@@ -257,7 +256,14 @@ export const MembersPanel = () => {
         />
       ) : null}
       <ErasureRequestsSection />
-      <TenantAuditLogSection />
+      <Button component={Link} to="/panel/settings" hash="security">{t.members.auditSettingsLink}</Button>
+      <Menu anchorEl={menu?.anchor} open={menu !== null} onClose={() => setMenu(null)}>
+        <MenuItem onClick={() => { if (menu) openMember(menu.member.id); setMenu(null); }}>{t.members.manage}</MenuItem>
+        {menu?.member.deletedAt === null ? <MenuItem onClick={() => { if (menu) openGrant([menu.member.id]); setMenu(null); }}>{t.members.grantProduct}</MenuItem> : null}
+        {menu?.member.deletedAt === null ? <MenuItem disabled={removeMember.isPending} onClick={() => { if (menu) setRemoving(menu.member); setMenu(null); }}>{t.members.remove}</MenuItem> : null}
+      </Menu>
+      {selected.length > 0 ? <Paper elevation={4} sx={{ position: 'sticky', bottom: 0, p: '1rem' }} data-testid="members-bulk-bar"><Stack direction="row" spacing="1rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}><Typography>{t.members.selectedCount({ count: selected.length })}</Typography><Button onClick={() => openGrant(selected)}>{t.members.grantProduct}</Button><Button onClick={() => setSelected([])}>{t.members.clearSelection}</Button></Stack></Paper> : null}
+      {grantSearch.open ? <GrantAccessDrawer members={members.data?.members ?? []} {...(grantTargets === undefined ? {} : { memberIds: grantTargets })} onClose={() => grantSearch.setOpen(false)} onProcessed={(id) => { setSelected((ids) => ids.filter((entry) => entry !== id)); }} /> : null}
       {exportError !== null ? <Alert severity="error">{exportError}</Alert> : null}
       {failedSubscriptionIds.length > 0 ? (
         <Alert severity="warning" data-testid="member-remove-cancellation-warning">

@@ -74,6 +74,8 @@ describe('TenantSetupChecklist', () => {
     expect(
       screen.getByText(en.tenantSetup.progress({ configured: 0, total: 9 })),
     ).toBeInTheDocument();
+    expect(screen.queryByTestId('tenant-setup-item-stripe')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('tenant-setup-toggle'));
     expect(screen.getByText(en.tenantSetup.requiredHeading)).toBeInTheDocument();
     expect(screen.getByText(en.tenantSetup.optionalHeading)).toBeInTheDocument();
     expect(screen.getByText(en.tenantSetup.items.storage.impact)).toBeInTheDocument();
@@ -97,9 +99,10 @@ describe('TenantSetupChecklist', () => {
     expect(
       screen.getByText(en.tenantSetup.progress({ configured: 2, total: 9 })),
     ).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('tenant-setup-toggle'));
     expect(screen.getAllByText(en.tenantSetup.itemConfigured)).toHaveLength(2);
     expect(screen.queryByTestId('tenant-setup-complete')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('tenant-setup-toggle')).not.toBeInTheDocument();
+    expect(screen.getByTestId('tenant-setup-toggle')).toHaveAttribute('aria-expanded', 'true');
   });
 
   it('collapses to the all-configured state once every required item is green', async () => {

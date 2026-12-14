@@ -1,246 +1,166 @@
-import type { ReactNode } from 'react';
-import { Box, Button, ListItem, ListItemText, Paper, Stack, Typography } from '@mui/material';
-import { useQuery } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Box, Button, ListItem, ListItemButton, ListItemText, Paper, Stack, Typography } from '@mui/material';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link, useNavigate } from '@tanstack/react-router';
 
 import { actions } from '../../api.js';
 import { PanelPage, StatusView } from '../../components/layout/index.js';
 import { localizePanelError, useLanguage, useTranslations } from '../../i18n/index.js';
 import { formatDate, formatPrice } from '../../lib/format.js';
 import { DividedList, EntryDate, StatTileButton, StatTileIcon, StatTileLabel, StatTileValue } from '../../theme.js';
-import {
-  COURSES_ICON_PATH,
-  MEMBERS_ICON_PATH,
-  PRODUCTS_ICON_PATH,
-  SALES_ICON_PATH,
-} from './panel-icons.js';
+import { COURSES_ICON_PATH, MEMBERS_ICON_PATH, PRODUCTS_ICON_PATH, SALES_ICON_PATH } from './panel-icons.js';
+import { usePanelContext } from './panel-context.js';
 
-const RECENT_MEMBERS_LIMIT = 5;
+const KPI_ICONS = {
+  revenue: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 5h3v2h-5a1 1 0 0 0 0 2h2a3 3 0 0 1 0 6v2h-2v-2H8v-2h5a1 1 0 0 0 0-2h-2a3 3 0 0 1 0-6V5h2v2z',
+  orders: SALES_ICON_PATH,
+  subscriptions: 'M12 4a8 8 0 0 1 7 4h3l-4 4-4-4h3a6 6 0 0 0-10 0L5 7a8 8 0 0 1 7-3zm-6 8 4 4H7a6 6 0 0 0 10 0l2 1a8 8 0 0 1-14-1H2l4-4z',
+  grants: 'M12 2 3 6v6c0 5 9 10 9 10s9-5 9-10V6l-9-4zm-1 14-4-4 1.4-1.4 2.6 2.6 4.6-4.6L17 10l-6 6z',
+};
 
-const DashboardTile = ({
-  iconPath,
-  label,
-  value,
-  detail,
-  to,
-  testId,
-}: {
-  iconPath: string;
-  label: string;
-  value: ReactNode;
-  detail?: string | undefined;
-  to: string;
-  testId: string;
+const DashboardTile = ({ iconPath, label, value, to, testId }: {
+  iconPath: string; label: string; value: ReactNode; to: string; testId: string;
 }) => {
-  const t = useTranslations();
   const navigate = useNavigate();
-
   return (
-    <StatTileButton
-      data-testid={testId}
-      aria-label={t.dashboard.openSection({ section: label })}
-      onClick={() => void navigate({ to })}
-    >
-      <Stack
-        direction="row"
-        useFlexGap
-        spacing="0.55rem"
-        sx={{ alignItems: 'baseline' }}
-        data-testid={`${testId}-headline`}
-      >
-        <StatTileIcon aria-hidden viewBox="0 0 24 24">
-          <path d={iconPath} />
-        </StatTileIcon>
-        <StatTileValue component="span">{value}</StatTileValue>
-      </Stack>
-      <StatTileLabel component="span" data-testid={`${testId}-label`}>{label}</StatTileLabel>
-      <Typography variant="caption" sx={{ minHeight: '1.125rem' }} data-testid={`${testId}-detail`}>
-        {detail ?? ''}
-      </Typography>
-    </StatTileButton>
+  <StatTileButton onClick={() => void navigate({ to })} data-testid={testId}>
+    <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ alignItems: 'center' }}>
+      <StatTileIcon aria-hidden viewBox="0 0 24 24"><path d={iconPath} /></StatTileIcon>
+      <StatTileLabel component="span">{label}</StatTileLabel>
+    </Stack>
+    <StatTileValue component="span">{value}</StatTileValue>
+  </StatTileButton>
+  );
+};
+
+const OperationalQueue = () => {
+  const t = useTranslations();
+  const { tenant } = usePanelContext();
+  const cache = useQueryClient();
+  const packing = useQuery(actions.orders({ fulfilmentStatus: 'to_pack', page: 1, pageSize: 1 }));
+  const requested = useQuery(actions.orders({ invoiceRequested: 'yes', page: 1, pageSize: 1 }));
+  const reports = useQuery(actions.reports({ status: 'open' }));
+  const proposals = useQuery({ ...actions.changeProposalSummary, enabled: tenant.staffRole === 'owner' });
+  const settings = useQuery(actions.tenantSettings);
+  const manual = settings.data?.settings.invoicingProvider === 'ksef' && settings.data.settings.ksefSubmissionMode === 'manual';
+  const [scanAttempt, setScanAttempt] = useState(0);
+  const [held, setHeld] = useState<{ kind: 'loading' } | { kind: 'error' } | { kind: 'success'; count: number; limited: boolean }>({ kind: 'loading' });
+  useEffect(() => {
+    if (!manual) return;
+    const controller = new AbortController();
+    const scan = async () => {
+      setHeld({ kind: 'loading' });
+      try {
+        let count = 0;
+        let scanned = 0;
+        let total = 0;
+        for (let page = 1; page <= 5; page += 1) {
+          controller.signal.throwIfAborted();
+          const result = await cache.fetchQuery({
+            ...actions.orders({ invoice: 'with', sortBy: 'createdAt', sortDirection: 'desc', page, pageSize: 100 }),
+            staleTime: 0,
+            retry: false,
+          });
+          count += result.orders.filter((order) => order.invoice?.ksef?.state === 'held').length;
+          scanned += result.orders.length;
+          total = result.total;
+          if (scanned >= total) break;
+        }
+        if (!controller.signal.aborted) setHeld({ kind: 'success', count, limited: scanned < total });
+      } catch {
+        if (!controller.signal.aborted) setHeld({ kind: 'error' });
+      }
+    };
+    void scan();
+    return () => controller.abort();
+  }, [cache, manual, scanAttempt, tenant.id]);
+  const rows = [
+    { key: 'packing', label: t.dashboard.toPack, to: '/panel/sales?fulfilmentStatus=to_pack', query: packing, count: packing.data?.total },
+    { key: 'requested', label: t.dashboard.invoiceRequests, to: '/panel/sales?invoiceRequested=yes', query: requested, count: requested.data?.total },
+    { key: 'reports', label: t.dashboard.contentReports, to: '/panel/reports', query: reports, count: reports.data?.openCount },
+    ...(tenant.staffRole === 'owner' ? [{ key: 'proposals', label: t.dashboard.decisions, to: '/panel/proposals', query: proposals, count: proposals.data?.pending }] : []),
+  ];
+  return (
+    <Paper elevation={1} sx={{ p: '1.25rem', minWidth: 0 }}>
+      <Typography variant="h2" component="h2">{t.dashboard.todo}</Typography>
+      <DividedList disablePadding>
+        {rows.map((row) => (
+          <ListItem key={row.key} disablePadding>
+            <ListItemButton component={Link} to={row.to} data-testid={`dashboard-queue-${row.key}`}>
+              <ListItemText primary={row.label} />
+              <Typography>{row.query.isError ? t.dashboard.queueFailed : row.query.isPending ? '…' : row.count}</Typography>
+            </ListItemButton>
+            {row.query.isError ? <Button onClick={() => void row.query.refetch()}>{t.common.retry}</Button> : null}
+          </ListItem>
+        ))}
+        {manual || settings.isError ? (
+          <ListItem disablePadding sx={{ flexWrap: 'wrap' }} data-testid="dashboard-queue-ksef">
+            <ListItemButton component={Link} to="/panel/sales?invoice=with">
+              <ListItemText primary={t.dashboard.heldInvoices} secondary={t.dashboard.heldDerived} />
+              {held.kind !== 'error' && !settings.isError ? <Typography>{held.kind === 'loading' ? '…' : held.limited ? t.dashboard.atLeast({ count: held.count }) : held.count}</Typography> : null}
+            </ListItemButton>
+            {held.kind === 'error' || settings.isError ? (
+              <StatusView surface={false} state={{ kind: 'error', message: t.dashboard.scanFailed, retry: { label: t.common.retry, onRetry: () => { void settings.refetch(); setScanAttempt((attempt) => attempt + 1); } } }} />
+            ) : held.kind === 'success' && held.limited ? <Typography variant="caption">{t.dashboard.scanLimited}</Typography> : null}
+          </ListItem>
+        ) : null}
+      </DividedList>
+    </Paper>
   );
 };
 
 export const DashboardPanel = ({ aside }: { aside?: ReactNode }) => {
   const t = useTranslations();
   const { language } = useLanguage();
-  const navigate = useNavigate();
   const products = useQuery(actions.products);
   const courses = useQuery(actions.courses);
   const members = useQuery(actions.members);
   const sales = useQuery(actions.salesSummary);
+  const error = products.error ?? courses.error ?? members.error ?? sales.error;
+  if (error !== null) return <PanelPage title={t.dashboard.heading} state={{ kind: 'error', message: localizePanelError(error, t), retry: { label: t.common.retry, onRetry: () => { void products.refetch(); void courses.refetch(); void members.refetch(); void sales.refetch(); } } }} />;
+  if (!products.isSuccess || !courses.isSuccess || !members.isSuccess || !sales.isSuccess) return <PanelPage title={t.dashboard.heading} state={{ kind: 'loading', label: t.dashboard.loading }} />;
 
-  if (products.isPending || courses.isPending || members.isPending || sales.isPending) {
-    return <PanelPage title={t.dashboard.heading} state={{ kind: 'loading', label: t.dashboard.loading }} />;
-  }
-  if (products.isError) return <PanelPage title={t.dashboard.heading} state={{ kind: 'error', message: localizePanelError(products.error, t), retry: { label: t.common.retry, onRetry: () => void products.refetch() } }} />;
-  if (courses.isError) return <PanelPage title={t.dashboard.heading} state={{ kind: 'error', message: localizePanelError(courses.error, t), retry: { label: t.common.retry, onRetry: () => void courses.refetch() } }} />;
-  if (members.isError) return <PanelPage title={t.dashboard.heading} state={{ kind: 'error', message: localizePanelError(members.error, t), retry: { label: t.common.retry, onRetry: () => void members.refetch() } }} />;
-  if (sales.isError) return <PanelPage title={t.dashboard.heading} state={{ kind: 'error', message: localizePanelError(sales.error, t), retry: { label: t.common.retry, onRetry: () => void sales.refetch() } }} />;
-
-  const published = products.data.products.filter((product) => product.published).length;
-  const draft = products.data.products.length - published;
-  const activeGrants = members.data.members.reduce(
-    (sum, member) => sum + member.activeProductIds.length,
-    0,
-  );
   const activeMembers = members.data.members.filter((member) => member.deletedAt === null);
-  const removedMembers = members.data.members.length - activeMembers.length;
-  const recentMembers = members.data.members
-    .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .slice(0, RECENT_MEMBERS_LIMIT);
-  const revenue = sales.data.summary.revenueLast30Days.length === 0
-    ? formatPrice(0, 'PLN', language)
-    : sales.data.summary.revenueLast30Days
-        .map((entry) => formatPrice(entry.amountCents, entry.currency, language))
-        .join(' + ');
-
+  const recent = activeMembers.toSorted((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 5);
+  const published = products.data.products.filter((product) => product.published).length;
+  const counts = [
+    { key: 'products', icon: PRODUCTS_ICON_PATH, label: t.sections.products, count: products.data.products.length, to: '/panel/products', detail: t.dashboard.publishedDraft({ published, draft: products.data.products.length - published }) },
+    { key: 'courses', icon: COURSES_ICON_PATH, label: t.sections.courses, count: courses.data.courses.length, to: '/panel/courses', detail: '' },
+    { key: 'members', icon: MEMBERS_ICON_PATH, label: t.sections.members, count: activeMembers.length, to: '/panel/members', detail: activeMembers.length === members.data.members.length ? '' : t.dashboard.membersRemoved({ count: members.data.members.length - activeMembers.length }) },
+  ];
+  const quickActions = [
+    { label: t.dashboard.createProduct, to: '/panel/products/new' },
+    { label: t.dashboard.createCampaign, to: '/panel/marketing/campaigns/new' },
+    { label: t.dashboard.createSalesLink, to: '/panel/products/sales-links?new=1' },
+    { label: t.members.grantProduct, to: '/panel/members?grant=1' },
+  ];
   return (
     <PanelPage title={t.dashboard.heading} width="wide">
-      <Box
-        data-testid="dashboard-grid"
-        sx={{
-          display: 'grid',
-          gap: '1.5rem',
-          alignItems: 'start',
-          gridTemplateColumns: 'minmax(0, 1fr)',
-          '&:has(> aside:not(:empty))': {
-            gridTemplateColumns: { lg: 'minmax(0, 1fr) clamp(16rem, 27%, 22rem)' },
-          },
-        }}
-      >
-        <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', rowGap: '1.5rem' }}>
-          <Box
-            data-testid="dashboard-tiles"
-            sx={{
-              display: 'grid',
-              gap: '0.9rem',
-              gridAutoRows: '1fr',
-              gridTemplateColumns: {
-                xs: 'minmax(0, 1fr)',
-                sm: 'repeat(2, minmax(0, 1fr))',
-                lg: 'repeat(3, minmax(0, 1fr))',
-              },
-              '@media (min-width: 1360px)': { gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' },
-            }}
-          >
-            <DashboardTile
-              iconPath={PRODUCTS_ICON_PATH}
-              label={t.sections.products}
-              value={products.data.products.length}
-              detail={t.dashboard.publishedDraft({ published, draft })}
-              to="/panel/products"
-              testId="dashboard-tile-products"
-            />
-            <DashboardTile
-              iconPath={COURSES_ICON_PATH}
-              label={t.sections.courses}
-              value={courses.data.courses.length}
-              to="/panel/courses"
-              testId="dashboard-tile-courses"
-            />
-            <DashboardTile
-              iconPath={MEMBERS_ICON_PATH}
-              label={t.sections.members}
-              value={activeMembers.length}
-              detail={removedMembers === 0 ? undefined : t.dashboard.membersRemoved({ count: removedMembers })}
-              to="/panel/members"
-              testId="dashboard-tile-members"
-            />
-            <DashboardTile
-              iconPath={SALES_ICON_PATH}
-              label={t.dashboard.activeGrants}
-              value={activeGrants}
-              to="/panel/members"
-              testId="dashboard-tile-grants"
-            />
-            <DashboardTile
-              iconPath={SALES_ICON_PATH}
-              label={t.dashboard.revenue30Days}
-              value={revenue}
-              to="/panel/sales"
-              testId="dashboard-tile-revenue"
-            />
-            <DashboardTile
-              iconPath={SALES_ICON_PATH}
-              label={t.dashboard.activeSubscriptions}
-              value={sales.data.summary.activeSubscriptions}
-              to="/panel/sales"
-              testId="dashboard-tile-subscriptions"
-            />
-            <DashboardTile
-              iconPath={SALES_ICON_PATH}
-              label={t.dashboard.orders30Days}
-              value={sales.data.summary.ordersLast30Days}
-              to="/panel/sales"
-              testId="dashboard-tile-orders"
-            />
-          </Box>
-
-          <Paper elevation={1} sx={{ p: '1.25rem' }} data-testid="dashboard-recent-members">
-            <Stack
-              direction="row"
-              useFlexGap
-              sx={{ flexWrap: 'wrap', alignItems: 'baseline', columnGap: '1rem', rowGap: '0.5rem' }}
-            >
-              <Typography variant="h2" component="h2">
-                {t.dashboard.recentMembers}
-              </Typography>
-              <Box sx={{ flex: 1 }} />
-              <Button variant="text" onClick={() => void navigate({ to: '/panel/members' })}>
-                {t.dashboard.viewAllMembers}
-              </Button>
+      <Stack useFlexGap spacing="1.5rem" data-testid="dashboard-grid" sx={{ minWidth: 0 }}>
+        <Box data-testid="dashboard-tiles" sx={{ display: 'grid', gap: '1rem', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(4, minmax(0, 1fr))' } }}>
+          <DashboardTile iconPath={KPI_ICONS.revenue} label={t.dashboard.revenue30Days} to="/panel/sales" testId="dashboard-tile-revenue" value={<Stack component="span">{sales.data.summary.revenueLast30Days.length === 0 ? formatPrice(0, 'PLN', language) : sales.data.summary.revenueLast30Days.map((entry) => <span key={entry.currency} data-testid="dashboard-revenue-currency">{formatPrice(entry.amountCents, entry.currency, language)}</span>)}</Stack>} />
+          <DashboardTile iconPath={KPI_ICONS.orders} label={t.dashboard.orders30Days} to="/panel/sales" testId="dashboard-tile-orders" value={sales.data.summary.ordersLast30Days} />
+          <DashboardTile iconPath={KPI_ICONS.subscriptions} label={t.dashboard.activeSubscriptions} to="/panel/sales" testId="dashboard-tile-subscriptions" value={sales.data.summary.activeSubscriptions} />
+          <DashboardTile iconPath={KPI_ICONS.grants} label={t.dashboard.activeGrants} to="/panel/members" testId="dashboard-tile-grants" value={activeMembers.reduce((sum, member) => sum + member.activeProductIds.length, 0)} />
+        </Box>
+        <Stack direction="row" useFlexGap spacing="1rem" sx={{ flexWrap: 'wrap' }}>
+          {counts.map((item) => <Button key={item.key} component={Link} to={item.to} startIcon={<StatTileIcon aria-hidden viewBox="0 0 24 24"><path d={item.icon} /></StatTileIcon>} data-testid={`dashboard-tile-${item.key}`} title={item.detail}>{item.label}: {item.count}{item.detail ? <Typography component="span" variant="caption" sx={{ ml: '0.5rem' }}>{item.detail}</Typography> : null}</Button>)}
+        </Stack>
+        <Stack direction="row" useFlexGap spacing="0.75rem" sx={{ flexWrap: 'wrap' }} aria-label={t.dashboard.quickActions}>
+          {quickActions.map((action) => <Button key={action.to} component={Link} to={action.to} variant="outlined">{action.label}</Button>)}
+        </Stack>
+        <Box sx={{ display: 'grid', gap: '1.5rem', alignItems: 'start', gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 1fr) minmax(0, 1fr)' } }}>
+          <OperationalQueue />
+          <Paper elevation={1} sx={{ p: '1.25rem', minWidth: 0 }} data-testid="dashboard-recent-members">
+            <Stack direction="row" sx={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
+              <Typography variant="h2" component="h2">{t.dashboard.recentMembers}</Typography>
+              <Button component={Link} to="/panel/members">{t.dashboard.viewAllMembers}</Button>
             </Stack>
-            {recentMembers.length === 0 ? (
-              <StatusView state={{ kind: 'empty', title: t.members.empty }} surface={false} />
-            ) : (
-              <DividedList disablePadding>
-                {recentMembers.map((member) => (
-                  <ListItem
-                    key={member.id}
-                    data-testid="dashboard-member-row"
-                    disableGutters
-                    secondaryAction={
-                      <Button
-                        size="small"
-                        variant="text"
-                        onClick={() =>
-                          void navigate({ to: '/panel/members/$memberId', params: { memberId: member.id } })
-                        }
-                      >
-                        {t.members.manage}
-                      </Button>
-                    }
-                  >
-                    <ListItemText
-                      primary={member.displayName ?? member.email}
-                      slotProps={{ secondary: { component: 'div' } }}
-                      secondary={
-                        <Box sx={{ display: 'grid', gap: '0.1rem' }}>
-                          {member.displayName === null ? null : <span>{member.email}</span>}
-                          <EntryDate component="time" dateTime={member.createdAt}>
-                            {formatDate(member.createdAt, language)}
-                          </EntryDate>
-                        </Box>
-                      }
-                    />
-                  </ListItem>
-                ))}
-              </DividedList>
-            )}
+            {recent.length === 0 ? <StatusView state={{ kind: 'empty', title: t.members.empty }} surface={false} /> : <DividedList disablePadding>{recent.map((member) => <ListItem key={member.id} disablePadding><ListItemButton component={Link} to={`/panel/members/${encodeURIComponent(member.id)}`} data-testid="dashboard-member-row"><ListItemText primary={member.displayName ?? member.email} secondary={member.displayName === null ? undefined : member.email} /><EntryDate component="time" dateTime={member.createdAt}>{formatDate(member.createdAt, language)}</EntryDate></ListItemButton></ListItem>)}</DividedList>}
           </Paper>
         </Box>
-
-        {aside === undefined ? null : (
-          <Box
-            component="aside"
-            data-testid="dashboard-aside"
-            sx={{ display: { xs: 'none', lg: 'block' }, minWidth: 0, '&:empty': { display: 'none' } }}
-          >
-            {aside}
-          </Box>
-        )}
-      </Box>
+        {aside === undefined ? null : <Box component="aside" data-testid="dashboard-aside" sx={{ minWidth: 0 }}>{aside}</Box>}
+      </Stack>
     </PanelPage>
   );
 };

@@ -568,7 +568,7 @@ export const CampaignsPanel = () => {
       {reputation.data?.overallStatus === 'critical' ? (
         <Alert severity="error">{t.marketing.campaignReputationCriticalBanner}</Alert>
       ) : null}
-      {showTrackingDisabledAlert ? <Alert severity="info">{t.marketing.trackingDisabledCampaignMetrics}</Alert> : null}
+      {showTrackingDisabledAlert ? <Alert severity="info" action={<Button component={Link} to="/panel/integrations" hash="email" color="inherit" size="small">{t.marketing.trackingSettingsLink}</Button>}>{t.marketing.trackingDisabledCampaignMetrics}</Alert> : null}
       <ListSection
         isEmpty={campaigns.isSuccess && campaigns.data.campaigns.length === 0}
         empty={<StatusView state={{ kind: 'empty', title: t.marketing.campaignsEmpty, action: <Button component={Link} to="/panel/marketing/campaigns/new">+ {t.common.add}</Button> }} />}
@@ -643,7 +643,7 @@ const CampaignReport = ({ campaign, trackingDisabled }: { campaign: CampaignDeta
   return (
     <>
       <Typography variant="body2" color="text.secondary">{campaignListDate(campaign, language, t)}</Typography>
-      {masked ? <Alert severity="info">{t.marketing.trackingDisabledCampaignMetrics}</Alert> : null}
+      {masked ? <Alert severity="info" action={<Button component={Link} to="/panel/integrations" hash="email" color="inherit" size="small">{t.marketing.trackingSettingsLink}</Button>}>{t.marketing.trackingDisabledCampaignMetrics}</Alert> : null}
       <CampaignResultTiles campaign={campaign} />
       {campaign.unresolved > 0 ? <Alert severity="warning">{t.marketing.unresolvedAcceptance({ count: campaign.unresolved })}</Alert> : null}
       <CampaignEngagementTiles engagement={campaign.engagement} masked={masked} />

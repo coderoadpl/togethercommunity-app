@@ -8,6 +8,7 @@ import { parse, parseAllDocuments } from 'yaml';
 import { z } from 'zod';
 
 import { DOMAIN_ROUTING_CHECK_PATH } from '../core/domain/domain-routing-challenge.js';
+import { assertBackupBuilderCertificatePolicy } from '../scripts/backup/image-policy.js';
 import { generateCaddyRoutes } from '../scripts/generate-caddy-routes.js';
 
 const app = join(import.meta.dirname, '..');
@@ -330,6 +331,7 @@ describe('K3s release artifacts', () => {
 
   it('packages only the backup runtime in the unprivileged final stage', () => {
     const source = read(deploy, 'backup.Dockerfile');
+    expect(() => assertBackupBuilderCertificatePolicy(source)).not.toThrow();
     const stages = source.split(/^FROM /mu).slice(1);
     expect(stages.slice(0, -1)).toHaveLength(3);
     for (const stage of stages.slice(0, -1)) {

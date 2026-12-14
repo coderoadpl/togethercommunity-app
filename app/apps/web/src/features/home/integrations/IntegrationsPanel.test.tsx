@@ -335,7 +335,18 @@ const renderPanel = (
 };
 
 const openTab = async (label: string) => {
-  await userEvent.click(await screen.findByRole('tab', { name: label }));
+  if (label === en.integrations.tabApiKeys || label === en.integrations.tabConnections) {
+    await userEvent.click(await screen.findByRole('tab', { name: label }));
+    if (label === en.integrations.tabConnections) {
+      const back = screen.queryByRole('button', { name: en.integrations.backConnections });
+      if (back !== null) await userEvent.click(back);
+    }
+    return;
+  }
+  await userEvent.click(await screen.findByRole('tab', { name: en.integrations.tabConnections }));
+  const back = screen.queryByRole('button', { name: en.integrations.backConnections });
+  if (back !== null) await userEvent.click(back);
+  await userEvent.click((await screen.findAllByRole('link', { name: (name) => name.startsWith(label) }))[0] ?? document.body);
 };
 
 const fillMinioConfiguration = async () => {
@@ -351,17 +362,17 @@ const fillMinioConfiguration = async () => {
 
 describe('IntegrationsPanel', () => {
   beforeEach(() => {
-    window.history.replaceState(null, '', '/panel/integrations');
+    window.history.replaceState(null, '', '/panel/integrations#stripe');
   });
 
-  it('opens the Stripe tab by default and keeps the other services one tab away', async () => {
+  it('opens the two-tab hub by default without claiming stored credentials passed a test', async () => {
+    window.history.replaceState(null, '', '/panel/integrations');
     const { router } = renderPanel();
 
-    expect(await screen.findByRole('tab', { name: en.integrations.tabStripe })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    );
-    expect(await screen.findByTestId('stripe-webhook-url')).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: en.integrations.tabConnections })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getAllByRole('tab')).toHaveLength(2);
+    expect(await screen.findByTestId('connection-stripe-live')).toHaveTextContent(en.integrations.notTested);
+    expect(screen.queryByTestId('stripe-webhook-url')).not.toBeInTheDocument();
     expect(screen.queryByTestId('bunny-test-connection')).not.toBeInTheDocument();
 
     await openTab(en.integrations.tabVideo);
@@ -371,22 +382,92 @@ describe('IntegrationsPanel', () => {
     expect(router.state.location.hash).toBe('video');
   });
 
+  it('keeps session diagnostics separate from configuration, other providers and the test environment', async () => {
+    window.history.replaceState(null, '', '/panel/integrations');
+    renderPanel([
+      { key: 'stripe.restrictedKey', maskedPreview: 'configured', updatedAt: '2026-12-01T10:00:00.000Z' },
+      { key: 'stripe.webhookSecret', maskedPreview: 'configured', updatedAt: '2026-12-01T10:00:00.000Z' },
+      { key: 's3.configuration', maskedPreview: 'configured', updatedAt: '2026-12-01T10:00:00.000Z' },
+    ]);
+    const storage = await screen.findByTestId('connection-storage');
+    await waitFor(() => expect(within(storage).getByText(en.integrations.configured)).toBeInTheDocument());
+    expect(storage).toHaveTextContent(en.integrations.notTested);
+    const email = screen.getByTestId('connection-email');
+    expect(email).toHaveTextContent(en.marketing.poolTransport);
+    expect(email).toHaveTextContent(`${en.marketing.campaignsHeading}: ${en.marketing.blocked}`);
+    expect(email).not.toHaveTextContent(`${en.marketing.transactionalHeading}: ${en.marketing.blocked}`);
+
+    await openTab(en.integrations.tabStripe);
+    await userEvent.click(await screen.findByTestId('payment-test-connection'));
+    await screen.findByTestId('payment-test-result');
+    await openTab(en.integrations.tabConnections);
+    expect(await screen.findByTestId('connection-stripe-live')).toHaveTextContent(en.integrations.testPassed);
+    expect(screen.getByTestId('connection-stripe-live')).toHaveTextContent(en.integrations.readinessUnverified);
+    expect(screen.getByTestId('connection-stripe-test')).toHaveTextContent(en.integrations.notTested);
+    expect(screen.getByTestId('connection-storage')).toHaveTextContent(en.integrations.notTested);
+
+    await openTab(en.integrations.tabStorage);
+    server.use(http.post('/api/integrations/test', () => HttpResponse.json({
+      ok: false, error: { code: 'integration_unavailable', message: 'Unavailable' },
+    }, { status: 503 })));
+    await userEvent.click(await screen.findByTestId('storage-test-connection'));
+    await screen.findByTestId('storage-test-error');
+    await openTab(en.integrations.tabConnections);
+    expect(await screen.findByTestId('connection-storage')).toHaveTextContent(en.integrations.sessionTestFailed);
+    expect(screen.getByTestId('connection-stripe-live')).toHaveTextContent(en.integrations.testPassed);
+  });
+
+  it('does not present a legacy test key in the live slot as production configuration or a passed production test', async () => {
+    window.history.replaceState(null, '', '/panel/integrations');
+    renderPanel([
+      { key: 'stripe.restrictedKey', maskedPreview: 'configured', updatedAt: '2026-12-01T10:00:00.000Z' },
+      { key: 'stripe.webhookSecret', maskedPreview: 'configured', updatedAt: '2026-12-01T10:00:00.000Z' },
+    ], defaultSettings, 'test');
+    const row = await screen.findByTestId('connection-stripe-live');
+    await waitFor(() => expect(row).toHaveTextContent(en.integrations.stripeLiveSlotTestKey));
+    expect(within(row).getByText(en.integrations.notConfigured)).toBeInTheDocument();
+    await openTab(en.integrations.tabStripe);
+    await userEvent.click(await screen.findByTestId('payment-test-connection'));
+    await screen.findByTestId('payment-test-result');
+    await openTab(en.integrations.tabConnections);
+    expect(await screen.findByTestId('connection-stripe-live')).toHaveTextContent(en.integrations.notTested);
+  });
+
+  it.each(['owner', 'admin'] as const)('shows the proposals shortcut only to the owner, not role %s', async (role) => {
+    window.history.replaceState(null, '', '/panel/integrations#api-keys');
+    renderPanel([], defaultSettings, null, 'success', [], role);
+    await screen.findByRole('tab', { name: en.integrations.tabApiKeys });
+    if (role === 'owner') {
+      expect(await screen.findByRole('link', { name: en.integrations.proposalsLink })).toHaveAttribute('href', '/panel/proposals');
+    } else {
+      expect(screen.queryByRole('link', { name: en.integrations.proposalsLink })).not.toBeInTheDocument();
+    }
+  });
+
   it.each([
-    ['#payments', en.integrations.tabStripe],
-    ['#stripe', en.integrations.tabStripe],
-    ['#unknown', en.integrations.tabStripe],
-    ['#sending', en.integrations.tabEmail],
-    ['#ses', en.integrations.tabEmail],
-    ['#s3', en.integrations.tabStorage],
-    ['#bunny', en.integrations.tabVideo],
-    ['#ifirma', en.integrations.tabInvoicing],
-    ['#ksef', en.integrations.tabInvoicing],
-    ['#api-keys', en.integrations.tabApiKeys],
-  ])('opens %s on the %s tab', async (hash, label) => {
+    ['#payments', 'stripe-webhook-url'],
+    ['#stripe', 'stripe-webhook-url'],
+    ['#unknown', 'connection-stripe-live'],
+    ['#sending', 'email-test-connection'],
+    ['#email', 'email-test-connection'],
+    ['#ses', 'email-test-connection'],
+    ['#smtp', 'email-test-connection'],
+    ['#resend', 'email-test-connection'],
+    ['#storage', 'storage-test-connection'],
+    ['#s3', 'storage-test-connection'],
+    ['#video', 'bunny-test-connection'],
+    ['#bunny', 'bunny-test-connection'],
+    ['#invoicing', 'ifirma-test-connection'],
+    ['#ifirma', 'ifirma-test-connection'],
+    ['#ksef', 'ifirma-test-connection'],
+  ])('opens the preserved %s provider address', async (hash, testId) => {
     window.history.replaceState(null, '', `/panel/integrations${hash}`);
     renderPanel();
-
-    expect(await screen.findByRole('tab', { name: label })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByRole('tab', { name: en.integrations.tabConnections })).toHaveAttribute('aria-selected', 'true');
+    if (testId === 'email-test-connection') {
+      await screen.findByRole('tab', { name: en.marketing.transactionalHeading });
+    }
+    expect(await screen.findByTestId(testId)).toBeInTheDocument();
   });
 
   it('follows a router-driven hash change while the panel stays mounted', async () => {
@@ -404,10 +485,8 @@ describe('IntegrationsPanel', () => {
 
     await router.navigate({ to: '/panel/integrations', hash: 'ksef' });
 
-    expect(await screen.findByRole('tab', { name: en.integrations.tabInvoicing })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    );
+    expect(await screen.findByRole('tab', { name: en.integrations.tabConnections })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByTestId('ifirma-test-connection')).toBeInTheDocument();
   });
 
   it('gathers the whole sending configuration under the e-mail tab', async () => {
@@ -415,7 +494,14 @@ describe('IntegrationsPanel', () => {
     renderPanel();
 
     expect(await screen.findByTestId('email-test-connection')).toBeInTheDocument();
-    expect(await screen.findByTestId('marketing-readiness')).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole('button', { name: `1. ${en.marketing.ownSes}` }));
+    await userEvent.click(screen.getByRole('button', { name: `2. ${en.marketing.ownSmtp}` }));
+    await userEvent.click(screen.getByRole('button', { name: `3. ${en.marketing.ownResend}` }));
+    expect(screen.getByLabelText(en.marketing.accessKeyLabel)).toBeVisible();
+    expect(screen.getByLabelText(en.marketing.smtpHostLabel)).toBeVisible();
+    expect(screen.getByLabelText(en.marketing.resendApiKeyLabel)).toBeVisible();
+    await userEvent.click(screen.getByRole('tab', { name: en.marketing.campaignsHeading }));
+    expect(await screen.findByTestId('marketing-readiness')).toBeVisible();
     expect(screen.getByTestId('marketing-webhook-url')).toHaveTextContent(
       'https://app.example.test/api/webhooks/ses/webhook-token',
     );

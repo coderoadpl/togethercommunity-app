@@ -10,9 +10,17 @@ import { server } from '../../../test/server.js';
 import { AnalyticsSettingsPanel } from './AnalyticsSettingsPanel.js';
 import { MetaCapiTokenSettings } from './MetaCapiTokenSettings.js';
 
-it('saves CAPI separately from pixel consent and restores empty copy fields to defaults', async () => {
+it('requires the pixel, privacy URL and write-only token before enabling CAPI in one form', async () => {
   const updates = vi.fn();
+  const tokens = vi.fn();
+  let configured = false;
   server.use(
+    http.get('/api/tenant-secrets', () => HttpResponse.json({ ok: true, data: { secrets: configured ? [{ key: 'analyticsMetaCapiAccessToken', maskedPreview: 'configured', updatedAt: '2026-11-05T10:00:00.000Z' }] : [], stripeMode: null, stripeWebhookUrl: 'https://example.org/api/webhooks/stripe' } })),
+    http.post('/api/tenant-secrets', async ({ request }) => {
+      tokens(await request.json());
+      configured = true;
+      return HttpResponse.json({ ok: true, data: { secret: { key: 'analyticsMetaCapiAccessToken', maskedPreview: 'configured', updatedAt: '2026-11-05T10:00:00.000Z' } } });
+    }),
     http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings: { name: 'Acme', socialLinks: [], billingPortalUrl: null, bunnyStreamLibraryId: null } } })),
     http.post('/api/tenant/settings', async ({ request }) => {
       updates(await request.json());
@@ -24,6 +32,16 @@ it('saves CAPI separately from pixel consent and restores empty copy fields to d
   await waitFor(() => expect(toggle).toBeEnabled());
   expect(screen.getByRole('textbox', { name: en.metaCapi.copyHeading })).toHaveAttribute('placeholder', metaCapiCopy({}).heading);
   fireEvent.click(toggle);
+  const save = within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save });
+  expect(save).toBeDisabled();
+  expect(updates).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByRole('textbox', { name: en.analyticsSettings.metaPixelId }), { target: { value: '123456789' } });
+  fireEvent.change(screen.getByRole('textbox', { name: en.legal.privacyLabel }), { target: { value: 'https://example.org/privacy' } });
+  expect(save).toBeDisabled();
+  const tokenInput = screen.getByLabelText(en.metaCapi.token);
+  expect(tokenInput).toHaveAttribute('type', 'password');
+  fireEvent.change(tokenInput, { target: { value: 'local-token' } });
+  expect(save).toBeEnabled();
   fireEvent.change(screen.getByRole('textbox', { name: en.metaCapi.testCode }), { target: { value: 'TEST123' } });
   fireEvent.change(screen.getByRole('textbox', { name: en.metaCapi.copyHeading }), { target: { value: 'Share purchase data' } });
   fireEvent.change(screen.getByRole('textbox', { name: en.metaCapi.copyBody }), { target: { value: ' ' } });
@@ -31,8 +49,82 @@ it('saves CAPI separately from pixel consent and restores empty copy fields to d
   await waitFor(() => expect(updates).toHaveBeenCalledWith({
     analyticsMetaCapiEnabled: true, analyticsMetaCapiTestEventCode: 'TEST123', analyticsMetaCapiConsentHeading: 'Share purchase data',
     analyticsMetaCapiConsentBody: null, analyticsMetaCapiConsentAcceptLabel: null, analyticsMetaCapiConsentDeclineLabel: null,
-    analyticsTagId: null, analyticsMetaPixelId: null, analyticsConsentCookieName: null, analyticsConsentCookieValue: null, analyticsLoadWithoutConsent: false,
+    privacyUrl: 'https://example.org/privacy',
+    analyticsTagId: null, analyticsMetaPixelId: '123456789', analyticsConsentCookieName: null, analyticsConsentCookieValue: null, analyticsLoadWithoutConsent: false,
   }));
+  expect(tokens).toHaveBeenCalledWith({ key: 'analyticsMetaCapiAccessToken', value: 'local-token' });
+  expect(tokenInput).toHaveValue('');
+});
+
+it('reports a partial save and retries settings without resubmitting the write-only token', async () => {
+  const saved = vi.fn();
+  const updated = vi.fn();
+  let configured = false;
+  let failSettings = true;
+  const settings = { name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null };
+  const secret = { key: 'analyticsMetaCapiAccessToken', maskedPreview: 'configured', updatedAt: '2026-12-01T10:00:00.000Z' };
+  server.use(
+    http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings } })),
+    http.get('/api/tenant-secrets', () => HttpResponse.json({ ok: true, data: {
+      secrets: configured ? [secret] : [], stripeMode: null, stripeWebhookUrl: 'https://example.org/api/webhooks/stripe',
+    } })),
+    http.post('/api/tenant-secrets', async ({ request }) => {
+      saved(await request.json());
+      configured = true;
+      return HttpResponse.json({ ok: true, data: { secret } });
+    }),
+    http.post('/api/tenant/settings', async ({ request }) => {
+      updated(await request.json());
+      return failSettings
+        ? HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Unavailable' } }, { status: 500 })
+        : HttpResponse.json({ ok: true, data: { settings } });
+    }),
+  );
+  renderWithProviders(<ToastProvider><AnalyticsSettingsPanel canEdit /></ToastProvider>);
+  const input = await screen.findByLabelText(en.metaCapi.token);
+  await waitFor(() => expect(input).toBeEnabled());
+  fireEvent.change(input, { target: { value: 'local-token' } });
+  fireEvent.change(screen.getByLabelText(en.analyticsSettings.tagId), { target: { value: 'G-EXAMPLE123' } });
+  const save = within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save });
+  await userEvent.click(save);
+  expect(await screen.findByText(en.analyticsSettings.tokenSavedSettingsFailed)).toBeInTheDocument();
+  expect(input).toHaveValue('');
+  expect(screen.getByLabelText(en.analyticsSettings.tagId)).toHaveValue('G-EXAMPLE123');
+  failSettings = false;
+  await userEvent.click(save);
+  await waitFor(() => expect(updated).toHaveBeenCalledTimes(2));
+  expect(saved).toHaveBeenCalledOnce();
+  await waitFor(() => expect(screen.queryByText(en.analyticsSettings.tokenSavedSettingsFailed)).not.toBeInTheDocument());
+});
+
+it('does not remove a saved token before disabling CAPI succeeds', async () => {
+  const removed = vi.fn();
+  server.use(
+    http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings: {
+      name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null,
+      analyticsMetaCapiEnabled: true, analyticsMetaPixelId: '123456789', privacyUrl: 'https://example.org/privacy',
+    } } })),
+    http.get('/api/tenant-secrets', () => HttpResponse.json({ ok: true, data: {
+      secrets: [{ key: 'analyticsMetaCapiAccessToken', maskedPreview: 'configured', updatedAt: '2026-12-01T10:00:00.000Z' }],
+      stripeMode: null, stripeWebhookUrl: 'https://example.org/api/webhooks/stripe',
+    } })),
+    http.post('/api/tenant/settings', () => HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Unavailable' } }, { status: 500 })),
+    http.delete('/api/tenant-secrets/analyticsMetaCapiAccessToken', () => {
+      removed();
+      return HttpResponse.json({ ok: true, data: { key: 'analyticsMetaCapiAccessToken' } });
+    }),
+  );
+  renderWithProviders(<ToastProvider><AnalyticsSettingsPanel canEdit /></ToastProvider>);
+  const remove = await screen.findByRole('checkbox', { name: en.integrations.remove });
+  await waitFor(() => expect(remove).toBeEnabled());
+  await userEvent.click(remove);
+  const save = within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save });
+  expect(save).toBeDisabled();
+  await userEvent.click(screen.getByRole('switch', { name: en.metaCapi.enabled }));
+  await userEvent.click(save);
+  await screen.findByTestId(new RegExp('^toast-error-'));
+  expect(removed).not.toHaveBeenCalled();
+  expect(remove).toBeChecked();
 });
 
 it('keeps the token write-only, clears the draft on save and confirms removal', async () => {

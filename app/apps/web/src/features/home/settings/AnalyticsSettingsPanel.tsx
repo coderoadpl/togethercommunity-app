@@ -1,8 +1,10 @@
 import { MetaCapiSettingsFields, type MetaCapiDraft } from './MetaCapiSettingsFields.js';
-import { MetaCapiTokenSettings } from './MetaCapiTokenSettings.js';
 import { useState } from 'react';
 import {
+  Alert,
   Button,
+  Checkbox,
+  Typography,
   FormControl,
   FormControlLabel,
   FormHelperText,
@@ -18,6 +20,7 @@ import { useToastOutcome } from '../../../components/ui/Toast.js';
 import { localizePanelError, useTranslations } from '../../../i18n/index.js';
 
 type AnalyticsDraft = MetaCapiDraft & {
+  privacyUrl: string;
   analyticsTagId: string;
   analyticsMetaPixelId: string;
   analyticsConsentCookieName: string;
@@ -29,6 +32,12 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
   const settings = useQuery(actions.tenantSettings);
+  const secrets = useQuery({ ...actions.tenantSecrets, enabled: canEdit });
+  const [token, setToken] = useState('');
+  const [removeToken, setRemoveToken] = useState(false);
+  const savedToken = secrets.data?.secrets.some((secret) => secret.key === 'analyticsMetaCapiAccessToken') === true;
+  const saveToken = useMutation(actions.setTenantSecret);
+  const deleteToken = useMutation(actions.deleteTenantSecret);
   const [draft, setDraft] = useState<AnalyticsDraft | null>(null);
   const value = draft ?? {
     analyticsMetaCapiEnabled: settings.data?.settings.analyticsMetaCapiEnabled ?? false,
@@ -38,6 +47,7 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
     analyticsMetaCapiConsentAcceptLabel: settings.data?.settings.analyticsMetaCapiConsentAcceptLabel ?? '',
     analyticsMetaCapiConsentDeclineLabel: settings.data?.settings.analyticsMetaCapiConsentDeclineLabel ?? '',
 
+    privacyUrl: settings.data?.settings.privacyUrl ?? '',
     analyticsTagId: settings.data?.settings.analyticsTagId ?? '',
     analyticsMetaPixelId: settings.data?.settings.analyticsMetaPixelId ?? '',
     analyticsConsentCookieName: settings.data?.settings.analyticsConsentCookieName ?? '',
@@ -52,19 +62,33 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       setDraft(null);
     },
   });
-  const unavailable = !settings.isSuccess || update.isPending;
-  useToastOutcome(update.isSuccess, t.common.saved, update.error === null ? null : localizePanelError(update.error, t));
+  const privacy = URL.canParse(value.privacyUrl.trim()) ? new URL(value.privacyUrl.trim()) : null;
+  const requirementsMet = /^\d{5,20}$/.test(value.analyticsMetaPixelId.trim())
+    && (privacy?.protocol === 'https:' || privacy?.protocol === 'http:')
+    && !removeToken && (savedToken || token.trim() !== '');
+  const unavailable = !settings.isSuccess || (canEdit && !secrets.isSuccess)
+    || update.isPending || saveToken.isPending || deleteToken.isPending;
+  const invalid = value.analyticsMetaCapiEnabled && !requirementsMet;
+  const secretError = saveToken.error ?? deleteToken.error;
+  useToastOutcome(update.isSuccess && (!removeToken || deleteToken.isSuccess), t.common.saved, update.error === null ? null : localizePanelError(update.error, t));
 
   return (
-    <>
     <SectionCard
       data-testid="analytics-settings"
       title={t.analyticsSettings.heading}
       description={t.analyticsSettings.intro}
-      actions={canEdit ? <Button type="submit" variant="contained" disabled={unavailable}>{t.common.save}</Button> : undefined}
+      actions={canEdit ? <Button type="submit" variant="contained" disabled={unavailable || invalid}>{t.common.save}</Button> : undefined}
       onSubmit={(event) => {
         event.preventDefault();
-        update.mutate({
+        if (!canEdit || unavailable || invalid) return;
+        const submit = async () => {
+          if (token.trim() !== '' && !removeToken) {
+            await saveToken.mutateAsync({ key: 'analyticsMetaCapiAccessToken', value: token.trim() });
+            setToken('');
+            await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
+          }
+          await update.mutateAsync({
+          privacyUrl: value.privacyUrl.trim() || null,
           analyticsMetaCapiEnabled: value.analyticsMetaCapiEnabled,
           analyticsMetaCapiTestEventCode: value.analyticsMetaCapiTestEventCode.trim() || null,
           analyticsMetaCapiConsentHeading: value.analyticsMetaCapiConsentHeading.trim() || null,
@@ -77,9 +101,33 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
           analyticsConsentCookieName: value.analyticsConsentCookieName || null,
           analyticsConsentCookieValue: value.analyticsConsentCookieValue || null,
           analyticsLoadWithoutConsent: value.analyticsLoadWithoutConsent,
-        });
+          });
+          if (removeToken) {
+            await deleteToken.mutateAsync({ key: 'analyticsMetaCapiAccessToken' });
+            setRemoveToken(false);
+            await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
+          }
+        };
+        void submit().catch(() => undefined);
       }}
     >
+      <Typography variant="body2" color="text.secondary">{t.analyticsSettings.dependentHint}</Typography>
+      {invalid ? <Alert severity="warning">{t.analyticsSettings.missingRequirements}</Alert> : null}
+      {secretError !== null ? <Alert severity="error">{localizePanelError(secretError, t)}</Alert> : null}
+      {update.isError && saveToken.isSuccess ? <Alert severity="warning">{t.analyticsSettings.tokenSavedSettingsFailed}</Alert> : null}
+      {secrets.isError ? <StatusView state={{ kind: 'error', message: localizePanelError(secrets.error, t), retry: { label: t.common.retry, onRetry: () => void secrets.refetch() } }} /> : null}
+      <FormControl fullWidth>
+        <FormLabel htmlFor="analytics-privacy-url">{t.legal.privacyLabel}</FormLabel>
+        <OutlinedInput id="analytics-privacy-url" type="url" value={value.privacyUrl} disabled={!canEdit || unavailable} onChange={(event) => setDraft({ ...value, privacyUrl: event.target.value })} />
+      </FormControl>
+      {canEdit ? <>
+        <FormControl fullWidth>
+          <FormLabel htmlFor="analytics-capi-token">{t.metaCapi.token}</FormLabel>
+          <OutlinedInput id="analytics-capi-token" type="password" autoComplete="new-password" value={token} disabled={unavailable || removeToken} placeholder={savedToken ? t.integrations.configured : t.integrations.notConfigured} onChange={(event) => setToken(event.target.value)} />
+          <FormHelperText>{t.metaCapi.tokenHelp}</FormHelperText>
+        </FormControl>
+        {savedToken ? <FormControlLabel label={t.integrations.remove} control={<Checkbox checked={removeToken} disabled={unavailable} onChange={(_, checked) => { setRemoveToken(checked); setToken(''); }} />} /> : null}
+      </> : null}
       <FormControl fullWidth>
         <FormLabel htmlFor="analytics-tag-id">{t.analyticsSettings.tagId}</FormLabel>
         <OutlinedInput
@@ -143,7 +191,5 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         <StatusView state={{ kind: 'error', message: localizePanelError(settings.error, t), retry: { label: t.common.retry, onRetry: () => void settings.refetch() } }} />
       ) : null}
     </SectionCard>
-    {canEdit ? <MetaCapiTokenSettings /> : null}
-    </>
   );
 };

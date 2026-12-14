@@ -1565,6 +1565,9 @@ export interface Messages {
     soldOut: string;
   };
   analyticsSettings: {
+    dependentHint: string;
+    tokenSavedSettingsFailed: string;
+    missingRequirements: string;
     metaPixelId: string;
     metaPixelIdHint: string;
     heading: string;
@@ -1579,6 +1582,12 @@ export interface Messages {
     loadWithoutConsentHint: string;
   };
   settingsNavigation: {
+    salesInvoicing: string;
+    addresses: string;
+    legalSplit: string;
+    courseVisibility: string;
+    coursePublic: string;
+    coursePrivate: string;
     aria: string;
     company: string;
     legal: string;
@@ -2232,6 +2241,36 @@ export interface Messages {
     pause: string;
   };
   integrations: {
+    tabConnections: string;
+    tabCarriers: string;
+    connection: string;
+    environment: string;
+    production: string;
+    testEnvironment: string;
+    sharedEnvironment: string;
+    configuration: string;
+    lastTest: string;
+    readiness: string;
+    notTested: string;
+    testPassed: string;
+    sessionTestFailed: string;
+    unknown: string;
+    readinessUnverified: string;
+    connectionHonesty: string;
+    backConnections: string;
+    salesTask: string;
+    filesTask: string;
+    videoTask: string;
+    invoiceTask: string;
+    labelsTask: string;
+    proposalsLink: string;
+    invoicingSplit: string;
+    telemetrySplit: string;
+    carriersSplit: string;
+    sellerIdentityInvoice: string;
+    sellerIdentityEmail: string;
+    sellerIdentityShipx: string;
+    sellerIdentityFurgonetka: string;
     heading: string;
     intro: string;
     tabsAria: string;
@@ -3685,6 +3724,7 @@ export interface Messages {
     redirectsManage: string;
   };
   redirects: {
+    shortPrintLink: string;
     title: string;
     description: string;
     loading: string;
@@ -4103,6 +4143,17 @@ export interface Messages {
     contactsSectionTitle: string;
   };
   marketing: {
+    transactionalHeading: string;
+    campaignsHeading: string;
+    authTransportNotice: string;
+    transportPriority: string;
+    inUse: string;
+    ownSes: string;
+    ownSmtp: string;
+    ownResend: string;
+    poolTransport: string;
+    ownSesRequired: string;
+    sendsLink: string;
     contactProgress: (input: { candidates: number; skipped: number; queued: number; unresolved: number }) => string;
     campaignProgress: (input: { candidates: number; sent: number; waiting: number; skipped: number; failed: number }) => string;
     contactAudience: string;

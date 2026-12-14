@@ -40,6 +40,24 @@ run could not measure its checks at all (`unreachable`). It pages as soon as the
 monitor is armed, because "never green" cannot be distinguished from "never ran"
 and silence would be the wrong default for a monitor that stopped working.
 
+### Backup jobs in the cluster (owner decision 2026-12-14)
+
+[The backup jobs record](decisions/2026-12-13-backup-jobs.md) holds one more
+exception: the four database backup jobs that run
+`app/scripts/backup-runner.ts` in the cluster (backup, monitor, integrity,
+retention-check) each attempt one SMS directly through SNS on every handled
+failed run, because `.github/actions/alert-gate` runs only inside GitHub
+Actions. The record holds the full scope and the conditions.
+
+The repository owner approved it on 2026-12-14 with a personal approving review
+on PR #640 for the exact head commit; the approved SHA, review link and date
+are in `app/CLAUDE.md` (Alerting). The exception covers only those four jobs:
+every other monitor still pages only through the gate, and any other sender of
+SMS outside the gate needs a new dated decision. The four runner modes, their
+cluster-only direct SMS path, and their settings are documented in
+[Database backup runner](kubernetes.md#database-backup-runner); the repository
+holds no schedules for them yet.
+
 ### How it is implemented
 
 `.github/actions/alert-gate` is the single place that decides. Each monitor hands

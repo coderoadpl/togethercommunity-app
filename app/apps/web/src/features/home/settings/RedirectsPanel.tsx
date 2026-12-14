@@ -3,6 +3,7 @@ import {
   Button,
   Chip,
   Dialog,
+  DialogActions,
   DialogContent,
   DialogTitle,
   FormControl,
@@ -39,7 +40,6 @@ import {
   ListSection,
   PanelPage,
   ResponsiveTable,
-  SectionCard,
   StatusView,
 } from '../../../components/layout/index.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
@@ -158,22 +158,13 @@ const RedirectForm = ({ existing, onSaved, onCancel }: {
   };
 
   return (
-    <SectionCard
-      title={existing === null ? t.redirects.addHeading : t.redirects.editHeading}
+    <Stack
+      component="form"
+      useFlexGap
+      spacing="1.25rem"
+      sx={{ pt: 1 }}
       onSubmit={(event) => void submit(event)}
       data-testid={existing === null ? 'redirect-add' : 'redirect-edit'}
-      actions={(
-        <>
-          <Button type="button" onClick={onCancel} disabled={create.isPending || update.isPending}>
-            {t.common.cancel}
-          </Button>
-          <Button type="submit" variant="contained" disabled={!ready || create.isPending || update.isPending}>
-            {create.isPending || update.isPending
-              ? t.redirects.submitting
-              : existing === null ? t.redirects.submit : t.redirects.save}
-          </Button>
-        </>
-      )}
     >
       {existing === null ? <Button variant="outlined" sx={{ alignSelf: 'flex-start' }} onClick={() => setFromPath('/link/')}>{t.redirects.shortPrintLink}</Button> : null}
       <TextField
@@ -307,7 +298,17 @@ const RedirectForm = ({ existing, onSaved, onCancel }: {
         label={t.redirects.lockedLabel}
       />
       <Typography variant="caption" color="text.secondary">{t.redirects.lockedHint}</Typography>
-    </SectionCard>
+      <DialogActions sx={{ px: 0 }}>
+        <Button type="button" onClick={onCancel} disabled={create.isPending || update.isPending}>
+          {t.common.cancel}
+        </Button>
+        <Button type="submit" variant="contained" disabled={!ready || create.isPending || update.isPending}>
+          {create.isPending || update.isPending
+            ? t.redirects.submitting
+            : existing === null ? t.redirects.submit : t.redirects.save}
+        </Button>
+      </DialogActions>
+    </Stack>
   );
 };
 
@@ -451,7 +452,7 @@ export const RedirectsPanel = () => {
                 {rows.map((redirect) => (
                   <TableRow key={redirect.id} data-testid={`redirect-row-${redirect.id}`}>
                     <TableCell>
-                      <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ alignItems: 'center' }}>
+                      <Stack useFlexGap spacing="0.35rem" sx={{ alignItems: 'flex-start' }}>
                         <PathText title={redirect.fromPath} aria-label={redirect.fromPath}>{shortenedPath(redirect.fromPath)}</PathText>
                         {redirect.locked ? <Chip size="small" label={t.redirects.locked} /> : null}
                       </Stack>

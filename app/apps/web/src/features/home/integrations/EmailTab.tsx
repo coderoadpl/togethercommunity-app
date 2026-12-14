@@ -591,7 +591,14 @@ export const EmailTab = ({ initialSection = 'transactional' }: { initialSection?
   ];
   return (
     <>
-      <Tabs value={section} onChange={(_, value: 'transactional' | 'campaigns') => setSection(value)} aria-label={t.integrations.tabEmail}>
+      <Tabs
+        value={section}
+        onChange={(_, value: 'transactional' | 'campaigns') => setSection(value)}
+        aria-label={t.integrations.tabEmail}
+        variant="scrollable"
+        scrollButtons="auto"
+        allowScrollButtonsMobile
+      >
         <Tab value="transactional" label={t.marketing.transactionalHeading} />
         <Tab value="campaigns" label={t.marketing.campaignsHeading} />
       </Tabs>

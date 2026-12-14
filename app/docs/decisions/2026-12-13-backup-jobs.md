@@ -1,33 +1,46 @@
 # Backup jobs in the cluster (2026-12-13)
 
-**Status: both exceptions below are proposed. Only the repository owner's
-personal approving review on PR #640 for the exact proposed head commit can
-approve them. That same head must pass the applicable repository merge gates.
-The review date is the decision date. One review approves both exceptions.**
+**Status: both exceptions below are approved. The repository owner approved
+them on 2026-12-14 with a personal approving review on PR #640 for the exact
+head commit `43cd0b770d0916823da1e5d1340c19712ae3711b`:
+[the approving review](https://github.com/coderoadpl/togethercommunity-app/pull/640#pullrequestreview-6332729372).
+The [required checks of PR #640](https://github.com/coderoadpl/togethercommunity-app/pull/640/checks)
+(`staging-freeze`, `ai-review`, `dispatch-ci`) and its `check` job passed on
+that head on 2026-12-13, and PR #640 merged into staging with that head as
+`4415918a4b9f866bac167e788796b0a08cec8f5a`. The review date is the decision
+date. One review approves both exceptions.**
 
-Record the approved SHA, review link and date in `app/CLAUDE.md` (Alerting, and
-Licensing & IP policy) before a change that adds such a job or this image
-merges. Approval does not carry over to another head. Passing checks, an AI
-PASS or merging without that review is not approval. If PR #640 merges without
-that review, the proposal lapses and has to be proposed again in a new pull
-request. This proposal changes neither rule: until that record exists, both
-rules of `app/CLAUDE.md` apply without exception, and neither such a job nor
-this image may be added.
+The review came before the merge, so the proposal did not lapse. Review
+`6332729372` by the account `chomamateusz` has the state `APPROVED` on commit
+`43cd0b770d0916823da1e5d1340c19712ae3711b` and was submitted at
+2026-12-14T14:39:13Z. PR #640 merged at 2026-12-14T14:41:42Z. Both facts can be
+read from the GitHub API:
+[the review](https://api.github.com/repos/coderoadpl/togethercommunity-app/pulls/640/reviews/6332729372)
+and [the pull request](https://api.github.com/repos/coderoadpl/togethercommunity-app/pulls/640).
+
+The approved SHA, review link and date are recorded in `app/CLAUDE.md`
+(Alerting, and Licensing & IP policy). The approval covers the scope and the
+conditions below as they stood at that head; since then the status and
+introductory wording changed and the extension at the end was added, and the
+scope lists and conditions are unchanged apart from their status labels. Changing the scope or
+a condition needs a new dated owner decision. Passing checks, an AI PASS or a
+merge are not approval. Outside these exceptions both rules of `app/CLAUDE.md`
+apply unchanged.
 
 The scope below follows two comments the owner wrote on 2026-12-13, one
 [on PR #636](https://github.com/coderoadpl/togethercommunity-app/pull/636#issuecomment-7676500807)
 for alerting and one
 [on PR #637](https://github.com/coderoadpl/togethercommunity-app/pull/637#issuecomment-7676507481)
 for licensing. Each says it is not approval of any commit, merge or deployment.
-Neither is the approving review this record requires.
+Neither is the approval: the approving review above is.
 
 Neither the jobs nor the image are in the repository yet. The change that adds
 them describes the jobs in `app/docs/observability.md` and records what the
 image ships in `THIRD-PARTY-LICENSES.md`.
 
-## Exception 1 (proposed): SMS from the backup jobs outside the alert gate
+## Exception 1 (approved 2026-12-14): SMS from the backup jobs outside the alert gate
 
-Proposed scope:
+Approved scope:
 
 - The four database backup jobs that run `app/scripts/backup-runner.ts` in the
   cluster: backup, monitor, integrity and retention-check. They cannot use
@@ -50,9 +63,9 @@ Conditions this repository adds, which the owner's comment does not state:
   `app/docs/observability.md` (Repository secrets the owner must add), must
   never be stored in the cluster.
 
-## Exception 2 (proposed): system libraries in the backup image
+## Exception 2 (approved 2026-12-14): system libraries in the backup image
 
-Proposed scope:
+Approved scope:
 
 - The database backup image built from `deploy/backup.Dockerfile` may ship
   the Debian system libraries on the closed list below, which the programs in
@@ -79,3 +92,35 @@ Conditions this repository adds, which the owner's comment does not state:
 - The notices in the image give clear directions to where the corresponding
   source of each exact version can be obtained, and the source stays obtainable
   there for as long as the image is offered.
+
+## Extension of exception 2 (owner decision 2026-12-14): CA certificates and licence texts
+
+The text of the approving review above carries a further decision by the
+owner, quoted here in full:
+
+> Owner decision for PR #640: I extend the dated exception of 2026-12-13 for
+> the database backup image built from deploy/backup.Dockerfile to the CA
+> certificate bundle from the Debian ca-certificates package (Mozilla
+> certificate data, MPL-2.0), shipped unmodified with its copyright notice and
+> exact source version, and to the Debian licence texts from base-files. This
+> is not approval of any commit, merge or deployment. Any other copyleft
+> dependency needs a new dated decision.
+
+Scope of the extension:
+
+- The same image may ship the CA certificate bundle from the Debian
+  `ca-certificates` package (Mozilla certificate data, MPL-2.0), unmodified,
+  with its copyright notice and exact source version.
+- The same image may ship the Debian licence texts from `base-files`.
+- Any other copyleft dependency needs a new dated decision.
+
+How this repository reads that review, which the owner did not write:
+
+- The review has the approving state and was submitted on the exact head.
+  That is the act this record required to approve the two exceptions. The
+  sentence "This is not approval of any commit, merge or deployment" is read
+  as in the owner's two comments of 2026-12-13 and the other dated decisions
+  in `app/CLAUDE.md`: the review approves the two exceptions and the extension
+  as decisions, and it approves no commit, merge or deployment.
+- The extension was not part of the approved head. It is recorded here on the
+  owner's written word in that review.

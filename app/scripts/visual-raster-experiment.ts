@@ -9,17 +9,17 @@ import { z } from 'zod';
 import { createStorybookCapture, launchStorybookBrowser, prepareStorybookCapture, readRasterizationFacts, screenshotStorybookCapture, startStorybookServer } from './storybook-capture-runtime.js';
 import { componentScreens, componentStoryId } from './storybook-component-screens.js';
 import { assertRasterPinActive } from './storybook-raster-pin.js';
-import { rasterizeFullDocument } from './visual-browser-setup.js';
 import { VIEWPORTS } from './visual-screen-inventory.js';
 
-export const TOTAL_BUDGET_MS = 10 * 60 * 1000;
+export const TOTAL_BUDGET_MS = 12 * 60 * 1000;
 const ENTRY_BUDGET_MS = 60 * 1000;
 const ENTRIES_PER_LAUNCH = 2;
+const SHOTS_PER_ENTRY = 40;
 const GOLDEN = 'b0cc1c13446560fe086f7f4262dfe76fc64fa13dda8ea769a276aee5ac8047fb';
 const ALTERNATIVE = '19520d63d3df70ee94fd3dfe805c9aea138e1d5967da10c77501441a751aca74';
 type GpuState = Awaited<ReturnType<typeof readRasterizationFacts>>;
 interface Cell {
-  name: 'control' | 'software';
+  name: 'control' | 'ganesh' | 'software';
   flags: string[];
   budgetMs: number;
 }
@@ -59,12 +59,15 @@ export const validateGpuState = (cell: Cell['name'], gpu: GpuState): { valid: bo
   const reasons: string[] = [];
   try { assertRasterPinActive(gpu); } catch (error) { reasons.push(String(error)); }
   const rasterization = gpu.featureStatus?.['rasterization'];
-  if (cell === 'control' && rasterization !== 'enabled') reasons.push(`GPU rasterization is not enabled: ${String(rasterization)}`);
+  if (cell !== 'software' && rasterization !== 'enabled') reasons.push(`GPU rasterization is not enabled: ${String(rasterization)}`);
+  const backend = gpu.auxAttributes?.['skiaBackendType'];
+  if (cell === 'control' && (typeof backend !== 'string' || !backend.startsWith('Graphite'))) reasons.push(`The control backend is not Graphite: ${String(backend)}`);
+  if (cell === 'ganesh' && (typeof backend !== 'string' || backend.startsWith('Graphite'))) reasons.push(`Graphite was not disabled: ${String(backend)}`);
   if (cell === 'software' && (typeof rasterization !== 'string' || !/^(disabled|unavailable)/u.test(rasterization))) {
     reasons.push(`GPU rasterization was not disabled: ${String(rasterization)}`);
   }
   const device = JSON.stringify({ devices: gpu.devices, auxAttributes: gpu.auxAttributes });
-  if (cell === 'control' && /swiftshader|llvmpipe|softpipe|software rasterizer/iu.test(device)) reasons.push('The control device is a software renderer');
+  if (cell !== 'software' && /swiftshader|llvmpipe|softpipe|software rasterizer/iu.test(device)) reasons.push('The device is a software renderer');
   return { valid: reasons.length === 0, reasons };
 };
 
@@ -90,7 +93,7 @@ export const summarizeCell = ({ cell, launches, entries, samples }: CellResult) 
     majoritySha256,
     disagreeingEntries: entries.filter((entry) => {
       const entryShots = shots.filter((sample) => sample.launch === entry.launch && sample.entry === entry.entry);
-      return entryShots.length === 3 && new Set(entryShots.map((sample) => sample.sha256)).size > 1;
+      return new Set(entryShots.map((sample) => sample.sha256)).size > 1;
     }).length,
     mixedLaunches: launches.filter((launch) => new Set(shots.filter((sample) => sample.launch === launch.launch).map((sample) => sample.sha256)).size > 1).length,
     nonMajoritySamples: shots.filter((sample) => sample.sha256 !== majoritySha256)
@@ -128,10 +131,11 @@ const closeBrowser = async (browser: Browser): Promise<void> => {
 
 export const runExperiment = async (dryRun: boolean): Promise<void> => {
   const startedAt = performance.now();
-  const totalBudgetMs = dryRun ? 90_000 : TOTAL_BUDGET_MS;
+  const totalBudgetMs = dryRun ? 100_000 : TOTAL_BUDGET_MS;
   const cells: Cell[] = [
-    { name: 'control', flags: [], budgetMs: dryRun ? 40_000 : 450_000 },
-    { name: 'software', flags: ['--disable-gpu-rasterization'], budgetMs: dryRun ? 40_000 : 110_000 },
+    { name: 'control', flags: [], budgetMs: dryRun ? 30_000 : 180_000 },
+    { name: 'ganesh', flags: ['--disable-features=SkiaGraphite'], budgetMs: dryRun ? 30_000 : 250_000 },
+    { name: 'software', flags: ['--disable-gpu-rasterization'], budgetMs: dryRun ? 30_000 : 250_000 },
   ];
   const output = resolve('out/visual');
   rmSync(output, { recursive: true, force: true });
@@ -146,6 +150,7 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
     totalBudgetMs,
     entryBudgetMs: ENTRY_BUDGET_MS,
     entriesPerLaunch: ENTRIES_PER_LAUNCH,
+    shotsPerEntry: SHOTS_PER_ENTRY,
     milliseconds: performance.now() - startedAt,
     golden: GOLDEN,
     alternative: ALTERNATIVE,
@@ -221,17 +226,12 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
             let stepStartedAt = performance.now();
             await prepareStorybookCapture(page, spec, viewport.name, port);
             steps['prepareMs'] = performance.now() - stepStartedAt;
-            for (shot = 1; shot <= 3; shot += 1) {
+            for (shot = 1; shot <= SHOTS_PER_ENTRY; shot += 1) {
               if (!active) return;
-              if (shot === 3) {
-                stepStartedAt = performance.now();
-                await rasterizeFullDocument(page);
-                steps['secondSweepMs'] = performance.now() - stepStartedAt;
-              }
               stepStartedAt = performance.now();
               const png = await screenshotStorybookCapture(page, spec);
               if (!active) return;
-              steps[`shot${String(shot)}Ms`] = performance.now() - stepStartedAt;
+              steps['shotMs'] = performance.now() - stepStartedAt;
               steps['entryMs'] = performance.now() - entryStartedAt;
               const sha256 = createHash('sha256').update(png).digest('hex');
               const error = png.length <= (spec.minBytes ?? 10 * 1024) ? `Screenshot is only ${String(png.length)} bytes` : errors.length > 0 ? errors.join('; ') : null;
@@ -259,7 +259,7 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
       if (browser) await closeBrowser(browser);
       browser = undefined;
       const cellSummary = summarizeCell(result);
-      console.log(`${cell.name}: valid=${String(cellSummary.valid)}, ${String(cellSummary.launches)} launches, ${String(cellSummary.completedEntries)}/${String(cellSummary.entries)} complete entries, ${String(cellSummary.shots)} shots, ${String(cellSummary.hashes.length)} hashes, ${String(cellSummary.disagreeingEntries)} disagreeing triples, ${String(cellSummary.mixedLaunches)} mixed launches`);
+      console.log(`${cell.name}: valid=${String(cellSummary.valid)}, ${String(cellSummary.launches)} launches, ${String(cellSummary.completedEntries)}/${String(cellSummary.entries)} complete entries, ${String(cellSummary.shots)} shots, ${String(cellSummary.hashes.length)} hashes, ${String(cellSummary.disagreeingEntries)} disagreeing entries, ${String(cellSummary.mixedLaunches)} mixed launches`);
       writeFileSync(join(output, 'summary.json'), JSON.stringify(summary(), null, 2));
     }
     if (results.some((result) => !result.entries.some((entry) => entry.error === null))) throw new Error('A cell could not complete any entry');

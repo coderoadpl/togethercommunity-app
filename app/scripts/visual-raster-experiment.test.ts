@@ -6,7 +6,7 @@ const gpu = {
   driverBugWorkarounds: ['msaa_is_slow_2'],
   featureStatus: { rasterization: 'enabled' },
   devices: [{ vendorId: 1, deviceId: 1, vendorString: 'Apple', deviceString: 'Apple GPU', driverVendor: 'Apple', driverVersion: 'test' }],
-  auxAttributes: {},
+  auxAttributes: { skiaBackendType: 'GraphiteDawnMetal' },
 };
 
 const golden = 'b0cc1c13446560fe086f7f4262dfe76fc64fa13dda8ea769a276aee5ac8047fb';
@@ -20,7 +20,10 @@ describe('visual raster experiment', () => {
     expect(validateGpuState('software', software).valid).toBe(true);
     expect(validateGpuState('control', software).valid).toBe(false);
     expect(validateGpuState('control', { ...gpu, driverBugWorkarounds: [] }).valid).toBe(false);
-    expect(validateGpuState('control', { ...gpu, auxAttributes: { glRenderer: 'SwiftShader' } }).valid).toBe(false);
+    expect(validateGpuState('control', { ...gpu, auxAttributes: { ...gpu.auxAttributes, glRenderer: 'SwiftShader' } }).valid).toBe(false);
+    expect(validateGpuState('ganesh', gpu).valid).toBe(false);
+    expect(validateGpuState('ganesh', { ...gpu, auxAttributes: { skiaBackendType: 'GaneshMetal' } }).valid).toBe(true);
+    expect(validateGpuState('control', { ...gpu, auxAttributes: {} }).valid).toBe(false);
     expect(validateGpuState('software', { ...gpu, featureStatus: null }).valid).toBe(false);
   });
 

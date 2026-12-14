@@ -17,7 +17,7 @@ const overlay = join(repo, 'deploy/k8s/overlays/staging');
 const read = (file: string) => readFileSync(join(repo, file), 'utf8');
 const manifestSchema = z.object({
   kind: z.string(),
-  metadata: z.object({ name: z.string(), namespace: z.string().optional() }),
+  metadata: z.object({ name: z.string(), namespace: z.string().optional(), annotations: z.record(z.string()).optional() }),
   spec: z.unknown().optional(),
   data: z.record(z.string()).optional(),
 });
@@ -83,10 +83,10 @@ const budget = (mode: 'requests' | 'limits', resource: 'cpu' | 'memory') => {
     }, 0);
 };
 
-describe('offline staging-1 preparation', () => {
-  it('renders only the together namespace without any public route, secret, or migration in the workload bundle', () => {
+describe('staging-1 overlay', () => {
+  it('renders only the together namespace without secrets, certificates, or a migration in the workload bundle', () => {
     expect([...workloads, ...migration].every((item) => item.metadata.namespace === 'together')).toBe(true);
-    expect(workloads.filter((item) => ['Namespace', 'ResourceQuota', 'LimitRange', 'Ingress', 'IngressRoute', 'Gateway', 'HTTPRoute', 'Certificate', 'Issuer', 'Secret', 'ExternalSecret', 'Job'].includes(item.kind))).toEqual([]);
+    expect(workloads.filter((item) => ['Namespace', 'ResourceQuota', 'LimitRange', 'IngressRoute', 'Gateway', 'HTTPRoute', 'Certificate', 'Issuer', 'Secret', 'ExternalSecret', 'Job'].includes(item.kind))).toEqual([]);
     for (const service of workloads.filter((item) => item.kind === 'Service')) {
       expect(service.spec).toMatchObject({ type: 'ClusterIP' });
     }
@@ -94,6 +94,31 @@ describe('offline staging-1 preparation', () => {
     expect(find('NetworkPolicy', 'staging-default-deny').spec).toEqual({ podSelector: {}, policyTypes: ['Ingress', 'Egress'] });
     expect(workloads.filter((item) => item.kind === 'NetworkPolicy' && item.metadata.name !== 'staging-database-ingress')
       .map((item) => item.spec)).not.toEqual(expect.arrayContaining([expect.objectContaining({ ingress: expect.anything() })]));
+  });
+
+  it('publishes only the public app port on the three exact staging hosts through the trusted HTTP-01 issuer', () => {
+    const hosts = ['together.51-91-58-195.sslip.io', 'acme.together.51-91-58-195.sslip.io', 'start.together.51-91-58-195.sslip.io'];
+    const ingresses = workloads.filter((item) => item.kind === 'Ingress');
+    expect(ingresses.map((item) => item.metadata.name)).toEqual(['together-app']);
+    const ingress = z.object({
+      metadata: z.object({ annotations: z.record(z.string()) }),
+      spec: z.object({
+        ingressClassName: z.string(),
+        tls: z.array(z.object({ hosts: z.array(z.string()), secretName: z.string() })),
+        rules: z.array(z.object({ host: z.string(), http: z.object({ paths: z.array(z.object({
+          path: z.string(), pathType: z.string(),
+          backend: z.object({ service: z.object({ name: z.string(), port: z.object({ name: z.string() }) }) }),
+        })) }) })),
+      }),
+    }).parse(ingresses[0]);
+    expect(ingress.metadata.annotations).toEqual({ 'cert-manager.io/cluster-issuer': 'letsencrypt' });
+    expect(ingress.spec.ingressClassName).toBe('traefik');
+    expect(ingress.spec.tls).toEqual([{ hosts, secretName: 'together-app-tls' }]);
+    expect(ingress.spec.rules.map((rule) => rule.host)).toEqual(hosts);
+    for (const rule of ingress.spec.rules) {
+      expect(rule.http.paths).toEqual([{ path: '/', pathType: 'Prefix', backend: { service: { name: 'together-app', port: { name: 'http' } } } }]);
+    }
+    expect(find('Service', 'together-app').spec).toMatchObject({ ports: [{ name: 'http', targetPort: 'http' }] });
   });
 
   it('keeps scheduled jobs suspended and avoids rolling surge within the small quota', () => {
@@ -104,7 +129,7 @@ describe('offline staging-1 preparation', () => {
     expect(z.object({ strategy: z.object({ rollingUpdate: z.never().optional() }) }).parse(find('Deployment', 'together-app').spec).strategy.rollingUpdate).toBeUndefined();
   });
 
-  it('fits the fleet quota with one migration and reserves headroom for a future solver', () => {
+  it('fits the fleet quota with one migration and headroom for the HTTP-01 solver', () => {
     expect(budget('requests', 'cpu') + 50).toBeLessThanOrEqual(500);
     expect(budget('requests', 'memory') + 64).toBeLessThanOrEqual(512);
     expect(budget('limits', 'cpu') + 100).toBeLessThanOrEqual(1000);

@@ -1,0 +1,49 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: together-app
+  namespace: together
+  labels:
+    app.kubernetes.io/name: together-app
+    app.kubernetes.io/part-of: together
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - together.51-91-58-195.sslip.io
+        - acme.together.51-91-58-195.sslip.io
+        - start.together.51-91-58-195.sslip.io
+      secretName: together-app-tls
+  rules:
+    - host: together.51-91-58-195.sslip.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: together-app
+                port:
+                  name: http
+    - host: acme.together.51-91-58-195.sslip.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: together-app
+                port:
+                  name: http
+    - host: start.together.51-91-58-195.sslip.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: together-app
+                port:
+                  name: http

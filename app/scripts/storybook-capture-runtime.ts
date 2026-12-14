@@ -6,7 +6,7 @@ import { createVisualCapture, rasterizeFullDocument, settlePage, waitForPaint } 
 import { componentScreenNames, componentStoryId } from './storybook-component-screens.js';
 import { pageStoryId, serverHtmlScreenNames } from './storybook-page-screens.js';
 import { parseRasterizationFacts, rasterPinSwitch } from './storybook-raster-pin.js';
-import type { ScreenSpec } from './visual-screen-inventory.js';
+import { repaintLocator, type ScreenSpec } from './visual-screen-inventory.js';
 
 export const readRasterizationFacts = async (browser: Browser) => {
   const session = await browser.newBrowserCDPSession();
@@ -18,11 +18,11 @@ export const readRasterizationFacts = async (browser: Browser) => {
   }
 };
 
-export const launchStorybookBrowser = (softwareRaster = true) => {
+export const launchStorybookBrowser = () => {
   const executablePath = process.env['PLAYWRIGHT_CHROME_EXECUTABLE_PATH'];
   return chromium.launch({
     headless: true,
-    args: softwareRaster ? [rasterPinSwitch] : [],
+    args: [rasterPinSwitch],
     ...(executablePath ? { executablePath } : { channel: 'chrome' }),
   });
 };
@@ -62,7 +62,7 @@ export const createStorybookCapture = async (browser: Browser, viewport: { width
   return { context, page, errors };
 };
 
-export const prepareStorybookCapture = async (page: Page, spec: ScreenSpec, viewportName: string, port: number): Promise<void> => {
+export const prepareStorybookCapture = async (page: Page, spec: ScreenSpec, viewportName: string, port: number, finalRepaint = true): Promise<void> => {
   const id = componentStoryId(spec.name) ?? pageStoryId(spec.name, viewportName);
   const host = spec.host ?? `${spec.tenantSlug ?? 'studio'}.localhost`;
   await page.goto(`http://${host}:${port}/iframe.html?id=${id}&viewMode=story`, { waitUntil: 'load' });
@@ -74,6 +74,15 @@ export const prepareStorybookCapture = async (page: Page, spec: ScreenSpec, view
     await waitForPaint(page);
   }
   if (spec.fullPage) await rasterizeFullDocument(page);
+  if (!finalRepaint) return;
+  const focusedElement = await page.evaluateHandle(() => document.activeElement);
+  try {
+    await repaintLocator(page, page.locator(':root'));
+    await focusedElement.evaluate((element) => { if (element instanceof HTMLElement) element.focus({ preventScroll: true }); });
+    await waitForPaint(page);
+  } finally {
+    await focusedElement.dispose();
+  }
 };
 
 export const screenshotStorybookCapture = (page: Page, spec: ScreenSpec, path?: string) =>

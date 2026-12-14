@@ -1,61 +1,60 @@
 import { performance } from 'node:perf_hooks';
 import { describe, expect, it } from 'vitest';
-import { notRunEntries, planEntries, summarizeStory, withinDeadline, type Sample } from './visual-raster-experiment.js';
+import { ARMS, notRunEntries, planEntries, STORY_SELECTION, summarizeStory, withinDeadline, type Arm, type Sample } from './visual-raster-experiment.js';
 
-const sample = (story: string, launch: number, load: number, shot: number, sha256 = 'aaa', milliseconds = 10): Sample =>
-  ({ story, launch, load, shot, sha256, bytes: 100, milliseconds });
+const sample = (story: string, arm: Arm, launch: number, load: number, shot: number, sha256 = 'aaa'): Sample =>
+  ({ story, arm, launch, load, shot, sha256, bytes: 100, milliseconds: 10 });
 
-describe('visual software raster stress probe', () => {
-  it('gives every story its first load before repeats and every first launch before the second', () => {
-    expect(planEntries(['a', 'b', 'c'], 2, 2, 40)).toEqual([
-      ...['a', 'b', 'c'].map((story) => ({ story, launch: 1, load: 1, shots: 40 })),
-      ...['a', 'b', 'c'].map((story) => ({ story, launch: 1, load: 2, shots: 40 })),
-      ...['a', 'b', 'c'].map((story) => ({ story, launch: 2, load: 1, shots: 40 })),
-      ...['a', 'b', 'c'].map((story) => ({ story, launch: 2, load: 2, shots: 40 })),
+describe('visual final repaint probe', () => {
+  it('interleaves both arms for every story and reverses the order on the next load and launch', () => {
+    const plan = planEntries(['a', 'b'], 2, 2, 1);
+    expect(plan.slice(0, 4)).toEqual([
+      { story: 'a', arm: 'control', launch: 1, load: 1, shots: 1 },
+      { story: 'a', arm: 'treatment', launch: 1, load: 1, shots: 1 },
+      { story: 'b', arm: 'treatment', launch: 1, load: 1, shots: 1 },
+      { story: 'b', arm: 'control', launch: 1, load: 1, shots: 1 },
     ]);
-    expect(planEntries(['a', 'b'], 1, 1, 3)).toEqual([
-      { story: 'a', launch: 1, load: 1, shots: 3 },
-      { story: 'b', launch: 1, load: 1, shots: 3 },
-    ]);
+    expect(plan.slice(4, 6).map((entry) => entry.arm)).toEqual(['treatment', 'control']);
+    expect(plan.slice(8, 10).map((entry) => entry.arm)).toEqual(['treatment', 'control']);
+    expect(plan).toHaveLength(16);
   });
 
-  it('aggregates hashes across launches and loads and records each minority coordinate', () => {
-    const result = summarizeStory('a', [
-      sample('a', 1, 1, 1, 'aaa', 10),
-      sample('a', 1, 1, 2, 'bbb', 40),
-      sample('a', 1, 2, 1, 'aaa', 20),
-      sample('a', 2, 1, 1, 'aaa', 30),
-      sample('a', 2, 1, 2, 'bbb', 50),
-      sample('b', 1, 1, 1, 'ccc', 999),
-    ]);
-    expect(result).toEqual({
-      story: 'a', launches: 2, loads: 3, shots: 5,
-      hashes: [{ sha256: 'aaa', count: 3 }, { sha256: 'bbb', count: 2 }],
-      majoritySha256: 'aaa',
-      nonMajoritySamples: [
-        { launch: 1, load: 1, shot: 2, sha256: 'bbb' },
-        { launch: 2, load: 1, shot: 2, sha256: 'bbb' },
-      ],
-      medianMilliseconds: 30, maximumMilliseconds: 50,
+  it('plans sixteen first loads per arm and story over two launches without later shots', () => {
+    expect(STORY_SELECTION).toHaveLength(11);
+    expect(STORY_SELECTION).toContainEqual({ screen: 'panel-dashboard', viewport: 'desktop' });
+    expect(STORY_SELECTION).toContainEqual({ screen: 'telemetry-overview', viewport: 'mobile' });
+    const stories = STORY_SELECTION.map(({ screen, viewport }) => `${screen}/${viewport}`);
+    const plan = planEntries(stories, 2, 8, 1);
+    expect(plan).toHaveLength(352);
+    for (const story of stories) for (const arm of ARMS) {
+      const entries = plan.filter((entry) => entry.story === story && entry.arm === arm);
+      expect(entries).toHaveLength(16);
+      expect(new Set(entries.map((entry) => entry.launch)).size).toBe(2);
+    }
+  });
+
+  it('keeps later shots and the other arm out of first-shot hash frequencies', () => {
+    expect(summarizeStory('a', 'treatment', [
+      sample('a', 'treatment', 1, 1, 1),
+      sample('a', 'treatment', 1, 1, 2, 'later'),
+      sample('a', 'treatment', 2, 1, 1),
+      sample('a', 'control', 1, 1, 1, 'control'),
+      sample('b', 'treatment', 1, 1, 1, 'other'),
+    ])).toMatchObject({
+      story: 'a', arm: 'treatment', launches: 2, loads: 2,
+      firstShotHashes: [{ sha256: 'aaa', count: 2 }],
+      laterShots: [{ shot: 2, sha256: 'later' }],
     });
+    expect(summarizeStory('missing', 'control', [])).toMatchObject({ loads: 0, firstShotHashes: [], laterShots: [] });
   });
 
-  it('has deterministic tied majorities and even medians, and handles no measurements', () => {
-    expect(summarizeStory('a', [sample('a', 1, 1, 1, 'bbb', 30), sample('a', 1, 1, 2, 'aaa', 10)]))
-      .toMatchObject({ majoritySha256: 'aaa', medianMilliseconds: 20, maximumMilliseconds: 30 });
-    expect(summarizeStory('a', [])).toMatchObject({ launches: 0, loads: 0, shots: 0, hashes: [], majoritySha256: null, nonMajoritySamples: [], medianMilliseconds: null, maximumMilliseconds: null });
-  });
-
-  it('accounts for every missing shot in partial and untouched entries without hiding repeats', () => {
-    const plan = planEntries(['a', 'b'], 2, 2, 3);
-    const samples = [sample('a', 1, 1, 1), sample('a', 1, 1, 2), sample('a', 1, 1, 3), sample('b', 1, 1, 1)];
-    const notRun = notRunEntries(plan, samples);
-    expect(notRun).toHaveLength(7);
-    expect(notRun[0]).toEqual({ story: 'b', launch: 1, load: 1, shots: [2, 3] });
-    expect(notRun.at(-1)).toEqual({ story: 'b', launch: 2, load: 2, shots: [1, 2, 3] });
-    expect(notRun.reduce((sum, entry) => sum + entry.shots.length, samples.length)).toBe(24);
-    expect(notRunEntries(plan, plan.flatMap((entry) => Array.from({ length: entry.shots }, (_, shot) => sample(entry.story, entry.launch, entry.load, shot + 1))))).toEqual([]);
-    expect(notRunEntries([], [])).toEqual([]);
+  it('accounts for missing shots separately in each arm', () => {
+    const plan = planEntries(['a'], 1, 1, 3);
+    expect(notRunEntries(plan, [sample('a', 'control', 1, 1, 1)])).toEqual([
+      { story: 'a', arm: 'control', launch: 1, load: 1, shots: [2, 3] },
+      { story: 'a', arm: 'treatment', launch: 1, load: 1, shots: [1, 2, 3] },
+    ]);
+    expect(notRunEntries(plan, plan.flatMap((entry) => Array.from({ length: entry.shots }, (_, shot) => sample(entry.story, entry.arm, entry.launch, entry.load, shot + 1))))).toEqual([]);
   });
 
   it('bounds a hanging entry without waiting for the operation to finish', async () => {

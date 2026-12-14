@@ -62,6 +62,9 @@ at all.
   `EnrollmentTransactionPort.run`, and
   `TenantRepository.createTenantWithOwnerGrant` prevent partial grants,
   members, outbox messages, or ownerless tenants.
+- Domain verification: `TenantDomainRepository.markVerified` commits the
+  compare-and-set verification update and the winner's `domain_verified` event
+  in one transaction.
 - Staff member creation: `MemberCreationTransaction.run` commits the sign-in
   identity, tenant member, any initial manual grants, and the audit event in
   one transaction. It takes the same tenant advisory lock as enrollment and

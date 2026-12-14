@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -12,7 +13,7 @@ import { publishAlert, s3Reader, s3Writer } from './cloud.js';
 import { settingsFrom } from './contracts.js';
 import type { Effects, Env, ListedObject, LocalEffects, ObjectBody, Reader } from './contracts.js';
 import { localEffects, watchTermination } from './local.js';
-import { runBackupJob } from './run.js';
+import { alertSkipCause, runBackupJob } from './run.js';
 
 const now = new Date('2026-03-02T07:00:00Z');
 const asKey = (day: string, time = '023700') => `neon/${day}/backup--${day.replace(/-/gu, '')}T${time}Z`;
@@ -22,7 +23,7 @@ const suffixes = ['.dump.age', '.sha256', '.manifest.json'];
 const dbUrl = 'postgresql://backup_reader:fake%3Apass@db.example.invalid/example';
 const env = {
   BACKUP_S3_BUCKET: 'fake-backup-bucket', BACKUP_AWS_REGION: 'zz-test-1', AWS_ACCESS_KEY_ID: 'fake-access-id',
-  AWS_SECRET_ACCESS_KEY: 'fake-access-secret',
+  AWS_SECRET_ACCESS_KEY: 'fake-access-secret', KUBERNETES_SERVICE_HOST: 'fake-cluster-marker',
 };
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const recipient = 'age1fakepublicrecipient';
@@ -416,6 +417,27 @@ describe('integrity', () => {
     });
   });
 
+  it('rejects a pinned set that reaches 36 hours while reading its manifest', async () => {
+    let clock = new Date('2026-03-03T14:36:59Z');
+    const r = fakeReader();
+    const h = harness({ reader: {
+      ...r,
+      get: async (key) => {
+        const body = await r.get(key);
+        if (key === `${base}.manifest.json`) clock = new Date('2026-03-03T14:37:00Z');
+        return body;
+      },
+    } });
+    h.effects.now = () => clock;
+    const reason = 'newest backup is not younger than 36 hours';
+    expect(await h.job('integrity')).toBe(1);
+    expect(r.get).toHaveBeenCalledExactlyOnceWith(`${base}.manifest.json`);
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason));
+    expect(h.effects.log).toHaveBeenLastCalledWith({
+      level: 'error', mode: 'integrity', event: 'failed', backupKey: base, ageHours: 36, reason,
+    });
+  });
+
   it('skips a newer set without a pin even when its recorded table list differs', async () => {
     const legacy = asKey('2026-03-02', '033700');
     const r = fakeReader([...triplet(legacy), ...triplet(base)], earlierBackupAt(legacy, { tenants: 1 }));
@@ -552,6 +574,7 @@ describe('retention-check', () => {
   it.each<[string, Record<string, number>, string]>([
     ['no row counts', {}, 'backup manifest records no row counts'],
     ['an invalid row count', { tenants: -1 }, 'invalid backup manifest fields'],
+    ['only a count for an empty table name', { '': 1 }, 'invalid backup manifest fields'],
   ])('fails when an older complete set has %s', async (_title, rowCounts, reason) => {
     const older = asKey('2026-03-01');
     const r = fakeReader([...triplet(base), ...triplet(older)], earlierBackupAt(older, rowCounts));
@@ -690,6 +713,17 @@ it('logs the alert fallback and publishes once in the default region after a bac
   expect(h.effects.alert).toHaveBeenCalledTimes(1);
 });
 
+it('warns about the alert region before reporting an invalid mode', async () => {
+  const h = harness();
+  expect(await h.job('unknown-mode', { ...env, ALERT_AWS_REGION: malformedAlertRegion })).toBe(1);
+  expect(h.effects.log.mock.calls.flat()).toEqual([
+    { level: 'warn', mode: 'invalid', event: 'invalid-alert-region', region: 'eu-central-1' },
+    { level: 'error', mode: 'invalid', event: 'failed', reason: 'expected exactly one backup mode' },
+    { level: 'error', mode: 'invalid', event: 'alert-skipped', cause: 'invalid-mode' },
+  ]);
+  expect(h.effects.alert).not.toHaveBeenCalled();
+});
+
 it.each(['backup', 'monitor', 'integrity', 'retention-check'])('refuses SDK endpoint variables in %s even in rehearsal', async (mode) => {
   for (const variable of ['AWS_ENDPOINT_URL', 'AWS_ENDPOINT_URL_S3', 'AWS_ENDPOINT_URL_OTHER', 'AWS_IGNORE_CONFIGURED_ENDPOINT_URLS']) {
     const h = harness();
@@ -751,8 +785,81 @@ it('logs the failure and the failed alert separately without leaking credentials
   expect(h.effects.alert).toHaveBeenCalledTimes(1);
 });
 
-it.each([{ args: [] }, { args: ['unknown-mode'] }, { args: ['monitor', 'backup'] }])('requires exactly one recognized argument ($args)', async ({ args }) => {
-  const h = harness();
-  expect(await runBackupJob(args, env, h.effects, new AbortController().signal)).toBe(1);
-  expect(h.effects.alert).toHaveBeenCalledTimes(1);
+it('logs alert-failed without retrying when the SNS response is lost', async () => {
+  const received = vi.fn();
+  const stub = createServer((request, response) => {
+    let body = '';
+    request.setEncoding('utf8');
+    request.on('data', (chunk: string) => { body += chunk; });
+    request.on('end', () => {
+      received(request.method, body);
+      response.destroy();
+    });
+  });
+  stub.listen(0, '127.0.0.1');
+  try {
+    await once(stub, 'listening');
+    const address = stub.address();
+    if (!address || typeof address === 'string') throw new Error('test expected a TCP endpoint');
+    const config = {
+      ...env, BACKUP_REHEARSAL: 'true', ALERT_SNS_ENDPOINT: `http://127.0.0.1:${address.port}`,
+      ALERT_SMS_PHONE: 'fake-phone-for-mock', ALERT_AWS_ACCESS_KEY_ID: 'fake-alert-id', ALERT_AWS_SECRET_ACCESS_KEY: 'fake-alert-secret',
+    };
+    const h = harness({ reader: fakeReader([]) });
+    h.effects.alert.mockImplementation((message) => publishAlert(config, message));
+    expect(await h.job('monitor', config)).toBe(1);
+    expect(received).toHaveBeenCalledExactlyOnceWith('POST', expect.stringContaining('Action=Publish'));
+    expect(h.effects.alert).toHaveBeenCalledTimes(1);
+    expect(h.effects.log.mock.calls.flat()).toEqual([
+      { level: 'error', mode: 'monitor', event: 'failed', reason: 'no encrypted backup' },
+      { level: 'error', mode: 'monitor', event: 'alert-failed' },
+    ]);
+  } finally {
+    await new Promise<void>((resolve) => { stub.close(() => resolve()); });
+  }
+});
+
+describe.each([undefined, '', 'fake-cluster-marker'])('alert scope with cluster marker %j', (marker) => {
+  it.each(['invalid', 'backup', 'monitor', 'integrity', 'retention-check'] as const)('decides whether %s may alert', (mode) => {
+    expect(alertSkipCause(mode, { KUBERNETES_SERVICE_HOST: marker })).toBe(
+      mode === 'invalid' ? 'invalid-mode' : marker ? undefined : 'outside-cluster',
+    );
+  });
+
+  it.each([{ args: [] }, { args: ['unknown-mode'] }, { args: ['monitor', 'backup'] }])('rejects unrecognized arguments $args without alerting', async ({ args }) => {
+    const h = harness();
+    expect(await runBackupJob(args, { ...env, KUBERNETES_SERVICE_HOST: marker }, h.effects, new AbortController().signal)).toBe(1);
+    expect(h.effects.alert).not.toHaveBeenCalled();
+    expect(h.effects.log.mock.calls.flat()).toEqual([
+      { level: 'error', mode: 'invalid', event: 'failed', reason: 'expected exactly one backup mode' },
+      { level: 'error', mode: 'invalid', event: 'alert-skipped', cause: 'invalid-mode' },
+    ]);
+  });
+
+  it.each(['backup', 'monitor', 'integrity', 'retention-check'])('handles failing %s with a broken setting', async (mode) => {
+    const h = harness();
+    expect(await h.job(mode, { ...env, BACKUP_AWS_REGION: 'invalid region', KUBERNETES_SERVICE_HOST: marker })).toBe(1);
+    expect(h.effects.reader).not.toHaveBeenCalled();
+    expect(h.effects.run).not.toHaveBeenCalled();
+    if (marker) {
+      expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('invalid BACKUP_AWS_REGION'));
+      expect(h.effects.log).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'alert-skipped' }));
+    } else {
+      expect(h.effects.alert).not.toHaveBeenCalled();
+      expect(h.effects.log.mock.calls.flat()).toEqual([
+        { level: 'error', mode, event: 'failed', reason: 'invalid BACKUP_AWS_REGION' },
+        { level: 'error', mode, event: 'alert-skipped', cause: 'outside-cluster' },
+      ]);
+    }
+  });
+
+  it.each([
+    ['backup', writerEnv], ['monitor', env], ['integrity', integrityEnv], ['retention-check', env],
+  ] as const)('does not alert or log a skip for healthy %s', async (mode, config) => {
+    const h = harness({ reader: fakeReader(history(35)) });
+    expect(await h.job(mode, { ...config, KUBERNETES_SERVICE_HOST: marker })).toBe(0);
+    expect(h.effects.alert).not.toHaveBeenCalled();
+    expect(h.effects.log).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'alert-skipped' }));
+    expect(h.effects.log).toHaveBeenCalledWith(expect.objectContaining({ event: 'healthy' }));
+  });
 });

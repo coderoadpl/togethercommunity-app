@@ -26,7 +26,7 @@ import {
 const NOT_FINGERPRINTED_ENV_NAMES = [
   'PLATFORM_EGRESS_IP', 'PLATFORM_EGRESS_ECHO_URL', 'TELEMETRY_FREE_PLAN_HIDES_STATS', 'NODE_ENV', 'APP_ENV',
   'NODE_BACKGROUND_TICKERS_ENABLED', 'PORT', 'INTERNAL_PORT', 'DB_DRIVER', 'DATABASE_POOL_MAX', 'REALTIME_TRANSPORT', 'APP_BASE_DOMAIN',
-  'APP_BASE_URL', 'APP_CUSTOM_DOMAIN_TARGET', 'DOMAIN_PROVISIONER_APEX_A_RECORD', 'APP_COMMIT_SHA',
+  'APP_BASE_URL', 'APP_CUSTOM_DOMAIN_TARGET', 'DOMAIN_PROVISIONER', 'DOMAIN_PROVISIONER_APEX_A_RECORD', 'APP_COMMIT_SHA',
   'DOMAIN_PROVISIONER_PROJECT_ID', 'DOMAIN_PROVISIONER_TEAM_ID', 'DOMAIN_PROVISIONER_GIT_BRANCH', 'VERCEL_URL',
   'VERCEL_BRANCH_URL', 'AUTH_TRUSTED_PROXY_HEADER', 'TENANT_CREATION', 'SHOP_MANAGEMENT_KEYS', 'PLATFORM_OWNER_EMAILS',
   'PRODUCTION_DATABASE_FINGERPRINT', 'PAYMENT_PROVIDER', 'FURGONETKA_HTTP', 'KSEF_ENVIRONMENT', 'KSEF_TEST_BASE_URL',
@@ -100,6 +100,20 @@ describe('fingerprinted secret names', () => {
 });
 
 describe('secretFingerprintsOf', () => {
+  it('reports the dedicated routing key as a fingerprint with no value material', async () => {
+    const routingKey = 'synthetic-routing-key-'.repeat(2);
+    const env = envSchema.parse({ ...values, DOMAIN_CHECK_SECRET: routingKey });
+    const response = await harness(env).request(API_PATHS.secretFingerprints, {
+      headers: { [SECRET_FINGERPRINT_READ_SECRET_HEADER]: readSecret },
+    });
+    const text = await response.text();
+    const payload = envelopeSchema(secretFingerprintsOutputSchema).parse(JSON.parse(text));
+    expect(payload.ok && payload.data.secrets.find((row) => row.name === 'DOMAIN_CHECK_SECRET')).toEqual({
+      name: 'DOMAIN_CHECK_SECRET', set: true, fingerprint: secretFingerprint('DOMAIN_CHECK_SECRET', routingKey),
+    });
+    expect(text).not.toContain(routingKey);
+  });
+
   it('fingerprints the exact value the server parsed and marks absent or empty values as not set', () => {
     const env = envSchema.parse({ ...values, CRON_SECRET: ` ${values.CRON_SECRET}\n` });
     const byName = new Map(secretFingerprintsOf(env, processEnv).map((entry) => [entry.name, entry]));
@@ -107,6 +121,7 @@ describe('secretFingerprintsOf', () => {
       name: 'CRON_SECRET', set: true, fingerprint: secretFingerprint('CRON_SECRET', ` ${values.CRON_SECRET}\n`),
     });
     expect(byName.get('BETTER_AUTH_SECRET')?.fingerprint).toBe('55cfdafba1172c2d');
+    expect(byName.get('DOMAIN_CHECK_SECRET')).toEqual({ name: 'DOMAIN_CHECK_SECRET', set: false, fingerprint: null });
     expect(byName.get('SMTP_PASSWORD')).toEqual({ name: 'SMTP_PASSWORD', set: false, fingerprint: null });
     expect(byName.get('GOOGLE_CLIENT_SECRET')).toEqual({ name: 'GOOGLE_CLIENT_SECRET', set: false, fingerprint: null });
     expect([...byName.keys()]).toEqual(allNames);
@@ -155,6 +170,7 @@ describe('selectSecretFingerprintReadSecret', () => {
     ['PROD_OPERATOR_SECRET', { OPERATOR_SECRET: undefined, PROD_OPERATOR_SECRET: readSecret }, {}],
     ['STAGING_OPERATOR_SECRET', { STAGING_OPERATOR_SECRET: readSecret }, {}],
     ['CRON_SECRET', { CRON_SECRET: readSecret }, {}],
+    ['DOMAIN_CHECK_SECRET', { DOMAIN_CHECK_SECRET: readSecret }, {}],
     ['EMAIL_DISPATCH_SECRET', { EMAIL_DISPATCH_SECRET: readSecret }, {}],
     ['BETTER_AUTH_SECRET', { BETTER_AUTH_SECRET: readSecret }, {}],
     ['AWS_SECRET_ACCESS_KEY', {}, { AWS_SECRET_ACCESS_KEY: readSecret }],

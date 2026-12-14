@@ -117,7 +117,7 @@ async function selectIntegrityBackup(reader: Reader, settings: Settings, effects
         continue;
       }
       const raw = await readManifestJson(reader, set, settings);
-      if (Object.hasOwn(raw, 'recipientSha256')) return { set, raw, now };
+      if (Object.hasOwn(raw, 'recipientSha256')) return { set, raw };
       withoutPin.push(set.base);
     }
     throw new BackupFailure('no complete backup with recipientSha256 within the allowed clock skew');
@@ -132,8 +132,8 @@ async function selectIntegrityBackup(reader: Reader, settings: Settings, effects
 }
 
 async function verifyIntegrity(
-  reader: Reader, { set: latest, raw, now }: Awaited<ReturnType<typeof selectIntegrityBackup>>,
-  settings: Settings, withWorkspace: Effects['withWorkspace'], pin: string,
+  reader: Reader, { set: latest, raw }: Awaited<ReturnType<typeof selectIntegrityBackup>>,
+  settings: Settings, withWorkspace: Effects['withWorkspace'], pin: string, now: Date,
 ): Promise<void> {
   const manifest = validateManifest(raw, latest, settings.coreTables);
   requireFresh(latest, now);
@@ -156,13 +156,24 @@ async function verifyIntegrity(
   });
 }
 
+export function alertSkipCause(mode: Mode | 'invalid', env: Env): 'invalid-mode' | 'outside-cluster' | undefined {
+  if (mode === 'invalid') return 'invalid-mode';
+  if (!env['KUBERNETES_SERVICE_HOST']) return 'outside-cluster';
+  return undefined;
+}
+
 export async function runBackupJob(args: readonly string[], env: Env, effects: Effects, signal: AbortSignal): Promise<number> {
   let mode: Mode | 'invalid' = 'invalid';
   let details: ResultDetails = {};
   try {
-    mode = parseMode(args);
-    const alertRegion = alertRegionFrom(env);
-    if (alertRegion.malformed) effects.log({ level: 'warn', mode, event: 'invalid-alert-region', region: alertRegion.region });
+    try {
+      mode = parseMode(args);
+    } finally {
+      const alertRegion = alertRegionFrom(env);
+      if (alertRegion.malformed) {
+        effects.log({ level: 'warn', mode, event: 'invalid-alert-region', region: alertRegion.region });
+      }
+    }
     if (mode !== 'backup') {
       if (Object.hasOwn(env, 'BACKUP_DATABASE_URL')) throw new BackupFailure('reader must not receive BACKUP_DATABASE_URL');
       if (Object.hasOwn(env, 'BACKUP_AGE_RECIPIENT')) throw new BackupFailure('reader must not receive BACKUP_AGE_RECIPIENT');
@@ -184,8 +195,9 @@ export async function runBackupJob(args: readonly string[], env: Env, effects: E
         const pin = recipientPin(env);
         const reader = effects.reader(settings);
         const selected = await selectIntegrityBackup(reader, settings, effects);
-        details = { backupKey: selected.set.base, ageHours: backupAgeHours(selected.set, selected.now) };
-        await verifyIntegrity(reader, selected, settings, effects.withWorkspace, pin);
+        const now = effects.now();
+        details = { backupKey: selected.set.base, ageHours: backupAgeHours(selected.set, now) };
+        await verifyIntegrity(reader, selected, settings, effects.withWorkspace, pin, now);
         break;
       }
       case 'retention-check': {
@@ -206,10 +218,15 @@ export async function runBackupJob(args: readonly string[], env: Env, effects: E
     const failure: unknown = signal.aborted ? signal.reason : error;
     const reason = failure instanceof BackupFailure ? failure.message : 'unexpected backup failure';
     effects.log({ level: 'error', mode, event: 'failed', reason, ...details });
-    try {
-      await effects.alert(`Together database backup (${mode}) failed: ${reason}`);
-    } catch {
-      effects.log({ level: 'error', mode, event: 'alert-failed' });
+    const cause = alertSkipCause(mode, env);
+    if (cause) {
+      effects.log({ level: 'error', mode, event: 'alert-skipped', cause });
+    } else {
+      try {
+        await effects.alert(`Together database backup (${mode}) failed: ${reason}`);
+      } catch {
+        effects.log({ level: 'error', mode, event: 'alert-failed' });
+      }
     }
     return 1;
   }

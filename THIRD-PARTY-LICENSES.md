@@ -80,10 +80,44 @@ platform-specific shared libraries installed under `node_modules` alongside
 sharp and loaded by it at runtime through dynamic linking. The LGPL-3.0
 obligations are satisfied by that dynamic linking together with upstream
 source availability, documented at
-[sharp.pixelplumbing.com](https://sharp.pixelplumbing.com/). libvips is the one
-copyleft entry in the dependency policy; the full machine-checked exception
-registry — fonts, datasets, permissive MIT variants and these prebuilds — lives
-in `app/scripts/license-lint.ts`.
+[sharp.pixelplumbing.com](https://sharp.pixelplumbing.com/). The dependency
+policy accepts these libvips prebuilds under the owner decision of 2026-07-21;
+the machine-checked npm exception registry — fonts, datasets, permissive MIT
+variants and these prebuilds — lives in `app/scripts/license-lint.ts`.
+
+**Backup image / system libraries (approved 2026-12-14).**
+[The backup jobs record](app/docs/decisions/2026-12-13-backup-jobs.md) records
+the owner-approved exception for its closed list of Debian system libraries
+under GPL and LGPL terms, loaded as unmodified, separately packaged shared
+libraries. The extension approved in the same review covers the unmodified CA
+certificate bundle from `ca-certificates` (Mozilla certificate data, MPL-2.0),
+with its copyright notice and exact source version, and the Debian licence
+texts from `base-files`. The record holds the approved SHA, review link, date,
+full scope and conditions. Any other copyleft dependency, including any AGPL
+library, needs a new dated decision.
+
+The image recipe specifies the following runtime inventory, which does not
+expand the closed exception.
+The shared libraries come from `libc6`, `libcom-err2`, `libffi8`, `libgcc-s1`,
+`libgmp10`, `libgnutls30`, `libgssapi-krb5-2`, `libhogweed6`, `libidn2-0`,
+`libk5crypto3`, `libkeyutils1`, `libkrb5-3`, `libkrb5support0`,
+`libldap-2.5-0`, `liblz4-1`, `libnettle8`, `libp11-kit0`, `libpq5`,
+`libreadline8`, `libsasl2-2`, `libssl3`, `libstdc++6`, `libtasn1-6`,
+`libtinfo6`, `libunistring2`, `libzstd1` and `zlib1g`. `libzstd1` is dual licensed
+(BSD-3-Clause OR GPL-2.0-only); this image uses its BSD option and preserves
+its MIT component notices. `base-files` contributes only licence texts;
+`ca-certificates` contributes only the certificate bundle (Mozilla certificate
+data, MPL-2.0). `postgresql-client-17` supplies `psql` and `pg_dump`. Package
+copyright notices are in `/usr/share/licenses/<package>` and referenced standard
+licence texts in `/usr/share/common-licenses`. Exact binary and source versions
+are in `/usr/share/licenses/PACKAGES.tsv`; exact-version source download
+directions are in `/usr/share/licenses/SOURCES.tsv` and
+`/usr/share/licenses/NOTICE`. Node.js and age notices are in
+`/usr/share/licenses/node` and `/usr/share/licenses/age`; Go standard library
+and age non-test module licence texts and copyright notices, with exact versions
+and source URLs, are in `/usr/share/licenses/age-go-modules`. Bundled npm licence
+texts and attribution notices are in
+`/usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt`.
 
 **`app/adapters/invoicing/xsd/`** holds the official FA(3) schemas published by
 the Polish Ministry of Finance (podatki.gov.pl, KSeF FA(3) schema). They are
@@ -333,6 +367,7 @@ invoices can be checked locally.
 - [@jridgewell/resolve-uri@3.1.2](https://github.com/jridgewell/resolve-uri#readme) - MIT
 - [@jridgewell/sourcemap-codec@1.5.5](https://github.com/jridgewell/sourcemaps/tree/main/packages/sourcemap-codec) - MIT
 - [@jridgewell/trace-mapping@0.3.31](https://github.com/jridgewell/sourcemaps/tree/main/packages/trace-mapping) - MIT
+- [@leichtgewicht/ip-codec@2.0.5](https://github.com/martinheidegger/ip-codec#readme) - MIT
 - [@levischuck/tiny-cbor@0.2.11](https://github.com/levischuck/tiny-cbor#readme) - MIT
 - [@mongodb-js/saslprep@1.6.3](https://github.com/mongodb-js/devtools-shared/tree/main/packages/saslprep) - MIT
 - [@mswjs/interceptors@0.41.9](https://github.com/mswjs/interceptors#readme) - MIT
@@ -562,6 +597,7 @@ invoices can be checked locally.
 - [@types/babel__traverse@7.28.0](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/babel__traverse) - MIT
 - [@types/chai@5.2.3](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/chai) - MIT
 - [@types/deep-eql@4.0.2](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/deep-eql) - MIT
+- [@types/dns-packet@5.6.5](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/dns-packet) - MIT
 - [@types/doctrine@0.0.9](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/doctrine) - MIT
 - [@types/estree@1.0.9](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/estree) - MIT
 - [@types/json-schema@7.0.15](https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/json-schema) - MIT
@@ -728,6 +764,7 @@ invoices can be checked locally.
 - [dequal@2.0.3](https://github.com/lukeed/dequal#readme) - MIT
 - [detect-libc@2.1.2](https://github.com/lovell/detect-libc#readme) - Apache-2.0
 - [dijkstrajs@1.0.3](https://github.com/tcort/dijkstrajs) - MIT
+- [dns-packet@5.6.1](https://github.com/mafintosh/dns-packet) - MIT
 - [doctrine@2.1.0](https://github.com/eslint/doctrine) - Apache-2.0
 - [doctrine@3.0.0](https://github.com/eslint/doctrine) - Apache-2.0
 - [dom-accessibility-api@0.5.16](https://github.com/eps1lon/dom-accessibility-api#readme) - MIT

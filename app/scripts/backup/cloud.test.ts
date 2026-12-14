@@ -86,7 +86,7 @@ describe('SNS alert', () => {
     await publishAlert({ ...alertEnv, ALERT_AWS_REGION: '  \t' }, 'backup failed', factory);
     expect(factory).toHaveBeenCalledExactlyOnceWith({
       region: 'eu-central-1', credentials: { accessKeyId: 'fake-sns-id', secretAccessKey: 'fake-sns-secret' },
-      endpoint: alertEnv.ALERT_SNS_ENDPOINT, ignoreConfiguredEndpointUrls: true, maxAttempts: 3, retryMode: 'standard',
+      endpoint: alertEnv.ALERT_SNS_ENDPOINT, ignoreConfiguredEndpointUrls: true, maxAttempts: 1, retryMode: 'standard',
     });
     expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input: {
       PhoneNumber: alertEnv.ALERT_SMS_PHONE, Message: 'backup failed',
@@ -118,7 +118,7 @@ describe('SNS alert', () => {
     expect(destroy).toHaveBeenCalledTimes(1);
   });
 
-  it('attempts a publish three times on a retryable SNS response', async () => {
+  it('attempts a publish only once on a retryable SNS response', async () => {
     const received = vi.fn();
     const stub = createServer((request, response) => {
       received(request.method);
@@ -132,8 +132,32 @@ describe('SNS alert', () => {
       const address = stub.address();
       if (!address || typeof address === 'string') throw new Error('test expected a TCP endpoint');
       await expect(publishAlert({ ...alertEnv, ALERT_SNS_ENDPOINT: `http://127.0.0.1:${address.port}` }, 'backup failed'))
-        .rejects.toMatchObject({ $metadata: { attempts: 3 } });
-      expect(received.mock.calls).toEqual([['POST'], ['POST'], ['POST']]);
+        .rejects.toMatchObject({ $metadata: { attempts: 1 } });
+      expect(received.mock.calls).toEqual([['POST']]);
+    } finally {
+      await new Promise<void>((resolve) => { stub.close(() => resolve()); });
+    }
+  });
+
+  it('rejects without retrying when the response is lost after the request body arrives', async () => {
+    const received = vi.fn();
+    const stub = createServer((request, response) => {
+      let body = '';
+      request.setEncoding('utf8');
+      request.on('data', (chunk: string) => { body += chunk; });
+      request.on('end', () => {
+        received(request.method, body);
+        response.destroy();
+      });
+    });
+    stub.listen(0, '127.0.0.1');
+    try {
+      await once(stub, 'listening');
+      const address = stub.address();
+      if (!address || typeof address === 'string') throw new Error('test expected a TCP endpoint');
+      await expect(publishAlert({ ...alertEnv, ALERT_SNS_ENDPOINT: `http://127.0.0.1:${address.port}` }, 'backup failed'))
+        .rejects.toMatchObject({ $metadata: { attempts: 1 } });
+      expect(received).toHaveBeenCalledExactlyOnceWith('POST', expect.stringContaining('Action=Publish'));
     } finally {
       await new Promise<void>((resolve) => { stub.close(() => resolve()); });
     }

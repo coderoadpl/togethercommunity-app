@@ -1,6 +1,29 @@
 import { ERROR_CODES, STRIPE_ADOPTION_REFUSALS, type ErrorCode, type StripeAdoptionRefusal } from '#core/domain/index.js';
 
+import { DNS_DOMAIN_REASONS } from '#core/domain/dns-domain-reasons.js';
 import type { Messages } from './messages.js';
+
+export const localizeDomainReason = (reason: string, t: Messages): string => {
+  for (const key of Object.keys(DNS_DOMAIN_REASONS)) {
+    if (key in t.tenantDomains.dnsReasons && Reflect.get(DNS_DOMAIN_REASONS, key) === reason) {
+      const message: unknown = Reflect.get(t.tenantDomains.dnsReasons, key);
+      if (typeof message === 'string') return message;
+    }
+  }
+  return reason;
+};
+
+export const localizeDomainError = (error: unknown, t: Messages): string => {
+  const code = errorCodeOf(error);
+  if (code === 'conflict') return t.tenantDomains.conflict;
+  const reason = serverMessageOf(error);
+  if (reason !== null) {
+    const translated = localizeDomainReason(reason, t);
+    if (translated !== reason || Object.values(DNS_DOMAIN_REASONS).some((value) => value === reason)) return translated;
+    if (code === 'integration_unavailable' || code === 'validation') return reason;
+  }
+  return localizePanelError(error, t);
+};
 
 const isErrorCode = (value: string): value is ErrorCode =>
   ERROR_CODES.some((candidate) => candidate === value);

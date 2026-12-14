@@ -12,7 +12,13 @@ import { generateCaddyRoutes } from '../scripts/generate-caddy-routes.js';
 
 const app = join(import.meta.dirname, '..');
 
-function runLibraryGuard(owners: Record<string, string>, options: { allowlist?: string; copyright?: string } = {}) {
+function runLibraryGuard(owners: Record<string, string>, options: {
+  allowlist?: string;
+  copyright?: string;
+  missingOwner?: string;
+  missingClientCopyright?: boolean;
+  guardSource?: string;
+} = {}) {
   const root = mkdtempSync(join(tmpdir(), 'backup-library-guard-'));
   try {
     const runtime = join(root, 'runtime');
@@ -22,7 +28,12 @@ function runLibraryGuard(owners: Record<string, string>, options: { allowlist?: 
     mkdirSync(bin);
     mkdirSync(join(share, 'common-licenses'), { recursive: true });
     writeFileSync(join(share, 'common-licenses/BSD'), 'Standard license text\n');
-    for (const [name, text] of [['base-files', 'Base copyright'], ['libapproved', options.copyright ?? 'Library copyright']] as const) {
+    for (const [name, text] of [
+      ['base-files', 'Base copyright'],
+      ['libapproved', options.copyright ?? 'Library copyright'],
+      ['postgresql-client-synthetic', 'Synthetic client copyright'],
+    ] as const) {
+      if (name === 'postgresql-client-synthetic' && options.missingClientCopyright) continue;
       mkdirSync(join(share, 'doc', name), { recursive: true });
       writeFileSync(join(share, 'doc', name, 'copyright'), text);
     }
@@ -32,11 +43,11 @@ function runLibraryGuard(owners: Record<string, string>, options: { allowlist?: 
     writeFileSync(join(root, 'backup-ca-certificates.tsv'), 'ca-certificates\t20260101+synthetic1\tca-certificates\t20260101+synthetic1\n');
     writeFileSync(join(root, 'allowlist.tsv'), options.allowlist ?? 'libapproved\tpermissive\n');
     writeFileSync(join(root, 'owners.tsv'), Object.entries({
-      '/usr/lib/postgresql/17/bin/psql': 'base-files',
-      '/usr/lib/postgresql/17/bin/pg_dump': 'base-files',
+      '/usr/lib/postgresql/17/bin/psql': 'postgresql-client-synthetic',
+      '/usr/lib/postgresql/17/bin/pg_dump': 'postgresql-client-synthetic',
       '/usr/share/common-licenses': 'base-files',
       ...owners,
-    }).map(([path, owner]) => `${path}\t${owner}`).join('\n'));
+    }).filter(([path]) => path !== options.missingOwner).map(([path, owner]) => `${path}\t${owner}`).join('\n'));
     writeFileSync(join(bin, 'dpkg-query'), [
       '#!/bin/sh', 'set -eu', '[ "$LC_ALL" = C ]',
       'if [ "$1" = -S ]; then',
@@ -45,7 +56,9 @@ function runLibraryGuard(owners: Record<string, string>, options: { allowlist?: 
     ].join('\n'));
     writeFileSync(join(bin, 'readlink'), '#!/bin/sh\nset -eu\nprintf \'%s\\n\' "$3"\n');
     for (const binary of ['dpkg-query', 'readlink']) chmodSync(join(bin, binary), 0o755);
-    const result = spawnSync('sh', [join(app, 'scripts/backup/library-guard.sh'), runtime, join(root, 'allowlist.tsv'), root, share], {
+    const guard = join(root, 'library-guard.sh');
+    writeFileSync(guard, options.guardSource ?? readFileSync(join(app, 'scripts/backup/library-guard.sh'), 'utf8'));
+    const result = spawnSync('sh', [guard, runtime, join(root, 'allowlist.tsv'), root, share], {
       env: { ...process.env, PATH: `${bin}:${process.env['PATH'] ?? ''}`, OWNER_MAP: join(root, 'owners.tsv'), LC_ALL: 'POSIX' },
       encoding: 'utf8',
     });
@@ -57,6 +70,8 @@ function runLibraryGuard(owners: Record<string, string>, options: { allowlist?: 
       inventory: existsSync(inventory) ? readFileSync(inventory, 'utf8') : undefined,
       commonLicense: existsSync(commonLicense) ? readFileSync(commonLicense, 'utf8') : undefined,
       baseCopyright: existsSync(baseCopyright) ? readFileSync(baseCopyright, 'utf8') : undefined,
+      clientCopyright: existsSync(join(runtime, 'usr/share/licenses/postgresql-client-synthetic'))
+        ? readFileSync(join(runtime, 'usr/share/licenses/postgresql-client-synthetic'), 'utf8') : undefined,
     };
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -347,10 +362,36 @@ describe('K3s release artifacts', () => {
     const result = runLibraryGuard({ '/usr/lib/libexample.so.1': 'libapproved', '/usr/lib/libextra.so': 'libapproved' });
     expect(result.status, result.stderr).toBe(0);
     expect(result.inventory?.trim().split('\n')).toEqual([
-      'base-files\t1\tbase-files\t1', 'ca-certificates\t20260101+synthetic1\tca-certificates\t20260101+synthetic1', 'libapproved\t1\tlibapproved\t1',
+      'base-files\t1\tbase-files\t1',
+      'ca-certificates\t20260101+synthetic1\tca-certificates\t20260101+synthetic1',
+      'libapproved\t1\tlibapproved\t1',
+      'postgresql-client-synthetic\t1\tpostgresql-client-synthetic\t1',
     ]);
     expect(result.commonLicense).toBe('Standard license text\n');
     expect(result.baseCopyright).toBe('Base copyright');
+    expect(result.clientCopyright).toBe('Synthetic client copyright');
+  });
+
+  it.each(['/usr/lib/postgresql/17/bin/psql', '/usr/lib/postgresql/17/bin/pg_dump', '/usr/share/common-licenses'])(
+    'rejects a missing independent owner for %s', (missingOwner) => {
+      const result = runLibraryGuard({ '/usr/lib/libexample.so.1': 'libapproved', '/usr/lib/libextra.so': 'libapproved' }, { missingOwner });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(`No Debian package owns ${missingOwner}`);
+    },
+  );
+
+  it('rejects a missing synthetic client copyright independently of base-files', () => {
+    const result = runLibraryGuard({ '/usr/lib/libexample.so.1': 'libapproved', '/usr/lib/libextra.so': 'libapproved' }, { missingClientCopyright: true });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Missing Debian copyright for postgresql-client-synthetic');
+  });
+
+  it('detects an omitted common-license owner lookup through the independent inventory', () => {
+    const guardSource = read(app, 'scripts/backup/library-guard.sh').replace(' /usr/share/common-licenses >', ' >');
+    const result = runLibraryGuard({ '/usr/lib/libexample.so.1': 'libapproved', '/usr/lib/libextra.so': 'libapproved' }, { guardSource });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.inventory).toContain('postgresql-client-synthetic\t1\tpostgresql-client-synthetic\t1');
+    expect(result.inventory).not.toContain('base-files\t');
   });
 
   it('keeps the backup library allowlist aligned with the closed copyleft exception', () => {

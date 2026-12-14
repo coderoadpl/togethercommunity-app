@@ -102,15 +102,15 @@ describe('OrderShipx', () => {
     expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, false, 'dispatch_order');
   });
 
-  it('offers the parcel size only when the click creates a shipment', async () => {
+  it('offers refresh instead of another purchase while a shipment is processing', async () => {
     const onCreate = vi.fn();
-    renderWithProviders(<OrderShipx {...props} onCreate={onCreate} view={{ ...ready, shipment: shipment({ status: 'offer_selected', trackingNumber: null, boughtAt: null }) }} />);
-    await userEvent.click(screen.getByRole('button', { name: 'Create InPost shipment' }));
-    const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).queryByRole('combobox', { name: 'Parcel size for this shipment' })).toBeNull();
-    expect(within(dialog).queryByRole('combobox', { name: en.shipx.sendingMethodOverrideLabel })).toBeNull();
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Create shipment' }));
-    expect(onCreate).toHaveBeenCalledExactlyOnceWith(undefined, false, undefined);
+    const onRefresh = vi.fn();
+    renderWithProviders(<OrderShipx {...props} onCreate={onCreate} onRefresh={onRefresh} view={{ ...ready, shipment: shipment({ status: 'offer_selected', trackingNumber: null, boughtAt: null }) }} />);
+    expect(screen.queryByTestId('order-shipx-create')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('order-shipx-parcel-template')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: en.sales.refreshInvoice }));
+    expect(onRefresh).toHaveBeenCalledOnce();
+    expect(onCreate).not.toHaveBeenCalled();
   });
 
   it('keeps the sandbox confirmation with or without the one-step opt-in', async () => {
@@ -188,7 +188,7 @@ describe('OrderShipx', () => {
       onCreate={onCreate}
       view={{ ...ready, sendingMethod: null, sendingMethodAfterDiscard: 'parcel_locker', shipment: shipment({ shipxShipmentId: null, status: 'unknown', trackingNumber: null, boughtAt: null, createAttemptedAt: '2026-11-08T09:55:00.000Z' }) }}
     />);
-    await userEvent.click(screen.getByRole('button', { name: en.shipx.create }));
+    await userEvent.click(screen.getByRole('button', { name: en.sales.continueShipment }));
     const dialog = within(await screen.findByRole('dialog'));
     expect(dialog.queryByRole('combobox', { name: en.shipx.sendingMethodOverrideLabel })).not.toBeInTheDocument();
     await userEvent.click(dialog.getByRole('button', { name: en.shipx.createConfirm }));
@@ -235,7 +235,7 @@ describe('OrderShipx', () => {
   it('tells staff to refresh while InPost has not confirmed the payment', () => {
     renderWithProviders(<OrderShipx {...props} view={{ ...ready, shipment: shipment({ status: 'offer_selected', trackingNumber: null, boughtAt: null }) }} />);
     expect(screen.getByTestId('order-shipx-pending')).toHaveTextContent(/Refresh the order/);
-    expect(screen.getByRole('button', { name: 'Create InPost shipment' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Create InPost shipment' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Discard the attempt and create again' })).toBeNull();
   });
 
@@ -243,7 +243,7 @@ describe('OrderShipx', () => {
     renderWithProviders(<OrderShipx {...props} view={{ ...ready, shipment: shipment({ status: 'offer_selected', boughtAt: null }) }} />);
     expect(screen.getByTestId('order-shipx-pending')).toHaveTextContent(/Refresh the order/);
     expect(screen.queryByRole('button', { name: 'Print label' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Create InPost shipment' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Create InPost shipment' })).not.toBeInTheDocument();
   });
 
   it('offers the label and no payment hint once the shipment is bought', () => {

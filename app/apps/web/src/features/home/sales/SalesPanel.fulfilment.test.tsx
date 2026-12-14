@@ -32,6 +32,8 @@ const order = (id: string, fulfilmentStatus: 'to_pack' | 'shipped' | null): Orde
 const panelContext = { tenant: { id: 't1', slug: 'acme', name: 'Acme', staffRole: 'owner' as const, memberId: 'm1' }, email: 'owner@example.com', emailVerified: true };
 
 const chooseFilter = async (label: string, option: string) => {
+  await userEvent.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
   await userEvent.click(screen.getByRole('button', { name: en.dataGrid.addFilter }));
   const dialog = await screen.findByRole('dialog', { name: en.dataGrid.addFilter });
   await userEvent.click(within(dialog).getByRole('combobox', { name: label }));
@@ -96,26 +98,33 @@ describe('sales fulfilment', () => {
     await waitFor(() => expect(listQueries.at(-1)?.get('fulfilmentStatus')).toBe('to_pack'));
     await waitFor(() => expect(screen.getAllByTestId('sales-row')).toHaveLength(1));
 
-    await userEvent.click(screen.getByRole('button', { name: en.shipping.packingListDownload }));
+    await userEvent.click(screen.getByRole('button', { name: en.sales.exportMenu }));
+    await userEvent.click(screen.getByTestId('sales-packing-list'));
     await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
     expect(packingQueries.map((params) => [params.get('format'), params.get('fulfilmentStatus'), params.get('mode')])).toEqual([['csv', 'to_pack', 'live']]);
     expect(createObjectURL).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole('button', { name: en.sales.exportMenu }));
     expect(screen.getByTestId('sales-packing-list-live-only')).toHaveTextContent(en.shipping.packingListLiveOnly);
 
+    await userEvent.keyboard('{Escape}');
     await chooseFilter(en.sales.mode, en.integrations.stripeTestMode);
     await waitFor(() => expect(listQueries.at(-1)?.get('mode')).toBe('test'));
-    await userEvent.click(await screen.findByRole('button', { name: en.shipping.packingListDownload }));
+    await userEvent.click(screen.getByRole('button', { name: en.sales.exportMenu }));
+    await userEvent.click(await screen.findByTestId('sales-packing-list'));
     await waitFor(() => expect(click).toHaveBeenCalledTimes(2));
     expect(packingQueries.at(-1)?.get('mode')).toBe('test');
     expect(screen.queryByTestId('sales-packing-list-live-only')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: en.sales.exportMenu }));
     expect(screen.getByText(en.shipping.packingListFilterHint)).toBeVisible();
 
     await chooseFilter(en.sales.mode, en.integrations.stripeLiveMode);
     await waitFor(() => expect(listQueries.at(-1)?.get('mode')).toBe('live'));
-    await userEvent.click(await screen.findByRole('button', { name: en.shipping.packingListDownload }));
+    await userEvent.click(screen.getByRole('button', { name: en.sales.exportMenu }));
+    await userEvent.click(await screen.findByTestId('sales-packing-list'));
     await waitFor(() => expect(click).toHaveBeenCalledTimes(3));
     expect(packingQueries.at(-1)?.get('mode')).toBe('live');
     expect(screen.queryByTestId('sales-packing-list-live-only')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: en.sales.exportMenu }));
     expect(screen.getByText(en.shipping.packingListFilterHint)).toBeVisible();
   });
 });

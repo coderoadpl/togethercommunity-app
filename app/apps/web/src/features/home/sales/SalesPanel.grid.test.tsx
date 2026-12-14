@@ -1,3 +1,7 @@
+import { renderWithProviders } from '../../../test/render.js';
+import { sampleBundleOrder } from '../../../test/sales-link-fixtures.js';
+import { OrderDetailPage } from './OrderDetailPage.js';
+import { useHeldInvoiceScan } from './use-held-invoice-scan.js';
 import { act, fireEvent, render as renderReact, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -207,7 +211,7 @@ describe('orders grid', () => {
     await render();
     const rows = await screen.findAllByTestId('sales-row');
     expect(headers().slice(1)).toEqual([
-      en.sales.date, en.sales.member, en.sales.product, en.sales.amount, en.sales.status, en.shipping.fulfilmentColumn, en.sales.invoiceColumn,
+      en.sales.date, en.sales.member, en.sales.product, en.sales.amount, en.sales.status, en.shipping.fulfilmentColumn, en.sales.invoiceColumn, en.sales.orderNumber,
     ]);
     expect(screen.queryAllByTestId('sales-billing-state')).toEqual([]);
     expect(screen.queryAllByTestId('sales-invoice-request-state')).toEqual([]);
@@ -231,7 +235,7 @@ describe('orders grid', () => {
     await render();
     await waitFor(() => expect(headers()).toContain(en.sales.amount));
     await waitFor(() => expect(headers().slice(1)).toEqual([
-      en.sales.amount, en.sales.date, en.sales.member, en.sales.product, en.sales.status, en.sales.invoiceColumn, en.sales.invoiceRequestedColumn, en.sales.invoiceData,
+      en.sales.amount, en.sales.date, en.sales.member, en.sales.product, en.sales.status, en.sales.invoiceColumn, en.sales.invoiceRequestedColumn, en.sales.invoiceData, en.sales.orderNumber,
     ]));
     await waitFor(() => expect(recorded.list.at(-1)?.get('status')).toBe('paid'));
     expect(recorded.list.at(-1)?.get('sortBy')).toBe('amountCents');
@@ -249,6 +253,7 @@ describe('orders grid', () => {
     await waitFor(() => expect(recorded.list.at(-1)?.get('sortBy')).toBe('amountCents'));
     const last = recorded.list.at(-1);
     expect([last?.get('invoice'), last?.get('billing'), last?.get('status')]).toEqual(['without', 'company', null]);
+    await userEvent.click(screen.getByRole('button', { name: en.sales.exportMenu }));
     await userEvent.click(screen.getByTestId('sales-export-csv'));
     await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
     const exported = recorded.exports[0];
@@ -265,10 +270,13 @@ describe('orders grid', () => {
     await render({ path: '/panel/sales?billing=company&fulfilmentStatus=to_pack' });
     await waitFor(() => expect(recorded.list.at(-1)?.get('billing')).toBe('company'));
     expect(recorded.list.at(-1)?.has('mode')).toBe(false);
+    await userEvent.click(screen.getByRole('button', { name: en.sales.exportMenu }));
     await userEvent.click(screen.getByTestId('sales-export-csv'));
     await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
+    await userEvent.click(screen.getByRole('button', { name: en.sales.exportMenu }));
     await userEvent.click(screen.getByTestId('sales-export-json'));
     await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(2));
+    await userEvent.click(screen.getByRole('button', { name: en.sales.exportMenu }));
     expect(screen.getByText(en.shipping.packingListFilterHint)).toBeVisible();
     await userEvent.click(screen.getByTestId('sales-packing-list'));
     await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(3));
@@ -310,6 +318,7 @@ describe('orders grid', () => {
     await user.paste(`  ${capped}extra  `);
     await waitFor(() => expect(recorded.list.at(-1)?.get('search')).toBe(capped));
     expect(router.state.location.search).toEqual({ search: capped });
+    await user.click(screen.getByRole('button', { name: en.sales.exportMenu }));
     await user.click(screen.getByTestId('sales-export-csv'));
     await waitFor(() => expect(createObjectURL).toHaveBeenCalledOnce());
     expect(recorded.exports.at(-1)?.get('search')).toBe(capped);
@@ -395,7 +404,7 @@ describe('orders grid', () => {
     await waitFor(() => expect(headers().slice(1, 3)).toEqual([en.sales.member, en.sales.date]));
     expect(within(dialog).getByRole('button', { name: en.dataGrid.moveUp({ column: en.sales.member }) })).toBeDisabled();
     await waitFor(() => expect(within(dialog).getByRole('button', { name: en.dataGrid.moveDown({ column: en.sales.member }) })).toHaveFocus());
-    expect(within(dialog).getByRole('button', { name: en.dataGrid.moveDown({ column: en.sales.invoiceData }) })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: en.dataGrid.moveDown({ column: en.sales.orderNumber }) })).toBeDisabled();
     await waitFor(() => expect(recorded.saves.length).toBe(1), { timeout: 3000 });
     expect(recorded.saves[0]).toMatchObject({ layout: { version: 1, sort: null, filters: {} } });
     const { layout } = z.object({ layout: listLayoutSchema }).parse(recorded.saves[0]);
@@ -597,5 +606,145 @@ describe('orders grid', () => {
     expect(screen.getAllByText(pl.sales.noInvoice).length).toBeGreaterThan(0);
     expect(screen.getByRole('button', { name: pl.sales.invoiceRequestedColumn })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: pl.dataGrid.columns })).toBeInTheDocument();
+  });
+});
+
+const Probe = ({ enabled = true }: { enabled?: boolean }) => {
+  const scan = useHeldInvoiceScan({ mode: 'live', search: 'buyer' }, enabled);
+  return <>
+    <output data-testid="scan-result">{JSON.stringify({ count: scan.rows.length, truncated: scan.truncated, incomplete: scan.incomplete, failed: scan.isError, loading: scan.isFetching })}</output>
+    <button onClick={() => void scan.refetch()}>Retry scan</button>
+  </>;
+};
+
+const pageResponse = (page: number, total: number) => HttpResponse.json({ ok: true, data: {
+  page, pageSize: 100, total,
+  orders: Array.from({ length: Math.min(100, total - (page - 1) * 100) }, (_, index) => {
+    const id = `order-${page}-${index}`;
+    return { ...sampleBundleOrder, id, invoice: index % 2 === 0 ? heldInvoice(id) : null };
+  }),
+} });
+
+const result = () => screen.getByTestId('scan-result').textContent;
+
+describe('held invoice scan', () => {
+  it('scans at most 500 newest invoiced orders and filters held invoices locally', async () => {
+    const requests: URLSearchParams[] = [];
+    server.use(http.get('/api/orders', ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      requests.push(params);
+      return pageResponse(Number(params.get('page')), 650);
+    }));
+    renderWithProviders(<Probe />);
+    await waitFor(() => expect(result()).toBe(JSON.stringify({ count: 250, truncated: true, incomplete: true, failed: false, loading: false })));
+    expect(requests.map((params) => params.get('page'))).toEqual(['1', '2', '3', '4', '5']);
+    for (const params of requests) {
+      expect(Object.fromEntries(params)).toMatchObject({ invoice: 'with', sortBy: 'createdAt', sortDirection: 'desc', pageSize: '100', mode: 'live', search: 'buyer' });
+    }
+  });
+
+  it('keeps partial results and retries the failed page without scanning beyond it', async () => {
+    let fail = true;
+    const pages: number[] = [];
+    server.use(http.get('/api/orders', ({ request }) => {
+      const page = Number(new URL(request.url).searchParams.get('page'));
+      pages.push(page);
+      if (page === 2 && fail) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Unavailable' } }, { status: 500 });
+      return pageResponse(page, 250);
+    }));
+    renderWithProviders(<Probe />);
+    await waitFor(() => expect(result()).toBe(JSON.stringify({ count: 50, truncated: false, incomplete: true, failed: true, loading: false })));
+    expect(pages).toEqual([1, 2]);
+    fail = false;
+    await userEvent.click(screen.getByRole('button', { name: 'Retry scan' }));
+    await waitFor(() => expect(result()).toBe(JSON.stringify({ count: 125, truncated: false, incomplete: false, failed: false, loading: false })));
+    expect(pages).toEqual([1, 2, 2, 3]);
+  });
+
+  it('does not request pages while the derived view is inactive', async () => {
+    const pages: string[] = [];
+    server.use(http.get('/api/orders', ({ request }) => {
+      pages.push(request.url);
+      return pageResponse(1, 0);
+    }));
+    renderWithProviders(<Probe enabled={false} />);
+    expect(pages).toEqual([]);
+  });
+});
+
+const rows = Array.from({ length: 26 }, (_, index) => ({ ...sampleBundleOrder, id: `order-${index + 1}`, provider: 'simulated' as const, memberName: `Buyer ${index + 1}`, productTitle: 'Workshop' }));
+
+const renderSales = async (desktop = true) => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: desktop && query === '(min-width:1208px)', media: query, onchange: null, addListener: () => undefined, removeListener: () => undefined, addEventListener: () => undefined, removeEventListener: () => undefined, dispatchEvent: () => false }));
+  server.use(
+    http.get('/api/panel/list-layouts/orders', () => HttpResponse.json({ ok: true, data: { layout: null } })),
+    http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: [] } })),
+    http.get('/api/coupons/options', () => HttpResponse.json({ ok: true, data: { coupons: [] } })),
+    http.get('/api/orders/reconciliation', () => HttpResponse.json({ ok: true, data: { rows: [], checkedThrough: '2026-12-01T10:00:00Z' } })),
+    http.get('/api/orders', ({ request }) => {
+      const page = Number(new URL(request.url).searchParams.get('page') ?? 1);
+      return HttpResponse.json({ ok: true, data: { orders: rows.slice((page - 1) * 25, page * 25), total: rows.length, page, pageSize: 25 } });
+    }),
+    http.get('/api/orders/:orderId', ({ params }) => HttpResponse.json({ ok: true, data: { order: rows.find((row) => row.id === params.orderId), invoice: null } })),
+  );
+  const root = createRootRoute();
+  const sales = createRoute({ getParentRoute: () => root, path: '/panel/sales', validateSearch: validateOrdersSearch, component: SalesPanel });
+  const detail = createRoute({ getParentRoute: () => root, path: '/panel/sales/$orderId', component: () => <OrderDetailPage orderId={detail.useParams().orderId} /> });
+  const router = createRouter({ routeTree: root.addChildren([sales, detail]), history: createMemoryHistory({ initialEntries: ['/panel/sales'] }) });
+  await router.load();
+  const rendered = renderWithProviders(<PanelContextProvider value={{ tenant: { id: 't1', slug: 'acme', name: 'Acme', staffRole: 'owner', memberId: 'm1' }, email: 'owner@example.com', emailVerified: true }}><RouterProvider router={router} /></PanelContextProvider>);
+  return { ...rendered, router };
+};
+
+
+describe('order inspector', () => {
+  it('opens the WEW dialog without requesting a summary before month submission', async () => {
+    const requests: string[] = [];
+    server.use(http.get('/api/orders/consumer-sales-summary', ({ request }) => { requests.push(request.url); return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Unexpected request' } }, { status: 500 }); }));
+    await renderSales();
+    await screen.findAllByTestId('sales-row');
+    expect(screen.queryByTestId('consumer-sales-card')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: en.sales.exportMenu }));
+    await userEvent.click(screen.getByRole('menuitem', { name: en.sales.consumerSalesMenu }));
+    const dialog = within(await screen.findByRole('dialog', { name: en.sales.consumerSalesMenu }));
+    expect(dialog.getByLabelText(en.sales.consumerSalesMonth)).toHaveValue('');
+    expect(dialog.getByRole('button', { name: en.sales.consumerSalesLoad })).toBeDisabled();
+    expect(requests).toEqual([]);
+  });
+  it('docks unmodified clicks, keeps full-page links, navigates the queue across pages and closes', async () => {
+    const user = userEvent.setup();
+    const { router } = await renderSales();
+    const row = (await screen.findAllByTestId('sales-row'))[24];
+    if (row === undefined) throw new Error('Expected the last order on the first page');
+    const link = within(row).getByRole('link', { name: /8 Oct 2026/u });
+    expect(link).toHaveAttribute('href', '/panel/sales/order-25');
+    fireEvent.click(link, { ctrlKey: true });
+    expect(screen.queryByTestId('order-inspector')).not.toBeInTheDocument();
+    await user.click(link);
+    const inspector = await screen.findByTestId('order-inspector');
+    expect(router.state.location.pathname).toBe('/panel/sales');
+    expect(screen.getByTestId('sales-compact')).toBeInTheDocument();
+    expect(await within(inspector).findByRole('heading', { name: /Buyer 25 · Workshop ·/u })).toBeVisible();
+    expect(within(inspector).getByRole('link', { name: en.sales.openFullPage })).toHaveAttribute('href', '/panel/sales/order-25');
+    expect(within(inspector).getByRole('button', { name: en.sales.copyOrderNumber })).toBeVisible();
+    expect(within(inspector).queryByTestId('order-delivery')).not.toBeInTheDocument();
+    expect(within(inspector).queryByTestId('order-refund')).not.toBeInTheDocument();
+    await user.click(within(inspector).getByRole('button', { name: en.sales.nextOrder }));
+    expect(await within(inspector).findByRole('heading', { name: /Buyer 26 · Workshop ·/u })).toBeVisible();
+    expect(within(inspector).getByRole('button', { name: en.sales.nextOrder })).toBeDisabled();
+    await user.click(within(inspector).getByRole('button', { name: en.sales.previousOrder }));
+    expect(await within(inspector).findByRole('heading', { name: /Buyer 25 · Workshop ·/u })).toBeVisible();
+    await user.click(within(inspector).getByRole('button', { name: en.common.close }));
+    expect(screen.queryByTestId('order-inspector')).not.toBeInTheDocument();
+  });
+
+  it('uses the full-page route below the docking breakpoint', async () => {
+    const { router } = await renderSales(false);
+    const row = (await screen.findAllByTestId('sales-row'))[0];
+    if (row === undefined) throw new Error('Expected an order row');
+    await userEvent.click(within(row).getByRole('link', { name: /8 Oct 2026/u }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/panel/sales/order-1'));
+    expect(screen.queryByTestId('order-inspector')).not.toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /Buyer 1 · Workshop ·/u })).toBeVisible();
   });
 });

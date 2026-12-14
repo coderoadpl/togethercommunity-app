@@ -35,7 +35,9 @@ const ORDER_FILTER_SCHEMAS = {
 
 export type OrderFilterKey = keyof typeof ORDER_FILTER_SCHEMAS;
 export type OrderFilters = Partial<Record<OrderFilterKey, string>>;
-export type OrderSearch = OrderFilters & { search?: string };
+const orderViewSchema = z.enum(['all', 'to_pack', 'invoice_requested', 'refunded', 'held']);
+export type OrderView = z.infer<typeof orderViewSchema>;
+export type OrderSearch = OrderFilters & { search?: string; view?: OrderView };
 
 export const ORDER_FILTER_KEYS = Object.keys(ORDER_FILTER_SCHEMAS).filter((key): key is OrderFilterKey => Object.hasOwn(ORDER_FILTER_SCHEMAS, key));
 
@@ -52,7 +54,8 @@ export const normalizeOrdersSearchText = (text: string): string =>
   text.trim().slice(0, ORDER_SEARCH_MAX_LENGTH).trimEnd();
 
 export const validateOrdersSearch = (search: Record<string, unknown>): OrderSearch => {
-  const result: OrderSearch = {};
+  const view = orderViewSchema.safeParse(search['view']).data;
+  const result: OrderSearch = view === undefined ? {} : { view };
   for (const key of ORDER_FILTER_KEYS) {
     const value = searchValue(search[key]);
     if (value !== undefined && isOrderFilterValue(key, value)) result[key] = value;

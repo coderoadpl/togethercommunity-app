@@ -18,6 +18,8 @@ interface OrderShipxProps {
   onCreate: (parcelTemplate: ParcelTemplate | undefined, markShipped: boolean, sendingMethod: ShipxSendingMethod | undefined) => void;
   onDiscard: (parcelTemplate: ParcelTemplate | undefined, sendingMethod: ShipxSendingMethod | undefined) => void;
   onDownloadLabel: () => void;
+  onRefresh?: () => void;
+  refreshing?: boolean;
 }
 
 const AUTOMATIC = 'automatic';
@@ -41,7 +43,7 @@ const receiverRejection = (error: unknown, usesLocker: boolean): 'editable' | 'e
 const hintReason = (reason: ShipxOrderView['reason']): (typeof SHIPX_SETUP_GAPS)[number] | null =>
   SHIPX_SETUP_GAPS.find((candidate) => candidate === reason) ?? null;
 
-export const OrderShipx = ({ order, view, canCreate, pending, discarding, downloading, error, onCorrectDelivery, onCreate, onDiscard, onDownloadLabel }: OrderShipxProps) => {
+export const OrderShipx = ({ order, view, canCreate, pending, discarding, downloading, error, onCorrectDelivery, onCreate, onDiscard, onDownloadLabel, onRefresh, refreshing = false }: OrderShipxProps) => {
   const t = useTranslations();
   const [markShipped, setMarkShipped] = useState(false);
   const [confirming, setConfirming] = useState<'create' | 'discard' | null>(null);
@@ -53,7 +55,8 @@ export const OrderShipx = ({ order, view, canCreate, pending, discarding, downlo
   const canPrint = labelReady && (order.fulfilmentStatus !== 'shipped' || (
     order.shipment?.carrier === 'inpost' && order.shipment.trackingNumber.trim() === (shipment?.trackingNumber ?? order.label?.trackingNumber)?.trim()
   ));
-  const showCreate = canCreate && view?.available === true && view.service !== null && !labelReady && !labelCanceled;
+  const shipped = order.fulfilmentStatus === 'shipped';
+  const showCreate = !shipped && canCreate && view?.available === true && view.service !== null && !labelReady && !labelCanceled && shipment?.shipxShipmentId == null;
   if (!showCreate && confirming !== null) setConfirming(null);
   if (view === undefined || view.service === null) return null;
   const unconfirmed = shipment !== null && shipxAttemptUnconfirmed(shipment);
@@ -110,6 +113,7 @@ export const OrderShipx = ({ order, view, canCreate, pending, discarding, downlo
 
   return (
     <Stack useFlexGap spacing="0.75rem" data-testid="order-shipx">
+      {!labelReady && !unconfirmed && !labelCanceled && !shipped ? <Typography variant="subtitle2" data-testid="order-delivery-state">{shipment?.shipxShipmentId != null ? t.sales.shipmentInProgress : t.sales.noShipment}</Typography> : null}
       {shipment === null || unconfirmed ? null : (
         <Typography color="text.secondary" data-testid="order-shipx-status">{t.shipx.shipmentStatus({ status: shipment.status })}</Typography>
       )}
@@ -120,7 +124,7 @@ export const OrderShipx = ({ order, view, canCreate, pending, discarding, downlo
       <Stack direction={{ xs: 'column', sm: 'row' }} useFlexGap spacing="0.75rem">
         {showCreate ? (
           <Button variant="contained" disabled={busy} onClick={() => { setMarkShipped(false); setSendingMethodOverride(undefined); setConfirming('create'); }} data-testid="order-shipx-create">
-            {pending ? t.shipx.creating : t.shipx.create}
+            {pending ? t.shipx.creating : unconfirmed ? t.sales.continueShipment : t.shipx.create}
           </Button>
         ) : null}
         {showCreate && discardable ? (
@@ -128,6 +132,7 @@ export const OrderShipx = ({ order, view, canCreate, pending, discarding, downlo
             {t.shipx.discardAttempt}
           </Button>
         ) : null}
+        {awaitingPayment && onRefresh !== undefined ? <Button variant="outlined" disabled={refreshing} onClick={onRefresh}>{t.sales.refreshInvoice}</Button> : null}
         {canPrint ? (
           <Button variant="outlined" disabled={downloading} onClick={onDownloadLabel} data-testid="order-shipx-label">
             {downloading ? t.shipx.downloadingLabel : t.shipx.printLabel}

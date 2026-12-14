@@ -24,14 +24,15 @@ import {
 } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
-import { PanelPage, SectionCard } from '../../../components/layout/index.js';
+import { PanelPage, SectionCard, StatusView } from '../../../components/layout/index.js';
 import { errorCodeOf, localizeInvoiceError, localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDateTime, formatPrice } from '../../../lib/format.js';
 import { OrderDetailValue } from '../../../theme.js';
 import { usePanelContext } from '../panel-context.js';
 import { PanelBackLink } from '../PanelBackLink.js';
 import { BuyerTimeline } from './BuyerTimeline.js';
-import { OrderMemberIdentity } from './OrderMemberIdentity.js';
+import { OrderMemberIdentity, orderMemberTitle } from './OrderMemberIdentity.js';
+import { OrderNumber } from './OrderNumber.js';
 import { OrderInvoiceRequestState } from './OrderInvoiceCells.js';
 import { OrderShipment } from './OrderShipment.js';
 import { OrderRefundJob, RefundStatusChip } from './OrderRefundJob.js';
@@ -44,20 +45,39 @@ import { saveShipmentLabel } from './shipment-label-download.js';
 import { OrderShipx } from './OrderShipx.js';
 import { OrderPersonalization } from './OrderPersonalization.js';
 import { OffPackingListNote, OrderPaymentCard, OrderStaffRefundHistory, type RefundActionState } from './OrderStaffRefunds.js';
+import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { StaffRefundDialog, newRefundRequestKey } from './StaffRefundDialog.js';
 
-const columnSx = { display: { xs: 'contents', lg: 'flex' }, flexDirection: 'column', gap: '1.5rem', minWidth: 0 } as const;
+const OrderSurface = ({ title, inspector, children, action, backTo, state }: { title: string; inspector: boolean; children?: ReactNode; action?: ReactNode; backTo?: ReactNode; state?: Parameters<typeof PanelPage>[0]['state'] }) => {
+  if (!inspector) return <PanelPage title={title} width="detail" action={action} backTo={backTo} {...(state === undefined ? {} : { state })}>{children}</PanelPage>;
+  return <Box sx={{ p: 1.5, minWidth: 0 }}>
+    <Typography component="h2" variant="h6" sx={{ overflowWrap: 'anywhere', mb: 1 }}>{title}</Typography>
+    {state === undefined ? children : <StatusView state={state} />}
+  </Box>;
+};
 
 const Slot = ({ order, children }: { order: number; children: ReactNode }) => (
   <Box sx={{ order: { xs: order, lg: 0 }, minWidth: 0 }}>{children}</Box>
 );
 
-export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
+const SecondaryDetails = ({ title, collapsed, children }: { title: string; collapsed: boolean; children: ReactNode }) => {
+  const [expanded, setExpanded] = useState(!collapsed);
+  if (!collapsed) return children;
+  return <Box component="details" onToggle={(event) => setExpanded(event.currentTarget.open)}>
+    <Typography component="summary" variant="subtitle2">{title}</Typography>
+    {expanded ? children : null}
+  </Box>;
+};
+
+export const OrderDetailPage = ({ orderId, inspector = false, onQueueActionComplete }: { orderId: string; inspector?: boolean; onQueueActionComplete?: () => void }) => {
   const t = useTranslations();
+  const [invoiceConfirmation, setInvoiceConfirmation] = useState<'issue' | 'send' | null>(null);
+  const columnSx = { display: inspector ? 'flex' : { xs: 'contents', lg: 'flex' }, flexDirection: 'column', gap: inspector ? '0.75rem' : '1.5rem', minWidth: 0 } as const;
   const { language } = useLanguage();
   const { tenant, emailVerified, impersonating = false } = usePanelContext();
   const theme = useTheme();
-  const detailsInRail = useMediaQuery(theme.breakpoints.only('lg'), { noSsr: true });
+  const railViewport = useMediaQuery(theme.breakpoints.only('lg'), { noSsr: true });
+  const detailsInRail = !inspector && railViewport;
   const queryClient = useQueryClient();
   const canWriteInvoice = tenant.staffRole === 'owner' || tenant.staffRole === 'admin';
   const detail = useQuery(actions.order(orderId));
@@ -74,12 +94,14 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
   const sendInvoice = useMutation({
     ...actions.sendInvoice,
     onSuccess: async () => {
+      onQueueActionComplete?.();
       await queryClient.invalidateQueries(actions.ordersInvalidates());
     },
   });
   const shipOrder = useMutation({
     ...actions.shipOrder,
     onSuccess: async () => {
+      onQueueActionComplete?.();
       await queryClient.invalidateQueries(actions.ordersInvalidates());
     },
   });
@@ -152,11 +174,11 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
   };
 
   if (detail.isPending) {
-    return <PanelPage title={t.sections.sales} state={{ kind: 'loading', label: t.sales.loading }} />;
+    return <OrderSurface inspector={inspector} title={t.sections.sales} state={{ kind: 'loading', label: t.sales.loading }} />;
   }
   if (detail.isError) {
     return (
-      <PanelPage
+      <OrderSurface inspector={inspector}
         title={t.sections.sales}
         state={{ kind: 'error', message: localizePanelError(detail.error, t), retry: { label: t.common.retry, onRetry: () => void detail.refetch() } }}
       />
@@ -263,23 +285,23 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
   );
 
   return (
-    <PanelPage
-      title={t.sales.orderTitle({ id: order.id })}
-      width="detail"
+    <OrderSurface inspector={inspector}
+      title={`${orderMemberTitle(order, t.deletedContent.member).split('\n')[0]} · ${order.productTitle} · ${formatDateTime(order.createdAt, language, SALES_LINK_TIME_ZONE)}`}
       action={<Button href={`/panel/orders/verify/${encodeURIComponent(order.verificationToken ?? order.id)}`} variant="outlined">{t.orderVerification.title}</Button>}
       backTo={<PanelBackLink to="/panel/sales">{t.sales.allOrders}</PanelBackLink>}
     >
+      <OrderNumber id={order.id} />
       <Box
         data-testid="order-detail-layout"
         sx={{
-          display: { xs: 'flex', lg: 'grid' },
+          display: inspector ? 'flex' : { xs: 'flex', lg: 'grid' },
           flexDirection: 'column',
           gap: '1.5rem',
           alignItems: { lg: 'start' },
           gridTemplateColumns: { lg: 'minmax(0, 1fr) 24rem', xl: 'minmax(0, 3fr) minmax(0, 2fr) 26rem' },
         }}
       >
-        <Box sx={{ ...columnSx, display: { xs: 'contents', lg: 'flex', xl: 'contents' } }}>
+        <Box sx={{ ...columnSx, display: inspector ? 'flex' : { xs: 'contents', lg: 'flex', xl: 'contents' } }}>
           <Box sx={columnSx}>
             {order.lines === undefined || order.lines.length === 0 ? null : (
               <Slot order={2}><SectionCard title={t.salesLinks.products}><OfferLines lines={order.lines} currency={order.currency} lineName={orderLineLabel} afterName={linePersonalization} /></SectionCard></Slot>
@@ -287,8 +309,8 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
             {staffRefunds.length === 0 ? null : <Slot order={3}><OrderStaffRefundHistory refunds={staffRefunds} order={order} /></Slot>}
             {detail.data.refundJob === null ? null : <Slot order={4}><OrderRefundJob job={detail.data.refundJob} /></Slot>}
             {tenant.staffRole !== null && capabilitiesForPrincipal(tenant.staffRole).includes('order:read') ?
-              <Slot order={8}><BuyerTimeline key={JSON.stringify([tenant.id, orderId])} scope="order" tenantId={tenant.id} scopeId={orderId} canWrite={canShip && emailVerified && !impersonating} /></Slot> : null}
-            <Slot order={8}><DownloadCopies query={{ orderId }} /></Slot>
+              <Slot order={8}><SecondaryDetails collapsed={inspector} title={t.buyerTimeline.title}><BuyerTimeline key={JSON.stringify([tenant.id, orderId])} scope="order" tenantId={tenant.id} scopeId={orderId} canWrite={canShip && emailVerified && !impersonating} /></SecondaryDetails></Slot> : null}
+            <Slot order={8}><SecondaryDetails collapsed={inspector} title={t.downloadCopies.title}><DownloadCopies query={{ orderId }} /></SecondaryDetails></Slot>
           </Box>
           <Box sx={columnSx}>
             {detailsInRail ? null : detailsCard}
@@ -409,7 +431,7 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                   ) : null}
                   {canWriteInvoice && !billingIncomplete && detail.data.invoice?.ksef?.state === 'held' ? (
                     <Button variant="contained" disabled={sendInvoice.isPending}
-                      onClick={() => sendInvoice.mutate(order.id)}>
+                      onClick={() => setInvoiceConfirmation('send')}>
                       {t.sales.sendToKsef}
                     </Button>
                   ) : null}
@@ -417,7 +439,7 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                     <Button
                       variant="contained"
                       disabled={issueInvoice.isPending}
-                      onClick={() => issueInvoice.mutate(order.id)}
+                      onClick={() => setInvoiceConfirmation('issue')}
                     >
                       {issueInvoice.isPending ? t.sales.issuingInvoice : t.sales.issueInvoice}
                     </Button>
@@ -480,6 +502,8 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                     error={createShipment.error ?? discardShipment.error ?? downloadLabel.error}
                     discarding={discardShipment.isPending}
                     downloading={downloadLabel.isPending}
+                    refreshing={shipx.isFetching}
+                    onRefresh={() => void shipx.refetch()}
                     onCreate={(parcelTemplate, markShipped, sendingMethod) => {
                       downloadLabel.reset();
                       discardShipment.reset();
@@ -500,7 +524,7 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
                     canWrite={canShip && !impersonating} canAccept={tenant.staffRole === 'owner' && emailVerified && !impersonating} /> : null}
                   <OrderShipment
                     order={order}
-                    canShip={canShip}
+                    canShip={canShip && order.shipping.carrier !== 'furgonetka' && (shipxShipment == null || shipxShipment.status === SHIPX_STATUS_CANCELED || order.label != null)}
                     pending={shipOrder.isPending}
                     error={shipOrder.isError ? localizePanelError(shipOrder.error, t) : null}
                     onShip={(input) => shipOrder.mutate({ orderId: order.id, ...input })}
@@ -521,6 +545,12 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
           {detailsInRail ? detailsCard : null}
         </Box>
       </Box>
+      <ConfirmDialog open={invoiceConfirmation !== null} title={invoiceConfirmation === 'send' ? t.sales.sendToKsef : t.sales.issueInvoice} body={t.sales.invoiceActionConfirm} confirmLabel={invoiceConfirmation === 'send' ? t.sales.sendToKsef : t.sales.issueInvoice} cancelLabel={t.common.cancel} onClose={() => setInvoiceConfirmation(null)} onConfirm={() => {
+        const confirmed = invoiceConfirmation;
+        setInvoiceConfirmation(null);
+        if (confirmed === 'send') sendInvoice.mutate(order.id);
+        if (confirmed === 'issue') issueInvoice.mutate(order.id);
+      }} />
       {preview === null || refundDialog.requestKey === '' ? null : (
         <StaffRefundDialog
           key={refundDialog.requestKey}
@@ -531,6 +561,6 @@ export const OrderDetailPage = ({ orderId }: { orderId: string }) => {
           onClose={() => setRefundDialog((current) => ({ ...current, open: false }))}
         />
       )}
-    </PanelPage>
+    </OrderSurface>
   );
 };

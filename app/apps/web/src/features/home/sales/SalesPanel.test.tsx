@@ -183,6 +183,8 @@ describe('SalesPanel', () => {
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog', { name: en.dataGrid.addFilter })).toBeNull());
 
+    await user.click(screen.getByRole('button', { name: en.sales.exportMenu }));
+
     await user.click(screen.getByTestId('sales-export-csv'));
     await waitFor(() => expect(exportQueries).toHaveLength(1));
     expect(exportQueries[0]).toContain('format=csv');
@@ -236,7 +238,9 @@ describe('SalesPanel', () => {
     renderWithProviders(<PanelContextProvider value={{ tenant: { id: 't1', slug: 'acme', name: 'Acme', staffRole: 'owner', memberId: 'm1' }, email: 'owner@example.com', emailVerified: true }}><RouterProvider router={router} /></PanelContextProvider>);
 
     expect(await screen.findByTestId('sales-row')).toHaveTextContent('Workshop');
-    expect(screen.getByTestId('sales-export-csv')).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: en.sales.exportMenu }));
+    expect(screen.getByTestId('sales-export-csv')).not.toHaveAttribute('aria-disabled', 'true');
+    await user.keyboard('{Escape}');
 
     await user.click(screen.getByRole('button', { name: en.dataGrid.addFilter }));
     await user.click(within(await screen.findByRole('dialog', { name: en.dataGrid.addFilter })).getByRole('combobox', { name: en.sales.mode }));
@@ -244,8 +248,10 @@ describe('SalesPanel', () => {
 
     await waitFor(() => expect(listQueries.some((query) => query.includes('mode=test'))).toBe(true));
     await waitFor(() => expect(screen.getByTestId('sales-row')).toHaveTextContent(en.sales.testChip));
-    expect(screen.getByTestId('sales-export-csv')).toBeDisabled();
-    expect(screen.getByTestId('sales-export-json')).toBeDisabled();
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: en.sales.exportMenu }));
+    expect(screen.getByTestId('sales-export-csv')).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByTestId('sales-export-json')).toHaveAttribute('aria-disabled', 'true');
   });
 });
 
@@ -492,6 +498,8 @@ describe('controlled KSeF submission', () => {
     );
     await renderOrderDetail();
     await userEvent.click(await screen.findByRole('button', { name: en.sales.issueInvoice }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.sales.issueInvoice }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(await screen.findByText(en.sales.ksefStates.held)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: en.sales.sendToKsef })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: en.sales.issueInvoice })).not.toBeInTheDocument();
@@ -519,6 +527,8 @@ describe('controlled KSeF submission', () => {
     expect(screen.queryByRole('link', { name: en.sales.ksefPdfDownload })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: en.sales.ksefUpoDownload })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: en.sales.sendToKsef }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.sales.sendToKsef }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await waitFor(() => expect(sent).toEqual(['o1']));
     await waitFor(() => expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(true));
   });
@@ -548,19 +558,23 @@ describe('controlled KSeF submission', () => {
     queryClient.setQueryData(detailKey, { order: heldOrder('o1'), invoice: heldInvoice('o1') });
     expect(queryClient.getQueryState(detailKey)?.isInvalidated).toBe(false);
     const rows = await screen.findAllByTestId('sales-row');
-    const bulk = screen.getByRole('button', { name: en.sales.sendSelectedToKsef });
-    expect(bulk).toBeDisabled();
+    expect(screen.queryByTestId('sales-bulk-bar')).not.toBeInTheDocument();
     const firstRow = rows[0];
     const secondRow = rows[1];
     const thirdRow = rows[2];
     if (firstRow === undefined || secondRow === undefined || thirdRow === undefined) throw new Error('Expected three invoice rows');
     await userEvent.click(within(firstRow).getByRole('checkbox'));
     await userEvent.click(within(thirdRow).getByRole('checkbox'));
+    const bulk = screen.getByRole('button', { name: en.sales.sendSelectedToKsef });
     await userEvent.click(bulk);
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.sales.sendToKsef }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await waitFor(() => expect(sent).toEqual(['o1', 'o3']));
     await waitFor(() => expect(queryClient.getQueryState(detailKey)?.isInvalidated).toBe(true));
     await waitFor(() => expect(bulk).toBeDisabled());
     await userEvent.click(within(secondRow).getByRole('button', { name: en.sales.sendToKsef }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.sales.sendToKsef }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await waitFor(() => expect(sent).toEqual(['o1', 'o3', 'o2']));
   });
 
@@ -616,6 +630,8 @@ describe('controlled KSeF submission', () => {
       expect(within(card).getByTestId('sales-invoice-request-labelled')).toHaveTextContent('Invoice requested: Yes');
       const send = within(card).getByRole('button', { name: en.sales.sendToKsef });
       await userEvent.click(send);
+      await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.sales.sendToKsef }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
       await waitFor(() => expect(send).toBeDisabled());
       const checkbox = within(card).getByRole('checkbox');
       expect(checkbox).toBeDisabled();
@@ -632,6 +648,50 @@ describe('controlled KSeF submission', () => {
   });
 });
 
+
+it('requires every selected row to be eligible and stops the batch at the first error', async () => {
+  const sent: string[] = [];
+  server.use(
+    http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: [] } })),
+    http.get('/api/coupons/options', () => HttpResponse.json({ ok: true, data: { coupons: [] } })),
+    http.get('/api/orders/reconciliation', () => HttpResponse.json({ ok: true, data: { rows: [], checkedThrough: '2026-07-28T10:00:00Z' } })),
+    http.get('/api/orders', () => HttpResponse.json({ ok: true, data: {
+      orders: ['o1', 'o2', 'o3', 'o4'].map((id) => ({ ...heldOrder(id), invoice: id === 'o4' ? null : heldInvoice(id) })), total: 4, page: 1, pageSize: 25,
+    } })),
+    http.post('/api/orders/:orderId/invoice/send', ({ params }) => {
+      sent.push(String(params.orderId));
+      return params.orderId === 'o2'
+        ? HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Unavailable' } }, { status: 500 })
+        : HttpResponse.json({ ok: true, data: { invoice: heldInvoice(String(params.orderId)) } });
+    }),
+  );
+  const root = createRootRoute();
+  const route = createRoute({ getParentRoute: () => root, path: '/panel/sales', component: SalesPanel });
+  const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ['/panel/sales'] }) });
+  await router.load();
+  renderWithProviders(<PanelContextProvider value={{ tenant: { id: 't1', slug: 'acme', name: 'Acme', staffRole: 'owner', memberId: 'm1' }, email: 'owner@example.com', emailVerified: true }}><RouterProvider router={router} /></PanelContextProvider>);
+  const rows = await screen.findAllByTestId('sales-row');
+  const checkbox = (index: number) => within(rows[index] ?? document.body).getByRole('checkbox');
+  await userEvent.click(checkbox(0));
+  await userEvent.click(checkbox(3));
+  const bulk = screen.getByRole('button', { name: en.sales.sendSelectedToKsef });
+  expect(bulk).toBeDisabled();
+  expect(screen.getByText(en.sales.bulkNotReady)).toBeVisible();
+  await userEvent.click(checkbox(3));
+  await userEvent.click(checkbox(1));
+  await userEvent.click(checkbox(2));
+  expect(bulk).toBeEnabled();
+  await userEvent.click(bulk);
+  expect(sent).toEqual([]);
+  await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.sales.sendToKsef }));
+  await waitFor(() => expect(sent).toEqual(['o1', 'o2']));
+  expect(await screen.findByText(en.sales.bulkStopped({ id: 'o2' }))).toBeInTheDocument();
+  expect(screen.getByText(en.sales.bulkProgress({ sent: 1, total: 3 }))).toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(checkbox(0)).not.toBeChecked();
+  expect(checkbox(1)).toBeChecked();
+  expect(checkbox(2)).toBeChecked();
+});
 
 describe('order attribution', () => {
   it('shows present campaign and click identifiers in the Source section', async () => {

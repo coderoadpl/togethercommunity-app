@@ -9,24 +9,27 @@ import { ResponsiveTable, SectionCard, StatusView } from '../../../components/la
 import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatPrice } from '../../../lib/format.js';
 
-const previousMonth = () => {
-  const day = new Intl.DateTimeFormat('en-CA', { timeZone: SALES_LINK_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-  const first = new Date(`${day.slice(0, 7)}-01T00:00:00Z`);
+const monthRange = (month: string) => {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return null;
+  const first = new Date(`${month}-01T00:00:00Z`);
+  first.setUTCMonth(first.getUTCMonth() + 1);
   first.setUTCDate(0);
-  const to = first.toISOString().slice(0, 10);
-  return { from: `${to.slice(0, 7)}-01`, to };
+  return consumerSalesQuerySchema.safeParse({ from: `${month}-01`, to: first.toISOString().slice(0, 10) }).data ?? null;
 };
 
 export const ConsumerSalesCard = () => {
   const t = useTranslations();
   const { language } = useLanguage();
   const queryClient = useQueryClient();
-  const [range, setRange] = useState(previousMonth);
+  const [month, setMonth] = useState('');
+  const [submittedMonth, setSubmittedMonth] = useState('');
+  const range = monthRange(submittedMonth);
+  const draftRange = monthRange(month);
   const [downloading, setDownloading] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
-  const valid = consumerSalesQuerySchema.safeParse(range).success;
-  const summary = useQuery({ ...actions.consumerSalesSummary(range), enabled: valid });
+  const summary = useQuery({ ...actions.consumerSalesSummary(range ?? { from: '', to: '' }), enabled: range !== null });
   const download = async () => {
+    if (range === null) return;
     setDownloading(true);
     setExportError(null);
     try {
@@ -48,13 +51,21 @@ export const ConsumerSalesCard = () => {
     <Stack spacing={2}>
       <Typography>{t.sales.consumerSalesHint}</Typography>
       <Typography variant="caption">{t.salesLinks.timezone}: {SALES_LINK_TIME_ZONE}</Typography>
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
-        <TextField type="date" label={t.sales.consumerSalesFrom} value={range.from} onChange={(event) => setRange({ ...range, from: event.target.value })} slotProps={{ inputLabel: { shrink: true } }} />
-        <TextField type="date" label={t.sales.consumerSalesTo} value={range.to} onChange={(event) => setRange({ ...range, to: event.target.value })} slotProps={{ inputLabel: { shrink: true } }} />
-        <Button disabled={!valid || summary.isPending || summary.isError || downloading} onClick={() => void download()}>{t.sales.consumerSalesDownload}</Button>
+      <Stack component="form" direction={{ xs: 'column', sm: 'row' }} spacing={2} onSubmit={(event) => {
+        event.preventDefault();
+        if (draftRange === null) return;
+        setExportError(null);
+        setSubmittedMonth(month);
+      }}>
+        <TextField type="month" label={t.sales.consumerSalesMonth} value={month} onChange={(event) => setMonth(event.target.value)} slotProps={{ inputLabel: { shrink: true } }} />
+        <Button type="submit" disabled={draftRange === null || summary.isFetching}>{t.sales.consumerSalesLoad}</Button>
+        <Button disabled={range === null || month !== submittedMonth || summary.isPending || summary.isError || downloading} onClick={() => void download()}>{t.sales.consumerSalesDownload}</Button>
       </Stack>
-      {!valid ? <Alert severity="error">{t.coupons.invalidDateRange}</Alert> : summary.isPending ? <StatusView state={{ kind: 'loading', label: t.sales.loading }} /> : summary.isError ? <StatusView state={{ kind: 'error', message: localizePanelError(summary.error, t), retry: { label: t.common.retry, onRetry: () => void summary.refetch() } }} /> : null}
-      {valid && data !== undefined ? <ResponsiveTable><Table aria-label={t.sales.consumerSalesTitle}>
+      {range === null ? <Typography color="text.secondary">{t.sales.consumerSalesChooseMonth}</Typography> : <>
+        <Typography data-testid="consumer-sales-range">{t.sales.consumerSalesRange({ from: range.from, to: range.to })}</Typography>
+        {summary.isPending ? <StatusView state={{ kind: 'loading', label: t.sales.loading }} /> : summary.isError ? <StatusView state={{ kind: 'error', message: localizePanelError(summary.error, t), retry: { label: t.common.retry, onRetry: () => void summary.refetch() } }} /> : null}
+      </>}
+      {range !== null && data !== undefined ? <ResponsiveTable><Table aria-label={t.sales.consumerSalesTitle}>
         <TableHead><TableRow>{[t.sales.consumerSalesRate, t.sales.consumerSalesOrders, t.sales.consumerSalesLines, t.sales.consumerSalesNet, t.sales.consumerSalesVat, t.sales.consumerSalesGross].map((label) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead>
         <TableBody>{[...data.rates.map((row) => ({ ...row, label: row.rate === 'exempt' ? t.sales.consumerSalesExempt : `${row.rate}%` })), { ...data.totals, label: t.sales.consumerSalesTotal }].map((row) => <TableRow key={row.label}>
           <TableCell>{row.label}</TableCell><TableCell>{row.orderCount}</TableCell><TableCell>{row.lineCount}</TableCell><TableCell>{formatPrice(row.netCents, data.currency, language)}</TableCell><TableCell>{formatPrice(row.vatCents, data.currency, language)}</TableCell><TableCell>{formatPrice(row.grossCents, data.currency, language)}</TableCell>

@@ -7,100 +7,102 @@ import { fileURLToPath } from 'node:url';
 import type { Browser } from 'playwright-core';
 import { z } from 'zod';
 import { createStorybookCapture, launchStorybookBrowser, prepareStorybookCapture, readRasterizationFacts, screenshotStorybookCapture, startStorybookServer } from './storybook-capture-runtime.js';
+import { captureDiagnosticFields } from './storybook-capture-diagnostics.js';
 import { componentScreens, componentStoryId } from './storybook-component-screens.js';
+import { pageScreens, pageStoryId } from './storybook-page-screens.js';
 import { assertRasterPinActive } from './storybook-raster-pin.js';
-import { VIEWPORTS } from './visual-screen-inventory.js';
+import { includesViewport, VIEWPORTS } from './visual-screen-inventory.js';
 
-export const TOTAL_BUDGET_MS = 12 * 60 * 1000;
+export const TOTAL_BUDGET_MS = 13 * 60 * 1000;
 const ENTRY_BUDGET_MS = 60 * 1000;
-const ENTRIES_PER_LAUNCH = 2;
-const SHOTS_PER_ENTRY = 40;
-const GOLDEN = 'b0cc1c13446560fe086f7f4262dfe76fc64fa13dda8ea769a276aee5ac8047fb';
-const ALTERNATIVE = '19520d63d3df70ee94fd3dfe805c9aea138e1d5967da10c77501441a751aca74';
-type GpuState = Awaited<ReturnType<typeof readRasterizationFacts>>;
-interface Cell {
-  name: 'control' | 'software' | 'no-gpu';
-  flags: string[];
-  budgetMs: number;
-}
-interface Sample {
-  cell: string;
+const LAUNCHES = 2;
+const LOADS_PER_LAUNCH = 8;
+const SHOTS_PER_ENTRY = 10;
+const CLEANUP_BUDGET_MS = 5000;
+
+export const STORY_SELECTION = [
+  { screen: 'telemetry-overview', viewport: 'desktop' },
+  { screen: 'course', viewport: 'desktop' },
+  { screen: 'course-long-curriculum', viewport: 'mobile' },
+  { screen: 'anon-course', viewport: 'desktop' },
+  { screen: 'panel-course', viewport: 'desktop' },
+  { screen: 'lesson-lightbox-light', viewport: 'mobile' },
+  { screen: 'lesson-lightbox-dark', viewport: 'mobile' },
+  { screen: 'sales-link-offer-light-mobile', viewport: 'mobile' },
+  { screen: 'survey-editor-light-mobile', viewport: 'mobile' },
+] as const;
+
+export interface PlannedEntry {
+  story: string;
   launch: number;
-  entry: number;
+  load: number;
+  shots: number;
+}
+export interface Sample {
+  story: string;
+  launch: number;
+  load: number;
   shot: number;
-  sha256: string | null;
+  sha256: string;
   bytes: number;
   milliseconds: number;
-  steps: Record<string, number>;
+}
+interface EntryResult extends PlannedEntry {
+  prepared: boolean;
+  prepareMilliseconds: number;
+  milliseconds: number;
+  cutOff: boolean;
   error: string | null;
 }
+type Facts = Awaited<ReturnType<typeof readRasterizationFacts>>;
 interface Launch {
   launch: number;
   browserVersion: string | null;
-  gpu: GpuState | null;
-  valid: boolean;
-  reasons: string[];
+  featureStatus: Record<string, unknown> | null;
+  driverBugWorkarounds: Facts['driverBugWorkarounds'];
+  valid: boolean | null;
+  cutOff: boolean;
   error: string | null;
 }
-interface Entry {
-  launch: number;
-  entry: number;
-  milliseconds: number;
-  error: string | null;
-}
-interface CellResult {
-  cell: Cell;
-  launches: Launch[];
-  entries: Entry[];
-  samples: Sample[];
-}
 
-export const validateGpuState = (cell: Cell['name'], gpu: GpuState): { valid: boolean; reasons: string[] } => {
-  const reasons: string[] = [];
-  if (cell !== 'no-gpu') {
-    try { assertRasterPinActive(gpu); } catch (error) { reasons.push(String(error)); }
-  }
-  const rasterization = gpu.featureStatus?.['rasterization'];
-  if (cell === 'control' && rasterization !== 'enabled') reasons.push(`GPU rasterization is not enabled: ${String(rasterization)}`);
-  const backend = gpu.auxAttributes?.['skiaBackendType'];
-  if (cell === 'control' && (typeof backend !== 'string' || !backend.startsWith('Graphite'))) reasons.push(`The control backend is not Graphite: ${String(backend)}`);
-  if (cell !== 'control' && (typeof rasterization !== 'string' || !/^(disabled|unavailable)/u.test(rasterization))) {
-    reasons.push(`GPU rasterization was not disabled: ${String(rasterization)}`);
-  }
-  const device = JSON.stringify({ devices: gpu.devices, auxAttributes: gpu.auxAttributes });
-  if (cell === 'control' && /swiftshader|llvmpipe|softpipe|software rasterizer/iu.test(device)) reasons.push('The device is a software renderer');
-  return { valid: reasons.length === 0, reasons };
-};
+export const planEntries = (stories: readonly string[], launches: number, loads: number, shots: number): PlannedEntry[] =>
+  Array.from({ length: launches }, (_, launch) =>
+    Array.from({ length: loads }, (_, load) =>
+      stories.map((story) => ({ story, launch: launch + 1, load: load + 1, shots }))).flat()).flat();
 
-export const summarizeCell = ({ cell, launches, entries, samples }: CellResult) => {
-  const shots = samples.filter((sample) => sample.sha256 !== null);
-  const hashes = [...new Set(shots.flatMap((sample) => sample.sha256 === null ? [] : [sample.sha256]))]
-    .map((sha256) => ({ sha256, count: shots.filter((sample) => sample.sha256 === sha256).length, golden: sha256 === GOLDEN, alternative: sha256 === ALTERNATIVE }))
+export const summarizeStory = (story: string, samples: readonly Sample[]) => {
+  const shots = samples.filter((sample) => sample.story === story);
+  const counts = new Map<string, number>();
+  for (const sample of shots) counts.set(sample.sha256, (counts.get(sample.sha256) ?? 0) + 1);
+  const hashes = [...counts].map(([sha256, count]) => ({ sha256, count }))
     .sort((left, right) => right.count - left.count || left.sha256.localeCompare(right.sha256));
   const majoritySha256 = hashes[0]?.sha256 ?? null;
+  const times = shots.map((sample) => sample.milliseconds).sort((left, right) => left - right);
+  const middle = Math.floor(times.length / 2);
+  const medianMilliseconds = times.length === 0 ? null : times.length % 2 === 0
+    ? ((times[middle - 1] ?? 0) + (times[middle] ?? 0)) / 2 : times[middle] ?? null;
   return {
-    name: cell.name,
-    flags: cell.flags,
-    budgetMs: cell.budgetMs,
-    valid: launches.length > 0 && launches.every((launch) => launch.valid),
-    gpuStates: launches,
-    launches: launches.length,
-    entries: entries.length,
-    completedEntries: entries.filter((entry) => entry.error === null).length,
-    failedEntries: entries.filter((entry) => entry.error !== null),
-    entryDurationsMs: entries.map((entry) => entry.milliseconds),
+    story,
+    launches: new Set(shots.map((sample) => sample.launch)).size,
+    loads: new Set(shots.map((sample) => `${String(sample.launch)}/${String(sample.load)}`)).size,
     shots: shots.length,
     hashes,
     majoritySha256,
-    disagreeingEntries: entries.filter((entry) => {
-      const entryShots = shots.filter((sample) => sample.launch === entry.launch && sample.entry === entry.entry);
-      return new Set(entryShots.map((sample) => sample.sha256)).size > 1;
-    }).length,
-    mixedLaunches: launches.filter((launch) => new Set(shots.filter((sample) => sample.launch === launch.launch).map((sample) => sample.sha256)).size > 1).length,
     nonMajoritySamples: shots.filter((sample) => sample.sha256 !== majoritySha256)
-      .map(({ launch, entry, shot, sha256 }) => ({ launch, entry, shot, sha256 })),
+      .map(({ launch, load, shot, sha256 }) => ({ launch, load, shot, sha256 })),
+    medianMilliseconds,
+    maximumMilliseconds: times.at(-1) ?? null,
   };
 };
+
+export const notRunEntries = (plan: readonly PlannedEntry[], samples: readonly Sample[]) => plan.flatMap((entry) => {
+  const captured = new Set(samples.filter((sample) => sample.story === entry.story && sample.launch === entry.launch && sample.load === entry.load)
+    .map((sample) => sample.shot));
+  const shots = Array.from({ length: entry.shots }, (_, shot) => shot + 1).filter((shot) => !captured.has(shot));
+  return shots.length === 0 ? [] : [{ story: entry.story, launch: entry.launch, load: entry.load, shots }];
+});
+
+class DeadlineError extends Error {}
 
 export const withinDeadline = async <T>(deadline: number, run: () => Promise<T>): Promise<T> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -108,7 +110,7 @@ export const withinDeadline = async <T>(deadline: number, run: () => Promise<T>)
     return await Promise.race([
       Promise.resolve().then(run),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Entry or launch wall-clock deadline exceeded')), Math.max(0, deadline - performance.now()));
+        timer = setTimeout(() => reject(new DeadlineError('Entry or launch wall-clock deadline exceeded')), Math.max(0, deadline - performance.now()));
       }),
     ]);
   } finally {
@@ -127,155 +129,178 @@ const appendFlushed = (path: string, value: unknown): void => {
 };
 
 const closeBrowser = async (browser: Browser): Promise<void> => {
-  await withinDeadline(performance.now() + 5000, () => browser.close()).catch((error: unknown) => console.error(`Browser cleanup: ${String(error)}`));
+  await withinDeadline(performance.now() + 2000, () => browser.close()).catch((error: unknown) => console.error(`Browser cleanup: ${String(error)}`));
 };
 
 export const runExperiment = async (dryRun: boolean): Promise<void> => {
   const startedAt = performance.now();
-  const totalBudgetMs = dryRun ? 100_000 : TOTAL_BUDGET_MS;
-  const cells: Cell[] = [
-    { name: 'control', flags: [], budgetMs: dryRun ? 30_000 : 120_000 },
-    { name: 'software', flags: ['--disable-gpu-rasterization'], budgetMs: dryRun ? 30_000 : 270_000 },
-    { name: 'no-gpu', flags: ['--disable-gpu'], budgetMs: dryRun ? 30_000 : 270_000 },
-  ];
+  const totalBudgetMs = dryRun ? 90_000 : TOTAL_BUDGET_MS;
+  const deadline = startedAt + totalBudgetMs - CLEANUP_BUDGET_MS;
   const output = resolve('out/visual');
   rmSync(output, { recursive: true, force: true });
   mkdirSync(output, { recursive: true });
-  writeFileSync(join(output, 'samples.jsonl'), '');
-  const results: CellResult[] = [];
-  const distinctPngs = new Map<string, string>();
-  const summary = (error: string | null = null) => ({
-    dryRun,
-    nativeGpuPreflightSkipped: dryRun,
-    story: 'telemetry-overview--shadcn--desktop',
-    totalBudgetMs,
-    entryBudgetMs: ENTRY_BUDGET_MS,
-    entriesPerLaunch: ENTRIES_PER_LAUNCH,
-    shotsPerEntry: SHOTS_PER_ENTRY,
+  for (const file of ['samples.jsonl', 'launches.jsonl']) writeFileSync(join(output, file), '');
+  const stories: { story: string; spec: (typeof pageScreens)[number]; viewport: (typeof VIEWPORTS)[number]; id: string }[] = [];
+  const skippedStories: { screen: string; viewport: string; reason: string }[] = [];
+  for (const selected of STORY_SELECTION) {
+    const spec = [...pageScreens, ...componentScreens].find((entry) => entry.name === selected.screen);
+    const viewport = VIEWPORTS.find((entry) => entry.name === selected.viewport);
+    if (!spec || !viewport || !includesViewport(spec, viewport)) {
+      skippedStories.push({ ...selected, reason: 'Screen or viewport is not available in the shared Storybook capture inventory' });
+      continue;
+    }
+    stories.push({ story: `${spec.name}--shadcn--${viewport.name}`, spec, viewport, id: componentStoryId(spec.name) ?? pageStoryId(spec.name, viewport.name) });
+  }
+  const plan = planEntries(stories.map(({ story }) => story), dryRun ? 1 : LAUNCHES, dryRun ? 1 : LOADS_PER_LAUNCH, dryRun ? 3 : SHOTS_PER_ENTRY);
+  const samples: Sample[] = [];
+  const launches: Launch[] = [];
+  const entries: EntryResult[] = [];
+  const errors: string[] = [];
+  const pngs = new Set<string>();
+  let cutOff = false;
+  const summary = () => ({
+    dryRun, totalBudgetMs, entryBudgetMs: ENTRY_BUDGET_MS,
     milliseconds: performance.now() - startedAt,
-    golden: GOLDEN,
-    alternative: ALTERNATIVE,
-    distinctPngs: Object.fromEntries(distinctPngs),
-    cells: results.map(summarizeCell),
-    error,
+    stories: stories.map(({ story, spec, viewport, id }) => ({
+      ...summarizeStory(story, samples), screen: spec.name, viewport, storyId: id,
+      entries: entries.filter((entry) => entry.story === story),
+    })),
+    totals: {
+      plannedLaunches: dryRun ? 1 : LAUNCHES, launches: launches.length,
+      plannedLoads: plan.length, loads: entries.filter((entry) => entry.prepared).length,
+      plannedShots: plan.reduce((sum, entry) => sum + entry.shots, 0), shots: samples.length,
+    },
+    skippedStories,
+    notRun: notRunEntries(plan, samples).map((entry) => ({ ...entry, reason: cutOff ? 'Total wall-clock deadline' : 'Runtime failure' })),
+    launches,
+    cutOff,
+    valid: errors.length === 0 && launches.every((launch) => launch.valid !== false),
+    error: errors.length === 0 ? null : errors.join('; '),
   });
-  const hardStop = setTimeout(() => {
-    writeFileSync(join(output, 'summary.json'), JSON.stringify(summary('Experiment wall-clock budget exhausted during cleanup'), null, 2));
-    process.exit(1);
-  }, totalBudgetMs);
+  const writeSummary = () => writeFileSync(join(output, 'summary.json'), JSON.stringify(summary(), null, 2));
+  const wallClockStop = setTimeout(() => {
+    cutOff = true;
+    writeSummary();
+    console.log(`visual-raster-experiment: total wall-clock budget exhausted; ${output}`);
+    process.exit(summary().valid ? 0 : 1);
+  }, Math.max(0, startedAt + totalBudgetMs - performance.now()));
+  wallClockStop.unref();
   let server: Awaited<ReturnType<typeof startStorybookServer>> | undefined;
   let browser: Browser | undefined;
-  let fatalError: string | null = null;
+  let activeLaunch = 0;
+  const captures = new Map<string, Awaited<ReturnType<typeof createStorybookCapture>>>();
   try {
-    const spec = componentScreens.find((screen) => screen.name === 'telemetry-overview');
-    const viewport = VIEWPORTS.find((entry) => entry.name === 'desktop');
-    if (!spec || !viewport) throw new Error('Missing telemetry overview desktop inventory');
-    const id = componentStoryId(spec.name);
     const index = z.object({ entries: z.record(z.object({ type: z.string() })) }).parse(JSON.parse(await readFile(resolve('storybook-static/index.json'), 'utf8')));
-    if (id === null || index.entries[id]?.type !== 'story') throw new Error(`Missing built story: ${String(id)}`);
+    for (const story of stories) if (index.entries[story.id]?.type !== 'story') throw new Error(`Missing built story: ${story.id}`);
     server = await startStorybookServer();
-    const port = server.port;
-    let cellDeadline = startedAt;
-    for (const cell of cells) {
-      cellDeadline += cell.budgetMs;
-      const deadline = Math.min(cellDeadline, startedAt + totalBudgetMs - 5000);
-      const result: CellResult = { cell, launches: [], entries: [], samples: [] };
-      results.push(result);
-      let capture: Awaited<ReturnType<typeof createStorybookCapture>> | undefined;
-      let entryIndex = 0;
-      const record = (sample: Sample): void => {
-        appendFlushed(join(output, 'samples.jsonl'), sample);
-        result.samples.push(sample);
-      };
-      while (performance.now() < deadline) {
-        if (!browser) {
-          const launch: Launch = { launch: result.launches.length + 1, browserVersion: null, gpu: null, valid: false, reasons: [], error: null };
-          result.launches.push(launch);
-          try {
-            await withinDeadline(Math.min(deadline, performance.now() + ENTRY_BUDGET_MS), async () => {
-              const launched = await launchStorybookBrowser(cell.flags);
-              if (performance.now() >= deadline) { await closeBrowser(launched); return; }
-              browser = launched;
-              launch.browserVersion = browser.version();
-              launch.gpu = await readRasterizationFacts(browser);
-              Object.assign(launch, validateGpuState(cell.name, launch.gpu));
-              if (!dryRun && cell.name === 'control') assertRasterPinActive(launch.gpu);
-              capture = await createStorybookCapture(browser, viewport);
-            });
-          } catch (error) {
-            launch.error = String(error);
-            launch.valid = false;
-            launch.reasons.push(String(error));
-            if (performance.now() < deadline) throw error;
-            result.launches.pop();
-            break;
-          } finally {
-            if (result.launches.includes(launch)) appendFlushed(join(output, 'launches.jsonl'), { cell: cell.name, ...launch });
-          }
-          entryIndex = 0;
-        }
-        if (!capture || performance.now() >= deadline) break;
-        entryIndex += 1;
-        const entryStartedAt = performance.now();
-        const entry: Entry = { launch: result.launches.length, entry: entryIndex, milliseconds: 0, error: null };
-        result.entries.push(entry);
-        const steps: Record<string, number> = {};
-        let shot = 1;
-        let active = true;
-        const { page, errors } = capture;
-        errors.length = 0;
+    for (const planned of plan) {
+      if (performance.now() >= deadline) { cutOff = true; break; }
+      if (activeLaunch !== planned.launch) {
+        if (browser) await closeBrowser(browser);
+        browser = undefined;
+        captures.clear();
+        activeLaunch = planned.launch;
+        const launch: Launch = { launch: activeLaunch, browserVersion: null, featureStatus: null, driverBugWorkarounds: [], valid: null, cutOff: false, error: null };
+        launches.push(launch);
+        let acceptingLaunch = true;
         try {
-          await withinDeadline(Math.min(deadline, entryStartedAt + ENTRY_BUDGET_MS), async () => {
-            let stepStartedAt = performance.now();
-            await prepareStorybookCapture(page, spec, viewport.name, port);
-            steps['prepareMs'] = performance.now() - stepStartedAt;
-            for (shot = 1; shot <= SHOTS_PER_ENTRY; shot += 1) {
-              if (!active) return;
-              stepStartedAt = performance.now();
-              const png = await screenshotStorybookCapture(page, spec);
-              if (!active) return;
-              steps['shotMs'] = performance.now() - stepStartedAt;
-              steps['entryMs'] = performance.now() - entryStartedAt;
-              const sha256 = createHash('sha256').update(png).digest('hex');
-              const error = png.length <= (spec.minBytes ?? 10 * 1024) ? `Screenshot is only ${String(png.length)} bytes` : errors.length > 0 ? errors.join('; ') : null;
-              record({ cell: cell.name, launch: entry.launch, entry: entry.entry, shot, sha256, bytes: png.length, milliseconds: performance.now() - startedAt, steps: { ...steps }, error });
-              if (!distinctPngs.has(sha256)) {
-                const file = `${cell.name}--${sha256.slice(0, 16)}.png`;
-                writeFileSync(join(output, file), png);
-                distinctPngs.set(sha256, file);
-              }
-              if (error !== null) throw new Error(error);
+          await withinDeadline(Math.min(deadline, performance.now() + ENTRY_BUDGET_MS), async () => {
+            const launched = await launchStorybookBrowser();
+            if (!acceptingLaunch) { await closeBrowser(launched); return; }
+            browser = launched;
+            const facts = await readRasterizationFacts(launched);
+            if (!acceptingLaunch) return;
+            launch.browserVersion = launched.version();
+            const featureStatus: Record<string, unknown> = {};
+            for (const key of ['rasterization', 'gpu_compositing', 'skia_graphite']) {
+              const value = facts.featureStatus?.[key];
+              if (value !== undefined) featureStatus[key] = value;
             }
+            launch.featureStatus = featureStatus;
+            launch.driverBugWorkarounds = facts.driverBugWorkarounds;
+            assertRasterPinActive(facts);
+            launch.valid = true;
           });
         } catch (error) {
-          active = false;
-          entry.error = String(error);
-          record({ cell: cell.name, launch: entry.launch, entry: entry.entry, shot, sha256: null, bytes: 0, milliseconds: performance.now() - startedAt, steps: { ...steps, entryMs: performance.now() - entryStartedAt }, error: entry.error });
+          acceptingLaunch = false;
+          if (error instanceof DeadlineError && performance.now() >= deadline) {
+            launch.cutOff = true;
+            cutOff = true;
+          } else {
+            launch.valid = false;
+            launch.error = String(error);
+            errors.push(`Launch ${String(activeLaunch)}: ${String(error)}`);
+          }
+        } finally {
+          appendFlushed(join(output, 'launches.jsonl'), launch);
+          writeSummary();
         }
-        entry.milliseconds = performance.now() - entryStartedAt;
-        if (entry.error !== null || entryIndex >= ENTRIES_PER_LAUNCH) {
-          if (browser) await closeBrowser(browser);
-          browser = undefined;
-          capture = undefined;
-        }
+        if (launch.valid !== true || !browser) break;
       }
-      if (browser) await closeBrowser(browser);
-      browser = undefined;
-      const cellSummary = summarizeCell(result);
-      console.log(`${cell.name}: valid=${String(cellSummary.valid)}, ${String(cellSummary.launches)} launches, ${String(cellSummary.completedEntries)}/${String(cellSummary.entries)} complete entries, ${String(cellSummary.shots)} shots, ${String(cellSummary.hashes.length)} hashes, ${String(cellSummary.disagreeingEntries)} disagreeing entries, ${String(cellSummary.mixedLaunches)} mixed launches`);
-      writeFileSync(join(output, 'summary.json'), JSON.stringify(summary(), null, 2));
+      const story = stories.find((entry) => entry.story === planned.story);
+      if (!story || !browser) throw new Error(`Missing planned capture: ${planned.story}`);
+      const entryBrowser = browser;
+      const port = server.port;
+      const entryStartedAt = performance.now();
+      const entry: EntryResult = { ...planned, prepared: false, prepareMilliseconds: 0, milliseconds: 0, cutOff: false, error: null };
+      entries.push(entry);
+      let active = true;
+      try {
+        await withinDeadline(Math.min(deadline, entryStartedAt + ENTRY_BUDGET_MS), async () => {
+          let capture = captures.get(story.story);
+          if (!capture) {
+            capture = await createStorybookCapture(entryBrowser, story.viewport);
+            if (!active) { await capture.context.close(); return; }
+            captures.set(story.story, capture);
+          }
+          const { page, errors: pageErrors } = capture;
+          pageErrors.length = 0;
+          await prepareStorybookCapture(page, story.spec, story.viewport.name, port);
+          if (!active) return;
+          const diagnostics = await page.evaluate(() => ({ fixtureErrors: document.documentElement.dataset['fixtureErrors'], text: document.body.innerText.slice(0, 2000) }));
+          const diagnosticFields = captureDiagnosticFields({ ...diagnostics, pageErrors });
+          if (diagnosticFields.failsGate) throw new Error(`Capture diagnostics failed: ${diagnosticFields.logSuffix}`);
+          entry.prepared = true;
+          entry.prepareMilliseconds = performance.now() - entryStartedAt;
+          for (let shot = 1; shot <= planned.shots; shot += 1) {
+            if (!active) return;
+            const shotStartedAt = performance.now();
+            const png = await screenshotStorybookCapture(page, story.spec);
+            if (!active) return;
+            const milliseconds = performance.now() - shotStartedAt;
+            if (pageErrors.length > 0) throw new Error(pageErrors.join('; '));
+            if (png.length <= (story.spec.minBytes ?? 10 * 1024)) throw new Error(`Screenshot is only ${String(png.length)} bytes`);
+            const sha256 = createHash('sha256').update(png).digest('hex');
+            const sample = { story: story.story, launch: planned.launch, load: planned.load, shot, sha256, bytes: png.length, milliseconds };
+            appendFlushed(join(output, 'samples.jsonl'), sample);
+            samples.push(sample);
+            const file = `${story.story}--${sha256.slice(0, 16)}.png`;
+            if (!pngs.has(file)) { writeFileSync(join(output, file), png); pngs.add(file); }
+          }
+        });
+      } catch (error) {
+        active = false;
+        if (error instanceof DeadlineError && performance.now() >= deadline) { entry.cutOff = true; cutOff = true; }
+        else { entry.error = String(error); errors.push(`${story.story}, launch ${String(planned.launch)}, load ${String(planned.load)}: ${String(error)}`); }
+        const capture = captures.get(story.story);
+        if (capture) await withinDeadline(performance.now() + 1000, () => capture.context.close()).catch(() => undefined);
+        captures.delete(story.story);
+      }
+      entry.milliseconds = performance.now() - entryStartedAt;
+      writeSummary();
+      if (cutOff) break;
     }
-    if (results.some((result) => !result.entries.some((entry) => entry.error === null))) throw new Error('A cell could not complete any entry');
   } catch (error) {
-    fatalError = String(error);
-    throw error;
+    errors.push(String(error));
   } finally {
     if (browser) await closeBrowser(browser);
-    await server?.close();
-    writeFileSync(join(output, 'summary.json'), JSON.stringify(summary(fatalError), null, 2));
-    clearTimeout(hardStop);
-    console.log(`visual-raster-experiment: ${fatalError === null ? 'completed' : fatalError}; ${((performance.now() - startedAt) / 1000).toFixed(2)}s; ${output}`);
+    const runningServer = server;
+    if (runningServer) await withinDeadline(performance.now() + 1000, () => runningServer.close()).catch((error: unknown) => errors.push(`Server cleanup: ${String(error)}`));
+    writeSummary();
+    for (const story of summary().stories) console.log(`${story.story}: ${String(story.shots)} shots, ${String(story.hashes.length)} hashes, median ${String(story.medianMilliseconds)} ms, max ${String(story.maximumMilliseconds)} ms`);
+    console.log(`visual-raster-experiment: valid=${String(summary().valid)}, notRun=${String(summary().notRun.length)}; ${((performance.now() - startedAt) / 1000).toFixed(2)}s; ${output}`);
   }
+  if (!summary().valid) process.exitCode = 1;
 };
 
 if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {

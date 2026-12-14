@@ -12,17 +12,17 @@ export const readRasterizationFacts = async (browser: Browser) => {
   const session = await browser.newBrowserCDPSession();
   try {
     const { gpu } = await session.send('SystemInfo.getInfo');
-    return { ...parseRasterizationFacts(gpu), devices: gpu.devices, auxAttributes: gpu.auxAttributes };
+    return parseRasterizationFacts(gpu);
   } finally {
     await session.detach().catch(() => undefined);
   }
 };
 
-export const launchStorybookBrowser = (extraArgs: string[] = []) => {
+export const launchStorybookBrowser = () => {
   const executablePath = process.env['PLAYWRIGHT_CHROME_EXECUTABLE_PATH'];
   return chromium.launch({
     headless: true,
-    args: [rasterPinSwitch, ...extraArgs],
+    args: [rasterPinSwitch],
     ...(executablePath ? { executablePath } : { channel: 'chrome' }),
   });
 };

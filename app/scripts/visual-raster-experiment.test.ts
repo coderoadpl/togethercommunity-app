@@ -1,57 +1,61 @@
 import { performance } from 'node:perf_hooks';
 import { describe, expect, it } from 'vitest';
-import { summarizeCell, validateGpuState, withinDeadline } from './visual-raster-experiment.js';
+import { notRunEntries, planEntries, summarizeStory, withinDeadline, type Sample } from './visual-raster-experiment.js';
 
-const gpu = {
-  driverBugWorkarounds: ['msaa_is_slow_2'],
-  featureStatus: { rasterization: 'enabled' },
-  devices: [{ vendorId: 1, deviceId: 1, vendorString: 'Apple', deviceString: 'Apple GPU', driverVendor: 'Apple', driverVersion: 'test' }],
-  auxAttributes: { skiaBackendType: 'GraphiteDawnMetal' },
-};
+const sample = (story: string, launch: number, load: number, shot: number, sha256 = 'aaa', milliseconds = 10): Sample =>
+  ({ story, launch, load, shot, sha256, bytes: 100, milliseconds });
 
-const golden = 'b0cc1c13446560fe086f7f4262dfe76fc64fa13dda8ea769a276aee5ac8047fb';
-const alternative = '19520d63d3df70ee94fd3dfe805c9aea138e1d5967da10c77501441a751aca74';
-
-describe('visual raster experiment', () => {
-  it('rejects ignored switches, missing pins, and software control devices', () => {
-    expect(validateGpuState('control', gpu).valid).toBe(true);
-    expect(validateGpuState('software', gpu).valid).toBe(false);
-    const software = { ...gpu, featureStatus: { rasterization: 'disabled_software' } };
-    expect(validateGpuState('software', software).valid).toBe(true);
-    expect(validateGpuState('control', software).valid).toBe(false);
-    expect(validateGpuState('control', { ...gpu, driverBugWorkarounds: [] }).valid).toBe(false);
-    expect(validateGpuState('control', { ...gpu, auxAttributes: { ...gpu.auxAttributes, glRenderer: 'SwiftShader' } }).valid).toBe(false);
-    expect(validateGpuState('no-gpu', gpu).valid).toBe(false);
-    expect(validateGpuState('no-gpu', { ...software, driverBugWorkarounds: [], auxAttributes: { glRenderer: 'SwiftShader' } }).valid).toBe(true);
-    expect(validateGpuState('control', { ...gpu, auxAttributes: {} }).valid).toBe(false);
-    expect(validateGpuState('software', { ...gpu, featureStatus: null }).valid).toBe(false);
-  });
-
-  it('counts triples, mixed launches, known hashes, and every minority coordinate', () => {
-    const result = summarizeCell({
-      cell: { name: 'control', flags: [], budgetMs: 100 },
-      launches: [{ launch: 1, browserVersion: 'test', gpu, valid: true, reasons: [], error: null }],
-      entries: [
-        { launch: 1, entry: 1, milliseconds: 10, error: null },
-        { launch: 1, entry: 2, milliseconds: 10, error: null },
-        { launch: 1, entry: 3, milliseconds: 10, error: 'deadline' },
-      ],
-      samples: [golden, golden, alternative, golden, golden, golden, null].map((sha256, index) => ({
-        cell: 'control', launch: 1, entry: Math.floor(index / 3) + 1, shot: index % 3 + 1,
-        sha256, bytes: sha256 === null ? 0 : 100, milliseconds: index, steps: {}, error: sha256 === null ? 'deadline' : null,
-      })),
-    });
-    expect(result).toMatchObject({ valid: true, launches: 1, entries: 3, completedEntries: 2, shots: 6, disagreeingEntries: 1, mixedLaunches: 1, majoritySha256: golden });
-    expect(result.hashes).toEqual([
-      { sha256: golden, count: 5, golden: true, alternative: false },
-      { sha256: alternative, count: 1, golden: false, alternative: true },
+describe('visual software raster stress probe', () => {
+  it('gives every story its first load before repeats and every first launch before the second', () => {
+    expect(planEntries(['a', 'b', 'c'], 2, 2, 40)).toEqual([
+      ...['a', 'b', 'c'].map((story) => ({ story, launch: 1, load: 1, shots: 40 })),
+      ...['a', 'b', 'c'].map((story) => ({ story, launch: 1, load: 2, shots: 40 })),
+      ...['a', 'b', 'c'].map((story) => ({ story, launch: 2, load: 1, shots: 40 })),
+      ...['a', 'b', 'c'].map((story) => ({ story, launch: 2, load: 2, shots: 40 })),
     ]);
-    expect(result.nonMajoritySamples).toEqual([{ launch: 1, entry: 1, shot: 3, sha256: alternative }]);
-    expect(result.failedEntries).toHaveLength(1);
+    expect(planEntries(['a', 'b'], 1, 1, 3)).toEqual([
+      { story: 'a', launch: 1, load: 1, shots: 3 },
+      { story: 'b', launch: 1, load: 1, shots: 3 },
+    ]);
   });
 
-  it('does not validate an unmeasured cell', () => {
-    expect(summarizeCell({ cell: { name: 'control', flags: [], budgetMs: 1 }, launches: [], entries: [], samples: [] }).valid).toBe(false);
+  it('aggregates hashes across launches and loads and records each minority coordinate', () => {
+    const result = summarizeStory('a', [
+      sample('a', 1, 1, 1, 'aaa', 10),
+      sample('a', 1, 1, 2, 'bbb', 40),
+      sample('a', 1, 2, 1, 'aaa', 20),
+      sample('a', 2, 1, 1, 'aaa', 30),
+      sample('a', 2, 1, 2, 'bbb', 50),
+      sample('b', 1, 1, 1, 'ccc', 999),
+    ]);
+    expect(result).toEqual({
+      story: 'a', launches: 2, loads: 3, shots: 5,
+      hashes: [{ sha256: 'aaa', count: 3 }, { sha256: 'bbb', count: 2 }],
+      majoritySha256: 'aaa',
+      nonMajoritySamples: [
+        { launch: 1, load: 1, shot: 2, sha256: 'bbb' },
+        { launch: 2, load: 1, shot: 2, sha256: 'bbb' },
+      ],
+      medianMilliseconds: 30, maximumMilliseconds: 50,
+    });
+  });
+
+  it('has deterministic tied majorities and even medians, and handles no measurements', () => {
+    expect(summarizeStory('a', [sample('a', 1, 1, 1, 'bbb', 30), sample('a', 1, 1, 2, 'aaa', 10)]))
+      .toMatchObject({ majoritySha256: 'aaa', medianMilliseconds: 20, maximumMilliseconds: 30 });
+    expect(summarizeStory('a', [])).toMatchObject({ launches: 0, loads: 0, shots: 0, hashes: [], majoritySha256: null, nonMajoritySamples: [], medianMilliseconds: null, maximumMilliseconds: null });
+  });
+
+  it('accounts for every missing shot in partial and untouched entries without hiding repeats', () => {
+    const plan = planEntries(['a', 'b'], 2, 2, 3);
+    const samples = [sample('a', 1, 1, 1), sample('a', 1, 1, 2), sample('a', 1, 1, 3), sample('b', 1, 1, 1)];
+    const notRun = notRunEntries(plan, samples);
+    expect(notRun).toHaveLength(7);
+    expect(notRun[0]).toEqual({ story: 'b', launch: 1, load: 1, shots: [2, 3] });
+    expect(notRun.at(-1)).toEqual({ story: 'b', launch: 2, load: 2, shots: [1, 2, 3] });
+    expect(notRun.reduce((sum, entry) => sum + entry.shots.length, samples.length)).toBe(24);
+    expect(notRunEntries(plan, plan.flatMap((entry) => Array.from({ length: entry.shots }, (_, shot) => sample(entry.story, entry.launch, entry.load, shot + 1))))).toEqual([]);
+    expect(notRunEntries([], [])).toEqual([]);
   });
 
   it('bounds a hanging entry without waiting for the operation to finish', async () => {

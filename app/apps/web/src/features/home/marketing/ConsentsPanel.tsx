@@ -230,7 +230,7 @@ export const ConsentsPanel = () => {
   const consents = useQuery(actions.marketingConsents);
   const navigate = useNavigate();
   return (
-    <PanelPage title={t.marketing.consentsTitle} description={t.marketing.consentsDescription} action={<Button component={Link} to="/panel/marketing/consents/new" variant="contained">+ {t.common.add}</Button>}>
+    <PanelPage width="studio" title={t.marketing.consentsTitle} description={t.marketing.consentsDescription} action={<Button component={Link} to="/panel/marketing/consents/new" variant="contained">+ {t.common.add}</Button>}>
       <ListSection isEmpty={consents.isSuccess && consents.data.definitions.length === 0} empty={<StatusView state={{ kind: 'empty', title: t.marketing.consentsEmpty, action: <Button component={Link} to="/panel/marketing/consents/new">+ {t.common.add}</Button> }} />}>
         {consents.isPending ? <StatusView state={{ kind: 'loading', label: t.marketing.consentsLoading }} /> : consents.isError ? <StatusView state={{ kind: 'error', message: localizePanelError(consents.error, t), retry: { label: t.common.retry, onRetry: () => void consents.refetch() } }} /> : (
           <Stack useFlexGap spacing="1rem">

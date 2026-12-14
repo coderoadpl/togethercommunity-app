@@ -99,7 +99,7 @@ export const SchedulerActivityPanel = () => {
   const lastRun = summary?.lastRun ?? null;
 
   return (
-    <PanelPage title={t.marketing.activity.title} description={t.marketing.activity.description}>
+    <PanelPage width="studio" title={t.marketing.activity.title} description={t.marketing.activity.description}>
       {summary === undefined ? null : (
         <SchedulerActivitySummary
           runs={{ label: t.marketing.activity.runsLast24Hours, value: String(summary.runsLast24Hours) }}

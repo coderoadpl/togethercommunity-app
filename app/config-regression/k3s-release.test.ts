@@ -1,5 +1,5 @@
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -7,9 +7,61 @@ import { describe, expect, it } from 'vitest';
 import { parse, parseAllDocuments } from 'yaml';
 import { z } from 'zod';
 
+import { DOMAIN_ROUTING_CHECK_PATH } from '../core/domain/domain-routing-challenge.js';
 import { generateCaddyRoutes } from '../scripts/generate-caddy-routes.js';
 
 const app = join(import.meta.dirname, '..');
+
+function runLibraryGuard(owners: Record<string, string>, options: { allowlist?: string; copyright?: string } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'backup-library-guard-'));
+  try {
+    const runtime = join(root, 'runtime');
+    const bin = join(root, 'bin');
+    const share = join(root, 'share');
+    mkdirSync(join(runtime, 'usr/lib'), { recursive: true });
+    mkdirSync(bin);
+    mkdirSync(join(share, 'common-licenses'), { recursive: true });
+    writeFileSync(join(share, 'common-licenses/BSD'), 'Standard license text\n');
+    for (const [name, text] of [['base-files', 'Base copyright'], ['libapproved', options.copyright ?? 'Library copyright']] as const) {
+      mkdirSync(join(share, 'doc', name), { recursive: true });
+      writeFileSync(join(share, 'doc', name, 'copyright'), text);
+    }
+    const libraries = ['/usr/lib/libexample.so.1', '/usr/lib/libextra.so'];
+    for (const library of libraries) writeFileSync(join(runtime, library), 'Synthetic shared object');
+    writeFileSync(join(root, 'backup-library-paths'), `${libraries[0] ?? ''}\n`);
+    writeFileSync(join(root, 'backup-ca-certificates.tsv'), 'ca-certificates\t20260101+synthetic1\tca-certificates\t20260101+synthetic1\n');
+    writeFileSync(join(root, 'allowlist.tsv'), options.allowlist ?? 'libapproved\tpermissive\n');
+    writeFileSync(join(root, 'owners.tsv'), Object.entries({
+      '/usr/lib/postgresql/17/bin/psql': 'base-files',
+      '/usr/lib/postgresql/17/bin/pg_dump': 'base-files',
+      '/usr/share/common-licenses': 'base-files',
+      ...owners,
+    }).map(([path, owner]) => `${path}\t${owner}`).join('\n'));
+    writeFileSync(join(bin, 'dpkg-query'), [
+      '#!/bin/sh', 'set -eu', '[ "$LC_ALL" = C ]',
+      'if [ "$1" = -S ]; then',
+      String.raw`  awk -F '\t' -v path="$3" '$1 == path { print $2 ": " path; found = 1 } END { exit !found }' "$OWNER_MAP"`,
+      'else', String.raw`  printf '%s\t1\t%s\t1\n' "$3" "$3"`, 'fi', '',
+    ].join('\n'));
+    writeFileSync(join(bin, 'readlink'), '#!/bin/sh\nset -eu\nprintf \'%s\\n\' "$3"\n');
+    for (const binary of ['dpkg-query', 'readlink']) chmodSync(join(bin, binary), 0o755);
+    const result = spawnSync('sh', [join(app, 'scripts/backup/library-guard.sh'), runtime, join(root, 'allowlist.tsv'), root, share], {
+      env: { ...process.env, PATH: `${bin}:${process.env['PATH'] ?? ''}`, OWNER_MAP: join(root, 'owners.tsv'), LC_ALL: 'POSIX' },
+      encoding: 'utf8',
+    });
+    const inventory = join(runtime, 'usr/share/licenses/PACKAGES.tsv');
+    const commonLicense = join(runtime, 'usr/share/common-licenses/BSD');
+    const baseCopyright = join(runtime, 'usr/share/licenses/base-files');
+    return {
+      ...result,
+      inventory: existsSync(inventory) ? readFileSync(inventory, 'utf8') : undefined,
+      commonLicense: existsSync(commonLicense) ? readFileSync(commonLicense, 'utf8') : undefined,
+      baseCopyright: existsSync(baseCopyright) ? readFileSync(baseCopyright, 'utf8') : undefined,
+    };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
 const repo = join(app, '..');
 const deploy = join(repo, 'deploy');
 const appDigest = `sha256:${'a'.repeat(64)}`;
@@ -18,6 +70,7 @@ const commit = 'c'.repeat(40);
 const sequence = '42';
 const releaseConfig = [{ kind: 'ConfigMap', name: 'together-release' }];
 const overlayRoot = 'k8s/overlays/prod';
+const domainRuntime = `${overlayRoot}/domain-check-runtime`;
 
 const fluxSchema = z.object({
   metadata: z.object({ name: z.string() }),
@@ -57,26 +110,78 @@ const resources = (directory: string): z.output<typeof resourceMetadataSchema>[]
     return statSync(path).isDirectory() ? resources(path) : documents(path);
   });
 
+const domainRuntimeResources = (root: string) => resources(join(root, domainRuntime));
+
 const workflowTriggersSchema = z.object({
   on: z.union([z.string().transform((name) => [name]), z.array(z.string()), z.record(z.unknown()).transform(Object.keys)]),
 });
 
+const workflowJobSchema = z.object({
+  steps: z.array(z.object({
+    uses: z.string().optional(),
+    with: z.record(z.unknown()).optional(),
+    id: z.string().optional(),
+    name: z.string().optional(),
+    env: z.record(z.string()).optional(),
+    run: z.string().optional(),
+  })),
+});
+
+const ciWorkflowSchema = z.object({ jobs: z.object({ check: workflowJobSchema }) });
+
 const releaseWorkflowSchema = z.object({
-  jobs: z.object({ publish: z.object({
-    steps: z.array(z.object({
-      uses: z.string().optional(),
-      with: z.record(z.unknown()).optional(),
-      id: z.string().optional(),
-      name: z.string().optional(),
-      env: z.record(z.string()).optional(),
-      run: z.string().optional(),
-    })),
-  }) }),
+  on: z.object({ workflow_dispatch: z.object({ inputs: z.object({ edge_mode: z.object({
+    description: z.string(),
+    default: z.string(),
+    type: z.string(),
+    options: z.array(z.string()),
+  }) }) }) }),
+  jobs: z.object({ publish: workflowJobSchema }),
+});
+
+const rollbackWorkflowSchema = z.object({
+  name: z.string(),
+  jobs: z.object({ 'verify-rollback': workflowJobSchema }),
 });
 
 const buildRelease = (output: string, mode: string) => execFileSync(process.execPath, [
   join(deploy, 'build-release.mjs'), output, appDigest, edgeDigest, commit, sequence, mode,
 ]);
+
+const caddyAdaptRun = () => {
+  const { jobs: { check: { steps } } } = ciWorkflowSchema.parse(manifest(repo, '.github/workflows/ci.yml'));
+  return steps.find((step) => step.name === 'Adapt the default Kubernetes Caddy configuration')?.run ?? '';
+};
+
+const mountedConfigMapName = 'edge-settings-292m9fb48b';
+const caddyDeployment = {
+  kind: 'Deployment',
+  metadata: { name: 'caddy', namespace: 'together-edge' },
+  spec: { template: { spec: {
+    containers: [{ name: 'caddy', volumeMounts: [{ name: 'caddyfile', mountPath: '/etc/caddy' }] }],
+    volumes: [{ name: 'caddyfile', configMap: { name: mountedConfigMapName } }],
+  } } },
+};
+const caddyConfigMap = (name: string, namespace: string, content: string) => ({
+  kind: 'ConfigMap',
+  metadata: { name, namespace },
+  data: { Caddyfile: `import ${content}.caddy`, [`${content}.caddy`]: ':8080' },
+});
+const decoyConfigMaps = [
+  caddyConfigMap('caddy-config-k46ccm6428', 'together-edge', 'unreferenced'),
+  caddyConfigMap(mountedConfigMapName, 'other-namespace', 'foreign'),
+];
+
+const runCaddyAdapt = (output: string, ...fixture: unknown[]) => spawnSync('bash', ['--noprofile', '--norc', '-c', [
+  'kubectl() { cat; }',
+  "docker() { printf '%s\\n' 'Docker invoked' >&2; }",
+  caddyAdaptRun(),
+].join('\n')], {
+  cwd: app,
+  env: { ...process.env, RUNNER_TEMP: output },
+  input: fixture.map((resource) => JSON.stringify(resource)).join('\n---\n'),
+  encoding: 'utf8',
+});
 
 describe('K3s release workflows', () => {
   it.each(['release-production.yml', 'rollback-production.yml'])('only permits manual dispatch of %s', (file) => {
@@ -97,12 +202,313 @@ describe('K3s release workflows', () => {
     expect(publish?.run).toContain('--build-arg "APP_VERSION=$APP_VERSION"');
     expect(publish?.run).not.toContain('app/package.json');
   });
+
+  it('defaults to the standard edge and describes wildcard as rehearsal only', () => {
+    const workflow = releaseWorkflowSchema.parse(manifest(repo, '.github/workflows/release-production.yml'));
+    const input = workflow.on.workflow_dispatch.inputs.edge_mode;
+    expect(input).toMatchObject({ default: 'default', type: 'choice', options: ['default', 'wildcard'] });
+    expect(input.description).toMatch(/wildcard.*DNS-01.*non-production rehearsal only/u);
+
+    const publish = workflow.jobs.publish.steps.find((step) => step.name === 'Publish and sign by digest');
+    expect(publish?.env?.['EDGE_MODE']).toBe('${{ inputs.edge_mode }}');
+    expect(publish?.run).toMatch(/if \[\[ "\$EDGE_MODE" == wildcard \]\]; then\n[^\n]*The delivery repository must reject it for production\./u);
+  });
+
+  it('adapts the rendered default edge ConfigMap with the official pinned Caddy image', () => {
+    const run = caddyAdaptRun();
+    expect(run).toContain(String.raw`caddy_image_pattern='^public\.ecr\.aws/docker/library/caddy:[0-9]+\.[0-9]+\.[0-9]+(-alpine)?@sha256:[a-f0-9]{64}$'`);
+    expect(run).toMatch(/\[\[ ! "\$image" =~ \$caddy_image_pattern \]\]; then\n[^\n]*::error::[^\n]*\n\s*exit 1/u);
+    expect(run).toContain('kubectl kustomize ../deploy/k8s/overlays/prod/edge | node');
+    expect(run).not.toContain('*.caddy');
+  });
+
+  it('extracts the mounted ConfigMap and its imports from the Deployment namespace', () => {
+    const output = mkdtempSync(join(tmpdir(), 'caddy-adapt-'));
+    try {
+      const mounted = caddyConfigMap(mountedConfigMapName, 'together-edge', 'mounted');
+      const result = runCaddyAdapt(output, ...decoyConfigMaps, caddyDeployment, mounted);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).toContain('Docker invoked');
+      const directory = join(output, readdirSync(output)[0] ?? '');
+      expect(readdirSync(directory).sort()).toEqual(['Caddyfile', 'mounted.caddy']);
+      expect(read(directory, 'Caddyfile')).toBe('import mounted.caddy');
+      expect(read(directory, 'mounted.caddy')).toBe(':8080');
+    } finally {
+      rmSync(output, { recursive: true, force: true });
+    }
+  });
+
+  it('fails before adapting when only unreferenced or foreign-namespace ConfigMaps are present', () => {
+    const output = mkdtempSync(join(tmpdir(), 'caddy-adapt-'));
+    try {
+      const result = runCaddyAdapt(output, ...decoyConfigMaps, caddyDeployment);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(`Expected exactly one rendered ConfigMap together-edge/${mountedConfigMapName} mounted at /etc/caddy.`);
+      expect(result.stderr).not.toContain('Docker invoked');
+    } finally {
+      rmSync(output, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a ConfigMap items projection that omits an imported Caddy file', () => {
+    const output = mkdtempSync(join(tmpdir(), 'caddy-adapt-'));
+    try {
+      const deployment = {
+        ...caddyDeployment,
+        spec: { template: { spec: {
+          ...caddyDeployment.spec.template.spec,
+          volumes: [{ name: 'caddyfile', configMap: {
+            name: mountedConfigMapName, items: [{ key: 'Caddyfile', path: 'Caddyfile' }],
+          } }],
+        } } },
+      };
+      const mounted = caddyConfigMap(mountedConfigMapName, 'together-edge', 'mounted');
+      const result = runCaddyAdapt(output, deployment, mounted);
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toContain('The /etc/caddy ConfigMap volume must not specify configMap.items.');
+      expect(result.stderr).not.toContain('Docker invoked');
+      const directory = join(output, readdirSync(output)[0] ?? '');
+      expect(readdirSync(directory)).toEqual([]);
+    } finally {
+      rmSync(output, { recursive: true, force: true });
+    }
+  });
+
+  it('requires default edge mode from the signed rollback artifact before reporting success', () => {
+    const workflow = rollbackWorkflowSchema.parse(manifest(repo, '.github/workflows/rollback-production.yml'));
+    expect(workflow.name).toBe('Verify signed rollback candidate');
+    const { steps } = workflow.jobs['verify-rollback'];
+    const run = steps.find((step) => step.name === 'Fetch and verify the prior release')?.run ?? '';
+    const guard = [
+      `if ! jq -se 'length == 1 and .[0].edgeMode == "default"' "$RUNNER_TEMP/rollback/release.json" >/dev/null; then`,
+      `  echo '::error::Rollback candidate must have edgeMode=default in its signed release.json.'`,
+      '  exit 1',
+      'fi',
+    ].join('\n');
+    expect(run).toContain(guard);
+    const beforeGuard = run.slice(0, run.indexOf(guard));
+    const verifyLoop = /for artifact in "\$CURRENT" "\$ROLLBACK"; do\n[^\n]*cosign verify [^\n]*"\$MANIFESTS@\$artifact"[^\n]*\n\s*done/u;
+    const candidatePull = 'pull artifact "oci://$MANIFESTS@$ROLLBACK"';
+    expect(beforeGuard).toContain(candidatePull);
+    expect(beforeGuard.slice(0, beforeGuard.indexOf(candidatePull))).toMatch(verifyLoop);
+    expect(run.slice(run.indexOf(guard) + guard.length)).toContain('Verified rollback candidate');
+  });
 });
 
 describe('K3s release artifacts', () => {
   it('strips file capabilities from the edge Caddy binary for drop-ALL containers', () => {
     const lines = read(deploy, 'edge.Dockerfile').trim().split('\n');
     expect(lines.at(-1)).toBe('RUN setcap -r /usr/bin/caddy');
+  });
+
+  it('packages only the backup runtime in the unprivileged final stage', () => {
+    const source = read(deploy, 'backup.Dockerfile');
+    const stages = source.split(/^FROM /mu).slice(1);
+    expect(stages.slice(0, -1)).toHaveLength(3);
+    for (const stage of stages.slice(0, -1)) {
+      expect(stage.split('\n')[0]).toMatch(/@sha256:[a-f0-9]{64} AS /u);
+    }
+    const runtime = stages.at(-1);
+    expect(runtime).toMatch(/^scratch\n/u);
+    expect(runtime).toContain('ENV HOME=/work TMPDIR=/work ');
+    expect(stages[0]).toContain('RUN test -s /etc/ssl/certs/ca-certificates.crt');
+    expect(stages[0]).toMatch(/RUN test -s \/usr\/share\/doc\/ca-certificates\/copyright &&[^\n]*\n[^\n]*> \/build\/ca-certificates\.tsv/u);
+    expect(stages[0]).toContain('LC_ALL=C dpkg-query -W -f=\'${Package}\\t${Version}\\t${source:Package}\\t${source:Version}\\n\' ca-certificates > /build/ca-certificates.tsv');
+    expect(runtime).toContain('COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt');
+    expect(stages[2]).not.toContain('ca-certificates.crt');
+    expect(stages[2]).toContain('COPY --from=builder /build/ca-certificates.tsv /tmp/backup-ca-certificates.tsv');
+    expect(stages[0]?.split('\n').filter((line) => /ca-certificates\.crt/u.test(line))).toEqual([
+      'RUN test -s /etc/ssl/certs/ca-certificates.crt && pnpm run build:backup',
+    ]);
+    expect(stages[2]).toContain('for binary in node pg_dump psql; do ldd "/runtime/usr/local/bin/$binary"; done');
+    expect(runtime).toContain('USER 65532:65532');
+    expect(runtime).toContain('ENTRYPOINT ["/usr/local/bin/node", "/opt/backup/runner.cjs"]');
+    expect(runtime).not.toMatch(/^RUN |node_modules/mu);
+  });
+
+  it('requires owners and copyright notices for the copied system libraries and client tools', () => {
+    const source = read(deploy, 'backup.Dockerfile');
+    const runtimeFiles = source.split(/^FROM /mu).find((stage) => stage.includes(' AS runtime-files\n'));
+    expect(runtimeFiles).toContain('COPY scripts/backup/library-guard.sh /tmp/backup-library-guard.sh');
+    expect(runtimeFiles).toContain('RUN sh /tmp/backup-library-guard.sh /runtime /tmp/backup-library-allowlist.tsv /tmp');
+    expect(runtimeFiles).not.toContain('package_owners()');
+    const result = runLibraryGuard({ '/usr/lib/libexample.so.1': 'libapproved', '/usr/lib/libextra.so': 'libapproved' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.inventory?.trim().split('\n')).toEqual([
+      'base-files\t1\tbase-files\t1', 'ca-certificates\t20260101+synthetic1\tca-certificates\t20260101+synthetic1', 'libapproved\t1\tlibapproved\t1',
+    ]);
+    expect(result.commonLicense).toBe('Standard license text\n');
+    expect(result.baseCopyright).toBe('Base copyright');
+  });
+
+  it('keeps the backup library allowlist aligned with the closed copyleft exception', () => {
+    const entries = z.array(z.tuple([
+      z.string().regex(/^[a-z0-9][a-z0-9+.-]+$/u),
+      z.enum(['copyleft', 'permissive']),
+    ])).parse(read(app, 'backup-image-libraries.tsv').trim().split('\n').map((line) => line.split('\t')));
+    expect(new Set(entries.map(([name]) => name)).size).toBe(entries.length);
+    const rendered = read(repo, 'THIRD-PARTY-LICENSES.md').split(/The shared libraries come\s+from/u)[1]?.split(/`\.\s/u)[0];
+    expect([...`${rendered ?? ''}\``.matchAll(/`([^`]+)`/gu)].map((match) => match[1])).toEqual(entries.map(([name]) => name));
+    const doctrine = read(app, 'CLAUDE.md').replace(/\s+/gu, ' ');
+    expect(doctrine).toContain('Backup jobs in the cluster (owner decision 2026-12-14, approved for PR #640):');
+    expect(doctrine).toContain('This exception covers only those four jobs. Every other monitor still pages only through the gate, and any other sender of SMS outside the gate needs a new dated decision.');
+    expect(doctrine).toContain('Backup image (owner decision 2026-12-14, approved for PR #640):');
+    const approval = 'repository owner approved this on 2026-12-14 with a personal approving review on PR #640 for the exact head commit `43cd0b770d0916823da1e5d1340c19712ae3711b`: https://github.com/coderoadpl/togethercommunity-app/pull/640#pullrequestreview-6332729372';
+    expect(doctrine.split(approval)).toHaveLength(3);
+    expect(doctrine).toContain('The full scope and the conditions are in `app/docs/decisions/2026-12-13-backup-jobs.md`; changing them needs a new dated owner decision.');
+    expect(doctrine).toContain('Any other copyleft dependency, including any AGPL library, needs a new dated decision.');
+    expect(doctrine).toContain('In the text of that review the owner extended the exception to the CA certificate bundle from the Debian `ca-certificates` package (Mozilla certificate data, MPL-2.0), shipped unmodified with its copyright notice and exact source version, and to the Debian licence texts from `base-files`.');
+    const decision = read(app, 'docs/decisions/2026-12-13-backup-jobs.md');
+    const conditions = decision.replace(/\s+/gu, ' ');
+    expect(conditions).toContain('Status: both exceptions below are approved.');
+    expect(conditions).toContain('The repository owner approved them on 2026-12-14 with a personal approving review on PR #640 for the exact head commit `43cd0b770d0916823da1e5d1340c19712ae3711b`: [the approving review](https://github.com/coderoadpl/togethercommunity-app/pull/640#pullrequestreview-6332729372).');
+    expect(conditions).toContain('The approval covers the scope and the conditions below as they stood at that head; since then the status and introductory wording changed and the extension at the end was added, and the scope lists and conditions are unchanged apart from their status labels.');
+    expect(conditions).toContain('The review came before the merge, so the proposal did not lapse.');
+    expect(conditions).toContain('Review `6332729372` by the account `chomamateusz` has the state `APPROVED` on commit `43cd0b770d0916823da1e5d1340c19712ae3711b` and was submitted at 2026-12-14T14:39:13Z. PR #640 merged at 2026-12-14T14:41:42Z.');
+    expect(conditions).toContain('Changing the scope or a condition needs a new dated owner decision. Passing checks, an AI PASS or a merge are not approval. Outside these exceptions both rules of `app/CLAUDE.md` apply unchanged.');
+    expect(conditions).toContain('The same image may ship the CA certificate bundle from the Debian `ca-certificates` package (Mozilla certificate data, MPL-2.0), unmodified, with its copyright notice and exact source version.');
+    expect(conditions).toContain('The same image may ship the Debian licence texts from `base-files`.');
+    expect(conditions).toContain('Any other copyleft dependency needs a new dated decision.');
+    expect(conditions).toContain('Each library stays unmodified, the image carries its copyright notice, licence text and exact source version, and no code from these libraries is copied into the application.');
+    expect(conditions).toContain('The notices in the image give clear directions to where the corresponding source of each exact version can be obtained, and the source stays obtainable there for as long as the image is offered.');
+    expect(conditions).toContain('The jobs do not start observe-only, keep no page state between runs and send no `RECOVERED` SMS. A failure that repeats pages on every scheduled run until it is fixed.');
+    expect(conditions).toContain('Every other monitor still pages only through the gate. Any other sender of SMS outside the gate needs a new dated decision.');
+    expect(conditions).toContain('A check of backup age that runs outside the cluster, on its own schedule, must alert on a missing or stale backup for as long as these jobs are the backup path.');
+    expect(conditions).toContain('The jobs send that SMS with their own identity, which may only publish SMS through SNS.');
+    const licenses = read(repo, 'THIRD-PARTY-LICENSES.md').replace(/\s+/gu, ' ');
+    expect(licenses).toContain('The dependency policy accepts these libvips prebuilds under the owner decision of 2026-07-21;');
+    expect(licenses).toContain('**Backup image / system libraries (approved 2026-12-14).**');
+    expect(licenses).toContain('[The backup jobs record](app/docs/decisions/2026-12-13-backup-jobs.md) records the owner-approved exception for its closed list of Debian system libraries under GPL and LGPL terms, loaded as unmodified, separately packaged shared libraries.');
+    expect(licenses).toContain('The extension approved in the same review covers the unmodified CA certificate bundle from `ca-certificates` (Mozilla certificate data, MPL-2.0), with its copyright notice and exact source version, and the Debian licence texts from `base-files`.');
+    expect(licenses).not.toContain('libvips is the one copyleft entry');
+    const closedList = decision.split('This repository narrows the exception to this closed')[1]?.split('- The notices in the image')[0];
+    expect(closedList).toBeDefined();
+    const documented = [...(closedList ?? '').matchAll(/`(lib[^`]+)`/gu)].map((match) => match[1]).sort();
+    expect(documented).toHaveLength(12);
+    expect(entries.filter(([, license]) => license === 'copyleft').map(([name]) => name).sort()).toEqual(documented);
+  });
+
+  it.each(['libunlisted', 'libapproved, libunlisted', 'libapproved-extra', 'prefix-libapproved'])(
+    'rejects unapproved ownership: %s', (owner) => {
+      const result = runLibraryGuard({ '/usr/lib/libexample.so.1': owner, '/usr/lib/libextra.so': 'libapproved' });
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toContain('Unapproved backup library package:');
+    },
+  );
+
+  it('rejects a shared object without a Debian owner', () => {
+    const result = runLibraryGuard({ '/usr/lib/libextra.so': 'libapproved' });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('No Debian package owns /usr/lib/libexample.so.1');
+  });
+
+  it('accepts an architecture-qualified owner found only through the alternate usr path', () => {
+    const result = runLibraryGuard({ '/lib/libexample.so.1': 'libapproved:amd64', '/usr/lib/libextra.so': 'libapproved:amd64' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.inventory).toContain('libapproved:amd64\t1\tlibapproved:amd64\t1');
+  });
+
+  it('checks a shared object in the runtime tree even when it is absent from the ldd list', () => {
+    const result = runLibraryGuard({ '/usr/lib/libexample.so.1': 'libapproved', '/usr/lib/libextra.so': 'libunlisted' });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Unapproved backup library package: libunlisted');
+  });
+
+  it('rejects an empty library allowlist', () => {
+    const result = runLibraryGuard({}, { allowlist: '' });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Empty backup library allowlist');
+  });
+
+  it('rejects an empty package copyright file', () => {
+    const result = runLibraryGuard({ '/usr/lib/libexample.so.1': 'libapproved', '/usr/lib/libextra.so': 'libapproved' }, { copyright: '' });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Missing Debian copyright for libapproved');
+  });
+
+  it('never copies additional shared object paths in the final stage', () => {
+    const finalStage = read(deploy, 'backup.Dockerfile').split('FROM scratch\n')[1] ?? '';
+    expect(finalStage.split('\n').filter((line) => /^\s*(?:COPY|ADD)\b/iu.test(line))).toEqual([
+      'COPY --from=runtime-files /runtime/ /',
+      'COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt',
+      'COPY --from=builder /usr/share/doc/ca-certificates/copyright /usr/share/licenses/ca-certificates',
+      'COPY --chmod=0444 backup-image-NOTICE.txt /usr/share/licenses/NOTICE',
+      'COPY --from=runtime-files /usr/share/doc/postgresql-client-17/copyright /usr/share/licenses/postgresql',
+      'COPY --from=node /usr/local/LICENSE /usr/share/licenses/node',
+      'COPY --from=builder /build/age/LICENSE /usr/share/licenses/age',
+      'COPY --chmod=0444 backup-image-age-NOTICES.txt /usr/share/licenses/age-go-modules',
+      'COPY --from=builder /build/dist/backup/runner.cjs /opt/backup/runner.cjs',
+      'COPY --from=builder --chmod=0444 /build/dist/backup/THIRD-PARTY-NOTICES.txt /usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt',
+    ]);
+  });
+
+  it('writes exact source download addresses from the installed package versions', () => {
+    const source = read(deploy, 'backup.Dockerfile');
+    expect(source).toContain('/runtime/usr/share/licenses/PACKAGES.tsv > /runtime/usr/share/licenses/SOURCES.tsv');
+    const program = /awk -F '[^']+' '(?<program>function encode[^']+)'/u.exec(source)?.groups?.['program'];
+    if (program === undefined) throw new Error('Missing backup source directions generator');
+    const result = spawnSync('awk', ['-F', '\t', program], {
+      input: [
+        'libexample\t2:1.0+dfsg1~1+b1\texample\t2:1.0+dfsg1~1',
+        'postgresql-client-17\t17.1-1.pgdg12+1\tpostgresql-17\t17.1-1.pgdg12+1',
+        'libexample\t2:1.0-1.pgdg12+1\tlibexample\t2:1.0-1.pgdg12+1',
+        'ca-certificates\t20260101+synthetic1\tca-certificates\t20260101+synthetic1',
+        'base-files\t1+synthetic1\tbase-files\t1+synthetic1',
+      ].join('\n'),
+      encoding: 'utf8',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split('\n')).toEqual([
+      'libexample\texample\t2:1.0+dfsg1~1\thttps://snapshot.debian.org/package/example/2%3A1.0%2Bdfsg1%7E1/',
+      'postgresql-client-17\tpostgresql-17\t17.1-1.pgdg12+1\thttps://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-17/postgresql-17_17.1-1.pgdg12%2B1.dsc',
+      'libexample\tlibexample\t2:1.0-1.pgdg12+1\thttps://apt-archive.postgresql.org/pub/repos/apt/pool/main/libe/libexample/libexample_1.0-1.pgdg12%2B1.dsc',
+      'ca-certificates\tca-certificates\t20260101+synthetic1\thttps://snapshot.debian.org/package/ca-certificates/20260101%2Bsynthetic1/',
+      'base-files\tbase-files\t1+synthetic1\thttps://snapshot.debian.org/package/base-files/1%2Bsynthetic1/',
+    ]);
+    expect(read(app, 'backup-image-NOTICE.txt')).toContain('/usr/share/licenses/SOURCES.tsv');
+  });
+
+  it('ships the Debian package manifest, source directions, and earlier license notices in the backup image', () => {
+    const finalStage = read(deploy, 'backup.Dockerfile').split('FROM scratch\n')[1];
+    expect(finalStage).toContain('COPY --from=runtime-files /runtime/ /');
+    expect(finalStage).toContain('COPY --chmod=0444 backup-image-NOTICE.txt /usr/share/licenses/NOTICE');
+    expect(finalStage).toContain('COPY --from=runtime-files /usr/share/doc/postgresql-client-17/copyright /usr/share/licenses/postgresql');
+    expect(finalStage).toContain('COPY --from=node /usr/local/LICENSE /usr/share/licenses/node');
+    expect(finalStage).toContain('COPY --from=builder /build/age/LICENSE /usr/share/licenses/age');
+    expect(finalStage).toContain('COPY --from=builder /usr/share/doc/ca-certificates/copyright /usr/share/licenses/ca-certificates');
+    expect(finalStage).toContain('COPY --from=builder --chmod=0444 /build/dist/backup/THIRD-PARTY-NOTICES.txt /usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt');
+    const notice = read(app, 'backup-image-NOTICE.txt');
+    expect(notice).toContain('/usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt');
+    expect(notice).toContain('/usr/share/licenses/PACKAGES.tsv');
+    expect(notice).toContain('https://snapshot.debian.org/');
+    expect(notice).toContain('GNU Readline (GPL-3.0-or-later)');
+    expect(notice.replace(/\s+/gu, ' ')).toContain('ca-certificates contributes only the unmodified certificate bundle (Mozilla certificate data, MPL-2.0), not its update scripts.');
+    expect(notice).toContain('/usr/share/licenses/ca-certificates');
+    expect(notice).toContain('base-files contributes only the standard licence texts, not program code.');
+    expect(notice.replace(/\s+/gu, ' ')).toContain('The CA bundle and base-files licence texts are covered by the extension approved on 2026-12-14 in app/docs/decisions/2026-12-13-backup-jobs.md.');
+  });
+
+  it('ships pinned Go standard library and non-test module notices for age', () => {
+    const entries = z.array(z.tuple([z.string().min(1), z.string().regex(/^(?:go|v)\d+\.\d+\.\d+$/u)])).min(1)
+      .parse(read(app, 'backup-image-age-modules.tsv').trim().split('\n').map((line) => line.split('\t')));
+    expect(new Set(entries.map(([name]) => name)).size).toBe(entries.length);
+    const notices = read(app, 'backup-image-age-NOTICES.txt');
+    const sections = notices.split('======================================================================');
+    expect(sections).toHaveLength(entries.length + 1);
+    for (const [name, version] of entries) {
+      const identifier = `${name}@${version}`;
+      expect(sections[0]).toContain(identifier);
+      const text = sections.find((section) => section.trimStart().startsWith(`${identifier}\n`));
+      expect(text).toContain('Copyright');
+      expect(text).toContain('Redistributions in binary form must reproduce the above');
+      expect(text).toContain('THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS');
+    }
+    const ageVersion = /age\/releases\/download\/(?<version>v[^/]+)\//u.exec(read(deploy, 'backup.Dockerfile'))?.groups?.['version'];
+    expect(ageVersion).toBeDefined();
+    expect(notices).toContain(`age ${ageVersion ?? ''} —`);
+    expect(read(deploy, 'backup.Dockerfile').split('FROM scratch\n')[1])
+      .toContain('COPY --chmod=0444 backup-image-age-NOTICES.txt /usr/share/licenses/age-go-modules');
+    expect(read(app, 'backup-image-NOTICE.txt')).toContain('/usr/share/licenses/age-go-modules');
   });
 
   it('ships the Caddy routes generated from the Vercel deployment rules', () => {
@@ -127,6 +533,29 @@ describe('K3s release artifacts', () => {
     const caddyfile = read(deploy, `${overlayRoot}/${mode}/Caddyfile`);
     const options = /^\{\n(?<body>[\s\S]*?)^\}/mu.exec(caddyfile)?.groups?.['body'];
     expect(options).toMatch(/log default \{\s+format filter \{\s+wrap json\s+fields \{\s+request delete\s+\}\s+\}\s+\}/u);
+  });
+
+  it.each(['edge', 'edge-wildcard'])('only proxies the exact domain check over public HTTP in %s', (mode) => {
+    const caddyfile = read(deploy, `${overlayRoot}/${mode}/Caddyfile`);
+    expect(caddyfile).toMatch(/^\s*ask \{\$TOGETHER_ASK_URL\}$/mu);
+    expect(caddyfile).toMatch(/^\s*strict_sni_host on$/mu);
+    const http = /^http:\/\/ \{\n(?<body>[\s\S]*?)^\}/mu.exec(caddyfile)?.groups?.['body'];
+    expect(http).toBe([
+      '\timport together_request_log',
+      `\t@domainCheck expression \`{http.request.uri}.matches(r'^${DOMAIN_ROUTING_CHECK_PATH.replaceAll('.', '[.]')}([?].*)?$')\``,
+      '\t@nonAcme not path /.well-known/acme-challenge/*',
+      '\troute {',
+      '\t\thandle @domainCheck {',
+      '\t\t\treverse_proxy {$TOGETHER_APP_UPSTREAM} {',
+      '\t\t\t\timport together_upstream',
+      '\t\t\t}',
+      '\t\t}',
+      '\t\thandle @nonAcme {',
+      '\t\t\tredir https://{host}{uri} permanent',
+      '\t\t}',
+      '\t}',
+      '',
+    ].join('\n'));
   });
 
   it('keeps network policy resources in platform and closes database and application egress', () => {
@@ -194,6 +623,34 @@ describe('K3s release artifacts', () => {
       .toEqual([['together-edge', { target: { name: 'together-edge-desec' }, secretStoreRef: { kind: 'ClusterSecretStore', name: 'together-edge-onepassword' } }]]);
   });
 
+  it('limits optional domain-check egress to web pods and public IPv4 HTTP and DNS', () => {
+    const optional = domainRuntimeResources(deploy);
+    expect(optional.map(({ kind, metadata }) => [kind, metadata.namespace, metadata.name])).toEqual([
+      ['ExternalSecret', 'together', 'together-domain-check-env'],
+      ['NetworkPolicy', 'together', 'together-domain-check-egress'],
+    ]);
+    const secret = optional.find(({ kind }) => kind === 'ExternalSecret');
+    expect(secret?.metadata.annotations?.['togethercommunity.app/secrets-generation']).toBe('${SECRETS_GENERATION}');
+    expect(secret?.spec).toEqual({
+      refreshInterval: '1h',
+      secretStoreRef: { kind: 'ClusterSecretStore', name: 'onepassword' },
+      target: { name: 'together-domain-check-env', creationPolicy: 'Owner', deletionPolicy: 'Retain' },
+      data: [{ secretKey: 'DOMAIN_CHECK_SECRET', remoteRef: { key: 'together-app-env/DOMAIN_CHECK_SECRET' } }],
+    });
+    expect(optional.find(({ kind }) => kind === 'NetworkPolicy')?.spec).toEqual({
+      podSelector: { matchLabels: { 'app.kubernetes.io/name': 'together-app' } },
+      policyTypes: ['Egress'],
+      egress: [{
+        to: [{ ipBlock: { cidr: '0.0.0.0/0', except: [
+          '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16',
+          '172.16.0.0/12', '192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24', '192.168.0.0/16',
+          '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/4', '240.0.0.0/4',
+        ] } }],
+        ports: [{ protocol: 'TCP', port: 80 }, { protocol: 'UDP', port: 53 }, { protocol: 'TCP', port: 53 }],
+      }],
+    });
+  });
+
   it.each(['default', 'wildcard'])('packages %s release inputs for Flux', (mode) => {
     const temp = mkdtempSync(join(tmpdir(), 'together-release-'));
     try {
@@ -220,6 +677,7 @@ describe('K3s release artifacts', () => {
       ]);
       expect(resourcesSchema.parse(kustomization(output, overlayRoot)).resources)
         .toEqual(['platform', 'secrets', 'migrate', 'app', edgeOverlay]);
+      expect(domainRuntimeResources(output)).toEqual(domainRuntimeResources(deploy));
       for (const [overlay, digest] of [['app', appDigest], ['migrate', appDigest], ['edge', edgeDigest], ['edge-wildcard', edgeDigest]]) {
         expect(imageSchema.parse(parse(read(output, `${overlayRoot}/${overlay}/kustomization.yaml`))).images)
           .toEqual([{ digest }]);

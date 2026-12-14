@@ -2,9 +2,30 @@ import { describe, expect, it } from 'vitest';
 
 import { ERROR_CODES, type ErrorCode } from '#core/domain/index.js';
 
+import { DNS_DOMAIN_REASONS } from '#core/domain/dns-domain-reasons.js';
+import { localizeDomainError, localizeDomainReason } from './errors.js';
 import { en } from './en.js';
 import { localizeError, localizeErrorCode, localizeErrorCodeForPanel, localizeInvoiceError, localizePanelError, formatRetryDelay, retryAfterSecondsOf } from './errors.js';
 import { pl } from './pl.js';
+
+describe.each([['en', en], ['pl', pl]] as const)('DNS messages in %s', (_language, t) => {
+  it.each(Object.entries(DNS_DOMAIN_REASONS))('localizes %s in stored status and mutation errors', (key, reason) => {
+    const expected: unknown = Reflect.get(t.tenantDomains.dnsReasons, key);
+    expect(localizeDomainReason(reason, t)).toBe(expected);
+    for (const code of ['validation', 'unavailable', 'integration_unavailable']) {
+      expect(localizeDomainError({ appError: { code, message: reason } }, t)).toBe(expected);
+    }
+  });
+
+  it('preserves the existing unknown status and error fallbacks', () => {
+    const message = 'Unrecognized provider response';
+    expect(localizeDomainReason(message, t)).toBe(message);
+    for (const code of ['validation', 'integration_unavailable']) {
+      expect(localizeDomainError({ appError: { code, message } }, t)).toBe(message);
+    }
+    expect(localizeDomainError({ appError: { code: 'unavailable', message } }, t)).toBe(t.errors.messageIntegrationUnavailable);
+  });
+});
 
 describe('localizeError', () => {
   it('keeps the generic panel message for draft refusal reasons and error codes', () => {

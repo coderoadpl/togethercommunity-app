@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       edge_mode:
-        description: Optional wildcard DNS-01 mode; requires the separate DNS cutover approval
+        description: Use default for production candidates; wildcard packages the DNS-01 overlay for non-production rehearsal only, never for production cutover.
         required: true
         default: default
         type: choice
@@ -104,5 +104,10 @@ jobs:
           {
             printf '### Signed release %s\n\n' "$GITHUB_RUN_NUMBER"
             printf -- "- Commit: \`%s\`\n- App: \`%s@%s\`\n- Edge: \`%s@%s\`\n- Flux source: \`%s@%s\`\n" "$GITHUB_SHA" "$APP_IMAGE" "$app" "$EDGE_IMAGE" "$edge" "$MANIFESTS" "$manifests"
-            printf '\nNo deployment was made. Promotion is a digest update reviewed in the owner-only delivery repository.\n'
+            printf -- '- Edge mode: `%s`\n' "$EDGE_MODE"
+            if [[ "$EDGE_MODE" == wildcard ]]; then
+              printf '\nNo deployment was made. This DNS-01 wildcard artifact is for non-production rehearsal only. The delivery repository must reject it for production.\n'
+            else
+              printf '\nNo deployment was made. Promotion is a digest update reviewed in the owner-only delivery repository.\n'
+            fi
           } >> "$GITHUB_STEP_SUMMARY"

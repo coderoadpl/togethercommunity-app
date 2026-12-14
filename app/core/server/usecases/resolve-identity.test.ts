@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { Member, Membership, Tenant, TenantDomain } from '#core/domain/index.js';
 
-import type { TenantAccessReader, TenantDomainRepository, TenantRepository } from '../ports.js';
-import { tenantDomainFixture, tenantDomainRepositoryStub } from '../testing/tenant-domain-fakes.js';
+import type { TenantAccessReader, TenantRepository } from '../ports.js';
+import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
 import { resolveIdentity } from './resolve-identity.js';
 
 const user = { sessionId: 's1', userId: 'u1', email: 'demo@example.com', name: 'Demo', emailVerified: true, image: null };
@@ -43,13 +43,6 @@ const fakeTenantAccess = (memberships: Membership[], members: Member[] = []): Te
   findMember: async (tenantId) =>
     members.find((candidate) => candidate.tenantId === tenantId) ?? null,
 });
-
-const fakeDomains = (domains: TenantDomain[]): TenantDomainRepository =>
-  tenantDomainRepositoryStub({
-    findByDomain: async (domain) => domains.find((d) => d.domain === domain) ?? null,
-    listVerifiedDomains: async () => domains,
-    listByTenant: async (tenantId) => domains.filter((candidate) => candidate.tenantId === tenantId),
-  });
 
 const fakeTenants = (tenantList: Tenant[]): TenantRepository => ({
   findById: async (tenantId) => tenantList.find((tenant) => tenant.id === tenantId) ?? null,
@@ -119,7 +112,7 @@ const deps = (
     delete: async () => false,
   },
   tenants: fakeTenants(tenantRows),
-  tenantDomains: fakeDomains(domains),
+  tenantDomains: createInMemoryTenantDomainRepository(domains),
   baseDomain: 'localhost',
   platformHost: 'start.localhost',
   singleTenantMode: false,
@@ -218,6 +211,14 @@ describe('resolveIdentity', () => {
       deps([], [domain]),
     );
     expect(denied).toMatchObject({ ok: true, value: { tenantAccess: 'none', tenantId: null } });
+  });
+
+  it('does not resolve or enroll a workspace owner on its pending custom host', async () => {
+    const domain = tenantDomainFixture({ id: 'd1', tenantId: acme.tenant.id, domain: 'shop.example.net' });
+    const dependencies = { ...deps([acme], [domain]), singleTenantMode: true };
+    await expect(resolveIdentity(user, { host: domain.domain, tenantHeader: acme.tenant.slug }, dependencies))
+      .resolves.toMatchObject({ ok: false, error: { code: 'tenant_not_found' } });
+    expect(dependencies.members.create).not.toHaveBeenCalled();
   });
 
   it('resolves member-only identity without staff enumeration rights', async () => {

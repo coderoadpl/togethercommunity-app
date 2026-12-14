@@ -17,13 +17,24 @@ https:// {
 }
 
 http:// {
+	@domainCheck expression `{http.request.uri}.matches(r'^/[.]well-known/together-domain-check([?].*)?$')`
+	@nonAcme not path /.well-known/acme-challenge/*
 	@local host localhost 127.0.0.1
-	handle @local {
-		reverse_proxy app:48730 {
-			header_up X-Forwarded-For {remote_host}
+	route {
+		handle @domainCheck {
+			reverse_proxy app:48730 {
+				header_up X-Forwarded-For {remote_host}
+			}
 		}
-	}
-	handle {
-		redir https://{host}{uri} permanent
+		handle @nonAcme {
+			handle @local {
+				reverse_proxy app:48730 {
+					header_up X-Forwarded-For {remote_host}
+				}
+			}
+			handle {
+				redir https://{host}{uri} permanent
+			}
+		}
 	}
 }

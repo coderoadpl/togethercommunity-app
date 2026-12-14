@@ -1,6 +1,6 @@
 {
-  "hash": "0163a4d1a7a22c56e6ae06fdeac0d54e02d50aa2f60f3d78db1119ff6d89989b",
-  "shortId": "0163a4d1a7a2",
+  "hash": "4360eac05e369d362637a7e4c52b94585c5d65173cafbee81fda503778e35bc3",
+  "shortId": "4360eac05e36",
   "schema": {
     "constraints": [
       {
@@ -247,6 +247,11 @@
         "definition": "CHECK (((product_ids IS NULL) OR ((jsonb_typeof(product_ids) = 'array'::text) AND ((jsonb_array_length(product_ids) >= 1) AND (jsonb_array_length(product_ids) <= 50)))))",
         "name": "application_keys_product_ids_check",
         "table": "application_keys"
+      },
+      {
+        "definition": "CHECK (((provider <> 'dns'::text) OR ((kind = 'custom'::text) AND (ownership_token IS NOT NULL) AND ((routing_verified_at IS NULL) OR (ownership_verified_at IS NOT NULL)) AND ((NOT verified) OR ((verified_at IS NOT NULL) AND (ownership_verified_at IS NOT NULL) AND (routing_verified_at IS NOT NULL)))))) NOT VALID",
+        "name": "tenant_domains_dns_proofs_check",
+        "table": "tenant_domains"
       },
       {
         "definition": "CHECK (((reason IS NULL) OR (reason ~ '^[a-z_]{1,64}$'::text)))",
@@ -6479,6 +6484,30 @@
             "name": "last_error",
             "notNull": false,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "ownership_token",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "ownership_verified_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "routing_verified_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
           },
           {
             "default": null,

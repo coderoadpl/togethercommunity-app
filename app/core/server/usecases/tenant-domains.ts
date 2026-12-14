@@ -1,5 +1,6 @@
 import {
   appError,
+  canonicalPublicDnsHost,
   customDomainRecords,
   CUSTOM_DOMAIN_ADDS_PER_HOUR,
   CUSTOM_DOMAIN_CHECKS_PER_HOUR,
@@ -7,6 +8,7 @@ import {
   MAX_CUSTOM_DOMAINS_PER_TENANT,
   mergeDomainRecords,
   normalizeCustomDomain,
+  normalizeDnsCustomDomain,
   notFound,
   ok,
   rateLimited,
@@ -19,6 +21,8 @@ import {
   type TenantDomainEventKind,
   type TenantRouting,
 } from '#core/domain/index.js';
+
+import { DNS_DOMAIN_REASONS } from '#core/domain/dns-domain-reasons.js';
 
 import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
@@ -78,7 +82,7 @@ export const TENANT_DOMAIN_REFRESH_BUDGET_MS = 12_000;
 export const TENANT_DOMAIN_CHECK_TIME_BUDGET_MS = 20_000;
 
 const domainRecords = (domain: TenantDomain, deps: TenantRoutingDeps) =>
-  mergeDomainRecords(
+  domain.provider === 'dns' ? domain.records : mergeDomainRecords(
     domain.records,
     customDomainRecords({
       domain: domain.domain,
@@ -87,6 +91,15 @@ const domainRecords = (domain: TenantDomain, deps: TenantRoutingDeps) =>
       verification: domain.verification,
     }),
   );
+
+const recordIsVerified = (domain: TenantDomain, record: TenantDomain['records'][number]): boolean => {
+  if (domain.provider === 'dns') {
+    return record.purpose === 'ownership' ? domain.ownershipVerifiedAt !== null : domain.verified && domain.routingVerifiedAt !== null;
+  }
+  return domain.verified || (record.purpose === 'ownership' && (domain.providerVerified || !domain.verification.some(
+    (required) => required.type === record.type && required.name === record.name && required.value === record.value,
+  )));
+};
 
 const routingView = async (
   tenantId: string,
@@ -108,13 +121,10 @@ const routingView = async (
     customDomains: custom.map((domain) => ({
       domain: domain.domain,
       verified: domain.verified,
-      status: tenantDomainStatus(domain),
+      status: domain.provider === 'dns' && !domain.verified ? 'pending-dns' : tenantDomainStatus(domain),
       records: domainRecords(domain, deps).map((record) => ({
         ...record,
-        status: domain.verified || (record.purpose === 'ownership' && (domain.providerVerified || !domain.verification.some(
-          (required) => required.type === record.type
-            && required.name === record.name && required.value === record.value,
-        ))) ? 'verified' as const : 'pending' as const,
+        status: recordIsVerified(domain, record) ? 'verified' as const : 'pending' as const,
       })),
       lastCheckedAt: domain.lastCheckedAt,
       lastError: domain.lastError,
@@ -297,7 +307,7 @@ const insertOrDetach = async (
   try {
     return await deps.tenantDomains.insert(row.tenantId, row);
   } catch (cause) {
-    await deps.provisioner.remove(row.domain);
+    if (row.provider !== 'dns') await deps.provisioner.remove(row.domain);
     throw cause;
   }
 };
@@ -309,14 +319,16 @@ export const addTenantDomain = async (
 ): Promise<Result<TenantRouting, AppError>> => {
   const tenant = authorizeTenant(ctx, 'tenant:settings:write');
   if (!tenant.ok) return tenant;
-  const normalized = normalizeCustomDomain(
-    input.domain,
-    deps.routing.baseDomain,
-    deps.customDomainApexARecord,
-  );
+  const dns = deps.provisioner.provider === 'dns';
+  const normalized = dns
+    ? normalizeDnsCustomDomain(input.domain, deps.routing.baseDomain)
+    : normalizeCustomDomain(input.domain, deps.routing.baseDomain, deps.customDomainApexARecord);
   if (!normalized.ok) return normalized;
   const domain = normalized.value;
-  if (domain === new URL(deps.routing.appBaseUrl).hostname) {
+  const appHost = new URL(deps.routing.appBaseUrl).hostname;
+  const platformHost = dns ? canonicalPublicDnsHost(appHost) : appHost;
+  if (domain === platformHost || (dns && (domain === deps.customDomainTarget ||
+    (platformHost !== null && domain.endsWith(`.${platformHost}`))))) {
     return err(validation('That address already belongs to the platform'));
   }
   const owned = await deps.tenantDomains.listByTenant(tenant.value);
@@ -342,6 +354,9 @@ export const addTenantDomain = async (
     signal: AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS),
   });
   if (!added.ok) return added;
+  if (dns && added.value.ownershipToken === undefined) {
+    return err(appError('internal', 'The domain ownership record could not be created'));
+  }
   const now = deps.clock.nowIso();
   // A provider reports `verified` as soon as the platform account owns the name, which
   // says nothing about where its DNS points. Only a check that also sees `misconfigured`
@@ -353,14 +368,17 @@ export const addTenantDomain = async (
     kind: 'custom',
     verified: false,
     provider: deps.provisioner.provider,
-    providerVerified: added.value.verified,
+    providerVerified: !dns && added.value.verified,
     verification: added.value.verification,
-    records: mergeDomainRecords(customDomainRecords({
+    records: dns ? added.value.records : mergeDomainRecords(customDomainRecords({
       domain,
       target: deps.customDomainTarget,
       apexARecord: deps.customDomainApexARecord,
       verification: added.value.verification,
     }), added.value.records),
+    ownershipToken: dns ? added.value.ownershipToken ?? null : null,
+    ownershipVerifiedAt: null,
+    routingVerifiedAt: null,
     createdAt: now,
     verifiedAt: null,
     lastCheckedAt: null,
@@ -379,11 +397,17 @@ export const addTenantDomain = async (
   return ok(await readRouting(tenant.value, ctx.identity.tenantSlug, deps));
 };
 
-/**
- * `status` reports what the provider already knows; `verify` asks it to re-read
- * DNS, which is what turns a freshly published record into a verified domain.
- */
-const refreshTenantDomain = async (
+const afterDomainVerified = async (row: TenantDomain, deps: TenantDomainDeps): Promise<void> => {
+  await notifyOwners(deps, {
+    tenantId: row.tenantId,
+    domainId: row.id,
+    domain: row.domain,
+    kind: 'tenant-domain-verified',
+  });
+  await recordVerifiedDomainStorageCors(row, deps);
+};
+
+const refreshLegacyDomain = async (
   row: TenantDomain,
   deps: TenantDomainDeps,
   actorUserId: string | null,
@@ -443,28 +467,86 @@ const refreshTenantDomain = async (
     const flipped = await deps.tenantDomains.markVerified(row.tenantId, row.id, {
       ...progress,
       verifiedAt: now,
-    });
+    }, { id: deps.ids.nextId(), actorUserId });
     if (flipped !== null) {
-      await appendEvent(deps, {
-        tenantId: row.tenantId,
-        domain: row.domain,
-        kind: 'domain_verified',
-        actorUserId,
-        detail: null,
-      });
-      await notifyOwners(deps, {
-        tenantId: row.tenantId,
-        domainId: row.id,
-        domain: row.domain,
-        kind: 'tenant-domain-verified',
-      });
-      await recordVerifiedDomainStorageCors(flipped, deps);
+      await afterDomainVerified(flipped, deps);
       return ok(flipped);
     }
   }
   const patched = await deps.tenantDomains.patch(row.tenantId, row.id, progress);
   if (patched === null) return err(notFound('This domain is no longer connected'));
   return ok(patched);
+};
+
+const dnsWriteResult = async (row: TenantDomain, deps: TenantDomainDeps, updated: TenantDomain | null): Promise<Result<TenantDomain, AppError>> => {
+  const persisted = updated ?? (await deps.tenantDomains.listByTenant(row.tenantId)).find((candidate) =>
+    candidate.id === row.id && candidate.provider === 'dns' && candidate.ownershipToken === row.ownershipToken,
+  );
+  return persisted === undefined ? err(notFound('This domain is no longer connected')) : ok(persisted);
+};
+
+const refreshDnsDomain = async (
+  row: TenantDomain,
+  deps: TenantDomainDeps,
+  actorUserId: string | null,
+  deadline: AbortSignal,
+): Promise<Result<TenantDomain, AppError>> => {
+  if (row.ownershipToken === null) return err(validation(DNS_DOMAIN_REASONS.missingOwnershipRecord));
+  const expected = { provider: 'dns' as const, ownershipToken: row.ownershipToken };
+  const observed = await deps.provisioner.verify(row.domain, { ownershipToken: row.ownershipToken, signal: deadline });
+  const now = deps.clock.nowIso();
+  if (deadline.aborted) {
+    const stamped = await deps.tenantDomains.patch(row.tenantId, row.id, { lastCheckedAt: now }, expected);
+    if (stamped === null) {
+      const persisted = await dnsWriteResult(row, deps, null);
+      if (!persisted.ok || persisted.value.verified) return persisted;
+    }
+    return err(appError('unavailable', DNS_DOMAIN_REASONS.unavailable));
+  }
+  const proof = observed.ok ? observed.value.dnsProof : undefined;
+  const ownership = proof?.ownership === true;
+  if (ownership && proof?.routing === true && proof.pendingMessage === null) {
+    const flipped = await deps.tenantDomains.markVerified(row.tenantId, row.id, {
+      records: row.records,
+      verification: [],
+      providerVerified: true,
+      ownershipVerifiedAt: now,
+      routingVerifiedAt: now,
+      verifiedAt: now,
+      lastCheckedAt: now,
+      lastError: null,
+    }, { id: deps.ids.nextId(), actorUserId }, expected);
+    if (flipped !== null) await afterDomainVerified(flipped, deps);
+    return dnsWriteResult(row, deps, flipped);
+  }
+  const patched = await deps.tenantDomains.patch(row.tenantId, row.id, {
+    verification: ownership ? [] : row.records.filter((record) => record.purpose === 'ownership')
+      .map(({ type, name, value }) => ({ type, name, value })),
+    providerVerified: false,
+    ownershipVerifiedAt: ownership ? now : null,
+    routingVerifiedAt: null,
+    lastCheckedAt: now,
+    lastError: proof?.pendingMessage ?? DNS_DOMAIN_REASONS.unavailable,
+  }, expected);
+  return dnsWriteResult(row, deps, patched);
+};
+
+const refreshTenantDomain = async (
+  row: TenantDomain,
+  deps: TenantDomainDeps,
+  actorUserId: string | null,
+  deadline: AbortSignal,
+): Promise<Result<TenantDomain, AppError>> => {
+  const dnsSelected = deps.provisioner.provider === 'dns';
+  const dnsRow = row.provider === 'dns';
+  if (row.verified && (dnsRow || dnsSelected)) return ok(row);
+  if (dnsRow !== dnsSelected) {
+    return err(validation(dnsSelected
+      ? DNS_DOMAIN_REASONS.readdForDns
+      : DNS_DOMAIN_REASONS.dnsDisabled));
+  }
+  return dnsRow ? refreshDnsDomain(row, deps, actorUserId, deadline)
+    : refreshLegacyDomain(row, deps, actorUserId, deadline);
 };
 
 export const checkTenantDomain = async (
@@ -529,8 +611,10 @@ export const removeTenantDomain = async (
   if (!tenant.ok) return tenant;
   const row = await findCustomDomain(tenant.value, input.domain, deps);
   if (row === null) return err(notFound('This domain is not connected to your workspace'));
-  const removed = await deps.provisioner.remove(row.domain);
-  if (!removed.ok) return removed;
+  if (row.provider !== 'dns' && deps.provisioner.provider !== 'dns') {
+    const removed = await deps.provisioner.remove(row.domain);
+    if (!removed.ok) return removed;
+  }
   await deps.tenantDomains.remove(tenant.value, row.id);
   await appendEvent(deps, {
     tenantId: tenant.value,
@@ -587,7 +671,9 @@ export const runTenantDomainChecks = async (
   // Manual mode reports no verification at all, so a tick could only learn nothing and
   // then blame correct DNS for the operator flip that is actually missing.
   if (deps.provisioner.provider === 'manual') return ok(result);
-  const pending = await deps.tenantDomains.listOldestPendingPerTenant(TENANT_DOMAIN_CHECK_BATCH);
+  const pending = await deps.tenantDomains.listOldestPendingPerTenant(
+    TENANT_DOMAIN_CHECK_BATCH, deps.provisioner.provider === 'dns' ? ['dns'] : ['manual', 'vercel'],
+  );
   const startedAt = Date.parse(deps.clock.nowIso());
   for (const row of pending) {
     // A row only starts when its own refresh deadline still fits the tick, and a row that

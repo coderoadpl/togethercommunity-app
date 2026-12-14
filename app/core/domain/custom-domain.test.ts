@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { customDomainRecords, normalizeCustomDomain, tenantDomainStatus } from './custom-domain.js';
+import { customDomainRecords, normalizeCustomDomain, normalizeDnsCustomDomain, tenantDomainStatus } from './custom-domain.js';
 
 describe('normalizeCustomDomain', () => {
   it.each([
@@ -63,6 +63,27 @@ describe('normalizeCustomDomain', () => {
     const result = normalizeCustomDomain(input, 'together.example');
     expect(performance.now() - startedAt).toBeLessThan(10);
     expect(result).toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
+});
+
+describe('normalizeDnsCustomDomain', () => {
+  it.each([
+    [' https://XN--BCHER-KVA.Example.NET.:80/settings ', 'xn--bcher-kva.example.net'],
+    [' EXAMPLE.NET. ', 'example.net'],
+  ])('normalizes %s without guessing if it is an apex', (input, host) => {
+    expect(normalizeDnsCustomDomain(input, 'example.org')).toEqual({ ok: true, value: host });
+  });
+
+  it.each(['d.example.org', 'example.org', '192.0.2.1', '0xc0.0x00.0x02.0x01', 'shop.home.arpa', 'shop.localhost',
+    'shop.local', 'shop.internal', 'shop.example.test', 'bücher.example.net', 'K.example.net'])('rejects %s', (input) => {
+    expect(normalizeDnsCustomDomain(input, 'example.org')).toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
+
+  it('reserves the full ownership label inside the wire name length limit', () => {
+    const prefix = `${`${'a'.repeat(63)}.`.repeat(3)}`;
+    const maxLength = `${prefix}${'a'.repeat(47)}.net`;
+    expect(normalizeDnsCustomDomain(maxLength, null)).toEqual({ ok: true, value: maxLength });
+    expect(normalizeDnsCustomDomain(`${prefix}${'a'.repeat(48)}.net`, null)).toMatchObject({ ok: false });
   });
 });
 

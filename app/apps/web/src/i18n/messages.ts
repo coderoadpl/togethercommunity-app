@@ -1955,7 +1955,21 @@ export interface Messages {
     hint: string;
     startCta: string;
   };
+  commandPalette: {
+    trigger: string;
+    placeholder: string;
+    results: string;
+    empty: string;
+    keyboardHint: string;
+    createCampaign: string;
+    createCoupon: string;
+    createRedirect: string;
+  };
   panel: {
+    marketingNavigation: string;
+    marketingFormsGroup: string;
+    marketingLegalGroup: string;
+    sectionNavigation: string;
     navigation: string;
     openNavigation: string;
     closeNavigation: string;

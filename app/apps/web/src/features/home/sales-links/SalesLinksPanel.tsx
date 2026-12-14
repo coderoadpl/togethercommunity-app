@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useLocation, useNavigate } from '@tanstack/react-router';
 import { Alert, Button, Chip, Stack, Typography } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { SalesLink } from '#core/domain/index.js';
@@ -21,7 +22,14 @@ export const SalesLinksPanel = () => {
   const create = useMutation(actions.salesLinks.create);
   const update = useMutation(actions.salesLinks.update);
   const remove = useMutation(actions.salesLinks.remove);
-  const [editing, setEditing] = useState<SalesLink | null | undefined>();
+  const { hash } = useLocation();
+  const navigate = useNavigate();
+  const [editingState, setEditingState] = useState<SalesLink | null | undefined>();
+  const editing = hash === 'new' ? null : editingState;
+  const setEditing = (next: SalesLink | null | undefined) => {
+    setEditingState(next);
+    if (hash === 'new') void navigate({ hash: '', replace: true });
+  };
   const [deleting, setDeleting] = useState<SalesLink>();
   const busy = create.isPending || update.isPending || remove.isPending;
   const mutationError = create.error ?? update.error ?? remove.error;

@@ -652,7 +652,7 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
 
           {member.deletedAt === null ? (
             <>
-              <GrantForm memberId={member.id} onGranted={refresh} />
+              <Box id="grant-access"><GrantForm memberId={member.id} onGranted={refresh} /></Box>
               <AdoptStripeSubscriptionDialog memberId={member.id} onAdopted={refresh} />
             </>
           ) : (

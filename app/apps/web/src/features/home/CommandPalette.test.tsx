@@ -1,0 +1,141 @@
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
+import { describe, expect, it } from 'vitest';
+
+import { en } from '../../i18n/en.js';
+import { renderWithProviders } from '../../test/render.js';
+import { server } from '../../test/server.js';
+import { sampleBundleOrder, sampleBundleProducts } from '../../test/sales-link-fixtures.js';
+import { CommandPalette } from './CommandPalette.js';
+import { PanelContextProvider } from './panel-context.js';
+
+const member = { id: 'm1', email: 'alex@example.org', displayName: 'Alex Reader', tags: [], marketingConsents: {}, externalCustomerIds: {}, createdAt: '2026-10-08T10:00:00.000Z', deletedAt: null, productIds: [], activeProductIds: [] };
+const createdAt = '2026-10-08T10:00:00.000Z';
+
+const renderPalette = async (role: 'owner' | 'admin' = 'owner') => {
+  const searches: string[] = [];
+  server.use(
+    http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: sampleBundleProducts } })),
+    http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [{ id: 'c1', tenantId: 't1', name: 'Reader course', description: '', imageUrl: null, moduleOrder: [], legacyId: null, createdAt }] } })),
+    http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [{ id: 'l1', tenantId: 't1', name: 'Reader lesson', contents: [], legacyId: null, createdAt }] } })),
+    http.get('/api/members', () => HttpResponse.json({ ok: true, data: { members: [member] } })),
+    http.get('/api/orders', ({ request }) => {
+      searches.push(new URL(request.url).searchParams.get('search') ?? '');
+      return HttpResponse.json({ ok: true, data: { orders: [sampleBundleOrder], total: 1, page: 1, pageSize: 5 } });
+    }),
+  );
+  const root = createRootRoute({ component: () => <PanelContextProvider value={{ tenant: { id: 't1', slug: 'acme', name: 'Acme', staffRole: role, memberId: null }, email: 'staff@example.org', emailVerified: true }}><CommandPalette /></PanelContextProvider> });
+  const paths = ['/', '/panel/products/new', '/panel/orders/verify/$token', '/panel/courses/$id', '/panel/lessons/$id', '/panel/products/$id', '/panel/members/$id', '/panel/sales/$id', '/panel/products/sales-links', '/panel/settings/redirects'];
+  const router = createRouter({ routeTree: root.addChildren(paths.map((path) => createRoute({ getParentRoute: () => root, path }))), history: createMemoryHistory({ initialEntries: ['/'] }) });
+  await router.load();
+  renderWithProviders(<RouterProvider router={router} />);
+  return { router, searches };
+};
+
+const openPalette = async () => {
+  await userEvent.click(await screen.findByTestId('command-palette-trigger'));
+  return screen.findByRole('combobox', { name: en.commandPalette.trigger });
+};
+
+describe('CommandPalette', () => {
+  it.each(['ctrlKey', 'metaKey'] as const)('opens using %s+K, closes with Escape and restores trigger focus', async (modifier) => {
+    await renderPalette();
+    const trigger = await screen.findByTestId('command-palette-trigger');
+    fireEvent.keyDown(window, { key: 'k', [modifier]: true });
+    const input = await screen.findByRole('combobox');
+    await waitFor(() => expect(input).toHaveFocus());
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(trigger).toHaveFocus();
+  });
+
+  it('supports ArrowUp, ArrowDown and Enter without moving focus out of the input', async () => {
+    const { router } = await renderPalette();
+    const input = await openPalette();
+    const first = screen.getAllByRole('option')[0];
+    expect(first).toHaveAttribute('aria-selected', 'true');
+    await userEvent.keyboard('{ArrowDown}');
+    expect(screen.getAllByRole('option')[1]).toHaveAttribute('aria-selected', 'true');
+    expect(input).toHaveFocus();
+    await userEvent.keyboard('{ArrowUp}{Enter}');
+    await waitFor(() => expect(router.state.location.pathname).toBe('/panel/products/new'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('wraps selection at both ends of the result list', async () => {
+    await renderPalette();
+    await openPalette();
+    await userEvent.keyboard('{ArrowUp}');
+    const options = screen.getAllByRole('option');
+    expect(options.at(-1)).toHaveAttribute('aria-selected', 'true');
+    await userEvent.keyboard('{ArrowDown}');
+    expect(options[0]).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it.each([
+    ['Printed', 'Printed workbook', '/panel/products/product-1'],
+    ['Reader course', 'Reader course', '/panel/courses/c1'],
+    ['Reader lesson', 'Reader lesson', '/panel/lessons/l1'],
+    ['alex@', 'Alex Reader', '/panel/members/m1'],
+    ['Alex Smith', 'Alex Smith · Printed workbook', '/panel/sales/order-2026-001'],
+  ])('searches live resources for %s and navigates to the result', async (query, label, path) => {
+    const { router, searches } = await renderPalette();
+    const input = await openPalette();
+    await userEvent.type(input, query);
+    const result = await screen.findByText(label, { exact: true });
+    await userEvent.click(result);
+    await waitFor(() => expect(router.state.location.pathname).toBe(path));
+    expect(searches).toContain(query);
+  });
+
+  it.each(['f47ac10b-58cc-4372-a567-0e02b2c3d479', 'a'.repeat(64), `https://example.test/verify/${'b'.repeat(64)}`])('recognizes an order reference or verification token: %s', async (reference) => {
+    const { router } = await renderPalette();
+    const input = await openPalette();
+    await userEvent.type(input, reference);
+    const first = screen.getAllByRole('option')[0];
+    expect(first).toHaveTextContent(en.orderVerification.title);
+    await userEvent.keyboard('{Enter}');
+    expect(router.state.location.pathname).toBe(`/panel/orders/verify/${reference.split('/').at(-1)}`);
+  });
+
+  it.each(['owner', 'admin'] as const)('gates proposals for %s', async (role) => {
+    await renderPalette(role);
+    const input = await openPalette();
+    await userEvent.type(input, en.sections.proposals);
+    const proposals = within(screen.getByRole('listbox')).queryByText(en.sections.proposals);
+    if (role === 'owner') expect(proposals).toBeInTheDocument();
+    else expect(proposals).toBeNull();
+  });
+
+  it('lets staff choose a member before granting access', async () => {
+    const { router } = await renderPalette();
+    await openPalette();
+    await userEvent.click(screen.getByRole('option', { name: en.members.grantProduct }));
+    await userEvent.click(await screen.findByRole('option', { name: /Alex Reader/ }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/panel/members/m1'));
+    expect(router.state.location.hash).toBe('grant-access');
+  });
+
+  it.each([
+    [en.salesLinks.create, '/panel/products/sales-links'],
+    [en.commandPalette.createRedirect, '/panel/settings/redirects'],
+  ])('opens the existing short form for %s', async (label, path) => {
+    const { router } = await renderPalette();
+    const input = await openPalette();
+    await userEvent.type(input, label);
+    await userEvent.click(screen.getByRole('option', { name: label }));
+    await waitFor(() => expect(router.state.location.pathname).toBe(path));
+    expect(router.state.location.hash).toBe('new');
+  });
+
+  it('keeps instant navigation available when a resource search fails', async () => {
+    await renderPalette();
+    server.use(http.get('/api/products', () => HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Unavailable' } }, { status: 500 })));
+    const input = await openPalette();
+    await userEvent.type(input, 'Products');
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: en.sections.products })).toBeInTheDocument();
+  });
+});

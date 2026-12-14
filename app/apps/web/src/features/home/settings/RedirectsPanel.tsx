@@ -1,3 +1,4 @@
+import { useLocation, useNavigate } from '@tanstack/react-router';
 import { useMemo, useState, type FormEvent } from 'react';
 import {
   Button,
@@ -311,7 +312,14 @@ export const RedirectsPanel = () => {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
-  const [adding, setAdding] = useState(false);
+  const { hash } = useLocation();
+  const navigate = useNavigate();
+  const [addingState, setAddingState] = useState(false);
+  const adding = hash === 'new' || addingState;
+  const setAdding = (next: boolean) => {
+    setAddingState(next);
+    if (hash === 'new') void navigate({ hash: '', replace: true });
+  };
   const [editing, setEditing] = useState<TenantRedirect | null>(null);
   const [pending, setPending] = useState<TenantRedirect | null>(null);
   const debouncedSearch = useDebouncedValue(search);

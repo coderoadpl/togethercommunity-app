@@ -1,0 +1,100 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: together-staging-postgres
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: together-staging-postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: together-staging-postgres
+spec:
+  serviceName: together-staging-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: together-staging-postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: together-staging-postgres
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: public.ecr.aws/docker/library/postgres:17@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          args:
+            - postgres
+            - -c
+            - shared_buffers=32MB
+            - -c
+            - max_connections=20
+            - -c
+            - unix_socket_directories=/tmp
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            - name: POSTGRES_DB
+              value: together_staging
+            - name: POSTGRES_USER
+              value: together_staging_owner
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: together-staging-postgres
+                  key: password
+          ports:
+            - name: postgres
+              containerPort: 5432
+          startupProbe:
+            exec:
+              command: [pg_isready, -h, "127.0.0.1", -U, together_staging_owner, -d, together_staging]
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command: [pg_isready, -h, "127.0.0.1", -U, together_staging_owner, -d, together_staging]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 192Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 2Gi

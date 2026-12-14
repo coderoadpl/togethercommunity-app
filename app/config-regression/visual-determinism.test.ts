@@ -40,7 +40,7 @@ describe('visual regression determinism', () => {
     expect(harness).toContain("{ APP_COMMIT_SHA: '' }");
   });
 
-  it('verifies the GPU raster pin before creating a golden capture', () => {
+  it('verifies the software raster pin before creating a golden capture', () => {
     expect(storybookCapture).toContain('args: [rasterPinSwitch],');
     expect(storybookCapture).toContain("await session.send('SystemInfo.getInfo')");
     const launch = storybookCapture.indexOf('await chromium.launch(');

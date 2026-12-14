@@ -58,22 +58,26 @@ const ProductRow = ({ product, issue, stock, spaces, spacesPending, spacesError,
     if (await copyText(checkoutUrl)) { setCopied(true); setCopyFallbackUrl(null); }
     else setCopyFallbackUrl(checkoutUrl);
   };
-  return <Paper variant="outlined" data-testid="product-row" sx={{ px: 1, py: 0.5 }}>
-    <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minHeight: 48 }}>
-      <Checkbox checked={selected} disabled={disabled} onChange={onSelect} slotProps={{ input: { 'aria-label': `${t.studioEditor.select}: ${product.title}` } }} />
-      <Avatar variant="rounded" src={product.coverUrl ?? undefined} alt="" sx={{ width: 40, height: 40 }}>{product.title.slice(0, 1)}</Avatar>
-      <Stack sx={{ minWidth: 0, flex: 1 }}>
-        <Typography component={Link} to={`/panel/products/${encodeURIComponent(product.id)}`} variant="subtitle2" color="text.primary">{product.title}</Typography>
-        <Typography variant="caption" color="text.secondary" data-testid={`product-type-${product.id}`}>{productTypeLabel(product.type, t)} · {product.accessItems.length} {t.products.accessItemNoun({ count: product.accessItems.length })}{spaceCount > 0 ? ` · ${t.studioEditor.spaces}: ${spaceCount}` : ''}{fileCount > 0 ? ` · ${t.studioEditor.readyFiles}: ${fileCount}` : ''}</Typography>
-        {stock === undefined ? null : <Typography variant="caption" data-testid={`product-stock-${product.id}`}>{productStockSummary(stock, t)}</Typography>}
+  return <Paper variant="outlined" data-testid="product-row" sx={{ px: 1, py: 0.75 }}>
+    <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} sx={{ alignItems: { md: 'center' }, minHeight: 48 }}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0, flex: 1 }}>
+        <Checkbox checked={selected} disabled={disabled} onChange={onSelect} slotProps={{ input: { 'aria-label': `${t.studioEditor.select}: ${product.title}` } }} />
+        <Avatar variant="rounded" src={product.coverUrl ?? undefined} alt="" sx={{ width: 40, height: 40 }}>{product.title.slice(0, 1)}</Avatar>
+        <Stack sx={{ minWidth: 0, flex: 1 }}>
+          <Typography component={Link} to={`/panel/products/${encodeURIComponent(product.id)}`} variant="subtitle2" color="text.primary">{product.title}</Typography>
+          <Typography variant="caption" color="text.secondary" data-testid={`product-type-${product.id}`}>{productTypeLabel(product.type, t)} · {product.accessItems.length} {t.products.accessItemNoun({ count: product.accessItems.length })}{spaceCount > 0 ? ` · ${t.studioEditor.spaces}: ${spaceCount}` : ''}{fileCount > 0 ? ` · ${t.studioEditor.readyFiles}: ${fileCount}` : ''}</Typography>
+          {stock === undefined ? null : <Typography variant="caption" data-testid={`product-stock-${product.id}`}>{productStockSummary(stock, t)}</Typography>}
+        </Stack>
       </Stack>
-      {activePrice === undefined ? null : <Typography variant="body2">{formatPrice(activePrice.amountCents, activePrice.currency, language)}</Typography>}
-      <Chip size="small" color={product.published ? 'success' : 'default'} label={product.published ? t.products.published : t.products.draft} />
-      {product.visibility === 'unlisted' ? <Chip size="small" label={t.products.unlisted} /> : null}
-      {product.salesChannel === 'sales_links_only' ? <Chip size="small" label={t.products.salesChannelSalesLinksOnly} data-testid={`product-sales-links-only-${product.id}`} /> : <IconButton size="small" aria-label={t.products.copyCheckoutLink} data-testid={`copy-checkout-${product.id}`} onClick={() => void copy()}>↗</IconButton>}
-      <Button size="small" component={Link} to={`/panel/products/${encodeURIComponent(product.id)}`}>{t.products.manage}</Button>
-      {!product.published ? <Button size="small" disabled={disabled || publishProduct.isPending || blockers.length > 0} onClick={() => setConfirmation('publish')}>{t.products.publish}</Button> : null}
-      <IconButton aria-label={`${t.studioEditor.more}: ${product.title}`} onClick={(event) => setMenu(event.currentTarget)}>⋯</IconButton>
+      <Stack direction="row" useFlexGap spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap', flexShrink: 0, pl: { xs: 6, md: 0 } }}>
+        {activePrice === undefined ? null : <Typography variant="body2">{formatPrice(activePrice.amountCents, activePrice.currency, language)}</Typography>}
+        <Chip size="small" color={product.published ? 'success' : 'default'} label={product.published ? t.products.published : t.products.draft} />
+        {product.visibility === 'unlisted' ? <Chip size="small" label={t.products.unlisted} /> : null}
+        {product.salesChannel === 'sales_links_only' ? <Chip size="small" label={t.products.salesChannelSalesLinksOnly} data-testid={`product-sales-links-only-${product.id}`} /> : <IconButton size="small" aria-label={t.products.copyCheckoutLink} data-testid={`copy-checkout-${product.id}`} onClick={() => void copy()}>↗</IconButton>}
+        <Button size="small" component={Link} to={`/panel/products/${encodeURIComponent(product.id)}`}>{t.products.manage}</Button>
+        {!product.published ? <Button size="small" disabled={disabled || publishProduct.isPending || blockers.length > 0} onClick={() => setConfirmation('publish')}>{t.products.publish}</Button> : null}
+        <IconButton aria-label={`${t.studioEditor.more}: ${product.title}`} onClick={(event) => setMenu(event.currentTarget)}>⋯</IconButton>
+      </Stack>
     </Stack>
     <Menu open={menu !== null} anchorEl={menu} onClose={() => setMenu(null)}>
       {product.published ? <MenuItem disabled={disabled || unpublishProduct.isPending} onClick={() => { setMenu(null); setConfirmation('unpublish'); }}>{t.products.unpublish}</MenuItem> : <Box sx={{ px: 2 }}><DeleteProductDraftAction product={product} /></Box>}

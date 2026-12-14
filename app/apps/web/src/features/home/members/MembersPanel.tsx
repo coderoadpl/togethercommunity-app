@@ -115,6 +115,7 @@ export const MembersPanel = () => {
 
   return (
     <PanelPage
+      width="studio"
       title={t.members.heading}
       action={
         <Stack direction="row" useFlexGap spacing="0.75rem" sx={{ flexWrap: 'wrap' }}>

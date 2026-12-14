@@ -1,5 +1,5 @@
 import { DownloadCopies } from '../downloads/DownloadCopies.js';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Box,
   Button,
@@ -24,7 +24,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
+import { Link, useLocation } from '@tanstack/react-router';
 
 import {
   EMAIL_SEND_SOURCE_KINDS,
@@ -532,10 +532,21 @@ const RenewControl = ({
 export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds; onBack: () => void }) => {
   const t = useTranslations();
   const { language } = useLanguage();
+  const { searchStr } = useLocation();
+  const grantRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
   const grants = useQuery(actions.memberGrants(member.id));
   const [mode, setMode] = useState<'all' | 'live' | 'test'>('all');
   const [tab, setTab] = useState<'overview' | 'emails'>('overview');
+
+  useEffect(() => {
+    if (new URLSearchParams(searchStr).get('grant') !== '1' || member.deletedAt !== null) return;
+    setTab('overview');
+    const container = grantRef.current;
+    if (container === null) return;
+    container.scrollIntoView?.({ block: 'center' });
+    container.querySelector<HTMLElement>('input, select, [role="combobox"], button')?.focus();
+  }, [searchStr, member.deletedAt]);
   const emails = useQuery({
     ...actions.memberEmailSends(member.id),
     enabled: tab === 'emails',
@@ -652,7 +663,7 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
 
           {member.deletedAt === null ? (
             <>
-              <Box id="grant-access"><GrantForm memberId={member.id} onGranted={refresh} /></Box>
+              <Box id="grant-access" ref={grantRef}><GrantForm memberId={member.id} onGranted={refresh} /></Box>
               <AdoptStripeSubscriptionDialog memberId={member.id} onAdopted={refresh} />
             </>
           ) : (

@@ -312,13 +312,14 @@ export const RedirectsPanel = () => {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
-  const { hash } = useLocation();
+  const { searchStr } = useLocation();
   const navigate = useNavigate();
+  const openNew = new URLSearchParams(searchStr).get('new') === '1';
   const [addingState, setAddingState] = useState(false);
-  const adding = hash === 'new' || addingState;
+  const adding = openNew || addingState;
   const setAdding = (next: boolean) => {
     setAddingState(next);
-    if (hash === 'new') void navigate({ hash: '', replace: true });
+    if (openNew) void navigate({ to: '/panel/settings/redirects', search: {}, replace: true });
   };
   const [editing, setEditing] = useState<TenantRedirect | null>(null);
   const [pending, setPending] = useState<TenantRedirect | null>(null);
@@ -350,6 +351,7 @@ export const RedirectsPanel = () => {
 
   return (
     <PanelPage
+      width="studio"
       title={t.redirects.title}
       description={t.redirects.description}
       backTo={<PanelBackLink to="/panel/settings">{t.redirects.backToSettings}</PanelBackLink>}

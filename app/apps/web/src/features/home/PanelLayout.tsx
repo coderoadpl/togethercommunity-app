@@ -68,7 +68,7 @@ import {
   SpacesIcon,
 } from './panel-icons.js';
 import { CommandPalette } from './CommandPalette.js';
-import { activeSubsection, studioDestinations, studioSection, studioSubsections } from './studio-navigation.js';
+import { activeSubsection, groupedSubsections, studioDestinations, studioSection, studioSubsections } from './studio-navigation.js';
 import { PanelContextProvider, usePanelContext, type PanelTenant } from './panel-context.js';
 
 const roleLabel = (t: Messages, role: PanelTenant['staffRole']): string =>
@@ -135,7 +135,7 @@ const SectionNavigation = () => {
   const summary = useChangeProposalSummary(owner && emailVerified && !impersonating);
   const section = studioSection(pathname);
   const destinations = section === null ? [] : studioSubsections(t)[section] ?? [];
-  const marketingGroups = [destinations.slice(0, 3), destinations.slice(3, 5), destinations.slice(5, 7), destinations.slice(7, 8), destinations.slice(8, 10)];
+  const marketingGroups = groupedSubsections(destinations);
   const activeMarketingGroup = marketingGroups.find((group) => activeSubsection(pathname, group) !== false) ?? [];
   const primaryDestinations = section === 'marketingCampaigns' ? marketingGroups.flatMap((group) => group.slice(0, 1)).map((destination) => ({
     ...destination,

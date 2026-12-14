@@ -51,6 +51,14 @@ describe('CommandPalette', () => {
     expect(trigger).toHaveFocus();
   });
 
+  it('ignores Mod+K when another editor already handled the shortcut', async () => {
+    await renderPalette();
+    const handled = new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, cancelable: true });
+    handled.preventDefault();
+    window.dispatchEvent(handled);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('supports ArrowUp, ArrowDown and Enter without moving focus out of the input', async () => {
     const { router } = await renderPalette();
     const input = await openPalette();
@@ -62,6 +70,7 @@ describe('CommandPalette', () => {
     await userEvent.keyboard('{ArrowUp}{Enter}');
     await waitFor(() => expect(router.state.location.pathname).toBe('/panel/products/new'));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByTestId('command-palette-trigger')).not.toHaveFocus();
   });
 
   it('wraps selection at both ends of the result list', async () => {
@@ -115,7 +124,7 @@ describe('CommandPalette', () => {
     await userEvent.click(screen.getByRole('option', { name: en.members.grantProduct }));
     await userEvent.click(await screen.findByRole('option', { name: /Alex Reader/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/panel/members/m1'));
-    expect(router.state.location.hash).toBe('grant-access');
+    expect(new URLSearchParams(router.state.location.searchStr).get('grant')).toBe('1');
   });
 
   it.each([
@@ -127,7 +136,7 @@ describe('CommandPalette', () => {
     await userEvent.type(input, label);
     await userEvent.click(screen.getByRole('option', { name: label }));
     await waitFor(() => expect(router.state.location.pathname).toBe(path));
-    expect(router.state.location.hash).toBe('new');
+    expect(new URLSearchParams(router.state.location.searchStr).get('new')).toBe('1');
   });
 
   it('keeps instant navigation available when a resource search fails', async () => {

@@ -5,15 +5,16 @@ import { PAGE_WIDTH } from './widths.js';
 import { PanelPage } from './PanelPage.js';
 
 describe('PanelPage', () => {
-  it.each(['panel', 'wide'] as const)('fills the Studio work area for the %s width', (width) => {
-    render(<PanelPage title="Products" width={width} data-testid="page" />);
-    expect(getComputedStyle(screen.getByTestId('page')).maxWidth).toBe('100%');
+  it('keeps single-column panel editors capped at the panel width token', () => {
+    render(<PanelPage title="Settings" data-testid="page" />);
+    expect(getComputedStyle(screen.getByTestId('page')).maxWidth).toBe(PAGE_WIDTH.panel);
     expect(getComputedStyle(screen.getByTestId('page')).width).toBe('100%');
-    expect(PAGE_WIDTH.panel).toBe('60rem');
-    expect(PAGE_WIDTH.wide).toBe('72rem');
-    expect(PAGE_WIDTH.prose).toBe('44rem');
-    expect(PAGE_WIDTH.focusNarrow).toBe('28rem');
-    expect(PAGE_WIDTH.focusWide).toBe('32rem');
+  });
+
+  it.each(['studio', 'wide', 'detail'] as const)('fills the Studio work area for the %s width', (width) => {
+    render(<PanelPage title="Products" width={width} data-testid="page" />);
+    expect(getComputedStyle(screen.getByTestId('page')).maxWidth).toBe(PAGE_WIDTH.studio);
+    expect(getComputedStyle(screen.getByTestId('page')).width).toBe('100%');
   });
 
   it('renders the quiet h1 header with description, action and children', () => {

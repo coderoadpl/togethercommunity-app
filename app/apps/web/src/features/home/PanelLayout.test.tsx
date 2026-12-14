@@ -187,7 +187,7 @@ describe('Studio route mapping', () => {
     ['/panel/marketing/documents/document-1', 'marketingCampaigns'],
     ['/panel/integrations', 'integrations'],
     ['/panel/settings/redirects', 'settings'],
-    ['/panel/orders/verify', null],
+    ['/panel/orders/verify', 'sales'],
     ['/panel/proposals', null],
   ])('maps %s without changing its URL', (pathname, section) => {
     expect(studioSection(pathname ?? '')).toBe(section);

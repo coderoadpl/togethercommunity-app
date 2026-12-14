@@ -162,7 +162,7 @@ export const SendsPanel = () => {
   const rows = sends.data?.sends ?? [];
 
   return (
-    <PanelPage title={t.marketing.sendsTitle} description={t.marketing.sendsDescription}>
+    <PanelPage width="studio" title={t.marketing.sendsTitle} description={t.marketing.sendsDescription}>
       {campaigns.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(campaigns.error, t), retry: { label: t.common.retry, onRetry: () => void campaigns.refetch() } }} /> : null}
       <ListSection
         data-testid="email-sends-list"

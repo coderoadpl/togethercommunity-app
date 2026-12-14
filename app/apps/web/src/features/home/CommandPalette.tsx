@@ -18,7 +18,7 @@ interface Command {
   label: string;
   detail?: string;
   to: string;
-  hash?: string;
+  search?: Record<string, number>;
 }
 
 const commandIcons = [
@@ -59,6 +59,7 @@ export const CommandPalette = () => {
   const navigate = useNavigate();
   const { tenant } = usePanelContext();
   const trigger = useRef<HTMLButtonElement>(null);
+  const navigating = useRef(false);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -83,8 +84,10 @@ export const CommandPalette = () => {
 
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
+        navigating.current = false;
         setOpen((current) => !current);
         setQuery('');
         setSelectedId(null);
@@ -101,8 +104,8 @@ export const CommandPalette = () => {
     { id: 'verify-order', label: t.orderVerification.title, to: '/panel/orders/verify' },
     { id: 'grant-access', label: t.members.grantProduct, to: '/panel/members' },
     { id: 'create-coupon', label: t.commandPalette.createCoupon, to: '/panel/sales/coupons/new' },
-    { id: 'create-sales-link', label: t.salesLinks.create, to: '/panel/products/sales-links', hash: 'new' },
-    { id: 'create-redirect', label: t.commandPalette.createRedirect, to: '/panel/settings/redirects', hash: 'new' },
+    { id: 'create-sales-link', label: t.salesLinks.create, to: '/panel/products/sales-links', search: { new: 1 } },
+    { id: 'create-redirect', label: t.commandPalette.createRedirect, to: '/panel/settings/redirects', search: { new: 1 } },
     { id: 'redirects', label: t.redirects.title, to: '/panel/settings/redirects' },
     ...(tenant.staffRole === 'owner' ? [{ id: 'proposals', label: t.sections.proposals, to: '/panel/proposals' }] : []),
     ...studioDestinations(t),
@@ -118,7 +121,7 @@ export const CommandPalette = () => {
   ];
   const memberResults: Command[] = (searching || grant) && debounced === query.trim() ? (members.data?.members ?? [])
     .filter((item) => item.deletedAt === null && matchesQuery(debounced, item.displayName, item.email)).slice(0, 8)
-    .map((item) => ({ id: `member-${item.id}`, label: item.displayName ?? item.email, detail: item.email, to: `/panel/members/${encodeURIComponent(item.id)}`, ...(grant ? { hash: 'grant-access' } : {}) })) : [];
+    .map((item) => ({ id: `member-${item.id}`, label: item.displayName ?? item.email, detail: item.email, to: `/panel/members/${encodeURIComponent(item.id)}`, ...(grant ? { search: { grant: 1 } } : {}) })) : [];
   const commands = grant ? memberResults : [
     ...(reference === null ? [] : [{ id: 'verify-reference', label: t.orderVerification.title, detail: reference, to: `/panel/orders/verify/${encodeURIComponent(reference)}` }]),
     ...instant,
@@ -138,8 +141,9 @@ export const CommandPalette = () => {
       setSelectedId(null);
       return;
     }
+    navigating.current = true;
     close();
-    void navigate({ to: command.to, ...(command.hash === undefined ? {} : { hash: command.hash }) });
+    void navigate({ to: command.to, ...(command.search === undefined ? {} : { search: command.search }) });
   };
 
   useEffect(() => {
@@ -147,12 +151,12 @@ export const CommandPalette = () => {
   }, [open, active, listId, selected]);
 
   return <>
-    <CommandPaletteTrigger ref={trigger} onClick={() => setOpen(true)} aria-label={t.commandPalette.trigger} data-testid="command-palette-trigger">
+    <CommandPaletteTrigger ref={trigger} onClick={() => { navigating.current = false; setOpen(true); }} aria-label={t.commandPalette.trigger} data-testid="command-palette-trigger">
       <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>{t.commandPalette.trigger}</Box>
       <Typography component="kbd" variant="caption">{shortcutHint}</Typography>
     </CommandPaletteTrigger>
-    <Dialog open={open} onClose={close} fullWidth maxWidth="sm" fullScreen={compact}
-      aria-labelledby={inputId} slotProps={{ transition: { onExited: () => trigger.current?.focus() } }}>
+    <Dialog open={open} onClose={close} disableRestoreFocus fullWidth maxWidth="sm" fullScreen={compact}
+      aria-labelledby={inputId} slotProps={{ transition: { onExited: () => { if (!navigating.current) trigger.current?.focus(); navigating.current = false; } } }}>
       <DialogTitle id={inputId}>{grant ? t.members.grantProduct : t.commandPalette.trigger}</DialogTitle>
       <DialogContent>
         <TextField autoFocus fullWidth value={query} placeholder={t.commandPalette.placeholder}

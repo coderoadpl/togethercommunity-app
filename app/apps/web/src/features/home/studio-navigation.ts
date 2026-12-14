@@ -4,6 +4,7 @@ export interface StudioDestination {
   id: string;
   label: string;
   to: string;
+  group?: string;
 }
 
 type StudioSection = 'dashboard' | 'products' | 'sales' | 'courses' | 'members' | 'spaces' | 'marketingCampaigns' | 'integrations' | 'settings';
@@ -11,7 +12,7 @@ type StudioSection = 'dashboard' | 'products' | 'sales' | 'courses' | 'members' 
 export const studioSection = (pathname: string): StudioSection | null => {
   if (/^\/panel\/?$/.test(pathname)) return 'dashboard';
   if (/^\/panel\/(products|sales\/coupons)(\/|$)/.test(pathname)) return 'products';
-  if (/^\/panel\/sales(\/|$)/.test(pathname)) return 'sales';
+  if (/^\/panel\/(sales|orders)(\/|$)/.test(pathname)) return 'sales';
   if (/^\/panel\/(courses|lessons)(\/|$)/.test(pathname)) return 'courses';
   if (/^\/panel\/members(\/|$)/.test(pathname)) return 'members';
   if (/^\/panel\/(spaces|reports)(\/|$)/.test(pathname)) return 'spaces';
@@ -48,18 +49,35 @@ export const studioSubsections = (t: Messages): Record<string, StudioDestination
     { id: 'reports', label: t.sections.reports, to: '/panel/reports' },
   ],
   marketingCampaigns: [
-    { id: 'campaigns', label: t.sections.marketingCampaigns, to: '/panel/marketing/campaigns' },
-    { id: 'layouts', label: t.sections.marketingLayouts, to: '/panel/marketing/layouts' },
-    { id: 'activity', label: t.sections.marketingActivity, to: '/panel/marketing/activity' },
-    { id: 'contacts', label: t.sections.marketingContacts, to: '/panel/marketing/contacts' },
-    { id: 'lists', label: t.sections.marketingLists, to: '/panel/marketing/lists' },
-    { id: 'forms', label: t.sections.marketingForms, to: '/panel/marketing/forms' },
-    { id: 'surveys', label: t.sections.surveys, to: '/panel/marketing/surveys' },
-    { id: 'sends', label: t.sections.marketingSends, to: '/panel/marketing/sends' },
-    { id: 'consents', label: t.sections.marketingConsents, to: '/panel/marketing/consents' },
-    { id: 'documents', label: t.sections.marketingDocuments, to: '/panel/marketing/documents' },
+    { id: 'campaigns', label: t.sections.marketingCampaigns, to: '/panel/marketing/campaigns', group: 'campaigns' },
+    { id: 'layouts', label: t.sections.marketingLayouts, to: '/panel/marketing/layouts', group: 'campaigns' },
+    { id: 'activity', label: t.sections.marketingActivity, to: '/panel/marketing/activity', group: 'campaigns' },
+    { id: 'contacts', label: t.sections.marketingContacts, to: '/panel/marketing/contacts', group: 'contacts' },
+    { id: 'lists', label: t.sections.marketingLists, to: '/panel/marketing/lists', group: 'contacts' },
+    { id: 'forms', label: t.sections.marketingForms, to: '/panel/marketing/forms', group: 'forms' },
+    { id: 'surveys', label: t.sections.surveys, to: '/panel/marketing/surveys', group: 'forms' },
+    { id: 'sends', label: t.sections.marketingSends, to: '/panel/marketing/sends', group: 'sends' },
+    { id: 'consents', label: t.sections.marketingConsents, to: '/panel/marketing/consents', group: 'consents' },
+    { id: 'documents', label: t.sections.marketingDocuments, to: '/panel/marketing/documents', group: 'consents' },
   ],
 });
+
+export const groupedSubsections = (destinations: StudioDestination[]): StudioDestination[][] => {
+  const groups: StudioDestination[][] = [];
+  const byKey = new Map<string, StudioDestination[]>();
+  for (const destination of destinations) {
+    const key = destination.group ?? destination.id;
+    const existing = byKey.get(key);
+    if (existing === undefined) {
+      const bucket = [destination];
+      byKey.set(key, bucket);
+      groups.push(bucket);
+    } else {
+      existing.push(destination);
+    }
+  }
+  return groups;
+};
 
 export const activeSubsection = (pathname: string, destinations: StudioDestination[]): string | false =>
   destinations.toSorted((a, b) => b.to.length - a.to.length)

@@ -92,8 +92,24 @@ describe('staging-1 overlay', () => {
     }
     expect(migration.filter((item) => item.kind === 'Job')).toHaveLength(1);
     expect(find('NetworkPolicy', 'staging-default-deny').spec).toEqual({ podSelector: {}, policyTypes: ['Ingress', 'Egress'] });
-    expect(workloads.filter((item) => item.kind === 'NetworkPolicy' && item.metadata.name !== 'staging-database-ingress')
+    expect(workloads.filter((item) => item.kind === 'NetworkPolicy' && !['staging-database-ingress', 'staging-mail-sink-ingress'].includes(item.metadata.name))
       .map((item) => item.spec)).not.toEqual(expect.arrayContaining([expect.objectContaining({ ingress: expect.anything() })]));
+  });
+
+  it('keeps staging mail inside the namespace in a sink that only the app can reach', () => {
+    const app = { podSelector: { matchLabels: { 'app.kubernetes.io/name': 'together-app' } } };
+    const sink = { podSelector: { matchLabels: { 'app.kubernetes.io/name': 'together-staging-mail-sink' } } };
+    const smtp = [{ protocol: 'TCP', port: 1025 }];
+    expect(find('NetworkPolicy', 'staging-mail-client').spec).toEqual({ ...app, policyTypes: ['Egress'], egress: [{ to: [sink], ports: smtp }] });
+    expect(find('NetworkPolicy', 'staging-mail-sink-ingress').spec).toEqual({ ...sink, policyTypes: ['Ingress'], ingress: [{ from: [app], ports: smtp }] });
+    expect(workloads.filter((item) => item.kind === 'NetworkPolicy')
+      .filter((item) => z.object({ egress: z.unknown().optional() }).parse(item.spec).egress !== undefined)
+      .every((item) => !JSON.stringify(item.spec).includes('ipBlock'))).toBe(true);
+    expect(find('Service', 'together-staging-mail-sink').spec).toMatchObject({ type: 'ClusterIP', ports: [{ name: 'smtp', port: 1025 }] });
+    const mailpit = workloadSchema.parse(find('Deployment', 'together-staging-mail-sink').spec).template.spec.containers[0];
+    expect(mailpit?.image).toMatch(/^docker\.io\/axllent\/mailpit:v1\.34\.0@sha256:[0-9a-f]{64}$/u);
+    const config = Object.fromEntries(workloads.filter((item) => item.kind === 'ConfigMap').flatMap((item) => Object.entries(item.data ?? {})));
+    expect(config).toMatchObject({ EMAIL_PROVIDER: 'smtp', SMTP_HOST: 'together-staging-mail-sink', SMTP_PORT: '1025' });
   });
 
   it('publishes only the public app port on the three exact staging hosts through the trusted HTTP-01 issuer', () => {

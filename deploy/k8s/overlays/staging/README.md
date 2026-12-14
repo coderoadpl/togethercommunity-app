@@ -57,8 +57,9 @@ currently requested.
 | App, including schema init maximum | 100m / 400m | 192 / 384 MiB |
 | PostgreSQL | 50m / 200m | 64 / 192 MiB |
 | One migration | 100m / 200m | 128 / 256 MiB |
+| Mail sink | 10m / 100m | 32 / 64 MiB |
 | HTTP-01 solver, during issuance only | 50m / 100m | 64 / 128 MiB |
-| Total | **300m / 900m** | **448 / 960 MiB** |
+| Total | **310m / 1000m** | **480 / 1024 MiB** |
 
 The solver row is a reservation, not a cert-manager configuration; the first
 issuance for all three hosts fitted the quota with the app and PostgreSQL
@@ -84,8 +85,11 @@ Database role creation/grants are not implemented here. Do not use the bootstrap
 superuser for the application or copy production data, credentials or URLs.
 The app imports only named secret keys; unexpected keys cannot override routing
 or the image SHA. Do not provision the inherited `together-cron` Secret or
-unsuspend CronJobs here. Mail points to an intentionally unavailable
-loopback SMTP endpoint and has no external egress; mail smoke cannot pass yet.
+unsuspend CronJobs here. Mail goes to `together-staging-mail-sink`, a pinned
+Mailpit that only the app can reach on SMTP port 1025. It has no egress and
+delivers nothing; it keeps at most 200 messages in an `emptyDir`, lost on
+restart. Its web view listens on loopback only; reach it with a port-forward to
+the pod.
 
 There is no automatic fixture seeding. The only seed path is the smoke-tenant
 reseed route, `POST /api/internal/reseed-acme`, which requires

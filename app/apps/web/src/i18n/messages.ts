@@ -2819,6 +2819,9 @@ export interface Messages {
     allLessons: string;
   };
   members: {
+    noAccess: string;
+    grantAnother: string;
+    grantComplete: string;
     selectPage: string;
     selectMember: (params: { email: string }) => string;
     rowActions: (params: { email: string }) => string;
@@ -3923,6 +3926,7 @@ export interface Messages {
     addContactConsentHint: string;
     contactInvalid: string;
     contactSavedListFailed: string;
+    contactUnchanged: string;
     legalScopeHint: string;
     legalSettingsLink: string;
     activeConsent: string;

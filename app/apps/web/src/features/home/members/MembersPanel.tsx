@@ -34,6 +34,7 @@ import { EntryDate } from '../../../theme.js';
 import { AddMemberDialog } from './AddMemberDialog.js';
 import { ErasureRequestsSection } from './ErasureRequestsSection.js';
 import { GrantAccessDrawer, useGrantSearch } from './GrantAccessDrawer.js';
+import { TenantAuditLogSection } from './TenantAuditLogSection.js';
 
 const errorMessage = (error: unknown, t: Messages): string =>
   error instanceof ApiError ? localizeErrorCodeForPanel(error.appError.code, t) : t.members.exportFailed;
@@ -70,6 +71,12 @@ export const MembersPanel = () => {
   const [removing, setRemoving] = useState<MemberWithProductIds | null>(null);
   const [failedSubscriptionIds, setFailedSubscriptionIds] = useState<string[]>([]);
   const query = useDebouncedValue(search);
+  const filterKey = `${query}|${grantFilter}`;
+  const [prevFilterKey, setPrevFilterKey] = useState(filterKey);
+  if (prevFilterKey !== filterKey) {
+    setPrevFilterKey(filterKey);
+    setSelected([]);
+  }
   const impactMemberId = removing?.id ?? '';
   const removalGrants = useQuery({
     ...actions.memberGrants(impactMemberId),
@@ -81,7 +88,7 @@ export const MembersPanel = () => {
   });
   const removeMember = useMutation({
     ...actions.removeMember,
-    onSuccess: async (result) => {
+    onSuccess: async (result, variables) => {
       setFailedSubscriptionIds(
         result.subscriptionCancellations.flatMap((cancellation) =>
           cancellation.outcome === 'failed' && cancellation.providerSubscriptionId !== null
@@ -89,6 +96,7 @@ export const MembersPanel = () => {
             : [],
         ),
       );
+      setSelected((ids) => ids.filter((id) => id !== variables.memberId));
       setRemoving(null);
       await queryClient.invalidateQueries(actions.membersInvalidates());
     },
@@ -225,8 +233,12 @@ export const MembersPanel = () => {
                         <Chip size="small" variant="outlined" label={t.members.deletedBadge} data-testid="member-deleted-badge" />
                       ) : member.bannedAt !== null ? (
                         <Chip size="small" color="warning" label={t.members.bannedBadge} data-testid="member-banned-badge" />
+                      ) : member.activeProductIds.length > 0 ? (
+                        <Chip size="small" variant="outlined" color="success" label={t.members.active} />
+                      ) : member.productIds.length > 0 ? (
+                        <Chip size="small" variant="outlined" label={t.members.expired} />
                       ) : (
-                        <Chip size="small" variant="outlined" color={member.activeProductIds.length > 0 ? 'success' : 'default'} label={member.activeProductIds.length > 0 ? t.members.active : t.members.expired} />
+                        <Chip size="small" variant="outlined" label={t.members.noAccess} />
                       )}
                     </TableCell>
                     <TableCell align="right">{member.activeProductIds.length}</TableCell>
@@ -256,6 +268,7 @@ export const MembersPanel = () => {
         />
       ) : null}
       <ErasureRequestsSection />
+      <TenantAuditLogSection />
       <Button component={Link} to="/panel/settings" hash="security">{t.members.auditSettingsLink}</Button>
       <Menu anchorEl={menu?.anchor} open={menu !== null} onClose={() => setMenu(null)}>
         <MenuItem onClick={() => { if (menu) openMember(menu.member.id); setMenu(null); }}>{t.members.manage}</MenuItem>

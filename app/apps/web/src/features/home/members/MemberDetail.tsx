@@ -514,7 +514,7 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
   return (
     <PanelPage
       title={member.displayName ?? member.email}
-      action={<Stack direction="row" spacing="0.75rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}><Chip label={member.deletedAt !== null ? t.members.deletedBadge : member.bannedAt !== null ? t.members.bannedBadge : member.activeProductIds.length > 0 ? t.members.active : t.members.expired} />{member.deletedAt === null ? <><Button variant="contained" onClick={() => grantSearch.setOpen(true)}>{t.members.grantProduct}</Button><ViewAsMemberButton memberId={member.id} memberName={member.displayName ?? member.email} /><IconButton aria-label={t.members.colActions} onClick={(event) => setMenuAnchor(event.currentTarget)}>⋯</IconButton></> : null}</Stack>}
+      action={<Stack direction="row" spacing="0.75rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}><Chip label={member.deletedAt !== null ? t.members.deletedBadge : member.bannedAt !== null ? t.members.bannedBadge : member.activeProductIds.length > 0 ? t.members.active : member.productIds.length > 0 ? t.members.expired : t.members.noAccess} />{member.deletedAt === null ? <><Button variant="contained" onClick={() => grantSearch.setOpen(true)}>{t.members.grantProduct}</Button><ViewAsMemberButton memberId={member.id} memberName={member.displayName ?? member.email} /><IconButton aria-label={t.members.colActions} onClick={(event) => setMenuAnchor(event.currentTarget)}>⋯</IconButton></> : null}</Stack>}
       backTo={<PanelBackLink
         to="/panel/members"
         onClick={(event) => {
@@ -524,6 +524,7 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
       >{t.members.allMembersBack}</PanelBackLink>}
     >
       <Typography color="text.secondary">{member.email}</Typography>
+      {setBanned.isError ? <MutationError error={setBanned.error} /> : null}
       <Menu anchorEl={menuAnchor} open={menuAnchor !== null} onClose={() => setMenuAnchor(null)}><MenuItem onClick={() => { setMenuAnchor(null); setConfirmingBan(true); }}>{member.bannedAt === null ? t.members.ban : t.members.unban}</MenuItem></Menu>
       {grantSearch.open && member.deletedAt === null ? <GrantAccessDrawer members={[member]} memberIds={[member.id]} onClose={() => grantSearch.setOpen(false)} /> : null}
       <Tabs value={tab} variant="scrollable" scrollButtons="auto" onChange={(_event, value: string) => setTab(value === 'emails' || value === 'progress' || value === 'timeline' || value === 'copies' ? value : 'overview')} aria-label={t.members.heading}>
@@ -586,7 +587,6 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
                     {member.bannedReason === null ? null : <Typography variant="body2">{member.bannedReason}</Typography>}
                   </>
                 )}
-                {setBanned.isError ? <MutationError error={setBanned.error} /> : null}
               </Stack>
             </SectionCard>
           ) : null}

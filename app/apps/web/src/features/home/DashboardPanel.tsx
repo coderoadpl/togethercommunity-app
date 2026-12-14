@@ -21,9 +21,10 @@ const KPI_ICONS = {
 const DashboardTile = ({ iconPath, label, value, to, testId }: {
   iconPath: string; label: string; value: ReactNode; to: string; testId: string;
 }) => {
+  const t = useTranslations();
   const navigate = useNavigate();
   return (
-  <StatTileButton onClick={() => void navigate({ to })} data-testid={testId}>
+  <StatTileButton aria-label={t.dashboard.openSection({ section: label })} onClick={() => void navigate({ to })} data-testid={testId}>
     <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ alignItems: 'center' }}>
       <StatTileIcon aria-hidden viewBox="0 0 24 24"><path d={iconPath} /></StatTileIcon>
       <StatTileLabel component="span">{label}</StatTileLabel>
@@ -147,7 +148,7 @@ export const DashboardPanel = ({ aside }: { aside?: ReactNode }) => {
           {counts.map((item) => <Button key={item.key} component={Link} to={item.to} startIcon={<StatTileIcon aria-hidden viewBox="0 0 24 24"><path d={item.icon} /></StatTileIcon>} data-testid={`dashboard-tile-${item.key}`} title={item.detail}>{item.label}: {item.count}{item.detail ? <Typography component="span" variant="caption" sx={{ ml: '0.5rem' }}>{item.detail}</Typography> : null}</Button>)}
         </Stack>
         <Stack direction="row" useFlexGap spacing="0.75rem" sx={{ flexWrap: 'wrap' }} aria-label={t.dashboard.quickActions}>
-          {quickActions.map((action) => <Button key={action.to} component={Link} to={action.to} variant="outlined">{action.label}</Button>)}
+          {quickActions.map((action) => <Button key={action.label} component={Link} to={action.to} variant="outlined">{action.label}</Button>)}
         </Stack>
         <Box sx={{ display: 'grid', gap: '1.5rem', alignItems: 'start', gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 1fr) minmax(0, 1fr)' } }}>
           <OperationalQueue />

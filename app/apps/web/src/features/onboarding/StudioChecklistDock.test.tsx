@@ -9,7 +9,7 @@ import { computeCreatorOnboarding, computeTenantSetupReadiness } from '#core/dom
 import { en } from '../../i18n/en.js';
 import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
-import { StudioChecklistDock, StudioChecklistPanel } from './StudioChecklistDock.js';
+import { StudioChecklistPanel } from './StudioChecklistDock.js';
 
 const renderPanel = async () => {
   let dismissed = false;
@@ -19,7 +19,7 @@ const renderPanel = async () => {
     http.get('/api/onboarding/setup', () => HttpResponse.json({ ok: true, data: { setup: computeTenantSetupReadiness({ stripeConfigured: false, emailSendingConfigured: false, storageConfigured: false, legalTermsConfigured: false, publicHomeConfigured: false, billingPortalConfigured: false, videoConfigured: false, brandingConfigured: false, invoicingConfigured: false }) } })),
   );
   const root = createRootRoute();
-  const route = createRoute({ getParentRoute: () => root, path: '/panel', component: () => <><StudioChecklistPanel scope="t1:creator@example.test" /><StudioChecklistDock scope="t1:creator@example.test" /></> });
+  const route = createRoute({ getParentRoute: () => root, path: '/panel', component: () => <StudioChecklistPanel scope="t1:creator@example.test" /> });
   const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ['/panel'] }) });
   await router.load();
   return renderWithProviders(<RouterProvider router={router} />);

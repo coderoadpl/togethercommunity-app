@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Alert, Button, Drawer, FormControl, FormLabel, LinearProgress, MenuItem, OutlinedInput, Select, Stack, Typography } from '@mui/material';
+import { useEffect, useRef, useState } from 'react';
+import { Alert, Autocomplete, Button, Drawer, FormControl, FormLabel, LinearProgress, MenuItem, OutlinedInput, Select, Stack, TextField, Typography } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate } from '@tanstack/react-router';
 
@@ -9,6 +9,9 @@ import { actions } from '../../../api.js';
 import { StatusView } from '../../../components/layout/index.js';
 import { localizePanelError, useTranslations } from '../../../i18n/index.js';
 
+const searchParamsToRecord = (params: URLSearchParams): Record<string, string | number> =>
+  Object.fromEntries(params.entries());
+
 export const useGrantSearch = () => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -16,9 +19,15 @@ export const useGrantSearch = () => {
   return {
     open: search.get('grant') === '1',
     setOpen: (open: boolean) => {
-      if (open) search.set('grant', '1');
-      else search.delete('grant');
-      void navigate({ to: `${location.pathname}${search.size === 0 ? '' : `?${search.toString()}`}${location.hash ? `#${location.hash}` : ''}`, replace: !open });
+      const next = searchParamsToRecord(search);
+      if (open) next['grant'] = 1;
+      else delete next['grant'];
+      void navigate({
+        to: location.pathname,
+        search: next,
+        ...(location.hash ? { hash: location.hash } : {}),
+        replace: !open,
+      });
     },
   };
 };
@@ -33,22 +42,40 @@ export const GrantAccessDrawer = ({ members, memberIds, onClose, onProcessed }: 
   const products = useQuery(actions.products);
   const cache = useQueryClient();
   const grant = useMutation(actions.grantProductToMember);
-  const [picked, setPicked] = useState('');
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const activeMembers = members.filter((member) => member.deletedAt === null);
+  const [picked, setPicked] = useState<MemberWithProductIds | null>(null);
   const [productId, setProductId] = useState('');
   const [expiresAt, setExpiresAt] = useState('');
   const [completed, setCompleted] = useState<string[]>([]);
   const [running, setRunning] = useState(false);
+  const [finished, setFinished] = useState(false);
   const [failure, setFailure] = useState<unknown>(null);
-  const targets = memberIds ?? (picked ? [picked] : []);
+  const targets = memberIds ?? (picked ? [picked.id] : []);
   const remaining = targets.filter((id) => !completed.includes(id));
   const total = completed.length + remaining.length;
+  const resetForAnother = () => {
+    setPicked(null);
+    setProductId('');
+    setExpiresAt('');
+    setCompleted([]);
+    setFailure(null);
+    setFinished(false);
+  };
   const submit = async () => {
     if (!productId || remaining.length === 0 || running) return;
     setRunning(true);
     setFailure(null);
+    setFinished(false);
     try {
       for (const memberId of remaining) {
+        if (!mountedRef.current) return;
         await grant.mutateAsync({ memberId, productId, expiresAt: expiresAt === '' ? null : new Date(expiresAt).toISOString() });
+        if (!mountedRef.current) return;
         setCompleted((ids) => [...ids, memberId]);
         onProcessed?.(memberId);
         await Promise.all([
@@ -56,41 +83,63 @@ export const GrantAccessDrawer = ({ members, memberIds, onClose, onProcessed }: 
           cache.invalidateQueries(actions.membersInvalidates()),
         ]);
       }
-      onClose();
+      if (!mountedRef.current) return;
+      if (memberIds !== undefined && memberIds.length > 1) {
+        onClose();
+      } else {
+        setFinished(true);
+      }
     } catch (error) {
-      setFailure(error);
+      if (mountedRef.current) setFailure(error);
     } finally {
-      setRunning(false);
+      if (mountedRef.current) setRunning(false);
     }
   };
   return (
     <Drawer anchor="right" open onClose={() => { if (!running) onClose(); }}>
       <Stack component="form" spacing="1.5rem" sx={{ p: '1.5rem', width: { xs: '100vw', sm: '28rem' }, maxWidth: '100vw' }} onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         <Typography variant="h2" component="h2">{t.members.grantProduct}</Typography>
-        {memberIds === undefined ? <FormControl>
-          <FormLabel id="grant-member-label">{t.members.heading}</FormLabel>
-          <Select labelId="grant-member-label" value={picked} disabled={running || completed.length > 0} onChange={(event) => setPicked(event.target.value)}>
-            {members.filter((member) => member.deletedAt === null).map((member) => <MenuItem key={member.id} value={member.id}>{member.displayName ?? member.email} · {member.email}</MenuItem>)}
-          </Select>
-        </FormControl> : <Typography>{targets.map((id) => members.find((member) => member.id === id)?.email ?? id).join(', ')}</Typography>}
-        {products.isPending ? <StatusView surface={false} state={{ kind: 'loading', label: t.common.loading }} /> : products.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(products.error, t), retry: { label: t.common.retry, onRetry: () => void products.refetch() } }} /> : <>
-          <FormControl>
-            <FormLabel id="grant-product-label">{t.members.productLabel}</FormLabel>
-            <Select labelId="grant-product-label" value={productId} disabled={running || completed.length > 0} onChange={(event) => setProductId(event.target.value)}>
-              {products.data.products.map((product) => <MenuItem key={product.id} value={product.id}>{product.title}</MenuItem>)}
-            </Select>
-          </FormControl>
-          <FormControl>
-            <FormLabel htmlFor="grant-expiry">{t.members.expiresOptional}</FormLabel>
-            <OutlinedInput id="grant-expiry" type="datetime-local" value={expiresAt} disabled={running || completed.length > 0} onChange={(event) => setExpiresAt(event.target.value)} />
-          </FormControl>
-        </>}
-        {running || completed.length > 0 ? <Stack spacing="0.5rem" role="status"><Typography>{t.members.bulkProgress({ done: completed.length, total })}</Typography><LinearProgress variant="determinate" value={total === 0 ? 0 : completed.length / total * 100} /></Stack> : null}
-        {failure !== null ? <Alert severity="error">{t.members.bulkStopped} {localizePanelError(failure, t)}</Alert> : null}
-        <Stack direction="row" spacing="0.75rem">
-          <Button type="submit" variant="contained" disabled={running || !products.isSuccess || !productId || remaining.length === 0}>{running ? t.members.granting : failure !== null ? t.common.retry : t.members.grant}</Button>
-          <Button disabled={running} onClick={onClose}>{t.common.cancel}</Button>
-        </Stack>
+        {finished ? (
+          <Stack spacing="1rem" role="status">
+            <Alert severity="success">{t.members.grantComplete}</Alert>
+            <Stack direction="row" spacing="0.75rem">
+              <Button variant="contained" onClick={resetForAnother}>{t.members.grantAnother}</Button>
+              <Button onClick={onClose}>{t.common.close}</Button>
+            </Stack>
+          </Stack>
+        ) : (
+          <>
+            {memberIds === undefined ? (
+              <Autocomplete
+                options={activeMembers}
+                value={picked}
+                disabled={running || completed.length > 0}
+                getOptionLabel={(option) => `${option.displayName ?? option.email} · ${option.email}`}
+                isOptionEqualToValue={(option, value) => option.id === value.id}
+                onChange={(_event, value) => setPicked(value)}
+                renderInput={(params) => <TextField {...params} label={t.sales.member} />}
+              />
+            ) : <Typography>{targets.map((id) => members.find((member) => member.id === id)?.email ?? id).join(', ')}</Typography>}
+            {products.isPending ? <StatusView surface={false} state={{ kind: 'loading', label: t.common.loading }} /> : products.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(products.error, t), retry: { label: t.common.retry, onRetry: () => void products.refetch() } }} /> : <>
+              <FormControl>
+                <FormLabel id="grant-product-label">{t.members.productLabel}</FormLabel>
+                <Select labelId="grant-product-label" value={productId} disabled={running || completed.length > 0} onChange={(event) => setProductId(event.target.value)}>
+                  {products.data.products.map((product) => <MenuItem key={product.id} value={product.id}>{product.title}</MenuItem>)}
+                </Select>
+              </FormControl>
+              <FormControl>
+                <FormLabel htmlFor="grant-expiry">{t.members.expiresOptional}</FormLabel>
+                <OutlinedInput id="grant-expiry" type="datetime-local" value={expiresAt} disabled={running || completed.length > 0} onChange={(event) => setExpiresAt(event.target.value)} />
+              </FormControl>
+            </>}
+            {running || completed.length > 0 ? <Stack spacing="0.5rem" role="status"><Typography>{t.members.bulkProgress({ done: completed.length, total })}</Typography><LinearProgress variant="determinate" value={total === 0 ? 0 : completed.length / total * 100} /></Stack> : null}
+            {failure !== null ? <Alert severity="error">{t.members.bulkStopped} {localizePanelError(failure, t)}</Alert> : null}
+            <Stack direction="row" spacing="0.75rem">
+              <Button type="submit" variant="contained" disabled={running || !products.isSuccess || !productId || remaining.length === 0}>{running ? t.members.granting : failure !== null ? t.common.retry : t.members.grant}</Button>
+              <Button disabled={running} onClick={onClose}>{t.common.cancel}</Button>
+            </Stack>
+          </>
+        )}
       </Stack>
     </Drawer>
   );

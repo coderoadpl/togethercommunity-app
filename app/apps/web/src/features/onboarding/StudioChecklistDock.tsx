@@ -1,4 +1,3 @@
-import type { FunctionComponent } from 'react';
 import { Paper, Stack } from '@mui/material';
 
 import { useTranslations } from '../../i18n/index.js';
@@ -14,5 +13,3 @@ export const StudioChecklistPanel = ({ scope }: { scope: string }) => {
     </Stack>
   );
 };
-
-export const StudioChecklistDock: FunctionComponent<{ scope: string }> = () => null;

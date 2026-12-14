@@ -424,7 +424,7 @@ describe('MemberDetail', () => {
     ]);
   });
 
-  it('grants a product with the right mutation payload', async () => {
+  it('grants a product with the right mutation payload and offers granting another', async () => {
     const { grantBodies } = setup();
     renderMemberDetail();
 
@@ -435,6 +435,10 @@ describe('MemberDetail', () => {
 
     await waitFor(() => expect(grantBodies).toHaveLength(1));
     expect(grantBodies[0]).toEqual({ memberId: 'member-1', productId: 'p3', expiresAt: null });
+    expect(await screen.findByText(en.members.grantComplete)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: en.members.grantAnother })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: en.common.close }));
+    await waitFor(() => expect(screen.queryByText(en.members.grantComplete)).not.toBeInTheDocument());
   });
 
   it('revokes a grant through the confirmation dialog', async () => {

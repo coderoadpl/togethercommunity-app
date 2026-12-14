@@ -144,10 +144,23 @@ describe('MembersPanel', () => {
     useMembers();
     server.use(http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products } })));
     const { router } = await renderPanel('/panel/members?grant=1&keep=value');
-    expect(await screen.findByRole('combobox', { name: en.members.heading })).toBeInTheDocument();
+    expect(await screen.findByRole('combobox', { name: en.sales.member })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: en.common.cancel }));
     await waitFor(() => expect(router.state.location.searchStr).toBe('?keep=value'));
-    expect(screen.queryByRole('combobox', { name: en.members.heading })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: en.sales.member })).not.toBeInTheDocument();
+  });
+
+  it('clears bulk selection on filter change and distinguishes no-access from expired members', async () => {
+    useMembers();
+    await renderPanel();
+    const rows = await screen.findAllByTestId('member-row');
+    expect(rows[0]).toHaveTextContent(en.members.expired);
+    expect(rows[1]).toHaveTextContent(en.members.noAccess);
+    expect(rows[2]).toHaveTextContent(en.members.active);
+    await userEvent.click(screen.getByRole('checkbox', { name: en.members.selectMember({ email: 'student1@together.dev' }) }));
+    expect(screen.getByTestId('members-bulk-bar')).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('members-grant-filter-expired'));
+    await waitFor(() => expect(screen.queryByTestId('members-bulk-bar')).not.toBeInTheDocument());
   });
 
   it('grants sequentially, stops on failure and keeps failed and unprocessed members selected', async () => {
@@ -272,18 +285,17 @@ describe('MembersPanel', () => {
     }
   });
 
-  it('links the workspace audit log instead of fetching it in the participant list', async () => {
+  it('renders the audit log and links to Settings security', async () => {
     const received = mockMemberCreation();
-    let auditRequests = 0;
     server.use(
       http.get('/api/members', () => listResponse(received.length === 0 ? members : [...members, newMember])),
-      http.get('/api/tenant/audit-events', () => { auditRequests += 1; return HttpResponse.json({ ok: true, data: { events: [], nextCursor: null } }); }),
+      http.get('/api/tenant/audit-events', () => HttpResponse.json({ ok: true, data: { events: [], nextCursor: null } })),
     );
     const panel = await renderPanel();
     expect(await screen.findByRole('link', { name: en.members.auditSettingsLink })).toHaveAttribute('href', '/panel/settings#security');
+    expect(await screen.findByText(en.members.auditLogHeading)).toBeInTheDocument();
     await submitNewMember();
     await waitFor(() => expect(panel.router.state.location.pathname).toBe(newMemberPath));
-    expect(auditRequests).toBe(0);
   });
 
   it('does not notify the parent if the dialog unmounts while refreshing the member list', async () => {

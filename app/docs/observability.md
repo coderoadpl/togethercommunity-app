@@ -55,8 +55,8 @@ are in `app/CLAUDE.md` (Alerting). The exception covers only those four jobs:
 every other monitor still pages only through the gate, and any other sender of
 SMS outside the gate needs a new dated decision. The four runner modes, their
 cluster-only direct SMS path, and their settings are documented in
-[Database backup runner](kubernetes.md#database-backup-runner); schedules are
-not included in this branch.
+[Database backup runner](kubernetes.md#database-backup-runner); the repository
+holds no schedules for them yet.
 
 ### How it is implemented
 

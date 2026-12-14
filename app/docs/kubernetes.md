@@ -63,7 +63,7 @@ argument. The image labels `org.opencontainers.image.version` and
 The alerting and backup image exceptions were approved by the repository owner
 on 2026-12-14; [the backup jobs record](decisions/2026-12-13-backup-jobs.md)
 holds the approved SHA, review link, scope and conditions, including the CA
-certificate bundle and Debian licence texts extension. This branch contains a
+certificate bundle and Debian licence texts extension. The repository holds a
 runner and an image recipe, not scheduled cluster jobs. The decision approves
 these exceptions, not any commit, merge or deployment.
 

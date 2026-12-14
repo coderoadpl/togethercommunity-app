@@ -114,6 +114,22 @@ describe('offline staging-1 preparation', () => {
     });
   });
 
+  it('keeps the PostgreSQL socket where the image entrypoint connects during initialisation', () => {
+    const postgres = z.object({ template: z.object({ spec: z.object({
+      containers: z.array(z.object({
+        args: z.array(z.string()),
+        securityContext: z.object({ readOnlyRootFilesystem: z.boolean() }),
+        volumeMounts: z.array(z.object({ name: z.string(), mountPath: z.string() })),
+      })),
+      volumes: z.array(z.object({ name: z.string(), emptyDir: z.object({}).passthrough().optional() })),
+    }) }) }).parse(find('StatefulSet', 'together-staging-postgres').spec).template.spec;
+    const container = postgres.containers[0];
+    expect(container?.securityContext.readOnlyRootFilesystem).toBe(true);
+    expect(container?.args.some((arg) => arg.startsWith('unix_socket_directories='))).toBe(false);
+    const socket = container?.volumeMounts.find((mount) => mount.mountPath === '/var/run/postgresql');
+    expect(postgres.volumes.find((volume) => volume.name === socket?.name)?.emptyDir).toBeDefined();
+  });
+
   it('retains the runtime entrypoint and schema gate while using staging-only secret references', () => {
     expect(appContainer?.image).toBe(image);
     expect(appContainer?.command).toEqual(['node', 'apps/server/src/entry.node.js']);

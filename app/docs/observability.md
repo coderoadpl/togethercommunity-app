@@ -40,6 +40,23 @@ run could not measure its checks at all (`unreachable`). It pages as soon as the
 monitor is armed, because "never green" cannot be distinguished from "never ran"
 and silence would be the wrong default for a monitor that stopped working.
 
+### Backup jobs in the cluster (proposed)
+
+[The backup jobs record](decisions/2026-12-13-backup-jobs.md) proposes one more
+exception: the four database backup jobs that run
+`app/scripts/backup-runner.ts` in the cluster (backup, monitor, integrity,
+retention-check) would attempt one SMS directly through SNS on every handled
+failed run, because `.github/actions/alert-gate` runs only inside GitHub
+Actions. The record holds the full scope and the conditions.
+
+Only the repository owner's personal approving review on PR #640 for the exact
+proposed head commit can approve the proposal. That same head must pass the
+applicable repository merge gates. Approval does not carry over to another
+head. Record the approved SHA, review link and date in `app/CLAUDE.md`
+(Alerting) before a change that adds such a job merges. The proposal does not
+change the rules above: until that record exists, they apply without exception
+and no such job may be added. These jobs are not in the repository yet.
+
 ### How it is implemented
 
 `.github/actions/alert-gate` is the single place that decides. Each monitor hands

@@ -99,6 +99,22 @@ SMS closes every incident.
 Every SMS goes through `.github/actions/alert-gate`; a monitor that decides for
 itself when to page is a bug — see `app/docs/observability.md`.
 
+Backup jobs in the cluster (proposed):
+`app/docs/decisions/2026-12-13-backup-jobs.md` proposes that the four database
+backup jobs that run `app/scripts/backup-runner.ts` in the cluster (backup,
+monitor, integrity, retention-check) each attempt one SMS directly through SNS
+on every handled failed run, outside the gate, with no observe-only start, no
+page state between runs and no `RECOVERED` SMS. Only the repository owner's
+personal approving review on PR #640 for the exact proposed head commit can
+approve this proposal. That same head must pass the applicable repository merge
+gates. The review date is the decision date; before a change that adds such a
+job merges, record the approved SHA, review link and date here. Approval does
+not carry over to another head. An AI PASS, green checks or a merge without
+that review do not constitute owner approval.
+
+This proposal does not change the rules above: until that record is here, they
+apply without exception and no such job may be added.
+
 ## Tenant neutrality (owner decision 2026-09-06 — HARD RULE)
 
 This is a public multi-tenant platform. It must not contain references to any
@@ -337,6 +353,18 @@ patterns across every tracked file. An exception needs a line in
   through dynamic linking; the LGPL obligations are satisfied by that dynamic
   linking together with upstream source availability
   (sharp.pixelplumbing.com) — recorded in THIRD-PARTY-LICENSES.md.
+  Backup image (proposed): `app/docs/decisions/2026-12-13-backup-jobs.md`
+  proposes that the database backup image built from
+  `deploy/backup.Dockerfile` may ship a closed list of Debian system libraries
+  under GPL and LGPL terms, which the programs in the image load as unmodified,
+  separately packaged shared libraries. Only the repository owner's personal
+  approving review on PR #640 for the exact proposed head commit can approve
+  this proposal. That same head must pass the applicable repository merge
+  gates. The review date is the decision date; before a change that adds this
+  image merges, record the approved SHA, review link and date here. Approval
+  does not carry over to another head. An AI PASS, green checks or a merge
+  without that review do not constitute owner approval. This proposal does not
+  change the rule above: until that record is here, no such image may be added.
 - Clean-room discipline for AGPL inspiration sources (inventory in the owner's
   private materials): reading agents produce behavioral specs in their own
   words; implementing agents work from specs only and never open those sources.

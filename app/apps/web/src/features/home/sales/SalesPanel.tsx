@@ -454,25 +454,25 @@ export const SalesPanel = () => {
   const column = (field: OrderColumn, definition: Omit<StudioGridColumn<OrderListItem>, 'field' | 'headerName'>): StudioGridColumn<OrderListItem> =>
     ({ field, headerName: columnLabels[field], sortable: false, ...definition });
   const columns: StudioGridColumn<OrderListItem>[] = [
-    column('orderNumber', { width: 170, renderCell: ({ row }) => <OrderNumber id={row.id} shortened /> }),
-    column('date', { width: 174, sortable: true, renderCell: ({ row }) => orderLink(row) }),
-    column('member', { flex: 1, minWidth: 140, maxWidth: 240, renderCell: ({ row }) => (
+    column('orderNumber', { width: 152, renderCell: ({ row }) => <OrderNumber id={row.id} shortened copyable={false} /> }),
+    column('date', { width: 148, sortable: true, renderCell: ({ row }) => orderLink(row) }),
+    column('member', { flex: 1, minWidth: 120, maxWidth: 240, renderCell: ({ row }) => (
       <SalesGridMember title={orderMemberTitle(row, t.deletedContent.member)}><OrderMemberIdentity order={row} /></SalesGridMember>
     ) }),
-    column('product', { flex: 3, minWidth: 200, filterKeys: ['productId'], renderCell: ({ row }) => (
+    column('product', { flex: 3, minWidth: 180, filterKeys: ['productId'], renderCell: ({ row }) => (
       <Box sx={{ minWidth: 0, width: '100%' }}>
         <OrderProductSummary order={row} />
         {!sourceVisible && orderSource(row) !== '' ? <Typography variant="caption" color="textSecondary" sx={{ display: 'block' }} data-testid="sales-row-source">{t.sales.source}: {orderSource(row)}</Typography> : null}
       </Box>
     ) }),
     column('kind', { width: 108, filterKeys: ['kind'], renderCell: ({ row }) => <StudioGridNoWrap>{row.kind === 'one_time' ? t.sales.oneTime : t.sales.recurring}</StudioGridNoWrap> }),
-    column('amount', { width: 108, sortable: true, filterKeys: ['mode'], renderCell: ({ row }) => <StudioGridNoWrap>{formatPrice(row.amountCents, row.currency, language)}</StudioGridNoWrap> }),
+    column('amount', { width: 96, sortable: true, filterKeys: ['mode'], renderCell: ({ row }) => <StudioGridNoWrap>{formatPrice(row.amountCents, row.currency, language)}</StudioGridNoWrap> }),
     column('coupon', { flex: 0.6, minWidth: 104, maxWidth: 180, filterKeys: ['couponId'], renderCell: ({ row }) => <StudioGridEllipsis title={row.couponCode ?? undefined} data-testid="sales-row-coupon">{row.couponCode ?? '—'}</StudioGridEllipsis> }),
     column('source', { flex: 0.6, minWidth: 96, maxWidth: 200, filterKeys: ['source'], renderCell: ({ row }) => <StudioGridEllipsis title={orderSource(row) || undefined}>{orderSource(row) || '—'}</StudioGridEllipsis> }),
-    column('status', { width: 108, cellClassName: STUDIO_GRID_WRAP_CHIPS_CLASS, filterKeys: ['status'], renderCell: ({ row }) => <StudioGridChipRow>{statusChips(row)}</StudioGridChipRow> }),
-    column('fulfilment', { width: 128, filterKeys: ['fulfilmentStatus'], renderCell: ({ row }) => fulfilmentChip(row) ?? '—' }),
+    column('status', { width: 88, cellClassName: STUDIO_GRID_WRAP_CHIPS_CLASS, filterKeys: ['status'], renderCell: ({ row }) => <StudioGridChipRow>{statusChips(row)}</StudioGridChipRow> }),
+    column('fulfilment', { width: 104, filterKeys: ['fulfilmentStatus'], renderCell: ({ row }) => fulfilmentChip(row) ?? '—' }),
     column('invoice', {
-      width: 140,
+      width: 136,
       filterKeys: ['invoice', ...(invoiceRequestedVisible ? [] : ['invoiceRequested']), ...(billingVisible ? [] : ['billing'])],
       renderCell: ({ row }) => invoiceCell(row, { request: !invoiceRequestedVisible, billing: !billingVisible }),
     }),

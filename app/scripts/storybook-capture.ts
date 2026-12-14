@@ -1,28 +1,16 @@
 import { createHash } from 'node:crypto';
-import { createServer } from 'node:http';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
-import { resolve, extname, join } from 'node:path';
-import { chromium, type Browser } from 'playwright-core';
+import { resolve, join } from 'node:path';
 import { z } from 'zod';
-import { createVisualCapture, rasterizeFullDocument, settlePage, waitForPaint } from './visual-browser-setup.js';
+import { createStorybookCapture, launchStorybookBrowser, prepareStorybookCapture, readRasterizationFacts, screenshotStorybookCapture, startStorybookServer } from './storybook-capture-runtime.js';
 import { captureDiagnosticFields } from './storybook-capture-diagnostics.js';
 import { componentScreenNames, componentScreens, componentStoryId } from './storybook-component-screens.js';
 import { pageScreens, pageStoryId, serverHtmlScreenNames } from './storybook-page-screens.js';
-import { assertRasterPinActive, parseRasterizationFacts, rasterPinSwitch, type RasterizationFacts } from './storybook-raster-pin.js';
+import { assertRasterPinActive, type RasterizationFacts } from './storybook-raster-pin.js';
 import { SCREENS, VIEWPORTS, includesViewport, type ScreenSpec } from './visual-screen-inventory.js';
 import { comparePng } from './visual-png-compare.js';
 import { createVisualReviewCheckpoint } from './storybook-visual-review-status.js';
-
-const readRasterizationFacts = async (browser: Browser) => {
-  const session = await browser.newBrowserCDPSession();
-  try {
-    const { gpu } = await session.send('SystemInfo.getInfo');
-    return parseRasterizationFacts(gpu);
-  } finally {
-    await session.detach().catch(() => undefined);
-  }
-};
 
 const updateMode = process.argv.includes('--update');
 const goldenAuthoringPlatform = 'darwin';
@@ -47,27 +35,8 @@ const review = !updateMode && args.length === 0 && process.env['VISUAL_REVIEW_CA
   : undefined;
 const updates: { baseline: string; current: string }[] = [];
 const root = resolve('storybook-static');
-const mime: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ico': 'image/x-icon' };
-const server = createServer((req, res) => {
-  void (async () => {
-    const path = resolve(root, `.${new URL(req.url ?? '/', 'http://localhost').pathname}`);
-    if (!path.startsWith(`${root}/`)) { res.writeHead(404).end(); return; }
-    try {
-      await stat(path);
-      res.setHeader('Content-Type', mime[extname(path)] ?? 'application/octet-stream');
-      res.end(await readFile(path));
-    } catch { res.writeHead(404).end(); }
-  })();
-});
-await new Promise<void>((resolve) => server.listen(0, '0.0.0.0', resolve));
-const address = server.address();
-if (address === null || typeof address === 'string') throw new Error('Missing static server port');
-const executablePath = process.env['PLAYWRIGHT_CHROME_EXECUTABLE_PATH'];
-const browser = await chromium.launch({
-  headless: true,
-  args: [rasterPinSwitch],
-  ...(executablePath ? { executablePath } : { channel: 'chrome' }),
-}).catch((error: unknown) => { server.close(); throw error; });
+const server = await startStorybookServer(root);
+const browser = await launchStorybookBrowser().catch(async (error: unknown) => { await server.close(); throw error; });
 const browserVersion = browser.version();
 const measurements: unknown[] = [];
 const startedAt = Date.now();
@@ -141,12 +110,7 @@ try {
         .sort((left, right) => captureOrder(left.name) - captureOrder(right.name));
       if (specs.length === 0) continue;
       const mode = 'light';
-      const createCapture = async () => {
-        const { context, page } = await createVisualCapture(browser, viewport);
-        const errors: string[] = [];
-        page.on('pageerror', (error) => errors.push(error.message));
-        return { context, page, errors };
-      };
+      const createCapture = () => createStorybookCapture(browser, viewport);
       review?.capture();
       const sharedCapture = await createCapture();
       for (const spec of specs) {
@@ -160,18 +124,9 @@ try {
         const captureStartedAt = Date.now();
         let failure: string | undefined;
         try {
-          const host = spec.host ?? `${spec.tenantSlug ?? 'studio'}.localhost`;
-          await page.goto(`http://${host}:${address.port}/iframe.html?id=${id}&viewMode=story`, { waitUntil: 'load' });
-          await spec.ready(page);
-          if (!serverHtmlScreenNames.has(screen) && !componentScreenNames.has(screen)) await page.waitForFunction(() => document.documentElement.dataset['fixtureReady'] === 'true');
-          await settlePage(page, spec.waitForNetworkIdle ?? true);
-          if (spec.settled) {
-            await spec.settled(page);
-            await waitForPaint(page);
-          }
-          if (spec.fullPage) await rasterizeFullDocument(page);
+          await prepareStorybookCapture(page, spec, viewport.name, server.port);
         } catch (error) { failure = String(error); }
-        await page.screenshot({ path: join(shots, `${file}.png`), fullPage: spec.fullPage ?? false, animations: 'disabled', caret: 'hide', scale: 'css', mask: spec.mask?.(page) ?? [] });
+        await screenshotStorybookCapture(page, spec, join(shots, `${file}.png`));
         const size = (await stat(join(shots, `${file}.png`))).size;
         const minBytes = spec.minBytes ?? 10 * 1024;
         if (size <= minBytes) failure = [failure, `${file} is only ${size} bytes (expected > ${minBytes})`].filter(Boolean).join('; ');
@@ -215,7 +170,7 @@ try {
   try {
     await browser.close();
   } finally {
-    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await server.close();
   }
   console.log(`storybook-capture: ${process.exitCode === 1 ? 'FAIL' : 'PASS'} — ${measurements.length} captures compared with committed goldens`);
 }

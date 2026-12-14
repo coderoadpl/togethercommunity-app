@@ -86,8 +86,9 @@ superuser for the application or copy production data, credentials or URLs.
 The app imports only named secret keys; unexpected keys cannot override routing
 or the image SHA. Do not provision the inherited `together-cron` Secret or
 unsuspend CronJobs here. Mail goes to `together-staging-mail-sink`, a pinned
-Mailpit that only the app can reach on SMTP port 1025. It has no egress and
-delivers nothing; it keeps at most 200 messages in an `emptyDir`, lost on
+Mailpit on SMTP port 1025. The overlay grants SMTP egress only to the app, but
+the fleet ingress policy above still admits this namespace and `kube-system`
+to the sink. It has no egress and delivers nothing; it keeps at most 200 messages in an `emptyDir`, lost on
 restart. Its web view listens on loopback only; reach it with a port-forward to
 the pod.
 

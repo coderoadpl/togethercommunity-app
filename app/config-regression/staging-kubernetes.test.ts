@@ -96,7 +96,7 @@ describe('staging-1 overlay', () => {
       .map((item) => item.spec)).not.toEqual(expect.arrayContaining([expect.objectContaining({ ingress: expect.anything() })]));
   });
 
-  it('keeps staging mail inside the namespace in a sink that only the app can reach', () => {
+  it('routes staging mail to an in-namespace sink and grants SMTP only to the app', () => {
     const app = { podSelector: { matchLabels: { 'app.kubernetes.io/name': 'together-app' } } };
     const sink = { podSelector: { matchLabels: { 'app.kubernetes.io/name': 'together-staging-mail-sink' } } };
     const smtp = [{ protocol: 'TCP', port: 1025 }];

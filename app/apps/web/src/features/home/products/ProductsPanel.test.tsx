@@ -28,6 +28,8 @@ import { PanelProductDetailRoute } from '../panel-routes.js';
 import { ProductCreatePage } from './ProductCreatePage.js';
 import { ProductEditorPage } from './ProductEditorPage.js';
 import { ProductsPanel } from './ProductsPanel.js';
+import { SalesLinksPanel } from '../sales-links/SalesLinksPanel.js';
+import { PanelContextProvider } from '../panel-context.js';
 
 const initialProducts: Product[] = [
   {
@@ -268,8 +270,13 @@ const renderProductsPanel = async (
     path: '/panel/products/queried/$productId',
     component: PanelProductDetailRoute,
   });
+  const salesLinksRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/panel/products/sales-links',
+    component: () => <PanelContextProvider value={{ tenant: { id: 't1', slug: 'workspace', name: 'Workspace', staffRole: 'owner', memberId: null }, email: 'owner@example.test', emailVerified: true }}><SalesLinksPanel /></PanelContextProvider>,
+  });
   const router = createRouter({
-    routeTree: rootRoute.addChildren([listRoute, createRoutePage, detailRoute, queriedDetailRoute]),
+    routeTree: rootRoute.addChildren([listRoute, createRoutePage, detailRoute, queriedDetailRoute, salesLinksRoute]),
     history: createMemoryHistory({ initialEntries: [initialEntry] }),
   });
   await router.load();
@@ -288,6 +295,56 @@ const renderProductsPanel = async (
 };
 
 describe('ProductsPanel', () => {
+  it('hands a clean product-prefilled URL to the sales-link editor and clears both query fields on cancel', async () => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing product fixture');
+    server.use(http.get('/api/sales-links', () => HttpResponse.json({ ok: true, data: { salesLinks: [] } })));
+    const { router } = await renderProductsPanel([], '/panel/products/draft-1', [{ ...base, published: true, salesChannel: 'sales_links_only' }]);
+    const link = await screen.findByRole('link', { name: en.studioEditor.createSalesLink });
+    expect(link).toHaveAttribute('href', '/panel/products/sales-links?new=1&product=draft-1');
+    await userEvent.click(link);
+    const editor = await screen.findByTestId('sales-link-editor');
+    expect(within(editor).getByText('1. Draft Course')).toBeInTheDocument();
+    await userEvent.click(within(editor).getByRole('button', { name: en.common.cancel }));
+    await waitFor(() => expect(screen.queryByTestId('sales-link-editor')).not.toBeInTheDocument());
+    expect(router.state.location.searchStr).toBe('');
+  });
+
+  it.each(['any', 'sales_links_only'] as const)('uses the saved %s sales channel for the next step while a channel edit is unsaved', async (salesChannel) => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing product fixture');
+    await renderProductsPanel([], '/panel/products/draft-1', [{ ...base, published: true, salesChannel }]);
+    await userEvent.click(await screen.findByRole('combobox', { name: en.products.salesChannelLabel }));
+    await userEvent.click(screen.getByRole('option', { name: salesChannel === 'any' ? en.products.salesChannelSalesLinksOnly : en.products.salesChannelAny }));
+    if (salesChannel === 'sales_links_only') expect(screen.getByRole('link', { name: en.studioEditor.createSalesLink })).toHaveAttribute('href', '/panel/products/sales-links?new=1&product=draft-1');
+    else {
+      expect(screen.queryByRole('link', { name: en.studioEditor.createSalesLink })).not.toBeInTheDocument();
+      expect(screen.getByRole('group', { name: en.studioEditor.share })).toHaveTextContent(`${window.location.origin}/checkout/draft-1`);
+    }
+  });
+
+  it.each(['search', 'filter', 'page', 'delete', 'refresh'] as const)('drops hidden or removed product selections after %s changes', async (change) => {
+    const base = initialProducts[0];
+    if (base === undefined) throw new Error('Missing product fixture');
+    const products = [base, ...Array.from({ length: 25 }, (_, index) => ({ ...base, id: `other-${index}`, slug: `other-${index}`, title: `Other ${index}` }))];
+    const { queryClient } = await renderProductsPanel([], '/panel/products', products);
+    await userEvent.click(await screen.findByRole('checkbox', { name: `${en.studioEditor.select}: Draft Course` }));
+    expect(screen.getByTestId('product-bulk-actions')).toHaveTextContent(en.studioEditor.selected({ count: 1 }));
+    if (change === 'search') await userEvent.type(screen.getByRole('searchbox', { name: en.products.searchPlaceholder }), 'Other');
+    else if (change === 'filter') await userEvent.click(within(screen.getByRole('group', { name: en.products.statusFilterAria })).getByRole('button', { name: en.products.filterPublished }));
+    else if (change === 'page') await userEvent.click(screen.getByRole('button', { name: en.pagination.nextPage }));
+    else if (change === 'delete') {
+      await userEvent.click(screen.getByRole('button', { name: `${en.studioEditor.more}: Draft Course` }));
+      await userEvent.click(await screen.findByRole('button', { name: en.products.deleteDraft }));
+      await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.products.deleteDraft }));
+      await waitFor(() => expect(screen.queryByRole('checkbox', { name: `${en.studioEditor.select}: Draft Course` })).not.toBeInTheDocument());
+    } else act(() => { queryClient.setQueryData(actions.products.queryKey, { products: products.slice(1), stock: [] }); });
+    await waitFor(() => expect(screen.queryByTestId('product-bulk-actions')).not.toBeInTheDocument());
+    if (change === 'search') {
+      await userEvent.clear(screen.getByRole('searchbox', { name: en.products.searchPlaceholder }));
+      expect(await screen.findByRole('checkbox', { name: `${en.studioEditor.select}: Draft Course` })).not.toBeChecked();
+    }
+  });
   it.each(['/panel/products', '/panel/products/draft-1'])('deletes a draft after confirmation from %s', async (entry) => {
     const { router } = await renderProductsPanel([], entry);
     if (entry === '/panel/products') await userEvent.click(await screen.findByRole('button', { name: `${en.studioEditor.more}: Draft Course` }));

@@ -9,6 +9,7 @@ import { createEvent, fireEvent, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
+import { useState } from 'react';
 import { KeyboardReorderHandle } from './KeyboardReorderHandle.js';
 import { lessonUsage } from './use-shared-edit.js';
 
@@ -110,6 +111,32 @@ const drag = (handle: HTMLElement, target: HTMLElement) => {
 };
 
 describe('CoursesPanel courses tab', () => {
+  it.each([
+    ['/panel/courses/course-1', 'module-2', 'Module Two'],
+    ['/panel/courses/course-1?module=module-1', 'module-1', 'Module One'],
+  ])('renders the ordered first module or explicit module selection at %s', async (entry, moduleId, title) => {
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course({ moduleOrder: ['module-2', 'module-1'] })] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [courseModule(), courseModule({ id: 'module-2', title: 'Module Two' })] } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
+    );
+    await renderCoursesPanel(entry);
+    const card = await screen.findByTestId('module-card');
+    expect(screen.getAllByTestId('module-card')).toHaveLength(1);
+    expect(within(card).getByLabelText(en.products.titleLabel)).toHaveValue(title);
+    expect(within(card).getByTestId(`module-drag-handle-${moduleId}`)).toBeInTheDocument();
+  });
+
+  it('shows an empty course hint without an empty Modules heading', async () => {
+    server.use(
+      http.get('/api/courses', () => HttpResponse.json({ ok: true, data: { courses: [course()] } })),
+      http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [] } })),
+      http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
+    );
+    await renderCoursesPanel('/panel/courses/course-1');
+    expect(await screen.findByText(en.courses.noModulesInCourse)).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: en.courses.modulesHeading })).not.toBeInTheDocument();
+  });
   it('confirms archiving, lists archived courses and restores them', async () => {
     let current = course();
     let archiveCalls = 0;
@@ -1068,6 +1095,34 @@ it('derives lesson usage from every matching chapter and unions all module cours
     courseModule({ id: 'unused', courseIds: ['unused'], chapters: [] }),
   ]);
   expect(usage).toEqual({ courseIds: ['a', 'b', 'c'], chapters: 3 });
+});
+
+it('keeps focus during a pending reorder, blocks duplicate input and still ends a drag', async () => {
+  const commit = vi.fn();
+  const dragStart = vi.fn();
+  const dragEnd = vi.fn();
+  const PendingHandle = () => {
+    const [pending, setPending] = useState(false);
+    return <KeyboardReorderHandle name="Chapter" index={0} count={3} pending={pending} onCommit={(index) => { commit(index); setPending(true); }} testId="pending-reorder" onDragStart={dragStart} onDragEnd={dragEnd} />;
+  };
+  renderWithProviders(<PendingHandle />);
+  const handle = screen.getByTestId('pending-reorder');
+  handle.focus();
+  await userEvent.keyboard(' {ArrowDown} ');
+  expect(commit).toHaveBeenCalledExactlyOnceWith(1);
+  expect(handle).toHaveAttribute('aria-disabled', 'true');
+  expect(handle).toBeEnabled();
+  expect(handle).toHaveFocus();
+  await userEvent.keyboard(' {ArrowDown}{Enter}');
+  await userEvent.click(handle);
+  expect(handle).toHaveFocus();
+  expect(commit).toHaveBeenCalledTimes(1);
+  const start = createEvent.dragStart(handle, { cancelable: true });
+  fireEvent(handle, start);
+  expect(start.defaultPrevented).toBe(true);
+  expect(dragStart).not.toHaveBeenCalled();
+  fireEvent.dragEnd(handle);
+  expect(dragEnd).toHaveBeenCalledOnce();
 });
 
 it('lifts, previews a bounded keyboard position, drops once and cancels without a mutation', async () => {

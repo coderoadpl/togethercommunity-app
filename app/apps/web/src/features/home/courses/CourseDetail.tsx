@@ -971,6 +971,7 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
     course,
     modules.data.modules.filter((module) => module.courseIds.includes(course.id)),
   );
+  const activeModuleId = selectedModuleId ?? (selectedLessonId === null && newLessonModuleId === null ? attached[0]?.id : undefined);
   const unattached = modules.data.modules.filter((module) => !module.courseIds.includes(course.id));
   const reorderPending = reorderModules.isPending || detachModule.isPending;
 
@@ -1053,24 +1054,24 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
       {selectedModuleId === null && selectedLessonId === null && newLessonModuleId === null ? <><CourseDetailsSection key={course.id} course={course} /><HistoryPanel courseId={course.id} /></> : null}
       {selectedLessonId === null ? null : lessons.data.lessons.filter((lesson) => lesson.id === selectedLessonId).map((lesson) => <Box key={lesson.id}><LessonForm lesson={lesson} onSaved={() => void navigate({ to: `/panel/courses/${encodeURIComponent(course.id)}` })} /><HistoryPanel lessonId={lesson.id} lessonName={lesson.name} /></Box>)}
       {targetModule === undefined || targetChapter === undefined ? null : <LessonForm key={`${targetModule.id}:${targetChapter.id}`} lesson={null} onSaved={() => void navigate({ to: '/panel/courses/$courseId', params: { courseId: course.id }, search: { module: targetModule.id } })} target={{ module: targetModule.name, chapter: targetChapter.name, attach: async (lessonId, name) => {
-        if (!await sharedTarget.confirm()) throw new Error(t.studioEditor.cancelled);
+        if (!await sharedTarget.confirm()) throw new Error(t.studioEditor.sharedEditCancelled);
         const currentModule = queryClient.getQueryData<ModulesData>(actions.modules.queryKey)?.modules.find((entry) => entry.id === targetModule.id);
         if (!currentModule?.chapters.some((chapter) => chapter.id === targetChapter.id)) throw new Error(t.courses.noChapters);
         if (currentModule.chapters.some((chapter) => chapter.id === targetChapter.id && chapter.contents.some((content) => content.lessonId === lessonId))) return;
         await attachLesson.mutateAsync({ id: currentModule.id, chapters: currentModule.chapters.map((chapter) => chapter.id === targetChapter.id ? { ...chapter, contents: [...chapter.contents, { id: newId(), lessonId, name }] } : chapter) });
       } }} />}
       {sharedTarget.dialog}
-      <Box component="section">
-        <Typography variant="h2" component="h2" sx={{ mb: '1rem' }}>
+      {selectedLessonId === null && newLessonModuleId === null ? <Box component="section">
+        {attached.length === 0 ? null : <Typography variant="h2" component="h2" sx={{ mb: '1rem' }}>
           {t.courses.modulesHeading}
-        </Typography>
+        </Typography>}
         {reorderModules.isError ? <MutationError error={reorderModules.error} /> : null}
         {detachModule.isError ? <MutationError error={detachModule.error} /> : null}
         {attached.length === 0 ? (
           <StatusView state={{ kind: 'empty', title: t.courses.noModulesInCourse }} />
         ) : (
           <Stack useFlexGap spacing="1rem">
-            {attached.map((module, index) => module.id !== selectedModuleId ? null : (
+            {attached.map((module, index) => module.id !== activeModuleId ? null : (
               <ModuleCard
                 key={module.id}
                 module={module}
@@ -1108,7 +1109,7 @@ export const CourseDetail = ({ course, onBack }: { course: Course; onBack: () =>
             ))}
           </Stack>
         )}
-      </Box>
+      </Box> : null}
       </Stack>
       </Box>
 

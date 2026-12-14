@@ -380,7 +380,7 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
         {blockers.map((reason) => <Alert key={reason} severity="warning">{reason}</Alert>)}
         {dirty ? <Typography>{t.studioEditor.saveFirst}</Typography> : null}
         {product.published ? <Button color="warning" disabled={dirty || unpublish.isPending} onClick={() => setUnpublishConfirm(true)}>{t.products.unpublish}</Button> : <Button variant="contained" disabled={dirty || blockers.length > 0 || publish.isPending} onClick={() => setPublishConfirm(true)}>{t.products.publish}</Button>}
-        {product.published ? draft.salesChannel === 'sales_links_only' ? <Link to="/panel/products/sales-links" search={{ new: '1', product: product.id }}>{t.studioEditor.createSalesLink}</Link> : <CopyField label={t.studioEditor.share} value={`${window.location.origin}/checkout/${encodeURIComponent(product.id)}`} /> : null}
+        {product.published ? product.salesChannel === 'sales_links_only' ? <Link to="/panel/products/sales-links" search={{ new: 1, product: product.id }}>{t.studioEditor.createSalesLink}</Link> : <CopyField label={t.studioEditor.share} value={`${window.location.origin}/checkout/${encodeURIComponent(product.id)}`} /> : null}
         {publish.isError || unpublish.isError ? <Alert severity="error">{localizePanelError(publish.error ?? unpublish.error, t)}</Alert> : null}
       </SectionCard>
     </Stack>

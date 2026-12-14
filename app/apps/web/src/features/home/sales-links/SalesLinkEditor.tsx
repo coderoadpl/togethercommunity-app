@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { z } from 'zod';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ProductPrice } from '#core/domain/index.js';
 import { actions } from '../../../api.js';
@@ -19,11 +20,12 @@ const useBundlePrices = (productIds: string[]) => {
   const [result, setResult] = useState<{ key: string; attempt: number; prices: ProductPrice[][]; error: boolean } | null>(null);
   useEffect(() => {
     let cancelled = false;
-    void Promise.all(productIds.map((id) => queryClient.fetchQuery(actions.productPrices(id))))
+    const ids = z.array(z.string()).parse(JSON.parse(key));
+    void Promise.all(ids.map((id) => queryClient.fetchQuery(actions.productPrices(id))))
       .then((results) => { if (!cancelled) setResult({ key, attempt, prices: results.map((value) => value.prices), error: false }); })
       .catch(() => { if (!cancelled) setResult({ key, attempt, prices: [], error: true }); });
     return () => { cancelled = true; };
-  }, [productIds, queryClient, key, attempt]);
+  }, [queryClient, key, attempt]);
   const current = result?.key === key && result.attempt === attempt ? result : null;
   return { prices: current?.prices ?? [], pending: current === null, error: current?.error === true, retry: () => setAttempt((value) => value + 1) };
 };
@@ -118,6 +120,6 @@ export const SalesLinkEditor = ({ salesLink, products, initialProductId, onSave,
     <FormControlLabel control={<Switch checked={active} disabled={!active && prerequisites.length > 0} onChange={(_, checked) => setActive(checked)} />} label={t.salesLinks.active} />
     {invalid ? <Alert severity="error">{t.salesLinks.invalid}</Alert> : null}
     {error === undefined ? null : <Alert severity="error">{error}</Alert>}
-    <Stack direction="row" spacing={1}><Button type="submit" variant="contained" disabled={pending}>{t.salesLinks.save}</Button><Button onClick={onCancel} disabled={pending}>{t.common.cancel}</Button></Stack>
+    <Stack direction="row" spacing={1}><Button type="submit" variant="contained" disabled={pending || (active && prerequisites.includes(t.studioEditor.checking))}>{t.salesLinks.save}</Button><Button onClick={onCancel} disabled={pending}>{t.common.cancel}</Button></Stack>
   </SectionCard>;
 };

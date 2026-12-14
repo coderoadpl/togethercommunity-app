@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { salesLinkInputSchema } from '#core/domain/index.js';
+import { salesLinkInputSchema, salesLinkUpdateSchema } from '#core/domain/index.js';
 import { PanelContextProvider } from '../panel-context.js';
 import { SalesLinksPanel } from './SalesLinksPanel.js';
 import { http, HttpResponse } from 'msw';
@@ -128,7 +128,9 @@ it('requires a single eligible price and a shared currency before activation', a
   expect(screen.getByRole('switch', { name: en.salesLinks.active })).toBeDisabled();
 });
 
-it.each(['cancel', 'save'])('opens a product-prefilled sales link from the URL and clears the query on %s', async (operation) => {
+it.each([
+  ['cancel', '1'], ['save', '1'], ['cancel', '%221%22'], ['save', '%221%22'],
+])('clears the product-prefilled sales-link query on %s with new=%s', async (operation, newValue) => {
   let created: ReturnType<typeof salesLinkInputSchema.parse> | null = null;
   server.use(
     http.get('/api/sales-links', () => HttpResponse.json({ ok: true, data: { salesLinks: [] } })),
@@ -141,7 +143,7 @@ it.each(['cancel', 'save'])('opens a product-prefilled sales link from the URL a
   );
   const root = createRootRoute();
   const route = createRoute({ getParentRoute: () => root, path: '/panel/products/sales-links', component: SalesLinksPanel });
-  const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ['/panel/products/sales-links?new=1&product=product-2'] }) });
+  const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: [`/panel/products/sales-links?new=${newValue}&product=product-2`] }) });
   await router.load();
   renderWithProviders(<PanelContextProvider value={{ tenant: { id: 't1', slug: 'workspace', name: 'Workspace', staffRole: 'owner', memberId: null }, email: 'owner@example.test', emailVerified: true }}><RouterProvider router={router} /></PanelContextProvider>);
   const editor = await screen.findByTestId('sales-link-editor');
@@ -161,6 +163,49 @@ it.each(['cancel', 'save'])('opens a product-prefilled sales link from the URL a
   expect(router.state.location.pathname).toBe('/panel/products/sales-links');
   if (operation === 'save') expect(created).toMatchObject({ productIds: ['product-2'], active: false });
   else expect(created).toBeNull();
+});
+
+it('keeps Save disabled for an active link until price checks finish', async () => {
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  server.use(http.get('/api/products/:productId/prices', async () => { await held; }, { once: true }));
+  const save = vi.fn();
+  renderWithProviders(<SalesLinkEditor salesLink={sampleSalesLink} products={sampleBundleProducts} onSave={save} onCancel={() => undefined} />);
+  expect(screen.getByText(en.studioEditor.checking)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: en.salesLinks.save })).toBeDisabled();
+  expect(save).not.toHaveBeenCalled();
+  release();
+  await waitFor(() => expect(screen.getByRole('button', { name: en.salesLinks.save })).toBeEnabled());
+});
+
+it.each([false, true])('deactivates with a strict update payload and displays a server failure: %s', async (fails) => {
+  const link = { ...sampleSalesLink, cancelReturnUrl: 'https://sales.example.test/return' };
+  let current = link;
+  let submitted: unknown;
+  server.use(
+    http.get('/api/sales-links', () => HttpResponse.json({ ok: true, data: { salesLinks: [current] } })),
+    http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: sampleBundleProducts, stock: [] } })),
+    http.post('/api/sales-links/:id', async ({ request }) => {
+      submitted = await request.json();
+      const input = salesLinkUpdateSchema.parse(submitted);
+      if (fails) return HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Update failed' } }, { status: 500 });
+      current = { ...current, active: input.active, revision: current.revision + 1 };
+      return HttpResponse.json({ ok: true, data: { salesLink: current } });
+    }),
+  );
+  const root = createRootRoute();
+  const route = createRoute({ getParentRoute: () => root, path: '/panel/products/sales-links', component: SalesLinksPanel });
+  const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ['/panel/products/sales-links'] }) });
+  await router.load();
+  renderWithProviders(<PanelContextProvider value={{ tenant: { id: 't1', slug: 'workspace', name: 'Workspace', staffRole: 'owner', memberId: null }, email: 'owner@example.test', emailVerified: true }}><RouterProvider router={router} /></PanelContextProvider>);
+  await userEvent.click(await screen.findByRole('button', { name: en.salesLinks.deactivate }));
+  await waitFor(() => expect(submitted).toBeDefined());
+  expect(salesLinkUpdateSchema.safeParse(submitted).success).toBe(true);
+  expect(submitted).toMatchObject({ active: false, expectedRevision: link.revision, cancelReturnUrl: link.cancelReturnUrl });
+  if (fails) {
+    expect(await screen.findByRole('alert')).toHaveTextContent(en.errors.messageInternal);
+    expect(screen.getByRole('button', { name: en.salesLinks.deactivate })).toBeEnabled();
+  } else expect(await screen.findByRole('button', { name: en.salesLinks.activate })).toBeEnabled();
 });
 
 describe('workspace validity time', () => {

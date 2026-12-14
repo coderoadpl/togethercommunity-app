@@ -16,7 +16,8 @@ export const KeyboardReorderHandle = ({ name, index, count, pending, onCommit, t
   const [target, setTarget] = useState<number | null>(null);
   const [announcement, setAnnouncement] = useState('');
   return <Stack direction="row" sx={{ alignItems: 'center' }}>
-    <Button size="small" variant="text" aria-label={`${name}. ${t.studioEditor.reorderHelp}`} aria-pressed={target !== null} disabled={pending} draggable={!pending} onDragStart={onDragStart} onDragEnd={onDragEnd} data-testid={testId} onKeyDown={(event) => {
+    <Button size="small" variant="text" aria-label={`${name}. ${t.studioEditor.reorderHelp}`} aria-pressed={target !== null} aria-disabled={pending || undefined} draggable={!pending} onClick={(event) => { if (pending) event.preventDefault(); }} onDragStart={(event) => { if (pending) event.preventDefault(); else onDragStart?.(event); }} onDragEnd={onDragEnd} data-testid={testId} onKeyDown={(event) => {
+      if (pending) { if ([' ', 'Enter', 'ArrowUp', 'ArrowDown', 'Escape'].includes(event.key)) event.preventDefault(); return; }
       if (event.key === ' ' || event.key === 'Enter') {
         event.preventDefault();
         if (target === null) { setTarget(index); setAnnouncement(t.studioEditor.lifted); }

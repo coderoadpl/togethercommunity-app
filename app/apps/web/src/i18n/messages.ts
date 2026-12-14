@@ -331,21 +331,18 @@ export interface Messages {
     courseData: string;
     derived: string;
     usageUnavailable: string;
-    usage: string;
     continue: string;
     detachNote: string;
     createLesson: string;
-    addExisting: string;
     saveAttach: string;
     retryAttach: string;
     leaveLibrary: string;
-    moveUp: string;
-    moveDown: string;
     moveChapter: string;
     reorderHelp: string;
     lifted: string;
     dropped: string;
     cancelled: string;
+    sharedEditCancelled: string;
     embedEmpty: string;
     unpublished: string;
     singlePrice: string;
@@ -2522,7 +2519,6 @@ export interface Messages {
     editAccess: string;
     accessIssuesChip: string;
     accessIssuesUnknownChip: string;
-    accessIssuesHeading: string;
     missingCoursesLabel: string;
     missingModulesLabel: string;
     missingLessonsLabel: string;
@@ -2545,8 +2541,6 @@ export interface Messages {
     checkoutConsentsDescription: string;
     checkoutConsentsLabel: string;
     checkoutConsentsNone: string;
-    checkoutConsentsSave: string;
-    checkoutConsentsSaving: string;
     pricesEmpty: string;
     addPrice: string;
     actionsLabel: string;
@@ -2687,7 +2681,6 @@ export interface Messages {
     selectModule: string;
     attaching: string;
     attachModule: string;
-    saveModule: string;
     detachModule: string;
     detaching: string;
     detachModuleConfirmTitle: string;
@@ -2806,7 +2799,6 @@ export interface Messages {
     blockPreviewLabel: string;
     addBlock: string;
     saving: string;
-    saveLesson: string;
     createLesson: string;
     attachmentsHeading: string;
     attachmentsHelp: string;

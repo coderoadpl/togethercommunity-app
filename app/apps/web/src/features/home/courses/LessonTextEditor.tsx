@@ -39,7 +39,7 @@ export const LessonTextEditor = ({ id, value, onChange }: { id: string; value: s
     {mode === 'source' ? <FormControl><FormLabel htmlFor={id}>{t.lessons.htmlLabel}</FormLabel><OutlinedInput id={id} multiline minRows={6} value={value} onChange={(event) => onChange(event.target.value)} /></FormControl> : mode === 'preview' ? <Box data-testid="html-preview"><RichTextContent html={value} /></Box> : <>
       <Stack direction="row" spacing={1} data-testid="html-toolbar"><Button onMouseDown={(event) => event.preventDefault()} onClick={() => format('strong')}>{t.htmlEditor.toolbarBold}</Button><Button onMouseDown={(event) => event.preventDefault()} onClick={() => format('em')}>{t.htmlEditor.toolbarItalic}</Button></Stack>
       <FormLabel id={`${id}-label`}>{t.lessons.htmlLabel}</FormLabel>
-      <Box ref={editor} role="textbox" aria-multiline="true" aria-labelledby={`${id}-label`} contentEditable suppressContentEditableWarning sx={{ minHeight: 160, p: 2 }} onInput={(event) => onChange(event.currentTarget.innerHTML)} onPaste={(event) => { event.preventDefault(); insert(document.createTextNode(event.clipboardData.getData('text/plain'))); }} />
+      <Box id={id} ref={editor} role="textbox" aria-multiline="true" aria-labelledby={`${id}-label`} contentEditable suppressContentEditableWarning sx={{ minHeight: 160, p: 2 }} onInput={(event) => onChange(event.currentTarget.innerHTML)} onPaste={(event) => { event.preventDefault(); insert(document.createTextNode(event.clipboardData.getData('text/plain'))); }} />
     </>}
   </Stack>;
 };

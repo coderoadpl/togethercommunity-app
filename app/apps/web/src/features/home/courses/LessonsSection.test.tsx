@@ -533,13 +533,20 @@ describe('LessonsSection blocks editor', { timeout: 15000 }, () => {
     await userEvent.click(await screen.findByRole('option', { name: en.lessons.typeHtml }));
     await userEvent.click(screen.getByRole('button', { name: en.lessons.addBlock }));
 
+    const initialEditor = screen.getByRole('textbox', { name: en.lessons.htmlLabel });
+    expect(initialEditor).toHaveAttribute('id', 'block-0-html');
+    expect(container.querySelectorAll('#block-0-html')).toHaveLength(1);
     await user.click(screen.getByRole('tab', { name: en.studioEditor.source }));
     const source = await screen.findByLabelText(en.lessons.htmlLabel);
+    expect(source).toHaveAttribute('id', 'block-0-html');
+    expect(container.querySelectorAll('#block-0-html')).toHaveLength(1);
     await user.click(source);
     await user.paste('<p>Safe body</p><script>window.__xss=1</script>');
     expect(source).toHaveValue('<p>Safe body</p><script>window.__xss=1</script>');
     await user.click(screen.getByRole('tab', { name: en.studioEditor.edit }));
     const editor = screen.getByRole('textbox', { name: en.lessons.htmlLabel });
+    expect(editor).toHaveAttribute('id', 'block-0-html');
+    expect(container.querySelectorAll('#block-0-html')).toHaveLength(1);
     expect(editor).toHaveTextContent('Safe body');
     expect(editor.querySelector('script')).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: en.htmlEditor.toolbarBold }));
@@ -548,6 +555,7 @@ describe('LessonsSection blocks editor', { timeout: 15000 }, () => {
     await userEvent.click(screen.getByRole('tab', { name: en.studioEditor.preview }));
 
     const preview = await screen.findByTestId('html-preview');
+    expect(container.querySelectorAll('#block-0-html')).toHaveLength(0);
     expect(preview).toHaveTextContent('Safe body');
     expect(preview).toHaveTextContent(en.htmlEditor.placeholderBold);
     expect(container.querySelector('[data-testid="html-preview"] script')).toBeNull();

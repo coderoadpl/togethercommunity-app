@@ -1,4 +1,4 @@
-import { createElement, useCallback, useRef, useState } from 'react';
+import { createElement, useCallback, useRef } from 'react';
 import { Button, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle } from '@mui/material';
 import { useTranslations } from '../../i18n/index.js';
 import { useBlocker } from '@tanstack/react-router';
@@ -11,24 +11,14 @@ export const useEditorNavigation = ({ dirty, pending, save, discard }: {
 }) => {
   const t = useTranslations();
   const allowRef = useRef(false);
-  const [destination, setDestination] = useState<(() => void) | null>(null);
   const blocker = useBlocker({
     shouldBlockFn: () => dirty && !allowRef.current,
     enableBeforeUnload: () => dirty && !allowRef.current,
     withResolver: true,
   });
-  const close = () => { setDestination(null); blocker.reset?.(); };
-  const proceed = () => {
-    const next = destination;
-    setDestination(null);
-    if (blocker.status === 'blocked') blocker.proceed();
-    next?.();
-  };
-  const request = (next: () => void) => {
-    if (dirty) setDestination(() => next);
-    else next();
-  };
-  const dialog = createElement(Dialog, { open: blocker.status === 'blocked' || destination !== null, onClose: pending ? undefined : close },
+  const close = () => blocker.reset?.();
+  const proceed = () => { if (blocker.status === 'blocked') blocker.proceed(); };
+  const dialog = createElement(Dialog, { open: blocker.status === 'blocked', onClose: pending ? undefined : close },
     createElement(DialogTitle, null, t.common.unsavedChanges),
     createElement(DialogContent, null, createElement(DialogContentText, null, t.common.unsavedChangesConfirm)),
     createElement(DialogActions, null,
@@ -37,7 +27,7 @@ export const useEditorNavigation = ({ dirty, pending, save, discard }: {
       createElement(Button, { disabled: pending, variant: 'contained', onClick: () => { void save().then((saved) => { if (saved) proceed(); }); } }, t.studioEditor.saveAndLeave),
     ),
   );
-  return { dialog, request, allow: () => { allowRef.current = true; } };
+  return { dialog, allow: () => { allowRef.current = true; } };
 };
 
 export const useUnsavedChanges = (dirty: boolean, message: string) => {

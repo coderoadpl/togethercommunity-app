@@ -10,10 +10,19 @@ that head on 2026-12-13, and PR #640 merged into staging with that head as
 `4415918a4b9f866bac167e788796b0a08cec8f5a`. The review date is the decision
 date. One review approves both exceptions.**
 
+The review came before the merge, so the proposal did not lapse. Review
+`6332729372` by the account `chomamateusz` has the state `APPROVED` on commit
+`43cd0b770d0916823da1e5d1340c19712ae3711b` and was submitted at
+2026-12-14T14:39:13Z. PR #640 merged at 2026-12-14T14:41:42Z. Both facts can be
+read from the GitHub API:
+[the review](https://api.github.com/repos/coderoadpl/togethercommunity-app/pulls/640/reviews/6332729372)
+and [the pull request](https://api.github.com/repos/coderoadpl/togethercommunity-app/pulls/640).
+
 The approved SHA, review link and date are recorded in `app/CLAUDE.md`
 (Alerting, and Licensing & IP policy). The approval covers the scope and the
-conditions below as they stood at that head; since then only the status
-wording changed and the extension at the end was added. Changing the scope or
+conditions below as they stood at that head; since then the status and
+introductory wording changed and the extension at the end was added, and the
+scope lists and conditions are unchanged apart from their status labels. Changing the scope or
 a condition needs a new dated owner decision. Passing checks, an AI PASS or a
 merge are not approval. Outside these exceptions both rules of `app/CLAUDE.md`
 apply unchanged.

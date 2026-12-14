@@ -56,7 +56,7 @@ const workloadSchema = z.object({
 });
 const appSpec = workloadSchema.parse(find('Deployment', 'together-app').spec);
 const appContainer = appSpec.template.spec.containers[0];
-const image = `ghcr.io/coderoadpl/togethercommunity-app-staging@sha256:${'0'.repeat(64)}`;
+const image = `ghcr.io/coderoadpl/togethercommunity-app-staging@sha256:883b613c9645667ab3411891de9b58cdc966dfd75c5d8f95d8675051bb986b11`;
 const workflow = z.object({
   on: z.record(z.unknown()),
   permissions: z.record(z.string()),

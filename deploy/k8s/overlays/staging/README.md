@@ -12,8 +12,9 @@ First deployment remains owner-only.
   contract. `Recreate` avoids the production replica/surge budget; downtime is
   acceptable here. Background tickers and all inherited CronJobs stay stopped.
 - A fresh PostgreSQL 17 StatefulSet and a 2 GiB PVC. It has no import, restore,
-  seed, production connection or external database egress. The image digest is
-  deliberately unresolved, not a claim that a particular PostgreSQL image works.
+  seed, production connection or external database egress. The image is pinned
+  to the multi-architecture `postgres:17` index digest; the pin is not a claim
+  that its storage behaviour has been tested on this cluster.
 - A separate `migrate/` overlay, using the same staging app image digest but a
   separate migration Secret. It is not included in the workload bundle.
 - Default-deny networking with explicit allowances for cluster DNS and
@@ -32,15 +33,18 @@ First deployment remains owner-only.
   links, or use a hosting/cluster/operator secret. This is build evidence, not
   production release signing or runtime acceptance.
 
-Both app-image pins and the PostgreSQL 17 pin intentionally use an all-zero digest.
-They cannot pull. Before any owner deployment, resolve the database image digest,
-verify its architecture/non-root UID and storage behavior, and replace both app
-pins with the **same** image digest from the build artifact. Verify the artifact
-SHA against the intended staging commit. Do not override `APP_COMMIT_SHA` at
-runtime: `/api/health` must attest the image build, not a manifest-supplied claim.
-Confirm anonymous GHCR pull availability or an approved staging-only read-only
-image pull path; no registry credentials are supplied here. No actual image was
-built or pulled as part of this local preparation.
+Both app-image pins use the digest from build-staging-image run 49380950572,
+built from staging commit `922123c6ca3a14f732afba28ad95ead9a35c8444`:
+`ghcr.io/coderoadpl/togethercommunity-app-staging@sha256:883b613c9645667ab3411891de9b58cdc966dfd75c5d8f95d8675051bb986b11`.
+The build pulled that digest and checked its revision label, runtime SHA and
+domain. The GHCR package answers an anonymous pull, so no registry credentials
+are supplied. The PostgreSQL 17 pin is the `public.ecr.aws` index digest
+`sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9`,
+which includes `linux/amd64` for the x86_64 node. Its non-root UID 999 start and
+storage behaviour are verified at the first owner deployment. Replace both app
+pins together with the same digest from a later build artifact. Do not override
+`APP_COMMIT_SHA` at runtime: `/api/health` must attest the image build, not a
+manifest-supplied claim.
 
 ## Budget, including a future HTTP-01 solver
 

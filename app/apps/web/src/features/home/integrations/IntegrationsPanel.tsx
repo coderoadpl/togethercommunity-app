@@ -40,9 +40,16 @@ interface SessionTest {
   key: string;
   provider: string | null;
   explicitTransport: boolean;
-  status: string;
+  passed: boolean;
   at: number;
 }
+
+const isProbeOk = (data: unknown): boolean => {
+  if (typeof data !== 'object' || data === null || !('settings' in data)) return false;
+  const settings = data.settings;
+  return typeof settings === 'object' && settings !== null
+    && 'lastProbeResult' in settings && settings.lastProbeResult === 'ok';
+};
 
 const ConnectionsOverview = ({ tests }: { tests: SessionTest[] }) => {
   const t = useTranslations();
@@ -100,7 +107,7 @@ const ConnectionsOverview = ({ tests }: { tests: SessionTest[] }) => {
               && (row.provider !== 'email' || !entry.explicitTransport))
             .sort((left, right) => left.at - right.at)
             .at(-1);
-          const passed = lastTest?.status === 'success';
+          const passed = lastTest?.passed === true;
           return <TableRow key={row.id} data-testid={`connection-${row.id}`}>
             <TableCell><Link component={RouterLink} to="/panel/integrations" hash={row.section}>{row.name}</Link></TableCell>
             <TableCell>{row.environment}</TableCell>
@@ -117,7 +124,7 @@ const ConnectionsOverview = ({ tests }: { tests: SessionTest[] }) => {
         })}</TableBody>
       </Table>
     </ResponsiveTable>
-    <Link href="/panel/settings#analytics">{copy.telemetrySplit}</Link>
+    <Link component={RouterLink} to="/panel/settings" hash="analytics">{copy.telemetrySplit}</Link>
   </Stack>;
 };
 
@@ -140,13 +147,16 @@ export const IntegrationsPanel = () => {
     select: (mutation): SessionTest => {
       const variables: unknown = mutation.state.variables;
       const hasVariables = typeof variables === 'object' && variables !== null;
+      const key = String(mutation.options.mutationKey?.at(-1) ?? '');
+      const passed = mutation.state.status === 'success'
+        && (key !== 'probe' || isProbeOk(mutation.state.data));
       return {
         id: mutation.mutationId,
-        key: String(mutation.options.mutationKey?.at(-1) ?? ''),
+        key,
         provider: hasVariables && 'provider' in variables && typeof variables.provider === 'string'
           ? variables.provider : null,
         explicitTransport: hasVariables && 'emailTransport' in variables && variables.emailTransport !== undefined,
-        status: mutation.state.status,
+        passed,
         at: mutation.state.submittedAt,
       };
     },
@@ -170,12 +180,12 @@ export const IntegrationsPanel = () => {
       {section !== 'connections' && section !== 'api-keys' ? <Button variant="text" sx={{ alignSelf: 'flex-start' }} onClick={() => void navigate({ hash: 'connections' })}>{t.integrations.backConnections}</Button> : null}
       {section === 'connections' ? <ConnectionsOverview tests={tests} /> : null}
       {section === 'stripe' ? <StripeTab /> : null}
-      {section === 'email' ? <EmailTab /> : null}
+      {section === 'email' ? <EmailTab initialSection={hash.replace(/^#/, '') === 'ses' ? 'campaigns' : 'transactional'} /> : null}
       {section === 'storage' ? <StorageTab /> : null}
       {section === 'video' ? <VideoTab /> : null}
-      {section === 'telemetry' ? <><Link href="/panel/settings#analytics">{t.integrations.telemetrySplit}</Link><TelemetryTab /></> : null}
-      {section === 'invoicing' ? <><Link href="/panel/settings#sales-invoicing">{t.integrations.invoicingSplit}</Link><InvoicingTab /></> : null}
-      {section === 'carriers' ? <><Link href="/panel/settings#shipping">{t.integrations.carriersSplit}</Link><ShipxSettingsCard canEdit={tenant.staffRole === 'owner'} /><FurgonetkaSettingsCard canEdit={tenant.staffRole === 'owner'} /></> : null}
+      {section === 'telemetry' ? <><Link component={RouterLink} to="/panel/settings" hash="analytics">{t.integrations.telemetrySplit}</Link><TelemetryTab /></> : null}
+      {section === 'invoicing' ? <><Link component={RouterLink} to="/panel/settings" hash="sales-invoicing">{t.integrations.invoicingSplit}</Link><InvoicingTab /></> : null}
+      {section === 'carriers' ? <><Link component={RouterLink} to="/panel/settings" hash="shipping">{t.integrations.carriersSplit}</Link><ShipxSettingsCard canEdit={tenant.staffRole === 'owner'} /><FurgonetkaSettingsCard canEdit={tenant.staffRole === 'owner'} /></> : null}
       {section === 'api-keys' ? <ApiKeysTab /> : null}
     </Stack>
   </PanelPage>;

@@ -20,7 +20,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Navigate, useNavigate, useRouterState } from '@tanstack/react-router';
+import { Link as RouterLink, Navigate, useNavigate, useRouterState } from '@tanstack/react-router';
 import {
   DEFAULT_LANGUAGE,
   languageOrDefault,
@@ -656,19 +656,21 @@ export const SettingsPanel = () => {
       ) : null}
       {section === 'sales-invoicing' ? (
         <Stack id="settings-panel-sales-invoicing" role="tabpanel" aria-labelledby="settings-tab-sales-invoicing" spacing={3}>
-          <Link href="/panel/integrations#invoicing">{t.integrations.invoicingSplit}</Link>
+          <Link component={RouterLink} to="/panel/integrations" hash="invoicing">{t.integrations.invoicingSplit}</Link>
           <InvoiceSettingsPanel canEdit={canEdit} />
           <CheckoutReturnSettingsCard canEdit={canEdit} />
         </Stack>
       ) : null}
       {section === 'addresses' ? (
         <Stack id="settings-panel-addresses" role="tabpanel" aria-labelledby="settings-tab-addresses" spacing={3}>
-          <TenantDomainsPanel canEdit={canEdit} />
+          <Box id="domains" sx={{ scrollMarginTop: '1rem' }}>
+            <TenantDomainsPanel canEdit={canEdit} />
+          </Box>
         </Stack>
       ) : null}
       {section === 'legal' ? (
         <Box id="settings-panel-legal" role="tabpanel" aria-labelledby="settings-tab-legal">
-          <Stack spacing={3}><LegalSettingsPanel canEdit={canEdit} /><Link href="/panel/marketing/documents">{t.settingsNavigation.legalSplit}</Link></Stack>
+          <Stack spacing={3}><LegalSettingsPanel canEdit={canEdit} /><Link component={RouterLink} to="/panel/marketing/documents">{t.settingsNavigation.legalSplit}</Link></Stack>
         </Box>
       ) : null}
       {section === 'brand' ? (
@@ -685,7 +687,7 @@ export const SettingsPanel = () => {
         <Stack id="settings-panel-shipping" role="tabpanel" aria-labelledby="settings-tab-shipping" useFlexGap spacing="1.5rem">
           <ShippingSettingsPanel canEdit={canEdit} />
           <SectionCard title={t.integrations.tabCarriers} description={t.integrations.carriersSplit}>
-            <Link href="/panel/integrations#carriers">{t.integrations.tabCarriers} →</Link>
+            <Link component={RouterLink} to="/panel/integrations" hash="carriers">{t.integrations.tabCarriers} →</Link>
           </SectionCard>
         </Stack>
       ) : null}

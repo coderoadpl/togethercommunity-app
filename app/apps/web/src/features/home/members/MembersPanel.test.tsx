@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   createMemoryHistory,
@@ -19,6 +20,7 @@ import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { AddMemberDialog } from './AddMemberDialog.js';
 import { MembersPanel } from './MembersPanel.js';
+import { TenantAuditLogSection } from './TenantAuditLogSection.js';
 
 const members: MemberWithProductIds[] = [
   {
@@ -113,9 +115,13 @@ const submitNewMember = async () => {
   await user.click(memberDialog().getByRole('button', { name: en.members.add }));
 };
 
-const renderPanel = async () => {
+const renderPanel = async (extra?: ReactNode) => {
   const rootRoute = createRootRoute();
-  const listRoute = createRoute({ getParentRoute: () => rootRoute, path: '/panel/members', component: MembersPanel });
+  const listRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/panel/members',
+    component: () => <><MembersPanel />{extra}</>,
+  });
   const detailRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/panel/members/$memberId',
@@ -248,7 +254,7 @@ describe('MembersPanel', () => {
         return HttpResponse.json({ ok: true, data: { events: [], nextCursor: null } });
       }),
     );
-    const panel = await renderPanel();
+    const panel = await renderPanel(<TenantAuditLogSection />);
     const { cachedMemberIdsAtNavigation, unsubscribe } = watchNewMemberNavigation(panel);
     try {
       await screen.findByText(en.members.auditLogEmpty);

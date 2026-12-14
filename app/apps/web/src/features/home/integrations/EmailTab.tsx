@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   Alert,
   AlertTitle,
@@ -426,11 +426,14 @@ const ResendForm = ({ configured }: { configured: boolean }) => {
   );
 };
 
-export const EmailTab = () => {
+export const EmailTab = ({ initialSection = 'transactional' }: { initialSection?: 'transactional' | 'campaigns' }) => {
   const t = useTranslations();
   const { language } = useLanguage();
   const queryClient = useQueryClient();
-  const [section, setSection] = useState<'transactional' | 'campaigns'>('transactional');
+  const [section, setSection] = useState<'transactional' | 'campaigns'>(initialSection);
+  useEffect(() => {
+    setSection(initialSection);
+  }, [initialSection]);
   const result = useQuery(actions.marketingSesSettings);
   const reputation = useQuery(actions.marketingReputation);
   const detected = useQuery({
@@ -595,13 +598,13 @@ export const EmailTab = () => {
       <Stack spacing={2} sx={{ display: section === 'transactional' ? 'flex' : 'none' }}>
         <Alert severity="info">{t.marketing.authTransportNotice}</Alert>
         <Typography variant="body2">{t.marketing.transportPriority}</Typography>
-        <Stack component="ol" spacing={1} sx={{ m: 0, pl: 3 }}>
-          {transports.map((transport, index) => <li key={transport.key}>
+        <Stack spacing={1}>
+          {transports.map((transport, index) => <Box key={transport.key}>
             <Accordion defaultExpanded={activeTransport === transport.key}>
               <AccordionSummary><Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}><Typography>{index + 1}. {transport.label}</Typography>{activeTransport === transport.key ? <Chip size="small" label={t.marketing.inUse} /> : null}</Stack></AccordionSummary>
               <AccordionDetails>{transport.form}</AccordionDetails>
             </Accordion>
-          </li>)}
+          </Box>)}
         </Stack>
         {activePathTest}
         <Link href="/panel/marketing/sends">{t.marketing.sendsLink}</Link>
@@ -614,7 +617,14 @@ export const EmailTab = () => {
         lastDelivery={result.data.lastSnsDelivery}
         onChecklist={setLiveChecklist}
       />
-      {!credentialsConfigured ? <Alert severity="warning">{t.marketing.ownSesRequired}</Alert> : null}
+      {!credentialsConfigured ? (
+        <Alert
+          severity="warning"
+          action={<Button size="small" color="inherit" onClick={() => setSection('transactional')}>{t.marketing.ownSes}</Button>}
+        >
+          {t.marketing.ownSesRequired}
+        </Alert>
+      ) : null}
       {settings?.inSandbox === true ? <Alert severity="warning">{t.marketing.sandboxWarning}</Alert> : null}
       <MarketingReadiness
         title={t.marketing.onboarding}

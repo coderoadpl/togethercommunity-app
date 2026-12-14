@@ -360,7 +360,7 @@ export const RedirectsPanel = () => {
     <PanelPage
       title={t.redirects.title}
       description={t.redirects.description}
-      backTo={<PanelBackLink to="/panel/settings">{t.redirects.backToSettings}</PanelBackLink>}
+      backTo={<PanelBackLink to="/panel/settings" hash="addresses">{t.redirects.backToSettings}</PanelBackLink>}
     >
       <Button variant="contained" onClick={() => setAdding(true)} sx={{ alignSelf: 'flex-start' }}>
         {t.redirects.addHeading}

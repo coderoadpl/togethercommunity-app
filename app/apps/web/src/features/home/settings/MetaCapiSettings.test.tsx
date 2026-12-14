@@ -8,7 +8,6 @@ import { en } from '../../../i18n/en.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { AnalyticsSettingsPanel } from './AnalyticsSettingsPanel.js';
-import { MetaCapiTokenSettings } from './MetaCapiTokenSettings.js';
 
 it('requires the pixel, privacy URL and write-only token before enabling CAPI in one form', async () => {
   const updates = vi.fn();
@@ -127,12 +126,15 @@ it('does not remove a saved token before disabling CAPI succeeds', async () => {
   expect(remove).toBeChecked();
 });
 
-it('keeps the token write-only, clears the draft on save and confirms removal', async () => {
+it('keeps the token write-only, clears the draft on save and removes it after saving', async () => {
   const user = userEvent.setup();
   let configured = false;
   const saved = vi.fn();
   const removed = vi.fn();
+  const settings = { name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null };
   server.use(
+    http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings } })),
+    http.post('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings } })),
     http.get('/api/tenant-secrets', () => HttpResponse.json({ ok: true, data: { secrets: configured ? [{ key: 'analyticsMetaCapiAccessToken', maskedPreview: 'configured', updatedAt: '2026-11-05T10:00:00.000Z' }] : [], stripeMode: null, stripeWebhookUrl: 'https://example.org/api/webhooks/stripe' } })),
     http.post('/api/tenant-secrets', async ({ request }) => {
       saved(await request.json());
@@ -144,16 +146,19 @@ it('keeps the token write-only, clears the draft on save and confirms removal', 
       return HttpResponse.json({ ok: true, data: { key: 'analyticsMetaCapiAccessToken' } });
     }),
   );
-  renderWithProviders(<MetaCapiTokenSettings />);
+  renderWithProviders(<ToastProvider><AnalyticsSettingsPanel canEdit /></ToastProvider>);
   const input = await screen.findByLabelText(en.metaCapi.token);
+  await waitFor(() => expect(input).toBeEnabled());
   expect(input).toHaveAttribute('type', 'password');
   await user.type(input, 'local-token');
-  await user.click(screen.getByTestId('secret-save-analyticsMetaCapiAccessToken'));
+  const save = () => within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save });
+  await user.click(save());
   await waitFor(() => expect(saved).toHaveBeenCalledWith({ key: 'analyticsMetaCapiAccessToken', value: 'local-token' }));
   await waitFor(() => expect(input).toHaveValue(''));
   expect(screen.queryByDisplayValue('local-token')).toBeNull();
-  await user.click(await screen.findByTestId('secret-remove-analyticsMetaCapiAccessToken'));
-  await user.click(within(screen.getByRole('dialog')).getByTestId('secret-remove-confirm-analyticsMetaCapiAccessToken'));
+  const remove = await screen.findByRole('checkbox', { name: en.integrations.remove });
+  await user.click(remove);
+  await user.click(save());
   await waitFor(() => expect(removed).toHaveBeenCalledOnce());
-  await waitFor(() => expect(screen.queryByTestId('secret-remove-analyticsMetaCapiAccessToken')).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('checkbox', { name: en.integrations.remove })).toBeNull());
 });

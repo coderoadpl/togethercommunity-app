@@ -3,6 +3,7 @@ import {
   Alert,
   Button,
   Chip,
+  Link,
   Stack,
   Table,
   TableBody,
@@ -13,7 +14,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
+import { Link as RouterLink, useNavigate } from '@tanstack/react-router';
 
 import { ApiError } from '#core/client/index.js';
 import type { MemberExportFormat, MemberWithProductIds } from '#core/domain/index.js';
@@ -28,7 +29,6 @@ import { formatDate } from '../../../lib/format.js';
 import { EntryDate } from '../../../theme.js';
 import { AddMemberDialog } from './AddMemberDialog.js';
 import { ErasureRequestsSection } from './ErasureRequestsSection.js';
-import { TenantAuditLogSection } from './TenantAuditLogSection.js';
 
 const errorMessage = (error: unknown, t: Messages): string =>
   error instanceof ApiError ? localizeErrorCodeForPanel(error.appError.code, t) : t.members.exportFailed;
@@ -257,7 +257,7 @@ export const MembersPanel = () => {
         />
       ) : null}
       <ErasureRequestsSection />
-      <TenantAuditLogSection />
+      <Link component={RouterLink} to="/panel/settings" hash="security">{t.members.auditLogHeading}</Link>
       {exportError !== null ? <Alert severity="error">{exportError}</Alert> : null}
       {failedSubscriptionIds.length > 0 ? (
         <Alert severity="warning" data-testid="member-remove-cancellation-warning">

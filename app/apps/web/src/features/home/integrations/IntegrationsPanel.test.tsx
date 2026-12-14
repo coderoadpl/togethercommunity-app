@@ -465,9 +465,51 @@ describe('IntegrationsPanel', () => {
     renderPanel();
     expect(await screen.findByRole('tab', { name: en.integrations.tabConnections })).toHaveAttribute('aria-selected', 'true');
     if (testId === 'email-test-connection') {
-      await screen.findByRole('tab', { name: en.marketing.transactionalHeading });
+      const expected = hash === '#ses' ? en.marketing.campaignsHeading : en.marketing.transactionalHeading;
+      expect(await screen.findByRole('tab', { name: expected })).toHaveAttribute('aria-selected', 'true');
     }
     expect(await screen.findByTestId(testId)).toBeInTheDocument();
+  });
+
+  it('marks a telemetry probe as failed when the server returns lastProbeResult error', async () => {
+    let probeResult: 'error' | 'ok' = 'error';
+    const baseView = (lastProbeResult: 'error' | 'ok' | null) => ({
+      settings: {
+        provider: 'mongodb' as const,
+        region: 'EU',
+        connectedAt: '2026-12-01T10:00:00.000Z',
+        lastProbeAt: lastProbeResult === null ? null : '2026-12-14T10:00:00.000Z',
+        lastProbeResult,
+        egressMode: 'stable' as const,
+      },
+      egress: { mode: 'stable' as const, ip: '192.0.2.1' },
+      sync: {
+        lastAcknowledgedSequence: 1,
+        lastAcknowledgedAt: '2026-12-14T09:00:00.000Z',
+        pendingBytes: 0,
+        oldestPendingAt: null,
+        gapCount: 0,
+        admissionPaused: false,
+      },
+      hidesStatistics: false,
+    });
+    server.use(
+      http.get('/api/integrations/telemetry', () => HttpResponse.json({ ok: true, data: baseView(null) })),
+      http.post('/api/integrations/telemetry/probe', () => HttpResponse.json({ ok: true, data: baseView(probeResult) })),
+    );
+    window.history.replaceState(null, '', '/panel/integrations#telemetry');
+    renderPanel();
+    await userEvent.click(await screen.findByRole('button', { name: en.telemetryStore.probe }));
+    await userEvent.click(screen.getByRole('button', { name: en.integrations.backConnections }));
+    const row = await screen.findByTestId('connection-telemetry');
+    expect(row).toHaveTextContent(en.integrations.sessionTestFailed);
+    expect(row).not.toHaveTextContent(en.integrations.testPassed);
+
+    probeResult = 'ok';
+    await userEvent.click(within(row).getByRole('link', { name: en.telemetryStore.title }));
+    await userEvent.click(await screen.findByRole('button', { name: en.telemetryStore.probe }));
+    await userEvent.click(screen.getByRole('button', { name: en.integrations.backConnections }));
+    expect(await screen.findByTestId('connection-telemetry')).toHaveTextContent(en.integrations.testPassed);
   });
 
   it('follows a router-driven hash change while the panel stays mounted', async () => {

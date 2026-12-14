@@ -99,21 +99,22 @@ SMS closes every incident.
 Every SMS goes through `.github/actions/alert-gate`; a monitor that decides for
 itself when to page is a bug — see `app/docs/observability.md`.
 
-Backup jobs in the cluster (proposed):
-`app/docs/decisions/2026-12-13-backup-jobs.md` proposes that the four database
-backup jobs that run `app/scripts/backup-runner.ts` in the cluster (backup,
-monitor, integrity, retention-check) each attempt one SMS directly through SNS
-on every handled failed run, outside the gate, with no observe-only start, no
-page state between runs and no `RECOVERED` SMS. Only the repository owner's
-personal approving review on PR #640 for the exact proposed head commit can
-approve this proposal. That same head must pass the applicable repository merge
-gates. The review date is the decision date; before a change that adds such a
-job merges, record the approved SHA, review link and date here. Approval does
-not carry over to another head. An AI PASS, green checks or a merge without
-that review do not constitute owner approval.
+Backup jobs in the cluster (owner decision 2026-12-14, approved for PR #640):
+the four database backup jobs that run `app/scripts/backup-runner.ts` in the
+cluster (backup, monitor, integrity, retention-check) each attempt one SMS
+directly through SNS on every handled failed run, outside the gate, with no
+observe-only start, no page state between runs and no `RECOVERED` SMS. The
+repository owner approved this on 2026-12-14 with a personal approving review
+on PR #640 for the exact head commit
+`43cd0b770d0916823da1e5d1340c19712ae3711b`:
+https://github.com/coderoadpl/togethercommunity-app/pull/640#pullrequestreview-6332729372
+The full scope and the conditions are in
+`app/docs/decisions/2026-12-13-backup-jobs.md`; changing them needs a new dated
+owner decision.
 
-This proposal does not change the rules above: until that record is here, they
-apply without exception and no such job may be added.
+This exception covers only those four jobs. Every other monitor still pages
+only through the gate, and any other sender of SMS outside the gate needs a new
+dated decision.
 
 ## Tenant neutrality (owner decision 2026-09-06 — HARD RULE)
 
@@ -353,18 +354,21 @@ patterns across every tracked file. An exception needs a line in
   through dynamic linking; the LGPL obligations are satisfied by that dynamic
   linking together with upstream source availability
   (sharp.pixelplumbing.com) — recorded in THIRD-PARTY-LICENSES.md.
-  Backup image (proposed): `app/docs/decisions/2026-12-13-backup-jobs.md`
-  proposes that the database backup image built from
-  `deploy/backup.Dockerfile` may ship a closed list of Debian system libraries
-  under GPL and LGPL terms, which the programs in the image load as unmodified,
-  separately packaged shared libraries. Only the repository owner's personal
-  approving review on PR #640 for the exact proposed head commit can approve
-  this proposal. That same head must pass the applicable repository merge
-  gates. The review date is the decision date; before a change that adds this
-  image merges, record the approved SHA, review link and date here. Approval
-  does not carry over to another head. An AI PASS, green checks or a merge
-  without that review do not constitute owner approval. This proposal does not
-  change the rule above: until that record is here, no such image may be added.
+  Backup image (owner decision 2026-12-14, approved for PR #640): the database
+  backup image built from `deploy/backup.Dockerfile` may ship the closed list
+  of Debian system libraries under GPL and LGPL terms in
+  `app/docs/decisions/2026-12-13-backup-jobs.md`, which the programs in the
+  image load as unmodified, separately packaged shared libraries. The
+  repository owner approved this on 2026-12-14 with a personal approving review
+  on PR #640 for the exact head commit
+  `43cd0b770d0916823da1e5d1340c19712ae3711b`:
+  https://github.com/coderoadpl/togethercommunity-app/pull/640#pullrequestreview-6332729372
+  In the text of that review the owner extended the exception to the CA
+  certificate bundle from the Debian `ca-certificates` package (Mozilla
+  certificate data, MPL-2.0), shipped unmodified with its copyright notice and
+  exact source version, and to the Debian licence texts from `base-files`. The
+  full scope and the conditions are in that record. Any other copyleft
+  dependency, including any AGPL library, needs a new dated decision.
 - Clean-room discipline for AGPL inspiration sources (inventory in the owner's
   private materials): reading agents produce behavioral specs in their own
   words; implementing agents work from specs only and never open those sources.

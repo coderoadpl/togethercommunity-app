@@ -18,11 +18,11 @@ export const readRasterizationFacts = async (browser: Browser) => {
   }
 };
 
-export const launchStorybookBrowser = () => {
+export const launchStorybookBrowser = (softwareRaster = true) => {
   const executablePath = process.env['PLAYWRIGHT_CHROME_EXECUTABLE_PATH'];
   return chromium.launch({
     headless: true,
-    args: [rasterPinSwitch],
+    args: softwareRaster ? [rasterPinSwitch] : [],
     ...(executablePath ? { executablePath } : { channel: 'chrome' }),
   });
 };

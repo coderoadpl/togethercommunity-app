@@ -13,6 +13,7 @@ import { pageScreens, pageStoryId } from './storybook-page-screens.js';
 import { assertRasterPinActive } from './storybook-raster-pin.js';
 import { includesViewport, VIEWPORTS } from './visual-screen-inventory.js';
 
+const SOFTWARE_RASTER = false;
 export const TOTAL_BUDGET_MS = 13 * 60 * 1000;
 const ENTRY_BUDGET_MS = 60 * 1000;
 const LAUNCHES = 2;
@@ -205,7 +206,7 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
         let acceptingLaunch = true;
         try {
           await withinDeadline(Math.min(deadline, performance.now() + ENTRY_BUDGET_MS), async () => {
-            const launched = await launchStorybookBrowser();
+            const launched = await launchStorybookBrowser(SOFTWARE_RASTER);
             if (!acceptingLaunch) { await closeBrowser(launched); return; }
             browser = launched;
             const facts = await readRasterizationFacts(launched);
@@ -218,7 +219,7 @@ export const runExperiment = async (dryRun: boolean): Promise<void> => {
             }
             launch.featureStatus = featureStatus;
             launch.driverBugWorkarounds = facts.driverBugWorkarounds;
-            assertRasterPinActive(facts);
+            if (SOFTWARE_RASTER) assertRasterPinActive(facts);
             launch.valid = true;
           });
         } catch (error) {

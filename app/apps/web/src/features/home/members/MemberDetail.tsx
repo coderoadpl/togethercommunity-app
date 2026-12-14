@@ -116,8 +116,8 @@ const CommerceSummary = ({ memberId, mode }: { memberId: string; mode: 'all' | '
   }
 
   return (
-    <Stack direction={{ xs: 'column', lg: 'row' }} useFlexGap spacing="1rem">
-      <Box component="section" sx={{ flex: 1, minWidth: 0 }}>
+    <Stack useFlexGap spacing="1.5rem">
+      <Box component="section" sx={{ minWidth: 0 }}>
         <Typography variant="h2" component="h2" sx={{ mb: '1rem' }}>
           {t.members.purchasesHeading}
         </Typography>

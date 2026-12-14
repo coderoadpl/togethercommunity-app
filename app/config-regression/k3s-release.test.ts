@@ -8,7 +8,7 @@ import { parse, parseAllDocuments } from 'yaml';
 import { z } from 'zod';
 
 import { DOMAIN_ROUTING_CHECK_PATH } from '../core/domain/domain-routing-challenge.js';
-import { assertBackupBuilderCertificatePolicy } from '../scripts/backup/image-policy.js';
+import { assertBackupBuilderCertificatePolicy, assertBackupPackageInventory } from '../scripts/backup/image-policy.js';
 import { generateCaddyRoutes } from '../scripts/generate-caddy-routes.js';
 
 const app = join(import.meta.dirname, '..');
@@ -394,6 +394,9 @@ describe('K3s release artifacts', () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.inventory).toContain('postgresql-client-synthetic\t1\tpostgresql-client-synthetic\t1');
     expect(result.inventory).not.toContain('base-files\t');
+    const inventory = z.string().parse(result.inventory);
+    expect(() => assertBackupPackageInventory(inventory, 'libapproved\tpermissive\npostgresql-client-synthetic\tpermissive\n'))
+      .toThrow('Missing expected backup package: base-files');
   });
 
   it('keeps the backup library allowlist aligned with the closed copyleft exception', () => {

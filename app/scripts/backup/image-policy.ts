@@ -20,6 +20,12 @@ const forbiddenPrograms = new Set([
 ]);
 const expectedPackages = ['base-files', 'ca-certificates', 'postgresql-client-17'];
 
+export function inspectedBackupImageId(inspect: unknown): string {
+  const image = imageSchema.parse(inspect)[0];
+  if (image === undefined) throw new Error('Missing inspected backup image');
+  return image.Id;
+}
+
 function nonemptyFile(files: Map<string, ImageFile>, path: string): ImageFile {
   const file = imageFile(files, path);
   if (file.type !== 'file' || file.data.length === 0) throw new Error(`Empty or non-regular image file: ${path}`);
@@ -50,25 +56,30 @@ export function assertBackupRootfs(files: Map<string, ImageFile>, inspect: unkno
     'usr/share/common-licenses/GPL-2', 'usr/share/common-licenses/GPL-3',
     'usr/share/common-licenses/LGPL-2.1', 'usr/share/common-licenses/LGPL-3',
   ]) nonemptyFile(files, path);
+  const inventory = nonemptyFile(files, 'usr/share/licenses/PACKAGES.tsv').data.toString();
+  const packages = assertBackupPackageInventory(inventory, allowlist);
+  for (const name of packages) nonemptyFile(files, `usr/share/licenses/${name}`);
+  for (const path of files.keys()) {
+    if (path.startsWith('usr/share/common-licenses/') && imageFile(files, path).type !== 'directory') nonemptyFile(files, path);
+  }
+  return { files: files.size, packages: packages.size };
+}
+
+export function assertBackupPackageInventory(inventory: string, allowlist: string): Set<string> {
   const allowed = new Set([...expectedPackages, ...allowlist.trim().split('\n').map((line) => line.split('\t')[0])]);
-  const inventory = nonemptyFile(files, 'usr/share/licenses/PACKAGES.tsv').data.toString().trim().split('\n');
   const packages = new Set<string>();
-  for (const row of inventory) {
+  for (const row of inventory.trim().split('\n')) {
     const columns = row.split('\t');
     const name = columns[0] ?? '';
     if (columns.length !== 4 || columns.some((column) => column.trim() === '') || !allowed.has(name) || packages.has(name)) {
       throw new Error('Unapproved or invalid backup package inventory');
     }
     packages.add(name);
-    nonemptyFile(files, `usr/share/licenses/${name}`);
   }
   for (const name of expectedPackages) {
     if (!packages.has(name)) throw new Error(`Missing expected backup package: ${name}`);
   }
-  for (const path of files.keys()) {
-    if (path.startsWith('usr/share/common-licenses/') && imageFile(files, path).type !== 'directory') nonemptyFile(files, path);
-  }
-  return { files: files.size, packages: packages.size };
+  return packages;
 }
 
 export function assertBackupBuilderCertificatePolicy(dockerfile: string): void {

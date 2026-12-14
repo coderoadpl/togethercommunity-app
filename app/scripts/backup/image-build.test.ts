@@ -1,14 +1,18 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { imageFile, readImageArchive, type ImageFile } from './image-archive.js';
 import { assertExpectedLibraryRejection, checkBackupImage, withoutReadline, type CommandRunner } from './image-build.js';
 import { assertBackupRootfs, backupPrograms } from './image-policy.js';
 
+const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }));
+vi.mock('node:child_process', () => ({ spawnSync: spawn }));
+
 const imageId = `sha256:${'a'.repeat(64)}`;
+const buildDigest = `sha256:${'c'.repeat(64)}`;
 const containerId = 'b'.repeat(64);
 const inspect = [{ Id: imageId, Architecture: 'amd64', Os: 'linux', Config: { User: '65532:65532', WorkingDir: '/work' } }];
 const allowlist = 'libc6\tcopyleft\nlibreadline8\tcopyleft\n';
@@ -165,6 +169,23 @@ describe('image archive parsing', () => {
 });
 
 describe('negative backup build', () => {
+  it.each([
+    { status: 1, stdout: 'synthetic build stdout', stderr: 'synthetic registry failure' },
+    { status: null, stdout: 'synthetic build stdout', stderr: 'synthetic build tail\nspawnSync docker ETIMEDOUT' },
+  ])('keeps bounded diagnostics for an unexpected build failure: $status', (result) => {
+    try {
+      assertExpectedLibraryRejection({ ...result, stderr: `${'x'.repeat(5000)}${result.stderr}` });
+      expect.unreachable('Expected the negative build to fail');
+    } catch (error) {
+      expect(error).toBeInstanceOf(Error);
+      if (!(error instanceof Error)) throw error;
+      expect(error.message).toContain(`exit status ${String(result.status)}`);
+      expect(error.message).toContain(result.stderr);
+      expect(error.message).not.toContain('x'.repeat(4001));
+      expect(error.message.length).toBeLessThan(4200);
+    }
+  });
+
   it('removes just one approved line without changing the source input', () => {
     expect(withoutReadline(allowlist)).toBe('libc6\tcopyleft\n');
     expect(allowlist).toContain('libreadline8\tcopyleft\n');
@@ -188,24 +209,34 @@ describe('negative backup build', () => {
   });
 });
 
-function simulatedCheck(failure?: 'engine' | 'build' | 'version' | 'timeout' | 'negative') {
+function simulatedCheck(failure?: 'engine' | 'build' | 'version' | 'timeout' | 'negative' | 'inspect', options: {
+  calls?: string[][];
+  cleanupFailure?: 'status' | 'throw';
+} = {}) {
   const app = mkdtempSync(join(tmpdir(), 'backup-image-input-'));
   const dockerfile = join(app, 'backup.Dockerfile');
   const source = 'FROM synthetic AS builder\nFROM scratch\n';
   writeFileSync(dockerfile, source);
   writeFileSync(join(app, 'backup-image-libraries.tsv'), allowlist);
-  const calls: string[][] = [];
+  const calls = options.calls ?? [];
   const timeouts: number[] = [];
   const run: CommandRunner = (args, timeout) => {
     calls.push(args);
     timeouts.push(timeout);
     const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' });
     if (failure === 'engine') return { status: null, stdout: '', stderr: 'docker is not installed' };
-    if (args.includes('--iidfile')) {
-      if (failure === 'build') return { status: 1, stdout: '', stderr: 'build failed' };
-      writeFileSync(args[args.indexOf('--iidfile') + 1] ?? '', imageId);
+    if (args[0] === 'rm' || (args[0] === 'image' && args[1] === 'rm')) {
+      if (options.cleanupFailure === 'throw') throw new Error('cleanup failed');
+      if (options.cleanupFailure === 'status') return { status: 1, stdout: '', stderr: 'cleanup failed' };
+      return ok();
     }
-    if (args[0] === 'image') return ok(JSON.stringify(inspect));
+    if (args.includes('--load')) {
+      if (failure === 'build') return { status: 1, stdout: 'synthetic build output', stderr: 'build failed' };
+      return ok(buildDigest);
+    }
+    if (args[0] === 'image' && args[1] === 'inspect') {
+      return ok(JSON.stringify(failure === 'inspect' ? [{ ...inspect[0], Id: 'invalid' }] : inspect));
+    }
     if (args[0] === 'create') return ok(containerId);
     if (args[0] === 'export') writeFileSync(args[2] ?? '', archive(rootfs().values()));
     if (args[0] === 'run' && args.includes('--version')) {
@@ -230,6 +261,22 @@ function simulatedCheck(failure?: 'engine' | 'build' | 'version' | 'timeout' | '
 }
 
 describe('backup image driver', () => {
+  it.each(['dockerfile', 'allowlist'] as const)('does not create temporary output before reading the %s input', (missing) => {
+    const app = mkdtempSync(join(tmpdir(), 'backup-image-input-'));
+    const dockerfile = join(app, 'backup.Dockerfile');
+    const temporaryDirectories = () => readdirSync(tmpdir()).filter((name) => name.startsWith('backup-image-ci-')).sort();
+    const before = temporaryDirectories();
+    if (missing === 'allowlist') writeFileSync(dockerfile, 'FROM synthetic AS builder\nFROM scratch\n');
+    const run = vi.fn<CommandRunner>();
+    try {
+      expect(() => checkBackupImage(run, app, dockerfile)).toThrow('ENOENT');
+      expect(run).not.toHaveBeenCalled();
+      expect(temporaryDirectories()).toEqual(before);
+    } finally {
+      rmSync(app, { recursive: true, force: true });
+    }
+  });
+
   it('uses one loaded amd64 image ID for export and all bounded offline probes, without publishing', () => {
     const { calls, timeouts, report } = simulatedCheck();
     const builds = calls.filter((args) => args[0] === 'buildx' && args[1] === 'build');
@@ -239,6 +286,13 @@ describe('backup image driver', () => {
     expect(builds[1]).toContain('runtime-files');
     expect(calls.flat()).not.toContain('--push');
     expect(calls.flat()).not.toContain('--no-cache');
+    expect(calls.flat()).not.toContain('--iidfile');
+    const tag = builds[0]?.[(builds[0]?.indexOf('--tag') ?? -1) + 1];
+    expect(tag).toMatch(/^backup-image-ci:[a-f0-9-]{36}$/u);
+    expect(calls).toContainEqual(['image', 'inspect', tag]);
+    expect(calls).toContainEqual(['create', '--network', 'none', imageId]);
+    expect(calls.at(-1)).toEqual(['image', 'rm', tag]);
+    expect(calls.flat()).not.toContain(buildDigest);
     const probes = calls.filter((args) => args[0] === 'run');
     expect(probes).toHaveLength(5);
     for (const args of probes) {
@@ -257,7 +311,69 @@ describe('backup image driver', () => {
     expect(report).toContain('expected rejection');
   });
 
-  it.each(['engine', 'build', 'version', 'timeout', 'negative'] as const)('fails closed on %s failure', (failure) => {
-    expect(() => simulatedCheck(failure)).toThrow();
+  it.each([
+    ['engine', 'Docker version failed: exit status null\n\ndocker is not installed'],
+    ['build', 'Docker buildx failed: exit status 1\nsynthetic build output\nbuild failed'],
+    ['version', 'Backup program did not print a version: node'],
+    ['timeout', 'Docker run failed: exit status null\n\ntimed out'],
+    ['negative', 'Negative backup build did not fail at the expected guard'],
+  ] as const)('fails closed on %s failure', (failure, message) => {
+    expect(() => simulatedCheck(failure)).toThrow(message);
+  });
+
+  it('rejects an invalid inspected digest before creating any container', () => {
+    const calls: string[][] = [];
+    expect(() => simulatedCheck('inspect', { calls })).toThrow('Invalid');
+    expect(calls.some((args) => args[0] === 'create' || args[0] === 'run')).toBe(false);
+  });
+
+  it.each(['status', 'throw'] as const)('preserves the original probe error when cleanup fails by %s', (cleanupFailure) => {
+    const calls: string[][] = [];
+    expect(() => simulatedCheck('timeout', { calls, cleanupFailure })).toThrow('Docker run failed: exit status null\n\ntimed out');
+    expect(calls.filter((args) => args[0] === 'rm')).toHaveLength(2);
+    expect(calls.at(-1)?.slice(0, 2)).toEqual(['image', 'rm']);
+    expect(() => simulatedCheck(undefined, { cleanupFailure })).not.toThrow();
+  });
+
+  it.each(['version', 'negative'] as const)('removes only its own unique tag after %s failure and after containers', (failure) => {
+    const calls: string[][] = [];
+    expect(() => simulatedCheck(failure, { calls })).toThrow(failure === 'version' ? 'did not print a version' : 'expected guard');
+    const build = calls.find((args) => args.includes('--load')) ?? [];
+    const tag = build[build.indexOf('--tag') + 1];
+    expect(calls.at(-1)).toEqual(['image', 'rm', tag]);
+    expect(calls.at(-2)).toEqual(['rm', '--force', containerId]);
+    expect(calls.filter((args) => args[0] === 'image' && args[1] === 'rm')).toHaveLength(1);
+  });
+
+  it('does not remove an image before this invocation attempts its build', () => {
+    const calls: string[][] = [];
+    expect(() => simulatedCheck('engine', { calls })).toThrow('docker is not installed');
+    expect(calls.some((args) => args[0] === 'image' && args[1] === 'rm')).toBe(false);
+  });
+
+  it('uses a different tag for each invocation', () => {
+    const first = simulatedCheck().calls.at(-1)?.at(-1);
+    const second = simulatedCheck().calls.at(-1)?.at(-1);
+    expect(first).not.toBe(second);
+  });
+
+  it('retains captured logs and the spawn error on timeout, with bounded diagnostics', async () => {
+    spawn.mockImplementation((_command: string, args: string[]) => args.includes('--load')
+      ? { status: null, stdout: 'synthetic stdout', stderr: `${'x'.repeat(5000)}synthetic build tail`, error: new Error('spawnSync docker ETIMEDOUT') }
+      : { status: 0, stdout: '', stderr: '' });
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const exitCode = process.exitCode;
+    try {
+      await import('../backup-image-ci.js');
+      expect(process.exitCode).toBe(1);
+      const output = write.mock.calls.flat().join('');
+      expect(output).toContain('exit status null');
+      expect(output).toContain('synthetic build tail\nspawnSync docker ETIMEDOUT');
+      expect(output).not.toContain('x'.repeat(4001));
+    } finally {
+      process.exitCode = exitCode;
+      write.mockRestore();
+      spawn.mockReset();
+    }
   });
 });

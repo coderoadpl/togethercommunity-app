@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { readImageArchive } from './image-archive.js';
-import { assertBackupBuilderCertificatePolicy, assertBackupRootfs, backupPrograms } from './image-policy.js';
+import { assertBackupBuilderCertificatePolicy, assertBackupRootfs, backupPrograms, inspectedBackupImageId } from './image-policy.js';
 
 export interface CommandResult {
   status: number | null;
@@ -14,10 +14,22 @@ export interface CommandResult {
 
 export type CommandRunner = (args: string[], timeoutMs: number) => CommandResult;
 
+function diagnostics(result: CommandResult): string {
+  return `exit status ${String(result.status)}\n${`${result.stdout}\n${result.stderr}`.slice(-4000)}`;
+}
+
 function checked(run: CommandRunner, args: string[], timeoutMs: number): string {
   const result = run(args, timeoutMs);
-  if (result.status !== 0) throw new Error(`Docker ${args[0] ?? 'command'} failed: ${result.stderr || 'command unavailable, timed out or exited nonzero'}`);
+  if (result.status !== 0) throw new Error(`Docker ${args[0] ?? 'command'} failed: ${diagnostics(result)}`);
   return result.stdout;
+}
+
+function bestEffort(cleanup: () => unknown): void {
+  try {
+    cleanup();
+  } catch {
+    return;
+  }
 }
 
 export function assertExpectedLibraryRejection(result: CommandResult): void {
@@ -26,7 +38,7 @@ export function assertExpectedLibraryRejection(result: CommandResult): void {
   if (result.status === null || result.status === 0 || step === undefined
     || !new RegExp(`^#${step} [0-9.]+ Unapproved backup library package: libreadline8$`, 'mu').test(output)
     || !new RegExp(`^#${step} ERROR: .*exit code: 1$`, 'mu').test(output)) {
-    throw new Error('Negative backup build did not fail at the expected guard: Unapproved backup library package: libreadline8');
+    throw new Error(`Negative backup build did not fail at the expected guard: Unapproved backup library package: libreadline8; ${diagnostics(result)}`);
   }
 }
 
@@ -44,26 +56,26 @@ function containerProbe(run: CommandRunner, imageId: string, entrypoint: string,
       ...(readonly ? ['--read-only'] : []), '--entrypoint', entrypoint, imageId, ...args,
     ], 30_000);
   } finally {
-    checked(run, ['rm', '--force', name], 30_000);
+    bestEffort(() => run(['rm', '--force', name], 30_000));
   }
 }
 
 export function checkBackupImage(run: CommandRunner, app: string, dockerfile: string): string {
-  const temporary = mkdtempSync(join(tmpdir(), 'backup-image-ci-'));
   const source = readFileSync(dockerfile, 'utf8');
   const allowlist = readFileSync(join(app, 'backup-image-libraries.tsv'), 'utf8');
+  const temporary = mkdtempSync(join(tmpdir(), 'backup-image-ci-'));
   const summary: string[] = [];
   let container: string | undefined;
+  let imageTag: string | undefined;
   try {
     assertBackupBuilderCertificatePolicy(source);
     checked(run, ['version'], 30_000);
     checked(run, ['buildx', 'version'], 30_000);
-    const iid = join(temporary, 'image-id');
     const build = ['buildx', 'build', '--file', dockerfile, '--platform', 'linux/amd64', '--progress', 'plain'];
-    checked(run, [...build, '--load', '--iidfile', iid, app], 20 * 60_000);
-    const imageId = readFileSync(iid, 'utf8').trim();
-    if (!/^sha256:[a-f0-9]{64}$/u.test(imageId)) throw new Error('Build did not return a valid image ID');
-    const inspect: unknown = JSON.parse(checked(run, ['image', 'inspect', imageId], 30_000));
+    imageTag = `backup-image-ci:${randomUUID()}`;
+    checked(run, [...build, '--load', '--tag', imageTag, app], 20 * 60_000);
+    const inspect: unknown = JSON.parse(checked(run, ['image', 'inspect', imageTag], 30_000));
+    const imageId = inspectedBackupImageId(inspect);
     container = checked(run, ['create', '--network', 'none', imageId], 30_000).trim();
     if (!/^[a-f0-9]{64}$/u.test(container)) throw new Error('Docker did not return a valid container ID');
     const archive = join(temporary, 'rootfs.tar');
@@ -95,10 +107,12 @@ export function checkBackupImage(run: CommandRunner, app: string, dockerfile: st
     summary.push(`Negative build: expected rejection at runtime-files library guard (exit ${String(rejection.status)})`);
     return summary.join('\n');
   } finally {
-    try {
-      if (container !== undefined && /^[a-f0-9]{64}$/u.test(container)) checked(run, ['rm', '--force', container], 30_000);
-    } finally {
-      rmSync(temporary, { recursive: true, force: true });
+    const exportContainer = container;
+    const loadedTag = imageTag;
+    if (exportContainer !== undefined && /^[a-f0-9]{64}$/u.test(exportContainer)) {
+      bestEffort(() => run(['rm', '--force', exportContainer], 30_000));
     }
+    if (loadedTag !== undefined) bestEffort(() => run(['image', 'rm', loadedTag], 30_000));
+    bestEffort(() => rmSync(temporary, { recursive: true, force: true }));
   }
 }

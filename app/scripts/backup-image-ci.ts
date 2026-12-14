@@ -6,7 +6,7 @@ import { checkBackupImage, type CommandRunner } from './backup/image-build.js';
 
 const run: CommandRunner = (args, timeout) => {
   const result = spawnSync('docker', args, { encoding: 'utf8', timeout, maxBuffer: 32 * 1024 * 1024 });
-  return { status: result.status, stdout: result.stdout ?? '', stderr: result.error?.message ?? result.stderr ?? '' };
+  return { status: result.status, stdout: result.stdout ?? '', stderr: [result.stderr, result.error?.message].filter(Boolean).join('\n') };
 };
 
 try {

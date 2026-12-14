@@ -96,6 +96,75 @@ jobs:
           health-retries: '5'
       - run: pnpm install --frozen-lockfile
         timeout-minutes: 10
+      - name: Adapt the default Kubernetes Caddy configuration
+        timeout-minutes: 2
+        shell: bash
+        env:
+          ACME_EMAIL: caddy@example.invalid
+          TOGETHER_APP_UPSTREAM: localhost:48730
+          TOGETHER_ASK_URL: http://localhost:48732/internal/domain-check
+          TOGETHER_UPSTREAM_KEEPALIVE: 60s
+        run: |
+          set -euo pipefail
+          caddy_image_pattern='^public\.ecr\.aws/docker/library/caddy:[0-9]+\.[0-9]+\.[0-9]+(-alpine)?@sha256:[a-f0-9]{64}$'
+          if ! image=$(node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { parse } from "yaml";
+            const deployment = parse(readFileSync(process.argv[1], "utf8"));
+            const image = deployment?.spec?.template?.spec?.containers?.find(({ name }) => name === "caddy")?.image;
+            if (typeof image === "string" && !/[\s\0]/.test(image)) process.stdout.write(image);
+          ' ../deploy/k8s/base/edge/caddy/deployment.yaml) || [[ ! "$image" =~ $caddy_image_pattern ]]; then
+            echo '::error::Expected the official Caddy image with a version tag and SHA-256 digest.'
+            exit 1
+          fi
+          config=$(mktemp -d "$RUNNER_TEMP/caddy.XXXXXX")
+          kubectl kustomize ../deploy/k8s/overlays/prod/edge | node --input-type=module -e '
+            import { readFileSync, writeFileSync } from "node:fs";
+            import { join } from "node:path";
+            import { parseAllDocuments } from "yaml";
+            const resources = parseAllDocuments(readFileSync(0, "utf8")).map((document) => document.toJSON());
+            const deployments = resources.filter((resource) => resource?.kind === "Deployment" && resource.metadata?.name === "caddy");
+            if (deployments.length !== 1) throw new Error("Expected exactly one rendered caddy Deployment.");
+            const [deployment] = deployments;
+            const pod = deployment.spec?.template?.spec;
+            const mounts = pod?.containers?.find((container) => container.name === "caddy")?.volumeMounts
+              ?.filter((mount) => mount.mountPath === "/etc/caddy") ?? [];
+            if (mounts.length !== 1 || typeof mounts[0].name !== "string" || !mounts[0].name) {
+              throw new Error("Expected exactly one named /etc/caddy volume mount on the caddy container.");
+            }
+            const [mount] = mounts;
+            if (Object.hasOwn(mount, "subPath") || Object.hasOwn(mount, "subPathExpr")) {
+              throw new Error("The /etc/caddy volume mount must not specify subPath or subPathExpr.");
+            }
+            const volumes = pod?.volumes?.filter((volume) => volume.name === mount.name) ?? [];
+            const configMap = volumes[0]?.configMap;
+            const configMapName = configMap?.name;
+            if (volumes.length !== 1 || typeof configMapName !== "string" || !configMapName) {
+              throw new Error(`Expected volume ${mount.name} mounted at /etc/caddy to reference a ConfigMap.`);
+            }
+            if (Object.hasOwn(configMap, "items")) {
+              throw new Error("The /etc/caddy ConfigMap volume must not specify configMap.items.");
+            }
+            const namespace = deployment.metadata.namespace ?? "default";
+            const configMaps = resources.filter((resource) => resource?.kind === "ConfigMap"
+              && resource.metadata?.name === configMapName && (resource.metadata.namespace ?? "default") === namespace);
+            if (configMaps.length !== 1) {
+              throw new Error(`Expected exactly one rendered ConfigMap ${namespace}/${configMapName} mounted at /etc/caddy.`);
+            }
+            const { data } = configMaps[0];
+            if (typeof data?.Caddyfile !== "string") {
+              throw new Error(`Missing Caddyfile in mounted ConfigMap ${namespace}/${configMapName}.`);
+            }
+            for (const [name, content] of Object.entries(data)) {
+              if (!/^[A-Za-z0-9._-]+$/.test(name) || name === "." || name.startsWith("..") || typeof content !== "string") {
+                throw new Error(`Invalid file in mounted ConfigMap ${namespace}/${configMapName}: ${name}`);
+              }
+              writeFileSync(join(process.argv[1], name), content, { flag: "wx" });
+            }
+          ' "$config"
+          docker run --rm --network none --volume "$config:/etc/caddy:ro" \
+            --env ACME_EMAIL --env TOGETHER_APP_UPSTREAM --env TOGETHER_ASK_URL --env TOGETHER_UPSTREAM_KEEPALIVE \
+            "$image" caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
       - name: Check branch ruleset drift after workflow changes
         if: github.event_name == 'pull_request'
         shell: bash

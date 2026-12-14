@@ -63,7 +63,7 @@ export const StudioChecklistPanel = ({ scope }: { scope: string }) => {
       </Typography>
       <Divider />
       <Stack useFlexGap sx={{ rowGap: '1.25rem', minHeight: 0 }}>
-        <TenantSetupChecklist />
+        <TenantSetupChecklist stackItems />
         <OnboardingChecklist />
       </Stack>
     </Paper>

@@ -99,6 +99,23 @@ SMS closes every incident.
 Every SMS goes through `.github/actions/alert-gate`; a monitor that decides for
 itself when to page is a bug — see `app/docs/observability.md`.
 
+Backup jobs in the cluster (owner decision 2026-12-14, approved for PR #640):
+the four database backup jobs that run `app/scripts/backup-runner.ts` in the
+cluster (backup, monitor, integrity, retention-check) each attempt one SMS
+directly through SNS on every handled failed run, outside the gate, with no
+observe-only start, no page state between runs and no `RECOVERED` SMS. The
+repository owner approved this on 2026-12-14 with a personal approving review
+on PR #640 for the exact head commit
+`43cd0b770d0916823da1e5d1340c19712ae3711b`:
+https://github.com/coderoadpl/togethercommunity-app/pull/640#pullrequestreview-6332729372
+The full scope and the conditions are in
+`app/docs/decisions/2026-12-13-backup-jobs.md`; changing them needs a new dated
+owner decision.
+
+This exception covers only those four jobs. Every other monitor still pages
+only through the gate, and any other sender of SMS outside the gate needs a new
+dated decision.
+
 ## Tenant neutrality (owner decision 2026-09-06 — HARD RULE)
 
 This is a public multi-tenant platform. It must not contain references to any
@@ -337,6 +354,21 @@ patterns across every tracked file. An exception needs a line in
   through dynamic linking; the LGPL obligations are satisfied by that dynamic
   linking together with upstream source availability
   (sharp.pixelplumbing.com) — recorded in THIRD-PARTY-LICENSES.md.
+  Backup image (owner decision 2026-12-14, approved for PR #640): the database
+  backup image built from `deploy/backup.Dockerfile` may ship the closed list
+  of Debian system libraries under GPL and LGPL terms in
+  `app/docs/decisions/2026-12-13-backup-jobs.md`, which the programs in the
+  image load as unmodified, separately packaged shared libraries. The
+  repository owner approved this on 2026-12-14 with a personal approving review
+  on PR #640 for the exact head commit
+  `43cd0b770d0916823da1e5d1340c19712ae3711b`:
+  https://github.com/coderoadpl/togethercommunity-app/pull/640#pullrequestreview-6332729372
+  In the text of that review the owner extended the exception to the CA
+  certificate bundle from the Debian `ca-certificates` package (Mozilla
+  certificate data, MPL-2.0), shipped unmodified with its copyright notice and
+  exact source version, and to the Debian licence texts from `base-files`. The
+  full scope and the conditions are in that record. Any other copyleft
+  dependency, including any AGPL library, needs a new dated decision.
 - Clean-room discipline for AGPL inspiration sources (inventory in the owner's
   private materials): reading agents produce behavioral specs in their own
   words; implementing agents work from specs only and never open those sources.

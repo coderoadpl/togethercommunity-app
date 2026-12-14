@@ -1,4 +1,4 @@
-name: Approve signed rollback candidate
+name: Verify signed rollback candidate
 run-name: Rollback ${{ inputs.delivery_context }} ${{ inputs.current_digest }} ${{ inputs.rollback_digest }}
 
 on:
@@ -62,6 +62,10 @@ jobs:
           mkdir "$RUNNER_TEMP/current" "$RUNNER_TEMP/rollback"
           "$RUNNER_TEMP/flux" pull artifact "oci://$MANIFESTS@$CURRENT" --output "$RUNNER_TEMP/current"
           "$RUNNER_TEMP/flux" pull artifact "oci://$MANIFESTS@$ROLLBACK" --output "$RUNNER_TEMP/rollback"
+          if ! jq -se 'length == 1 and .[0].edgeMode == "default"' "$RUNNER_TEMP/rollback/release.json" >/dev/null; then
+            echo '::error::Rollback candidate must have edgeMode=default in its signed release.json.'
+            exit 1
+          fi
           filter='.sequence | select(type == "string" and test("^[1-9][0-9]{0,8}$"))'
           current=$(jq -er "$filter" "$RUNNER_TEMP/current/release.json")
           rollback=$(jq -er "$filter" "$RUNNER_TEMP/rollback/release.json")

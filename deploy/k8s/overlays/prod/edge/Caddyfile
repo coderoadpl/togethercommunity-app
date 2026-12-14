@@ -39,5 +39,16 @@ https:// {
 
 http:// {
 	import together_request_log
-	redir https://{host}{uri} permanent
+	@domainCheck expression `{http.request.uri}.matches(r'^/[.]well-known/together-domain-check([?].*)?$')`
+	@nonAcme not path /.well-known/acme-challenge/*
+	route {
+		handle @domainCheck {
+			reverse_proxy {$TOGETHER_APP_UPSTREAM} {
+				import together_upstream
+			}
+		}
+		handle @nonAcme {
+			redir https://{host}{uri} permanent
+		}
+	}
 }

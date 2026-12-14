@@ -8,8 +8,8 @@ calls replace the platform crons in [`vercel.json`](../vercel.json). The
 repository pins the signed release separately. The
 [self-host guide](self-host.md) covers the single-machine Compose stack. It
 runs the same Node entry, so the shutdown sequence and the not-found answers
-described here apply there too; its Compose file and environment are otherwise
-unchanged.
+described here apply there too. Its guide covers the separate Compose runtime
+configuration.
 
 ## Image
 
@@ -58,18 +58,174 @@ browser disagree. `APP_BASE_DOMAIN` in the pod environment must equal the build
 argument. The image labels `org.opencontainers.image.version` and
 `org.opencontainers.image.revision` repeat the two identity values.
 
+## Database backup runner
+
+The alerting and backup image exceptions were approved by the repository owner
+on 2026-12-14; [the backup jobs record](decisions/2026-12-13-backup-jobs.md)
+holds the approved SHA, review link, scope and conditions, including the CA
+certificate bundle and Debian licence texts extension. The repository holds a
+runner and an image recipe, not scheduled cluster jobs. The decision approves
+these exceptions, not any commit, merge or deployment.
+
+Build the PostgreSQL 17 and age backup image from `deploy/backup.Dockerfile`
+with `app/` as the build context. No release workflow publishes or signs it yet;
+reference the image you built by digest in the deployment. Run it with exactly
+one argument: `backup`, `monitor`, `integrity`, or `retention-check`. The image
+sets UID/GID `65532:65532`. In the pod spec, set the container's
+`readOnlyRootFilesystem` to `true` and mount a writable `emptyDir` at `/work`,
+so any plaintext dump left by a forcibly terminated run is removed with the pod.
+Only `backup` receives the database connection and age public recipient; the
+other modes use read-only object storage credentials. No mode decrypts or
+removes stored backups.
+
+The image stores Debian package copyright notices under
+`/usr/share/licenses/<package>`. Use `/usr/share/licenses/PACKAGES.tsv` for the
+exact source package versions, `/usr/share/licenses/SOURCES.tsv` for the
+exact-version source download addresses, and `/usr/share/licenses/NOTICE` for
+retrieval instructions; bundled npm package notices are in
+`/usr/share/licenses/runner/THIRD-PARTY-NOTICES.txt`.
+
+- `backup` requires PostgreSQL TLS with `sslmode=verify-full` and uses the
+  image's CA bundle unless `sslrootcert` is supplied in the database URL. It
+  creates new objects only; an existing key fails the job. The manifest's row
+  counts describe the source just before the dump: the query finishes before
+  `pg_dump` opens its own session, so intervening changes can make the counts
+  differ from the dump.
+- `backup` and `integrity` take `BACKUP_AGE_RECIPIENT_SHA256` from a ConfigMap,
+  separate from the Secret carrying the recipient. Use the lowercase SHA-256
+  hex digest of the exact recipient string without an added newline.
+- `integrity` checks the newest complete set that carries `recipientSha256` and
+  is no more than five minutes ahead of the runner's clock. It logs the key
+  bases of skipped future sets and newer sets without that field. The job fails
+  without trying an older set if none qualifies, if the selected set is at least
+  36 hours old by its key timestamp, or if its digest differs from the configured
+  digest. It requires positive manifest counts for every configured core table
+  without comparing them with the dump. Once a set is selected, the result
+  includes its key base (`backupKey`) and age in whole hours (`ageHours`), on
+  both success and failure.
+- `monitor` checks the newest set with an encrypted dump and accepts manifests
+  without `recipientSha256`. It uses the timestamp in the object key, which
+  must match the manifest, rather than the time S3 last modified the object. It
+  fails if the set is incomplete, at least 36 hours old, or more than five
+  minutes in the future. The result includes the validated manifest's origin:
+  pod or job names when available, `legacy` for older manifests with a run URL
+  (without logging the URL), or `unknown`.
+- `retention-check` requires a complete set for each of the latest 35 UTC days,
+  including today, so run it after today's backup. It also fails if any object's
+  key is dated more than 36 UTC days before the current UTC day. The coverage
+  window spans today through 34 days ago; the upper age limit tolerates two
+  extra UTC days (35 and 36 days ago), not indefinite retention. The runner
+  never deletes objects. Configure expiry with a lifecycle rule in the storage
+  itself and account for its deletion lag so objects do not exceed that limit.
+  For a new prefix, set `BACKUP_RETENTION_START_DATE` (`YYYY-MM-DD`) to exempt
+  earlier days within that window. A start date after the current UTC day or an
+  empty prefix fails. An incomplete set is logged and counted as a warning when
+  that UTC day also has a complete, valid set; a day with only incomplete sets
+  fails. Sets dated more than five minutes ahead of the runner's clock fail,
+  even on the current UTC day. Each complete set must have a valid PostgreSQL 17
+  manifest whose timestamp, dump file name and encrypted size match the stored
+  artefacts. Only the newest complete set must include the configured
+  `CORE_TABLES`. Older complete sets must record at least one table. All
+  recorded counts must be non-negative safe integers; the check does not
+  compare them with the dump. A missing core table fails `backup` only after
+  it stores the encrypted dump, checksum file and manifest; an identified
+  cluster run then attempts to send an alert. `retention-check` uses the
+  older-set rules for that set only once a newer complete set exists. The
+  recipient digest is optional. Allow the checker to read manifests as well as
+  list objects.
+- In every manifest that `monitor`, `integrity`, or `retention-check`
+  validates, row-count keys must be table names of at most 63 characters made
+  of lowercase letters, digits and underscores, starting with a lowercase
+  letter or underscore. An invalid key fails the run. `monitor` validates
+  only the newest set with an encrypted dump, and fails before reading its
+  manifest if that set is incomplete. `integrity` validates only the newest
+  complete set within the allowed clock skew that records `recipientSha256`;
+  it skips manifests without that field after checking their JSON and rehearsal
+  marker, without validating their row-count keys. `retention-check` validates
+  complete sets and skips manifest validation for incomplete sets.
+- `ALERT_AWS_REGION` is trimmed. If it is unset or blank, SMS uses the default
+  `eu-central-1`. If a supplied value has an invalid format, every mode logs one
+  warning at startup without the supplied value and uses the default for any
+  SMS. Fallback delivery requires the deployment to allow the default region.
+  A well-formed name is used as supplied; the runner cannot tell if it names the
+  wrong region for the deployment.
+- Only `BACKUP_REHEARSAL=true` enables endpoint overrides via
+  `BACKUP_S3_ENDPOINT` or `ALERT_SNS_ENDPOINT`. Set none of these in production.
+  Production readers reject rehearsal manifests.
+
+On a handled failure, the runner attempts one SMS only when its argument
+parsed to one of the four modes and `KUBERNETES_SERVICE_HOST` is present and
+non-empty, as injected by the kubelet into a cluster pod. The SNS request is
+attempted once, without SDK retries, even if the response is lost. A failed run
+outside a cluster pod, or any run with an unknown mode, sends no SMS itself: it
+logs `alert-skipped` with cause `outside-cluster` or `invalid-mode` (invalid
+mode takes precedence) and exits with code 1. A healthy run sends nothing and
+logs no alert skip.
+
+A kill that bypasses the runner's handlers, such as an out-of-memory kill,
+forced eviction, or enforced job deadline, sends no SMS from the runner. This
+repository ships no check of backup age scheduled outside the cluster. Such a
+check must run on its own schedule with read-only object storage access and
+page only through `.github/actions/alert-gate`, like every other monitor, so it
+can still alert when a backup is missed or the cluster is unreachable. The
+[approved exception](decisions/2026-12-13-backup-jobs.md) covers only the four
+cluster jobs, not an external sender. Running this runner's
+`monitor` mode outside the cluster sends no SMS itself and only reports failure
+through its exit code and structured logs.
+
+The cluster jobs' alert settings hold a separate identity that may only publish
+SMS through SNS. Never store the access keys of the GitHub monitors in
+the cluster, even though the setting names `ALERT_AWS_ACCESS_KEY_ID` and
+`ALERT_AWS_SECRET_ACCESS_KEY` are the same. Those monitors do not check backup
+age. Provision the cluster identity separately from both those monitors and the
+object storage identities.
+
+These settings apply only to the backup runner. All means all four modes. A
+dash in the last column means no mode rejects the variable just because it is
+set.
+
+| Setting | Read by | Requirement or default | Refused by |
+|---|---|---|---|
+| `BACKUP_DATABASE_URL` | `backup` | Required | `monitor`, `integrity`, `retention-check` (even if empty) |
+| `BACKUP_DB_ROLE` | `backup` | Optional; `backup_reader` | — |
+| `BACKUP_SOURCE_KIND` | `backup` | Optional; `read-replica` | — |
+| `BACKUP_AGE_RECIPIENT` | `backup` | Required | `monitor`, `integrity`, `retention-check` (even if empty) |
+| `BACKUP_AGE_RECIPIENT_SHA256` | `backup`, `integrity` | Required | — |
+| `BACKUP_S3_BUCKET` | All | Required | — |
+| `BACKUP_AWS_REGION` | All | Required | — |
+| `BACKUP_S3_PREFIX` | All | Optional; `neon` | — |
+| `CORE_TABLES` | All | Optional; `tenants,members,products` | — |
+| `AWS_ACCESS_KEY_ID` | All | Required | — |
+| `AWS_SECRET_ACCESS_KEY` | All | Required | — |
+| `KUBERNETES_SERVICE_HOST` | All, after failure | Kubelet-injected; non-empty to attempt SMS | — |
+| `ALERT_AWS_REGION` | All | Optional; `eu-central-1` | — |
+| `ALERT_SMS_PHONE` | All, when sending an alert | Required to send an alert | — |
+| `ALERT_AWS_ACCESS_KEY_ID` | All, when sending an alert | Required to send an alert | — |
+| `ALERT_AWS_SECRET_ACCESS_KEY` | All, when sending an alert | Required to send an alert | — |
+| `BACKUP_REHEARSAL` | All | Optional; off unless exactly `true` | — |
+| `BACKUP_S3_ENDPOINT` | All | Optional; no override | All if non-blank without `BACKUP_REHEARSAL=true` |
+| `ALERT_SNS_ENDPOINT` | All; used when sending an alert | Optional; no override | All if non-blank without `BACKUP_REHEARSAL=true` |
+| Names starting with `AWS_ENDPOINT_URL` | All; presence only | Leave unset | All (even if empty) |
+| `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS` | All; presence only | Leave unset | All (even if empty) |
+| `BACKUP_RETENTION_START_DATE` | `retention-check` | Optional; no days exempted | — |
+| `POD_NAME` | `backup` | Optional; omitted from manifest | — |
+| `JOB_NAME` | `backup` | Optional; omitted from manifest | — |
+
 ## Release workflows
 
-`release-production.yml` publishes the signed release, and
-`rollback-production.yml` approves a previously published candidate. Both
-accept only `workflow_dispatch` (manual dispatch); neither starts automatically.
+`release-production.yml` publishes signed releases. Its `edge_mode` input uses
+`default` for production candidates; `wildcard` packages the DNS-01 overlay for
+non-production rehearsal only, and the delivery repository must reject that
+artifact for production. `rollback-production.yml` verifies an older signed
+candidate with `edgeMode: default` in `release.json`; it does not deploy it.
+Both workflows accept only `workflow_dispatch` (manual dispatch).
 
 ## Production overlay ownership
 
 The owner-controlled signed bootstrap reconciles only the migration, app and
 standard edge workload overlays from the OCI artifact, in that order. Their
 namespaces are `together-migration`, `together` and `together-edge`,
-respectively. The platform overlay owns the namespaces and all NetworkPolicies,
+respectively. The platform overlay owns the namespaces and default NetworkPolicies,
 including the policies for app and Caddy. It starts with database and general
 app egress closed; the owner supplies narrowly scoped rules before activation.
 The signed workload reconcilers do not prune. The packaged Flux resources are
@@ -94,6 +250,47 @@ so the overlays do not add a prefix themselves.
 The [wildcard edge overlay](../../deploy/k8s/overlays/prod/edge-wildcard/README.md)
 is for non-production rehearsal under the current signed bootstrap. It is not
 a production activation path.
+
+### Opt in to custom-domain DNS verification
+
+The signed release ships the [domain-check runtime overlay](../../deploy/k8s/overlays/prod/domain-check-runtime/)
+without referencing it from the production umbrella or a default reconciler.
+Use the owner-controlled deployment path to opt in:
+
+1. Deploy the HTTP routing change before enabling DNS mode. Rehearse the
+   standard and wildcard edge configurations in their intended environments.
+   Verify the exact check path reaches the app on port 80 without redirecting,
+   the ACME challenge prefix stays with Caddy, and ordinary HTTP still redirects.
+2. Generate `DOMAIN_CHECK_SECRET` with `openssl rand -hex 32` and set that field
+   on the existing `together-app-env` item in the secret store. Reconcile the
+   opt-in overlay with the same `SECRETS_GENERATION` convention as the main
+   secrets overlay. Wait for the `together-domain-check-env` Secret to sync.
+   The signer key is optional at the app's Secret reference, but DNS mode
+   refuses to boot without it. It is not part of the shared app Secret,
+   CronJob credentials or migration credentials.
+3. The opt-in policy adds web-pod egress to public IPv4 on TCP 80 and UDP/TCP
+   53. It does not replace cluster DNS, database or HTTPS policies. Add any
+   site-reserved CIDRs as exceptions in the owner overlay; NetworkPolicy
+   allowances are additive, so no other policy should reopen those paths.
+   From a web pod, confirm recursive DNS, authoritative DNS over UDP and TCP,
+   and the public edge on port 80 (including CNI/NAT hairpin routing). Confirm
+   that probe traffic to private destinations is denied.
+4. Supply `DOMAIN_PROVISIONER=dns` and the public `APP_CUSTOM_DOMAIN_TARGET`
+   through app substitution. Set `DOMAIN_PROVISIONER_APEX_A_RECORD` to the
+   public edge IPv4 only to offer apex attachments. Roll web replicas with the
+   same signing key. Coordinate secret rotation with an app rollout; a mix of
+   old and new keys can temporarily fail pending checks, but does not demote
+   a verified row.
+5. Rehearse a pending attachment from the [workspace guide](custom-domains.md#dns-mode-on-a-self-hosted-edge)
+   through both proofs and its first successful HTTPS request. Activate only
+   one 15-minute scheduler through the existing cutover procedure; the signed
+   overlay keeps CronJobs suspended.
+
+To stop DNS checks without undoing stored verification, unset
+`DOMAIN_PROVISIONER`, roll the app, and withdraw the optional egress and
+signer wiring through the same deployment path. Existing DNS-mode rows stay
+verified, but a build older than DNS mode may not manage those attachments;
+account for them before downgrading.
 
 ## Commands
 
@@ -225,6 +422,7 @@ Required by the chosen configuration:
 - SMTP mail: `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`
 - SES mail: `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`
 - On-demand TLS admission: `INTERNAL_PORT=48732`
+- DNS verification: `DOMAIN_PROVISIONER=dns`, `APP_CUSTOM_DOMAIN_TARGET`, `DOMAIN_CHECK_SECRET`
 - A pooled `DATABASE_URL`: `REALTIME_DATABASE_URL` with a direct connection for `LISTEN`
 - Google sign-in: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
 - Trace export: `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_SERVICE_NAME`
@@ -244,8 +442,8 @@ variable, `TOGETHER_VISUAL_CLOCK`, `SNS_TEST_CERT_PEM_BASE64`, and the
 `DOMAIN_PROVISIONER_TOKEN`, `DOMAIN_PROVISIONER_PROJECT_ID`,
 `DOMAIN_PROVISIONER_TEAM_ID` and `DOMAIN_PROVISIONER_GIT_BRANCH` quartet,
 which would hand custom-domain provisioning back to the previous hosting
-provider. Without them custom domains run in the manual activation mode
-described in the [custom domains guide](custom-domains.md).
+provider. By default, the DNS selector is also unset and custom domains use
+[manual activation](custom-domains.md#manual-mode).
 
 ### Database TLS
 
@@ -357,6 +555,12 @@ route answers gets the server's `404` instead of the web app document. The
 exceptions are `/offer/` requests with `checkout=together` or
 `status=success|cancelled`, which the web app renders, as on the hosted
 platform. Every other unmatched `GET` serves the web app document.
+
+On public HTTP, both production edge modes proxy only the exact, unencoded
+`/.well-known/together-domain-check` path, with or without a query, to port
+`48730`, preserving the original Host, path and query. The `/.well-known/acme-challenge/*` prefix
+is reserved for Caddy, and the remaining HTTP paths redirect to HTTPS.
+The private certificate admission endpoint remains on `48732`.
 
 Both production edge modes send JSON access logs to stdout without the request
 object, response headers, or user ID. The default Caddy logger also removes the

@@ -8,6 +8,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 
 | Route | Access | Operation | Purpose |
 |---|---|---|---|
+| `GET /.well-known/together-domain-check` | public | read | Bounded DNS domain routing challenge without tenant or session access |
 | `POST /api/webhooks/furgonetka/:capability` | public | mutating | Capability-scoped Furgonetka tracking signal |
 | `GET /offer/:slug` | public | read | Sales-link metadata and checkout redirect without creating sessions for crawlers |
 | `POST /api/public/sales-links/:slug/checkout` | public | mutating | Rate-limited direct sales-link checkout session creation |

@@ -174,7 +174,7 @@ const buildWeb = async (): Promise<void> => {
 const launchBrowser = (): Promise<Browser> => chromium.launch(
   chromeExecutablePath
     ? { executablePath: chromeExecutablePath, headless: true }
-    : { channel: 'chrome', headless: true },
+    : { headless: true },
 );
 
 const sessionCookies = async (context: BrowserContext) =>
@@ -954,6 +954,34 @@ const runStudioDomainStatus = async (tenantBaseUrl: string): Promise<void> => {
   }
 };
 
+const runActiveDomainRemoval = async (customBaseUrl: string, tenantBaseUrl: string): Promise<void> => {
+  const settingsPath = '/panel/settings?source=domains#domains';
+  const canonicalSettingsUrl = tenantBaseUrl + settingsPath;
+  const canonicalLoginUrl = `${tenantBaseUrl}/login?${new URLSearchParams({ returnTo: settingsPath })}`;
+  const browser = await launchBrowser();
+  try {
+    const context = await browser.newContext();
+    await restrictBrowserToLocalRequests(context);
+    const page = await context.newPage();
+    await page.goto(`${customBaseUrl}/login`, { waitUntil: 'domcontentloaded' });
+    await signInWithPassword(page, SMOKE_TENANT_CREATOR_EMAIL, CREATOR_PASSWORD);
+    await page.waitForURL('**/start', { timeout: 20000 });
+    await page.goto(customBaseUrl + settingsPath, { waitUntil: 'domcontentloaded' });
+    await page.getByTestId(`tenant-domain-remove-${CUSTOM_HOST}`).click();
+    await Promise.all([
+      page.waitForURL(canonicalSettingsUrl, { waitUntil: 'commit', timeout: 20000 }),
+      page.getByTestId('tenant-domain-remove-confirm').click(),
+    ]);
+    await page.waitForURL(canonicalLoginUrl, { timeout: 20000 });
+    await signInWithPassword(page, SMOKE_TENANT_CREATOR_EMAIL, CREATOR_PASSWORD);
+    await page.waitForURL(canonicalSettingsUrl, { timeout: 20000 });
+    await page.locator('#domains').getByTestId('tenant-canonical-address').waitFor({ state: 'visible', timeout: 20000 });
+    console.log('custom-domain-e2e: active domain removal returns to the same settings on the canonical origin OK');
+  } finally {
+    await browser.close();
+  }
+};
+
 const runGoogleAccountLinking = async (databaseUrl: string): Promise<void> => {
   const port = await ephemeralPort();
   const connectUrl = `http://127.0.0.1:${port}`;
@@ -1095,6 +1123,7 @@ try {
     connectUrl,
     webBaseUrl: studioBaseUrl,
     canonicalOrigin: studioOrigin,
+    launchBrowser,
     verify: async (context, link) => {
       const url = new URL(link);
       const verified = await requestWithHost(connectUrl, `${url.pathname}${url.search}`, STUDIO_CUSTOM_HOST);
@@ -1108,6 +1137,7 @@ try {
   });
   await runStudioDomainStatus(tenantBaseUrl);
   await runSelfServeAdd({ tenantBaseUrl, connectUrl, databaseUrl: e2eDatabaseUrl });
+  await runActiveDomainRemoval(customBaseUrl, tenantBaseUrl);
   await killServer(server);
   server = null;
   await runGoogleAccountLinking(e2eDatabaseUrl);

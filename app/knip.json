@@ -25,8 +25,12 @@
     "-@public"
   ],
   "ignoreBinaries": [
+    "awk",
+    "jq",
+    "kubectl",
     "mkfifo",
-    "openssl"
+    "openssl",
+    "sh"
   ],
   "ignoreDependencies": [
     "chromatic"

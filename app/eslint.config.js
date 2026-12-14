@@ -322,6 +322,7 @@ export default tseslint.config(
       },
     },
     rules: {
+      'no-empty': ['error', { allowEmptyCatch: false }],
       '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/no-non-null-assertion': 'error',
       '@typescript-eslint/consistent-type-imports': [
@@ -620,7 +621,7 @@ export default tseslint.config(
             },
             {
               from: ['adapter-domains'],
-              allow: ['zod'],
+              allow: ['dns-packet', 'node:crypto', 'node:dgram', 'node:dns', 'node:http', 'node:net', 'zod'],
             },
             {
               from: ['adapter-video'],
@@ -957,7 +958,7 @@ export default tseslint.config(
         {
           default: 'disallow',
           message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
-          rules: [{ from: ['adapter-domains'], allow: ['vitest', 'zod'] }],
+          rules: [{ from: ['adapter-domains'], allow: ['dns-packet', 'node:events', 'node:http', 'node:net', 'vitest', 'zod'] }],
         },
       ],
     },

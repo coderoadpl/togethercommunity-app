@@ -9,6 +9,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type {} from 'vitest/jsdom';
 import { z } from 'zod';
 
 import {
@@ -19,6 +20,7 @@ import {
   TENANT_OG_TITLE_MAX_LENGTH,
   type ShipxSettingsView,
   type StoredShippingRate,
+  type TenantRouting,
 } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
@@ -28,12 +30,16 @@ import { en } from '../../../i18n/en.js';
 import { LanguageProvider, type Language } from '../../../i18n/index.js';
 import { pl } from '../../../i18n/pl.js';
 import { BUILD_VERSION } from '../../../lib/build-info.js';
+import { navigateFresh } from '../../../lib/navigation.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { languagePreference } from '../../../theme-mode.js';
 import { PanelContextProvider } from '../panel-context.js';
 import { SettingsPanel } from './SettingsPanel.js';
 
+vi.mock('../../../lib/navigation.js', () => ({ navigateFresh: vi.fn() }));
+
+const initialBrowserUrl = window.location.href;
 const VALID_PASSWORD = 'x'.repeat(PASSWORD_MIN_LENGTH);
 
 interface StoredSettings {
@@ -153,7 +159,7 @@ const customDomainEntry = (input: {
   storageCorsStatus: input.storageCorsStatus ?? 'unknown',
 });
 
-const initialRouting = (storageCorsStatus: 'ok' | 'blocked' | 'unknown' = 'unknown') => ({
+const initialRouting = (storageCorsStatus: 'ok' | 'blocked' | 'unknown' = 'unknown'): TenantRouting => ({
   tenantHost: 'academy.together.example',
   storageCorsOrigins: [
     'https://academy.together.example',
@@ -183,6 +189,7 @@ const installSettingsBackend = (
   const domainCalls: string[] = [];
   const redirectQueries: URLSearchParams[] = [];
   let routingState = initialRoutingState;
+  const readRouting = vi.fn(() => HttpResponse.json({ ok: true, data: { routing: routingState } }));
 
   server.use(
     http.get('/api/tenant/team', () => HttpResponse.json({ ok: true, data: { members: [] } })),
@@ -200,10 +207,7 @@ const installSettingsBackend = (
         data: { course: staffCourse(courseList[0] ?? { id: 'c1', name: 'Course', publiclyVisible: true }) },
       });
     }),
-    http.get('/api/tenant/routing', () => HttpResponse.json({
-      ok: true,
-      data: { routing: routingState },
-    })),
+    http.get('/api/tenant/routing', readRouting),
     http.get('/api/tenant/redirects', ({ request }) => {
       redirectQueries.push(new URL(request.url).searchParams);
       return HttpResponse.json({ ok: true, data: { redirects: [], total: 686 } });
@@ -227,7 +231,8 @@ const installSettingsBackend = (
         ...routingState,
         customDomains: routingState.customDomains.map((entry) =>
           entry.domain === body.domain
-            ? { ...entry, verified: true, status: 'active' as const }
+            ? { ...entry, verified: true, status: 'active' as const, lastError: null,
+                records: entry.records.map((record) => ({ ...record, status: 'verified' as const })) }
             : entry),
       };
       return HttpResponse.json({ ok: true, data: { routing: routingState } });
@@ -247,10 +252,9 @@ const installSettingsBackend = (
     http.post('/api/tenant/domains/remove', async ({ request }) => {
       const body = domainRequestSchema.parse(await request.json());
       domainCalls.push(`remove:${body.domain}`);
-      routingState = {
-        ...routingState,
-        customDomains: routingState.customDomains.filter((entry) => entry.domain !== body.domain),
-      };
+      const customDomains = routingState.customDomains.filter((entry) => entry.domain !== body.domain);
+      const canonicalHost = customDomains.find((entry) => entry.verified)?.domain ?? routingState.tenantHost;
+      routingState = { ...routingState, customDomains, canonicalOrigin: `https://${canonicalHost}` };
       return HttpResponse.json({
         ok: true,
         data: { routing: routingState, redirectTo: removeRedirectTo },
@@ -273,7 +277,7 @@ const installSettingsBackend = (
     }),
   );
 
-  return { updates, courseUpdates, domainCalls, redirectQueries };
+  return { updates, courseUpdates, domainCalls, redirectQueries, readRouting };
 };
 
 const renderPanel = (
@@ -285,7 +289,7 @@ const renderPanel = (
   options: { routing?: ReturnType<typeof initialRouting>; language?: Language; staffRole?: 'owner' | 'admin' | null } = {},
 ) => {
   languagePreference.save(options.language ?? 'en');
-  const { updates, courseUpdates, domainCalls, redirectQueries } =
+  const { updates, courseUpdates, domainCalls, redirectQueries, readRouting } =
     installSettingsBackend(initial, spaces, courses, removeRedirectTo, options.routing);
 
   const rootRoute = createRootRoute();
@@ -320,7 +324,7 @@ const renderPanel = (
     </LanguageProvider>,
   );
 
-  return { queryClient, router, updates, courseUpdates, domainCalls, redirectQueries };
+  return { queryClient, router, updates, courseUpdates, domainCalls, redirectQueries, readRouting };
 };
 
 const openSettingsSection = async (label: string) => {
@@ -334,6 +338,8 @@ const queryToast = (kind: 'success' | 'error') =>
   screen.queryByTestId(new RegExp(`^toast-${kind}-`));
 
 afterEach(() => {
+  vi.mocked(navigateFresh).mockClear();
+  jsdom.reconfigure({ url: initialBrowserUrl });
   window.history.replaceState(null, '', '/');
 });
 
@@ -418,6 +424,51 @@ describe('SettingsPanel information architecture', () => {
     expect(pending).toHaveTextContent(en.tenantDomains.statusPendingDns);
     expect(screen.getByTestId('dns-record-value-CNAME-new.acme.example'))
       .toHaveTextContent('cname.vercel-dns.com');
+  });
+
+  it.each([{ language: 'en' as const, t: en }, { language: 'pl' as const, t: pl }])('renders independent DNS proof states and localized status in $language', async ({ language, t }) => {
+    const host = 'shop.example.net';
+    const txt = `_together.${host}`;
+    const warning = en.tenantDomains.dnsReasons.httpNotVerified;
+    const { domainCalls } = renderPanel(EMPTY_SETTINGS, true, [], [], null, { language, routing: {
+      ...initialRouting(), customDomainTarget: 'edge.example.org', customDomains: [{
+        ...customDomainEntry({ domain: host, status: 'pending-dns' }), lastError: warning,
+        records: [
+          { type: 'CNAME', name: host, value: 'edge.example.org', purpose: 'routing', status: 'pending' },
+          { type: 'TXT', name: txt, value: 'example-ownership-token', purpose: 'ownership', status: 'verified' },
+        ],
+      }],
+    } });
+    const check = await screen.findByTestId(`tenant-domain-check-${host}`);
+    expect(screen.getByTestId(`tenant-domain-status-${host}`)).toHaveTextContent(t.tenantDomains.statusPendingDns);
+    expect(screen.getByTestId(`dns-record-TXT-${txt}`)).toHaveTextContent(t.tenantDomains.recordVerified);
+    expect(screen.getByTestId(`dns-record-CNAME-${host}`)).toHaveTextContent(t.tenantDomains.recordPending);
+    expect(screen.getByTestId(`dns-record-value-TXT-${txt}`)).toHaveTextContent('example-ownership-token');
+    expect(screen.getByText(t.tenantDomains.dnsReasons.httpNotVerified)).toBeInTheDocument();
+    await userEvent.click(check);
+    await waitFor(() => expect(screen.getByTestId(`tenant-domain-status-${host}`)).toHaveTextContent(t.tenantDomains.statusActive));
+    expect(domainCalls).toEqual([`check:${host}`]);
+    expect(screen.queryByText(t.tenantDomains.dnsReasons.httpNotVerified)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { language: 'en' as const, t: en, action: 'add' },
+    { language: 'pl' as const, t: pl, action: 'add' },
+    { language: 'en' as const, t: en, action: 'check' },
+    { language: 'pl' as const, t: pl, action: 'check' },
+  ])('shows the public delegation instruction for $action in $language', async ({ language, t, action }) => {
+    renderPanel(EMPTY_SETTINGS, true, [], [], null, { language });
+    await screen.findByTestId('tenant-domain-input');
+    server.use(http.post(action === 'add' ? '/api/tenant/domains' : '/api/tenant/domains/check', () => HttpResponse.json({
+      ok: false, error: { code: 'unavailable', message: en.tenantDomains.dnsReasons.delegationRequired },
+    }, { status: 503 })));
+    if (action === 'add') {
+      await userEvent.type(screen.getByTestId('tenant-domain-input'), 'shop.example.net');
+      await userEvent.click(screen.getByTestId('tenant-domain-add'));
+    } else {
+      await userEvent.click(screen.getByTestId('tenant-domain-check-new.acme.example'));
+    }
+    expect(await findToast('error')).toHaveTextContent(t.tenantDomains.dnsReasons.delegationRequired);
   });
 
   it('copies the workspace address', async () => {
@@ -679,7 +730,7 @@ describe('SettingsPanel information architecture', () => {
 
   it('removes a domain only after the owner confirms', async () => {
     const redirectTo = 'https://academy.together.example/panel/settings';
-    const { domainCalls } = renderPanel(EMPTY_SETTINGS, true, [], [], redirectTo);
+    const { domainCalls, readRouting } = renderPanel(EMPTY_SETTINGS, true, [], [], redirectTo);
 
     await userEvent.click(await screen.findByTestId('tenant-domain-remove-courses.acme.example'));
     expect(await screen.findByText(en.tenantDomains.removeConfirmTitle)).toBeInTheDocument();
@@ -697,7 +748,51 @@ describe('SettingsPanel information architecture', () => {
     expect(redirect).toHaveTextContent(en.tenantDomains.removedRedirect);
     expect(within(redirect).getByRole('link', { name: redirectTo }))
       .toHaveAttribute('href', redirectTo);
+    expect(screen.getByTestId('tenant-canonical-address')).toHaveTextContent('https://academy.together.example');
+    expect(readRouting).toHaveBeenCalledTimes(2);
+    expect(navigateFresh).not.toHaveBeenCalled();
     expect(queryToast('success')).not.toBeInTheDocument();
+  });
+
+  it('replaces the removed host with the new canonical address after confirmation without refetching', async () => {
+    jsdom.reconfigure({ url: 'https://courses.acme.example/panel/settings?source=studio#domains' });
+    const routing = initialRouting();
+    routing.customDomains.push(customDomainEntry({ domain: 'school.acme.example', status: 'active' }));
+    const { domainCalls, readRouting } = renderPanel(
+      EMPTY_SETTINGS, true, [], [], 'https://academy.together.example/panel/settings', { routing },
+    );
+
+    const remove = await screen.findByTestId('tenant-domain-remove-courses.acme.example');
+    await userEvent.click(remove);
+    await userEvent.click(await screen.findByTestId('confirm-dialog-cancel'));
+    expect(domainCalls).toEqual([]);
+    expect(navigateFresh).not.toHaveBeenCalled();
+
+    await userEvent.click(remove);
+    await userEvent.click(await screen.findByTestId('tenant-domain-remove-confirm'));
+
+    await waitFor(() => expect(navigateFresh).toHaveBeenCalledWith(
+      'https://school.acme.example/panel/settings?source=studio#domains', { replace: true },
+    ));
+    expect(navigateFresh).toHaveBeenCalledTimes(1);
+    expect(domainCalls).toEqual(['remove:courses.acme.example']);
+    expect(readRouting).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays on the current host when removal fails', async () => {
+    jsdom.reconfigure({ url: 'https://courses.acme.example/panel/settings#domains' });
+    const { readRouting } = renderPanel();
+    server.use(http.post('/api/tenant/domains/remove', () => HttpResponse.json({
+      ok: false,
+      error: { code: 'integration_unavailable', message: 'Domain provider unavailable' },
+    }, { status: 503 })));
+
+    await userEvent.click(await screen.findByTestId('tenant-domain-remove-courses.acme.example'));
+    await userEvent.click(await screen.findByTestId('tenant-domain-remove-confirm'));
+
+    expect(await findToast('error')).toHaveTextContent('Domain provider unavailable');
+    expect(navigateFresh).not.toHaveBeenCalled();
+    expect(readRouting).toHaveBeenCalledTimes(1);
   });
 
   it('sends the retired billing deep link to the integrations stripe tab', async () => {
